@@ -7,7 +7,7 @@ fn words(line: &[u8]) -> usize
     let mut mode = Mode::Space;
     for i in 0..line.len() {
         let ch = line[i];
-        if ch == 32 || ch == 9 {
+        if ch == b' ' || ch == b'\t' {
             mode = Mode::Space;
             continue;
         }

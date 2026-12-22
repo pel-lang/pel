@@ -13,12 +13,13 @@ impl<R: Copy> Insn<R> {
     fn destination(self) -> Option<R> {
         match self {
             Self::Movz(d, _)
+            | Self::Movk(d, _, _)
             | Self::Mov(d, _)
             | Self::Add(d, _, _)
             | Self::Sub(d, _, _)
             | Self::Subi(d, _, _)
             | Self::Addi(d, _, _)
-            | Self::Ldrb(d, _, _) => Some(d),
+            | Self::Load(d, _, _, _) => Some(d),
             _ => None,
         }
     }
@@ -28,8 +29,8 @@ impl Insn<usize> {
     fn inputs(self) -> Vec<usize> {
         use Insn::*;
         match self {
-            Mov(_, n) | Subi(_, n, _) | Addi(_, n, _) => vec![n],
-            Add(_, n, m) | Sub(_, n, m) | Ldrb(_, n, m) | Cmp(n, m) => vec![n, m],
+            Movk(n, _, _) | Mov(_, n) | Subi(_, n, _) | Addi(_, n, _) => vec![n],
+            Add(_, n, m) | Sub(_, n, m) | Load(_, n, m, _) | Cmp(n, m) => vec![n, m],
             Strb(t, n, m) => vec![t, n, m],
             Call(_) => (0..8).collect(),
             Ret => vec![0],
@@ -43,12 +44,13 @@ impl Insn<usize> {
         use Insn::*;
         match self {
             Movz(d, v) => Movz(reg[d], v),
+            Movk(d, lane, v) => Movk(reg[d], lane, v),
             Mov(d, n) => Mov(reg[d], reg[n]),
             Add(d, n, m) => Add(reg[d], reg[n], reg[m]),
             Sub(d, n, m) => Sub(reg[d], reg[n], reg[m]),
             Subi(d, n, k) => Subi(reg[d], reg[n], k),
             Addi(d, n, k) => Addi(reg[d], reg[n], k),
-            Ldrb(t, n, m) => Ldrb(reg[t], reg[n], reg[m]),
+            Load(t, n, m, size) => Load(reg[t], reg[n], reg[m], size),
             Strb(t, n, m) => Strb(reg[t], reg[n], reg[m]),
             LoadPair(t, u, b) => LoadPair(reg[t], reg[u], reg[b]),
             StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),

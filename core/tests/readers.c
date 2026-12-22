@@ -8,6 +8,10 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+extern uint8_t header(const uint8_t *, size_t);
+extern size_t find_block(const uint8_t *, size_t, size_t);
+extern size_t begin(const uint8_t *, size_t, size_t);
+extern size_t record_size(const uint8_t *, size_t, size_t);
 extern size_t frames(const uint8_t *, size_t);
 extern size_t decimal(const uint8_t *, size_t);
 extern size_t count(const uint8_t *, size_t, size_t);
@@ -60,6 +64,59 @@ static void records(void) {
     }
 }
 
+static size_t block_start(const uint8_t *s, size_t n, size_t pos) {
+    size_t i = pos;
+    while (i < n && (n - i < 7 || memcmp(s + i, "\nbegin\n", 7)))
+        ++i;
+    size_t actual = find_block(s, n, pos);
+    if (actual != (i >= n ? n : i))
+        abort();
+    if (actual < n && begin(s, n, actual + 1) != actual + 7)
+        abort();
+    return actual;
+}
+
+static void binary_bounds(uint8_t *end) {
+    const uint8_t input[] = "pel-hol-3\nbegin\nta bool\n";
+    for (size_t n = 0; n < sizeof input; ++n) {
+        uint8_t *s = end - n;
+        if (n)
+            memcpy(s, input, n);
+        for (size_t k = 0; k <= n; ++k) {
+            for (size_t b = 0; b < 8; ++b) {
+                if (k < n)
+                    s[k] ^= (uint8_t)(1u << b);
+                if (header(s, n) != (n >= 10 && !memcmp(s, input, 10)))
+                    abort();
+                for (size_t pos = 0; pos <= n; ++pos) {
+                    block_start(s, n, pos);
+                    size_t hit = n - pos >= 6 && !memcmp(s + pos, "begin\n", 6);
+                    if (begin(s, n, pos) != (hit ? pos + 6 : 0))
+                        abort();
+                }
+                block_start(s, n, SIZE_MAX);
+                if (begin(s, n, SIZE_MAX) || record_size(s, n, SIZE_MAX))
+                    abort();
+                if (k < n)
+                    s[k] ^= (uint8_t)(1u << b);
+            }
+        }
+    }
+    const uint32_t lengths[] = {0, 1, 2, 15, 64, 255, 65536, UINT32_MAX};
+    for (size_t k = 0; k < sizeof lengths / sizeof lengths[0]; ++k) {
+        uint64_t size = (uint64_t)lengths[k] + 4;
+        for (size_t at = 0; at < 16; ++at) {
+            for (size_t n = 0; n <= 300; ++n) {
+                uint8_t *s = end - n;
+                for (size_t i = 0; i < 4 && at + i < n; ++i)
+                    s[at + i] = (uint8_t)(lengths[k] >> (8 * i));
+                if (record_size(s, n, at) != (at + size <= n ? size : 0))
+                    abort();
+            }
+        }
+    }
+}
+
 static void boundaries(void) {
     long page = sysconf(_SC_PAGESIZE);
     if (page < 512)
@@ -73,6 +130,7 @@ static void boundaries(void) {
     if (mprotect(src - span, span, PROT_READ | PROT_WRITE) ||
         mprotect(dst - span, span, PROT_READ | PROT_WRITE))
         abort();
+    binary_bounds(src);
     for (size_t i = 1; i <= span; ++i)
         *(src - i) = (uint8_t)(17 * i + 3);
     if (mprotect(src - span, span, PROT_READ))
@@ -204,11 +262,31 @@ static void traces(const char *path) {
     size_t cap = 0, lines = 0;
     ssize_t n;
     while ((n = getline(&line, &cap, f)) > 0) {
-        check((const uint8_t *)line, (size_t)n);
+        const uint8_t *record = (const uint8_t *)line;
+        if (header(record, (size_t)n) != (lines == 0))
+            abort();
+        if (begin(record, (size_t)n, 0) != (n == 6 && !memcmp(line, "begin\n", 6) ? 6u : 0u))
+            abort();
+        check(record, (size_t)n);
         ++lines;
     }
     free(line);
-    if (!lines || ferror(f) || fclose(f))
+    if (!lines || ferror(f))
+        abort();
+    long length = ftell(f);
+    if (length < 16 || fseek(f, 0, SEEK_SET))
+        abort();
+    size_t size = (size_t)length;
+    uint8_t *data = malloc(size);
+    if (!data || fread(data, 1, size, f) != size || !header(data, size))
+        abort();
+    size_t start = block_start(data, size, 0);
+    if (start != 9)
+        abort();
+    while (start < size)
+        start = block_start(data, size, start + 1);
+    free(data);
+    if (fclose(f))
         abort();
 }
 

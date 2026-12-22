@@ -68,6 +68,121 @@ class Verification(unittest.TestCase):
         with self.assertRaises(Rejected):
             self.session.check(source, image=other[:-1])
 
+    def test_literal_matches(self):
+        for name, source in (
+            ("header", example("header")),
+            ("begin", example("begin")),
+            ("find_block", example("find_block")),
+            (
+                "consume",
+                rb"""fn chunks(s: &[u8]) -> usize
+    ensures result <= s.len()
+{
+    let mut i = 0;
+    while i < s.len() {
+        if s.matches_at(i, b"ABC") {
+            i = i + 3;
+            continue;
+        }
+        return i;
+    }
+    return i;
+}""",
+            ),
+            (
+                "long",
+                rb"""fn check(s: &[u8], at: usize) -> bool
+    ensures result == s.matches_at(at, b"pel-hol-3\nbegin\n")
+{
+    return s.matches_at(at, b"pel-hol-3\nbegin\n");
+}""",
+            ),
+            (
+                "escapes",
+                rb"""fn prefix(s: &[u8]) -> bool {
+    let ok = s.starts_with(b"\0\x80\n\xFF\t\"\\");
+    if !ok { return false; }
+    return true;
+}""",
+            ),
+        ):
+            with self.subTest(name=name):
+                out = self.work / ("match-" + name)
+                fast = self.session.check(source, output=out)
+                (scalar,) = self.session.compiler.render(
+                    ("body.bin",), "compile-scalar", source, OUTPUT
+                )
+                slow = self.session.check(source, image=scalar)
+                for field in ("Input", "Reference", "Demands", "Source"):
+                    self.assertEqual(fast[field], slow[field])
+                self.assertNotEqual(fast["Image"], slow["Image"])
+                self.assertLess(fast["Bytes"], slow["Bytes"])
+                with self.assertRaises(Rejected):
+                    self.session.receive(source, out, image=scalar)
+
+        source = example("header")
+        image = (self.work / "match-header" / "body.bin").read_bytes()
+        words = [w for (w,) in struct.iter_unpack("<I", image)]
+        for instruction, mask in (
+            (0xF8606800, 1 << 30),
+            (0x78606800, 1 << 31),
+            (0xF2800000, 1 << 5),
+        ):
+            selected = 0xFF800000 if instruction == 0xF2800000 else 0xFFE0FC00
+            i = next(i for i, w in enumerate(words) if w & selected == instruction)
+            wrong = words.copy()
+            wrong[i] ^= mask
+            candidate = struct.pack(f"<{len(wrong)}I", *wrong)
+            with self.subTest(word=i), self.assertRaises(Rejected):
+                self.session.check(source, image=candidate)
+        with self.assertRaisesRegex(Rejected, "postcondition"):
+            self.session.check(source.replace(b"pel-hol-3", b"pel-hol-4", 1))
+
+    def test_read_windows(self):
+        for bits in (16, 32, 64):
+            n = bits // 8
+            src = f"""fn get(s: &[u8], i: usize) -> usize
+    requires s.len() >= {n}, i <= s.len() - {n}
+    ensures result == s.read_u{bits}_le(i)
+{{
+    return s.read_u{bits}_le(i);
+}}""".encode()
+            with self.subTest(bits=bits):
+                self.assertEqual(self.session.check(src)["Bytes"], 8)
+                short = src.replace(
+                    str(n).encode() + b", i", str(n - 1).encode() + b", i"
+                )
+                short = short.replace(
+                    b"len() - " + str(n).encode(), b"len() - " + str(n - 1).encode()
+                )
+                with self.assertRaisesRegex(Rejected, "access"):
+                    self.session.check(short)
+        self.session.check(b"""fn update(s: &mut [u8], x: u8) -> usize
+    requires s.len() >= 8
+    ensures result == old(s.read_u64_le(0)), s[0] == x
+{
+    let previous = s.read_u64_le(0);
+    s[0] = x;
+    return previous;
+}""")
+        self.session.check(b"""fn fixed(s: &[u8]) -> usize
+    requires s.len() >= 4, s.read_u32_le(0) == 123456789
+    ensures result == 123456789
+{
+    return s.read_u32_le(0);
+}""")
+        self.session.check(rb"""fn body(s: &[u8]) -> usize
+    requires s.starts_with(b"GET ")
+    ensures result == s.len() - 4
+{
+    return s.len() - 4;
+}""")
+        with self.assertRaisesRegex(Rejected, "access"):
+            self.session.check(b"""fn short(s: &[u8], i: usize) -> usize {
+    let dead = s.read_u64_le(i);
+    return 0;
+}""")
+
     def test_rejected_source_has_no_export(self):
         s = example("exchange")
         stage = example("stage")
@@ -181,6 +296,10 @@ class Verification(unittest.TestCase):
             CORE / "tests/readers.c",
             "readers",
             {
+                "header": {},
+                "begin": {},
+                "find_block": {},
+                "record_size": {},
                 "frames": {"prefix": (EXAMPLES / "frames/frame.pel").read_bytes()},
                 "decimal": {"prefix": (EXAMPLES / "decimal/digit.pel").read_bytes()},
                 "count": {},

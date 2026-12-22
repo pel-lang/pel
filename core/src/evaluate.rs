@@ -66,6 +66,13 @@ impl Evaluation<'_, '_> {
                 .eval(a)?
                 .checked_add(self.eval(b)?)
                 .ok_or("addition overflow")?,
+            Value::And(t, tail) => {
+                if self.test(t)? {
+                    self.eval(tail)?
+                } else {
+                    0
+                }
+            }
             Value::Decide(t) => u64::from(self.test(t)?),
             Value::Same(a, b) => {
                 let (start_a, n) = self.extent(a)?;
@@ -83,9 +90,16 @@ impl Evaluation<'_, '_> {
                 }
                 u64::from(equal)
             }
-            Value::Read(version, region, index) => {
+            Value::Read(version, region, index, size) => {
                 let at = self.address(region, index)?;
-                self.read(version, region, at)?
+                if self.words[region.length()] - self.eval(index)? < size.bytes() {
+                    return Err("access outside range".into());
+                }
+                let mut value = 0;
+                for i in 0..size.bytes() as usize {
+                    value |= self.read(version, region, at + i)? << (8 * i);
+                }
+                value
             }
         };
         self.cache[id.0] = Some(x);

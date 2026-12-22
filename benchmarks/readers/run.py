@@ -25,6 +25,8 @@ NAMES = (
     "prefix",
     "command",
     "header",
+    "record_size",
+    "find_block",
     "find_from",
     "line_end",
     "common",
@@ -296,6 +298,8 @@ def run(directory, quick, scalar):
                     "short",
                     "long",
                     "lines",
+                    "record",
+                    "block",
                     "keys",
                     "values",
                     "bulk",
@@ -324,7 +328,11 @@ if __name__ == "__main__":
         description="Time verified readers on Apple silicon"
     )
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--scalar", action="store_true", help="disable block transfers")
+    parser.add_argument(
+        "--scalar",
+        action="store_true",
+        help="disable block transfers and packed comparisons",
+    )
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--export", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()

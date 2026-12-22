@@ -20,11 +20,16 @@ impl<E> Budget<'_, E> {
                 }
                 Ok(())
             }
+            Value::And(Test(a, _, b), tail) => {
+                self.value(a, depth + 1)?;
+                self.value(b, depth + 1)?;
+                self.value(tail, depth + 1)
+            }
             Value::Decide(Test(a, _, b)) => {
                 self.value(a, depth + 1)?;
                 self.value(b, depth + 1)
             }
-            Value::Read(v, _, k) => {
+            Value::Read(v, _, k, _) => {
                 self.value(k, depth + 1)?;
                 self.memory(v, depth + 1)
             }

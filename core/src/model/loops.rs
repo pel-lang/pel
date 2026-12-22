@@ -65,7 +65,7 @@ fn implied(
     if let (Test(id, Cmp::Lt, _), Value::Num(bound)) = (goal, values[goal.2 .0]) {
         let fits = match values[id.0] {
             Value::Num(n) | Value::Variant(_, n) => n < bound,
-            Value::Read(..) => 256 <= bound,
+            Value::Read(_, _, _, size) => size.limit() <= u128::from(bound),
             Value::Argument(k) => match function.signature.scalar(k).unwrap_or(Width::Word) {
                 Width::Byte => 256 <= bound,
                 Width::Bool => 2 <= bound,
@@ -248,7 +248,7 @@ impl<'a> Builder<'a> {
                         &self.values,
                         self.function,
                         replace(&self.values, t, &edge.next),
-                        edge.path.iter().chain(&before).copied(),
+                        edge.path.iter().chain(&before).flat_map(|&t| self.facts(t)),
                     )
                 })
             });

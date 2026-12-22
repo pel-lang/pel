@@ -1,6 +1,7 @@
 mod expansion;
 mod import;
 mod loops;
+mod pattern;
 mod signature;
 mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
@@ -87,6 +88,23 @@ pub struct View {
     pub length: Id,
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum Size {
+    Byte,
+    Half,
+    Word,
+    Double,
+}
+
+impl Size {
+    pub fn bytes(self) -> u64 {
+        1 << self as u8
+    }
+    pub fn limit(self) -> u128 {
+        1 << (8 * self.bytes())
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Num(u64),
@@ -96,7 +114,8 @@ pub enum Value {
     Reply,
     Same(View, View),
     Decide(Test),
-    Read(Version, Region, Id),
+    And(Test, Id),
+    Read(Version, Region, Id, Size),
     Index,
     Carried(usize, Option<Width>),
     Bound,
@@ -361,7 +380,7 @@ impl<'a> Builder<'a> {
         match self.values[x.0] {
             Value::Argument(k) => self.function.signature.scalar(k).and_then(Width::tag),
             Value::Answer(width) => width.tag(),
-            Value::Same(..) | Value::Decide(_) => Some(Width::Bool),
+            Value::Same(..) | Value::Decide(_) | Value::And(..) => Some(Width::Bool),
             Value::Reply => self.import.and_then(|i| i.result.tag()),
             Value::Variant(k, _) => Some(k),
             Value::Carried(_, tag) => tag,
@@ -405,13 +424,23 @@ impl<'a> Builder<'a> {
                 return Err(format!("expected a scalar in scope, found '{n}'"));
             }
             Expr::Slice(..) => return Err("expected a scalar, found a slice".into()),
-            Expr::At(n, i) => {
+            Expr::Matches(name, offset, bytes) => {
+                return self.pattern(s, name, offset, bytes, mode)
+            }
+            Expr::At(n, i, size) => {
                 let (region, v) = self.region(s, n, mode)?;
                 let index = self.expr(s, i, mode)?;
                 self.number(index)?;
                 let limit = self.term(Value::Argument(region.length()));
-                self.need(s, Reason::Access, Test(index, Cmp::Lt, limit))?;
-                Value::Read(v, region, index)
+                let bounds = if *size == Size::Byte {
+                    Test(index, Cmp::Lt, limit)
+                } else {
+                    let n = self.term(Value::Num(size.bytes()));
+                    let end = self.term(Value::Plus(index, n));
+                    Test(end, Cmp::Le, limit)
+                };
+                self.need(s, Reason::Access, bounds)?;
+                Value::Read(v, region, index, *size)
             }
             Expr::Length(n) => {
                 let (region, _) = self.region(s, n, mode)?;
@@ -482,7 +511,15 @@ impl<'a> Builder<'a> {
             Decision::Branch(line, c, a, b) => {
                 self.line = *line;
                 let test = self.test(&s, c, Mode::Runtime)?;
-                let (test, a, b) = if test.1 == Cmp::Ne {
+                let (test, a, b) = if let Some((id, positive)) = self.match_flag(test) {
+                    let yes = self.term(Value::Variant(Width::Bool, 1));
+                    let decision = Test(id, Cmp::Eq, yes);
+                    if positive {
+                        (decision, a, b)
+                    } else {
+                        (decision, b, a)
+                    }
+                } else if test.1 == Cmp::Ne {
                     (test.invert(), b, a)
                 } else {
                     (test, a, b)
@@ -514,10 +551,7 @@ impl<'a> Builder<'a> {
         }
         for guard in &c.guards {
             let fact = self.test(&s, guard, Mode::Ghost)?;
-            s.path.push(fact);
-            if let Some(range) = s.range.as_mut() {
-                range.guards += 1;
-            }
+            self.assume(&mut s, fact);
         }
         let fact = self.test(&s, &c.goal, Mode::Ghost)?;
         self.need(&s, Reason::Postcondition, fact)?;
@@ -727,7 +761,7 @@ impl<'a> Builder<'a> {
         for (line, c) in &f.requires {
             self.line = *line;
             let t = self.test(&s, c, Mode::Ghost)?;
-            s.path.push(t);
+            self.assume(&mut s, t);
         }
         let requires = s.path.clone();
         let entry_checks = self.checks.len();

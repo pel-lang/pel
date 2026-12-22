@@ -2,6 +2,7 @@ mod allocate;
 mod blocks;
 pub(crate) use blocks::Transfer;
 mod facts;
+mod pattern;
 mod traverse;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,12 +12,13 @@ pub type Reg = u8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Insn<R = Reg> {
     Movz(R, u16),
+    Movk(R, u8, u16),
     Mov(R, R),
     Add(R, R, R),
     Addi(R, R, u16),
     Sub(R, R, R),
     Subi(R, R, u16),
-    Ldrb(R, R, R),
+    Load(R, R, R, Size),
     Strb(R, R, R),
     LoadPair(R, R, R),
     StorePair(R, R, R),
@@ -41,12 +43,13 @@ impl Insn {
         let rm = |m: Reg| (m as u32) << 16;
         match self {
             Movz(d, n) => 0xd2800000 | (n as u32) << 5 | rd(d),
+            Movk(d, lane, n) => 0xf2800000 | (lane as u32) << 21 | (n as u32) << 5 | rd(d),
             Mov(d, n) => 0xaa0003e0 | rm(n) | rd(d),
             Add(d, n, m) => 0x8b000000 | rm(m) | rn(n) | rd(d),
             Sub(d, n, m) => 0xcb000000 | rm(m) | rn(n) | rd(d),
             Subi(d, n, i) => 0xd1000000 | (i as u32) << 10 | rn(n) | rd(d),
             Addi(d, n, i) => 0x91000000 | (i as u32) << 10 | rn(n) | rd(d),
-            Ldrb(t, n, m) => 0x38606800 | rm(m) | rn(n) | rd(t),
+            Load(t, n, m, size) => 0x38606800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Strb(t, n, m) => 0x38206800 | rm(m) | rn(n) | rd(t),
             LoadPair(t, u, b) => 0xa8c10000 | (rd(u) << 10) | rn(b) | rd(t),
             StorePair(t, u, b) => 0xa8810000 | (rd(u) << 10) | rn(b) | rd(t),
@@ -67,12 +70,14 @@ impl Insn {
         use Insn::*;
         match self {
             Movz(d, n) => format!("Movz {d} {n}"),
+            Movk(d, lane, n) => format!("Ext (Movw 1 3 {d} {lane} {n})"),
             Mov(d, n) => format!("Mov {d} {n}"),
             Add(d, n, m) => format!("Add {d} {n} {m}"),
             Sub(d, n, m) => format!("Sub {d} {n} {m}"),
             Subi(d, n, i) => format!("Subi {d} {n} {i}"),
             Addi(d, n, i) => format!("Addi {d} {n} {i}"),
-            Ldrb(d, n, m) => format!("Ldrb {d} {n} {m}"),
+            Load(d, n, m, Size::Byte) => format!("Ldrb {d} {n} {m}"),
+            Load(d, n, m, size) => format!("Ext (Ldsr {} 1 {d} {n} {m} 3 0)", size as u8),
             Strb(d, n, m) => format!("Strb {d} {n} {m}"),
             LoadPair(t, u, b) => format!("Ext (Ldp 2 1 {t} {u} {b} 2 16)"),
             StorePair(t, u, b) => format!("Ext (Ldp 2 0 {t} {u} {b} 2 16)"),
@@ -98,7 +103,7 @@ pub fn bytes(code: &[Insn]) -> Vec<u8> {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Literal(u64),
-    Indexed(Region, usize),
+    Indexed(Region, usize, Size),
     Sum(usize, usize),
     Increment(usize, u16),
     Difference(usize, usize),
@@ -108,6 +113,7 @@ enum Key {
 #[derive(Clone)]
 struct Selection {
     values: BTreeMap<Key, usize>,
+    pack: bool,
 }
 
 impl Selection {
@@ -126,21 +132,35 @@ impl Selection {
         Ok(d)
     }
     fn constant(&mut self, x: u64, out: &mut Vec<Insn<usize>>) -> Result<usize, String> {
-        let n = u16::try_from(x).map_err(|_| "constant requires more than one instruction")?;
-        self.emit(Key::Literal(x), |d| Insn::Movz(d, n), out)
+        if let Some(&d) = self.values.get(&Key::Literal(x)) {
+            return Ok(d);
+        }
+        let d = self.emit(Key::Literal(x), |d| Insn::Movz(d, x as u16), out)?;
+        for lane in 1..4 {
+            let n = (x >> (16 * lane)) as u16;
+            if n != 0 {
+                out.push(Insn::Movk(d, lane, n));
+            }
+        }
+        Ok(d)
     }
     fn compute(&mut self, m: &Model, x: Id, out: &mut Vec<Insn<usize>>) -> Result<usize, String> {
         match m.value(x) {
             Value::Num(n) | Value::Variant(_, n) => self.constant(n, out),
             Value::Index | Value::Reply => Ok(8),
             Value::Carried(k, _) => Ok(9 + k),
-            Value::Same(..) | Value::Decide(_) | Value::Bound | Value::Answer(_) => {
-                Err("specification values have no machine representation".into())
-            }
+            Value::Same(..)
+            | Value::Decide(_)
+            | Value::And(..)
+            | Value::Bound
+            | Value::Answer(_) => Err("specification values have no machine representation".into()),
             Value::Argument(i) => Ok(i),
-            Value::Read(mut v, region, i) => {
+            Value::Read(mut v, region, i, size) => {
                 while let Some(w) = m.store(v) {
                     if w.region == region {
+                        if size != Size::Byte {
+                            return Err("wide read may overlap a previous write".into());
+                        }
                         if w.index == i {
                             return self.compute(m, w.value, out);
                         }
@@ -155,8 +175,8 @@ impl Selection {
                 }
                 let index = self.compute(m, i, out)?;
                 self.emit(
-                    Key::Indexed(region, index),
-                    |d| Insn::Ldrb(d, region.0, index),
+                    Key::Indexed(region, index, size),
+                    |d| Insn::Load(d, region.0, index, size),
                     out,
                 )
             }
@@ -246,12 +266,26 @@ impl Selection {
             }
             Outcome::Return(x, v) => {
                 let writes = self.writes(m, *v, out)?;
-                let r = self.compute(m, *x, out)?;
-                out.extend(writes);
+                let (rejected, result) = self.match_tests(m, *x, out)?;
+                let r = self.compute(m, result, out)?;
+                out.extend_from_slice(&writes);
                 out.push(Insn::Mov(0, r));
                 out.push(Insn::Ret);
+                if !rejected.is_empty() {
+                    pattern::join(out, rejected);
+                    out.extend(writes);
+                    out.push(Insn::Movz(0, 0));
+                    out.push(Insn::Ret);
+                }
             }
             Outcome::Case(t, left, right) => {
+                if pattern::guard(m, *t) {
+                    let mut success = self.clone();
+                    let (rejected, _) = success.match_tests(m, t.0, out)?;
+                    success.lower(m, left, out)?;
+                    pattern::join(out, rejected);
+                    return self.lower(m, right, out);
+                }
                 let (first, second, guard) = if t.1 == Cmp::Ne {
                     (right, left, *t)
                 } else {
@@ -272,7 +306,7 @@ impl Selection {
 }
 
 pub fn compile(m: &Model) -> Result<Vec<Insn>, String> {
-    let mut code = scalar(m)?;
+    let mut code = select(m, true)?;
     if let Some(transfer) = Transfer::select(m) {
         transfer.lower(&mut code);
     }
@@ -280,9 +314,14 @@ pub fn compile(m: &Model) -> Result<Vec<Insn>, String> {
 }
 
 pub fn scalar(m: &Model) -> Result<Vec<Insn>, String> {
+    select(m, false)
+}
+
+fn select(m: &Model, pack: bool) -> Result<Vec<Insn>, String> {
     let mut out = Vec::new();
     let regs = Selection {
         values: BTreeMap::new(),
+        pack,
     };
     regs.lower(m, &facts::simplify(m), &mut out)?;
     let tail = out.contains(&Insn::Jump(0));
@@ -328,13 +367,19 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
             let offset = ((word >> 5) & 0x7ffff) * 4;
             [
                 Movz(d, (word >> 5) as u16),
+                Movk(d, ((word >> 21) & 3) as u8, (word >> 5) as u16),
                 Mov((word & 31) as u8, ((word >> 16) & 31) as u8),
                 Call((word & 0x03ffffff) * 4),
                 Add(d, n, m),
                 Sub(d, n, m),
                 Subi(d, n, ((word >> 10) & 4095) as u16),
                 Addi(d, n, ((word >> 10) & 4095) as u16),
-                Ldrb(d, n, m),
+                Load(
+                    d,
+                    n,
+                    m,
+                    [Size::Byte, Size::Half, Size::Word, Size::Double][(word >> 30) as usize],
+                ),
                 Strb(d, n, m),
                 LoadPair(d, ((word >> 10) & 15) as u8, n),
                 StorePair(d, ((word >> 10) & 15) as u8, n),

@@ -15,21 +15,32 @@ impl Point {
         Ok(match m.value(x) {
             Value::Num(n) | Value::Variant(_, n) => Some(n),
             Value::Argument(r) => self.0.get(&Slot::Register(r)).copied(),
-            Value::Read(Version::Entry, region, index) => {
+            Value::Read(Version::Entry, region, index, size) => {
                 let Some(i) = self.value(m, index)? else {
                     return Ok(None);
                 };
                 if self
                     .0
                     .get(&Slot::Register(region.length()))
-                    .is_some_and(|n| i >= *n)
+                    .is_some_and(|&n| i > n || size.bytes() > n - i)
                 {
                     return Err(());
                 }
-                self.0.get(&Slot::Memory(region, i)).copied()
+                let mut value = 0;
+                for k in 0..size.bytes() {
+                    let Some(&byte) = self
+                        .0
+                        .get(&Slot::Memory(region, i.checked_add(k).ok_or(())?))
+                    else {
+                        return Ok(None);
+                    };
+                    value |= byte << (8 * k);
+                }
+                Some(value)
             }
             Value::Same(..)
             | Value::Decide(_)
+            | Value::And(..)
             | Value::Reply
             | Value::Answer(_)
             | Value::Read(..)
@@ -149,16 +160,22 @@ impl<E> Graph<E> {
                         self.signature.scalar(r).unwrap_or(Width::Word),
                     );
                 }
-                Value::Read(Version::Entry, region, index) => {
+                Value::Read(Version::Entry, region, index, size) => {
                     let Value::Num(i) = self.value(index) else {
                         return Err("unsupported precondition read".into());
                     };
                     variables.insert(Slot::Register(region.length()), Width::Word);
-                    variables.insert(Slot::Memory(region, i), Width::Byte);
-                    choices.insert(i.saturating_add(1));
+                    let end = i
+                        .checked_add(size.bytes())
+                        .ok_or("precondition read overflows the address space")?;
+                    for k in i..end {
+                        variables.insert(Slot::Memory(region, k), Width::Byte);
+                    }
+                    choices.insert(end);
                 }
                 Value::Same(..)
                 | Value::Decide(_)
+                | Value::And(..)
                 | Value::Reply
                 | Value::Answer(_)
                 | Value::Read(..)
@@ -168,13 +185,43 @@ impl<E> Graph<E> {
                 Value::Plus(a, b) | Value::Minus(a, b) => stack.extend([a, b]),
             }
         }
-        let args = variables.into_iter().collect::<Vec<_>>();
         let mut point = Point::default();
-        if args.len() > 64 || !point.explore(self, &args, &choices, &mut 8192) {
+        for &Test(left, op, right) in &self.requires {
+            if op != Cmp::Eq {
+                continue;
+            }
+            for (a, b) in [(left, right), (right, left)] {
+                if let (Value::Read(Version::Entry, region, index, size), Value::Num(n)) =
+                    (self.value(a), self.value(b))
+                {
+                    if let Value::Num(i) = self.value(index) {
+                        for k in 0..size.bytes() {
+                            point
+                                .0
+                                .insert(Slot::Memory(region, i + k), (n >> (k * 8)) & 255);
+                        }
+                    }
+                }
+            }
+        }
+        let count = variables.len();
+        let args = variables
+            .into_iter()
+            .filter(|(slot, _)| !point.0.contains_key(slot))
+            .collect::<Vec<_>>();
+        if count > 64 || !point.explore(self, &args, &choices, &mut 8192) {
             return Err("no entry witness found for the preconditions".into());
         }
         let regs = point.function(true);
         let memory = point.function(false);
+        let reads = if seen
+            .iter()
+            .any(|&id| matches!(self.value(id), Value::Read(_, _, _, size) if size != Size::Byte))
+        {
+            ", read_number, load_def"
+        } else {
+            ""
+        };
         Ok(format!(
             r#"theorem {label}: {premise}
 proof
@@ -182,7 +229,7 @@ proof
   exists "\j. {regs}"
   exists "\j. {memory}"
   have bytes_ok "!j. {memory} < 256" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}
-  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok]
+  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{reads}]
 qed
 
 "#

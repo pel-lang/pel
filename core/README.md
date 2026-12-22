@@ -116,6 +116,41 @@ checks the whole record and copies the value into a separate buffer.
 [Writing at an offset](examples/copy_at/main.pel) borrows a mutable window.
 Its contract guarantees that the bytes on either side keep their old values.
 
+## Reading binary data
+
+The [proof header](examples/header.pel) specifies all ten bytes, including
+the newline.
+
+```pel
+fn header(input: &[u8]) -> bool
+    ensures result == input.starts_with(b"pel-hol-3\n")
+{
+    return input.starts_with(b"pel-hol-3\n");
+}
+```
+
+`starts_with(bytes)` means `matches_at(0, bytes)`. A match requires the
+whole literal to fit. An offset past the end returns false, even for
+an empty literal. At the end only an empty literal matches.
+[Finding a block](examples/find_block.pel) uses this predicate in a loop
+and guarantees that no earlier position in the search range matched.
+
+Use `b'x'` for one byte and `b"abc"` for a pattern. Both accept printable
+ASCII, escaped quotes and backslashes, `\0`, `\n`, `\r`, `\t` and
+`\xNN` for any byte. The reference compares one byte at a time. The
+compiler can combine consecutive comparisons into unaligned loads of
+two, four or eight bytes. The [proof](proof/reads.thy) relates each
+load to the individual byte comparisons. Use `compile-scalar` to keep
+them separate.
+
+`read_u16_le(at)`, `read_u32_le(at)` and `read_u64_le(at)` read an
+unsigned little-endian integer at a byte offset. The result fits in a
+`usize`. No alignment is required. The caller must establish that all
+bytes are present whenever the expression is evaluated.
+[Reading a record](examples/record_size.pel) checks the four-byte length
+field before reading it, then checks that the payload fits. It returns
+the total number of bytes or zero for an incomplete record.
+
 ## Block transfers
 
 [Copying a slice](examples/copy_bytes.pel) can use two 64-bit loads and

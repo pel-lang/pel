@@ -19,12 +19,12 @@ impl Model {
         let guards = &c.assumptions[c.assumptions.len() - range.guards..];
         let mut deps = BTreeSet::new();
         for t in guards.iter().chain([&c.goal]) {
-            self.dependencies(t.0, &mut deps);
-            self.dependencies(t.2, &mut deps);
+            self.dependencies(t.0, &mut deps, true);
+            self.dependencies(t.2, &mut deps, true);
         }
         for bound in [range.lo, range.hi] {
             if self.value(bound) != Value::Index {
-                self.dependencies(bound, &mut deps);
+                self.dependencies(bound, &mut deps, true);
             }
         }
         if deps
@@ -114,7 +114,7 @@ proof
         let advance = format!(
             r#"{carry}  apply advance_interval
   {{ intro; unfold [property_{k}_def]; {first}intro
-    {{ assumption | arith | absurd | {{ apply affirmative; assumption }} | {{ simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }} }}
+    {{ assumption | arith | absurd | {{ apply affirmative; assumption }} | {{ apply flag_clear {{ repeat {{ apply conditional_flag }}; arith }} {{ assumption }} }} | {{ simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }} }}
   {{ intro; unfold [property_{k}_def]; {other}intro
     have previous "{claim}" {{ apply extract_{k} "r" "h" "i" "m" "j" >> {{ assumption | arith }} }}
     {{ assumption | absurd | {{ simp [UPDATE_def] >> {{ ifs >> {{ assumption | arith | simp }} }} }} }} }}

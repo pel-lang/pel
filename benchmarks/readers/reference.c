@@ -39,6 +39,24 @@ size_t c_header(const uint8_t *p, size_t n, size_t a, size_t b) {
     return n >= 10 && !memcmp(p, "pel-hol-3\n", 10);
 }
 
+size_t c_record_size(const uint8_t *p, size_t n, size_t at, size_t unused) {
+    (void)unused;
+    if (at > n || n - at < 4)
+        return 0;
+    uint32_t length = (uint32_t)p[at] | (uint32_t)p[at + 1] << 8 |
+                      (uint32_t)p[at + 2] << 16 | (uint32_t)p[at + 3] << 24;
+    size_t size = (size_t)length + 4;
+    return size <= n - at ? size : 0;
+}
+
+size_t c_find_block(const uint8_t *p, size_t n, size_t start, size_t unused) {
+    (void)unused;
+    for (size_t i = start; i < n && n - i >= 7; ++i)
+        if (!memcmp(p + i, "\nbegin\n", 7))
+            return i;
+    return n;
+}
+
 size_t c_find_from(const uint8_t *p, size_t n, size_t target, size_t start) {
     for (size_t i = start; i < n; i++) {
         if (p[i] == target)

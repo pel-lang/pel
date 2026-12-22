@@ -1,0 +1,10 @@
+fn begin(input: &[u8], pos: usize) -> usize
+    ensures result <= input.len(),
+        input.matches_at(pos, b"begin\n") ==> result == pos + 6,
+        result != 0 ==> input.matches_at(pos, b"begin\n")
+{
+    if input.matches_at(pos, b"begin\n") {
+        return pos + 6;
+    }
+    return 0;
+}

@@ -102,6 +102,11 @@ impl<E> Graph<E> {
             Value::Argument(i) => format!("(r {i})"),
             Value::Answer(_) => "answer".into(),
             Value::Reply => "reply".into(),
+            Value::And(t, tail) => format!(
+                "(if {} then {} else 0)",
+                self.predicate(t),
+                self.formula(tail)
+            ),
             Value::Decide(t) => format!("(if {} then 1 else 0)", self.predicate(t)),
             Value::Same(a, b) => format!(
                 "(same_bytes {} {} {} {} {} {})",
@@ -112,7 +117,13 @@ impl<E> Graph<E> {
                 address(b.region.0, &self.formula(b.start)),
                 self.formula(b.length)
             ),
-            Value::Read(v, region, i) => format!(
+            Value::Read(v, region, i, size) if size != Size::Byte => format!(
+                "(load {} {} {})",
+                size.bytes(),
+                self.memory(v),
+                address(region.0, &self.formula(i))
+            ),
+            Value::Read(v, region, i, _) => format!(
                 "({} {})",
                 self.memory(v),
                 address(region.0, &self.formula(i))
@@ -304,21 +315,26 @@ impl<E> Graph<E> {
 }
 
 impl<E> Graph<E> {
-    fn dependencies(&self, x: Id, seen: &mut BTreeSet<Id>) {
+    fn dependencies(&self, x: Id, seen: &mut BTreeSet<Id>, guarded: bool) {
         if !seen.insert(x) {
             return;
         }
         match self.value(x) {
-            Value::Read(v, _, i) => {
-                self.dependencies(i, seen);
+            Value::Read(v, _, i, _) => {
+                self.dependencies(i, seen, guarded);
                 for w in self.writes(v) {
-                    self.dependencies(w.index, seen);
-                    self.dependencies(w.value, seen);
+                    self.dependencies(w.index, seen, guarded);
+                    self.dependencies(w.value, seen, guarded);
                 }
             }
+            Value::And(Test(a, _, b), rest) if guarded => {
+                self.dependencies(a, seen, guarded);
+                self.dependencies(b, seen, guarded);
+                self.dependencies(rest, seen, guarded);
+            }
             Value::Decide(Test(a, _, b)) | Value::Plus(a, b) | Value::Minus(a, b) => {
-                self.dependencies(a, seen);
-                self.dependencies(b, seen);
+                self.dependencies(a, seen, guarded);
+                self.dependencies(b, seen, guarded);
             }
             _ => {}
         }
@@ -347,8 +363,8 @@ impl<E> Graph<E> {
         let mut seen = BTreeSet::new();
         facts.extend(c.assumptions.iter().map(|&t| self.predicate(t)));
         for t in c.assumptions.iter().chain([&c.goal]) {
-            self.dependencies(t.0, &mut seen);
-            self.dependencies(t.2, &mut seen);
+            self.dependencies(t.0, &mut seen, false);
+            self.dependencies(t.2, &mut seen, false);
         }
         let condition = format!(
             "!(r:num -> num) (h:num -> num){vars}. {} ==> {}",
@@ -378,12 +394,41 @@ impl<E> Graph<E> {
             writeln!(s,r#"  have region "live {mask} h m" {{ have bound "limits r h i a m" {{ apply at_visit "initial r h" "stride r h" "limits r h" "i" "a" "m"; assumption }}
     unfold_at bound [limits_def]; assumption }}"#).unwrap();
         }
+        for (k, &t) in c.assumptions.iter().enumerate() {
+            if matches!(self.value(t.0), Value::And(..))
+                && self.value(t.2) == Value::Variant(Width::Bool, 1)
+            {
+                if t.1 == Cmp::Ne {
+                    writeln!(s, r#"  have boolean{k} "{} < 2" {{ repeat {{ apply conditional_flag }}; arith }}"#, self.formula(t.0)).unwrap();
+                }
+                let rule = if t.1 == Cmp::Eq {
+                    "unfold_at"
+                } else {
+                    "simp_at"
+                };
+                writeln!(
+                    s,
+                    r#"  have flag{k} "{}" {{ assumption }}; {rule} flag{k} [flag_set]"#,
+                    self.predicate(t)
+                )
+                .unwrap();
+            }
+        }
         let mut rewrite = "UPDATE_def".to_string();
         for id in seen {
-            if let Value::Read(version, region, k) = self.value(id) {
+            if let Value::Read(version, region, k, size) = self.value(id) {
                 let index = self.formula(k);
                 let base = region.0;
                 let len = region.length();
+                if size != Size::Byte {
+                    let width = size.bytes();
+                    let limit = size.limit();
+                    writeln!(s,r#"  have packed{} "load {width} h (r {base} + {index}) < {limit}" {{ apply read_bound "r {base}" "r {len}" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}"#,id.0).unwrap();
+                    if index == "0" {
+                        writeln!(s, "  unfold_at packed{} [add_zero]", id.0).unwrap();
+                    }
+                    continue;
+                }
                 writeln!(s,"  have byte{} \"h (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}",id.0).unwrap();
                 for (position, store) in self.writes(version).iter().enumerate() {
                     if store.region == region {

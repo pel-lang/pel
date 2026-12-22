@@ -51,6 +51,31 @@ pub unsafe extern "C" fn rust_header(p: *const u8, n: usize, _: usize, _: usize)
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rust_record_size(p: *const u8, n: usize, at: usize, _: usize) -> usize {
+    if at > n || n - at < 4 {
+        return 0;
+    }
+    let length = u32::from_le_bytes(p.add(at).cast::<[u8; 4]>().read());
+    let size = length as usize + 4;
+    if size <= n - at {
+        size
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_find_block(p: *const u8, n: usize, start: usize, _: usize) -> usize {
+    if start >= n {
+        return n;
+    }
+    let rest = slice::from_raw_parts(p.add(start), n - start);
+    rest.windows(7)
+        .position(|part| part == b"\nbegin\n")
+        .map_or(n, |offset| start + offset)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rust_find_from(
     p: *const u8,
     n: usize,

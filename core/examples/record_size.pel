@@ -1,0 +1,17 @@
+fn record_size(data: &[u8], at: usize) -> usize
+    ensures at > data.len() ==> result == 0,
+        at <= data.len() && data.len() - at < 4 ==> result == 0,
+        at <= data.len() && data.len() - at >= 4 &&
+            data.read_u32_le(at) + 4 > data.len() - at ==> result == 0,
+        at <= data.len() && data.len() - at >= 4 &&
+            data.read_u32_le(at) + 4 <= data.len() - at ==> result == 4 + data.read_u32_le(at)
+{
+    if at > data.len() || data.len() - at < 4 {
+        return 0;
+    }
+    let size = 4 + data.read_u32_le(at);
+    if size > data.len() - at {
+        return 0;
+    }
+    return size;
+}
