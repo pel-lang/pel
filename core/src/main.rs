@@ -69,7 +69,8 @@ fn run() -> Result<(), String> {
     let [_, action, input, out, callers @ ..] = argv.as_slice() else {
         return Err("expected a command, source and output directory".into());
     };
-    if !callers.is_empty() && action != "compile" {
+    let compile = matches!(action.as_str(), "compile" | "compile-scalar");
+    if !callers.is_empty() && !compile {
         return Err("unexpected arguments".into());
     }
     let out = Path::new(out);
@@ -84,7 +85,7 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    if action == "compile" {
+    if compile {
         let texts = callers
             .iter()
             .map(fs::read_to_string)
@@ -92,7 +93,11 @@ fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         let stack = texts.iter().map(String::as_str).collect::<Vec<_>>();
         let program = pel_core::module::Program::parse(&src, &stack)?;
-        let code = program.compile()?;
+        let code = if action == "compile-scalar" {
+            program.scalar()?
+        } else {
+            program.compile()?
+        };
         fs::write(out.join("body.bin"), pel_core::arm::bytes(&code)).map_err(|e| e.to_string())?;
         let listing = code.iter().map(|i| i.term()).collect::<Vec<_>>().join("\n");
         return fs::write(out.join("body.txt"), listing + "\n").map_err(|e| e.to_string());

@@ -3,7 +3,7 @@ use super::*;
 pub(super) struct Bindings {
     cursor: String,
     rest: Vec<String>,
-    unit: bool,
+    implicit: bool,
 }
 
 pub(super) struct Edge {
@@ -124,7 +124,7 @@ impl<'a> Builder<'a> {
             return Err("continue outside a traversal".into());
         };
         let current = self.term(Value::Index);
-        let next = if vars.unit {
+        let next = if vars.implicit {
             let one = self.term(Value::Num(1));
             self.term(Value::Plus(current, one))
         } else {
@@ -162,7 +162,7 @@ impl<'a> Builder<'a> {
             return Err("a traversal needs a single header before the first write".into());
         }
         let at = self.line;
-        let unit = first.is_some();
+        let implicit = first.is_some();
         let start = match first {
             Some(x) => x,
             None => {
@@ -189,7 +189,7 @@ impl<'a> Builder<'a> {
             state.version = Version::Loop;
         }
         for n in &s.mutables {
-            if !unit && n == name {
+            if !implicit && n == name {
                 continue;
             }
             let Binding::Mutable(id) = s.names[n] else {
@@ -212,19 +212,19 @@ impl<'a> Builder<'a> {
             names.push(n.clone());
             state.names.insert(n.clone(), Binding::Mutable(local));
         }
-        if unit {
+        if implicit {
             self.bind(&mut state, name, Binding::Scalar(index))?;
         } else {
             state.names.insert(name.into(), Binding::Mutable(index));
         }
         let mut done = state.clone();
-        if unit {
+        if implicit {
             done.names.remove(name);
         }
         state.loop_vars = Some(Rc::new(Bindings {
             cursor: name.into(),
             rest: names,
-            unit,
+            implicit,
         }));
         state.phase = Phase::Step;
         state
@@ -271,6 +271,11 @@ impl<'a> Builder<'a> {
             self.need(&s, Reason::Invariant, replace(&self.values, t, &initial))?;
         }
         s.phase = Phase::Step;
+        let unit_step = !self.edges.is_empty()
+            && self.edges.iter().all(|edge| {
+                matches!(self.values[edge.next[0].0], Value::Plus(i, step)
+                if i == index && self.values[step.0] == Value::Num(1))
+            });
         for mut edge in std::mem::take(&mut self.edges) {
             self.line = edge.line;
             edge.path.extend_from_slice(&candidates);
@@ -288,7 +293,7 @@ impl<'a> Builder<'a> {
             length: length_slot,
             initial,
             bounds: candidates,
-            unit,
+            unit_step,
         };
         Ok(Outcome::Traverse {
             header,

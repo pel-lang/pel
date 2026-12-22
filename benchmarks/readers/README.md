@@ -5,7 +5,12 @@ On Apple silicon, run from the repository root on an idle machine.
 ```sh
 sh core/build.sh
 python3 -IB benchmarks/readers/run.py build/readers
+python3 -IB benchmarks/readers/run.py build/readers-scalar --scalar
 ```
+
+The second run disables block transfers throughout the Pel call chain.
+Both runs check the same source contracts and final images for their
+respective schedules. The `scalar` field records the chosen mode.
 
 Choose a fresh output directory. Add `--quick` to run a smoke test. A full
 run uses three cold compiler launches per build type and twelve rounds in

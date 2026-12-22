@@ -12,7 +12,7 @@ impl Model {
         let range = c.range?;
         if c.why != Reason::Postcondition
             || c.phase == Phase::Entry
-            || !matches!(&self.effect,Outcome::Traverse {header,..} if header.unit)
+            || !matches!(&self.effect,Outcome::Traverse {header,..} if header.unit_step)
         {
             return None;
         }

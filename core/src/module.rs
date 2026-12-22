@@ -31,9 +31,20 @@ impl Program {
         Ok(Self { entry, imports })
     }
     pub fn compile(&self) -> Result<Vec<arm::Insn>, String> {
-        let mut code = arm::compile(&self.entry)?;
+        self.lower(arm::compile)
+    }
+
+    pub fn scalar(&self) -> Result<Vec<arm::Insn>, String> {
+        self.lower(arm::scalar)
+    }
+
+    fn lower(
+        &self,
+        emit: fn(&model::Model) -> Result<Vec<arm::Insn>, String>,
+    ) -> Result<Vec<arm::Insn>, String> {
+        let mut code = emit(&self.entry)?;
         for next in self.imports.iter().rev() {
-            code.extend(arm::compile(next)?);
+            code.extend(emit(next)?);
         }
         Ok(code)
     }
