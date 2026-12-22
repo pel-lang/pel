@@ -36,9 +36,16 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    pub abi: Abi,
+    pub keep: Abi,
+    pub slots: usize,
+}
+
 struct Proof<'a> {
     asm: &'a [Insn],
-    target: Option<(Abi, usize)>,
+    target: Option<Target>,
     signature: &'a Signature,
     text: String,
     phase: Phase,
@@ -56,8 +63,25 @@ fn pc(i: usize) -> String {
 }
 
 impl Proof<'_> {
+    fn extents(&mut self) {
+        if self.target.is_none() {
+            return;
+        }
+        for buf in &self.signature.buffers {
+            let (base, len) = (buf.region.0, buf.region.length());
+            self.line(format!(r#"have end{base} "r {base} + r {len} < WORD" {{ apply span_end "r {base}" "r {len}" "h"; assumption }}"#));
+        }
+    }
     fn line(&mut self, s: impl AsRef<str>) {
         writeln!(self.text, "  {}", s.as_ref()).unwrap();
+    }
+    fn callee(&self) -> String {
+        let Some(target) = self.target else {
+            return String::new();
+        };
+        let n = 4 * self.asm.len();
+        let saved = target.abi.preserved();
+        format!(" callee {saved} import_input import_law f R W (p + {n}) h (r 30) ==>")
     }
     fn aliases(&self) -> &'static str {
         if self.phase == Phase::Resume {
@@ -102,7 +126,7 @@ impl Proof<'_> {
         spans
     }
     fn invoke(&mut self, i: usize, off: u32, mut s: State, depth: usize) -> Result<(), String> {
-        if !matches!(self.target, Some((Abi::Leaf, _)))
+        if !self.target.is_some_and(|t| t.abi == Abi::Leaf)
             || self.phase != Phase::Entry
             || self.signature.has_writes()
             || i + 1 >= self.asm.len()
@@ -115,7 +139,7 @@ impl Proof<'_> {
         }
         let saved = s.get(17);
         let spans = self.span_rules();
-        let slots = self.target.unwrap().1;
+        let slots = self.target.unwrap().slots;
         let projected = call_law(s.regs.iter().take(slots).cloned());
         let target = pc(self.asm.len());
         let call = pc(i);
@@ -179,18 +203,30 @@ impl Proof<'_> {
             {
                 return Err("proof expansion exceeds the instruction budget".into());
             }
-            if let Some((target, slots)) = self.target.filter(|_| i == self.asm.len()) {
-                let saved = target.preserved();
+            if let Some(Target { abi, keep, slots }) = self.target.filter(|_| i == self.asm.len()) {
+                let saved = abi.preserved();
+                let keep = keep.preserved();
                 let projected = call_law(s.regs.iter().take(slots).cloned());
                 let spans = self.span_rules();
-                self.line(format!(r#"apply forward_call "import_input" "import_law" "r" "{saved}" "{projected}"
+                let aliases = self.aliases();
+                let preserved = if self.phase == Phase::Entry {
+                    ""
+                } else {
+                    " | { ifs; apply preserve >> { assumption | arith } } | { apply preserve >> { assumption | arith } }"
+                };
+                self.line(format!(r#"apply forward_call "import_input" "import_law" "r" "{saved}" "{keep}" "{projected}"
   {{ assumption }}
-  {{ simp [UPDATE_def] }}
-  {{ unfold [import_input_def]; conjs >> {{ assumption | arith | {{ simp [UPDATE_def] >> {{ assumption | arith{spans} | close }} }} }} }}
-  {{ intro; {{ arith | {{ ifs >> {{ arith | simp }} }} | simp }} }}
-  {{ unfold [import_law_def, rebind_def]; {{ {{ simp [UPDATE_def, cond_false] >> {{ intro; conjs >> {{ assumption | arith | simp }} }} }} | {{ intro; conjs >> assumption }} }} }}
-  {{ intro; unfold [expected_def]; repeat {{ ifs }}; assumption }}
-  {{ arith }}"#));
+  {{ simp [UPDATE_def{aliases}] }}
+  {{ unfold [import_input_def]; conjs >> {{ assumption | arith | {{ simp [UPDATE_def{aliases}] >> {{ assumption | arith{spans} | close }} }} }} }}
+  {{ intro; {{ arith | {{ ifs >> {{ arith | simp }} }} | simp{preserved} }} }}
+  {{ unfold [import_law_def, rebind_def]; {{ {{ simp [UPDATE_def, cond_false{aliases}] >> {{ intro; conjs >> {{ assumption | arith | simp }} }} }} | {{ intro; conjs >> assumption }} }} }}
+  {{ intro"#));
+                if self.phase == Phase::Entry {
+                    self.line("unfold [expected_def]");
+                } else {
+                    self.exit_path(&s.patterns);
+                }
+                self.line("repeat { ifs }; assumption }\n  { arith }\n  { arith }");
                 return Ok(());
             }
             let op = *self.asm.get(i).ok_or("path falls off the end")?;
@@ -405,7 +441,7 @@ pub fn evidence(code: &[Insn], signature: &Signature) -> Result<String, String> 
 pub(crate) fn generate(
     code: &[Insn],
     signature: &Signature,
-    target: Option<(Abi, usize)>,
+    target: Option<Target>,
 ) -> Result<String, String> {
     let n = 4 * code.len();
     let mut list = "Nil".to_string();
@@ -458,15 +494,10 @@ qed
     {
         p.traverse()?;
     } else {
-        let import = if let Some((target, _)) = target {
-            let saved = target.preserved();
-            format!("callee {saved} import_input import_law f R W (p + {n}) h (r 30) ==>")
-        } else {
-            String::new()
-        };
+        let import = p.callee();
         p.line(format!(
             r#"theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==> {import}
+  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>{import}
   returns f R W (Mach r z c p h nf vf) (expected r h)
 proof
   intro
@@ -475,17 +506,11 @@ proof
   have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
 "#
         ));
-        if target.is_some() {
-            for buf in &signature.buffers {
-                let base = buf.region.0;
-                let len = buf.region.length();
-                p.line(format!(r#"have end{base} "r {base} + r {len} < WORD" {{ apply span_end "r {base}" "r {len}" "h"; assumption }}"#));
-            }
-        }
+        p.extents();
         p.path(0, State::initial())?;
     }
-    if let Some((target, _)) = target {
-        let saved = target.preserved();
+    if let Some(target) = target {
+        let saved = target.abi.preserved();
         writeln!(
             p.text,
             r#"qed

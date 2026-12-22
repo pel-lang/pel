@@ -15,8 +15,13 @@ build to check the setup.
 
 Each session starts with a cold request, then makes 24 changes each to a
 function body, a postcondition, a search literal, a journal format, a record
-size limit and a caller two levels above a copy routine. The record edit
-changes both the early return condition and its public guarantee. The series also repeats requests,
+size limit, a caller two levels above a copy routine, a field delimiter and
+a delimiter under a fold result.
+The record edit changes both the early return condition and its public
+guarantee. The field edit changes the search and its contract while keeping
+the comparison routine fixed. The `result` edit changes a caller that
+returns the decimal value of its first field and keeps the parser fixed.
+The series also repeats requests,
 renames a bound variable, and tries to submit a scanner for the wrong format.
 
 A sample covers a full request through independent machine-code replay. A

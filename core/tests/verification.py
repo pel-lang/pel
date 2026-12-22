@@ -21,6 +21,7 @@ from verify import (
     Session,
     Worker,
     check_again,
+    declare,
     digest,
 )
 
@@ -40,6 +41,10 @@ def caller(name):
 
 def declaration(name):
     return (EXAMPLES / name / "interface.peli").read_bytes()
+
+
+def related(text):
+    return declare([example("parse_index/numeral"), example("read_be32/word")], text)
 
 
 def files(root):
@@ -492,7 +497,7 @@ class Verification(unittest.TestCase):
                 return data.len();
             }""")
 
-    def link(self, host, name, clients, calls=None, sources=None):
+    def link(self, host, name, clients, calls=None, sources=None, relations=()):
         sources = sources or {}
         chosen_by_symbol = {}
         calls = calls or {}
@@ -510,10 +515,12 @@ class Verification(unittest.TestCase):
             self.session.check(
                 sources[leaf] if leaf in sources else example(leaf),
                 output=out,
-                callers=[caller(c) for c in names],
+                callers=[declare(relations, caller(c)) for c in names],
                 **options,
             )
-            chosen_by_symbol[symbol] = [declaration(c) for c in names]
+            chosen_by_symbol[symbol] = [
+                declare(relations, declaration(c)) for c in names
+            ]
             obj = self.work / (symbol + ".o")
             obj.write_bytes(
                 subprocess.check_output(
@@ -645,6 +652,143 @@ class Verification(unittest.TestCase):
                 callers=[valid.replace(b"requires x<256", b"")],
             )
 
+    def test_first_match(self):
+        search = b"""fn locate(s: &[u8], x: usize) -> usize
+            ensures result == s.find(x)
+            { return s.find(x); }"""
+        explicit = search.replace(
+            b"return s.find(x);",
+            b"let mut i = 0; while i < s.len() { if s[i] == x { break; } i = i + 1; } return i;",
+        )
+        first = self.session.check(search)
+        self.assertEqual(self.session.check(explicit)["Image"], first["Image"])
+        for invalid in (
+            explicit.replace(b"== x", b"!= x"),
+            explicit.replace(b"i + 1", b"i + 2"),
+            explicit.replace(b"return i", b"return s.len()"),
+            search.replace(b"s.find(x);", b"s.find(0);"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(Rejected):
+                self.session.check(invalid)
+
+    def test_searches_in_a_window(self):
+        head = (
+            b"fn after(s: &[u8], at: usize, x: usize) -> usize "
+            b"requires at <= s.len() ensures "
+        )
+        exact = head + b"result == s[at..].find(x) "
+        loop = exact + (
+            b"{ for i in at..s.len() { if s[i] == x { return i - at; } } "
+            b"return s.len() - at; }"
+        )
+        search = exact + b"{ return s[at..].find(x); }"
+        patch = (
+            b"fn put(s: &mut [u8], at: usize, x: u8) -> usize requires at <= s.len() "
+            b"ensures result == old(s[at..].find(x)) { let i = s[at..].find(x); "
+            b"if i < s.len() - at { s[at + i] = 0; } return i; }"
+        )
+        for source in (
+            search,
+            loop,
+            patch,
+            head + b"result == at + s[at..].find(x) { return at + s[at..].find(x); }",
+            head + b"at + result < s.len() ==> s[at + result] == x, "
+            b"result <= s.len() { return s[at..].find(x); }",
+            b"fn body(s: &[u8]) -> usize requires 4 <= s.len() "
+            b"ensures result == s[4..].find(10) { return s[4..].find(10); }",
+        ):
+            with self.subTest(source=source):
+                self.session.check(source)
+        for source, cause in (
+            (search.replace(b"result == s[at..]", b"result == s"), "postcondition"),
+            (search.replace(b"requires at <= s.len() ", b""), "cannot prove range"),
+            (loop.replace(b"return i - at", b"return i"), "postcondition"),
+            (loop.replace(b"s[i] == x", b"s[i] == x && i > at"), "postcondition"),
+            (loop.replace(b"in at..", b"in 0.."), ""),
+            (patch.replace(b"old(s[at..].find(x))", b"s[at..].find(x)"), ""),
+            (search.replace(b"return s[at..]", b"return s[0..at]"), "runtime search"),
+        ):
+            self.assertNotIn(source, (search, loop, patch))
+            with (
+                self.subTest(source=source),
+                self.assertRaisesRegex(Rejected, cause),
+            ):
+                self.session.check(source)
+
+    def test_search_bounds_and_mutation(self):
+        for source in (
+            b"""fn suffix(s: &[u8], x: usize) -> usize
+            ensures result == s.len() - s.find(x)
+            { let i = s.find(x); return s.len() - i; }""",
+            b"""fn first(s: &[u8], x: usize) -> usize
+            ensures result == s.find(x)
+            { if s.len() == 0 { return 0; }
+              if x > 255 { return s.len(); }
+              return s.find(x); }""",
+            b"""fn earlier(s: &[u8], k: usize) -> usize
+            requires k < s.len() ensures result <= k
+            { return s.find(s[k]); }""",
+            b"""fn head(s: &[u8]) -> usize
+            requires s.len() > 0 ensures result == 0
+            { return s.find(s[0]); }""",
+        ):
+            with self.subTest(source=source):
+                self.session.check(source)
+        patch = example("replace_first")
+        for invalid in (
+            patch.replace(b"old(bytes.find(from))", b"bytes.find(from)"),
+            patch.replace(b"bytes[pos] = to;", b"bytes[pos] = from;"),
+            patch.replace(b"i != result ==> ", b""),
+            patch.replace(b"pos < bytes.len()", b"pos <= bytes.len()"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(Rejected):
+                self.session.check(invalid)
+
+    def test_calls_from_loop_exits(self):
+        def check(source):
+            return self.session.check(
+                example("common"),
+                interface=declaration("common"),
+                callers=[caller("equal"), source],
+            )
+
+        source = caller("field_is")
+        loop = example("field_is/loop")
+        declared = source.split(b"{")[0]
+        written = (
+            declared
+            + b"""{
+            let mut end = 0;
+            while end < text.len() {
+                if text[end] == delimiter { break; }
+                end = end + 1;
+            }
+            return equal(text[0..end], key);
+        }"""
+        )
+        short = check(source)
+        self.assertEqual(short["Image"], check(written)["Image"])
+        self.assertNotEqual(short["Image"], check(loop)["Image"])
+        optional = (
+            source.replace(b"delimiter: usize", b"delimiter: usize, whole: bool")
+            .replace(
+                b"ensures result",
+                b"ensures whole == true ==> result == (text == key), whole == false ==> result",
+            )
+            .replace(b"{", b"{ if whole { return equal(text, key); }")
+        )
+        check(optional)
+        check(source.split(b"ensures")[0] + b"{" + source.split(b"{")[1])
+        for wrong in (
+            loop.replace(b"text[0..i]", b"text"),
+            loop.replace(b"text[i] == delimiter", b"text[i] == 42"),
+            loop.replace(b"return equal(text, key);", b"return false;"),
+            source.replace(b"], key);", b"], text);"),
+            optional.replace(b"return equal(text, key)", b"return equal(text, text)"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(Rejected):
+                check(wrong)
+
     def test_linked_proof_fields(self):
         exe = self.link(
             CORE / "tests/fields.c",
@@ -653,13 +797,28 @@ class Verification(unittest.TestCase):
                 "next_line": {"interface": declaration("find_from")},
                 "field_end": {"interface": declaration("find_from")},
                 "token_is": {"interface": declaration("common")},
+                "field_is": {"interface": declaration("common")},
                 "parse_index": {"fold": example("parse_index/numeral")},
                 "read_be32": {"fold": example("read_be32/word")},
+                "field_index": {"interface": related(declaration("parse_index"))},
+                "read_size": {"interface": related(declaration("read_be32"))},
+                "operand": {"interface": related(declaration("parse_index"))},
+                "refers_back": {"interface": related(declaration("parse_index"))},
             },
+            sources={
+                "index_leaf": related(caller("parse_index")),
+                "size_leaf": related(caller("read_be32")),
+            },
+            relations=[example("parse_index/numeral"), example("read_be32/word")],
             calls={
+                "field_index": ("index_leaf", ["field_index"]),
+                "read_size": ("size_leaf", ["read_size"]),
+                "operand": ("index_leaf", ["operand"]),
+                "refers_back": ("index_leaf", ["operand", "refers_back"]),
                 "next_line": ("find_from", ["next_line"]),
                 "field_end": ("find_from", ["field_end"]),
                 "token_is": ("common", ["equal", "token_is"]),
+                "field_is": ("common", ["equal", "field_is"]),
             },
         )
         cases = [
@@ -668,6 +827,7 @@ class Verification(unittest.TestCase):
                 ("next_line", "candidate"),
                 ("field_end", "caller1"),
                 ("token_is", "assembly2"),
+                ("field_is", "caller2"),
             )
         ]
         exercise(self, exe, cases)
@@ -731,6 +891,269 @@ class Verification(unittest.TestCase):
             self.session.check(source, fold=relation.replace(b"* 10", b"* 11"))
         with self.assertRaisesRegex(Rejected, "choose one"):
             self.session.check(source, prefix=relation, fold=relation)
+
+    def test_fold_results(self):
+        index = related(caller("parse_index"))
+        images = set()
+        for name, leaf, outer, body in (
+            ("find", "parse_index", "field_index", caller("field_index")),
+            ("loop", "parse_index", "field_index", example("field_index/loop")),
+            ("size", "read_be32", "read_size", caller("read_size")),
+            ("operand", "parse_index", "operand", caller("operand")),
+        ):
+            with self.subTest(name=name):
+                source = related(caller(leaf))
+                chosen = related(declaration(leaf))
+                bundle = self.work / name
+                options = dict(interface=chosen, callers=[related(body)])
+                built = self.session.check(source, output=bundle, **options)
+                images.add(built["Image"])
+                received = self.session.receive(
+                    None,
+                    bundle,
+                    interface=chosen,
+                    callers=[related(declaration(outer))],
+                )
+                self.assertEqual(received["Image"], built["Image"])
+                again = self.session.check(source, **options)
+                self.assertEqual(again["Hits"], again["Files"])
+        self.assertEqual(len(images), 4)
+        bundle = self.work / "find"
+        chosen = related(declaration("parse_index"))
+        outer = related(declaration("field_index"))
+        for wrong in (
+            outer.replace(b"line[0..line.find(delimiter)]", b"line"),
+            outer.replace(b"* 10", b"* 9"),
+            outer.replace(b"numeral(line", b"word(line"),
+            outer.replace(b"invalid 9223372036854775808", b"invalid 0"),
+        ):
+            self.assertNotEqual(wrong, outer)
+            with self.subTest(outer=wrong), self.assertRaises(Rejected):
+                self.session.receive(None, bundle, interface=chosen, callers=[wrong])
+        for wrong in (
+            chosen.replace(b"<= 9223372036854775807", b"< 9223372036854775807"),
+            chosen.replace(b"numeral(s", b"word(s"),
+        ):
+            self.assertNotEqual(wrong, chosen)
+            with self.subTest(leaf=wrong), self.assertRaises(Rejected):
+                self.session.receive(None, bundle, interface=wrong, callers=[outer])
+        with self.assertRaises(Rejected):
+            self.session.receive(
+                index.replace(b"value * 10", b"10 * value"),
+                bundle,
+                interface=chosen,
+                callers=[outer],
+            )
+
+    def test_fold_calls(self):
+        digits = related(caller("parse_index"))
+        digit_law = related(declaration("parse_index"))
+        words = related(caller("read_be32"))
+        word_law = related(declaration("read_be32"))
+        whole = b"fn whole(d: &[u8]) -> usize ensures numeral(d, result) "
+        part = (
+            b"fn part(d: &[u8], lo: usize, hi: usize) -> usize "
+            b"requires lo <= hi, hi <= d.len() ensures word(d[lo..hi], result) "
+        )
+        size = caller("read_size")
+        field = caller("field_index")
+        returned = b"return read_be32(data[at..at + 4]);"
+        early = b"{ if d.len() == 0 { return 9223372036854775808; } return parse_index(d); }"
+        bound = b"{ let n = parse_index(d); return n; }"
+        binding = b"let n = read_be32(data[at..at + 4]); return n;"
+        token = (
+            b"fn token(d: &[u8], at: usize, x: usize) -> usize requires at <= d.len() "
+            b"ensures word(d[at..at + d[at..].find(x)], result) "
+            b"{ return read_be32(d[at..at + d[at..].find(x)]); }"
+        )
+        operand = caller("operand")
+        written = operand.split(b"{")[0] + (
+            b"{ for i in at..line.len() { if line[i] == b' ' "
+            b"{ return parse_index(line[at..i]); } } "
+            b"return parse_index(line[at..]); }"
+        )
+        for source, law, text in (
+            (words, word_law, token),
+            (digits, digit_law, written),
+            (digits, digit_law, whole + bound),
+            (digits, digit_law, whole + early),
+            (words, word_law, part + b"{ return read_be32(d[lo..hi]); }"),
+            (words, word_law, part + b"{ let n = read_be32(d[lo..hi]); return n; }"),
+            (words, word_law, size.replace(returned, binding)),
+        ):
+            with self.subTest(text=text):
+                self.session.check(source, interface=law, callers=[related(text)])
+        first = (
+            b"fn first(d: &[u8]) -> usize ensures numeral(d[0..d.find(b' ')], result) "
+            b"{ return field_index(d, b' '); }"
+        )
+        self.session.check(
+            digits, interface=digit_law, callers=[related(field), related(first)]
+        )
+        second = (
+            b"fn second(d: &[u8]) -> usize requires 3 <= d.len() "
+            b"ensures numeral(d[3..3 + d[3..].find(b' ')], result) "
+            b"{ return operand(d, 3); }"
+        )
+        self.session.check(
+            digits, interface=digit_law, callers=[related(operand), related(second)]
+        )
+        with self.assertRaisesRegex(Rejected, "caller 2, line 1: cannot prove range"):
+            self.session.check(
+                digits,
+                interface=digit_law,
+                callers=[related(operand), related(second.replace(b"3 <=", b"2 <="))],
+            )
+        changed = bound.replace(b"return n", b"if n == 7 { return 8; } return n")
+        entire = field.replace(
+            b"parse_index(line[0..line.find(delimiter)])", b"parse_index(line)"
+        )
+        for source, law, text in (
+            (digits, digit_law, whole + changed),
+            (digits, digit_law, whole + early.replace(b"== 0", b"== 1")),
+            (digits, digit_law, whole.replace(b"numeral", b"word") + bound),
+            (digits, digit_law, entire),
+            (digits, digit_law, written.replace(b"line[at..i]", b"line[0..i]")),
+            (words, word_law, size.replace(b"32(data[at..at + 4])", b"32(data[0..4])")),
+            (
+                words,
+                word_law,
+                size.replace(b"32(data[at..at + 4])", b"32(data[at..at])"),
+            ),
+        ):
+            with (
+                self.subTest(text=text),
+                self.assertRaisesRegex(Rejected, "cannot prove the declared result"),
+            ):
+                self.session.check(source, interface=law, callers=[related(text)])
+
+    def test_named_values(self):
+        digits = related(caller("parse_index"))
+        law = related(declaration("parse_index"))
+        operand = caller("operand")
+        back = caller("refers_back")
+        low = (
+            b"fn low(d: &[u8], k: usize) -> bool "
+            b"ensures let n = numeral(d), result == (n < k) "
+        )
+        bound = low + b"{ let v = parse_index(d); return v < k; }"
+        again = (
+            b"fn again(l: &[u8], at: usize, k: usize) -> bool requires at <= l.len() "
+            b"ensures let m = numeral(l[at..at + l[at..].find(b' ')]), "
+            b"result == (m < k) { return refers_back(l, at, k); }"
+        )
+        for texts in (
+            [bound],
+            [
+                low + b"{ let v = parse_index(d); if v < k { return true; } "
+                b"return false; }"
+            ],
+            [
+                b"fn slot(d: &[u8]) -> usize ensures let n = numeral(d), "
+                b"n < 1000 ==> result == n * 8 + 16, n >= 1000 ==> result == 0 "
+                b"{ let v = parse_index(d); if v >= 1000 { return 0; } "
+                b"return v * 8 + 16; }"
+            ],
+            [operand, back],
+            [operand, back, again],
+        ):
+            with self.subTest(texts=texts):
+                self.session.check(
+                    digits, interface=law, callers=[related(t) for t in texts]
+                )
+        twice = (
+            b"fn twice(l: &[u8], at: usize, k: usize) -> usize "
+            b"requires at <= l.len() ensures result <= 1 "
+            b"{ let b = refers_back(l, at, k); if b { return 1; } return 0; }"
+        )
+        for texts, cause in (
+            ([bound.replace(b"v < k", b"v <= k")], "caller 1.*postcondition"),
+            ([bound.replace(b"numeral", b"word")], "cannot prove the declared result"),
+            ([low + b"{ let v = parse_index(d); return true; }"], "postcondition"),
+            ([low + b"{ return true; }"], "must come from a call"),
+            (
+                [operand, back.replace(b"operand(line, at)", b"operand(line, 0)")],
+                "caller 2, cannot prove the declared result",
+            ),
+            (
+                [operand, back.replace(b"return n < step", b"return n <= step")],
+                "caller 2.*postcondition",
+            ),
+            ([operand, back, twice], "'refers_back' binds a call itself"),
+        ):
+            with self.subTest(texts=texts), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(
+                    digits, interface=law, callers=[related(t) for t in texts]
+                )
+
+    def test_register_convention_is_only_a_hint(self):
+        law = related(declaration("parse_index"))
+        names = ("operand", "refers_back")
+        bundle = self.work / "convention"
+        made = self.session.check(
+            related(caller("parse_index")),
+            interface=law,
+            callers=[related(caller(name)) for name in names],
+            output=bundle,
+        )
+        chosen = [related(declaration(name)) for name in names]
+
+        def receive():
+            return self.session.receive(None, bundle, interface=law, callers=chosen)
+
+        hint = bundle / "saved1"
+        self.assertEqual(hint.read_bytes(), b"16")
+        self.assertFalse((bundle / "saved2").exists())
+        self.assertEqual(receive()["Image"], made["Image"])
+        (bundle / "saved2").write_bytes(b"16")
+        self.assertEqual(receive()["Image"], made["Image"])
+        hint.write_bytes(b"17")
+        with self.assertRaisesRegex(Rejected, "invalid register convention"):
+            receive()
+        hint.write_bytes(b"18")
+        with self.assertRaises(Rejected):
+            receive()
+        hint.unlink()
+        with self.assertRaises(Rejected):
+            receive()
+
+    def test_fold_sources(self):
+        source = related(caller("parse_index"))
+        relation = example("parse_index/numeral")
+        plain = self.session.check(source)
+        policy = self.session.check(source, fold=relation)
+        self.assertEqual(plain["Image"], policy["Image"])
+        self.assertEqual(plain["Source"], policy["Source"])
+        local = self.session.check(relation + caller("parse_index"))
+        self.assertEqual(local["Source"], plain["Source"])
+        self.assertEqual(local["Hits"], local["Files"])
+        for wrong in (
+            source.replace(b"> 9223372036854775807", b"> 9223372036854775808"),
+            source.replace(b"value * 10 + (c", b"value * 9 + (c"),
+        ):
+            self.assertNotEqual(wrong, source)
+            with (
+                self.subTest(wrong=wrong),
+                self.assertRaisesRegex(Rejected, "cannot prove the fold transition"),
+            ):
+                self.session.check(wrong)
+        with self.assertRaisesRegex(Rejected, "does not establish the selected"):
+            self.session.check(
+                example("parse_index"), interface=related(declaration("parse_index"))
+            )
+        scan = b"fn scan(s: &[u8]) -> usize ensures word(s, result) { return 0; }"
+        for text, cause in (
+            (scan, "requires a loop"),
+            (scan.replace(b"word(s,", b"word(s[0..0],"), "cover the whole input"),
+            (scan.replace(b"word(s,", b"word(s.len(),"), "expected a byte slice"),
+            (scan.replace(b"&[u8]", b"&mut [u8]"), "read-only"),
+            (scan.replace(b"-> usize", b"-> u8"), "returns usize"),
+            (scan.replace(b"result)", b"result), numeral(s, result)"), "at most one"),
+            (scan.replace(b"word(", b"other("), "unknown fold 'other'"),
+            (relation + scan, "duplicate fold"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(related(text))
 
     def test_fold_inputs(self):
         rule = example("read_be32/word")
@@ -1665,7 +2088,8 @@ class Verification(unittest.TestCase):
         report = self.session.check(
             src, output=out, compact=True, interface=api, callers=impls
         )
-        self.assertEqual(len(list(out.iterdir())), 11)
+        self.assertEqual((out / "saved1").read_bytes(), b"16")
+        self.assertEqual(len(list(out.iterdir())), 12)
         opts = dict(interface=api, callers=decls)
         self.assertEqual(report["Files"], 18)
         self.assertEqual(len(report["Layers"]), 2)

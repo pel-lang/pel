@@ -170,10 +170,12 @@ impl<E> Graph<E> {
                     }
                 }
                 Value::Same(..)
+                | Value::Find(..)
                 | Value::Decide(_)
                 | Value::And(..)
                 | Value::Reply
                 | Value::Answer(_)
+                | Value::Decoded
                 | Value::Read(..)
                 | Value::Bound
                 | Value::Carried(..)

@@ -48,6 +48,13 @@ def choice(policy, prefix, interface, fold):
     return frozen(policy), relation, frozen(interface)
 
 
+def declare(relations, text):
+    if text is None or not relations:
+        return text
+    rules = [bytes(rule).replace(b"\n", b" ").strip() for rule in relations]
+    return b" ".join([*rules, bytes(text)])
+
+
 def measure(start):
     return round((time.perf_counter() - start) * 1000, 3)
 
@@ -236,7 +243,15 @@ def basis(prover, theories, model=MODEL):
         folder = HERE / "proof" if name == "bridge" else theories
         parts = BASE if name == "base" else (name,)
         if name == "bridge":
-            parts = ("execution", *parts, "modules", "blocks", "reads", "writes")
+            parts = (
+                "execution",
+                *parts,
+                "modules",
+                "blocks",
+                "reads",
+                "writes",
+                "search",
+            )
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
         if name == "machine":
             inputs.append((HERE / "proof/target.thy").read_bytes())
@@ -246,6 +261,10 @@ def basis(prover, theories, model=MODEL):
 
 
 def explain(message, origins):
+    if "source_transition:" in message:
+        return "cannot prove the fold transition\n" + message
+    if re.search(r"\b(?:layer\d+_)?(?:direct|source_combined):", message):
+        return "cannot prove the declared result\n" + message
     match = re.search(
         r"\b(?:layer\d+_)?(?:checked|established|interval|extract)_(\d+):", message
     )
@@ -288,6 +307,7 @@ def check_again(checker, proofs, image, sha):
 
 
 OUTPUT = object()
+LEAF, CALLER = "16", "18"
 
 
 class Compiler:
@@ -638,7 +658,15 @@ class Session(contextlib.ExitStack):
                 chosen, _ = self.policies.build("policy", self.base, [policy])
                 proofs.extend([chosen, supplied("client")])
             for i, decl in enumerate(callers, 1):
-                selected = self.layer(folder, i, decl, None)
+                saved = CALLER
+                hint = bundle / f"saved{i}"
+                if i < len(callers) and hint.exists():
+                    saved = artifact(hint, 3).decode("ascii", "replace")
+                    if saved not in (LEAF, CALLER):
+                        raise Rejected(f"invalid register convention for caller {i}")
+                (selected,) = self.compiler.render(
+                    ("policy.thy",), "caller", str(i), decl, OUTPUT, saved
+                )
                 node, _ = self.policies.build(f"policy{i}", self.base, [selected])
                 proofs.extend([node, supplied(f"caller{i}"), supplied(f"assembly{i}")])
             return self.accept(
@@ -653,13 +681,8 @@ class Session(contextlib.ExitStack):
                 **({"CallerInputs": [digest(c) for c in callers]} if callers else {}),
             )
 
-    def layer(self, folder, level, source, dependency):
+    def layer(self, folder, level, source, dependency, saved, place):
         (folder / f"caller{level}.pel").write_bytes(source)
-        if dependency is None:
-            (policy,) = self.compiler.render(
-                ("policy.thy",), "caller", str(level), source, OUTPUT
-            )
-            return policy
         outputs = (
             "policy.thy",
             "interface.peli",
@@ -667,14 +690,26 @@ class Session(contextlib.ExitStack):
             "assembly.thy",
             "front.bin",
             "origins.tsv",
+            "saved",
         )
         results = self.compiler.render(
-            outputs, "caller", str(level), source, OUTPUT, dependency.read_bytes()
+            outputs,
+            "caller",
+            str(level),
+            source,
+            OUTPUT,
+            dependency.read_bytes(),
+            saved,
+            place,
         )
-        for name, data in zip(outputs, results, strict=True):
+        *files, kept = results
+        kept = kept.decode("ascii")
+        if kept != CALLER:
+            (folder / f"saved{level}").write_text(kept)
+        for name, data in zip(outputs, files, strict=False):
             path = Path(name)
             (folder / f"{path.stem}{level}{path.suffix}").write_bytes(data)
-        return results[0]
+        return files[0], kept
 
     def link(self, folder, proofs, callers):
         hits = 0
@@ -685,8 +720,10 @@ class Session(contextlib.ExitStack):
         if listing.exists():
             listing.rename(folder / "leaf.txt")
         previous = folder / "interface.peli"
+        saved = LEAF
         for level, src in enumerate(callers, 1):
-            selected = self.layer(folder, level, src, previous)
+            place = "outer" if level == len(callers) else "inner"
+            selected, saved = self.layer(folder, level, src, previous, saved, place)
             policy, hit = self.policies.build(f"policy{level}", self.base, [selected])
             hits += hit
             proofs.append(policy)
@@ -779,6 +816,10 @@ class Session(contextlib.ExitStack):
                         "client", proofs, [proof_text], "applies"
                     )
                 except Rejected as e:
+                    if interface is not None and "instance:" in str(e):
+                        raise Rejected(
+                            f"the source does not establish the selected contract\n{e}"
+                        ) from e
                     if relation is not None and relation[0] == "fold":
                         if "transition:" in str(e):
                             raise Rejected(
@@ -835,7 +876,7 @@ def publish(output, folder, proofs, receipt, request, compact):
 
 def write_bundle(output, folder, proofs, receipt, request, compact):
     for source in folder.iterdir():
-        if source.name == "body.bin" or not compact:
+        if source.name == "body.bin" or source.stem.startswith("saved") or not compact:
             shutil.copyfile(source, output / source.name)
     entries = [*request["Model"], *(request[k] for k in ROLES if k in request)]
     for x in request.get("Layers", ()):
@@ -877,6 +918,13 @@ def main():
         default=[],
         help="append one caller, using source to build or a declaration to receive",
     )
+    parser.add_argument(
+        "--relation",
+        type=Path,
+        action="append",
+        default=[],
+        help="make a fold available to every source and declaration",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", action="store_true")
     parser.add_argument("--compact", action="store_true")
@@ -895,8 +943,14 @@ def main():
         parser.error("--linked requires --receive")
     if args.receive and (args.proof or args.out or args.compact):
         parser.error("--receive cannot export or take a proof script")
-    source = args.source.read_bytes() if args.source else None
-    interface = args.interface.read_bytes() if args.interface else None
+    relations = [path.read_bytes() for path in args.relation]
+
+    def text(path):
+        return declare(relations, path.read_bytes()) if path else None
+
+    source = text(args.source)
+    interface = text(args.interface)
+    callers = [text(path) for path in args.caller]
     image = args.image.read_bytes() if args.image else None
     policy = args.policy.read_bytes() if args.policy else None
     prefix = args.prefix.read_bytes() if args.prefix else None
@@ -916,7 +970,7 @@ def main():
                 prefix=prefix,
                 fold=fold,
                 interface=interface,
-                callers=[p.read_bytes() for p in args.caller],
+                callers=callers,
             )
         else:
             proof = args.proof.read_bytes() if args.proof else None
@@ -930,7 +984,7 @@ def main():
                 prefix=prefix,
                 fold=fold,
                 interface=interface,
-                callers=[p.read_bytes() for p in args.caller],
+                callers=callers,
             )
         print(json.dumps(receipt, indent=2))
 

@@ -177,6 +177,23 @@ pub unsafe extern "C" fn rust_read_be32(p: *const u8, n: usize, _: usize, _: usi
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rust_field_index(p: *const u8, n: usize, sep: usize, _: usize) -> usize {
+    let text = slice::from_raw_parts(p, n);
+    let first = text.split(|&b| b as usize == sep).next().unwrap();
+    rust_parse_index(first.as_ptr(), first.len(), 0, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_operand(p: *const u8, n: usize, at: usize, _: usize) -> usize {
+    rust_field_index(p.add(at), n - at, b' ' as usize, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_read_size(p: *const u8, _: usize, at: usize, _: usize) -> usize {
+    p.add(at).cast::<u32>().read_unaligned().swap_bytes() as usize
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rust_common(p: *const u8, n: usize, q: *const u8, m: usize) -> usize {
     let a = slice::from_raw_parts(p, n);
     let b = slice::from_raw_parts(q, m);
@@ -225,4 +242,17 @@ pub unsafe extern "C" fn rust_try_encode(
     core::ptr::copy_nonoverlapping(src, dst.add(4), n);
     dst.cast::<u32>().write_unaligned((n as u32).to_le());
     n + 4
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_field_is(
+    p: *const u8,
+    n: usize,
+    q: *const u8,
+    m: usize,
+    sep: usize,
+) -> u8 {
+    let text = slice::from_raw_parts(p, n);
+    let first = text.split(|&b| b as usize == sep).next().unwrap();
+    u8::from(first == slice::from_raw_parts(q, m))
 }

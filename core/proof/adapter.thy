@@ -3,7 +3,7 @@ theorem relax_registers: !input law image.
 proof
   intro; unfold_at h1 [complete_def, certified_def]
   have lift "!r h t. promises 16 law r h t ==> promises 18 law r h t"
-  { intro; apply forward_result "law" "r" "r" "16" >> { assumption | arith | { intro; simp } | { intro; assumption } } }
+  { intro; apply forward_result "law" "r" "r" "16" "18" >> { assumption | arith | { intro; simp } | { intro; assumption } } }
   unfold [complete_def]; split { assumption }
   unfold [certified_def]; split
   { unfold_at h2 [conforms_def]

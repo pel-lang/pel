@@ -158,10 +158,12 @@ impl Selection {
             Value::Index | Value::Reply => Ok(8),
             Value::Carried(k, _) => Ok(9 + k),
             Value::Same(..)
+            | Value::Find(..)
             | Value::Decide(_)
             | Value::And(..)
             | Value::Bound
-            | Value::Answer(_) => Err("specification values have no machine representation".into()),
+            | Value::Answer(_)
+            | Value::Decoded => Err("specification values have no machine representation".into()),
             Value::Argument(i) => Ok(i),
             Value::Read(mut v, region, i, size) => {
                 if let Some(&value) = self.values.get(&Key::Captured(x)) {
@@ -276,11 +278,20 @@ impl Selection {
         Ok(())
     }
 
-    fn lower(mut self, m: &Model, e: &Outcome, out: &mut Vec<Insn<usize>>) -> Result<(), String> {
+    fn lower(
+        mut self,
+        m: &Model,
+        e: &Outcome,
+        out: &mut Vec<Insn<usize>>,
+        exits: &mut Exits,
+    ) -> Result<(), String> {
         let ordered = self.order(m, e, out)?;
         match e {
             Outcome::Next(..) => return Err("continue outside loop lowering".into()),
-            Outcome::Enter => out.push(Insn::Jump(0)),
+            Outcome::Enter => {
+                exits.entry.push(out.len());
+                out.push(Insn::Jump(0));
+            }
             Outcome::Traverse {
                 header,
                 step,
@@ -302,10 +313,11 @@ impl Selection {
                         _ => return Err("expected a scalar or constant initializer".into()),
                     });
                 }
-                self.traverse(m, header.length, step, finish, out)?;
+                self.traverse(m, header.length, step, finish, out, exits)?;
             }
             Outcome::Tail(args) => {
                 self.arguments(m, args, out)?;
+                exits.callee.push(out.len());
                 out.push(Insn::Jump(0));
             }
             Outcome::Resume(args, next) => {
@@ -313,7 +325,7 @@ impl Selection {
                 self.arguments(m, args, out)?;
                 out.push(Insn::Call(start as u32));
                 self.values.clear();
-                self.lower(m, next, out)?;
+                self.lower(m, next, out, exits)?;
             }
             Outcome::Return(x, v) => {
                 let writes = if ordered {
@@ -337,9 +349,9 @@ impl Selection {
                 if pattern::guard(m, *t) {
                     let mut success = self.clone();
                     let (rejected, _) = success.match_tests(m, t.0, out)?;
-                    success.lower(m, left, out)?;
+                    success.lower(m, left, out, exits)?;
                     pattern::join(out, rejected);
-                    return self.lower(m, right, out);
+                    return self.lower(m, right, out, exits);
                 }
                 let (first, second, guard) = if t.1 == Cmp::Ne {
                     (right, left, *t)
@@ -347,13 +359,13 @@ impl Selection {
                     (left, right, t.invert())
                 };
                 let (site, skip) = self.conditional(m, guard, out)?;
-                self.clone().lower(m, first, out)?;
+                self.clone().lower(m, first, out, exits)?;
                 let distance = (out.len() - site) * 4;
                 if distance >= 1 << 20 {
                     return Err("branch displacement exceeds range".into());
                 }
                 out[site] = skip(distance as u32);
-                self.lower(m, second, out)?;
+                self.lower(m, second, out, exits)?;
             }
         }
         Ok(())
@@ -368,26 +380,42 @@ pub fn scalar(m: &Model) -> Result<Vec<Insn>, String> {
     select(m, false)
 }
 
+#[derive(Default)]
+struct Exits {
+    entry: Vec<usize>,
+    callee: Vec<usize>,
+    advance: Vec<usize>,
+}
+
+fn bind(out: &mut Vec<Insn<usize>>, sites: &mut Vec<usize>, following: bool) {
+    if !following && out.len() > 1 && sites.last() == Some(&(out.len() - 1)) {
+        out.pop();
+        sites.pop();
+    }
+    let end = out.len() + usize::from(following);
+    for site in sites.drain(..) {
+        out[site] = Insn::Jump(((end - site) * 4) as u32);
+    }
+}
+
 fn select(m: &Model, pack: bool) -> Result<Vec<Insn>, String> {
     let effect = facts::simplify(m);
     let Outcome::Traverse { entry, .. } = &effect else {
-        return emit(m, &effect, pack);
+        return emit(m, &effect, pack, 0);
     };
-    let mut code = if matches!(&**entry, Outcome::Enter) {
-        Vec::new()
-    } else {
-        let prefix = emit(m, entry, pack)?;
-        if !entry.enters() {
-            return Ok(prefix);
-        }
-        prefix
-    };
-    let mut tail = emit(m, &effect, pack)?;
+    if !entry.enters() {
+        return emit(m, entry, pack, 0);
+    }
+    let mut tail = emit(m, &effect, pack, 0)?;
     if pack {
         if let Some(transfer) = Transfer::select(m) {
             transfer.lower(&mut tail);
         }
     }
+    if matches!(&**entry, Outcome::Enter) {
+        return Ok(tail);
+    }
+    let mut code = emit(m, entry, pack, tail.len())?;
     code.extend(tail);
     if code.len() > 1024 {
         return Err("too many machine instructions".into());
@@ -395,32 +423,25 @@ fn select(m: &Model, pack: bool) -> Result<Vec<Insn>, String> {
     Ok(code)
 }
 
-fn emit(m: &Model, effect: &Outcome, pack: bool) -> Result<Vec<Insn>, String> {
+fn emit(m: &Model, effect: &Outcome, pack: bool, following: usize) -> Result<Vec<Insn>, String> {
+    let mut exits = Exits::default();
     let mut out = Vec::new();
     let regs = Selection {
         values: BTreeMap::new(),
         written: None,
         pack,
     };
-    regs.lower(m, effect, &mut out)?;
-    let tail = out.contains(&Insn::Jump(0));
-    if tail {
-        if matches!(out.last(), Some(Insn::Jump(0))) && out.len() > 1 {
-            out.pop();
-        }
-        let end = out.len();
-        for (i, op) in out.iter_mut().enumerate() {
-            if matches!(op, Insn::Jump(0)) {
-                *op = Insn::Jump(((end - i) * 4) as u32);
-            }
-        }
-    }
+    regs.lower(m, effect, &mut out, &mut exits)?;
+    let tail = !exits.entry.is_empty() || !exits.callee.is_empty();
+    bind(&mut out, &mut exits.entry, false);
+    bind(&mut out, &mut exits.callee, following != 0);
     if out.len() > 1024 {
         return Err("too many machine instructions".into());
     }
     allocate::assign(
         out,
         tail,
+        following,
         if let Outcome::Traverse { header, .. } = effect {
             header.initial.len()
         } else {

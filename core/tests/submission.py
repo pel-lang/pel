@@ -16,7 +16,7 @@ from fields import exercise
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offer import pack
-from verify import OUTPUT, Session
+from verify import OUTPUT, Session, declare
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -679,8 +679,44 @@ class Submission(unittest.TestCase):
             "next_line": ("find_from", ["next_line"]),
             "field_end": ("find_from", ["field_end"]),
             "token_is": ("common", ["equal", "token_is"]),
+            "field_is": ("common", ["equal", "field_is"]),
         }
+        fields = {
+            "field_index": ("parse_index", "main"),
+            "read_size": ("read_be32", "main"),
+            "field_loop": ("parse_index", "loop"),
+            "operand": ("parse_index", "main"),
+            "refers_back": ("parse_index", "main"),
+        }
+        between = {"refers_back": ["operand/main.pel"]}
         with Session(BIN, ROOT / "prover/theories") as session:
+            for name, (leaf, body) in fields.items():
+                outer = "field_index" if name == "field_loop" else name
+                rule = examples / leaf / (folds[leaf] + ".pel")
+                if name == outer:
+                    claims[name] = claim(
+                        examples / name / "interface.peli",
+                        self.work / (name + "-claim"),
+                        "--caller",
+                        "--relation",
+                        rule,
+                    )
+                texts = [
+                    declare([rule.read_bytes()], (examples / path).read_bytes())
+                    for path in (
+                        f"{leaf}/main.pel",
+                        f"{leaf}/interface.peli",
+                        *between.get(name, ()),
+                        f"{outer}/{body}.pel",
+                    )
+                ]
+                export = self.work / (name + "-export")
+                session.check(
+                    texts[0], interface=texts[1], callers=texts[2:], output=export
+                )
+                packages[name] = self.work / (name + "-pack")
+                packages[name].mkdir()
+                pack(export, packages[name])
             for name in [*folds, *calls]:
                 if name in folds:
                     leaf = name
@@ -707,6 +743,20 @@ class Submission(unittest.TestCase):
                 packages[name].mkdir()
                 pack(folder, packages[name])
 
+            alternate = self.work / "field-loop"
+            session.check(
+                (examples / "common.pel").read_bytes(),
+                interface=(examples / "common/interface.peli").read_bytes(),
+                callers=[
+                    (examples / "equal/main.pel").read_bytes(),
+                    (examples / "field_is/loop.pel").read_bytes(),
+                ],
+                output=alternate,
+            )
+            loop = self.work / "loop-pack"
+            loop.mkdir()
+            pack(alternate, loop)
+
         selections = [
             ("number", 2, "parse_index", "read_be32"),
             ("boundary", 4, "field_end", "next_line"),
@@ -731,8 +781,35 @@ class Submission(unittest.TestCase):
                 packages[other],
             )
         package = packages["inspect"]
+        field = claims["field_is"]
+        field_pin = json.loads(self.run_bare(*self.go, "--identify", field).stdout)[
+            "Claim"
+        ]
+        self.verify(field, field_pin, loop)
+        self.assertNotEqual(
+            sha(loop / "body.bin"), sha(packages["field_is"] / "body.bin")
+        )
+        numbers = []
+        for name in ("field_index", "read_size", "operand", "refers_back"):
+            shown = self.run_bare(*self.go, "--identify", claims[name]).stdout
+            numbers.append(
+                (name, claims[name], json.loads(shown)["Claim"], packages[name])
+            )
+        (_, index, index_pin, first), (_, size, size_pin, other), *_ = numbers
+        self.verify(index, index_pin, packages["field_loop"])
+        self.assertNotEqual(
+            sha(first / "body.bin"), sha(packages["field_loop"] / "body.bin")
+        )
+        self.verify(index, index_pin, other, failure="")
+        self.verify(size, size_pin, first, failure="")
         program = self.native(
-            "reader", ["fields.c", "dispatch.c"], [("inspect", selected, pin, package)]
+            "reader",
+            ["fields.c", "dispatch.c"],
+            [
+                ("inspect", selected, pin, package),
+                ("field_is", field, field_pin, packages["field_is"]),
+                *numbers,
+            ],
         )
         parts = sorted(package.glob("*.holproof"))
         exercise(self, program, [parts[0], parts[len(parts) // 2], parts[-1]])

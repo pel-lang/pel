@@ -95,6 +95,7 @@ pub(super) fn parallel_moves(out: &mut Vec<Insn<usize>>, mut moves: Vec<(usize, 
 pub(super) fn assign(
     code: Vec<Insn<usize>>,
     tail: bool,
+    following: usize,
     loop_slots: usize,
 ) -> Result<Vec<Insn>, String> {
     use Insn::*;
@@ -105,10 +106,11 @@ pub(super) fn assign(
         return Err("block schedules require assigned registers".into());
     }
     let mut forbidden = vec![0u16; 16 + code.len()];
-    let mut live = vec![BTreeSet::new(); code.len() + 1];
+    let mut live = vec![BTreeSet::new(); code.len() + 2];
     let mut saves = vec![None; code.len()];
     if tail {
         live[code.len()].extend(0..8);
+        live[code.len() + 1].extend(0..8);
     }
     for i in (0..code.len()).rev() {
         let op = code[i];
@@ -201,7 +203,8 @@ pub(super) fn assign(
         }
     }
     labels.push(out.len());
-    let end = out.len();
+    let end = out.len() + following;
+    labels.push(end);
     Ok(out
         .into_iter()
         .enumerate()

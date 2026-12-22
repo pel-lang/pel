@@ -65,7 +65,7 @@ fn consumer(
     import: &model::Declaration,
 ) -> Result<model::Model, String> {
     let model = model::using(function, Some(import))?;
-    if !has_call(&model.effect) {
+    if !model.effect.calls() {
         return Err("expected a call to the declared function".into());
     }
     Ok(model)
@@ -78,6 +78,7 @@ pub struct Layer {
     pub proof: String,
     pub assembly: String,
     pub origins: String,
+    pub saved: u8,
 }
 
 fn symbol(name: &str, level: usize) -> String {
@@ -92,20 +93,60 @@ fn symbol(name: &str, level: usize) -> String {
     }
 }
 
+pub(crate) fn declared(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        match fields.next() {
+            Some("define" | "theorem" | "compute" | "inductive") => {
+                fields.next().map(|name| name.trim_end_matches(':'))
+            }
+            _ => None,
+        }
+    })
+}
+
+fn stem(token: &str) -> &str {
+    let rule = token.trim_end_matches(|c: char| c.is_ascii_digit());
+    if let Some(base) = rule.strip_suffix("_rule").filter(|_| rule != token) {
+        return base;
+    }
+    ["_def", "_induct"]
+        .iter()
+        .find_map(|end| token.strip_suffix(end))
+        .unwrap_or(token)
+}
+
+pub(crate) fn rename(bindings: &HashMap<&str, String>, input: &str) -> String {
+    let mut output = String::new();
+    let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+    let mut rest = input;
+    while let Some(first) = rest.find(|c| !separator(c)) {
+        output.push_str(&rest[..first]);
+        rest = &rest[first..];
+        let last = rest.find(separator).unwrap_or(rest.len());
+        let token = &rest[..last];
+        let base = stem(token);
+        if let Some(id) = bindings.get(token) {
+            output.push_str(id);
+        } else if let Some(id) = bindings.get(base) {
+            output.push_str(id);
+            output.push_str(&token[base.len()..]);
+        } else {
+            output.push_str(token);
+        }
+        rest = &rest[last..];
+    }
+    output.push_str(rest);
+    output
+}
+
 fn scope(level: usize, definition: &str, proof: &str) -> Result<(String, String), String> {
     if !(1..=8).contains(&level) {
         return Err("expected one to eight callers".into());
     }
     let mut bindings = HashMap::new();
-    for line in definition.lines().chain(proof.lines()) {
-        let mut fields = line.split_whitespace();
-        if let Some("define" | "theorem" | "compute") = fields.next() {
-            let name = fields
-                .next()
-                .ok_or("missing proof identifier")?
-                .trim_end_matches(':');
-            bindings.insert(name, symbol(name, level));
-        }
+    for name in declared(definition).chain(declared(proof)) {
+        bindings.insert(name, symbol(name, level));
     }
     for (local, previous) in [
         ("import_input", "asked"),
@@ -114,32 +155,12 @@ fn scope(level: usize, definition: &str, proof: &str) -> Result<(String, String)
     ] {
         bindings.insert(local, symbol(previous, level - 1));
     }
-    let map = |input: &str| {
-        let mut output = String::new();
-        let separator = |c: char| !c.is_ascii_alphanumeric() && c != '_';
-        let mut rest = input;
-        while let Some(first) = rest.find(|c| !separator(c)) {
-            output.push_str(&rest[..first]);
-            rest = &rest[first..];
-            let last = rest.find(separator).unwrap_or(rest.len());
-            let token = &rest[..last];
-            let base = token.strip_suffix("_def").unwrap_or(token);
-            if let Some(id) = bindings.get(base) {
-                output.push_str(id);
-                output.push_str(&token[base.len()..]);
-            } else {
-                output.push_str(token);
-            }
-            rest = &rest[last..];
-        }
-        output.push_str(rest);
-        output
-    };
-    Ok((map(definition), map(proof)))
+    Ok((rename(&bindings, definition), rename(&bindings, proof)))
 }
 
-pub fn contract(level: usize, source: &str) -> Result<String, String> {
-    let (policy, _) = crate::declaration(source)?.declare_interface(false, Abi::Caller)?;
+pub fn contract(level: usize, source: &str, saved: &str) -> Result<String, String> {
+    let abi = Abi::from(saved)?;
+    let (policy, _) = crate::declaration(source)?.declare_interface(false, abi, false)?;
     Ok(scope(level, &policy, "")?.0)
 }
 
@@ -166,21 +187,40 @@ qed
     )
 }
 
-pub fn caller(level: usize, src: &str, dependency: &str) -> Result<Layer, String> {
+pub fn caller(
+    level: usize,
+    src: &str,
+    dependency: &str,
+    saved: &str,
+    outer: bool,
+) -> Result<Layer, String> {
+    let target = Abi::from(saved)?;
     let import = crate::declaration(dependency)?;
     let function = parse::parse(src)?;
     let model = consumer(&function, &import)?;
-    let (policy, instance) = model::declare(&function)?.declare_interface(true, Abi::Caller)?;
-    let reference = model.for_abi(Abi::Caller, Some(&import))?;
+    if target == Abi::Caller && model.effect.resumes() {
+        return Err(format!(
+            "'{}' binds a call itself, so a call to it cannot be bound with let",
+            import.name
+        ));
+    }
+    let abi = if outer || target == Abi::Caller || model.effect.resumes() {
+        Abi::Caller
+    } else {
+        Abi::Leaf
+    };
+    let (policy, instance) = model::declare(&function)?.declare_interface(true, abi, false)?;
+    let reference = model.for_abi(abi, Some(&import))?;
     let code = arm::compile(&model)?;
     let image = arm::bytes(&code);
     let instructions = evidence::generate(
         &arm::inspect(&image)?,
         &model.signature,
-        Some((
-            if level == 1 { Abi::Leaf } else { Abi::Caller },
-            import.signature.slots(),
-        )),
+        Some(evidence::Target {
+            abi: target,
+            keep: abi,
+            slots: import.signature.slots(),
+        }),
     )?;
     let proof = [
         reference.reference,
@@ -208,13 +248,6 @@ qed
         proof,
         assembly: assembly(level),
         origins: reference.origins,
+        saved: abi.preserved(),
     })
-}
-
-fn has_call(effect: &model::Outcome) -> bool {
-    match effect {
-        model::Outcome::Tail(_) | model::Outcome::Resume(..) => true,
-        model::Outcome::Case(_, a, b) => has_call(a) || has_call(b),
-        _ => false,
-    }
 }

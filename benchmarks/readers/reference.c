@@ -138,6 +138,23 @@ size_t c_read_be32(const uint8_t *p, size_t n, size_t a, size_t b) {
     return value;
 }
 
+size_t c_field_index(const uint8_t *p, size_t n, size_t sep, size_t b) {
+    const uint8_t *stop = sep <= UINT8_MAX ? memchr(p, (int)sep, n) : NULL;
+    return c_parse_index(p, stop ? (size_t)(stop - p) : n, 0, b);
+}
+
+size_t c_operand(const uint8_t *p, size_t n, size_t at, size_t b) {
+    return c_field_index(p + at, n - at, ' ', b);
+}
+
+size_t c_read_size(const uint8_t *p, size_t n, size_t at, size_t b) {
+    (void)n;
+    (void)b;
+    uint32_t value;
+    memcpy(&value, p + at, sizeof value);
+    return __builtin_bswap32(value);
+}
+
 size_t c_common(uint8_t *p, size_t n, const uint8_t *q, size_t m) {
     size_t i = 0;
     while (i < n && i < m && p[i] == q[i])
@@ -168,4 +185,10 @@ size_t c_try_encode(uint8_t *dst, size_t cap, const uint8_t *src, size_t n) {
     uint32_t size = (uint32_t)n;
     memcpy(dst, &size, sizeof size);
     return n + 4;
+}
+
+uint8_t c_field_is(const uint8_t *p, size_t n, const uint8_t *q, size_t m, size_t sep) {
+    const uint8_t *stop = sep <= UINT8_MAX ? memchr(p, (int)sep, n) : NULL;
+    size_t len = stop ? (size_t)(stop - p) : n;
+    return len == m && memcmp(p, q, m) == 0;
 }

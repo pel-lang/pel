@@ -1,0 +1,20 @@
+fn parse_index(s: &[u8]) -> usize
+    ensures numeral(s, result)
+{
+    let mut value = 0;
+    for i in 0..s.len() {
+        let c = s[i];
+        if c < b'0' || c > b'9' || value > 922337203685477580 {
+            return 9223372036854775808;
+        }
+        let next = value * 10 + (c - b'0');
+        if next > 9223372036854775807 {
+            return 9223372036854775808;
+        }
+        value = next;
+    }
+    if s.len() == 0 {
+        return 9223372036854775808;
+    }
+    return value;
+}

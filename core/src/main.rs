@@ -11,23 +11,32 @@ fn run() -> Result<(), String> {
                 fs::write(out.join(name), data).map_err(|e| e.to_string())
             };
             match rest {
-                [] => {
+                [saved] => {
                     return save(
                         "policy.thy",
-                        pel_core::module::contract(level, &source)?.as_bytes(),
+                        pel_core::module::contract(level, &source, saved)?.as_bytes(),
                     )
                 }
-                [dependency] => {
+                [dependency, saved, place] => {
                     let dependency = fs::read_to_string(dependency).map_err(|e| e.to_string())?;
-                    let layer = pel_core::module::caller(level, &source, &dependency)?;
+                    let layer = pel_core::module::caller(
+                        level,
+                        &source,
+                        &dependency,
+                        saved,
+                        place == "outer",
+                    )?;
                     save("interface.peli", layer.interface.as_bytes())?;
+                    save("saved", layer.saved.to_string().as_bytes())?;
                     save("origins.tsv", layer.origins.as_bytes())?;
                     save("front.bin", &layer.image)?;
                     save("policy.thy", layer.policy.as_bytes())?;
                     save("caller.thy", layer.proof.as_bytes())?;
                     return save("assembly.thy", layer.assembly.as_bytes());
                 }
-                _ => return Err("expected at most one import".into()),
+                _ => {
+                    return Err("expected an import, its preserved registers and a position".into())
+                }
             }
         }
     }

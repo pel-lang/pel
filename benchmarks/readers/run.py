@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
-from verify import Session
+from verify import Session, declare
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -25,6 +25,11 @@ FOLDS = {
     "parse_index": CORE / "examples/parse_index/numeral.pel",
     "read_be32": CORE / "examples/read_be32/word.pel",
 }
+RESULTS = {
+    "field_index": "parse_index",
+    "read_size": "read_be32",
+    "operand": "parse_index",
+}
 NAMES = (
     "lookup",
     "prefix",
@@ -37,6 +42,7 @@ NAMES = (
     "next_line",
     "field_end",
     *FOLDS,
+    *RESULTS,
     "find_from",
     "line_end",
     "common",
@@ -44,6 +50,7 @@ NAMES = (
     "equal",
     "copy_value",
     "try_encode",
+    "field_is",
 )
 CALLS = {
     "next_line": ("find_from", ("next_line",)),
@@ -51,6 +58,8 @@ CALLS = {
     "equal": ("common", ("equal",)),
     "copy_value": ("copy_bytes", ("copy_if_fits", "copy_value")),
     "try_encode": ("try_encode", ()),
+    "field_is": ("common", ("equal", "field_is")),
+    **{name: (leaf, (name,)) for name, leaf in RESULTS.items()},
 }
 MODES = ("c", "rust", "pel")
 CC = ["cc", "-O3", "-mcpu=native", "-Wall", "-Wextra", "-Werror"]
@@ -102,6 +111,8 @@ def sources(name, folder=None):
         return [ENTRY if folder is None else folder / "scan.pel"]
     leaf, callers = CALLS.get(name, (name, ()))
     root = CORE / "examples"
+    if name in RESULTS:
+        leaf += "/main"
     return [root / (leaf + ".pel"), *(root / k / "main.pel" for k in callers)]
 
 
@@ -110,6 +121,11 @@ def interfaces(name):
         return []
     leaf, callers = CALLS[name]
     return [CORE / "examples" / a / "interface.peli" for a in (leaf, *callers)]
+
+
+def text(name, path):
+    rules = [FOLDS[RESULTS[name]].read_bytes()] if name in RESULTS else []
+    return declare(rules, path.read_bytes())
 
 
 def contract(name, receiving):
@@ -121,9 +137,9 @@ def contract(name, receiving):
     if not declaration:
         return {}
     return dict(
-        interface=declaration[0].read_bytes(),
+        interface=text(name, declaration[0]),
         callers=[
-            f.read_bytes() for f in (declaration if receiving else sources(name))[1:]
+            text(name, f) for f in (declaration if receiving else sources(name))[1:]
         ],
     )
 
@@ -132,7 +148,7 @@ def export(folder, scalar):
     with Session(BIN, ROOT / "prover/theories", scalar=scalar) as client:
         for name in NAMES:
             client.check(
-                sources(name, folder)[0].read_bytes(),
+                text(name, sources(name, folder)[0]),
                 output=folder / name,
                 **contract(name, False),
             )
@@ -175,7 +191,7 @@ def link(directory):
     with Session(BIN, ROOT / "prover/theories") as recipient:
         for name in NAMES:
             row = recipient.receive(
-                sources(name, directory)[0].read_bytes(),
+                text(name, sources(name, directory)[0]),
                 directory / name,
                 linked=(exe, "pel_" + name),
                 **contract(name, True),
@@ -239,6 +255,13 @@ def run(directory, quick, scalar):
         raw = folder / "raw"
         for name in NAMES:
             leaf, *callers = sources(name, folder)
+            if name in RESULTS:
+                material = folder / "inputs" / name
+                material.mkdir(parents=True)
+                composed = [material / f"{k}.pel" for k in range(1 + len(callers))]
+                for path, source in zip(composed, (leaf, *callers), strict=True):
+                    path.write_bytes(text(name, source))
+                leaf, *callers = composed
             sample(
                 f"{i}-raw-{name}",
                 [
@@ -341,6 +364,9 @@ def run(directory, quick, scalar):
                     "field",
                     "index",
                     "bigend",
+                    "first",
+                    "window",
+                    "operand",
                     "keys",
                     "values",
                     "bulk",
@@ -348,6 +374,8 @@ def run(directory, quick, scalar):
                     "guarded",
                     "encode",
                     "encode_large",
+                    "token",
+                    "token_large",
                 },
                 "incomplete timing",
             )

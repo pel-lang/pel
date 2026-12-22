@@ -170,3 +170,57 @@ fn the_interpreter_keeps_the_call_result_separate_from_the_return_value() {
     let wrong = Program::parse(COMMON, &[&reverse]).unwrap();
     assert!(wrong.evaluate_in(&mut [3, 3], &[0..1, 1..2], &[]).is_err());
 }
+
+#[test]
+fn first_field_uses_the_declared_delimiter_and_window() {
+    let short = include_str!("../examples/field_is/main.pel");
+    let explicit = include_str!("../examples/field_is/loop.pel");
+    for source in [short, explicit] {
+        let program = Program::parse(COMMON, &[EQUAL, source]).unwrap();
+        program.compile().unwrap();
+        let input = b"\0begin \nxx\xff begin";
+        let mut memory = input.to_vec();
+        for n in 0..=input.len() {
+            for sep in [0, 10, 32, 120, 255, 256, u64::MAX] {
+                let stop = input[..n]
+                    .iter()
+                    .position(|&x| u64::from(x) == sep)
+                    .unwrap_or(n);
+                for offset in 0..=input.len() {
+                    for len in [0, stop, stop + 1, n]
+                        .into_iter()
+                        .filter(|&k| offset + k <= input.len())
+                    {
+                        let view = offset..offset + len;
+                        let expected = input[..stop] == input[view.clone()];
+                        assert_eq!(
+                            program
+                                .evaluate_in(&mut memory, &[0..n, view], &[sep])
+                                .unwrap(),
+                            u64::from(expected)
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(&memory, input);
+    }
+}
+
+#[test]
+fn an_early_call_can_skip_the_local_traversal() {
+    let choose = "fn choose(s:&[u8],key:&[u8],sep:usize,whole:bool)->bool {
+        if whole { return equal(s, key); }
+        return equal(s[0..s.find(sep)], key);
+    }";
+    let program = Program::parse(COMMON, &[EQUAL, choose]).unwrap();
+    let mut bytes = b"key=value".to_vec();
+    for whole in [0, 1] {
+        for width in 0..=bytes.len() {
+            let result = program
+                .evaluate_in(&mut bytes, &[0..9, 0..width], &[61, whole])
+                .unwrap();
+            assert_eq!(result, u64::from(width == if whole == 1 { 9 } else { 3 }));
+        }
+    }
+}

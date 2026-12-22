@@ -1,0 +1,11 @@
+fn replace_first(bytes: &mut [u8], from: u8, to: u8) -> usize
+    ensures result == old(bytes.find(from)), result <= bytes.len(),
+        result < bytes.len() ==> bytes[result] == to,
+        forall i in 0..bytes.len(): i != result ==> bytes[i] == old(bytes[i])
+{
+    let pos = bytes.find(from);
+    if pos < bytes.len() {
+        bytes[pos] = to;
+    }
+    return pos;
+}

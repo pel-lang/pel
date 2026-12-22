@@ -64,11 +64,32 @@ with a 32-bit limit. Both count input bytes, including any suffix after
 an error. Their [fold contracts](../../core/README.md#folding-a-byte-slice)
 apply to the entire input and check the error result.
 
+The `first` case parses the decimal field before the first space of a
+line. It counts input bytes through the delimiter. Inputs include empty
+fields, malformed digits and both sides of the limit. C locates the
+delimiter with `memchr`, Rust splits the slice, and Pel makes one pass to
+find the delimiter and a second to parse. The `window` case reads a
+four-byte big-endian length at a checked offset and counts calls. C and
+Rust load the whole word. The `operand` case parses the number at an
+offset in a proof line, ending at the next space or the end of the line.
+It counts the digits and one delimiter. The Pel callers link
+[field_index](../../core/examples/field_index/main.pel),
+[read_size](../../core/examples/read_size/main.pel) and
+[operand](../../core/examples/operand/main.pel) to the parsers from
+`index` and `bigend` under the same fold contracts.
+
 The `keys` case compares equal, unequal and truncated slices up to 255 bytes.
 The `match` case compares full keys for equality. The `guarded` case mixes
 successful copies with insufficient capacity and lengths above 255. Both
 use compiled Pel callers. The Pel symbol spans and build times include
 their callees. C and Rust may inline a callee or use a library routine.
+
+The `token` and `token_large` cases compare the first field of an input
+with a key. Inputs are 0 to 95 bytes and 512 to 4096 bytes respectively.
+The byte count runs through the first delimiter, or to the end if none
+occurs. It counts each input byte once even when comparison reads it
+again. C uses `memchr` and `memcmp`. Rust splits at the delimiter. Pel
+links [field_is](../../core/examples/field_is/main.pel), `equal` and `common`.
 
 The `values` and `bulk` cases copy up to 255 bytes and 512 to 4096 bytes,
 respectively. The destination has space for the source and never overlaps it.

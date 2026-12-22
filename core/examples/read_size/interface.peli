@@ -1,0 +1,3 @@
+fn read_size(data: &[u8], at: usize) -> usize
+    requires at <= data.len(), 4 <= data.len() - at
+    ensures word(data[at..at + 4], result);

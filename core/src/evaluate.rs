@@ -5,6 +5,7 @@ struct Evaluation<'m, 'a> {
     m: &'m Model,
     targets: &'m [Model],
     result: Option<u64>,
+    decoded: Option<u64>,
     input: &'a [u8],
     heap: Cow<'a, [u8]>,
     words: [u64; 8],
@@ -63,6 +64,7 @@ impl Evaluation<'_, '_> {
             Value::Bound => self.bound,
             Value::Reply => self.result.ok_or("unbound call result")?,
             Value::Answer(_) => self.result.ok_or("unbound result")?,
+            Value::Decoded => self.decoded.ok_or("unbound decoded value")?,
             Value::Argument(i) => self.words[i],
             Value::Minus(a, b) => self
                 .eval(a)?
@@ -84,6 +86,15 @@ impl Evaluation<'_, '_> {
                 }
             }
             Value::Decide(t) => u64::from(self.test(t)?),
+            Value::Find(v, x) => {
+                let (start, len) = self.extent(v)?;
+                let needle = self.eval(x)?;
+                let mut i = 0;
+                while i < len && self.read(v.version, v.region, (start + i) as usize)? != needle {
+                    i += 1;
+                }
+                i
+            }
             Value::Same(a, b) => {
                 let (start_a, n) = self.extent(a)?;
                 let (start_b, m) = self.extent(b)?;
@@ -220,7 +231,9 @@ impl Evaluation<'_, '_> {
                     let (value, heap) = target.execute(self.input, words, rest)?;
                     self.heap = heap;
                     self.result = Some(value);
-                    self.verify(self.m.laws.iter())?;
+                    if self.m.reduction.as_ref().is_none_or(|r| !r.named) {
+                        self.verify(self.m.laws.iter())?;
+                    }
                     return Ok(Some((value, Version::Final)));
                 }
                 Outcome::Return(x, v) => return Ok(Some((self.eval(*x)?, *v))),
@@ -320,6 +333,7 @@ impl Model {
         let mut ev = Evaluation {
             targets,
             result: None,
+            decoded: None,
             m: self,
             input: memory,
             heap: Cow::Borrowed(memory),
@@ -338,6 +352,20 @@ impl Model {
         let (result, v) = ev.run(&self.effect)?.ok_or("missing result")?;
         if self.limit(self.result).is_some_and(|n| result >= n) {
             return Err("return value outside its declared type".into());
+        }
+        if let Some(Reduction { rule, view, named }) = &self.reduction {
+            ev.cache.fill(None);
+            let (start, length) = ev.extent(*view)?;
+            let bytes = &memory[start as usize..(start + length) as usize];
+            let value = rule.decode(bytes)?;
+            if value.is_none() || !named && value != Some(result) {
+                return Err(format!("result does not satisfy fold '{}'", rule.name()));
+            }
+            if *named {
+                ev.result = Some(result);
+                ev.decoded = value;
+                ev.verify(self.laws.iter())?;
+            }
         }
         ev.apply(v)?;
         Ok((result, ev.heap))

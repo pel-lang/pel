@@ -1,4 +1,5 @@
 mod literal;
+mod search;
 use crate::model::{Access, Cmp, Signature, Size, Width};
 
 #[derive(Clone, Debug)]
@@ -8,6 +9,7 @@ pub enum Expr {
     Variant(Width, u64),
     Name(String),
     Length(String),
+    Find(Box<Expr>, Box<Expr>),
     At(String, Box<Expr>, Size),
     Matches(String, Box<Expr>, Vec<u8>),
     Slice(String, Box<Expr>, Box<Expr>),
@@ -27,7 +29,7 @@ pub struct Claim {
     pub goal: Condition,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Guard {
     Test(usize, Condition),
     And(Box<Self>, Box<Self>),
@@ -45,6 +47,7 @@ pub enum Stmt {
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
     Continue,
+    Break,
     If(Guard, Vec<Line>, Vec<Line>),
     Return(Expr),
     Call(String, Vec<Expr>),
@@ -69,13 +72,23 @@ pub struct Function {
     pub ensures: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
     pub(crate) interface: String,
+    pub(crate) reduction: Option<Reduction>,
 }
 
 struct Parser<'a> {
     tokens: Vec<(usize, &'a str)>,
     pos: usize,
     enums: Vec<Enumeration>,
+    folds: Vec<(Fold, std::ops::Range<usize>)>,
 }
+
+#[derive(Clone, Debug)]
+pub(crate) struct Reduction {
+    pub rule: crate::fold::Rule,
+    pub bytes: Expr,
+    pub name: Option<String>,
+}
+type Clauses = (Vec<(usize, Claim)>, Option<Reduction>);
 
 fn tokenize(src: &str) -> Result<Parser<'_>, String> {
     if src.len() > 262144 {
@@ -116,6 +129,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         tokens,
         pos: 0,
         enums: Vec::new(),
+        folds: Vec::new(),
     })
 }
 
@@ -131,7 +145,9 @@ pub(crate) fn declaration(src: &str) -> Result<Function, String> {
         .map_err(|e| format!("line {}: {e}", p.line()))
 }
 
+#[derive(Clone, Debug)]
 pub(crate) struct Fold {
+    pub name: String,
     pub fields: [String; 3],
     pub initial: u64,
     pub empty: u64,
@@ -141,7 +157,11 @@ pub(crate) struct Fold {
 
 pub(crate) fn fold(src: &str) -> Result<Fold, String> {
     let mut p = tokenize(src)?;
-    p.fold().map_err(|e| format!("line {}: {e}", p.line()))
+    let rule = p.fold().map_err(|e| format!("line {}: {e}", p.line()))?;
+    if !p.token().is_empty() {
+        return Err("unexpected input after fold".into());
+    }
+    Ok(rule)
 }
 
 pub(crate) struct Relation {
@@ -158,7 +178,7 @@ pub(crate) fn relation(src: &str) -> Result<Relation, String> {
 
 fn exits(lines: &[Line]) -> bool {
     match lines.last().map(|line| &line.1) {
-        Some(Stmt::Return(_) | Stmt::Continue | Stmt::Call(..)) => true,
+        Some(Stmt::Return(_) | Stmt::Continue | Stmt::Break | Stmt::Call(..)) => true,
         Some(Stmt::If(_, a, b)) => exits(a) && exits(b),
         _ => false,
     }
@@ -212,6 +232,7 @@ impl<'a> Parser<'a> {
                     | "in"
                     | "forall"
                     | "continue"
+                    | "break"
             )
         {
             return Err(format!("expected a name, found '{t}'"));
@@ -271,18 +292,30 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Variant(Width::Enum(ty), tag as u64))
             } else if self.eat("[") {
                 let lo = Box::new(self.expr(depth + 1)?);
-                let selected = if self.eat("..") {
-                    Expr::Slice(name, lo, Box::new(self.expr(depth + 1)?))
+                if !self.eat("..") {
+                    self.expect("]")?;
+                    return Ok(Expr::At(name, lo, Size::Byte));
+                }
+                let hi = if self.token() == "]" {
+                    Expr::Length(name.clone())
                 } else {
-                    Expr::At(name, lo, Size::Byte)
+                    self.expr(depth + 1)?
                 };
                 self.expect("]")?;
-                Ok(selected)
+                let slice = Expr::Slice(name, lo, Box::new(hi));
+                if self.eat(".") {
+                    self.expect("find")?;
+                    return self.find(slice, depth);
+                }
+                Ok(slice)
             } else if self.eat(".") {
                 if self.eat("len") {
                     self.expect("(")?;
                     self.expect(")")?;
                     return Ok(Expr::Length(name));
+                }
+                if self.eat("find") {
+                    return self.find(Expr::Name(name), depth);
                 }
                 if matches!(self.token(), "starts_with" | "matches_at") {
                     let at = self.token() == "matches_at";
@@ -318,6 +351,12 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Name(name))
             }
         }
+    }
+    fn find(&mut self, source: Expr, depth: usize) -> Result<Expr, String> {
+        self.expect("(")?;
+        let value = self.expr(depth + 1)?;
+        self.expect(")")?;
+        Ok(Expr::Find(Box::new(source), Box::new(value)))
     }
     fn product(&mut self, depth: usize, count: &mut usize) -> Result<Expr, String> {
         let mut x = self.atom(depth)?;
@@ -441,11 +480,52 @@ impl<'a> Parser<'a> {
         self.expect("..")?;
         Ok((var, lo, self.expr(0)?))
     }
-    fn post(&mut self) -> Result<Vec<(usize, Claim)>, String> {
+    fn reduced(&mut self) -> Result<Option<Reduction>, String> {
+        let name = if self.eat("let") {
+            let name = self.ident()?;
+            self.expect("=")?;
+            Some(name)
+        } else {
+            None
+        };
+        if self.tokens.get(self.pos + 1).is_none_or(|t| t.1 != "(") {
+            if name.is_some() {
+                return Err(format!("expected a fold, found '{}'", self.token()));
+            }
+            return Ok(None);
+        }
+        let Some((fold, _)) = self.folds.iter().find(|(f, _)| f.name == self.token()) else {
+            if name.is_none() && matches!(self.token(), "old" | "(") {
+                return Ok(None);
+            }
+            return Err(format!("unknown fold '{}'", self.ident()?));
+        };
+        let rule = crate::fold::Rule::from_fold(fold.clone())?;
+        self.pos += 1;
+        self.expect("(")?;
+        let bytes = self.expr(0)?;
+        if name.is_none() {
+            self.expect(",")?;
+            self.expect("result")?;
+        }
+        self.expect(")")?;
+        Ok(Some(Reduction { rule, bytes, name }))
+    }
+    fn post(&mut self) -> Result<Clauses, String> {
         let mut out = Vec::new();
+        let mut reduction = None;
         if self.eat("ensures") {
             loop {
                 let line = self.line();
+                if let Some(clause) = self.reduced()? {
+                    if reduction.replace(clause).is_some() {
+                        return Err("expected at most one fold result".into());
+                    }
+                    if self.eat(",") {
+                        continue;
+                    }
+                    break;
+                }
                 let range = if self.eat("forall") {
                     let range = self.range()?;
                     self.expect(":")?;
@@ -474,7 +554,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        Ok(out)
+        Ok((out, reduction))
     }
     fn contracts(&mut self, key: &str) -> Result<Vec<(usize, Condition)>, String> {
         let mut v = Vec::new();
@@ -533,8 +613,11 @@ impl<'a> Parser<'a> {
                 continue;
             } else if self.eat("continue") {
                 Stmt::Continue
+            } else if self.eat("break") {
+                Stmt::Break
             } else if self.eat("if") {
-                let c = self.guard(0, 0)?;
+                let mut c = self.guard(0, 0)?;
+                search::guard(line, &mut c, &mut out)?;
                 let yes = self.block(depth + 1)?;
                 let no = if self.eat("else") {
                     self.block(depth + 1)?
@@ -603,7 +686,7 @@ impl<'a> Parser<'a> {
                 }
             };
             self.expect(";")?;
-            out.push(Line(line, stmt));
+            search::expand(line, stmt, &mut out)?;
         }
         Ok(out)
     }
@@ -628,7 +711,7 @@ impl<'a> Parser<'a> {
     }
     fn fold(&mut self) -> Result<Fold, String> {
         self.expect("fold")?;
-        self.ident()?;
+        let name = self.ident()?;
         self.expect("(")?;
         let mut parameter = |kind: &str, end: &str| -> Result<String, String> {
             let name = self.ident()?;
@@ -654,10 +737,8 @@ impl<'a> Parser<'a> {
         self.expect("{")?;
         let guard = self.guard(0, 0)?;
         self.expect("}")?;
-        if !self.token().is_empty() {
-            return Err("unexpected input after fold".into());
-        }
         Ok(Fold {
+            name,
             fields,
             initial,
             empty,
@@ -699,6 +780,15 @@ impl<'a> Parser<'a> {
     }
 
     fn function(&mut self, declaration: bool) -> Result<Function, String> {
+        while self.token() == "fold" {
+            let start = self.pos;
+            let fold = self.fold()?;
+            if self.folds.iter().any(|(f, _)| f.name == fold.name) {
+                return Err(format!("duplicate fold '{}'", fold.name));
+            }
+            self.folds.push((fold, start..self.pos));
+        }
+        let start = self.pos;
         while self.eat("enum") {
             let name = self.ident()?;
             if self.enumeration(&name).is_ok() {
@@ -750,9 +840,14 @@ impl<'a> Parser<'a> {
         self.expect("->")?;
         let result = self.scalar()?;
         let requires = self.contracts("requires")?;
-        let ensures = self.post()?;
-        let interface = self.tokens[..self.pos]
+        let (ensures, reduction) = self.post()?;
+        let used = reduction
+            .as_ref()
+            .and_then(|r| self.folds.iter().find(|(f, _)| f.name == r.rule.name()))
+            .map_or(0..0, |(_, tokens)| tokens.clone());
+        let interface = self.tokens[used]
             .iter()
+            .chain(&self.tokens[start..self.pos])
             .map(|(_, s)| *s)
             .collect::<Vec<_>>()
             .join(" ")
@@ -768,6 +863,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Function {
             interface,
+            reduction,
             enums: std::mem::take(&mut self.enums),
             result,
             name,

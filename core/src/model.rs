@@ -56,7 +56,7 @@ impl Cmp {
             Self::Gt => Self::Le,
         }
     }
-    pub fn test(self, a: u64, b: u64) -> bool {
+    pub fn test<T: Ord>(self, a: T, b: T) -> bool {
         match self {
             Self::Eq => a == b,
             Self::Ne => a != b,
@@ -111,8 +111,10 @@ pub enum Value {
     Variant(Width, u64),
     Argument(usize),
     Answer(Width),
+    Decoded,
     Reply,
     Same(View, View),
+    Find(View, Id),
     Decide(Test),
     And(Test, Id),
     Read(Version, Region, Id, Size),
@@ -142,7 +144,7 @@ impl Test {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub length: usize,
     pub initial: Vec<Id>,
@@ -151,7 +153,7 @@ pub struct Header {
     pub unit_step: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Enter,
     Traverse {
@@ -168,6 +170,39 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    pub(crate) fn calls(&self) -> bool {
+        match self {
+            Self::Tail(_) | Self::Resume(..) => true,
+            Self::Case(_, a, b) => a.calls() || b.calls(),
+            Self::Traverse {
+                entry,
+                step,
+                finish,
+                ..
+            } => entry.calls() || step.calls() || finish.calls(),
+            _ => false,
+        }
+    }
+    pub(crate) fn resumes(&self) -> bool {
+        match self {
+            Self::Resume(..) => true,
+            Self::Case(_, a, b) => a.resumes() || b.resumes(),
+            Self::Traverse {
+                entry,
+                step,
+                finish,
+                ..
+            } => entry.resumes() || step.resumes() || finish.resumes(),
+            _ => false,
+        }
+    }
+    pub(crate) fn writes_on_advance(&self) -> bool {
+        match self {
+            Self::Next(_, Version::Stored(_)) => true,
+            Self::Case(_, left, right) => left.writes_on_advance() || right.writes_on_advance(),
+            _ => false,
+        }
+    }
     pub(crate) fn enters(&self) -> bool {
         match self {
             Self::Enter => true,
@@ -228,6 +263,13 @@ pub enum Access {
 }
 
 #[derive(Debug)]
+pub(crate) struct Reduction {
+    pub rule: crate::fold::Rule,
+    pub view: View,
+    pub named: bool,
+}
+
+#[derive(Debug)]
 pub struct Graph<E> {
     pub name: String,
     pub enums: Vec<crate::parse::Enumeration>,
@@ -238,6 +280,7 @@ pub struct Graph<E> {
     pub requires: Vec<Test>,
     pub(crate) laws: Vec<Obligation>,
     pub(crate) derived: Option<Test>,
+    pub(crate) reduction: Option<Reduction>,
     pub checks: Vec<Obligation>,
     pub effect: E,
 }
@@ -323,6 +366,7 @@ enum Mode {
 enum Task<'a> {
     Statement(&'a Line),
     Reset(Env),
+    BackEdge(Rc<(Env, Vec<Task<'a>>)>),
 }
 
 enum Decision<'a> {
@@ -483,6 +527,17 @@ impl<'a> Builder<'a> {
                 return Err(format!("expected a scalar in scope, found '{n}'"));
             }
             Expr::Slice(..) => return Err("expected a scalar, found a slice".into()),
+            Expr::Find(source, value) => {
+                if mode == Mode::Runtime {
+                    return Err(
+                        "bind the result of find before using it in a guard or a loop".into(),
+                    );
+                }
+                let view = self.view(s, source, mode)?.ok_or("expected a byte slice")?;
+                let needle = self.expr(s, value, mode)?;
+                self.number(needle)?;
+                Value::Find(view, needle)
+            }
             Expr::Matches(name, offset, bytes) => {
                 return self.pattern(s, name, offset, bytes, mode)
             }
@@ -608,6 +663,7 @@ impl<'a> Builder<'a> {
     fn block(&mut self, mut s: State, mut rest: Vec<Task<'a>>) -> Result<Outcome, String> {
         while let Some(item) = rest.pop() {
             let line = match item {
+                Task::BackEdge(_) => return self.again(&s),
                 Task::Reset(env) => {
                     s.names.retain(|name, _| env.contains_key(name));
                     s.mutables.retain(|name| env.contains_key(name));
@@ -684,6 +740,16 @@ impl<'a> Builder<'a> {
                 }
                 Stmt::For(..) | Stmt::While(..) => return self.enter(s, rest, line),
                 Stmt::Continue => return self.again(&s),
+                Stmt::Break => {
+                    let Some(Task::BackEdge(exit)) = rest.first() else {
+                        return Err("break outside a traversal".into());
+                    };
+                    let (scope, after) = exit.as_ref();
+                    s.loop_vars = None;
+                    let mut next = after.clone();
+                    next.push(Task::Reset(scope.clone()));
+                    rest = next;
+                }
                 Stmt::If(c, yes, no) => {
                     let d = Decision::build(
                         c,
@@ -728,15 +794,29 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if s.phase == Phase::Step {
-            return self.again(&s);
-        }
         Err("missing return on this path".into())
     }
     fn post(&mut self, s: &mut State, x: Id, exit: usize) -> Result<(), String> {
         let first = self.checks.len();
         s.names = self.entry.clone();
         s.names.insert("result".into(), Binding::Scalar(x));
+        if let Some(name) = self
+            .function
+            .reduction
+            .as_ref()
+            .and_then(|r| r.name.as_ref())
+        {
+            let value = if matches!(self.values[x.0], Value::Answer(_)) {
+                Value::Decoded
+            } else if s.phase == Phase::Resume {
+                Value::Reply
+            } else {
+                return Err(format!("'{name}' must come from a call bound with let"));
+            };
+            let value = self.term(value);
+            self.number(value)?;
+            self.bind(s, name, Binding::Scalar(value))?;
+        }
         for (line, c) in &self.function.ensures {
             self.line = *line;
             self.claim(s, c)?;
@@ -795,6 +875,24 @@ impl<'a> Builder<'a> {
             self.assume(&mut s, t);
         }
         let requires = s.path.clone();
+        let reduction = if let Some(crate::parse::Reduction { rule, bytes, name }) = &f.reduction {
+            if f.signature.has_writes() || name.is_none() && f.result != Width::Word {
+                return Err("a fold result requires read-only inputs and returns usize".into());
+            }
+            let view = self
+                .view(&s, bytes, Mode::Ghost)?
+                .ok_or("expected a byte slice for the fold")?;
+            if rule.claim("(r 0)", "(r 1)", "answer").len() > 1 << 16 {
+                return Err("fold result exceeds the proof budget".into());
+            }
+            Some(Reduction {
+                rule: rule.clone(),
+                view,
+                named: name.is_some(),
+            })
+        } else {
+            None
+        };
         let entry_checks = self.checks.len();
         let answer = self.term(Value::Answer(f.result));
         let mut final_state = State {
@@ -814,6 +912,7 @@ impl<'a> Builder<'a> {
             checks: std::mem::take(&mut self.checks),
             requires,
             derived: self.derived,
+            reduction,
             laws,
             effect,
         })

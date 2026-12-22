@@ -1,0 +1,6 @@
+fn operand(line: &[u8], at: usize) -> usize
+    requires at <= line.len()
+    ensures numeral(line[at..at + line[at..].find(b' ')], result)
+{
+    return parse_index(line[at..at + line[at..].find(b' ')]);
+}

@@ -14,7 +14,8 @@ impl Builder<'_> {
         if import.name != name || self.function.name == name {
             return Err(format!("unresolved function '{name}'"));
         }
-        if s.version != Version::Entry || s.phase != Phase::Entry {
+        let exit = matches!(s.phase, Phase::Step | Phase::Finish) && tail;
+        if s.version != Version::Entry || !(s.phase == Phase::Entry || exit) {
             return Err("a call requires the entry memory and a forward path".into());
         }
         let input = &self.function.signature;
@@ -87,6 +88,17 @@ impl Builder<'_> {
                 }
                 Value::And(Test(a, cmp, b), tail) => Value::And(Test(id(a), cmp, id(b)), id(tail)),
                 Value::Decide(Test(a, cmp, b)) => Value::Decide(Test(id(a), cmp, id(b))),
+                Value::Find(v, x) if v.version == Version::Entry => {
+                    let parent = view_for(v.region)?;
+                    Value::Find(
+                        View {
+                            start: self.shift(parent.start, id(v.start)),
+                            length: id(v.length),
+                            ..parent
+                        },
+                        id(x),
+                    )
+                }
                 Value::Same(a, b) if a.version == Version::Entry && b.version == Version::Entry => {
                     let mut remap = |view: View| -> Result<View, String> {
                         let parent = view_for(view.region)?;

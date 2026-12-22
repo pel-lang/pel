@@ -1,0 +1,10 @@
+fn field_index(line: &[u8], delimiter: usize) -> usize
+    ensures numeral(line[0..line.find(delimiter)], result)
+{
+    for i in 0..line.len() {
+        if line[i] == delimiter {
+            return parse_index(line[0..i]);
+        }
+    }
+    return parse_index(line);
+}
