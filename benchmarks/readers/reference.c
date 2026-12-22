@@ -68,3 +68,13 @@ size_t c_copy_bytes(uint8_t *dst, size_t capacity, const uint8_t *src, size_t n)
     memcpy(dst, src, n);
     return n;
 }
+
+uint8_t c_equal(const uint8_t *p, size_t n, const uint8_t *q, size_t m) {
+    return n == m && memcmp(p, q, n) == 0;
+}
+
+size_t c_copy_value(uint8_t *dst, size_t capacity, const uint8_t *src, size_t n) {
+    if (n > 255 || n > capacity)
+        return 0;
+    return c_copy_bytes(dst, capacity, src, n);
+}

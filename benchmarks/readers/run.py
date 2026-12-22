@@ -29,7 +29,13 @@ NAMES = (
     "line_end",
     "common",
     "copy_bytes",
+    "equal",
+    "copy_value",
 )
+CALLS = {
+    "equal": ("common", ("equal",)),
+    "copy_value": ("copy_bytes", ("copy_if_fits", "copy_value")),
+}
 MODES = ("c", "rust", "pel")
 CC = ["cc", "-O3", "-mcpu=native", "-Wall", "-Wextra", "-Werror"]
 RUST = [
@@ -68,33 +74,65 @@ def inputs():
     )
     paths.extend(CORE.glob("proof/*.thy"))
     paths.extend((ROOT / "prover/theories").glob("*.thy"))
-    paths.extend(source(name) for name in NAMES)
+    for name in NAMES:
+        paths.extend(sources(name))
+        paths.extend(interfaces(name))
     return {str(p.relative_to(ROOT)): sha(p) for p in paths}
 
 
-def source(name):
-    return CORE / "examples" / (name + ".pel")
+def sources(name):
+    leaf, callers = CALLS.get(name, (name, ()))
+    root = CORE / "examples"
+    return [root / (leaf + ".pel"), *(root / k / "main.pel" for k in callers)]
+
+
+def interfaces(name):
+    if name not in CALLS:
+        return []
+    leaf, callers = CALLS[name]
+    return [CORE / "examples" / a / "interface.peli" for a in (leaf, *callers)]
+
+
+def contract(name, receiving):
+    declaration = interfaces(name)
+    if not declaration:
+        return {}
+    return dict(
+        interface=declaration[0].read_bytes(),
+        callers=[
+            f.read_bytes() for f in (declaration if receiving else sources(name))[1:]
+        ],
+    )
 
 
 def export(folder):
     with Session(BIN, ROOT / "prover/theories") as client:
         for name in NAMES:
-            client.check(source(name).read_bytes(), output=folder / name)
+            client.check(
+                sources(name)[0].read_bytes(),
+                output=folder / name,
+                **contract(name, False),
+            )
 
 
 def tool(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def sizes(obj):
+def symbols(obj):
     symbols = {}
     for line in tool("nm", "-n", obj).splitlines():
         words = line.split()
         if len(words) == 3 and words[1] == "T":
             symbols[words[2].lstrip("_")] = int(words[0], 16)
+    return symbols
+
+
+def sizes(obj):
+    entry = symbols(obj)
     end = int(tool("size", "-m", obj).split("__text): ")[1].split()[0])
-    starts = sorted(symbols.values()) + [end]
-    return {k: starts[starts.index(v) + 1] - v for k, v in symbols.items()}
+    starts = sorted(entry.values()) + [end]
+    return {k: starts[starts.index(v) + 1] - v for k, v in entry.items()}
 
 
 def link(directory):
@@ -114,7 +152,10 @@ def link(directory):
     with Session(BIN, ROOT / "prover/theories") as recipient:
         for name in NAMES:
             row = recipient.receive(
-                source(name).read_bytes(), directory / name, linked=(exe, "pel_" + name)
+                sources(name)[0].read_bytes(),
+                directory / name,
+                linked=(exe, "pel_" + name),
+                **contract(name, True),
             )
             (directory / name / "linked.json").write_text(
                 json.dumps(row, indent=2) + "\n"
@@ -170,7 +211,13 @@ def run(directory, quick):
         for name in NAMES:
             sample(
                 f"{i}-raw-{name}",
-                [BIN / "pel-core", "compile", source(name), raw / name],
+                [
+                    BIN / "pel-core",
+                    "compile",
+                    sources(name)[0],
+                    raw / name,
+                    *sources(name)[1:],
+                ],
             )
         sample(
             f"{i}-pel-proof",
@@ -182,7 +229,8 @@ def run(directory, quick):
             hashes[name] = sha(folder / name / "body.bin")
             check(
                 receipt["OK"]
-                and receipt["Files"] == 10
+                and receipt["Files"]
+                == (9 + 3 * len(sources(name)) if name in CALLS else 10)
                 and hashes[name] == receipt["Image"] == sha(raw / name / "body.bin"),
                 "image mismatch for " + name,
             )
@@ -202,6 +250,8 @@ def run(directory, quick):
             build(i, Path(tmp))
     exe = link(directory)
     result["executable"] = sha(exe)
+    addresses = symbols(exe)
+    result["placement"] = {name: addresses[name] for name in result["sizes"]}
     expected = {}
     for i in range(rounds):
         idle.before(f"round {i}")
@@ -247,6 +297,8 @@ def run(directory, quick):
                     "keys",
                     "values",
                     "bulk",
+                    "match",
+                    "guarded",
                 },
                 "incomplete timing",
             )

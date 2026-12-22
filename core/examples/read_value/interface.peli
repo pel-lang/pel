@@ -1,0 +1,9 @@
+fn read_value(to: &mut [u8], record: &[u8]) -> usize
+    ensures result <= to.len(),
+        record.len() < 3 ==> result == 0,
+        record.len() >= 3 && 3 + record[1] + record[2] != record.len() ==> result == 0,
+        record.len() >= 3 && record[2] > to.len() ==> result == 0,
+        record.len() >= 3 && 3 + record[1] + record[2] == record.len() && record[2] <= to.len()
+            ==> result == record[2],
+        forall i in 0..result: to[i] == record[3 + record[1] + i],
+        forall i in result..to.len(): to[i] == old(to[i]);

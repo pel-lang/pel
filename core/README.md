@@ -45,6 +45,81 @@ source it also reconstructs the reference and safety obligations. It ignores
 the sender's source, scripts, model, manifest and receipts. A compact bundle
 omits those files. Proof traces can still reveal implementation details.
 
+## Calling another function
+
+A caller uses a function's contract even when its implementation changes.
+[Key equality](examples/equal/main.pel) calls `common`, uses the returned
+prefix length and specifies the result directly.
+
+```pel
+fn equal(a: &[u8], b: &[u8]) -> bool
+    ensures result == (a == b)
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let n = common(a, b);
+    return n == a.len();
+}
+```
+
+The contract compares lengths and contents. A bound on the prefix length
+alone would allow `common` to return zero for every input. The
+[declaration](examples/common/interface.peli) also requires matching bytes
+throughout the prefix and a mismatch if both slices continue.
+
+[copy_if_fits](examples/copy_if_fits/main.pel) checks that the destination
+is large enough before calling `copy_bytes`. A second caller,
+[copy_value](examples/copy_value/main.pel), limits values to 255 bytes.
+Both checks happen before the first write. On failure the entire destination
+stays unchanged. On success the suffix beyond the copied bytes stays unchanged.
+
+```sh
+ex=core/examples
+python3 -IB core/verify.py "$ex/copy_bytes.pel" \
+  --interface "$ex/copy_bytes/interface.peli" \
+  --caller "$ex/copy_if_fits/main.pel" --caller "$ex/copy_value/main.pel" \
+  --compact --out "$work/value"
+python3 -IB core/verify.py --interface "$ex/copy_bytes/interface.peli" \
+  --caller "$ex/copy_if_fits/interface.peli" --caller "$ex/copy_value/interface.peli" \
+  --receive "$work/value" --python
+```
+
+List callers from the innermost to the outermost. Each caller proof depends
+on two declarations and the machine model. It applies to every image that
+satisfies the imported contract. The linker instantiates that proof with
+the chosen image and checks the concatenated instructions at each step.
+Replacing the inner function under the same contract reuses the caller
+proof and requires a new check of the linked image.
+
+The optional source and build-time `--image` select the innermost function.
+On receipt `--image` selects the complete image. The outer declarations
+specify the observable result and memory effects of the linked function.
+A source claim for the innermost function applies only to its own bytes.
+Both checkers verify the closed statements and the final image. Go also
+compares the submitted image with the executable symbol for `--linked`.
+
+## Borrowing a subrange
+
+A call can borrow `data[lo..hi]` for the duration of the call. Both bounds
+are evaluated before entry, with `lo <= hi <= data.len()`. An empty range
+at the end is valid. The callee sees indices starting at zero.
+
+[Comparing records](examples/same_key/main.pel) checks two variable-length
+keys before passing them to `equal`. [Reading a value](examples/read_value/main.pel)
+checks the whole record and copies the value into a separate buffer.
+[Writing at an offset](examples/copy_at/main.pel) borrows a mutable window.
+Its contract guarantees that the bytes on either side keep their old values.
+
+## Repeated checks
+
+A Python `Session` pins its compiler, proof workers and target model.
+Each compilation step depends on its input bytes, including the imported
+declaration for a call. The session can reuse the generated artifacts.
+`CompilerHits` and `CompilerJobs` count that work. Each request still goes
+to the independent receiver. Its `Hits` and `Files` count proofs with matching
+content and dependencies. A new session starts with empty caches.
+
 ## Policies
 
 The [append decision](examples/append.pel) controls recovery and short writes.
@@ -102,10 +177,11 @@ The recipient selects the relation independently of the implementation.
 ## Language
 
 Each file defines one total function. Scalar arguments and results can be
-`usize` (64 bits), `u8` or an enum. Each byte slice occupies two consecutive
+`usize` (64 bits), `u8`, `bool` or an enum. Each byte slice occupies two consecutive
 words for its address and length. A scalar occupies one word. Arguments
 use up to eight words in declaration order. The result is in x0. Enum
-tags start at zero in declaration order.
+tags start at zero in declaration order. A `bool` has two values, `false`
+and `true`, encoded as 0 and 1. Arithmetic requires a numeric type.
 
 Shared slices may overlap. A mutable slice must be disjoint from every
 other argument's bytes. Empty slices own no bytes. A call preserves all
@@ -134,10 +210,18 @@ edge. [Word counting](examples/words.pel) carries a counter and a mode.
 The compiler infers bounds on these values and checks them at entry and
 after each iteration. For unit strides, the compiler can derive an invariant
 from a pointwise contract over the processed prefix or untouched suffix.
-The traversal must start before any write. Nested loops, calls and general
-alias reasoning between dynamic offsets are outside this subset. The
-compiler can reject valid programs outside its instruction, register or
-proof limits.
+The traversal must start before any write. Each caller can import one
+function. Calls precede writes and loops. A tail call forwards a prefix of
+the entry arguments in order and may narrow shared or mutable slices.
+A call bound with `let` forwards the original arguments to a read-only
+leaf and can keep one argument word live across the call. Chains allow up to eight callers. The receiver
+checks that leaf functions preserve registers from x16 up. A composed
+entry may use x16 and x17 as scratch registers and must preserve x18
+and above, including the link register and stack pointer.
+
+Nested loops and general alias reasoning between dynamic offsets are
+outside this subset. The compiler can reject valid programs outside its
+instruction, register or proof limits.
 
 ## Trust boundary
 

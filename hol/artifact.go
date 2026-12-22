@@ -28,7 +28,12 @@ type exportCode struct {
 }
 
 func (e exportCode) machObject() []byte {
-	const start = 240
+	return e.machObjectWithAlignment(4)
+}
+
+func (e exportCode) machObjectWithAlignment(power uint32) []byte {
+	alignment := 1 << power
+	start := (232 + alignment - 1) & -alignment
 	sym := uint32((start + len(e.body) + 7) &^ 7)
 	size := uint64(len(e.body))
 	names := "\x00_" + e.name + "\x00"
@@ -40,15 +45,15 @@ func (e exportCode) machObject() []byte {
 	b.words(0xfeedfacf, cpu, subtype, 1, 3, 200, 0, 0)
 	b.words(0x19, 152)
 	b.fixed("", 16)
-	b.longs(0, size, start, size)
+	b.longs(0, size, uint64(start), size)
 	b.words(7, 7, 1, 0)
 	b.fixed("__text", 16)
 	b.fixed("__TEXT", 16)
 	b.longs(0, size)
-	b.words(start, 4, 0, 0, 0x80000400, 0, 0, 0)
+	b.words(uint32(start), power, 0, 0, 0x80000400, 0, 0, 0)
 	b.words(0x32, 24, 1, 11<<16, 11<<16, 0)
 	b.words(2, 24, sym, 1, sym+16, uint32(len(names)))
-	b.pad(16)
+	b.pad(alignment)
 	need(b.Len() == start, "Mach-O text offset mismatch")
 	b.Write(e.body)
 	b.pad(8)
@@ -59,9 +64,16 @@ func (e exportCode) machObject() []byte {
 }
 
 func (e exportCode) elfObject() []byte {
+	return e.elfObjectWithAlignment(4)
+}
+
+func (e exportCode) elfObjectWithAlignment(power uint32) []byte {
+	alignment := 1 << power
 	const sectionNames = "\x00.text\x00.symtab\x00.strtab\x00.shstrtab\x00.note.GNU-stack\x00"
 	var b objBytes
 	b.Write(make([]byte, 64))
+	b.pad(alignment)
+	start := b.Len()
 	b.Write(e.body)
 	b.pad(8)
 	sym := b.Len()
@@ -81,7 +93,7 @@ func (e exportCode) elfObject() []byte {
 		b.words(link, info)
 		b.longs(align, entry)
 	}
-	add(".text", 1, 6, 64, len(e.body), 0, 0, 16, 0)
+	add(".text", 1, 6, start, len(e.body), 0, 0, uint64(alignment), 0)
 	add(".symtab", 2, 0, sym, 48, 3, 1, 8, 24)
 	add(".strtab", 3, 0, str, names-str, 0, 0, 1, 0)
 	add(".shstrtab", 3, 0, names, len(sectionNames), 0, 0, 1, 0)

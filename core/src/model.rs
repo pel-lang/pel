@@ -1,6 +1,8 @@
 mod expansion;
+mod import;
 mod loops;
 mod signature;
+mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 pub use signature::{Buffer, Region, Scalar, Signature};
 use std::collections::{BTreeMap, HashMap};
@@ -8,15 +10,16 @@ use std::rc::Rc;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub enum Width {
+    Bool,
     Byte,
     Word,
     Enum(usize),
 }
 
 impl Width {
-    fn tag(self) -> Option<usize> {
+    fn tag(self) -> Option<Self> {
         match self {
-            Self::Enum(i) => Some(i),
+            Self::Enum(_) | Self::Bool => Some(self),
             _ => None,
         }
     }
@@ -77,14 +80,25 @@ pub enum Version {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct View {
+    pub region: Region,
+    pub version: Version,
+    pub start: Id,
+    pub length: Id,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Num(u64),
-    Variant(usize, u64),
+    Variant(Width, u64),
     Argument(usize),
     Answer(Width),
+    Reply,
+    Same(View, View),
+    Decide(Test),
     Read(Version, Region, Id),
     Index,
-    Carried(usize, Option<usize>),
+    Carried(usize, Option<Width>),
     Bound,
     Plus(Id, Id),
     Minus(Id, Id),
@@ -124,16 +138,20 @@ pub enum Outcome {
     },
     Next(Vec<Id>, Version),
     Return(Id, Version),
+    Tail(Vec<Id>),
+    Resume(Box<Self>),
     Case(Test, Box<Self>, Box<Self>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     Access,
+    Range,
     Byte,
     Addition,
     Subtraction,
     Assertion,
+    Precondition,
     Postcondition,
     Progress,
     Invariant,
@@ -145,6 +163,7 @@ pub enum Phase {
     Entry,
     Step,
     Finish,
+    Resume,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -194,6 +213,7 @@ impl<E> Graph<E> {
         match width {
             Width::Word => None,
             Width::Byte => Some(256),
+            Width::Bool => Some(2),
             Width::Enum(k) => Some(self.enums[k].variants.len() as u64),
         }
     }
@@ -273,6 +293,7 @@ impl<'a> Decision<'a> {
 
 struct Builder<'a> {
     function: &'a Function,
+    import: Option<&'a Declaration>,
     entry: Env,
     ids: HashMap<Value, Id>,
     values: Vec<Value>,
@@ -336,10 +357,12 @@ impl<'a> Builder<'a> {
         }
         Err(format!("expected a byte range, found '{name}'"))
     }
-    fn tag(&self, x: Id) -> Option<usize> {
+    fn tag(&self, x: Id) -> Option<Width> {
         match self.values[x.0] {
             Value::Argument(k) => self.function.signature.scalar(k).and_then(Width::tag),
             Value::Answer(width) => width.tag(),
+            Value::Same(..) | Value::Decide(_) => Some(Width::Bool),
+            Value::Reply => self.import.and_then(|i| i.result.tag()),
             Value::Variant(k, _) => Some(k),
             Value::Carried(_, tag) => tag,
             _ => None,
@@ -354,6 +377,18 @@ impl<'a> Builder<'a> {
     fn expr(&mut self, s: &State, e: &Expr, mode: Mode) -> Result<Id, String> {
         let v = match e {
             Expr::Num(n) => Value::Num(*n),
+            Expr::Predicate(c) => {
+                if mode == Mode::Runtime {
+                    return Err(
+                        "a comparison value is supported in contracts, guards and returns".into(),
+                    );
+                }
+                let t = self.test(s, c, mode)?;
+                if t.1 == Cmp::Eq && self.values[t.2 .0] == Value::Variant(Width::Bool, 1) {
+                    return Ok(t.0);
+                }
+                Value::Decide(t)
+            }
             Expr::Variant(k, tag) => Value::Variant(*k, *tag),
             Expr::Name(n) => {
                 let local = s.names.get(n);
@@ -369,6 +404,7 @@ impl<'a> Builder<'a> {
                 }
                 return Err(format!("expected a scalar in scope, found '{n}'"));
             }
+            Expr::Slice(..) => return Err("expected a scalar, found a slice".into()),
             Expr::At(n, i) => {
                 let (region, v) = self.region(s, n, mode)?;
                 let index = self.expr(s, i, mode)?;
@@ -409,13 +445,20 @@ impl<'a> Builder<'a> {
         Ok(self.term(v))
     }
     fn test(&mut self, s: &State, c: &Condition, m: Mode) -> Result<Test, String> {
+        if m != Mode::Runtime && matches!(c.1, Cmp::Eq | Cmp::Ne) {
+            if let (Some(a), Some(b)) = (self.view(s, &c.0, m)?, self.view(s, &c.2, m)?) {
+                let same = self.term(Value::Same(a, b));
+                let yes = self.term(Value::Variant(Width::Bool, 1));
+                return Ok(Test(same, c.1, yes));
+            }
+        }
         let a = self.expr(s, &c.0, m)?;
         let b = self.expr(s, &c.2, m)?;
         if self.tag(a) != self.tag(b) {
             return Err("incompatible types in comparison".into());
         }
         if self.tag(a).is_some() && !matches!(c.1, Cmp::Eq | Cmp::Ne) {
-            return Err("enum variants support only equality and inequality".into());
+            return Err("booleans and enum variants support only equality and inequality".into());
         }
         Ok(Test(a, c.1, b))
     }
@@ -433,6 +476,11 @@ impl<'a> Builder<'a> {
             Decision::Branch(line, c, a, b) => {
                 self.line = *line;
                 let test = self.test(&s, c, Mode::Runtime)?;
+                let (test, a, b) = if test.1 == Cmp::Ne {
+                    (test.invert(), b, a)
+                } else {
+                    (test, a, b)
+                };
                 self.forks += 1;
                 if self.forks > 256 || s.path.len() > 96 {
                     return Err("control flow exceeds the current path budget".into());
@@ -578,6 +626,27 @@ impl<'a> Builder<'a> {
                     rest.extend(no.iter().rev().map(Task::Statement));
                     return self.branch(s, &d, &yes_rest, &rest);
                 }
+                Stmt::BindCall(dest, name, args, mutable) => {
+                    self.forward(&s, name, args, false)?;
+                    if self.function.signature.has_writes() {
+                        return Err("a returning call currently requires read-only inputs".into());
+                    }
+                    s.phase = Phase::Resume;
+                    let v = self.term(Value::Reply);
+                    self.bind(
+                        &mut s,
+                        dest,
+                        if *mutable {
+                            Binding::Mutable(v)
+                        } else {
+                            Binding::Scalar(v)
+                        },
+                    )?;
+                    return Ok(Outcome::Resume(Box::new(self.block(s, rest)?)));
+                }
+                Stmt::Call(name, args) => {
+                    return Ok(Outcome::Tail(self.forward(&s, name, args, true)?));
+                }
                 Stmt::Return(e) => {
                     let x = self.expr(&s, e, Mode::Runtime)?;
                     if self.tag(x) != self.function.result.tag() {
@@ -604,6 +673,7 @@ impl<'a> Builder<'a> {
         let (cmp, limit) = match self.function.result {
             Width::Word => (Cmp::Le, u64::MAX),
             Width::Byte => (Cmp::Lt, 256),
+            Width::Bool => (Cmp::Lt, 2),
             Width::Enum(k) => (Cmp::Lt, self.function.enums[k].variants.len() as u64),
         };
         self.line = exit;
@@ -682,6 +752,7 @@ impl<'a> Builder<'a> {
 fn builder(f: &Function) -> Builder<'_> {
     Builder {
         function: f,
+        import: None,
         entry: Env::new(),
         ids: HashMap::new(),
         values: Vec::new(),
@@ -705,7 +776,12 @@ pub fn declare(f: &Function) -> Result<Declaration, String> {
 }
 
 pub fn elaborate(f: &Function) -> Result<Model, String> {
+    using(f, None)
+}
+
+pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Model, String> {
     let mut b = builder(f);
+    b.import = import;
     b.build(|builder, s| builder.block(s, f.body.iter().rev().map(Task::Statement).collect()))
         .and_then(|m| {
             m.check_expansion()?;

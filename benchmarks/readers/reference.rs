@@ -94,3 +94,21 @@ pub unsafe extern "C" fn rust_copy_bytes(
     core::ptr::copy_nonoverlapping(src, dst, n);
     n
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_equal(p: *const u8, n: usize, q: *const u8, m: usize) -> u8 {
+    u8::from(slice::from_raw_parts(p, n) == slice::from_raw_parts(q, m))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_copy_value(
+    dst: *mut u8,
+    capacity: usize,
+    src: *const u8,
+    n: usize,
+) -> usize {
+    if n > 255 || n > capacity {
+        return 0;
+    }
+    rust_copy_bytes(dst, capacity, src, n)
+}

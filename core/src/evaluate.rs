@@ -1,9 +1,12 @@
 use crate::model::*;
+use std::borrow::Cow;
 
-struct Evaluation<'a> {
-    m: &'a Model,
+struct Evaluation<'m, 'a> {
+    m: &'m Model,
+    targets: &'m [Model],
+    result: Option<u64>,
     input: &'a [u8],
-    heap: std::borrow::Cow<'a, [u8]>,
+    heap: Cow<'a, [u8]>,
     words: [u64; 8],
     cache: Vec<Option<u64>>,
     cursor: u64,
@@ -11,13 +14,37 @@ struct Evaluation<'a> {
     bound: u64,
 }
 
-impl Evaluation<'_> {
+impl Evaluation<'_, '_> {
     fn address(&mut self, region: Region, index: Id) -> Result<usize, String> {
         let offset = self.eval(index)?;
         if offset >= self.words[region.length()] {
             return Err("access outside range".into());
         }
         Ok((self.words[region.0] + offset) as usize)
+    }
+    fn read(&mut self, mut version: Version, region: Region, at: usize) -> Result<u64, String> {
+        let mut x = if matches!(self.m.base(version), Version::Loop | Version::Final) {
+            self.heap[at]
+        } else {
+            self.input[at]
+        } as u64;
+        while let Some(store) = self.m.store(version) {
+            if region == store.region && self.address(region, store.index)? == at {
+                x = self.eval(store.value)?;
+                break;
+            }
+            version = store.parent;
+        }
+        Ok(x)
+    }
+    fn extent(&mut self, v: View) -> Result<(u64, u64), String> {
+        let start = self.eval(v.start)?;
+        let length = self.eval(v.length)?;
+        let bound = self.words[v.region.length()];
+        if start > bound || length > bound - start {
+            return Err("slice outside range".into());
+        }
+        Ok((self.words[v.region.0] + start, length))
     }
     fn eval(&mut self, id: Id) -> Result<u64, String> {
         if let Some(x) = self.cache[id.0] {
@@ -28,7 +55,8 @@ impl Evaluation<'_> {
             Value::Index => self.cursor,
             Value::Carried(k, _) => self.carried[k],
             Value::Bound => self.bound,
-            Value::Answer(_) => return Err("unbound result".into()),
+            Value::Reply => self.result.ok_or("unbound call result")?,
+            Value::Answer(_) => self.result.ok_or("unbound result")?,
             Value::Argument(i) => self.words[i],
             Value::Minus(a, b) => self
                 .eval(a)?
@@ -38,21 +66,26 @@ impl Evaluation<'_> {
                 .eval(a)?
                 .checked_add(self.eval(b)?)
                 .ok_or("addition overflow")?,
-            Value::Read(mut version, region, index) => {
-                let at = self.address(region, index)?;
-                let mut x = if self.m.base(version) == Version::Loop {
-                    self.heap[at]
-                } else {
-                    self.input[at]
-                } as u64;
-                while let Some(store) = self.m.store(version) {
-                    if region == store.region && self.address(region, store.index)? == at {
-                        x = self.eval(store.value)?;
-                        break;
+            Value::Decide(t) => u64::from(self.test(t)?),
+            Value::Same(a, b) => {
+                let (start_a, n) = self.extent(a)?;
+                let (start_b, m) = self.extent(b)?;
+                let mut equal = n == m;
+                if equal {
+                    for i in 0..n {
+                        if self.read(a.version, a.region, (start_a + i) as usize)?
+                            != self.read(b.version, b.region, (start_b + i) as usize)?
+                        {
+                            equal = false;
+                            break;
+                        }
                     }
-                    version = store.parent;
                 }
-                x
+                u64::from(equal)
+            }
+            Value::Read(version, region, index) => {
+                let at = self.address(region, index)?;
+                self.read(version, region, at)?
             }
         };
         self.cache[id.0] = Some(x);
@@ -67,8 +100,14 @@ impl Evaluation<'_> {
         Ok(true)
     }
     fn check(&mut self, phase: Phase) -> Result<(), String> {
+        self.verify(self.m.checks.iter().filter(|c| c.phase == phase))
+    }
+    fn verify<'c>(
+        &mut self,
+        obligations: impl Iterator<Item = &'c Obligation>,
+    ) -> Result<(), String> {
         self.cache.fill(None);
-        for check in self.m.checks.iter().filter(|c| c.phase == phase) {
+        for check in obligations {
             let valid = if let Some(Quantifier { lo, hi, guards }) = check.range {
                 let split = check.assumptions.len() - guards;
                 if !self.holds(&check.assumptions[..split - 2])? {
@@ -123,6 +162,34 @@ impl Evaluation<'_> {
                     return Ok(None);
                 }
                 Outcome::Case(t, a, b) => path = if self.test(*t)? { a } else { b },
+                Outcome::Resume(next) => {
+                    let (callee, imports) = self
+                        .targets
+                        .split_last()
+                        .ok_or("missing runtime implementation for imported function")?;
+                    let (reply, heap) = callee.execute(self.input, self.words, imports)?;
+                    if heap.as_ref() != self.input {
+                        return Err("read-only call changed memory".into());
+                    }
+                    self.result = Some(reply);
+                    self.check(Phase::Resume)?;
+                    path = next;
+                }
+                Outcome::Tail(args) => {
+                    let mut words = self.words;
+                    for (slot, &v) in args.iter().enumerate() {
+                        words[slot] = self.eval(v)?;
+                    }
+                    let (target, rest) = self
+                        .targets
+                        .split_last()
+                        .ok_or("missing runtime implementation for imported function")?;
+                    let (value, heap) = target.execute(self.input, words, rest)?;
+                    self.heap = heap;
+                    self.result = Some(value);
+                    self.verify(self.m.laws.iter())?;
+                    return Ok(Some((value, Version::Final)));
+                }
                 Outcome::Return(x, v) => return Ok(Some((self.eval(*x)?, *v))),
                 Outcome::Traverse {
                     header,
@@ -166,6 +233,15 @@ impl Model {
         ranges: &[std::ops::Range<usize>],
         args: &[u64],
     ) -> Result<u64, String> {
+        self.evaluate_with(memory, ranges, args, &[])
+    }
+    pub(crate) fn evaluate_with(
+        &self,
+        memory: &mut [u8],
+        ranges: &[std::ops::Range<usize>],
+        args: &[u64],
+        targets: &[Model],
+    ) -> Result<u64, String> {
         let buffers = &self.signature.buffers;
         if ranges.len() != buffers.len() || args.len() != self.signature.scalars.len() {
             return Err("incorrect argument count".into());
@@ -191,10 +267,24 @@ impl Model {
                 }
             }
         }
+        let (result, heap) = self.execute(memory, words, targets)?;
+        if let Cow::Owned(bytes) = heap {
+            memory.copy_from_slice(&bytes);
+        }
+        Ok(result)
+    }
+    fn execute<'a>(
+        &self,
+        memory: &'a [u8],
+        words: [u64; 8],
+        targets: &[Model],
+    ) -> Result<(u64, Cow<'a, [u8]>), String> {
         let mut ev = Evaluation {
+            targets,
+            result: None,
             m: self,
             input: memory,
-            heap: std::borrow::Cow::Borrowed(memory),
+            heap: Cow::Borrowed(memory),
             words,
             cache: vec![None; self.values.len()],
             cursor: 0,
@@ -212,9 +302,6 @@ impl Model {
             return Err("return value outside its declared type".into());
         }
         ev.apply(v)?;
-        if let std::borrow::Cow::Owned(bytes) = ev.heap {
-            memory.copy_from_slice(&bytes);
-        }
-        Ok(result)
+        Ok((result, ev.heap))
     }
 }

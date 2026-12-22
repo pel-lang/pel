@@ -1,7 +1,23 @@
 mod interval;
 mod laws;
+mod relations;
 use crate::model::*;
+use relations::Consequences;
 use std::collections::{BTreeSet, HashMap};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Abi {
+    Leaf,
+    Caller,
+}
+impl Abi {
+    pub(crate) fn preserved(self) -> u8 {
+        match self {
+            Self::Leaf => 16,
+            Self::Caller => 18,
+        }
+    }
+}
 
 pub struct Contract {
     pub reference: String,
@@ -17,6 +33,20 @@ pub fn address(base: usize, offset: &str) -> String {
         format!("(r {base})")
     } else {
         format!("(r {base} + {offset})")
+    }
+}
+
+pub(crate) fn call_law(values: impl Iterator<Item = String>) -> String {
+    let mut regs = "r".to_string();
+    for (slot, arg) in values.enumerate() {
+        if arg != format!("(r {slot})") {
+            regs = format!("(UPDATE {regs} {slot} {arg})");
+        }
+    }
+    if regs == "r" {
+        "import_law".into()
+    } else {
+        format!(r"(rebind (\r h. {regs}) import_law)")
     }
 }
 
@@ -40,7 +70,7 @@ pub(crate) fn branch_proof(
             buf.push_str("  }\n");
         }
         Outcome::Next(..) => buf.push_str(advance),
-        Outcome::Return(..) => buf.push_str(stop),
+        Outcome::Return(..) | Outcome::Tail(_) | Outcome::Resume(_) => buf.push_str(stop),
         Outcome::Traverse { .. } => return Err("nested traversal".into()),
     }
     Ok(())
@@ -71,6 +101,17 @@ impl<E> Graph<E> {
             Value::Num(n) | Value::Variant(_, n) => n.to_string(),
             Value::Argument(i) => format!("(r {i})"),
             Value::Answer(_) => "answer".into(),
+            Value::Reply => "reply".into(),
+            Value::Decide(t) => format!("(if {} then 1 else 0)", self.predicate(t)),
+            Value::Same(a, b) => format!(
+                "(same_bytes {} {} {} {} {} {})",
+                self.memory(a.version),
+                address(a.region.0, &self.formula(a.start)),
+                self.formula(a.length),
+                self.memory(b.version),
+                address(b.region.0, &self.formula(b.start)),
+                self.formula(b.length)
+            ),
             Value::Read(v, region, i) => format!(
                 "({} {})",
                 self.memory(v),
@@ -84,6 +125,12 @@ impl<E> Graph<E> {
         }
     }
     pub fn predicate(&self, t: Test) -> String {
+        if t.1 == Cmp::Eq
+            && matches!(self.value(t.2), Value::Same(..))
+            && !matches!(self.value(t.0), Value::Same(..))
+        {
+            return self.predicate(Test(t.2, Cmp::Eq, t.0));
+        }
         let a = self.formula(t.0);
         let b = self.formula(t.2);
         match t.1 {
@@ -109,7 +156,7 @@ impl Model {
                 steps.push(format!("n = {}", self.memory(*v)));
                 format!("({})", steps.join(" /\\ "))
             }
-            Outcome::Return(..) => "F".into(),
+            Outcome::Return(..) | Outcome::Tail(_) | Outcome::Resume(_) => "F".into(),
             Outcome::Case(t, x, y) => format!(
                 "(if {} then {} else {})",
                 self.predicate(*t),
@@ -120,7 +167,7 @@ impl Model {
         }
     }
 
-    fn meaning(&self) -> String {
+    fn meaning(&self, saved: u8) -> String {
         let mut terms = String::new();
         if let Outcome::Traverse {
             header,
@@ -159,25 +206,25 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num
             writeln!(
                 terms,
                 "define early (r:num -> num) (h:num -> num) (t:mach) (i:num) (a:num -> num) (m:num -> num) = {};",
-                self.effect_term(step)
+                self.effect_term(step,saved)
             )
             .unwrap();
             writeln!(
                 terms,
                 "define final_state (r:num -> num) (h:num -> num) (t:mach) (i:num) (a:num -> num) (m:num -> num) = {};",
-                self.effect_term(finish)
+                self.effect_term(finish,saved)
             )
             .unwrap();
         }
         writeln!(
             terms,
             "define expected (r:num -> num) (h:num -> num) t = {};",
-            self.effect_term(&self.effect)
+            self.effect_term(&self.effect, saved)
         )
         .unwrap();
         terms
     }
-    fn effect_term(&self, e: &Outcome) -> String {
+    fn effect_term(&self, e: &Outcome, saved: u8) -> String {
         match e {
             Outcome::Next(..) => "F".into(),
             Outcome::Traverse { header, .. } => {
@@ -187,14 +234,26 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num
                     header.length
                 )
             }
+            Outcome::Resume(next) => format!(
+                "through import_law r h (\\reply. {})",
+                self.effect_term(next, saved)
+            ),
+            Outcome::Tail(args) => {
+                let projected = call_law(args.iter().map(|&arg| self.formula(arg)));
+                format!("promises {saved} {projected} r h t")
+            }
             Outcome::Return(x, v) => {
-                format!("observed t r {} {}", self.formula(*x), self.memory(*v))
+                format!(
+                    "observed t {saved} r {} {}",
+                    self.formula(*x),
+                    self.memory(*v)
+                )
             }
             Outcome::Case(t, a, b) => format!(
                 "(if {} then {} else {})",
                 self.predicate(*t),
-                self.effect_term(a),
-                self.effect_term(b)
+                self.effect_term(a, saved),
+                self.effect_term(b, saved)
             ),
         }
     }
@@ -257,17 +316,27 @@ impl<E> Graph<E> {
                     self.dependencies(w.value, seen);
                 }
             }
-            Value::Plus(a, b) | Value::Minus(a, b) => {
+            Value::Decide(Test(a, _, b)) | Value::Plus(a, b) | Value::Minus(a, b) => {
                 self.dependencies(a, seen);
                 self.dependencies(b, seen);
             }
             _ => {}
         }
     }
-    fn obligation(&self, c: &Obligation, number: &str, law: Option<usize>) -> (String, String) {
+    fn obligation(
+        &self,
+        c: &Obligation,
+        number: &str,
+        law: Option<usize>,
+        facts_from_calls: &Consequences,
+    ) -> (String, String) {
         let mut facts = self.domain();
         let mut vars = String::new();
-        let cursor = c.phase != Phase::Entry;
+        let cursor = matches!(c.phase, Phase::Step | Phase::Finish);
+        if c.phase == Phase::Resume {
+            vars.push_str(" reply");
+            facts.push("import_law r h reply h".into());
+        }
         if cursor {
             vars.push_str(" i (a:num -> num) (m:num -> num)");
             facts.push("tracked (initial r h) (stride r h) (limits r h) i a m".into());
@@ -289,6 +358,9 @@ impl<E> Graph<E> {
         let definition = format!("define obligation_{number} = {condition};\n");
         let mut s = String::new();
         writeln!(s, "theorem checked_{number}: {condition}\nproof\n  intro").unwrap();
+        if c.phase == Phase::Resume {
+            writeln!(s, "  have contract \"import_law r h reply h\" {{ assumption }}\n  unfold_at contract [import_law_def]").unwrap();
+        }
         if matches!(c.why, Reason::Addition | Reason::Subtraction)
             || matches!(self.value(c.goal.2), Value::Num(u64::MAX))
         {
@@ -345,9 +417,10 @@ impl<E> Graph<E> {
                 .unwrap();
             }
         }
+        let extra = facts_from_calls.establish(self, c, &mut s);
         writeln!(
             s,
-            "  {{ assumption | arith | {{ diffs; arith }} | {{ simp [{rewrite}] >> {{ arith | {{ diffs; arith }} | {{ ifs >> {{ arith | simp }} }} }} }} }}\nqed\n"
+            "  {{ assumption | arith{extra} | {{ diffs; arith }} | {{ simp [{rewrite}] >> {{ arith | {{ diffs; arith }} | {{ ifs >> {{ arith | simp }} }} }} }} }}\nqed\n"
         )
         .unwrap();
         writeln!(s,"theorem fact_{number}: obligation_{number}\nproof apply transfer_fact \"obligation_{number}\" \"{condition}\" {{ apply obligation_{number}_def }} {{ note checked checked_{number}; assumption }} qed\n").unwrap();
@@ -357,7 +430,16 @@ impl<E> Graph<E> {
 
 impl Model {
     pub fn contract(&self) -> Result<Contract, String> {
-        let reference=format!("define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\n{}\ndefine request image = conforms admitted expected image;\n",self.admitted(),self.meaning());
+        self.for_abi(Abi::Leaf, None)
+    }
+    pub(crate) fn for_abi(
+        &self,
+        abi: Abi,
+        import: Option<&Declaration>,
+    ) -> Result<Contract, String> {
+        let saved = abi.preserved();
+        let consequences = import.map(Consequences::from).unwrap_or_default();
+        let reference=format!("define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\n{}\ndefine request image = conforms admitted expected image;\n",self.admitted(),self.meaning(saved));
         let mut seen = HashMap::new();
         let mut demands = "define possible = ?r h. admitted (\\i. T) (\\i. T) r h;\n".to_string();
         let mut proof = self.witness("inhabited", "possible", "admitted")?;
@@ -391,14 +473,14 @@ impl Model {
                 } else {
                     None
                 };
-                let (d, p) = self.obligation(c, &i.to_string(), used);
+                let (d, p) = self.obligation(c, &i.to_string(), used, &consequences);
                 demands.push_str(&d);
                 proof.push_str(&p);
                 terms.push(format!("obligation_{i}"));
                 proofs.push(format!("fact_{i}"));
             }
         }
-        let (definitions, derivation) = self.public_laws(conclusions)?;
+        let (definitions, derivation) = self.public_laws(conclusions, saved)?;
         demands.push_str(&definitions);
         proof.push_str(&derivation);
         writeln!(demands, "define safe_steps = {};", terms.join(" /\\ ")).unwrap();
@@ -424,6 +506,13 @@ impl Model {
 
 impl Declaration {
     pub fn interface(&self, prove: bool) -> Result<(String, Option<String>), String> {
+        self.declare_interface(prove, Abi::Leaf)
+    }
+    pub(crate) fn declare_interface(
+        &self,
+        prove: bool,
+        abi: Abi,
+    ) -> Result<(String, Option<String>), String> {
         let mut policy = format!(
             r#"define asked (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
 define wanted (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
@@ -436,27 +525,37 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
         let mut terms = vec!["available".to_string()];
         let mut verified = vec!["callable_def".to_string(), "witness_request".to_string()];
         for (i, c) in self.checks.iter().enumerate() {
-            let (d, p) = self.obligation(c, &format!("input_{i}"), None);
+            let (d, p) = self.obligation(c, &format!("input_{i}"), None, &Consequences::default());
             policy.push_str(&d);
             proof.push_str(&p);
             terms.push(format!("obligation_input_{i}"));
             verified.push(format!("fact_input_{i}"));
         }
         writeln!(policy, "define callable = {};", terms.join(" /\\ ")).unwrap();
-        policy.push_str("define policy image = callable /\\ complete asked wanted image;\n");
+        writeln!(
+            policy,
+            "define policy image = callable /\\ complete {} asked wanted image;",
+            abi.preserved()
+        )
+        .unwrap();
         if !prove {
             return Ok((policy, None));
         }
         proof.push_str(&self.witness("witness_request", "available", "asked")?);
-        writeln!(proof,r#"theorem applies: policy body
+        writeln!(proof,r#"theorem instance: !image. guaranteed image ==> policy image
 proof
-  unfold [policy_def]; split {{ simp [{}] }}
+  intro; unfold [policy_def]; split {{ simp [{}] }}
   apply replace_contract "admitted" "expected" "laws"
-  {{ note approval delivered; unfold_at approval [guaranteed_def]; assumption }}
+  {{ unfold_at h1 [guaranteed_def]; assumption }}
   {{ unfold [viable_def]; note live witness_request; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
-  {{ intro; unfold_at h1 [asked_def]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
-  {{ intro; unfold_at h1 [asked_def]; unfold_at h2 [laws_def]; unfold [wanted_def]; conjs >> {{ assumption | arith | simp }} }}
+  {{ intro; unfold_at h2 [asked_def]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
+  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; conjs >> {{ assumption | arith | simp }} }}
 qed"#,verified.join(", ")).unwrap();
+        if abi == Abi::Leaf {
+            proof.push_str(
+                "\n\ntheorem applies: policy body\nproof apply instance; apply delivered qed\n",
+            );
+        }
         Ok((policy, Some(proof)))
     }
 }

@@ -21,6 +21,7 @@ pub enum Insn<R = Reg> {
     Blo(u32),
     Bne(u32),
     Jump(u32),
+    Call(u32),
     Repeat(u32),
     Beq(u32),
     Back(u32),
@@ -46,6 +47,7 @@ impl Insn {
             Bhs(off) => 0x54000002 | (off / 4) << 5,
             Blo(off) => 0x54000003 | (off / 4) << 5,
             Bne(off) => 0x54000001 | (off / 4) << 5,
+            Call(off) => 0x94000000 | (off / 4),
             Jump(off) => 0x14000000 | (off / 4),
             Beq(off) => 0x54000000 | (off / 4) << 5,
             Repeat(off) => 0x54000003 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
@@ -68,6 +70,7 @@ impl Insn {
             Bhs(off) => format!("Bhs {off}"),
             Blo(off) => format!("Blo {off}"),
             Bne(off) => format!("Bne {off}"),
+            Call(off) => format!("Ext (Bl {off})"),
             Jump(off) => format!("Branch {off}"),
             Beq(off) => format!("Ext (Bcond 0 {off})"),
             Repeat(off) => format!("Blo {}", 0u64.wrapping_sub(u64::from(off))),
@@ -118,9 +121,9 @@ impl Selection {
     fn compute(&mut self, m: &Model, x: Id, out: &mut Vec<Insn<usize>>) -> Result<usize, String> {
         match m.value(x) {
             Value::Num(n) | Value::Variant(_, n) => self.constant(n, out),
-            Value::Index => Ok(8),
+            Value::Index | Value::Reply => Ok(8),
             Value::Carried(k, _) => Ok(9 + k),
-            Value::Bound | Value::Answer(_) => {
+            Value::Same(..) | Value::Decide(_) | Value::Bound | Value::Answer(_) => {
                 Err("specification values have no machine representation".into())
             }
             Value::Argument(i) => Ok(i),
@@ -214,6 +217,22 @@ impl Selection {
                 }
                 self.traverse(m, header.length, step, finish, out)?;
             }
+            Outcome::Tail(args) => {
+                let mut moves = Vec::new();
+                for (slot, &value) in args.iter().enumerate() {
+                    let reg = self.compute(m, value, out)?;
+                    if reg != slot {
+                        moves.push((slot, reg));
+                    }
+                }
+                allocate::parallel_moves(out, moves);
+                out.push(Insn::Jump(0));
+            }
+            Outcome::Resume(next) => {
+                out.push(Insn::Call(0));
+                self.values.clear();
+                self.lower(m, next, out)?;
+            }
             Outcome::Return(x, v) => {
                 let writes = self.writes(m, *v, out)?;
                 let r = self.compute(m, *x, out)?;
@@ -247,11 +266,24 @@ pub fn compile(m: &Model) -> Result<Vec<Insn>, String> {
         values: BTreeMap::new(),
     };
     regs.lower(m, &facts::simplify(m), &mut out)?;
+    let tail = out.contains(&Insn::Jump(0));
+    if tail {
+        if matches!(out.last(), Some(Insn::Jump(0))) && out.len() > 1 {
+            out.pop();
+        }
+        let end = out.len();
+        for (i, op) in out.iter_mut().enumerate() {
+            if matches!(op, Insn::Jump(0)) {
+                *op = Insn::Jump(((end - i) * 4) as u32);
+            }
+        }
+    }
     if out.len() > 1024 {
         return Err("too many machine instructions".into());
     }
     allocate::assign(
         out,
+        tail,
         if let Outcome::Traverse { header, .. } = &m.effect {
             header.initial.len()
         } else {
@@ -277,7 +309,8 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
             let offset = ((word >> 5) & 0x7ffff) * 4;
             [
                 Movz(d, (word >> 5) as u16),
-                Mov(d, m),
+                Mov((word & 31) as u8, ((word >> 16) & 31) as u8),
+                Call((word & 0x03ffffff) * 4),
                 Add(d, n, m),
                 Sub(d, n, m),
                 Subi(d, n, ((word >> 10) & 4095) as u16),
@@ -301,7 +334,7 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                 Ret,
             ]
             .into_iter()
-            .find(|op| op.encode() == word)
+            .find(|op| op.encode() == word && !matches!(op, Mov(31, _) | Mov(_, 31)))
             .ok_or_else(|| format!("unsupported instruction at byte {}", 4 * i))
         })
         .collect()

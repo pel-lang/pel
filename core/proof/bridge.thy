@@ -18,9 +18,9 @@ proof
 qed
 
 primrec observed:
-  (!r z c p h nf vf (entry:num -> num) v (result:num -> num).
-    observed (Mach r z c p h nf vf) entry v result <=>
-      p = entry 30 /\ r 0 = v /\ h = result /\ (!i. 16 <= i ==> r i = entry i));
+  (!r z c p h nf vf preserve_from (entry:num -> num) v (result:num -> num).
+    observed (Mach r z c p h nf vf) preserve_from entry v result <=>
+      p = entry 30 /\ r 0 = v /\ h = result /\ (!i. preserve_from <= i ==> r i = entry i));
 
 primrec extent: extent End = 0 /\ (!n xs. extent (Byte n xs) = extent xs + 1);
 
@@ -179,8 +179,8 @@ proof intro; unfold_at h1 [kept_def]; apply h1; assumption qed
 
 define entails (a:bool) (b:bool) = (a ==> b);
 
-define promises laws r h t =
-  ?v m. observed t r v m /\ laws r h v m;
+define promises preserve_from laws r h t =
+  ?v m. observed t preserve_from r v m /\ laws r h v m;
 
 theorem on_branch: !g a b c.
   (g ==> entails a c) ==> (~g ==> entails b c) ==>
@@ -190,8 +190,8 @@ proof
   unfold [entails_def]; cases "g" >> simp >> { intro; { apply h1 >> assumption | apply h2 >> assumption } }
 qed
 
-theorem on_return: !t r x m laws h.
-  laws r h x m ==> entails (observed t r x m) (promises laws r h t)
+theorem on_return: !t r x m laws h preserve_from.
+  laws r h x m ==> entails (observed t preserve_from r x m) (promises preserve_from laws r h t)
 proof
   intro; unfold [entails_def]; intro; unfold [promises_def]
   exists "x"; exists "m"; split >> assumption
@@ -215,10 +215,10 @@ proof
   unfold_at step [entails_def]; apply h5; assumption
 qed
 
-theorem publish_laws: !inputs effects laws image.
-  (!R W r h t. inputs R W r h ==> entails (effects r h t) (promises laws r h t)) ==>
+theorem publish_laws: !inputs effects laws image preserve_from.
+  (!R W r h t. inputs R W r h ==> entails (effects r h t) (promises preserve_from laws r h t)) ==>
   conforms inputs effects image ==>
-  conforms inputs (\r h t. effects r h t /\ promises laws r h t) image
+  conforms inputs (\r h t. effects r h t /\ promises preserve_from laws r h t) image
 proof
   intro; unfold_at h1 [entails_def]
   unfold_at h2 [conforms_def]; unfold [conforms_def]; intro
@@ -264,8 +264,8 @@ proof
     { apply h1 >> assumption } }
 qed
 
-theorem return_stops: !t r v m lo hi f R W.
-  observed t r v m ==> (r 30 < lo \/ hi <= r 30) ==>
+theorem return_stops: !t r v m preserve_from lo hi f R W.
+  observed t preserve_from r v m ==> (r 30 < lo \/ hi <= r 30) ==>
   step t (within lo hi f) R W = t
 proof
   apply mach_induct; intro; unfold_at h1 [observed_def]
@@ -279,27 +279,27 @@ define invocation image R W (r:num -> num) z c p (h:num -> num) nf vf t =
   reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) t /\
   step t (within p (p + extent image) (fetch h)) R W = t;
 
-define certified inputs effects laws image =
-  conforms inputs (\r h t. effects r h t /\ promises laws r h t) image /\
+define certified preserve_from inputs effects laws image =
+  conforms inputs (\r h t. effects r h t /\ promises preserve_from laws r h t) image /\
   (!R W r z c p h nf vf t.
     invocation image R W r z c p h nf vf t ==> inputs R W r h ==>
-    runs R W (Mach r z c p h nf vf) t /\ effects r h t /\ promises laws r h t);
+    runs R W (Mach r z c p h nf vf) t /\ effects r h t /\ promises preserve_from laws r h t);
 
-theorem certify: !inputs effects laws image.
-  (!R W r h t. inputs R W r h ==> entails (effects r h t) (promises laws r h t)) ==>
+theorem certify: !inputs effects laws image preserve_from.
+  (!R W r h t. inputs R W r h ==> entails (effects r h t) (promises preserve_from laws r h t)) ==>
   conforms inputs effects image ==>
-  certified inputs effects laws image
+  certified preserve_from inputs effects laws image
 proof
   intro
-  have ok "conforms inputs (\r h t. effects r h t /\ promises laws r h t) image" { apply publish_laws >> assumption }
+  have ok "conforms inputs (\r h t. effects r h t /\ promises preserve_from laws r h t) image" { apply publish_laws >> assumption }
   unfold [certified_def]; split { assumption }
   intro; unfold_at h3 [invocation_def]; unfold_at ok [conforms_def]
-  obtain "?u. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ effects r h u /\ promises laws r h u"
+  obtain "?u. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ effects r h u /\ promises preserve_from laws r h u"
   { apply h11 >> assumption }
   have done "step u (within p (p + extent image) (fetch h)) R W = u"
-  { have observed_result "promises laws r h u" { assumption }
+  { have observed_result "promises preserve_from laws r h u" { assumption }
     unfold_at observed_result [promises_def]
-    apply return_stops "u" "r" "v" "m" >> assumption }
+    apply return_stops "u" "r" "v" "m" "preserve_from" >> assumption }
   have same "t = u" { apply unique_stop "within p (p + extent image) (fetch h)" "R" "W" "Mach r z c p h nf vf" >> assumption }
   rewrite [same]; conjs >> assumption
 qed
@@ -319,18 +319,18 @@ proof
   apply h3 "P" >> assumption
 qed
 
-theorem project_call: !inputs effects laws asked post image.
-  certified inputs effects laws image ==>
+theorem project_call: !inputs effects laws asked post image preserve_from.
+  certified preserve_from inputs effects laws image ==>
   (!R W r h. asked R W r h ==> inputs R W r h) ==>
-  (!R W r h t. asked R W r h ==> entails (effects r h t) (promises post r h t)) ==>
-  conforms asked (promises post) image
+  (!R W r h t. asked R W r h ==> entails (effects r h t) (promises preserve_from post r h t)) ==>
+  conforms asked (promises preserve_from post) image
 proof
   intro; unfold_at h1 [certified_def, conforms_def]
   unfold [conforms_def]; intro
-  obtain "?u. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ effects r h u /\ promises laws r h u"
+  obtain "?u. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ effects r h u /\ promises preserve_from laws r h u"
   { apply h1 >> { assumption | { apply h2; assumption } } }
   exists "u"; split { assumption }; split { assumption }
-  have law "entails (effects r h u) (promises post r h u)" { apply h3 "R" "W" >> assumption }
+  have law "entails (effects r h u) (promises preserve_from post r h u)" { apply h3 "R" "W" >> assumption }
   unfold_at law [entails_def]; apply h15; assumption
 qed
 
@@ -352,21 +352,21 @@ qed
 define viable (inputs:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool) =
   ?r h. inputs (\i. T) (\i. T) r h;
 
-define complete inputs laws image =
+define complete preserve_from inputs laws image =
   viable inputs /\
-  certified inputs (\r h t. T) laws image;
+  certified preserve_from inputs (\r h t. T) laws image;
 
 define byte_in base length x = base <= x /\ x < base + length;
 
-theorem replace_contract: !accepted effect laws requested claim image.
-  certified accepted effect laws image ==>
+theorem replace_contract: !accepted effect laws requested claim image preserve_from.
+  certified preserve_from accepted effect laws image ==>
   viable requested ==>
   (!R W r h. requested R W r h ==> accepted R W r h) ==>
   (!R W r h x y. requested R W r h ==> laws r h x y ==> claim r h x y) ==>
-  complete requested claim image
+  complete preserve_from requested claim image
 proof
   intro; unfold_at h1 [certified_def]
-  have lift "!R W r h t. requested R W r h ==> promises laws r h t ==> promises claim r h t"
+  have lift "!R W r h t. requested R W r h ==> promises preserve_from laws r h t ==> promises preserve_from claim r h t"
   { intro; unfold_at h7 [promises_def]; unfold [promises_def]
     exists "v"; exists "m"; split { assumption }
     apply h4 "R" "W" >> assumption }
@@ -374,11 +374,11 @@ proof
   unfold [certified_def]; split
   { unfold_at h1 [conforms_def]
     unfold [conforms_def]; intro
-    obtain "?u. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ effect r h u /\ promises laws r h u"
+    obtain "?u. reaches (within p (p + extent image) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ effect r h u /\ promises preserve_from laws r h u"
     { apply h1 >> { assumption | { apply h3; assumption } } }
     exists "u"; conjs >> { assumption | simp | { apply lift "R" "W"; assumption } } }
   intro
-  have valid "runs R W (Mach r z c p h nf vf) t /\ effect r h t /\ promises laws r h t"
+  have valid "runs R W (Mach r z c p h nf vf) t /\ effect r h t /\ promises preserve_from laws r h t"
   { apply h5 >> { assumption | { apply h3; assumption } } }
   cases valid; conjs >> { assumption | simp | { apply lift "R" "W" >> assumption } }
 qed
@@ -464,4 +464,31 @@ proof
   { intro; have step "interval_step P k h j n" {
       unfold_at h2 [entails_def]; apply h2 "k" "u" "h" "j" "b" "n"; assumption }
     unfold_at step [interval_step_def]; apply h7; assumption }
+qed
+
+define same_bytes (a:num -> num) x n (b:num -> num) y m =
+  if n = m /\ (!k. k < n ==> a (x + k) = b (y + k)) then 1 else 0;
+
+theorem equal_contents: !a x n b y m.
+  n = m ==> (!k. 0 <= k ==> k < n ==> a (x + k) = b (y + k)) ==>
+  same_bytes a x n b y m = 1
+proof
+  intro; unfold [same_bytes_def]
+  apply take_yes { assumption } { intro; apply h2 >> { assumption | arith [arith_zero_le] } } { arith }
+qed
+
+theorem different_size: !a x n b y m.
+  ~(n = m) ==> same_bytes a x n b y m = 0
+proof
+  intro; unfold [same_bytes_def]
+  apply take_no { intro; absurd } { arith }
+qed
+
+theorem different_contents: !k a x n b y m.
+  k < n ==> k < m ==> ~(a (x + k) = b (y + k)) ==>
+  same_bytes a x n b y m = 0
+proof
+  intro; unfold [same_bytes_def]
+  apply take_no { intro; have same "a (x + k) = b (y + k)" { apply h5; assumption }; absurd }
+  { arith }
 qed

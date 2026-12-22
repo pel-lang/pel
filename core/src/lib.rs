@@ -3,6 +3,7 @@ mod contract;
 mod evaluate;
 pub mod evidence;
 pub mod model;
+pub mod module;
 pub mod parse;
 pub mod prefix;
 mod witness;

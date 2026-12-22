@@ -20,6 +20,7 @@ from dataclasses import dataclass
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 ROLES = ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client")
+LAYER = ("Policy", "Caller", "Assembly")
 MODEL = ("base", "arm", "machine", "decoding", "bridge")
 BASE = ("bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs")
 
@@ -143,10 +144,13 @@ class Worker:
         reply = json.loads(self.process.stdout.readline())
         if not reply["OK"]:
             raise Rejected(reply["Error"])
-        if reply["Model"] != model_id(request["Model"]) or reply["Files"] != 10 + 2 * (
-            "Policy" in request
-        ):
+        layers = request.get("Layers", ())
+        count = 10 + 2 * ("Policy" in request) + 3 * len(layers)
+        if reply["Model"] != model_id(request["Model"]) or reply["Files"] != count:
             raise RuntimeError("mismatched model or proof count")
+        for row, actual in zip(layers, reply.get("Layers", ()), strict=True):
+            if any(actual.get(k) != v["SHA256"] for k, v in row.items()):
+                raise RuntimeError("mismatched component receipt")
         for key in (*ROLES, "Image"):
             if reply.get(key) != request.get(key, {}).get("SHA256"):
                 raise RuntimeError("mismatched receipt for " + key)
@@ -213,6 +217,8 @@ def basis(prover, theories):
     for name in MODEL:
         folder = HERE / "proof" if name == "bridge" else theories
         parts = BASE if name == "base" else (name,)
+        if name == "bridge":
+            parts = (*parts, "modules")
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
         node, _ = prover.build(name, proofs, inputs)
         proofs.append(node)
@@ -220,7 +226,9 @@ def basis(prover, theories):
 
 
 def explain(message, origins):
-    match = re.search(r"\b(?:checked|established|interval|extract)_(\d+):", message)
+    match = re.search(
+        r"\b(?:layer\d+_)?(?:checked|established|interval|extract)_(\d+):", message
+    )
     if match:
         for row in origins.splitlines():
             number, line, reason, predicate = row.split("\t")
@@ -230,24 +238,83 @@ def explain(message, origins):
     return message
 
 
-def check_again(checker, folder, proofs, image):
-    rows = []
-    for i, proof in enumerate(proofs):
-        deps = proofs[: {8: 6, 10: 5}.get(i, i)]
-        rows.append(json.dumps([str(p.path) for p in [proof, *deps]]))
-    graph = folder / "proof.list"
-    graph.write_text("\n".join(rows) + "\n")
+def dependencies(proofs):
+    count = len(proofs)
+    if count == 8:
+        return proofs[:6]
+    if count == 10 or (count >= 12 and count % 3 == 0):
+        return proofs[:5]
+    if count >= 12 and count % 3 == 1:
+        return [*proofs[:5], proofs[10 if count == 13 else count - 4], proofs[-1]]
+    return proofs
+
+
+def chain(interface, callers):
+    if len(callers) > 8 or (callers and interface is None):
+        raise Rejected("up to eight callers require a local callee declaration")
+    return tuple(bytes(item) for item in callers)
+
+
+def check_again(checker, proofs, image, sha):
     return invoke(
         sys.executable,
         "-IB",
+        HERE / "check/replay.py",
         checker,
-        "--graph",
-        graph,
-        "--image",
-        proofs[8].path,
-        "body",
         image,
+        sha,
+        *(arg for p in proofs for arg in (p.path, p.sha)),
     ).decode()
+
+
+OUTPUT = object()
+
+
+class Compiler:
+    def __init__(self, binary, store, budget=32 << 20):
+        self.store = store
+        self.binary = store / "pel-core"
+        shutil.copyfile(binary, self.binary)
+        self.binary.chmod(0o500)
+        self.budget = budget
+        self.used = 0
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+        self.calls = self.hits = 0
+
+    def render(self, outputs, *args):
+        key = (outputs, args)
+        with self.lock:
+            self.calls += 1
+            if key in self.entries:
+                self.hits += 1
+                self.entries.move_to_end(key)
+                return self.entries[key][1]
+        with tempfile.TemporaryDirectory(dir=self.store) as name:
+            folder = Path(name)
+            command = []
+            for i, arg in enumerate(args):
+                if isinstance(arg, bytes):
+                    path = folder / f"input{i}"
+                    path.write_bytes(arg)
+                    command.append(path)
+                else:
+                    command.append(folder if arg is OUTPUT else arg)
+            invoke(self.binary, *command)
+            result = tuple((folder / path).read_bytes() for path in outputs)
+        size = sum(len(b) for b in (*args, *result) if isinstance(b, bytes))
+        with self.lock:
+            if key not in self.entries and size <= self.budget:
+                while self.used + size > self.budget or len(self.entries) >= 256:
+                    _, (old, _) = self.entries.popitem(last=False)
+                    self.used -= old
+                self.entries[key] = size, result
+                self.used += size
+        return result
+
+    def emit(self, folder, outputs, *args):
+        for path, data in zip(outputs, self.render(outputs, *args), strict=True):
+            (folder / path).write_bytes(data)
 
 
 class Session(contextlib.ExitStack):
@@ -271,11 +338,11 @@ class Session(contextlib.ExitStack):
             self.linked_delivery = Prover(left, self.store)
             self.policies = Prover(left, self.store)
             self.clients = Prover(left, self.store)
+            self.transforms = Prover(left, self.store)
+            self.assemblies = Prover(left, self.store)
             self.linker = (HERE / "proof/deliver.thy").read_bytes()
             self.prefix = (HERE / "proof/prefix.thy").read_bytes()
-            self.front = self.store / "pel-core"
-            shutil.copyfile(self.bin / "pel-core", self.front)
-            self.front.chmod(0o500)
+            self.compiler = Compiler(self.bin / "pel-core", self.store)
             self.lock = threading.Lock()
         except BaseException:
             self.close()
@@ -287,18 +354,15 @@ class Session(contextlib.ExitStack):
         return child
 
     def generate(self, source, image, destination):
-        with tempfile.TemporaryDirectory(dir=self.store) as name:
-            folder = Path(name)
-            text = folder / "input.pel"
-            text.write_bytes(source)
-            if image is None:
-                invoke(self.front, "compile", text, folder)
-                shutil.copyfile(folder / "body.txt", destination / "body.txt")
-            else:
-                (folder / "body.bin").write_bytes(image)
-            invoke(self.front, "prove", folder / "body.bin", text, folder)
-            for part in ("body.bin", "candidate.thy"):
-                shutil.copyfile(folder / part, destination / part)
+        if image is None:
+            image, listing = self.compiler.render(
+                ("body.bin", "body.txt"), "compile", source, OUTPUT
+            )
+            (destination / "body.txt").write_bytes(listing)
+        (destination / "body.bin").write_bytes(image)
+        self.compiler.emit(
+            destination, ("candidate.thy",), "prove", image, source, OUTPUT
+        )
 
     def authorize(self, common, folder):
         start = time.perf_counter()
@@ -327,32 +391,20 @@ class Session(contextlib.ExitStack):
         return node, hit, measure(start)
 
     def partition(self, rule, source=None):
-        with tempfile.TemporaryDirectory(dir=self.store) as name:
-            folder = Path(name)
-            relation = folder / "relation.pel"
-            relation.write_bytes(rule)
-            program = folder / "input.pel"
-            if source is not None:
-                program.write_bytes(source)
-            invoke(
-                self.front,
-                "prefix",
-                relation,
-                folder,
-                *([program] if source is not None else []),
-            )
-            policy = self.prefix + b"\n" + (folder / "policy.thy").read_bytes()
-            proof = None if source is None else (folder / "client.thy").read_bytes()
-            return policy, proof
+        files = ("policy.thy",) if source is None else ("policy.thy", "client.thy")
+        args = () if source is None else (source,)
+        policy, *proof = self.compiler.render(files, "prefix", rule, OUTPUT, *args)
+        return self.prefix + b"\n" + policy, proof[0] if proof else None
 
     def declaration(self, signature, prove):
-        with tempfile.TemporaryDirectory(dir=self.store) as name:
-            folder = Path(name)
-            path = folder / "interface.peli"
-            path.write_bytes(signature)
-            invoke(self.front, "implement" if prove else "interface", path, folder)
-            policy = (folder / "policy.thy").read_bytes()
-            return policy, (folder / "client.thy").read_bytes() if prove else None
+        if prove:
+            return self.compiler.render(
+                ("policy.thy", "client.thy"), "implement", signature, OUTPUT
+            )
+        (policy,) = self.compiler.render(
+            ("policy.thy",), "interface", signature, OUTPUT
+        )
+        return policy, None
 
     def check(
         self,
@@ -364,6 +416,7 @@ class Session(contextlib.ExitStack):
         proof=None,
         prefix=None,
         interface=None,
+        callers=(),
         compact=False,
     ):
         policy, prefix, interface = choice(policy, prefix, interface)
@@ -382,11 +435,13 @@ class Session(contextlib.ExitStack):
                 prefix,
                 interface,
                 compact,
+                chain(interface, callers),
             )
 
     def select(self, text):
         folder = text.parent
-        invoke(self.front, "reference", text, folder)
+        files = ("reference.thy", "demands.thy", "source.thy", "origins.tsv")
+        self.compiler.emit(folder, files, "reference", text.read_bytes(), OUTPUT)
         return self.reference.build(
             "reference", self.base, [(folder / "reference.thy").read_bytes()]
         )
@@ -412,6 +467,14 @@ class Session(contextlib.ExitStack):
         request.update(
             {key: p.object() for key, p in zip(ROLES, proofs[len(self.base) :])}
         )
+        if len(proofs) > 12:
+            request["Layers"] = [
+                {
+                    role: p.object()
+                    for role, p in zip(LAYER, proofs[i : i + 3], strict=True)
+                }
+                for i in range(12, len(proofs), 3)
+            ]
         if linked is not None:
             path, symbol = linked
             path = Path(path).resolve()
@@ -431,7 +494,7 @@ class Session(contextlib.ExitStack):
         )
         if self.checker is not None:
             before = time.perf_counter()
-            check_again(self.checker, folder, proofs, binary)
+            check_again(self.checker, proofs, binary, request["Image"]["SHA256"])
             receipt.update(Python=True, PythonMs=measure(before))
         if output is not None:
             publish(output, folder, proofs, receipt, request, compact)
@@ -447,12 +510,14 @@ class Session(contextlib.ExitStack):
         linked=None,
         prefix=None,
         interface=None,
+        callers=(),
     ):
         start = time.perf_counter()
         source = frozen(source)
         image = frozen(image)
         bundle = Path(bundle)
         policy, prefix, interface = choice(policy, prefix, interface)
+        callers = chain(interface, callers)
         if policy is None and prefix is None and interface is None:
             if source is None:
                 raise Rejected("a local source or contract is required")
@@ -489,6 +554,10 @@ class Session(contextlib.ExitStack):
             if policy is not None:
                 chosen, _ = self.policies.build("policy", self.base, [policy])
                 proofs.extend([chosen, supplied("client")])
+            for i, decl in enumerate(callers, 1):
+                selected = self.layer(folder, i, decl, None)
+                node, _ = self.policies.build(f"policy{i}", self.base, [selected])
+                proofs.extend([node, supplied(f"caller{i}"), supplied(f"assembly{i}")])
             return self.accept(
                 folder,
                 proofs,
@@ -498,10 +567,76 @@ class Session(contextlib.ExitStack):
                 linked=linked,
                 **({"Relation": digest(prefix)} if prefix is not None else {}),
                 **({"Interface": digest(interface)} if interface is not None else {}),
+                **({"CallerInputs": [digest(c) for c in callers]} if callers else {}),
             )
 
-    def _check(self, source, image, output, client, prefix, interface, compact):
+    def layer(self, folder, level, source, dependency):
+        (folder / f"caller{level}.pel").write_bytes(source)
+        if dependency is None:
+            (policy,) = self.compiler.render(
+                ("policy.thy",), "caller", str(level), source, OUTPUT
+            )
+            return policy
+        outputs = (
+            "policy.thy",
+            "interface.peli",
+            "caller.thy",
+            "assembly.thy",
+            "front.bin",
+            "origins.tsv",
+        )
+        results = self.compiler.render(
+            outputs, "caller", str(level), source, OUTPUT, dependency.read_bytes()
+        )
+        for name, data in zip(outputs, results, strict=True):
+            path = Path(name)
+            (folder / f"{path.stem}{level}{path.suffix}").write_bytes(data)
+        return results[0]
+
+    def link(self, folder, proofs, callers):
+        hits = 0
+        binary = folder / "body.bin"
+        image = binary.read_bytes()
+        (folder / "leaf.bin").write_bytes(image)
+        listing = folder / "body.txt"
+        if listing.exists():
+            listing.rename(folder / "leaf.txt")
+        previous = folder / "interface.peli"
+        for level, src in enumerate(callers, 1):
+            selected = self.layer(folder, level, src, previous)
+            policy, hit = self.policies.build(f"policy{level}", self.base, [selected])
+            hits += hit
+            proofs.append(policy)
+            try:
+                caller, hit = self.transforms.build(
+                    f"caller{level}",
+                    dependencies(proofs),
+                    [(folder / f"caller{level}.thy").read_bytes()],
+                    f"transforms{level}",
+                )
+            except Rejected as e:
+                where = explain(str(e), (folder / f"origins{level}.tsv").read_text())
+                raise Rejected(f"caller {level}, {where}") from e
+            hits += hit
+            proofs.append(caller)
+            assembled, hit = self.assemblies.build(
+                f"assembly{level}",
+                proofs,
+                [(folder / f"assembly{level}.thy").read_bytes()],
+                f"assembled{level}",
+            )
+            hits += hit
+            proofs.append(assembled)
+            previous = folder / f"interface{level}.peli"
+            image = (folder / f"front{level}.bin").read_bytes() + image
+        binary.write_bytes(image)
+        return hits
+
+    def _check(
+        self, source, image, output, client, prefix, interface, compact, callers
+    ):
         start = time.perf_counter()
+        calls, hits_before = self.compiler.calls, self.compiler.hits
         with tempfile.TemporaryDirectory(dir=self.store) as name:
             folder = Path(name)
             text = folder / "input.pel"
@@ -564,6 +699,8 @@ class Session(contextlib.ExitStack):
                     raise
                 proofs.append(binding)
                 hits += int(hit1) + int(hit2)
+            if callers:
+                hits += self.link(folder, proofs, callers)
             return self.accept(
                 folder,
                 proofs,
@@ -573,6 +710,8 @@ class Session(contextlib.ExitStack):
                 output,
                 compact=compact,
                 PreparationMs=prepared,
+                CompilerJobs=self.compiler.calls - calls,
+                CompilerHits=self.compiler.hits - hits_before,
                 SourceMs=safety,
                 MachineMs=machine,
                 ReusedBuilds=int(ref_hit) + hits + int(hit),
@@ -580,6 +719,7 @@ class Session(contextlib.ExitStack):
                 DeliveryMs=join,
                 **({"Relation": digest(prefix)} if prefix is not None else {}),
                 **({"Interface": digest(interface)} if interface is not None else {}),
+                **({"CallerInputs": [digest(c) for c in callers]} if callers else {}),
             )
 
 
@@ -597,11 +737,13 @@ def publish(output, folder, proofs, receipt, request, compact):
 
 def write_bundle(output, folder, proofs, receipt, request, compact):
     for source in folder.iterdir():
-        if source.name == "body.bin" or (not compact and source.name != "proof.list"):
+        if source.name == "body.bin" or not compact:
             shutil.copyfile(source, output / source.name)
     entries = [*request["Model"], *(request[k] for k in ROLES if k in request)]
+    for x in request.get("Layers", ()):
+        entries.extend(x[name] for name in LAYER)
     for p, entry in zip(proofs, entries, strict=True):
-        if compact and p.path.stem in (*MODEL, "policy"):
+        if compact and (p.path.stem in MODEL or p.path.stem.startswith("policy")):
             continue
         data = p.path.read_bytes()
         if digest(data) != p.sha:
@@ -625,7 +767,18 @@ def main():
     )
     parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
-    parser.add_argument("--image", type=Path)
+    parser.add_argument(
+        "--image",
+        type=Path,
+        help="supply leaf machine code on build or the complete image on receipt",
+    )
+    parser.add_argument(
+        "--caller",
+        type=Path,
+        action="append",
+        default=[],
+        help="append one caller, using source to build or a declaration to receive",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", action="store_true")
     parser.add_argument("--compact", action="store_true")
@@ -662,6 +815,7 @@ def main():
                 linked=args.linked,
                 prefix=prefix,
                 interface=interface,
+                callers=[p.read_bytes() for p in args.caller],
             )
         else:
             proof = args.proof.read_bytes() if args.proof else None
@@ -674,6 +828,7 @@ def main():
                 compact=args.compact,
                 prefix=prefix,
                 interface=interface,
+                callers=[p.read_bytes() for p in args.caller],
             )
         print(json.dumps(receipt, indent=2))
 

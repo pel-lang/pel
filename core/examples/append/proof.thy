@@ -1,4 +1,4 @@
-theorem read_answer: !u r a m. observed u r a m ==> answer_word u = a
+theorem read_answer: !u r a m. observed u 16 r a m ==> answer_word u = a
 proof
   apply mach_induct; intro
   unfold_at h1 [observed_def]; simp [answer_word_def]
@@ -9,7 +9,7 @@ theorem actual_call: !R W r z c p h nf vf t.
 proof
   intro; note valid delivered
   unfold_at valid [guaranteed_def, certified_def]
-  have fact "runs R W (Mach r z c p h nf vf) t /\ expected r h t /\ promises laws r h t"
+  have fact "runs R W (Mach r z c p h nf vf) t /\ expected r h t /\ promises 16 laws r h t"
   { apply h4 >> assumption }
   cases fact; assumption
 qed
@@ -33,7 +33,7 @@ theorem step_order: !R W r h t before trimmed clean durable.
   admitted R W r h ==>
   state_ok (r 0) before (r 4) trimmed clean durable ==>
   (r 2 = 0 ==> clean) ==>
-  entails (expected r h t) (promises (after_event before trimmed clean) r h t)
+  entails (expected r h t) (promises 16 (after_event before trimmed clean) r h t)
 proof
   intro; unfold_at h1 [admitted_def]; unfold_at h2 [state_ok_def]
   unfold [expected_def]
@@ -47,16 +47,16 @@ proof
   intro; unfold_at h1 [append_input_def]; unfold [admitted_def]; conjs >> arith
 qed
 
-theorem callable: conforms (\R W r h. append_input r) (\r h t. ?v m. observed t r v m) body
+theorem callable: conforms (\R W r h. append_input r) (\r h t. ?v m. observed t 16 r v m) body
 proof
   note target delivered
   unfold_at target [guaranteed_def, certified_def]
   unfold_at h1 [conforms_def]
   unfold [conforms_def]; intro
-  obtain "?u. reaches (within p (p + extent body) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ expected r h u /\ promises laws r h u"
+  obtain "?u. reaches (within p (p + extent body) (fetch h)) R W (Mach r z c p h nf vf) u /\ runs R W (Mach r z c p h nf vf) u /\ expected r h u /\ promises 16 laws r h u"
   { apply h1 >> { assumption | { apply all_inputs; assumption } } }
   exists "u"; split { assumption }; split { assumption }
-  have val "promises laws r h u" { assumption }
+  have val "promises 16 laws r h u" { assumption }
   unfold_at val [promises_def]; exists "v"; exists "m"; assumption
 qed
 
@@ -73,9 +73,9 @@ proof
     unfold_at h2 [equal]
     have domain "admitted R W r h" { apply all_inputs; assumption }
     have act "expected r h t" { apply actual_call "R" "W" "r" "z" "c" "p" "h" "nf" "vf" "t" >> assumption }
-    have follow "entails (expected r h t) (promises (after_event before trimmed clean) r h t)"
+    have follow "entails (expected r h t) (promises 16 (after_event before trimmed clean) r h t)"
     { apply step_order "R" "W" "r" "h" "t" "before" "trimmed" "clean" "durable" >> assumption }
-    have rule "promises (after_event before trimmed clean) r h t"
+    have rule "promises 16 (after_event before trimmed clean) r h t"
     { unfold_at follow [entails_def]; apply h9; assumption }
     unfold_at rule [promises_def]
     have result "answer_word t = v" { apply read_answer "t" "r" "v" "m" >> assumption }

@@ -1,0 +1,145 @@
+import hashlib
+import importlib.util
+from pathlib import Path
+import sys
+import threading
+
+
+def claim(k, theorems, label, term):
+    k.need(len(theorems) == 1 and theorems[0][0] == label, f"expected {label}")
+    k.need(k.thaw(theorems[0][1]) == [term], f"incorrect statement of {label}")
+
+
+def inspect(k, i, theorems, data):
+    def defined(name):
+        k.need(name in k.Stream.cur.defs, f"missing definition of {name}")
+
+    def image(name):
+        defined(name)
+        return k.byte_list(name)
+
+    if i < 7:
+        for name in {
+            4: ("conforms", "certified", "invocation"),
+            5: ("admitted", "expected", "request"),
+            6: (
+                "possible",
+                "definition_ok",
+                "safe_steps",
+                "laws",
+                "guaranteed",
+                "offered",
+            ),
+        }.get(i, ()):
+            defined(name)
+        return data
+    seq = k.ta("bytes")
+    if i == 7:
+        claim(k, theorems, "source_valid", k.const("definition_ok", k.BOOL))
+    elif i == 10:
+        defined("policy")
+    elif i in (8, 9, 11):
+        label, predicate = {
+            8: ("exact_image", "request"),
+            9: ("delivered", "guaranteed"),
+            11: ("applies", "policy"),
+        }[i]
+        claim(k, theorems, label, k.op(predicate, k.const("body", seq)))
+        if i == 8:
+            data = image("body")
+    else:
+        level, part = divmod(i - 12, 3)
+        policy = f"policy{level + 1}"
+        if part == 0:
+            defined(policy)
+        elif part == 1:
+            front = f"front{level + 1}"
+            before = f"policy{level}" if level else "policy"
+            target = k.var("target", seq)
+            joined = k.apply(
+                k.const("join", k.fun(seq, seq, seq)), k.const(front, seq), target
+            )
+            rule = k.op("==>", k.op(before, target), k.op(policy, joined))
+            claim(k, theorems, f"transforms{level + 1}", k.forall(target, rule))
+            prefix = image(front)
+            k.need(prefix and len(prefix) % 4 == 0, "invalid caller image")
+            data = prefix + data
+        else:
+            name = f"image{level + 1}"
+            claim(
+                k, theorems, f"assembled{level + 1}", k.op(policy, k.const(name, seq))
+            )
+            k.need(image(name) == data, "unexpected composition of images")
+    return data
+
+
+def context(prior):
+    n = len(prior)
+    if n == 8:
+        return prior[:6]
+    if n == 10 or (n >= 12 and n % 3 == 0):
+        return prior[:5]
+    if n >= 13 and n % 3 == 1:
+        policies = [prior[10], *prior[12::3]]
+        return prior[:5] + policies[-2:]
+    return prior
+
+
+def replay(k, binary, sha, *arguments):
+    paths = arguments[::2]
+    k.need(
+        len(paths) * 2 == len(arguments)
+        and (len(paths) == 10 or 12 <= len(paths) <= 36 and len(paths) % 3 == 0),
+        "invalid proof count",
+    )
+    expected = Path(binary).read_bytes()
+    k.need(
+        0 < len(expected) < 1 << 20
+        and len(expected) % 4 == 0
+        and hashlib.sha256(expected).hexdigest() == sha,
+        "invalid executable image",
+    )
+    parts = []
+    data = b""
+    for i, (path, identity) in enumerate(zip(paths, arguments[1::2], strict=True)):
+        k.enter(context(parts))
+        k.Stream.cur = k.Delta()
+        theorems, info = [], {}
+        k.read(path, theorems, set(), info)
+        k.need(
+            info["closed"] and info["digest"] == identity,
+            f"incomplete or changed proof {path}",
+        )
+        k.Stream.cur.named.update(info["fresh"])
+        k.clear_terms()
+        k.check_logic()
+        data = inspect(k, i, theorems, data)
+        parts.append(k.Stream.cur)
+        k.Stream.cur = None
+    k.need(data == expected, "the proof establishes a different image")
+
+
+def main():
+    spec = importlib.util.spec_from_file_location("hol", sys.argv[1])
+    kernel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kernel)
+    succeeded = []
+
+    def run():
+        try:
+            replay(kernel, *sys.argv[2:])
+        except kernel.Bad as e:
+            print(f"rejected: {e}", file=sys.stderr)
+        else:
+            succeeded.append(True)
+
+    sys.setrecursionlimit(1_000_000)
+    threading.stack_size(512 << 20)
+    worker = threading.Thread(target=run)
+    worker.start()
+    worker.join()
+    return 0 if succeeded else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

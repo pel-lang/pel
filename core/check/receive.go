@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +26,19 @@ type linked struct {
 	Symbol string
 }
 
+type layer struct {
+	Policy   object
+	Caller   object
+	Assembly object
+}
+
+type composition struct {
+	Policy   string
+	Caller   string
+	Assembly string
+	Bytes    int
+}
+
 type request struct {
 	Model     []object
 	Reference object
@@ -33,6 +48,7 @@ type request struct {
 	Delivery  object
 	Policy    *object `json:",omitempty"`
 	Client    *object `json:",omitempty"`
+	Layers    []layer `json:",omitempty"`
 	Image     object
 	Linked    *linked `json:",omitempty"`
 }
@@ -47,8 +63,9 @@ type receipt struct {
 	Reused    []int
 	Candidate string
 	Delivery  string
-	Policy    string `json:",omitempty"`
-	Client    string `json:",omitempty"`
+	Policy    string        `json:",omitempty"`
+	Client    string        `json:",omitempty"`
+	Layers    []composition `json:",omitempty"`
 	Image     string
 	Linked    string `json:",omitempty"`
 	Symbol    string `json:",omitempty"`
@@ -83,6 +100,29 @@ func must(err error) {
 
 var symbolName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z_0-9]{0,254}$")
 
+func loopAlignment(image []byte) uint32 {
+	power := 4
+	for pc := 0; pc+4 <= len(image); pc += 4 {
+		word := binary.LittleEndian.Uint32(image[pc:])
+		var delta int
+		switch {
+		case word&0xff000010 == 0x54000000:
+			delta = int(int32(word<<8)>>13) * 4
+		case word&0xfc000000 == 0x14000000:
+			delta = int(int32(word<<6)>>6) * 4
+		default:
+			continue
+		}
+		target := pc + delta
+		if target >= 0 && target < pc {
+			if width := bits.Len(uint(pc ^ target)); width <= 6 && width > power {
+				power = width
+			}
+		}
+	}
+	return uint32(power)
+}
+
 func receive(args []string) {
 	if len(args) == 3 && args[0] == "--object" {
 		need(symbolName.MatchString(args[2]), "invalid symbol name")
@@ -90,12 +130,13 @@ func receive(args []string) {
 		must(err)
 		need(len(data) > 0 && len(data)%4 == 0 && len(data) < 1<<20, "invalid image")
 		code := exportCode{name: args[2], body: data}
+		power := loopAlignment(data)
 		var obj []byte
 		switch args[1] {
 		case "macos":
-			obj = code.machObject()
+			obj = code.machObjectWithAlignment(power)
 		case "linux":
-			obj = code.elfObject()
+			obj = code.elfObjectWithAlignment(power)
 		default:
 			panic(Bad{"expected macos or linux"})
 		}
@@ -196,8 +237,59 @@ func approved(d *delta, st *state, role int) []byte {
 		need(len(st.proved) == 1 && st.proved[0].label == "applies", "expected the client theorem")
 		term := editApp(thaw(st.proved[0].concl)[0], "policy", 1)[0]
 		editApp(term, "body", 0)
+	default:
+		if role >= 12 {
+			level := fmt.Sprint((role-12)/3 + 1)
+			switch (role - 12) % 3 {
+			case 0:
+				_, ok := d.defs["policy"+level]
+				need(ok, "missing public contract "+level)
+			case 1:
+				_, ok := d.defs["front"+level]
+				need(ok, "missing caller image "+level)
+				need(len(st.proved) == 1 && st.proved[0].label == "transforms"+level, "expected the caller theorem")
+				term, count := editAll(thaw(st.proved[0].concl)[0])
+				need(count == 1, "expected one quantified target image")
+				implication := editApp(term, "==>", 2)
+				previous := "policy"
+				if role > 13 {
+					previous += fmt.Sprint((role - 13) / 3)
+				}
+				editBound(editApp(implication[0], previous, 1)[0], 0)
+				linked := editApp(implication[1], "policy"+level, 1)[0]
+				joined := editApp(linked, "join", 2)
+				editApp(joined[0], "front"+level, 0)
+				editBound(joined[1], 0)
+				return byteList("front" + level)
+			case 2:
+				_, ok := d.defs["image"+level]
+				need(ok, "missing composed image "+level)
+				need(len(st.proved) == 1 && st.proved[0].label == "assembled"+level, "expected the linked theorem")
+				term := editApp(thaw(st.proved[0].concl)[0], "policy"+level, 1)[0]
+				editApp(term, "image"+level, 0)
+				return byteList("image" + level)
+			}
+		}
 	}
 	return nil
+}
+
+func dependencies[T any](nodes []T) []T {
+	n := len(nodes)
+	switch {
+	case n == 8:
+		return nodes[:6]
+	case n == 10 || (n >= 12 && n%3 == 0):
+		return nodes[:5]
+	case n >= 12 && n%3 == 1:
+		previous := n - 4
+		if n == 13 {
+			previous = 10
+		}
+		return append(nodes[:5:5], nodes[previous], nodes[n-1])
+	default:
+		return nodes
+	}
 }
 
 func (s *session) verify(line []byte) (r receipt) {
@@ -232,17 +324,18 @@ func (s *session) verify(line []byte) (r receipt) {
 		files = append(files, *q.Policy, *q.Client)
 		r.Policy, r.Client = q.Policy.SHA256, q.Client.SHA256
 	}
+	need(len(q.Layers) <= 8 && (len(q.Layers) == 0 || q.Client != nil), "invalid linked proof chain")
+	for _, x := range q.Layers {
+		files = append(files, x.Policy, x.Caller, x.Assembly)
+		r.Layers = append(r.Layers, composition{x.Policy.SHA256, x.Caller.SHA256, x.Assembly.SHA256, 0})
+	}
+	var image []byte
 	for i, file := range files {
-		parents := parts
-		if i == 8 {
-			parents = parts[:6]
-		} else if i == 10 {
-			parents = parts[:5]
-		}
+		parents := dependencies(parts)
 		h, err := hex.DecodeString(file.SHA256)
 		need(err == nil && len(h) == 32 && hex.EncodeToString(h) == file.SHA256, "invalid proof digest")
 		payload := append([]byte("pel-arm64-reference-1"), byte(i))
-		for _, prev := range keys[:len(parents)] {
+		for _, prev := range dependencies(keys) {
 			payload = append(payload, prev[:]...)
 		}
 		key := sha256.Sum256(append(payload, h...))
@@ -267,9 +360,16 @@ func (s *session) verify(line []byte) (r receipt) {
 		r.Files++
 		r.Steps += n.steps
 		if i == 8 {
-			need(bytes.Equal(n.image, data), "the submitted bytes differ from the proved image")
+			image = n.image
+		} else if i >= 12 && i%3 == 1 {
+			need(len(n.image) > 0 && len(n.image)%4 == 0 && len(n.image)+len(image) <= len(data), "invalid caller size")
+			image = append(n.image[:len(n.image):len(n.image)], image...)
+		} else if i >= 12 && i%3 == 2 {
+			need(bytes.Equal(n.image, image), "mismatched components in the linked image")
+			r.Layers[(i-12)/3].Bytes = len(image)
 		}
 	}
+	need(bytes.Equal(image, data), "the submitted bytes differ from the proved image")
 	if q.Linked != nil {
 		l := q.Linked
 		need(symbolName.MatchString(l.Symbol), "invalid symbol name")

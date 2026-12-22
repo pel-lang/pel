@@ -16,7 +16,10 @@ DECL(pel);
 typedef size_t Pair(uint8_t *, size_t, const uint8_t *, size_t);
 extern Pair c_common, rust_common, pel_common;
 extern Pair c_copy_bytes, rust_copy_bytes, pel_copy_bytes;
-enum { LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, KEYS, VALUES, BULK, COUNT };
+extern Pair c_copy_value, rust_copy_value, pel_copy_value;
+typedef uint8_t Equal(const uint8_t *, size_t, const uint8_t *, size_t);
+extern Equal c_equal, rust_equal, pel_equal;
+enum { LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT };
 enum { BATCH = 256, SIZE = 4096 };
 #define ROW(lang)                                                                                  \
     {lang##_lookup,    lang##_prefix,    lang##_command, lang##_header,                            \
@@ -24,8 +27,10 @@ enum { BATCH = 256, SIZE = 4096 };
 static Reader *const functions[][KEYS] = {ROW(c), ROW(rust), ROW(pel)};
 static Pair *const compare[] = {c_common, rust_common, pel_common};
 static Pair *const copy[] = {c_copy_bytes, rust_copy_bytes, pel_copy_bytes};
+static Pair *const guarded[] = {c_copy_value, rust_copy_value, pel_copy_value};
+static Equal *const match[] = {c_equal, rust_equal, pel_equal};
 static const char *names[] = {"lookup", "prefix", "command", "header", "short",
-                              "long",   "lines",  "keys",    "values", "bulk"};
+                              "long",   "lines",  "keys",    "values", "bulk", "match", "guarded"};
 static uint8_t other[BATCH][SIZE];
 static uint8_t data[BATCH][SIZE];
 struct input {
@@ -91,12 +96,14 @@ static uint64_t inputs(unsigned which) {
                 p[b + pick() % (n - b)] = (uint8_t)a;
             break;
         case KEYS:
+        case MATCH:
+        case GUARDED:
         case VALUES:
         case BULK: {
             n = which == BULK ? 512 + pick() % (SIZE - 511) : pick() % 256;
             uint8_t *q = other[k];
             memset(q, 0xA5, SIZE);
-            if (which == KEYS) {
+            if (which == KEYS || which == MATCH) {
                 a = k % 3 == 2 ? pick() % 256 : n;
                 memcpy(q, p, n);
                 size_t end = n < a ? n : a;
@@ -105,21 +112,29 @@ static uint64_t inputs(unsigned which) {
                 size_t equal = 0;
                 while (equal < end && p[equal] == q[equal])
                     ++equal;
-                for (size_t i = 0; i < 3; ++i)
-                    if (compare[i](p, n, q, a) != equal)
-                        exit(2);
-                total += equal + (equal < end);
-            } else {
-                a = n + pick() % (SIZE - n + 1);
                 for (size_t i = 0; i < 3; ++i) {
-                    memset(q, 0xA5, SIZE);
-                    if (copy[i](q, a, p, n) != n || memcmp(q, p, n))
+                    if (compare[i](p, n, q, a) != equal ||
+                        match[i](p, n, q, a) != (n == a && equal == n))
                         exit(2);
-                    for (size_t j = n; j < SIZE; ++j)
+                }
+                total += which == MATCH ? 1 : equal + (equal < end);
+            } else {
+                if (which == GUARDED && k % 4 == 0)
+                    n += 256;
+                a = n + pick() % (SIZE - n + 1);
+                if (which == GUARDED && k % 4 == 1 && n)
+                    a = pick() % n;
+                size_t expected = which == GUARDED && (n > 255 || n > a) ? 0 : n;
+                for (size_t i = 0; i < 3; ++i) {
+                    Pair *write = which == GUARDED ? guarded[i] : copy[i];
+                    memset(q, 0xA5, SIZE);
+                    if (write(q, a, p, n) != expected || memcmp(q, p, expected))
+                        exit(2);
+                    for (size_t j = expected; j < SIZE; ++j)
                         if (q[j] != 0xA5)
                             exit(2);
                 }
-                total += n;
+                total += expected;
             }
             args[k] = (struct input){n, a, 0};
             continue;
@@ -180,12 +195,22 @@ __attribute__((noinline)) static uint64_t pairs(Pair *fn, size_t count, int keys
     return sum;
 }
 
+__attribute__((noinline)) static uint64_t matches(Equal *fn, size_t count) {
+    size_t sum = 0;
+    for (size_t i = 0; i < count; ++i)
+        for (size_t k = 0; k < BATCH; ++k)
+            sum += fn(data[k], args[k].len, other[k], args[k].a);
+    return sum;
+}
+
 static uint64_t time_case(size_t who, unsigned which, size_t count) {
     if (which < KEYS)
         return run(functions[who][which], count);
     if (which == KEYS)
         return pairs(compare[who], count, 1);
-    return pairs(copy[who], count, 0);
+    if (which == MATCH)
+        return matches(match[who], count);
+    return pairs(which == GUARDED ? guarded[who] : copy[who], count, 0);
 }
 
 int main(int argc, char **argv) {
@@ -195,7 +220,7 @@ int main(int argc, char **argv) {
            factor = strtoul(argv[3], NULL, 10);
     if (who >= 3 || factor > 128)
         return 1;
-    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 37, 28, 4};
+    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 37, 28, 4, 40, 45};
     for (size_t i = 0; i < COUNT; ++i) {
         unsigned which = (round + i) % COUNT;
         uint64_t through = inputs(which);
