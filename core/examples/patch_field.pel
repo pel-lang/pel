@@ -1,0 +1,9 @@
+fn patch_field(buf: &mut [u8], at: usize, v: usize) -> usize
+    requires at <= buf.len(), buf.len() - at >= 4, v <= 65535
+    ensures result == buf.read_u32_le(at), buf.read_u16_le(at + 1) == v,
+        forall j in 0..at + 1: buf[j] == old(buf[j]),
+        forall j in at + 3..buf.len(): buf[j] == old(buf[j])
+{
+    buf.write_u16_le(at + 1, v);
+    return buf.read_u32_le(at);
+}

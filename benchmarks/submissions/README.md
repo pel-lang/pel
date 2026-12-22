@@ -10,6 +10,10 @@ python3 -IB benchmarks/submissions/run.py "$work/claim" "$pin" \
   "$work/compiled" "$work/library/hand" "$work/direct" --out "$work/timings"
 ```
 
+Use `--python` to measure the independent Python verifier. Add `--batch`
+to compare fresh processes with a session that reads the local profile
+on every request. The default session pins a single profile at startup.
+
 Run on an idle machine. The default runs four rounds, alternating which
 mode starts first. Add `--quick` for a single round. Each mode processes
 the packages in the given order and immediately repeats each one. Fresh
@@ -18,8 +22,9 @@ process for the round. Supply successive versions of a proof to measure
 how much work survives an edit.
 
 The clock includes hashing the request, sending it, receiving the result
-and checking the claim, image and evidence identifiers. Resident startup
-is timed separately. The harness compares complete receipts across modes
+and checking the claim, image and evidence identifiers. Pinned startup
+is timed separately. Batch mode has no initial handshake, so its first
+request includes the first profile check. The harness compares complete receipts across modes
 and rounds. No submitted code runs. Both modes use proofs that already
 exist, so these timings exclude compilation and proof generation.
 

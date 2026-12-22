@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 )
 
 const format = "pel-arm64-1"
@@ -68,7 +69,7 @@ type derivation struct {
 
 type recipient struct {
 	claim   judgment
-	model   []*delta
+	model   []derivation
 	last    []derivation
 	scratch tables
 }
@@ -82,33 +83,48 @@ func (a *recipient) replay(path string, parts []*delta) (derivation, []labelled)
 	return derivation{d, sum, steps}, st.proved
 }
 
-func selectClaim(dir string) *recipient {
+func selectClaim(dir string, prior *recipient) (*recipient, int) {
 	a := new(recipient)
 	r := judgment{Format: format}
+	var parts []*delta
 	var sums []string
+	hits := 0
 	defer a.scratch.release()
-	for _, file := range []string{"base", "arm", "machine", "policy"} {
-		proof, exported := a.replay(filepath.Join(dir, file+".holproof"), a.model)
-		need(len(exported) == 0, "unexpected theorem export in claim")
-		a.model = append(a.model, proof.delta)
+	for i, file := range []string{"base", "arm", "machine", "policy"} {
+		path := filepath.Join(dir, file+".holproof")
+		var proof derivation
+		if prior != nil && hits == i && proofHash(path) == prior.model[i].digest {
+			proof = prior.model[i]
+			hits++
+		} else {
+			var exported []labelled
+			proof, exported = a.replay(path, parts)
+			need(len(exported) == 0, "unexpected theorem export in claim")
+		}
+		a.model = append(a.model, proof)
+		parts = append(parts, proof.delta)
 		r.Steps += proof.steps
 		sums = append(sums, proof.digest)
 	}
 	r.Files = len(a.model)
+	enter(parts)
 	path := filepath.Join(dir, "predicate")
 	regular(path, 256)
 	name, err := os.ReadFile(path)
 	must(err)
 	need(len(name) > 1 && name[len(name)-1] == '\n' && symbolName.Match(name[:len(name)-1]), "invalid predicate name")
 	r.Predicate = string(name[:len(name)-1])
-	_, present := a.model[3].defs[r.Predicate]
+	_, present := a.model[3].delta.defs[r.Predicate]
 	need(present && consts[r.Predicate] == fun(ta("bytes"), BOOL), "expected a local predicate on byte strings")
 	r.Target = sequenceID("target", sums[:3])
 	r.Policy = sums[3]
 	r.Claim = sequenceID("claim", []string{r.Target, r.Policy, r.Predicate})
 
 	a.claim = r
-	return a
+	if prior != nil && hits == len(parts) && prior.claim.Claim == r.Claim {
+		a.last = prior.last
+	}
+	return a, hits
 }
 
 func proofHash(path string) string {
@@ -123,9 +139,14 @@ func proofHash(path string) string {
 }
 
 type candidate struct {
-	Package  string
-	Image    string
-	Evidence string
+	Profile    string
+	Claim      string
+	Executable string
+	Linked     string
+	Symbol     string
+	Package    string
+	Image      string
+	Evidence   string
 }
 
 type response struct {
@@ -135,7 +156,7 @@ type response struct {
 	Error       string
 }
 
-func (a *recipient) verify(q candidate, opt []string) response {
+func (a *recipient) verify(q candidate, opt []string, hits int) response {
 	defer a.scratch.release()
 	r := a.claim
 	count := packageSize(q.Package)
@@ -154,8 +175,14 @@ func (a *recipient) verify(q candidate, opt []string) response {
 		must(err)
 		need(bytes.Equal(image, wanted), "wrong requested image")
 	}
-	reply := response{ReusedFiles: r.Files, ReusedSteps: r.Steps}
-	parts := append([]*delta{}, a.model...)
+	reply := response{ReusedFiles: hits}
+	var parts []*delta
+	for i, d := range a.model {
+		parts = append(parts, d.delta)
+		if i < hits {
+			reply.ReusedSteps += d.steps
+		}
+	}
 	var sums []string
 	var next []derivation
 	var final []labelled
@@ -197,11 +224,15 @@ func (a *recipient) verify(q candidate, opt []string) response {
 	}
 	need(local, "the proof must define its image")
 	need(bytes.Equal(byteList(witness.name), image), "the submitted image differs from the proved image")
+	if q.Linked != "" {
+		opt = []string{"--linked", q.Executable, q.Symbol}
+	}
 	if len(opt) == 3 {
 		need(symbolName.MatchString(opt[2]), "invalid symbol name")
 		data, err := os.ReadFile(opt[1])
 		must(err)
 		r.Linked = fmt.Sprintf("%x", sha256.Sum256(data))
+		need(q.Linked == "" || q.Linked == r.Linked, "wrong requested executable")
 		r.Symbol = opt[2]
 		r.Platform = checkLinkedImage(data, []exportCode{{name: r.Symbol, body: image}}, nil)
 	}
@@ -213,51 +244,122 @@ func (a *recipient) verify(q candidate, opt []string) response {
 	return reply
 }
 
-func (a *recipient) request(line []byte) (reply response) {
+func decodeRequest(line []byte, batch bool) candidate {
+	need(utf8.Valid(line), "invalid request encoding")
+	dec := json.NewDecoder(bytes.NewReader(line))
+	var q candidate
+	fields := map[string]*string{
+		"Package": &q.Package, "Image": &q.Image, "Evidence": &q.Evidence,
+		"Executable": &q.Executable, "Symbol": &q.Symbol, "Linked": &q.Linked,
+	}
+	digests := []*string{&q.Image, &q.Evidence}
+	if batch {
+		fields["Profile"] = &q.Profile
+		fields["Claim"] = &q.Claim
+		digests = append(digests, &q.Claim)
+	}
+	token, err := dec.Token()
+	need(err == nil && token == json.Delim('{'), "expected a request object")
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		dest := fields[name]
+		need(err == nil && ok && dest != nil && *dest == "" && dec.Decode(dest) == nil && *dest != "", "invalid request fields")
+	}
+	token, err = dec.Token()
+	need(err == nil && token == json.Delim('}') && dec.Decode(new(any)) == io.EOF, "invalid request")
+	need(q.Package != "" && (!batch || q.Profile != ""), "invalid request fields")
+	if q.Linked != "" || q.Executable != "" || q.Symbol != "" {
+		need(q.Executable != "" && q.Symbol != "", "invalid request fields")
+		digests = append(digests, &q.Linked)
+	}
+	for _, v := range digests {
+		b, err := hex.DecodeString(*v)
+		need(err == nil && len(b) == sha256.Size && hex.EncodeToString(b) == *v, "invalid digest")
+	}
+	return q
+}
+
+type session struct {
+	batch   bool
+	current *recipient
+}
+
+func (s *session) request(line []byte) (reply response) {
 	defer func() {
 		if e := recover(); e != nil {
 			why := fmt.Sprint(e)
 			if bad, ok := e.(Bad); ok {
 				why = bad.why
 			}
-			reply = response{Result: a.claim, Error: why}
+			reject := judgment{Format: format}
+			if !s.batch {
+				reject = s.current.claim
+			}
+			reply = response{Result: reject, Error: why}
 		}
 	}()
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	var q candidate
-	need(dec.Decode(&q) == nil && dec.Decode(new(any)) == io.EOF, "invalid request")
-	need(q.Package != "" && len(q.Image) == 64 && len(q.Evidence) == 64, "expected Package, Image and Evidence")
-	return a.verify(q, nil)
+	q := decodeRequest(line, s.batch)
+	if !s.batch {
+		return s.current.verify(q, nil, len(s.current.model))
+	}
+	a, hits := selectClaim(q.Profile, s.current)
+	need(q.Claim == a.claim.Claim, "the target or policy differs from the selected claim")
+	reply = a.verify(q, nil, hits)
+	s.current = a
+	return reply
+}
+
+func readRequest(in *bufio.Reader) ([]byte, bool) {
+	line, err := in.ReadSlice('\n')
+	if err == io.EOF && len(line) == 0 {
+		return nil, false
+	}
+	for err == bufio.ErrBufferFull {
+		_, err = in.ReadSlice('\n')
+		line = nil
+	}
+	if err != io.EOF {
+		must(err)
+	}
+	return line, true
 }
 
 func submission(args []string) {
-	const usage = "pel-accept --identify CLAIM or --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL] or --serve CLAIM ID"
+	const usage = "pel-accept --identify CLAIM or --verify CLAIM ID PACKAGE [--image FILE | --linked EXECUTABLE SYMBOL] or --serve CLAIM ID or --batch"
 	if len(args) == 1 && args[0] == "--help" {
 		fmt.Println(usage)
 		return
 	}
-	identify := len(args) == 2 && args[0] == "--identify"
-	live := len(args) == 3 && args[0] == "--serve"
-	verify := len(args) >= 4 && args[0] == "--verify"
-	options := len(args) == 4 || len(args) == 6 && args[4] == "--image" || len(args) == 7 && args[4] == "--linked"
-	need(identify || live || verify && options, usage)
-	a := selectClaim(args[1])
 	enc := json.NewEncoder(os.Stdout)
-	if !identify {
-		need(args[2] == a.claim.Claim, "the target or policy differs from the selected claim")
-	}
-	if verify {
-		out := a.verify(candidate{Package: args[3]}, args[4:])
-		must(enc.Encode(out.Result))
-		return
-	}
-	must(enc.Encode(a.claim))
-	if live {
-		lines := bufio.NewScanner(os.Stdin)
-		for lines.Scan() {
-			must(enc.Encode(a.request(lines.Bytes())))
+	worker := session{batch: len(args) == 1 && args[0] == "--batch"}
+	if !worker.batch {
+		identify := len(args) == 2 && args[0] == "--identify"
+		live := len(args) == 3 && args[0] == "--serve"
+		verify := len(args) >= 4 && args[0] == "--verify"
+		options := len(args) == 4 || len(args) == 6 && args[4] == "--image" || len(args) == 7 && args[4] == "--linked"
+		need(identify || live || verify && options, usage)
+		a, _ := selectClaim(args[1], nil)
+		if !identify {
+			need(args[2] == a.claim.Claim, "the target or policy differs from the selected claim")
 		}
-		must(lines.Err())
+		if verify {
+			out := a.verify(candidate{Package: args[3]}, args[4:], 0)
+			must(enc.Encode(out.Result))
+			return
+		}
+		must(enc.Encode(a.claim))
+		if identify {
+			return
+		}
+		worker.current = a
+	}
+	input := bufio.NewReaderSize(os.Stdin, 1<<16)
+	for {
+		line, ok := readRequest(input)
+		if !ok {
+			return
+		}
+		must(enc.Encode(worker.request(line)))
 	}
 }

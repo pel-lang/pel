@@ -1,4 +1,5 @@
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -94,6 +95,62 @@ class Submission(unittest.TestCase):
             "Claim"
         ]
 
+        cls.batch = [cls.worker(command, "--batch") for command in (cls.go, cls.py)]
+        for worker in cls.batch:
+            cls.addClassCleanup(cls.stop, worker)
+
+    @classmethod
+    def worker(cls, command, *args):
+        return subprocess.Popen(
+            [*command, *args],
+            cwd=cls.bare,
+            env={**os.environ, "PATH": str(cls.bare)},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+
+    @staticmethod
+    def stop(worker):
+        worker.stdin.close()
+        worker.stdout.close()
+        if worker.wait(timeout=15):
+            raise RuntimeError("verifier exited unsuccessfully")
+
+    def submit(self, item, failure=None, workers=None):
+        commands = self.batch if workers is None else workers
+        raw = item if isinstance(item, str) else json.dumps(item)
+        for p in commands:
+            p.stdin.write(raw + "\n")
+            p.stdin.flush()
+        responses = [json.loads(p.stdout.readline()) for p in commands]
+        for r in responses:
+            if failure is None:
+                self.assertTrue(r["Result"]["Accepted"], r["Error"])
+                self.assertFalse(r["Error"])
+                self.assertLess(r["ReusedFiles"], r["Result"]["Files"])
+                self.assertLess(r["ReusedSteps"], r["Result"]["Steps"])
+            else:
+                self.assertFalse(r["Result"]["Accepted"])
+                self.assertTrue(r["Error"])
+                self.assertIn(failure, r["Error"])
+                self.assertEqual((r["ReusedFiles"], r["ReusedSteps"]), (0, 0))
+        self.assertEqual(responses[0]["Result"], responses[1]["Result"])
+        if failure is None:
+            self.assertEqual(responses[0], responses[1])
+        return responses[0]
+
+    def item(self, profile, pin, package, *options):
+        image = options and options[0] == "--image"
+        invocation = () if image else options
+        row = self.run_bare(
+            *self.py, "--request", package, "--profile", profile, pin, *invocation
+        )
+        item = json.loads(row.stdout)
+        if image:
+            item["Image"] = sha(options[1])
+        return item
+
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -123,7 +180,18 @@ class Submission(unittest.TestCase):
         )
         return package
 
-    def verify(self, profile, pin, package, *options, failure=None, both=True):
+    def verify(
+        self, profile, pin, package, *options, failure=None, both=True, cold=False
+    ):
+        if both and not cold:
+            item = self.item(profile, pin, package, *options)
+            report = self.submit(item, failure)["Result"]
+            if failure is None:
+                self.assertEqual(report["Claim"], pin)
+                self.assertEqual(report["Image"], sha(package / "body.bin"))
+                self.assertEqual(report["Evidence"], item["Evidence"])
+                return report
+            return None
         reports = []
         for checker in (self.go, self.py) if both else (self.go,):
             p = self.run_bare(
@@ -153,7 +221,9 @@ class Submission(unittest.TestCase):
         self.assertIn("complete", shown["Definitions"]["policy"])
         packages = [self.build, self.hand, self.raw]
         reports = [
-            self.verify(self.profile, self.pin, p, "--image", p / "body.bin")
+            self.verify(
+                self.profile, self.pin, p, "--image", p / "body.bin", cold=p == self.raw
+            )
             for p in packages
         ]
         self.assertEqual(len({r["Image"] for r in reports}), 3)
@@ -170,7 +240,9 @@ class Submission(unittest.TestCase):
         pkg = self.work / "exact"
         pkg.mkdir()
         pack(export, pkg)
-        self.assertEqual(self.verify(local, pin, pkg)["Predicate"], "implements")
+        self.assertEqual(
+            self.verify(local, pin, pkg, cold=True)["Predicate"], "implements"
+        )
         changed = self.work / "changed.pel"
         changed.write_text(
             source.read_text().replace(
@@ -426,7 +498,15 @@ class Submission(unittest.TestCase):
             check=True,
         )
         for symbol, profile, chosen, package in routines:
-            report = self.verify(profile, chosen, package, "--linked", program, symbol)
+            report = self.verify(
+                profile,
+                chosen,
+                package,
+                "--linked",
+                program,
+                symbol,
+                cold=symbol == routines[0][0],
+            )
             self.assertEqual(report["Linked"], sha(program))
             self.assertEqual(report["Symbol"], symbol)
         return program
@@ -463,6 +543,28 @@ class Submission(unittest.TestCase):
             ("same_product", selected, pin, multiplied),
         ]
         program = self.native("native-test", ["submit.c"], routines)
+        item = self.item(both, choice, external, "--linked", program, "choose_b")
+        self.submit(item)
+        repeat = self.submit(item)
+        self.assertEqual(repeat["ReusedFiles"], repeat["Result"]["Files"] - 1)
+        self.submit({**item, "Linked": "0" * 64}, "wrong requested executable")
+        reason = "linked bytes differ"
+        if (
+            repeat["Result"]["Platform"] == "linux-arm64"
+            and (generated / "body.bin").stat().st_size != repeat["Result"]["Bytes"]
+        ):
+            reason = "expected an ELF function of the proved size"
+        self.submit({**item, "Symbol": "choose_a"}, reason)
+        self.assertEqual(self.submit(item), repeat)
+        for profile, identifier, package in (
+            (selected, pin, first),
+            (self.profile, self.pin, self.raw),
+            (both, choice, external),
+        ):
+            reply = self.submit(self.item(profile, identifier, package))
+            self.assertEqual(reply["ReusedFiles"], 3)
+            self.assertEqual(reply["Result"]["Claim"], identifier)
+        self.assertEqual(self.submit(item), repeat)
         self.verify(
             self.profile,
             self.pin,
@@ -478,6 +580,7 @@ class Submission(unittest.TestCase):
         self.assertEqual(executable.count(code), 1)
         changed = self.work / "changed"
         changed.write_bytes(executable.replace(code, bytes([code[0] ^ 1]) + code[1:]))
+        self.submit({**item, "Executable": str(changed)}, "wrong requested executable")
         self.verify(
             both,
             choice,
@@ -678,30 +781,23 @@ class Submission(unittest.TestCase):
         initial, changed = request(package), request(edited)
         first = self.verify(profile, self.pin, package, both=False)
         next_report = self.verify(profile, self.pin, edited)
-        with subprocess.Popen(
-            [*self.go, "--serve", profile, self.pin],
-            cwd=self.bare,
-            env={**os.environ, "PATH": str(self.bare)},
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-        ) as worker:
-            header = json.loads(worker.stdout.readline())
+        with ExitStack() as stack:
+            workers = [
+                stack.enter_context(self.worker(command, "--serve", profile, self.pin))
+                for command in (self.go, self.py)
+            ]
+            headers = [json.loads(p.stdout.readline()) for p in workers]
+            self.assertEqual(headers[0], headers[1])
+            header = headers[0]
             self.assertFalse(header["Accepted"])
             self.assertEqual(header["Claim"], self.pin)
 
             def send(item, expected=None, hits=None):
-                worker.stdin.write(json.dumps(item) + "\n")
-                worker.stdin.flush()
-                reply = json.loads(worker.stdout.readline())
-                if expected is None:
-                    self.assertFalse(reply["Result"]["Accepted"])
-                    self.assertTrue(reply["Error"])
-                else:
+                reply = self.submit(item, "" if expected is None else None, workers)
+                if expected is not None:
                     self.assertEqual(reply["Result"], expected, reply["Error"])
                     self.assertEqual(reply["ReusedFiles"], hits)
                     self.assertGreaterEqual(reply["ReusedSteps"], header["Steps"])
-                    self.assertLess(reply["ReusedSteps"], expected["Steps"])
                 return reply
 
             send(initial, first, 4)
@@ -746,8 +842,47 @@ class Submission(unittest.TestCase):
                 5,
             )
             send(initial, first, 5)
-            worker.stdin.close()
-            self.assertEqual(worker.wait(timeout=15), 0)
+            for worker in workers:
+                worker.stdin.close()
+                self.assertEqual(worker.wait(timeout=15), 0)
+
+    def test_batch_context(self):
+        profile = shutil.copytree(self.profile, self.work / "profile")
+        item = self.item(profile, self.pin, self.raw)
+        first = self.submit(item)["Result"]
+        reply = self.submit(item)
+        self.assertEqual(reply["Result"], first)
+        self.assertEqual(reply["ReusedFiles"], first["Files"] - 1)
+        for field in ("Image", "Evidence", "Claim"):
+            self.submit(
+                {**item, field: "f" * 64},
+                "wrong requested"
+                if field != "Claim"
+                else "differs from the selected claim",
+            )
+        self.submit({**item, "Symbol": "ghost"}, "invalid request")
+        self.submit({**item, "Unknown": "ignored"}, "invalid request")
+        self.submit({**item, "Profile": None}, "invalid request")
+        self.submit({**item, "Evidence": item["Evidence"].upper()}, "invalid digest")
+        self.submit(json.dumps(item) + " " * 65536, "")
+        self.submit(json.dumps(item) + "{}", "")
+        self.submit(json.dumps(item)[:-1] + ', "Image":"' + item["Image"] + '"}', "")
+        for name in (
+            "base.holproof",
+            "arm.holproof",
+            "machine.holproof",
+            "policy.holproof",
+            "predicate",
+        ):
+            path = profile / name
+            original = path.read_bytes()
+            path.write_bytes(original[:-1])
+            self.submit(item, "")
+            path.write_bytes(original)
+            self.assertEqual(self.submit(item), reply)
+        alias = self.work / "second"
+        shutil.copytree(profile, alias)
+        self.assertEqual(self.submit({**item, "Profile": str(alias)}), reply)
 
     def test_controlled_inputs(self):
         self.verify(
@@ -757,6 +892,7 @@ class Submission(unittest.TestCase):
             "--image",
             self.hand / "body.bin",
             failure="wrong requested image",
+            cold=True,
         )
         swapped = shutil.copytree(self.raw, self.work / "swapped")
         shutil.copyfile(self.hand / "body.bin", swapped / "body.bin")
@@ -798,7 +934,9 @@ class Submission(unittest.TestCase):
         proof.write_bytes(
             b"pel-hol-3\nbegin\nta bool\nta fun 0 0\nta fun 0 1\nc T 0\nc = 2\na 1 0\na 2 0\nREFL 0\ntheorem applies 0 3\n"
         )
-        self.verify(self.profile, self.pin, pkg, failure="wrong final predicate")
+        self.verify(
+            self.profile, self.pin, pkg, failure="wrong final predicate", cold=True
+        )
         proof.write_bytes(
             (self.raw / proof.name).read_bytes()
             + f"theorem second {index} {goal}\n".encode()

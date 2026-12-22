@@ -32,7 +32,7 @@ impl Insn<usize> {
         match self {
             Movk(n, _, _) | Mov(_, n) | Subi(_, n, _) | Addi(_, n, _) => vec![n],
             Add(_, n, m) | Mul(_, n, m) | Sub(_, n, m) | Load(_, n, m, _) | Cmp(n, m) => vec![n, m],
-            Strb(t, n, m) => vec![t, n, m],
+            Store(t, n, m, _) => vec![t, n, m],
             Call(_) => (0..8).collect(),
             Ret => vec![0],
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
@@ -53,7 +53,7 @@ impl Insn<usize> {
             Subi(d, n, k) => Subi(reg[d], reg[n], k),
             Addi(d, n, k) => Addi(reg[d], reg[n], k),
             Load(t, n, m, size) => Load(reg[t], reg[n], reg[m], size),
-            Strb(t, n, m) => Strb(reg[t], reg[n], reg[m]),
+            Store(t, n, m, size) => Store(reg[t], reg[n], reg[m], size),
             LoadPair(t, u, b) => LoadPair(reg[t], reg[u], reg[b]),
             StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),
             RepeatHs(k) => RepeatHs(k),

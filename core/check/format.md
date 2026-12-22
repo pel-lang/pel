@@ -140,20 +140,43 @@ the checked entry point and target. The theorem covers the submitted
 code under the selected model. Verification makes no claim about other
 functions, loader behavior or changes to memory at run time.
 
-For a series of local submissions, start `pel-accept --serve CLAIM_DIR PIN`.
-The first output line identifies the pinned statement. Send one JSON
-object per line on standard input. The required fields are `Package`
-(a local path), `Image` and `Evidence`. Obtain these from
-`python3 -IB core/check/submission.py --request PACKAGE` or compute them
-as above. Only the recipient should supply filesystem paths. The helper
-computes a request without evaluating its validity.
+## Verification sessions
 
-Each response has a `Result` with the same fields as a fresh verification,
-plus `ReusedFiles`, `ReusedSteps` and `Error`. Match the claim, image and
-evidence to the outstanding request and require `Result.Accepted`.
-The selected profile is an immutable in-memory snapshot. Start a new
-process to choose another one. The checker hashes the current files and
-reuses only the identical ordered prefix of the last successful submission.
-A changed file invalidates its entire suffix. The last file is always
-replayed and the proved bytes are compared again. Failed submissions
-cannot replace the saved prefix. Nothing is persisted across processes.
+Both `pel-accept` and `python3 -IB core/check/submission.py` accept a
+sequence of local requests on standard input. The recipient controls
+all paths and chooses the pins. Keep inputs stable during each check.
+
+| Mode | Profile | Initial output |
+| --- | --- | --- |
+| `--serve CLAIM_DIR PIN` | Snapshot taken at startup | The pinned statement with `Accepted` false |
+| `--batch` | Reread and checked on every request | None |
+
+Send one UTF-8 JSON object per line, up to 65,535 bytes before the newline.
+Every field is a nonempty string. Use the exact field names once each and
+lowercase hexadecimal digests.
+
+- Include `Package` (the submission directory), `Image` and `Evidence`.
+- In batch mode also include `Profile` (the local profile directory) and
+  `Claim` (the pin).
+- To check a linked function include `Executable` (the file path),
+  `Linked` (the digest of that file) and `Symbol` together.
+
+Generate one line with `python3 -IB core/check/submission.py --request PACKAGE`.
+Add `--profile CLAIM_DIR PIN` for a batch and `--linked EXECUTABLE SYMBOL`
+for a linked function. This helper computes identifiers without checking
+the proof.
+
+Read one response per request, in order. Require an empty `Error` and
+`Result.Accepted` set to true. Match the claim, image, evidence and any
+linked file digest and symbol in `Result` to the request. A session can
+exit successfully after rejected requests. An exit status alone cannot
+establish acceptance.
+
+`ReusedFiles` and `ReusedSteps` count previously checked work. The checker
+can reuse the identical ordered prefix of the last accepted proof chain,
+including local proofs. It hashes each file before reuse except for a
+profile pinned at startup. Changing a file invalidates its entire suffix.
+Changing the claim prevents reuse of all submitted proofs. The checker
+always replays the last proof, compares the proved bytes and repeats any
+linked image check. Rejection leaves the last good prefix intact. The
+process never imports or saves a cache on disk.

@@ -49,7 +49,11 @@ impl Selection {
     ) -> Result<(), String> {
         match e {
             Outcome::Next(slots, v) => {
-                let writes = self.writes(m, *v, out)?;
+                let writes = if self.order(m, e, out)? {
+                    Vec::new()
+                } else {
+                    self.writes(m, *v, out)?
+                };
                 let mut pending = Vec::new();
                 for (n, &x) in slots.iter().enumerate() {
                     let value = self.compute(m, x, out)?;
@@ -78,6 +82,7 @@ impl Selection {
                 out.push(Insn::Jump(0));
             }
             Outcome::Case(t, a, b) if continues(a) || continues(b) => {
+                self.order(m, e, out)?;
                 if super::pattern::guard(m, *t) {
                     let mut success = self.clone();
                     let (rejected, _) = success.match_tests(m, t.0, out)?;

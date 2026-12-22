@@ -1,4 +1,4 @@
-# Reader and slice benchmarks
+# Reader, writer and slice benchmarks
 
 On Apple silicon, run from the repository root on an idle machine.
 
@@ -10,8 +10,8 @@ python3 -IB benchmarks/readers/run.py build/readers-scalar --scalar
 
 The second run disables block transfers and packed byte comparisons
 throughout the Pel call chain. Both runs prove their own linked images
-against the same source contracts. Explicit integer reads keep their
-specified width in both runs. The `scalar` field records the chosen mode.
+against the same source contracts. Explicit integer reads and writes keep
+their specified widths in both runs. The `scalar` field records the chosen mode.
 
 Choose a fresh output directory. Add `--quick` to run a smoke test. A full
 run uses three cold compiler launches per build type and twelve rounds in
@@ -31,7 +31,7 @@ the next symbol in C and Rust objects. Pel sizes count instruction bytes.
 `placement` gives linked symbol addresses, including the effects of alignment.
 Inspect `asm.txt` for final instructions.
 
-C and Rust each compile a single file to an object. Sum the sixteen `raw`
+C and Rust each compile a single file to an object. Sum the `raw`
 entries for Pel compilation to flat images. The `derive` entry measures
 generation of the scanner source separately. The `pel-proof` run
 compiles the same functions in a fresh session, builds the shared model,
@@ -74,3 +74,12 @@ The `values` and `bulk` cases copy up to 255 bytes and 512 to 4096 bytes,
 respectively. The destination has space for the source and never overlaps it.
 C uses `memcpy` and Rust uses `copy_nonoverlapping`. Both may call a system
 routine. The timing includes its cost. Object sizes exclude external routines.
+
+The `encode` and `encode_large` cases write a four-byte little-endian length
+and a payload of 0 to 255 or 512 to 4092 bytes respectively. They include
+short destinations. The harness checks the header, copied bytes and
+untouched suffix against an independent byte model before timing.
+`units` counts bytes written, including the header. Failed calls count
+toward elapsed time and contribute zero bytes. The Pel image includes
+the [capacity check](../../core/examples/try_encode/main.pel) and the
+[encoder](../../core/examples/encode_record.pel).

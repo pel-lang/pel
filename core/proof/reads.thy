@@ -28,9 +28,9 @@ qed
 theorem pow2_three: pow2 3 = 8
 proof simp [pow2_num] qed
 
-theorem wide_read: !sz t n m R W r z c p h nf vf.
-  ago (Ldsr sz 1 t n m 3 0) R W r z c p h nf vf =
-    amem (pow2 sz) 1 t n (WADD (r n) (MOD (if m = 31 then 0 else r m) WORD)) r r R W z c p h nf vf
+theorem wide_access: !sz kind t n m R W r z c p h nf vf.
+  ago (Ldsr sz kind t n m 3 0) R W r z c p h nf vf =
+    amem (pow2 sz) kind t n (WADD (r n) (MOD (if m = 31 then 0 else r m) WORD)) r r R W z c p h nf vf
 proof
   intro
   have once "!x. MOD (MOD x WORD) WORD = MOD x WORD"

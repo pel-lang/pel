@@ -211,3 +211,18 @@ pub unsafe extern "C" fn rust_copy_value(
     }
     rust_copy_bytes(dst, capacity, src, n)
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_try_encode(
+    dst: *mut u8,
+    cap: usize,
+    src: *const u8,
+    n: usize,
+) -> usize {
+    if cap < 4 || n > cap - 4 || n > u32::MAX as usize {
+        return 0;
+    }
+    core::ptr::copy_nonoverlapping(src, dst.add(4), n);
+    dst.cast::<u32>().write_unaligned((n as u32).to_le());
+    n + 4
+}

@@ -2,6 +2,7 @@ mod allocate;
 mod blocks;
 pub(crate) use blocks::Transfer;
 mod facts;
+mod memory;
 mod pattern;
 mod traverse;
 use crate::model::*;
@@ -20,7 +21,7 @@ pub enum Insn<R = Reg> {
     Sub(R, R, R),
     Subi(R, R, u16),
     Load(R, R, R, Size),
-    Strb(R, R, R),
+    Store(R, R, R, Size),
     LoadPair(R, R, R),
     StorePair(R, R, R),
     Cmp(R, R),
@@ -52,7 +53,7 @@ impl Insn {
             Subi(d, n, i) => 0xd1000000 | (i as u32) << 10 | rn(n) | rd(d),
             Addi(d, n, i) => 0x91000000 | (i as u32) << 10 | rn(n) | rd(d),
             Load(t, n, m, size) => 0x38606800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
-            Strb(t, n, m) => 0x38206800 | rm(m) | rn(n) | rd(t),
+            Store(t, n, m, size) => 0x38206800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             LoadPair(t, u, b) => 0xa8c10000 | (rd(u) << 10) | rn(b) | rd(t),
             StorePair(t, u, b) => 0xa8810000 | (rd(u) << 10) | rn(b) | rd(t),
             Cmp(n, m) => 0xeb00001f | rm(m) | rn(n),
@@ -81,7 +82,8 @@ impl Insn {
             Addi(d, n, i) => format!("Addi {d} {n} {i}"),
             Load(d, n, m, Size::Byte) => format!("Ldrb {d} {n} {m}"),
             Load(d, n, m, size) => format!("Ext (Ldsr {} 1 {d} {n} {m} 3 0)", size as u8),
-            Strb(d, n, m) => format!("Strb {d} {n} {m}"),
+            Store(d, n, m, Size::Byte) => format!("Strb {d} {n} {m}"),
+            Store(d, n, m, size) => format!("Ext (Ldsr {} 0 {d} {n} {m} 3 0)", size as u8),
             LoadPair(t, u, b) => format!("Ext (Ldp 2 1 {t} {u} {b} 2 16)"),
             StorePair(t, u, b) => format!("Ext (Ldp 2 0 {t} {u} {b} 2 16)"),
             Cmp(n, m) => format!("Cmp {n} {m}"),
@@ -105,6 +107,7 @@ pub fn bytes(code: &[Insn]) -> Vec<u8> {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
+    Captured(Id),
     Literal(u64),
     Indexed(Region, usize, Size),
     Sum(usize, usize),
@@ -118,6 +121,7 @@ enum Key {
 struct Selection {
     values: BTreeMap<Key, usize>,
     pack: bool,
+    written: Option<usize>,
 }
 
 impl Selection {
@@ -160,18 +164,39 @@ impl Selection {
             | Value::Answer(_) => Err("specification values have no machine representation".into()),
             Value::Argument(i) => Ok(i),
             Value::Read(mut v, region, i, size) => {
-                while let Some(w) = m.store(v) {
-                    if w.region == region {
-                        if size != Size::Byte {
-                            return Err("wide read may overlap a previous write".into());
-                        }
-                        if w.index == i {
+                if let Some(&value) = self.values.get(&Key::Captured(x)) {
+                    return Ok(value);
+                }
+                if let Version::Stored(j) = v {
+                    if self.written == Some(j) {
+                        let w = m.stores[j];
+                        if (w.region, w.index, w.size) == (region, i, size) {
                             return self.compute(m, w.value, out);
                         }
-                        if !matches!(
-                            (m.value(w.index), m.value(i)),
-                            (Value::Num(_), Value::Num(_))
-                        ) {
+                        let index = self.compute(m, i, out)?;
+                        return self.emit(
+                            Key::Captured(x),
+                            |d| Insn::Load(d, region.0, index, size),
+                            out,
+                        );
+                    }
+                }
+                while let Some(w) = m.store(v) {
+                    if w.region == region {
+                        if w.index == i && size == w.size {
+                            return self.compute(m, w.value, out);
+                        }
+                        let disjoint = match (m.value(w.index), m.value(i)) {
+                            (Value::Num(a), Value::Num(b)) => {
+                                if a <= b {
+                                    b - a >= w.size.bytes()
+                                } else {
+                                    a - b >= size.bytes()
+                                }
+                            }
+                            _ => false,
+                        };
+                        if !disjoint {
                             return Err("read may overlap a previous dynamic write".into());
                         }
                     }
@@ -222,11 +247,13 @@ impl Selection {
     ) -> Result<Vec<Insn<usize>>, String> {
         let mut seen = BTreeSet::new();
         let mut writes = Vec::new();
-        for w in m.writes(v).into_iter().rev() {
-            if seen.insert((w.region, w.index)) {
+        let effects = m.writes(v);
+        let bytes = effects.iter().all(|w| w.size == Size::Byte);
+        for w in effects.into_iter().rev() {
+            if !bytes || seen.insert((w.region, w.index)) {
                 let data = self.compute(m, w.value, out)?;
                 let index = self.compute(m, w.index, out)?;
-                writes.push(Insn::Strb(data, w.region.0, index));
+                writes.push(Insn::Store(data, w.region.0, index, w.size));
             }
         }
         writes.reverse();
@@ -250,6 +277,7 @@ impl Selection {
     }
 
     fn lower(mut self, m: &Model, e: &Outcome, out: &mut Vec<Insn<usize>>) -> Result<(), String> {
+        let ordered = self.order(m, e, out)?;
         match e {
             Outcome::Next(..) => return Err("continue outside loop lowering".into()),
             Outcome::Traverse {
@@ -286,7 +314,11 @@ impl Selection {
                 self.lower(m, next, out)?;
             }
             Outcome::Return(x, v) => {
-                let writes = self.writes(m, *v, out)?;
+                let writes = if ordered {
+                    Vec::new()
+                } else {
+                    self.writes(m, *v, out)?
+                };
                 let (rejected, result) = self.match_tests(m, *x, out)?;
                 let r = self.compute(m, result, out)?;
                 out.extend_from_slice(&writes);
@@ -342,6 +374,7 @@ fn select(m: &Model, pack: bool) -> Result<Vec<Insn>, String> {
     let mut out = Vec::new();
     let regs = Selection {
         values: BTreeMap::new(),
+        written: None,
         pack,
     };
     regs.lower(m, &facts::simplify(m), &mut out)?;
@@ -386,6 +419,7 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
             let n = ((word >> 5) & 15) as u8;
             let m = ((word >> 16) & 15) as u8;
             let offset = ((word >> 5) & 0x7ffff) * 4;
+            let size = [Size::Byte, Size::Half, Size::Word, Size::Double][(word >> 30) as usize];
             [
                 Movz(d, (word >> 5) as u16),
                 Movk(d, ((word >> 21) & 3) as u8, (word >> 5) as u16),
@@ -396,13 +430,8 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                 Sub(d, n, m),
                 Subi(d, n, ((word >> 10) & 4095) as u16),
                 Addi(d, n, ((word >> 10) & 4095) as u16),
-                Load(
-                    d,
-                    n,
-                    m,
-                    [Size::Byte, Size::Half, Size::Word, Size::Double][(word >> 30) as usize],
-                ),
-                Strb(d, n, m),
+                Load(d, n, m, size),
+                Store(d, n, m, size),
                 LoadPair(d, ((word >> 10) & 15) as u8, n),
                 StorePair(d, ((word >> 10) & 15) as u8, n),
                 Cmp(n, m),

@@ -160,3 +160,12 @@ size_t c_copy_value(uint8_t *dst, size_t capacity, const uint8_t *src, size_t n)
         return 0;
     return c_copy_bytes(dst, capacity, src, n);
 }
+
+size_t c_try_encode(uint8_t *dst, size_t cap, const uint8_t *src, size_t n) {
+    if (cap < 4 || n > cap - 4 || n > UINT32_MAX)
+        return 0;
+    memcpy(dst + 4, src, n);
+    uint32_t size = (uint32_t)n;
+    memcpy(dst, &size, sizeof size);
+    return n + 4;
+}

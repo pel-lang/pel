@@ -152,6 +152,162 @@ class Verification(unittest.TestCase):
         with self.assertRaisesRegex(Rejected, "postcondition"):
             self.session.check(source.replace(b"pel-hol-3", b"pel-hol-4", 1))
 
+    def test_write_windows(self):
+        for bits in (16, 32, 64):
+            n = bits // 8
+            bound = f", x < {1 << bits}" if bits < 64 else ""
+            source = f"""fn put(a: &mut [u8], i: usize, x: usize) -> usize
+    requires i <= a.len(), a.len() - i >= {n}{bound}
+    ensures a.read_u{bits}_le(i) == x, result == x
+{{
+    a.write_u{bits}_le(i, x);
+    return a.read_u{bits}_le(i);
+}}""".encode()
+            with self.subTest(bits=bits):
+                self.assertEqual(self.session.check(source)["Bytes"], 12)
+                short = source.replace(f">= {n}".encode(), f">= {n - 1}".encode())
+                with self.assertRaisesRegex(Rejected, "cannot prove access"):
+                    self.session.check(short)
+                if bits != 64:
+                    with self.assertRaisesRegex(Rejected, "cannot prove narrowing"):
+                        self.session.check(source.replace(b"x <", b"x <="))
+        with self.assertRaisesRegex(Rejected, "cannot prove access"):
+            self.session.check(b"""fn put(a: &mut [u8]) -> usize {
+    a.write_u16_le(18446744073709551615, 0);
+    return 0;
+}""")
+
+    def test_interleaved_accesses(self):
+        programs = (
+            b"""fn back(buf: &mut [u8], i: usize, b: u8) -> usize
+    requires i < buf.len(), buf.len() >= 4
+    ensures result == buf.read_u32_le(0), buf[i] == b
+{
+    buf[i] = b;
+    return buf.read_u32_le(0);
+}""",
+            b"""fn fields(buf: &mut [u8], i: usize, pos: usize, x: u8) -> usize
+    requires i < buf.len(), pos < buf.len()
+    ensures result <= 2
+{
+    buf[i] = x;
+    let code = buf[pos];
+    buf[i] = 0;
+    if buf[pos] == 0 {
+        if code == 0 {
+            return 2;
+        }
+        return 1;
+    }
+    return 0;
+}""",
+            b"""fn run(buf: &mut [u8], i: usize, value: usize, b: u8) -> usize
+    requires i < buf.len(), buf.len() >= 8
+    ensures buf[i] == b
+{
+    let zero = buf.read_u16_le(0);
+    buf.write_u64_le(0, value);
+    let code = buf.read_u16_le(1);
+    buf[i] = b;
+    let next = buf.read_u16_le(2);
+    return zero + code + next;
+}""",
+            b"""fn edit(buf: &mut [u8], src: &[u8], i: usize, value: usize) -> usize
+    requires i < buf.len(), buf.len() >= 8
+    ensures src.len() >= 4 && buf[i] == 0 ==> result == src.read_u32_le(0)
+{
+    buf.write_u64_le(0, value);
+    if buf[i] == 0 {
+        if src.len() >= 4 {
+            return src.read_u32_le(0);
+        }
+    }
+    return 0;
+}""",
+            b"""fn second(a: &mut [u8], b: &mut [u8], value: usize) -> usize
+    requires a.len() >= 8, b.len() >= 4
+    ensures result == old(b.read_u32_le(0)), a.read_u64_le(0) == value
+{
+    a.write_u64_le(0, value);
+    return b.read_u32_le(0);
+}""",
+            b"""fn row(buf: &mut [u8], x: usize, flag: u8) -> usize
+    requires buf.len() >= 5
+    ensures result == old(buf.read_u32_le(0)), buf[4] == flag
+{
+    buf[4] = flag;
+    return buf.read_u32_le(0);
+}""",
+        )
+        for source in programs:
+            with self.subTest(source=source.splitlines()[0]):
+                self.session.check(source)
+        with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+            self.session.check(
+                programs[0].replace(
+                    b"== buf.read_u32_le(0)", b"== old(buf.read_u32_le(0))"
+                )
+            )
+
+    def test_writer_implementations_and_changed_images(self):
+        source = example("exchange_word")
+        spec = declaration("exchange_word")
+        built = self.session.check(source, interface=spec)
+        other = bytes.fromhex("066862f8036822f8e00306aac0035fd6")
+        out = self.work / "alternative"
+        alt = self.session.check(
+            source, image=other, output=out, interface=spec, compact=True
+        )
+        self.assertEqual(built["Reference"], alt["Reference"])
+        self.assertNotEqual(built["Image"], alt["Image"])
+        self.assertEqual(
+            self.session.receive(None, out, interface=spec)["Image"], alt["Image"]
+        )
+        for at, mask in [(3, 0x40), (7, 0x40), (6, 1), (4, 1)]:
+            changed = bytearray(other)
+            changed[at] ^= mask
+            with self.subTest(at=at):
+                with self.assertRaises(Rejected):
+                    self.session.check(source, image=bytes(changed))
+                (out / "body.bin").write_bytes(changed)
+                with self.assertRaises(Rejected):
+                    self.session.receive(None, out, interface=spec)
+
+    def test_shifted_transfers(self):
+        for source in (
+            example("encode_record"),
+            b"""fn strip(dst: &mut [u8], src: &[u8]) -> usize
+    requires src.len() >= 5, dst.len() <= src.len() - 5
+    ensures result == dst.len(), forall j in 0..result: dst[j] == src[5+j]
+{
+    for i in 0..dst.len() {
+        dst[i] = src[5+i];
+    }
+    return dst.len();
+}""",
+        ):
+            with self.subTest(name=source.splitlines()[0]):
+                out = self.work / source.split()[1].split(b"(")[0].decode()
+                fast = self.session.check(source, output=out)
+                (scalar,) = self.session.compiler.render(
+                    ("body.bin",), "compile-scalar", source, OUTPUT
+                )
+                slow = self.session.check(source, image=scalar)
+                self.assertEqual(fast["Reference"], slow["Reference"])
+                self.assertNotEqual(fast["Image"], slow["Image"])
+                for offset in (9, 13):
+                    code = bytearray((out / "body.bin").read_bytes())
+                    code[offset] ^= 4
+                    with self.assertRaises(Rejected):
+                        self.session.check(source, image=bytes(code))
+        src = example("encode_record")
+        for wrong in (
+            src.replace(b"= payload[i]", b"= 0"),
+            src.replace(b"write_u32_le(0, payload.len())", b"write_u32_le(0, 0)"),
+        ):
+            with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                self.session.check(wrong)
+
     def test_read_windows(self):
         for bits in (16, 32, 64):
             n = bits // 8
@@ -568,6 +724,22 @@ class Verification(unittest.TestCase):
         self.assertEqual(
             self.session.receive(scan, out, prefix=rule)["Image"], good["Image"]
         )
+
+    def test_linked_writers(self):
+        program = self.link(
+            CORE / "tests/writers.c",
+            "writers",
+            {
+                "write_header": {},
+                "exchange_word": {},
+                "patch_field": {},
+                "record_size": {},
+                "records": {"prefix": (EXAMPLES / "records/record.pel").read_bytes()},
+                "try_encode": {"interface": declaration("encode_record")},
+            },
+            {"try_encode": ("encode_record", ["try_encode"])},
+        )
+        self.assertEqual(subprocess.check_output([program]), b"writers passed\n")
 
     def test_linked_readers(self):
         program = self.link(
@@ -1133,7 +1305,16 @@ class Verification(unittest.TestCase):
                 ):
                     self.session.check(src, image=swapped)
                 self.assertEqual(self.session.check(src)["Image"], fast["Image"])
-                alias = image[:10] + image[14:16] + image[12:]
+                origin, target = struct.unpack_from("<II", image, 8)
+                self.assertEqual(origin & 0xFFC00000, 0x91000000)
+                self.assertEqual(target & 0xFFC00000, 0x91000000)
+                rn = 31 << 5
+                alias = (
+                    image[:8]
+                    + struct.pack("<I", (origin & ~rn) | (target & rn))
+                    + image[12:]
+                )
+                self.assertNotEqual(alias, image)
                 with self.assertRaisesRegex(Rejected, "candidate|separate|apart_from"):
                     self.session.check(src, image=alias)
         wrong = variant.replace(b"return token;", b"return output.len();").replace(

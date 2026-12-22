@@ -56,7 +56,7 @@ impl Model {
         };
         let lo = frontier(rule.range.lo);
         let hi = frontier(rule.range.hi);
-        let claim = self.predicate(rule.goal);
+        let claim = Terms::loop_entry(self).predicate(rule.goal);
         let mut point = format!("{lo} <= j ==> j < {hi} ==> ");
         for &g in rule.guards {
             write!(point, "{} ==> ", self.predicate(g)).unwrap();
@@ -73,7 +73,23 @@ impl Model {
         let mut other = String::new();
         if let (Some(b), None) = (buffers.next(), buffers.next()) {
             let base = b.region.0;
-            let equal = format!("m (r {base} + j) = h (r {base} + j)");
+            let offset = self
+                .stores
+                .iter()
+                .filter(|w| w.region == b.region)
+                .filter_map(|w| self.cursor_offset(w.index))
+                .max()
+                .unwrap_or(0);
+            let equal_at = |at: &str| {
+                let index = if offset == 0 {
+                    at.to_string()
+                } else {
+                    format!("({at} + {offset})")
+                };
+                format!("m (r {base} + {index}) = h (r {base} + {index})")
+            };
+            let equal = equal_at("j");
+            let here = equal_at("i");
             extension = format!(r"(i <= j ==> {equal}) /\ ");
             writeln!(
                 untouched,
@@ -84,7 +100,7 @@ proof intro; unfold_at h1 [property_{k}_def]; apply h1; assumption qed
             )
             .unwrap();
             first = format!(
-                r#"have entry "m (r {base} + i) = h (r {base} + i)" {{ apply fresh_{k} "r" "h" "i" "m" "i" >> {{ assumption | arith }} }}
+                r#"have entry "{here}" {{ apply fresh_{k} "r" "h" "i" "m" "i" >> {{ assumption | arith }} }}
     split {{ intro; arith }} "#
             );
             other = format!(
