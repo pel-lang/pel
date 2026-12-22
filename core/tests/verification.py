@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import platform
+import random
 import struct
 import subprocess
 import sys
@@ -778,6 +779,146 @@ class Verification(unittest.TestCase):
         reject(
             swap(quoted, b"m = Mode::Escaped", b"m = Mode::Inside"), "prove invariant"
         )
+
+    def test_lemmas_and_joins(self):
+        grows = b"""const LIMIT: usize = 200;
+        spec fn total(s: &[u8], n: usize) -> usize {
+            if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+        }
+        lemma grows(s: &[u8], i: usize, n: usize)
+            requires i <= n
+            ensures total(s, i) <= total(s, n)
+        { induction n; }
+        lemma twice(s: &[u8], i: usize, j: usize, n: usize)
+            requires i <= j, j <= n
+            ensures total(s, i) <= total(s, n)
+        { grows(s, i, j); grows(s, j, n); }
+        fn over(s: &[u8], k: usize) -> bool
+            requires k <= s.len(), s.len() < 65536
+            ensures result == true ==> total(s, s.len()) > LIMIT
+        {
+            let mut sum = 0;
+            let mut i = 0;
+            while i < k && sum <= LIMIT
+                invariant i <= k, sum == total(s, i), sum <= i * 255
+            { sum = sum + s[i]; i = i + 1; }
+            twice(s, i, k, s.len());
+            return sum > LIMIT;
+        }"""
+        self.session.check(grows)
+        for old, new, cause in (
+            (b"induction n; ", b"", "lemma"),
+            (b"requires i <= n\n", b"requires n <= i\n", "lemma"),
+            (b"twice(s, i, k, s.len());", b"twice(s, k, i, s.len());", "precondition"),
+            (b"twice(s, i, k, s.len());", b"", "postcondition"),
+        ):
+            self.assertIn(old, grows)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(grows.replace(old, new))
+        joined = b"""spec fn square(n: usize) -> usize {
+            if n == 0 { 0 } else { square(n - 1) + n + n - 1 }
+        }
+        fn f(n: usize) -> usize
+            requires n < 1000
+            ensures result == square(n)
+        {
+            let mut sum = 0;
+            let mut i = 0;
+            if n > 3 {
+                while i < n - 1 && i < 900
+                    invariant i <= n, sum == square(i), sum <= i * 2000
+                { sum = sum + i + i + 1; i = i + 1; }
+            }
+            assert sum == square(i);
+            assert sum <= i * 2000;
+            while i < n
+                invariant i <= n, sum == square(i), sum <= i * 2000
+            { sum = sum + i + i + 1; i = i + 1; }
+            return sum;
+        }"""
+        self.session.check(joined)
+        wrong = joined.replace(b"assert sum <= i * 2000", b"assert sum <= i")
+        with self.assertRaisesRegex(Rejected, "assertion"):
+            self.session.check(wrong)
+        for source, cause in (
+            (
+                b"lemma a() ensures 1 == 1 { a(); } fn f() -> usize { return 0; }",
+                "unknown",
+            ),
+            (
+                b"const A: usize = 1; const A: usize = 2; fn f() { return 0; }",
+                "duplicate",
+            ),
+        ):
+            with self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source)
+
+    def test_json_validator(self):
+        source = example("json")
+        exe = self.link(
+            CORE / "tests/json.c",
+            "json",
+            {"validate": {}},
+            sources={"validate": source},
+        )
+        rng = random.Random(7)
+        letters = b'{}[]:,"\\ \n\t0123456789.eE+-truefalsn/ub\x00\x1f\xffAF'
+
+        def value(depth):
+            kind = rng.randrange(6 if depth else 4)
+            if kind == 0:
+                return rng.choice(("true", "false", "null", "0", "-1.50e+7", "9E0"))
+            if kind == 1:
+                return str(rng.randrange(-1000, 1000))
+            if kind < 4:
+                parts = ("a", "\\n", "\\u00eF", "\\\\", '\\"', " ", "/")
+                return '"' + "".join(rng.choices(parts, k=rng.randrange(5))) + '"'
+            items = [value(depth - 1) for _ in range(rng.randrange(4))]
+            if kind == 4:
+                return "[" + rng.choice((",", " ,\n")).join(items) + "]"
+            return "{" + ", ".join('"k" : ' + item for item in items) + "}"
+
+        def refuse(text):
+            raise ValueError(text)
+
+        def expected(text):
+            try:
+                json.loads(text.decode("latin-1"), parse_constant=refuse)
+            except ValueError:
+                return b"1"
+            return b"0"
+
+        texts = [b"", *(b"[" * n + b"]" * n for n in range(60))]
+        for _ in range(20000):
+            text = bytearray(value(4).encode())
+            for _ in range(rng.randrange(3)):
+                at = rng.randrange(len(text) + 1)
+                text[at : at + rng.randrange(2)] = bytes([rng.choice(letters)])
+            texts.append(bytes(text))
+        texts.extend(
+            bytes(rng.choices(letters, k=rng.randrange(1, 6))) for _ in range(20000)
+        )
+        data = b"".join(struct.pack("=I", len(t)) + t for t in texts)
+        answers = subprocess.run(
+            [exe], input=data, capture_output=True, check=True, timeout=10
+        ).stdout
+        self.assertEqual(answers, b"".join(map(expected, texts)))
+        self.assertGreater(answers.count(b"0"), 5000)
+
+    def test_json_mutants(self):
+        source = example("json")
+        for old, new, cause in (
+            (
+                b"c == 13 || c == 9 {\n            continue",
+                b"c == 13 || c == 8 {\n            continue",
+                "invariant",
+            ),
+            (b"if b < 32 {", b"if b < 31 {", "invariant"),
+            (b"stack = stack / 2;", b"stack = stack / 4;", "invariant"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
 
     def test_word_operators(self):
         for params, body, claims in (

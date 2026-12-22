@@ -1,4 +1,4 @@
-use super::{Expr, Guard, Parser};
+use super::{Claim, Expr, Guard, Parser};
 use crate::model::Width;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -23,15 +23,86 @@ pub struct Spec {
     pub line: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct Lemma {
+    pub name: String,
+    pub params: Vec<(String, Kind)>,
+    pub requires: Vec<(usize, Claim)>,
+    pub ensures: Vec<(usize, Claim)>,
+    pub induction: Option<String>,
+    pub calls: Vec<(usize, usize, Vec<Expr>)>,
+    pub line: usize,
+}
+
 impl Parser<'_> {
-    pub(super) fn spec(&mut self) -> Result<Spec, String> {
+    pub(super) fn lemma(&mut self) -> Result<Lemma, String> {
         let line = self.line();
-        self.expect("spec")?;
-        self.expect("fn")?;
+        self.expect("lemma")?;
         let name = self.ident()?;
-        if self.specs.iter().any(|s| s.name == name) {
-            return Err(format!("duplicate specification function '{name}'"));
+        if self.known(&name).is_some() || self.proved(&name).is_some() {
+            return Err(format!("duplicate lemma '{name}'"));
         }
+        let params = self.parameters()?;
+        let requires = self.claims("requires")?;
+        let ensures = self.claims("ensures")?;
+        if ensures.is_empty() {
+            return Err("a lemma needs an ensures clause".into());
+        }
+        self.expect("{")?;
+        let mut induction = None;
+        let mut calls = Vec::new();
+        while !self.eat("}") {
+            let line = self.line();
+            if self.eat("induction") {
+                let name = self.ident()?;
+                if !params
+                    .iter()
+                    .any(|(n, k)| *n == name && *k == Kind::Scalar(Width::Word))
+                {
+                    return Err("induction needs a usize parameter".into());
+                }
+                if induction.replace(name).is_some() {
+                    return Err("expected at most one induction".into());
+                }
+            } else {
+                let found = self.ident()?;
+                let index = self
+                    .proved(&found)
+                    .ok_or_else(|| format!("unknown lemma '{found}'"))?;
+                let count = self.lemmas[index].params.len();
+                calls.push((line, index, self.arguments(&found, count, 0)?));
+            }
+            self.expect(";")?;
+        }
+        Ok(Lemma {
+            name,
+            params,
+            requires,
+            ensures,
+            induction,
+            calls,
+            line,
+        })
+    }
+
+    pub(super) fn claims(&mut self, key: &str) -> Result<Vec<(usize, Claim)>, String> {
+        let mut out = Vec::new();
+        if self.eat(key) {
+            loop {
+                out.push((self.line(), self.claim()?));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn proved(&self, name: &str) -> Option<usize> {
+        self.lemmas.iter().position(|l| l.name == name)
+    }
+
+    fn parameters(&mut self) -> Result<Vec<(String, Kind)>, String> {
         self.expect("(")?;
         let mut params = Vec::<(String, Kind)>::new();
         while !self.eat(")") {
@@ -56,6 +127,41 @@ impl Parser<'_> {
         if params.len() > 12 {
             return Err("too many specification parameters".into());
         }
+        Ok(params)
+    }
+
+    pub(super) fn arguments(
+        &mut self,
+        name: &str,
+        count: usize,
+        depth: usize,
+    ) -> Result<Vec<Expr>, String> {
+        self.expect("(")?;
+        let mut args = Vec::new();
+        while !self.eat(")") {
+            if !args.is_empty() {
+                self.expect(",")?;
+            }
+            args.push(self.expr(depth + 1)?);
+        }
+        if args.len() != count {
+            return Err(format!(
+                "'{name}' takes {count} arguments, found {}",
+                args.len()
+            ));
+        }
+        Ok(args)
+    }
+
+    pub(super) fn spec(&mut self) -> Result<Spec, String> {
+        let line = self.line();
+        self.expect("spec")?;
+        self.expect("fn")?;
+        let name = self.ident()?;
+        if self.specs.iter().any(|s| s.name == name) {
+            return Err(format!("duplicate specification function '{name}'"));
+        }
+        let params = self.parameters()?;
         self.expect("->")?;
         let result = self.scalar()?;
         self.specs.push(Spec {
@@ -113,23 +219,9 @@ impl Parser<'_> {
     }
 
     pub(super) fn apply(&mut self, index: usize, depth: usize) -> Result<Expr, String> {
-        self.expect("(")?;
+        let name = self.specs[index].name.clone();
         let count = self.specs[index].params.len();
-        let mut args = Vec::new();
-        while !self.eat(")") {
-            if !args.is_empty() {
-                self.expect(",")?;
-            }
-            args.push(self.expr(depth + 1)?);
-        }
-        if args.len() != count {
-            return Err(format!(
-                "'{}' takes {count} arguments, found {}",
-                self.specs[index].name,
-                args.len()
-            ));
-        }
-        Ok(Expr::Spec(index, args))
+        Ok(Expr::Spec(index, self.arguments(&name, count, depth)?))
     }
 
     pub(super) fn known(&self, name: &str) -> Option<usize> {

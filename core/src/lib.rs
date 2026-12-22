@@ -19,7 +19,7 @@ pub enum Route {
     Graph(Box<flow::Unit>),
 }
 
-pub fn route(src: &str) -> Result<Route, String> {
+pub fn route(src: &str, solve: bool) -> Result<Route, String> {
     let tree = reference(src).and_then(|m| {
         m.contract()?;
         arm::compile(&m)?;
@@ -27,7 +27,7 @@ pub fn route(src: &str) -> Result<Route, String> {
     });
     match tree {
         Ok(m) => Ok(Route::Tree(Box::new(m))),
-        Err(e) => flow::compile(src)
+        Err(e) => flow::compile(src, solve)
             .map(|unit| Route::Graph(Box::new(unit)))
             .map_err(|found| {
                 if e.contains("a control graph") {

@@ -34,6 +34,13 @@ pub(super) enum Tree {
 }
 
 impl Tree {
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Leaf(_) => 1,
+            Self::Test(_, yes, no) => yes.count() + no.count(),
+        }
+    }
+
     pub fn paths(&self) -> Vec<(Vec<(Fact, bool)>, Term)> {
         match self {
             Self::Leaf(x) => vec![(Vec::new(), *x)],
@@ -101,6 +108,18 @@ impl Definition {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct Proved {
+    pub name: String,
+    pub(super) kinds: Vec<Kind>,
+    pub(super) words: usize,
+    pub(super) requires: Vec<Claim>,
+    pub(super) ensures: Vec<Claim>,
+    pub(super) induction: Option<usize>,
+    pub(super) calls: Vec<(usize, usize)>,
+    pub(super) line: usize,
+}
+
 struct Scope {
     this: usize,
     descent: Option<usize>,
@@ -144,12 +163,12 @@ impl Flow {
         Ok(())
     }
 
-    fn definition(&mut self, index: usize, spec: &Spec) -> Result<Definition, String> {
+    fn formals(&mut self, params: &[(String, Kind)]) -> (Env, usize, Vec<usize>) {
         let mut env = Env::default();
         let mut words = 0;
         let zero = self.constant(0);
         let mut places = Vec::new();
-        for (name, kind) in &spec.params {
+        for (name, kind) in params {
             places.push(words);
             let base = FORMAL + words;
             match kind {
@@ -165,6 +184,142 @@ impl Flow {
                 }
             }
         }
+        (env, words, places)
+    }
+
+    pub(super) fn identity(&mut self, kinds: &[Kind]) -> usize {
+        let zero = self.constant(0);
+        let mut words = FORMAL;
+        let mut list = Vec::new();
+        for kind in kinds {
+            match kind {
+                Kind::Slice => {
+                    let len = self.term(Node::Arg(words + 1));
+                    list.push(Actual::Slice(Region(words), zero, len));
+                    words += 2;
+                }
+                Kind::Scalar(_) => {
+                    list.push(Actual::Scalar(self.term(Node::Arg(words))));
+                    words += 1;
+                }
+            }
+        }
+        self.list(list)
+    }
+
+    pub(super) fn prove(&mut self, lemma: &parse::Lemma) -> Result<(), String> {
+        let (env, words, places) = self.formals(&lemma.params);
+        let mut requires = Vec::new();
+        for (word, (_, kind)) in places.iter().zip(&lemma.params) {
+            let limit = match kind {
+                Kind::Scalar(Width::Byte) => 255,
+                Kind::Scalar(Width::Bool) => 1,
+                _ => continue,
+            };
+            let x = self.term(Node::Arg(FORMAL + word));
+            let limit = self.constant(limit);
+            requires.push(Fact(x, Cmp::Le, limit).into());
+        }
+        for (_, c) in &lemma.requires {
+            requires.push(self.claim(&env, c)?);
+        }
+        let mut ensures = Vec::new();
+        for (_, c) in &lemma.ensures {
+            ensures.push(self.claim(&env, c)?);
+        }
+        let mut calls = Vec::new();
+        for (_, index, args) in &lemma.calls {
+            let kinds = self.lemmas[*index].kinds.clone();
+            let list = self.actuals(&env, &kinds, args)?;
+            calls.push((*index, list));
+        }
+        let induction = lemma.induction.as_ref().and_then(|name| {
+            let at = lemma.params.iter().position(|(n, _)| n == name)?;
+            Some(places[at])
+        });
+        if induction.is_some() && !requires.iter().all(Claim::is_plain) {
+            return Err("induction needs requires clauses without forall or ==>".into());
+        }
+        self.lemmas.push(Proved {
+            name: format!("lemma_{}", lemma.name),
+            kinds: lemma.params.iter().map(|p| p.1).collect(),
+            words,
+            requires,
+            ensures,
+            induction,
+            calls,
+            line: lemma.line,
+        });
+        Ok(())
+    }
+
+    pub(super) fn actuals(
+        &mut self,
+        env: &Env,
+        kinds: &[Kind],
+        args: &[Expr],
+    ) -> Result<usize, String> {
+        let mut list = Vec::new();
+        for (kind, arg) in kinds.iter().zip(args) {
+            list.push(match kind {
+                Kind::Slice => {
+                    let (region, start, len) = self.view(env, arg)?;
+                    Actual::Slice(region, start, len)
+                }
+                Kind::Scalar(width) => {
+                    let (x, found) = self.translate(env, arg)?;
+                    if found != tag(*width) {
+                        return Err("incompatible specification argument".into());
+                    }
+                    Actual::Scalar(x)
+                }
+            });
+        }
+        Ok(self.list(list))
+    }
+
+    pub(super) fn rebase_claim(
+        &mut self,
+        claim: &Claim,
+        list: usize,
+        descent: Option<(usize, Term)>,
+    ) -> Claim {
+        let mut real = |x: Term| self.rebase(x, list, descent);
+        Claim {
+            bound: claim.bound.map(|(p, lo, hi)| (p, real(lo), real(hi))),
+            guards: claim
+                .guards
+                .iter()
+                .map(|g| Fact(real(g.0), g.1, real(g.2)))
+                .collect(),
+            goal: Fact(real(claim.goal.0), claim.goal.1, real(claim.goal.2)),
+        }
+    }
+
+    pub(super) fn rebase_list(
+        &mut self,
+        inner: usize,
+        list: usize,
+        descent: Option<(usize, Term)>,
+    ) -> usize {
+        let mut out = Vec::new();
+        for actual in self.lists[inner].clone() {
+            out.push(match actual {
+                Actual::Scalar(x) => Actual::Scalar(self.rebase(x, list, descent)),
+                Actual::Slice(region, start, len) => {
+                    let start = self.rebase(start, list, descent);
+                    let len = self.rebase(len, list, descent);
+                    let (region, first) = self.shift(region, list);
+                    Actual::Slice(region, self.sum(first, start), len)
+                }
+            });
+        }
+        self.list(out)
+    }
+
+    fn definition(&mut self, index: usize, spec: &Spec) -> Result<Definition, String> {
+        let (mut env, words, places) = self.formals(&spec.params);
+        let zero = self.constant(0);
         let kinds = spec.params.iter().map(|p| p.1).collect::<Vec<_>>();
         let mut found = Definition {
             name: format!("spec_{}", spec.name),
@@ -243,7 +398,7 @@ impl Flow {
                 let yes = self.body(env, yes, result, scope)?;
                 let no = self.body(env, no, result, scope)?;
                 let tree = self.decide(env, guard, yes, no, scope)?;
-                if tree.paths().len() > 128 {
+                if tree.count() > 4096 {
                     return Err("too many cases in a specification function".into());
                 }
                 Ok(tree)
@@ -369,24 +524,8 @@ impl Flow {
             }
             Expr::Spec(k, args) => {
                 let kinds = self.specs[*k].kinds.clone();
-                let mut list = Vec::new();
-                for (kind, arg) in kinds.iter().zip(args) {
-                    list.push(match kind {
-                        Kind::Slice => {
-                            let (region, start, len) = self.view(env, arg)?;
-                            Actual::Slice(region, start, len)
-                        }
-                        Kind::Scalar(width) => {
-                            let (x, found) = self.translate(env, arg)?;
-                            if found != tag(*width) {
-                                return Err("incompatible specification argument".into());
-                            }
-                            Actual::Scalar(x)
-                        }
-                    });
-                }
+                let list = self.actuals(env, &kinds, args)?;
                 let result = tag(self.specs[*k].result);
-                let list = self.list(list);
                 return Ok((self.term(Node::Spec(*k, list)), result));
             }
             Expr::Predicate(c) => {
@@ -566,19 +705,7 @@ impl Flow {
                 self.term(Node::Mul(a, b))
             }
             Node::Spec(k, inner) => {
-                let mut out = Vec::new();
-                for actual in self.lists[inner].clone() {
-                    out.push(match actual {
-                        Actual::Scalar(x) => Actual::Scalar(self.rebase(x, list, descent)),
-                        Actual::Slice(region, start, len) => {
-                            let start = self.rebase(start, list, descent);
-                            let len = self.rebase(len, list, descent);
-                            let (region, first) = self.shift(region, list);
-                            Actual::Slice(region, self.sum(first, start), len)
-                        }
-                    });
-                }
-                let inner = self.list(out);
+                let inner = self.rebase_list(inner, list, descent);
                 self.term(Node::Spec(k, inner))
             }
         }

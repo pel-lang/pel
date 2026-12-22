@@ -70,7 +70,7 @@ fn run() -> Result<(), String> {
         if action == "prove" {
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
-            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source) {
+            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, true) {
                 if unit.image != bytes {
                     return Err("the image differs from the compiled control graph".into());
                 }
@@ -111,7 +111,7 @@ fn run() -> Result<(), String> {
         return fs::write(out.join("scan.pel"), scanner).map_err(|e| e.to_string());
     }
     if callers.is_empty() && (compile || action == "reference") {
-        if let pel_core::Route::Graph(unit) = pel_core::route(&src)? {
+        if let pel_core::Route::Graph(unit) = pel_core::route(&src, false)? {
             let save = |name: &str, data: &[u8]| {
                 fs::write(out.join(name), data).map_err(|e| e.to_string())
             };

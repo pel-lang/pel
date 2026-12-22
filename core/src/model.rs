@@ -767,7 +767,9 @@ impl<'a> Builder<'a> {
                     let test = self.test(&s, c, Mode::Ghost)?;
                     self.need(&s, Reason::Assertion, test)?;
                 }
-                Stmt::Invariant(_) => return Err("loop invariants need a control graph".into()),
+                Stmt::Apply(..) | Stmt::State(_) | Stmt::Invariant(_) => {
+                    return Err("this statement needs a control graph".into())
+                }
                 Stmt::For(..) | Stmt::While(..) => return self.enter(s, rest, line),
                 Stmt::Continue => return self.again(&s),
                 Stmt::Break => {

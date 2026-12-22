@@ -1,12 +1,15 @@
 use super::emit::{Code, Segment};
 use super::solve::{Known, Solver};
-use super::{plain, Claim, End, Flow, Item, Names, Node, Slot, Unit};
+use super::spec::{Proved, FORMAL};
+use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Slot, Term, Unit};
 use crate::arm::Insn;
 use crate::contract::address;
 use crate::model::{Declaration, Size};
 use crate::module::rename;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 const TRY: &str = "{ assumption | arith | { diffs; arith } | { simp >> { arith | { diffs; arith } | { ifs >> { arith | simp } } } } | close }";
 
@@ -132,6 +135,8 @@ struct Writer<'a> {
     origins: String,
     count: usize,
     fields: BTreeSet<(u8, u8)>,
+    solve: bool,
+    jobs: Vec<(Known, Vec<Fact>, Claim)>,
 }
 
 impl Flow {
@@ -248,12 +253,19 @@ impl Flow {
     }
 }
 
-pub(super) fn unit(flow: &mut Flow, law: &Declaration, code: &Code) -> Result<Unit, String> {
+pub(super) fn unit(
+    flow: &mut Flow,
+    law: &Declaration,
+    code: &Code,
+    solve: bool,
+) -> Result<Unit, String> {
     let scope = flow.scopes(code);
     let mut w = Writer {
         flow,
         law,
         code,
+        solve,
+        jobs: Vec::new(),
         scope,
         out: String::new(),
         lemmas: String::new(),
@@ -266,6 +278,7 @@ pub(super) fn unit(flow: &mut Flow, law: &Declaration, code: &Code) -> Result<Un
         w.out.push_str(BITS);
     }
     w.out.push_str(&w.flow.rules());
+    w.lemmas();
     w.states();
     for k in w.sequence() {
         w.block(k)?;
@@ -274,6 +287,7 @@ pub(super) fn unit(flow: &mut Flow, law: &Declaration, code: &Code) -> Result<Un
         }
     }
     w.close();
+    w.expand();
     let list = w.list();
     Ok(Unit {
         image: crate::arm::bytes(&list),
@@ -522,6 +536,213 @@ qed"#,
         out
     }
 
+    fn applied(&mut self, index: usize, list: usize, j: usize) -> String {
+        let lemma = self.flow.lemmas[index].clone();
+        let words = self.flow.words(list, &plain);
+        let given = words
+            .iter()
+            .map(|w| format!(" \"{w}\""))
+            .collect::<String>();
+        let names = |slot: Slot| match slot {
+            Slot::Arg(k) if k >= FORMAL => words[k - FORMAL].clone(),
+            slot => plain(slot),
+        };
+        let raw = self.flow.announce(&lemma.ensures[j], &names);
+        let close = format!(" {TRY}").repeat(lemma.requires.len());
+        let rule = format!("apply {}_{j} \"h\"{given}{close}", lemma.name);
+        format!("have raw \"{raw}\" {{ {rule} }}; {{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}")
+    }
+
+    fn lemmas(&mut self) {
+        if self.flow.lemmas.iter().any(|l| l.induction.is_some()) {
+            self.out.push_str("theorem count_up: !P. P 0 ==> (!n. P n ==> P (n + 1)) ==> !n. P n\nproof\n  intro1; intro1; intro1; apply num_induct { assumption }\n  { intro; have next \"SUC n = n + 1\" { arith }; rewrite [next]; apply h2; assumption }\nqed\n");
+        }
+        for index in 0..self.flow.lemmas.len() {
+            let lemma = self.flow.lemmas[index].clone();
+            for j in 0..lemma.ensures.len() {
+                self.lemma(index, &lemma, j);
+            }
+        }
+    }
+
+    fn statement(&self, lemma: &Proved, j: usize) -> String {
+        let mut parts = lemma
+            .requires
+            .iter()
+            .map(|c| self.flow.announce(c, &plain))
+            .collect::<Vec<_>>();
+        parts.push(self.flow.announce(&lemma.ensures[j], &plain));
+        parts.join(" ==> ")
+    }
+
+    fn lemma(&mut self, index: usize, lemma: &Proved, j: usize) {
+        let n = self.count;
+        self.count += 1;
+        let Proved { name, words, .. } = lemma;
+        let all = (0..*words).map(|w| format!(" a{w}")).collect::<String>();
+        let text = self.statement(lemma, j);
+        writeln!(
+            self.origins,
+            "{n}\t{}\tLemma\t{}",
+            lemma.line,
+            self.flow.announce(&lemma.ensures[j], &plain)
+        )
+        .unwrap();
+        let quote = |w: usize| format!(" \"a{w}\"");
+        let Some(word) = lemma.induction else {
+            let given = (0..*words).map(quote).collect::<String>();
+            let script = self.situation(index, lemma, j, None, false);
+            writeln!(self.out, "theorem checked_{n}: !(h:num -> num){all}. {text}\nproof\n  intro\n{script}qed\ntheorem {name}_{j}: !(h:num -> num){all}. {text}\nproof intro; apply checked_{n} \"h\"{given} >> assumption qed").unwrap();
+            return;
+        };
+        let others = (0..*words)
+            .filter(|w| *w != word)
+            .map(|w| format!(" a{w}"))
+            .collect::<String>();
+        let given = (0..*words)
+            .filter(|w| *w != word)
+            .map(quote)
+            .collect::<String>();
+        let zero = self.flow.constant(0);
+        let one = self.flow.constant(1);
+        let before = self.flow.term(Node::Arg(FORMAL + word));
+        let next = self.flow.term(Node::Add(before, one));
+        let first = self.situation(index, lemma, j, Some((word, zero)), false);
+        let step = self.situation(index, lemma, j, Some((word, next)), true);
+        let swap = |value: &str| {
+            let bindings = HashMap::from([(format!("a{word}"), value.to_string())]);
+            let bindings = bindings
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect();
+            rename(&bindings, &text)
+        };
+        writeln!(
+            self.out,
+            "theorem checked_{n}: !(h:num -> num){others}. !a{word}. {text}\nproof\n  {}\n  have zero \"{}\"\n  {{ intro\n{first}  }}\n  have step \"!a{word}. ({text}) ==> ({})\"\n  {{ intro\n{step}  }}\n  apply count_up >> assumption\nqed\ntheorem {name}_{j}: !(h:num -> num){all}. {text}\nproof intro; apply checked_{n} \"h\"{given} \"a{word}\" >> assumption qed",
+            "intro1; ".repeat(*words).trim_end(),
+            swap("0"),
+            swap(&format!("(a{word} + 1)")),
+        )
+        .unwrap();
+    }
+
+    fn situation(
+        &mut self,
+        index: usize,
+        lemma: &Proved,
+        j: usize,
+        descent: Option<(usize, Term)>,
+        step: bool,
+    ) -> String {
+        let _ = index;
+        let same = self.flow.identity(&lemma.kinds);
+        let mut known = Known::default();
+        let mut out = String::new();
+        if step {
+            let mut claim = lemma.ensures[j].clone();
+            let mut guards = lemma.requires.iter().map(|c| c.goal).collect::<Vec<_>>();
+            guards.append(&mut claim.guards);
+            claim.guards = guards;
+            let text = self.flow.announce(&claim, &plain);
+            writeln!(
+                out,
+                "    have before \"{text}\" {{ assumption | {{ intro; {TRY} }} }}"
+            )
+            .unwrap();
+            known.claims.push(claim);
+        }
+        for claim in &lemma.requires {
+            let claim = self.flow.rebase_claim(claim, same, descent);
+            let text = self.flow.announce(&claim, &plain);
+            writeln!(out, "    have given \"{text}\" {TRY}").unwrap();
+            known.claims.push(claim);
+        }
+        for &(callee, list) in &lemma.calls {
+            let list = self.flow.rebase_list(list, same, descent);
+            let called = self.flow.lemmas[callee].clone();
+            for claim in &called.requires {
+                let claim = self.flow.rebase_claim(claim, list, None);
+                let text = self.flow.announce(&claim, &plain);
+                let script = self
+                    .search(&known, &[], &claim)
+                    .unwrap_or_else(|| format!("  {TRY}\n"));
+                writeln!(out, "    have given \"{text}\"\n    {{\n{script}    }}").unwrap();
+                known.claims.push(claim);
+            }
+            for (i, claim) in called.ensures.iter().enumerate() {
+                let claim = self.flow.rebase_claim(claim, list, None);
+                let text = self.flow.announce(&claim, &plain);
+                let proof = self.applied(callee, list, i);
+                writeln!(out, "    have learned \"{text}\" {{ {proof} }}").unwrap();
+                known.claims.push(claim);
+            }
+        }
+        let goal = self.flow.rebase_claim(&lemma.ensures[j], same, descent);
+        let text = self.flow.announce(&goal, &plain);
+        let script = self
+            .search(&known, &[], &goal)
+            .unwrap_or_else(|| format!("  {TRY}\n"));
+        let open = if goal.is_plain() { "" } else { "  intro\n" };
+        writeln!(
+            out,
+            "    have done \"{text}\"\n    {{\n{open}{script}    }}\n    {{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}"
+        )
+        .unwrap();
+        out
+    }
+
+    fn search(&mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
+        if !self.solve {
+            return None;
+        }
+        self.jobs.push((known.clone(), base.to_vec(), goal.clone()));
+        Some(format!("\0{}\n", self.jobs.len() - 1))
+    }
+
+    fn solved(&self) -> Vec<Option<String>> {
+        let jobs = &self.jobs;
+        let next = AtomicUsize::new(0);
+        let answers = jobs.iter().map(|_| Mutex::new(None)).collect::<Vec<_>>();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(jobs.len().div_ceil(16))
+            .min(6);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let flow = self.flow.clone();
+                let (next, answers) = (&next, &answers);
+                scope.spawn(move || loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((known, base, goal)) = jobs.get(at) else {
+                        break;
+                    };
+                    let found = Solver::new(&mut flow.clone()).prove(known, base, goal);
+                    *answers[at].lock().expect("solver") = found;
+                });
+            }
+        });
+        answers
+            .into_iter()
+            .map(|a| a.into_inner().expect("solver"))
+            .collect()
+    }
+
+    fn expand(&mut self) {
+        let answers = self.solved();
+        let mut pieces = self.out.split('\0');
+        let mut out = pieces.next().unwrap_or_default().to_string();
+        for piece in pieces {
+            let (at, rest) = piece.split_once('\n').expect("proof job");
+            match &answers[at.parse::<usize>().expect("proof job")] {
+                Some(script) => out.push_str(script),
+                None => writeln!(out, "  {TRY}").unwrap(),
+            }
+            out.push_str(rest);
+        }
+        self.out = out;
+    }
+
     fn check(
         &mut self,
         line: usize,
@@ -554,7 +775,7 @@ qed"#,
         if self.flow.rich || self.flow.bitwise() {
             if let Some(claim) = claim {
                 let globals = self.flow.globals.clone();
-                if let Some(found) = Solver::new(self.flow).prove(known, &globals, claim) {
+                if let Some(found) = self.search(known, &globals, claim) {
                     script = found;
                 }
             }
@@ -644,6 +865,10 @@ qed"#,
                     let (n, proof) =
                         self.check(line, format!("{why:?}"), &facts, &text, Some(&claim));
                     start.push(format!("have need{n} \"{text}\" {{ {proof} }}"));
+                }
+                Item::Learned(_, index, list, j) => {
+                    let proof = self.applied(index, list, j);
+                    start.push(format!("have learned \"{text}\" {{ {proof} }}"));
                 }
                 Item::Typed(x, fact) if !matches!(self.flow.node(x), Node::Load(..)) => {
                     let found = self.flow.axioms(x).into_iter().find(|a| a.fact == fact);
@@ -974,6 +1199,15 @@ qed"#,
         let near = at + 4;
         let (yes, no) = if taken { (jump, 4) } else { (4, jump) };
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+        if equal && a == b {
+            let (step, to) = if taken { (yes, far) } else { (4, near) };
+            self.line(format!("have pc{at} \"WADD {} {step} = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, ago_def, aholds_def, select_yes, reflexive, pc{at}]", place(at), place(to)));
+            return if taken {
+                self.arrive(k, m, jumped)
+            } else {
+                self.run(k, m, i + 1, other, facts)
+            };
+        }
         self.line(format!("cases \"{cond}\""));
         for positive in [true, false] {
             let to = if positive == taken { far } else { near };

@@ -1,17 +1,18 @@
 use super::spec::Tree;
-use super::{plain, Claim, Fact, Flow, Node, Slot, Term};
+use super::{plain, Claim, Fact, Flow, Node, Path, Slot, Term};
 use crate::model::Cmp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 const STEPS: usize = 2000;
+const CUT: usize = 60;
 const DOMAIN: u64 = 64;
-const SPLITS: usize = 9;
+const SPLITS: usize = 24;
 
 #[derive(Clone, Default)]
 pub(super) struct Known {
     pub claims: Vec<Claim>,
-    pub cases: Vec<Vec<Vec<Fact>>>,
+    pub cases: Vec<Vec<Path>>,
 }
 
 impl Known {
@@ -34,15 +35,14 @@ impl Known {
     }
 }
 
-fn conjunction(flow: &Flow, path: &[Fact], names: super::Names) -> String {
-    let parts = path
-        .iter()
-        .map(|&f| flow.state(f, names))
-        .collect::<Vec<_>>();
+fn conjunction(flow: &Flow, path: &Path, names: super::Names) -> String {
+    let facts = path.facts.iter().map(|&f| flow.state(f, names));
+    let inner = path.inner.iter().map(|c| choice(flow, c, names));
+    let parts = facts.chain(inner).collect::<Vec<_>>();
     format!("({})", parts.join(" /\\ "))
 }
 
-pub(super) fn choice(flow: &Flow, paths: &[Vec<Fact>], names: super::Names) -> String {
+pub(super) fn choice(flow: &Flow, paths: &[Path], names: super::Names) -> String {
     let parts = paths
         .iter()
         .map(|p| conjunction(flow, p, names))
@@ -54,9 +54,12 @@ pub(super) fn choice(flow: &Flow, paths: &[Vec<Fact>], names: super::Names) -> S
 struct State {
     facts: Vec<Fact>,
     rules: Vec<(String, Claim)>,
-    cases: Vec<(String, Vec<Vec<Fact>>)>,
+    cases: Vec<(String, Vec<Path>)>,
     opened: BTreeSet<Term>,
+    reduced: BTreeSet<(Term, u64)>,
     used: BTreeSet<(usize, Term)>,
+    tried: Vec<Fact>,
+    inside: bool,
 }
 
 pub(super) struct Solver<'a> {
@@ -64,6 +67,7 @@ pub(super) struct Solver<'a> {
     out: String,
     count: usize,
     steps: usize,
+    limit: usize,
 }
 
 const ARITH: &str = "{ assumption | arith | { diffs; arith } | close | simp }";
@@ -75,6 +79,7 @@ impl<'a> Solver<'a> {
             out: String::new(),
             count: 0,
             steps: 0,
+            limit: STEPS,
         }
     }
 
@@ -84,7 +89,10 @@ impl<'a> Solver<'a> {
             rules: Vec::new(),
             cases: Vec::new(),
             opened: BTreeSet::new(),
+            reduced: BTreeSet::new(),
             used: BTreeSet::new(),
+            tried: Vec::new(),
+            inside: false,
         };
         state.facts.extend(known.facts());
         for claim in known.claims.iter().filter(|c| !c.is_plain()) {
@@ -178,7 +186,7 @@ impl<'a> Solver<'a> {
     fn attempt(&mut self, mut s: State, goal: Fact, splits: usize) -> bool {
         loop {
             self.steps += 1;
-            if self.steps > STEPS {
+            if self.steps > self.limit {
                 return false;
             }
             if self.flow.entails(&s.facts, goal) || self.flow.inconsistent(&s.facts) {
@@ -187,13 +195,20 @@ impl<'a> Solver<'a> {
             }
             let atoms = self.atoms(&s.facts, goal);
             let mut pending = Vec::new();
+            let mut choices = Vec::new();
             let mut progress = false;
+            for &x in &atoms {
+                progress |= self.reduce(&mut s, x);
+            }
+            if progress {
+                continue;
+            }
             for &x in &atoms {
                 progress |= self.unfold(&mut s, x, &mut pending);
                 progress |= self.bound(&mut s, x);
                 progress |= self.evaluate(&mut s, x);
             }
-            progress = progress || self.instantiate(&mut s, &atoms, &mut pending);
+            progress = progress || self.instantiate(&mut s, &atoms, &mut choices);
             progress = progress || self.congruence(&mut s, &atoms);
             if progress {
                 continue;
@@ -201,7 +216,32 @@ impl<'a> Solver<'a> {
             if splits == 0 {
                 return false;
             }
-            if let Some(&guard) = pending.first() {
+            pending.sort_by_key(|&f| self.fact_keys(f).len());
+            for &guard in &pending {
+                let mut deeper = Vec::new();
+                for x in self.atoms(&[], guard) {
+                    progress |= self.unfold(&mut s, x, &mut deeper);
+                    progress |= self.bound(&mut s, x);
+                    progress |= self.evaluate(&mut s, x);
+                }
+                if progress || self.cut(&mut s, guard) {
+                    progress = true;
+                    break;
+                }
+                if choices.is_empty() {
+                    choices.push(deeper.first().copied().unwrap_or(guard));
+                    if !s.inside {
+                        break;
+                    }
+                }
+            }
+            if progress {
+                continue;
+            }
+            let near = choices.first().copied().unwrap_or(goal);
+            let at = self.relevant(&s, near);
+            let guided = s.inside && at.is_some();
+            if let Some(&guard) = choices.first().filter(|_| !guided) {
                 let text = self.state(guard);
                 self.line(&format!("cases \"{text}\""));
                 for side in [guard, guard.invert()] {
@@ -218,64 +258,87 @@ impl<'a> Solver<'a> {
                 }
                 return true;
             }
+            if s.inside && at.is_none() {
+                return false;
+            }
             if s.cases.is_empty() {
                 return match self.domain(&s, &atoms) {
                     Some((x, last)) => self.enumerate(&s, x, (0, last), goal, splits - 1),
                     None => false,
                 };
             }
-            let (name, paths) = self.closest(&mut s, goal);
+            let last = s.cases.len() - 1;
+            let (name, paths) = s.cases.remove(at.unwrap_or(last));
             return self.divide(&s, &name, &paths, goal, splits - 1);
         }
     }
 
-    fn closest(&mut self, s: &mut State, goal: Fact) -> (String, Vec<Vec<Fact>>) {
-        let wanted = self.flow.scope(goal);
-        let at = s
-            .cases
-            .iter()
-            .rposition(|(_, paths)| {
-                paths
-                    .iter()
-                    .flatten()
-                    .any(|&f| self.flow.touches(f, &wanted))
-            })
-            .unwrap_or(s.cases.len() - 1);
-        s.cases.remove(at)
+    fn fact_keys(&self, f: Fact) -> BTreeSet<Term> {
+        let mut out = BTreeSet::new();
+        self.flow.keys(f.0, &mut out);
+        self.flow.keys(f.2, &mut out);
+        out
     }
 
-    fn divide(
-        &mut self,
-        s: &State,
-        name: &str,
-        paths: &[Vec<Fact>],
-        goal: Fact,
-        splits: usize,
-    ) -> bool {
-        self.line(&format!("cases {name}"));
-        self.line("{");
-        let mut next = s.clone();
-        next.facts.extend(&paths[0]);
-        if !self.attempt(next, goal, splits) {
+    fn relevant(&self, s: &State, near: Fact) -> Option<usize> {
+        let mut wanted = self.fact_keys(near);
+        for &f in s.facts.iter().filter(|f| f.1 == Cmp::Eq) {
+            if wanted.contains(&f.0) || wanted.contains(&f.2) {
+                wanted.extend(self.fact_keys(f));
+            }
+        }
+        s.cases.iter().rposition(|(_, paths)| {
+            paths
+                .iter()
+                .any(|p| p.mentions(&|f| !self.fact_keys(f).is_disjoint(&wanted)))
+        })
+    }
+
+    fn cut(&mut self, s: &mut State, guard: Fact) -> bool {
+        if s.inside || s.tried.contains(&guard) || self.relevant(s, guard).is_none() {
             return false;
         }
-        self.line("}");
-        self.line("{");
-        if let [_, last] = paths {
+        s.tried.push(guard);
+        for side in [guard, guard.invert()] {
+            let mark = self.out.len();
+            let (limit, steps) = (self.limit, self.steps);
+            self.limit = (steps + CUT).min(limit);
+            let name = self.fresh("cut");
+            let text = self.state(side);
+            self.line(&format!("have {name} \"{text}\""));
+            self.line("{");
             let mut next = s.clone();
-            next.facts.extend(last);
+            next.inside = true;
+            let found = self.attempt(next, side, 6);
+            self.limit = limit;
+            if found {
+                self.line("}");
+                s.facts.push(side);
+                return true;
+            }
+            self.steps = steps;
+            self.out.truncate(mark);
+        }
+        false
+    }
+
+    fn divide(&mut self, s: &State, name: &str, paths: &[Path], goal: Fact, splits: usize) -> bool {
+        self.line(&format!("cases {name}"));
+        for path in paths {
+            self.line("{");
+            let mut next = s.clone();
+            next.facts.extend(&path.facts);
+            for inner in &path.inner {
+                let name = self.fresh("path");
+                let text = choice(self.flow, inner, &plain);
+                self.line(&format!("have {name} \"{text}\" {{ assumption }}"));
+                next.cases.push((name, inner.clone()));
+            }
             if !self.attempt(next, goal, splits) {
                 return false;
             }
-        } else {
-            let rest = self.fresh("path");
-            let text = choice(self.flow, &paths[1..], &plain);
-            self.line(&format!("have {rest} \"{text}\" {{ assumption }}"));
-            if !self.divide(s, &rest, &paths[1..], goal, splits) {
-                return false;
-            }
+            self.line("}");
         }
-        self.line("}");
         true
     }
 
@@ -403,6 +466,66 @@ impl<'a> Solver<'a> {
         true
     }
 
+    fn settled(&self, s: &State, x: Term) -> bool {
+        self.forms(s, x).into_iter().any(|form| {
+            let mut keys = BTreeSet::new();
+            self.flow.keys(form, &mut keys);
+            !keys
+                .iter()
+                .any(|&x| matches!(self.flow.node(x), Node::Spec(..)))
+        })
+    }
+
+    fn forms(&self, s: &State, x: Term) -> Vec<Term> {
+        let mut forms = vec![x];
+        let mut at = 0;
+        while let Some(&from) = forms.get(at) {
+            at += 1;
+            for &Fact(c, _, d) in s.facts.iter().filter(|f| f.1 == Cmp::Eq) {
+                for (x, y) in [(c, d), (d, c)] {
+                    if x == from && !forms.contains(&y) {
+                        forms.push(y);
+                    }
+                }
+            }
+        }
+        forms
+    }
+
+    fn reduce(&mut self, s: &mut State, x: Term) -> bool {
+        let (Node::Div(a, b) | Node::Mod(a, b)) = self.flow.node(x) else {
+            return false;
+        };
+        let Some(n) = self.flow.number(b).filter(|n| *n > 0) else {
+            return false;
+        };
+        if s.reduced.contains(&(a, n)) {
+            return false;
+        }
+        for form in self.forms(s, a) {
+            let Some((whole, rest)) = self.flow.split(form, n) else {
+                continue;
+            };
+            let quotient = self.flow.term(Node::Div(a, b));
+            let left = self.flow.term(Node::Mod(a, b));
+            if rest == a || whole == quotient || rest == left {
+                continue;
+            }
+            if !self.flow.entails(&s.facts, Fact(rest, Cmp::Lt, b)) {
+                continue;
+            }
+            s.reduced.insert((a, n));
+            let [from, whole_text, rest_text] = [a, whole, rest].map(|x| self.flow.show(x, &plain));
+            for (term, rule, value) in [(quotient, "div", whole), (left, "mod", rest)] {
+                if term != value {
+                    self.learn(s, Fact(term, Cmp::Eq, value), &format!("apply arith_{rule} \"{from}\" \"{n}\" \"{whole_text}\" \"{rest_text}\" >> {ARITH}"));
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     fn bound(&mut self, s: &mut State, x: Term) -> bool {
         let mut progress = false;
         for axiom in self.flow.axioms(x) {
@@ -443,7 +566,7 @@ impl<'a> Solver<'a> {
         let Node::Spec(k, list) = self.flow.node(x) else {
             return false;
         };
-        if s.opened.contains(&x) || s.opened.len() > 60 {
+        if s.opened.contains(&x) || s.opened.len() > 60 || self.settled(s, x) {
             return false;
         }
         let def = self.flow.specs[k].clone();
@@ -455,7 +578,15 @@ impl<'a> Solver<'a> {
                     return false;
                 };
                 let zero = self.flow.constant(0);
-                match self.flow.node(at) {
+                let form = self
+                    .forms(s, at)
+                    .into_iter()
+                    .find(|&x| match self.flow.node(x) {
+                        Node::Num(n) => n > 0,
+                        Node::Add(_, c) => self.flow.number(c).is_some_and(|c| c > 0),
+                        _ => false,
+                    });
+                match self.flow.node(form.unwrap_or(at)) {
                     Node::Num(n) if n > 0 => {
                         let less = self.flow.constant(n - 1);
                         ("next", def.step.clone(), Some((w, less)))
@@ -487,7 +618,7 @@ impl<'a> Solver<'a> {
                         at = yes;
                     } else if self.flow.entails(&s.facts, real.invert()) {
                         guards.push((*fact, false));
-                        index += yes.paths().len();
+                        index += yes.count();
                         at = no;
                     } else {
                         pending.push(real);
