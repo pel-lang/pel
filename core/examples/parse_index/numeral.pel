@@ -1,0 +1,9 @@
+fold numeral(value: usize, byte: u8, next: usize)
+    initial 0
+    empty 9223372036854775808
+    invalid 9223372036854775808
+{
+    b'0' <= byte && byte <= b'9' &&
+    next == value * 10 + (byte - b'0') &&
+    next <= 9223372036854775807
+}

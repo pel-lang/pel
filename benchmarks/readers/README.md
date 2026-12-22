@@ -57,6 +57,13 @@ after the next newline or zero. The second stops at a space or the end of
 a borrowed window. Both count bytes examined. The Pel text size includes
 the complete linked search function for each caller.
 
+The `index` case parses decimal proof references up to the signed 64-bit
+limit. It includes empty fields, malformed digits, leading zeros and
+overflow. The `bigend` case reads a variable number of big-endian bytes
+with a 32-bit limit. Both count input bytes, including any suffix after
+an error. Their [fold contracts](../../core/README.md#folding-a-byte-slice)
+apply to the entire input and check the error result.
+
 The `keys` case compares equal, unequal and truncated slices up to 255 bytes.
 The `match` case compares full keys for equality. The `guarded` case mixes
 successful copies with insufficient capacity and lengths above 255. Both

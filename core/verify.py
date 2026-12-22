@@ -37,10 +37,15 @@ def frozen(value):
     return None if value is None else bytes(value)
 
 
-def choice(policy, prefix, interface):
-    if sum(item is not None for item in (policy, prefix, interface)) > 1:
-        raise Rejected("choose one interface, policy or prefix relation")
-    return frozen(policy), frozen(prefix), frozen(interface)
+def choice(policy, prefix, interface, fold):
+    if sum(item is not None for item in (policy, prefix, interface, fold)) > 1:
+        raise Rejected("choose one interface, policy, prefix or fold relation")
+    relation = None
+    if prefix is not None:
+        relation = ("prefix", bytes(prefix))
+    if fold is not None:
+        relation = ("fold", bytes(fold))
+    return frozen(policy), relation, frozen(interface)
 
 
 def measure(start):
@@ -296,15 +301,23 @@ class Compiler:
         self.entries = OrderedDict()
         self.lock = threading.Lock()
         self.calls = self.hits = 0
-        self.prefix = (HERE / "proof/prefix.thy").read_bytes()
-        self.partition_rules = (HERE / "proof/partition.thy").read_bytes()
+        self.relations = {
+            mode: (
+                (HERE / f"proof/{mode}.thy").read_bytes(),
+                (HERE / f"proof/{theory}.thy").read_bytes(),
+            )
+            for mode, theory in (("prefix", "partition"), ("fold", "reduction"))
+        }
 
-    def partition(self, rule, source=None):
+    def relation(self, selected, source=None):
+        mode, rule = selected
+        definitions, lemmas = self.relations[mode]
         files = ("policy.thy",) if source is None else ("policy.thy", "client.thy")
         args = () if source is None else (source,)
-        policy, *proof = self.render(files, "prefix", rule, OUTPUT, *args)
-        selected = self.prefix + b"\n" + policy
-        return selected, self.partition_rules + b"\n" + proof[0] if proof else None
+        policy, *proof = self.render(files, mode, rule, OUTPUT, *args)
+        return definitions + b"\n" + policy, lemmas + b"\n" + proof[
+            0
+        ] if proof else None
 
     def render(self, outputs, *args):
         key = (outputs, args)
@@ -481,13 +494,15 @@ class Session(contextlib.ExitStack):
         policy=None,
         proof=None,
         prefix=None,
+        fold=None,
         interface=None,
         callers=(),
         compact=False,
     ):
-        policy, prefix, interface = choice(policy, prefix, interface)
+        policy, relation, interface = choice(policy, prefix, interface, fold)
         if compact and (
-            output is None or (policy is None and interface is None and prefix is None)
+            output is None
+            or (policy is None and interface is None and relation is None)
         ):
             raise Rejected("compact export requires an output and a client contract")
         if (policy is None) != (proof is None):
@@ -498,7 +513,7 @@ class Session(contextlib.ExitStack):
                 frozen(image),
                 output,
                 None if policy is None else (policy, bytes(proof)),
-                prefix,
+                relation,
                 interface,
                 compact,
                 chain(interface, callers),
@@ -576,6 +591,7 @@ class Session(contextlib.ExitStack):
         policy=None,
         linked=None,
         prefix=None,
+        fold=None,
         interface=None,
         callers=(),
     ):
@@ -583,9 +599,9 @@ class Session(contextlib.ExitStack):
         source = frozen(source)
         image = frozen(image)
         bundle = Path(bundle)
-        policy, prefix, interface = choice(policy, prefix, interface)
+        policy, relation, interface = choice(policy, prefix, interface, fold)
         callers = chain(interface, callers)
-        if policy is None and prefix is None and interface is None:
+        if policy is None and relation is None and interface is None:
             if source is None:
                 raise Rejected("a local source or contract is required")
             if (bundle / "client.holproof").exists():
@@ -616,8 +632,8 @@ class Session(contextlib.ExitStack):
             proofs.extend(supplied(k) for k in ("source", "candidate", "delivery"))
             if interface is not None:
                 policy, _ = self.declaration(interface, False)
-            if prefix is not None:
-                policy, _ = self.compiler.partition(prefix)
+            if relation is not None:
+                policy, _ = self.compiler.relation(relation)
             if policy is not None:
                 chosen, _ = self.policies.build("policy", self.base, [policy])
                 proofs.extend([chosen, supplied("client")])
@@ -632,7 +648,7 @@ class Session(contextlib.ExitStack):
                 start,
                 "received",
                 linked=linked,
-                **({"Relation": digest(prefix)} if prefix is not None else {}),
+                **({"Relation": digest(relation[1])} if relation is not None else {}),
                 **({"Interface": digest(interface)} if interface is not None else {}),
                 **({"CallerInputs": [digest(c) for c in callers]} if callers else {}),
             )
@@ -700,7 +716,7 @@ class Session(contextlib.ExitStack):
         return hits
 
     def _check(
-        self, source, image, output, client, prefix, interface, compact, callers
+        self, source, image, output, client, relation, interface, compact, callers
     ):
         start = time.perf_counter()
         calls, hits_before = self.compiler.calls, self.compiler.hits
@@ -714,9 +730,9 @@ class Session(contextlib.ExitStack):
             if interface is not None:
                 (folder / "interface.peli").write_bytes(interface)
                 client = self.declaration(interface, True)
-            if prefix is not None:
-                (folder / "relation.pel").write_bytes(prefix)
-                client = self.compiler.partition(prefix, source)
+            if relation is not None:
+                (folder / "relation.pel").write_bytes(relation[1])
+                client = self.compiler.relation(relation, source)
             backend = self.pool.submit(self.generate, source, image, folder)
             try:
                 reference, ref_hit = self.select(text)
@@ -763,7 +779,12 @@ class Session(contextlib.ExitStack):
                         "client", proofs, [proof_text], "applies"
                     )
                 except Rejected as e:
-                    if prefix is not None:
+                    if relation is not None and relation[0] == "fold":
+                        if "transition:" in str(e):
+                            raise Rejected(
+                                f"cannot prove the fold transition\n{e}"
+                            ) from e
+                    if relation is not None and relation[0] == "prefix":
                         if "covers:" in str(e):
                             raise Rejected(
                                 f"cannot prove each step consumes a valid segment\n{e}"
@@ -794,7 +815,7 @@ class Session(contextlib.ExitStack):
                 ReusedBuilds=int(ref_hit) + hits + int(hit),
                 TemplateReused=shared,
                 DeliveryMs=join,
-                **({"Relation": digest(prefix)} if prefix is not None else {}),
+                **({"Relation": digest(relation[1])} if relation is not None else {}),
                 **({"Interface": digest(interface)} if interface is not None else {}),
                 **({"CallerInputs": [digest(c) for c in callers]} if callers else {}),
             )
@@ -863,6 +884,7 @@ def main():
     choose.add_argument("--policy", type=Path)
     choose.add_argument("--interface", type=Path)
     choose.add_argument("--prefix", type=Path, metavar="RELATION")
+    choose.add_argument("--fold", type=Path, metavar="RELATION")
     parser.add_argument("--proof", type=Path)
     parser.add_argument("--receive", type=Path, metavar="BUNDLE")
     parser.add_argument("--linked", nargs=2, metavar=("EXECUTABLE", "SYMBOL"))
@@ -878,6 +900,7 @@ def main():
     image = args.image.read_bytes() if args.image else None
     policy = args.policy.read_bytes() if args.policy else None
     prefix = args.prefix.read_bytes() if args.prefix else None
+    fold = args.fold.read_bytes() if args.fold else None
     with Session(
         args.bin,
         ROOT / "prover/theories",
@@ -891,6 +914,7 @@ def main():
                 policy=policy,
                 linked=args.linked,
                 prefix=prefix,
+                fold=fold,
                 interface=interface,
                 callers=[p.read_bytes() for p in args.caller],
             )
@@ -904,6 +928,7 @@ def main():
                 proof=proof,
                 compact=args.compact,
                 prefix=prefix,
+                fold=fold,
                 interface=interface,
                 callers=[p.read_bytes() for p in args.caller],
             )

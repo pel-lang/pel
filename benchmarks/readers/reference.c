@@ -112,6 +112,32 @@ size_t c_field_end(const uint8_t *p, size_t n, size_t start, size_t limit) {
     return limit;
 }
 
+size_t c_parse_index(const uint8_t *p, size_t n, size_t a, size_t b) {
+    (void)a;
+    (void)b;
+    const size_t invalid = (size_t)INT64_MAX + 1;
+    size_t value = 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned digit = p[i] - '0';
+        if (digit > 9 || value > INT64_MAX / 10 || (value == INT64_MAX / 10 && digit > 7))
+            return invalid;
+        value = value * 10 + digit;
+    }
+    return n ? value : invalid;
+}
+
+size_t c_read_be32(const uint8_t *p, size_t n, size_t a, size_t b) {
+    (void)a;
+    (void)b;
+    size_t value = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (value > UINT32_MAX / 256)
+            return (size_t)UINT32_MAX + 1;
+        value = value * 256 + p[i];
+    }
+    return value;
+}
+
 size_t c_common(uint8_t *p, size_t n, const uint8_t *q, size_t m) {
     size_t i = 0;
     while (i < n && i < m && p[i] == q[i])

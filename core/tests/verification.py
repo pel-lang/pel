@@ -409,7 +409,7 @@ class Verification(unittest.TestCase):
                 callers=[valid.replace(b"requires x<256", b"")],
             )
 
-    def test_proof_fields(self):
+    def test_linked_proof_fields(self):
         exe = self.link(
             CORE / "tests/fields.c",
             "fields",
@@ -417,6 +417,8 @@ class Verification(unittest.TestCase):
                 "next_line": {"interface": declaration("find_from")},
                 "field_end": {"interface": declaration("find_from")},
                 "token_is": {"interface": declaration("common")},
+                "parse_index": {"fold": example("parse_index/numeral")},
+                "read_be32": {"fold": example("read_be32/word")},
             },
             calls={
                 "next_line": ("find_from", ["next_line"]),
@@ -424,6 +426,29 @@ class Verification(unittest.TestCase):
                 "token_is": ("common", ["equal", "token_is"]),
             },
         )
+        vectors = [
+            b"",
+            b"0" * 4096,
+            b"0" * 4095 + b"1",
+            b"9" * 4096,
+            b"\0" * 4092 + b"\xff" * 4,
+            b"1\x002",
+            b"+1",
+            b"-1",
+            b" 0",
+        ]
+        for i in range(256):
+            byte = bytes([i])
+            vectors.extend((byte, b"123" + byte, byte + b"\xff" * 4))
+        for i in range(-100, 101):
+            text = str((1 << 63) + i).encode()
+            vectors.extend((text, b"0000" + text, ((1 << 32) + i).to_bytes(5, "big")))
+        data = b"".join(struct.pack("<H", len(s)) + s for s in vectors)
+        answers = subprocess.check_output([exe], input=data)
+        for s, pair in zip(vectors, struct.iter_unpack("<QQ", answers), strict=True):
+            index = int(s) if s.isdigit() else 1 << 63
+            value = int.from_bytes(s, "big")
+            self.assertEqual(pair, (min(index, 1 << 63), min(value, 1 << 32)), s[:30])
         cases = [
             self.work / f"linked-{name}" / f"{role}.holproof"
             for name, role in (
@@ -435,12 +460,107 @@ class Verification(unittest.TestCase):
         summaries = subprocess.check_output([exe, *cases]).splitlines()
         for path, observed in zip(cases, summaries, strict=True):
             rows = path.read_bytes().splitlines()
+            indices = [
+                int(x)
+                for row in rows
+                for x in row.split()
+                if x.isdigit() and int(x) < 1 << 63
+            ]
             expected = (
                 len(rows),
                 sum(len(row.split()) for row in rows),
                 sum(row.split()[:1] == [b"begin"] for row in rows),
+                len(indices),
+                sum(indices) % (1 << 64),
             )
             self.assertEqual(tuple(map(int, observed.split())), expected)
+
+    def test_checked_products(self):
+        for source in (
+            b"fn area(x: usize, y: usize) -> usize requires x <= 4294967295, y <= 4294967295 ensures result == x * y { return x * y; }",
+            b"fn dot(a: u8, b: u8, c: u8, d: u8) -> usize ensures result <= 130050 { return a * b + c * d; }",
+            b"fn offset(i: usize) -> usize requires i < 1024 ensures result == i * 3 + 1 { return 1 + i * 3; }",
+            b"fn zero(i: usize) -> usize ensures result == 0 { return i * 0; }",
+        ):
+            with self.subTest(source=source):
+                self.session.check(source)
+        with self.assertRaisesRegex(Rejected, "cannot prove multiplication"):
+            self.session.check(b"fn mul(x: usize, y: usize) -> usize { return x * y; }")
+        src = b"fn scale(i: usize) -> usize requires i <= 1844674407370955161 { return i * 10; }"
+        bundle = self.work / "scale"
+        self.session.check(src, output=bundle)
+        image = bytearray((bundle / "body.bin").read_bytes())
+        for i in range(0, len(image), 4):
+            (word,) = struct.unpack_from("<I", image, i)
+            if word & 0xFFE0FC00 == 0x9B007C00:
+                struct.pack_into("<I", image, i, word ^ 0x10000)
+                break
+        else:
+            self.fail("missing product")
+        with self.assertRaises(Rejected):
+            self.session.check(src, image=image)
+        with self.assertRaisesRegex(Rejected, "cannot prove multiplication"):
+            self.session.check(src.replace(b"5161", b"5162"))
+
+    def test_fold_policies(self):
+        source = example("parse_index")
+        relation = example("parse_index/numeral")
+        bundle = self.work / "digits"
+        result = self.session.check(source, fold=relation, output=bundle)
+        self.assertEqual(result["Relation"], digest(relation))
+        self.assertEqual((bundle / "relation.pel").read_bytes(), relation)
+        self.assertEqual(
+            self.session.receive(None, bundle, fold=relation)["Image"], result["Image"]
+        )
+        cases = (
+            (source, relation.replace(b"initial 0", b"initial 1")),
+            (source, relation.replace(b"empty 9223372036854775808", b"empty 0")),
+            (source, relation.replace(b"invalid 9223372036854775808", b"invalid 0")),
+            (source, relation.replace(b"next <=", b"next <")),
+            (source, relation.replace(b"byte <= b'9'", b"byte <= b'8'")),
+            (source.replace(b"c > b'7'", b"c > b'6'"), relation),
+            (source.replace(b"* 10", b"* 9"), relation),
+        )
+        for changed, rule in cases:
+            with self.subTest(source=changed, rule=rule), self.assertRaises(Rejected):
+                self.session.check(changed, fold=rule)
+            if rule != relation:
+                with self.assertRaises(Rejected):
+                    self.session.receive(None, bundle, fold=rule)
+        warm = self.session.check(source, fold=relation)
+        self.assertEqual(warm["Image"], result["Image"])
+        self.assertEqual(warm["Hits"], warm["Files"])
+        with self.assertRaisesRegex(Rejected, "cannot prove the fold transition"):
+            self.session.check(source, fold=relation.replace(b"* 10", b"* 11"))
+        with self.assertRaisesRegex(Rejected, "choose one"):
+            self.session.check(source, prefix=relation, fold=relation)
+
+    def test_fold_inputs(self):
+        rule = example("read_be32/word")
+        source = example("read_be32")
+        for invalid, cause in (
+            (rule.replace(b"byte: u8", b"value: u8"), "duplicate"),
+            (rule.replace(b" + byte", b" + missing"), "unknown fold parameter"),
+            (rule.replace(b"&&", b"||"), "conjunction"),
+            (rule + b"fail", "unexpected input"),
+        ):
+            with self.subTest(rule=invalid), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source, fold=invalid)
+        sign = b"""fold score(v: usize, b: u8, w: usize)
+            initial 7 empty 7 invalid 256 { w == v + b && w < 256 }"""
+        score = b"""fn score(s: &[u8]) -> usize {
+            let mut value = 7;
+            for i in 0..s.len() {
+                if value >= 256 || s[i] >= 256 - value { return 256; }
+                value = value + s[i];
+            }
+            return value;
+        }"""
+        self.session.check(score, fold=sign)
+        extra = score.replace(
+            b"let mut value", b"let mut last = 0; let mut value"
+        ).replace(b"value = value + s[i];", b"last = s[i]; value = value + last;")
+        self.session.check(extra, fold=sign)
 
     def test_generated_scanners(self):
         for rule in (

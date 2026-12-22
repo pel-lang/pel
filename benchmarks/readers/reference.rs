@@ -147,6 +147,36 @@ pub unsafe extern "C" fn rust_field_end(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rust_parse_index(p: *const u8, n: usize, _: usize, _: usize) -> usize {
+    const LIMIT: usize = i64::MAX as usize;
+    let mut value = 0;
+    for &byte in slice::from_raw_parts(p, n) {
+        let digit = byte.wrapping_sub(b'0') as usize;
+        if digit > 9 || value > LIMIT / 10 || (value == LIMIT / 10 && digit > 7) {
+            return LIMIT + 1;
+        }
+        value = value * 10 + digit;
+    }
+    if n == 0 {
+        LIMIT + 1
+    } else {
+        value
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_read_be32(p: *const u8, n: usize, _: usize, _: usize) -> usize {
+    let mut value = 0;
+    for &byte in slice::from_raw_parts(p, n) {
+        if value > (u32::MAX / 256) as usize {
+            return u32::MAX as usize + 1;
+        }
+        value = value * 256 + byte as usize;
+    }
+    value
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rust_common(p: *const u8, n: usize, q: *const u8, m: usize) -> usize {
     let a = slice::from_raw_parts(p, n);
     let b = slice::from_raw_parts(q, m);

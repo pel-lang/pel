@@ -288,6 +288,50 @@ and the [submission format](check/format.md). The theorem concerns the
 returned offset and memory. File repair and durability require separate
 guarantees.
 
+## Folding a byte slice
+
+A fold specifies how a byte changes a value. The recipient can select a
+[decimal index](examples/parse_index/numeral.pel) without choosing a loop
+or a particular overflow check.
+
+```pel
+fold numeral(value: usize, byte: u8, next: usize)
+    initial 0
+    empty 9223372036854775808
+    invalid 9223372036854775808
+{
+    b'0' <= byte && byte <= b'9' &&
+    next == value * 10 + (byte - b'0') &&
+    next <= 9223372036854775807
+}
+```
+
+```sh
+src=core/examples/parse_index
+python3 -IB core/verify.py "$src.pel" --fold "$src/numeral.pel" --out "$work/index"
+python3 -IB core/offer.py claim "$src/numeral.pel" "$work/numeral" --fold
+python3 -IB core/offer.py pack "$work/index" "$work/package"
+```
+
+Use the [standalone checker](check/README.md) to verify the package
+against the local claim. The [implementation](examples/parse_index.pel)
+accepts leading zeros. The [big-endian reader](examples/read_be32.pel)
+uses the [same rule with base 256](examples/read_be32/word.pel).
+
+The [contract](proof/fold.thy) preserves memory. An empty slice returns
+`empty`. For nonempty input, start at `initial` and follow the relation
+once per byte. A complete path returns its final value, which must differ
+from `invalid`. Returning `invalid` requires a reachable prefix whose next
+byte allows no transition. A relation with several possible paths can
+admit several answers.
+
+Relations use conjunctions of comparisons over natural numbers. A
+subtraction requires a nonnegative difference. Products and sums in a
+relation have no machine width. In the program each operation must fit.
+The automatic producer currently follows one accumulator through a
+forward loop. Independent submissions can use any implementation that
+satisfies the contract.
+
 ## Language
 
 Each file defines one total function. Scalar arguments and results can be
@@ -315,8 +359,9 @@ contents the caller needs to preserve.
   initial slice. The contract bounds the return value and specifies the
   final contents. A caller that needs the exact count can select the source.
 
-Operands evaluate left to right. Boolean guards short-circuit. Addition
-and subtraction require a representable result. Discarding a computation
+Operands evaluate left to right. Boolean guards short-circuit. Multiplication
+binds more tightly than addition and subtraction. All three operations
+require a representable result. Discarding a computation
 preserves its obligations. A single forward loop can read or write indexed
 bytes, return early, `continue` and update mutable locals. A `for` loop
 advances by one. A `while cursor < bytes.len()` loop must advance the cursor on every back

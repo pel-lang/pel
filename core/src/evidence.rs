@@ -316,6 +316,15 @@ impl Proof<'_> {
                     facts = format!(", diff{i}");
                     s.regs[d as usize] = format!("(DIFF {a} {b})");
                 }
+                Mul(d, n, m) => {
+                    let (a, b) = (s.get(n), s.get(m));
+                    let product = format!("({a} * {b})");
+                    self.line(format!(
+                        "have product{i} \"WMUL {a} {b} = {product}\" {{ apply wmul_small >> {{ simp | arith | close }} }}"
+                    ));
+                    facts = format!(", product{i}");
+                    s.regs[d as usize] = product;
+                }
                 Add(d, n, _) | Addi(d, n, _) => {
                     let a = s.get(n);
                     let b = match op {

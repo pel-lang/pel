@@ -46,8 +46,9 @@ def issue(args, out):
             predicate = args.theory
         else:
             compiler = Compiler(args.bin / "pel-core", store)
-            if args.prefix:
-                policy, _ = compiler.partition(policy)
+            if args.prefix or args.fold:
+                mode = "fold" if args.fold else "prefix"
+                policy, _ = compiler.relation((mode, policy))
                 predicate = "policy"
             elif args.reference:
                 reference, demands = compiler.render(
@@ -175,6 +176,7 @@ def main():
     claim.add_argument("--bin", type=Path, default=ROOT / "target/release")
     mode = claim.add_mutually_exclusive_group()
     mode.add_argument("--prefix", action="store_true", help="select a record relation")
+    mode.add_argument("--fold", action="store_true", help="select a byte reduction")
     mode.add_argument(
         "--reference",
         action="store_true",

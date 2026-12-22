@@ -1,0 +1,7 @@
+fold word(value: usize, byte: u8, next: usize)
+    initial 0
+    empty 0
+    invalid 4294967296
+{
+    next == value * 256 + byte && next <= 4294967295
+}

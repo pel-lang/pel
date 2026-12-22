@@ -121,7 +121,7 @@ jobs:
       - name: Verify linked Mach-O symbols and independent submissions
         run: |
           sh core/build.sh
-          python3 -IB core/tests/verification.py Verification.test_linked_readers Verification.test_linked_log Verification.test_linked_scanners Verification.test_proof_fields
+          python3 -IB core/tests/verification.py -k test_linked_
           python3 -IB core/tests/submission.py Submission.test_linked_code
       - name: Verify installed libraries and executables
         run: python3 -IB hol/ga.py preview

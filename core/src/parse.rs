@@ -13,6 +13,7 @@ pub enum Expr {
     Slice(String, Box<Expr>, Box<Expr>),
     Old(Box<Expr>),
     Plus(Box<Expr>, Box<Expr>),
+    Times(Box<Expr>, Box<Expr>),
     Minus(Box<Expr>, Box<Expr>),
 }
 
@@ -98,7 +99,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
                 .any(|p| s.starts_with(p))
             {
                 2
-            } else if b"()[]{}:;,.&=<>+!-".contains(&first) {
+            } else if b"()[]{}:;,.&=<>+!-*".contains(&first) {
                 1
             } else {
                 return Err(format!("line {}: unexpected character", i + 1));
@@ -128,6 +129,19 @@ pub(crate) fn declaration(src: &str) -> Result<Function, String> {
     let mut p = tokenize(src)?;
     p.function(true)
         .map_err(|e| format!("line {}: {e}", p.line()))
+}
+
+pub(crate) struct Fold {
+    pub fields: [String; 3],
+    pub initial: u64,
+    pub empty: u64,
+    pub invalid: u64,
+    pub guard: Guard,
+}
+
+pub(crate) fn fold(src: &str) -> Result<Fold, String> {
+    let mut p = tokenize(src)?;
+    p.fold().map_err(|e| format!("line {}: {e}", p.line()))
 }
 
 pub(crate) struct Relation {
@@ -305,9 +319,20 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    fn expr(&mut self, depth: usize) -> Result<Expr, String> {
+    fn product(&mut self, depth: usize, count: &mut usize) -> Result<Expr, String> {
         let mut x = self.atom(depth)?;
+        while self.eat("*") {
+            *count += 1;
+            if *count > 64 {
+                return Err("too many operands".into());
+            }
+            x = Expr::Times(Box::new(x), Box::new(self.atom(depth)?));
+        }
+        Ok(x)
+    }
+    fn expr(&mut self, depth: usize) -> Result<Expr, String> {
         let mut count = 0;
+        let mut x = self.product(depth, &mut count)?;
         while matches!(self.token(), "+" | "-") {
             let plus = self.eat("+");
             if !plus {
@@ -317,7 +342,7 @@ impl<'a> Parser<'a> {
             if count > 64 {
                 return Err("too many operands".into());
             }
-            let y = self.atom(depth)?;
+            let y = self.product(depth, &mut count)?;
             x = if plus {
                 Expr::Plus(Box::new(x), Box::new(y))
             } else {
@@ -363,7 +388,7 @@ impl<'a> Parser<'a> {
                     if level == 0 {
                         return !matches!(
                             self.tokens[pos + 1].1,
-                            "+" | "-" | "==" | "!=" | "<" | "<=" | ">" | ">="
+                            "+" | "-" | "*" | "==" | "!=" | "<" | "<=" | ">" | ">="
                         );
                     }
                 }
@@ -587,6 +612,46 @@ impl<'a> Parser<'a> {
         let name = self.ident()?;
         self.enumeration(&name).map(Width::Enum)
     }
+    fn fold(&mut self) -> Result<Fold, String> {
+        self.expect("fold")?;
+        self.ident()?;
+        self.expect("(")?;
+        let mut parameter = |kind: &str, end: &str| -> Result<String, String> {
+            let name = self.ident()?;
+            self.expect(":")?;
+            self.expect(kind)?;
+            self.expect(end)?;
+            Ok(name)
+        };
+        let fields = [
+            parameter("usize", ",")?,
+            parameter("u8", ",")?,
+            parameter("usize", ")")?,
+        ];
+        if fields[0] == fields[1] || fields[0] == fields[2] || fields[1] == fields[2] {
+            return Err("duplicate fold parameter".into());
+        }
+        self.expect("initial")?;
+        let initial = self.number()?;
+        self.expect("empty")?;
+        let empty = self.number()?;
+        self.expect("invalid")?;
+        let invalid = self.number()?;
+        self.expect("{")?;
+        let guard = self.guard(0, 0)?;
+        self.expect("}")?;
+        if !self.token().is_empty() {
+            return Err("unexpected input after fold".into());
+        }
+        Ok(Fold {
+            fields,
+            initial,
+            empty,
+            invalid,
+            guard,
+        })
+    }
+
     fn relation(&mut self) -> Result<Relation, String> {
         self.expect("relation")?;
         self.ident()?;

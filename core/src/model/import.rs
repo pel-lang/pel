@@ -99,6 +99,7 @@ impl Builder<'_> {
                     Value::Same(remap(a)?, remap(b)?)
                 }
                 Value::Plus(a, b) => Value::Plus(id(a), id(b)),
+                Value::Times(a, b) => Value::Times(id(a), id(b)),
                 Value::Minus(a, b) => Value::Minus(id(a), id(b)),
                 Value::Read(Version::Entry, r, i, size) => {
                     let parent = view_for(r)?;

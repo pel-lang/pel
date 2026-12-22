@@ -28,6 +28,17 @@ pub struct Contract {
 
 use std::fmt::Write;
 
+pub(crate) fn comparison(op: Cmp, a: &str, b: &str) -> String {
+    match op {
+        Cmp::Eq => format!("({a} = {b})"),
+        Cmp::Ne => format!("~({a} = {b})"),
+        Cmp::Lt => format!("({a} < {b})"),
+        Cmp::Le => format!("({a} <= {b})"),
+        Cmp::Gt => format!("({b} < {a})"),
+        Cmp::Ge => format!("({b} <= {a})"),
+    }
+}
+
 pub fn address(base: usize, offset: &str) -> String {
     indexed(format!("(r {base})"), offset)
 }
@@ -171,6 +182,7 @@ impl<'a, E> Terms<'a, E> {
             Value::Carried(k, _) => format!("(a {k})"),
             Value::Bound => "j".into(),
             Value::Minus(a, b) => format!("(DIFF {} {})", self.formula(a), self.formula(b)),
+            Value::Times(a, b) => format!("({} * {})", self.formula(a), self.formula(b)),
             Value::Plus(a, b) => format!("({} + {})", self.formula(a), self.formula(b)),
         }
     }
@@ -183,14 +195,7 @@ impl<'a, E> Terms<'a, E> {
         }
         let a = self.formula(t.0);
         let b = self.formula(t.2);
-        match t.1 {
-            Cmp::Eq => format!("({a} = {b})"),
-            Cmp::Ne => format!("~({a} = {b})"),
-            Cmp::Lt => format!("({a} < {b})"),
-            Cmp::Le => format!("({a} <= {b})"),
-            Cmp::Gt => format!("({b} < {a})"),
-            Cmp::Ge => format!("({b} <= {a})"),
-        }
+        comparison(t.1, &a, &b)
     }
 }
 
@@ -372,7 +377,10 @@ impl<E> Graph<E> {
                 self.dependencies(b, seen, guarded);
                 self.dependencies(rest, seen, guarded);
             }
-            Value::Decide(Test(a, _, b)) | Value::Plus(a, b) | Value::Minus(a, b) => {
+            Value::Decide(Test(a, _, b))
+            | Value::Plus(a, b)
+            | Value::Minus(a, b)
+            | Value::Times(a, b) => {
                 self.dependencies(a, seen, guarded);
                 self.dependencies(b, seen, guarded);
             }
@@ -419,8 +427,10 @@ impl<E> Graph<E> {
         if let Some(input) = imported {
             writeln!(s, "  have contract \"{input} r h reply h\" {{ assumption }}\n  unfold_at contract [rebind_def, import_law_def, UPDATE_def, select_yes, select_no, reflexive]").unwrap();
         }
-        if matches!(c.why, Reason::Addition | Reason::Subtraction)
-            || matches!(self.value(c.goal.2), Value::Num(u64::MAX))
+        if matches!(
+            c.why,
+            Reason::Addition | Reason::Subtraction | Reason::Multiplication
+        ) || matches!(self.value(c.goal.2), Value::Num(u64::MAX))
         {
             writeln!(
                 s,
@@ -457,6 +467,9 @@ impl<E> Graph<E> {
             }
         }
         let mut rewrite = "UPDATE_def".to_string();
+        let products = seen
+            .iter()
+            .any(|&arg| matches!(self.value(arg), Value::Times(..)));
         for id in seen {
             if let Value::Read(version, region, k, size) = self.value(id) {
                 let index = self.formula(k);
@@ -504,7 +517,10 @@ impl<E> Graph<E> {
                 .unwrap();
             }
         }
-        let extra = facts_from_calls.establish(self, c, &mut s);
+        let mut extra = facts_from_calls.establish(self, c, &mut s);
+        if products {
+            extra.push_str(" | close");
+        }
         writeln!(
             s,
             "  {{ assumption | arith{extra} | {{ diffs; arith }} | {{ simp [{rewrite}] >> {{ arith | {{ diffs; arith }} | {{ ifs >> {{ arith | simp }} }} }} }} }}\nqed\n"
