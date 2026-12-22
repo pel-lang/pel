@@ -10,7 +10,16 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify import Compiler, OUTPUT, Proof, Rejected, Session, check_again, digest
+from verify import (
+    Compiler,
+    OUTPUT,
+    Proof,
+    Rejected,
+    Session,
+    Worker,
+    check_again,
+    digest,
+)
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -772,6 +781,46 @@ class Verification(unittest.TestCase):
             with self.subTest(claim=claim), self.assertRaises(Rejected):
                 self.session.check(source, interface=claim)
 
+    def test_preparation_cannot_approve_a_request(self):
+        out = self.work / "queued"
+        original = self.session.check(example("prefix"), output=out)
+        request = json.loads((out / "request.json").read_bytes())
+        proofs = [
+            *request["Model"],
+            *(request[key] for key in ("Reference", "Demands", "Source", "Candidate")),
+        ]
+        for obj in [*proofs, request["Image"], request["Delivery"]]:
+            obj["Path"] = str(out / obj["Path"])
+        worker = Worker(BIN / "pel-receive", "--serve")
+        self.addCleanup(worker.close)
+
+        def prepare(files):
+            reply = worker.request(files, b"prepare ")
+            self.assertFalse(reply["OK"])
+            return reply
+
+        for invalid in (proofs[:4], proofs + [request["Delivery"]], request):
+            self.assertIn("Error", prepare(invalid))
+        first = prepare(proofs[:6])
+        self.assertTrue(first["Prepared"])
+        self.assertEqual(first["Hits"], 0)
+        self.assertIn("Error", prepare([*proofs[:-1], request["Source"]]))
+        full = prepare(proofs)
+        self.assertTrue(full["Prepared"])
+        self.assertEqual(full["Files"], 9)
+        self.assertIn("Error", worker.request(dict(request, Prepared=True)))
+        self.assertIn("Error", worker.request(dict(request, Source=proofs[8])))
+        self.assertIn("Error", worker.request(dict(request, Delivery=proofs[7])))
+        image = out / "other.bin"
+        image.write_bytes(bytes(original["Bytes"]))
+        changed = {"Path": str(image), "SHA256": digest(image.read_bytes())}
+        with self.assertRaisesRegex(Rejected, "differ from the proved image"):
+            worker.receive(dict(request, Image=changed))
+        valid = worker.receive(request)
+        self.assertEqual(valid["Image"], original["Image"])
+        self.assertEqual(valid["Steps"], original["Steps"])
+        self.assertEqual(valid["Hits"], 10)
+
     def test_compiler_snapshots_follow_direct_inputs(self):
         api = declaration("copy_bytes")
         main = bytearray(caller("copy_value"))
@@ -785,6 +834,9 @@ class Verification(unittest.TestCase):
                 )
 
             first = check(output=out)
+            self.assertEqual(first["Hits"], 0)
+            self.assertEqual(first["Replayed"], first["Steps"])
+            self.assertGreater(first["EarlyReplayMs"], 0)
             self.assertEqual((first["CompilerJobs"], first["CompilerHits"]), (6, 0))
             self.assertNotIn(b"return", (out / "interface1.peli").read_bytes())
             (out / "body.bin").write_bytes(b"changed")
@@ -793,6 +845,8 @@ class Verification(unittest.TestCase):
             self.assertEqual(first["Image"], second["Image"])
             self.assertEqual(second["CompilerHits"], 6)
             self.assertEqual(second["Hits"], 18)
+            self.assertEqual(second["EarlyReplayMs"], 0)
+            self.assertEqual(second["Replayed"], 0)
             alternative = child.replace(
                 b"to.len() < from.len()", b"from.len() > to.len()"
             )

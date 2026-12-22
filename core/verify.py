@@ -138,10 +138,23 @@ class Worker:
         if status != "ok":
             raise Rejected(error or out)
 
-    def receive(self, request):
-        self.process.stdin.write(json.dumps(request).encode() + b"\n")
+    def request(self, request, prefix=b""):
+        self.process.stdin.write(prefix + json.dumps(request).encode() + b"\n")
         self.process.stdin.flush()
-        reply = json.loads(self.process.stdout.readline())
+        return json.loads(self.process.stdout.readline())
+
+    def prepare(self, proofs):
+        start = time.perf_counter()
+        files = [p.object() for p in proofs]
+        reply = self.request(files, b"prepare ")
+        if reply["OK"] or not reply.get("Prepared"):
+            raise Rejected(reply.get("Error", "invalid preparation reply"))
+        if reply["Files"] != len(files) or reply["Model"] != model_id(files[:5]):
+            raise RuntimeError("mismatched preparation")
+        return reply, measure(start)
+
+    def receive(self, request):
+        reply = self.request(request)
         if not reply["OK"]:
             raise Rejected(reply["Error"])
         layers = request.get("Layers", ())
@@ -328,6 +341,52 @@ class Compiler:
             (folder / path).write_bytes(data)
 
 
+class Replay:
+    def __init__(self, pool, worker):
+        self.pool = pool
+        self.worker = worker
+        self.pending = []
+
+    def start(self, proofs):
+        prefix = tuple(proofs)
+        self.pending.append((prefix, self.pool.submit(self.worker.prepare, prefix)))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        for _, job in self.pending:
+            job.exception()
+
+    def finish(self, proofs, request):
+        fresh = set()
+        early = 0
+        steps = 0
+        for prefix, job in self.pending:
+            if tuple(proofs[: len(prefix)]) != prefix:
+                raise RuntimeError("proof prefix changed during replay")
+            reply, elapsed = job.result()
+            fresh.update(set(range(len(prefix))).difference(reply["Reused"] or ()))
+            early += elapsed
+            steps += reply["Replayed"]
+        start = time.perf_counter()
+        receipt = self.worker.receive(request)
+        tail = measure(start)
+        if fresh:
+            reused = receipt["Reused"] or ()
+            if not fresh.issubset(reused):
+                raise RuntimeError("prepared proofs were evicted during replay")
+            receipt["Reused"] = [i for i in reused if i not in fresh] or None
+            receipt["Hits"] -= len(fresh)
+            receipt["Replayed"] += steps
+        receipt.update(
+            EarlyReplayMs=round(early, 3),
+            FinalReplayMs=tail,
+            ReplayMs=round(early + tail, 3),
+        )
+        return receipt
+
+
 class Session(contextlib.ExitStack):
     def __init__(self, binaries, theories, checker=None, *, scalar=False):
         super().__init__()
@@ -337,9 +396,11 @@ class Session(contextlib.ExitStack):
             self.checker = checker
             self.compilation = "compile-scalar" if scalar else "compile"
             self.pool = self.enter_context(ThreadPoolExecutor(max_workers=2))
-            left = self.worker("pel-prover", "--worker")
-            right = self.worker("pel-prover", "--worker")
+            prover = ("pel-prover", "--worker", "--preload", str(len(MODEL)))
+            left = self.worker(*prover)
+            right = self.worker(*prover)
             self.receiver = self.worker("pel-receive", "--serve")
+            self.replay = self.enter_context(ThreadPoolExecutor(max_workers=1))
             self.base = basis(Prover(left, self.store), theories)
             self.reference = Prover(left, self.store)
             self.demands = Prover(left, self.store)
@@ -462,6 +523,7 @@ class Session(contextlib.ExitStack):
         *,
         linked=None,
         compact=False,
+        replay=None,
         **metrics,
     ):
         binary = folder / "body.bin"
@@ -488,12 +550,12 @@ class Session(contextlib.ExitStack):
                 "SHA256": digest(path.read_bytes()),
                 "Symbol": symbol,
             }
-        before = time.perf_counter()
-        receipt = self.receiver.receive(request)
+        if replay is None:
+            replay = Replay(self.replay, self.receiver)
+        receipt = replay.finish(proofs, request)
         receipt.update(
             Input=None if source is None else digest(source),
             Mode=mode,
-            ReplayMs=measure(before),
             TotalMs=measure(start),
             **metrics,
         )
@@ -642,7 +704,10 @@ class Session(contextlib.ExitStack):
     ):
         start = time.perf_counter()
         calls, hits_before = self.compiler.calls, self.compiler.hits
-        with tempfile.TemporaryDirectory(dir=self.store) as name:
+        with (
+            tempfile.TemporaryDirectory(dir=self.store) as name,
+            Replay(self.replay, self.receiver) as replay,
+        ):
             folder = Path(name)
             text = folder / "input.pel"
             text.write_bytes(source)
@@ -660,13 +725,19 @@ class Session(contextlib.ExitStack):
             backend.result()
             prepared = measure(start)
             common = [*self.base, reference]
+            if not ref_hit:
+                replay.start(common)
             certificate = self.pool.submit(self.certify, common, folder)
             try:
                 demands, checks, hits, safety = self.authorize(common, folder)
+                if hits < 2 and not certificate.done():
+                    replay.start([*common, demands, checks])
             finally:
                 certificate.exception()
             candidate, hit, machine = certificate.result()
             proofs = [*common, demands, checks, candidate]
+            if client is not None and (not hit or hits < 2):
+                replay.start(proofs)
             join_start = time.perf_counter()
             if client is not None:
                 delivered, shared = self.linked_delivery.build(
@@ -714,6 +785,7 @@ class Session(contextlib.ExitStack):
                 "external" if image is not None else "compiled",
                 output,
                 compact=compact,
+                replay=replay,
                 PreparationMs=prepared,
                 CompilerJobs=self.compiler.calls - calls,
                 CompilerHits=self.compiler.hits - hits_before,

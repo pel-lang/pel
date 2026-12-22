@@ -180,6 +180,18 @@ declaration for a call. The session can reuse the generated artifacts.
 to the independent receiver. Its `Hits` and `Files` count proofs with matching
 content and dependencies. A new session starts with empty caches.
 
+The proof workers prepare the common imports for the next task while they
+work on the current one. A prepared import must match its path and contents.
+The receiver can replay completed proofs while the producer works on later
+ones. Preparation never authorizes an image. Every final request checks the
+proof dependencies, the selected claim and the submitted bytes. The standalone
+[submission checkers](check/README.md) need no session or preparation protocol.
+
+`Replayed` includes steps checked early in this request. Only work retained
+from earlier requests counts toward `Hits`. `ReplayMs` sums early and final
+replay time, which can overlap with proof production. See the
+[edit benchmark](../benchmarks/feedback) for a comparison across builds.
+
 ## Policies
 
 The [append decision](examples/append.pel) controls recovery and short writes.
