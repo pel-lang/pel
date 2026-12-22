@@ -1,0 +1,14 @@
+fn command(record: &[u8]) -> usize
+    ensures result <= 2
+{
+    if record.len() < 3 || record[0] > 2 || record[0] != 1 && record[2] != 0 {
+        return 0;
+    }
+    if record.len() != 3 + record[1] + record[2] {
+        return 0;
+    }
+    if record[0] == 2 {
+        return 2;
+    }
+    return 1;
+}

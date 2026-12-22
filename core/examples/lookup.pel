@@ -1,0 +1,9 @@
+fn lookup(data: &[u8], index: usize) -> usize
+    requires index < data.len()
+    ensures result == data[index]
+{
+    if index >= data.len() {
+        return 0;
+    }
+    return data[index];
+}

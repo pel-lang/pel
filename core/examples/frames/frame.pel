@@ -1,0 +1,4 @@
+relation frame(bytes: &[u8], start: usize, end: usize) {
+    bytes[start] > 0 && bytes[start] <= 64 &&
+    end == start + 1 + bytes[start]
+}

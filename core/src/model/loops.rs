@@ -1,0 +1,279 @@
+use super::*;
+
+pub(super) struct Bindings {
+    cursor: String,
+    rest: Vec<String>,
+    unit: bool,
+}
+
+pub(super) struct Edge {
+    next: Vec<Id>,
+    line: usize,
+    path: Vec<Test>,
+}
+
+#[derive(Default)]
+struct Difference {
+    offset: i128,
+    terms: BTreeMap<Id, i128>,
+}
+
+impl Difference {
+    fn expand(&mut self, values: &[Value], x: Id, sign: i128, budget: &mut usize) -> Option<()> {
+        *budget = budget.checked_sub(1)?;
+        match values[x.0] {
+            Value::Plus(l, r) | Value::Minus(l, r) => {
+                self.expand(values, l, sign, budget)?;
+                self.expand(
+                    values,
+                    r,
+                    if matches!(values[x.0], Value::Plus(..)) {
+                        sign
+                    } else {
+                        -sign
+                    },
+                    budget,
+                )?;
+            }
+            Value::Num(n) => self.offset += i128::from(n) * sign,
+            _ => *self.terms.entry(x).or_default() += sign,
+        }
+        Some(())
+    }
+    fn inequality(values: &[Value], Test(lhs, op, rhs): Test) -> Option<Self> {
+        let mut out = Self::default();
+        let mut budget = 128;
+        let sign = match op {
+            Cmp::Le | Cmp::Lt | Cmp::Eq => 1,
+            Cmp::Ge | Cmp::Gt => -1,
+            Cmp::Ne => return None,
+        };
+        out.offset = i128::from(matches!(op, Cmp::Lt | Cmp::Gt));
+        out.expand(values, lhs, sign, &mut budget)?;
+        out.expand(values, rhs, -sign, &mut budget)?;
+        out.terms.retain(|_, v| *v != 0);
+        Some(out)
+    }
+}
+
+fn implied(
+    values: &[Value],
+    function: &Function,
+    goal: Test,
+    facts: impl Iterator<Item = Test>,
+) -> bool {
+    if let (Test(id, Cmp::Lt, _), Value::Num(bound)) = (goal, values[goal.2 .0]) {
+        let fits = match values[id.0] {
+            Value::Num(n) | Value::Variant(_, n) => n < bound,
+            Value::Read(..) | Value::Element(_) => 256 <= bound,
+            Value::Argument(k) if k >= 2 => match function.args[k - 2].1 {
+                Width::Byte => 256 <= bound,
+                Width::Enum(n) => function.enums[n].variants.len() as u64 <= bound,
+                Width::Word => false,
+            },
+            _ => false,
+        };
+        if fits {
+            return true;
+        }
+    }
+    let Some(wanted) = Difference::inequality(values, goal) else {
+        return false;
+    };
+    if wanted.offset <= 0 && wanted.terms.values().all(|x| *x <= 0) {
+        return true;
+    }
+    let mut parts = BTreeMap::new();
+    for fact in facts {
+        let Some(diff) = Difference::inequality(values, fact) else {
+            continue;
+        };
+        if diff.terms == wanted.terms && diff.offset >= wanted.offset {
+            return true;
+        }
+        let mut rest = wanted.terms.clone();
+        for (&id, d) in &diff.terms {
+            *rest.entry(id).or_default() -= d;
+        }
+        rest.retain(|_, d| *d != 0);
+        if parts
+            .get(&rest)
+            .is_some_and(|v: &i128| v + diff.offset >= wanted.offset)
+        {
+            return true;
+        }
+        let v = parts.entry(diff.terms).or_insert(diff.offset);
+        *v = (*v).max(diff.offset);
+    }
+    false
+}
+
+fn replace(values: &[Value], Test(a, p, b): Test, vars: &[Id]) -> Test {
+    let value = |x: Id| match values[x.0] {
+        Value::Index => vars[0],
+        Value::Carried(k, _) => vars[1 + k],
+        _ => x,
+    };
+    Test(value(a), p, value(b))
+}
+
+impl<'a> Builder<'a> {
+    pub(super) fn again(&mut self, s: &State) -> Result<Outcome, String> {
+        let Some(vars) = s.loop_vars.as_ref() else {
+            return Err("continue outside a traversal".into());
+        };
+        let current = self.term(Value::Index);
+        let next = if vars.unit {
+            let one = self.term(Value::Num(1));
+            self.term(Value::Plus(current, one))
+        } else {
+            let Binding::Mutable(x) = s.names[&vars.cursor] else {
+                return Err("missing mutable cursor".into());
+            };
+            x
+        };
+        self.need(s, Reason::Progress, Test(current, Cmp::Lt, next))?;
+        let mut slots = vec![next];
+        for name in &vars.rest {
+            let Binding::Mutable(x) = s.names[name] else {
+                return Err("missing loop variable".into());
+            };
+            slots.push(x);
+        }
+        self.edges.push(Edge {
+            line: self.line,
+            next: slots.clone(),
+            path: s.path.clone(),
+        });
+        Ok(Outcome::Next(slots))
+    }
+
+    pub(super) fn traverse(
+        &mut self,
+        mut s: State,
+        rest: Vec<Task<'a>>,
+        name: &str,
+        first: Option<Id>,
+        body: &'a [Line],
+    ) -> Result<Outcome, String> {
+        if s.phase != Phase::Entry
+            || self.forks > 0
+            || self.function.range.is_none()
+            || self.function.writable
+        {
+            return Err("a traversal needs an immutable range and one loop header".into());
+        }
+        let at = self.line;
+        let unit = first.is_some();
+        let start = match first {
+            Some(x) => x,
+            None => {
+                let Some(&Binding::Mutable(x)) = s.names.get(name) else {
+                    return Err("the cursor must be a mutable scalar".into());
+                };
+                self.number(x)?;
+                x
+            }
+        };
+        let mut initial = vec![start];
+        let index = self.term(Value::Index);
+        let length = self.term(Value::Argument(1));
+        let mut candidates = vec![Test(index, Cmp::Le, length)];
+        let mut names = Vec::new();
+        let mut state = s.clone();
+        for n in &s.mutables {
+            if !unit && n == name {
+                continue;
+            }
+            let Binding::Mutable(id) = s.names[n] else {
+                return Err("missing carried value".into());
+            };
+            let tag = self.tag(id);
+            let local = self.term(Value::Carried(names.len(), tag));
+            if tag.is_none() {
+                candidates.extend([Test(local, Cmp::Le, index), Test(local, Cmp::Le, length)]);
+            }
+            let bound = tag.map_or(256, |t| self.function.enums[t].variants.len() as u64);
+            let limit = self.term(Value::Num(bound));
+            candidates.push(Test(local, Cmp::Lt, limit));
+            initial.push(id);
+            names.push(n.clone());
+            state.names.insert(n.clone(), Binding::Mutable(local));
+        }
+        if unit {
+            self.bind(&mut state, name, Binding::Scalar(index))?;
+        } else {
+            state.names.insert(name.into(), Binding::Mutable(index));
+        }
+        let mut done = state.clone();
+        if unit {
+            done.names.remove(name);
+        }
+        state.loop_vars = Some(Rc::new(Bindings {
+            cursor: name.into(),
+            rest: names,
+            unit,
+        }));
+        state.phase = Phase::Step;
+        state
+            .path
+            .extend([Test(start, Cmp::Le, index), Test(index, Cmp::Lt, length)]);
+        let base = self.checks.len();
+        let step = self.block(state, body.iter().rev().map(Task::Statement).collect())?;
+        candidates.retain(|&t| {
+            implied(
+                &self.values,
+                self.function,
+                replace(&self.values, t, &initial),
+                s.path.iter().copied(),
+            )
+        });
+        loop {
+            let before = candidates.clone();
+            candidates.retain(|&t| {
+                self.edges.iter().all(|edge| {
+                    implied(
+                        &self.values,
+                        self.function,
+                        replace(&self.values, t, &edge.next),
+                        edge.path.iter().chain(&before).copied(),
+                    )
+                })
+            });
+            if candidates.len() == before.len() {
+                break;
+            }
+        }
+        for c in &mut self.checks[base..] {
+            c.assumptions.splice(0..0, candidates.iter().copied());
+        }
+        self.line = at;
+        for &t in &candidates {
+            self.need(&s, Reason::Invariant, replace(&self.values, t, &initial))?;
+        }
+        s.phase = Phase::Step;
+        for mut edge in std::mem::take(&mut self.edges) {
+            self.line = edge.line;
+            edge.path.extend_from_slice(&candidates);
+            s.path = edge.path;
+            for &t in &candidates {
+                self.need(&s, Reason::Invariant, replace(&self.values, t, &edge.next))?;
+            }
+        }
+        done.phase = Phase::Finish;
+        done.path
+            .extend([Test(start, Cmp::Le, index), Test(length, Cmp::Le, index)]);
+        done.path.extend_from_slice(&candidates);
+        let finish = self.block(done, rest)?;
+        let header = Header {
+            initial,
+            bounds: candidates,
+            unit,
+        };
+        Ok(Outcome::Traverse {
+            header,
+            step: Box::new(step),
+            finish: Box::new(finish),
+        })
+    }
+}

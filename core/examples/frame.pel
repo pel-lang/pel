@@ -1,0 +1,40 @@
+fn frame(state: &mut [u8], byte: usize) -> usize
+    requires state.len() == 3, state[0] + state[2] <= 64, byte <= 256
+    ensures result <= 69, state[0] <= 64, state[2] <= 64
+{
+    let left = state[0];
+    if byte == 256 {
+        if left == 0 {
+            return 66;
+        }
+        return 69;
+    }
+    if left == 0 {
+        if byte == 0 || byte > 64 {
+            return 67;
+        }
+        state[0] = byte;
+        state[1] = 255;
+        return 65;
+    }
+    let wanted = state[1];
+    if wanted == 255 {
+        if byte != 0 && byte != 10 {
+            return 68;
+        }
+        state[1] = byte;
+        return 65;
+    }
+    let mut hits = state[2];
+    if byte == wanted {
+        hits = hits + 1;
+    }
+    state[0] = left - 1;
+    if left == 1 {
+        state[1] = 0;
+        state[2] = 0;
+        return hits;
+    }
+    state[2] = hits;
+    return 65;
+}

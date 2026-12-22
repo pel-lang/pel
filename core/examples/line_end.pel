@@ -1,0 +1,10 @@
+fn line_end(text: &[u8], start: usize) -> usize
+    ensures result <= text.len()
+{
+    for i in start..text.len() {
+        if text[i] == 10 || text[i] == 13 {
+            return i;
+        }
+    }
+    return text.len();
+}

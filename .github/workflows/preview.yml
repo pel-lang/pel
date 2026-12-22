@@ -25,7 +25,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test the compiler and prover
-        run: cargo test --workspace --release --locked
+        run: |
+          . ./hol/rustpaths.sh
+          cargo test --workspace --release --locked
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
@@ -38,6 +40,10 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/init" hol/linux/init.go hol/linux/endpoints.go
           sh hol/tools.sh
           python3 -IB hol/systems.py --phase endpoints --cache build/ga-cache --jobs 2 --clause-times
+      - name: Verify reference programs and receiver-selected policies
+        run: |
+          sh core/build.sh
+          python3 -IB core/tests/verification.py
   programs:
     runs-on: macos-15
     timeout-minutes: 30

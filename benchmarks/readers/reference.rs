@@ -1,0 +1,78 @@
+#![no_std]
+use core::slice;
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_lookup(p: *const u8, _: usize, at: usize, _: usize) -> usize {
+    *p.add(at) as usize
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_prefix(p: *const u8, n: usize, _: usize, _: usize) -> usize {
+    let data = slice::from_raw_parts(p, n);
+    if n == 0 {
+        return 0;
+    }
+    if data[0] > 1 {
+        return 2;
+    }
+    if n < 3 {
+        return 1;
+    }
+    if data[0] == 0 && data[2] != 0 {
+        return 2;
+    }
+    let size = 3 + data[1] as usize + data[2] as usize;
+    if n < size {
+        1
+    } else {
+        size
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_command(p: *const u8, n: usize, _: usize, _: usize) -> usize {
+    let data = slice::from_raw_parts(p, n);
+    if n < 3 || data[0] > 2 || (data[0] != 1 && data[2] != 0) {
+        return 0;
+    }
+    if n != 3 + data[1] as usize + data[2] as usize {
+        return 0;
+    }
+    if data[0] == 2 {
+        2
+    } else {
+        1
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_header(p: *const u8, n: usize, _: usize, _: usize) -> usize {
+    slice::from_raw_parts(p, n).starts_with(b"pel-hol-3\n") as usize
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_find_from(
+    p: *const u8,
+    n: usize,
+    target: usize,
+    start: usize,
+) -> usize {
+    let data = slice::from_raw_parts(p, n);
+    for i in start..n {
+        if data[i] as usize == target {
+            return i;
+        }
+    }
+    n
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_line_end(p: *const u8, n: usize, start: usize, _: usize) -> usize {
+    let data = slice::from_raw_parts(p, n);
+    for i in start..n {
+        if data[i] == 10 || data[i] == 13 {
+            return i;
+        }
+    }
+    n
+}

@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 measure = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
-CRATES = ("pel", "prover", "hol", "digest", "optimizer")
+CRATES = ("pel", "prover", "hol", "digest", "optimizer", "core")
 EDITS = {
     "compiler": ("pel/src/instance.rs", "names a generated instance", "names a compiler-generated instance"),
     "prover": ("prover/src/simp.rs", "simp ran out of fuel", "simplifier ran out of fuel"),

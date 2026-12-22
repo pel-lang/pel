@@ -1,0 +1,289 @@
+mod allocate;
+mod facts;
+mod traverse;
+use crate::model::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub type Reg = u8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Insn<R = Reg> {
+    Movz(R, u16),
+    Mov(R, R),
+    Add(R, R, R),
+    Addi(R, R, u16),
+    Sub(R, R, R),
+    Subi(R, R, u16),
+    Ldrb(R, R, R),
+    Strb(R, R, R),
+    Cmp(R, R),
+    Bhs(u32),
+    Blo(u32),
+    Bne(u32),
+    Jump(u32),
+    Repeat(u32),
+    Beq(u32),
+    Back(u32),
+    Ret,
+}
+
+impl Insn {
+    pub fn encode(self) -> u32 {
+        use Insn::*;
+        let rd = |d: Reg| d as u32;
+        let rn = |n: Reg| (n as u32) << 5;
+        let rm = |m: Reg| (m as u32) << 16;
+        match self {
+            Movz(d, n) => 0xd2800000 | (n as u32) << 5 | rd(d),
+            Mov(d, n) => 0xaa0003e0 | rm(n) | rd(d),
+            Add(d, n, m) => 0x8b000000 | rm(m) | rn(n) | rd(d),
+            Sub(d, n, m) => 0xcb000000 | rm(m) | rn(n) | rd(d),
+            Subi(d, n, i) => 0xd1000000 | (i as u32) << 10 | rn(n) | rd(d),
+            Addi(d, n, i) => 0x91000000 | (i as u32) << 10 | rn(n) | rd(d),
+            Ldrb(t, n, m) => 0x38606800 | rm(m) | rn(n) | rd(t),
+            Strb(t, n, m) => 0x38206800 | rm(m) | rn(n) | rd(t),
+            Cmp(n, m) => 0xeb00001f | rm(m) | rn(n),
+            Bhs(off) => 0x54000002 | (off / 4) << 5,
+            Blo(off) => 0x54000003 | (off / 4) << 5,
+            Bne(off) => 0x54000001 | (off / 4) << 5,
+            Jump(off) => 0x14000000 | (off / 4),
+            Beq(off) => 0x54000000 | (off / 4) << 5,
+            Repeat(off) => 0x54000003 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
+            Back(off) => 0x14000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
+            Ret => 0xd65f03c0,
+        }
+    }
+    pub fn term(self) -> String {
+        use Insn::*;
+        match self {
+            Movz(d, n) => format!("Movz {d} {n}"),
+            Mov(d, n) => format!("Mov {d} {n}"),
+            Add(d, n, m) => format!("Add {d} {n} {m}"),
+            Sub(d, n, m) => format!("Sub {d} {n} {m}"),
+            Subi(d, n, i) => format!("Subi {d} {n} {i}"),
+            Addi(d, n, i) => format!("Addi {d} {n} {i}"),
+            Ldrb(d, n, m) => format!("Ldrb {d} {n} {m}"),
+            Strb(d, n, m) => format!("Strb {d} {n} {m}"),
+            Cmp(n, m) => format!("Cmp {n} {m}"),
+            Bhs(off) => format!("Bhs {off}"),
+            Blo(off) => format!("Blo {off}"),
+            Bne(off) => format!("Bne {off}"),
+            Jump(off) => format!("Branch {off}"),
+            Beq(off) => format!("Ext (Bcond 0 {off})"),
+            Repeat(off) => format!("Blo {}", 0u64.wrapping_sub(u64::from(off))),
+            Back(off) => format!("Branch {}", 0u64.wrapping_sub(u64::from(off))),
+            Ret => "Ret".into(),
+        }
+    }
+}
+
+pub fn bytes(code: &[Insn]) -> Vec<u8> {
+    code.iter().flat_map(|i| i.encode().to_le_bytes()).collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Literal(u64),
+    Input(u64),
+    Indexed(usize),
+    Sum(usize, usize),
+    Increment(usize, u16),
+    Difference(usize, usize),
+    Decrement(usize, u16),
+}
+
+#[derive(Clone)]
+struct Selection {
+    values: BTreeMap<Key, usize>,
+}
+
+impl Selection {
+    fn emit(
+        &mut self,
+        k: Key,
+        inst: impl FnOnce(usize) -> Insn<usize>,
+        out: &mut Vec<Insn<usize>>,
+    ) -> Result<usize, String> {
+        if let Some(&d) = self.values.get(&k) {
+            return Ok(d);
+        }
+        let d = 16 + out.len();
+        out.push(inst(d));
+        self.values.insert(k, d);
+        Ok(d)
+    }
+    fn constant(&mut self, x: u64, out: &mut Vec<Insn<usize>>) -> Result<usize, String> {
+        let n = u16::try_from(x).map_err(|_| "constant requires more than one instruction")?;
+        self.emit(Key::Literal(x), |d| Insn::Movz(d, n), out)
+    }
+    fn compute(&mut self, m: &Model, x: Id, out: &mut Vec<Insn<usize>>) -> Result<usize, String> {
+        match m.value(x) {
+            Value::Num(n) | Value::Variant(_, n) => self.constant(n, out),
+            Value::Index => Ok(8),
+            Value::Carried(k, _) => Ok(9 + k),
+            Value::Bound => Err("a quantified value has no machine representation".into()),
+            Value::Element(k) => {
+                let n = self.compute(m, k, out)?;
+                self.emit(Key::Indexed(n), |d| Insn::Ldrb(d, 0, n), out)
+            }
+            Value::Argument(i) => Ok(i),
+            Value::Read(mut v, i) => {
+                while let Some(w) = m.store(v) {
+                    if w.index == i {
+                        return self.compute(m, w.value, out);
+                    }
+                    v = w.parent;
+                }
+                let index = self.constant(i, out)?;
+                self.emit(Key::Input(i), |d| Insn::Ldrb(d, 0, index), out)
+            }
+            Value::Minus(a, b) => {
+                let n = self.compute(m, a, out)?;
+                if let Value::Num(i @ 0..=4095) = m.value(b) {
+                    self.emit(
+                        Key::Decrement(n, i as u16),
+                        |d| Insn::Subi(d, n, i as u16),
+                        out,
+                    )
+                } else {
+                    let r = self.compute(m, b, out)?;
+                    self.emit(Key::Difference(n, r), |d| Insn::Sub(d, n, r), out)
+                }
+            }
+            Value::Plus(a, b) => {
+                let n = self.compute(m, a, out)?;
+                if let Value::Num(i @ 0..=4095) = m.value(b) {
+                    let i = i as u16;
+                    self.emit(Key::Increment(n, i), |d| Insn::Addi(d, n, i), out)
+                } else {
+                    let r = self.compute(m, b, out)?;
+                    self.emit(Key::Sum(n, r), |d| Insn::Add(d, n, r), out)
+                }
+            }
+        }
+    }
+    fn lower(mut self, m: &Model, e: &Outcome, out: &mut Vec<Insn<usize>>) -> Result<(), String> {
+        match e {
+            Outcome::Next(_) => return Err("continue outside loop lowering".into()),
+            Outcome::Traverse {
+                header,
+                step,
+                finish,
+            } => {
+                if header.initial.len() > 6 {
+                    return Err("loop state exceeds register capacity".into());
+                }
+                for (at, &id) in header.initial.iter().enumerate() {
+                    let dest = 8 + at;
+                    out.push(match m.value(id) {
+                        Value::Num(n) | Value::Variant(_, n) => Insn::Movz(
+                            dest,
+                            u16::try_from(n)
+                                .map_err(|_| "loop initializer exceeds one instruction")?,
+                        ),
+                        Value::Argument(a) => Insn::Mov(dest, a),
+                        _ => return Err("expected a scalar or constant initializer".into()),
+                    });
+                }
+                self.traverse(m, step, finish, out)?;
+            }
+            Outcome::Return(x, v) => {
+                let mut seen = BTreeSet::new();
+                let mut writes = Vec::new();
+                for w in m.writes(*v).into_iter().rev() {
+                    if seen.insert(w.index) {
+                        let data = self.compute(m, w.value, out)?;
+                        let index = self.constant(w.index, out)?;
+                        writes.push(Insn::Strb(data, 0, index));
+                    }
+                }
+                let r = self.compute(m, *x, out)?;
+                out.extend(writes.into_iter().rev());
+                out.push(Insn::Mov(0, r));
+                out.push(Insn::Ret);
+            }
+            Outcome::Case(t, left, right) => {
+                let (first, second, guard) = if t.1 == Cmp::Ne {
+                    (right, left, *t)
+                } else {
+                    (left, right, t.invert())
+                };
+                let (site, skip) = self.conditional(m, guard, out)?;
+                self.clone().lower(m, first, out)?;
+                let distance = (out.len() - site) * 4;
+                if distance >= 1 << 20 {
+                    return Err("branch displacement exceeds range".into());
+                }
+                out[site] = skip(distance as u32);
+                self.lower(m, second, out)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn compile(m: &Model) -> Result<Vec<Insn>, String> {
+    let mut out = Vec::new();
+    let regs = Selection {
+        values: BTreeMap::new(),
+    };
+    regs.lower(m, &facts::simplify(m), &mut out)?;
+    if out.len() > 1024 {
+        return Err("too many machine instructions".into());
+    }
+    allocate::assign(
+        out,
+        if let Outcome::Traverse { header, .. } = &m.effect {
+            header.initial.len()
+        } else {
+            0
+        },
+    )
+}
+
+pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
+    use Insn::*;
+    if data.is_empty() || !data.len().is_multiple_of(4) || data.len() > 4096 {
+        return Err("expected a nonempty leaf with at most 1024 instructions".into());
+    }
+    data.as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, chunk)| {
+            let word = u32::from_le_bytes(*chunk);
+            let d = (word & 15) as u8;
+            let n = ((word >> 5) & 15) as u8;
+            let m = ((word >> 16) & 15) as u8;
+            let offset = ((word >> 5) & 0x7ffff) * 4;
+            [
+                Movz(d, (word >> 5) as u16),
+                Mov(d, m),
+                Add(d, n, m),
+                Sub(d, n, m),
+                Subi(d, n, ((word >> 10) & 4095) as u16),
+                Addi(d, n, ((word >> 10) & 4095) as u16),
+                Ldrb(d, n, m),
+                Strb(d, n, m),
+                Cmp(n, m),
+                if offset >= 1 << 20 {
+                    Repeat((1 << 21) - offset)
+                } else {
+                    Blo(offset)
+                },
+                Beq(offset),
+                Bhs(offset),
+                Bne(offset),
+                if word & 0x02000000 == 0 {
+                    Jump((word & 0x03ffffff) * 4)
+                } else {
+                    Back((0x04000000 - (word & 0x03ffffff)) * 4)
+                },
+                Ret,
+            ]
+            .into_iter()
+            .find(|op| op.encode() == word)
+            .ok_or_else(|| format!("unsupported instruction at byte {}", 4 * i))
+        })
+        .collect()
+}

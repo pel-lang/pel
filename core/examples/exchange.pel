@@ -1,0 +1,8 @@
+fn exchange(page: &mut [u8], next: u8) -> usize
+    requires page.len() >= 1
+    ensures result == old(page[0]), page[0] == next
+{
+    let previous = page[0];
+    page[0] = next;
+    return previous;
+}

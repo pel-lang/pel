@@ -1,0 +1,6 @@
+fn advance(sent: usize, total: usize, written: usize) -> usize
+    requires sent <= total, written <= total - sent
+    ensures result == sent + written, sent <= result, result <= total
+{
+    return sent + written;
+}
