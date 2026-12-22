@@ -4,6 +4,8 @@ A recipient chooses a contract. An author supplies AArch64 instructions
 and a proof. The [submission guide](check/README.md) shows how to check
 compiled and handwritten implementations of the same contract, write
 proofs directly and replace a callee without recompiling its caller.
+A [conditional link](check/README.md#choosing-an-implementation-at-run-time)
+can select between two implementations while preserving the original contract.
 
 The compiler below is one way to produce these proofs. It can also
 verify that a particular source program is defined and that the
