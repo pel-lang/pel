@@ -1204,7 +1204,7 @@ class Verification(unittest.TestCase):
                 skip,
                 b"let at = skip(s, i);",
                 b"let at = skip(s, i + 2);",
-                "precondition",
+                "addition",
             ),
             (skip, b"!= 9 { return i; }", b"!= 8 { return i; }", "postcondition"),
             (parts, b"dst[1..2], 7", b"dst[0..1], 7", "postcondition"),
