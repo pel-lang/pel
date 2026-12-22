@@ -2,7 +2,7 @@ use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
 use crate::contract::comparison;
 use crate::model::{Cmp, Region, Size, Width};
 use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 pub(super) type Tag = Option<Width>;
@@ -17,14 +17,46 @@ pub(super) fn tag(width: Width) -> Tag {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Actual {
-    Slice(Region, Term, Term),
+    Slice(Term, Region, Term, Term),
     Scalar(Term),
 }
 
 #[derive(Clone, Default)]
 pub(super) struct Env {
     pub scalars: BTreeMap<String, (Term, Tag)>,
-    pub slices: BTreeMap<String, (Region, Term, Term)>,
+    pub slices: BTreeMap<String, View>,
+}
+
+pub(super) type View = (Term, Region, Term, Term);
+
+fn every(vars: &str) -> String {
+    match vars.trim() {
+        "" => String::new(),
+        vars => format!("!{vars}. "),
+    }
+}
+
+fn under(vars: &str) -> String {
+    match vars.trim() {
+        "" => String::new(),
+        vars => format!("\\{vars}. "),
+    }
+}
+
+pub(super) fn typed(kinds: &[Kind]) -> Vec<String> {
+    let mut out = Vec::new();
+    for kind in kinds {
+        let w = out.len();
+        match kind {
+            Kind::Slice => out.extend([
+                format!("(a{w}:num -> num)"),
+                format!("(a{}:num)", w + 1),
+                format!("(a{}:num)", w + 2),
+            ]),
+            Kind::Scalar(_) => out.push(format!("(a{w}:num)")),
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +66,18 @@ pub(super) enum Tree {
 }
 
 impl Tree {
+    pub fn terms(&self) -> Vec<Term> {
+        match self {
+            Self::Leaf(x) => vec![*x],
+            Self::Test(Fact(a, _, b), yes, no) => {
+                let mut out = vec![*a, *b];
+                out.extend(yes.terms());
+                out.extend(no.terms());
+                out
+            }
+        }
+    }
+
     pub fn count(&self) -> usize {
         match self {
             Self::Leaf(_) => 1,
@@ -65,46 +109,59 @@ pub struct Definition {
     pub result: Width,
     pub words: usize,
     pub descent: Option<usize>,
+    pub(super) reach: Option<Vec<(usize, Term)>>,
+    pub(super) lens: BTreeSet<usize>,
     pub(super) base: Option<Tree>,
     pub(super) step: Tree,
 }
 
 impl Definition {
-    pub(super) fn formals(&self) -> Vec<String> {
+    pub(super) fn bases(&self) -> Vec<usize> {
         let mut out = Vec::new();
-        out.extend(self.descent.map(|w| format!("a{w}")));
-        out.push("h".into());
-        out.extend(
-            (0..self.words)
-                .filter(|w| Some(*w) != self.descent)
-                .map(|w| format!("a{w}")),
-        );
+        let mut at = 0;
+        for kind in &self.kinds {
+            match kind {
+                Kind::Slice => {
+                    out.push(at);
+                    at += 3;
+                }
+                Kind::Scalar(_) => at += 1,
+            }
+        }
         out
     }
 
+    pub(super) fn moved(&self) -> BTreeSet<usize> {
+        let words = self.bases().into_iter().flat_map(|w| w..w + 3);
+        words.filter(|w| !self.lens.contains(w)).collect()
+    }
+
+    pub(super) fn order(&self) -> Vec<usize> {
+        let rest = (0..self.words).filter(|w| Some(*w) != self.descent);
+        self.descent.into_iter().chain(rest).collect()
+    }
+
+    pub(super) fn formals(&self) -> Vec<String> {
+        self.order().iter().map(|w| format!("a{w}")).collect()
+    }
+
     fn binders(&self) -> String {
-        self.formals()
-            .iter()
-            .map(|v| {
-                let ty = if v == "h" { "num -> num" } else { "num" };
-                format!("({v}:{ty}) ")
-            })
-            .collect()
+        let all = typed(&self.kinds);
+        self.order().iter().map(|w| all[*w].clone() + " ").collect()
     }
 
     fn arrows(&self, skip: usize) -> String {
-        self.formals()
-            .iter()
-            .skip(skip)
-            .map(|v| {
-                if v == "h" {
-                    "(num -> num) -> "
-                } else {
-                    "num -> "
-                }
-            })
-            .collect::<String>()
-            + "num"
+        let all = typed(&self.kinds);
+        let mut out = String::new();
+        for w in self.order().into_iter().skip(skip) {
+            let memory = all[w].ends_with("-> num)");
+            out.push_str(if memory {
+                "(num -> num) -> "
+            } else {
+                "num -> "
+            });
+        }
+        out + "num"
     }
 }
 
@@ -173,9 +230,11 @@ impl Flow {
             let base = FORMAL + words;
             match kind {
                 Kind::Slice => {
-                    let len = self.term(Node::Arg(base + 1));
-                    env.slices.insert(name.clone(), (Region(base), zero, len));
-                    words += 2;
+                    let memory = self.term(Node::Arg(base));
+                    let len = self.term(Node::Arg(base + 2));
+                    let view = (memory, Region(base + 1), zero, len);
+                    env.slices.insert(name.clone(), view);
+                    words += 3;
                 }
                 Kind::Scalar(width) => {
                     let x = self.term(Node::Arg(base));
@@ -194,9 +253,10 @@ impl Flow {
         for kind in kinds {
             match kind {
                 Kind::Slice => {
-                    let len = self.term(Node::Arg(words + 1));
-                    list.push(Actual::Slice(Region(words), zero, len));
-                    words += 2;
+                    let memory = self.term(Node::Arg(words));
+                    let len = self.term(Node::Arg(words + 2));
+                    list.push(Actual::Slice(memory, Region(words + 1), zero, len));
+                    words += 3;
                 }
                 Kind::Scalar(_) => {
                     list.push(Actual::Scalar(self.term(Node::Arg(words))));
@@ -237,9 +297,6 @@ impl Flow {
             let at = lemma.params.iter().position(|(n, _)| n == name)?;
             Some(places[at])
         });
-        if induction.is_some() && !requires.iter().all(Claim::is_plain) {
-            return Err("induction needs requires clauses without forall or ==>".into());
-        }
         self.lemmas.push(Proved {
             name: format!("lemma_{}", lemma.name),
             kinds: lemma.params.iter().map(|p| p.1).collect(),
@@ -263,8 +320,8 @@ impl Flow {
         for (kind, arg) in kinds.iter().zip(args) {
             list.push(match kind {
                 Kind::Slice => {
-                    let (region, start, len) = self.view(env, arg)?;
-                    Actual::Slice(region, start, len)
+                    let (memory, region, start, len) = self.view(env, arg)?;
+                    Actual::Slice(memory, region, start, len)
                 }
                 Kind::Scalar(width) => {
                     let (x, found) = self.translate(env, arg)?;
@@ -306,11 +363,12 @@ impl Flow {
         for actual in self.lists[inner].clone() {
             out.push(match actual {
                 Actual::Scalar(x) => Actual::Scalar(self.rebase(x, list, descent)),
-                Actual::Slice(region, start, len) => {
+                Actual::Slice(memory, region, start, len) => {
+                    let memory = self.rebase(memory, list, descent);
                     let start = self.rebase(start, list, descent);
                     let len = self.rebase(len, list, descent);
                     let (region, first) = self.shift(region, list);
-                    Actual::Slice(region, self.sum(first, start), len)
+                    Actual::Slice(memory, region, self.sum(first, start), len)
                 }
             });
         }
@@ -327,11 +385,15 @@ impl Flow {
             result: spec.result,
             words,
             descent: None,
+            reach: None,
+            lens: BTreeSet::new(),
             base: None,
             step: Tree::Leaf(zero),
         };
         if !recursive(&spec.body, index) {
             found.step = self.body(&env, &spec.body, spec.result, None)?;
+            found.reach = self.reach(index, &found);
+            found.lens = self.lens(index, &found);
             return Ok(found);
         }
         const SHAPE: &str = "a recursive specification function must start with 'if n == 0' and call itself with n - 1";
@@ -365,7 +427,398 @@ impl Flow {
         let step = self.body(&env, step, spec.result, Some(&scope));
         self.specs.pop();
         found.step = step?;
+        found.reach = self.reach(index, &found);
+        found.lens = self.lens(index, &found);
         Ok(found)
+    }
+
+    fn reach(&mut self, index: usize, def: &Definition) -> Option<Vec<(usize, Term)>> {
+        let mut found = BTreeSet::new();
+        for x in def.base.iter().flat_map(Tree::terms) {
+            self.reads(index, x, &mut found)?;
+        }
+        if !found.is_empty() {
+            return None;
+        }
+        for x in def.step.terms() {
+            self.reads(index, x, &mut found)?;
+        }
+        if found.iter().any(|f| self.reading(f.1)) {
+            return None;
+        }
+        let Some(word) = def.descent else {
+            return Some(found.into_iter().collect());
+        };
+        let count = self.term(Node::Arg(FORMAL + word));
+        let one = self.constant(1);
+        let whole = self.term(Node::Add(count, one));
+        let slices = found.iter().map(|f| f.0).collect::<BTreeSet<_>>();
+        found
+            .iter()
+            .all(|f| self.entails(&[], Fact(f.1, Cmp::Le, whole)))
+            .then(|| slices.into_iter().map(|w| (w, count)).collect())
+    }
+
+    fn lens(&self, index: usize, def: &Definition) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        for x in def.base.iter().chain([&def.step]).flat_map(Tree::terms) {
+            self.measures(index, x, &mut out);
+        }
+        let slices = Self::sliced(def);
+        out.retain(|w| slices.contains(w));
+        out
+    }
+
+    fn measures(&self, this: usize, x: Term, out: &mut BTreeSet<usize>) {
+        match self.node(x) {
+            Node::Arg(k) if k >= FORMAL => {
+                out.insert(k - FORMAL);
+            }
+            Node::Load(_, _, index, _) => self.measures(this, index, out),
+            Node::Spec(k, list) => {
+                let mut at = 0;
+                for actual in &self.lists[list] {
+                    match *actual {
+                        Actual::Scalar(y) => {
+                            self.measures(this, y, out);
+                            at += 1;
+                        }
+                        Actual::Slice(_, _, start, len) => {
+                            self.measures(this, start, out);
+                            if k != this && self.specs[k].lens.contains(&(at + 2)) {
+                                self.measures(this, len, out);
+                            }
+                            at += 3;
+                        }
+                    }
+                }
+            }
+            Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Mod(a, b)
+            | Node::Bits(_, a, b)
+            | Node::Decide(a, _, b) => {
+                self.measures(this, a, out);
+                self.measures(this, b, out);
+            }
+            Node::Wrap(a) | Node::Pow2(a) => self.measures(this, a, out),
+            _ => {}
+        }
+    }
+
+    fn reads(&mut self, this: usize, x: Term, out: &mut BTreeSet<(usize, Term)>) -> Option<()> {
+        match self.node(x) {
+            Node::Load(memory, _, index, size) => {
+                let Node::Arg(word) = self.node(memory) else {
+                    return None;
+                };
+                let width = self.constant(size.bytes());
+                let end = self.term(Node::Add(index, width));
+                out.insert((word.checked_sub(FORMAL)?, end));
+                self.reads(this, index, out)
+            }
+            Node::Spec(k, list) => {
+                for actual in self.lists[list].clone() {
+                    match actual {
+                        Actual::Scalar(y) => self.reads(this, y, out)?,
+                        Actual::Slice(_, _, a, b) => {
+                            self.reads(this, a, out)?;
+                            self.reads(this, b, out)?;
+                        }
+                    }
+                }
+                if k == this {
+                    let fixed = self.lists[list].clone().into_iter().all(|a| match a {
+                        Actual::Slice(m, r, start, len) => {
+                            let Node::Arg(m) = self.node(m) else {
+                                return false;
+                            };
+                            r.0 == m + 1
+                                && self.number(start) == Some(0)
+                                && self.node(len) == Node::Arg(m + 2)
+                        }
+                        Actual::Scalar(_) => true,
+                    });
+                    return fixed.then_some(());
+                }
+                for (word, bound) in self.specs[k].reach.clone()? {
+                    let (memory, _, start, _) = self.formal_view(list, word)?;
+                    let Node::Arg(m) = self.node(memory) else {
+                        return None;
+                    };
+                    let bound = self.rebase(bound, list, None);
+                    let end = self.term(Node::Add(start, bound));
+                    out.insert((m.checked_sub(FORMAL)?, end));
+                }
+                Some(())
+            }
+            _ => {
+                let mut inner = Vec::new();
+                self.children(x, &mut |_, y| {
+                    inner.push(y);
+                    y
+                });
+                inner.into_iter().try_for_each(|y| self.reads(this, y, out))
+            }
+        }
+    }
+
+    pub(super) fn formal_view(&self, list: usize, word: usize) -> Option<View> {
+        let mut at = 0;
+        for actual in &self.lists[list] {
+            match *actual {
+                Actual::Slice(memory, region, start, len) if at == word => {
+                    return Some((memory, region, start, len))
+                }
+                Actual::Slice(..) => at += 3,
+                Actual::Scalar(_) => at += 1,
+            }
+        }
+        None
+    }
+
+    fn sliced(def: &Definition) -> BTreeSet<usize> {
+        def.bases().into_iter().flat_map(|w| w..w + 3).collect()
+    }
+
+    fn reading(&self, x: Term) -> bool {
+        match self.node(x) {
+            Node::Load(..) => true,
+            Node::Spec(_, list) => self.lists[list].iter().any(|a| match *a {
+                Actual::Slice(..) => true,
+                Actual::Scalar(x) => self.reading(x),
+            }),
+            Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Mod(a, b)
+            | Node::Bits(_, a, b)
+            | Node::Decide(a, _, b) => self.reading(a) || self.reading(b),
+            Node::Wrap(a) | Node::Pow2(a) => self.reading(a),
+            _ => false,
+        }
+    }
+
+    fn cells(&self, x: Term, out: &mut Vec<Term>) {
+        match self.node(x) {
+            Node::Load(_, _, index, _) => self.cells(index, out),
+            Node::Spec(_, list) => {
+                for actual in &self.lists[list] {
+                    if let Actual::Scalar(y) = actual {
+                        self.cells(*y, out);
+                    }
+                }
+            }
+            Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Mod(a, b)
+            | Node::Bits(_, a, b)
+            | Node::Decide(a, _, b) => {
+                self.cells(a, out);
+                self.cells(b, out);
+            }
+            Node::Wrap(a) | Node::Pow2(a) => self.cells(a, out),
+            _ => {}
+        }
+        let own = match self.node(x) {
+            Node::Load(..) => true,
+            Node::Spec(_, list) => self.lists[list]
+                .iter()
+                .any(|a| matches!(a, Actual::Slice(..))),
+            _ => false,
+        };
+        if own && !out.contains(&x) {
+            out.push(x);
+        }
+    }
+
+    fn mixed(&self, x: Term, own: Names, other: Names) -> String {
+        let Node::Spec(k, list) = self.node(x) else {
+            return self.show(x, own);
+        };
+        let left = self.words(list, own);
+        let right = self.words(list, other);
+        let slices = Self::sliced(&self.specs[k]);
+        let words = left
+            .into_iter()
+            .zip(right)
+            .enumerate()
+            .map(|(w, (a, b))| if slices.contains(&w) { a } else { b })
+            .collect::<Vec<_>>();
+        self.applied(k, &words)
+    }
+
+    fn spread(&self, word: usize, start: &str, other: Names) -> String {
+        let far = |w: usize| other(Slot::Arg(FORMAL + w));
+        let (m, p, n, q) = (
+            format!("a{word}"),
+            format!("a{}", word + 1),
+            far(word),
+            far(word + 1),
+        );
+        if start == "0" {
+            return format!("apply agree{word}; arith");
+        }
+        format!("have raw \"{m} ({p} + ({start} + j)) = {n} ({q} + ({start} + j))\" {{ apply agree{word}; arith }}; have left \"{p} + {start} + j = {p} + ({start} + j)\" {{ arith }}; have right \"{q} + {start} + j = {q} + ({start} + j)\" {{ arith }}; rewrite [left, right]; assumption")
+    }
+
+    fn matched(&self, k: usize, x: Term, other: Names) -> Option<(String, String)> {
+        let own: Names = &super::plain;
+        let text = format!("{} = {}", self.mixed(x, own, other), self.show(x, other));
+        let proof = match self.node(x) {
+            Node::Load(memory, _, index, size) => {
+                let Node::Arg(word) = self.node(memory) else {
+                    return None;
+                };
+                let word = word - FORMAL;
+                let index = self.show(index, own);
+                if size == Size::Byte {
+                    let far = |w: usize| other(Slot::Arg(FORMAL + w));
+                    format!("have raw \"a{word} (a{} + {index}) = {} ({} + {index})\" {{ apply agree{word}; arith }}; {{ assumption | {{ unfold_at raw [add_zero]; assumption }} }}", word + 1, far(word), far(word + 1))
+                } else {
+                    format!(
+                        "apply load_match; intro; {}",
+                        self.spread(word, &index, other)
+                    )
+                }
+            }
+            Node::Spec(f, list) => {
+                let rule = if f == k { "before" } else { "same" };
+                let rule = if f == k {
+                    rule.to_string()
+                } else {
+                    format!("{}_{rule}", self.specs[f].name)
+                };
+                let reach = if f == k {
+                    None
+                } else {
+                    self.specs[f].reach.clone()
+                };
+                let mut out = format!("apply {rule}");
+                match reach {
+                    None => {
+                        for (word, _) in self.specs[k].reach.as_ref()? {
+                            write!(out, " {{ intro; apply agree{word}; arith }}").unwrap();
+                        }
+                    }
+                    Some(reach) => {
+                        for (word, _) in reach {
+                            let (memory, _, start, _) = self.formal_view(list, word)?;
+                            let Node::Arg(m) = self.node(memory) else {
+                                return None;
+                            };
+                            let start = self.show(start, own);
+                            let proof = self.spread(m - FORMAL, &start, other);
+                            write!(out, " {{ intro; {proof} }}").unwrap();
+                        }
+                    }
+                }
+                out
+            }
+            _ => return None,
+        };
+        Some((text, proof))
+    }
+
+    fn extension(&self, k: usize) -> Option<String> {
+        let def = &self.specs[k];
+        let reach = def.reach.as_ref().filter(|r| !r.is_empty())?;
+        let bases = def.bases();
+        let moved = def.moved();
+        let twin = |slot: Slot| match slot {
+            Slot::Arg(k) if k >= FORMAL && moved.contains(&(k - FORMAL)) => {
+                format!("b{}", k - FORMAL)
+            }
+            slot => super::plain(slot),
+        };
+        let own: Names = &super::plain;
+        let other: Names = &twin;
+        let types = typed(&def.kinds);
+        let mut binders = types
+            .iter()
+            .enumerate()
+            .filter(|(w, _)| Some(*w) != def.descent)
+            .map(|(_, t)| t.clone() + " ")
+            .collect::<String>();
+        for w in &moved {
+            binders.push_str(&types[*w].replacen("(a", "(b", 1));
+            binders.push(' ');
+        }
+        let call = |names: Names| {
+            let words = (0..def.words)
+                .map(|w| names(Slot::Arg(FORMAL + w)))
+                .collect::<Vec<_>>();
+            self.applied(k, &words)
+        };
+        let given = |bound: Option<&str>| {
+            reach
+                .iter()
+                .map(|(w, end)| {
+                    let end = bound.map_or_else(|| self.show(*end, own), str::to_string);
+                    format!(
+                        "(!j. j < {end} ==> a{w} (a{} + j) = b{w} (b{} + j)) ==> ",
+                        w + 1,
+                        w + 1
+                    )
+                })
+                .collect::<String>()
+        };
+        let name = &def.name;
+        let mut body = String::new();
+        for (i, (w, end)) in reach.iter().enumerate() {
+            let end = match def.descent {
+                Some(d) => format!("(a{d} + 1)"),
+                None => self.show(*end, own),
+            };
+            write!(body, "have near{i} \"!j. j < {end} ==> a{w} (a{} + j) = b{w} (b{} + j)\" {{ assumption }}; ", w + 1, w + 1).unwrap();
+        }
+        let mut cells = Vec::new();
+        for x in def.step.terms() {
+            self.cells(x, &mut cells);
+        }
+        let mut steps = String::new();
+        for (i, x) in cells.into_iter().enumerate() {
+            let (text, proof) = self.matched(k, x, other)?;
+            write!(
+                steps,
+                "; have cell{i} \"{text}\" {{ {proof} }}; rewrite [cell{i}]"
+            )
+            .unwrap();
+        }
+        for w in &bases {
+            let near = reach
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.0 == *w)
+                .map(|(i, _)| format!("{{ apply near{i}; arith }}"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            steps = steps.replace(&format!("apply agree{w}; arith"), &format!("{{ {near} }}"));
+        }
+        let Some(d) = def.descent else {
+            return Some(format!(
+                "theorem {name}_same: !{binders}. {}{} = {}\nproof intro; {body}unfold [{name}_def]{steps} qed\n",
+                given(None),
+                call(own),
+                call(other)
+            ));
+        };
+        let goal = format!("{} = {}", call(own), call(other));
+        let at = |n: &str| {
+            let fix = |text: String| {
+                text.replacen(&format!("({name} a{d} "), &format!("({name} {n} "), 2)
+            };
+            format!("(!{binders}. {}{})", given(Some(n)), fix(goal.clone()))
+        };
+        let (zero, now, next) = (at("0"), at(&format!("a{d}")), at(&format!("(a{d} + 1)")));
+        Some(format!(
+            "theorem {name}_same: !a{d}. {now}\nproof\n  have zero \"{zero}\" {{ intro; rewrite [{name}_unfold] }}\n  have step \"!a{d}. {now} ==> {next}\"\n  {{ intro1; intro1; have before \"{now}\" {{ assumption }}; intro; {body}rewrite [{name}_unfold]{steps} }}\n  apply count_up >> assumption\nqed\n"
+        ))
     }
 
     fn body(
@@ -474,7 +927,7 @@ impl Flow {
         }
     }
 
-    fn view(&mut self, env: &Env, e: &Expr) -> Result<(Region, Term, Term), String> {
+    fn view(&mut self, env: &Env, e: &Expr) -> Result<View, String> {
         let named = |name: &String| {
             env.slices
                 .get(name)
@@ -484,13 +937,26 @@ impl Flow {
         match e {
             Expr::Name(name) => named(name),
             Expr::Slice(name, lo, hi) => {
-                let (region, start, _) = named(name)?;
+                let (memory, region, start, _) = named(name)?;
                 let (lo, hi) = (self.natural(env, lo)?, self.natural(env, hi)?);
                 let begin = self.term(Node::Add(start, lo));
-                Ok((region, begin, self.term(Node::Sub(hi, lo))))
+                Ok((memory, region, begin, self.term(Node::Sub(hi, lo))))
+            }
+            Expr::Old(inner) => {
+                let env = self.earlier(env);
+                self.view(&env, inner)
             }
             _ => Err("expected a byte slice".into()),
         }
+    }
+
+    fn earlier(&mut self, env: &Env) -> Env {
+        let memory = self.term(Node::Memory);
+        let mut env = env.clone();
+        for view in env.slices.values_mut() {
+            view.0 = memory;
+        }
+        env
     }
 
     pub(super) fn translate(&mut self, env: &Env, e: &Expr) -> Result<(Term, Tag), String> {
@@ -505,15 +971,18 @@ impl Flow {
                     .ok_or_else(|| format!("expected a scalar in scope, found '{name}'"))
             }
             Expr::Length(name) => {
-                let (_, _, len) = self.view(env, &Expr::Name(name.clone()))?;
+                let (.., len) = self.view(env, &Expr::Name(name.clone()))?;
                 return Ok((len, None));
             }
-            Expr::Old(inner) => return self.translate(env, inner),
+            Expr::Old(inner) => {
+                let env = self.earlier(env);
+                return self.translate(&env, inner);
+            }
             Expr::At(name, index, size) => {
-                let (region, start, _) = self.view(env, &Expr::Name(name.clone()))?;
+                let (memory, region, start, _) = self.view(env, &Expr::Name(name.clone()))?;
                 let index = self.natural(env, index)?;
                 let index = self.term(Node::Add(start, index));
-                Node::Load(region, index, *size)
+                Node::Load(memory, region, index, *size)
             }
             Expr::Plus(a, b) => Node::Add(self.natural(env, a)?, self.natural(env, b)?),
             Expr::Times(a, b) => Node::Mul(self.natural(env, a)?, self.natural(env, b)?),
@@ -552,20 +1021,40 @@ impl Flow {
         Ok(Fact(a, c.1, b))
     }
 
+    pub(super) fn bind(
+        &mut self,
+        env: &mut Env,
+        (name, lo, hi): &(String, Expr, Expr),
+    ) -> Result<(usize, Term, Term), String> {
+        let (lo, hi) = (self.natural(env, lo)?, self.natural(env, hi)?);
+        let p = self.params;
+        self.params += 1;
+        let x = self.term(Node::Param(p));
+        if env.scalars.insert(name.clone(), (x, None)).is_some() || env.slices.contains_key(name) {
+            return Err(format!("repeated binding '{name}'"));
+        }
+        Ok((p, lo, hi))
+    }
+
+    pub(super) fn spread_claim(
+        &self,
+        mut claim: Claim,
+        bound: Option<(usize, Term, Term)>,
+    ) -> Result<Claim, String> {
+        if bound.is_some_and(|b| self.claim_scope(&claim).contains(&b.0)) {
+            if claim.bound.is_some() {
+                return Err("a lemma clause with forall cannot use a forall variable".into());
+            }
+            claim.bound = bound;
+        }
+        Ok(claim)
+    }
+
     pub(super) fn claim(&mut self, env: &Env, c: &parse::Claim) -> Result<Claim, String> {
         let mut env = env.clone();
         let bound = match &c.range {
             None => None,
-            Some((name, lo, hi)) => {
-                let (lo, hi) = (self.natural(&env, lo)?, self.natural(&env, hi)?);
-                let p = self.params;
-                self.params += 1;
-                let x = self.term(Node::Param(p));
-                if env.scalars.insert(name.clone(), (x, None)).is_some() {
-                    return Err(format!("repeated binding '{name}'"));
-                }
-                Some((p, lo, hi))
-            }
+            Some(range) => Some(self.bind(&mut env, range)?),
         };
         let guards = c
             .guards
@@ -593,7 +1082,8 @@ impl Flow {
         let mut out = Vec::new();
         for actual in &self.lists[list] {
             match *actual {
-                Actual::Slice(region, start, len) => {
+                Actual::Slice(memory, region, start, len) => {
+                    out.push(self.show(memory, names));
                     out.push(self.place(region, start, names));
                     out.push(self.show(len, names));
                 }
@@ -609,11 +1099,13 @@ impl Flow {
         if let Some(w) = def.descent {
             write!(out, " {}", words[w]).unwrap();
         }
-        out.push_str(" h");
         for (w, text) in words.iter().enumerate() {
             if Some(w) != def.descent {
                 write!(out, " {text}").unwrap();
             }
+        }
+        if words.is_empty() {
+            return def.name.clone();
         }
         out + ")"
     }
@@ -622,7 +1114,9 @@ impl Flow {
         let mut at = 0;
         for actual in &self.lists[list] {
             match *actual {
-                Actual::Slice(..) => at += 2,
+                Actual::Slice(memory, ..) if at == word => return Some(memory),
+                Actual::Slice(.., len) if at + 2 == word => return Some(len),
+                Actual::Slice(..) => at += 3,
                 Actual::Scalar(x) if at == word => return Some(x),
                 Actual::Scalar(_) => at += 1,
             }
@@ -630,14 +1124,14 @@ impl Flow {
         None
     }
 
-    fn formal_slice(&self, list: usize, word: usize) -> Option<(Region, Term, Term)> {
+    fn formal_slice(&self, list: usize, word: usize) -> Option<(Region, Term)> {
         let mut at = 0;
         for actual in &self.lists[list] {
             match *actual {
-                Actual::Slice(region, start, len) if at == word => {
-                    return Some((region, start, len))
+                Actual::Slice(_, region, start, _) if at + 1 == word => {
+                    return Some((region, start))
                 }
-                Actual::Slice(..) => at += 2,
+                Actual::Slice(..) => at += 3,
                 Actual::Scalar(_) => at += 1,
             }
         }
@@ -646,68 +1140,25 @@ impl Flow {
 
     pub(super) fn rebase(&mut self, x: Term, list: usize, descent: Option<(usize, Term)>) -> Term {
         match self.node(x) {
-            Node::Num(_) | Node::Param(_) | Node::Answer => x,
-            Node::Arg(k) if k < FORMAL => x,
-            Node::Arg(k) => {
+            Node::Arg(k) if k >= FORMAL => {
                 let word = k - FORMAL;
-                if let Some((w, value)) = descent {
-                    if w == word {
-                        return value;
-                    }
+                match descent {
+                    Some((w, value)) if w == word => value,
+                    _ => self.actual_word(list, word).unwrap_or(x),
                 }
-                self.actual_word(list, word)
-                    .or_else(|| {
-                        let (_, _, len) = self.formal_slice(list, word.checked_sub(1)?)?;
-                        Some(len)
-                    })
-                    .unwrap_or(x)
             }
-            Node::Div(a, b) => {
-                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
-                self.term(Node::Div(a, b))
-            }
-            Node::Mod(a, b) => {
-                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
-                self.term(Node::Mod(a, b))
-            }
-            Node::Bits(op, a, b) => {
-                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
-                self.term(Node::Bits(op, a, b))
-            }
-            Node::Wrap(a) => {
-                let a = self.rebase(a, list, descent);
-                self.term(Node::Wrap(a))
-            }
-            Node::Pow2(a) => {
-                let a = self.rebase(a, list, descent);
-                self.term(Node::Pow2(a))
-            }
-            Node::Decide(a, op, b) => {
-                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
-                self.term(Node::Decide(a, op, b))
-            }
-            Node::Load(region, index, size) => {
+            Node::Load(memory, region, index, size) => {
+                let memory = self.rebase(memory, list, descent);
                 let index = self.rebase(index, list, descent);
                 let (region, start) = self.shift(region, list);
                 let index = self.sum(start, index);
-                self.term(Node::Load(region, index, size))
-            }
-            Node::Add(a, b) => {
-                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
-                self.term(Node::Add(a, b))
-            }
-            Node::Sub(a, b) => {
-                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
-                self.term(Node::Sub(a, b))
-            }
-            Node::Mul(a, b) => {
-                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
-                self.term(Node::Mul(a, b))
+                self.term(Node::Load(memory, region, index, size))
             }
             Node::Spec(k, inner) => {
                 let inner = self.rebase_list(inner, list, descent);
                 self.term(Node::Spec(k, inner))
             }
+            _ => self.children(x, &mut |flow, y| flow.rebase(y, list, descent)),
         }
     }
 
@@ -723,7 +1174,7 @@ impl Flow {
             return (region, None);
         }
         self.formal_slice(list, region.0 - FORMAL)
-            .map_or((region, None), |(region, start, _)| (region, Some(start)))
+            .map_or((region, None), |(region, start)| (region, Some(start)))
     }
 
     fn formula(&self, tree: &Tree, names: Names) -> String {
@@ -754,8 +1205,10 @@ impl Flow {
             let own = format!("({name} ");
             writeln!(
                 out,
-                "define {name}_fit (g:{}) = (!{rest}. g 0 {others} = {base}) /\\ (!{binders}. g (a{w} + 1) {others} = {});\ndefine {name} {binders}= (@g. {name}_fit g) a{w} {others};",
+                "define {name}_fit (g:{}) = ({}g 0 {others} = {base}) /\\ ({}g (a{w} + 1) {others} = {});\ndefine {name} {binders}= (@g. {name}_fit g) a{w} {others};",
                 def.arrows(0),
+                every(rest),
+                every(&binders),
                 step.replace(&own, "(g "),
             )
             .unwrap();
@@ -765,7 +1218,7 @@ impl Flow {
 
     pub(super) fn rules(&self) -> String {
         let mut out = String::new();
-        for def in &self.specs {
+        for (k, def) in self.specs.iter().enumerate() {
             let Definition { name, .. } = def;
             let formals = def.formals().join(" ");
             if let Some(w) = def.descent {
@@ -775,10 +1228,15 @@ impl Flow {
                 let rest = binders.split_once(") ").map_or("", |x| x.1);
                 let others = def.formals()[1..].join(" ");
                 let own = format!("({name} ");
-                let inner = step.replace(&format!("({name} a{w} "), "(g ");
+                let first = under(rest);
+                let inner = step
+                    .replace(&format!("({name} a{w} "), "(g ")
+                    .replace(&format!("({name} a{w})"), "g");
                 let shape = |g: &str| {
                     format!(
-                        "(!{rest}. {g} 0 {others} = {base}) /\\ (!{binders}. {g} (a{w} + 1) {others} = {})",
+                        "({}{g} 0 {others} = {base}) /\\ ({}{g} (a{w} + 1) {others} = {})",
+                        every(rest),
+                        every(&binders),
                         step.replace(&own, &format!("({g} "))
                     )
                 };
@@ -787,7 +1245,7 @@ impl Flow {
                     r#"
 theorem {name}_holds: {name}_fit (@g. {name}_fit g)
 proof
-  use num_rec "\{rest}. {base}" "\(g:{}) (a{w}:num) {rest}. {inner}"
+  use num_rec "{first}{base}" "\(g:{}) (a{w}:num) {rest}. {inner}"
   have some "{name}_fit g"
   {{ unfold [{name}_fit_def]; split
     {{ intro; simp }}
@@ -818,6 +1276,7 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                             (formals.clone(), format!("({name} (a{w} + 1) {others})"))
                         }
                     }
+                    None if formals.is_empty() => (String::new(), name.clone()),
                     None => (formals.clone(), format!("({name} {formals})")),
                 };
                 let open = if def.descent.is_some() {
@@ -844,12 +1303,14 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                     };
                     writeln!(
                         out,
-                        "theorem {name}_{kind}_{i}: !{vars}. {premises}{call} = {}\nproof intro; {open}{choose}{close} qed",
+                        "theorem {name}_{kind}_{i}: {}{premises}{call} = {}\nproof intro; {open}{choose}{close} qed",
+                        every(&vars),
                         self.show(*leaf, &super::plain)
                     )
                     .unwrap();
                 }
             }
+            out.push_str(&self.extension(k).unwrap_or_default());
         }
         out
     }
@@ -884,12 +1345,25 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                 Some(label) => label.clone(),
                 None => names(Slot::Param(p)),
             },
-            Node::Load(region, index, size) => {
+            Node::Memory => "h".into(),
+            Node::After => "after".into(),
+            Node::Load(memory, region, index, size) => {
                 let at = self.place(region, index, names);
+                let memory = self.show(memory, names);
                 if size == Size::Byte {
-                    format!("(h {at})")
+                    format!("({memory} {at})")
                 } else {
-                    format!("(load {} h {at})", size.bytes())
+                    format!("(load {} {memory} {at})", size.bytes())
+                }
+            }
+            Node::Store(memory, region, index, value, size) => {
+                let at = self.place(region, index, names);
+                let memory = self.show(memory, names);
+                let value = self.show(value, names);
+                if size == Size::Byte {
+                    format!("(put {memory} {at} {value})")
+                } else {
+                    format!("(store {} {memory} {at} {value})", size.bytes())
                 }
             }
             Node::Decide(a, op, b) => {

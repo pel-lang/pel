@@ -1,0 +1,47 @@
+spec fn one(a: u8, b: u8) -> usize { if a == b { 1 } else { 0 } }
+
+spec fn count(s: &[u8], n: usize, v: u8) -> usize {
+    if n == 0 { 0 } else { count(s, n - 1, v) + one(s[n - 1], v) }
+}
+
+lemma moved(s: &[u8], t: &[u8], k: usize, n: usize, v: u8)
+    requires k < n, forall j in 0..n: j != k ==> s[j] == t[j]
+    ensures count(s, n, v) + one(t[k], v) == count(t, n, v) + one(s[k], v)
+{
+    induction n;
+}
+
+fn sort(a: &mut [u8]) -> usize
+    ensures result == a.len(),
+        forall j in 1..a.len(): a[j - 1] <= a[j],
+        forall v in 0..256: count(a, a.len(), v) == old(count(a, a.len(), v))
+{
+    let mut i = 1;
+    while i < a.len()
+        invariant 1 <= i,
+            forall j in 1..i: j < a.len() ==> a[j - 1] <= a[j],
+            forall v in 0..256: count(a, a.len(), v) == old(count(a, a.len(), v))
+    {
+        let x = a[i];
+        let mut k = i;
+        while k > 0 && a[k - 1] > x
+            invariant k <= i, i < a.len(),
+                forall j in 1..k: a[j - 1] <= a[j],
+                forall j in k + 2..i + 1: a[j - 1] <= a[j],
+                k < i && k > 0 ==> a[k - 1] <= a[k + 1],
+                k < i ==> x <= a[k + 1],
+                forall v in 0..256: count(a, a.len(), v) + one(x, v)
+                    == old(count(a, a.len(), v)) + one(a[k], v)
+        {
+            snapshot before = a;
+            a[k] = a[k - 1];
+            forall v in 0..256: moved(a, before, k, a.len(), v);
+            k = k - 1;
+        }
+        snapshot before = a;
+        a[k] = x;
+        forall v in 0..256: moved(a, before, k, a.len(), v);
+        i = i + 1;
+    }
+    return a.len();
+}

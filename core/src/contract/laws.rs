@@ -247,6 +247,9 @@ impl Signature {
             }
         }
     }
+    pub(crate) fn writes(&self, region: Region) -> bool {
+        self.writable().any(|b| b.region == region)
+    }
     pub(crate) fn allows(&self, region: Region) -> Result<String, String> {
         let pos = self
             .writable()

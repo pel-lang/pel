@@ -9,6 +9,7 @@ struct Slot {
     term: Term,
     tag: Tag,
     mutable: bool,
+    region: Option<Region>,
 }
 
 #[derive(Clone)]
@@ -44,6 +45,15 @@ fn assigned(lines: &[Line], out: &mut Vec<String>) {
             _ => {}
         }
     }
+}
+
+fn stores(lines: &[Line]) -> bool {
+    lines.iter().any(|Line(_, stmt)| match stmt {
+        Stmt::Write(..) => true,
+        Stmt::If(_, a, b) => stores(a) || stores(b),
+        Stmt::For(_, _, _, body) | Stmt::While(_, body) => stores(body),
+        _ => false,
+    })
 }
 
 fn brief(rest: &[Line]) -> bool {
@@ -111,9 +121,6 @@ impl Builder<'_> {
             self.line = lemma.line;
             self.flow.prove(lemma)?;
         }
-        if f.signature.has_writes() {
-            return Err("the control graph does not support writable slices yet".into());
-        }
         let max = self.flow.constant(u64::MAX);
         let mut names = BTreeMap::new();
         for buffer in &f.signature.buffers {
@@ -136,15 +143,20 @@ impl Builder<'_> {
                     term,
                     tag: tag(scalar.width),
                     mutable: false,
+                    region: None,
                 },
             );
         }
         let entry = self.block(None, None);
+        let memory = self.flow.term(Node::Memory);
+        self.remember(entry, memory);
         let cursor = Cursor {
             block: entry,
             names,
         };
         let mut env = self.environment(&cursor);
+        env.slices
+            .retain(|name, _| f.signature.buffer(name).is_some());
         for (line, c) in &f.requires {
             self.line = *line;
             let fact = self.flow.compare(&env, c)?;
@@ -152,6 +164,12 @@ impl Builder<'_> {
         }
         let answer = self.flow.term(Node::Answer);
         env.scalars.insert("result".into(), (answer, tag(f.result)));
+        let after = self.flow.term(Node::After);
+        for view in env.slices.values_mut() {
+            if f.signature.writes(view.1) {
+                view.0 = after;
+            }
+        }
         for (line, c) in &f.ensures {
             self.line = *line;
             if c.specified() {
@@ -161,22 +179,51 @@ impl Builder<'_> {
                 self.flow.rich |= c.range.is_some() || !c.guards.is_empty();
             }
         }
-        self.flow.rich |= !f.specs.is_empty();
+        self.flow.rich |= !f.specs.is_empty() || f.signature.has_writes();
         Ok(cursor)
     }
 
     fn environment(&mut self, s: &Cursor) -> Env {
         let zero = self.flow.constant(0);
+        let entry = self.flow.term(Node::Memory);
         let mut env = Env::default();
-        for (name, slot) in &s.names {
-            env.scalars.insert(name.clone(), (slot.term, slot.tag));
-        }
         for buffer in &self.function.signature.buffers {
             let len = self.flow.term(Node::Arg(buffer.region.length()));
+            let memory = self.current(s.block, buffer.region);
             env.slices
-                .insert(buffer.name.clone(), (buffer.region, zero, len));
+                .insert(buffer.name.clone(), (memory, buffer.region, zero, len));
+        }
+        for (name, slot) in &s.names {
+            let Some(region) = slot.region else {
+                env.scalars.insert(name.clone(), (slot.term, slot.tag));
+                continue;
+            };
+            let len = self.flow.term(Node::Arg(region.length()));
+            let writable = self.function.signature.writes(region);
+            let memory = if writable { slot.term } else { entry };
+            env.slices.insert(name.clone(), (memory, region, zero, len));
         }
         env
+    }
+
+    fn current(&mut self, block: usize, region: Region) -> Term {
+        match self.flow.blocks[block].left {
+            Some(memory) if self.function.signature.writes(region) => memory,
+            _ => self.flow.term(Node::Memory),
+        }
+    }
+
+    fn remember(&mut self, block: usize, memory: Term) {
+        self.flow.blocks[block].memory = Some(memory);
+        self.flow.blocks[block].left = Some(memory);
+    }
+
+    fn renew(&mut self, block: usize) {
+        let p = self.flow.params;
+        self.flow.params += 1;
+        self.flow.blocks[block].fresh = Some(p);
+        let memory = self.flow.term(Node::Param(p));
+        self.remember(block, memory);
     }
 
     fn block(&mut self, above: Option<usize>, via: Option<Fact>) -> usize {
@@ -260,6 +307,7 @@ impl Builder<'_> {
                 let slot = s
                     .names
                     .get(name)
+                    .filter(|slot| slot.region.is_none())
                     .ok_or_else(|| format!("expected a scalar in scope, found '{name}'"))?;
                 return Ok((slot.term, slot.tag));
             }
@@ -268,19 +316,15 @@ impl Builder<'_> {
             Expr::At(name, index, size) => {
                 let region = self.region(name)?;
                 let index = self.scalar(s, index)?;
-                let length = self.flow.term(Node::Arg(region.length()));
-                if *size == Size::Byte {
-                    self.need(s.block, Reason::Access, Fact(index, Cmp::Lt, length));
-                } else {
-                    let width = self.flow.constant(size.bytes());
-                    let end = self.flow.term(Node::Add(index, width));
-                    self.need(s.block, Reason::Access, Fact(end, Cmp::Le, length));
-                }
-                let value = self.flow.term(Node::Load(region, index, *size));
+                self.reach(s.block, region, index, *size);
+                let memory = self.current(s.block, region);
+                let value = self.flow.term(Node::Load(memory, region, index, *size));
                 if let Ok(limit) = u64::try_from(size.limit() - 1) {
                     let limit = self.flow.constant(limit);
                     let fact = Fact(value, Cmp::Le, limit);
-                    let seen = self.flow.facts_after(s.block).contains(&fact);
+                    let seen = std::iter::successors(Some(s.block), |&k| self.flow.blocks[k].above)
+                        .flat_map(|k| &self.flow.blocks[k].items)
+                        .any(|i| matches!(i, Item::Typed(x, _) if *x == value));
                     if !seen {
                         self.flow.blocks[s.block]
                             .items
@@ -321,6 +365,52 @@ impl Builder<'_> {
             }
         };
         Ok((self.flow.term(node), None))
+    }
+
+    fn reach(&mut self, block: usize, region: Region, index: Term, size: Size) {
+        let length = self.flow.term(Node::Arg(region.length()));
+        if size == Size::Byte {
+            self.need(block, Reason::Access, Fact(index, Cmp::Lt, length));
+        } else {
+            let width = self.flow.constant(size.bytes());
+            let end = self.flow.term(Node::Add(index, width));
+            self.need(block, Reason::Access, Fact(end, Cmp::Le, length));
+        }
+    }
+
+    fn write(
+        &mut self,
+        s: &Cursor,
+        name: &str,
+        index: &Expr,
+        value: &Expr,
+        size: Size,
+    ) -> Result<(), String> {
+        let region = self
+            .region(name)
+            .ok()
+            .filter(|&r| self.function.signature.writes(r))
+            .ok_or_else(|| format!("'{name}' is not a writable range"))?;
+        let index = self.scalar(s, index)?;
+        self.reach(s.block, region, index, size);
+        let value = self.scalar(s, value)?;
+        if let Ok(limit) = u64::try_from(size.limit() - 1) {
+            let limit = self.flow.constant(limit);
+            let reason = if size == Size::Byte {
+                Reason::Byte
+            } else {
+                Reason::Narrowing
+            };
+            self.need(s.block, reason, Fact(value, Cmp::Le, limit));
+        }
+        let before = self.current(s.block, region);
+        let memory = self
+            .flow
+            .term(Node::Store(before, region, index, value, size));
+        let block = &mut self.flow.blocks[s.block];
+        block.items.push(Item::Write(memory));
+        block.left = Some(memory);
+        Ok(())
     }
 
     fn binary(&mut self, s: &Cursor, op: Op, a: Term, b: Term) -> Result<(Term, Tag), String> {
@@ -418,6 +508,9 @@ impl Builder<'_> {
     fn settle(&mut self, block: usize, split: usize) {
         let entries = self.flow.blocks[block].entries.clone();
         let split = self.nearest(&entries).unwrap_or(split);
+        if let Some(memory) = entries.first().and_then(|&k| self.flow.blocks[k].left) {
+            self.remember(block, memory);
+        }
         self.flow.blocks[block].above = Some(split);
         let taken = |flow: &Flow, from: usize| match flow.blocks[from].end {
             End::Branch(fact, yes, _) if yes == block => Some(fact),
@@ -483,7 +576,7 @@ impl Builder<'_> {
     }
 
     fn visible(&self, path: &Path, block: usize) -> Path {
-        let own = &self.flow.blocks[block].params;
+        let own = self.flow.blocks[block].owned().collect::<Vec<_>>();
         let mut facts = path.facts.clone();
         facts.retain(|&f| {
             let used = self.flow.scope(f);
@@ -523,6 +616,14 @@ impl Builder<'_> {
         for s in &incoming {
             paths.push(self.route(s.block, split));
         }
+        let lefts = incoming
+            .iter()
+            .map(|s| self.flow.blocks[s.block].left)
+            .collect::<Vec<_>>();
+        match lefts[0] {
+            Some(memory) if lefts.iter().all(|&l| l == lefts[0]) => self.remember(block, memory),
+            _ => self.renew(block),
+        }
         let mut names = outer.clone();
         let mut args = vec![Vec::new(); incoming.len()];
         let mut maps = vec![BTreeMap::new(); incoming.len()];
@@ -544,6 +645,18 @@ impl Builder<'_> {
                     equal[at].push(Fact(slot.term, Cmp::Eq, value));
                 } else if let Node::Param(p) = self.flow.node(value) {
                     maps[at].insert(p, slot.term);
+                }
+            }
+        }
+        if let Some(p) = self.flow.blocks[block].fresh {
+            let memory = self.flow.term(Node::Param(p));
+            for (at, left) in lefts.into_iter().enumerate() {
+                let left = left.ok_or("missing memory at a join")?;
+                match self.flow.node(left) {
+                    Node::Param(q) if !self.flow.reaches(block, q) => {
+                        maps[at].insert(q, memory);
+                    }
+                    _ => paths[at].facts.push(Fact(memory, Cmp::Eq, left)),
                 }
             }
         }
@@ -591,6 +704,7 @@ impl Builder<'_> {
                             term,
                             tag,
                             mutable: *mutable,
+                            region: None,
                         },
                     );
                 }
@@ -711,17 +825,23 @@ impl Builder<'_> {
                     s = next;
                 }
                 Stmt::Invariant(_) => {}
-                Stmt::Apply(index, args) => {
-                    let env = self.environment(&s);
+                Stmt::Apply(index, args, range) => {
+                    let mut env = self.environment(&s);
+                    let bound = match range {
+                        None => None,
+                        Some(range) => Some(self.flow.bind(&mut env, range)?),
+                    };
                     let kinds = self.flow.lemmas[*index].kinds.clone();
                     let list = self.flow.actuals(&env, &kinds, args)?;
                     let lemma = self.flow.lemmas[*index].clone();
                     for claim in &lemma.requires {
                         let claim = self.flow.rebase_claim(claim, list, None);
+                        let claim = self.flow.spread_claim(claim, bound)?;
                         self.require(s.block, *line, Reason::Precondition, claim);
                     }
                     for (j, claim) in lemma.ensures.iter().enumerate() {
                         let claim = self.flow.rebase_claim(claim, list, None);
+                        let claim = self.flow.spread_claim(claim, bound)?;
                         self.flow.blocks[s.block]
                             .items
                             .push(Item::Learned(claim, *index, list, j));
@@ -737,8 +857,27 @@ impl Builder<'_> {
                     scope.exits.push(s);
                     return Ok(Vec::new());
                 }
-                Stmt::Snapshot(..) | Stmt::Write(..) => {
-                    return Err("the control graph does not support memory updates yet".into())
+                Stmt::Write(name, index, value, size) => {
+                    self.write(&s, name, index, value, *size)?;
+                }
+                Stmt::Snapshot(name, from) => {
+                    let region = self.region(from)?;
+                    if s.names.contains_key(name)
+                        || self.function.signature.buffer(name).is_some()
+                        || name == "result"
+                    {
+                        return Err(format!("reserved or repeated binding '{name}'"));
+                    }
+                    let term = self.current(s.block, region);
+                    s.names.insert(
+                        name.clone(),
+                        Slot {
+                            term,
+                            tag: None,
+                            mutable: false,
+                            region: Some(region),
+                        },
+                    );
                 }
                 Stmt::Call(..) | Stmt::BindCall(..) => {
                     return Err("the control graph does not support calls yet".into())
@@ -756,6 +895,10 @@ impl Builder<'_> {
     ) -> Result<(usize, Vec<String>, Cursor), String> {
         let header = self.block(Some(s.block), None);
         self.flow.blocks[header].loops.push(header);
+        match self.flow.blocks[s.block].left {
+            Some(memory) if !stores(body) => self.remember(header, memory),
+            _ => self.renew(header),
+        }
         let mut carried = Vec::new();
         assigned(body, &mut carried);
         carried.retain(|name| s.names.contains_key(name));
@@ -769,6 +912,7 @@ impl Builder<'_> {
                     term,
                     tag: None,
                     mutable: false,
+                    region: None,
                 },
             );
             args.push(start);
@@ -803,6 +947,11 @@ impl Builder<'_> {
             .iter()
             .copied()
             .zip(args.iter().copied())
+            .chain(
+                self.flow.blocks[header]
+                    .fresh
+                    .zip(self.flow.blocks[from].left),
+            )
             .collect();
         for (line, claim) in self.flow.blocks[header].stated.clone() {
             let claim = self.flow.replace_claim(&claim, &map);

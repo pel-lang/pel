@@ -920,6 +920,183 @@ class Verification(unittest.TestCase):
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
                 self.session.check(source.replace(old, new, 1))
 
+    def test_memory_updates(self):
+        reverse = b"""fn reverse(a: &mut [u8]) -> usize
+            ensures result == 0,
+                forall j in 0..a.len(): a[j] == old(a[a.len() - 1 - j])
+        {
+            let mut i = 0;
+            while i < a.len() / 2
+                invariant i <= a.len() / 2,
+                    forall j in 0..i: a[j] == old(a[a.len() - 1 - j]),
+                    forall j in a.len() - i..a.len(): a[j] == old(a[a.len() - 1 - j]),
+                    forall j in i..a.len() - i: a[j] == old(a[j])
+            {
+                let k = a.len() - 1 - i;
+                let x = a[i];
+                a[i] = a[k];
+                a[k] = x;
+                i = i + 1;
+            }
+            return 0;
+        }"""
+        self.session.check(reverse)
+        filtered = b"""fn compact(dst: &mut [u8], src: &[u8]) -> usize
+            requires src.len() <= dst.len()
+            ensures result <= src.len(),
+                forall j in 0..result: dst[j] != 32,
+                forall j in result..dst.len(): dst[j] == old(dst[j])
+        {
+            let mut i = 0;
+            let mut n = 0;
+            while i < src.len()
+                invariant i <= src.len(), n <= i,
+                    forall j in 0..n: dst[j] != 32,
+                    forall j in n..dst.len(): dst[j] == old(dst[j])
+            {
+                let c = src[i];
+                if c != 32 {
+                    if c == 9 {
+                        dst[n] = 48;
+                    } else {
+                        dst[n] = c;
+                    }
+                    n = n + 1;
+                }
+                i = i + 1;
+            }
+            return n;
+        }"""
+        self.session.check(filtered)
+        tape = b"""fn tape(out: &mut [u8], s: &[u8]) -> usize
+            requires s.len() < 1000000, s.len() * 8 <= out.len()
+            ensures result == s.len(),
+                forall j in 0..s.len(): out.read_u64_le(j * 8) == s[j] * 3
+        {
+            let mut i = 0;
+            while i < s.len()
+                invariant i <= s.len(),
+                    forall j in 0..i: out.read_u64_le(j * 8) == s[j] * 3
+            {
+                out.write_u64_le(i * 8, s[i] * 3);
+                i = i + 1;
+            }
+            return i;
+        }"""
+        self.session.check(tape)
+        lowered = b"""spec fn total(s: &[u8], n: usize) -> usize {
+            if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+        }
+
+        fn bump(a: &mut [u8]) -> usize
+            requires a.len() < 1000
+            ensures result == old(total(a, a.len())), total(a, a.len()) <= result
+        {
+            let mut i = 0;
+            let mut sum = 0;
+            while i < a.len()
+                invariant i <= a.len(), sum <= i * 255, sum == old(total(a, i)), total(a, i) <= sum,
+                    forall j in i..a.len(): a[j] == old(a[j])
+            {
+                let x = a[i];
+                sum = sum + x;
+                if x > 0 {
+                    a[i] = x - 1;
+                }
+                i = i + 1;
+            }
+            return sum;
+        }"""
+        self.session.check(lowered)
+        fields = b"""fn put(out: &mut [u8], at: usize, v: usize) -> usize
+            requires at < 1000, at + 12 <= out.len(), v < 65536
+            ensures result == at + 12,
+                out.read_u64_le(at) == v, out.read_u16_le(at + 8) == v, out[at + 10] == 1, out[at + 11] == 2,
+                forall j in 0..at: out[j] == old(out[j]),
+                forall j in at + 12..out.len(): out[j] == old(out[j])
+        {
+            let mut i = 0;
+            while i < 2 invariant i <= 2, i >= 1 ==> out[at + 10] == 1, i >= 2 ==> out[at + 11] == 2,
+                forall j in 0..at: out[j] == old(out[j]),
+                forall j in at + 12..out.len(): out[j] == old(out[j]) {
+                out[at + 10 + i] = i + 1;
+                i = i + 1;
+            }
+            out.write_u64_le(at, v);
+            out.write_u16_le(at + 8, v);
+            return at + 12;
+        }"""
+        self.session.check(fields)
+        swap = b"""fn swap(a: &mut [u8], b: &mut [u8], n: usize) -> usize
+            requires n <= a.len(), n <= b.len()
+            ensures result == n,
+                forall j in 0..n: a[j] == old(b[j]),
+                forall j in 0..n: b[j] == old(a[j])
+        {
+            let mut i = 0;
+            while i < n
+                invariant i <= n,
+                    forall j in 0..i: a[j] == old(b[j]),
+                    forall j in 0..i: b[j] == old(a[j]),
+                    forall j in i..n: a[j] == old(a[j]),
+                    forall j in i..n: b[j] == old(b[j])
+            {
+                let x = a[i];
+                a[i] = b[i];
+                b[i] = x;
+                i = i + 1;
+            }
+            return i;
+        }"""
+        self.session.check(swap)
+        for source, old, new, cause in (
+            (reverse, b"a[k] = x", b"a[k] = a[i]", "invariant"),
+            (filtered, b"if c != 32 {", b"if c != 33 {", "invariant"),
+            (filtered, b"dst[n] = 48", b"dst[n] = 32", "invariant"),
+            (filtered, b"dst[n] = c;", b"dst[n + 1] = c;", "access|invariant"),
+            (tape, b"i * 8, s[i]", b"i * 7, s[i]", "invariant"),
+            (tape, b"s.len() * 8 <=", b"s.len() * 7 <=", "access"),
+            (lowered, b"a[i] = x - 1", b"a[i] = x + 1", "byte"),
+            (lowered, b"a[i] = x - 1", b"a[0] = x - 1", "invariant"),
+            (fields, b"write_u16_le(at + 8", b"write_u16_le(at + 7", "postcondition"),
+            (fields, b"v < 65536", b"v < 65537", "narrowing"),
+            (swap, b"b[i] = x", b"a[i] = x", "invariant"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_updated_contents(self):
+        exe = self.link(CORE / "tests/updates.c", "updates", {"sort": {}, "strip": {}})
+        rng = random.Random(11)
+        texts = [bytes(rng.choices(b"a \xffz\x00 ", k=n % 40)) for n in range(4000)]
+        data = b"".join(struct.pack("=I", len(t)) + t for t in texts)
+        found = subprocess.run(
+            [exe], input=data, capture_output=True, check=True, timeout=10
+        ).stdout
+        wanted = b"".join(
+            struct.pack("=I", len(kept)) + kept + bytes(sorted(text))
+            for text in texts
+            for kept in [text.replace(b" ", b"")]
+        )
+        self.assertEqual(found, wanted)
+        for name, old, new, cause in (
+            ("sort", b"a[k - 1] > x\n", b"a[k - 1] < x\n", "invariant"),
+            ("sort", b"        a[k] = x;", b"        a[k] = a[0];", "invariant"),
+            ("sort", b"requires k < n, ", b"requires ", "lemma"),
+            ("strip", b"dst[n] = c", b"dst[n] = 32", "invariant"),
+            (
+                "strip",
+                b"if c != 32 {\n            dst",
+                b"if c != 31 {\n            dst",
+                "invariant",
+            ),
+        ):
+            source = example(name)
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
+
     def test_word_operators(self):
         for params, body, claims in (
             (b"x: usize", b"x >> 3", (b"result == x / 8",)),

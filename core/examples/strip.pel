@@ -1,0 +1,28 @@
+spec fn kept(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { if s[n - 1] != 32 { kept(s, n - 1) + 1 } else { kept(s, n - 1) } }
+}
+spec fn hash(s: &[u8], n: usize) -> usize {
+    if n == 0 { 7 } else { (hash(s, n - 1) * 31 + s[n - 1]) % 65521 }
+}
+spec fn sift(s: &[u8], n: usize) -> usize {
+    if n == 0 { 7 } else { if s[n - 1] != 32 { (sift(s, n - 1) * 31 + s[n - 1]) % 65521 } else { sift(s, n - 1) } }
+}
+
+fn strip(dst: &mut [u8], src: &[u8]) -> usize
+    requires src.len() <= dst.len()
+    ensures result == kept(src, src.len()), hash(dst, result) == sift(src, src.len())
+{
+    let mut i = 0;
+    let mut n = 0;
+    while i < src.len()
+        invariant i <= src.len(), n <= i, n == kept(src, i), hash(dst, n) == sift(src, i)
+    {
+        let c = src[i];
+        if c != 32 {
+            dst[n] = c;
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    return n;
+}

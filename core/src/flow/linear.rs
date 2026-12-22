@@ -325,6 +325,9 @@ impl Flow {
                         self.mentions(f.2, &mut wider);
                     }
                     if wider == scope {
+                        if self.refuted(facts, goal.invert()) {
+                            return true;
+                        }
                         break;
                     }
                     scope = wider;

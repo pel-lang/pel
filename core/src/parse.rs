@@ -61,7 +61,7 @@ pub enum Stmt {
     Assert(Condition),
     State(Claim),
     Invariant(Vec<(usize, Claim)>),
-    Apply(usize, Vec<Expr>),
+    Apply(usize, Vec<Expr>, Option<(String, Expr, Expr)>),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
     Continue,
@@ -744,13 +744,22 @@ impl<'a> Parser<'a> {
                 return Err("statement after unconditional exit".into());
             }
             let line = self.line();
+            let range = if self.eat("forall") {
+                let range = self.range()?;
+                self.expect(":")?;
+                Some(range)
+            } else {
+                None
+            };
             let lemma = self
                 .proved(self.token())
                 .filter(|_| self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "("));
             let stmt = if let Some(index) = lemma {
                 let name = self.ident()?;
                 let count = self.lemmas[index].params.len();
-                Stmt::Apply(index, self.arguments(&name, count, 0)?)
+                Stmt::Apply(index, self.arguments(&name, count, 0)?, range)
+            } else if range.is_some() {
+                return Err("expected a lemma after forall".into());
             } else if self.eat("for") {
                 let (var, lo, hi) = self.range()?;
                 let body = self.traversal(depth + 1, None)?;

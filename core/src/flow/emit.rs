@@ -1,4 +1,4 @@
-use super::{End, Fact, Flow, Logic, Node, Term};
+use super::{End, Fact, Flow, Item, Logic, Node, Term};
 use crate::arm::Insn;
 use crate::model::Cmp;
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,11 +80,17 @@ impl Flow {
             | Node::Arg(_)
             | Node::Param(_)
             | Node::Answer
+            | Node::Memory
+            | Node::After
             | Node::Spec(..)
             | Node::Decide(..) => Vec::new(),
-            Node::Load(region, index, _) => {
+            Node::Load(_, region, index, _) => {
                 let base = self.ids[&Node::Arg(region.0)];
                 vec![base, index]
+            }
+            Node::Store(_, region, index, value, _) => {
+                let base = self.ids[&Node::Arg(region.0)];
+                vec![base, index, value]
             }
             Node::Pow2(_) => Vec::new(),
             Node::Div(a, b) => match self.node(b) {
@@ -129,7 +135,30 @@ impl Flow {
         out.push(x);
     }
 
+    fn wanted(&self) -> BTreeSet<Term> {
+        let mut out = BTreeSet::new();
+        let mut stack = Vec::new();
+        for &k in &self.order {
+            stack.extend(self.roots(k));
+            stack.extend(self.blocks[k].items.iter().filter_map(|item| match item {
+                Item::Write(x) => Some(*x),
+                _ => None,
+            }));
+        }
+        while let Some(x) = stack.pop() {
+            if out.insert(x) {
+                stack.extend(self.operands(x));
+            }
+        }
+        out
+    }
+
     fn plans(&self) -> BTreeMap<usize, Plan> {
+        let wanted = self.wanted();
+        let writing = self
+            .blocks
+            .iter()
+            .any(|b| b.items.iter().any(|i| matches!(i, Item::Write(_))));
         let mut plans = BTreeMap::<usize, Plan>::new();
         for &k in &self.order {
             let mut have = BTreeSet::new();
@@ -144,6 +173,17 @@ impl Flow {
                 at = self.blocks[j].above;
             }
             let mut computed = Vec::new();
+            for item in self.blocks[k].items.iter().filter(|_| writing) {
+                match *item {
+                    Item::Write(x) => self.schedule(x, &have, &mut computed),
+                    Item::Typed(x, _)
+                        if wanted.contains(&x) && matches!(self.node(x), Node::Load(..)) =>
+                    {
+                        self.schedule(x, &have, &mut computed);
+                    }
+                    _ => {}
+                }
+            }
             for x in self.roots(k) {
                 let direct = matches!(self.blocks[k].end, End::Jump(..) | End::Return(..));
                 if direct && self.number(x).is_some() {
@@ -299,10 +339,14 @@ impl Flow {
         for &y in &operands {
             m.used(y);
         }
+        if let Node::Store(.., size) = self.node(x) {
+            m.code.push(Insn::Store(regs[2], regs[0], regs[1], size));
+            return Ok(());
+        }
         let d = m.free(&[])?;
         match self.node(x) {
             Node::Num(n) => load_constant(&mut m.code, d, n),
-            Node::Load(_, _, size) => m.code.push(Insn::Load(d, regs[0], regs[1], size)),
+            Node::Load(.., size) => m.code.push(Insn::Load(d, regs[0], regs[1], size)),
             Node::Add(_, b) => m.code.push(match self.small(b) {
                 Some(n) => Insn::Addi(d, regs[0], n),
                 None => Insn::Add(d, regs[0], regs[1]),
@@ -343,6 +387,9 @@ impl Flow {
             }
             Node::Pow2(_) => return Err("a power has no direct machine code".into()),
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),
+            Node::Store(..) | Node::Memory | Node::After => {
+                return Err("memory has no register".into())
+            }
             Node::Answer | Node::Spec(..) | Node::Decide(..) => {
                 return Err("a specification function has no machine code".into())
             }

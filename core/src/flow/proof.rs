@@ -154,7 +154,7 @@ impl Flow {
                     let mut used = BTreeSet::new();
                     let mut at = Some(k);
                     while let Some(j) = at {
-                        used.extend(self.blocks[j].params.iter().copied());
+                        used.extend(self.blocks[j].owned());
                         at = self.blocks[j].above;
                     }
                     (k, used.into_iter().collect())
@@ -168,8 +168,11 @@ impl Flow {
             for &x in segment.entry.keys() {
                 self.mentions(x, &mut used);
             }
-            for item in &block.items {
-                used.extend(self.claim_scope(&item.claim()));
+            for claim in block.items.iter().filter_map(Item::claim) {
+                used.extend(self.claim_scope(&claim));
+            }
+            for memory in block.memory.iter().chain(&block.left) {
+                self.mentions(*memory, &mut used);
             }
             match &block.end {
                 End::Open => {}
@@ -178,7 +181,7 @@ impl Flow {
                 End::Jump(_, args) => args.iter().for_each(|&x| self.mentions(x, &mut used)),
             }
             for &h in &block.loops {
-                used.extend(&self.blocks[h].params);
+                used.extend(self.blocks[h].owned());
                 if let Some((high, low)) = self.blocks[h].rank {
                     self.mentions(high, &mut used);
                     self.mentions(low, &mut used);
@@ -194,7 +197,7 @@ impl Flow {
                     used.extend(
                         out[to]
                             .iter()
-                            .filter(|p| *to == k || !self.blocks[*to].params.contains(p)),
+                            .filter(|&&p| *to == k || !self.blocks[*to].owned().any(|q| q == p)),
                     );
                 }
                 if used != out[&k] {
@@ -237,7 +240,7 @@ impl Flow {
             }
             if j != k {
                 for item in block.items.iter().filter(|i| i.fact().is_none()) {
-                    push(item.claim());
+                    item.claim().into_iter().for_each(&mut push);
                 }
             }
         }
@@ -437,12 +440,13 @@ qed
             }
             facts.push("(!j. 16 <= j ==> u j = r j)".into());
             let at = place(segment.offset);
+            let memory = self.memory(self.flow.blocks[k].memory, &plain);
             writeln!(
                 self.out,
                 r#"
 define at{k} p (r:num -> num) (h:num -> num){vars} s =
-  ?u z c nf vf. s = Mach u z c {at} h nf vf /\ {};
-theorem arrive{k}: !p r h{vars} u z c nf vf. {} ==> at{k} p r h{vars} (Mach u z c {at} h nf vf)
+  ?u z c nf vf. s = Mach u z c {at} {memory} nf vf /\ {};
+theorem arrive{k}: !p r h{vars} u z c nf vf. {} ==> at{k} p r h{vars} (Mach u z c {at} {memory} nf vf)
 proof
   intro; unfold [at{k}_def]; exists "u"; exists "z"; exists "c"; exists "nf"; exists "vf"
   conjs >> {{ assumption | simp }}
@@ -481,22 +485,38 @@ qed"#,
         out
     }
 
+    fn memory(&self, x: Option<Term>, names: Names) -> String {
+        x.map_or_else(|| "h".into(), |x| self.flow.show(x, names))
+    }
+
+    fn mask(&self) -> String {
+        self.law.signature.write_set().unwrap_or_default()
+    }
+
     fn known(&self, k: usize) -> Known {
-        self.flow.known(k, &self.scope[&k])
+        let mut known = self.flow.known(k, &self.scope[&k]);
+        known.mask = self.mask();
+        known.live = self.flow.blocks[k]
+            .memory
+            .into_iter()
+            .filter(|&m| self.flow.node(m) != Node::Memory)
+            .collect();
+        known
     }
 
     fn renaming<'b>(&'b self, h: usize, letter: char) -> impl Fn(Slot) -> String + 'b {
         move |slot| match slot {
-            Slot::Param(p) if self.flow.blocks[h].params.contains(&p) => format!("{letter}{p}"),
+            Slot::Param(p) if self.flow.blocks[h].owned().any(|q| q == p) => {
+                format!("{letter}{p}")
+            }
             slot => plain(slot),
         }
     }
 
     fn own(&self, h: usize, names: Names) -> String {
         self.flow.blocks[h]
-            .params
-            .iter()
-            .map(|&p| names(Slot::Param(p)) + " ")
+            .owned()
+            .map(|p| names(Slot::Param(p)) + " ")
             .collect()
     }
 
@@ -554,9 +574,6 @@ qed"#,
     }
 
     fn lemmas(&mut self) {
-        if self.flow.lemmas.iter().any(|l| l.induction.is_some()) {
-            self.out.push_str("theorem count_up: !P. P 0 ==> (!n. P n ==> P (n + 1)) ==> !n. P n\nproof\n  intro1; intro1; intro1; apply num_induct { assumption }\n  { intro; have next \"SUC n = n + 1\" { arith }; rewrite [next]; apply h2; assumption }\nqed\n");
-        }
         for index in 0..self.flow.lemmas.len() {
             let lemma = self.flow.lemmas[index].clone();
             for j in 0..lemma.ensures.len() {
@@ -639,23 +656,40 @@ qed"#,
         let same = self.flow.identity(&lemma.kinds);
         let mut known = Known::default();
         let mut out = String::new();
+        for claim in &lemma.requires {
+            let claim = self.flow.rebase_claim(claim, same, descent);
+            let text = self.flow.announce(&claim, &plain);
+            writeln!(out, "    have given \"{text}\" {TRY}").unwrap();
+            known.claims.push(claim);
+        }
         if step {
+            let past = self.statement(lemma, j);
+            writeln!(out, "    have past \"{past}\" {{ assumption }}").unwrap();
             let mut claim = lemma.ensures[j].clone();
-            let mut guards = lemma.requires.iter().map(|c| c.goal).collect::<Vec<_>>();
+            let mut guards = Vec::new();
+            for need in &lemma.requires {
+                if need.is_plain() {
+                    guards.push(need.goal);
+                    continue;
+                }
+                let text = self.flow.announce(need, &plain);
+                let script = self
+                    .search(&known, &[], need)
+                    .unwrap_or_else(|| format!("  {TRY}\n"));
+                writeln!(
+                    out,
+                    "    have prior \"{text}\"\n    {{ intro\n{script}    }}"
+                )
+                .unwrap();
+            }
             guards.append(&mut claim.guards);
             claim.guards = guards;
             let text = self.flow.announce(&claim, &plain);
             writeln!(
                 out,
-                "    have before \"{text}\" {{ assumption | {{ intro; {TRY} }} }}"
+                "    have before \"{text}\" {{ assumption | {{ intro; apply past >> {TRY} }} | {{ apply past >> {TRY} }} }}"
             )
             .unwrap();
-            known.claims.push(claim);
-        }
-        for claim in &lemma.requires {
-            let claim = self.flow.rebase_claim(claim, same, descent);
-            let text = self.flow.announce(&claim, &plain);
-            writeln!(out, "    have given \"{text}\" {TRY}").unwrap();
             known.claims.push(claim);
         }
         for &(callee, list) in &lemma.calls {
@@ -770,7 +804,19 @@ qed"#,
             })
             .collect::<Vec<_>>();
         let given = vars.iter().map(|v| format!(" \"{v}\"")).collect::<String>();
-        let vars = vars.iter().map(|v| format!(" {v}")).collect::<String>();
+        let heaps = self
+            .flow
+            .blocks
+            .iter()
+            .filter_map(|b| b.fresh.map(|p| plain(Slot::Param(p))))
+            .collect::<BTreeSet<_>>();
+        let vars = vars
+            .iter()
+            .map(|v| match heaps.contains(v) {
+                true => format!(" ({v}:num -> num)"),
+                false => format!(" {v}"),
+            })
+            .collect::<String>();
         let mut script = format!("  {TRY}\n");
         if self.flow.rich || self.flow.bitwise() {
             if let Some(claim) = claim {
@@ -806,7 +852,7 @@ proof
         let known = self.known(h).texts(self.flow, &plain).len();
         let recall = self.again(h, 'w', "t", Some("m"));
         let outer = self.flow.blocks[h].loops.len() - 1;
-        let params = self.flow.blocks[h].params.clone();
+        let params = self.flow.blocks[h].owned().collect::<Vec<_>>();
         let quoted = |names: Names| {
             params
                 .iter()
@@ -858,7 +904,13 @@ qed"#,
         let body = std::mem::take(&mut self.out);
         let mut start = Vec::new();
         for item in self.flow.blocks[k].items.clone() {
-            let claim = item.claim();
+            let Some(claim) = item.claim() else {
+                if let Item::Write(x) = item {
+                    start.extend(self.wrote(x)?);
+                    facts.live.push(x);
+                }
+                continue;
+            };
             let text = self.flow.announce(&claim, &plain);
             match item {
                 Item::Need(line, why, _) => {
@@ -867,7 +919,11 @@ qed"#,
                     start.push(format!("have need{n} \"{text}\" {{ {proof} }}"));
                 }
                 Item::Learned(_, index, list, j) => {
-                    let proof = self.applied(index, list, j);
+                    let own = self.flow.lemmas[index].ensures[j].bound.is_none();
+                    let mut proof = self.applied(index, list, j);
+                    if own && claim.bound.is_some() {
+                        proof = format!("intro; {proof}");
+                    }
                     start.push(format!("have learned \"{text}\" {{ {proof} }}"));
                 }
                 Item::Typed(x, fact) if !matches!(self.flow.node(x), Node::Load(..)) => {
@@ -885,24 +941,28 @@ qed"#,
                     start.push(format!("have typed \"{text}\" {{ {proof} }}"));
                 }
                 Item::Typed(x, _) => {
-                    let Node::Load(region, index, size) = self.flow.node(x) else {
+                    let Node::Load(memory, region, index, size) = self.flow.node(x) else {
                         return Err("missing typed read".into());
                     };
                     let (base, len) = (region.0, region.length());
                     let index = self.flow.show(index, &plain);
-                    let value = self.flow.show(x, &plain);
                     let limit = size.limit();
+                    let memory = self.flow.show(memory, &plain);
+                    let mask = self.mask();
+                    if memory != "h" {
+                        start.push(format!("have span \"ordinary (r {base}) (r {len}) {memory}\" {{ apply live_span \"{mask}\" \"r {base}\" \"r {len}\" \"h\" >> assumption }}"));
+                    }
                     if size == Size::Byte {
-                        start.push(format!("have typed \"h (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {TRY} }}"));
+                        start.push(format!("have typed \"{memory} (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {TRY} }}"));
                     } else {
-                        start.push(format!("have typed \"load {} h (r {base} + {index}) < {limit}\" {{ apply read_bound \"r {base}\" \"r {len}\" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}", size.bytes()));
+                        start.push(format!("have typed \"load {} {memory} (r {base} + {index}) < {limit}\" {{ apply read_bound \"r {base}\" \"r {len}\" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}", size.bytes()));
                     }
                     if index == "0" {
                         start.push("unfold_at typed [add_zero]".into());
                     }
                     start.push(format!("have typed \"{text}\" {{ arith }}"));
-                    let _ = value;
                 }
+                Item::Write(_) => {}
             }
             facts.claims.push(claim);
         }
@@ -915,10 +975,11 @@ qed"#,
         if !segment.code.is_empty() {
             self.line(format!("have mine \"part{k} f p\" {{ apply pick{k}; assumption }}\n  unfold_at mine [part{k}_def]"));
         }
+        let memory = self.memory(self.flow.blocks[k].memory, &plain);
         self.line(format!(
-            "have here \"at{k} p r h{vars} s\" {{ assumption }}\n  unfold_at here [at{k}_def]\n  have shape \"s = Mach u z c {at} h nf vf\" {{ assumption }}\n  have saved \"!j. 16 <= j ==> u j = r j\" {{ assumption }}"
+            "have here \"at{k} p r h{vars} s\" {{ assumption }}\n  unfold_at here [at{k}_def]\n  have shape \"s = Mach u z c {at} {memory} nf vf\" {{ assumption }}\n  have saved \"!j. 16 <= j ==> u j = r j\" {{ assumption }}"
         ));
-        let mut machine = Simulation::new(self.flow, segment);
+        let mut machine = Simulation::new(self.flow, segment, memory);
         for (r, text) in machine.regs.iter().enumerate() {
             if machine.entry[r] {
                 let text = format!("have g{r} \"u {r} = {text}\" {{ assumption }}");
@@ -1087,7 +1148,7 @@ qed"#,
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, field{i}");
                 (d, value)
             }
-            Insn::Load(d, n, r, size) => return self.load(m, i, at, op, d, n, r, size),
+            Insn::Load(..) | Insn::Store(..) => return self.access(m, i, at, op),
             _ => return Err("unsupported instruction in a control graph".into()),
         };
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
@@ -1115,18 +1176,33 @@ qed"#,
         writeln!(self.lemmas, "\ntheorem field_{r}_{last}: !x. x < WORD ==> !y. MOD (abfm 1 2 {r} {last} y (MOD x WORD)) WORD = {value}\nproof\n  intro\n  have small \"MOD x WORD = x\" {{ apply within_word; assumption }}\n  rewrite [small]; simp [abfm_def, abfk_def, abfsrc_def, abfpos_def, afield_def, abits_def, pow2_num, pow2_def]\n  unfold_at h1 [WORD_def]; unfold [WORD_def]\n  {close}\nqed").unwrap();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn load(
-        &mut self,
-        m: &mut Simulation,
-        i: usize,
-        at: usize,
-        op: Insn,
-        d: u8,
-        n: u8,
-        r: u8,
-        size: Size,
-    ) -> Result<(), String> {
+    fn wrote(&self, x: Term) -> Result<Vec<String>, String> {
+        let Node::Store(before, region, _, _, size) = self.flow.node(x) else {
+            return Err("missing memory update".into());
+        };
+        let mut out = Vec::new();
+        let member = self.law.signature.allows(region)?;
+        let (mask, after) = (self.mask(), self.flow.show(x, &plain));
+        if self.flow.node(before) == Node::Memory {
+            out.push(format!(
+                "have living \"live {mask} h h\" {{ apply live_entry }}"
+            ));
+        }
+        out.push(if size == Size::Byte {
+            format!("have living \"live {mask} h {after}\" {{ apply live_put {{ assumption }} {{ {member} }} {{ arith }} }}")
+        } else {
+            format!("have living \"live {mask} h {after}\" {{ apply live_packed {{ assumption }} {{ intro; {member} }} }}")
+        });
+        Ok(out)
+    }
+
+    fn access(&mut self, m: &mut Simulation, i: usize, at: usize, op: Insn) -> Result<(), String> {
+        let (d, n, r, size, read) = match op {
+            Insn::Load(d, n, r, size) => (d, n, r, size, true),
+            Insn::Store(d, n, r, size) => (d, n, r, size, false),
+            _ => return Err("expected a memory access".into()),
+        };
+        let permit = if read { "R" } else { "W" };
         let from = m.read(n);
         let buffer = self
             .law
@@ -1137,29 +1213,82 @@ qed"#,
             .ok_or("expected a slice base for a memory access")?;
         let (base, len) = (buffer.region.0, buffer.region.length());
         let k = m.read(r);
-        let value;
+        let spot = address(base, &k);
+        let width = size.bytes();
+        let memory = m.memory.clone();
+        let mask = self.mask();
+        let fixed = !self.law.signature.writes(buffer.region);
+        let outside = self.law.signature.excludes(buffer.region);
+        let mut extra = String::new();
+        let mut current = memory.clone();
+        self.line(if size == Size::Byte {
+            format!("have fits{i} \"{k} < r {len}\" {TRY}")
+        } else {
+            format!("have fits{i} \"{k} + {width} <= r {len}\" {TRY}")
+        });
+        self.line(format!("have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"r {len}\" \"h\" >> {{ assumption | arith }} }}"));
+        if read && memory != "h" {
+            if fixed {
+                current = "h".into();
+                self.line(if size == Size::Byte {
+                    format!("have same{i} \"{memory} {spot} = h {spot}\" {{ apply live_read \"{mask}\" >> {{ assumption | {{ {outside} }} }} }}")
+                } else {
+                    format!("have same{i} \"load {width} {memory} {spot} = load {width} h {spot}\" {{ apply live_packed_read \"{width}\" \"{mask}\" {{ assumption }} {{ intro; have outside \"~({mask} x)\" {{ {outside} }}; absurd }} }}")
+                });
+                extra = format!(", same{i}");
+            } else {
+                self.line(format!("have ordinary{i} \"ordinary (r {base}) (r {len}) {memory}\" {{ apply live_span \"{mask}\" \"r {base}\" \"r {len}\" \"h\" >> assumption }}"));
+            }
+        }
         if size == Size::Byte {
-            self.line(format!("have fits{i} \"{k} < r {len}\" {TRY}\n  have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"r {len}\" \"h\" >> {{ assumption | arith }} }}\n  have allow{i} \"R (r {base} + {k})\" {{ apply may_access \"R\" \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
+            self.line(format!("have allow{i} \"{permit} (r {base} + {k})\" {{ apply may_access \"{permit}\" \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
             if k == "0" {
-                self.line(format!("unfold_at allow{i} [add_zero]; have allow{i} \"R (r {base})\" {{ assumption }}"));
+                self.line(format!("unfold_at allow{i} [add_zero]; have allow{i} \"{permit} (r {base})\" {{ assumption }}"));
             }
             let zero = if k == "0" { ", add_zero" } else { "" };
-            self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
-            self.advance(at, at + 4, &format!(", addr{i}, allow{i}{zero}"), m);
-            value = format!("(h {})", address(base, &k));
-        } else {
-            let width = size.bytes();
-            let limit = size.limit();
-            self.line(format!("have fits{i} \"{k} + {width} <= r {len}\" {TRY}\n  have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"r {len}\" \"h\" >> {{ assumption | arith }} }}\n  have allow{i} \"permits R (r {base} + {k}) {width}\" {{ apply access_window \"R\" \"r {base}\" \"r {len}\" >> assumption }}\n  have end{i} \"r {base} + r {len} < WORD\" {{ apply span_end \"r {base}\" \"r {len}\" \"h\"; assumption }}\n  have room{i} \"r {base} + {k} + {width} <= WORD\" {{ arith }}\n  have idx{i} \"{k} < WORD\" {{ arith [arith_zero_le] }}\n  have bound{i} \"load {width} h (r {base} + {k}) < {limit}\" {{ apply read_bound \"r {base}\" \"r {len}\" >> {{ assumption | {{ rewrite [read_limits]; simp }} }} }}\n  have loaded{i} \"load {width} h (r {base} + {k}) < WORD\" {{ unfold [WORD_def]; arith }}"));
-            if k == "0" {
-                self.line(format!("unfold_at allow{i} [add_zero]; unfold_at room{i} [add_zero]; unfold_at loaded{i} [add_zero]; unfold_at bound{i} [add_zero]"));
+            let value = m.read(d);
+            if !read {
+                self.line(format!(
+                    "have byte{i} \"MOD {value} 256 = {value}\" {{ apply byte_value; arith }}"
+                ));
+                extra = format!(", store_form, byte{i}");
             }
-            let place_at = address(base, &k);
-            value = format!("(load {width} h {place_at})");
-            let rules = m.rules();
-            self.line(format!("have readable{i} \"!j. j < {width} ==> R ({place_at} + j)\" {{ have ok \"permits R {place_at} {width}\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}\n  have extent{i} \"{place_at} + {width} <= WORD\" {{ assumption }}\n  have index{i} \"MOD {k} WORD = {k}\" {{ apply within_word; assumption }}\n  have value{i} \"MOD {value} WORD = {value}\" {{ apply within_word; assumption }}\n  apply enter \"{}\" {{ assumption }}\n  have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, select_yes, select_no, add_zero, reflexive, wide_access, amem_def, aok_def, aget_def, aldv_def, aput_def, alim_def, UPDATE_def, pc{at}{rules}, addr{i}, readable{i}, extent{i}, index{i}, value{i}, pow2_1, pow2_2, pow2_three]; simp", op.term(), place(at), place(at + 4)));
+            self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+            if read {
+                self.advance(at, at + 4, &format!(", addr{i}, allow{i}{zero}{extra}"), m);
+                m.write(d, format!("({current} {spot})"));
+            } else {
+                let rules = m.rules();
+                self.line(format!("have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  rewrite [store_form, select_yes, select_no, reflexive, UPDATE_def, pc{at}, addr{i}, allow{i}{zero}, byte{i}{rules}]", place(at), place(at + 4)));
+                m.memory = format!("(put {memory} {spot} {value})");
+            }
+            return Ok(());
         }
-        m.write(d, value);
+        let limit = size.limit();
+        self.line(format!("have allow{i} \"permits {permit} (r {base} + {k}) {width}\" {{ apply access_window \"{permit}\" \"r {base}\" \"r {len}\" >> assumption }}\n  have end{i} \"r {base} + r {len} < WORD\" {{ apply span_end \"r {base}\" \"r {len}\" \"h\"; assumption }}\n  have room{i} \"r {base} + {k} + {width} <= WORD\" {{ arith }}\n  have idx{i} \"{k} < WORD\" {{ arith [arith_zero_le] }}"));
+        if k == "0" {
+            self.line(format!(
+                "unfold_at allow{i} [add_zero]; unfold_at room{i} [add_zero]"
+            ));
+        }
+        let value = if read {
+            self.line(format!("have bound{i} \"load {width} {current} (r {base} + {k}) < {limit}\" {{ apply read_bound \"r {base}\" \"r {len}\" >> {{ assumption | {{ rewrite [read_limits]; simp }} }} }}\n  have loaded{i} \"load {width} {current} (r {base} + {k}) < WORD\" {{ unfold [WORD_def]; arith }}"));
+            if k == "0" {
+                self.line(format!(
+                    "unfold_at loaded{i} [add_zero]; unfold_at bound{i} [add_zero]"
+                ));
+            }
+            format!("(load {width} {current} {spot})")
+        } else {
+            m.read(d)
+        };
+        let rules = m.rules();
+        self.line(format!("have readable{i} \"!j. j < {width} ==> {permit} ({spot} + j)\" {{ have ok \"permits {permit} {spot} {width}\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}\n  have extent{i} \"{spot} + {width} <= WORD\" {{ assumption }}\n  have index{i} \"MOD {k} WORD = {k}\" {{ apply within_word; assumption }}\n  have value{i} \"MOD {value} WORD = {value}\" {{ apply within_word; {{ assumption | arith | {{ unfold [WORD_def]; arith }} }} }}\n  apply enter \"{}\" {{ assumption }}\n  have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, select_yes, select_no, add_zero, reflexive, wide_access, amem_def, aok_def, aget_def, aldv_def, aput_def, alim_def, UPDATE_def, pc{at}{rules}, addr{i}, readable{i}, extent{i}, index{i}{extra}, value{i}, pow2_1, pow2_2, pow2_three]; simp", op.term(), place(at), place(at + 4)));
+        if read {
+            m.write(d, value);
+        } else {
+            m.memory = format!("(store {width} {memory} {spot} {value})");
+        }
         Ok(())
     }
 
@@ -1237,19 +1366,48 @@ qed"#,
 
     fn arrive(&mut self, k: usize, m: &Simulation, to: usize) -> Result<(), String> {
         let block = &self.flow.blocks[k];
-        let args = match &block.end {
-            End::Jump(_, args) => args.clone(),
-            _ => Vec::new(),
-        };
-        let map = self.flow.blocks[to]
-            .params
-            .iter()
-            .copied()
-            .zip(args)
-            .collect::<BTreeMap<_, _>>();
+        let map = self
+            .flow
+            .edges(to)
+            .into_iter()
+            .find(|e| e.0 == k)
+            .map(|e| e.1)
+            .unwrap_or_default();
         let looping = self.flow.blocks[to].rank.is_some() && block.loops.contains(&to);
         let known = self.known(to);
         let scope = self.scope[&to].clone();
+        let flow = &*self.flow;
+        let value = |p: usize| match map.get(&p) {
+            Some(&x) => flow.show(x, &plain),
+            None => plain(Slot::Param(p)),
+        };
+        let named = |slot: Slot| match slot {
+            Slot::Param(p) => value(p),
+            slot => plain(slot),
+        };
+        let raw = known
+            .claims
+            .iter()
+            .map(|c| (!c.is_plain()).then(|| flow.announce(c, &named)))
+            .collect::<Vec<_>>();
+        let mut raised = String::new();
+        for (claim, raw) in known.claims.iter().zip(raw) {
+            let Some(raw) = raw else {
+                continue;
+            };
+            let real = self.flow.replace_claim(claim, &map);
+            let text = self.flow.announce(&real, &plain);
+            if text == raw {
+                continue;
+            }
+            let given = real
+                .bound
+                .map(|(p, ..)| format!(" \"{}\"", plain(Slot::Param(p))))
+                .unwrap_or_default();
+            let goal = self.flow.state(real.goal, &plain);
+            writeln!(raised, "  have folded \"{text}\" {{ assumption }}\n  have raised \"{raw}\" {{ intro; have part \"{goal}\" {{ {{ apply folded{given} >> {TRY} }} | simp }}; {TRY} }}").unwrap();
+        }
+        self.out.push_str(&raised);
         let flow = &*self.flow;
         let value = |p: usize| match map.get(&p) {
             Some(&x) => flow.show(x, &plain),
@@ -1261,9 +1419,8 @@ qed"#,
         let mut premises = String::new();
         if looping {
             let given = flow.blocks[to]
-                .params
-                .iter()
-                .map(|&p| format!("\"{}\" ", value(p)))
+                .owned()
+                .map(|p| format!("\"{}\" ", value(p)))
                 .collect::<String>();
             writeln!(
                 text,
@@ -1296,6 +1453,7 @@ qed"#,
                 }
             }
         }
+        premises.push_str(&" { assumption | apply live_entry }".repeat(known.live.len()));
         let rules = m.rules();
         let g = m.names();
         let count = self.code.segments[&to].entry.len();
@@ -1321,7 +1479,10 @@ qed"#,
             return Err("unexpected return".into());
         };
         let value = self.flow.show(x, &plain);
-        let bindings = HashMap::from([("answer", value.clone()), ("after", "h".to_string())]);
+        let left = self.flow.blocks[k].left;
+        let memory = self.memory(left, &plain);
+        let left = left.ok_or("missing final memory")?;
+        let bindings = HashMap::from([("answer", value.clone()), ("after", memory.clone())]);
         let clauses = self.law.clauses();
         let mut proofs = String::new();
         let special = self.flow.ensures.clone();
@@ -1336,12 +1497,17 @@ qed"#,
                     .get(i)
                     .and_then(|o| self.flow.adopt(self.law, o)),
             };
-            let claim = claim.map(|c| self.flow.finished(&c, x));
+            let claim = claim.map(|c| self.flow.finished(&c, x, left));
             let (_, proof) = self.check(line, "Postcondition".into(), facts, &goal, claim.as_ref());
             write!(proofs, "{{ {proof} }} | ").unwrap();
         }
+        let frame = match (self.law.signature.has_writes(), memory.as_str()) {
+            (false, _) => "",
+            (true, "h") => "{ apply frame_empty } | ",
+            _ => "{ apply live_frame; assumption } | ",
+        };
         let rules = m.rules();
-        self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"h\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {{ intro; {{ ifs >> {{ arith | {{ apply saved; assumption }} }} | {{ apply saved; assumption }} }} }} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | simp }} }}"));
+        self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {{ intro; {{ ifs >> {{ arith | {{ apply saved; assumption }} }} | {{ apply saved; assumption }} }} }} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
         Ok(())
     }
 
@@ -1380,11 +1546,12 @@ qed"#,
 struct Simulation {
     regs: Vec<String>,
     entry: Vec<bool>,
+    memory: String,
     flags: Option<(String, String)>,
 }
 
 impl Simulation {
-    fn new(flow: &Flow, segment: &Segment) -> Self {
+    fn new(flow: &Flow, segment: &Segment, memory: String) -> Self {
         let mut regs = (0..16).map(|r| format!("(u {r})")).collect::<Vec<_>>();
         let mut entry = vec![false; 16];
         for (&x, &r) in &segment.entry {
@@ -1394,6 +1561,7 @@ impl Simulation {
         Self {
             regs,
             entry,
+            memory,
             flags: None,
         }
     }
