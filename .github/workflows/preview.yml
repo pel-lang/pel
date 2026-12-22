@@ -45,16 +45,26 @@ jobs:
   compiler:
     needs: tree
     if: needs.tree.outputs.verified != 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Test the compiler and prover
+      - name: Test the core, prover and shared libraries
         run: |
           . ./hol/rustpaths.sh
-          cargo test --workspace --release --locked
+          test "$(uname -m)" = aarch64
+          cargo test --workspace --exclude pel --release --locked
+  programs:
+    needs: tree
+    if: needs.tree.outputs.verified != 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
@@ -62,44 +72,17 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Check short writes and independent stream proofs
-        run: |
-          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/init" hol/linux/init.go hol/linux/endpoints.go
-          sh hol/tools.sh
-          python3 -IB hol/systems.py --phase endpoints --cache build/ga-cache --jobs 2 --clause-times
       - name: Verify reference programs and receiver-selected policies
         run: |
           sh core/build.sh
           python3 -IB core/tests/verification.py
       - name: Verify independent submissions and proof reuse
         run: python3 -IB core/tests/submission.py
-  programs:
-    needs: tree
-    if: needs.tree.outputs.verified != 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.13'
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - name: Build the release tools
-        run: sh hol/tools.sh
-      - name: Check buffered transfers and intermediate observations
-        run: python3 -IB hol/recordrelay.py --host-only --bin target/release --work "$RUNNER_TEMP/relay" --cache build/ga-cache --jobs 2
-      - name: Check byte storage, borrowing and the linked command
-        run: python3 -IB hol/bytecheck.py --host-only --bin target/release --work "$RUNNER_TEMP/byte" --cache build/ga-cache --jobs 2
   preview:
     needs: tree
     if: needs.tree.outputs.verified != 'true'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -111,6 +94,11 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      - name: Test the compiler against the Apple assembler
+        run: |
+          test "$(uname -m)" = arm64
+          . ./hol/rustpaths.sh
+          cargo test --release --locked -p pel
       - name: Test the command receiver and contract reader
         run: |
           go test hol/check.go hol/check_test.go
@@ -122,6 +110,19 @@ jobs:
         run: sh hol/tools.sh
       - name: Replay Linux command proofs against the final images
         run: python3 -IB hol/systems.py --phase utilities --cache build/ga-cache --jobs 2 --clause-times
+      - name: Check short writes and independent stream proofs
+        run: |
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/init" hol/linux/init.go hol/linux/endpoints.go
+          python3 -IB hol/systems.py --phase endpoints --cache build/ga-cache --jobs 2 --clause-times
+      - name: Check buffered transfers and intermediate observations
+        run: python3 -IB hol/recordrelay.py --host-only --bin target/release --work "$RUNNER_TEMP/relay" --cache build/ga-cache --jobs 2
+      - name: Check byte storage, borrowing and the linked command
+        run: python3 -IB hol/bytecheck.py --host-only --bin target/release --work "$RUNNER_TEMP/byte" --cache build/ga-cache --jobs 2
+      - name: Verify linked Mach-O symbols and independent submissions
+        run: |
+          sh core/build.sh
+          python3 -IB core/tests/verification.py Verification.test_linked_readers Verification.test_linked_log Verification.test_linked_scanners Verification.test_proof_fields
+          python3 -IB core/tests/submission.py Submission.test_linked_code
       - name: Verify installed libraries and executables
         run: python3 -IB hol/ga.py preview
       - name: Package both ARM64 targets and test installation on macOS
