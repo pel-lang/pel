@@ -1,8 +1,13 @@
 # Executable references
 
-A function describes the behavior a caller expects. A compiler or a human
-can supply the instructions. Pel checks that the AArch64 bytes implement
-the function and satisfy its contract.
+A recipient chooses a contract. An author supplies AArch64 instructions
+and a proof. The [submission guide](check/README.md) shows how to check
+compiled and handwritten implementations of the same contract, write
+proofs directly and replace a callee without recompiling its caller.
+
+The compiler below is one way to produce these proofs. It can also
+verify that a particular source program is defined and that the
+instructions implement its exact behavior.
 
 This is an experimental compiler in the source tree. Build it from the
 repository root with the [development tools](../docs/install.md#build-from-source).
@@ -15,8 +20,8 @@ python3 -IB core/verify.py core/examples/find_from.pel --receive "$work/search" 
 ```
 
 The first command after setup compiles a [search](examples/find_from.pel),
-constructs proofs and replays them with the Go checker. The second starts a
-fresh recipient and also runs the Python checker. Choose a new output
+constructs proofs and replays them with the Go checker. The second checks the source
+in a fresh session and also runs the Python checker. Choose a new output
 directory for each export. To check a different implementation, pass
 `--image FILE` at either step. The file contains raw little-endian instructions.
 
@@ -251,7 +256,7 @@ safety obligations. Review the generated `reference.thy` and `demands.thy`
 when evaluating that translation. The proof checks a witness for the input
 conditions, the generated obligations, and the public laws on the same
 final state as the exact computation. The machine proof starts from the
-bytes. The [bridge](proof/bridge.thy) relates execution inside the image to
+bytes. The [execution lemmas](proof/execution.thy) relate execution inside the image to
 instruction fetch from memory, including return, preserved registers and
 the memory frame. Loop proofs establish progress and record the sequence of
 reachable states. They use the same transition rules for fixed and variable

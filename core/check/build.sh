@@ -1,0 +1,11 @@
+set -eu
+cd "$(dirname "$0")/../.."
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+mkdir -p target/release
+cp hol/check.go hol/artifact.go core/check/input.go core/check/submission.go "$dir/"
+go build -trimpath -o target/release/pel-accept "$dir/check.go" "$dir/artifact.go" "$dir/input.go" "$dir/submission.go"
+if [ "${1-}" = --tools ]; then
+    cp core/check/receive.go "$dir/"
+    go build -trimpath -o target/release/pel-receive "$dir/check.go" "$dir/artifact.go" "$dir/input.go" "$dir/receive.go"
+fi

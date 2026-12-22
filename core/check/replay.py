@@ -20,7 +20,7 @@ def inspect(k, i, theorems, data):
 
     if i < 7:
         for name in {
-            4: ("conforms", "certified", "invocation"),
+            2: ("conforms", "certified", "invocation"),
             5: ("admitted", "expected", "request"),
             6: (
                 "possible",

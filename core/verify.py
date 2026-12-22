@@ -22,7 +22,7 @@ ROOT = HERE.parent
 ROLES = ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client")
 LAYER = ("Policy", "Caller", "Assembly")
 MODEL = ("base", "arm", "machine", "decoding", "bridge")
-BASE = ("bool", "num", "tree", "arith", "pel", "borrow", "seq", "specs")
+BASE = ("bool", "num", "tree", "arith", "pel", "borrow")
 
 
 class Rejected(Exception):
@@ -212,14 +212,16 @@ class Prover:
         return p, False
 
 
-def basis(prover, theories):
+def basis(prover, theories, model=MODEL):
     proofs = []
-    for name in MODEL:
+    for name in model:
         folder = HERE / "proof" if name == "bridge" else theories
         parts = BASE if name == "base" else (name,)
         if name == "bridge":
-            parts = (*parts, "modules", "blocks")
+            parts = ("execution", *parts, "modules", "blocks")
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
+        if name == "machine":
+            inputs.append((HERE / "proof/target.thy").read_bytes())
         node, _ = prover.build(name, proofs, inputs)
         proofs.append(node)
     return proofs
@@ -281,6 +283,15 @@ class Compiler:
         self.entries = OrderedDict()
         self.lock = threading.Lock()
         self.calls = self.hits = 0
+        self.prefix = (HERE / "proof/prefix.thy").read_bytes()
+        self.partition_rules = (HERE / "proof/partition.thy").read_bytes()
+
+    def partition(self, rule, source=None):
+        files = ("policy.thy",) if source is None else ("policy.thy", "client.thy")
+        args = () if source is None else (source,)
+        policy, *proof = self.render(files, "prefix", rule, OUTPUT, *args)
+        selected = self.prefix + b"\n" + policy
+        return selected, self.partition_rules + b"\n" + proof[0] if proof else None
 
     def render(self, outputs, *args):
         key = (outputs, args)
@@ -342,7 +353,6 @@ class Session(contextlib.ExitStack):
             self.transforms = Prover(left, self.store)
             self.assemblies = Prover(left, self.store)
             self.linker = (HERE / "proof/deliver.thy").read_bytes()
-            self.prefix = (HERE / "proof/prefix.thy").read_bytes()
             self.compiler = Compiler(self.bin / "pel-core", self.store)
             self.lock = threading.Lock()
         except BaseException:
@@ -390,12 +400,6 @@ class Session(contextlib.ExitStack):
             "exact_image",
         )
         return node, hit, measure(start)
-
-    def partition(self, rule, source=None):
-        files = ("policy.thy",) if source is None else ("policy.thy", "client.thy")
-        args = () if source is None else (source,)
-        policy, *proof = self.compiler.render(files, "prefix", rule, OUTPUT, *args)
-        return self.prefix + b"\n" + policy, proof[0] if proof else None
 
     def declaration(self, signature, prove):
         if prove:
@@ -551,7 +555,7 @@ class Session(contextlib.ExitStack):
             if interface is not None:
                 policy, _ = self.declaration(interface, False)
             if prefix is not None:
-                policy, _ = self.partition(prefix)
+                policy, _ = self.compiler.partition(prefix)
             if policy is not None:
                 chosen, _ = self.policies.build("policy", self.base, [policy])
                 proofs.extend([chosen, supplied("client")])
@@ -647,7 +651,7 @@ class Session(contextlib.ExitStack):
                 client = self.declaration(interface, True)
             if prefix is not None:
                 (folder / "relation.pel").write_bytes(prefix)
-                client = self.partition(prefix, source)
+                client = self.compiler.partition(prefix, source)
             backend = self.pool.submit(self.generate, source, image, folder)
             try:
                 reference, ref_hit = self.select(text)

@@ -12,7 +12,6 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
-	"regexp"
 )
 
 type object struct {
@@ -91,14 +90,6 @@ type session struct {
 }
 
 func init() { deliveryCommand = receive }
-
-func must(err error) {
-	if err != nil {
-		panic(Bad{err.Error()})
-	}
-}
-
-var symbolName = regexp.MustCompile("^[a-zA-Z_][a-zA-Z_0-9]{0,254}$")
 
 func loopAlignment(image []byte) uint32 {
 	power := 4
@@ -201,7 +192,7 @@ func (s *session) remember(i int, n *checked) {
 
 func approved(d *delta, st *state, role int) []byte {
 	switch role {
-	case 4:
+	case 2:
 		for _, name := range []string{"conforms", "certified", "invocation"} {
 			_, defined := d.defs[name]
 			need(defined, "missing target relation "+name)

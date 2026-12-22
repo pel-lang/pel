@@ -44,6 +44,8 @@ jobs:
         run: |
           sh core/build.sh
           python3 -IB core/tests/verification.py
+      - name: Verify independent submissions and proof reuse
+        run: python3 -IB core/tests/submission.py
   programs:
     runs-on: macos-15
     timeout-minutes: 30
