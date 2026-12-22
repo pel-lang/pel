@@ -1,4 +1,4 @@
-use super::{Claim, Fact, Flow, Names, Node, Slot, Term};
+use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
 use crate::contract::comparison;
 use crate::model::{Cmp, Region, Size, Width};
 use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec};
@@ -124,7 +124,8 @@ fn calls(e: &Expr, name: usize) -> bool {
         | Expr::Slice(_, a, b)
         | Expr::Plus(a, b)
         | Expr::Times(a, b)
-        | Expr::Minus(a, b) => calls(a, name) || calls(b, name),
+        | Expr::Minus(a, b)
+        | Expr::Binary(_, a, b) => calls(a, name) || calls(b, name),
     }
 }
 
@@ -303,7 +304,8 @@ impl Flow {
                 | Expr::Slice(_, a, b)
                 | Expr::Plus(a, b)
                 | Expr::Times(a, b)
-                | Expr::Minus(a, b) => stack.extend([a.as_ref(), b.as_ref()]),
+                | Expr::Minus(a, b)
+                | Expr::Binary(_, a, b) => stack.extend([a.as_ref(), b.as_ref()]),
                 Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_) => {}
             }
         }
@@ -361,6 +363,10 @@ impl Flow {
             Expr::Plus(a, b) => Node::Add(self.natural(env, a)?, self.natural(env, b)?),
             Expr::Times(a, b) => Node::Mul(self.natural(env, a)?, self.natural(env, b)?),
             Expr::Minus(a, b) => Node::Sub(self.natural(env, a)?, self.natural(env, b)?),
+            Expr::Binary(op, a, b) => {
+                let (a, b) = (self.natural(env, a)?, self.natural(env, b)?);
+                self.operate(*op, a, b)?
+            }
             Expr::Spec(k, args) => {
                 let kinds = self.specs[*k].kinds.clone();
                 let mut list = Vec::new();
@@ -516,6 +522,26 @@ impl Flow {
                         Some(len)
                     })
                     .unwrap_or(x)
+            }
+            Node::Div(a, b) => {
+                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
+                self.term(Node::Div(a, b))
+            }
+            Node::Mod(a, b) => {
+                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
+                self.term(Node::Mod(a, b))
+            }
+            Node::Bits(op, a, b) => {
+                let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
+                self.term(Node::Bits(op, a, b))
+            }
+            Node::Wrap(a) => {
+                let a = self.rebase(a, list, descent);
+                self.term(Node::Wrap(a))
+            }
+            Node::Pow2(a) => {
+                let a = self.rebase(a, list, descent);
+                self.term(Node::Pow2(a))
             }
             Node::Decide(a, op, b) => {
                 let (a, b) = (self.rebase(a, list, descent), self.rebase(b, list, descent));
@@ -748,6 +774,18 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
             }
             Node::Mul(a, b) => format!("({} * {})", self.show(a, names), self.show(b, names)),
             Node::Spec(k, list) => self.applied(k, &self.words(list, names)),
+            Node::Div(a, b) => format!("(DIV {} {})", self.show(a, names), self.show(b, names)),
+            Node::Mod(a, b) => format!("(MOD {} {})", self.show(a, names), self.show(b, names)),
+            Node::Bits(op, a, b) => {
+                let rule = match op {
+                    Logic::And => "BAND",
+                    Logic::Or => "BOR",
+                    Logic::Xor => "BXOR",
+                };
+                format!("({rule} {} {})", self.show(a, names), self.show(b, names))
+            }
+            Node::Wrap(a) => format!("(MOD {} 18446744073709551616)", self.show(a, names)),
+            Node::Pow2(a) => format!("(pow2 {})", self.show(a, names)),
         }
     }
 

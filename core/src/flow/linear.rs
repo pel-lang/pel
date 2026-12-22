@@ -54,12 +54,7 @@ impl Flow {
                     out.atoms.insert(x, 1);
                 }
             },
-            Node::Arg(_)
-            | Node::Param(_)
-            | Node::Load(..)
-            | Node::Answer
-            | Node::Spec(..)
-            | Node::Decide(..) => {
+            _ => {
                 out.atoms.insert(x, 1);
             }
         }

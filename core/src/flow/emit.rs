@@ -1,4 +1,4 @@
-use super::{End, Fact, Flow, Node, Term};
+use super::{End, Fact, Flow, Logic, Node, Term};
 use crate::arm::Insn;
 use crate::model::Cmp;
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +86,22 @@ impl Flow {
                 let base = self.ids[&Node::Arg(region.0)];
                 vec![base, index]
             }
+            Node::Pow2(_) => Vec::new(),
+            Node::Div(a, b) => match self.node(b) {
+                Node::Num(n) if super::exponent(n).is_some() => vec![a],
+                Node::Pow2(b) => vec![a, b],
+                _ => vec![a, b],
+            },
+            Node::Mod(a, _) => vec![a],
+            Node::Bits(_, a, b) => vec![a, b],
+            Node::Wrap(x) => match self.node(x) {
+                Node::Mul(a, b) => match self.node(b) {
+                    Node::Num(_) => vec![a],
+                    Node::Pow2(b) => vec![a, b],
+                    _ => vec![a, b],
+                },
+                _ => vec![x],
+            },
             Node::Add(a, b) | Node::Sub(a, b) if self.small(b).is_some() => vec![a],
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => vec![a, b],
         }
@@ -296,6 +312,36 @@ impl Flow {
                 None => Insn::Sub(d, regs[0], regs[1]),
             }),
             Node::Mul(..) => m.code.push(Insn::Mul(d, regs[0], regs[1])),
+            Node::Div(_, b) => m.code.push(match self.node(b) {
+                Node::Num(n) if super::exponent(n).is_some() => {
+                    Insn::Field(d, regs[0], super::exponent(n).unwrap(), 63)
+                }
+                Node::Pow2(_) => Insn::Lsrv(d, regs[0], regs[1]),
+                _ => Insn::Div(d, regs[0], regs[1]),
+            }),
+            Node::Mod(_, b) => {
+                let n = self.number(b).and_then(super::exponent);
+                let n = n.ok_or("unsupported remainder")?;
+                m.code.push(Insn::Field(d, regs[0], 0, n - 1));
+            }
+            Node::Bits(op, ..) => m.code.push(match op {
+                Logic::And => Insn::And(d, regs[0], regs[1]),
+                Logic::Or => Insn::Or(d, regs[0], regs[1]),
+                Logic::Xor => Insn::Xor(d, regs[0], regs[1]),
+            }),
+            Node::Wrap(x) => {
+                let Node::Mul(_, b) = self.node(x) else {
+                    return Err("unsupported wrapping operation".into());
+                };
+                m.code.push(match self.node(b) {
+                    Node::Num(n) => {
+                        let n = super::exponent(n).ok_or("unsupported wrapping operation")?;
+                        Insn::Field(d, regs[0], 64 - n, 63 - n)
+                    }
+                    _ => Insn::Lslv(d, regs[0], regs[1]),
+                });
+            }
+            Node::Pow2(_) => return Err("a power has no direct machine code".into()),
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),
             Node::Answer | Node::Spec(..) | Node::Decide(..) => {
                 return Err("a specification function has no machine code".into())

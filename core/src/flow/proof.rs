@@ -10,6 +10,81 @@ use std::fmt::Write;
 
 const TRY: &str = "{ assumption | arith | { diffs; arith } | { simp >> { arith | { diffs; arith } | { ifs >> { arith | simp } } } } | close }";
 
+const BITS: &str = r#"
+theorem shift_right: !x y. x < WORD ==> y < 64 ==> MOD (atwo 1 9 (MOD x WORD) (MOD y WORD)) WORD = DIV x (pow2 y)
+proof
+  intro
+  have small "MOD x WORD = x" { apply within_word; assumption }
+  have low "MOD y WORD = y" { apply within_word; unfold [WORD_def]; arith }
+  have six "MOD y 64 = y" { apply arith_mod "y" "64" "0" "y" >> arith }
+  rewrite [small, low]; simp [atwo_def, ashift_def, abits_def, six]
+  apply within_word
+  have pos "0 < pow2 y" { apply pow2_pos }
+  note d div_mod "x" "pow2 y"
+  have le "DIV x (pow2 y) <= x" { apply div_le; assumption }
+  arith
+qed
+theorem word_quotient: !a b. 0 < b ==> WDIV a b = DIV a b
+proof intro; unfold [WDIV_def]; apply take_no { arith } { rewrite [reflexive] } qed
+theorem quotient_bounds: !a b. 0 < b ==> DIV a b <= a /\ b * DIV a b <= a /\ a < b * DIV a b + b
+proof intro; note d div_mod "a" "b"; conjs { apply div_le; assumption } { arith } { arith } qed
+theorem or_step: !x y. x < 2 ==> y < 2 ==> x <= or_bit x y /\ or_bit x y <= x + y
+proof
+  intro; unfold [or_bit_def]
+  have cx "x = 0 \/ x = 1" { arith }
+  have cy "y = 0 \/ y = 1" { arith }
+  cases cx { cases cy { rewrite [h3, h4]; simp } { rewrite [h3, h4]; simp } } { cases cy { rewrite [h3, h4]; simp } { rewrite [h3, h4]; simp } }
+qed
+theorem xor_step: !x y. x < 2 ==> y < 2 ==> xor_bit x y <= x + y
+proof
+  intro; unfold [xor_bit_def]
+  have cx "x = 0 \/ x = 1" { arith }
+  have cy "y = 0 \/ y = 1" { arith }
+  cases cx { cases cy { rewrite [h3, h4]; simp } { rewrite [h3, h4]; simp } } { cases cy { rewrite [h3, h4]; simp } { rewrite [h3, h4]; simp } }
+qed
+theorem or_wide: !n a b. a < pow2 n ==> a <= bitw or_bit n a b /\ bitw or_bit n a b <= a + b
+proof
+  apply num_induct
+  { intro; rewrite [bitw_def]; unfold_at h1 [pow2_zero]; conjs >> arith }
+  { intro; rewrite [bitw_def]; have two "0 < 2" { arith }
+    note da div_mod "a" "2"
+    note db div_mod "b" "2"
+    have ma "MOD a 2 < 2" { arith }; have mb "MOD b 2 < 2" { arith }
+    note s or_step "MOD a 2" "MOD b 2"
+    have rest "DIV a 2 <= bitw or_bit n (DIV a 2) (DIV b 2) /\ bitw or_bit n (DIV a 2) (DIV b 2) <= DIV a 2 + DIV b 2"
+    { apply h1; unfold_at h2 [pow2_suc]; arith }
+    conjs { arith } { arith } }
+qed
+theorem or_bounds: !a b. a < WORD ==> a <= BOR a b /\ BOR a b <= a + b
+proof intro; unfold [BOR_def]; apply or_wide; rewrite [pow2_64]; unfold_at h1 [WORD_def]; assumption qed
+theorem xor_wide: !n a b. bitw xor_bit n a b <= a + b
+proof
+  apply num_induct
+  { intro; rewrite [bitw_def]; arith }
+  { intro; rewrite [bitw_def]; have two "0 < 2" { arith }
+    note da div_mod "a" "2"
+    note db div_mod "b" "2"
+    have ma "MOD a 2 < 2" { arith }; have mb "MOD b 2 < 2" { arith }
+    note s xor_step "MOD a 2" "MOD b 2"
+    note rest h1 "DIV a 2" "DIV b 2"
+    arith }
+qed
+theorem xor_bounds: !a b. BXOR a b <= a + b
+proof intro; unfold [BXOR_def]; apply xor_wide qed
+theorem shift_left: !x y. x < WORD ==> y < 64 ==> MOD (atwo 1 8 (MOD x WORD) (MOD y WORD)) WORD = MOD (x * pow2 y) 18446744073709551616
+proof
+  intro
+  have small "MOD x WORD = x" { apply within_word; assumption }
+  have low "MOD y WORD = y" { apply within_word; unfold [WORD_def]; arith }
+  have six "MOD y 64 = y" { apply arith_mod "y" "64" "0" "y" >> arith }
+  rewrite [small, low]; simp [atwo_def, ashift_def, abits_def, six, alim_def]
+  have inner "MOD (MOD (x * pow2 y) WORD) WORD = MOD (x * pow2 y) WORD" { apply within_word; unfold [WORD_def]; arith }
+  rewrite [inner]; rewrite [WORD_def]
+qed
+theorem power_bounds: !b. b <= 63 ==> pow2 b <= 9223372036854775808
+proof intro; note m pow2_mono "b" "63"; have top "pow2 63 = 9223372036854775808" { simp [pow2_num] }; arith qed
+"#;
+
 const GAP: &str = r#"
 define gap a b = if b <= a then DIFF a b else 0;
 theorem gap_less: !a b c d. b < a ==> c + b < a + d ==> gap c d < gap a b
@@ -29,6 +104,16 @@ proof
 qed
 "#;
 
+fn field_value(a: &str, r: u8, last: u8) -> String {
+    if last == 63 {
+        format!("(DIV {a} {})", 1u64 << r)
+    } else if r == 0 {
+        format!("(MOD {a} {})", 1u64 << (last + 1))
+    } else {
+        format!("(MOD ({a} * {}) 18446744073709551616)", 1u64 << (64 - r))
+    }
+}
+
 fn place(offset: usize) -> String {
     if offset == 0 {
         "p".into()
@@ -46,6 +131,7 @@ struct Writer<'a> {
     lemmas: String,
     origins: String,
     count: usize,
+    fields: BTreeSet<(u8, u8)>,
 }
 
 impl Flow {
@@ -173,8 +259,12 @@ pub(super) fn unit(flow: &mut Flow, law: &Declaration, code: &Code) -> Result<Un
         lemmas: String::new(),
         origins: String::new(),
         count: 0,
+        fields: BTreeSet::new(),
     };
     w.image();
+    if w.flow.bitwise() {
+        w.out.push_str(BITS);
+    }
     w.out.push_str(&w.flow.rules());
     w.states();
     for k in w.sequence() {
@@ -461,7 +551,7 @@ qed"#,
         let given = vars.iter().map(|v| format!(" \"{v}\"")).collect::<String>();
         let vars = vars.iter().map(|v| format!(" {v}")).collect::<String>();
         let mut script = format!("  {TRY}\n");
-        if self.flow.rich {
+        if self.flow.rich || self.flow.bitwise() {
             if let Some(claim) = claim {
                 let globals = self.flow.globals.clone();
                 if let Some(found) = Solver::new(self.flow).prove(known, &globals, claim) {
@@ -554,6 +644,20 @@ qed"#,
                     let (n, proof) =
                         self.check(line, format!("{why:?}"), &facts, &text, Some(&claim));
                     start.push(format!("have need{n} \"{text}\" {{ {proof} }}"));
+                }
+                Item::Typed(x, fact) if !matches!(self.flow.node(x), Node::Load(..)) => {
+                    let found = self.flow.axioms(x).into_iter().find(|a| a.fact == fact);
+                    let proof = match found {
+                        Some(axiom) => axiom.proof,
+                        None => {
+                            let Node::Mod(a, b) = self.flow.node(x) else {
+                                return Err("missing arithmetic fact".into());
+                            };
+                            let (a, b) = (self.flow.show(a, &plain), self.flow.show(b, &plain));
+                            format!("have positive \"0 < {b}\" {{ assumption | arith }}; note parts div_mod \"{a}\" \"{b}\"; apply arith_diff; arith")
+                        }
+                    };
+                    start.push(format!("have typed \"{text}\" {{ {proof} }}"));
                 }
                 Item::Typed(x, _) => {
                     let Node::Load(region, index, size) = self.flow.node(x) else {
@@ -725,6 +829,39 @@ qed"#,
                 extra = format!(", product{i}");
                 (d, product)
             }
+            Insn::Div(d, n, r) => {
+                let (a, b) = (m.read(n), m.read(r));
+                let value = format!("(DIV {a} {b})");
+                self.line(format!(
+                    "have quotient{i} \"WDIV {a} {b} = {value}\" {{ apply word_quotient >> {TRY} }}"
+                ));
+                extra = format!(", quotient{i}");
+                (d, value)
+            }
+            Insn::And(d, n, r) => (d, format!("(BAND {} {})", m.read(n), m.read(r))),
+            Insn::Or(d, n, r) => (d, format!("(BOR {} {})", m.read(n), m.read(r))),
+            Insn::Xor(d, n, r) => (d, format!("(BXOR {} {})", m.read(n), m.read(r))),
+            Insn::Lsrv(d, n, r) | Insn::Lslv(d, n, r) => {
+                let (a, b) = (m.read(n), m.read(r));
+                let right = matches!(op, Insn::Lsrv(..));
+                let (value, rule, code) = if right {
+                    (format!("(DIV {a} (pow2 {b}))"), "shift_right", 9)
+                } else {
+                    let value = format!("(MOD ({a} * (pow2 {b})) 18446744073709551616)");
+                    (value, "shift_left", 8)
+                };
+                self.line(format!("have shift{i} \"MOD (atwo 1 {code} (MOD {a} WORD) (MOD {b} WORD)) WORD = {value}\" {{ apply {rule} >> {TRY} }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, shift{i}");
+                (d, value)
+            }
+            Insn::Field(d, n, r, last) => {
+                let a = m.read(n);
+                self.field(r, last);
+                let value = field_value(&a, r, last);
+                self.line(format!("have field{i} \"!y. MOD (abfm 1 2 {r} {last} y (MOD {a} WORD)) WORD = {value}\" {{ apply field_{r}_{last}; {TRY} }}"));
+                extra = format!(", ago_def, aget_def, aput_def, alim_def, field{i}");
+                (d, value)
+            }
             Insn::Load(d, n, r, size) => return self.load(m, i, at, op, d, n, r, size),
             _ => return Err("unsupported instruction in a control graph".into()),
         };
@@ -732,6 +869,25 @@ qed"#,
         self.advance(at, at + 4, &extra, m);
         m.write(d, value);
         Ok(())
+    }
+
+    fn field(&mut self, r: u8, last: u8) {
+        if !self.fields.insert((r, last)) {
+            return;
+        }
+        let value = field_value("x", r, last);
+        let close = if last == 63 {
+            let limit = 1u128 << (64 - r);
+            format!("have cut \"MOD {value} {limit} = {value}\" {{ apply arith_mod \"{value}\" \"{limit}\" \"0\" \"{value}\" >> arith }}; rewrite [cut]; arith")
+        } else if r == 0 {
+            "arith".into()
+        } else {
+            let power = 1u64 << (64 - r);
+            let high = 1u64 << r;
+            let part = format!("(MOD x {high} * {power})");
+            format!("have parts \"{value} = {part}\" {{ apply arith_mod \"x * {power}\" \"18446744073709551616\" \"DIV x {high}\" \"{part}\" >> arith }}; have whole \"DIV x 1 = x\" {{ arith }}; rewrite [parts, whole]; apply arith_mod \"{part}\" \"18446744073709551616\" \"0\" \"{part}\" >> arith")
+        };
+        writeln!(self.lemmas, "\ntheorem field_{r}_{last}: !x. x < WORD ==> !y. MOD (abfm 1 2 {r} {last} y (MOD x WORD)) WORD = {value}\nproof\n  intro\n  have small \"MOD x WORD = x\" {{ apply within_word; assumption }}\n  rewrite [small]; simp [abfm_def, abfk_def, abfsrc_def, abfpos_def, afield_def, abits_def, pow2_num, pow2_def]\n  unfold_at h1 [WORD_def]; unfold [WORD_def]\n  {close}\nqed").unwrap();
     }
 
     #[allow(clippy::too_many_arguments)]

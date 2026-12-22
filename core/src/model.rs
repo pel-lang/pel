@@ -226,6 +226,8 @@ pub enum Reason {
     Postcondition,
     Progress,
     Invariant,
+    Division,
+    Shift,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -571,6 +573,9 @@ impl<'a> Builder<'a> {
             Expr::Length(n) => {
                 let (region, _) = self.region(s, n, mode)?;
                 Value::Argument(region.length())
+            }
+            Expr::Binary(..) => {
+                return Err("this operator needs a control graph".into());
             }
             Expr::Spec(..) => {
                 return Err("a specification function has no machine code".into());
@@ -984,7 +989,7 @@ pub fn elaborate(f: &Function) -> Result<Model, String> {
 }
 
 pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Model, String> {
-    if !f.specs.is_empty() {
+    if !f.specs.is_empty() || f.ensures.iter().any(|(_, c)| c.specified()) {
         return Err("specification functions need a control graph".into());
     }
     if import.is_some_and(|m| !m.library.clauses.is_empty()) {

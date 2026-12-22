@@ -1,0 +1,11 @@
+spec fn space(c: u8) -> bool {
+    c == b' ' || c == 9 || c == 10 || c == 13
+}
+fn is_space(c: u8) -> bool
+    ensures result == space(c)
+{
+    if c > 32 {
+        return false;
+    }
+    return ((4294977024 >> c) & 1) == 1;
+}

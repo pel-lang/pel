@@ -1,7 +1,7 @@
 use super::spec::{tag, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Term};
 use crate::model::{Cmp, Reason, Region, Size, Width};
-use crate::parse::{Condition, Expr, Function, Guard, Line, Stmt};
+use crate::parse::{Condition, Expr, Function, Guard, Line, Op, Stmt};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone)]
@@ -300,6 +300,10 @@ impl Builder<'_> {
                 self.need(s.block, Reason::Subtraction, Fact(b, Cmp::Le, a));
                 Node::Sub(a, b)
             }
+            Expr::Binary(op, a, b) => {
+                let (a, b) = (self.scalar(s, a)?, self.scalar(s, b)?);
+                return self.binary(s, *op, a, b);
+            }
             Expr::Spec(..) => {
                 return Err("a specification function has no machine code".into());
             }
@@ -311,6 +315,60 @@ impl Builder<'_> {
             }
         };
         Ok((self.flow.term(node), None))
+    }
+
+    fn binary(&mut self, s: &Cursor, op: Op, a: Term, b: Term) -> Result<(Term, Tag), String> {
+        let zero = self.flow.constant(0);
+        match op {
+            Op::Div | Op::Rem => {
+                self.need(s.block, Reason::Division, Fact(zero, Cmp::Lt, b));
+                if self.flow.number(b) == Some(0) {
+                    return Err("division by zero".into());
+                }
+            }
+            Op::Shl | Op::Shr if self.flow.number(b).is_none() => {
+                let limit = self.flow.constant(63);
+                self.need(s.block, Reason::Shift, Fact(b, Cmp::Le, limit));
+                let power = self.flow.term(Node::Pow2(b));
+                self.typed(s.block, power);
+            }
+            _ => {}
+        }
+        let node = self.flow.operate(op, a, b)?;
+        let value = self.flow.term(node);
+        let direct = self
+            .flow
+            .number(b)
+            .is_some_and(|n| super::exponent(n).is_some());
+        if let (Op::Rem, false) = (op, direct) {
+            let quotient = self.flow.term(Node::Div(a, b));
+            self.typed(s.block, quotient);
+            let whole = self.flow.term(Node::Mul(b, quotient));
+            let rest = self.flow.term(Node::Sub(a, whole));
+            self.typed(s.block, value);
+            self.flow.blocks[s.block]
+                .items
+                .push(Item::Typed(value, Fact(rest, Cmp::Eq, value)));
+            return Ok((rest, None));
+        }
+        self.typed(s.block, value);
+        Ok((value, None))
+    }
+
+    fn typed(&mut self, block: usize, x: Term) {
+        for axiom in self.flow.axioms(x) {
+            let before = self.flow.facts_after(block);
+            if before.contains(&axiom.fact)
+                || axiom
+                    .guard
+                    .is_some_and(|g| !before.contains(&g) && !self.flow.entails(&before, g))
+            {
+                continue;
+            }
+            self.flow.blocks[block]
+                .items
+                .push(Item::Typed(x, axiom.fact));
+        }
     }
 
     fn condition(&mut self, s: &Cursor, c: &Condition) -> Result<Fact, String> {

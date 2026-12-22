@@ -20,6 +20,18 @@ pub enum Expr {
     Plus(Box<Expr>, Box<Expr>),
     Times(Box<Expr>, Box<Expr>),
     Minus(Box<Expr>, Box<Expr>),
+    Binary(Op, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Op {
+    Div,
+    Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
 }
 
 #[derive(Clone, Debug)]
@@ -80,20 +92,6 @@ pub struct Function {
     pub(crate) reduction: Option<Reduction>,
 }
 
-impl Function {
-    pub fn invariants(&self) -> bool {
-        fn search(lines: &[Line]) -> bool {
-            lines.iter().any(|Line(_, stmt)| match stmt {
-                Stmt::Invariant(_) => true,
-                Stmt::If(_, a, b) => search(a) || search(b),
-                Stmt::For(.., body) | Stmt::While(_, body) => search(body),
-                _ => false,
-            })
-        }
-        search(&self.body)
-    }
-}
-
 struct Parser<'a> {
     tokens: Vec<(usize, &'a str)>,
     pos: usize,
@@ -117,7 +115,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
     let mut tokens = Vec::new();
     for (i, line) in src.lines().enumerate() {
         let mut s = line.trim_start();
-        while !s.is_empty() {
+        while !s.is_empty() && !s.starts_with("//") {
             let first = s.as_bytes()[0];
             let n = if s.starts_with("b'") || s.starts_with("b\"") {
                 literal::length(s).map_err(|e| format!("line {}: {e}", i + 1))?
@@ -127,12 +125,14 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
                     .count()
             } else if s.starts_with("==>") {
                 3
-            } else if ["::", "..", "->", "==", "!=", "<=", ">=", "&&", "||"]
-                .iter()
-                .any(|p| s.starts_with(p))
+            } else if [
+                "::", "..", "->", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
+            ]
+            .iter()
+            .any(|p| s.starts_with(p))
             {
                 2
-            } else if b"()[]{}:;,.&=<>+!-*".contains(&first) {
+            } else if b"()[]{}:;,.&=<>+!-*/%|^".contains(&first) {
                 1
             } else {
                 return Err(format!("line {}: unexpected character", i + 1));
@@ -385,16 +385,52 @@ impl<'a> Parser<'a> {
     }
     fn product(&mut self, depth: usize, count: &mut usize) -> Result<Expr, String> {
         let mut x = self.atom(depth)?;
-        while self.eat("*") {
+        while let Some(op) =
+            self.operator(&[("*", None), ("/", Some(Op::Div)), ("%", Some(Op::Rem))])
+        {
             *count += 1;
             if *count > 64 {
                 return Err("too many operands".into());
             }
-            x = Expr::Times(Box::new(x), Box::new(self.atom(depth)?));
+            let y = Box::new(self.atom(depth)?);
+            x = match op {
+                None => Expr::Times(Box::new(x), y),
+                Some(op) => Expr::Binary(op, Box::new(x), y),
+            };
         }
         Ok(x)
     }
+    fn operator(&mut self, choices: &[(&str, Option<Op>)]) -> Option<Option<Op>> {
+        let found = choices.iter().find(|(text, _)| *text == self.token())?.1;
+        self.pos += 1;
+        Some(found)
+    }
     fn expr(&mut self, depth: usize) -> Result<Expr, String> {
+        self.bits(depth, 0)
+    }
+    fn bits(&mut self, depth: usize, level: usize) -> Result<Expr, String> {
+        const LEVELS: [&[(&str, Option<Op>)]; 4] = [
+            &[("|", Some(Op::Or))],
+            &[("^", Some(Op::Xor))],
+            &[("&", Some(Op::And))],
+            &[("<<", Some(Op::Shl)), (">>", Some(Op::Shr))],
+        ];
+        let Some(choices) = LEVELS.get(level) else {
+            return self.sum(depth);
+        };
+        let mut x = self.bits(depth, level + 1)?;
+        let mut count = 0;
+        while let Some(Some(op)) = self.operator(choices) {
+            count += 1;
+            if count > 64 {
+                return Err("too many operands".into());
+            }
+            let y = self.bits(depth, level + 1)?;
+            x = Expr::Binary(op, Box::new(x), Box::new(y));
+        }
+        Ok(x)
+    }
+    fn sum(&mut self, depth: usize) -> Result<Expr, String> {
         let mut count = 0;
         let mut x = self.product(depth, &mut count)?;
         while matches!(self.token(), "+" | "-") {
@@ -452,7 +488,21 @@ impl<'a> Parser<'a> {
                     if level == 0 {
                         return !matches!(
                             self.tokens[pos + 1].1,
-                            "+" | "-" | "*" | "==" | "!=" | "<" | "<=" | ">" | ">="
+                            "+" | "-"
+                                | "*"
+                                | "/"
+                                | "%"
+                                | "&"
+                                | "|"
+                                | "^"
+                                | "<<"
+                                | ">>"
+                                | "=="
+                                | "!="
+                                | "<"
+                                | "<="
+                                | ">"
+                                | ">="
                         );
                     }
                 }
