@@ -69,8 +69,16 @@ fn run() -> Result<(), String> {
     if let [_, action, image, source, out] = argv.as_slice() {
         if action == "prove" {
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
-            let code = pel_core::arm::inspect(&bytes)?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source) {
+                if unit.image != bytes {
+                    return Err("the image differs from the compiled control graph".into());
+                }
+                fs::create_dir_all(out).map_err(|e| e.to_string())?;
+                return fs::write(Path::new(out).join("candidate.thy"), unit.candidate)
+                    .map_err(|e| e.to_string());
+            }
+            let code = pel_core::arm::inspect(&bytes)?;
             let sig = pel_core::parse::parse(&source)?.signature;
             sig.validate()?;
             let proof = pel_core::evidence::evidence(&code, &sig)?;
@@ -101,6 +109,21 @@ fn run() -> Result<(), String> {
     if action == "scan" {
         let scanner = pel_core::prefix::scanner(&src)?;
         return fs::write(out.join("scan.pel"), scanner).map_err(|e| e.to_string());
+    }
+    if callers.is_empty() && (compile || action == "reference") {
+        if let pel_core::Route::Graph(unit) = pel_core::route(&src)? {
+            let save = |name: &str, data: &[u8]| {
+                fs::write(out.join(name), data).map_err(|e| e.to_string())
+            };
+            if compile {
+                save("body.bin", &unit.image)?;
+                return save("body.txt", unit.listing.as_bytes());
+            }
+            save("reference.thy", unit.reference.as_bytes())?;
+            save("demands.thy", unit.demands.as_bytes())?;
+            save("source.thy", unit.source.as_bytes())?;
+            return save("origins.tsv", unit.origins.as_bytes());
+        }
     }
     if compile {
         let texts = callers

@@ -536,9 +536,17 @@ only returns calls to such functions keeps the same guarantee inside a
 chain. A composed entry may use x16 and x17 as scratch registers and must preserve x18
 and above, including the link register and stack pointer.
 
-Nested loops and general alias reasoning between dynamic offsets are
-outside this subset. The compiler can reject valid programs outside its
-instruction, register or proof limits.
+A read-only function without calls can also use any number of branches,
+several loops and nested loops. The compiler builds a control graph for
+it and proves each block once, so the proof grows with the code. Paths
+that rejoin share the bounds that hold on all of them. A loop must bring
+the two sides of its condition closer on every back edge. The recipient
+checks the contract directly against the machine code. Folds, searches
+and writes in such functions are not supported yet.
+
+General alias reasoning between dynamic offsets is outside this subset.
+The compiler can reject valid programs outside its instruction, register
+or proof limits.
 
 ## Trust boundary
 

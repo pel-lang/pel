@@ -364,7 +364,7 @@ define limits (r:num -> num) (h:num -> num) (i:num) (a:num -> num) (m:num -> num
 }
 
 impl<E> Graph<E> {
-    fn domain(&self) -> Vec<String> {
+    pub(crate) fn domain(&self) -> Vec<String> {
         let mut facts = vec![];
         for (pos, b) in self.signature.buffers.iter().enumerate() {
             let base = b.region.0;
@@ -392,7 +392,7 @@ impl<E> Graph<E> {
         }
         facts
     }
-    fn admitted(&self) -> String {
+    pub(crate) fn admitted(&self) -> String {
         let mut pre = self.domain();
         pre.extend(self.requires.iter().map(|&t| self.predicate(t)));
         for buffer in &self.signature.buffers {

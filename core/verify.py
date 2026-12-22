@@ -487,12 +487,15 @@ class Session(contextlib.ExitStack):
 
     def certify(self, common, folder):
         start = time.perf_counter()
-        node, hit = self.candidate.build(
-            "candidate",
-            common,
-            [(folder / "candidate.thy").read_bytes()],
-            "exact_image",
-        )
+        try:
+            node, hit = self.candidate.build(
+                "candidate",
+                common,
+                [(folder / "candidate.thy").read_bytes()],
+                "exact_image",
+            )
+        except Rejected as e:
+            raise Rejected(explain(str(e), (folder / "origins.tsv").read_text())) from e
         return node, hit, measure(start)
 
     def declaration(self, signature, prove):

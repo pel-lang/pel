@@ -2,7 +2,7 @@ use crate::model::*;
 use std::fmt::Write;
 
 impl<E> Graph<E> {
-    pub(super) fn clauses(&self) -> Vec<String> {
+    pub(crate) fn clauses(&self) -> Vec<String> {
         super::Terms::local(self).clauses()
     }
     fn named(&self) -> bool {
@@ -55,7 +55,7 @@ impl<E> super::Terms<'_, E> {
             .write_set()
             .map_or_else(|| "(after = h)".into(), |w| format!("framed {w} h after"))
     }
-    pub(super) fn clauses(&self) -> Vec<String> {
+    pub(crate) fn clauses(&self) -> Vec<String> {
         let mut terms = self.stated();
         let derived = self.source.derived.map(|t| self.predicate(t));
         if self.source.named() {

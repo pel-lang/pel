@@ -671,6 +671,83 @@ class Verification(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(Rejected):
                 self.session.check(invalid)
 
+    def test_constants_on_each_path(self):
+        for count in range(1, 6):
+            steps = b"".join(
+                b"if x > %d { y = y + 2; } " % (3 * i + 1) for i in range(count)
+            )
+            for word in (b"usize", b"u8"):
+                source = b"fn f(x: %s) -> usize ensures result <= %d " % (
+                    word,
+                    2 * count,
+                )
+                body = b"{ let mut y = 0; %s return y; }" % steps
+                with self.subTest(count=count, word=word):
+                    self.session.check(source + body)
+                    self.session.check(source.split(b"ensures")[0] + body)
+                    with self.assertRaisesRegex(Rejected, "postcondition"):
+                        self.session.check(source.replace(b"<=", b"<") + body)
+        big = b"18446744073709551615"
+        for source, cause in (
+            (b"fn f() -> usize { return %s + 1; }" % big, "addition"),
+            (b"fn f() -> usize { return %s * 2; }" % big, "multiplication"),
+            (b"fn f() -> usize { return 3 - 4; }", "subtraction"),
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source)
+
+    def test_branches_that_rejoin(self):
+        for count in (9, 24):
+            steps = b"".join(
+                b"if x > %d { y = y + 2; } " % (3 * i + 1) for i in range(count)
+            )
+            head = b"fn f(x: u8) -> usize ensures result <= %d" % (2 * count)
+            source = head + b" { let mut y = 0; %s return y; }" % steps
+            with self.subTest(count=count):
+                compiled = self.session.check(source, interface=head + b";")
+                self.assertLess(compiled["Bytes"], 1 << 20)
+                with self.assertRaisesRegex(Rejected, "line 1: cannot prove postcond"):
+                    self.session.check(source.replace(b"<=", b"<", 1))
+                with self.assertRaisesRegex(Rejected, "differs from the compiled"):
+                    self.session.check(source, image=bytes.fromhex("c0035fd6"))
+
+    def test_loops_in_sequence_and_nested(self):
+        head = b"fn f(s: &[u8], x: u8) -> usize ensures result <= 9"
+        step = b"if s[%s] == x { if n < 9 { n = n + 1; } } "
+        inner = b"for j in 0..s.len() { %s} "
+        bodies = {
+            "nested": b"for i in 0..s.len() { %s%s} "
+            % (step % b"i", inner % (step % b"j")),
+            "sequence": b"for i in 0..s.len() { %s} " % (step % b"i")
+            + inner % (step % b"j"),
+            "leaving": b"for i in 0..s.len() { %s} "
+            % (
+                inner
+                % (b"if s[j] == x { break; } if s[j] < x { continue; } " + step % b"i")
+            ),
+            "while": b"let mut a = 0; while a < s.len() { let mut b = a; "
+            b"while b < s.len() { %sb = b + 2; } a = a + 1; } " % (step % b"b"),
+        }
+        for name, body in bodies.items():
+            source = head + b" { let mut n = 0; " + body + b"return n; }"
+            if name == "while":
+                source = source.replace(
+                    b" ensures", b" requires s.len() < 1000 ensures"
+                )
+            with self.subTest(name=name):
+                self.session.check(source)
+                with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                    self.session.check(source.replace(b"<= 9", b"<= 8"))
+                with self.assertRaisesRegex(Rejected, "cannot prove access"):
+                    self.session.check(
+                        source.replace(b"0..s.len()", b"0..s.len() + 1")
+                        if name != "while"
+                        else source.replace(b"b < s.len()", b"b <= s.len()")
+                    )
+        endless = b"{ let mut n = 0; for i in 0..3 { let mut b = 0; while b < 9 { n = 1; } } return n; }"
+        with self.assertRaisesRegex(Rejected, "cannot prove progress"):
+            self.session.check(b"fn f() -> usize " + endless)
+
     def test_searches_in_a_window(self):
         head = (
             b"fn after(s: &[u8], at: usize, x: usize) -> usize "

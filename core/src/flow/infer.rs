@@ -1,0 +1,237 @@
+use super::{End, Fact, Flow, Node, Term};
+use crate::model::Cmp;
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX: u128 = u64::MAX as u128;
+type Range = (u128, u128);
+
+impl Flow {
+    fn range(&self, x: Term, known: &BTreeMap<usize, Range>, facts: &[Fact]) -> Option<Range> {
+        let (mut lo, mut hi) = match self.node(x) {
+            Node::Num(n) => (u128::from(n), u128::from(n)),
+            Node::Param(p) => *known.get(&p)?,
+            Node::Arg(_) => (0, MAX),
+            Node::Load(_, _, size) => (0, size.limit() - 1),
+            Node::Add(a, b) => {
+                let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
+                (a.0 + b.0, (a.1 + b.1).min(MAX))
+            }
+            Node::Sub(a, b) => {
+                let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
+                (a.0.saturating_sub(b.1), a.1.saturating_sub(b.0))
+            }
+            Node::Mul(a, b) => {
+                let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
+                (a.0.saturating_mul(b.0), a.1.saturating_mul(b.1).min(MAX))
+            }
+        };
+        for &Fact(a, op, b) in facts {
+            let (other, op) = if a == x {
+                (b, op)
+            } else if b == x {
+                (a, op.reverse())
+            } else {
+                continue;
+            };
+            let (low, high) = match self.node(other) {
+                Node::Num(n) => (u128::from(n), u128::from(n)),
+                Node::Param(p) => *known.get(&p)?,
+                _ => continue,
+            };
+            match op {
+                Cmp::Lt => hi = hi.min(high.saturating_sub(1)),
+                Cmp::Le => hi = hi.min(high),
+                Cmp::Gt => lo = lo.max(low + 1),
+                Cmp::Ge => lo = lo.max(low),
+                Cmp::Eq => {
+                    lo = lo.max(low);
+                    hi = hi.min(high);
+                }
+                Cmp::Ne => {}
+            }
+        }
+        (lo <= hi).then_some((lo, hi))
+    }
+
+    fn intervals(&self) -> BTreeMap<usize, Range> {
+        let mut levels = self
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::Num(n) => Some(u128::from(*n)),
+                _ => None,
+            })
+            .flat_map(|n| [n.saturating_sub(1), n, (n + 1).min(MAX)])
+            .collect::<BTreeSet<_>>();
+        levels.extend([0, MAX]);
+        let mut known = BTreeMap::<usize, Range>::new();
+        for round in 0..40 {
+            let mut changed = false;
+            for &k in &self.order {
+                let block = &self.blocks[k];
+                for (from, args) in self.edges(k) {
+                    let facts = self.facts_after(from);
+                    for (p, x) in args {
+                        let Some((mut lo, mut hi)) = self.range(x, &known, &facts) else {
+                            continue;
+                        };
+                        if let Some(&(a, b)) = known.get(&p) {
+                            if a <= lo && hi <= b {
+                                continue;
+                            }
+                            (lo, hi) = (lo.min(a), hi.max(b));
+                            if block.rank.is_some() && round > 2 {
+                                if lo < a {
+                                    lo = levels.range(..=lo).next_back().copied().unwrap_or(0);
+                                }
+                                if hi > b {
+                                    hi = levels.range(hi..).next().copied().unwrap_or(MAX);
+                                }
+                            }
+                            if round > 30 {
+                                (lo, hi) = (0, MAX);
+                            }
+                        }
+                        known.insert(p, (lo, hi));
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        known
+    }
+
+    fn landmarks(&self, block: usize) -> Vec<Term> {
+        let mut out = Vec::new();
+        let mut at = self.blocks[block].above;
+        let own = self.blocks[block]
+            .params
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
+        while let Some(k) = at {
+            out.extend(self.blocks[k].params.iter().copied().map(Node::Param));
+            at = self.blocks[k].above;
+        }
+        let mut terms = out
+            .into_iter()
+            .filter_map(|n| self.ids.get(&n).copied())
+            .collect::<Vec<_>>();
+        terms.extend((0..8).filter_map(|k| self.ids.get(&Node::Arg(k)).copied()));
+        for (_, args) in self.edges(block) {
+            terms.extend(args.values());
+        }
+        for b in &self.blocks {
+            if b.loops.contains(&block) {
+                if let End::Branch(Fact(a, _, c), _, _) = b.end {
+                    terms.extend([a, c]);
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        terms.retain(|&x| {
+            let mut used = BTreeSet::new();
+            self.mentions(x, &mut used);
+            let visible = used
+                .iter()
+                .all(|p| !own.contains(p) && self.reaches(block, *p));
+            visible && self.number(x).is_none() && seen.insert(x)
+        });
+        terms.truncate(24);
+        terms
+    }
+
+    fn reaches(&self, block: usize, param: usize) -> bool {
+        let mut at = self.blocks[block].above;
+        while let Some(k) = at {
+            if self.blocks[k].params.contains(&param) {
+                return true;
+            }
+            at = self.blocks[k].above;
+        }
+        false
+    }
+
+    pub(super) fn infer(&mut self) {
+        let known = self.intervals();
+        let max = self.constant(u64::MAX);
+        let merges = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&k| !self.blocks[k].params.is_empty())
+            .collect::<Vec<_>>();
+        for &k in &merges {
+            let params = self.blocks[k].params.clone();
+            let near = self.landmarks(k);
+            let mut facts = Vec::new();
+            let terms = params
+                .iter()
+                .map(|&p| self.term(Node::Param(p)))
+                .collect::<Vec<_>>();
+            for (i, (&p, &x)) in params.iter().zip(&terms).enumerate() {
+                let (lo, hi) = known.get(&p).copied().unwrap_or((0, MAX));
+                if lo > 0 {
+                    let lo = self.constant(lo as u64);
+                    facts.push(Fact(lo, Cmp::Le, x));
+                }
+                if hi < MAX {
+                    let hi = self.constant(hi as u64);
+                    facts.push(Fact(x, Cmp::Le, hi));
+                }
+                facts.push(Fact(x, Cmp::Le, max));
+                for &y in near.iter().chain(&terms[i + 1..]) {
+                    facts.push(Fact(x, Cmp::Le, y));
+                    facts.push(Fact(y, Cmp::Le, x));
+                }
+            }
+            self.blocks[k].inferred = facts;
+        }
+        loop {
+            let mut changed = false;
+            for &k in &merges {
+                for (from, args) in self.edges(k) {
+                    let mut facts = self.globals.clone();
+                    facts.extend(self.facts_after(from));
+                    let wanted = self.blocks[k].inferred.clone();
+                    let before = wanted.len();
+                    let kept = wanted
+                        .into_iter()
+                        .filter(|&f| {
+                            let goal = self.replace_fact(f, &args);
+                            self.entails(&facts, goal)
+                        })
+                        .collect::<Vec<_>>();
+                    changed |= kept.len() != before;
+                    self.blocks[k].inferred = kept;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for &k in &merges {
+            let mut base = self.globals.clone();
+            if let Some(above) = self.blocks[k].above {
+                base.extend(self.facts_after(above));
+            }
+            let mut kept = self.blocks[k].inferred.clone();
+            let mut at = kept.len();
+            while at > 0 {
+                at -= 1;
+                let fact = kept.remove(at);
+                let own = self.scope(fact);
+                let mut rest = base.clone();
+                rest.extend(&kept);
+                rest.retain(|&f| self.within(f, &own));
+                if !self.entails(&rest, fact) {
+                    kept.insert(at, fact);
+                }
+            }
+            self.blocks[k].inferred = kept;
+        }
+    }
+}
