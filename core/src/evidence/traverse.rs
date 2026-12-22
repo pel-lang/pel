@@ -121,7 +121,6 @@ proof
             reads: Default::default(),
             equal: Default::default(),
             patterns: String::new(),
-            stores: Vec::new(),
             heap: "m".into(),
         };
         self.phase = Phase::Finish;
@@ -200,7 +199,13 @@ proof
 
 impl Transfer {
     fn setup(self, signature: &Signature, skip: u32, start: usize) -> Result<String, String> {
-        let Self { dst, src, len } = self;
+        let Self {
+            dst,
+            src,
+            len,
+            to: target,
+            from: origin,
+        } = self;
         let span = src + 1;
         let cap = dst + 1;
         let mask = signature
@@ -209,17 +214,20 @@ impl Transfer {
         let to = signature.allows(Region(dst as usize))?;
         let from = signature.excludes(Region(src as usize));
         Ok(format!(
-            r#"have loop_code "pair_block f p {dst} {src} {len}"
+            r#"have loop_code "pair_block f p {dst} {src} {len} {target} {origin}"
   {{ unfold_at h1 [code_image_def, installed_def, add_assoc]
     unfold [pair_block_def, pair_body_def, pair_test_def]; conjs >> assumption }}
   have tail "f (p + 44) = Branch {skip}"
   {{ unfold_at h1 [code_image_def, installed_def, add_assoc]; assumption }}
-  apply checked_transfer "{mask}" "initial r h" "stride r h" "limits r h" "{dst}" "r {cap}" "{src}" "r {span}" "{len}" "{skip}" "{start}"
+  have dest "{target} + r {len} <= r {cap}"
+  {{ unfold_at h3 [admitted_def]; {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }}
+  have source "{origin} + r {len} <= r {span}"
+  {{ unfold_at h3 [admitted_def]; {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }}
+  apply checked_transfer "{mask}" "initial r h" "stride r h" "limits r h" "{dst}" "r {cap}" "{src}" "r {span}" "{len}" "{target}" "{origin}" "{skip}" "{start}"
   {{ arith }} {{ arith }} {{ arith }} {{ assumption }} {{ assumption }} {{ arith }} {{ arith }}
   {{ unfold_at h3 [admitted_def]; assumption }}
   {{ unfold_at h3 [admitted_def]; assumption }}
-  {{ unfold_at h3 [admitted_def]; arith [arith_zero_le] }}
-  {{ unfold_at h3 [admitted_def]; arith [arith_zero_le] }}
+  {{ assumption }} {{ assumption }}
   {{ unfold_at h3 [admitted_def]; intro; {to} }}
   {{ unfold_at h3 [admitted_def]; intro1; intro1; {from} }}
   {{ unfold_at h3 [admitted_def]; assumption }}
@@ -227,7 +235,9 @@ impl Transfer {
   {{ intro; simp [initial_def, origin_def] }}
   {{ unfold [limits_def]; intro; assumption }}
   {{ unfold_at h3 [admitted_def]; intro; unfold [limits_def, origin_def]; conjs >> {{ assumption | arith [arith_zero_le] }} }}
-  {{ intro; simp [stride_def] }}
+  {{ intro; have dst_at "r {dst} + {target} + i = r {dst} + (i + {target})" {{ arith }}
+    have src_at "r {src} + {origin} + i = r {src} + (i + {origin})" {{ arith }}
+    rewrite [dst_at, src_at]; simp [stride_def] }}
   {{ intro; apply iteration >> assumption }}"#
         ))
     }

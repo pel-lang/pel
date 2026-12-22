@@ -1,0 +1,5 @@
+fn exchange_word(table: &mut [u8], at: usize, new: usize) -> usize
+    requires at <= table.len(), table.len() - at >= 8
+    ensures result == old(table.read_u64_le(at)), table.read_u64_le(at) == new,
+        forall j in 0..at: table[j] == old(table[j]),
+        forall j in at + 8..table.len(): table[j] == old(table[j]);

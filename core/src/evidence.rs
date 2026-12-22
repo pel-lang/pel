@@ -1,8 +1,9 @@
+mod memory;
 mod pattern;
 mod traverse;
 use crate::arm::{Insn, Reg};
 use crate::contract::{address, call_law, Abi};
-use crate::model::{Access, Phase, Signature, Size};
+use crate::model::{Access, Phase, Signature};
 use std::fmt::Write;
 
 #[derive(Clone)]
@@ -14,8 +15,7 @@ struct State {
     offsets: std::collections::BTreeMap<String, (String, u64)>,
     reads: std::collections::BTreeMap<String, pattern::Read>,
     patterns: String,
-    stores: Vec<String>,
-    heap: String,
+    heap: memory::Memory,
 }
 
 impl State {
@@ -154,7 +154,7 @@ impl Proof<'_> {
                 || self.steps > 4096
                 || self.text.len() > 4_194_304
                 || s.regs.iter().any(|r| r.len() > 16384)
-                || s.stores.len() > 128
+                || s.heap.len() > 128
             {
                 return Err("proof expansion exceeds the instruction budget".into());
             }
@@ -176,118 +176,10 @@ impl Proof<'_> {
             let mut facts = String::new();
             match op {
                 Call(off) => return self.invoke(i, off, s, depth),
-                Load(d, n, m, size) if size != Size::Byte => {
-                    let buf = self
-                        .signature
-                        .buffers
-                        .iter()
-                        .find(|b| s.get(n) == format!("(r {})", b.region.0))
-                        .ok_or("expected a slice base for a wide read")?;
-                    if !s.stores.is_empty() {
-                        return Err("a load after a store needs a memory version proof".into());
-                    }
-                    let base = buf.region.0;
-                    let len = buf.region.length();
-                    let k = s.get(m);
-                    let width = size.bytes();
-                    let limit = size.limit();
-                    self.line(format!(r#"have fits{i} "{k} + {width} <= r {len}" {{ arith | {{ diffs; arith }} }}
-  have addr{i} "WADD (r {base}) {k} = r {base} + {k}" {{ apply at_offset "r {base}" "r {len}" "h" >> {{ assumption | arith }} }}
-  have allow{i} "permits R (r {base} + {k}) {width}" {{ apply access_window "R" "r {base}" "r {len}" >> assumption }}
-  have end{i} "r {base} + r {len} < WORD" {{ apply span_end "r {base}" "r {len}" "h"; assumption }}
-  have room{i} "r {base} + {k} + {width} <= WORD" {{ arith }}
-  have idx{i} "{k} < WORD" {{ arith [arith_zero_le] }}
-  have bound{i} "load {width} h (r {base} + {k}) < {limit}" {{ apply read_bound "r {base}" "r {len}" >> {{ assumption | {{ rewrite [read_limits]; simp }} }} }}
-  have loaded{i} "load {width} h (r {base} + {k}) < WORD" {{ unfold [WORD_def]; arith }}"#));
-                    if k == "0" {
-                        self.line(format!("unfold_at allow{i} [add_zero]; unfold_at room{i} [add_zero]; unfold_at loaded{i} [add_zero]; unfold_at bound{i} [add_zero]"));
-                    }
-                    let at = address(base, &k);
-                    self.line(format!(r#"have readable{i} "!j. j < {width} ==> R ({at} + j)" {{ have ok "permits R {at} {width}" {{ assumption }}; unfold_at ok [permits_def]; assumption }}
-  have extent{i} "{at} + {width} <= WORD" {{ assumption }}"#));
-                    let previous = pc(i);
-                    let next = pc(i + 1);
-                    let step = op.term();
-                    let aliases = self.aliases();
-                    self.line(format!(r#"have index{i} "MOD {k} WORD = {k}" {{ apply within_word; assumption }}
-  have value{i} "MOD (load {width} h {at}) WORD = load {width} h {at}" {{ apply within_word; assumption }}
-  apply enter "{step}" {{ assumption }}
-  have pc{i} "WADD {previous} 4 = {next}" {{ apply wadd_small >> arith }}
-  rewrite [go_def, select_yes, select_no, add_zero, reflexive, wide_read, amem_def, aok_def, aldv_def, aput_def, alim_def, UPDATE_def, pc{i}, addr{i}, readable{i}, extent{i}, index{i}, value{i}, pow2_1, pow2_2, pow2_three{aliases}]; simp"#));
-                    let value = format!("(load {width} h {at})");
-                    let origin = s.offsets.get(&k).cloned();
-                    s.reads.insert(
-                        value.clone(),
-                        pattern::Read {
-                            base,
-                            len,
-                            offset: k,
-                            width,
-                            origin,
-                        },
-                    );
-                    s.regs[d as usize] = value;
+                Load(..) | Store(..) => {
+                    self.access(i, &mut s)?;
                     i += 1;
                     continue;
-                }
-                Load(d, n, m, _) | Strb(d, n, m) => {
-                    let buffer = self
-                        .signature
-                        .buffers
-                        .iter()
-                        .find(|b| s.get(n) == format!("(r {})", b.region.0))
-                        .ok_or("expected an input base for a byte access")?;
-                    let base = buffer.region.0;
-                    let len = buffer.region.length();
-                    let active = self
-                        .signature
-                        .write_set()
-                        .filter(|_| self.phase != Phase::Entry);
-                    let k = s.get(m);
-                    let read = matches!(op, Load(..));
-                    let access = if read { "R" } else { "W" };
-                    self.line(format!("have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"r {len}\" \"h\" >> {{ assumption | arith }} }}"));
-                    self.line(format!("have allow{i} \"{access} (r {base} + {k})\" {{ apply may_access \"{access}\" \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
-                    if k == "0" {
-                        self.line(format!("unfold_at allow{i} [add_zero]; have allow{i} \"{access} (r {base})\" {{ assumption }}"));
-                    }
-                    facts = format!(", addr{i}, allow{i}");
-                    if read {
-                        if !s.stores.is_empty() {
-                            return Err("a load after a store needs a memory version proof".into());
-                        }
-                        self.line(format!("have byte{i} \"h (r {base} + {k}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
-                        if k == "0" {
-                            self.line(format!("unfold_at byte{i} [add_zero]"));
-                        }
-                        let at = address(base, &k);
-                        let mut heap = "h";
-                        if let Some(mask) = active {
-                            if buffer.access == Access::Read {
-                                let outside = self.signature.excludes(buffer.region);
-                                self.line(format!("have same{i} \"m {at} = h {at}\" {{ apply live_read \"{mask}\" >> {{ assumption | {{ {outside} }} }} }}"));
-                                write!(facts, ", same{i}").unwrap();
-                            } else {
-                                self.line(format!("have current{i} \"m {at} < 256\" {{ apply live_byte \"{mask}\" \"h\" >> assumption }}"));
-                                heap = "m";
-                            }
-                        }
-                        s.regs[d as usize] = format!("({heap} {at})");
-                    } else {
-                        let v = s.get(d);
-                        self.line(format!(
-                            "have byte{i} \"MOD {v} 256 = {v}\" {{ apply byte_value; arith }}"
-                        ));
-                        facts.push_str(&format!(", byte{i}"));
-                        let at = address(base, &k);
-                        if let Some(mask) = active {
-                            let member = self.signature.allows(buffer.region)?;
-                            s.heap = format!("(UPDATE {} {at} {v})", s.heap);
-                            self.line(format!("have step{i} \"live {mask} h {}\" {{ apply live_store {{ assumption }} {{ {member} }} {{ arith }} }}",s.heap));
-                            self.line(format!("have updated{i} \"live {mask} h {}\" {{ assumption }}\n  unfold_at updated{i} [UPDATE_def]",s.heap));
-                        }
-                        s.stores.push(at);
-                    }
                 }
                 Movz(d, v) => s.regs[d as usize] = v.to_string(),
                 Movk(d, lane, v) => {
@@ -396,6 +288,9 @@ impl Proof<'_> {
                             ""
                         };
                         self.line(format!("rewrite [go_def{extra}, pc{i}]"));
+                        if s.heap.len() != 0 {
+                            self.line(format!("repeat {{ simp_at guard{i} }}"));
+                        }
                         if repeated {
                             self.line(format!(r#"once {{ rewrite [select_yes, select_no]; have step{i} "WADD {} {} = {}" {{ apply wadd_small >> arith }}; rewrite [step{i}] }}"#,pc(i),4*(j-i),pc(j)));
                         }
@@ -461,7 +356,7 @@ impl Proof<'_> {
                     self.line(format!("rewrite [expected_def{}]; repeat {{ ifs }}; simp [observed_def, UPDATE_def]; repeat {{ ifs }}", s.patterns));
                     let mut remaining = Vec::new();
                     let mut frame = String::new();
-                    for (k, a) in s.stores.iter().rev().enumerate() {
+                    for (k, a) in s.heap.addresses().rev().enumerate() {
                         write!(frame,"cases \"x = {a}\" {{ have here \"x = {a}\" {{ assumption }}; simp [here] >> {{ ifs >> {{ arith | simp }} }} }} {{ have away{k} \"~(x = {a})\" {{ assumption }}; ").unwrap();
                         remaining.push(format!("away{k}"));
                     }
@@ -575,7 +470,6 @@ proof
                 reads: Default::default(),
                 equal: Default::default(),
                 patterns: String::new(),
-                stores: Vec::new(),
                 heap: "h".into(),
             },
         )?;

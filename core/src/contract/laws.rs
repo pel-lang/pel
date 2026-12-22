@@ -65,7 +65,11 @@ impl Derivation<'_> {
             self.proof.push_str("  {\n");
             for store in self.model.writes(version).into_iter().rev() {
                 let member = self.model.signature.allows(store.region)?;
-                writeln!(self.proof, "    apply frame_store {{ {member} }}").unwrap();
+                if store.size == Size::Byte {
+                    writeln!(self.proof, "    apply frame_store {{ {member} }}").unwrap();
+                } else {
+                    writeln!(self.proof, "    apply frame_packed {{ intro; {member} }}").unwrap();
+                }
             }
             if self.model.base(version) == Version::Loop {
                 self.proof.push_str("    apply live_frame; assumption }\n");
@@ -165,7 +169,7 @@ impl Signature {
             "left; "
         };
         Ok(format!(
-            "{right}{left}unfold [byte_in_def]; split >> arith [arith_zero_le]"
+            "{right}{left}unfold [byte_in_def]; split >> {{ arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }}"
         ))
     }
     pub(crate) fn excludes(&self, region: Region) -> String {

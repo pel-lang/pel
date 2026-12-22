@@ -1,0 +1,12 @@
+fn encode_record(dst: &mut [u8], payload: &[u8]) -> usize
+    requires dst.len() >= 4, payload.len() <= dst.len() - 4, payload.len() < 4294967296
+    ensures result == 4 + payload.len(), dst.read_u32_le(0) == payload.len(),
+        forall j in 0..payload.len(): dst[j + 4] == payload[j],
+        forall j in result..dst.len(): dst[j] == old(dst[j])
+{
+    for i in 0..payload.len() {
+        dst[i + 4] = payload[i];
+    }
+    dst.write_u32_le(0, payload.len());
+    return 4 + payload.len();
+}

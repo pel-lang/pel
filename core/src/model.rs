@@ -130,6 +130,7 @@ pub struct Store {
     pub region: Region,
     pub index: Id,
     pub value: Id,
+    pub size: Size,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -168,6 +169,7 @@ pub enum Reason {
     Access,
     Range,
     Byte,
+    Narrowing,
     Addition,
     Multiplication,
     Subtraction,
@@ -248,6 +250,18 @@ impl<E> Graph<E> {
             Version::Entry | Version::Loop | Version::Final => None,
         }
     }
+    pub(crate) fn cursor_offset(&self, index: Id) -> Option<u64> {
+        match self.value(index) {
+            Value::Index => Some(0),
+            Value::Plus(cursor, gap) if self.value(cursor) == Value::Index => match self.value(gap)
+            {
+                Value::Num(n) => Some(n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn base(&self, mut v: Version) -> Version {
         while let Some(s) = self.store(v) {
             v = s.parent;
@@ -352,6 +366,25 @@ impl<'a> Builder<'a> {
         });
         Ok(())
     }
+    fn access(&mut self, s: &State, region: Region, index: Id, size: Size) -> Result<(), String> {
+        self.number(index)?;
+        let limit = self.term(Value::Argument(region.length()));
+        let bounds = if size == Size::Byte {
+            Test(index, Cmp::Lt, limit)
+        } else {
+            let end = match self.values[index.0] {
+                Value::Num(i) if i <= u64::MAX - size.bytes() => {
+                    self.term(Value::Num(i + size.bytes()))
+                }
+                _ => {
+                    let n = self.term(Value::Num(size.bytes()));
+                    self.term(Value::Plus(index, n))
+                }
+            };
+            Test(end, Cmp::Le, limit)
+        };
+        self.need(s, Reason::Access, bounds)
+    }
     fn bind(&self, state: &mut State, name: &str, x: Binding) -> Result<(), String> {
         if name == "result"
             || self.function.signature.buffer(name).is_some()
@@ -442,16 +475,7 @@ impl<'a> Builder<'a> {
             Expr::At(n, i, size) => {
                 let (region, v) = self.region(s, n, mode)?;
                 let index = self.expr(s, i, mode)?;
-                self.number(index)?;
-                let limit = self.term(Value::Argument(region.length()));
-                let bounds = if *size == Size::Byte {
-                    Test(index, Cmp::Lt, limit)
-                } else {
-                    let n = self.term(Value::Num(size.bytes()));
-                    let end = self.term(Value::Plus(index, n));
-                    Test(end, Cmp::Le, limit)
-                };
-                self.need(s, Reason::Access, bounds)?;
+                self.access(s, region, index, *size)?;
                 Value::Read(v, region, index, *size)
             }
             Expr::Length(n) => {
@@ -608,7 +632,7 @@ impl<'a> Builder<'a> {
                     let v = self.region(&s, from, Mode::Ghost)?;
                     self.bind(&mut s, n, Binding::Snapshot(v))?;
                 }
-                Stmt::Write(name, index, e) => {
+                Stmt::Write(name, index, e, size) => {
                     let Some(buffer) = self
                         .function
                         .signature
@@ -619,18 +643,24 @@ impl<'a> Builder<'a> {
                     };
                     let region = buffer.region;
                     let index = self.expr(&s, index, Mode::Runtime)?;
-                    self.number(index)?;
-                    let len = self.term(Value::Argument(region.length()));
-                    self.need(&s, Reason::Access, Test(index, Cmp::Lt, len))?;
+                    self.access(&s, region, index, *size)?;
                     let x = self.expr(&s, e, Mode::Runtime)?;
                     self.number(x)?;
-                    let limit = self.term(Value::Num(256));
-                    self.need(&s, Reason::Byte, Test(x, Cmp::Lt, limit))?;
+                    if let Ok(n) = u64::try_from(size.limit()) {
+                        let limit = self.term(Value::Num(n));
+                        let reason = if *size == Size::Byte {
+                            Reason::Byte
+                        } else {
+                            Reason::Narrowing
+                        };
+                        self.need(&s, reason, Test(x, Cmp::Lt, limit))?;
+                    }
                     self.stores.push(Store {
                         parent: s.version,
                         region,
                         index,
                         value: x,
+                        size: *size,
                     });
                     s.version = Version::Stored(self.stores.len() - 1);
                 }

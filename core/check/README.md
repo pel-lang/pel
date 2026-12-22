@@ -94,6 +94,26 @@ accept `--linked EXECUTABLE SYMBOL` to locate a function in an unstripped
 ARM64 Mach-O or ELF file and compare its bytes. Match the executable digest
 in the receipt to the file you use. Checking never runs the submitted code.
 
+## Checking a series of submissions
+
+Both verifiers can check several implementations in one process. Supply a
+locally approved profile and pin with each request. A batch may use more
+than one profile.
+
+```sh
+for package in "$work/compiled" "$work/library/hand" "$work/direct"; do
+  python3 -IB core/check/submission.py --request "$package" --profile "$work/claim" "$pin"
+done > "$work/requests"
+"$accept" --batch < "$work/requests"
+python3 -IB core/check/submission.py --batch < "$work/requests"
+```
+
+Check every reply. A rejected request leaves the process ready for the
+next one. To keep one profile in memory, use `--serve CLAIM_DIR PIN`
+and omit `--profile` when preparing the requests. The
+[session protocol](format.md#verification-sessions) describes how to
+match a result to its inputs and which proof steps can be reused.
+
 ## Checking a source program
 
 An interface can leave some behavior open. To specify the behavior of a

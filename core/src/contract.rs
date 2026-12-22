@@ -1,5 +1,6 @@
 mod interval;
 mod laws;
+mod memory;
 mod relations;
 use crate::model::*;
 use relations::Consequences;
@@ -103,11 +104,13 @@ impl<E> Graph<E> {
         }
         .to_string();
         for store in self.writes(version) {
-            h = format!(
-                "(UPDATE {h} {} {})",
-                address(store.region.0, &self.formula(store.index)),
-                self.formula(store.value)
-            );
+            let at = address(store.region.0, &self.formula(store.index));
+            let value = self.formula(store.value);
+            h = if store.size == Size::Byte {
+                format!("(UPDATE {h} {at} {value})")
+            } else {
+                format!("(store {} {h} {at} {value})", store.size.bytes())
+            };
         }
         h
     }
@@ -122,6 +125,7 @@ impl<E> Graph<E> {
 struct Terms<'a, E> {
     source: &'a Graph<E>,
     arguments: Option<&'a [String]>,
+    at_header: bool,
 }
 
 impl<'a, E> Terms<'a, E> {
@@ -129,6 +133,13 @@ impl<'a, E> Terms<'a, E> {
         Self {
             source,
             arguments: None,
+            at_header: false,
+        }
+    }
+    fn loop_entry(source: &'a Graph<E>) -> Self {
+        Self {
+            at_header: true,
+            ..Self::local(source)
         }
     }
     fn register(&self, i: usize) -> String {
@@ -138,7 +149,9 @@ impl<'a, E> Terms<'a, E> {
         }
     }
     fn memory(&self, version: Version) -> String {
-        if self.arguments.is_some() && version == Version::Final {
+        if self.at_header && self.source.base(version) == Version::Loop {
+            "m".into()
+        } else if self.arguments.is_some() && version == Version::Final {
             "h".into()
         } else {
             self.source.memory(version)
@@ -439,7 +452,7 @@ impl<E> Graph<E> {
             .unwrap();
         }
         if let Some(k) = law {
-            writeln!(s,r#"  have history "{}" {{ apply established_{k} "r" "h" "i" "a" "m" "j" >> {{ assumption | arith }} }}"#,self.predicate(c.goal)).unwrap();
+            writeln!(s,r#"  have history "{}" {{ apply established_{k} "r" "h" "i" "a" "m" "j" >> {{ assumption | arith }} }}"#,Terms::loop_entry(self).predicate(c.goal)).unwrap();
         }
         let active = self.signature.write_set().filter(|_| cursor);
         if let Some(mask) = &active {
@@ -470,43 +483,11 @@ impl<E> Graph<E> {
         let products = seen
             .iter()
             .any(|&arg| matches!(self.value(arg), Value::Times(..)));
+        let mut packed = Vec::new();
+        let mut simplify = String::new();
         for id in seen {
-            if let Value::Read(version, region, k, size) = self.value(id) {
-                let index = self.formula(k);
-                let base = region.0;
-                let len = region.length();
-                if size != Size::Byte {
-                    let width = size.bytes();
-                    let limit = size.limit();
-                    writeln!(s,r#"  have packed{} "load {width} h (r {base} + {index}) < {limit}" {{ apply read_bound "r {base}" "r {len}" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}"#,id.0).unwrap();
-                    if index == "0" {
-                        writeln!(s, "  unfold_at packed{} [add_zero]", id.0).unwrap();
-                    }
-                    continue;
-                }
-                writeln!(s,"  have byte{} \"h (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {{ assumption | arith | close }} }}",id.0).unwrap();
-                for (position, store) in self.writes(version).iter().enumerate() {
-                    if store.region == region {
-                        continue;
-                    }
-                    let other = store.region.0;
-                    let last = store.region.length();
-                    let read = address(base, &index);
-                    let written = address(other, &self.formula(store.index));
-                    let label = format!("distinct{}_{position}", id.0);
-                    writeln!(s,"  have {label} \"~({read} = {written})\" {{ apply separate_points \"r {base}\" \"r {len}\" \"r {other}\" \"r {last}\" >> {{ assumption | {{ apply separate_reverse; assumption }} | {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }} }} }}").unwrap();
-                    write!(rewrite, ", {label}").unwrap();
-                }
-                if index == "0" {
-                    writeln!(s, "  unfold_at byte{} [add_zero]", id.0).unwrap();
-                }
-                if self.base(version) == Version::Loop {
-                    if let Some(mask) = &active {
-                        let at = address(base, &index);
-                        writeln!(s,"  have current{} \"m {at} < 256\" {{ apply live_byte \"{mask}\" \"h\" >> assumption }}",id.0).unwrap();
-                    }
-                }
-            }
+            self.after_writes(id, &mut simplify, &mut packed);
+            self.read_basis(id, &mut s, &mut rewrite);
             if let Value::Minus(a, b) = self.value(id) {
                 let (x, y) = (self.formula(a), self.formula(b));
                 writeln!(
@@ -518,6 +499,14 @@ impl<E> Graph<E> {
             }
         }
         let mut extra = facts_from_calls.establish(self, c, &mut s);
+        if !packed.is_empty() {
+            write!(
+                extra,
+                " | {{\n{simplify}  rewrite [{}]; {{ assumption | arith | simp }} }}",
+                packed.join(", ")
+            )
+            .unwrap();
+        }
         if products {
             extra.push_str(" | close");
         }

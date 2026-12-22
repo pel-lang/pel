@@ -10,8 +10,8 @@ pub(super) struct Consequences {
 impl Consequences {
     pub(super) fn from(import: &Declaration, arguments: &[String]) -> Self {
         let terms = super::Terms {
-            source: import,
             arguments: Some(arguments),
+            ..super::Terms::local(import)
         };
         let mut result = Self::default();
         for (i, (check, clause)) in import.laws.iter().zip(terms.clauses()).enumerate() {

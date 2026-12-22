@@ -6,6 +6,8 @@ pub(crate) struct Transfer {
     pub dst: Reg,
     pub src: Reg,
     pub len: Reg,
+    pub to: u16,
+    pub from: u16,
 }
 
 impl Transfer {
@@ -25,14 +27,20 @@ impl Transfer {
         };
         if m.value(start) != Value::Num(0)
             || !header.unit_step
-            || m.value(j) != Value::Index
-            || j != store.index
+            || store.size != Size::Byte
             || store.parent != Version::Loop
             || src == store.region
         {
             return None;
         }
+        let offset = |id| {
+            u16::try_from(m.cursor_offset(id)?)
+                .ok()
+                .filter(|n| *n < 4096)
+        };
         Some(Self {
+            to: offset(store.index)?,
+            from: offset(j)?,
             dst: store.region.0 as Reg,
             src: src.0 as Reg,
             len: header.length as Reg,
@@ -44,8 +52,8 @@ impl Transfer {
         [
             Mov(9, self.len),
             Movz(10, 16),
-            Mov(11, self.src),
-            Mov(12, self.dst),
+            Addi(11, self.src, self.from),
+            Addi(12, self.dst, self.to),
             Jump(16),
             LoadPair(13, 14, 11),
             StorePair(13, 14, 12),
@@ -67,10 +75,16 @@ impl Transfer {
 
     pub(crate) fn inspect(code: &[Insn]) -> Option<(Self, usize)> {
         use Insn::*;
-        let [Mov(9, len), _, Mov(11, src), Mov(12, dst), ..] = *code else {
+        let [Mov(9, len), _, Addi(11, src, from), Addi(12, dst, to), ..] = *code else {
             return None;
         };
-        let block = Self { src, dst, len };
+        let block = Self {
+            src,
+            dst,
+            len,
+            to,
+            from,
+        };
         let prefix = block.prefix();
         code.starts_with(&prefix).then_some((block, prefix.len()))
     }

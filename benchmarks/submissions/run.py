@@ -15,7 +15,8 @@ import time
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[2]
 ACCEPT = ROOT / "target/release/pel-accept"
-REQUEST = runpy.run_path(str(ROOT / "core/check/submission.py"))["request"]
+SUBMISSION = ROOT / "core/check/submission.py"
+REQUEST = runpy.run_path(str(SUBMISSION))["request"]
 
 
 def require(ok, message):
@@ -23,27 +24,40 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def sample(profile, pin, packages, resident):
+def verifier_id(python):
+    sources = [SUBMISSION, ROOT / "hol/check.py"] if python else [ACCEPT]
+    return {
+        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sources
+    }
+
+
+def sample(profile, pin, packages, mode, python):
+    verifier = [sys.executable, "-IB", SUBMISSION] if python else [ACCEPT]
+    batch = mode == "batch"
     rows = []
     started = time.perf_counter_ns()
     startup_ms = 0
     worker = None
     try:
-        if resident:
+        if mode != "fresh":
+            flags = ["--batch"] if batch else ["--serve", profile, pin]
             worker = subprocess.Popen(
-                [ACCEPT, "--serve", profile, pin],
+                [*verifier, *flags],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
             )
-            identity = json.loads(worker.stdout.readline())
-            startup_ms = (time.perf_counter_ns() - started) / 1e6
-            require(
-                identity["Claim"] == pin and not identity["Accepted"], "wrong profile"
-            )
+            if not batch:
+                identity = json.loads(worker.stdout.readline())
+                startup_ms = (time.perf_counter_ns() - started) / 1e6
+                require(
+                    identity["Claim"] == pin and not identity["Accepted"],
+                    "wrong profile",
+                )
         for index, package in enumerate(packages):
             for repeat in (False, True):
                 start = time.perf_counter_ns()
-                query = REQUEST(package)
+                query = REQUEST(package, profile=(profile, pin) if batch else None)
                 if worker:
                     worker.stdin.write(json.dumps(query).encode() + b"\n")
                     worker.stdin.flush()
@@ -55,7 +69,7 @@ def sample(profile, pin, packages, resident):
                 else:
                     result = json.loads(
                         subprocess.check_output(
-                            [ACCEPT, "--verify", profile, pin, package]
+                            [*verifier, "--verify", profile, pin, package]
                         )
                     )
                     reused = files = 0
@@ -94,21 +108,23 @@ def summary(rows):
     )
 
 
-def run(profile, pin, packages, out, quick):
+def run(profile, pin, packages, out, quick, python, batch):
     measure = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
     idle = runpy.run_path(str(ROOT / "hol/runbench.py"))["Idle"](180)
     out.mkdir(parents=True)
-    tool = hashlib.sha256(ACCEPT.read_bytes()).hexdigest()
+    tool = verifier_id(python)
     report = dict(
         host=platform.platform(),
         machine=platform.machine(),
         verifier=tool,
+        implementation="python" if python else "go",
+        interpreter=sys.version if python else None,
         claim=pin,
         quick=quick,
         runs=[],
     )
     expected = None
-    order = ["fresh", "resident"]
+    order = ["fresh", "batch" if batch else "resident"]
     for i in range(1 if quick else 4):
         for mode in order:
             label = f"{i}-{mode}"
@@ -119,6 +135,7 @@ def run(profile, pin, packages, out, quick):
                     sys.executable,
                     "-IB",
                     HERE,
+                    *(["--python"] if python else []),
                     "--sample",
                     mode,
                     profile,
@@ -139,7 +156,7 @@ def run(profile, pin, packages, out, quick):
                 require(receipts[::2] == receipts[1::2], "inputs changed during replay")
             require(receipts == expected, "fresh and resident results differ")
             require(
-                hashlib.sha256(ACCEPT.read_bytes()).hexdigest() == tool,
+                verifier_id(python) == tool,
                 "verifier changed",
             )
             first = summary(rows[::2])
@@ -171,11 +188,17 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--quick", action="store_true")
     parser.add_argument(
-        "--sample", choices=("fresh", "resident"), help=argparse.SUPPRESS
+        "--python", action="store_true", help="measure the Python verifier"
+    )
+    parser.add_argument(
+        "--batch", action="store_true", help="recheck the profile on each request"
+    )
+    parser.add_argument(
+        "--sample", choices=("fresh", "resident", "batch"), help=argparse.SUPPRESS
     )
     args = parser.parse_args()
     if args.sample:
-        sample(args.profile, args.pin, args.packages, args.sample == "resident")
+        sample(args.profile, args.pin, args.packages, args.sample, args.python)
     elif not args.out:
         parser.error("choose a new directory with --out")
     else:
@@ -185,6 +208,8 @@ def main():
             [p.absolute() for p in args.packages],
             args.out.absolute(),
             args.quick,
+            args.python,
+            args.batch,
         )
 
 
