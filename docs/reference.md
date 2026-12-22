@@ -365,6 +365,46 @@ elements of `a` followed by those of `b`. Both slices must have the same
 element type. You can also pass a range such as `a[lo..hi]`. These expressions
 exist only in the proof and allocate no storage at runtime.
 
+### Choosing proof inputs
+
+A compiled public function can limit which shared definitions and lemmas
+its body proof may use. List their names in a `using` clause.
+
+```pel
+pub fn frame_finished(s: &[u8]) -> (r: usize)
+    requires frame_valid(s)
+    ensures (r == 1) == frame_complete(s), r <= 1
+    using (frame_valid, frame_complete)
+{
+    frame_valid(s);
+    if s[0] == 0 {
+        return 1;
+    }
+    return 0;
+}
+```
+
+In [the relay](../examples/recordrelay/frame_finished.pel), the proof can
+open `frame_valid` and `frame_complete`. It has no access to the body of
+`frame_after`. Listing a lemma gives the proof its statement without
+exposing the definitions used to prove it.
+
+The list applies to shared `spec fn` and `proof fn` declarations in
+`.peli` files. Types and the contracts of executable callees remain
+available. Write `using ()` to keep every shared definition opaque and
+import no shared lemmas. Omitting the clause leaves the shared proofs
+and definitions available as usual. When several bodies are proved as
+one after inlining, the combined proof may open only the inputs allowed
+by every body.
+
+Changing a hidden definition can leave the body proof reusable. Pel
+still checks the providers and binds the proof to the current imports.
+Changing a listed lemma's statement or an exposed definition requires
+a new check, even when only a local assertion used it.
+
+See [the relay scheduler](../examples/recordrelay/rounds.pel) for a
+loop whose proof uses decoder laws across two independent streams.
+
 ## Building and diagnosing failures
 
 Run these commands from the repository root with [Pel installed](install.md).

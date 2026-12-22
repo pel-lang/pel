@@ -63,6 +63,20 @@ numbers. It cannot tell how many retries took place.
 Progress depends on the process being scheduled, readiness and the
 peers continuing to transfer data. There is no delivery deadline.
 
+## Decoder boundary
+
+[The scheduler](rounds.pel) starts each stream with
+[`frame_reset`](frame_reset.pel). At end of input,
+[`read_pending`](read_pending.pel) asks [`frame_finished`](frame_finished.pel)
+whether the last record is complete. The [adapter](decoder.peli) connects
+those operations to the three-byte state used by this decoder.
+
+The scheduler's [`using` clause](../../docs/reference.md#choosing-proof-inputs)
+lists the operations and laws available to its proof. It can reason about
+combining two chunks, retaining a partial write and stopping on malformed
+input without inspecting a selector byte. The entry point still proves
+the concrete completion condition for both streams.
+
 ## Check the relay
 
 From the source checkout on Apple silicon, use a matching Pel installation, Go, Swift and an uncompressed Linux ARM64 kernel. Choose a fresh work directory.

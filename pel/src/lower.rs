@@ -2075,6 +2075,7 @@ pub(crate) fn opening(d: &SpecDef) -> FnDef {
         throughout: vec![],
         nonnull: vec![],
         uses: vec![],
+        proof_scope: None,
         stack: None,
         body: None,
         names: vec![],
@@ -2527,7 +2528,15 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
         }
         Ok(guard)
     }
-    fn go(body: &mut [Stmt], lemmas: &[FnDef], name: &str, clauses: &[Expr], inputs: &[(String, Type)], views: &[(String, u8, String)]) -> Res<()> {
+    fn go(
+        body: &mut [Stmt],
+        lemmas: &[FnDef],
+        name: &str,
+        clauses: &[Expr],
+        inputs: &[(String, Type)],
+        views: &[(String, u8, String)],
+        scope: Option<&[String]>,
+    ) -> Res<()> {
         for s in body {
             let mut guard = None;
             if let StmtKind::Call(g, args) = &mut s.kind {
@@ -2542,17 +2551,20 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
             }
             match &mut s.kind {
                 StmtKind::If(_, a, b) => {
-                    go(a, lemmas, name, clauses, inputs, views)?;
-                    go(b, lemmas, name, clauses, inputs, views)?;
+                    go(a, lemmas, name, clauses, inputs, views, scope)?;
+                    go(b, lemmas, name, clauses, inputs, views, scope)?;
                 }
-                StmtKind::While(_, _, _, b) => go(b, lemmas, name, clauses, inputs, views)?,
+                StmtKind::While(_, _, _, b) => go(b, lemmas, name, clauses, inputs, views, scope)?,
                 StmtKind::Match(_, arms) => {
                     for (_, b) in arms {
-                        go(b, lemmas, name, clauses, inputs, views)?;
+                        go(b, lemmas, name, clauses, inputs, views, scope)?;
                     }
                 }
                 StmtKind::Call(g, args) => {
                     if let Some(d) = lemmas.iter().find(|d| d.name == *g) {
+                        if scope.is_some_and(|names| !names.contains(g)) {
+                            return Err(format!("line {}: the proof of {name} calls {g}, which is missing from its using clause", s.line));
+                        }
                         let fact = instance(d, args, s.line)?;
                         let needed = match &fact.kind {
                             ExprKind::Bin("==>", when, _) if guard.is_some() && !d.requires.is_empty() => Some(when.clone()),
@@ -2615,7 +2627,7 @@ pub(crate) fn lemma_calls(items: &mut [Item], lemmas: &[FnDef]) -> Res<()> {
     for item in items {
         if let Item::Fn(f) = item {
             if let (false, Some(body)) = (f.ghost, &mut f.body) {
-                go(body, lemmas, &f.name, &f.ensures, &f.params, &f.views)?;
+                go(body, lemmas, &f.name, &f.ensures, &f.params, &f.views, f.proof_scope.as_deref())?;
             }
         }
     }
@@ -3294,6 +3306,21 @@ mod arm_tests {
         let proof = lemma(f, "", &[&items])?;
         assert!(proof.contains("sq_len (spec_append s_a v_n)"), "{proof}");
         assert!(proof.contains("lemma_part \"(spec_append (spec_append s_a v_n) 2)\""), "{proof}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_hidden_proof_call_names_the_source_line_and_lemma() -> Res<()> {
+        let mut items = crate::syntax::lits(
+            "proof fn bound(x: usize) ensures x >= 0 {}
+             pub fn identity(x: usize) -> (r: usize) ensures r == x using () {
+                 if x == 0 { bound(x); }
+                 return x;
+             }"
+        )?;
+        let Item::Fn(lemma) = items.remove(0) else { panic!() };
+        let error = lemma_calls(&mut items, &[lemma]).unwrap_err();
+        assert_eq!(error, "line 3: the proof of identity calls bound, which is missing from its using clause");
         Ok(())
     }
 

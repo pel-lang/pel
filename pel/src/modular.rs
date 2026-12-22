@@ -82,10 +82,18 @@ fn spec_names(items: &[Item]) -> Vec<&str> {
         .collect()
 }
 
+pub(crate) fn proof_scope<'a>(sets: &[&'a [Item]]) -> Option<&'a [String]> {
+    sets.iter().flat_map(|s| s.iter()).find_map(|item| match item {
+        Item::Fn(f) if !f.ghost && f.body.is_some() => f.proof_scope.as_deref(),
+        _ => None,
+    })
+}
+
 pub(crate) fn unfolds(sets: &[&[Item]]) -> String {
+    let scope = proof_scope(sets);
     let mut names: Vec<&str> = vec![];
     for name in sets.iter().flat_map(|s| spec_names(s)) {
-        if !names.contains(&name) {
+        if !names.contains(&name) && scope.is_none_or(|names| names.iter().any(|n| n == name)) {
             names.push(name);
         }
     }
@@ -93,10 +101,11 @@ pub(crate) fn unfolds(sets: &[&[Item]]) -> String {
 }
 
 pub(crate) fn clear(sets: &[&[Item]]) -> String {
+    let scope = proof_scope(sets);
     let mut names: Vec<&str> = vec![];
     for item in sets.iter().flat_map(|s| s.iter()) {
         if let Item::Spec(d) = item {
-            if d.measure.is_none() && !d.opaque && !names.contains(&d.name.as_str()) {
+            if d.measure.is_none() && !d.opaque && scope.is_none_or(|names| names.contains(&d.name)) && !names.contains(&d.name.as_str()) {
                 names.push(&d.name);
             }
         }

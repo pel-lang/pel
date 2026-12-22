@@ -12,7 +12,6 @@ pub fn main(out: &mut [u8], args: &[u8]) -> (r: usize)
 {
     fill_range::<u8>(out, 0, 65536, 0);
     initialized(out, 65536);
-    assert out[0..65536] == empty_table(65536);
     let s = session(&mut out[0..65536], &mut out[65536..66049], &mut out[66049..66306]);
     if s == 0 {
         return 0;

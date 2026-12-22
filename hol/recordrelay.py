@@ -169,7 +169,15 @@ def main():
     suite.guests.extend(row for row in rows if row[1] is not None)
     if len(suite.guests) != 61 or socket_artifact["sources"] != commands["sources"](project):
         raise ValueError("incomplete cases or changed relay sources")
-    replay = commands["command_replay"](suite, [relay, pipes, *transfer_proofs(suite)])
+    private = {"spec_frame_valid", "spec_frame_initial", "spec_frame_complete",
+               "spec_frame_room", "spec_frame_next", "spec_frame_result", "spec_frame_hits"}
+    forbidden = {f"DEF {name}" for name in private} | {f"NAMED {name}_def" for name in private}
+    for name in ("rounds", "queue_chunk", "read_pending"):
+        with (relay / f"build/{name}_body.holproof").open() as proof:
+            if any(line.rstrip() in forbidden for line in proof):
+                raise ValueError(f"{name} opened the decoder representation")
+    scoped = system["LANGUAGE"]["proof_scope"](suite)
+    replay = commands["command_replay"](suite, [relay, pipes, *transfer_proofs(suite)], [scoped])
     print(replay, flush=True)
     data = dict(recordrelay=socket_artifact, pairedbytes=pipe_artifact,
                 independent=replay, refused=list(refusals(suite, inputs)))

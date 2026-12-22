@@ -38,8 +38,12 @@ pub fn main(out: &mut [u8], args: &[u8]) -> (r: usize)
     throughout reply_prefix(first, x)
     throughout reply_prefix(second, y)
     may not return
+    using (frame_room, final_complete, frame_safe, reply_accounted, reply_retained)
 {
+    frame_room(3);
     let status = rounds(&mut out[0..4096], &mut out[4096..4099], &mut out[4099..4102], &mut out[4102..8198]);
+    final_complete(first);
+    final_complete(second);
     if status == 0 {
         return 0;
     }

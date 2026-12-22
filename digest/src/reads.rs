@@ -221,16 +221,28 @@ fn found(indexes: &mut [Index], kind: char, name: &str) -> Option<Digest> {
     index.item(kind, name)
 }
 
+pub fn input<'a, T>(name: &str, used: &'a [T]) -> Option<&'a T> {
+    let i = name.parse::<usize>().ok()?;
+    if i.to_string() != name {
+        return None;
+    }
+    used.get(i)
+}
+
 pub fn summary(names: &BTreeSet<(char, String)>, used: &[(&String, String)]) -> String {
     let mut indexes: Vec<Index> = used.iter().map(|(_, t)| Index::new(t)).collect();
     let mut reads = String::new();
     let mut count = 0;
     for (kind, name) in names {
-        match found(&mut indexes, *kind, name) {
+        let value = match *kind {
+            'i' => input(name, used).map(|(_, t)| crate::interface(t)),
+            _ => found(&mut indexes, *kind, name),
+        };
+        match value {
             Some(h) => {
                 let _ = writeln!(reads, "read {kind} {name} {}", hex(&h));
             }
-            None if *kind == 'f' || indexes.iter().any(|x| x.items.contains_key(&(declaration(*kind), name))) => {
+            None if matches!(*kind, 'f' | 'i') || indexes.iter().any(|x| x.items.contains_key(&(declaration(*kind), name))) => {
                 let _ = writeln!(reads, "read ? {name} 0");
             }
             None => continue,
@@ -276,6 +288,7 @@ pub fn verify(text: &str, keys: &[String], mut lookup: impl FnMut(char, &str) ->
         let mut words = lines.next().and_then(|line| line.strip_prefix("read ")?.strip_suffix('\n'))
             .ok_or("missing library read")?.split(' ');
         let (kind, what) = match words.next() {
+            Some("i") => ('i', "the import at index"),
             Some("f") => ('f', "the fact"),
             Some("c") => ('c', "the declaration of"),
             Some("d") => ('d', "the definition of"),
@@ -287,8 +300,12 @@ pub fn verify(text: &str, keys: &[String], mut lookup: impl FnMut(char, &str) ->
         if words.next().is_some() || !seen.insert((kind, name)) {
             return Err("malformed or duplicate library read".into());
         }
-        match lookup(kind, name) {
-            Some(h) if hex(&h) == want => {}
+        let actual = match kind {
+            'i' => input(name, keys).cloned(),
+            _ => lookup(kind, name).map(|h| hex(&h)),
+        };
+        match actual {
+            Some(h) if h == want => {}
             Some(_) => changed.push(format!("{what} {name} changed")),
             None => changed.push(format!("{what} {name} is not there")),
         }
@@ -307,6 +324,26 @@ pub fn verify(text: &str, keys: &[String], mut lookup: impl FnMut(char, &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complete_imports_check_the_contents_and_order() -> Res<()> {
+        let (p, q) = ("first".to_string(), "second".to_string());
+        let first = "ta bool\nc one 0\ndefine yes 0\n";
+        let second = "ta bool\nc two 0\ndefine no 0\n";
+        let original = [(&p, first.to_owned()), (&q, second.to_owned())];
+        let names = [('i', "0".to_string()), ('i', "1".to_string())].into();
+        let text = summary(&names, &original);
+        let check = |s: &str, used: &[(&String, String)]| still(s, used, &matching(used)?);
+        check(&text, &original)?;
+        check(&text, &[(&p, format!("reads v3 0\n{first}")), original[1].clone()])?;
+        assert!(check(&text, &original[..1]).is_err());
+        assert!(check(&text, &[original[1].clone(), original[0].clone()]).is_err());
+        assert!(check(&text, &[original[0].clone(), (&q, second.replace("two", "other"))]).is_err());
+        for invalid in ["00", "+0", "-1", "2", "invalid"] {
+            assert!(check(&text.replace("read i 0 ", &format!("read i {invalid} ")), &original).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn declaration_uses_the_result_after_every_argument() {

@@ -41,9 +41,9 @@ spec fn quiet_phase(phase: nat) -> nat {
 
 proof fn peer_finish(data: &[u8], sent: &[u8], state: &[u8], tail: &[u8], phase: nat, count: nat, before: nat)
     requires phase <= 8, (tail.len() > 0) == (phase > 4),
-        phase == 0 ==> count > 0 && state[0] == 0,
+        phase == 0 ==> count > 0 && frame_complete(state),
         phase == 0 ==> before == data.len(),
-        phase == 4 ==> state[0] != 0,
+        phase == 4 ==> !frame_complete(state),
         phase != 0 && phase != 4 ==> count == 0 || before < data.len(),
         phase != 3 && phase != 6 && phase != 8 ==> state == frame_after(frame_initial(), data, data.len()),
         phase <= 2 || phase == 4 ==> frame_delivered(frame_initial(), data, sent),
@@ -51,11 +51,15 @@ proof fn peer_finish(data: &[u8], sent: &[u8], state: &[u8], tail: &[u8], phase:
         phase == 5 || phase == 7 ==> frame_delivered(frame_initial(), data, sent.concat(tail)),
         phase == 6 || phase == 8 ==> frame_stopped(frame_initial(), data, sent.concat(tail)),
         phase == 4 ==> count > 0 && before == data.len()
-    ensures peer_result(data, sent, count, before) == quiet_phase(phase)
+    ensures peer_result(data, sent, count, before) == quiet_phase(phase),
+        (phase == 0) == (count > 0 && before == data.len() &&
+            frame_complete(frame_after(frame_initial(), data, data.len())))
 {
     peer_result(data, sent, count, before);
     quiet_phase(phase);
     if phase == 0 || phase == 4 {
+        frame_complete(state);
+        frame_complete(frame_after(frame_initial(), data, data.len()));
         assert state == frame_after(frame_initial(), data, data.len());
         assert state[0] == frame_after(frame_initial(), data, data.len())[0];
         if phase == 0 {

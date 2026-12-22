@@ -738,7 +738,7 @@ impl Generator<'_> {
         }
     }
 
-    fn check(&mut self, scope: &Scope, e: &Expr) -> Res<()> {
+    fn check(&mut self, scope: &Scope, line: u32, e: &Expr) -> Res<()> {
         let mut vars: HashMap<_, _> = scope
             .values
             .iter()
@@ -754,7 +754,15 @@ impl Generator<'_> {
         }
         let fact = crate::lower::spec(e, &vars, false)?;
         let id = self.proof.len();
-        self.proof += &format!("  have check{id} \"{fact}\" {{ conjs >> {{ assumption | arith | {{ diffs; arith }} | {{ simp [view_def]; {{ arith | close }} }} }} }}\n");
+        let reason = self.active.last().and_then(|name| crate::lower::called(name, line));
+        let step = match reason {
+            Some((name, _, _)) => match name.strip_prefix('=') {
+                Some(d) => format!("{{ simp [spec_{d}_def] }} | "),
+                None => format!("{{ apply lemma_{name} }} | "),
+            },
+            None => String::new(),
+        };
+        self.proof += &format!("  have check{id} \"{fact}\" {{ {step}conjs >> {{ assumption | arith | {{ diffs; arith }} | {{ simp [view_def]; {{ arith | close }} }} }} }}\n");
         Ok(())
     }
 
@@ -796,7 +804,7 @@ impl Generator<'_> {
                 return Err("x86_64 supports up to 512 code bytes after inlining".into());
             }
             match &stmt.kind {
-                StmtKind::Assert(e) => self.check(&scope, e)?,
+                StmtKind::Assert(e) => self.check(&scope, stmt.line, e)?,
                 StmtKind::Store(x, i, v) => {
                     self.write_element(&mut scope, stmt.line, x, i, v, &[])?
                 }

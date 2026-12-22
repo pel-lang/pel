@@ -2031,14 +2031,18 @@ impl Context {
         if skip {
             SKIP.with(|s| s.set(None));
         }
-        if !skip && g.asms.iter().any(|(m, _)| *m == cut) {
-            if let Some(th) = self.dr_mark(g, defs, n, Some(&cut), k)? {
-                return Ok(Some(th));
+        if !skip {
+            let back = g.asms.iter().any(|(m, _)| *m == cut);
+            if back || drv().loops.iter().any(|l| l.0 == n) {
+                let mut resume = |s: &Goal| match back {
+                    true => self.dr_back(s, defs, &cut, n, true),
+                    false => self.dr_loop(s, defs, n, k),
+                };
+                if let Some(th) = self.dr_mark(g, defs, n, back, &mut resume)? {
+                    return Ok(Some(th));
+                }
+                return resume(g).map(Some);
             }
-            return self.dr_back(g, defs, &cut, n, true).map(Some);
-        }
-        if !skip && drv().loops.iter().any(|l| l.0 == n) {
-            return self.dr_loop(g, defs, n, k).map(Some);
         }
         let pending = drv().joins.iter().filter(|j| j.1 == n && !NOJ.with(|x| x.borrow().contains(&j.0)) && !g.asms.iter().any(|(m, _)| *m == format!("cut{}", j.0))).map(|j| j.0).max();
         if let Some(j) = pending {
@@ -2047,20 +2051,23 @@ impl Context {
         if skip && !drv().joins.iter().any(|j| j.0 == n) {
             return Ok(None);
         }
-        self.dr_mark(g, defs, n, None, k)
+        self.dr_mark(g, defs, n, false, &mut |s| {
+            SKIP.with(|x| x.set(Some(n)));
+            self.sx(s, defs, true, k)
+        })
     }
 
-    fn dr_mark(&self, g: &Goal, defs: &[String], n: u128, back: Option<&str>, k: Next) -> Res<Option<Thm>> {
+    fn dr_mark(&self, g: &Goal, defs: &[String], n: u128, back: bool, k: Next) -> Res<Option<Thm>> {
         lab(None, "mark", || self.dr_mark_in(g, defs, n, back, k))
     }
 
-    fn dr_mark_in(&self, g: &Goal, defs: &[String], n: u128, back: Option<&str>, k: Next) -> Res<Option<Thm>> {
+    fn dr_mark_in(&self, g: &Goal, defs: &[String], n: u128, back: bool, k: Next) -> Res<Option<Thm>> {
         let d = drv();
         let live = |m: &(u128, usize, Term, bool)| m.0 == n && match m.3 {
             true => g.asms.iter().any(|(y, _)| *y == format!("pe{}_{}", m.0, m.1)) && !g.asms.iter().any(|(y, _)| *y == format!("hf{n}x{}", m.1)),
-            false => back.is_none(),
+            false => !back,
         };
-        let assume = dry() && back.is_none();
+        let assume = dry() && !back;
         if assume && !DRY.with(|x| x.borrow().last().is_some_and(|x| x.join)) || !d.marks.iter().any(live) {
             return Ok(None);
         }
@@ -2181,13 +2188,7 @@ impl Context {
                         if let Some(th) = self.dr_mark_in(branch, defs, n, back, k)? {
                             return Ok(th);
                         }
-                        match back {
-                            Some(cut) => self.dr_back(branch, defs, cut, n, true),
-                            None => {
-                                SKIP.with(|x| x.set(Some(n)));
-                                self.sx(branch, defs, true, k)
-                            }
-                        }
+                        k(branch)
                     }).map(Some);
                 }
             }
@@ -2293,13 +2294,7 @@ impl Context {
         if made.is_empty() {
             return Ok(None);
         }
-        let mut rest = match back {
-            Some(cut) => self.dr_back(&sub, defs, cut, n, true)?,
-            None => {
-                SKIP.with(|x| x.set(Some(n)));
-                self.sx(&sub, defs, true, k)?
-            }
-        };
+        let mut rest = k(&sub)?;
         for c in made.iter().rev() {
             rest = prove_hyp(c, &rest)?;
         }

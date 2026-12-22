@@ -5,11 +5,7 @@ pub fn map_delete(table: &mut [u8], key: &[u8]) -> (r: usize)
         r != 0 ==> table == old(table)
 {
     let p = bucket(table.len(), key);
-    assert table[p..p + 4096] == table_page(table, key);
     split_page(table, p, p + 4096);
     let status = page_delete(&mut table[p..p + 4096], key);
-    assert status == lookup_status(table_page(old(table), key), key);
-    assert status != 0 ==> table == old(table);
-    assert status == 0 ==> table == with_page(old(table), key, page_erased(table_page(old(table), key), key));
     return status;
 }

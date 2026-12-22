@@ -598,19 +598,21 @@ def limits(work):
     assert not json.loads(run(verifier, "--unknown", "--json", error="pel-verify BUNDLE"))["verified"]
 
 
-def reference_examples(work, tools, env):
-    share = tools.parent / "share/pel"
+def reference_cases():
     digits = bytes.maketrans(b"0123456789", b"*" * 10)
-    examples = {
+    return {
         "first": lambda data: data[:1] if data.startswith(b"#") else b"",
         "mask": lambda data: data.translate(digits),
         "trim": lambda data: data.lstrip(b" \t"),
     }
+
+
+def reference_examples(work, tools, env):
+    share = tools.parent / "share/pel"
     inputs = (b"", b"#", b"##", b" \t ", b" \t Pel\n", b"Room 42\n", b"\n0 \t", bytes(range(256)))
-    sources = []
-    for name, expected in examples.items():
+    reference_snippets(share)
+    for name, expected in reference_cases().items():
         p = shutil.copytree(share / "examples" / name, work / name)
-        sources.append(" ".join((p / "main.pel").read_text().split()))
         report = approved(p, tools / "pel", env)
         assert report["main_fixed"] and report["exact"] and not report["free"], name
         assert not report["assumptions"] and not report["given"], name
@@ -627,15 +629,20 @@ def reference_examples(work, tools, env):
         assert receipt["verified"], name
         assert {"program_machine_code", "program_traces"} <= set(receipt["checked_theorems"]), name
 
+    print("Language reference examples passed", flush=True)
+
+
+def reference_snippets(share):
+    sources = [" ".join((share / "examples" / name / "main.pel").read_text().split())
+               for name in reference_cases()]
     relay = share / "examples/recordrelay"
-    for name in ("main.pel", "result.peli"):
+    for name in ("main.pel", "result.peli", "frame_finished.pel"):
         sources.append(" ".join((relay / name).read_text().split()))
     doc = (share / "docs/reference.md").read_text()
     snippets = re.findall(r"^```pel\n(.*?)^```$", doc, re.MULTILINE | re.DOTALL)
     assert snippets, "missing Pel examples in docs/reference.md"
     for snippet in snippets:
         assert any(" ".join(snippet.split()) in source for source in sources), snippet
-    print("Language reference examples passed", flush=True)
 
 
 def storage_examples(work, tools, env):

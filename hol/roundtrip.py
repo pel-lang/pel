@@ -6,7 +6,7 @@ import re
 import sys
 
 SYMS = ['<==>', '==>', '=>', '==', '!=', '<=', '>=', '<<', '>>', '&&', '||', '..', '::', '->']
-ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'writes', 'waits', 'throughout', 'nonnull', 'free', 'may']
+ENDS = ['{', ';', '=', 'requires', 'ensures', 'invariant', 'decreases', 'loop', 'within', 'reads', 'writes', 'waits', 'throughout', 'nonnull', 'free', 'may', 'using']
 LEVELS = [['||'], ['&&'], ['==', '!=', '<=', '>=', '<', '>'], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
 WORDS = {'DIFF': '-', 'DIV': '/', 'MOD': '%', 'BAND': '&', 'BOR': '|', 'BXOR': '^'}
 INFIX = {'/\\': '&&', '\\/': '||', '==>': '==>', '<=>': '<==>', '=': '==', '<': '<', '<=': '<=', '+': '+', '*': '*'}
@@ -965,6 +965,7 @@ def header(s, view=False):
     requires, ensures, extra, measure = [], [], [], None
     marks = []
     named = set()
+    scope = None
     while True:
         if s.at('requires') or s.at('ensures'):
             into = requires if s.at('requires') else ensures
@@ -976,6 +977,13 @@ def header(s, view=False):
                 more = s.eat(',')
                 if not more or any(s.at(d) for d in ENDS):
                     break
+        elif s.eat('using'):
+            if scope is not None:
+                raise No('repeated proof scope')
+            s.need('(')
+            scope = s.list(')', s.name)
+            if len(set(scope)) != len(scope):
+                raise No('repeated proof input')
         elif s.eat('decreases'):
             measure = s.expr()
             s.eat(',')

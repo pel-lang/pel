@@ -2,6 +2,7 @@ pub fn poll_word(fd: usize, direction: usize) -> (r: usize)
     ensures
         r == poll_request(fd, direction),
         r < 281474976710656
+    using (poll_request)
 {
     poll_request(fd, direction);
     if direction == 0 {

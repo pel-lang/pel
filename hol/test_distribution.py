@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class Distribution(unittest.TestCase):
+    def test_reference_snippets(self):
+        checks = runpy.run_path(str(ROOT / "hol/ga.py"))
+        checks["reference_snippets"](ROOT)
+
     def test_program_references(self):
         trial = runpy.run_path(str(ROOT / "hol/trial.py"))
         spec, vectors = trial["inputs"]()

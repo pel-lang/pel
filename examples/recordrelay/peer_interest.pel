@@ -2,6 +2,7 @@ pub fn peer_interest(phase: usize) -> (r: usize)
     ensures r == interest(phase),
         r <= 2, (r == 1) == (phase == 2),
         (r == 2) == (phase == 5 || phase == 6)
+    using (interest)
 {
     interest(phase);
     if phase == 2 {

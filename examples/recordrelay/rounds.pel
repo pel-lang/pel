@@ -1,5 +1,5 @@
 pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8], other: &mut [u8]) -> (r: usize)
-    requires buf.len() == 4096, a.len() == 3, b.len() == 3, other.len() == 4096
+    requires buf.len() == 4096, frame_room(a.len()), frame_room(b.len()), other.len() == 4096
     ensures read.count() == 0, write.count() == 0, r <= 5,
         r == command_status(peer_result(first, x, first.count(), first.before(first)),
             peer_result(second, y, second.count(), second.before(second)), last_wake(waits_log)),
@@ -18,8 +18,8 @@ pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8], other: &mut [u8]) -> (
         second.count() > 0 && second.before(second) == second.len() ==> b == frame_after(frame_initial(), second, second.len()),
         (r == 0) == (first.count() > 0 && first.before(first) == first.len() &&
             second.count() > 0 && second.before(second) == second.len() &&
-            frame_after(frame_initial(), first, first.len())[0] == 0 &&
-            frame_after(frame_initial(), second, second.len())[0] == 0)
+            frame_complete(frame_after(frame_initial(), first, first.len())) &&
+            frame_complete(frame_after(frame_initial(), second, second.len())))
     free buf[0..]
     free a[0..]
     free b[0..]
@@ -32,15 +32,12 @@ pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8], other: &mut [u8]) -> (
     throughout reply_prefix(first, x)
     throughout reply_prefix(second, y)
     may not return
+    using (frame_after, frame_empty, frame_blank, frame_after_join, frame_delivery_join, frame_stop_join,
+           pending_empty, pending_invalid, pending_paid, pending_bad, wake_join,
+           peer_finish, relay_finish, relay_prefix, terminal_status)
 {
-    a[0] = 0;
-    a[1] = 0;
-    a[2] = 0;
-    b[0] = 0;
-    b[1] = 0;
-    b[2] = 0;
-    frame_start(a);
-    frame_start(b);
+    frame_reset(a);
+    frame_reset(b);
     frame_empty(a, first, x);
     frame_empty(b, second, y);
     frame_blank(first, x, a);
@@ -62,9 +59,9 @@ pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8], other: &mut [u8]) -> (
             first.count() <= waits_log.count(), second.count() <= waits_log.count(),
             frame_valid(a), left <= 8, q[0] <= q[1], q[1] <= 4096,
             (q[0] < q[1]) == (left > 4),
-            left == 0 ==> first.count() > 0 && a[0] == 0,
+            left == 0 ==> first.count() > 0 && frame_complete(a),
             left == 0 ==> first.before(first) == first.len(),
-            left == 4 ==> a[0] != 0,
+            left == 4 ==> !frame_complete(a),
             left == 4 ==> first.count() > 0 && first.before(first) == first.len(),
             left != 0 && left != 4 ==> first.count() == 0 || first.before(first) < first.len(),
             left != 3 && left != 6 && left != 8 ==> a == frame_after(frame_initial(), first, first.len()),
@@ -74,9 +71,9 @@ pub fn rounds(buf: &mut [u8], a: &mut [u8], b: &mut [u8], other: &mut [u8]) -> (
             left == 6 || left == 8 ==> frame_stopped(frame_initial(), first, x.concat(buf[q[0]..q[1]])),
             frame_valid(b), right <= 8, z[0] <= z[1], z[1] <= 4096,
             (z[0] < z[1]) == (right > 4),
-            right == 0 ==> second.count() > 0 && b[0] == 0,
+            right == 0 ==> second.count() > 0 && frame_complete(b),
             right == 0 ==> second.before(second) == second.len(),
-            right == 4 ==> b[0] != 0,
+            right == 4 ==> !frame_complete(b),
             right == 4 ==> second.count() > 0 && second.before(second) == second.len(),
             right != 0 && right != 4 ==> second.count() == 0 || second.before(second) < second.len(),
             right != 3 && right != 6 && right != 8 ==> b == frame_after(frame_initial(), second, second.len()),

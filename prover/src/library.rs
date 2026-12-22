@@ -129,11 +129,15 @@ fn summary(names: &BTreeSet<(char, String)>, used: &[(&String, String)], cache: 
     let mut reads = String::new();
     let mut count = 0;
     for (kind, name) in names {
-        match indexes.get(*kind, name) {
+        let value = match *kind {
+            'i' => pel_digest::reads::input(name, used).map(|(_, t)| pel_digest::interface(t)),
+            _ => indexes.get(*kind, name),
+        };
+        match value {
             Some(h) => {
                 let _ = writeln!(reads, "read {kind} {name} {}", hex(&h));
             }
-            None if *kind == 'f' || indexes.has(*kind, name) => {
+            None if matches!(*kind, 'f' | 'i') || indexes.has(*kind, name) => {
                 let _ = writeln!(reads, "read ? {name} 0");
             }
             None => continue,
@@ -205,7 +209,7 @@ pub fn kinds(text: &str, out: &mut (BTreeSet<Name>, BTreeSet<Name>)) {
 }
 
 mod reader;
-pub use reader::load;
+pub use reader::{load, Scope};
 
 #[cfg(test)]
 mod tests {
@@ -252,6 +256,34 @@ mod tests {
         let size = w.out.len();
         assert_eq!(w.term(&layer), root);
         assert_eq!(w.out.len(), size);
+        Ok(())
+    }
+
+    #[test]
+    fn a_scope_imports_signatures_and_only_the_selected_equations_and_laws() -> Res<()> {
+        let mut s = Script::new()?;
+        pel_hol::trace::prepare_imports()?;
+        let mut scope = Scope::new("d.open f.open_def f.claim")?;
+        scope.load(&mut s, "ta bool\nc T 0\nfact foundation false 0\n", false)?;
+        let definitions = "ta bool\nc T 0\ndefine closed 0\ndefine open 0\nfact closed_def false 0\nfact open_def false 0\nfact claim false 0\nfact unlisted true 0\n";
+        scope.load(&mut s, definitions, true)?;
+        scope.load(&mut s, "ta bool\nc closed 0\nfact client false 0\n", false)?;
+        for name in ["foundation", "client", "open_def", "claim"] {
+            assert!(s.ctx.thms.contains_key(name));
+        }
+        for name in ["closed_def", "unlisted"] {
+            assert!(!s.ctx.thms.contains_key(name));
+        }
+        let mut reads = BTreeSet::new();
+        scope.include(&mut reads)?;
+        assert_eq!(reads, [('i', "0"), ('c', "closed"), ('d', "open"), ('f', "claim"),
+            ('f', "open_def"), ('f', "client")].map(|(k, v)| (k, v.into())).into());
+        for item in [('d', "closed"), ('f', "closed_def"), ('f', "unlisted")] {
+            let mut restricted = Scope::new("")?;
+            restricted.load(&mut s, definitions, true)?;
+            assert!(restricted.include(&mut [(item.0, item.1.into())].into()).is_err());
+        }
+        assert!(Scope::new("other").is_err());
         Ok(())
     }
 

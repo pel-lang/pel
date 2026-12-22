@@ -283,6 +283,8 @@ struct Prover {
     worker: worker::Service,
     deferred: Option<edit::Deferred>,
     checked: std::collections::HashSet<String>,
+    scopes: HashMap<String, String>,
+    vocabulary: std::collections::HashSet<PathBuf>,
     readers: std::sync::Arc<std::sync::OnceLock<HashMap<String, Vec<String>>>>,
     project: bool,
     timing: bool,
@@ -360,17 +362,39 @@ fn statements(text: &str) -> String {
 
 impl Prover {
     fn new(exe: PathBuf, out: PathBuf, quiet: bool) -> Self {
-        Self { exe, out, quiet, overlap: false, deferred: None, worker: worker::Service::default(), checked: Default::default(), readers: Default::default(), project: false, timing: false }
+        Self {
+            exe, out, quiet, overlap: false, deferred: None, worker: worker::Service::default(),
+            checked: Default::default(), scopes: Default::default(), vocabulary: Default::default(),
+            readers: Default::default(), project: false, timing: false,
+        }
     }
 
-    fn track_checks(&mut self, units: &[Unit]) {
+    fn track_checks(&mut self, units: &[Unit], vocab: &[Item], xcalls: bool) -> Res<()> {
         for u in units {
             let f = public(&u.items)[0];
-            if !f.checks.is_empty() || f.body.as_deref().is_some_and(|body| crate::flow::has(body, &|s| matches!(s.kind, StmtKind::Assert(_)))) {
+            if let Some(names) = &f.proof_scope {
+                let inputs = crate::vocab::proof_inputs(vocab, names).map_err(|e| format!("{}: {e}", u.file))?;
+                if xcalls {
+                    self.scopes.insert(format!("xunit_{}_x64", u.name), inputs.clone());
+                }
+                self.scopes.insert(format!("{}_body", u.name), inputs);
+            }
+            let asserts = f.body.as_deref().is_some_and(|body| crate::flow::has(body, &|s| matches!(s.kind, StmtKind::Assert(_))));
+            if f.proof_scope.is_some() || !f.checks.is_empty() || asserts {
                 self.checked.insert(format!("{}_body", u.name));
-                self.checked.insert("xprogram".into());
+                if xcalls {
+                    self.checked.insert(format!("xunit_{}_x64", u.name));
+                } else {
+                    self.checked.insert("xprogram".into());
+                }
             }
         }
+        if !xcalls {
+            if let Some(names) = inline::common_scope(units) {
+                self.scopes.insert("xprogram".into(), crate::vocab::proof_inputs(vocab, &names)?);
+            }
+        }
+        Ok(())
     }
 
     fn run(&self, name: &str, uses: &[PathBuf], thy: &Path, extra: &[String], what: &str) -> Res<PathBuf> {
@@ -506,9 +530,18 @@ impl Prover {
         let places = name.strip_suffix("_body").map(crate::sepgen::place_list).unwrap_or_default();
         let body = name.ends_with("_body");
         let reflect = body && script.contains("reflect [");
-        let (products, flags) = Products::theory(name, extra, export, reflect)?;
+        let scope = self.scopes.get(name);
+        let (products, mut flags) = Products::theory(name, extra, export, reflect)?;
+        let import = |u: &PathBuf| if scope.is_some() && self.vocabulary.contains(u) { "--vocab" } else { "--use" };
+        if let Some(scope) = scope {
+            flags.push_str(&format!("--scope\t{scope}\n"));
+            for u in uses {
+                flags.push_str(import(u));
+            }
+        }
+        let worker = scope.is_none() && self.worker.handles(name);
         let operand = name.ends_with("_operand") && self.worker.enabled("PEL_EDIT_CHAIN");
-        let compact = (body || operand) && self.worker.handles(name) && supplied.is_none() && !crate::proof_cache::isolated()
+        let compact = (body || operand) && worker && supplied.is_none() && !crate::proof_cache::isolated()
             && std::env::var("PEL_FRESH").as_deref() != Ok("1") && std::env::var("PEL_EDIT_GOALS").as_deref() != Ok("1");
         let search = worker::Search::read(|key| std::env::var_os(key).map_or(compact && self.worker.snapshot, |v| v == "1"));
         let kind = [full as u8, checked as u8, search.kind(compact, supplied.is_some())];
@@ -555,7 +588,7 @@ impl Prover {
                 return Ok(lib);
             }
         }
-        if !checked && still() && !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&own_stamp).is_ok_and(|k| k == *own) && products.valid(&self.out, &identity, false) {
+        if (!checked || scope.is_some()) && still() && !fresh && lib.exists() && outputs_exist && std::fs::read_to_string(&own_stamp).is_ok_and(|k| k == *own) && products.valid(&self.out, &identity, false) {
             let kept = if self.worker.handles(name) {
                 let mut cmd = Command::new(&self.exe);
                 for u in uses {
@@ -672,8 +705,11 @@ impl Prover {
         if given.exists() {
             cmd.env("PEL_LABEL_GIVEN", &given);
         }
+        if let Some(scope) = scope {
+            cmd.arg("--scope").arg(scope);
+        }
         for u in uses {
-            cmd.arg("--use").arg(u);
+            cmd.arg(import(u)).arg(u);
         }
         cmd.arg("--save").arg(&lib).arg(thy).args(extra);
         cmd.arg("--export").arg(self.out.join(format!("{name}.holproof")));
@@ -692,7 +728,7 @@ impl Prover {
                 crate::profile::run(name, begun, "failed");
                 return Err(error);
             }
-            let (ok, status) = if self.worker.handles(name) {
+            let (ok, status) = if worker {
                 if self.worker.on_code {
                     if let Some(unit) = name.strip_suffix("_code") {
                         self.worker.prepare(unit, 1)?;
@@ -2569,7 +2605,7 @@ fn compile_pass(
     if !synthesized && combine {
         inlined = inline::append(&mut units, &mut order, &vocab_items, inline::Strategy::Expand);
     }
-    prover.track_checks(&units);
+    prover.track_checks(&units, &vocab_items, xcalls)?;
     crate::profile::mark("units");
     if !function && units.iter().any(|u| public(&u.items).iter().any(|f| f.signed_abi.is_some())) {
         return Err("i32 arguments and results of main need target = \"function\"".into());
@@ -3077,6 +3113,9 @@ fn compile_pass(
     let ready = vocabulary.is_some() && vocabulary == previous_vocab;
     let module_indices: Vec<_> = (0..vocab_files.len()).filter(|&i| needed(&vocab_files[i].0)).collect();
     let vocab_libs: Vec<_> = module_indices.iter().map(|&i| out.join(format!("vocab_{}.lib", vocab_files[i].0))).collect();
+    if !prover.scopes.is_empty() {
+        prover.vocabulary.extend(vocab_libs.iter().cloned());
+    }
     if ready {
         for &i in &module_indices {
             crate::profile::run(&format!("vocab_{}", vocab_files[i].0), std::time::Instant::now(), "unchanged");

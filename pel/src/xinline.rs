@@ -113,7 +113,7 @@ impl Generator<'_> {
                         scope.values.remove(x);
                     }
                 }
-                StmtKind::Assert(e) => self.check(&scope, e)?,
+                StmtKind::Assert(e) => self.check(&scope, stmt.line, e)?,
                 StmtKind::Store(x, i, v) => {
                     self.write_element(&mut scope, stmt.line, x, i, v, held)?
                 }

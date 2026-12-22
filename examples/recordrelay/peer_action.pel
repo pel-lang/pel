@@ -11,6 +11,7 @@ pub fn peer_action(a: usize, b: usize, turn: usize, ready: usize) -> (r: usize)
         ready == 2 && b != 0 ==> r == b + 2,
         ready == 3 && turn == 0 && a != 0 ==> r == a,
         ready == 3 && turn == 1 && b != 0 ==> r == b + 2
+    using (dispatch)
 {
     dispatch(a, b, turn, ready);
     if ready == 0 {
