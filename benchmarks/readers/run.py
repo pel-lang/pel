@@ -30,6 +30,8 @@ NAMES = (
     "find_block",
     "journal",
     "derived",
+    "next_line",
+    "field_end",
     "find_from",
     "line_end",
     "common",
@@ -38,6 +40,8 @@ NAMES = (
     "copy_value",
 )
 CALLS = {
+    "next_line": ("find_from", ("next_line",)),
+    "field_end": ("find_from", ("field_end",)),
     "equal": ("common", ("equal",)),
     "copy_value": ("copy_bytes", ("copy_if_fits", "copy_value")),
 }
@@ -322,6 +326,8 @@ def run(directory, quick, scalar):
                     "block",
                     "journal",
                     "derived",
+                    "newline",
+                    "field",
                     "keys",
                     "values",
                     "bulk",

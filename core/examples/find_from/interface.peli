@@ -1,0 +1,6 @@
+fn find_from(xs: &[u8], target: usize, start: usize) -> usize
+    ensures start <= xs.len() ==> start <= result,
+        start > xs.len() ==> result == xs.len(),
+        result <= xs.len(),
+        result < xs.len() ==> xs[result] == target,
+        forall j in start..result: xs[j] != target;

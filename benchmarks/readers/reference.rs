@@ -123,6 +123,30 @@ pub unsafe extern "C" fn rust_line_end(p: *const u8, n: usize, start: usize, _: 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn rust_next_line(p: *const u8, n: usize, start: usize, _: usize) -> usize {
+    let data = slice::from_raw_parts(p, n);
+    for i in start..n {
+        if data[i] == b'\n' {
+            return i + 1;
+        }
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rust_field_end(
+    p: *const u8,
+    _: usize,
+    start: usize,
+    limit: usize,
+) -> usize {
+    slice::from_raw_parts(p.add(start), limit - start)
+        .iter()
+        .position(|&byte| byte == b' ')
+        .map_or(limit, |offset| start + offset)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn rust_common(p: *const u8, n: usize, q: *const u8, m: usize) -> usize {
     let a = slice::from_raw_parts(p, n);
     let b = slice::from_raw_parts(q, m);

@@ -65,6 +65,29 @@ impl Proof<'_> {
         let aliases = self.aliases();
         self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, add_zero, UPDATE_def, pc{i}{extra}{aliases}]"));
     }
+    fn span_rules(&self) -> String {
+        let mut spans = String::new();
+        for (index, buf) in self.signature.buffers.iter().enumerate() {
+            let base = buf.region.0;
+            let len = buf.region.length();
+            for left in &self.signature.buffers[..index] {
+                if left.access == Access::Write || buf.access == Access::Write {
+                    let a = left.region.0;
+                    let n = left.region.length();
+                    write!(spans, r#" | {{ apply separate_views "r {a}" "r {n}" "r {base}" "r {len}" >> {{ assumption | arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }}"#).unwrap();
+                }
+            }
+            for rule in [
+                "ordinary_view",
+                "permits_view",
+                "ordinary_prefix",
+                "permits_prefix",
+            ] {
+                write!(spans,r#" | {{ apply {rule} "r {base}" "r {len}" >> {{ assumption | arith | {{ diffs; arith }} }} }}"#).unwrap();
+            }
+        }
+        spans
+    }
     fn invoke(&mut self, i: usize, off: u32, mut s: State, depth: usize) -> Result<(), String> {
         if !matches!(self.target, Some((Abi::Leaf, _)))
             || self.phase != Phase::Entry
@@ -78,6 +101,9 @@ impl Proof<'_> {
             );
         }
         let saved = s.get(17);
+        let spans = self.span_rules();
+        let slots = self.target.unwrap().1;
+        let projected = call_law(s.regs.iter().take(slots).cloned());
         let target = pc(self.asm.len());
         let call = pc(i);
         let next = pc(i + 1);
@@ -86,15 +112,17 @@ impl Proof<'_> {
   have pc{i} "WADD {call} 4 = {next}" {{ apply wadd_small >> arith }}
   have taken{i} "WADD {call} {off} = {target}" {{ apply wadd_small >> arith }}
   rewrite [go_def, ago_def, pc{i}, taken{i}]
-  apply restored_call "import_input" "import_law" "r" "{saved}"
+  apply restored_call "import_input" "import_law" "r" "{saved}" "{projected}"
   {{ assumption }}
   {{ simp [UPDATE_def]; arith }}
-  {{ unfold [import_input_def]; rewrite [UPDATE_def, select_yes, select_no, reflexive]; conjs >> {{ assumption | arith }} }}
+  {{ unfold [import_input_def]; rewrite [UPDATE_def, select_yes, select_no, reflexive]; conjs >> {{ assumption | arith{spans} | close }} }}
   {{ simp [UPDATE_def] }}
   {{ simp [UPDATE_def] }}
   {{ intro; simp [UPDATE_def]; ifs >> {{ arith | simp }} }}
-  {{ unfold [import_law_def]; simp [UPDATE_def]; intro; conjs >> {{ assumption | simp | arith }} }}
+  {{ unfold [import_law_def, rebind_def]; simp [UPDATE_def]; intro; conjs >> {{ assumption | simp | arith }} }}
   intro
+  have imported "{projected} r h reply h" {{ assumption }}
+  unfold_at imported [rebind_def, import_law_def, UPDATE_def, select_yes, select_no, reflexive]
   have reply_word "u 0 = reply" {{ assumption }}
   have link_word "u 16 = r 30" {{ assumption }}
   have kept_word "u 17 = {saved}" {{ assumption }}
@@ -133,30 +161,11 @@ impl Proof<'_> {
             if let Some((target, slots)) = self.target.filter(|_| i == self.asm.len()) {
                 let saved = target.preserved();
                 let projected = call_law(s.regs.iter().take(slots).cloned());
-                let mut spans = String::new();
-                for (index, buf) in self.signature.buffers.iter().enumerate() {
-                    let base = buf.region.0;
-                    let len = buf.region.length();
-                    for left in &self.signature.buffers[..index] {
-                        if left.access == Access::Write || buf.access == Access::Write {
-                            let a = left.region.0;
-                            let n = left.region.length();
-                            write!(spans, r#" | {{ apply separate_views "r {a}" "r {n}" "r {base}" "r {len}" >> {{ assumption | arith [arith_zero_le] | {{ diffs; arith [arith_zero_le] }} }} }}"#).unwrap();
-                        }
-                    }
-                    for rule in [
-                        "ordinary_view",
-                        "permits_view",
-                        "ordinary_prefix",
-                        "permits_prefix",
-                    ] {
-                        write!(spans,r#" | {{ apply {rule} "r {base}" "r {len}" >> {{ assumption | arith | {{ diffs; arith }} }} }}"#).unwrap();
-                    }
-                }
+                let spans = self.span_rules();
                 self.line(format!(r#"apply forward_call "import_input" "import_law" "r" "{saved}" "{projected}"
   {{ assumption }}
   {{ simp [UPDATE_def] }}
-  {{ unfold [import_input_def]; conjs >> {{ assumption | arith | {{ simp [UPDATE_def] >> {{ assumption | arith{spans} }} }} }} }}
+  {{ unfold [import_input_def]; conjs >> {{ assumption | arith | {{ simp [UPDATE_def] >> {{ assumption | arith{spans} | close }} }} }} }}
   {{ intro; {{ arith | {{ ifs >> {{ arith | simp }} }} | simp }} }}
   {{ unfold [import_law_def, rebind_def]; {{ {{ simp [UPDATE_def, cond_false] >> {{ intro; conjs >> {{ assumption | arith | simp }} }} }} | {{ intro; conjs >> assumption }} }} }}
   {{ intro; unfold [expected_def]; repeat {{ ifs }}; assumption }}
@@ -300,9 +309,9 @@ impl Proof<'_> {
                         Subi(_, _, i) => i.to_string(),
                         _ => unreachable!(),
                     };
-                    self.line(format!("have diff{i} \"WSUB {a} {b} = DIFF {a} {b}\" {{ apply checked_sub >> arith }}"));
+                    self.line(format!("have diff{i} \"WSUB {a} {b} = DIFF {a} {b}\" {{ apply checked_sub >> {{ arith | close }} }}"));
                     self.line(format!(
-                        "have exact{i} \"{a} = {b} + DIFF {a} {b}\" {{ apply diff_spec; arith }}"
+                        "have exact{i} \"{a} = {b} + DIFF {a} {b}\" {{ apply diff_spec; {{ arith | close }} }}"
                     ));
                     facts = format!(", diff{i}");
                     s.regs[d as usize] = format!("(DIFF {a} {b})");
@@ -315,7 +324,7 @@ impl Proof<'_> {
                         _ => unreachable!(),
                     };
                     self.line(format!(
-                        "have sum{i} \"WADD {a} {b} = {a} + {b}\" {{ apply wadd_small >> {{ arith | {{ diffs; arith }} }} }}"
+                        "have sum{i} \"WADD {a} {b} = {a} + {b}\" {{ apply wadd_small >> {{ arith | {{ diffs; arith }} | close }} }}"
                     ));
                     facts = format!(", sum{i}");
                     let sum = format!("({a} + {b})");
@@ -427,7 +436,10 @@ impl Proof<'_> {
                     self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, add_zero, UPDATE_def{aliases}]"));
                     self.line("apply leave");
                     if self.phase == Phase::Resume {
-                        self.line(format!("rewrite [expected_def{}]", s.routes));
+                        self.line(format!(
+                            "rewrite [expected_def{}]; repeat {{ ifs }}",
+                            s.routes
+                        ));
                         self.line(r#"unfold [through_def]; exists "reply"; split { assumption }
   repeat { ifs }; simp [observed_def, UPDATE_def, reply_word, link_word, kept_word]; repeat { ifs }
   conjs >> { assumption | arith | { intro; cases "i = 30" >> { { ifs >> { arith | simp | { apply protected >> assumption } } } | { simp; apply protected >> assumption } } } }"#);

@@ -213,7 +213,7 @@ qed
 
 fn has_call(effect: &model::Outcome) -> bool {
     match effect {
-        model::Outcome::Tail(_) | model::Outcome::Resume(_) => true,
+        model::Outcome::Tail(_) | model::Outcome::Resume(..) => true,
         model::Outcome::Case(_, a, b) => has_call(a) || has_call(b),
         _ => false,
     }

@@ -1,0 +1,13 @@
+fn next_line(input: &[u8], start: usize) -> usize
+    ensures result <= input.len(),
+        result > 0 ==> result > start,
+        result > 0 ==> input[result - 1] == b'\n',
+        forall j in start..result: j + 1 < result ==> input[j] != b'\n',
+        forall j in start..input.len(): result == 0 ==> input[j] != b'\n'
+{
+    let stop = find_from(input, b'\n', start);
+    if stop == input.len() {
+        return 0;
+    }
+    return stop + 1;
+}

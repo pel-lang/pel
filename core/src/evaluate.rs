@@ -176,12 +176,16 @@ impl Evaluation<'_, '_> {
                     return Ok(None);
                 }
                 Outcome::Case(t, a, b) => path = if self.test(*t)? { a } else { b },
-                Outcome::Resume(next) => {
+                Outcome::Resume(args, next) => {
+                    let mut words = self.words;
+                    for (slot, &v) in args.iter().enumerate() {
+                        words[slot] = self.eval(v)?;
+                    }
                     let (callee, imports) = self
                         .targets
                         .split_last()
                         .ok_or("missing runtime implementation for imported function")?;
-                    let (reply, heap) = callee.execute(self.input, self.words, imports)?;
+                    let (reply, heap) = callee.execute(self.input, words, imports)?;
                     if heap.as_ref() != self.input {
                         return Err("read-only call changed memory".into());
                     }

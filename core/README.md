@@ -324,11 +324,24 @@ edge. [Word counting](examples/words.pel) carries a counter and a mode.
 The compiler infers bounds on these values and checks them at entry and
 after each iteration. For unit strides, the compiler can derive an invariant
 from a pointwise contract over the processed prefix or untouched suffix.
-The traversal must start before any write. Each caller can import one
-function. Calls precede writes and loops. A tail call forwards a prefix of
-the entry arguments in order and may narrow shared or mutable slices.
-A call bound with `let` forwards the original arguments to a read-only
-leaf and can keep one argument word live across the call. Chains allow up to eight callers. The receiver
+The traversal must start before any write.
+
+Each caller can import one function. Calls precede writes and loops.
+Arguments can be expressions, constants or slices. The caller must
+establish each precondition on the values it passes, including the
+bounds of a borrowed window and the range of a `u8` argument. A
+read-only caller can pass shared slices more than once or in any order.
+A caller with writable memory keeps each slice in its original argument
+slots and can narrow it for a tail call.
+
+A call bound with `let` can return from a read-only leaf and keep one
+argument word live across the call. [next_line](examples/next_line/main.pel)
+passes a newline to [find_from](examples/find_from.pel) and adjusts the
+result. [field_end](examples/field_end/main.pel) searches within one line
+and returns an offset in the original input. [token_is](examples/token_is/main.pel)
+compares a field with a key through two calls.
+
+Chains allow up to eight callers. The receiver
 checks that leaf functions preserve registers from x16 up. A composed
 entry may use x16 and x17 as scratch registers and must preserve x18
 and above, including the link register and stack pointer.

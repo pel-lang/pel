@@ -55,7 +55,7 @@ impl<E> Budget<'_, E> {
     }
     fn visit(&mut self, out: &Outcome) -> Result<(), String> {
         match out {
-            Outcome::Resume(next) => self.visit(next),
+            Outcome::Resume(_, next) => self.visit(next),
             Outcome::Tail(args) => args.iter().try_for_each(|&x| self.value(x, 0)),
             Outcome::Return(x, v) => {
                 self.value(*x, 0)?;

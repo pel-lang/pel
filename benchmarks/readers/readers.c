@@ -6,9 +6,10 @@
 #include <time.h>
 
 typedef size_t Reader(const uint8_t *, size_t, size_t, size_t);
-#define DECL(lang)                                                                                 \
-    extern Reader lang##_lookup, lang##_prefix, lang##_command, lang##_header, lang##_find_from,   \
-        lang##_line_end, lang##_record_size, lang##_find_block, lang##_journal
+#define DECL(lang)                                                                                \
+    extern Reader lang##_lookup, lang##_prefix, lang##_command, lang##_header, lang##_find_from,  \
+        lang##_line_end, lang##_record_size, lang##_find_block, lang##_journal,                   \
+        lang##_next_line, lang##_field_end
 DECL(c);
 DECL(rust);
 DECL(pel);
@@ -20,12 +21,15 @@ extern Pair c_copy_bytes, rust_copy_bytes, pel_copy_bytes;
 extern Pair c_copy_value, rust_copy_value, pel_copy_value;
 typedef uint8_t Equal(const uint8_t *, size_t, const uint8_t *, size_t);
 extern Equal c_equal, rust_equal, pel_equal;
-enum { LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, RECORD, BLOCK, JOURNAL, DERIVED, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT };
+enum {
+    LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, RECORD, BLOCK, JOURNAL,
+    DERIVED, NEWLINE, FIELD, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT
+};
 enum { BATCH = 256, SIZE = 4096 };
-#define ROW(lang, derived)                                                                                  \
-    {lang##_lookup,    lang##_prefix,    lang##_command, lang##_header,                            \
-     lang##_find_from, lang##_find_from, lang##_line_end, lang##_record_size, lang##_find_block,         \
-     lang##_journal, derived}
+#define ROW(lang, derived)                                                                        \
+    {lang##_lookup,    lang##_prefix,    lang##_command, lang##_header,                           \
+     lang##_find_from, lang##_find_from, lang##_line_end, lang##_record_size, lang##_find_block,  \
+     lang##_journal, derived, lang##_next_line, lang##_field_end}
 static Reader *const functions[][KEYS] = {
     ROW(c, c_journal), ROW(rust, rust_journal), ROW(pel, pel_derived)};
 static Pair *const compare[] = {c_common, rust_common, pel_common};
@@ -33,8 +37,8 @@ static Pair *const copy[] = {c_copy_bytes, rust_copy_bytes, pel_copy_bytes};
 static Pair *const guarded[] = {c_copy_value, rust_copy_value, pel_copy_value};
 static Equal *const match[] = {c_equal, rust_equal, pel_equal};
 static const char *names[] = {"lookup", "prefix", "command", "header", "short",
-                              "long", "lines", "record", "block", "journal", "derived", "keys", "values",
-                              "bulk", "match", "guarded"};
+                              "long", "lines", "record", "block", "journal", "derived", "newline",
+                              "field", "keys", "values", "bulk", "match", "guarded"};
 static uint8_t other[BATCH][SIZE];
 static uint8_t data[BATCH][SIZE];
 struct input {
@@ -48,7 +52,9 @@ static uint32_t pick(void) {
 }
 
 static uint64_t inputs(unsigned which) {
-    static const uint32_t seeds[] = {809, 810, 811, 812, 813, 814, 815, 821, 822, 823, 823, 816, 817, 818, 819, 820};
+    static const uint32_t seeds[] = {809, 810, 811, 812, 813, 814, 815, 821, 822,
+                                     823, 823, 824, 825, 816, 817, 818, 819, 820};
+    _Static_assert(sizeof seeds / sizeof *seeds == COUNT, "missing seed");
     seed = seeds[which];
     uint64_t total = 0;
     for (unsigned k = 0; k < BATCH; ++k) {
@@ -189,6 +195,21 @@ static uint64_t inputs(unsigned which) {
             args[k] = (struct input){n, a, 0};
             continue;
         }
+        case NEWLINE:
+            n = pick() % 513;
+            a = pick() % (n + 2);
+            if (k % 2 && a < n)
+                p[a + pick() % (n - a)] = '\n';
+            break;
+        case FIELD:
+            n = pick() % 513;
+            a = pick() % (n + 1);
+            b = a + pick() % (n - a + 1);
+            if (k % 2 && a < b)
+                p[a + pick() % (b - a)] = ' ';
+            if (b < n)
+                p[b] = ' ';
+            break;
         case LINES:
             n = 1 + pick() % 512;
             a = pick() % 12;
@@ -206,6 +227,11 @@ static uint64_t inputs(unsigned which) {
         }
         if (which == JOURNAL || which == DERIVED) {
             total += expected;
+        } else if (which == NEWLINE) {
+            if (a < n)
+                total += (expected ? expected : n) - a;
+        } else if (which == FIELD) {
+            total += expected - a + (expected < b);
         } else if (which >= SHORT && which != RECORD) {
             size_t start = (which == LINES || which == BLOCK) ? a : b;
             if (start < n)
@@ -272,7 +298,9 @@ int main(int argc, char **argv) {
            factor = strtoul(argv[3], NULL, 10);
     if (who >= 3 || factor > 128)
         return 1;
-    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 9, 9, 37, 28, 4, 40, 45};
+    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 9, 9, 85, 115, 37, 28, 4, 40, 45};
+    _Static_assert(sizeof loops / sizeof *loops == COUNT, "missing iteration count");
+    _Static_assert(sizeof names / sizeof *names == COUNT, "missing case name");
     for (size_t i = 0; i < COUNT; ++i) {
         unsigned which = (round + i) % COUNT;
         uint64_t through = inputs(which);

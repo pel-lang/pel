@@ -26,7 +26,7 @@ impl Builder<'_> {
             return Err("incompatible call result or enum definitions".into());
         }
         let mut words = Vec::new();
-        let mut offsets = [self.term(Value::Num(0)); 8];
+        let mut views = [None; 8];
         for arg in args {
             let slot = words.len();
             if let Some(buf) = params.buffers.iter().find(|b| b.region.0 == slot) {
@@ -38,34 +38,32 @@ impl Builder<'_> {
                     .iter()
                     .find(|b| b.region == v.region)
                     .ok_or("expected slice in scope")?;
-                if src.region != buf.region || src.access != buf.access {
+                if src.access != buf.access || (input.has_writes() && src.region != buf.region) {
                     return Err("expected a forwarded slice with compatible permissions".into());
                 }
                 let base = self.term(Value::Argument(v.region.0));
                 let address = self.shift(base, v.start);
-                if !tail
-                    && (address != base
-                        || self.values[v.length.0] != Value::Argument(v.region.length()))
-                {
-                    return Err("a returning call currently requires the original arguments".into());
-                }
                 words.extend([address, v.length]);
-                offsets[slot] = v.start;
+                views[slot] = Some(v);
             } else {
                 let value = self.expr(s, arg, Mode::Runtime)?;
-                if params.scalar(slot).is_none()
-                    || input.scalar(slot) != params.scalar(slot)
-                    || self.values[value.0] != Value::Argument(slot)
+                let width = params.scalar(slot).ok_or("unexpected scalar argument")?;
+                if self.tag(value) != width.tag() {
+                    return Err("incompatible scalar argument".into());
+                }
+                if width == Width::Byte
+                    && !matches!(self.values[value.0], Value::Argument(i) if input.scalar(i) == Some(width))
                 {
-                    return Err("expected a forwarded scalar argument".into());
+                    let bound = self.term(Value::Num(256));
+                    self.need(s, Reason::Byte, Test(value, Cmp::Lt, bound))?;
                 }
                 words.push(value);
             }
         }
-        if words.len() != params.slots() || (!tail && words.len() != input.slots()) {
+        if words.len() != params.slots() {
             return Err("mismatched call arguments".into());
         }
-        self.preconditions(s, import, &words, &offsets)?;
+        self.preconditions(s, import, &words, &views)?;
         Ok(words)
     }
 
@@ -74,8 +72,9 @@ impl Builder<'_> {
         s: &State,
         import: &Declaration,
         words: &[Id],
-        offsets: &[Id; 8],
+        views: &[Option<View>; 8],
     ) -> Result<(), String> {
+        let view_for = |r: Region| views[r.0].ok_or("missing call view");
         let mut ids = Vec::<Id>::new();
         for &v in &import.values {
             let id = |i: Id| ids[i.0];
@@ -89,17 +88,26 @@ impl Builder<'_> {
                 Value::And(Test(a, cmp, b), tail) => Value::And(Test(id(a), cmp, id(b)), id(tail)),
                 Value::Decide(Test(a, cmp, b)) => Value::Decide(Test(id(a), cmp, id(b))),
                 Value::Same(a, b) if a.version == Version::Entry && b.version == Version::Entry => {
-                    let mut remap = |view: View| View {
-                        start: self.shift(offsets[view.region.0], id(view.start)),
-                        length: id(view.length),
-                        ..view
+                    let mut remap = |view: View| -> Result<View, String> {
+                        let parent = view_for(view.region)?;
+                        Ok(View {
+                            start: self.shift(parent.start, id(view.start)),
+                            length: id(view.length),
+                            ..parent
+                        })
                     };
-                    Value::Same(remap(a), remap(b))
+                    Value::Same(remap(a)?, remap(b)?)
                 }
                 Value::Plus(a, b) => Value::Plus(id(a), id(b)),
                 Value::Minus(a, b) => Value::Minus(id(a), id(b)),
                 Value::Read(Version::Entry, r, i, size) => {
-                    Value::Read(Version::Entry, r, self.shift(offsets[r.0], id(i)), size)
+                    let parent = view_for(r)?;
+                    Value::Read(
+                        parent.version,
+                        parent.region,
+                        self.shift(parent.start, id(i)),
+                        size,
+                    )
                 }
                 _ => return Err("unsupported expression in entry condition".into()),
             };

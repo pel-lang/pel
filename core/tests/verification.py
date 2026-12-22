@@ -336,6 +336,112 @@ class Verification(unittest.TestCase):
             (derived / "policy.thy").read_bytes(),
         )
 
+    def test_argument_routes(self):
+        minimum = b"""fn smaller(x: usize, y: usize) -> usize
+            ensures result <= x, result <= y,
+                    x <= y ==> result == x, y < x ==> result == y"""
+        select = b"""fn ordered(a: usize, b: usize) -> bool
+            ensures result == (a <= b)
+            { let m = smaller(b, a); return m == a; }"""
+        self.session.check(
+            minimum + b"{ if x < y { return x; } return y; }",
+            interface=minimum + b";",
+            callers=[select],
+        )
+        first = b"fn first(a: usize, b: usize) -> usize ensures result == a"
+        leaf = first + b"{ return a; }"
+        either = b"""fn greater(a: usize, b: usize) -> usize
+            ensures a < b ==> result == b, b <= a ==> result == a
+            {
+                if a < b { let x = first(b, a); return x; }
+                let y = first(a, b);
+                return y;
+            }"""
+        self.session.check(leaf, interface=first + b";", callers=[either])
+        for wrong in (
+            either.replace(b"b, a", b"a, b"),
+            either.replace(b"a, b", b"b, a"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(Rejected):
+                self.session.check(leaf, interface=first + b";", callers=[wrong])
+
+    def test_indexed_precondition(self):
+        read = b"""fn pick(s: &[u8], i: usize) -> usize
+            requires i < s.len(), s[i] < 10
+            ensures result == s[i]"""
+        leaf = read + b"{ return s[i]; }"
+        api = read + b";"
+        get = b"""fn get(s: &[u8], i: usize) -> usize
+            requires i < 4, 6 <= s.len(), s[i + 2] < 10
+            ensures result == s[i + 2] { return pick(s[2..6], i); }"""
+        self.session.check(leaf, interface=api, callers=[get])
+        for wrong in (
+            get.replace(b"s[i + 2] < 10", b"s[i] < 10"),
+            get.replace(b"6 <= s.len()", b"5 <= s.len()"),
+            get.replace(b"result == s[i + 2]", b"result == s[i]"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(Rejected):
+                self.session.check(leaf, interface=api, callers=[wrong])
+        with self.assertRaises(Rejected):
+            self.session.check(leaf.replace(b"s[i] < 10", b"s[i] < 0"))
+
+    def test_argument_projection(self):
+        search = example("find_from")
+        api = declaration("find_from")
+        field = caller("field_end")
+        line = caller("next_line")
+        for wrong in (
+            field.replace(b"input[start..limit]", b"input[start..input.len()]"),
+            field.replace(b"start <= limit, ", b""),
+            line.replace(b"b'\\n', start", b"b' ', start"),
+            line.replace(b"b'\\n', start", b"b'\\n', start + 1"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(Rejected):
+                self.session.check(search, interface=api, callers=[wrong])
+        leaf = b"fn lookup(x:u8)->usize ensures result==x {return x;}"
+        contract = b"fn lookup(x:u8)->usize ensures result==x;"
+        valid = b"fn get(x:usize)->usize requires x<256 ensures result==x {return lookup(x);}"
+        self.session.check(leaf, interface=contract, callers=[valid])
+        with self.assertRaises(Rejected):
+            self.session.check(
+                leaf,
+                interface=contract,
+                callers=[valid.replace(b"requires x<256", b"")],
+            )
+
+    def test_proof_fields(self):
+        exe = self.link(
+            CORE / "tests/fields.c",
+            "fields",
+            {
+                "next_line": {"interface": declaration("find_from")},
+                "field_end": {"interface": declaration("find_from")},
+                "token_is": {"interface": declaration("common")},
+            },
+            calls={
+                "next_line": ("find_from", ["next_line"]),
+                "field_end": ("find_from", ["field_end"]),
+                "token_is": ("common", ["equal", "token_is"]),
+            },
+        )
+        cases = [
+            self.work / f"linked-{name}" / f"{role}.holproof"
+            for name, role in (
+                ("next_line", "candidate"),
+                ("field_end", "caller1"),
+                ("token_is", "assembly2"),
+            )
+        ]
+        summaries = subprocess.check_output([exe, *cases]).splitlines()
+        for path, observed in zip(cases, summaries, strict=True):
+            rows = path.read_bytes().splitlines()
+            expected = (
+                len(rows),
+                sum(len(row.split()) for row in rows),
+                sum(row.split()[:1] == [b"begin"] for row in rows),
+            )
+            self.assertEqual(tuple(map(int, observed.split())), expected)
+
     def test_generated_scanners(self):
         for rule in (
             "end == start + 1",

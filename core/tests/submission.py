@@ -238,6 +238,13 @@ class Submission(unittest.TestCase):
                 self.verify(profile, pin, package)
         self.assertEqual(len(images), 2)
 
+    def test_projected_search(self):
+        contract = CORE / "examples/field_end/interface.peli"
+        profile = claim(contract, self.work / "claim", "--caller")
+        pin = json.loads(self.run_bare(*self.go, "--identify", profile).stdout)["Claim"]
+        bundle = compile_example("fields", self.work, "find_from", "field_end")
+        self.verify(profile, pin, bundle)
+
     def test_direct_expression(self):
         selected = claim(
             SOURCE / "product.thy", self.work / "product", "--theory", "product"

@@ -94,6 +94,24 @@ size_t c_line_end(const uint8_t *p, size_t n, size_t start, size_t b) {
     return n;
 }
 
+size_t c_next_line(const uint8_t *p, size_t n, size_t start, size_t b) {
+    (void)b;
+    for (size_t i = start; i < n; ++i) {
+        if (p[i] == '\n')
+            return i + 1;
+    }
+    return 0;
+}
+
+size_t c_field_end(const uint8_t *p, size_t n, size_t start, size_t limit) {
+    (void)n;
+    for (size_t i = start; i < limit; ++i) {
+        if (p[i] == ' ')
+            return i;
+    }
+    return limit;
+}
+
 size_t c_common(uint8_t *p, size_t n, const uint8_t *q, size_t m) {
     size_t i = 0;
     while (i < n && i < m && p[i] == q[i])

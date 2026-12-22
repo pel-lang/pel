@@ -10,92 +10,92 @@ enum Slot {
 #[derive(Default)]
 struct Point(BTreeMap<Slot, u64>);
 
+enum Probe {
+    Missing(Slot),
+    Invalid,
+}
+
 impl Point {
-    fn value<E>(&self, m: &Graph<E>, x: Id) -> Result<Option<u64>, ()> {
-        Ok(match m.value(x) {
-            Value::Num(n) | Value::Variant(_, n) => Some(n),
-            Value::Argument(r) => self.0.get(&Slot::Register(r)).copied(),
+    fn lookup(&self, slot: Slot) -> Result<u64, Probe> {
+        self.0.get(&slot).copied().ok_or(Probe::Missing(slot))
+    }
+    fn value<E>(&self, m: &Graph<E>, x: Id) -> Result<u64, Probe> {
+        match m.value(x) {
+            Value::Num(n) | Value::Variant(_, n) => Ok(n),
+            Value::Argument(r) => self.lookup(Slot::Register(r)),
             Value::Read(Version::Entry, region, index, size) => {
-                let Some(i) = self.value(m, index)? else {
-                    return Ok(None);
-                };
-                if self
-                    .0
-                    .get(&Slot::Register(region.length()))
-                    .is_some_and(|&n| i > n || size.bytes() > n - i)
-                {
-                    return Err(());
+                let i = self.value(m, index)?;
+                let length = self.lookup(Slot::Register(region.length()))?;
+                if i > length || size.bytes() > length - i {
+                    return Err(Probe::Invalid);
                 }
                 let mut value = 0;
                 for k in 0..size.bytes() {
-                    let Some(&byte) = self
-                        .0
-                        .get(&Slot::Memory(region, i.checked_add(k).ok_or(())?))
-                    else {
-                        return Ok(None);
-                    };
+                    let byte = self.lookup(Slot::Memory(region, i + k))?;
                     value |= byte << (8 * k);
                 }
-                Some(value)
+                Ok(value)
             }
-            Value::Same(..)
-            | Value::Decide(_)
-            | Value::And(..)
-            | Value::Reply
-            | Value::Answer(_)
-            | Value::Read(..)
-            | Value::Bound
-            | Value::Carried(..)
-            | Value::Index => return Err(()),
-            Value::Minus(a, b) => match (self.value(m, a)?, self.value(m, b)?) {
-                (Some(a), Some(b)) => Some(a.checked_sub(b).ok_or(())?),
-                _ => None,
-            },
-            Value::Plus(a, b) => match (self.value(m, a)?, self.value(m, b)?) {
-                (Some(a), Some(b)) => Some(a.checked_add(b).ok_or(())?),
-                _ => None,
-            },
-        })
+            Value::Minus(a, b) => self
+                .value(m, a)?
+                .checked_sub(self.value(m, b)?)
+                .ok_or(Probe::Invalid),
+            Value::Plus(a, b) => self
+                .value(m, a)?
+                .checked_add(self.value(m, b)?)
+                .ok_or(Probe::Invalid),
+            _ => Err(Probe::Invalid),
+        }
     }
-    fn valid<E>(&self, m: &Graph<E>) -> bool {
-        m.requires
-            .iter()
-            .all(|t| match (self.value(m, t.0), self.value(m, t.2)) {
-                (Err(_), _) | (_, Err(_)) => false,
-                (Ok(Some(a)), Ok(Some(b))) => t.1.test(a, b),
-                _ => true,
-            })
+    fn next<E>(&self, m: &Graph<E>) -> Result<(), Probe> {
+        let mut missing = None;
+        for &Test(a, op, b) in &m.requires {
+            match (self.value(m, a), self.value(m, b)) {
+                (Ok(x), Ok(y)) if op.test(x, y) => {}
+                (Err(Probe::Invalid), _) | (_, Err(Probe::Invalid)) | (Ok(_), Ok(_)) => {
+                    return Err(Probe::Invalid)
+                }
+                (left, right) => {
+                    for result in [left, right] {
+                        if let Err(Probe::Missing(slot)) = result {
+                            missing = Some(slot.min(missing.unwrap_or(slot)));
+                        }
+                    }
+                }
+            }
+        }
+        match missing {
+            None => Ok(()),
+            Some(slot) => Err(Probe::Missing(slot)),
+        }
     }
-    fn explore<E>(
-        &mut self,
-        m: &Graph<E>,
-        variables: &[(Slot, Width)],
-        choices: &BTreeSet<u64>,
-        fuel: &mut usize,
-    ) -> bool {
-        if *fuel == 0 {
+    fn explore<E>(&mut self, m: &Graph<E>, choices: &BTreeSet<u64>, fuel: &mut usize) -> bool {
+        if *fuel == 0 || self.0.len() > 64 {
             return false;
         }
         *fuel -= 1;
-        if !self.valid(m) {
-            return false;
-        }
-        let Some(((slot, width), rest)) = variables.split_first() else {
-            return self.allocate(m);
+        let slot = match self.next(m) {
+            Ok(()) => return self.allocate(m),
+            Err(Probe::Invalid) => return false,
+            Err(Probe::Missing(slot)) => slot,
+        };
+        let width = match slot {
+            Slot::Register(i) => m.signature.scalar(i).unwrap_or(Width::Word),
+            Slot::Memory(..) => Width::Byte,
         };
         for &x in choices {
-            if m.limit(*width).is_some_and(|bound| x >= bound) {
+            if m.limit(width).is_some_and(|bound| x >= bound) {
                 break;
             }
-            self.0.insert(*slot, x);
-            if self.explore(m, rest, choices, fuel) {
+            self.0.insert(slot, x);
+            if self.explore(m, choices, fuel) {
                 return true;
             }
             if *fuel == 0 {
                 break;
             }
         }
-        self.0.remove(slot);
+        self.0.remove(&slot);
         false
     }
     fn allocate<E>(&mut self, m: &Graph<E>) -> bool {
@@ -139,7 +139,6 @@ impl<E> Graph<E> {
         inputs: &str,
     ) -> Result<String, String> {
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
-        let mut variables = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let mut stack = self
             .requires
@@ -154,24 +153,17 @@ impl<E> Graph<E> {
                 Value::Num(x) | Value::Variant(_, x) => {
                     choices.extend([x.saturating_sub(1), x, x.saturating_add(1)]);
                 }
-                Value::Argument(r) => {
-                    variables.insert(
-                        Slot::Register(r),
-                        self.signature.scalar(r).unwrap_or(Width::Word),
-                    );
-                }
-                Value::Read(Version::Entry, region, index, size) => {
-                    let Value::Num(i) = self.value(index) else {
-                        return Err("unsupported precondition read".into());
-                    };
-                    variables.insert(Slot::Register(region.length()), Width::Word);
-                    let end = i
-                        .checked_add(size.bytes())
-                        .ok_or("precondition read overflows the address space")?;
-                    for k in i..end {
-                        variables.insert(Slot::Memory(region, k), Width::Byte);
+                Value::Argument(_) => {}
+                Value::Read(Version::Entry, _, index, size) => {
+                    if let Value::Num(i) = self.value(index) {
+                        let end = i
+                            .checked_add(size.bytes())
+                            .ok_or("precondition read overflows the address space")?;
+                        choices.insert(end);
+                    } else {
+                        stack.push(index);
+                        choices.insert(size.bytes());
                     }
-                    choices.insert(end);
                 }
                 Value::Same(..)
                 | Value::Decide(_)
@@ -204,12 +196,7 @@ impl<E> Graph<E> {
                 }
             }
         }
-        let count = variables.len();
-        let args = variables
-            .into_iter()
-            .filter(|(slot, _)| !point.0.contains_key(slot))
-            .collect::<Vec<_>>();
-        if count > 64 || !point.explore(self, &args, &choices, &mut 8192) {
+        if !point.explore(self, &choices, &mut 8192) {
             return Err("no entry witness found for the preconditions".into());
         }
         let regs = point.function(true);
