@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offer import pack
-from verify import Session
+from verify import OUTPUT, Session
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -215,6 +215,35 @@ class Submission(unittest.TestCase):
             failure="differs from the selected claim",
             both=False,
         )
+
+    def test_journal_implementations(self):
+        src = CORE / "examples"
+        relation = src / "journal/entry.pel"
+        profile = claim(relation, self.work / "entry", "--prefix")
+        pin = json.loads(self.run_bare(*self.go, "--identify", profile).stdout)["Claim"]
+        law = relation.read_bytes()
+        images = set()
+        with Session(BIN, ROOT / "prover/theories") as session:
+            (scanner,) = session.compiler.render(("scan.pel",), "scan", law, OUTPUT)
+            for name, source in [
+                ("loop", (src / "journal.pel").read_bytes()),
+                ("derived", scanner),
+            ]:
+                export = self.work / (name + "-export")
+                session.check(source, output=export, prefix=law)
+                package = self.work / name
+                package.mkdir()
+                pack(export, package)
+                images.add(sha(package / "body.bin"))
+                self.verify(profile, pin, package)
+        self.assertEqual(len(images), 2)
+
+    def test_projected_search(self):
+        contract = CORE / "examples/field_end/interface.peli"
+        profile = claim(contract, self.work / "claim", "--caller")
+        pin = json.loads(self.run_bare(*self.go, "--identify", profile).stdout)["Claim"]
+        bundle = compile_example("fields", self.work, "find_from", "field_end")
+        self.verify(profile, pin, bundle)
 
     def test_direct_expression(self):
         selected = claim(

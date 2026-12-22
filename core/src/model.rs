@@ -158,7 +158,7 @@ pub enum Outcome {
     Next(Vec<Id>, Version),
     Return(Id, Version),
     Tail(Vec<Id>),
-    Resume(Box<Self>),
+    Resume(Vec<Id>, Box<Self>),
     Case(Test, Box<Self>, Box<Self>),
 }
 
@@ -195,6 +195,7 @@ pub struct Quantifier {
 #[derive(Debug)]
 pub struct Obligation {
     pub phase: Phase,
+    pub(crate) arguments: Vec<Id>,
     pub range: Option<Quantifier>,
     pub line: usize,
     pub why: Reason,
@@ -273,6 +274,7 @@ type Env = BTreeMap<String, Binding>;
 #[derive(Default, Clone)]
 struct State {
     phase: Phase,
+    arguments: Vec<Id>,
     range: Option<Quantifier>,
     version: Version,
     names: Env,
@@ -338,6 +340,7 @@ impl<'a> Builder<'a> {
         }
         self.checks.push(Obligation {
             phase: state.phase,
+            arguments: state.arguments.clone(),
             range: state.range,
             line: self.line,
             why,
@@ -392,6 +395,13 @@ impl<'a> Builder<'a> {
             return Err("expected a number, found an enum".into());
         }
         Ok(())
+    }
+    fn sum(&mut self, x: Id, y: Id) -> Id {
+        if matches!(self.values[x.0], Value::Num(_)) && !matches!(self.values[y.0], Value::Num(_)) {
+            self.term(Value::Plus(y, x))
+        } else {
+            self.term(Value::Plus(x, y))
+        }
     }
     fn expr(&mut self, s: &State, e: &Expr, mode: Mode) -> Result<Id, String> {
         let v = match e {
@@ -465,13 +475,7 @@ impl<'a> Builder<'a> {
                 let y = self.expr(s, b, mode)?;
                 self.number(x)?;
                 self.number(y)?;
-                let sum = if matches!(self.values[x.0], Value::Num(_))
-                    && !matches!(self.values[y.0], Value::Num(_))
-                {
-                    self.term(Value::Plus(y, x))
-                } else {
-                    self.term(Value::Plus(x, y))
-                };
+                let sum = self.sum(x, y);
                 let max = self.term(Value::Num(u64::MAX));
                 self.need(s, Reason::Addition, Test(sum, Cmp::Le, max))?;
                 return Ok(sum);
@@ -667,11 +671,12 @@ impl<'a> Builder<'a> {
                     return self.branch(s, &d, &yes_rest, &rest);
                 }
                 Stmt::BindCall(dest, name, args, mutable) => {
-                    self.forward(&s, name, args, false)?;
+                    let words = self.forward(&s, name, args, false)?;
                     if self.function.signature.has_writes() {
                         return Err("a returning call currently requires read-only inputs".into());
                     }
                     s.phase = Phase::Resume;
+                    s.arguments = words.clone();
                     let v = self.term(Value::Reply);
                     self.bind(
                         &mut s,
@@ -682,7 +687,7 @@ impl<'a> Builder<'a> {
                             Binding::Scalar(v)
                         },
                     )?;
-                    return Ok(Outcome::Resume(Box::new(self.block(s, rest)?)));
+                    return Ok(Outcome::Resume(words, Box::new(self.block(s, rest)?)));
                 }
                 Stmt::Call(name, args) => {
                     return Ok(Outcome::Tail(self.forward(&s, name, args, true)?));

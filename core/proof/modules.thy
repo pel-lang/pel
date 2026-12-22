@@ -199,29 +199,29 @@ proof
   unfold_at use [entails_def]; apply h4; assumption
 qed
 
-theorem read_call: !input law r f R W p h q z c nf vf P.
+theorem read_call: !input law r after f R W p h q z c nf vf P.
   callee 16 input law f R W p h (r 30) ==> q 30 < p ==> input R W q h ==>
-  (!reply m. law q h reply m ==> m = h /\ law r h reply h) ==>
+  (!reply m. law q h reply m ==> m = h /\ after r h reply h) ==>
   (!reply u z2 c2 nf2 vf2. u 0 = reply ==> (!j. 16 <= j ==> u j = q j) ==>
-    law r h reply h ==> returns f R W (Mach u z2 c2 (q 30) h nf2 vf2) P) ==>
+    after r h reply h ==> returns f R W (Mach u z2 c2 (q 30) h nf2 vf2) P) ==>
   returns f R W (Mach q z c p h nf vf) P
 proof
   intro; apply invoke_then "input" "law" "r 30" { assumption } { assumption } { assumption }
-  intro; have fact "m = h /\ law r h v h" { apply h4; assumption }
+  intro; have fact "m = h /\ after r h v h" { apply h4; assumption }
   cases fact; rewrite [h9]; apply h5 "v" >> assumption
 qed
 
-theorem restored_call: !input law r arg f R W p h q z c nf vf P.
+theorem restored_call: !input law r arg after f R W p h q z c nf vf P.
   callee 16 input law f R W p h (r 30) ==> q 30 < p ==> input R W q h ==>
   q 16 = r 30 ==> q 17 = arg ==>
   (!j. 18 <= j ==> ~(j = 30) ==> q j = r j) ==>
-  (!reply m. law q h reply m ==> m = h /\ law r h reply h) ==>
+  (!reply m. law q h reply m ==> m = h /\ after r h reply h) ==>
   (!reply u z2 c2 nf2 vf2. u 0 = reply ==> u 16 = r 30 ==> u 17 = arg ==>
     (!j. 18 <= j ==> ~(j = 30) ==> u j = r j) ==>
-    law r h reply h ==> returns f R W (Mach u z2 c2 (q 30) h nf2 vf2) P) ==>
+    after r h reply h ==> returns f R W (Mach u z2 c2 (q 30) h nf2 vf2) P) ==>
   returns f R W (Mach q z c p h nf vf) P
 proof
-  intro; apply read_call "input" "law" "r" { assumption } { assumption } { assumption } { assumption }
+  intro; apply read_call "input" "law" "r" "after" { assumption } { assumption } { assumption } { assumption }
   intro; apply h8 "reply"
   { assumption }
   { have same "u 16 = q 16" { apply h10; arith }; arith }

@@ -1,27 +1,27 @@
 use crate::model::*;
 use std::fmt::Write;
 
-fn specialize(text: &str) -> String {
-    text.replace("answer", "reply").replace("after", "h")
-}
-
 #[derive(Default)]
 pub(super) struct Consequences {
-    facts: Vec<(String, String)>,
+    facts: Vec<(String, String, bool)>,
     witnesses: Vec<String>,
 }
 
 impl Consequences {
-    pub(super) fn from(import: &Declaration) -> Self {
+    pub(super) fn from(import: &Declaration, arguments: &[String]) -> Self {
+        let terms = super::Terms {
+            source: import,
+            arguments: Some(arguments),
+        };
         let mut result = Self::default();
-        for (i, (check, clause)) in import.laws.iter().zip(import.clauses()).enumerate() {
+        for (i, (check, clause)) in import.laws.iter().zip(terms.clauses()).enumerate() {
             if !matches!(check.why, Reason::Postcondition) {
                 continue;
             }
             if check.range.is_none() {
                 for id in [check.goal.0, check.goal.2] {
                     if let Value::Read(_, _, index, _) = import.value(id) {
-                        let term = specialize(&import.formula(index));
+                        let term = terms.formula(index);
                         if !result.witnesses.contains(&term) {
                             result.witnesses.push(term);
                         }
@@ -31,7 +31,7 @@ impl Consequences {
             if !check.assumptions.is_empty() {
                 result
                     .facts
-                    .push((format!("imported_{i}"), specialize(&clause)));
+                    .push((format!("imported_{i}"), clause, check.range.is_some()));
             }
         }
         result
@@ -39,7 +39,7 @@ impl Consequences {
 
     fn discharge(&self) -> String {
         let mut steps = vec!["assumption".into(), "arith".into(), "simp".into()];
-        for (name, _) in &self.facts {
+        for (name, ..) in &self.facts {
             steps.push(format!(
                 "{{ apply {name} >> {{ assumption | arith | simp }} }}"
             ));
@@ -81,8 +81,16 @@ impl Consequences {
         if check.phase != Phase::Resume {
             return extra;
         }
-        for (name, statement) in &self.facts {
+        for (name, statement, quantified) in &self.facts {
             writeln!(out, "  have {name} \"{statement}\" {{ assumption }}").unwrap();
+            if let Some(range) = check.range.filter(|_| *quantified) {
+                writeln!(out, "  use {name} \"j\"").unwrap();
+                if source.value(range.lo) != Value::Num(0) {
+                    let start = source.formula(range.lo);
+                    writeln!(out, "  have shift_{name} \"j = {start} + DIFF j {start}\" {{ apply diff_spec; assumption }}").unwrap();
+                    writeln!(out, "  use {name} \"DIFF j {start}\"").unwrap();
+                }
+            }
         }
         let solve = self.discharge();
         if same && op == Cmp::Eq {
@@ -96,7 +104,7 @@ impl Consequences {
             }
         }
         if !self.facts.is_empty() {
-            write!(extra, " | {{ {solve} }}").unwrap();
+            write!(extra, " | {{ {solve} }} | close").unwrap();
         }
         extra
     }

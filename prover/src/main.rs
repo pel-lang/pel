@@ -248,8 +248,19 @@ fn execute(args: Vec<String>, cache: Option<&mut library::Cache>, prepared: Opti
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stack = if cfg!(target_os = "linux") { 512 << 20 } else { 4 << 30 };
-    if args == ["--worker"] || args == ["--worker", "--pipeline"] {
-        if let Err(e) = service::serve(stack,args.len()==2) {
+    if args.first().is_some_and(|arg| arg == "--worker") {
+        use service::Mode;
+        let mode = match &args[1..] {
+            [] => Some(Mode::Standard),
+            [flag] if flag == "--pipeline" => Some(Mode::Pipeline),
+            [flag, n] if flag == "--preload" => n.parse().ok().filter(|&v| v > 0).map(Mode::Preload),
+            _ => None,
+        };
+        let Some(mode) = mode else {
+            eprintln!("pel-prover: expected --worker [--pipeline | --preload COUNT]");
+            std::process::exit(1);
+        };
+        if let Err(e) = service::serve(stack, mode) {
             eprintln!("pel-prover: {e}");
             std::process::exit(1);
         }

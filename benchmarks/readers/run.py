@@ -20,6 +20,7 @@ CORE = ROOT / "core"
 
 MEASURE = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
 BENCH = runpy.run_path(str(ROOT / "hol/runbench.py"))
+ENTRY = CORE / "examples/journal/entry.pel"
 NAMES = (
     "lookup",
     "prefix",
@@ -27,6 +28,10 @@ NAMES = (
     "header",
     "record_size",
     "find_block",
+    "journal",
+    "derived",
+    "next_line",
+    "field_end",
     "find_from",
     "line_end",
     "common",
@@ -35,6 +40,8 @@ NAMES = (
     "copy_value",
 )
 CALLS = {
+    "next_line": ("find_from", ("next_line",)),
+    "field_end": ("find_from", ("field_end",)),
     "equal": ("common", ("equal",)),
     "copy_value": ("copy_bytes", ("copy_if_fits", "copy_value")),
 }
@@ -82,7 +89,9 @@ def inputs():
     return {str(p.relative_to(ROOT)): sha(p) for p in paths}
 
 
-def sources(name):
+def sources(name, folder=None):
+    if name == "derived":
+        return [ENTRY if folder is None else folder / "scan.pel"]
     leaf, callers = CALLS.get(name, (name, ()))
     root = CORE / "examples"
     return [root / (leaf + ".pel"), *(root / k / "main.pel" for k in callers)]
@@ -96,6 +105,8 @@ def interfaces(name):
 
 
 def contract(name, receiving):
+    if name in ("journal", "derived"):
+        return dict(prefix=ENTRY.read_bytes())
     declaration = interfaces(name)
     if not declaration:
         return {}
@@ -111,7 +122,7 @@ def export(folder, scalar):
     with Session(BIN, ROOT / "prover/theories", scalar=scalar) as client:
         for name in NAMES:
             client.check(
-                sources(name)[0].read_bytes(),
+                sources(name, folder)[0].read_bytes(),
                 output=folder / name,
                 **contract(name, False),
             )
@@ -154,7 +165,7 @@ def link(directory):
     with Session(BIN, ROOT / "prover/theories") as recipient:
         for name in NAMES:
             row = recipient.receive(
-                sources(name)[0].read_bytes(),
+                sources(name, directory)[0].read_bytes(),
                 directory / name,
                 linked=(exe, "pel_" + name),
                 **contract(name, True),
@@ -210,16 +221,22 @@ def run(directory, quick, scalar):
         c, rust = folder / "c.o", folder / "rust.o"
         sample(f"{i}-c-obj", [*CC, "-c", HERE / "reference.c", "-o", c])
         sample(f"{i}-rust-obj", [*RUST, HERE / "reference.rs", "-o", rust])
+        sample(f"{i}-derive", [BIN / "pel-core", "scan", ENTRY, folder])
+        source_hash = sha(folder / "scan.pel")
+        check(
+            source_hash == result.setdefault("scanner", source_hash), "scanner changed"
+        )
         raw = folder / "raw"
         for name in NAMES:
+            leaf, *callers = sources(name, folder)
             sample(
                 f"{i}-raw-{name}",
                 [
                     BIN / "pel-core",
                     "compile-scalar" if scalar else "compile",
-                    sources(name)[0],
+                    leaf,
                     raw / name,
-                    *sources(name)[1:],
+                    *callers,
                 ],
             )
         sample(
@@ -231,10 +248,17 @@ def run(directory, quick, scalar):
         for name in NAMES:
             receipt = json.loads((folder / name / "receipt.json").read_bytes())
             hashes[name] = sha(folder / name / "body.bin")
+            files = 9 + 3 * len(sources(name)) if name in CALLS else 10
+            if name in ("journal", "derived"):
+                files = 12
+                check(receipt["Relation"] == sha(ENTRY), "record relation changed")
+                check(
+                    receipt["Input"] == sha(sources(name, folder)[0]),
+                    "wrong scanner input",
+                )
             check(
                 receipt["OK"]
-                and receipt["Files"]
-                == (9 + 3 * len(sources(name)) if name in CALLS else 10)
+                and receipt["Files"] == files
                 and hashes[name] == receipt["Image"] == sha(raw / name / "body.bin"),
                 "image mismatch for " + name,
             )
@@ -300,6 +324,10 @@ def run(directory, quick, scalar):
                     "lines",
                     "record",
                     "block",
+                    "journal",
+                    "derived",
+                    "newline",
+                    "field",
                     "keys",
                     "values",
                     "bulk",

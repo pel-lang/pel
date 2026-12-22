@@ -1,0 +1,6 @@
+fn token_is(text: &[u8], start: usize, end: usize, key: &[u8]) -> bool
+    requires start <= end, end <= text.len()
+    ensures result == (text[start..end] == key)
+{
+    return equal(text[start..end], key);
+}

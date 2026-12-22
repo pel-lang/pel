@@ -1,0 +1,4 @@
+relation entry(log: &[u8], start: usize, end: usize) {
+    log.matches_at(start, b"DATA") && end == start + 8 + log.read_u32_le(start + 4) ||
+    log.matches_at(start, b"DONE") && end == start + 4
+}

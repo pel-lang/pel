@@ -10,7 +10,16 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify import Compiler, OUTPUT, Proof, Rejected, Session, check_again, digest
+from verify import (
+    Compiler,
+    OUTPUT,
+    Proof,
+    Rejected,
+    Session,
+    Worker,
+    check_again,
+    digest,
+)
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -37,11 +46,13 @@ def files(root):
 class Verification(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        directory = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(directory.cleanup)
-        cls.work = Path(directory.name)
         cls.session = Session(BIN, ROOT / "prover/theories")
         cls.addClassCleanup(cls.session.close)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
 
     def test_examples(self):
         for path in sorted(EXAMPLES.glob("*.pel")):
@@ -245,7 +256,8 @@ class Verification(unittest.TestCase):
                 return data.len();
             }""")
 
-    def link(self, host, name, clients, calls=None):
+    def link(self, host, name, clients, calls=None, sources=None):
+        sources = sources or {}
         chosen_by_symbol = {}
         calls = calls or {}
         if platform.machine() not in ("arm64", "aarch64") or sys.platform not in (
@@ -260,7 +272,10 @@ class Verification(unittest.TestCase):
             out = self.work / ("linked-" + symbol)
             leaf, names = calls.get(symbol, (symbol, ()))
             self.session.check(
-                example(leaf), output=out, callers=[caller(c) for c in names], **options
+                sources[leaf] if leaf in sources else example(leaf),
+                output=out,
+                callers=[caller(c) for c in names],
+                **options,
             )
             chosen_by_symbol[symbol] = [declaration(c) for c in names]
             obj = self.work / (symbol + ".o")
@@ -280,7 +295,9 @@ class Verification(unittest.TestCase):
             out = self.work / ("linked-" + symbol)
             chosen = {k: v for k, v in options.items() if k != "proof"}
             r = self.session.receive(
-                None if "interface" in chosen else example(symbol),
+                None
+                if "interface" in chosen
+                else (sources[symbol] if symbol in sources else example(symbol)),
                 out,
                 **chosen,
                 callers=chosen_by_symbol[symbol],
@@ -290,6 +307,183 @@ class Verification(unittest.TestCase):
             self.assertEqual(r["Symbol"], symbol)
             self.assertEqual(r["Platform"], target + "-arm64")
         return exe
+
+    def scan(self, relation):
+        (src,) = self.session.compiler.render(("scan.pel",), "scan", relation, OUTPUT)
+        return src
+
+    def test_linked_scanners(self):
+        clients = {}
+        sources = {}
+        for name, kind in (
+            ("recover", "record"),
+            ("records", "record"),
+            ("journal", "entry"),
+        ):
+            relation = (EXAMPLES / name / (kind + ".pel")).read_bytes()
+            generated = "scan_" + name
+            sources[generated] = self.scan(relation)
+            clients[generated] = clients[name] = {"prefix": relation}
+        exe = self.link(CORE / "tests/scanners.c", "scanners", clients, sources=sources)
+        subprocess.run([exe], check=True, timeout=10)
+        original = self.work / "linked-journal"
+        derived = self.work / "linked-scan_journal"
+        self.assertNotEqual(
+            (original / "body.bin").read_bytes(), (derived / "body.bin").read_bytes()
+        )
+        self.assertEqual(
+            (original / "policy.thy").read_bytes(),
+            (derived / "policy.thy").read_bytes(),
+        )
+
+    def test_argument_routes(self):
+        minimum = b"""fn smaller(x: usize, y: usize) -> usize
+            ensures result <= x, result <= y,
+                    x <= y ==> result == x, y < x ==> result == y"""
+        select = b"""fn ordered(a: usize, b: usize) -> bool
+            ensures result == (a <= b)
+            { let m = smaller(b, a); return m == a; }"""
+        self.session.check(
+            minimum + b"{ if x < y { return x; } return y; }",
+            interface=minimum + b";",
+            callers=[select],
+        )
+        first = b"fn first(a: usize, b: usize) -> usize ensures result == a"
+        leaf = first + b"{ return a; }"
+        either = b"""fn greater(a: usize, b: usize) -> usize
+            ensures a < b ==> result == b, b <= a ==> result == a
+            {
+                if a < b { let x = first(b, a); return x; }
+                let y = first(a, b);
+                return y;
+            }"""
+        self.session.check(leaf, interface=first + b";", callers=[either])
+        for wrong in (
+            either.replace(b"b, a", b"a, b"),
+            either.replace(b"a, b", b"b, a"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(Rejected):
+                self.session.check(leaf, interface=first + b";", callers=[wrong])
+
+    def test_indexed_precondition(self):
+        read = b"""fn pick(s: &[u8], i: usize) -> usize
+            requires i < s.len(), s[i] < 10
+            ensures result == s[i]"""
+        leaf = read + b"{ return s[i]; }"
+        api = read + b";"
+        get = b"""fn get(s: &[u8], i: usize) -> usize
+            requires i < 4, 6 <= s.len(), s[i + 2] < 10
+            ensures result == s[i + 2] { return pick(s[2..6], i); }"""
+        self.session.check(leaf, interface=api, callers=[get])
+        for wrong in (
+            get.replace(b"s[i + 2] < 10", b"s[i] < 10"),
+            get.replace(b"6 <= s.len()", b"5 <= s.len()"),
+            get.replace(b"result == s[i + 2]", b"result == s[i]"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(Rejected):
+                self.session.check(leaf, interface=api, callers=[wrong])
+        with self.assertRaises(Rejected):
+            self.session.check(leaf.replace(b"s[i] < 10", b"s[i] < 0"))
+
+    def test_argument_projection(self):
+        search = example("find_from")
+        api = declaration("find_from")
+        field = caller("field_end")
+        line = caller("next_line")
+        for wrong in (
+            field.replace(b"input[start..limit]", b"input[start..input.len()]"),
+            field.replace(b"start <= limit, ", b""),
+            line.replace(b"b'\\n', start", b"b' ', start"),
+            line.replace(b"b'\\n', start", b"b'\\n', start + 1"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(Rejected):
+                self.session.check(search, interface=api, callers=[wrong])
+        leaf = b"fn lookup(x:u8)->usize ensures result==x {return x;}"
+        contract = b"fn lookup(x:u8)->usize ensures result==x;"
+        valid = b"fn get(x:usize)->usize requires x<256 ensures result==x {return lookup(x);}"
+        self.session.check(leaf, interface=contract, callers=[valid])
+        with self.assertRaises(Rejected):
+            self.session.check(
+                leaf,
+                interface=contract,
+                callers=[valid.replace(b"requires x<256", b"")],
+            )
+
+    def test_proof_fields(self):
+        exe = self.link(
+            CORE / "tests/fields.c",
+            "fields",
+            {
+                "next_line": {"interface": declaration("find_from")},
+                "field_end": {"interface": declaration("find_from")},
+                "token_is": {"interface": declaration("common")},
+            },
+            calls={
+                "next_line": ("find_from", ["next_line"]),
+                "field_end": ("find_from", ["field_end"]),
+                "token_is": ("common", ["equal", "token_is"]),
+            },
+        )
+        cases = [
+            self.work / f"linked-{name}" / f"{role}.holproof"
+            for name, role in (
+                ("next_line", "candidate"),
+                ("field_end", "caller1"),
+                ("token_is", "assembly2"),
+            )
+        ]
+        summaries = subprocess.check_output([exe, *cases]).splitlines()
+        for path, observed in zip(cases, summaries, strict=True):
+            rows = path.read_bytes().splitlines()
+            expected = (
+                len(rows),
+                sum(len(row.split()) for row in rows),
+                sum(row.split()[:1] == [b"begin"] for row in rows),
+            )
+            self.assertEqual(tuple(map(int, observed.split())), expected)
+
+    def test_generated_scanners(self):
+        for rule in (
+            "end == start + 1",
+            "end == start + s.read_u16_le(start)",
+            "end == start + 8 + s.read_u64_le(start)",
+            "end == start + 16 + s.read_u64_le(start) + s.read_u64_le(start + 8)",
+            's.matches_at(start + 1, b"tag") && end == start + 4 + s[start]',
+            '!s.matches_at(start, b"END") && end == start + 3',
+            "s[start] == 1 && end == start + 2 + s[start + 1] || "
+            "s[start] == 2 && end == start + 3 + s.read_u16_le(start + 1)",
+        ):
+            with self.subTest(rule=rule):
+                relation = f"relation item(s: &[u8], start: usize, end: usize) {{ {rule} }}".encode()
+                src = self.scan(relation)
+                accepted = self.session.check(src, prefix=relation)
+                self.assertEqual(accepted["Relation"], digest(relation))
+                self.assertEqual(accepted["Files"], 12)
+
+    def test_generated_scanner_refusals(self):
+        rule = (EXAMPLES / "records/record.pel").read_bytes()
+        scan = self.scan(rule)
+        narrower = rule.replace(b"u32", b"u16")
+        out = self.work / "length-field"
+        good = self.session.check(scan, prefix=rule, output=out)
+        with self.assertRaises(Rejected):
+            self.session.receive(scan, out, prefix=narrower)
+        for other, expected in (
+            (scan.replace(b"u32", b"u16"), "consumes a valid segment"),
+            (scan.replace(b"<= remaining", b"< remaining"), "ends a maximal prefix"),
+        ):
+            with self.subTest(source=other):
+                self.assertNotEqual(scan, other)
+                self.assertTrue(self.session.check(other)["OK"])
+                with self.assertRaisesRegex(Rejected, expected):
+                    self.session.check(other, prefix=rule)
+        short = rule.replace(b"start + 4", b"start + 2")
+        self.assertNotEqual(scan, self.scan(short))
+        with self.assertRaisesRegex(Rejected, "consumes a valid segment"):
+            self.session.check(scan, prefix=short)
+        self.assertEqual(
+            self.session.receive(scan, out, prefix=rule)["Image"], good["Image"]
+        )
 
     def test_linked_readers(self):
         program = self.link(
@@ -693,6 +887,46 @@ class Verification(unittest.TestCase):
             with self.subTest(claim=claim), self.assertRaises(Rejected):
                 self.session.check(source, interface=claim)
 
+    def test_preparation_cannot_approve_a_request(self):
+        out = self.work / "queued"
+        original = self.session.check(example("prefix"), output=out)
+        request = json.loads((out / "request.json").read_bytes())
+        proofs = [
+            *request["Model"],
+            *(request[key] for key in ("Reference", "Demands", "Source", "Candidate")),
+        ]
+        for obj in [*proofs, request["Image"], request["Delivery"]]:
+            obj["Path"] = str(out / obj["Path"])
+        worker = Worker(BIN / "pel-receive", "--serve")
+        self.addCleanup(worker.close)
+
+        def prepare(files):
+            reply = worker.request(files, b"prepare ")
+            self.assertFalse(reply["OK"])
+            return reply
+
+        for invalid in (proofs[:4], proofs + [request["Delivery"]], request):
+            self.assertIn("Error", prepare(invalid))
+        first = prepare(proofs[:6])
+        self.assertTrue(first["Prepared"])
+        self.assertEqual(first["Hits"], 0)
+        self.assertIn("Error", prepare([*proofs[:-1], request["Source"]]))
+        full = prepare(proofs)
+        self.assertTrue(full["Prepared"])
+        self.assertEqual(full["Files"], 9)
+        self.assertIn("Error", worker.request(dict(request, Prepared=True)))
+        self.assertIn("Error", worker.request(dict(request, Source=proofs[8])))
+        self.assertIn("Error", worker.request(dict(request, Delivery=proofs[7])))
+        image = out / "other.bin"
+        image.write_bytes(bytes(original["Bytes"]))
+        changed = {"Path": str(image), "SHA256": digest(image.read_bytes())}
+        with self.assertRaisesRegex(Rejected, "differ from the proved image"):
+            worker.receive(dict(request, Image=changed))
+        valid = worker.receive(request)
+        self.assertEqual(valid["Image"], original["Image"])
+        self.assertEqual(valid["Steps"], original["Steps"])
+        self.assertEqual(valid["Hits"], 10)
+
     def test_compiler_snapshots_follow_direct_inputs(self):
         api = declaration("copy_bytes")
         main = bytearray(caller("copy_value"))
@@ -706,6 +940,9 @@ class Verification(unittest.TestCase):
                 )
 
             first = check(output=out)
+            self.assertEqual(first["Hits"], 0)
+            self.assertEqual(first["Replayed"], first["Steps"])
+            self.assertGreater(first["EarlyReplayMs"], 0)
             self.assertEqual((first["CompilerJobs"], first["CompilerHits"]), (6, 0))
             self.assertNotIn(b"return", (out / "interface1.peli").read_bytes())
             (out / "body.bin").write_bytes(b"changed")
@@ -714,6 +951,8 @@ class Verification(unittest.TestCase):
             self.assertEqual(first["Image"], second["Image"])
             self.assertEqual(second["CompilerHits"], 6)
             self.assertEqual(second["Hits"], 18)
+            self.assertEqual(second["EarlyReplayMs"], 0)
+            self.assertEqual(second["Replayed"], 0)
             alternative = child.replace(
                 b"to.len() < from.len()", b"from.len() > to.len()"
             )
