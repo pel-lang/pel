@@ -25,6 +25,7 @@ pub enum Actual {
 pub(super) struct Env {
     pub scalars: BTreeMap<String, (Term, Tag)>,
     pub slices: BTreeMap<String, View>,
+    pub past: BTreeMap<String, Term>,
 }
 
 pub(super) type View = (Term, Region, Term, Term);
@@ -953,8 +954,8 @@ impl Flow {
     fn earlier(&mut self, env: &Env) -> Env {
         let memory = self.term(Node::Memory);
         let mut env = env.clone();
-        for view in env.slices.values_mut() {
-            view.0 = memory;
+        for (name, view) in &mut env.slices {
+            view.0 = env.past.get(name).copied().unwrap_or(memory);
         }
         env
     }
@@ -1339,14 +1340,15 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
     pub(super) fn show(&self, x: Term, names: Names) -> String {
         match self.node(x) {
             Node::Num(n) => n.to_string(),
-            Node::Answer => "answer".into(),
+            Node::Answer => names(Slot::Answer),
+            Node::Link => "(r 30)".into(),
             Node::Arg(k) => names(Slot::Arg(k)),
             Node::Param(p) => match self.labels.get(&p) {
                 Some(label) => label.clone(),
                 None => names(Slot::Param(p)),
             },
-            Node::Memory => "h".into(),
-            Node::After => "after".into(),
+            Node::Memory => names(Slot::Memory),
+            Node::After => names(Slot::After),
             Node::Load(memory, region, index, size) => {
                 let at = self.place(region, index, names);
                 let memory = self.show(memory, names);

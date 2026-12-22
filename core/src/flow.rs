@@ -17,6 +17,9 @@ pub use spec::{Actual, Definition, Proved};
 enum Slot {
     Param(usize),
     Arg(usize),
+    Memory,
+    After,
+    Answer,
 }
 type Names<'a> = &'a dyn Fn(Slot) -> String;
 
@@ -25,6 +28,9 @@ fn plain(slot: Slot) -> String {
         Slot::Param(p) => format!("v{p}"),
         Slot::Arg(k) if k < spec::FORMAL => format!("(r {k})"),
         Slot::Arg(k) => format!("a{}", k - spec::FORMAL),
+        Slot::Memory => "h".into(),
+        Slot::After => "after".into(),
+        Slot::Answer => "answer".into(),
     }
 }
 
@@ -43,6 +49,7 @@ pub enum Node {
     Store(Term, Region, Term, Term, Size),
     Memory,
     After,
+    Link,
     Add(Term, Term),
     Sub(Term, Term),
     Mul(Term, Term),
@@ -125,6 +132,7 @@ enum End {
     Open,
     Jump(usize, Vec<Term>),
     Branch(Fact, usize, usize),
+    Call(usize, Vec<Term>, usize),
     Return(usize, Term),
 }
 
@@ -173,7 +181,7 @@ impl Block {
 
     fn targets(&self) -> Vec<usize> {
         match &self.end {
-            End::Jump(to, _) => vec![*to],
+            End::Jump(to, _) | End::Call(_, _, to) => vec![*to],
             End::Branch(_, yes, no) => vec![*yes, *no],
             End::Open | End::Return(..) => Vec::new(),
         }
@@ -301,9 +309,12 @@ impl Flow {
         }
         let x = Term(self.nodes.len());
         self.free.push(match node {
-            Node::Num(_) | Node::Arg(_) | Node::Answer | Node::Memory | Node::After => {
-                BTreeSet::new()
-            }
+            Node::Num(_)
+            | Node::Arg(_)
+            | Node::Answer
+            | Node::Memory
+            | Node::After
+            | Node::Link => BTreeSet::new(),
             Node::Spec(_, list) => {
                 let mut out = BTreeSet::new();
                 for actual in &self.lists[list] {
@@ -348,7 +359,8 @@ impl Flow {
             | Node::Param(_)
             | Node::Answer
             | Node::Memory
-            | Node::After => return x,
+            | Node::After
+            | Node::Link => return x,
             Node::Wrap(a) => Node::Wrap(with(self, a)),
             Node::Pow2(a) => Node::Pow2(with(self, a)),
             Node::Decide(a, op, b) => Node::Decide(with(self, a), op, with(self, b)),
@@ -537,6 +549,13 @@ impl Flow {
         out
     }
 
+    fn resumes(&self, k: usize) -> bool {
+        let entries = &self.blocks[k].entries;
+        entries
+            .iter()
+            .any(|&from| matches!(self.blocks[from].end, End::Call(..)))
+    }
+
     fn edges(&self, to: usize) -> Vec<(usize, BTreeMap<usize, Term>)> {
         self.blocks[to]
             .entries
@@ -552,23 +571,39 @@ impl Flow {
                     _ => BTreeMap::new(),
                 };
                 let block = &self.blocks[from];
-                map.extend(self.blocks[to].fresh.zip(block.left));
+                if !matches!(block.end, End::Call(..)) {
+                    map.extend(self.blocks[to].fresh.zip(block.left));
+                }
                 (from, map)
             })
             .collect()
     }
 }
 
+struct Part {
+    flow: Flow,
+    law: Declaration,
+    code: emit::Code,
+}
+
 pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
     let function = crate::parse::parse(src)?;
-    let law = crate::model::declare(&function)?;
-    if law.reduction.is_some() {
-        return Err("the control graph does not support folds yet".into());
+    let mut parts = Vec::<Part>::new();
+    let all = function.helpers.iter().chain([&function]);
+    for (index, part) in all.enumerate() {
+        let law = crate::model::declare(part)?;
+        if law.reduction.is_some() {
+            return Err("the control graph does not support folds yet".into());
+        }
+        let private = index < function.helpers.len();
+        let mut flow = build(part, &function.helpers[..index], private)?;
+        flow.infer();
+        let touched = parts.iter().map(|p| &p.code.touched).collect::<Vec<_>>();
+        let code = flow.emit(&touched)?;
+        parts.push(Part { flow, law, code });
     }
-    let mut flow = build(&function)?;
-    flow.infer();
-    let code = flow.emit()?;
-    proof::unit(&mut flow, &law, &code, solve)
+    emit::layout(&mut parts)?;
+    proof::unit(&mut parts, solve)
 }
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {

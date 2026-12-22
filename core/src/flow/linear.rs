@@ -225,6 +225,38 @@ impl Flow {
         Some(out)
     }
 
+    pub(super) fn invert(&mut self, pattern: Term, p: usize, x: Term) -> Option<Term> {
+        let own = *self.ids.get(&Node::Param(p))?;
+        let mut rest = self.row(pattern)?;
+        let c = rest.at(own);
+        if c == 0 {
+            return None;
+        }
+        rest.add(&Row::atom(own), -c)?;
+        if rest.keys().any(|y| self.free[y.0].contains(&p)) {
+            return None;
+        }
+        let side = c.signum();
+        let gap = self.row(x)?.join(side, &rest, -side)?;
+        let c = c.abs();
+        if gap.constant % c != 0 || gap.atoms.iter().any(|a| a.1 % c != 0) {
+            return None;
+        }
+        let zero = self.constant(0);
+        let mut sides = [zero, zero];
+        for &(y, n) in &gap.atoms {
+            let times = self.constant(u64::try_from((n / c).abs()).ok()?);
+            let part = self.term(Node::Mul(y, times));
+            let side = &mut sides[usize::from(n < 0)];
+            *side = self.term(Node::Add(*side, part));
+        }
+        let n = gap.constant / c;
+        let part = self.constant(u64::try_from(n.abs()).ok()?);
+        let side = &mut sides[usize::from(n < 0)];
+        *side = self.term(Node::Add(*side, part));
+        Some(self.term(Node::Sub(sides[0], sides[1])))
+    }
+
     pub(super) fn split(&mut self, x: Term, n: u64) -> Option<(Term, Term)> {
         let row = self.row(x)?;
         if row.constant < 0 || row.atoms.iter().any(|a| a.1 < 0) {

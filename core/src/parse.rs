@@ -91,6 +91,7 @@ pub struct Function {
     pub requires: Vec<(usize, Condition)>,
     pub ensures: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
+    pub helpers: Vec<Self>,
     pub(crate) interface: String,
     pub(crate) reduction: Option<Reduction>,
 }
@@ -815,10 +816,19 @@ impl<'a> Parser<'a> {
                         Stmt::If(test, answer(1), answer(0))
                     }
                 }
+            } else if let Some((name, args)) = self.call()? {
+                Stmt::BindCall(format!("#{}", self.pos), name, args, false)
             } else {
                 let n = self.ident()?;
                 if self.eat("=") {
-                    Stmt::Set(n, self.expr(0)?)
+                    if let Some((name, args)) = self.call()? {
+                        let hidden = format!("#{}", self.pos);
+                        let call = Stmt::BindCall(hidden.clone(), name, args, false);
+                        out.push(Line(line, call));
+                        Stmt::Set(n, Expr::Name(hidden))
+                    } else {
+                        Stmt::Set(n, self.expr(0)?)
+                    }
                 } else if self.eat(".") {
                     let size = match self.token() {
                         "write_u16_le" => Size::Half,
@@ -966,6 +976,27 @@ impl<'a> Parser<'a> {
             self.enums.push(Enumeration { name, variants });
         }
         let mut skipped = Vec::new();
+        let mut helpers = Vec::<Function>::new();
+        loop {
+            self.items(&mut skipped)?;
+            let from = self.pos;
+            let mut found = self.single(declaration, start, &skipped)?;
+            if helpers.iter().any(|h| h.name == found.name) {
+                return Err(format!("duplicate function '{}'", found.name));
+            }
+            if self.token().is_empty() {
+                found.helpers = helpers;
+                return Ok(found);
+            }
+            if declaration {
+                return Err("unexpected input after function".into());
+            }
+            skipped.push(from..self.pos);
+            helpers.push(found);
+        }
+    }
+
+    fn items(&mut self, skipped: &mut Vec<std::ops::Range<usize>>) -> Result<(), String> {
         while matches!(self.token(), "spec" | "lemma" | "const") {
             if self.eat("const") {
                 let name = self.ident()?;
@@ -990,6 +1021,15 @@ impl<'a> Parser<'a> {
                 skipped.push(from..self.pos);
             }
         }
+        Ok(())
+    }
+
+    fn single(
+        &mut self,
+        declaration: bool,
+        start: usize,
+        skipped: &[std::ops::Range<usize>],
+    ) -> Result<Function, String> {
         self.expect("fn")?;
         let name = self.ident()?;
         self.expect("(")?;
@@ -1045,15 +1085,13 @@ impl<'a> Parser<'a> {
         } else {
             self.block(0)?
         };
-        if !self.token().is_empty() {
-            return Err("unexpected input after function".into());
-        }
         Ok(Function {
+            helpers: Vec::new(),
             interface,
             reduction,
-            enums: std::mem::take(&mut self.enums),
-            specs: std::mem::take(&mut self.specs),
-            lemmas: std::mem::take(&mut self.lemmas),
+            enums: self.enums.clone(),
+            specs: self.specs.clone(),
+            lemmas: self.lemmas.clone(),
             result,
             name,
             signature,

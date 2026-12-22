@@ -34,7 +34,7 @@ impl Flow {
             Node::Pow2(_) => (1, 1 << 63),
             Node::Arg(_) | Node::Answer | Node::Spec(..) => (0, MAX),
             Node::Load(.., size) => (0, size.limit() - 1),
-            Node::Store(..) | Node::Memory | Node::After => return None,
+            Node::Store(..) | Node::Memory | Node::After | Node::Link => return None,
             Node::Add(a, b) => {
                 let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
                 (a.0 + b.0, (a.1 + b.1).min(MAX))
@@ -88,6 +88,11 @@ impl Flow {
             .collect::<BTreeSet<_>>();
         levels.extend([0, MAX]);
         let mut known = BTreeMap::<usize, Range>::new();
+        for &k in &self.order {
+            if self.resumes(k) {
+                known.extend(self.blocks[k].params.iter().map(|&p| (p, (0, MAX))));
+            }
+        }
         for round in 0..40 {
             let mut changed = false;
             for &k in &self.order {
@@ -185,7 +190,7 @@ impl Flow {
             .order
             .iter()
             .copied()
-            .filter(|&k| !self.blocks[k].params.is_empty())
+            .filter(|&k| !self.blocks[k].params.is_empty() && !self.resumes(k))
             .collect::<Vec<_>>();
         for &k in &merges {
             let params = self.blocks[k].params.clone();

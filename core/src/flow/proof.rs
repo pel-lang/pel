@@ -1,7 +1,7 @@
 use super::emit::{Code, Segment};
 use super::solve::{Known, Solver};
 use super::spec::{Proved, FORMAL};
-use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Slot, Term, Unit};
+use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
 use crate::arm::Insn;
 use crate::contract::address;
 use crate::model::{Declaration, Size};
@@ -137,6 +137,8 @@ struct Writer<'a> {
     fields: BTreeSet<(u8, u8)>,
     solve: bool,
     jobs: Vec<(Known, Vec<Fact>, Claim)>,
+    callees: &'a [Part],
+    private: Option<usize>,
 }
 
 impl Flow {
@@ -178,7 +180,9 @@ impl Flow {
                 End::Open => {}
                 End::Return(_, x) => self.mentions(*x, &mut used),
                 End::Branch(fact, _, _) => used.extend(self.scope(*fact)),
-                End::Jump(_, args) => args.iter().for_each(|&x| self.mentions(x, &mut used)),
+                End::Jump(_, args) | End::Call(_, args, _) => {
+                    args.iter().for_each(|&x| self.mentions(x, &mut used))
+                }
             }
             for &h in &block.loops {
                 used.extend(self.blocks[h].owned());
@@ -256,42 +260,70 @@ impl Flow {
     }
 }
 
-pub(super) fn unit(
-    flow: &mut Flow,
-    law: &Declaration,
-    code: &Code,
-    solve: bool,
-) -> Result<Unit, String> {
-    let scope = flow.scopes(code);
-    let mut w = Writer {
-        flow,
-        law,
-        code,
-        solve,
-        jobs: Vec::new(),
-        scope,
-        out: String::new(),
-        lemmas: String::new(),
-        origins: String::new(),
-        count: 0,
-        fields: BTreeSet::new(),
-    };
-    w.image();
-    if w.flow.bitwise() {
-        w.out.push_str(BITS);
+pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
+    let mut out = String::new();
+    image(&mut out, parts);
+    if parts.iter().any(|p| p.flow.bitwise()) {
+        out.push_str(BITS);
     }
-    w.out.push_str(&w.flow.rules());
-    w.lemmas();
-    w.states();
-    for k in w.sequence() {
-        w.block(k)?;
-        if w.flow.blocks[k].rank.is_some() {
-            w.repeat(k);
+    let ranked = |p: &Part| p.flow.blocks.iter().any(|b| b.rank.is_some());
+    if parts.iter().any(ranked) {
+        out.push_str(GAP);
+    }
+    let last = parts.len() - 1;
+    if parts[last].law.library.definitions.is_empty() {
+        out.push_str(&parts[last].flow.library());
+    }
+    out.push_str(&parts[last].flow.rules());
+    let mut origins = String::new();
+    let mut count = 0;
+    let mut fields = BTreeSet::new();
+    for turn in 0..=parts.len() {
+        let index = turn.checked_sub(1).unwrap_or(last);
+        let (before, rest) = parts.split_at_mut(index);
+        let Part { flow, law, code } = &mut rest[0];
+        let scope = flow.scopes(code);
+        let mut w = Writer {
+            flow,
+            law,
+            code,
+            solve,
+            jobs: Vec::new(),
+            scope,
+            out: String::new(),
+            lemmas: String::new(),
+            origins: std::mem::take(&mut origins),
+            count,
+            fields: std::mem::take(&mut fields),
+            callees: before,
+            private: (index < last).then_some(index + 1),
+        };
+        if turn == 0 {
+            w.lemmas();
+        } else {
+            if let Some(tag) = w.private {
+                w.contract(tag);
+            }
+            w.states();
+            for k in w.sequence() {
+                w.block(k)?;
+                if w.flow.blocks[k].rank.is_some() {
+                    w.repeat(k);
+                }
+            }
+            w.close();
         }
+        w.expand();
+        out.push_str(&match w.private {
+            Some(tag) => w.tagged(tag),
+            None => std::mem::take(&mut w.out),
+        });
+        origins = w.origins;
+        count = w.count;
+        fields = w.fields;
     }
-    w.close();
-    w.expand();
-    let list = w.list();
+    let law = &parts[last].law;
+    let list = parts.iter().rev().flat_map(Part::list).collect::<Vec<_>>();
     Ok(Unit {
         image: crate::arm::bytes(&list),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
@@ -319,40 +351,36 @@ qed
 theorem source_valid: definition_ok
 proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid] qed
 "#,
-        candidate: w.out,
-        origins: w.origins,
+        candidate: out,
+        origins,
     })
 }
 
-impl Writer<'_> {
-    fn list(&self) -> Vec<Insn> {
-        self.flow
-            .order
-            .iter()
-            .flat_map(|k| self.code.segments[k].code.iter().copied())
-            .collect()
+impl Part {
+    fn list(&self) -> impl Iterator<Item = Insn> + '_ {
+        let segments = self.flow.order.iter().map(|k| &self.code.segments[k]);
+        segments.flat_map(|segment| segment.code.iter().copied())
     }
 
-    fn line(&mut self, s: impl AsRef<str>) {
-        self.out.push_str("  ");
-        self.out.push_str(s.as_ref());
-        self.out.push('\n');
+    fn kept(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..16).filter(|r| !self.code.touched.contains(r))
     }
+}
 
-    fn image(&mut self) {
-        let list = self.list();
-        let n = self.code.size;
-        let mut term = "Nil".to_string();
-        for i in list.iter().rev() {
-            let op = i.term();
-            term = if matches!(i, Insn::Ret) {
-                format!("Cons {op} ({term})")
-            } else {
-                format!("Cons ({op}) ({term})")
-            };
-        }
-        writeln!(
-            self.out,
+fn image(out: &mut String, parts: &[Part]) {
+    let list = parts.iter().rev().flat_map(Part::list).collect::<Vec<_>>();
+    let n = parts[0].code.size;
+    let mut term = "Nil".to_string();
+    for i in list.iter().rev() {
+        let op = i.term();
+        term = if matches!(i, Insn::Ret) {
+            format!("Cons {op} ({term})")
+        } else {
+            format!("Cons ({op}) ({term})")
+        };
+    }
+    writeln!(
+            out,
             r#"define code_image = {term};
 compute body = assemble code_image [code_image_def, split_word_def];
 
@@ -375,40 +403,48 @@ qed
 "#
         )
         .unwrap();
-        let mut names = Vec::new();
-        let order = self.flow.order.clone();
-        for &k in &order {
-            let segment = &self.code.segments[&k];
-            let mut parts = segment
-                .code
-                .iter()
-                .enumerate()
-                .map(|(i, op)| format!("f {} = {}", place(segment.offset + 4 * i), op.term()))
-                .collect::<Vec<_>>();
-            if parts.is_empty() {
-                parts.push("T".into());
-            }
-            writeln!(
-                self.out,
-                "define part{k} (f:num -> instr) p = {};",
-                parts.join(" /\\ ")
-            )
-            .unwrap();
-            names.push(k);
+    let mut names = Vec::new();
+    let mut pieces = Vec::new();
+    for (index, part) in parts.iter().enumerate().rev() {
+        for &k in &part.flow.order {
+            let name = match index + 1 == parts.len() {
+                true => k.to_string(),
+                false => format!("{}_{k}", index + 1),
+            };
+            pieces.push((name, &part.code.segments[&k]));
         }
-        let whole = names
+    }
+    for (k, segment) in pieces {
+        let mut parts = segment
+            .code
             .iter()
-            .map(|k| format!("part{k} f p"))
-            .collect::<Vec<_>>()
-            .join(" /\\ ");
-        let defs = names
-            .iter()
-            .map(|k| format!("part{k}_def"))
-            .collect::<Vec<_>>()
-            .join(", ");
+            .enumerate()
+            .map(|(i, op)| format!("f {} = {}", place(segment.offset + 4 * i), op.term()))
+            .collect::<Vec<_>>();
+        if parts.is_empty() {
+            parts.push("T".into());
+        }
         writeln!(
-            self.out,
-            r#"define whole (f:num -> instr) p = {whole};
+            out,
+            "define part{k} (f:num -> instr) p = {};",
+            parts.join(" /\\ ")
+        )
+        .unwrap();
+        names.push(k);
+    }
+    let whole = names
+        .iter()
+        .map(|k| format!("part{k} f p"))
+        .collect::<Vec<_>>()
+        .join(" /\\ ");
+    let defs = names
+        .iter()
+        .map(|k| format!("part{k}_def"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    writeln!(
+        out,
+        r#"define whole (f:num -> instr) p = {whole};
 
 theorem separate_parts: !f p. installed code_image f p ==> whole f p
 proof
@@ -416,21 +452,25 @@ proof
   unfold [whole_def, {defs}]; conjs >> {{ assumption | simp }}
 qed
 "#
-        )
-        .unwrap();
-        for k in names {
-            writeln!(
-                self.out,
+    )
+    .unwrap();
+    for k in names {
+        writeln!(
+                out,
                 "theorem pick{k}: !f p. whole f p ==> part{k} f p\nproof intro; unfold_at h1 [whole_def]; assumption qed"
             )
             .unwrap();
-        }
+    }
+}
+
+impl Writer<'_> {
+    fn line(&mut self, text: impl AsRef<str>) {
+        self.out.push_str("  ");
+        self.out.push_str(text.as_ref());
+        self.out.push('\n');
     }
 
     fn states(&mut self) {
-        if self.flow.blocks.iter().any(|b| b.rank.is_some()) {
-            self.out.push_str(GAP);
-        }
         for k in self.flow.order.clone() {
             let segment = &self.code.segments[&k];
             let vars = self.vars(k, &plain);
@@ -438,7 +478,8 @@ qed
             for (&x, &r) in &segment.entry {
                 facts.push(format!("u {r} = {}", self.flow.show(x, &plain)));
             }
-            facts.push("(!j. 16 <= j ==> u j = r j)".into());
+            facts.extend(self.kept().iter().map(|r| format!("u {r} = r {r}")));
+            facts.push(format!("({})", self.saved()));
             let at = place(segment.offset);
             let memory = self.memory(self.flow.blocks[k].memory, &plain);
             writeln!(
@@ -455,6 +496,46 @@ qed"#,
                 facts.join(" ==> "),
             )
             .unwrap();
+        }
+    }
+
+    fn tagged(&self, tag: usize) -> String {
+        let mut names = HashMap::new();
+        for k in 0..self.flow.blocks.len() {
+            for stem in ["at", "arrive", "go", "step", "cross", "part", "pick"] {
+                names.insert(format!("{stem}{k}"), format!("{stem}{tag}_{k}"));
+            }
+        }
+        let names = names.iter().map(|(a, b)| (a.as_str(), b.clone())).collect();
+        rename(&names, &self.out)
+    }
+
+    fn kept(&self) -> Vec<u8> {
+        let private = self.private.is_some();
+        let all = (0..16).filter(|r| private && !self.code.touched.contains(r));
+        all.collect()
+    }
+
+    fn saved(&self) -> String {
+        let link = if self.code.linked {
+            "~(j = 30) ==> "
+        } else {
+            ""
+        };
+        format!("!j. 16 <= j ==> {link}u j = r j")
+    }
+
+    fn admitted(&self) -> String {
+        match self.private {
+            Some(tag) => format!("need{tag}"),
+            None => "admitted".into(),
+        }
+    }
+
+    fn goal(&self) -> String {
+        match self.private {
+            Some(tag) => format!("(done{tag} r h)"),
+            None => "(expected r h)".into(),
         }
     }
 
@@ -501,6 +582,14 @@ qed"#,
             .into_iter()
             .filter(|&m| self.flow.node(m) != Node::Memory)
             .collect();
+        known.fixed = self
+            .law
+            .signature
+            .buffers
+            .iter()
+            .filter(|b| !self.law.signature.writes(b.region))
+            .map(|b| (b.region, self.law.signature.excludes(b.region)))
+            .collect();
         known
     }
 
@@ -534,15 +623,16 @@ qed"#,
         terms.extend(self.known(h).texts(self.flow, &names));
         terms.push(format!("at{h} p r h{} {state}", self.vars(h, &names)));
         format!(
-            "!{}{state}. {} ==> returns f R W {state} (expected r h)",
+            "!{}{state}. {} ==> returns f R W {state} {}",
             self.own(h, &names),
-            terms.join(" ==> ")
+            terms.join(" ==> "),
+            self.goal()
         )
     }
 
     fn premises(&self, k: usize, inside: bool) -> Vec<String> {
         let mut out = vec![
-            "admitted R W r h".to_string(),
+            format!("{} R W r h", self.admitted()),
             "whole f p".into(),
             format!("p + {} < WORD", self.code.size),
         ];
@@ -804,12 +894,7 @@ qed"#,
             })
             .collect::<Vec<_>>();
         let given = vars.iter().map(|v| format!(" \"{v}\"")).collect::<String>();
-        let heaps = self
-            .flow
-            .blocks
-            .iter()
-            .filter_map(|b| b.fresh.map(|p| plain(Slot::Param(p))))
-            .collect::<BTreeSet<_>>();
+        let heaps = self.heaps();
         let vars = vars
             .iter()
             .map(|v| match heaps.contains(v) {
@@ -865,7 +950,7 @@ proof
             .collect::<String>();
         let text = format!(
             r#"
-theorem go{h}: !f R W r h p{vars} s. {} ==> returns f R W s (expected r h)
+theorem go{h}: !f R W r h p{vars} s. {} ==> returns f R W s {}
 proof
   intro
   have every "!n. {all}"
@@ -879,6 +964,7 @@ proof
   apply every "{}" {}"s" {{ simp }}{} {{ assumption }}
 qed"#,
             premises.join(" ==> "),
+            self.goal(),
             " { assumption }".repeat(known),
             " { assumption }".repeat(outer),
             recall,
@@ -903,6 +989,12 @@ qed"#,
         let mut facts = self.known(k);
         let body = std::mem::take(&mut self.out);
         let mut start = Vec::new();
+        if matches!(self.flow.blocks[k].end, End::Call(..)) {
+            for b in &self.law.signature.buffers {
+                let (base, len) = (b.region.0, b.region.length());
+                start.push(format!("have room \"r {base} + r {len} < WORD\" {{ apply span_end \"r {base}\" \"r {len}\" \"h\"; assumption }}"));
+            }
+        }
         for item in self.flow.blocks[k].items.clone() {
             let Some(claim) = item.claim() else {
                 if let Item::Write(x) = item {
@@ -968,7 +1060,7 @@ qed"#,
         }
         let segment = &self.code.segments[&k];
         let at = place(segment.offset);
-        self.line("have maxword \"WORD = 18446744073709551616\" { simp [WORD_def] }\n  have allowed \"admitted R W r h\" { assumption }\n  unfold_at allowed [admitted_def]");
+        self.line("have maxword \"WORD = 18446744073709551616\" { simp [WORD_def] }\n  have allowed \"ADMITTED R W r h\" { assumption }\n  unfold_at allowed [ADMITTED_def]".replace("ADMITTED", &self.admitted()));
         for text in start {
             self.line(text);
         }
@@ -977,8 +1069,12 @@ qed"#,
         }
         let memory = self.memory(self.flow.blocks[k].memory, &plain);
         self.line(format!(
-            "have here \"at{k} p r h{vars} s\" {{ assumption }}\n  unfold_at here [at{k}_def]\n  have shape \"s = Mach u z c {at} {memory} nf vf\" {{ assumption }}\n  have saved \"!j. 16 <= j ==> u j = r j\" {{ assumption }}"
+            "have here \"at{k} p r h{vars} s\" {{ assumption }}\n  unfold_at here [at{k}_def]\n  have shape \"s = Mach u z c {at} {memory} nf vf\" {{ assumption }}\n  have saved \"{}\" {{ assumption }}",
+            self.saved()
         ));
+        for r in self.kept() {
+            self.line(format!("have k{r} \"u {r} = r {r}\" {{ assumption }}"));
+        }
         let mut machine = Simulation::new(self.flow, segment, memory);
         for (r, text) in machine.regs.iter().enumerate() {
             if machine.entry[r] {
@@ -992,9 +1088,10 @@ qed"#,
         self.line("qed");
         let proof = std::mem::replace(&mut self.out, body);
         self.out.push_str(&std::mem::take(&mut self.lemmas));
+        let goal = self.goal();
         writeln!(
             self.out,
-            "\ntheorem {name}{k}: !f R W r h p{vars} s. {premises} ==> returns f R W s (expected r h)\nproof\n  intro\n{proof}"
+            "\ntheorem {name}{k}: !f R W r h p{vars} s. {premises} ==> returns f R W s {goal}\nproof\n  intro\n{proof}"
         )
         .unwrap();
         Ok(())
@@ -1033,11 +1130,19 @@ qed"#,
                     ));
                     return self.arrive(k, m, to);
                 }
+                Insn::Call(off) => {
+                    let (far, near) = (at + off as usize, at + 4);
+                    self.line(format!("apply enter \"{}\" {{ assumption }}\n  have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  have far{at} \"WADD {} {off} = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, ago_def, pc{at}, far{at}]", op.term(), place(at), place(near), place(at), place(far)));
+                    return self.cross(k, m, facts, far, near);
+                }
                 Insn::Ret => {
-                    self.line("have link \"u 30 = r 30\" { apply saved; arith }");
+                    if !self.code.linked {
+                        self.line("have link \"u 30 = r 30\" { apply saved; arith }");
+                    }
                     self.line("apply enter \"Ret\" { assumption }");
                     let rules = m.rules();
-                    self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, UPDATE_def, link{rules}]\n  apply leave"));
+                    let link = if self.code.linked { "" } else { ", link" };
+                    self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, UPDATE_def{link}{rules}]\n  apply leave"));
                     return self.finish(k, m, facts);
                 }
                 Insn::Cmp(n, r) => {
@@ -1457,8 +1562,9 @@ qed"#,
         let rules = m.rules();
         let g = m.names();
         let count = self.code.segments[&to].entry.len();
+        let count = count + self.kept().len();
         premises.push_str(&format!(
-            " {{ apply arrive{to}{} {{ intro; {{ {{ apply saved; assumption }} | {{ ifs >> {{ arith | {{ apply saved; assumption }} }} }} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved; assumption }} }} }} }} }} }}",
+            " {{ apply arrive{to}{} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved; assumption }} | {{ ifs >> {{ arith | {{ apply saved; assumption }} }} }} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved; assumption }} }} }} }} }} }}",
             format!(" {{ {g}{{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }} }}").repeat(count)
         ));
         if !looping {
@@ -1474,6 +1580,307 @@ qed"#,
         Ok(())
     }
 
+    fn cross(
+        &mut self,
+        k: usize,
+        m: &Simulation,
+        facts: &Known,
+        far: usize,
+        near: usize,
+    ) -> Result<(), String> {
+        let End::Call(index, args, next) = self.flow.blocks[k].end.clone() else {
+            return Err("unexpected call".into());
+        };
+        let callee = &self.callees[index];
+        let tag = index + 1;
+        let words = args
+            .iter()
+            .map(|&x| self.flow.show(x, &plain))
+            .collect::<Vec<_>>();
+        let before = self.memory(self.flow.blocks[k].left, &plain);
+        let mut regs = BTreeMap::<u8, String>::new();
+        for (j, word) in words.iter().enumerate() {
+            regs.insert(j as u8, word.clone());
+        }
+        let result = self.flow.blocks[next].params.clone();
+        let own = |x: Term| matches!(self.flow.node(x), Node::Param(p) if result.contains(&p));
+        let landing = self.code.segments[&next].entry.clone();
+        for (&x, &r) in landing.iter().filter(|e| !own(*e.0)) {
+            regs.insert(r, self.flow.show(x, &plain));
+        }
+        let mut states = regs
+            .iter()
+            .map(|(r, text)| format!("q {r} = {text}"))
+            .collect::<Vec<_>>();
+        states.extend(self.kept().iter().map(|r| format!("q {r} = r {r}")));
+        let saved = self.saved().replace("u j", "q j");
+        states.push(format!("({saved})"));
+        let back = place(near);
+        states.push(format!("q 30 = {back}"));
+        let vars = self.vars(k, &plain);
+        let (admitted, goal) = (self.admitted(), self.goal());
+        let mut premises = vec![
+            format!("{admitted} R W r h"),
+            "whole f p".into(),
+            format!("p + {} < WORD", self.code.size),
+        ];
+        let known = facts.texts(self.flow, &plain);
+        premises.extend(known.iter().cloned());
+        let loops = self.flow.blocks[k].loops.clone();
+        for &h in &loops {
+            premises.push(format!("({})", self.again(h, 'y', "q", None)));
+        }
+        premises.extend(states.iter().cloned());
+        let heaps = self.heaps();
+        let typed = self.scope[&k]
+            .iter()
+            .map(|&p| plain(Slot::Param(p)))
+            .map(|v| match heaps.contains(&v) {
+                true => format!(" ({v}:num -> num)"),
+                false => format!(" {v}"),
+            })
+            .collect::<String>();
+        let mut text = format!(
+            "\ntheorem cross{k}: !f R W (r:num -> num) (h:num -> num) p{typed} (q:num -> num) z c nf vf. {} ==> returns f R W (Mach q z c {} {before} nf vf) {goal}\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{admitted}_def]\n",
+            premises.join(" ==> "),
+            place(far),
+        );
+        let mut line = |t: String| {
+            text.push_str("  ");
+            text.push_str(&t);
+            text.push('\n');
+        };
+        for (r, word) in &regs {
+            line(format!("have a{r} \"q {r} = {word}\" {{ assumption }}"));
+        }
+        for r in self.kept() {
+            line(format!("have b{r} \"q {r} = r {r}\" {{ assumption }}"));
+        }
+        line(format!("have calm \"{saved}\" {{ assumption }}"));
+        line(format!("have link \"q 30 = {back}\" {{ assumption }}"));
+        let mask = self.mask();
+        let mut views = Vec::new();
+        for buffer in &callee.law.signature.buffers {
+            let (at, size) = (buffer.region.0, buffer.region.length());
+            let base = match self.flow.node(args[at]) {
+                Node::Add(a, _) => a,
+                _ => args[at],
+            };
+            let Node::Arg(from) = self.flow.node(base) else {
+                return Err("expected a slice argument".into());
+            };
+            let len = from + 1;
+            let (start, count) = (&words[at], &words[size]);
+            line(format!("have span \"ordinary (r {from}) (r {len}) {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"r {from}\" \"r {len}\" \"h\" >> assumption }} }}"));
+            line(format!("have view \"ordinary {start} {count} {before}\" {{ assumption | {{ apply ordinary_view \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
+            let permits = if callee.law.signature.writes(buffer.region) {
+                vec!["R", "W"]
+            } else {
+                vec!["R"]
+            };
+            for permit in permits {
+                line(format!("have view \"permits {permit} {start} {count}\" {{ assumption | {{ apply access_window \"{permit}\" \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
+            }
+            for (other, space, first, extent, write) in &views {
+                let mine = callee.law.signature.writes(buffer.region);
+                if !(mine || *write) {
+                    continue;
+                }
+                line(format!("have gap \"separate (r {other}) (r {space}) (r {from}) (r {len})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
+                line(format!("have gap \"separate {first} {extent} {start} {count}\" {{ assumption | {{ apply separate_views \"r {other}\" \"r {space}\" \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
+            }
+            let write = callee.law.signature.writes(buffer.region);
+            views.push((from, len, start.clone(), count.clone(), write));
+        }
+        let rules = (0..words.len())
+            .map(|j| format!("a{j}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let open = if rules.is_empty() {
+            String::new()
+        } else {
+            format!("rewrite [{rules}]; ")
+        };
+        line(format!("have ready \"need{tag} R W q {before}\" {{ unfold [need{tag}_def]; {open}conjs >> {TRY} }}"));
+        line(format!("have ran \"returns f R W (Mach q z c {} {before} nf vf) (done{tag} q {before})\" {{ apply run{tag} >> assumption }}", place(far)));
+        line(format!(
+            "apply follow \"done{tag} q {before}\" {{ assumption }}"
+        ));
+        line("intro".into());
+        line(format!(
+            "have over \"done{tag} q {before} t\" {{ assumption }}"
+        ));
+        line(format!("unfold_at over [done{tag}_def]"));
+        let mut ends = vec!["u 0 = v".to_string()];
+        ends.extend(callee.kept().map(|r| format!("u {r} = q {r}")));
+        ends.push("(!j. 16 <= j ==> u j = q j)".into());
+        let ends = ends.join(" /\\ ");
+        line(format!("have down \"?u x1 x2 x3 x4. t = Mach u x1 x2 (q 30) m x3 x4 /\\ {ends}\" {{ apply landed \"t\" \"\\u. {ends}\" \"m\" \"q 30\"; assumption }}"));
+        line("cases down".into());
+        line(format!(
+            "have shape \"t = Mach u x1 x2 {back} m x3 x4\" {{ have flat \"t = Mach u x1 x2 (q 30) m x3 x4\" {{ assumption }}; unfold_at flat [link]; assumption }}"
+        ));
+        line("have after \"!j. 16 <= j ==> u j = q j\" { assumption }".into());
+        let rules = if rules.is_empty() {
+            String::new()
+        } else {
+            format!(", {rules}")
+        };
+        line(format!(
+            "have gave \"give{tag} q {before} v m\" {{ assumption }}"
+        ));
+        line(format!("unfold_at gave [give{tag}_def{rules}]"));
+        let writes = callee.law.signature.has_writes();
+        let ended = if writes {
+            "m".to_string()
+        } else {
+            before.clone()
+        };
+        let there = |slot: Slot| match slot {
+            Slot::Arg(j) if j < words.len() => words[j].clone(),
+            Slot::Memory => before.clone(),
+            Slot::After => ended.clone(),
+            Slot::Answer => "v".into(),
+            slot => plain(slot),
+        };
+        let fresh = self.flow.blocks[next].fresh;
+        let here = |slot: Slot| match slot {
+            Slot::Param(p) if result.contains(&p) => "v".into(),
+            Slot::Param(p) if fresh == Some(p) => "m".into(),
+            slot => plain(slot),
+        };
+        let stated = self.flow.blocks[next].stated.clone();
+        let raws = &callee.flow.ensures;
+        for (i, (_, claim)) in stated.iter().enumerate() {
+            let text = self.flow.announce(claim, &here);
+            let Some(raw) = raws.get(i) else {
+                break;
+            };
+            let from = callee.flow.announce(raw, &there);
+            line(format!("have raw{i} \"{from}\" {{ {TRY} }}"));
+            if from == text {
+                continue;
+            }
+            let bound = claim.bound.map(|b| b.0);
+            let first = raw.bound.map(|b| b.0);
+            let there = |slot: Slot| match (slot, bound) {
+                (Slot::Param(p), Some(b)) if first == Some(p) => plain(Slot::Param(b)),
+                (slot, _) => there(slot),
+            };
+            let given = bound.map_or(String::new(), |b| format!(" \"{}\"", plain(Slot::Param(b))));
+            let part = callee.flow.state(raw.goal, &there);
+            let flat = format!("{{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}");
+            line(if claim.is_plain() {
+                format!("have stated{i} \"{text}\" {{ {flat} }}")
+            } else {
+                format!("have stated{i} \"{text}\" {{ intro; have part \"{part}\" {{ apply raw{i}{given} >> {flat} }}; {flat} }}")
+            });
+        }
+        if writes {
+            let spans = views.iter().filter(|v| v.4).collect::<Vec<_>>();
+            let part = spans
+                .iter()
+                .map(|v| format!("byte_in {} {}", v.2, v.3))
+                .collect::<Vec<_>>();
+            let (own, inside) = match part.as_slice() {
+                [one] => (format!("({one})"), format!("{one} x")),
+                [a, b] => {
+                    let both = format!("{a} x \\/ {b} x");
+                    (format!("(\\x. {both})"), both)
+                }
+                _ => return Err("a call can update at most two slices".into()),
+            };
+            line(format!(
+                "have moved \"live {own} {before} m\" {{ assumption }}"
+            ));
+            let mut arms = Vec::new();
+            for v in &spans {
+                let region = crate::model::Region(v.0);
+                let member = self.law.signature.allows(region)?;
+                arms.push(format!("have inner \"byte_in {} {} x\" {{ assumption }}; unfold_at inner [byte_in_def]; {member}", v.2, v.3));
+            }
+            let inner = match arms.as_slice() {
+                [one] => one.clone(),
+                arms => format!("cases within {{ {} }}", arms.join(" } { ")),
+            };
+            line(format!("have living \"live {mask} h m\" {{ apply live_extend \"{own}\" \"{mask}\" \"h\" \"{before}\" {{ assumption | apply live_entry }} {{ assumption }} {{ intro; have within \"{inside}\" {{ assumption }}; {inner} }} }}"));
+            for (i, (_, claim)) in stated.iter().enumerate().skip(raws.len()) {
+                let text = self.flow.announce(claim, &here);
+                let (Some((p, ..)), Node::Load(_, region, ..)) =
+                    (claim.bound, self.flow.node(claim.goal.0))
+                else {
+                    return Err("unexpected frame claim".into());
+                };
+                let spot = format!("(r {} + {})", region.0, plain(Slot::Param(p)));
+                let mut steps = String::new();
+                for v in &spans {
+                    let gone = format!("have gone \"~byte_in {} {} {spot}\"", v.2, v.3);
+                    if v.0 == region.0 {
+                        write!(steps, "{gone} {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; unfold_at inner [byte_in_def]; arith }}; ", v.2, v.3).unwrap();
+                        continue;
+                    }
+                    let (p, n) = (region.0, region.length());
+                    write!(steps, "have near \"byte_in (r {p}) (r {n}) {spot}\" {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }}; have gap \"separate (r {p}) (r {n}) (r {}) (r {})\" {{ assumption | {{ apply separate_reverse; assumption }} }}; have away \"~byte_in (r {}) (r {}) {spot}\" {{ apply apart_from \"r {p}\" \"r {n}\" >> assumption }}; {gone} {{ assumption | {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; have wide \"byte_in (r {}) (r {}) {spot}\" {{ unfold_at inner [byte_in_def]; unfold [byte_in_def]; split >> arith }}; absurd }} }}; ", v.0, v.1, v.0, v.1, v.2, v.3, v.0, v.1).unwrap();
+                }
+                let outside = if spans.len() == 1 {
+                    "assumption"
+                } else {
+                    "apply neither >> assumption"
+                };
+                line(format!("have still{i} \"{text}\" {{ intro; {steps}apply live_read \"{own}\" \"{before}\" {{ assumption }} {{ {outside} }} }}"));
+            }
+        } else {
+            line(format!("have quiet \"m = {before}\" {{ assumption }}"));
+        }
+        for &r in regs.keys().filter(|r| !callee.code.touched.contains(r)) {
+            line(format!("have c{r} \"u {r} = {}\" {{ have near \"u {r} = q {r}\" {{ assumption }}; arith }}", regs[&r]));
+        }
+        for r in self.kept() {
+            line(format!("have d{r} \"u {r} = r {r}\" {{ have near \"u {r} = q {r}\" {{ assumption }}; arith }}"));
+        }
+        let quiet = if writes { "" } else { "; rewrite [quiet]" };
+        line(format!("rewrite [shape]{quiet}"));
+        let given = self.scope[&next]
+            .iter()
+            .map(|&p| format!("\"{}\" ", here(Slot::Param(p))))
+            .collect::<String>();
+        line(format!(
+            "apply go{next} \"f\" \"R\" \"W\" \"r\" \"h\" \"p\" {given}"
+        ));
+        let state = self.known(next);
+        let mut close = " { assumption }".repeat(3);
+        close.push_str(&format!(" {TRY}").repeat(state.claims.len()));
+        close.push_str(&" { assumption }".repeat(state.cases.len() + state.live.len()));
+        let count = self.code.segments[&next].entry.len() + self.kept().len();
+        write!(close, " {{ apply arrive{next}{} {{ intro; have near \"u j = q j\" {{ apply after; assumption }}; have old \"q j = r j\" {{ apply calm >> assumption }}; arith }} }}", " { assumption | arith | simp }".repeat(count)).unwrap();
+        close.push_str(&" { assumption }".repeat(self.flow.blocks[next].loops.len()));
+        line(close);
+        text.push_str("qed\n");
+        self.lemmas.push_str(&text);
+        self.line(format!(
+            "apply cross{k} \"f\" \"R\" \"W\" \"r\" \"h\" \"p\"{}",
+            self.scope[&k]
+                .iter()
+                .map(|&p| format!(" \"{}\"", plain(Slot::Param(p))))
+                .collect::<String>()
+        ));
+        let mut close = " { assumption }".repeat(3 + known.len() + loops.len());
+        let rules = m.rules();
+        close.push_str(&format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }} }}").repeat(states.len() - 2));
+        close.push_str(" { intro; { { apply saved >> assumption } | { ifs >> { arith | { apply saved >> assumption } } } | { simp [UPDATE_def]; ifs >> { arith | { apply saved >> assumption } } } } } { simp [UPDATE_def] }");
+        self.line(close);
+        let _ = vars;
+        Ok(())
+    }
+
+    fn heaps(&self) -> BTreeSet<String> {
+        self.flow
+            .blocks
+            .iter()
+            .filter_map(|b| b.fresh.map(|p| plain(Slot::Param(p))))
+            .collect()
+    }
+
     fn finish(&mut self, k: usize, m: &Simulation, facts: &Known) -> Result<(), String> {
         let End::Return(line, x) = self.flow.blocks[k].end else {
             return Err("unexpected return".into());
@@ -1483,7 +1890,10 @@ qed"#,
         let memory = self.memory(left, &plain);
         let left = left.ok_or("missing final memory")?;
         let bindings = HashMap::from([("answer", value.clone()), ("after", memory.clone())]);
-        let clauses = self.law.clauses();
+        let clauses = match self.private {
+            Some(_) => self.promised(),
+            None => self.law.clauses(),
+        };
         let mut proofs = String::new();
         let special = self.flow.ensures.clone();
         let last = clauses.len() - 1;
@@ -1503,15 +1913,74 @@ qed"#,
         }
         let frame = match (self.law.signature.has_writes(), memory.as_str()) {
             (false, _) => "",
-            (true, "h") => "{ apply frame_empty } | ",
+            (true, "h") => "{ apply frame_empty } | { apply live_entry } | ",
             _ => "{ apply live_frame; assumption } | ",
         };
         let rules = m.rules();
-        self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {{ intro; {{ ifs >> {{ arith | {{ apply saved; assumption }} }} | {{ apply saved; assumption }} }} }} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
+        let calm = "{ intro; { ifs >> { arith | { apply saved >> { assumption | arith } } } | { apply saved >> { assumption | arith } } | { cases \"j = 30\" { have same \"j = 30\" { assumption }; rewrite [same, reflexive, select_yes]; simp } { have away \"~(j = 30)\" { assumption }; rewrite [away, select_no]; apply saved >> assumption } } | { cases \"j = 30\" { have same \"j = 30\" { assumption }; rewrite [same, reflexive, select_yes] } { have away \"~(j = 30)\" { assumption }; rewrite [away, select_no]; apply saved >> assumption } } } }";
+        if let Some(tag) = self.private {
+            self.line(format!("unfold [done{tag}_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [settles_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [give{tag}_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
+            return Ok(());
+        }
+        let calm = calm.replace("j = 30", "i = 30");
+        self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
         Ok(())
     }
 
+    fn promised(&self) -> Vec<String> {
+        let mut out = self
+            .flow
+            .ensures
+            .iter()
+            .map(|c| self.flow.announce(c, &plain))
+            .collect::<Vec<_>>();
+        out.push(match self.law.signature.write_set() {
+            Some(mask) => format!("live {mask} h after"),
+            None => "(after = h)".into(),
+        });
+        out
+    }
+
+    fn contract(&mut self, tag: usize) {
+        let mut ends = vec!["u 0 = v".to_string()];
+        ends.extend(self.kept().iter().map(|r| format!("u {r} = r {r}")));
+        ends.push("(!j. 16 <= j ==> u j = r j)".into());
+        writeln!(
+            self.out,
+            r#"
+define need{tag} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
+define give{tag} (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
+define done{tag} (r:num -> num) (h:num -> num) s = ?v m. settles s (\u. {}) m (r 30) /\ give{tag} r h v m;"#,
+            self.law.admitted(),
+            self.promised().join(" /\\ "),
+            ends.join(" /\\ "),
+        )
+        .unwrap();
+    }
+
     fn close(&mut self) {
+        if let Some(tag) = self.private {
+            let first = self.flow.order[0];
+            let known = self.known(first).texts(self.flow, &plain).len();
+            let count = self.code.segments[&first].entry.len() + self.kept().len();
+            writeln!(
+                self.out,
+                r#"
+theorem run{tag}: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
+  whole f p ==> p + {} < WORD ==> need{tag} R W r h ==>
+  returns f R W (Mach r z c {} h nf vf) (done{tag} r h)
+proof
+  intro
+  apply go{first} "f" "R" "W" "r" "h" "p" {{ assumption }} {{ assumption }} {{ assumption }}{} {{ apply arrive{first}{} {{ intro; simp }} }}
+qed"#,
+                self.code.size,
+                place(self.code.base),
+                " { arith }".repeat(known),
+                " { simp }".repeat(count)
+            )
+            .unwrap();
+            return;
+        }
         let first = self.flow.order[0];
         let n = self.code.size;
         let known = self.known(first).texts(self.flow, &plain).len();
@@ -1552,8 +2021,8 @@ struct Simulation {
 
 impl Simulation {
     fn new(flow: &Flow, segment: &Segment, memory: String) -> Self {
-        let mut regs = (0..16).map(|r| format!("(u {r})")).collect::<Vec<_>>();
-        let mut entry = vec![false; 16];
+        let mut regs = (0..31).map(|r| format!("(u {r})")).collect::<Vec<_>>();
+        let mut entry = vec![false; 31];
         for (&x, &r) in &segment.entry {
             regs[r as usize] = flow.show(x, &plain);
             entry[r as usize] = true;

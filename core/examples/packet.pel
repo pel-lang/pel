@@ -1,0 +1,55 @@
+spec fn total(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+}
+
+fn copy(dst: &mut [u8], src: &[u8]) -> usize
+    requires src.len() <= dst.len()
+    ensures result == src.len(),
+        forall j in 0..src.len(): dst[j] == src[j],
+        forall j in src.len()..dst.len(): dst[j] == old(dst[j])
+{
+    let mut i = 0;
+    while i < src.len()
+        invariant i <= src.len(),
+            forall j in 0..i: dst[j] == src[j],
+            forall j in i..dst.len(): dst[j] == old(dst[j])
+    {
+        dst[i] = src[i];
+        i = i + 1;
+    }
+    return i;
+}
+
+fn sum(s: &[u8]) -> usize
+    requires s.len() < 1000000
+    ensures result == total(s, s.len()), result <= s.len() * 255
+{
+    let mut n = 0;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), n == total(s, i), n <= i * 255
+    {
+        n = n + s[i];
+        i = i + 1;
+    }
+    return n;
+}
+
+fn packet(out: &mut [u8], body: &[u8]) -> usize
+    requires body.len() < 60000, body.len() + 10 <= out.len()
+    ensures result == body.len() + 10,
+        out.read_u64_le(0) == total(body, body.len()),
+        out.read_u16_le(8) == body.len(),
+        forall j in 0..body.len(): out[j + 10] == body[j],
+        total(out[10..result], body.len()) == out.read_u64_le(0),
+        forall j in result..out.len(): out[j] == old(out[j])
+{
+    out.write_u16_le(8, body.len());
+    let end = body.len() + 10;
+    copy(out[10..end], body);
+    let check = sum(out[10..end]);
+    let again = sum(body);
+    assert check == again;
+    out.write_u64_le(0, again);
+    return end;
+}

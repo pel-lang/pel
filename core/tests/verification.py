@@ -1097,6 +1097,164 @@ class Verification(unittest.TestCase):
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
                 self.session.check(source.replace(old, new, 1))
 
+    def test_helper_functions(self):
+        skip = b"""spec fn blank(c: u8) -> bool { c == 32 || c == 9 }
+
+        fn skip(s: &[u8], from: usize) -> usize
+            requires from <= s.len()
+            ensures from <= result, result <= s.len(),
+                forall j in from..result: blank(s[j]) == true,
+                result < s.len() ==> blank(s[result]) == false
+        {
+            let mut i = from;
+            while i < s.len()
+                invariant from <= i, i <= s.len(), forall j in from..i: blank(s[j]) == true
+            {
+                if s[i] != 32 && s[i] != 9 { return i; }
+                i = i + 1;
+            }
+            return i;
+        }
+
+        fn gaps(s: &[u8]) -> usize
+            ensures result <= s.len()
+        {
+            let mut n = 0;
+            let mut i = 0;
+            while i < s.len()
+                invariant i <= s.len(), n <= i
+            {
+                let at = skip(s, i);
+                if at > i { n = n + 1; }
+                if at == s.len() { return n; }
+                i = at + 1;
+            }
+            return n;
+        }"""
+        self.session.check(skip)
+        parts = b"""fn fill(dst: &mut [u8], v: u8) -> usize
+            ensures result == dst.len(), forall j in 0..dst.len(): dst[j] == v
+        {
+            let mut i = 0;
+            while i < dst.len()
+                invariant i <= dst.len(), forall j in 0..i: dst[j] == v
+            {
+                dst[i] = v;
+                i = i + 1;
+            }
+            return i;
+        }
+
+        fn frame(dst: &mut [u8], src: &[u8]) -> usize
+            requires dst.len() >= 8, src.len() > 0
+            ensures result == src[0], dst[0] == src[0], dst[1] == 7, dst[dst.len() - 1] == 9, dst[2] == 3
+        {
+            dst[0] = 1;
+            fill(dst, 3);
+            dst[0] = src[0];
+            fill(dst[1..2], 7);
+            let n = fill(dst[4..dst.len()], 9);
+            return dst[0];
+        }"""
+        self.session.check(parts)
+        kinds = b"""enum Kind { Word, Other }
+
+        fn letter(c: u8) -> bool
+            ensures result == true ==> c >= 97, result == false ==> c < 97 
+        {
+            return c >= 97;
+        }
+
+        fn kind(s: &[u8], at: usize) -> Kind
+            requires at < s.len()
+            ensures result == Kind::Word ==> s[at] >= 97
+        {
+            let ok = letter(s[at]);
+            if ok { return Kind::Word; }
+            return Kind::Other;
+        }
+
+        fn lift(x: usize, y: usize) -> usize
+            ensures result <= x
+        {
+            if x < y { return 0; }
+            return x - y;
+        }
+
+        fn first(s: &[u8], a: usize, b: usize, c: usize) -> usize
+            ensures result <= s.len(), result < s.len() ==> s[result] >= 97
+        {
+            let mut i = 0;
+            let mut spare = a;
+            while i < s.len()
+                invariant i <= s.len()
+            {
+                let mut k = kind(s, i);
+                if k == Kind::Word { return i; }
+                spare = lift(spare, b);
+                i = i + 1;
+            }
+            return i;
+        }"""
+        self.session.check(kinds)
+        packet = example("packet")
+        for source, old, new, cause in (
+            (skip, b"i = at + 1;", b"i = at + 2;", "addition"),
+            (
+                skip,
+                b"let at = skip(s, i);",
+                b"let at = skip(s, i + 2);",
+                "precondition",
+            ),
+            (skip, b"!= 9 { return i; }", b"!= 8 { return i; }", "postcondition"),
+            (parts, b"dst[1..2], 7", b"dst[0..1], 7", "postcondition"),
+            (parts, b"dst[4..dst.len()]", b"dst[2..dst.len()]", "postcondition"),
+            (parts, b"dst[4..dst.len()]", b"dst[4..dst.len() + 1]", "addition"),
+            (kinds, b"ensures result <= x\n", b"ensures result < x\n", "postcondition"),
+            (
+                packet,
+                b"copy(out[10..end], body)",
+                b"copy(out[9..end], body)",
+                "assertion",
+            ),
+            (packet, b"write_u64_le(0, again)", b"write_u64_le(1, again)", "post"),
+            (packet, b"body.len() < 60000", b"body.len() < 70000", "narrowing"),
+            (
+                packet,
+                b"        i = i + 1;\n    }\n    return n;",
+                b"        i = i + 1;\n    }\n    return i;",
+                "postcondition",
+            ),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
+        one = b"fn a(x: usize) -> usize { return x; } "
+        write = b"fn w(a: &mut [u8], b: &[u8]) -> usize { return 0; } "
+        for source, cause in (
+            (one + one, "duplicate function"),
+            (one + b"fn c() -> usize { let y = b(1); return y; }", "unknown function"),
+            (one + b"fn c() -> usize { let y = c(); return y; }", "unknown function"),
+            (one + b"fn c() -> usize { let y = a(1, 2); return y; }", "arguments"),
+            (write + b"fn c(s: &mut [u8]) -> usize { w(s, s); return 0; }", "same"),
+            (write + b"fn c(s: &[u8]) -> usize { w(s, s); return 0; }", "writable"),
+        ):
+            with self.subTest(cause=cause), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source)
+
+    def test_packet_encoder(self):
+        exe = self.link(CORE / "tests/packet.c", "packet", {"packet": {}})
+        rng = random.Random(13)
+        bodies = [rng.randbytes(n) for n in (*range(40), 255, 256, 59999)]
+        data = b"".join(struct.pack("=I", len(b)) + b for b in bodies)
+        found = subprocess.run(
+            [exe], input=data, capture_output=True, check=True, timeout=10
+        ).stdout
+        wanted = b"".join(
+            struct.pack("<QH", sum(body), len(body)) + body for body in bodies
+        )
+        self.assertEqual(found, wanted)
+
     def test_word_operators(self):
         for params, body, claims in (
             (b"x: usize", b"x >> 3", (b"result == x / 8",)),
