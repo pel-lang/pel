@@ -2,7 +2,7 @@ mod literal;
 mod search;
 mod spec;
 use crate::model::{Access, Cmp, Signature, Size, Width};
-pub use spec::{Body, Kind, Spec};
+pub use spec::{Body, Kind, Lemma, Spec};
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -59,7 +59,9 @@ pub enum Stmt {
     Snapshot(String, String),
     Write(String, Expr, Expr, Size),
     Assert(Condition),
+    State(Claim),
     Invariant(Vec<(usize, Claim)>),
+    Apply(usize, Vec<Expr>),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
     Continue,
@@ -82,6 +84,7 @@ pub struct Enumeration {
 pub struct Function {
     pub enums: Vec<Enumeration>,
     pub specs: Vec<Spec>,
+    pub lemmas: Vec<Lemma>,
     pub result: Width,
     pub name: String,
     pub signature: Signature,
@@ -98,6 +101,8 @@ struct Parser<'a> {
     enums: Vec<Enumeration>,
     folds: Vec<(Fold, std::ops::Range<usize>)>,
     specs: Vec<Spec>,
+    lemmas: Vec<Lemma>,
+    constants: Vec<(String, u64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +156,8 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         enums: Vec::new(),
         folds: Vec::new(),
         specs: Vec::new(),
+        lemmas: Vec::new(),
+        constants: Vec::new(),
     })
 }
 
@@ -197,6 +204,21 @@ pub(crate) fn relation(src: &str) -> Result<Relation, String> {
     p.relation().map_err(|e| format!("line {}: {e}", p.line()))
 }
 
+fn leading(guard: Guard) -> Result<(Condition, Option<Guard>), String> {
+    match guard {
+        Guard::Test(_, c) => Ok((c, None)),
+        Guard::And(a, b) => {
+            let (first, rest) = leading(*a)?;
+            let rest = match rest {
+                Some(rest) => Guard::And(Box::new(rest), b),
+                None => *b,
+            };
+            Ok((first, Some(rest)))
+        }
+        _ => Err("a loop condition must start with a comparison".into()),
+    }
+}
+
 fn exits(lines: &[Line]) -> bool {
     match lines.last().map(|line| &line.1) {
         Some(Stmt::Return(_) | Stmt::Continue | Stmt::Break | Stmt::Call(..)) => true,
@@ -235,6 +257,8 @@ impl<'a> Parser<'a> {
                 "fn" | "enum"
                     | "spec"
                     | "invariant"
+                    | "lemma"
+                    | "const"
                     | "usize"
                     | "u8"
                     | "bool"
@@ -304,7 +328,9 @@ impl<'a> Parser<'a> {
             Ok(Expr::Num(self.number()?))
         } else {
             let name = self.ident()?;
-            if let Some(index) = self.known(&name).filter(|_| self.token() == "(") {
+            if let Some((_, n)) = self.constants.iter().find(|(c, _)| *c == name) {
+                Ok(Expr::Num(*n))
+            } else if let Some(index) = self.known(&name).filter(|_| self.token() == "(") {
                 self.apply(index, depth)
             } else if self.eat("::") {
                 let label = self.ident()?;
@@ -635,18 +661,19 @@ impl<'a> Parser<'a> {
             goal,
         })
     }
-    fn traversal(&mut self, depth: usize) -> Result<Vec<Line>, String> {
+    fn traversal(&mut self, depth: usize, rest: Option<Guard>) -> Result<Vec<Line>, String> {
         let line = self.line();
-        let mut claims = Vec::new();
-        if self.eat("invariant") {
-            loop {
-                claims.push((self.line(), self.claim()?));
-                if !self.eat(",") {
-                    break;
-                }
-            }
-        }
+        let claims = self.claims("invariant")?;
         let mut body = self.block(depth)?;
+        if let Some(mut guard) = rest {
+            let mut tail = Vec::new();
+            search::guard(line, &mut guard, &mut tail)?;
+            tail.push(Line(
+                line,
+                Stmt::If(guard, body, vec![Line(line, Stmt::Break)]),
+            ));
+            body = tail;
+        }
         if !claims.is_empty() {
             body.insert(0, Line(line, Stmt::Invariant(claims)));
         }
@@ -717,14 +744,21 @@ impl<'a> Parser<'a> {
                 return Err("statement after unconditional exit".into());
             }
             let line = self.line();
-            let stmt = if self.eat("for") {
+            let lemma = self
+                .proved(self.token())
+                .filter(|_| self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "("));
+            let stmt = if let Some(index) = lemma {
+                let name = self.ident()?;
+                let count = self.lemmas[index].params.len();
+                Stmt::Apply(index, self.arguments(&name, count, 0)?)
+            } else if self.eat("for") {
                 let (var, lo, hi) = self.range()?;
-                let body = self.traversal(depth + 1)?;
+                let body = self.traversal(depth + 1, None)?;
                 out.push(Line(line, Stmt::For(var, lo, hi, body)));
                 continue;
             } else if self.eat("while") {
-                let cond = self.condition()?;
-                let body = self.traversal(depth + 1)?;
+                let (cond, rest) = leading(self.guard(0, 0)?)?;
+                let body = self.traversal(depth + 1, rest)?;
                 out.push(Line(line, Stmt::While(cond, body)));
                 continue;
             } else if self.eat("continue") {
@@ -748,7 +782,12 @@ impl<'a> Parser<'a> {
                 self.expect("=")?;
                 Stmt::Snapshot(n, self.ident()?)
             } else if self.eat("assert") {
-                Stmt::Assert(self.condition()?)
+                let claim = self.claim()?;
+                if claim.range.is_none() && claim.guards.is_empty() && !claim.specified() {
+                    Stmt::Assert(claim.goal)
+                } else {
+                    Stmt::State(claim)
+                }
             } else if self.eat("return") {
                 if let Some((name, args)) = self.call()? {
                     Stmt::Call(name, args)
@@ -917,9 +956,30 @@ impl<'a> Parser<'a> {
             self.expect("}")?;
             self.enums.push(Enumeration { name, variants });
         }
-        while self.token() == "spec" {
-            let spec = self.spec()?;
-            self.specs.push(spec);
+        let mut skipped = Vec::new();
+        while matches!(self.token(), "spec" | "lemma" | "const") {
+            if self.eat("const") {
+                let name = self.ident()?;
+                for token in [":", "usize", "="] {
+                    self.expect(token)?;
+                }
+                let Expr::Num(n) = self.atom(0)? else {
+                    return Err("a constant needs a number".into());
+                };
+                self.expect(";")?;
+                if self.constants.iter().any(|(c, _)| *c == name) {
+                    return Err(format!("duplicate constant '{name}'"));
+                }
+                self.constants.push((name, n));
+            } else if self.token() == "spec" {
+                let spec = self.spec()?;
+                self.specs.push(spec);
+            } else {
+                let from = self.pos;
+                let lemma = self.lemma()?;
+                self.lemmas.push(lemma);
+                skipped.push(from..self.pos);
+            }
         }
         self.expect("fn")?;
         let name = self.ident()?;
@@ -959,7 +1019,13 @@ impl<'a> Parser<'a> {
             .map_or(0..0, |(_, tokens)| tokens.clone());
         let interface = self.tokens[used]
             .iter()
-            .chain(&self.tokens[start..self.pos])
+            .chain(
+                self.tokens[start..self.pos]
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !skipped.iter().any(|r| r.contains(&(start + i))))
+                    .map(|(_, token)| token),
+            )
             .map(|(_, s)| *s)
             .collect::<Vec<_>>()
             .join(" ")
@@ -978,6 +1044,7 @@ impl<'a> Parser<'a> {
             reduction,
             enums: std::mem::take(&mut self.enums),
             specs: std::mem::take(&mut self.specs),
+            lemmas: std::mem::take(&mut self.lemmas),
             result,
             name,
             signature,

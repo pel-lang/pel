@@ -11,7 +11,7 @@ use crate::parse::Op;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use build::build;
-pub use spec::{Actual, Definition};
+pub use spec::{Actual, Definition, Proved};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Slot {
@@ -93,6 +93,7 @@ impl Claim {
 enum Item {
     Need(usize, Reason, Claim),
     Typed(Term, Fact),
+    Learned(Claim, usize, usize, usize),
 }
 
 impl Item {
@@ -100,6 +101,7 @@ impl Item {
         match self {
             Self::Need(_, _, claim) => claim.is_plain().then_some(claim.goal),
             Self::Typed(_, fact) => Some(*fact),
+            Self::Learned(claim, ..) => claim.is_plain().then_some(claim.goal),
         }
     }
 
@@ -107,6 +109,7 @@ impl Item {
         match self {
             Self::Need(_, _, claim) => claim.clone(),
             Self::Typed(_, fact) => (*fact).into(),
+            Self::Learned(claim, ..) => claim.clone(),
         }
     }
 }
@@ -121,6 +124,26 @@ enum End {
 }
 
 #[derive(Clone, Debug, Default)]
+struct Path {
+    facts: Vec<Fact>,
+    inner: Vec<Vec<Path>>,
+}
+
+impl Path {
+    fn is_empty(&self) -> bool {
+        self.facts.is_empty() && self.inner.is_empty()
+    }
+
+    fn size(&self) -> usize {
+        self.facts.len() + self.inner.iter().flatten().map(Self::size).sum::<usize>()
+    }
+
+    fn mentions(&self, test: &impl Fn(Fact) -> bool) -> bool {
+        self.facts.iter().any(|&f| test(f)) || self.inner.iter().flatten().any(|p| p.mentions(test))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 struct Block {
     params: Vec<usize>,
     above: Option<usize>,
@@ -128,7 +151,7 @@ struct Block {
     entries: Vec<usize>,
     inferred: Vec<Fact>,
     stated: Vec<(usize, Claim)>,
-    cases: Vec<Vec<Fact>>,
+    cases: Vec<Path>,
     items: Vec<Item>,
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
@@ -145,6 +168,7 @@ impl Block {
     }
 }
 
+#[derive(Clone)]
 pub struct Flow {
     nodes: Vec<Node>,
     ids: HashMap<Node, Term>,
@@ -154,6 +178,8 @@ pub struct Flow {
     params: usize,
     globals: Vec<Fact>,
     specs: Vec<Definition>,
+    lemmas: Vec<Proved>,
+    memory: std::cell::RefCell<linear::Memory>,
     lists: Vec<Vec<Actual>>,
     labels: BTreeMap<usize, String>,
     ensures: Vec<Claim>,
@@ -570,7 +596,7 @@ impl Flow {
     }
 }
 
-pub fn compile(src: &str) -> Result<Unit, String> {
+pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
     let function = crate::parse::parse(src)?;
     let law = crate::model::declare(&function)?;
     if law.reduction.is_some() {
@@ -579,7 +605,7 @@ pub fn compile(src: &str) -> Result<Unit, String> {
     let mut flow = build(&function)?;
     flow.infer();
     let code = flow.emit()?;
-    proof::unit(&mut flow, &law, &code)
+    proof::unit(&mut flow, &law, &code, solve)
 }
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {

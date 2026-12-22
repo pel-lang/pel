@@ -576,6 +576,31 @@ and `==>`. [checksum](examples/checksum.pel) sums a slice.
 declaration carries the specification functions it uses, so a recipient
 can accept another implementation of the same contract.
 
+`assert` accepts the same clauses as an invariant. After an `if` or a
+loop, it states what every path into that point must establish. A
+`const` names a number.
+
+A `lemma` proves a fact about specification functions. A body calls it
+like a function, and it has no machine code.
+
+```
+lemma grows(s: &[u8], i: usize, n: usize)
+    requires i <= n
+    ensures total(s, i) <= total(s, n)
+{
+    induction n;
+}
+```
+
+`induction n` proves the case `0` and the step from `n` to `n + 1`. A
+lemma can call the lemmas before it. Lemmas are left out of the selected
+contract.
+
+[json](examples/json.pel) checks a complete JSON text. The specification
+is a state machine over bytes with a stack of open arrays and objects.
+The result `Valid` or `Invalid` agrees with it. The function answers
+`Deep` past 61 open levels. It does not check UTF-8.
+
 A caller cannot import a contract with a specification function yet.
 
 General alias reasoning between dynamic offsets is outside this subset.

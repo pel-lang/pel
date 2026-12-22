@@ -1,5 +1,5 @@
 use super::spec::{tag, Env, Tag};
-use super::{Block, Claim, End, Fact, Flow, Item, Node, Term};
+use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
 use crate::model::{Cmp, Reason, Region, Size, Width};
 use crate::parse::{Condition, Expr, Function, Guard, Line, Op, Stmt};
 use std::collections::{BTreeMap, HashMap};
@@ -66,6 +66,8 @@ fn builder(function: &Function) -> Builder<'_> {
             params: 0,
             globals: Vec::new(),
             specs: Vec::new(),
+            lemmas: Vec::new(),
+            memory: Default::default(),
             lists: Vec::new(),
             labels: BTreeMap::new(),
             ensures: Vec::new(),
@@ -104,6 +106,10 @@ impl Builder<'_> {
         for (index, spec) in f.specs.iter().enumerate() {
             self.line = spec.line;
             self.flow.define(index, spec)?;
+        }
+        for lemma in &f.lemmas {
+            self.line = lemma.line;
+            self.flow.prove(lemma)?;
         }
         if f.signature.has_writes() {
             return Err("the control graph does not support writable slices yet".into());
@@ -410,8 +416,9 @@ impl Builder<'_> {
     }
 
     fn settle(&mut self, block: usize, split: usize) {
-        self.flow.blocks[block].above = Some(split);
         let entries = self.flow.blocks[block].entries.clone();
+        let split = self.nearest(&entries).unwrap_or(split);
+        self.flow.blocks[block].above = Some(split);
         let taken = |flow: &Flow, from: usize| match flow.blocks[from].end {
             End::Branch(fact, yes, _) if yes == block => Some(fact),
             End::Branch(fact, ..) => Some(fact.invert()),
@@ -426,28 +433,76 @@ impl Builder<'_> {
         }
         let mut paths = Vec::new();
         for from in entries {
-            let mut facts = self.route(from, split, block);
-            facts.extend(taken(&self.flow, from));
+            let route = self.route(from, split);
+            let mut facts = self.visible(&route, block);
+            facts.facts.extend(taken(&self.flow, from));
             paths.push(facts);
         }
-        if paths.iter().all(|p| !p.is_empty()) {
-            self.flow.blocks[block].cases = paths;
+        self.flow.blocks[block].cases = settled(paths);
+    }
+
+    fn nearest(&self, entries: &[usize]) -> Option<usize> {
+        let chain = |k: usize| {
+            std::iter::successors(Some(k), |&k| self.flow.blocks[k].above).collect::<Vec<_>>()
+        };
+        let (first, rest) = entries.split_first()?;
+        let rest = rest.iter().map(|&k| chain(k)).collect::<Vec<_>>();
+        chain(*first)
+            .into_iter()
+            .find(|k| rest.iter().all(|c| c.contains(k)))
+    }
+
+    fn route(&self, from: usize, split: usize) -> Path {
+        let mut path = Path::default();
+        let mut at = Some(from);
+        while let Some(k) = at.filter(|&k| k != split) {
+            path.facts.extend(self.flow.blocks[k].via);
+            if !self.flow.blocks[k].cases.is_empty() {
+                path.inner.push(self.flow.blocks[k].cases.clone());
+            }
+            at = self.flow.blocks[k].above;
+        }
+        path.facts.reverse();
+        path.inner.reverse();
+        path
+    }
+
+    fn renamed(&mut self, path: &Path, map: &BTreeMap<usize, Term>) -> Path {
+        Path {
+            facts: path
+                .facts
+                .iter()
+                .map(|&f| self.flow.replace_fact(f, map))
+                .collect(),
+            inner: path
+                .inner
+                .iter()
+                .map(|paths| paths.iter().map(|p| self.renamed(p, map)).collect())
+                .collect(),
         }
     }
 
-    fn route(&self, from: usize, split: usize, block: usize) -> Vec<Fact> {
-        let mut facts = Vec::new();
-        let mut at = Some(from);
-        while let Some(k) = at.filter(|&k| k != split) {
-            facts.extend(self.flow.blocks[k].via);
-            at = self.flow.blocks[k].above;
-        }
-        facts.reverse();
+    fn visible(&self, path: &Path, block: usize) -> Path {
+        let own = &self.flow.blocks[block].params;
+        let mut facts = path.facts.clone();
         facts.retain(|&f| {
             let used = self.flow.scope(f);
-            used.iter().all(|&p| self.flow.reaches(block, p))
+            !used.is_empty()
+                && used
+                    .iter()
+                    .all(|&p| own.contains(&p) || self.flow.reaches(block, p))
         });
-        facts
+        let inner = path.inner.iter().map(|paths| {
+            let paths = paths
+                .iter()
+                .map(|p| self.visible(p, block))
+                .collect::<Vec<_>>();
+            settled(paths)
+        });
+        Path {
+            facts,
+            inner: inner.filter(|c| !c.is_empty()).collect(),
+        }
     }
 
     fn join(
@@ -455,6 +510,7 @@ impl Builder<'_> {
         split: usize,
         outer: &BTreeMap<String, Slot>,
         mut incoming: Vec<Cursor>,
+        rest: &[Line],
     ) -> Result<Option<Cursor>, String> {
         for s in &mut incoming {
             s.names.retain(|name, _| outer.contains_key(name));
@@ -465,10 +521,12 @@ impl Builder<'_> {
         let block = self.block(Some(split), None);
         let mut paths = Vec::new();
         for s in &incoming {
-            paths.push(self.route(s.block, split, block));
+            paths.push(self.route(s.block, split));
         }
         let mut names = outer.clone();
         let mut args = vec![Vec::new(); incoming.len()];
+        let mut maps = vec![BTreeMap::new(); incoming.len()];
+        let mut equal = vec![Vec::new(); incoming.len()];
         for (name, slot) in &mut names {
             let values = incoming
                 .iter()
@@ -479,22 +537,39 @@ impl Builder<'_> {
                 continue;
             }
             slot.term = self.param(block);
-            for ((out, value), path) in args.iter_mut().zip(values).zip(&mut paths) {
-                out.push(value);
+            for (at, value) in values.into_iter().enumerate() {
+                args[at].push(value);
                 let used = self.flow.scope(Fact(value, Cmp::Eq, value));
                 if used.iter().all(|&p| self.flow.reaches(block, p)) {
-                    path.push(Fact(slot.term, Cmp::Eq, value));
+                    equal[at].push(Fact(slot.term, Cmp::Eq, value));
+                } else if let Node::Param(p) = self.flow.node(value) {
+                    maps[at].insert(p, slot.term);
                 }
             }
         }
-        if paths.iter().all(|p| !p.is_empty()) {
-            self.flow.blocks[block].cases = paths;
+        for ((path, map), equal) in paths.iter_mut().zip(&maps).zip(equal) {
+            let found = self.renamed(path, map);
+            *path = self.visible(&found, block);
+            path.facts.extend(equal);
+        }
+        self.flow.blocks[block].cases = settled(paths);
+        let joined = Cursor { block, names };
+        for Line(line, stmt) in rest {
+            let env = self.environment(&joined);
+            let claim = match stmt {
+                Stmt::Assert(c) => self.condition(&joined, c)?.into(),
+                Stmt::State(claim) => self.flow.claim(&env, claim)?,
+                _ => break,
+            };
+            self.flow.rich = true;
+            self.flow.blocks[block].stated.push((*line, claim));
         }
         for (s, args) in incoming.iter().zip(args) {
+            self.establish(s.block, block, &args, Reason::Assertion);
             self.finish(s.block, End::Jump(block, args))?;
         }
         self.start(block);
-        Ok(Some(Cursor { block, names }))
+        Ok(Some(joined))
     }
 
     fn lines(&mut self, mut s: Cursor, lines: &[Line]) -> Result<Vec<Cursor>, String> {
@@ -535,6 +610,12 @@ impl Builder<'_> {
                     let fact = self.condition(&s, c)?;
                     self.need(s.block, Reason::Assertion, fact);
                 }
+                Stmt::State(claim) => {
+                    self.flow.rich = true;
+                    let env = self.environment(&s);
+                    let claim = self.flow.claim(&env, claim)?;
+                    self.require(s.block, *line, Reason::Assertion, claim);
+                }
                 Stmt::Return(e) => {
                     let (term, kind) = self.expr(&s, e)?;
                     if kind != tag(self.function.result) {
@@ -572,7 +653,7 @@ impl Builder<'_> {
                     if rest.is_empty() || copy {
                         return Ok(ends);
                     }
-                    let Some(next) = self.join(split, &s.names, ends)? else {
+                    let Some(next) = self.join(split, &s.names, ends, rest)? else {
                         return Ok(Vec::new());
                     };
                     s = next;
@@ -594,7 +675,7 @@ impl Builder<'_> {
                     if rest.is_empty() {
                         return Ok(ends.1);
                     }
-                    let Some(next) = self.join(header, &ends.0, ends.1)? else {
+                    let Some(next) = self.join(header, &ends.0, ends.1, rest)? else {
                         return Ok(Vec::new());
                     };
                     s = next;
@@ -624,12 +705,28 @@ impl Builder<'_> {
                     if rest.is_empty() {
                         return Ok(ends.1);
                     }
-                    let Some(next) = self.join(header, &ends.0, ends.1)? else {
+                    let Some(next) = self.join(header, &ends.0, ends.1, rest)? else {
                         return Ok(Vec::new());
                     };
                     s = next;
                 }
                 Stmt::Invariant(_) => {}
+                Stmt::Apply(index, args) => {
+                    let env = self.environment(&s);
+                    let kinds = self.flow.lemmas[*index].kinds.clone();
+                    let list = self.flow.actuals(&env, &kinds, args)?;
+                    let lemma = self.flow.lemmas[*index].clone();
+                    for claim in &lemma.requires {
+                        let claim = self.flow.rebase_claim(claim, list, None);
+                        self.require(s.block, *line, Reason::Precondition, claim);
+                    }
+                    for (j, claim) in lemma.ensures.iter().enumerate() {
+                        let claim = self.flow.rebase_claim(claim, list, None);
+                        self.flow.blocks[s.block]
+                            .items
+                            .push(Item::Learned(claim, *index, list, j));
+                    }
+                }
                 Stmt::Continue => {
                     self.again(&s)?;
                     return Ok(Vec::new());
@@ -694,13 +791,13 @@ impl Builder<'_> {
             }
             self.flow.rich = true;
         }
-        self.establish(s.block, header, &args);
+        self.establish(s.block, header, &args, Reason::Invariant);
         self.finish(s.block, End::Jump(header, args))?;
         self.start(header);
         Ok((header, carried, inside))
     }
 
-    fn establish(&mut self, from: usize, header: usize, args: &[Term]) {
+    fn establish(&mut self, from: usize, header: usize, args: &[Term], reason: Reason) {
         let map = self.flow.blocks[header]
             .params
             .iter()
@@ -709,7 +806,7 @@ impl Builder<'_> {
             .collect();
         for (line, claim) in self.flow.blocks[header].stated.clone() {
             let claim = self.flow.replace_claim(&claim, &map);
-            self.require(from, line, Reason::Invariant, claim);
+            self.require(from, line, reason, claim);
         }
     }
 
@@ -798,7 +895,17 @@ impl Builder<'_> {
             Fact(after, Cmp::Lt, before)
         };
         self.need(s.block, Reason::Progress, fact);
-        self.establish(s.block, header, &args);
+        self.establish(s.block, header, &args, Reason::Invariant);
         self.finish(s.block, End::Jump(header, args))
     }
+}
+
+fn settled(mut paths: Vec<Path>) -> Vec<Path> {
+    if paths.iter().map(Path::size).sum::<usize>() > 64 {
+        paths.iter_mut().for_each(|p| p.inner.clear());
+    }
+    if paths.iter().any(Path::is_empty) {
+        paths.clear();
+    }
+    paths
 }

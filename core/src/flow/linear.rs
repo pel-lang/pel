@@ -1,21 +1,61 @@
 use super::{Fact, Flow, Node, Term};
 use crate::model::Cmp;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Row {
-    atoms: BTreeMap<Term, i128>,
+    atoms: Vec<(Term, i128)>,
     constant: i128,
 }
 
 impl Row {
-    fn add(&mut self, other: &Self, by: i128) -> Option<()> {
-        self.constant = self.constant.checked_add(other.constant.checked_mul(by)?)?;
-        for (&x, &c) in &other.atoms {
-            let slot = self.atoms.entry(x).or_default();
-            *slot = slot.checked_add(c.checked_mul(by)?)?;
+    fn atom(x: Term) -> Self {
+        Self {
+            atoms: vec![(x, 1)],
+            constant: 0,
         }
-        self.atoms.retain(|_, c| *c != 0);
+    }
+
+    fn keys(&self) -> impl Iterator<Item = Term> + '_ {
+        self.atoms.iter().map(|a| a.0)
+    }
+
+    fn at(&self, x: Term) -> i128 {
+        self.atoms
+            .binary_search_by_key(&x, |a| a.0)
+            .map_or(0, |i| self.atoms[i].1)
+    }
+
+    fn join(&self, times: i128, other: &Self, by: i128) -> Option<Self> {
+        let scale = |c: i128, by: i128| c.checked_mul(by);
+        let constant = scale(self.constant, times)?.checked_add(scale(other.constant, by)?)?;
+        let mut atoms = Vec::with_capacity(self.atoms.len() + other.atoms.len());
+        let (mut i, mut j) = (0, 0);
+        loop {
+            let (x, c) = match (self.atoms.get(i), other.atoms.get(j)) {
+                (Some(a), Some(b)) if a.0 == b.0 => {
+                    (i, j) = (i + 1, j + 1);
+                    (a.0, scale(a.1, times)?.checked_add(scale(b.1, by)?)?)
+                }
+                (Some(a), b) if b.is_none_or(|b| a.0 < b.0) => {
+                    i += 1;
+                    (a.0, scale(a.1, times)?)
+                }
+                (_, Some(b)) => {
+                    j += 1;
+                    (b.0, scale(b.1, by)?)
+                }
+                _ => break,
+            };
+            if c != 0 {
+                atoms.push((x, c));
+            }
+        }
+        Some(Self { atoms, constant })
+    }
+
+    fn add(&mut self, other: &Self, by: i128) -> Option<()> {
+        *self = self.join(1, other, by)?;
         Some(())
     }
 
@@ -26,15 +66,143 @@ impl Row {
             }
             a.abs()
         };
-        let common = self.atoms.values().fold(0, |a, &b| gcd(a, b));
+        let common = self.atoms.iter().fold(0, |a, b| gcd(a, b.1));
         if common > 1 {
-            self.atoms.values_mut().for_each(|c| *c /= common);
+            self.atoms.iter_mut().for_each(|a| a.1 /= common);
             self.constant = self.constant.div_euclid(common);
         }
     }
 }
 
+type Model = HashMap<Term, i128>;
+
+const MODELS: usize = 24;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Memory {
+    gaps: HashMap<(Term, Term), Option<Row>>,
+    models: Vec<Model>,
+}
+
+impl Row {
+    fn value(&self, model: &Model) -> i128 {
+        self.atoms.iter().fold(self.constant, |sum, (x, c)| {
+            sum.saturating_add(c.saturating_mul(model.get(x).copied().unwrap_or(0)))
+        })
+    }
+
+    fn limit(&self, x: Term, model: &Model) -> (i128, i128) {
+        let c = self.at(x);
+        let rest = self.value(model) - c * model.get(&x).copied().unwrap_or(0);
+        (c, rest)
+    }
+}
+
 impl Flow {
+    fn gap(&self, a: Term, b: Term) -> Option<Row> {
+        if let Some(found) = self.memory.borrow().gaps.get(&(a, b)) {
+            return found.clone();
+        }
+        let found = self.row(b).and_then(|b| b.join(1, &self.row(a)?, -1));
+        self.memory.borrow_mut().gaps.insert((a, b), found.clone());
+        found
+    }
+
+    fn holds(&self, model: &Model, Fact(a, op, b): Fact) -> bool {
+        let memory = self.memory.borrow();
+        let Some(Some(row)) = memory.gaps.get(&(a, b)) else {
+            return false;
+        };
+        let gap = row.value(model);
+        match op {
+            Cmp::Le => gap >= 0,
+            Cmp::Lt => gap > 0,
+            Cmp::Ge => gap <= 0,
+            Cmp::Gt => gap < 0,
+            Cmp::Eq => gap == 0,
+            Cmp::Ne => gap != 0,
+        }
+    }
+
+    fn escapes(&self, facts: &[Fact], goal: Fact) -> bool {
+        let goal = goal.invert();
+        self.gap(goal.0, goal.2);
+        for f in facts {
+            self.gap(f.0, f.2);
+        }
+        let models = std::mem::take(&mut self.memory.borrow_mut().models);
+        let found = models
+            .iter()
+            .rposition(|m| self.holds(m, goal) && facts.iter().all(|&f| self.holds(m, f)));
+        let mut models = models;
+        if let Some(at) = found {
+            let model = models.remove(at);
+            models.push(model);
+        }
+        self.memory.borrow_mut().models = models;
+        found.is_some()
+    }
+
+    fn remember(&self, facts: &[Fact], goal: Fact) {
+        let mut all = facts.to_vec();
+        all.push(goal.invert());
+        let mut rows = Vec::new();
+        for &f in &all {
+            if self.rows(f, &mut rows).is_none() {
+                return;
+            }
+        }
+        for _ in 0..12 {
+            let Some(model) = self.model(rows.clone()) else {
+                return;
+            };
+            let Some(&bad) = all.iter().find(|&&f| !self.holds(&model, f)) else {
+                let mut memory = self.memory.borrow_mut();
+                if memory.models.len() >= MODELS {
+                    memory.models.remove(0);
+                }
+                memory.models.push(model);
+                return;
+            };
+            if bad.1 != Cmp::Ne {
+                return;
+            }
+            let mark = rows.len();
+            let sides = [Fact(bad.0, Cmp::Lt, bad.2), Fact(bad.2, Cmp::Lt, bad.0)];
+            let open = sides.into_iter().any(|side| {
+                rows.truncate(mark);
+                self.rows(side, &mut rows).is_some() && !self.contradiction(rows.clone())
+            });
+            if !open {
+                return;
+            }
+        }
+    }
+
+    fn model(&self, mut rows: Vec<Row>) -> Option<Model> {
+        let atoms = rows.iter().flat_map(Row::keys).collect::<BTreeSet<_>>();
+        rows.extend(atoms.into_iter().map(Row::atom));
+        let mut trail = Vec::new();
+        self.reduce_rows(rows, None, Some(&mut trail))?;
+        let mut model = Model::new();
+        for (x, with) in trail.into_iter().rev() {
+            let (mut low, mut high) = (0, i128::MAX);
+            for row in &with {
+                let (c, rest) = row.limit(x, &model);
+                if c > 0 {
+                    low = low.max(-rest.div_euclid(c));
+                } else {
+                    high = high.min(rest.div_euclid(-c));
+                }
+            }
+            if low > high {
+                return None;
+            }
+            model.insert(x, low);
+        }
+        Some(model)
+    }
+
     fn row(&self, x: Term) -> Option<Row> {
         let mut out = Row::default();
         match self.node(x) {
@@ -50,21 +218,65 @@ impl Flow {
             Node::Mul(a, b) => match (self.number(a), self.number(b)) {
                 (Some(n), _) => out.add(&self.row(b)?, i128::from(n))?,
                 (_, Some(n)) => out.add(&self.row(a)?, i128::from(n))?,
-                _ => {
-                    out.atoms.insert(x, 1);
-                }
+                _ => out = Row::atom(x),
             },
-            _ => {
-                out.atoms.insert(x, 1);
-            }
+            _ => out = Row::atom(x),
         }
         Some(out)
     }
 
+    pub(super) fn split(&mut self, x: Term, n: u64) -> Option<(Term, Term)> {
+        let row = self.row(x)?;
+        if row.constant < 0 || row.atoms.iter().any(|a| a.1 < 0) {
+            return None;
+        }
+        let zero = self.constant(0);
+        let (mut whole, mut rest) = (zero, zero);
+        for &(x, c) in &row.atoms {
+            let c = u64::try_from(c).ok()?;
+            let (slot, times) = if c % n == 0 {
+                (&mut whole, c / n)
+            } else {
+                (&mut rest, c)
+            };
+            let times = self.constant(times);
+            let part = self.term(Node::Mul(x, times));
+            *slot = self.term(Node::Add(*slot, part));
+        }
+        let c = u64::try_from(row.constant).ok()?;
+        let (high, low) = (self.constant(c / n), self.constant(c % n));
+        Some((
+            self.term(Node::Add(whole, high)),
+            self.term(Node::Add(rest, low)),
+        ))
+    }
+
+    pub(super) fn keys(&self, x: Term, out: &mut BTreeSet<Term>) {
+        for x in self.row(x).iter().flat_map(Row::keys) {
+            if !out.insert(x) {
+                continue;
+            }
+            match self.node(x) {
+                Node::Spec(_, list) => {
+                    for actual in &self.lists[list] {
+                        if let super::Actual::Scalar(x) = actual {
+                            self.keys(*x, out);
+                        }
+                    }
+                }
+                Node::Decide(a, _, b) | Node::Div(a, b) | Node::Mod(a, b) | Node::Bits(_, a, b) => {
+                    self.keys(a, out);
+                    self.keys(b, out);
+                }
+                Node::Wrap(a) | Node::Pow2(a) => self.keys(a, out),
+                _ => {}
+            }
+        }
+    }
+
     fn rows(&self, Fact(a, op, b): Fact, out: &mut Vec<Row>) -> Option<()> {
         let mut push = |low: Term, high: Term, gap: i128| {
-            let mut row = self.row(high)?;
-            row.add(&self.row(low)?, -1)?;
+            let mut row = self.gap(low, high)?;
             row.constant -= gap;
             row.tighten();
             out.push(row);
@@ -92,6 +304,7 @@ impl Flow {
             Cmp::Eq => {
                 self.entails(facts, Fact(a, Cmp::Le, b)) && self.entails(facts, Fact(b, Cmp::Le, a))
             }
+            _ if self.escapes(facts, goal) => false,
             _ => {
                 let mut scope = self.scope(goal);
                 for _ in 0..3 {
@@ -104,7 +317,7 @@ impl Flow {
                         return true;
                     }
                     if near.len() == facts.len() {
-                        return false;
+                        break;
                     }
                     let mut wider = scope.clone();
                     for &f in facts.iter().filter(|&&f| self.touches(f, &scope)) {
@@ -112,10 +325,11 @@ impl Flow {
                         self.mentions(f.2, &mut wider);
                     }
                     if wider == scope {
-                        return false;
+                        break;
                     }
                     scope = wider;
                 }
+                self.remember(facts, goal);
                 false
             }
         }
@@ -126,7 +340,7 @@ impl Flow {
         if self.rows(goal, &mut rows).is_none() {
             return false;
         }
-        let mut atoms = rows[0].atoms.keys().copied().collect::<BTreeSet<_>>();
+        let mut atoms = rows[0].keys().collect::<BTreeSet<_>>();
         let mut rest = Vec::new();
         for &fact in facts {
             if self.rows(fact, &mut rest).is_none() {
@@ -136,9 +350,9 @@ impl Flow {
         loop {
             let before = rows.len();
             rest.retain(|row| {
-                let near = row.atoms.keys().any(|x| atoms.contains(x));
+                let near = row.keys().any(|x| atoms.contains(&x));
                 if near {
-                    atoms.extend(row.atoms.keys());
+                    atoms.extend(row.keys());
                     rows.push(row.clone());
                 }
                 !near
@@ -147,10 +361,7 @@ impl Flow {
                 break;
             }
         }
-        rows.extend(atoms.iter().map(|&x| Row {
-            atoms: BTreeMap::from([(x, 1)]),
-            constant: 0,
-        }));
+        rows.extend(atoms.iter().map(|&x| Row::atom(x)));
         rows.sort();
         rows.dedup();
         let mut apart = Vec::new();
@@ -162,7 +373,7 @@ impl Flow {
                 {
                     return false;
                 }
-                if pair[0].atoms.keys().all(|x| atoms.contains(x)) {
+                if pair[0].keys().all(|x| atoms.contains(&x)) {
                     apart.push(pair);
                 }
             }
@@ -179,7 +390,7 @@ impl Flow {
             if self.rows(shape, &mut rows).is_none() {
                 return false;
             }
-            let mut atoms = rows[0].atoms.keys().copied().collect::<BTreeSet<_>>();
+            let mut atoms = rows[0].keys().collect::<BTreeSet<_>>();
             let mut members = vec![fact];
             groups.retain(|(other, facts)| {
                 let apart = other.is_disjoint(&atoms);
@@ -199,74 +410,165 @@ impl Flow {
         })
     }
 
-    fn absurd(&self, mut rows: Vec<Row>, mut apart: Vec<Vec<Row>>) -> bool {
+    fn absurd(&self, mut rows: Vec<Row>, apart: Vec<Vec<Row>>) -> bool {
         if self.contradiction(rows.clone()) {
             return true;
         }
+        let mut groups = BTreeMap::<Vec<(Term, i128)>, BTreeSet<i128>>::new();
+        for pair in apart {
+            let mut row = pair[0].clone();
+            row.constant += 1;
+            let sign = if row.atoms[0].1 > 0 { 1 } else { -1 };
+            row.atoms.iter_mut().for_each(|a| a.1 *= sign);
+            groups
+                .entry(row.atoms)
+                .or_default()
+                .insert(-sign * row.constant);
+        }
         loop {
-            let before = apart.len();
-            let mut absurd = false;
-            apart.retain(|pair| {
-                let closed = [0, 1].map(|side| {
-                    let mut with = rows.clone();
-                    with.push(pair[side].clone());
-                    self.contradiction(with)
-                });
-                match closed {
-                    [true, true] => absurd = true,
-                    [true, false] => rows.push(pair[1].clone()),
-                    [false, true] => rows.push(pair[0].clone()),
-                    [false, false] => return true,
+            let mut changed = false;
+            for (atoms, holes) in &groups {
+                let Some((low, high)) = self.span(&rows, atoms) else {
+                    continue;
+                };
+                let step = |mut n: i128, by: i128| {
+                    while holes.contains(&n) {
+                        n += by;
+                    }
+                    n
+                };
+                let next = (low.map(|n| step(n, 1)), high.map(|n| step(n, -1)));
+                if let (Some(a), Some(b)) = next {
+                    if a > b {
+                        return true;
+                    }
                 }
-                false
-            });
-            if absurd {
-                return true;
+                if next == (low, high) {
+                    continue;
+                }
+                changed = true;
+                let form = Row {
+                    atoms: atoms.clone(),
+                    constant: 0,
+                };
+                for (bound, sign) in [(next.0, 1), (next.1, -1)] {
+                    let Some(n) = bound else { continue };
+                    let Some(mut row) = Row::default().join(1, &form, sign) else {
+                        return false;
+                    };
+                    row.constant = -sign * n;
+                    rows.push(row);
+                }
             }
-            if apart.len() == before {
+            if !changed {
                 return false;
             }
         }
     }
 
-    fn contradiction(&self, mut rows: Vec<Row>) -> bool {
+    fn span(&self, rows: &[Row], atoms: &[(Term, i128)]) -> Option<(Option<i128>, Option<i128>)> {
+        let mut rows = rows.to_vec();
+        let mark = Term(usize::MAX);
+        for sign in [1, -1] {
+            let mut row = Row {
+                atoms: atoms.iter().map(|&(x, c)| (x, c * sign)).collect(),
+                constant: 0,
+            };
+            row.atoms.push((mark, -sign));
+            rows.push(row);
+        }
+        let (mut low, mut high) = (None::<i128>, None::<i128>);
+        for row in self.eliminate(rows, Some(mark))? {
+            let &[(_, c)] = row.atoms.as_slice() else {
+                continue;
+            };
+            if c > 0 {
+                let n = -row.constant.div_euclid(c);
+                low = Some(low.map_or(n, |m| m.max(n)));
+            } else {
+                let n = row.constant.div_euclid(-c);
+                high = Some(high.map_or(n, |m| m.min(n)));
+            }
+        }
+        Some((low, high))
+    }
+
+    fn contradiction(&self, rows: Vec<Row>) -> bool {
+        self.eliminate(rows, None)
+            .is_some_and(|rows| rows.iter().any(|r| r.atoms.is_empty() && r.constant < 0))
+    }
+
+    fn eliminate(&self, rows: Vec<Row>, keep: Option<Term>) -> Option<Vec<Row>> {
+        self.reduce_rows(rows, keep, None)
+    }
+
+    fn reduce_rows(
+        &self,
+        mut rows: Vec<Row>,
+        keep: Option<Term>,
+        mut trail: Option<&mut Vec<(Term, Vec<Row>)>>,
+    ) -> Option<Vec<Row>> {
         loop {
             if rows.iter().any(|r| r.atoms.is_empty() && r.constant < 0) {
-                return true;
+                return Some(rows);
             }
             rows.retain(|r| !r.atoms.is_empty());
-            let mut counts = BTreeMap::<Term, (usize, usize)>::new();
-            for row in &rows {
-                for (&x, &c) in &row.atoms {
-                    let slot = counts.entry(x).or_default();
-                    if c > 0 {
-                        slot.0 += 1;
-                    } else {
-                        slot.1 += 1;
+            rows.sort_unstable();
+            rows.dedup_by(|b, a| a.atoms == b.atoms);
+            if rows.len() > 400 {
+                return None;
+            }
+            let equal = rows.iter().find_map(|row| {
+                let &(x, _) = row
+                    .atoms
+                    .iter()
+                    .find(|a| a.1.abs() == 1 && Some(a.0) != keep)?;
+                let opposite = Row::default().join(1, row, -1)?;
+                rows.binary_search(&opposite).ok().map(|_| (x, row.clone()))
+            });
+            if let Some((x, row)) = equal {
+                let sign = row.at(x);
+                if let Some(trail) = &mut trail {
+                    let opposite = Row::default().join(1, &row, -1)?;
+                    trail.push((x, vec![row.clone(), opposite]));
+                }
+                let mut next = Vec::with_capacity(rows.len());
+                for other in &rows {
+                    let c = other.at(x);
+                    if c == 0 {
+                        next.push(other.clone());
+                        continue;
                     }
+                    let mut joined = other.join(1, &row, -c * sign)?;
+                    joined.tighten();
+                    next.push(joined);
+                }
+                rows = next;
+                continue;
+            }
+            let mut counts = BTreeMap::<Term, (usize, usize)>::new();
+            for &(x, c) in rows.iter().flat_map(|r| &r.atoms) {
+                let slot = counts.entry(x).or_default();
+                if c > 0 {
+                    slot.0 += 1;
+                } else {
+                    slot.1 += 1;
                 }
             }
-            let Some((&x, _)) = counts.iter().min_by_key(|(_, (p, n))| p * n) else {
-                return false;
+            let next = counts.iter().filter(|(x, _)| Some(**x) != keep);
+            let Some((&x, _)) = next.min_by_key(|(_, (p, n))| p * n) else {
+                return Some(rows);
             };
-            let (with, mut next): (Vec<_>, Vec<_>) =
-                rows.into_iter().partition(|r| r.atoms.contains_key(&x));
-            for up in with.iter().filter(|r| r.atoms[&x] > 0) {
-                for down in with.iter().filter(|r| r.atoms[&x] < 0) {
-                    let mut row = Row::default();
-                    if row.add(up, -down.atoms[&x]).is_none()
-                        || row.add(down, up.atoms[&x]).is_none()
-                    {
-                        return false;
-                    }
+            let (with, mut next): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.at(x) != 0);
+            if let Some(trail) = &mut trail {
+                trail.push((x, with.clone()));
+            }
+            for up in with.iter().filter(|r| r.at(x) > 0) {
+                for down in with.iter().filter(|r| r.at(x) < 0) {
+                    let mut row = up.join(-down.at(x), down, up.at(x))?;
                     row.tighten();
                     next.push(row);
                 }
-            }
-            next.sort();
-            next.dedup();
-            if next.len() > 400 {
-                return false;
             }
             rows = next;
         }
