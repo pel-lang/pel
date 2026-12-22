@@ -10,7 +10,8 @@ impl Flow {
         let (mut lo, mut hi) = match self.node(x) {
             Node::Num(n) => (u128::from(n), u128::from(n)),
             Node::Param(p) => *known.get(&p)?,
-            Node::Arg(_) => (0, MAX),
+            Node::Decide(..) => (0, 1),
+            Node::Arg(_) | Node::Answer | Node::Spec(..) => (0, MAX),
             Node::Load(_, _, size) => (0, size.limit() - 1),
             Node::Add(a, b) => {
                 let (a, b) = (self.range(a, known, facts)?, self.range(b, known, facts)?);
@@ -144,7 +145,7 @@ impl Flow {
         terms
     }
 
-    fn reaches(&self, block: usize, param: usize) -> bool {
+    pub(super) fn reaches(&self, block: usize, param: usize) -> bool {
         let mut at = self.blocks[block].above;
         while let Some(k) = at {
             if self.blocks[k].params.contains(&param) {

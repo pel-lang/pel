@@ -1,6 +1,8 @@
 mod literal;
 mod search;
+mod spec;
 use crate::model::{Access, Cmp, Signature, Size, Width};
+pub use spec::{Body, Kind, Spec};
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -14,6 +16,7 @@ pub enum Expr {
     Matches(String, Box<Expr>, Vec<u8>),
     Slice(String, Box<Expr>, Box<Expr>),
     Old(Box<Expr>),
+    Spec(usize, Vec<Expr>),
     Plus(Box<Expr>, Box<Expr>),
     Times(Box<Expr>, Box<Expr>),
     Minus(Box<Expr>, Box<Expr>),
@@ -44,6 +47,7 @@ pub enum Stmt {
     Snapshot(String, String),
     Write(String, Expr, Expr, Size),
     Assert(Condition),
+    Invariant(Vec<(usize, Claim)>),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
     Continue,
@@ -65,6 +69,7 @@ pub struct Enumeration {
 
 pub struct Function {
     pub enums: Vec<Enumeration>,
+    pub specs: Vec<Spec>,
     pub result: Width,
     pub name: String,
     pub signature: Signature,
@@ -75,11 +80,26 @@ pub struct Function {
     pub(crate) reduction: Option<Reduction>,
 }
 
+impl Function {
+    pub fn invariants(&self) -> bool {
+        fn search(lines: &[Line]) -> bool {
+            lines.iter().any(|Line(_, stmt)| match stmt {
+                Stmt::Invariant(_) => true,
+                Stmt::If(_, a, b) => search(a) || search(b),
+                Stmt::For(.., body) | Stmt::While(_, body) => search(body),
+                _ => false,
+            })
+        }
+        search(&self.body)
+    }
+}
+
 struct Parser<'a> {
     tokens: Vec<(usize, &'a str)>,
     pos: usize,
     enums: Vec<Enumeration>,
     folds: Vec<(Fold, std::ops::Range<usize>)>,
+    specs: Vec<Spec>,
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +150,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         pos: 0,
         enums: Vec::new(),
         folds: Vec::new(),
+        specs: Vec::new(),
     })
 }
 
@@ -212,6 +233,8 @@ impl<'a> Parser<'a> {
             || matches!(
                 t,
                 "fn" | "enum"
+                    | "spec"
+                    | "invariant"
                     | "usize"
                     | "u8"
                     | "bool"
@@ -281,7 +304,9 @@ impl<'a> Parser<'a> {
             Ok(Expr::Num(self.number()?))
         } else {
             let name = self.ident()?;
-            if self.eat("::") {
+            if let Some(index) = self.known(&name).filter(|_| self.token() == "(") {
+                self.apply(index, depth)
+            } else if self.eat("::") {
                 let label = self.ident()?;
                 let ty = self.enumeration(&name)?;
                 let tag = self.enums[ty]
@@ -495,7 +520,9 @@ impl<'a> Parser<'a> {
             return Ok(None);
         }
         let Some((fold, _)) = self.folds.iter().find(|(f, _)| f.name == self.token()) else {
-            if name.is_none() && matches!(self.token(), "old" | "(") {
+            if name.is_none()
+                && (matches!(self.token(), "old" | "(") || self.known(self.token()).is_some())
+            {
                 return Ok(None);
             }
             return Err(format!("unknown fold '{}'", self.ident()?));
@@ -526,35 +553,54 @@ impl<'a> Parser<'a> {
                     }
                     break;
                 }
-                let range = if self.eat("forall") {
-                    let range = self.range()?;
-                    self.expect(":")?;
-                    Some(range)
-                } else {
-                    None
-                };
-                let mut guards = Vec::new();
-                let mut goal = self.condition()?;
-                if self.token() == "&&" || self.token() == "==>" {
-                    guards.push(goal);
-                    while self.eat("&&") {
-                        guards.push(self.condition()?);
-                    }
-                    self.expect("==>")?;
-                    goal = self.condition()?;
-                }
-                let clause = Claim {
-                    range,
-                    guards,
-                    goal,
-                };
-                out.push((line, clause));
+                out.push((line, self.claim()?));
                 if !self.eat(",") {
                     break;
                 }
             }
         }
         Ok((out, reduction))
+    }
+    fn claim(&mut self) -> Result<Claim, String> {
+        let range = if self.eat("forall") {
+            let range = self.range()?;
+            self.expect(":")?;
+            Some(range)
+        } else {
+            None
+        };
+        let mut guards = Vec::new();
+        let mut goal = self.condition()?;
+        if self.token() == "&&" || self.token() == "==>" {
+            guards.push(goal);
+            while self.eat("&&") {
+                guards.push(self.condition()?);
+            }
+            self.expect("==>")?;
+            goal = self.condition()?;
+        }
+        Ok(Claim {
+            range,
+            guards,
+            goal,
+        })
+    }
+    fn traversal(&mut self, depth: usize) -> Result<Vec<Line>, String> {
+        let line = self.line();
+        let mut claims = Vec::new();
+        if self.eat("invariant") {
+            loop {
+                claims.push((self.line(), self.claim()?));
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        let mut body = self.block(depth)?;
+        if !claims.is_empty() {
+            body.insert(0, Line(line, Stmt::Invariant(claims)));
+        }
+        Ok(body)
     }
     fn contracts(&mut self, key: &str) -> Result<Vec<(usize, Condition)>, String> {
         let mut v = Vec::new();
@@ -571,6 +617,7 @@ impl<'a> Parser<'a> {
     fn call(&mut self) -> Result<Option<(String, Vec<Expr>)>, String> {
         if self.token() != "old"
             && self.token() != "("
+            && self.known(self.token()).is_none()
             && self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "(")
         {
             let name = self.ident()?;
@@ -590,6 +637,25 @@ impl<'a> Parser<'a> {
             Ok(None)
         }
     }
+    fn branch(&mut self, line: usize, depth: usize, out: &mut Vec<Line>) -> Result<(), String> {
+        if depth > 48 {
+            return Err("too many nested blocks".into());
+        }
+        let mut c = self.guard(0, 0)?;
+        search::guard(line, &mut c, out)?;
+        let yes = self.block(depth + 1)?;
+        let mut no = Vec::new();
+        if self.eat("else") {
+            let line = self.line();
+            if self.eat("if") {
+                self.branch(line, depth + 1, &mut no)?;
+            } else {
+                no = self.block(depth + 1)?;
+            }
+        }
+        out.push(Line(line, Stmt::If(c, yes, no)));
+        Ok(())
+    }
     fn block(&mut self, depth: usize) -> Result<Vec<Line>, String> {
         if depth > 48 {
             return Err("too many nested blocks".into());
@@ -603,12 +669,12 @@ impl<'a> Parser<'a> {
             let line = self.line();
             let stmt = if self.eat("for") {
                 let (var, lo, hi) = self.range()?;
-                let body = self.block(depth + 1)?;
+                let body = self.traversal(depth + 1)?;
                 out.push(Line(line, Stmt::For(var, lo, hi, body)));
                 continue;
             } else if self.eat("while") {
                 let cond = self.condition()?;
-                let body = self.block(depth + 1)?;
+                let body = self.traversal(depth + 1)?;
                 out.push(Line(line, Stmt::While(cond, body)));
                 continue;
             } else if self.eat("continue") {
@@ -616,15 +682,7 @@ impl<'a> Parser<'a> {
             } else if self.eat("break") {
                 Stmt::Break
             } else if self.eat("if") {
-                let mut c = self.guard(0, 0)?;
-                search::guard(line, &mut c, &mut out)?;
-                let yes = self.block(depth + 1)?;
-                let no = if self.eat("else") {
-                    self.block(depth + 1)?
-                } else {
-                    Vec::new()
-                };
-                out.push(Line(line, Stmt::If(c, yes, no)));
+                self.branch(line, depth, &mut out)?;
                 continue;
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
@@ -809,6 +867,10 @@ impl<'a> Parser<'a> {
             self.expect("}")?;
             self.enums.push(Enumeration { name, variants });
         }
+        while self.token() == "spec" {
+            let spec = self.spec()?;
+            self.specs.push(spec);
+        }
         self.expect("fn")?;
         let name = self.ident()?;
         self.expect("(")?;
@@ -865,6 +927,7 @@ impl<'a> Parser<'a> {
             interface,
             reduction,
             enums: std::mem::take(&mut self.enums),
+            specs: std::mem::take(&mut self.specs),
             result,
             name,
             signature,

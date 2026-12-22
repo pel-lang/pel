@@ -1,0 +1,13 @@
+spec fn total(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+}
+fn checksum(s: &[u8]) -> usize
+    requires s.len() < 65536
+    ensures result == total(s, s.len())
+{
+    let mut n = 0;
+    for i in 0..s.len() invariant n == total(s, i), n <= i * 255 {
+        n = n + s[i];
+    }
+    return n;
+}

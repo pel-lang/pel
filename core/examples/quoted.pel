@@ -1,0 +1,34 @@
+enum Mode { Outside, Inside, Escaped }
+spec fn mode(s: &[u8], n: usize) -> Mode {
+    if n == 0 {
+        Mode::Outside
+    } else {
+        let before = mode(s, n - 1);
+        let c = s[n - 1];
+        if before == Mode::Escaped {
+            Mode::Inside
+        } else if before == Mode::Inside && c == b'\\' {
+            Mode::Escaped
+        } else if c == b'"' {
+            if before == Mode::Inside { Mode::Outside } else { Mode::Inside }
+        } else {
+            before
+        }
+    }
+}
+fn quoted(s: &[u8]) -> bool
+    ensures result == (mode(s, s.len()) == Mode::Outside)
+{
+    let mut m = Mode::Outside;
+    for i in 0..s.len() invariant m == mode(s, i) {
+        let c = s[i];
+        if m == Mode::Escaped {
+            m = Mode::Inside;
+        } else if m == Mode::Inside && c == b'\\' {
+            m = Mode::Escaped;
+        } else if c == b'"' {
+            if m == Mode::Inside { m = Mode::Outside; } else { m = Mode::Inside; }
+        }
+    }
+    return m == Mode::Outside;
+}

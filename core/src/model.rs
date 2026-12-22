@@ -282,7 +282,15 @@ pub struct Graph<E> {
     pub(crate) derived: Option<Test>,
     pub(crate) reduction: Option<Reduction>,
     pub checks: Vec<Obligation>,
+    pub(crate) library: Library,
     pub effect: E,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Library {
+    pub definitions: String,
+    pub functions: Vec<(String, String)>,
+    pub clauses: Vec<String>,
 }
 
 pub type Model = Graph<Outcome>;
@@ -564,6 +572,9 @@ impl<'a> Builder<'a> {
                 let (region, _) = self.region(s, n, mode)?;
                 Value::Argument(region.length())
             }
+            Expr::Spec(..) => {
+                return Err("a specification function has no machine code".into());
+            }
             Expr::Old(inner) => {
                 if mode != Mode::Ghost {
                     return Err("old requires a proof expression in the current state".into());
@@ -751,6 +762,7 @@ impl<'a> Builder<'a> {
                     let test = self.test(&s, c, Mode::Ghost)?;
                     self.need(&s, Reason::Assertion, test)?;
                 }
+                Stmt::Invariant(_) => return Err("loop invariants need a control graph".into()),
                 Stmt::For(..) | Stmt::While(..) => return self.enter(s, rest, line),
                 Stmt::Continue => return self.again(&s),
                 Stmt::Break => {
@@ -832,6 +844,9 @@ impl<'a> Builder<'a> {
         }
         for (line, c) in &self.function.ensures {
             self.line = *line;
+            if c.specified() {
+                continue;
+            }
             self.claim(s, c)?;
         }
         let (cmp, limit) = match self.function.result {
@@ -927,6 +942,7 @@ impl<'a> Builder<'a> {
             derived: self.derived,
             reduction,
             laws,
+            library: Library::default(),
             effect,
         })
     }
@@ -957,6 +973,10 @@ pub fn declare(f: &Function) -> Result<Declaration, String> {
             Ok(m)
         })
         .map_err(|e| format!("line {}: {e}", b.line))
+        .and_then(|mut m| {
+            m.library = crate::flow::library(f)?;
+            Ok(m)
+        })
 }
 
 pub fn elaborate(f: &Function) -> Result<Model, String> {
@@ -964,6 +984,12 @@ pub fn elaborate(f: &Function) -> Result<Model, String> {
 }
 
 pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Model, String> {
+    if !f.specs.is_empty() {
+        return Err("specification functions need a control graph".into());
+    }
+    if import.is_some_and(|m| !m.library.clauses.is_empty()) {
+        return Err("a caller cannot use specification functions yet".into());
+    }
     let mut b = builder(f);
     b.import = import;
     b.build(|builder, s| {

@@ -3,11 +3,29 @@ mod emit;
 mod infer;
 mod linear;
 mod proof;
+mod solve;
+mod spec;
 
-use crate::model::{Cmp, Reason, Region, Size};
+use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use build::build;
+pub use spec::{Actual, Definition};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Slot {
+    Param(usize),
+    Arg(usize),
+}
+type Names<'a> = &'a dyn Fn(Slot) -> String;
+
+fn plain(slot: Slot) -> String {
+    match slot {
+        Slot::Param(p) => format!("v{p}"),
+        Slot::Arg(k) if k < spec::FORMAL => format!("(r {k})"),
+        Slot::Arg(k) => format!("a{}", k - spec::FORMAL),
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Term(pub usize);
@@ -17,6 +35,9 @@ pub enum Node {
     Num(u64),
     Arg(usize),
     Param(usize),
+    Answer,
+    Decide(Term, Cmp, Term),
+    Spec(usize, usize),
     Load(Region, Term, Size),
     Add(Term, Term),
     Sub(Term, Term),
@@ -32,16 +53,47 @@ impl Fact {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    bound: Option<(usize, Term, Term)>,
+    guards: Vec<Fact>,
+    goal: Fact,
+}
+
+impl From<Fact> for Claim {
+    fn from(goal: Fact) -> Self {
+        Self {
+            bound: None,
+            guards: Vec::new(),
+            goal,
+        }
+    }
+}
+
+impl Claim {
+    fn is_plain(&self) -> bool {
+        self.bound.is_none() && self.guards.is_empty()
+    }
+}
+
+#[derive(Clone, Debug)]
 enum Item {
-    Need(usize, Reason, Fact),
+    Need(usize, Reason, Claim),
     Typed(Term, Fact),
 }
 
 impl Item {
-    fn fact(self) -> Fact {
+    fn fact(&self) -> Option<Fact> {
         match self {
-            Self::Need(_, _, fact) | Self::Typed(_, fact) => fact,
+            Self::Need(_, _, claim) => claim.is_plain().then_some(claim.goal),
+            Self::Typed(_, fact) => Some(*fact),
+        }
+    }
+
+    fn claim(&self) -> Claim {
+        match self {
+            Self::Need(_, _, claim) => claim.clone(),
+            Self::Typed(_, fact) => (*fact).into(),
         }
     }
 }
@@ -62,6 +114,8 @@ struct Block {
     via: Option<Fact>,
     entries: Vec<usize>,
     inferred: Vec<Fact>,
+    stated: Vec<(usize, Claim)>,
+    cases: Vec<Vec<Fact>>,
     items: Vec<Item>,
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
@@ -86,6 +140,11 @@ pub struct Flow {
     order: Vec<usize>,
     params: usize,
     globals: Vec<Fact>,
+    specs: Vec<Definition>,
+    lists: Vec<Vec<Actual>>,
+    labels: BTreeMap<usize, String>,
+    ensures: Vec<Claim>,
+    rich: bool,
 }
 
 pub struct Unit {
@@ -132,7 +191,27 @@ impl Flow {
                 Node::Add(a, b) if self.number(b) == Some(0) => return a,
                 Node::Add(a, b) if self.number(a) == Some(0) => return b,
                 Node::Sub(a, b) if self.number(b) == Some(0) => return a,
-                Node::Add(a, b) if self.number(a).is_some() => Node::Add(b, a),
+                Node::Add(a, b) if self.number(a).is_some() => return self.term(Node::Add(b, a)),
+                Node::Add(a, b) => match (self.node(a), self.number(b)) {
+                    (Node::Add(x, c), Some(d)) => match self.number(c) {
+                        Some(c) if c.checked_add(d).is_some() => {
+                            let c = self.constant(c + d);
+                            return self.term(Node::Add(x, c));
+                        }
+                        _ => node,
+                    },
+                    _ => node,
+                },
+                Node::Sub(a, b) => match (self.node(a), self.number(b)) {
+                    (Node::Add(x, c), Some(d)) => match self.number(c) {
+                        Some(c) if c >= d => {
+                            let c = self.constant(c - d);
+                            return self.term(Node::Add(x, c));
+                        }
+                        _ => node,
+                    },
+                    _ => node,
+                },
                 node => node,
             },
         };
@@ -141,10 +220,20 @@ impl Flow {
         }
         let x = Term(self.nodes.len());
         self.free.push(match node {
-            Node::Num(_) | Node::Arg(_) => BTreeSet::new(),
+            Node::Num(_) | Node::Arg(_) | Node::Answer => BTreeSet::new(),
+            Node::Spec(_, list) => {
+                let mut out = BTreeSet::new();
+                for actual in &self.lists[list] {
+                    match actual {
+                        Actual::Slice(_, a, b) => out.extend(&self.free[a.0] | &self.free[b.0]),
+                        Actual::Scalar(a) => out.extend(&self.free[a.0]),
+                    }
+                }
+                out
+            }
             Node::Param(p) => BTreeSet::from([p]),
             Node::Load(_, index, _) => self.free[index.0].clone(),
-            Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
+            Node::Decide(a, _, b) | Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
                 &self.free[a.0] | &self.free[b.0]
             }
         });
@@ -159,8 +248,26 @@ impl Flow {
 
     fn replace(&mut self, x: Term, with: &BTreeMap<usize, Term>) -> Term {
         match self.node(x) {
-            Node::Num(_) | Node::Arg(_) => x,
+            Node::Num(_) | Node::Arg(_) | Node::Answer => x,
+            Node::Spec(k, list) => {
+                let list = self.lists[list]
+                    .clone()
+                    .into_iter()
+                    .map(|actual| match actual {
+                        Actual::Slice(region, a, b) => {
+                            Actual::Slice(region, self.replace(a, with), self.replace(b, with))
+                        }
+                        Actual::Scalar(a) => Actual::Scalar(self.replace(a, with)),
+                    })
+                    .collect();
+                let list = self.list(list);
+                self.term(Node::Spec(k, list))
+            }
             Node::Param(p) => with.get(&p).copied().unwrap_or(x),
+            Node::Decide(a, op, b) => {
+                let (a, b) = (self.replace(a, with), self.replace(b, with));
+                self.term(Node::Decide(a, op, b))
+            }
             Node::Load(region, index, size) => {
                 let index = self.replace(index, with);
                 self.term(Node::Load(region, index, size))
@@ -186,6 +293,128 @@ impl Flow {
             fact.1,
             self.replace(fact.2, with),
         )
+    }
+
+    fn replace_claim(&mut self, claim: &Claim, with: &BTreeMap<usize, Term>) -> Claim {
+        Claim {
+            bound: claim
+                .bound
+                .map(|(p, lo, hi)| (p, self.replace(lo, with), self.replace(hi, with))),
+            guards: claim
+                .guards
+                .iter()
+                .map(|&g| self.replace_fact(g, with))
+                .collect(),
+            goal: self.replace_fact(claim.goal, with),
+        }
+    }
+
+    fn claim_scope(&self, claim: &Claim) -> BTreeSet<usize> {
+        let mut out = self.scope(claim.goal);
+        for &g in &claim.guards {
+            out.extend(self.scope(g));
+        }
+        if let Some((p, lo, hi)) = claim.bound {
+            self.mentions(lo, &mut out);
+            self.mentions(hi, &mut out);
+            out.remove(&p);
+        }
+        out
+    }
+
+    fn adopt(&mut self, law: &Declaration, o: &Obligation) -> Option<Claim> {
+        let mut fact = |t: &Test| Some(Fact(self.import(law, t.0)?, t.1, self.import(law, t.2)?));
+        Some(Claim {
+            bound: None,
+            guards: o.assumptions.iter().map(&mut fact).collect::<Option<_>>()?,
+            goal: fact(&o.goal)?,
+        })
+    }
+
+    fn import(&mut self, law: &Declaration, x: Id) -> Option<Term> {
+        let node = match law.value(x) {
+            Value::Num(n) | Value::Variant(_, n) => Node::Num(n),
+            Value::Argument(k) => Node::Arg(k),
+            Value::Answer(_) => Node::Answer,
+            Value::Bound => {
+                let p = match self.labels.first_key_value() {
+                    Some((&p, _)) => p,
+                    None => {
+                        self.params += 1;
+                        self.labels.insert(self.params - 1, "j".into());
+                        self.params - 1
+                    }
+                };
+                Node::Param(p)
+            }
+            Value::Read(_, region, index, size) => {
+                Node::Load(region, self.import(law, index)?, size)
+            }
+            Value::Plus(a, b) => Node::Add(self.import(law, a)?, self.import(law, b)?),
+            Value::Times(a, b) => Node::Mul(self.import(law, a)?, self.import(law, b)?),
+            Value::Minus(a, b) => Node::Sub(self.import(law, a)?, self.import(law, b)?),
+            Value::Decide(Test(a, op, b)) => {
+                Node::Decide(self.import(law, a)?, op, self.import(law, b)?)
+            }
+            _ => return None,
+        };
+        Some(self.term(node))
+    }
+
+    fn finished(&mut self, claim: &Claim, answer: Term) -> Claim {
+        let mut swap = |x: Term| self.answered(x, answer);
+        Claim {
+            bound: claim.bound.map(|(p, lo, hi)| (p, swap(lo), swap(hi))),
+            guards: claim
+                .guards
+                .iter()
+                .map(|g| Fact(swap(g.0), g.1, swap(g.2)))
+                .collect(),
+            goal: Fact(swap(claim.goal.0), claim.goal.1, swap(claim.goal.2)),
+        }
+    }
+
+    fn answered(&mut self, x: Term, answer: Term) -> Term {
+        match self.node(x) {
+            Node::Answer => answer,
+            Node::Num(_) | Node::Arg(_) | Node::Param(_) => x,
+            Node::Decide(a, op, b) => {
+                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
+                self.term(Node::Decide(a, op, b))
+            }
+            Node::Load(region, index, size) => {
+                let index = self.answered(index, answer);
+                self.term(Node::Load(region, index, size))
+            }
+            Node::Add(a, b) => {
+                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
+                self.term(Node::Add(a, b))
+            }
+            Node::Sub(a, b) => {
+                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
+                self.term(Node::Sub(a, b))
+            }
+            Node::Mul(a, b) => {
+                let (a, b) = (self.answered(a, answer), self.answered(b, answer));
+                self.term(Node::Mul(a, b))
+            }
+            Node::Spec(k, list) => {
+                let list = self.lists[list]
+                    .clone()
+                    .into_iter()
+                    .map(|actual| match actual {
+                        Actual::Slice(region, a, b) => Actual::Slice(
+                            region,
+                            self.answered(a, answer),
+                            self.answered(b, answer),
+                        ),
+                        Actual::Scalar(a) => Actual::Scalar(self.answered(a, answer)),
+                    })
+                    .collect();
+                let list = self.list(list);
+                self.term(Node::Spec(k, list))
+            }
+        }
     }
 
     fn mentions(&self, x: Term, out: &mut BTreeSet<usize>) {
@@ -219,8 +448,9 @@ impl Flow {
             let b = &self.blocks[k];
             out.extend(b.via);
             out.extend(&b.inferred);
+            out.extend(b.stated.iter().filter(|c| c.1.is_plain()).map(|c| c.1.goal));
             if k != block {
-                out.extend(b.items.iter().map(|i| i.fact()));
+                out.extend(b.items.iter().filter_map(Item::fact));
             }
         }
         out
@@ -228,7 +458,7 @@ impl Flow {
 
     fn facts_after(&self, block: usize) -> Vec<Fact> {
         let mut out = self.facts_before(block);
-        out.extend(self.blocks[block].items.iter().map(|i| i.fact()));
+        out.extend(self.blocks[block].items.iter().filter_map(Item::fact));
         out
     }
 
@@ -262,4 +492,24 @@ pub fn compile(src: &str) -> Result<Unit, String> {
     flow.infer();
     let code = flow.emit()?;
     proof::unit(&mut flow, &law, &code)
+}
+
+pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
+    if function.specs.is_empty() {
+        return Ok(crate::model::Library::default());
+    }
+    let mut flow = build::contract(function)?;
+    let claims = std::mem::take(&mut flow.ensures);
+    Ok(crate::model::Library {
+        definitions: flow.library(),
+        functions: flow
+            .specs
+            .iter()
+            .map(|d| (d.name.clone(), d.formals().join(" ")))
+            .collect(),
+        clauses: claims
+            .iter()
+            .map(|claim| flow.announce(claim, &plain))
+            .collect(),
+    })
 }

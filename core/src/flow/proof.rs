@@ -1,7 +1,8 @@
 use super::emit::{Code, Segment};
-use super::{End, Fact, Flow, Item, Node, Term, Unit};
+use super::solve::{Known, Solver};
+use super::{plain, Claim, End, Flow, Item, Names, Node, Slot, Unit};
 use crate::arm::Insn;
-use crate::contract::{address, comparison};
+use crate::contract::address;
 use crate::model::{Declaration, Size};
 use crate::module::rename;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -36,12 +37,6 @@ fn place(offset: usize) -> String {
     }
 }
 
-type Names<'a> = &'a dyn Fn(usize) -> String;
-
-fn plain(p: usize) -> String {
-    format!("v{p}")
-}
-
 struct Writer<'a> {
     flow: &'a mut Flow,
     law: &'a Declaration,
@@ -54,37 +49,27 @@ struct Writer<'a> {
 }
 
 impl Flow {
-    fn show(&self, x: Term, names: Names) -> String {
-        match self.node(x) {
-            Node::Num(n) => n.to_string(),
-            Node::Arg(k) => format!("(r {k})"),
-            Node::Param(p) => names(p),
-            Node::Load(region, index, size) => {
-                let at = address(region.0, &self.show(index, names));
-                if size == Size::Byte {
-                    format!("(h {at})")
-                } else {
-                    format!("(load {} h {at})", size.bytes())
-                }
-            }
-            Node::Add(a, b) => format!("({} + {})", self.show(a, names), self.show(b, names)),
-            Node::Sub(a, b) => {
-                format!("(DIFF {} {})", self.show(a, names), self.show(b, names))
-            }
-            Node::Mul(a, b) => format!("({} * {})", self.show(a, names), self.show(b, names)),
-        }
-    }
-
     fn rank(&self, h: usize, names: Names) -> String {
         let (high, low) = self.blocks[h].rank.unwrap();
         format!("(gap {} {})", self.show(high, names), self.show(low, names))
     }
 
-    fn state(&self, f: Fact, names: Names) -> String {
-        comparison(f.1, &self.show(f.0, names), &self.show(f.2, names))
-    }
-
     fn scopes(&self, code: &Code) -> BTreeMap<usize, Vec<usize>> {
+        if self.rich {
+            return self
+                .order
+                .iter()
+                .map(|&k| {
+                    let mut used = BTreeSet::new();
+                    let mut at = Some(k);
+                    while let Some(j) = at {
+                        used.extend(self.blocks[j].params.iter().copied());
+                        at = self.blocks[j].above;
+                    }
+                    (k, used.into_iter().collect())
+                })
+                .collect();
+        }
         let mut out = BTreeMap::<usize, BTreeSet<usize>>::new();
         for (&k, segment) in &code.segments {
             let block = &self.blocks[k];
@@ -93,7 +78,7 @@ impl Flow {
                 self.mentions(x, &mut used);
             }
             for item in &block.items {
-                used.extend(self.scope(item.fact()));
+                used.extend(self.claim_scope(&item.claim()));
             }
             match &block.end {
                 End::Open => {}
@@ -135,14 +120,43 @@ impl Flow {
             .collect()
     }
 
-    fn known(&self, k: usize, scope: &[usize]) -> Vec<Fact> {
-        let mut out = Vec::new();
-        for fact in self.facts_before(k) {
-            let used = self.scope(fact);
-            let fresh = !used.is_empty() || !self.globals.contains(&fact);
-            if fresh && used.iter().all(|p| scope.contains(p)) && !out.contains(&fact) {
-                out.push(fact);
+    fn known(&self, k: usize, scope: &[usize]) -> Known {
+        let mut out = Known::default();
+        let mut push = |claim: Claim| {
+            let used = self.claim_scope(&claim);
+            let fresh = !used.is_empty() || !self.globals.contains(&claim.goal);
+            let visible = used.iter().all(|p| scope.contains(p));
+            if fresh && visible && !out.claims.contains(&claim) {
+                out.claims.push(claim);
             }
+        };
+        for fact in self.facts_before(k) {
+            push(fact.into());
+        }
+        let mut chain = Vec::new();
+        let mut at = Some(k);
+        while let Some(j) = at {
+            chain.push(j);
+            at = self.blocks[j].above;
+        }
+        for &j in chain.iter().rev() {
+            let block = &self.blocks[j];
+            for (_, claim) in block.stated.iter().filter(|c| !c.1.is_plain()) {
+                push(claim.clone());
+            }
+            if j != k {
+                for item in block.items.iter().filter(|i| i.fact().is_none()) {
+                    push(item.claim());
+                }
+            }
+        }
+        if self.rich {
+            out.cases = chain
+                .iter()
+                .rev()
+                .map(|&j| self.blocks[j].cases.clone())
+                .filter(|c| !c.is_empty())
+                .collect();
         }
         out
     }
@@ -161,6 +175,7 @@ pub(super) fn unit(flow: &mut Flow, law: &Declaration, code: &Code) -> Result<Un
         count: 0,
     };
     w.image();
+    w.out.push_str(&w.flow.rules());
     w.states();
     for k in w.sequence() {
         w.block(k)?;
@@ -174,7 +189,8 @@ pub(super) fn unit(flow: &mut Flow, law: &Declaration, code: &Code) -> Result<Un
         image: crate::arm::bytes(&list),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: format!(
-            "define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\ndefine agreed (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};\ndefine expected (r:num -> num) (h:num -> num) t = promises 16 agreed r h t;\ndefine request image = conforms admitted expected image;\n",
+            "{}define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\ndefine agreed (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};\ndefine expected (r:num -> num) (h:num -> num) t = promises 16 agreed r h t;\ndefine request image = conforms admitted expected image;\n",
+            law.library.definitions,
             law.admitted(),
             law.clauses().join(" /\\ ")
         ),
@@ -337,7 +353,7 @@ qed"#,
     fn vars(&self, k: usize, names: Names) -> String {
         self.scope[&k]
             .iter()
-            .map(|&p| format!(" {}", names(p)))
+            .map(|&p| format!(" {}", names(Slot::Param(p))))
             .collect()
     }
 
@@ -361,17 +377,14 @@ qed"#,
         out
     }
 
-    fn known(&self, k: usize) -> Vec<Fact> {
+    fn known(&self, k: usize) -> Known {
         self.flow.known(k, &self.scope[&k])
     }
 
-    fn renaming<'b>(&'b self, h: usize, letter: char) -> impl Fn(usize) -> String + 'b {
-        move |p| {
-            if self.flow.blocks[h].params.contains(&p) {
-                format!("{letter}{p}")
-            } else {
-                plain(p)
-            }
+    fn renaming<'b>(&'b self, h: usize, letter: char) -> impl Fn(Slot) -> String + 'b {
+        move |slot| match slot {
+            Slot::Param(p) if self.flow.blocks[h].params.contains(&p) => format!("{letter}{p}"),
+            slot => plain(slot),
         }
     }
 
@@ -379,7 +392,7 @@ qed"#,
         self.flow.blocks[h]
             .params
             .iter()
-            .map(|&p| names(p) + " ")
+            .map(|&p| names(Slot::Param(p)) + " ")
             .collect()
     }
 
@@ -394,7 +407,7 @@ qed"#,
                 self.flow.rank(h, &plain)
             )),
         }
-        terms.extend(self.known(h).iter().map(|&f| self.flow.state(f, &names)));
+        terms.extend(self.known(h).texts(self.flow, &names));
         terms.push(format!("at{h} p r h{} {state}", self.vars(h, &names)));
         format!(
             "!{}{state}. {} ==> returns f R W {state} (expected r h)",
@@ -409,7 +422,7 @@ qed"#,
             "whole f p".into(),
             format!("p + {} < WORD", self.code.size),
         ];
-        out.extend(self.known(k).iter().map(|&f| self.flow.state(f, &plain)));
+        out.extend(self.known(k).texts(self.flow, &plain));
         out.push(format!("at{k} p r h{} s", self.vars(k, &plain)));
         for &h in &self.flow.blocks[k].loops {
             if h != k || inside {
@@ -419,17 +432,24 @@ qed"#,
         out
     }
 
-    fn check(&mut self, line: usize, why: String, facts: &[String], goal: &str) -> (usize, String) {
+    fn check(
+        &mut self,
+        line: usize,
+        why: String,
+        known: &Known,
+        goal: &str,
+        claim: Option<&Claim>,
+    ) -> (usize, String) {
         let n = self.count;
         self.count += 1;
         writeln!(self.origins, "{n}\t{line}\t{why}\t{goal}").unwrap();
         let mut premises = self.law.domain();
         premises.extend(self.law.requires.iter().map(|&t| self.law.predicate(t)));
-        premises.extend(facts.iter().cloned());
+        premises.extend(known.texts(self.flow, &plain));
         let mut seen = BTreeSet::new();
         premises.retain(|p| seen.insert(p.clone()));
         let vars = (0..self.flow.params)
-            .map(plain)
+            .map(|p| plain(Slot::Param(p)))
             .filter(|v| {
                 let whole = |text: &str| {
                     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -440,6 +460,15 @@ qed"#,
             .collect::<Vec<_>>();
         let given = vars.iter().map(|v| format!(" \"{v}\"")).collect::<String>();
         let vars = vars.iter().map(|v| format!(" {v}")).collect::<String>();
+        let mut script = format!("  {TRY}\n");
+        if self.flow.rich {
+            if let Some(claim) = claim {
+                let globals = self.flow.globals.clone();
+                if let Some(found) = Solver::new(self.flow).prove(known, &globals, claim) {
+                    script = found;
+                }
+            }
+        }
         writeln!(
             self.lemmas,
             r#"
@@ -447,8 +476,7 @@ theorem checked_{n}: !(r:num -> num) (h:num -> num){vars}. {} ==> {goal}
 proof
   intro
   have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
-  {TRY}
-qed"#,
+{script}qed"#,
             premises.join(" ==> ")
         )
         .unwrap();
@@ -464,19 +492,19 @@ qed"#,
         let all = self.again(h, 'w', "t", Some("n"));
         let names = self.renaming(h, 'w');
         let fresh = self.renaming(h, 'y');
-        let known = self.known(h).len();
+        let known = self.known(h).texts(self.flow, &plain).len();
         let recall = self.again(h, 'w', "t", Some("m"));
         let outer = self.flow.blocks[h].loops.len() - 1;
         let params = self.flow.blocks[h].params.clone();
         let quoted = |names: Names| {
             params
                 .iter()
-                .map(|&p| format!("\"{}\" ", names(p)))
+                .map(|&p| format!("\"{}\" ", names(Slot::Param(p))))
                 .collect::<String>()
         };
         let every = self.scope[&h]
             .iter()
-            .map(|&p| format!("\"{}\" ", names(p)))
+            .map(|&p| format!("\"{}\" ", names(Slot::Param(p))))
             .collect::<String>();
         let text = format!(
             r#"
@@ -515,18 +543,16 @@ qed"#,
         let header = self.flow.blocks[k].rank.is_some();
         let name = if header { "step" } else { "go" };
         let premises = self.premises(k, true).join(" ==> ");
-        let known = self.known(k);
-        let mut facts = known
-            .iter()
-            .map(|&f| self.flow.state(f, &plain))
-            .collect::<Vec<_>>();
+        let mut facts = self.known(k);
         let body = std::mem::take(&mut self.out);
         let mut start = Vec::new();
         for item in self.flow.blocks[k].items.clone() {
-            let text = self.flow.state(item.fact(), &plain);
+            let claim = item.claim();
+            let text = self.flow.announce(&claim, &plain);
             match item {
                 Item::Need(line, why, _) => {
-                    let (n, proof) = self.check(line, format!("{why:?}"), &facts, &text);
+                    let (n, proof) =
+                        self.check(line, format!("{why:?}"), &facts, &text, Some(&claim));
                     start.push(format!("have need{n} \"{text}\" {{ {proof} }}"));
                 }
                 Item::Typed(x, _) => {
@@ -549,7 +575,7 @@ qed"#,
                     let _ = value;
                 }
             }
-            facts.push(text);
+            facts.claims.push(claim);
         }
         let segment = &self.code.segments[&k];
         let at = place(segment.offset);
@@ -590,7 +616,7 @@ qed"#,
         m: &mut Simulation,
         mut i: usize,
         to: usize,
-        facts: &[String],
+        facts: &Known,
     ) -> Result<(), String> {
         let segment = &self.code.segments[&k];
         let offset = segment.offset;
@@ -762,7 +788,7 @@ qed"#,
         m: &mut Simulation,
         i: usize,
         op: Insn,
-        facts: &[String],
+        facts: &Known,
     ) -> Result<(), String> {
         let at = self.code.segments[&k].offset + 4 * i;
         let (a, b) = m.flags.clone().ok_or("missing compare")?;
@@ -837,8 +863,10 @@ qed"#,
         let flow = &*self.flow;
         let value = |p: usize| match map.get(&p) {
             Some(&x) => flow.show(x, &plain),
-            None => plain(p),
+            None => plain(Slot::Param(p)),
         };
+        let own = self.flow.blocks[to].cases.len();
+        let entry = self.flow.blocks[to].entries.iter().position(|&b| b == k);
         let mut text = String::new();
         let mut premises = String::new();
         if looping {
@@ -866,7 +894,18 @@ qed"#,
             .unwrap();
             premises.push_str(" { assumption } { assumption } { assumption }");
         }
-        premises.push_str(&format!(" {TRY}").repeat(known.len()));
+        premises.push_str(&format!(" {TRY}").repeat(known.claims.len()));
+        let cases = known.cases.len();
+        for at in 0..cases {
+            match entry.filter(|_| own > 0 && at + 1 == cases) {
+                None => premises.push_str(" { assumption }"),
+                Some(i) => {
+                    let turn = if i + 1 == own { "" } else { "left; " };
+                    let skip = "right; ".repeat(i);
+                    write!(premises, " {{ {skip}{turn}conjs >> {TRY} }}").unwrap();
+                }
+            }
+        }
         let rules = m.rules();
         let g = m.names();
         let count = self.code.segments[&to].entry.len();
@@ -887,7 +926,7 @@ qed"#,
         Ok(())
     }
 
-    fn finish(&mut self, k: usize, m: &Simulation, facts: &[String]) -> Result<(), String> {
+    fn finish(&mut self, k: usize, m: &Simulation, facts: &Known) -> Result<(), String> {
         let End::Return(line, x) = self.flow.blocks[k].end else {
             return Err("unexpected return".into());
         };
@@ -895,9 +934,20 @@ qed"#,
         let bindings = HashMap::from([("answer", value.clone()), ("after", "h".to_string())]);
         let clauses = self.law.clauses();
         let mut proofs = String::new();
-        for clause in &clauses[..clauses.len() - 1] {
+        let special = self.flow.ensures.clone();
+        let last = clauses.len() - 1;
+        for (i, clause) in clauses[..last].iter().enumerate() {
             let goal = rename(&bindings, clause);
-            let (_, proof) = self.check(line, "Postcondition".into(), facts, &goal);
+            let claim = match (i + special.len()).checked_sub(last) {
+                Some(j) => Some(special[j].clone()),
+                None => self
+                    .law
+                    .laws
+                    .get(i)
+                    .and_then(|o| self.flow.adopt(self.law, o)),
+            };
+            let claim = claim.map(|c| self.flow.finished(&c, x));
+            let (_, proof) = self.check(line, "Postcondition".into(), facts, &goal, claim.as_ref());
             write!(proofs, "{{ {proof} }} | ").unwrap();
         }
         let rules = m.rules();
@@ -908,7 +958,7 @@ qed"#,
     fn close(&mut self) {
         let first = self.flow.order[0];
         let n = self.code.size;
-        let known = self.known(first).len();
+        let known = self.known(first).texts(self.flow, &plain).len();
         let count = self.code.segments[&first].entry.len();
         writeln!(
             self.out,
