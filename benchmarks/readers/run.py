@@ -21,6 +21,10 @@ CORE = ROOT / "core"
 MEASURE = runpy.run_path(str(ROOT / "hol/measure.py"))["measure"]
 BENCH = runpy.run_path(str(ROOT / "hol/runbench.py"))
 ENTRY = CORE / "examples/journal/entry.pel"
+FOLDS = {
+    "parse_index": CORE / "examples/parse_index/numeral.pel",
+    "read_be32": CORE / "examples/read_be32/word.pel",
+}
 NAMES = (
     "lookup",
     "prefix",
@@ -32,6 +36,7 @@ NAMES = (
     "derived",
     "next_line",
     "field_end",
+    *FOLDS,
     "find_from",
     "line_end",
     "common",
@@ -81,6 +86,7 @@ def inputs():
     paths.extend(
         [CORE / "verify.py", ROOT / "hol/measure.py", ROOT / "hol/runbench.py"]
     )
+    paths.extend(FOLDS.values())
     paths.extend(CORE.glob("proof/*.thy"))
     paths.extend((ROOT / "prover/theories").glob("*.thy"))
     for name in NAMES:
@@ -107,6 +113,8 @@ def interfaces(name):
 def contract(name, receiving):
     if name in ("journal", "derived"):
         return dict(prefix=ENTRY.read_bytes())
+    if name in FOLDS:
+        return dict(fold=FOLDS[name].read_bytes())
     declaration = interfaces(name)
     if not declaration:
         return {}
@@ -249,12 +257,13 @@ def run(directory, quick, scalar):
             receipt = json.loads((folder / name / "receipt.json").read_bytes())
             hashes[name] = sha(folder / name / "body.bin")
             files = 9 + 3 * len(sources(name)) if name in CALLS else 10
-            if name in ("journal", "derived"):
+            if name in ("journal", "derived") or name in FOLDS:
                 files = 12
-                check(receipt["Relation"] == sha(ENTRY), "record relation changed")
+                relation = FOLDS.get(name, ENTRY)
+                check(receipt["Relation"] == sha(relation), "reader relation changed")
                 check(
                     receipt["Input"] == sha(sources(name, folder)[0]),
-                    "wrong scanner input",
+                    "wrong reader input",
                 )
             check(
                 receipt["OK"]
@@ -328,6 +337,8 @@ def run(directory, quick, scalar):
                     "derived",
                     "newline",
                     "field",
+                    "index",
+                    "bigend",
                     "keys",
                     "values",
                     "bulk",

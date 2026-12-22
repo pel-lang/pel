@@ -9,7 +9,7 @@ typedef size_t Reader(const uint8_t *, size_t, size_t, size_t);
 #define DECL(lang)                                                                                \
     extern Reader lang##_lookup, lang##_prefix, lang##_command, lang##_header, lang##_find_from,  \
         lang##_line_end, lang##_record_size, lang##_find_block, lang##_journal,                   \
-        lang##_next_line, lang##_field_end
+        lang##_next_line, lang##_field_end, lang##_parse_index, lang##_read_be32
 DECL(c);
 DECL(rust);
 DECL(pel);
@@ -23,13 +23,14 @@ typedef uint8_t Equal(const uint8_t *, size_t, const uint8_t *, size_t);
 extern Equal c_equal, rust_equal, pel_equal;
 enum {
     LOOKUP, PREFIX, COMMAND, HEADER, SHORT, LONG, LINES, RECORD, BLOCK, JOURNAL,
-    DERIVED, NEWLINE, FIELD, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT
+    DERIVED, NEWLINE, FIELD, INDEX, BIGEND, KEYS, VALUES, BULK, MATCH, GUARDED, COUNT
 };
 enum { BATCH = 256, SIZE = 4096 };
 #define ROW(lang, derived)                                                                        \
     {lang##_lookup,    lang##_prefix,    lang##_command, lang##_header,                           \
      lang##_find_from, lang##_find_from, lang##_line_end, lang##_record_size, lang##_find_block,  \
-     lang##_journal, derived, lang##_next_line, lang##_field_end}
+     lang##_journal, derived, lang##_next_line, lang##_field_end, lang##_parse_index,           \
+     lang##_read_be32}
 static Reader *const functions[][KEYS] = {
     ROW(c, c_journal), ROW(rust, rust_journal), ROW(pel, pel_derived)};
 static Pair *const compare[] = {c_common, rust_common, pel_common};
@@ -38,7 +39,8 @@ static Pair *const guarded[] = {c_copy_value, rust_copy_value, pel_copy_value};
 static Equal *const match[] = {c_equal, rust_equal, pel_equal};
 static const char *names[] = {"lookup", "prefix", "command", "header", "short",
                               "long", "lines", "record", "block", "journal", "derived", "newline",
-                              "field", "keys", "values", "bulk", "match", "guarded"};
+                              "field", "index", "bigend", "keys", "values", "bulk", "match",
+                              "guarded"};
 static uint8_t other[BATCH][SIZE];
 static uint8_t data[BATCH][SIZE];
 struct input {
@@ -53,7 +55,7 @@ static uint32_t pick(void) {
 
 static uint64_t inputs(unsigned which) {
     static const uint32_t seeds[] = {809, 810, 811, 812, 813, 814, 815, 821, 822,
-                                     823, 823, 824, 825, 816, 817, 818, 819, 820};
+                                     823, 823, 824, 825, 826, 827, 816, 817, 818, 819, 820};
     _Static_assert(sizeof seeds / sizeof *seeds == COUNT, "missing seed");
     seed = seeds[which];
     uint64_t total = 0;
@@ -210,6 +212,25 @@ static uint64_t inputs(unsigned which) {
             if (b < n)
                 p[b] = ' ';
             break;
+        case INDEX:
+            n = 1 + pick() % 8;
+            if (k % 8 == 0)
+                n = pick() % 23;
+            for (size_t j = 0; j < n; ++j)
+                p[j] = '0' + pick() % 10;
+            if (k % 16 == 1)
+                p[pick() % n] = 'x';
+            if (k % 32 == 2) {
+                n = 19;
+                memcpy(p, "9223372036854775807", n);
+                p[n - 1] += (k / 32) % 2;
+            }
+            break;
+        case BIGEND:
+            n = k % 4 == 0 ? pick() % 9 : 4;
+            if (n > 4 && k % 8 == 0)
+                memset(p, 0, n - 4);
+            break;
         case LINES:
             n = 1 + pick() % 512;
             a = pick() % 12;
@@ -232,6 +253,8 @@ static uint64_t inputs(unsigned which) {
                 total += (expected ? expected : n) - a;
         } else if (which == FIELD) {
             total += expected - a + (expected < b);
+        } else if (which == INDEX || which == BIGEND) {
+            total += n;
         } else if (which >= SHORT && which != RECORD) {
             size_t start = (which == LINES || which == BLOCK) ? a : b;
             if (start < n)
@@ -298,7 +321,7 @@ int main(int argc, char **argv) {
            factor = strtoul(argv[3], NULL, 10);
     if (who >= 3 || factor > 128)
         return 1;
-    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 9, 9, 85, 115, 37, 28, 4, 40, 45};
+    size_t loops[] = {1800, 800, 800, 900, 260, 9, 65, 900, 6, 9, 9, 85, 115, 240, 350, 37, 28, 4, 40, 45};
     _Static_assert(sizeof loops / sizeof *loops == COUNT, "missing iteration count");
     _Static_assert(sizeof names / sizeof *names == COUNT, "missing case name");
     for (size_t i = 0; i < COUNT; ++i) {

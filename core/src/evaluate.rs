@@ -62,6 +62,10 @@ impl Evaluation<'_, '_> {
                 .eval(a)?
                 .checked_sub(self.eval(b)?)
                 .ok_or("subtraction underflow")?,
+            Value::Times(a, b) => self
+                .eval(a)?
+                .checked_mul(self.eval(b)?)
+                .ok_or("multiplication overflow")?,
             Value::Plus(a, b) => self
                 .eval(a)?
                 .checked_add(self.eval(b)?)

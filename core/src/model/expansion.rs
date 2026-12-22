@@ -33,7 +33,7 @@ impl<E> Budget<'_, E> {
                 self.value(k, depth + 1)?;
                 self.memory(v, depth + 1)
             }
-            Value::Plus(a, b) | Value::Minus(a, b) => {
+            Value::Plus(a, b) | Value::Minus(a, b) | Value::Times(a, b) => {
                 self.value(a, depth + 1)?;
                 self.value(b, depth + 1)
             }

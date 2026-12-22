@@ -32,25 +32,29 @@ fn run() -> Result<(), String> {
         }
     }
     if let [_, action, relation, out, rest @ ..] = argv.as_slice() {
-        if action == "prefix" {
+        if action == "prefix" || action == "fold" {
             let dir = Path::new(out);
-            let rule = pel_core::prefix::Rule::parse(
-                &fs::read_to_string(relation).map_err(|e| e.to_string())?,
-            )?;
+            let text = fs::read_to_string(relation).map_err(|e| e.to_string())?;
+            let source = match rest {
+                [] => None,
+                [input] => Some(pel_core::reference(
+                    &fs::read_to_string(input).map_err(|e| e.to_string())?,
+                )?),
+                _ => return Err("expected at most one source for a relation proof".into()),
+            };
+            let (policy, proof) = if action == "prefix" {
+                let rule = pel_core::prefix::Rule::parse(&text)?;
+                (rule.policy(), source.as_ref().map(|m| rule.proof(m)))
+            } else {
+                let rule = pel_core::fold::Rule::parse(&text)?;
+                (rule.policy(), source.as_ref().map(|m| rule.proof(m)))
+            };
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            fs::write(dir.join("policy.thy"), rule.policy()).map_err(|e| e.to_string())?;
-            match rest {
-                [] => return Ok(()),
-                [input] => {
-                    let source = fs::read_to_string(input).map_err(|e| e.to_string())?;
-                    return fs::write(
-                        dir.join("client.thy"),
-                        rule.proof(&pel_core::reference(&source)?)?,
-                    )
-                    .map_err(|e| e.to_string());
-                }
-                _ => return Err("expected at most one source for a prefix proof".into()),
+            fs::write(dir.join("policy.thy"), policy).map_err(|e| e.to_string())?;
+            if let Some(proof) = proof {
+                fs::write(dir.join("client.thy"), proof?).map_err(|e| e.to_string())?;
             }
+            return Ok(());
         }
     }
     if let [_, action, image, source, out] = argv.as_slice() {

@@ -1,0 +1,10 @@
+fn read_be32(s: &[u8]) -> usize {
+    let mut value = 0;
+    for i in 0..s.len() {
+        if value > 16777215 {
+            return 4294967296;
+        }
+        value = value * 256 + s[i];
+    }
+    return value;
+}

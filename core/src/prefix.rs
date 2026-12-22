@@ -132,14 +132,7 @@ impl Relation {
             }
             let x = self.expr(a, &mut reads)?;
             let y = self.expr(b, &mut reads)?;
-            tests.push(match op {
-                Cmp::Eq => format!("({x} = {y})"),
-                Cmp::Ne => format!("~({x} = {y})"),
-                Cmp::Le => format!("({x} <= {y})"),
-                Cmp::Lt => format!("({x} < {y})"),
-                Cmp::Ge => format!("({y} <= {x})"),
-                Cmp::Gt => format!("({y} < {x})"),
-            });
+            tests.push(crate::contract::comparison(op, &x, &y));
         }
         let mut bounds = vec!["i < k".to_owned(), "k <= r 1".to_owned()];
         for (idx, size) in reads {
