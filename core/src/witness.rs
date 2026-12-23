@@ -1,5 +1,7 @@
+use crate::flow::sample::Gap;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Slot {
@@ -18,6 +20,14 @@ enum Probe {
 impl Point {
     fn lookup(&self, slot: Slot) -> Result<u64, Probe> {
         self.0.get(&slot).copied().ok_or(Probe::Missing(slot))
+    }
+    fn read(&self, gap: &Gap) -> Option<u64> {
+        let slot = match *gap {
+            Gap::Argument(r) => Slot::Register(r),
+            Gap::Byte(region, i) => Slot::Memory(region, i),
+            Gap::Invalid => return None,
+        };
+        self.0.get(&slot).copied()
     }
     fn value<E>(&self, m: &Graph<E>, x: Id) -> Result<u64, Probe> {
         match m.value(x) {
@@ -67,6 +77,15 @@ impl Point {
                     }
                 }
             }
+        }
+        if let (None, Some(demand)) = (missing, &m.library.demand) {
+            return demand
+                .holds(&|gap| self.read(gap))
+                .map_err(|gap| match gap {
+                    Gap::Argument(r) => Probe::Missing(Slot::Register(r)),
+                    Gap::Byte(region, i) => Probe::Missing(Slot::Memory(region, i)),
+                    Gap::Invalid => Probe::Invalid,
+                });
         }
         match missing {
             None => Ok(()),
@@ -143,6 +162,9 @@ impl<E> Graph<E> {
         inputs: &str,
     ) -> Result<String, String> {
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
+        for n in self.library.demand.iter().flat_map(|d| d.numbers()) {
+            choices.extend([n.saturating_sub(1), n, n.saturating_add(1)]);
+        }
         let mut seen = BTreeSet::new();
         let mut stack = self
             .requires
@@ -215,6 +237,29 @@ impl<E> Graph<E> {
         } else {
             ""
         };
+        let plain = self.library.functions.iter();
+        let rules = plain
+            .map(|(name, _)| format!(", {name}_def"))
+            .collect::<String>();
+        let close = match &self.library.demand {
+            None => String::new(),
+            Some(demand) => {
+                if demand.recursive() {
+                    return Err("a precondition of the selected function cannot use a recursive specification yet".into());
+                }
+                let mut tries = String::new();
+                for (name, last) in demand.ranges(&|gap| point.read(gap)) {
+                    tries.push_str(" | { intro; ");
+                    for n in 0..last {
+                        let case = format!("{name} = {n}");
+                        write!(tries, "cases \"{case}\" {{ have same \"{case}\" {{ assumption }}; rewrite [same]; simp }} {{ ").unwrap();
+                    }
+                    tries.push_str("arith");
+                    tries.push_str(&" }".repeat(last as usize + 1));
+                }
+                format!(" >> {{ conjs >> {{ assumption | arith | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
+            }
+        };
         Ok(format!(
             r#"theorem {label}: {premise}
 proof
@@ -222,7 +267,7 @@ proof
   exists "\j. {regs}"
   exists "\j. {memory}"
   have bytes_ok "!j. {memory} < 256" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}
-  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{reads}]
+  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{reads}{rules}]{close}
 qed
 
 "#

@@ -639,6 +639,17 @@ does not use keep their values across a call. Recursion is not
 supported yet. [packet](examples/packet.pel) builds a message with two
 helpers and proves its length, its checksum and its copy of the input.
 
+A `requires` clause has the same form as an `ensures` clause. It can use
+`forall`, `==>`, `&&`, `||`, `!` and specification functions. The
+compiler finds an input that meets the preconditions of the selected
+function and proves that it does. It cannot do so yet for a recursive
+specification function, so only a helper can require one.
+
+[tape](examples/tape.pel) parses a JSON text and writes the positions of
+its tokens as 32-bit numbers. The contract fixes each entry: a token
+starts at entry `k`, and exactly `k` tokens start before it. The four
+helpers read strings, literals, digits and numbers.
+
 A caller cannot import a contract with a specification function yet.
 
 General alias reasoning between dynamic offsets is outside this subset.

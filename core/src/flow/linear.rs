@@ -453,7 +453,13 @@ impl Flow {
         for pair in apart {
             let mut row = pair[0].clone();
             row.constant += 1;
-            let sign = if row.atoms[0].1 > 0 { 1 } else { -1 };
+            let Some(lead) = row.atoms.first() else {
+                if row.constant == 0 {
+                    return true;
+                }
+                continue;
+            };
+            let sign = lead.1.signum();
             row.atoms.iter_mut().for_each(|a| a.1 *= sign);
             groups
                 .entry(row.atoms)

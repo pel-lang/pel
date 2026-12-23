@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import platform
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -50,6 +51,48 @@ def related(text):
 
 def files(root):
     return {kind: (root / (kind + ".thy")).read_bytes() for kind in ("policy", "proof")}
+
+
+def json_valid(text):
+    def refuse(value):
+        raise ValueError(value)
+
+    try:
+        json.loads(text.decode("latin-1"), parse_constant=refuse)
+    except ValueError:
+        return False
+    return True
+
+
+def json_texts():
+    rng = random.Random(7)
+    letters = b'{}[]:,"\\ \n\t0123456789.eE+-truefalsn/ub\x00\x1f\xffAF'
+
+    def value(depth):
+        kind = rng.randrange(6 if depth else 4)
+        if kind == 0:
+            return rng.choice(("true", "false", "null", "0", "-1.50e+7", "9E0"))
+        if kind == 1:
+            return str(rng.randrange(-1000, 1000))
+        if kind < 4:
+            parts = ("a", "\\n", "\\u00eF", "\\\\", '\\"', " ", "/")
+            return '"' + "".join(rng.choices(parts, k=rng.randrange(5))) + '"'
+        items = [value(depth - 1) for _ in range(rng.randrange(4))]
+        if kind == 4:
+            return "[" + rng.choice((",", " ,\n")).join(items) + "]"
+        return "{" + ", ".join('"k" : ' + item for item in items) + "}"
+
+    texts = [b"", *(b"[" * n + b"]" * n for n in range(60))]
+    for _ in range(20000):
+        text = bytearray(value(4).encode())
+        for _ in range(rng.randrange(3)):
+            at = rng.randrange(len(text) + 1)
+            text[at : at + rng.randrange(2)] = bytes([rng.choice(letters)])
+        texts.append(bytes(text))
+    texts.extend(
+        bytes(rng.choices(letters, k=rng.randrange(1, 6))) for _ in range(20000)
+    )
+    return texts
 
 
 class Verification(unittest.TestCase):
@@ -861,48 +904,14 @@ class Verification(unittest.TestCase):
             {"validate": {}},
             sources={"validate": source},
         )
-        rng = random.Random(7)
-        letters = b'{}[]:,"\\ \n\t0123456789.eE+-truefalsn/ub\x00\x1f\xffAF'
-
-        def value(depth):
-            kind = rng.randrange(6 if depth else 4)
-            if kind == 0:
-                return rng.choice(("true", "false", "null", "0", "-1.50e+7", "9E0"))
-            if kind == 1:
-                return str(rng.randrange(-1000, 1000))
-            if kind < 4:
-                parts = ("a", "\\n", "\\u00eF", "\\\\", '\\"', " ", "/")
-                return '"' + "".join(rng.choices(parts, k=rng.randrange(5))) + '"'
-            items = [value(depth - 1) for _ in range(rng.randrange(4))]
-            if kind == 4:
-                return "[" + rng.choice((",", " ,\n")).join(items) + "]"
-            return "{" + ", ".join('"k" : ' + item for item in items) + "}"
-
-        def refuse(text):
-            raise ValueError(text)
-
-        def expected(text):
-            try:
-                json.loads(text.decode("latin-1"), parse_constant=refuse)
-            except ValueError:
-                return b"1"
-            return b"0"
-
-        texts = [b"", *(b"[" * n + b"]" * n for n in range(60))]
-        for _ in range(20000):
-            text = bytearray(value(4).encode())
-            for _ in range(rng.randrange(3)):
-                at = rng.randrange(len(text) + 1)
-                text[at : at + rng.randrange(2)] = bytes([rng.choice(letters)])
-            texts.append(bytes(text))
-        texts.extend(
-            bytes(rng.choices(letters, k=rng.randrange(1, 6))) for _ in range(20000)
-        )
+        texts = json_texts()
         data = b"".join(struct.pack("=I", len(t)) + t for t in texts)
         answers = subprocess.run(
             [exe], input=data, capture_output=True, check=True, timeout=10
         ).stdout
-        self.assertEqual(answers, b"".join(map(expected, texts)))
+        self.assertEqual(
+            answers, b"".join(b"0" if json_valid(t) else b"1" for t in texts)
+        )
         self.assertGreater(answers.count(b"0"), 5000)
 
     def test_json_mutants(self):
@@ -915,6 +924,107 @@ class Verification(unittest.TestCase):
             ),
             (b"if b < 32 {", b"if b < 31 {", "invariant"),
             (b"stack = stack / 2;", b"stack = stack / 4;", "invariant"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_general_preconditions(self):
+        low = b"""spec fn low(c: u8) -> bool { c < 128 && c >= 5 }
+        fn top(s: &[u8], n: usize) -> usize
+            requires forall j in 0..s.len(): low(s[j]) == true, n + 2 < s.len()
+            ensures result < 128, result == s[n]
+        {
+            return s[n];
+        }"""
+        self.session.check(low)
+        pick = b"""spec fn total(s: &[u8], n: usize) -> usize {
+            if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+        }
+        fn pick(s: &[u8], n: usize) -> usize
+            requires n < s.len() || n == 7 && s.len() == 3
+            ensures n < s.len() ==> total(s, n + 1) == total(s, n) + result
+        {
+            if n < s.len() { return s[n]; }
+            return 0;
+        }"""
+        self.session.check(pick)
+        calls = b"""spec fn total(s: &[u8], n: usize) -> usize {
+            if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+        }
+
+        fn add(s: &[u8], from: usize, to: usize, start: usize) -> usize
+            requires from <= to, to <= s.len(), start == total(s, from), s.len() < 100000, start <= from * 255
+            ensures result <= to * 255, result == total(s, to), forall j in from..to: s[j] <= 255, from < s.len() ==> s[from] <= 255
+        {
+            let mut n = start;
+            let mut i = from;
+            while i < to
+                invariant from <= i, i <= to, n == total(s, i), n <= i * 255
+            {
+                n = n + s[i];
+                i = i + 1;
+            }
+            return n;
+        }
+
+        fn both(out: &mut [u8], s: &[u8]) -> usize
+            requires s.len() < 100000, out.len() >= 8, s.len() > 10
+            ensures result == total(s, s.len()), out.read_u32_le(0) == 7
+        {
+            out.write_u32_le(0, 7);
+            let a = add(s, 0, 10, 0);
+            let b = add(s, 10, s.len(), a);
+            return b;
+        }"""
+        self.session.check(calls)
+        for source, old, new, cause in (
+            (low, b"n + 2 < s.len()", b"n < s.len() || n > 3", "access"),
+            (low, b"c < 128 &&", b"c < 129 &&", "postcondition"),
+            (low, b"n + 2 < s.len()", b"n < s.len() && n > s.len()", "witness"),
+            (pick, b"&& s.len() == 3", b"&& total(s, n) == 3", "recursive"),
+            (
+                calls,
+                b"let a = add(s, 0, 10, 0)",
+                b"let a = add(s, 0, 10, 1)",
+                "precond",
+            ),
+            (calls, b"add(s, 10, s.len(), a)", b"add(s, 11, s.len(), a)", "precond"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_json_tape(self):
+        source = example("tape")
+        exe = self.link(
+            CORE / "tests/tape.c", "tape", {"parse": {}}, sources={"parse": source}
+        )
+        texts = json_texts()
+        data = b"".join(struct.pack("=I", len(t)) + t for t in texts)
+        out = subprocess.run(
+            [exe], input=data, capture_output=True, check=True, timeout=20
+        ).stdout
+        token = re.compile(rb'"(?:[^"\\]|\\.)*"|[{}\[\]]|[^\s{}\[\],:"]+', re.DOTALL)
+        wanted = []
+        for text in texts:
+            if json_valid(text):
+                found = [m.start() for m in token.finditer(text)]
+                wanted.append(struct.pack(f"=Q{len(found)}I", len(found), *found))
+            else:
+                wanted.append(struct.pack("=Q", 2**64 - 1))
+        self.assertEqual(out, b"".join(wanted))
+
+    def test_json_tape_mutants(self):
+        source = example("tape")
+        for old, new, cause in (
+            (b"tape.write_u32_le(n * 4, at)", b"tape.write_u32_le(n * 4, i)", "inv"),
+            (
+                b"i = quoted(s, i, stack, KTEXT)",
+                b"i = quoted(s, i, stack, TEXT)",
+                "assertion",
+            ),
+            (b"requires s.len() < 4294967296, ", b"requires ", "narrowing"),
         ):
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):

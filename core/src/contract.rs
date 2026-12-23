@@ -395,6 +395,7 @@ impl<E> Graph<E> {
     pub(crate) fn admitted(&self) -> String {
         let mut pre = self.domain();
         pre.extend(self.requires.iter().map(|&t| self.predicate(t)));
+        pre.extend(self.library.needs.iter().cloned());
         for buffer in &self.signature.buffers {
             let base = buffer.region.0;
             let len = buffer.region.length();

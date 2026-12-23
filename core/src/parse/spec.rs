@@ -89,7 +89,8 @@ impl Parser<'_> {
         let mut out = Vec::new();
         if self.eat(key) {
             loop {
-                out.push((self.line(), self.claim()?));
+                let line = self.line();
+                out.extend(self.claim()?.into_iter().map(|c| (line, c)));
                 if !self.eat(",") {
                     break;
                 }
@@ -252,6 +253,11 @@ impl super::Condition {
 }
 
 impl super::Claim {
+    pub(crate) fn plain(&self) -> Option<&super::Condition> {
+        let flat = self.range.is_none() && self.guards.is_empty() && !self.specified();
+        flat.then_some(&self.goal)
+    }
+
     pub(crate) fn specified(&self) -> bool {
         self.goal.specified()
             || self.guards.iter().any(super::Condition::specified)
