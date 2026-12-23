@@ -34,3 +34,8 @@ proof
   rewrite [go_def, ago_def, aadd_def, aput_def, agetsp_def, own, same, more, pc]
   simp; assumption
 qed
+
+theorem word_top: !x. x < WORD ==> x <= 18446744073709551615
+proof
+  intro; unfold_at h1 [WORD_def]; arith
+qed

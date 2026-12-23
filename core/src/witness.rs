@@ -244,17 +244,18 @@ impl<E> Graph<E> {
         let close = match &self.library.demand {
             None => String::new(),
             Some(demand) => {
-                if demand.recursive() {
+                if demand.recursive(&|gap| point.read(gap)) {
                     return Err("a precondition of the selected function cannot use a recursive specification yet".into());
                 }
+                let open = " [read_number, load_def]";
                 let mut tries = String::new();
                 for (name, last) in demand.ranges(&|gap| point.read(gap)) {
-                    tries.push_str(" | { intro; ");
+                    tries.push_str(" | { intro1; ");
                     for n in 0..last {
                         let case = format!("{name} = {n}");
-                        write!(tries, "cases \"{case}\" {{ have same \"{case}\" {{ assumption }}; rewrite [same]; simp }} {{ ").unwrap();
+                        write!(tries, "cases \"{case}\" {{ have same \"{case}\" {{ assumption }}; rewrite [same]; simp{open} }} {{ ").unwrap();
                     }
-                    tries.push_str("arith");
+                    tries.push_str("intro; arith");
                     tries.push_str(&" }".repeat(last as usize + 1));
                 }
                 format!(" >> {{ conjs >> {{ assumption | arith | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")

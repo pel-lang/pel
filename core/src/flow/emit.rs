@@ -11,6 +11,7 @@ pub(super) struct Segment {
     pub entry: BTreeMap<Term, Reg>,
     pub offset: usize,
     pub jumped: Option<usize>,
+    pub wraps: BTreeSet<usize>,
 }
 
 pub(super) struct Code {
@@ -40,6 +41,7 @@ struct Machine {
     keep: BTreeSet<Term>,
     avoid: BTreeMap<Term, BTreeSet<Reg>>,
     code: Vec<Insn>,
+    wraps: BTreeSet<usize>,
 }
 
 impl Machine {
@@ -90,6 +92,10 @@ impl Flow {
         self.number(x).filter(|&n| n < 4096).map(|n| n as u16)
     }
 
+    fn doublings(&self, x: Term) -> Option<u8> {
+        self.number(x).and_then(super::exponent).filter(|&n| n > 0)
+    }
+
     fn immediate(&self, Fact(a, op, b): Fact) -> Option<(Term, Cmp, u16)> {
         let (a, op, n) = match (self.number(a), self.number(b)) {
             (None, Some(n)) => (a, op, n),
@@ -133,13 +139,16 @@ impl Flow {
             Node::Bits(_, a, b) => vec![a, b],
             Node::Wrap(x) => match self.node(x) {
                 Node::Mul(a, b) => match self.node(b) {
-                    Node::Num(_) => vec![a],
+                    Node::Num(n) if super::exponent(n).is_some() => vec![a],
                     Node::Pow2(b) => vec![a, b],
                     _ => vec![a, b],
                 },
+                Node::Add(a, b) if self.small(b).is_some() => vec![a],
+                Node::Add(a, b) => vec![a, b],
                 _ => vec![x],
             },
             Node::Add(a, b) | Node::Sub(a, b) if self.small(b).is_some() => vec![a],
+            Node::Mul(a, b) if self.doublings(b).is_some() => vec![a],
             Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => vec![a, b],
         }
     }
@@ -343,6 +352,23 @@ impl Flow {
                 _ => wait.map(|w| w.3),
             };
         }
+        for k in placed.clone() {
+            let End::Jump(to, args) = &self.blocks[k].end else {
+                continue;
+            };
+            let plain = args.iter().all(|&x| self.number(x).is_none());
+            let spot = |k: usize| placed.iter().position(|&x| x == k);
+            let (Some(from), Some(at)) = (spot(k), spot(*to)) else {
+                continue;
+            };
+            if plain && from > at && !self.blocks[k].loops.contains(to) && at > 0 {
+                let hollow = |item: &Item| !matches!(item, Item::Write(_));
+                if self.blocks[k].items.iter().all(hollow) {
+                    placed.remove(from);
+                    placed.insert(at, k);
+                }
+            }
+        }
         placed
     }
 
@@ -385,6 +411,7 @@ impl Flow {
                 keep: self.leaving(k, &plans),
                 avoid: avoid.clone(),
                 code: Vec::new(),
+                wraps: BTreeSet::new(),
             };
             for x in plans[&k]
                 .computed
@@ -428,8 +455,21 @@ impl Flow {
                     entry,
                     offset: 0,
                     jumped,
+                    wraps: m.wraps,
                 },
             );
+        }
+        for (i, k) in placed.iter().enumerate().rev() {
+            let Some(&Insn::Jump(to)) = segments[k].code.last() else {
+                continue;
+            };
+            let near = placed[i + 1..].iter().position(|&x| x == to as usize);
+            let empty = |k: &usize| segments[k].code.is_empty();
+            if near.is_some_and(|n| placed[i + 1..=i + n].iter().all(empty))
+                && matches!(self.blocks[*k].end, End::Jump(..))
+            {
+                segments.get_mut(k).unwrap().code.pop();
+            }
         }
         let mut size = 0;
         for k in &placed {
@@ -516,7 +556,10 @@ impl Flow {
                 Some(n) => Insn::Subi(d, regs[0], n),
                 None => Insn::Sub(d, regs[0], regs[1]),
             }),
-            Node::Mul(..) => m.code.push(Insn::Mul(d, regs[0], regs[1])),
+            Node::Mul(_, b) => m.code.push(match self.doublings(b) {
+                Some(n) => Insn::Field(d, regs[0], 64 - n, 63 - n),
+                None => Insn::Mul(d, regs[0], regs[1]),
+            }),
             Node::Div(_, b) => m.code.push(match self.node(b) {
                 Node::Num(n) if super::exponent(n).is_some() => {
                     Insn::Field(d, regs[0], super::exponent(n).unwrap(), 63)
@@ -535,16 +578,23 @@ impl Flow {
                 Logic::Xor => Insn::Xor(d, regs[0], regs[1]),
             }),
             Node::Wrap(x) => {
-                let Node::Mul(_, b) = self.node(x) else {
-                    return Err("unsupported wrapping operation".into());
+                let op = match self.node(x) {
+                    Node::Mul(_, b) => match self.node(b) {
+                        Node::Num(n) if super::exponent(n).is_some() => {
+                            let n = n.trailing_zeros() as u8;
+                            Insn::Field(d, regs[0], 64 - n, 63 - n)
+                        }
+                        Node::Pow2(_) => Insn::Lslv(d, regs[0], regs[1]),
+                        _ => Insn::Mul(d, regs[0], regs[1]),
+                    },
+                    Node::Add(_, b) => match self.small(b) {
+                        Some(n) => Insn::Addi(d, regs[0], n),
+                        None => Insn::Add(d, regs[0], regs[1]),
+                    },
+                    _ => return Err("unsupported wrapping operation".into()),
                 };
-                m.code.push(match self.node(b) {
-                    Node::Num(n) => {
-                        let n = super::exponent(n).ok_or("unsupported wrapping operation")?;
-                        Insn::Field(d, regs[0], 64 - n, 63 - n)
-                    }
-                    _ => Insn::Lslv(d, regs[0], regs[1]),
-                });
+                m.wraps.insert(m.code.len());
+                m.code.push(op);
             }
             Node::Pow2(_) => return Err("a power has no direct machine code".into()),
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),

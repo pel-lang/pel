@@ -1022,6 +1022,89 @@ fn prefix_put(h: u64, st: Lp) {
     });
 }
 
+struct Edge {
+    limit: i128,
+    row: usize,
+    from: Vec<usize>,
+}
+
+const ROUNDS: usize = 12;
+
+fn core(facts: &[Thm]) -> Res<Option<Vec<Thm>>> {
+    let mut lin = Linear::default();
+    let mut rows = Vec::with_capacity(facts.len());
+    for th in facts {
+        let (a, b) = dest_binary("<=", th.concl()).ok_or("bad fact")?;
+        let mut row = FxMap::default();
+        let k = lin.row(&a, &b, &mut row)?;
+        let mut row: Vec<_> = row.into_iter().filter(|p| p.1 != 0).collect();
+        row.sort_unstable();
+        rows.push((row, k));
+    }
+    let mut trail = Vec::<Edge>::new();
+    let mut ends = vec![[None::<usize>; 2]; lin.atoms.len()];
+    let most = |trail: &[Edge], ends: &[[Option<usize>; 2]], (i, c): (usize, i128)| {
+        let edge = ends[i][usize::from(c > 0)];
+        let limit = match edge {
+            Some(e) => trail[e].limit,
+            None if c > 0 => return None,
+            None => 0,
+        };
+        Some((c.checked_mul(limit)?, edge))
+    };
+    let trace = |trail: &[Edge], row: usize, from: Vec<usize>| {
+        let (mut used, mut seen, mut stack) = (vec![row], vec![false; trail.len()], from);
+        while let Some(e) = stack.pop() {
+            if !std::mem::replace(&mut seen[e], true) {
+                used.push(trail[e].row);
+                stack.extend(&trail[e].from);
+            }
+        }
+        used.sort_unstable();
+        used.dedup();
+        used.into_iter().map(|n| facts[n].clone()).collect::<Vec<_>>()
+    };
+    for _ in 0..ROUNDS {
+        let mark = trail.len();
+        for (n, (row, k)) in rows.iter().enumerate() {
+            let parts: Vec<_> = row.iter().map(|&p| most(&trail, &ends, p)).collect();
+            let gather = |skip: Option<usize>| {
+                let mut sum = *k;
+                let mut from = Vec::new();
+                for (_, part) in parts.iter().enumerate().filter(|p| Some(p.0) != skip) {
+                    let (value, edge) = (*part)?;
+                    sum = sum.checked_add(value)?;
+                    from.extend(edge);
+                }
+                Some((sum, from))
+            };
+            if let Some((sum, from)) = gather(None) {
+                if sum < 0 {
+                    return Ok(Some(trace(&trail, n, from)));
+                }
+            }
+            for (at, &(atom, c)) in row.iter().enumerate() {
+                let Some((rest, from)) = gather(Some(at)) else { continue };
+                let high = c < 0;
+                let limit = if high { rest.div_euclid(-c) } else { -rest.div_euclid(c) };
+                let better = match ends[atom][usize::from(high)] {
+                    Some(e) if high => limit < trail[e].limit,
+                    Some(e) => limit > trail[e].limit,
+                    None => high || limit > 0,
+                };
+                if better {
+                    ends[atom][usize::from(high)] = Some(trail.len());
+                    trail.push(Edge { limit, row: n, from });
+                }
+            }
+        }
+        if trail.len() == mark {
+            break;
+        }
+    }
+    Ok(None)
+}
+
 fn rational_do(facts: &[Thm], hs: &[u64], need_point: bool) -> Rational {
     let n = facts.len();
     let found = (1..n).rev().find_map(|m| prefix_get(hs[m], &facts[..m]).map(|s| (m, s)));
@@ -1063,7 +1146,14 @@ fn rational_do(facts: &[Thm], hs: &[u64], need_point: bool) -> Rational {
             Ok(Err(model))
         }
         Grown::Shut(parts) => st.conclude(parts).map(Ok),
-        Grown::Unknown => Err("arith cannot prove this".into()),
+        Grown::Unknown => {
+            if let Some(few) = core(facts)?.filter(|few| few.len() < n) {
+                if let Ok(Ok(th)) = rational_do(&few, &prefix_hashes(&few), false) {
+                    return Ok(Ok(th));
+                }
+            }
+            Err("arith cannot prove this".into())
+        }
     };
     crate::stats::count(match &r {
         Ok(Ok(_)) => "arith rational shut",

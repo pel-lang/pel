@@ -2,7 +2,7 @@ use super::spec::{Actual, Tree, FORMAL};
 use super::{Claim, Fact, Flow, Logic, Node, Term};
 use crate::model::Region;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(crate) enum Gap {
     Argument(usize),
@@ -40,6 +40,7 @@ struct Sample<'a> {
     flow: &'a Flow,
     look: Look<'a>,
     fuel: Cell<usize>,
+    deep: Cell<bool>,
 }
 
 impl Demand {
@@ -60,33 +61,10 @@ impl Demand {
         out
     }
 
-    pub fn recursive(&self) -> bool {
-        let mut flow = self.flow.clone();
-        let mut seen = BTreeSet::new();
-        let mut stack = Vec::new();
-        for claim in &self.claims {
-            let bound = claim.bound.into_iter().flat_map(|b| [b.1, b.2]);
-            stack.extend(bound);
-            let facts = claim.guards.iter().chain([&claim.goal]);
-            stack.extend(facts.flat_map(|f| [f.0, f.2]));
-        }
-        while let Some(x) = stack.pop() {
-            if !seen.insert(x) {
-                continue;
-            }
-            flow.children(x, &mut |_, y| {
-                stack.push(y);
-                y
-            });
-            if let Node::Spec(k, _) = flow.node(x) {
-                let def = &flow.specs[k];
-                if def.descent.is_some() {
-                    return true;
-                }
-                stack.extend(def.step.terms());
-            }
-        }
-        false
+    pub fn recursive(&self, look: Look<'_>) -> bool {
+        let sample = self.sample(look);
+        let _ = self.claims.iter().try_for_each(|c| sample.claim(c));
+        sample.deep.get()
     }
 
     pub fn ranges(&self, look: Look<'_>) -> Vec<(String, u64)> {
@@ -105,6 +83,7 @@ impl Demand {
             flow: &self.flow,
             look,
             fuel: Cell::new(1 << 16),
+            deep: Cell::new(false),
         }
     }
 
@@ -220,6 +199,7 @@ impl Sample<'_> {
         let def = &self.flow.specs[k];
         let mut at = &def.step;
         if let (Some(w), Some(base)) = (def.descent, &def.base) {
+            self.deep.set(true);
             let Word::Value(n) = next.words[w] else {
                 return Err(Gap::Invalid);
             };
