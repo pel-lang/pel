@@ -66,5 +66,72 @@ proof
   cases "i < 64 + 16 * d" { left; assumption } { right; cases "64 + 16 * d + 16 <= i" { assumption } { have inside "64 <= i /\ (i < 192 \/ 320 <= i /\ i < 576)" { split { arith } { right; split >> arith } }; absurd } }
 qed
 
+define hput (r:num -> num) d v = setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256);
+
+theorem vgo_hput: !d n R r z c p h nf vf. vgo (Vinsh d n) R r z c p h nf vf = Mach (hput r d (r n)) z c (WADD p 4) h nf vf
+proof intro; simp [vgo_def, hput_def] qed
+
+theorem hput_put: !(r:num -> num) d v x. x < 64 ==> hput r d v x = r x
+proof intro; unfold [hput_def]; apply setv_other; left; arith qed
+
+theorem hget_below: !(r:num -> num) d f n. n < d ==> hget (setv r d f) n = hget r n
+proof intro; apply hget_other; arith qed
+
+theorem hget_above: !(r:num -> num) d f n. d < n ==> hget (setv r d f) n = hget r n
+proof intro; apply hget_other; arith qed
+
+theorem hget_hbelow: !(r:num -> num) d v n. n < d ==> hget (hput r d v) n = hget r n
+proof intro; unfold [hput_def]; apply hget_other; arith qed
+
+theorem hget_habove: !(r:num -> num) d v n. d < n ==> hget (hput r d v) n = hget r n
+proof intro; unfold [hput_def]; apply hget_other; arith qed
+
+theorem hcalm_low: !(r:num -> num) d v i. d < 8 ==> ~scratch i ==> hput r d v i = r i
+proof intro; unfold [hput_def]; apply calm_low >> assumption qed
+
+theorem hcalm_high: !(r:num -> num) d v i. 15 < d ==> d < 32 ==> ~scratch i ==> hput r d v i = r i
+proof intro; unfold [hput_def]; apply calm_high >> assumption qed
+
+theorem dget_hput: !(r:num -> num) d v n. dget (hput r d v) n = dget r n
+proof
+  intro; unfold [hput_def]; cases "n = d"
+  { rewrite [h1]; unfold [dget_def]
+    have l0 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 0 = lanes r d 0" { have a "0 < 16" { arith }; have b "0 < 8" { arith }; simp [setv_lane, a, b] }
+    have l1 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 1 = lanes r d 1" { have a "1 < 16" { arith }; have b "1 < 8" { arith }; simp [setv_lane, a, b] }
+    have l2 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 2 = lanes r d 2" { have a "2 < 16" { arith }; have b "2 < 8" { arith }; simp [setv_lane, a, b] }
+    have l3 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 3 = lanes r d 3" { have a "3 < 16" { arith }; have b "3 < 8" { arith }; simp [setv_lane, a, b] }
+    have l4 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 4 = lanes r d 4" { have a "4 < 16" { arith }; have b "4 < 8" { arith }; simp [setv_lane, a, b] }
+    have l5 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 5 = lanes r d 5" { have a "5 < 16" { arith }; have b "5 < 8" { arith }; simp [setv_lane, a, b] }
+    have l6 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 6 = lanes r d 6" { have a "6 < 16" { arith }; have b "6 < 8" { arith }; simp [setv_lane, a, b] }
+    have l7 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 7 = lanes r d 7" { have a "7 < 16" { arith }; have b "7 < 8" { arith }; simp [setv_lane, a, b] }
+    rewrite [l0, l1, l2, l3, l4, l5, l6, l7] }
+  { apply dget_other; assumption }
+qed
+
+theorem hget_hput: !(r:num -> num) d v. v < WORD ==> hget (hput r d v) d = v
+proof
+  intro; have same "dget (setv r d (dput v)) d = v" { apply dget_dput; assumption }
+  unfold_at same [dget_def]; unfold [hput_def, hget_def]
+  have m0 "lanes (setv r d (dput v)) d 0 = dput v 0" { apply setv_lane; arith }
+  have l0 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 8 = dput v 0" { have a "8 < 16" { arith }; have b "~(8 < 8)" { arith }; have c "0 < 8" { arith }; have e "DIFF 8 8 = 0" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have m1 "lanes (setv r d (dput v)) d 1 = dput v 1" { apply setv_lane; arith }
+  have l1 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 9 = dput v 1" { have a "9 < 16" { arith }; have b "~(9 < 8)" { arith }; have c "1 < 8" { arith }; have e "DIFF 9 8 = 1" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have m2 "lanes (setv r d (dput v)) d 2 = dput v 2" { apply setv_lane; arith }
+  have l2 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 10 = dput v 2" { have a "10 < 16" { arith }; have b "~(10 < 8)" { arith }; have c "2 < 8" { arith }; have e "DIFF 10 8 = 2" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have m3 "lanes (setv r d (dput v)) d 3 = dput v 3" { apply setv_lane; arith }
+  have l3 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 11 = dput v 3" { have a "11 < 16" { arith }; have b "~(11 < 8)" { arith }; have c "3 < 8" { arith }; have e "DIFF 11 8 = 3" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have m4 "lanes (setv r d (dput v)) d 4 = dput v 4" { apply setv_lane; arith }
+  have l4 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 12 = dput v 4" { have a "12 < 16" { arith }; have b "~(12 < 8)" { arith }; have c "4 < 8" { arith }; have e "DIFF 12 8 = 4" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have m5 "lanes (setv r d (dput v)) d 5 = dput v 5" { apply setv_lane; arith }
+  have l5 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 13 = dput v 5" { have a "13 < 16" { arith }; have b "~(13 < 8)" { arith }; have c "5 < 8" { arith }; have e "DIFF 13 8 = 5" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have m6 "lanes (setv r d (dput v)) d 6 = dput v 6" { apply setv_lane; arith }
+  have l6 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 14 = dput v 6" { have a "14 < 16" { arith }; have b "~(14 < 8)" { arith }; have c "6 < 8" { arith }; have e "DIFF 14 8 = 6" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have m7 "lanes (setv r d (dput v)) d 7 = dput v 7" { apply setv_lane; arith }
+  have l7 "lanes (setv r d (\i. if i < 8 then lanes r d i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) d 15 = dput v 7" { have a "15 < 16" { arith }; have b "~(15 < 8)" { arith }; have c "7 < 8" { arith }; have e "DIFF 15 8 = 7" { diffs; arith }; simp [setv_lane, dput_def, a, b, c, e] }
+  have sum "MOD (dput v 0) 256 + 256 * (MOD (dput v 1) 256 + 256 * (MOD (dput v 2) 256 + 256 * (MOD (dput v 3) 256 + 256 * (MOD (dput v 4) 256 + 256 * (MOD (dput v 5) 256 + 256 * (MOD (dput v 6) 256 + 256 * (MOD (dput v 7) 256 ))))))) = v"
+  { have a "MOD (dput v 0) 256 + 256 * (MOD (dput v 1) 256 + 256 * (MOD (dput v 2) 256 + 256 * (MOD (dput v 3) 256 + 256 * (MOD (dput v 4) 256 + 256 * (MOD (dput v 5) 256 + 256 * (MOD (dput v 6) 256 + 256 * (MOD (dput v 7) 256 ))))))) = MOD (lanes (setv r d (dput v)) d 0) 256 + 256 * (MOD (lanes (setv r d (dput v)) d 1) 256 + 256 * (MOD (lanes (setv r d (dput v)) d 2) 256 + 256 * (MOD (lanes (setv r d (dput v)) d 3) 256 + 256 * (MOD (lanes (setv r d (dput v)) d 4) 256 + 256 * (MOD (lanes (setv r d (dput v)) d 5) 256 + 256 * (MOD (lanes (setv r d (dput v)) d 6) 256 + 256 * (MOD (lanes (setv r d (dput v)) d 7) 256 )))))))" { rewrite [m0, m1, m2, m3, m4, m5, m6, m7] }; rewrite [a]; assumption }
+  rewrite [l0, l1, l2, l3, l4, l5, l6, l7]; assumption
+qed
+
 theorem bit_if: !c x y. x <= 1 ==> y <= 1 ==> (if c then x else y) <= 1
 proof intro; cases "c" >> { simp >> arith } qed

@@ -595,6 +595,7 @@ struct Part {
 
 pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
     let function = crate::parse::parse(src)?;
+    function.signature.exported()?;
     if function.others.len() > 1 {
         return Err("a public function returns at most two values".into());
     }

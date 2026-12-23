@@ -1,0 +1,779 @@
+const NONE: usize = 4294967295;
+
+spec fn field(a: &[u32], i: usize, f: usize) -> usize { a[i * 8 + f] }
+
+spec fn node(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize) -> bool {
+    field(a, i, 0) == k && field(a, i, 1) == x && field(a, i, 2) == y && field(a, i, 3) == z
+}
+
+spec fn mix(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize {
+    (x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
+        ^ (k + z * 8).wrapping_mul(10723151780598845931)) >> 32 & mask
+}
+
+spec fn home(a: &[u32], i: usize, mask: usize) -> usize {
+    mix(field(a, i, 0), field(a, i, 1), field(a, i, 2), field(a, i, 3), mask)
+}
+
+spec fn spot(cap: usize, from: usize, d: usize) -> usize {
+    if from + d < cap { from + d } else { from + d - cap }
+}
+
+spec fn gap(cap: usize, from: usize, j: usize) -> usize {
+    if from <= j { j - from } else { j + cap - from }
+}
+
+spec fn full(h: &[u32], from: usize, n: usize) -> bool {
+    if n == 0 { true } else { full(h, from, n - 1) && h[spot(h.len(), from, n - 1)] != 0 }
+}
+
+spec fn placed(h: &[u32], a: &[u32], i: usize) -> bool {
+    field(a, i, 4) < h.len() && h[field(a, i, 4)] == i + 1
+        && full(h, home(a, i, h.len() - 1), gap(h.len(), home(a, i, h.len() - 1), field(a, i, 4))) == true
+}
+
+spec fn twin(a: &[u32], i: usize, j: usize) -> bool {
+    node(a, i, field(a, j, 0), field(a, j, 1), field(a, j, 2), field(a, j, 3)) == true
+}
+
+spec fn new(a: &[u32], i: usize, n: usize) -> bool {
+    if n == 0 { true } else { new(a, i, n - 1) && twin(a, n - 1, i) == false }
+}
+
+lemma held(h: &[u32], from: usize, d: usize, n: usize)
+    ensures d < n && full(h, from, n) == true ==> h[spot(h.len(), from, d)] != 0
+{
+    induction n;
+}
+
+lemma back(cap: usize, from: usize, j: usize)
+    requires from < cap, j < cap
+    ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
+{}
+
+lemma keep(h: &[u32], g: &[u32], from: usize, n: usize)
+    requires from < h.len(), n <= h.len(), g.len() == h.len(), forall j in 0..h.len(): h[j] != 0 ==> g[j] != 0
+    ensures full(h, from, n) == true ==> full(g, from, n) == true
+{
+    induction n;
+}
+
+lemma even(a: &[u32], b: &[u32], n: usize, i: usize, f: usize)
+    requires i < n, n * 8 <= a.len(), f < 8, forall x in 0..n * 8: b[x] == a[x]
+    ensures field(b, i, f) == field(a, i, f)
+{}
+
+lemma houses(a: &[u32], b: &[u32], n: usize, i: usize, mask: usize)
+    requires i < n, n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x]
+    ensures home(b, i, mask) == home(a, i, mask)
+{
+    even(a, b, n, i, 0);
+    even(a, b, n, i, 1);
+    even(a, b, n, i, 2);
+    even(a, b, n, i, 3);
+}
+
+lemma stays(h: &[u32], g: &[u32], a: &[u32], b: &[u32], e: usize, n: usize, i: usize)
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), i < n, n * 8 <= a.len(),
+        e < h.len(), h[e] == 0, forall j in 0..h.len(): j != e ==> g[j] == h[j], g[e] != 0,
+        forall x in 0..n * 8: b[x] == a[x],
+        placed(h, a, i) == true
+    ensures placed(g, b, i) == true
+{
+    keep(h, g, home(a, i, h.len() - 1), gap(h.len(), home(a, i, h.len() - 1), field(a, i, 4)));
+    even(a, b, n, i, 4);
+    houses(a, b, n, i, h.len() - 1);
+}
+
+lemma solo(a: &[u32], b: &[u32], i: usize, m: usize, n: usize)
+    requires b.len() == a.len(), i < n, m <= n, n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x]
+    ensures new(b, i, m) == new(a, i, m)
+{
+    induction m;
+}
+
+lemma alone(a: &[u32], i: usize, m: usize)
+    requires forall j in 0..m: twin(a, j, i) == false
+    ensures new(a, i, m) == true
+{
+    induction m;
+}
+
+spec fn other(h: &[u32], a: &[u32], s: usize, k: usize, x: usize, y: usize, z: usize) -> bool {
+    h[s] != 0 && node(a, h[s] - 1, k, x, y, z) == false
+}
+
+lemma absent(h: &[u32], a: &[u32], d: usize, i: usize, k: usize, x: usize, y: usize, z: usize)
+    requires h.len() > 0, d < h.len(), h[spot(h.len(), mix(k, x, y, z, h.len() - 1), d)] == 0,
+        mix(k, x, y, z, h.len() - 1) < h.len(), placed(h, a, i) == true,
+        forall e in 0..d: other(h, a, spot(h.len(), mix(k, x, y, z, h.len() - 1), e), k, x, y, z) == true
+    ensures node(a, i, k, x, y, z) == false
+{
+    back(h.len(), mix(k, x, y, z, h.len() - 1), field(a, i, 4));
+    held(h, mix(k, x, y, z, h.len() - 1), d, gap(h.len(), mix(k, x, y, z, h.len() - 1), field(a, i, 4)));
+}
+
+lemma measure(cap: usize, from: usize, d: usize)
+    requires from < cap, d < cap
+    ensures gap(cap, from, spot(cap, from, d)) == d, spot(cap, from, d) < cap
+{}
+
+lemma small(k: usize, x: usize, y: usize, z: usize, mask: usize)
+    ensures mix(k, x, y, z, mask) <= mask
+{}
+
+fn digest(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize
+    requires k < 8, x <= NONE, y <= NONE, z <= NONE
+    ensures result == mix(k, x, y, z, mask), result <= mask
+{
+    return (x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
+        ^ (k + z * 8).wrapping_mul(10723151780598845931)) >> 32 & mask;
+}
+
+fn equal(a: &[u32], e: usize, k: usize, x: usize, y: usize, z: usize) -> bool
+    requires e * 8 + 8 <= a.len(), e < NONE
+    ensures result == node(a, e, k, x, y, z)
+{
+    if a[e * 8] == k && a[e * 8 + 1] == x && a[e * 8 + 2] == y && a[e * 8 + 3] == z { return true; }
+    return false;
+}
+
+fn write(a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, at: usize) -> usize
+    requires (n + 1) * 8 <= a.len(), n < NONE, k < 8, x <= NONE, y <= NONE, z <= NONE, at <= NONE
+    ensures result == n, node(a, n, k, x, y, z) == true, field(a, n, 4) == at,
+        forall i in 0..n * 8: a[i] == old(a[i])
+{
+    a[n * 8] = k;
+    a[n * 8 + 1] = x;
+    a[n * 8 + 2] = y;
+    a[n * 8 + 3] = z;
+    a[n * 8 + 4] = at;
+    return n;
+}
+
+lemma seated(g: &[u32], h: &[u32], a: &[u32], n: usize, d: usize, k: usize, x: usize, y: usize, z: usize)
+    requires g.len() > 0, h.len() == g.len(), d < g.len(), node(a, n, k, x, y, z) == true,
+        mix(k, x, y, z, g.len() - 1) < g.len(),
+        field(a, n, 4) == spot(g.len(), mix(k, x, y, z, g.len() - 1), d),
+        g[spot(g.len(), mix(k, x, y, z, g.len() - 1), d)] == 0,
+        h[spot(g.len(), mix(k, x, y, z, g.len() - 1), d)] == n + 1,
+        forall j in 0..g.len(): j != spot(g.len(), mix(k, x, y, z, g.len() - 1), d) ==> h[j] == g[j],
+        full(g, mix(k, x, y, z, g.len() - 1), d) == true
+    ensures placed(h, a, n) == true
+{
+    measure(g.len(), mix(k, x, y, z, g.len() - 1), d);
+    keep(g, h, mix(k, x, y, z, g.len() - 1), d);
+}
+
+lemma differs(a: &[u32], b: &[u32], n: usize, j: usize, k: usize, x: usize, y: usize, z: usize)
+    requires b.len() == a.len(), j < n, n * 8 <= a.len(), forall i in 0..n * 8: b[i] == a[i],
+        node(a, j, k, x, y, z) == false, node(b, n, k, x, y, z) == true
+    ensures twin(b, j, n) == false
+{
+    even(a, b, n, j, 0);
+    even(a, b, n, j, 1);
+    even(a, b, n, j, 2);
+    even(a, b, n, j, 3);
+}
+
+fn intern(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 8, x <= NONE, y <= NONE, z <= NONE,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.1 != n ==> result.1 == n + 1, result.1 != n ==> result.0 == n,
+        result.0 != NONE ==> result.0 < result.1,
+        result.0 != NONE ==> node(a, result.0, k, x, y, z) == true,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true,
+        forall i in 0..result.1: new(a, i, i) == true
+{
+    let mask = h.len() - 1;
+    let from = digest(k, x, y, z, mask);
+    let mut at = from;
+    let mut d = 0;
+    while d <= mask && h[at] != 0
+        invariant d <= mask + 1, at <= mask, at == spot(mask + 1, from, d) || d == mask + 1,
+            full(h, from, d) == true,
+            forall e in 0..d: other(h, a, spot(mask + 1, from, e), k, x, y, z) == true
+    {
+        let e = h[at] - 1;
+        if e >= n { return (NONE, n); }
+        let hit = equal(a, e, k, x, y, z);
+        if hit == true { return (e, n); }
+        assert other(h, a, at, k, x, y, z) == true;
+        at = at + 1;
+        if at > mask { at = 0; }
+        d = d + 1;
+    }
+    if d > mask { return (NONE, n); }
+    if n + 1 >= NONE { return (NONE, n); }
+    if (n + 1) * 8 > a.len() { return (NONE, n); }
+    forall i in 0..n: absent(h, a, d, i, k, x, y, z);
+    snapshot g = h;
+    snapshot b = a;
+    let e = write(a, n, k, x, y, z, at);
+    h[at] = n + 1;
+    assert forall j in 0..h.len(): j != at ==> h[j] == g[j];
+    assert forall i in 0..n * 8: a[i] == b[i];
+    forall i in 0..n: stays(g, h, b, a, at, n, i);
+    seated(g, h, a, n, d, k, x, y, z);
+    forall i in 0..n: solo(b, a, i, i, n);
+    forall j in 0..n: differs(b, a, n, j, k, x, y, z);
+    alone(a, n, n);
+    return (n, n + 1);
+}
+
+const VAR: usize = 3;
+const CONST: usize = 4;
+const BOUND: usize = 5;
+const APP: usize = 6;
+const LAM: usize = 7;
+
+spec fn tidy(a: &[u32], i: usize) -> bool {
+    if field(a, i, 0) == APP { field(a, i, 1) < i && field(a, i, 2) < i }
+    else if field(a, i, 0) == LAM { field(a, i, 2) < i }
+    else { true }
+}
+
+lemma child(a: &[u32], i: usize)
+    ensures tidy(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 1) < i,
+        tidy(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 2) < i,
+        tidy(a, i) == true && field(a, i, 0) == LAM ==> field(a, i, 2) < i
+{}
+
+spec fn leaf(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize) -> bool {
+    if m == 0 && t == p { node(a, r, BOUND, d, 0, field(a, p, 3)) == true }
+    else if m == 1 && field(a, t, 0) == BOUND && field(a, t, 1) == d { r == p }
+    else { r == t }
+}
+
+spec fn built(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if field(a, t, 0) == APP {
+            field(a, r, 0) == APP && field(a, r, 3) == field(a, t, 3)
+                && built(a, m, p, field(a, t, 1), d, field(a, r, 1), n - 1) == true
+                && built(a, m, p, field(a, t, 2), d, field(a, r, 2), n - 1) == true
+        } else if field(a, t, 0) == LAM {
+            field(a, r, 0) == LAM && field(a, r, 1) == field(a, t, 1) && field(a, r, 3) == field(a, t, 3)
+                && built(a, m, p, field(a, t, 2), d + 1, field(a, r, 2), n - 1) == true
+        } else { leaf(a, m, p, t, d, r) == true }
+    }
+}
+
+lemma stable(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usize, k: usize, c: usize)
+    requires forall i in 0..c: tidy(a, i) == true
+    ensures t < c && t < n && n <= k ==> built(a, m, p, t, d, r, k) == built(a, m, p, t, d, r, n)
+{
+    induction n;
+    child(a, t);
+    stable(a, m, p, field(a, t, 1), d, field(a, r, 1), n - 1, k - 1, c);
+    stable(a, m, p, field(a, t, 2), d, field(a, r, 2), n - 1, k - 1, c);
+    stable(a, m, p, field(a, t, 2), d + 1, field(a, r, 2), n - 1, k - 1, c);
+}
+
+lemma alike(a: &[u32], b: &[u32], c: usize, i: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
+    ensures i < c ==> field(b, i, 0) == field(a, i, 0),
+        i < c ==> field(b, i, 1) == field(a, i, 1),
+        i < c ==> field(b, i, 2) == field(a, i, 2),
+        i < c ==> field(b, i, 3) == field(a, i, 3)
+{}
+
+lemma leafy(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, c: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c
+    ensures t < c && r < c ==> leaf(b, m, p, t, d, r) == leaf(a, m, p, t, d, r)
+{}
+
+lemma grown(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usize, c: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c,
+        forall i in 0..c: tidy(a, i) == true
+    ensures t < c && r < c ==> built(b, m, p, t, d, r, n) == built(a, m, p, t, d, r, n)
+{
+    induction n;
+    child(a, t);
+    child(a, r);
+    alike(a, b, c, t);
+    alike(a, b, c, r);
+    leafy(a, b, m, p, t, d, r, c);
+    grown(a, b, m, p, field(a, t, 1), d, field(a, r, 1), n - 1, c);
+    grown(a, b, m, p, field(a, t, 2), d, field(a, r, 2), n - 1, c);
+    grown(a, b, m, p, field(a, t, 2), d + 1, field(a, r, 2), n - 1, c);
+}
+
+spec fn done(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize) -> bool {
+    built(a, m, p, t, d, r, t + 1) == true
+}
+
+spec fn sound(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize) -> bool {
+    if e * 4 + 4 > q.len() { true }
+    else if q[e * 4 + 3] != g { true }
+    else { q[e * 4] < n && q[e * 4 + 2] < n && done(a, m, p, q[e * 4], q[e * 4 + 1], q[e * 4 + 2]) == true }
+}
+
+lemma follows(a: &[u32], b: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c,
+        forall i in 0..c: tidy(a, i) == true
+    ensures t < c && r < c ==> done(b, m, p, t, d, r) == done(a, m, p, t, d, r)
+{
+    grown(a, b, m, p, t, d, r, t + 1, c);
+}
+
+lemma lasts(a: &[u32], b: &[u32], c: usize, n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c, c <= n,
+        forall i in 0..c: tidy(a, i) == true
+    ensures sound(a, c, q, g, m, p, e) == true ==> sound(b, n, q, g, m, p, e) == true
+{
+    follows(a, b, c, m, p, q[e * 4], q[e * 4 + 1], q[e * 4 + 2]);
+}
+
+lemma pair(a: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
+    requires t < c, forall i in 0..c: tidy(a, i) == true, field(a, t, 0) == APP, field(a, r, 0) == APP,
+        field(a, r, 3) == field(a, t, 3), done(a, m, p, field(a, t, 1), d, field(a, r, 1)) == true,
+        done(a, m, p, field(a, t, 2), d, field(a, r, 2)) == true
+    ensures done(a, m, p, t, d, r) == true
+{
+    child(a, t);
+    stable(a, m, p, field(a, t, 1), d, field(a, r, 1), field(a, t, 1) + 1, t, c);
+    stable(a, m, p, field(a, t, 2), d, field(a, r, 2), field(a, t, 2) + 1, t, c);
+}
+
+lemma under(a: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
+    requires t < c, forall i in 0..c: tidy(a, i) == true, field(a, t, 0) == LAM, field(a, r, 0) == LAM,
+        field(a, r, 1) == field(a, t, 1), field(a, r, 3) == field(a, t, 3),
+        done(a, m, p, field(a, t, 2), d + 1, field(a, r, 2)) == true
+    ensures done(a, m, p, t, d, r) == true
+{
+    child(a, t);
+    stable(a, m, p, field(a, t, 2), d + 1, field(a, r, 2), field(a, t, 2) + 1, t, c);
+}
+
+lemma tip(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize)
+    requires field(a, t, 0) != APP, field(a, t, 0) != LAM, leaf(a, m, p, t, d, r) == true
+    ensures done(a, m, p, t, d, r) == true
+{}
+
+lemma neat(a: &[u32], b: &[u32], c: usize, i: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
+    ensures i < c ==> tidy(b, i) == tidy(a, i)
+{
+    alike(a, b, c, i);
+}
+
+fn find(q: &[u32], g: usize, t: usize, d: usize) -> (usize, usize)
+    requires q.len() >= 4, q.len() < 4294967296, t <= NONE, d <= NONE
+    ensures result.0 != NONE ==> result.1 * 4 + 4 <= q.len(),
+        result.0 != NONE ==> q[result.1 * 4] == t && q[result.1 * 4 + 1] == d,
+        result.0 != NONE ==> q[result.1 * 4 + 2] == result.0 && q[result.1 * 4 + 3] == g,
+        result.1 != NONE ==> result.1 * 4 + 4 <= q.len()
+{
+    let cap = q.len() >> 2;
+    let mut at = (t.wrapping_mul(11400714819323198485) ^ d.wrapping_mul(13787848793156543929)) >> 32 & (cap - 1);
+    let mut left = cap;
+    while left > 0
+        invariant at < cap, left <= cap, cap * 4 <= q.len(), cap >= 1
+    {
+        if q[at * 4 + 3] != g { return (NONE, at); }
+        if q[at * 4] == t && q[at * 4 + 1] == d { return (q[at * 4 + 2], at); }
+        at = at + 1;
+        if at == cap { at = 0; }
+        left = left - 1;
+    }
+    return (NONE, NONE);
+}
+
+lemma fresh(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize)
+    requires k == APP ==> x < i, k == APP ==> y < i, k == LAM ==> y < i, node(a, i, k, x, y, z) == true
+    ensures tidy(a, i) == true
+{}
+
+fn make(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 8, x <= NONE, y <= NONE, z <= NONE,
+        k == APP ==> x < n, k == APP ==> y < n, k == LAM ==> y < n,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: tidy(a, i) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        result.0 != NONE ==> node(a, result.0, k, x, y, z) == true,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true,
+        forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: tidy(a, i) == true
+{
+    snapshot b = a;
+    let (r, c) = intern(h, a, n, k, x, y, z);
+    forall i in 0..n: neat(b, a, n, i);
+    if c == n { return (r, n); }
+    fresh(a, n, k, x, y, z);
+    return (n, n + 1);
+}
+
+fn leaves(h: &mut [u32], a: &mut [u32], n: usize, m: usize, p: usize, t: usize, d: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, m <= 1, p < n, t < n, d <= NONE,
+        field(a, t, 0) != APP, field(a, t, 0) != LAM,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: tidy(a, i) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        result.0 != NONE ==> done(a, m, p, t, d, result.0) == true,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true,
+        forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: tidy(a, i) == true
+{
+    if m == 0 {
+        if t == p {
+            snapshot b = a;
+            let (r, c) = make(h, a, n, BOUND, d, 0, a[p * 8 + 3]);
+            if r == NONE { return (NONE, c); }
+            alike(b, a, n, t);
+            assert leaf(a, m, p, t, d, r) == true;
+            tip(a, m, p, t, d, r);
+            return (r, c);
+        }
+        assert leaf(a, m, p, t, d, t) == true;
+        tip(a, m, p, t, d, t);
+        return (t, n);
+    }
+    if a[t * 8] == BOUND && a[t * 8 + 1] == d {
+        assert leaf(a, m, p, t, d, p) == true;
+        tip(a, m, p, t, d, p);
+        return (p, n);
+    }
+    assert leaf(a, m, p, t, d, t) == true;
+    tip(a, m, p, t, d, t);
+    return (t, n);
+}
+
+lemma known(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize, t: usize, d: usize, r: usize)
+    requires sound(a, n, q, g, m, p, e) == true, e * 4 + 4 <= q.len(), q[e * 4 + 3] == g,
+        q[e * 4] == t, q[e * 4 + 1] == d, q[e * 4 + 2] == r
+    ensures r < n, done(a, m, p, t, d, r) == true
+{}
+
+fn recall(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, t: usize, d: usize) -> usize
+    requires q.len() >= 4, q.len() < 4294967296, t <= NONE, d <= NONE,
+        forall e in 0..q.len(): sound(a, n, q, g, m, p, e) == true
+    ensures result != NONE ==> result < n, result != NONE ==> done(a, m, p, t, d, result) == true
+{
+    let (r, at) = find(q, g, t, d);
+    if r == NONE { return NONE; }
+    known(a, n, q, g, m, p, at, t, d, r);
+    return r;
+}
+
+lemma parts(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize)
+    requires node(a, i, k, x, y, z) == true
+    ensures field(a, i, 0) == k, field(a, i, 1) == x, field(a, i, 2) == y, field(a, i, 3) == z
+{}
+
+lemma mated(b: &[u32], a: &[u32], n: usize, c: usize, m: usize, p: usize, t: usize, d: usize, u: usize, v: usize, r: usize)
+    requires a.len() == b.len(), n * 8 <= b.len(), forall i in 0..n * 8: a[i] == b[i], n <= c, p < n, t < n, u < n, v < n,
+        forall i in 0..n: tidy(b, i) == true, forall i in 0..c: tidy(a, i) == true, field(b, t, 0) == APP,
+        done(b, m, p, field(b, t, 1), d, u) == true, done(b, m, p, field(b, t, 2), d, v) == true,
+        node(a, r, APP, u, v, field(b, t, 3)) == true
+    ensures done(a, m, p, t, d, r) == true
+{
+    alike(b, a, n, t);
+    child(b, t);
+    parts(a, r, APP, u, v, field(b, t, 3));
+    follows(b, a, n, m, p, field(b, t, 1), d, u);
+    follows(b, a, n, m, p, field(b, t, 2), d, v);
+    pair(a, c, m, p, t, d, r);
+}
+
+lemma bodied(b: &[u32], a: &[u32], n: usize, c: usize, m: usize, p: usize, t: usize, d: usize, v: usize, r: usize)
+    requires a.len() == b.len(), n * 8 <= b.len(), forall i in 0..n * 8: a[i] == b[i], n <= c, p < n, t < n, v < n,
+        forall i in 0..n: tidy(b, i) == true, forall i in 0..c: tidy(a, i) == true, field(b, t, 0) == LAM,
+        done(b, m, p, field(b, t, 2), d + 1, v) == true,
+        node(a, r, LAM, field(b, t, 1), v, field(b, t, 3)) == true
+    ensures done(a, m, p, t, d, r) == true
+{
+    alike(b, a, n, t);
+    child(b, t);
+    parts(a, r, LAM, field(b, t, 1), v, field(b, t, 3));
+    follows(b, a, n, m, p, field(b, t, 2), d + 1, v);
+    under(a, c, m, p, t, d, r);
+}
+
+fn step(h: &mut [u32], a: &mut [u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, t: usize, d: usize) -> (usize, usize, usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, m <= 1, p < n, t < n, d < NONE,
+        q.len() >= 4, q.len() < 4294967296,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: tidy(a, i) == true,
+        forall e in 0..q.len(): sound(a, n, q, g, m, p, e) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        result.0 != NONE ==> done(a, m, p, t, d, result.0) == true,
+        result.2 != NONE ==> result.2 < n, result.2 != NONE ==> result.3 < NONE,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true,
+        forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: tidy(a, i) == true,
+        forall e in 0..q.len(): sound(a, result.1, q, g, m, p, e) == true
+{
+    child(a, t);
+    let k = a[t * 8];
+    let y = a[t * 8 + 2];
+    let z = a[t * 8 + 3];
+    snapshot b = a;
+    if k == APP {
+        let x = a[t * 8 + 1];
+        let u = recall(a, n, q, g, m, p, x, d);
+        if u == NONE { return (NONE, n, x, d); }
+        let v = recall(a, n, q, g, m, p, y, d);
+        if v == NONE { return (NONE, n, y, d); }
+        let (r, c) = make(h, a, n, APP, u, v, z);
+        forall e in 0..q.len(): lasts(b, a, n, c, q, g, m, p, e);
+        if r == NONE { return (NONE, c, NONE, 0); }
+        mated(b, a, n, c, m, p, t, d, u, v, r);
+        return (r, c, NONE, 0);
+    }
+    if k == LAM {
+        let x = a[t * 8 + 1];
+        if d + 1 >= NONE { return (NONE, n, NONE, 0); }
+        let v = recall(a, n, q, g, m, p, y, d + 1);
+        if v == NONE { return (NONE, n, y, d + 1); }
+        let (r, c) = make(h, a, n, LAM, x, v, z);
+        forall e in 0..q.len(): lasts(b, a, n, c, q, g, m, p, e);
+        if r == NONE { return (NONE, c, NONE, 0); }
+        bodied(b, a, n, c, m, p, t, d, v, r);
+        return (r, c, NONE, 0);
+    }
+    let (r, c) = leaves(h, a, n, m, p, t, d);
+    forall e in 0..q.len(): lasts(b, a, n, c, q, g, m, p, e);
+    return (r, c, NONE, 0);
+}
+
+spec fn aged(q: &[u32], g: usize, e: usize) -> bool {
+    if e * 4 + 4 > q.len() { true } else { q[e * 4 + 3] < g }
+}
+
+lemma vacant(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize)
+    requires aged(q, g, e) == true
+    ensures sound(a, n, q, g, m, p, e) == true, aged(q, g + 1, e) == true
+{}
+
+lemma filled(a: &[u32], n: usize, q: &[u32], w: &[u32], g: usize, m: usize, p: usize, at: usize, t: usize, d: usize, r: usize, e: usize)
+    requires w.len() == q.len(), at * 4 + 4 <= q.len(), t < n, r < n, done(a, m, p, t, d, r) == true,
+        w[at * 4] == t, w[at * 4 + 1] == d, w[at * 4 + 2] == r, w[at * 4 + 3] == g,
+        forall j in 0..q.len(): j < at * 4 || j >= at * 4 + 4 ==> w[j] == q[j],
+        sound(a, n, q, g, m, p, e) == true, aged(q, g + 1, e) == true
+    ensures sound(a, n, w, g, m, p, e) == true, aged(w, g + 1, e) == true
+{}
+
+fn save(a: &[u32], n: usize, q: &mut [u32], g: usize, m: usize, p: usize, t: usize, d: usize, r: usize) -> usize
+    requires q.len() >= 4, q.len() < 4294967296, t < n, r < n, n < NONE, d < NONE, g < NONE,
+        done(a, m, p, t, d, r) == true,
+        forall e in 0..q.len(): sound(a, n, q, g, m, p, e) == true,
+        forall e in 0..q.len(): aged(q, g + 1, e) == true
+    ensures forall e in 0..q.len(): sound(a, n, q, g, m, p, e) == true,
+        forall e in 0..q.len(): aged(q, g + 1, e) == true
+{
+    let (u, at) = find(q, g, t, d);
+    if u != NONE || at == NONE { return 0; }
+    snapshot o = q;
+    q[at * 4] = t;
+    q[at * 4 + 1] = d;
+    q[at * 4 + 2] = r;
+    q[at * 4 + 3] = g;
+    forall e in 0..q.len(): filled(a, n, o, q, g, m, p, at, t, d, r, e);
+    return 1;
+}
+
+spec fn todo(s: &[u32], n: usize, i: usize) -> bool {
+    if i * 2 + 2 > s.len() { true } else { s[i * 2] < n && s[i * 2 + 1] < NONE }
+}
+
+lemma wider(s: &[u32], n: usize, c: usize, i: usize)
+    requires n <= c, todo(s, n, i) == true
+    ensures todo(s, c, i) == true
+{}
+
+lemma pushed(s: &[u32], o: &[u32], n: usize, k: usize, w: usize, d: usize, i: usize)
+    requires s.len() == o.len(), k * 2 + 2 <= s.len(), w < n, d < NONE, s[k * 2] == w, s[k * 2 + 1] == d,
+        forall j in 0..s.len(): j < k * 2 ==> s[j] == o[j], i < k ==> todo(o, n, i) == true, i <= k
+    ensures todo(s, n, i) == true
+{}
+
+lemma kept(b: &[u32], a: &[u32], n: usize, x: usize)
+    requires a.len() == b.len(), n * 8 <= b.len(), forall i in 0..n * 8: a[i] == b[i]
+    ensures x < n * 8 ==> a[x] == b[x]
+{}
+
+lemma rests(h: &[u32], g: &[u32], a: &[u32], b: &[u32], n: usize, i: usize)
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), i < n, n * 8 <= a.len(),
+        forall j in 0..h.len(): g[j] == h[j], forall x in 0..n * 8: b[x] == a[x], placed(h, a, i) == true
+    ensures placed(g, b, i) == true
+{
+    keep(h, g, home(a, i, h.len() - 1), gap(h.len(), home(a, i, h.len() - 1), field(a, i, 4)));
+    even(a, b, n, i, 4);
+    houses(a, b, n, i, h.len() - 1);
+}
+
+lemma firm(a: &[u32], b: &[u32], n: usize, q: &[u32], w: &[u32], g: usize, m: usize, p: usize, e: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x], p < n,
+        w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j],
+        forall i in 0..n: tidy(a, i) == true, sound(a, n, q, g, m, p, e) == true
+    ensures sound(b, n, w, g, m, p, e) == true
+{
+    lasts(a, b, n, n, q, g, m, p, e);
+}
+
+lemma older(q: &[u32], w: &[u32], g: usize, e: usize)
+    requires w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j], aged(q, g, e) == true
+    ensures aged(w, g, e) == true
+{}
+
+lemma same(s: &[u32], v: &[u32], n: usize, i: usize)
+    requires v.len() == s.len(), forall j in 0..s.len(): v[j] == s[j], todo(s, n, i) == true
+    ensures todo(v, n, i) == true
+{}
+
+fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32], g: usize, m: usize, p: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, m <= 1, p < n, g < NONE,
+        q.len() >= 4, q.len() < 4294967296, s.len() >= 2, s[0] < n,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: tidy(a, i) == true,
+        forall e in 0..q.len(): aged(q, g, e) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        result.0 != NONE ==> done(a, m, p, old(s[0]), 0, result.0) == true,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true,
+        forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: tidy(a, i) == true,
+        forall e in 0..q.len(): aged(q, g + 1, e) == true
+{
+    let root = s[0];
+    snapshot b = a;
+    snapshot y = h;
+    snapshot u = q;
+    s[1] = 0;
+    assert forall j in 0..h.len(): h[j] == y[j];
+    assert forall j in 0..n * 8: a[j] == b[j];
+    assert forall j in 0..q.len(): q[j] == u[j];
+    forall i in 0..n: rests(y, h, b, a, n, i);
+    forall i in 0..n: solo(b, a, i, i, n);
+    forall i in 0..n: neat(b, a, n, i);
+    forall i in 0..q.len(): older(u, q, g, i);
+    forall e in 0..q.len(): vacant(a, n, q, g, m, p, e);
+    let mut k = 1;
+    let mut c = n;
+    let mut fuel = q.len() * 2;
+    while fuel > 0 && k > 0
+        invariant k * 2 <= s.len(), n <= c, c < NONE, c * 8 <= a.len(),
+            forall i in 0..k: todo(s, c, i) == true,
+            forall i in 0..n * 8: a[i] == b[i],
+            forall i in 0..c: placed(h, a, i) == true,
+            forall i in 0..c: new(a, i, i) == true,
+            forall i in 0..c: tidy(a, i) == true,
+            forall e in 0..q.len(): sound(a, c, q, g, m, p, e) == true,
+            forall e in 0..q.len(): aged(q, g + 1, e) == true
+    {
+        fuel = fuel - 1;
+        assert todo(s, c, k - 1) == true;
+        let t = s[(k - 1) * 2];
+        let d = s[(k - 1) * 2 + 1];
+        snapshot o = a;
+        snapshot l = q;
+        let (r, e, w, f) = step(h, a, c, q, g, m, p, t, d);
+        assert forall j in 0..q.len(): q[j] == l[j];
+        forall i in 0..q.len(): firm(a, a, e, l, q, g, m, p, i);
+        forall i in 0..q.len(): older(l, q, g + 1, i);
+        forall i in 0..k: wider(s, c, e, i);
+        forall i in 0..n * 8: kept(o, a, c, i);
+        if r == NONE {
+            if w == NONE || k * 2 + 2 > s.len() { return (NONE, e); }
+            snapshot v = s;
+            snapshot x = h;
+            snapshot z = a;
+            snapshot qq = q;
+            s[k * 2] = w;
+            s[k * 2 + 1] = f;
+            assert forall j in 0..h.len(): h[j] == x[j];
+            assert forall j in 0..e * 8: a[j] == z[j];
+            assert forall i in 0..q.len(): q[i] == qq[i];
+            forall i in 0..e: rests(x, h, z, a, e, i);
+            forall i in 0..e: solo(z, a, i, i, e);
+            forall i in 0..e: neat(z, a, e, i);
+            forall i in 0..q.len(): firm(z, a, e, qq, q, g, m, p, i);
+            forall i in 0..q.len(): older(qq, q, g + 1, i);
+            forall i in 0..k + 1: pushed(s, v, e, k, w, f, i);
+            k = k + 1;
+            c = e;
+            continue;
+        }
+        snapshot v = s;
+        snapshot x = h;
+        snapshot z = a;
+        let done_at = save(a, e, q, g, m, p, t, d, r);
+        assert forall j in 0..h.len(): h[j] == x[j];
+        assert forall j in 0..e * 8: a[j] == z[j];
+        assert forall j in 0..s.len(): s[j] == v[j];
+        forall i in 0..e: rests(x, h, z, a, e, i);
+        forall i in 0..e: solo(z, a, i, i, e);
+        forall i in 0..e: neat(z, a, e, i);
+        forall i in 0..k: same(v, s, e, i);
+        forall i in 0..q.len(): firm(z, a, e, q, q, g, m, p, i);
+        k = k - 1;
+        c = e;
+    }
+    let r = recall(a, c, q, g, m, p, root, 0);
+    return (r, c);
+}
+
+fn fits(n: usize, k: usize, x: usize, y: usize) -> bool
+    ensures result == true ==> k < 8, result == true && k == APP ==> x < n,
+        result == true && k == APP ==> y < n, result == true && k == LAM ==> y < n
+{
+    if k < APP { return true; }
+    if k > LAM || y >= n { return false; }
+    if k == LAM { return true; }
+    return x < n;
+}
+
+pub fn term_add(h: &mut [u32], a: &mut [u32], n: usize, c: &[u32]) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, c.len() >= 4,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: tidy(a, i) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        result.0 != NONE ==> node(a, result.0, c[0], c[1], c[2], c[3]) == true,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true,
+        forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: tidy(a, i) == true
+{
+    let k = c[0];
+    let x = c[1];
+    let y = c[2];
+    let z = c[3];
+    let good = fits(n, k, x, y);
+    if good == false { return (NONE, n); }
+    let (r, e) = make(h, a, n, k, x, y, z);
+    return (r, e);
+}
+
+pub fn term_build(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296, s.len() >= 5,
+        s[1] < NONE, s[1] * 8 <= a.len(),
+        forall i in 0..s[1]: placed(h, a, i) == true, forall i in 0..s[1]: new(a, i, i) == true,
+        forall i in 0..s[1]: tidy(a, i) == true,
+        forall e in 0..q.len(): aged(q, s[2] + 1, e) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), old(s[1]) <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        result.0 != NONE ==> done(a, old(s[3]), old(s[4]), old(s[0]), 0, result.0) == true,
+        forall i in 0..old(s[1]) * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true,
+        forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: tidy(a, i) == true,
+        forall e in 0..q.len(): aged(q, old(s[2]) + 2, e) == true
+{
+    let n = s[1];
+    let g = s[2] + 1;
+    let m = s[3];
+    let p = s[4];
+    if s[0] >= n || p >= n || m > 1 || g >= NONE { return (NONE, n); }
+    let (r, e) = rebuild(h, a, n, q, s, g, m, p);
+    return (r, e);
+}

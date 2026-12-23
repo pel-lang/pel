@@ -4,7 +4,7 @@ use super::emit::{Code, Segment};
 use super::solve::{Known, Solver};
 use super::spec::{Proved, FORMAL};
 use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
-use crate::arm::{cell, Insn, SLOT};
+use crate::arm::{cell, Insn, HIGH, SLOT};
 use crate::contract::address;
 use crate::model::{Declaration, Size};
 use crate::module::rename;
@@ -17,6 +17,8 @@ const TRY: &str = "{ assumption | arith | { diffs; arith } | { simp >> { arith |
 
 const SPILL: &str =
     "put_apply, setv_low, dget_upd, dget_dput, dget_below, dget_above, calm_low, calm_high";
+
+const UPPER: &str = "hput_put, hget_upd, hget_hput, dget_hput, hget_below, hget_above, hget_hbelow, hget_habove, hcalm_low, hcalm_high";
 
 fn same(a: &str, b: &str, r: u8) -> String {
     format!("{} = {}", cell(a, r), cell(b, r))
@@ -340,15 +342,15 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
             w.close();
         }
         w.expand();
-        if w.code
-            .touched
-            .iter()
-            .chain(&w.code.kept)
-            .any(|&r| r >= SLOT)
-        {
-            w.out = w.out.replace("UPDATE_def", SPILL);
+        let used = w.code.touched.iter().chain(&w.code.kept).max();
+        if used.is_some_and(|&r| r >= SLOT) {
+            let rules = match used {
+                Some(HIGH..) => format!("{SPILL}, {UPPER}"),
+                _ => SPILL.to_string(),
+            };
+            w.out = w.out.replace("UPDATE_def", &rules);
             let plain = "rewrite [select_yes, select_no, reflexive";
-            let folded = format!("rewrite [{SPILL}, select_yes, select_no, reflexive");
+            let folded = format!("rewrite [{rules}, select_yes, select_no, reflexive");
             w.out = w.out.replace(plain, &folded);
         }
         out.push_str(&match w.private {
@@ -701,11 +703,27 @@ qed"#,
     }
 
     fn applied(&mut self, index: usize, list: usize, j: usize) -> String {
+        let name = format!("{}_{j} \"h\"", self.flow.lemmas[index].name);
+        self.using(&name, index, list, j, "")
+    }
+
+    fn repeated(&mut self, index: usize, list: usize, j: usize) -> String {
+        let word = self.flow.lemmas[index].induction.expect("checked");
+        let first = self.flow.actual_word(list, word).expect("a word");
+        let first = self.flow.show(first, &plain);
+        let name = format!("again_{j} \"{first}\"");
+        self.using(&name, index, list, j, &format!(" {TRY}"))
+    }
+
+    fn using(&mut self, name: &str, index: usize, list: usize, j: usize, first: &str) -> String {
         let lemma = self.flow.lemmas[index].clone();
         let words = self.flow.words(list, &plain);
+        let skip = lemma.induction.filter(|_| !first.is_empty());
         let given = words
             .iter()
-            .map(|w| format!(" \"{w}\""))
+            .enumerate()
+            .filter(|(w, _)| Some(*w) != skip)
+            .map(|(_, w)| format!(" \"{w}\""))
             .collect::<String>();
         let names = |slot: Slot| match slot {
             Slot::Arg(k) if k >= FORMAL => words[k - FORMAL].clone(),
@@ -738,13 +756,17 @@ qed"#,
             let spot = plain(Slot::Param(p));
             write!(close, " {{ {TRY} | {{ have every \"{text}\" {{ assumption }}; intro; have part \"{goal}\" {{ apply every \"{spot}\" >> {TRY} }}; {turns}simp_at part [{rules}]; simp [{rules}] >> {TRY} }} }}").unwrap();
         }
-        let rule = format!("apply {}_{j} \"h\"{given}{close}", lemma.name);
+        let rule = format!("apply {name}{given}{first}{close}");
         format!("have raw \"{raw}\" {{ {rule} }}; {{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}")
     }
 
     fn lemmas(&mut self) {
         for index in 0..self.flow.lemmas.len() {
             let lemma = self.flow.lemmas[index].clone();
+            if lemma.calls.iter().any(|c| c.0 == index) {
+                self.joint(index, &lemma);
+                continue;
+            }
             for j in 0..lemma.ensures.len() {
                 self.lemma(index, &lemma, j);
             }
@@ -759,6 +781,121 @@ qed"#,
             .collect::<Vec<_>>();
         parts.push(self.flow.announce(&lemma.ensures[j], &plain));
         parts.join(" ==> ")
+    }
+
+    fn joint(&mut self, index: usize, lemma: &Proved) {
+        let n = self.count;
+        self.count += 1;
+        let word = lemma.induction.expect("checked");
+        let name = &lemma.name;
+        let texts = |flow: &Flow| {
+            let ends = lemma.ensures.iter().map(|c| flow.announce(c, &plain));
+            ends.collect::<Vec<_>>()
+        };
+        let ends = texts(self.flow);
+        for end in &ends {
+            writeln!(self.origins, "{n}\t{}\tLemma\t{end}", lemma.line).unwrap();
+        }
+        let needs = lemma
+            .requires
+            .iter()
+            .map(|c| self.flow.announce(c, &plain) + " ==> ")
+            .collect::<String>();
+        let tail = |k: usize| {
+            let parts = ends[k..].iter().map(|e| format!("({e})"));
+            parts.collect::<Vec<_>>().join(" /\\ ")
+        };
+        let all = (0..lemma.words)
+            .map(|w| format!(" a{w}"))
+            .collect::<String>();
+        let rest = (0..lemma.words).filter(|w| *w != word);
+        let others = rest.clone().map(|w| format!(" a{w}")).collect::<String>();
+        let given = rest.map(|w| format!(" \"a{w}\"")).collect::<String>();
+        let whole = format!("(!{}. {needs}({}))", others.trim_start(), tail(0));
+        let at = |text: &str, value: &str| {
+            let bindings = HashMap::from([(format!("a{word}"), value.to_string())]);
+            let bindings = bindings.iter().map(|(k, v)| (k.as_str(), v.clone()));
+            rename(&bindings.collect(), text)
+        };
+        let zero = self.flow.constant(0);
+        let one = self.flow.constant(1);
+        let before = self.flow.term(Node::Arg(FORMAL + word));
+        let next = self.flow.term(Node::Add(before, one));
+        let mut again = String::new();
+        for (j, end) in ends.iter().enumerate() {
+            let mut open = String::new();
+            for k in 0..j {
+                write!(
+                    open,
+                    "cases tail{k}; have tail{} \"{}\" {{ assumption }}; ",
+                    k + 1,
+                    at(&tail(k + 1), "m0")
+                )
+                .unwrap();
+            }
+            let last = if j + 1 < ends.len() {
+                format!("cases tail{j}; ")
+            } else {
+                String::new()
+            };
+            writeln!(
+                again,
+                "    have again_{j} \"!m0{others}. m0 <= a{word} ==> {}\"\n    {{ intro; have inner \"{}\" {{ apply past {{ assumption }} }}; have tail0 \"{}\" {{ apply inner{given} >> assumption }}; {open}{last}have piece \"{}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} }}",
+                at(&format!("{needs}{end}"), "m0"),
+                at(&whole, "m0"),
+                at(&tail(0), "m0"),
+                at(end, "m0"),
+            )
+            .unwrap();
+        }
+        let mut cases = Vec::new();
+        for (descent, step) in [((word, zero), false), ((word, next), true)] {
+            let mut out = String::new();
+            for j in 0..ends.len() {
+                let split = if j + 1 < ends.len() {
+                    "    split\n"
+                } else {
+                    ""
+                };
+                let script = self.situation(index, lemma, j, Some(descent), step);
+                writeln!(out, "{split}    {{\n{script}    }}").unwrap();
+            }
+            cases.push(out);
+        }
+        writeln!(
+            self.out,
+            "theorem checked_{n}: !(h:num -> num). !a{word}. {whole}\nproof\n  intro1\n  have zero \"{}\"\n  {{ intro\n{}  }}\n  have step \"!a{word}. (!m0. m0 <= a{word} ==> {}) ==> {}\"\n  {{ intro1; intro1; have past \"!m0. m0 <= a{word} ==> {}\" {{ assumption }}\n{again}    intro\n{}  }}\n  apply strong_up >> assumption\nqed",
+            at(&whole, "0"),
+            cases[0],
+            at(&whole, "m0"),
+            at(&whole, &format!("(a{word} + 1)")),
+            at(&whole, "m0"),
+            cases[1],
+        )
+        .unwrap();
+        for (j, end) in ends.iter().enumerate() {
+            let mut open = String::new();
+            for k in 0..j {
+                write!(
+                    open,
+                    "cases tail{k}; have tail{} \"{}\" {{ assumption }}; ",
+                    k + 1,
+                    tail(k + 1)
+                )
+                .unwrap();
+            }
+            let last = if j + 1 < ends.len() {
+                format!("cases tail{j}; ")
+            } else {
+                String::new()
+            };
+            writeln!(
+                self.out,
+                "theorem {name}_{j}: !(h:num -> num){all}. {needs}{end}\nproof intro; have tail0 \"{}\" {{ apply checked_{n} \"h\" \"a{word}\"{given} >> assumption }}; {open}{last}have piece \"{end}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} qed",
+                tail(0),
+            )
+            .unwrap();
+        }
     }
 
     fn lemma(&mut self, index: usize, lemma: &Proved, j: usize) {
@@ -821,7 +958,7 @@ qed"#,
         descent: Option<(usize, Term)>,
         step: bool,
     ) -> String {
-        let _ = index;
+        let joint = lemma.calls.iter().any(|c| c.0 == index);
         let same = self.flow.identity(&lemma.kinds);
         let mut known = Known::default();
         let mut out = String::new();
@@ -831,7 +968,7 @@ qed"#,
             writeln!(out, "    have given \"{text}\" {TRY}").unwrap();
             known.claims.push(claim);
         }
-        if step {
+        if step && !joint {
             let past = self.statement(lemma, j);
             writeln!(out, "    have past \"{past}\" {{ assumption }}").unwrap();
             let mut claim = lemma.ensures[j].clone();
@@ -872,12 +1009,25 @@ qed"#,
             &lemma.calls
         };
         for &(callee, list, bound) in calls {
+            let again = callee == index;
+            if again && !step {
+                continue;
+            }
             let list = self.flow.rebase_list(list, same, descent);
             let mut real = |x: Term| self.flow.rebase(x, same, descent);
             let bound = bound.map(|(p, lo, hi)| (p, real(lo), real(hi)));
             let called = self.flow.lemmas[callee].clone();
-            for claim in &called.requires {
-                let claim = self.flow.rebase_claim(claim, list, None);
+            let mut needs = called.requires.clone();
+            if let Some((word, _)) = descent.filter(|_| again) {
+                let less = self.flow.term(Node::Arg(FORMAL + word));
+                let more = self.flow.actual_word(list, word).expect("a word");
+                needs.insert(0, Fact(more, crate::model::Cmp::Le, less).into());
+            }
+            for (i, claim) in needs.iter().enumerate() {
+                let claim = match again && i == 0 {
+                    true => claim.clone(),
+                    false => self.flow.rebase_claim(claim, list, None),
+                };
                 let claim = self.flow.spread_claim(claim, bound).expect("checked");
                 let text = self.flow.announce(&claim, &plain);
                 let script = self
@@ -896,7 +1046,10 @@ qed"#,
                 let claim = self.flow.rebase_claim(claim, list, None);
                 let claim = self.flow.spread_result(claim, bound).expect("checked");
                 let text = self.flow.announce(&claim, &plain);
-                let mut proof = self.applied(callee, list, i);
+                let mut proof = match again {
+                    true => self.repeated(callee, list, i),
+                    false => self.applied(callee, list, i),
+                };
                 if own && claim.bound.is_some() {
                     proof = format!("intro; {proof}");
                 }
@@ -1002,7 +1155,7 @@ qed"#,
             .iter()
             .map(|v| match heaps.contains(v) {
                 true => format!(" ({v}:num -> num)"),
-                false => format!(" {v}"),
+                false => format!(" ({v}:num)"),
             })
             .collect::<String>();
         let mut script = format!("  {TRY}\n");
@@ -1147,13 +1300,17 @@ qed"#,
                     if memory != "h" {
                         start.push(format!("have span \"ordinary (r {base}) ({len}) {memory}\" {{ apply live_span \"{mask}\" \"r {base}\" \"{len}\" \"h\" >> assumption }}"));
                     }
+                    let name = match index == "0" {
+                        true => format!("first{}", start.len()),
+                        false => "typed".to_string(),
+                    };
                     if size == Size::Byte {
-                        start.push(format!("have typed \"{memory} (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"{len}\" >> {TRY} }}"));
+                        start.push(format!("have {name} \"{memory} (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"{len}\" >> {TRY} }}"));
                     } else {
-                        start.push(format!("have typed \"load {} {memory} (r {base} + {index}) < {limit}\" {{ apply read_bound \"r {base}\" \"{len}\" >> {{ assumption | arith | {{ diffs; arith }} | {{ rewrite [read_limits]; simp }} }} }}", size.bytes()));
+                        start.push(format!("have {name} \"load {} {memory} (r {base} + {index}) < {limit}\" {{ apply read_bound \"r {base}\" \"{len}\" >> {{ assumption | arith | {{ diffs; arith }} | {{ rewrite [read_limits]; simp }} }} }}", size.bytes()));
                     }
                     if index == "0" {
-                        start.push("unfold_at typed [add_zero]".into());
+                        start.push(format!("unfold_at {name} [add_zero]"));
                     }
                     start.push(format!("have typed \"{text}\" {{ arith }}"));
                 }
@@ -1299,7 +1456,8 @@ qed"#,
                 }
                 self.line(format!("have within{i} \"{value} < WORD\" {{ {proof} }}"));
                 self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
-                self.advance(at, at + 4, ", vgo_def", m);
+                let rule = if d >= HIGH { ", vgo_hput" } else { ", vgo_def" };
+                self.advance(at, at + 4, rule, m);
                 m.rooms.push(format!("within{i}"));
                 m.write(d, value);
                 return Ok(());
@@ -1958,10 +2116,10 @@ struct Simulation {
 
 impl Simulation {
     fn new(flow: &Flow, segment: &Segment, memory: String) -> Self {
-        let mut regs = (0..64)
+        let mut regs = (0..HIGH + 32)
             .map(|r| format!("({})", cell("u", r)))
             .collect::<Vec<_>>();
-        let mut entry = vec![false; 64];
+        let mut entry = vec![false; regs.len()];
         for (&x, &r) in &segment.entry {
             regs[r as usize] = flow.show(x, &plain);
             entry[r as usize] = true;

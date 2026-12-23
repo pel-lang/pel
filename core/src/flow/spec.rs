@@ -304,6 +304,21 @@ impl Flow {
         for (_, c) in &lemma.ensures {
             ensures.push(self.claim(&env, c)?);
         }
+        let induction = lemma.induction.as_ref().and_then(|name| {
+            let at = lemma.params.iter().position(|(n, _)| n == name)?;
+            Some(places[at])
+        });
+        let own = self.lemmas.len();
+        self.lemmas.push(Proved {
+            name: format!("lemma_{}", lemma.name),
+            kinds: lemma.params.iter().map(|p| p.1).collect(),
+            words,
+            requires,
+            ensures,
+            induction,
+            calls: Vec::new(),
+            line: lemma.line,
+        });
         let mut calls = Vec::new();
         for (index, args, range) in &lemma.calls {
             let mut env = env.clone();
@@ -320,20 +335,7 @@ impl Flow {
             }
             calls.push((*index, list, bound));
         }
-        let induction = lemma.induction.as_ref().and_then(|name| {
-            let at = lemma.params.iter().position(|(n, _)| n == name)?;
-            Some(places[at])
-        });
-        self.lemmas.push(Proved {
-            name: format!("lemma_{}", lemma.name),
-            kinds: lemma.params.iter().map(|p| p.1).collect(),
-            words,
-            requires,
-            ensures,
-            induction,
-            calls,
-            line: lemma.line,
-        });
+        self.lemmas[own].calls = calls;
         Ok(())
     }
 

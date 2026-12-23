@@ -148,7 +148,8 @@ impl Flow {
             .into_iter()
             .filter_map(|n| self.ids.get(&n).copied())
             .collect::<Vec<_>>();
-        terms.extend((0..8).filter_map(|k| self.ids.get(&Node::Arg(k)).copied()));
+        terms
+            .extend((0..crate::model::INPUTS).filter_map(|k| self.ids.get(&Node::Arg(k)).copied()));
         for (_, args) in self.edges(block) {
             terms.extend(args.values());
         }

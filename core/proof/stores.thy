@@ -119,3 +119,14 @@ proof
   intro1; intro1; intro1; apply num_induct { assumption }
   { intro; have next "SUC n = n + 1" { arith }; rewrite [next]; apply h2; assumption }
 qed
+
+theorem strong_up: !P. P 0 ==> (!n. (!m. m <= n ==> P m) ==> P (n + 1)) ==> !n. P n
+proof
+  intro1; intro1; intro1
+  have all "!n m. m <= n ==> P m"
+  { apply num_induct
+    { intro; have none "m = 0" { arith }; rewrite [none]; assumption }
+    { intro; cases "m <= n" { apply h3; assumption }
+      { have next "m = n + 1" { arith }; rewrite [next]; apply h2; intro; apply h3; assumption } } }
+  intro; apply all "n"; arith
+qed

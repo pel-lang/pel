@@ -1,5 +1,5 @@
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
-use crate::arm::{Insn, SLOT};
+use crate::arm::{Insn, HIGH, SLOT};
 use crate::model::{Cmp, Size};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,7 +54,12 @@ impl From<&str> for Stop {
 }
 
 fn slots() -> impl Iterator<Item = Reg> {
-    (SLOT..SLOT + 8).chain(SLOT + 16..SLOT + 32)
+    let low = (SLOT..SLOT + 8).chain(SLOT + 16..HIGH);
+    low.chain(HIGH..HIGH + 8).chain(HIGH + 16..HIGH + 32)
+}
+
+fn lost(r: Reg) -> Option<Reg> {
+    (SLOT..HIGH).contains(&r).then_some(r + HIGH - SLOT)
 }
 
 struct Limits<'a> {
@@ -100,7 +105,8 @@ impl Machine<'_> {
 
     fn free(&mut self, x: Term) -> Result<Reg, Stop> {
         let busy = self.busy();
-        let open = |r: Reg| r < self.limits.file && !self.avoids(x, r);
+        let brief = self.limits.spilled.contains(&x);
+        let open = |r: Reg| r < self.limits.file && (brief || !self.avoids(x, r));
         let cached = self.copies.values().copied().collect::<BTreeSet<_>>();
         let found = (0..self.limits.file)
             .filter(|r| open(*r) && !busy.contains(r) && !self.pins.contains(r))
@@ -113,7 +119,10 @@ impl Machine<'_> {
     fn slot(&self, x: Term) -> Result<Reg, Stop> {
         let busy = self.busy();
         slots()
-            .find(|r| !busy.contains(r) && !self.avoids(x, *r))
+            .find(|&r| {
+                let clear = lost(r).is_none_or(|h| !busy.contains(&h));
+                clear && !busy.contains(&r) && !self.avoids(x, r)
+            })
             .ok_or_else(|| "register pressure exceeds the available registers".into())
     }
 
@@ -482,7 +491,7 @@ impl Flow {
         callees: &[&BTreeSet<Reg>],
         private: bool,
     ) -> Result<Code, String> {
-        for region in (0..8).map(crate::model::Region) {
+        for region in (0..crate::model::INPUTS).map(crate::model::Region) {
             self.term(Node::Arg(region.0));
         }
         let linked = self.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
@@ -684,7 +693,8 @@ impl Flow {
         });
         let mut touched = (0..results.max().unwrap_or(1)).collect::<BTreeSet<_>>();
         for segment in segments.values() {
-            touched.extend(segment.code.iter().filter_map(|op| op.written()));
+            let written = segment.code.iter().filter_map(|op| op.written());
+            touched.extend(written.flat_map(|r| [Some(r), lost(r)]).flatten());
         }
         for block in &self.blocks {
             if let End::Call(index, ..) = block.end {
@@ -920,6 +930,13 @@ impl Flow {
                 .get(&Node::Param(p))
                 .is_some_and(|x| plans[&to].live.contains(x))
         };
+        let clash = |taken: &BTreeSet<Reg>, homes: &BTreeMap<usize, Reg>, r: Reg| match r {
+            HIGH.. => {
+                let mut own = target.params.iter().filter_map(|p| homes.get(p));
+                own.any(|&h| lost(h) == Some(r))
+            }
+            _ => lost(r).is_some_and(|h| taken.contains(&h)),
+        };
         let mut taken = m
             .keep
             .iter()
@@ -939,6 +956,7 @@ impl Flow {
             };
             let mine =
                 held.filter(|&r| slot == (r >= SLOT) && !taken.contains(&r) && !m.avoids(own, r));
+            let mine = mine.filter(|&r| !slot || !clash(&taken, homes, r));
             if let Some(r) = mine {
                 homes.insert(p, r);
                 taken.insert(r);
@@ -956,7 +974,9 @@ impl Flow {
             let open = |r: &Reg| !taken.contains(r) && !m.avoids(own, *r);
             let order = |r: &Reg| (busy.contains(r), *r);
             let r = match m.limits.spilled.contains(&own) {
-                true => slots().filter(open).min_by_key(order),
+                true => slots()
+                    .filter(|r| open(r) && !clash(&taken, homes, *r))
+                    .min_by_key(|&r| (busy.contains(&r), r)),
                 false => (0..m.limits.file).filter(open).min_by_key(order),
             };
             let r = r.ok_or_else(|| {
@@ -1017,7 +1037,7 @@ fn shuffle(
     while !pending.is_empty() {
         let ready = pending
             .iter()
-            .position(|&(d, _)| !pending.iter().any(|&(_, s)| s == d));
+            .position(|&(d, _)| !pending.iter().any(|&(_, s)| s == d || Some(s) == lost(d)));
         if let Some(i) = ready {
             let (d, s) = pending.swap_remove(i);
             if d >= SLOT && s >= SLOT {
@@ -1058,6 +1078,13 @@ pub(super) fn layout(parts: &mut [super::Part]) -> Result<(), String> {
     }
     if size > 4096 * 4 {
         return Err("too many machine instructions".into());
+    }
+    let codes = parts.iter().flat_map(|p| p.code.segments.values());
+    let high = |op: &Insn| matches!(op, Insn::Stash(HIGH.., _));
+    if !codes.flat_map(|s| &s.code).any(high) {
+        for part in parts.iter_mut() {
+            part.code.touched.retain(|&r| r < HIGH);
+        }
     }
     let mut wanted = (0..16).collect::<BTreeSet<_>>();
     for part in parts.iter_mut().rev() {

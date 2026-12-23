@@ -80,7 +80,7 @@ fn run() -> Result<(), String> {
             }
             let code = pel_core::arm::inspect(&bytes)?;
             let sig = pel_core::parse::parse(&source)?.signature;
-            sig.validate()?;
+            sig.exported()?;
             let proof = pel_core::evidence::evidence(&code, &sig)?;
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
             return fs::write(Path::new(out).join("candidate.thy"), proof)

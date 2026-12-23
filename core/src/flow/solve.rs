@@ -77,13 +77,18 @@ struct State {
     copied: BTreeSet<Term>,
 }
 
+enum Focus {
+    Terms(BTreeSet<Term>),
+    Names(BTreeSet<usize>),
+}
+
 pub(super) struct Solver<'a> {
     flow: &'a mut Flow,
     out: String,
     count: usize,
     steps: usize,
     limit: usize,
-    focus: Option<BTreeSet<usize>>,
+    focus: Option<Focus>,
     live: Vec<Term>,
     mask: String,
     fixed: Vec<(Region, String)>,
@@ -120,16 +125,25 @@ impl<'a> Solver<'a> {
     }
 
     pub fn directly(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
-        let own = [goal.goal.0, goal.goal.2]
-            .into_iter()
-            .filter_map(|x| match self.flow.node(x) {
-                Node::Spec(k, _) => Some(k),
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>();
-        self.focus = Some(own);
+        let mut own = Vec::new();
+        for x in [goal.goal.0, goal.goal.2] {
+            if let Node::Spec(k, _) = self.flow.node(x) {
+                own.push((k, x));
+            }
+        }
+        let terms = own.iter().map(|x| x.1).collect();
+        self.focus = Some(Focus::Terms(terms));
         self.limit = 160;
-        self.prove(known, base, goal)
+        let near = Solver::new(&mut *self.flow);
+        let near = Solver {
+            focus: self.focus.take(),
+            limit: 1000,
+            ..near
+        };
+        near.prove(known, base, goal).or_else(|| {
+            self.focus = Some(Focus::Names(own.iter().map(|x| x.0).collect()));
+            self.prove(known, base, goal)
+        })
     }
 
     pub fn prove(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -1101,7 +1115,12 @@ impl<'a> Solver<'a> {
         if s.opened.contains(&x) || s.opened.len() > 60 {
             return false;
         }
-        if self.focus.as_ref().is_some_and(|own| !own.contains(&k)) {
+        let closed = match &self.focus {
+            None => false,
+            Some(Focus::Terms(own)) => !own.contains(&x),
+            Some(Focus::Names(own)) => !own.contains(&k),
+        };
+        if closed {
             return false;
         }
         let def = self.flow.specs[k].clone();
@@ -1176,6 +1195,9 @@ impl<'a> Solver<'a> {
                 }
             }
         };
+        if self.flow.inconsistent(&s.facts) {
+            return true;
+        }
         s.opened.insert(x);
         let value = self.flow.rebase(leaf, list, before);
         let shown = self.flow.applied(k, &words);
@@ -1849,7 +1871,11 @@ impl<'a> Solver<'a> {
             mixed[w] = far[w].clone();
         }
         let given = args.iter().map(|a| format!(" \"{a}\"")).collect::<String>();
-        let rule = format!("apply {}_same{given} >> assumption", def.name);
+        let nearby = names
+            .iter()
+            .map(|n| format!(" | {{ intro; apply {n}; arith }}"))
+            .collect::<String>();
+        let rule = format!("apply {}_same{given} >> {{ assumption{nearby} }}", def.name);
         let [left, middle, right] = [&own, &mixed, &far].map(|w| self.flow.applied(k, w));
         if middle == right {
             self.learn(s, Fact(x, Cmp::Eq, y), &rule);

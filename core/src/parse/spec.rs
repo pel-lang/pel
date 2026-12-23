@@ -74,13 +74,20 @@ impl Parser<'_> {
                     None
                 };
                 let found = self.ident()?;
-                let index = self
-                    .proved(&found)
+                let own = (found == name).then_some(self.lemmas.len());
+                let index = own
+                    .or_else(|| self.proved(&found))
                     .ok_or_else(|| format!("unknown lemma '{found}'"))?;
-                let count = self.lemmas[index].params.len();
+                let count = self
+                    .lemmas
+                    .get(index)
+                    .map_or(params.len(), |l| l.params.len());
                 calls.push((index, self.arguments(&found, count, 0)?, range));
             }
             self.expect(";")?;
+        }
+        if induction.is_none() && calls.iter().any(|c| c.0 == self.lemmas.len()) {
+            return Err("a lemma that calls itself needs an induction".into());
         }
         Ok(Lemma {
             name,
