@@ -136,6 +136,13 @@ pub(super) fn touched(mask: &str) -> String {
     }
 }
 
+fn answer(k: usize) -> String {
+    match k {
+        0 => "v".into(),
+        k => format!("also{k}"),
+    }
+}
+
 fn place(offset: usize) -> String {
     if offset == 0 {
         "p".into()
@@ -197,7 +204,7 @@ impl Flow {
             }
             match &block.end {
                 End::Open => {}
-                End::Return(_, x) => self.mentions(*x, &mut used),
+                End::Return(_, all) => all.iter().for_each(|&x| self.mentions(x, &mut used)),
                 End::Branch(fact, _, _) => used.extend(self.scope(*fact)),
                 End::Jump(_, args) | End::Call(_, args, _) => {
                     args.iter().for_each(|&x| self.mentions(x, &mut used))
@@ -353,34 +360,50 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
         fields = w.fields;
     }
     let law = &parts[last].law;
+    let pair = parts[last].flow.answers > 1;
+    let (mut before, mut extra) = (law.library.definitions.clone(), "");
+    let mut expected = "promises 16 agreed r h t";
+    let mut laws = law.clauses().join(" /\\ ");
+    let mut meaning = "agreed r h answer after";
+    let mut settle = "{ assumption } { rewrite [same]; assumption }";
+    if pair {
+        before.push_str(
+            "primrec second: (!r z c p h nf vf w. second (Mach r z c p h nf vf) w <=> r 1 = w);\n",
+        );
+        extra = "(answer1:num) ";
+        expected = "?v also1 m. observed t 16 r v m /\\ second t also1 /\\ agreed r h v also1 m";
+        laws = format!("?answer1. {laws}");
+        meaning = "(?answer1. agreed r h answer answer1 after)";
+        settle = "{ assumption } { rewrite [same]; exists \"also1\"; assumption }";
+    }
     let list = parts.iter().rev().flat_map(Part::list).collect::<Vec<_>>();
     Ok(Unit {
         image: crate::arm::bytes(&list),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: format!(
-            "{}define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\ndefine agreed (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};\ndefine expected (r:num -> num) (h:num -> num) t = promises 16 agreed r h t;\ndefine request image = conforms admitted expected image;\n",
-            law.library.definitions,
+            "{before}define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\ndefine agreed (r:num -> num) (h:num -> num) (answer:num) {extra}(after:num -> num) = {};\ndefine expected (r:num -> num) (h:num -> num) t = {expected};\ndefine request image = conforms admitted expected image;\n",
             law.admitted(),
             law.clauses().join(" /\\ ")
         ),
         demands: format!(
-            "define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};\ndefine possible = ?r h. admitted (\\i. T) (\\i. T) r h;\ndefine guaranteed image = certified 16 admitted expected laws image;\ndefine offered = !image. request image ==> guaranteed image;\ndefine safe_steps = possible;\ndefine definition_ok = safe_steps /\\ offered;\n",
-            law.clauses().join(" /\\ ")
+            "define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {laws};\ndefine possible = ?r h. admitted (\\i. T) (\\i. T) r h;\ndefine guaranteed image = certified 16 admitted expected laws image;\ndefine offered = !image. request image ==> guaranteed image;\ndefine safe_steps = possible;\ndefine definition_ok = safe_steps /\\ offered;\n",
         ),
         source: law.witness("inhabited", "possible", "admitted")?
-            + r#"
-theorem same: !r h answer after. laws r h answer after = agreed r h answer after
+            + &format!(
+                r#"
+theorem same: !r h answer after. laws r h answer after = {meaning}
 proof intro; rewrite [laws_def, agreed_def, reflexive] qed
 
 theorem public_valid: offered
 proof
   unfold [offered_def, guaranteed_def, request_def]; intro
-  apply certify { intro; unfold [entails_def, expected_def, promises_def]; intro; exists "v"; exists "m"; split { assumption } { rewrite [same]; assumption } } { assumption }
+  apply certify {{ intro; unfold [entails_def, expected_def, promises_def]; intro; exists "v"; exists "m"; split {settle} }} {{ assumption }}
 qed
 
 theorem source_valid: definition_ok
 proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid] qed
-"#,
+"#
+            ),
         candidate: out,
         origins,
     })
@@ -690,6 +713,20 @@ qed"#,
         };
         let raw = self.flow.announce(&lemma.ensures[j], &names);
         let mut close = String::new();
+        let mut turns = String::new();
+        let mut rules = "add_assoc".to_string();
+        let starts = self.flow.lists[list].iter().filter_map(|a| match a {
+            super::Actual::Slice(_, _, start, _) => self.flow.number(*start).filter(|&n| n > 0),
+            super::Actual::Scalar(_) => None,
+        });
+        for n in starts.collect::<BTreeSet<_>>() {
+            write!(
+                turns,
+                "have turn{n} \"!j. {n} + j = j + {n}\" {{ intro; arith }}; "
+            )
+            .unwrap();
+            write!(rules, ", turn{n}").unwrap();
+        }
         for claim in &lemma.requires {
             let real = self.flow.rebase_claim(claim, list, None);
             let Some((p, ..)) = real.bound else {
@@ -699,7 +736,7 @@ qed"#,
             let text = self.flow.announce(&real, &plain);
             let goal = self.flow.state(real.goal, &plain);
             let spot = plain(Slot::Param(p));
-            write!(close, " {{ {TRY} | {{ have every \"{text}\" {{ assumption }}; intro; have part \"{goal}\" {{ apply every \"{spot}\" >> {TRY} }}; simp_at part [add_assoc]; simp [add_assoc] >> {TRY} }} }}").unwrap();
+            write!(close, " {{ {TRY} | {{ have every \"{text}\" {{ assumption }}; intro; have part \"{goal}\" {{ apply every \"{spot}\" >> {TRY} }}; {turns}simp_at part [{rules}]; simp [{rules}] >> {TRY} }} }}").unwrap();
         }
         let rule = format!("apply {}_{j} \"h\"{given}{close}", lemma.name);
         format!("have raw \"{raw}\" {{ {rule} }}; {{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}")
@@ -857,7 +894,7 @@ qed"#,
             for (i, claim) in called.ensures.iter().enumerate() {
                 let own = claim.bound.is_none();
                 let claim = self.flow.rebase_claim(claim, list, None);
-                let claim = self.flow.spread_claim(claim, bound).expect("checked");
+                let claim = self.flow.spread_result(claim, bound).expect("checked");
                 let text = self.flow.announce(&claim, &plain);
                 let mut proof = self.applied(callee, list, i);
                 if own && claim.bound.is_some() {
@@ -905,7 +942,9 @@ qed"#,
                     let Some((known, base, goal)) = jobs.get(at) else {
                         break;
                     };
-                    let found = Solver::new(&mut flow.clone()).prove(known, base, goal);
+                    let found = Solver::new(&mut flow.clone())
+                        .directly(known, base, goal)
+                        .or_else(|| Solver::new(&mut flow.clone()).prove(known, base, goal));
                     *answers[at].lock().expect("solver") = found;
                 });
             }
@@ -1744,14 +1783,23 @@ qed"#,
     }
 
     fn finish(&mut self, k: usize, m: &Simulation, facts: &Known) -> Result<(), String> {
-        let End::Return(line, x) = self.flow.blocks[k].end else {
+        let End::Return(line, all) = self.flow.blocks[k].end.clone() else {
             return Err("unexpected return".into());
         };
-        let value = self.flow.show(x, &plain);
+        let values = all
+            .iter()
+            .map(|&x| self.flow.show(x, &plain))
+            .collect::<Vec<_>>();
         let left = self.flow.blocks[k].left;
         let memory = self.memory(left, &plain);
         let left = left.ok_or("missing final memory")?;
-        let bindings = HashMap::from([("answer", value.clone()), ("after", memory.clone())]);
+        let names = (0..all.len())
+            .map(|k| plain(Slot::Answer(k)))
+            .collect::<Vec<_>>();
+        let mut bindings = HashMap::from([("after", memory.clone())]);
+        for (name, value) in names.iter().zip(&values) {
+            bindings.insert(name, value.clone());
+        }
         let clauses = match self.private {
             Some(_) => self.promised(),
             None => self.law.clauses(),
@@ -1769,7 +1817,7 @@ qed"#,
                     .get(i)
                     .and_then(|o| self.flow.adopt(self.law, o)),
             };
-            let claim = claim.map(|c| self.flow.finished(&c, x, left));
+            let claim = claim.map(|c| self.flow.finished(&c, &all, left));
             let (_, proof) = self.check(line, "Postcondition".into(), facts, &goal, claim.as_ref());
             write!(proofs, "{{ {proof} }} | ").unwrap();
         }
@@ -1783,6 +1831,7 @@ qed"#,
             true => "{ intro; cases \"j = 30\" { have same \"j = 30\" { assumption }; rewrite [same]; simp } { have away \"~(j = 30)\" { assumption }; have old \"u j = r j\" { apply saved >> assumption }; { { ifs >> { arith | assumption } } | { rewrite [away, select_no]; assumption } | arith | assumption } } }",
             false => "{ intro; { ifs >> { arith | { apply saved >> assumption } } | { apply saved >> assumption } } }",
         };
+        let value = values.join("\"; exists \"");
         if let Some(tag) = self.private {
             self.line(format!("unfold [done{tag}_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [settles_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [give{tag}_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }}"));
             return Ok(());
@@ -1790,6 +1839,10 @@ qed"#,
         let calm = calm
             .replace("j = 30", "i = 30")
             .replace("u j = r j", "u i = r i");
+        if all.len() > 1 {
+            self.line(format!("unfold [expected_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ split\n  {{ simp [second_def, UPDATE_def{rules}] >> {{ assumption | arith | simp }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }} }}"));
+            return Ok(());
+        }
         self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }}"));
         Ok(())
     }
@@ -1809,15 +1862,22 @@ qed"#,
     }
 
     fn contract(&mut self, tag: usize) {
-        let mut ends = vec!["u 0 = v".to_string()];
+        let count = self.flow.answers.max(1);
+        let mut ends = (0..count)
+            .map(|k| format!("u {k} = {}", answer(k)))
+            .collect::<Vec<_>>();
+        let names = (0..count).map(answer).collect::<Vec<_>>().join(" ");
+        let formals = (0..count)
+            .map(|k| format!("({}:num) ", plain(Slot::Answer(k))))
+            .collect::<String>();
         ends.extend(self.kept().iter().map(|&r| same("u", "r", r)));
         ends.push("(!j. 16 <= j ==> ~scratch j ==> u j = r j)".into());
         writeln!(
             self.out,
             r#"
-define need{tag} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
-define give{tag} (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
-define done{tag} (r:num -> num) (h:num -> num) s = ?v m. settles s (\u. {}) m (r 30) /\ give{tag} r h v m;"#,
+define need{tag} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {} /\ r 30 < WORD;
+define give{tag} (r:num -> num) (h:num -> num) {formals}(after:num -> num) = {};
+define done{tag} (r:num -> num) (h:num -> num) s = ?{names} m. settles s (\u. {}) m (r 30) /\ give{tag} r h {names} m;"#,
             self.law.admitted(),
             self.promised().join(" /\\ "),
             ends.join(" /\\ "),

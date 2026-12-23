@@ -20,7 +20,7 @@ enum Slot {
     Arg(usize),
     Memory,
     After,
-    Answer,
+    Answer(usize),
 }
 type Names<'a> = &'a dyn Fn(Slot) -> String;
 
@@ -31,7 +31,8 @@ fn plain(slot: Slot) -> String {
         Slot::Arg(k) => format!("a{}", k - spec::FORMAL),
         Slot::Memory => "h".into(),
         Slot::After => "after".into(),
-        Slot::Answer => "answer".into(),
+        Slot::Answer(0) => "answer".into(),
+        Slot::Answer(k) => format!("answer{k}"),
     }
 }
 
@@ -43,7 +44,7 @@ pub enum Node {
     Num(u64),
     Arg(usize),
     Param(usize),
-    Answer,
+    Answer(usize),
     Decide(Term, Cmp, Term),
     Spec(usize, usize),
     Load(Term, Region, Term, Size),
@@ -134,7 +135,7 @@ enum End {
     Jump(usize, Vec<Term>),
     Branch(Fact, usize, usize),
     Call(usize, Vec<Term>, usize),
-    Return(usize, Term),
+    Return(usize, Vec<Term>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -208,6 +209,7 @@ pub struct Flow {
     lists: Vec<Vec<Actual>>,
     labels: BTreeMap<usize, String>,
     ensures: Vec<Claim>,
+    answers: usize,
     rich: bool,
 }
 
@@ -316,7 +318,7 @@ impl Flow {
         self.free.push(match node {
             Node::Num(_)
             | Node::Arg(_)
-            | Node::Answer
+            | Node::Answer(_)
             | Node::Memory
             | Node::After
             | Node::Link => BTreeSet::new(),
@@ -362,7 +364,7 @@ impl Flow {
             Node::Num(_)
             | Node::Arg(_)
             | Node::Param(_)
-            | Node::Answer
+            | Node::Answer(_)
             | Node::Memory
             | Node::After
             | Node::Link => return x,
@@ -456,7 +458,7 @@ impl Flow {
         let node = match law.value(x) {
             Value::Num(n) | Value::Variant(_, n) => Node::Num(n),
             Value::Argument(k) => Node::Arg(k),
-            Value::Answer(_) => Node::Answer,
+            Value::Answer(_) => Node::Answer(0),
             Value::Bound => {
                 let p = match self.labels.first_key_value() {
                     Some((&p, _)) => p,
@@ -488,7 +490,7 @@ impl Flow {
         Some(self.term(node))
     }
 
-    fn finished(&mut self, claim: &Claim, answer: Term, memory: Term) -> Claim {
+    fn finished(&mut self, claim: &Claim, answer: &[Term], memory: Term) -> Claim {
         let mut swap = |x: Term| self.answered(x, answer, memory);
         Claim {
             bound: claim.bound.map(|(p, lo, hi)| (p, swap(lo), swap(hi))),
@@ -501,9 +503,9 @@ impl Flow {
         }
     }
 
-    fn answered(&mut self, x: Term, answer: Term, memory: Term) -> Term {
+    fn answered(&mut self, x: Term, answer: &[Term], memory: Term) -> Term {
         match self.node(x) {
-            Node::Answer => answer,
+            Node::Answer(k) => answer[k],
             Node::After => memory,
             _ => self.children(x, &mut |flow, y| flow.answered(y, answer, memory)),
         }
@@ -593,6 +595,9 @@ struct Part {
 
 pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
     let function = crate::parse::parse(src)?;
+    if function.others.len() > 1 {
+        return Err("a public function returns at most two values".into());
+    }
     let mut parts = Vec::<Part>::new();
     let all = function.helpers.iter().chain([&function]);
     for (index, part) in all.enumerate() {
@@ -613,7 +618,8 @@ pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
     let given = function.requires.iter().all(|(_, c)| c.plain().is_some());
-    if given && !function.ensures.iter().any(|(_, c)| c.specified()) {
+    let plain_ends = !function.ensures.iter().any(|(_, c)| c.specified());
+    if given && plain_ends && function.others.is_empty() {
         return Ok(crate::model::Library::default());
     }
     let mut flow = build::contract(function)?;

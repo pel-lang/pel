@@ -20,6 +20,7 @@ from verify import (
     Worker,
     basis,
     declare,
+    imports,
 )
 
 
@@ -63,7 +64,8 @@ def issue(args, out):
                 predicate = "policy"
             elif args.reference:
                 if args.function:
-                    choice = ("select", policy, args.function, OUTPUT)
+                    used = imports(args.source)
+                    choice = ("select", policy, args.function, OUTPUT, *used)
                     (policy,) = compiler.render(("chosen.pel",), *choice)
                 reference, demands = compiler.render(
                     ("reference.thy", "demands.thy"), "reference", policy, OUTPUT

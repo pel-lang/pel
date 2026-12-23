@@ -11,7 +11,11 @@ pub mod prefix;
 mod witness;
 
 pub fn declaration(src: &str) -> Result<model::Declaration, String> {
-    model::declare(&parse::declaration(src)?)
+    let function = parse::declaration(src)?;
+    if !function.others.is_empty() {
+        return Err("an interface returns one value".into());
+    }
+    model::declare(&function)
 }
 
 pub enum Route {

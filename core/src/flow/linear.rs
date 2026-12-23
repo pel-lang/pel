@@ -254,6 +254,15 @@ impl Flow {
         self.rebuild(&row, 1)
     }
 
+    pub(super) fn below(&mut self, x: Term) -> Option<Term> {
+        let mut row = self.row(x)?;
+        if row.constant <= 0 {
+            return None;
+        }
+        row.constant -= 1;
+        self.rebuild(&row, 1)
+    }
+
     fn rebuild(&mut self, gap: &Row, c: i128) -> Option<Term> {
         let zero = self.constant(0);
         let mut sides = [zero, zero];

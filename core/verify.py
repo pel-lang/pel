@@ -461,8 +461,9 @@ class Session(contextlib.ExitStack):
         self.callback(child.close)
         return child
 
-    def choose(self, source, name):
-        return self.compiler.render(("chosen.pel",), "select", source, name, OUTPUT)[0]
+    def choose(self, source, name, used=()):
+        request = ("select", source, name, OUTPUT, *used)
+        return self.compiler.render(("chosen.pel",), *request)[0]
 
     def generate(self, source, image, destination):
         if image is None:
@@ -911,6 +912,11 @@ def write_bundle(output, folder, proofs, receipt, request, compact):
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
+def imports(path):
+    names = re.findall(rb"^use (\w+);", path.read_bytes(), re.MULTILINE)
+    return [path.with_name(n.decode("ascii") + ".pel").read_bytes() for n in names]
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Check one function against an independently chosen reference"
@@ -975,7 +981,7 @@ def main():
         ROOT / "hol/check.py" if args.python else None,
     ) as session:
         if args.function:
-            source = session.choose(source, args.function)
+            source = session.choose(source, args.function, imports(args.source))
         if args.receive:
             receipt = session.receive(
                 source,

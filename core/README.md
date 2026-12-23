@@ -651,6 +651,24 @@ fn skip(s: &[u8], from: usize) -> usize
     ensures from <= result, result <= s.len()
 ```
 
+A function can return several values. A contract names them `result.0`,
+`result.1` and so on. A call binds all of them at once, and `_` skips one.
+
+```
+fn split(n: usize, d: usize) -> (usize, usize)
+    requires d > 0
+    ensures result.0 == n / d, result.1 == n % d
+{
+    return (n / d, n % d);
+}
+
+let (q, r) = split(n, 10);
+```
+
+A private function returns up to eight values. A `pub fn` returns at most
+two, in `x0` and `x1`, like a C struct of two words. An interface file
+cannot declare several results yet.
+
 The compiler proves each function once. A call relies only on the
 contract of the called function, and the caller proves what it
 requires. An argument can be a part of a slice, such as `out[10..end]`.
@@ -705,6 +723,28 @@ give equal bytes, so the contracts still speak about single bytes.
 A lemma keeps a large proof small. `store_set` changes memory several
 times, and its lemmas compare only the states before and after.
 
+[redis](examples/redis.pel) is a command server on top of the store. One
+call to `redis_serve` reads one request from the front of a byte slice,
+runs it and writes the reply. It returns the length of the reply and the
+number of bytes it used.
+
+- `GET`, `SET`, `DEL`, `EXISTS` and `PING` work in upper and lower case.
+  Other commands get an error reply.
+- The contract covers the request, the store and the reply together. The
+  used bytes are exactly one request in the Redis format. A `GET` reply
+  holds the value the store has for that key, or says that the store does
+  not have the key. After `+OK` the store holds the new value. Every
+  record of another key stays.
+- `(0, 0)` means that the input holds no complete request. The store is
+  unchanged. The contract does not say whether the rest is still missing
+  or the input is malformed, and it does not promise that every valid
+  request is accepted.
+- `*0` gets an error reply. Redis ignores it.
+
+[redis.c](examples/redis.c) is a small socket host for `redis_serve`. The
+host itself is not verified. It has no expiry, no persistence and a fixed
+memory size.
+
 A caller cannot import a contract with a specification function yet.
 
 General alias reasoning between dynamic offsets is outside this subset.
@@ -721,9 +761,15 @@ python3 -IB core/verify.py core/examples/store.pel --function store_get
 ```
 
 `pel-core select FILE NAME DIR` writes the chosen function with only the
-declarations it uses. Line numbers stay the same. The result is an
+declarations it uses. Line numbers stay the same unless the file uses
+another one. The result is an
 ordinary source file, so a recipient reads and checks the contract of
 that function alone. One public function can call another.
+
+`use store;` at the top of a file makes the declarations of `store.pel` in
+the same directory available. `select` puts the used declarations in front
+of the chosen function, so the result is still one file. A used file cannot
+use other files.
 
 ## Trust boundary
 

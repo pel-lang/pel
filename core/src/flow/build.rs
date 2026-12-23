@@ -45,7 +45,7 @@ fn jumps(lines: &[Line]) -> bool {
 
 fn returns(lines: &[Line]) -> bool {
     let last = match lines.last() {
-        Some(Line(_, Stmt::Return(_))) => true,
+        Some(Line(_, Stmt::Return(_) | Stmt::Give(_))) => true,
         Some(Line(_, Stmt::If(_, a, b))) => returns(a) && returns(b),
         _ => false,
     };
@@ -70,7 +70,9 @@ fn assigned(lines: &[Line], out: &mut Vec<String>) {
 fn stores(lines: &[Line], writes: &dyn Fn(&str) -> bool) -> bool {
     lines.iter().any(|Line(_, stmt)| match stmt {
         Stmt::Write(..) => true,
-        Stmt::Call(name, _) | Stmt::BindCall(_, name, ..) => writes(name),
+        Stmt::Call(name, _) | Stmt::BindCall(_, name, ..) | Stmt::Unpack(_, name, _) => {
+            writes(name)
+        }
         Stmt::If(_, a, b) => repeated([a, b]).any(|arm| stores(arm, writes)),
         Stmt::For(_, _, _, body) | Stmt::While(_, body) => stores(body, writes),
         _ => false,
@@ -79,10 +81,20 @@ fn stores(lines: &[Line], writes: &dyn Fn(&str) -> bool) -> bool {
 
 fn brief(rest: &[Line]) -> bool {
     rest.len() <= 3
-        && matches!(rest.last(), Some(Line(_, Stmt::Return(_))))
+        && matches!(rest.last(), Some(Line(_, Stmt::Return(_) | Stmt::Give(_))))
         && rest[..rest.len() - 1]
             .iter()
             .all(|line| matches!(line.1, Stmt::Let(..) | Stmt::Set(..)))
+}
+
+fn named(env: &mut Env, answers: &[Term], kinds: &[Width]) {
+    for (k, (&x, &kind)) in answers.iter().zip(kinds).enumerate() {
+        let name = match kinds.len() {
+            1 => "result".into(),
+            _ => format!("result.{k}"),
+        };
+        env.scalars.insert(name, (x, tag(kind)));
+    }
 }
 
 fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -> Builder<'a> {
@@ -111,6 +123,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
             lists: Vec::new(),
             labels: BTreeMap::new(),
             ensures: Vec::new(),
+            answers: function.results().len(),
             rich: false,
         },
         loops: Vec::new(),
@@ -202,19 +215,21 @@ impl Builder<'_> {
                 self.flow.blocks[entry].stated.push((*line, claim));
             }
         }
-        let answer = self.flow.term(Node::Answer);
-        env.scalars.insert("result".into(), (answer, tag(f.result)));
+        let kinds = f.results();
+        let answers = (0..kinds.len())
+            .map(|k| self.flow.term(Node::Answer(k)))
+            .collect::<Vec<_>>();
+        named(&mut env, &answers, &kinds);
         let after = self.flow.term(Node::After);
         for view in env.slices.values_mut() {
             if f.signature.writes(view.1) {
                 view.0 = after;
             }
         }
-        if self.private {
-            self.flow.rich = true;
-            let typed = self.answered(f, answer);
-            self.flow.ensures.push(typed);
-        }
+        let own = usize::from(!self.private);
+        self.flow.rich |= answers.len() > own;
+        let typed = self.answered(f, &answers).into_iter().skip(own);
+        self.flow.ensures.extend(typed);
         for (line, c) in &f.ensures {
             self.line = *line;
             if self.private || c.specified() {
@@ -228,6 +243,14 @@ impl Builder<'_> {
         Ok(cursor)
     }
 
+    fn fresh(&self, s: &Cursor, name: &str) -> Result<(), String> {
+        let used = self.function.signature.buffer(name).is_some() || s.names.contains_key(name);
+        if used || name == "result" {
+            return Err(format!("reserved or repeated binding '{name}'"));
+        }
+        Ok(())
+    }
+
     fn updates(&self, name: &str) -> bool {
         let found = self.helpers.iter().find(|h| h.name == name);
         found.is_some_and(|h| h.signature.has_writes())
@@ -238,7 +261,7 @@ impl Builder<'_> {
         s: &Cursor,
         name: &str,
         args: &[Expr],
-    ) -> Result<(Cursor, Term, Tag), String> {
+    ) -> Result<(Cursor, Vec<(Term, Tag)>), String> {
         let helpers = self.helpers;
         let index = helpers
             .iter()
@@ -310,7 +333,8 @@ impl Builder<'_> {
         }
         self.flow.rich = true;
         let next = self.block(Some(s.block), None);
-        let answer = self.param(next);
+        let kinds = callee.results();
+        let answers = kinds.iter().map(|_| self.param(next)).collect::<Vec<_>>();
         let before = self.flow.blocks[s.block].left.ok_or("missing memory")?;
         self.remember(next, before);
         if given.has_writes() {
@@ -326,17 +350,16 @@ impl Builder<'_> {
                 old.0 = view.0;
             }
         }
-        let tag = tag(callee.result);
-        env.scalars.insert("result".into(), (answer, tag));
-        raw.scalars.insert("result".into(), (answer, tag));
-        let mut stated = vec![self.answered(callee, answer)];
+        named(&mut env, &answers, &kinds);
+        named(&mut raw, &answers, &kinds);
+        let mut stated = self.answered(callee, &answers);
         for (_, c) in &callee.ensures {
             stated.push(self.flow.claim(&env, c)?);
         }
-        let mut raised = vec![stated[0].clone()];
+        let mut raised = stated[..answers.len()].to_vec();
         for (i, (_, c)) in callee.ensures.iter().enumerate() {
             let given = self.flow.claim(&raw, c)?;
-            raised.push(self.rebound(given, &stated[i + 1]));
+            raised.push(self.rebound(given, &stated[i + answers.len()]));
         }
         self.flow.blocks[next].raised = raised;
         if given.has_writes() {
@@ -347,7 +370,8 @@ impl Builder<'_> {
         self.finish(s.block, End::Call(index, words, next))?;
         self.start(next);
         let names = s.names.clone();
-        Ok((Cursor { block: next, names }, answer, tag))
+        let answers = answers.into_iter().zip(kinds.into_iter().map(tag));
+        Ok((Cursor { block: next, names }, answers.collect()))
     }
 
     fn rebound(&mut self, claim: Claim, like: &Claim) -> Claim {
@@ -363,15 +387,34 @@ impl Builder<'_> {
         }
     }
 
-    fn answered(&mut self, f: &Function, answer: Term) -> Claim {
-        let limit = match f.result {
+    fn answered(&mut self, f: &Function, answers: &[Term]) -> Vec<Claim> {
+        let limits = f.results().into_iter().map(|kind| match kind {
             Width::Word => u64::MAX,
             Width::Byte => 255,
             Width::Bool => 1,
             Width::Enum(k) => f.enums[k].variants.len() as u64 - 1,
-        };
-        let limit = self.flow.constant(limit);
-        Fact(answer, Cmp::Le, limit).into()
+        });
+        let pairs = answers.iter().zip(limits);
+        pairs
+            .map(|(&x, limit)| Fact(x, Cmp::Le, self.flow.constant(limit)).into())
+            .collect()
+    }
+
+    fn results(&mut self, block: usize, found: &[(Term, Tag)]) -> Result<Vec<Term>, String> {
+        let kinds = self.function.results();
+        if kinds.len() != found.len() {
+            return Err("incorrect number of results".into());
+        }
+        for (kind, &(term, own)) in kinds.into_iter().zip(found) {
+            if own != tag(kind) {
+                return Err("incorrect return type".into());
+            }
+            if kind == Width::Byte {
+                let limit = self.flow.constant(255);
+                self.need(block, Reason::Byte, Fact(term, Cmp::Le, limit));
+            }
+        }
+        Ok(found.iter().map(|x| x.0).collect())
     }
 
     fn untouched(
@@ -976,34 +1019,48 @@ impl Builder<'_> {
                     );
                 }
                 Stmt::BindCall(name, function, args, mutable) => {
-                    let (next, term, tag) = self.call(&s, function, args)?;
-                    if self.function.signature.buffer(name).is_some()
-                        || s.names.contains_key(name)
-                        || name == "result"
-                    {
-                        return Err(format!("reserved or repeated binding '{name}'"));
-                    }
+                    let (next, found) = self.call(&s, function, args)?;
+                    let [(term, tag)] = found.as_slice() else {
+                        return Err(format!("unpack the results of '{function}'"));
+                    };
+                    self.fresh(&s, name)?;
                     s = next;
                     s.names.insert(
                         name.clone(),
                         Slot {
-                            term,
-                            tag,
+                            term: *term,
+                            tag: *tag,
                             mutable: *mutable,
                             region: None,
                         },
                     );
                 }
+                Stmt::Unpack(names, function, args) => {
+                    let (next, found) = self.call(&s, function, args)?;
+                    if found.len() != names.len() {
+                        return Err(format!("'{function}' returns another number of results"));
+                    }
+                    s = next;
+                    for ((name, mutable), (term, tag)) in names.iter().zip(found) {
+                        if name == "_" {
+                            continue;
+                        }
+                        self.fresh(&s, name)?;
+                        s.names.insert(
+                            name.clone(),
+                            Slot {
+                                term,
+                                tag,
+                                mutable: *mutable,
+                                region: None,
+                            },
+                        );
+                    }
+                }
                 Stmt::Call(function, args) => {
-                    let (next, term, kind) = self.call(&s, function, args)?;
-                    if kind != tag(self.function.result) {
-                        return Err("incorrect return type".into());
-                    }
-                    if self.function.result == Width::Byte {
-                        let limit = self.flow.constant(255);
-                        self.need(next.block, Reason::Byte, Fact(term, Cmp::Le, limit));
-                    }
-                    self.finish(next.block, End::Return(*line, term))?;
+                    let (next, found) = self.call(&s, function, args)?;
+                    let all = self.results(next.block, &found)?;
+                    self.finish(next.block, End::Return(*line, all))?;
                     return Ok(Vec::new());
                 }
                 Stmt::Set(name, e) => {
@@ -1031,15 +1088,18 @@ impl Builder<'_> {
                     }
                 }
                 Stmt::Return(e) => {
-                    let (term, kind) = self.expr(&s, e)?;
-                    if kind != tag(self.function.result) {
-                        return Err("incorrect return type".into());
-                    }
-                    if self.function.result == Width::Byte {
-                        let limit = self.flow.constant(255);
-                        self.need(s.block, Reason::Byte, Fact(term, Cmp::Le, limit));
-                    }
-                    self.finish(s.block, End::Return(*line, term))?;
+                    let found = [self.expr(&s, e)?];
+                    let all = self.results(s.block, &found)?;
+                    self.finish(s.block, End::Return(*line, all))?;
+                    return Ok(Vec::new());
+                }
+                Stmt::Give(values) => {
+                    let found = values
+                        .iter()
+                        .map(|e| self.expr(&s, e))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let all = self.results(s.block, &found)?;
+                    self.finish(s.block, End::Return(*line, all))?;
                     return Ok(Vec::new());
                 }
                 Stmt::If(guard, yes, no) => {
@@ -1141,7 +1201,7 @@ impl Builder<'_> {
                     }
                     for (j, claim) in lemma.ensures.iter().enumerate() {
                         let claim = self.flow.rebase_claim(claim, list, None);
-                        let claim = self.flow.spread_claim(claim, bound)?;
+                        let claim = self.flow.spread_result(claim, bound)?;
                         self.flow.blocks[s.block]
                             .items
                             .push(Item::Learned(claim, *index, list, j));

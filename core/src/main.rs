@@ -87,10 +87,13 @@ fn run() -> Result<(), String> {
                 .map_err(|e| e.to_string());
         }
     }
-    if let [_, action, source, name, out] = argv.as_slice() {
+    if let [_, action, source, name, out, used @ ..] = argv.as_slice() {
         if action == "select" {
-            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
-            let chosen = pel_core::parse::module::select(&source, name)?;
+            let read = |path: &String| fs::read_to_string(path).map_err(|e| e.to_string());
+            let source = read(source)?;
+            let used = used.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+            let used = used.iter().map(String::as_str).collect::<Vec<_>>();
+            let chosen = pel_core::parse::module::select(&source, name, &used)?;
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
             return fs::write(Path::new(out).join("chosen.pel"), chosen).map_err(|e| e.to_string());
         }

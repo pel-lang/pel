@@ -60,6 +60,7 @@ fn slots() -> impl Iterator<Item = Reg> {
 struct Limits<'a> {
     file: Reg,
     spilled: &'a BTreeSet<Term>,
+    fixed: Option<Term>,
 }
 
 struct Machine<'a> {
@@ -90,7 +91,8 @@ impl Machine<'_> {
             .iter()
             .filter(|(&y, &r)| self.alive(y) && open(r) && !self.pins.contains(&r));
         let mut out = blocked.map(|(&y, _)| y).collect::<Vec<_>>();
-        if out.is_empty() {
+        let stuck = |y: &Term| self.limits.fixed == Some(*y) || self.limits.spilled.contains(y);
+        if out.iter().all(stuck) {
             out.push(x);
         }
         Stop::Full(out)
@@ -205,7 +207,7 @@ impl Flow {
             Node::Num(_)
             | Node::Arg(_)
             | Node::Param(_)
-            | Node::Answer
+            | Node::Answer(_)
             | Node::Memory
             | Node::After
             | Node::Link
@@ -246,9 +248,9 @@ impl Flow {
     fn roots(&self, k: usize) -> Vec<Term> {
         match &self.blocks[k].end {
             End::Open => Vec::new(),
-            End::Return(_, x) => {
+            End::Return(_, all) => {
                 let link = self.ids.get(&Node::Link).copied();
-                std::iter::once(*x).chain(link).collect()
+                all.iter().copied().chain(link).collect()
             }
             End::Branch(fact, _, _) => match self.immediate(*fact) {
                 Some((a, ..)) => vec![a],
@@ -403,6 +405,15 @@ impl Flow {
         out
     }
 
+    fn landing(&self) -> BTreeSet<usize> {
+        let ends = self.blocks.iter().map(|b| &b.end);
+        ends.filter_map(|end| match end {
+            End::Call(_, _, to) => Some(*to),
+            _ => None,
+        })
+        .collect()
+    }
+
     fn placement(&self) -> Vec<usize> {
         let cold = self.cold();
         let spots = self.order.iter().enumerate().map(|(i, &k)| (k, i));
@@ -442,10 +453,14 @@ impl Flow {
                 _ => wait.map(|w| w.3),
             };
         }
+        let landing = self.landing();
         for k in placed.clone() {
             let End::Jump(to, args) = &self.blocks[k].end else {
                 continue;
             };
+            if landing.contains(&k) || landing.contains(to) {
+                continue;
+            }
             let plain = args.iter().all(|&x| self.number(x).is_none());
             let spot = |k: usize| placed.iter().position(|&x| x == k);
             let (Some(from), Some(at)) = (spot(k), spot(*to)) else {
@@ -476,12 +491,13 @@ impl Flow {
         }
         let plans = self.plans();
         let avoid = self.hazards(&plans, callees);
-        let costs = self.costs(&plans);
+        let costs = self.costs(&plans, private);
         let mut spilled = BTreeSet::new();
         loop {
             let limits = Limits {
                 file: if private { 15 } else { 16 },
                 spilled: &spilled,
+                fixed: self.ids.get(&Node::Link).copied().filter(|_| !private),
             };
             let found = match self.assign(callees, &plans, &avoid, &limits) {
                 Ok(code) => return Ok(code),
@@ -497,7 +513,7 @@ impl Flow {
         }
     }
 
-    fn costs(&self, plans: &BTreeMap<usize, Plan>) -> BTreeMap<Term, f64> {
+    fn costs(&self, plans: &BTreeMap<usize, Plan>, private: bool) -> BTreeMap<Term, f64> {
         let mut uses = BTreeMap::<Term, f64>::new();
         let mut spans = BTreeMap::<Term, f64>::new();
         for (&k, plan) in plans {
@@ -513,7 +529,7 @@ impl Flow {
             }
         }
         uses.into_iter()
-            .filter(|&(x, _)| self.number(x).is_none() && self.node(x) != Node::Link)
+            .filter(|&(x, _)| self.number(x).is_none() && (private || self.node(x) != Node::Link))
             .map(|(x, n)| (x, (n + 1.0) / (1.0 + spans.get(&x).copied().unwrap_or(0.0))))
             .collect()
     }
@@ -526,11 +542,7 @@ impl Flow {
         limits: &Limits,
     ) -> Result<Code, Stop> {
         let linked = self.ids.contains_key(&Node::Link);
-        let landing = self.blocks.iter().filter_map(|b| match b.end {
-            End::Call(_, _, to) => Some(to),
-            _ => None,
-        });
-        let landing = landing.collect::<BTreeSet<_>>();
+        let landing = self.landing();
         let mut ends = BTreeMap::<usize, BTreeMap<Term, Reg>>::new();
         let mut homes = BTreeMap::<usize, Reg>::new();
         let mut segments = BTreeMap::new();
@@ -666,7 +678,11 @@ impl Flow {
                 };
             }
         }
-        let mut touched = BTreeSet::from([0]);
+        let results = self.order.iter().map(|&k| match &self.blocks[k].end {
+            End::Return(_, all) => all.len() as Reg,
+            _ => 1,
+        });
+        let mut touched = (0..results.max().unwrap_or(1)).collect::<BTreeSet<_>>();
         for segment in segments.values() {
             touched.extend(segment.code.iter().filter_map(|op| op.written()));
         }
@@ -767,7 +783,7 @@ impl Flow {
             Node::Store(..) | Node::Memory | Node::After | Node::Link => {
                 return Err("memory has no register".into())
             }
-            Node::Answer | Node::Spec(..) | Node::Decide(..) => {
+            Node::Answer(_) | Node::Spec(..) | Node::Decide(..) => {
                 return Err("a specification function has no machine code".into())
             }
         }
@@ -808,27 +824,36 @@ impl Flow {
                     }
                 }
                 shuffle(m, pending, constants, &taken)?;
-                homes.extend(self.blocks[*to].params.iter().map(|&p| (p, 0)));
+                let params = self.blocks[*to].params.iter();
+                homes.extend(params.enumerate().map(|(j, &p)| (p, j as Reg)));
                 m.code.push(Insn::Call(*index as u32));
                 if Some(*to) != next {
                     return Err("a call must continue in the next block".into());
                 }
             }
-            End::Return(_, x) => {
+            End::Return(_, all) => {
                 if let Some(link) = self.ids.get(&Node::Link) {
-                    let r = m.held[link];
+                    let r = m.near(*link).ok_or("missing return address")?;
                     if r != 30 {
-                        m.code.push(Insn::Mov(30, r));
+                        m.code.push(transfer(30, r));
                     }
                 }
-                if let Some(n) = self.number(*x) {
-                    load_constant(&mut m.code, 0, n);
-                } else {
-                    let r = m.near(*x).ok_or("missing operand register")?;
-                    if r != 0 {
-                        m.code.push(transfer(0, r));
+                let taken = (0..all.len() as Reg).collect();
+                let mut pending = Vec::new();
+                let mut constants = Vec::new();
+                for (j, &x) in all.iter().enumerate() {
+                    let j = j as Reg;
+                    match self.number(x) {
+                        Some(n) => constants.push((j, n)),
+                        None => {
+                            let r = m.near(x).ok_or("missing operand register")?;
+                            if r != j {
+                                pending.push((j, r));
+                            }
+                        }
                     }
                 }
+                shuffle(m, pending, constants, &taken)?;
                 m.code.push(Insn::Ret);
             }
             End::Branch(Fact(a, op, b), yes, no) => {
