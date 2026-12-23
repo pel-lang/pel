@@ -685,16 +685,19 @@ table holds record offsets, and the records lie in a byte slice. The
 contract says that the returned record holds the key, or that no table
 entry leads to a record with that key.
 
-[store_set](examples/store_set.pel), [store_get](examples/store_get.pel) and
-[store_del](examples/store_del.pel) form a key-value store. A `u64` slice holds the offsets of records, and
-a byte slice holds the records one after another. Zeroed memory is an
-empty store. `store_set` appends a record and points the slot of the key
-to it. Its contract says that the new record holds the key and the
-value, that every other entry and record is unchanged, and that no other
-slot holds the key. `store_get` returns the record of a key, or proves
-that there is none. `store_del` marks the slot of a key as removed and
-proves that no slot holds the key afterwards. Searches pass over removed
-slots. The store does not reuse them or reclaim old records.
+[store](examples/store.pel) is a key-value store with four public
+functions. A `u64` slice holds the offsets of records, and a byte slice
+holds the records one after another. Zeroed memory is an empty store.
+
+- `store_set` appends a record and points the slot of the key to it. The
+  new record holds the key and the value. Every other entry and record is
+  unchanged, and no other slot holds the key.
+- `store_get` returns the record of a key, or proves that there is none.
+- `store_del` marks the slot of a key as removed. No slot holds the key
+  afterwards. Searches pass over removed slots.
+- `store_move` copies the live records into an empty store of any size.
+  If it returns `true`, both stores hold the same keys and values. Use it
+  to grow the table or to reclaim old records and removed slots.
 
 The store copies and compares eight bytes at a time. Equal wide reads
 give equal bytes, so the contracts still speak about single bytes.
@@ -707,6 +710,20 @@ A caller cannot import a contract with a specification function yet.
 General alias reasoning between dynamic offsets is outside this subset.
 The compiler can reject valid programs outside its instruction, register
 or proof limits.
+
+## Several functions in one file
+
+A file can hold several `pub fn`. They share constants, specification
+functions, lemmas and private functions. Name the one to check:
+
+```sh
+python3 -IB core/verify.py core/examples/store.pel --function store_get
+```
+
+`pel-core select FILE NAME DIR` writes the chosen function with only the
+declarations it uses. Line numbers stay the same. The result is an
+ordinary source file, so a recipient reads and checks the contract of
+that function alone. One public function can call another.
 
 ## Trust boundary
 

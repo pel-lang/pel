@@ -126,6 +126,16 @@ fn field_value(a: &str, r: u8, last: u8) -> String {
     }
 }
 
+pub(super) fn touched(mask: &str) -> String {
+    match mask
+        .strip_prefix("(\\x. ")
+        .and_then(|m| m.strip_suffix(')'))
+    {
+        Some(inner) => inner.to_string(),
+        None => format!("{mask} x"),
+    }
+}
+
 fn place(offset: usize) -> String {
     if offset == 0 {
         "p".into()
@@ -814,7 +824,17 @@ qed"#,
             .unwrap();
             known.claims.push(claim);
         }
-        for &(callee, list, bound) in &lemma.calls {
+        let goal = self.flow.rebase_claim(&lemma.ensures[j], same, descent);
+        let base = descent.is_some() && !step && self.solve && !lemma.calls.is_empty();
+        let brief = base
+            .then(|| Solver::new(&mut self.flow.clone()).briefly(&known, &goal))
+            .flatten();
+        let calls = if brief.is_some() {
+            &[][..]
+        } else {
+            &lemma.calls
+        };
+        for &(callee, list, bound) in calls {
             let list = self.flow.rebase_list(list, same, descent);
             let mut real = |x: Term| self.flow.rebase(x, same, descent);
             let bound = bound.map(|(p, lo, hi)| (p, real(lo), real(hi)));
@@ -847,10 +867,9 @@ qed"#,
                 known.claims.push(claim);
             }
         }
-        let goal = self.flow.rebase_claim(&lemma.ensures[j], same, descent);
         let text = self.flow.announce(&goal, &plain);
-        let script = self
-            .search(&known, &[], &goal)
+        let script = brief
+            .or_else(|| self.search(&known, &[], &goal))
             .unwrap_or_else(|| format!("  {TRY}\n"));
         let open = if goal.is_plain() { "" } else { "  intro\n" };
         writeln!(
@@ -1232,7 +1251,14 @@ qed"#,
             Insn::Mov(d, n) => (d, m.read(n)),
             Insn::Stash(d, n) => {
                 let value = m.read(n);
-                self.line(format!("have within{i} \"{value} < WORD\" {TRY}"));
+                let mut proof = TRY.to_string();
+                for b in &self.law.signature.buffers {
+                    let (base, len) = (b.region.0, self.law.signature.room(b.region));
+                    if value.contains(&format!("r {base}")) {
+                        write!(proof, " | {{ have room \"r {base} + {len} < WORD\" {{ apply span_end \"r {base}\" \"{len}\" \"h\"; assumption }}; arith }}").unwrap();
+                    }
+                }
+                self.line(format!("have within{i} \"{value} < WORD\" {{ {proof} }}"));
                 self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
                 self.advance(at, at + 4, ", vgo_def", m);
                 m.rooms.push(format!("within{i}"));
@@ -1438,7 +1464,7 @@ qed"#,
                 self.line(if size == Size::Byte {
                     format!("have same{i} \"{memory} {spot} = h {spot}\" {{ apply live_read \"{mask}\" >> {{ assumption | {{ {outside} }} }} }}")
                 } else {
-                    format!("have same{i} \"load {width} {memory} {spot} = load {width} h {spot}\" {{ apply live_packed_read \"{width}\" \"{mask}\" {{ assumption }} {{ intro; have outside \"~({mask} x)\" {{ {outside} }}; absurd }} }}")
+                    format!("have same{i} \"load {width} {memory} {spot} = load {width} h {spot}\" {{ apply live_packed_read \"{width}\" \"{mask}\" {{ assumption }} {{ intro; have outside \"~({})\" {{ {outside} }}; absurd }} }}", touched(&mask))
                 });
                 extra = format!(", same{i}");
             } else {

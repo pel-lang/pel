@@ -46,6 +46,8 @@ def load(args, path):
 
 
 def issue(args, out):
+    if args.function and not args.reference:
+        raise Rejected("a public function belongs to a reference")
     if args.relation and (args.theory or args.prefix or args.fold):
         raise Rejected("a relation belongs to a Pel declaration")
     policy = load(args, args.source)
@@ -60,6 +62,9 @@ def issue(args, out):
                 policy, _ = compiler.relation((mode, policy))
                 predicate = "policy"
             elif args.reference:
+                if args.function:
+                    choice = ("select", policy, args.function, OUTPUT)
+                    (policy,) = compiler.render(("chosen.pel",), *choice)
                 reference, demands = compiler.render(
                     ("reference.thy", "demands.thy"), "reference", policy, OUTPUT
                 )
@@ -247,6 +252,7 @@ def main():
     claim = commands.add_parser("claim", help="choose a local specification")
     claim.add_argument("source", type=Path)
     claim.add_argument("output", type=Path)
+    claim.add_argument("--function", help="choose one public function of the source")
     claim.add_argument("--bin", type=Path, default=ROOT / "target/release")
     mode = claim.add_mutually_exclusive_group()
     mode.add_argument("--prefix", action="store_true", help="select a record relation")

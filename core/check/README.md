@@ -133,6 +133,9 @@ advance=$("$accept" --identify "$work/advance" |
 "$accept" --verify "$work/advance" "$advance" "$work/exact"
 ```
 
+Add `--function NAME` to both `verify.py` and `offer.py claim` when the
+source has several public functions.
+
 This example uses the Pel frontend to turn the selected source into a
 logical statement. Review that translation before trusting it to describe
 the source. The checkers operate on the approved statement. Neither needs

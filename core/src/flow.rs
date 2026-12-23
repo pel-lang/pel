@@ -242,7 +242,7 @@ impl Flow {
             Node::Sub(a, b) => self
                 .number(a)
                 .zip(self.number(b))
-                .and_then(|(a, b)| a.checked_sub(b)),
+                .map(|(a, b)| a.saturating_sub(b)),
             Node::Mul(a, b) => self
                 .number(a)
                 .zip(self.number(b))
