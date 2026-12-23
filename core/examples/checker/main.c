@@ -69,7 +69,7 @@ enum {
 };
 
 static const u32 NONE = UINT32_MAX;
-static const u64 HASH = 1u << 26, NODES = 1u << 25;
+static const u64 HASH = 1u << 28, NODES = 1u << 27;
 static u32 *h, *a, *q, *s;
 static const char *path = "";
 static u64 line;
@@ -105,13 +105,24 @@ static u32 mk(u32 k, u32 x, u32 y, u32 z, u32 d, u32 e) {
   return admit(k, x, y, z, 0, 0, 0, d, e, 0);
 }
 
+static struct {
+  u32 p, t, d;
+} *derived;
+
 static u32 derive(u32 m, u32 p, u32 t) {
+  u32 i = (t * 2654435761u ^ p * 40503u ^ m << 29) >> 12;
+  if (derived[i].d && derived[i].p == p && derived[i].t == t &&
+      at(derived[i].d, 0) == DONE + m)
+    return derived[i].d;
   s[2] = m;
   s[3] = p;
   s[4] = t;
   u64 r = term_derive(h, HASH, a, NODES * 8, q, MEMO, s, STACK);
   if (r >= NONE)
     die("the kernel cannot derive this term");
+  derived[i].p = p;
+  derived[i].t = t;
+  derived[i].d = (u32)r;
   return (u32)r;
 }
 
@@ -178,7 +189,7 @@ static u32 app(u32 f, u32 x) {
 }
 
 static u32 lam(u32 ty, u32 body) {
-  u32 d = derive(2, at(ty, 1), body);
+  u32 d = at(body, 5) ? derive(2, at(ty, 1), body) : 0;
   return mk(LAM, at(ty, 1), body, ty, d, 0);
 }
 
@@ -219,11 +230,17 @@ static u32 constant(u32 name, u32 ty) {
   return mk(CONST, e->x, e->y, ty, 0, 0);
 }
 
+static u32 *heads;
+
 static u32 eqhead(u32 ty) {
-  return mk(CONST, 0, 0, fun(ty, fun(ty, boolean)), 0, 0);
+  if (!heads[ty])
+    heads[ty] = mk(CONST, 0, 0, fun(ty, fun(ty, boolean)), 0, 0);
+  return heads[ty];
 }
 
 static u32 mkeq(u32 x, u32 y) { return app(app(eqhead(at(x, 3)), x), y); }
+
+static u32 follow(u32 c, u32 y) { return app(at(c, 1), y); }
 
 static void sides(u32 c, u32 *l, u32 *r) {
   if (at(c, 0) != APP || at(at(c, 1), 0) != APP)
@@ -242,13 +259,25 @@ static u32 insert(u32 x, u32 l) {
   return cons(at(l, 1), insert(x, at(l, 2)));
 }
 
-static u32 join(u32 x, u32 y, u32 no, u32 not) {
-  if (x == y && no == NONE && not == NONE)
-    return x;
+static u32 extend(u32 x, u32 l, u32 a, u32 b) {
+  if (at(a, 0) != NIL && at(a, 1) == x && at(a, 2) == l)
+    return a;
+  if (at(b, 0) != NIL && at(b, 1) == x && at(b, 2) == l)
+    return b;
+  return cons(x, l);
+}
+
+static struct {
+  u32 x, y, no, not, l;
+} *joined;
+
+static u32 merge(u32 x, u32 y, u32 no, u32 not) {
   while (at(x, 0) != NIL && at(x, 1) == no)
     x = at(x, 2);
   while (at(y, 0) != NIL && at(y, 1) == not)
     y = at(y, 2);
+  if (x == y && no == NONE && not == NONE)
+    return x;
   if (at(x, 0) == NIL && not == NONE)
     return y;
   if (at(y, 0) == NIL && no == NONE)
@@ -256,10 +285,28 @@ static u32 join(u32 x, u32 y, u32 no, u32 not) {
   if (at(x, 0) == NIL && at(y, 0) == NIL)
     return nil;
   if (at(y, 0) == NIL || (at(x, 0) != NIL && at(x, 1) < at(y, 1)))
-    return cons(at(x, 1), join(at(x, 2), y, no, not));
+    return extend(at(x, 1), merge(at(x, 2), y, no, not), x, y);
   if (at(x, 0) == NIL || at(y, 1) < at(x, 1))
-    return cons(at(y, 1), join(x, at(y, 2), no, not));
-  return cons(at(x, 1), join(at(x, 2), at(y, 2), no, not));
+    return extend(at(y, 1), merge(x, at(y, 2), no, not), x, y);
+  return extend(at(x, 1), merge(at(x, 2), at(y, 2), no, not), x, y);
+}
+
+static u32 join(u32 x, u32 y, u32 no, u32 not) {
+  if (x == nil && y == nil)
+    return nil;
+  if (x == y && no == NONE && not == NONE)
+    return x;
+  u32 i = ((x * 2654435761u + y) * 2654435761u ^ no * 40503u ^ not * 97u) >> 12;
+  if (joined[i].l && joined[i].x == x && joined[i].y == y &&
+      joined[i].no == no && joined[i].not == not)
+    return joined[i].l;
+  u32 l = merge(x, y, no, not);
+  joined[i].x = x;
+  joined[i].y = y;
+  joined[i].no = no;
+  joined[i].not = not;
+  joined[i].l = l;
+  return l;
 }
 
 static u32 thm(u32 hyps, u32 c, u32 u, u32 v, u32 w, u32 d, u32 e, u32 f) {
@@ -730,7 +777,7 @@ static u32 refl(u32 t) { return thm(nil, mkeq(t, t), REFL, 0, 0, 0, 0, 0); }
 static u32 chain(u32 x, u32 y) {
   return !x   ? y
          : !y ? x
-              : thm(nil, mkeq(left(x), right(y)), TRANS, x, y, 0, 0, 0);
+              : thm(nil, follow(at(x, 2), right(y)), TRANS, x, y, 0, 0, 0);
 }
 
 static u32 both(u32 f, u32 ft, u32 x, u32 xt) {
@@ -1080,8 +1127,8 @@ static u32 step(void) {
     w = pick(&thms, 2);
     sides(at(v, 2), &l, &x);
     sides(at(w, 2), &y, &r);
-    return thm(join(at(v, 1), at(w, 1), NONE, NONE), mkeq(l, r), TRANS, v, w, 0,
-               0, 0);
+    return thm(join(at(v, 1), at(w, 1), NONE, NONE), follow(at(v, 2), r), TRANS,
+               v, w, 0, 0, 0);
   }
   if (is(0, "COMB")) {
     v = pick(&thms, 1);
@@ -1286,6 +1333,9 @@ int main(int argc, char **argv) {
   names = zeros(NAMES * sizeof(str));
   name_index = zeros(NAMES * 4ull);
   seen = zeros(SEEN * sizeof *seen);
+  joined = zeros(SEEN * sizeof *joined);
+  derived = zeros(SEEN * sizeof *derived);
+  heads = zeros(NODES * 4);
   result = zeros(NODES * 4);
   result_at = zeros(NODES * 4);
   code = zeros(NODES * 4);

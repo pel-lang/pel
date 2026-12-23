@@ -65,7 +65,9 @@ def identity(*fields):
 
 def environment():
     return {
-        key: value for key, value in os.environ.items() if not key.startswith("PEL_")
+        key: value
+        for key, value in os.environ.items()
+        if key == "PEL_WORKERS" or not key.startswith("PEL_")
     }
 
 
@@ -222,6 +224,8 @@ class Prover:
                 source = folder / f"{name}{i}.thy"
                 source.write_bytes(data)
                 args.append(source)
+            if name == "candidate":
+                args.append("--compact")
             args.extend(("--save", lib, "--export", trace))
             if export:
                 args.append(export)
@@ -247,6 +251,7 @@ def basis(prover, theories, model=MODEL):
                 "execution",
                 *parts,
                 "modules",
+                "tables",
                 "blocks",
                 "reads",
                 "writes",
@@ -644,7 +649,7 @@ class Session(contextlib.ExitStack):
 
             def supplied(role):
                 target = folder / (role + ".holproof")
-                content = artifact(bundle / target.name, 1 << 28)
+                content = artifact(bundle / target.name, 1 << 31)
                 target.write_bytes(content)
                 return Proof(target, digest(content), "")
 

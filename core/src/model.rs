@@ -13,6 +13,8 @@ use std::rc::Rc;
 pub enum Width {
     Bool,
     Byte,
+    Half,
+    Long,
     Word,
     Enum(usize),
 }
@@ -23,6 +25,28 @@ impl Width {
             Self::Enum(_) | Self::Bool => Some(self),
             _ => None,
         }
+    }
+    pub fn size(self) -> Option<Size> {
+        match self {
+            Self::Byte => Some(Size::Byte),
+            Self::Half => Some(Size::Half),
+            Self::Long => Some(Size::Word),
+            Self::Word => Some(Size::Double),
+            Self::Bool | Self::Enum(_) => None,
+        }
+    }
+    pub fn most(self, enums: &[crate::parse::Enumeration]) -> u64 {
+        match self {
+            Self::Bool => 1,
+            Self::Enum(k) => enums[k].variants.len() as u64 - 1,
+            Self::Byte => u8::MAX.into(),
+            Self::Half => u16::MAX.into(),
+            Self::Long => u32::MAX.into(),
+            Self::Word => u64::MAX,
+        }
+    }
+    pub fn narrow(self) -> Option<Size> {
+        self.size().filter(|&s| s != Size::Double)
     }
 }
 
@@ -100,15 +124,59 @@ impl Size {
     pub fn bytes(self) -> u64 {
         1 << self as u8
     }
-    pub fn element(self, size: Size) -> Result<Size, String> {
-        match (self, size) {
-            (Size::Byte, _) => Ok(size),
-            (_, Size::Byte) => Ok(self),
-            _ => Err("a slice of wide elements is read and written by index".into()),
+    pub fn reason(self) -> Reason {
+        match self {
+            Self::Byte => Reason::Byte,
+            _ => Reason::Narrowing,
         }
     }
     pub fn limit(self) -> u128 {
         1 << (8 * self.bytes())
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Element,
+    Wide(Size),
+    Field(u64, Size),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Unit {
+    pub stride: u64,
+    pub record: Option<usize>,
+}
+
+impl Unit {
+    pub const BYTE: Self = Self {
+        stride: 1,
+        record: None,
+    };
+
+    pub fn of(size: Size) -> Self {
+        Self {
+            stride: size.bytes(),
+            record: None,
+        }
+    }
+
+    pub fn part(self, part: Part) -> Result<(u64, Size), String> {
+        match (self.record, part) {
+            (None, Part::Element) => Ok((
+                0,
+                match self.stride {
+                    1 => Size::Byte,
+                    2 => Size::Half,
+                    4 => Size::Word,
+                    _ => Size::Double,
+                },
+            )),
+            (None, Part::Wide(size)) if self == Self::BYTE => Ok((0, size)),
+            (Some(_), Part::Field(offset, size)) => Ok((offset, size)),
+            (Some(_), _) => Err("name a field of this struct".into()),
+            _ => Err("a slice of wide elements is read and written by index".into()),
+        }
     }
 }
 
@@ -311,7 +379,9 @@ impl<E> Graph<E> {
     pub fn limit(&self, width: Width) -> Option<u64> {
         match width {
             Width::Word => None,
-            Width::Byte => Some(256),
+            Width::Byte => Some(1 << 8),
+            Width::Half => Some(1 << 16),
+            Width::Long => Some(1 << 32),
             Width::Bool => Some(2),
             Width::Enum(k) => Some(self.enums[k].variants.len() as u64),
         }
@@ -400,6 +470,7 @@ impl<'a> Decision<'a> {
             Guard::And(a, b) => Self::build(a, Self::build(b, yes, no.clone()), no),
             Guard::Or(a, b) => Self::build(a, yes.clone(), Self::build(b, yes, no)),
             Guard::Not(x) => Self::build(x, no, yes),
+            Guard::Do(..) => unreachable!("a conditional call needs a control graph"),
         }
     }
 }
@@ -461,11 +532,11 @@ impl<'a> Builder<'a> {
         s: &State,
         region: Region,
         index: Id,
-        size: Size,
+        part: Part,
     ) -> Result<(Id, Size), String> {
         let unit = self.function.signature.unit(region);
-        let size = unit.element(size)?;
-        if unit == Size::Byte {
+        let (offset, size) = unit.part(part)?;
+        if unit == Unit::BYTE {
             self.access(s, region, index, size)?;
             return Ok((index, size));
         }
@@ -474,12 +545,19 @@ impl<'a> Builder<'a> {
         self.need(s, Reason::Access, Test(index, Cmp::Lt, limit))?;
         let index = match self.values[index.0] {
             Value::Num(i) => Value::Num(
-                i.checked_mul(unit.bytes())
+                i.checked_mul(unit.stride)
+                    .and_then(|i| i.checked_add(offset))
                     .ok_or("an index exceeds the address space")?,
             ),
-            _ => Value::Times(index, self.term(Value::Num(unit.bytes()))),
+            _ if unit.stride == 1 => self.values[index.0],
+            _ => Value::Times(index, self.term(Value::Num(unit.stride))),
         };
-        Ok((self.term(index), size))
+        let index = self.term(index);
+        if offset == 0 || matches!(self.values[index.0], Value::Num(_)) {
+            return Ok((index, size));
+        }
+        let offset = self.term(Value::Num(offset));
+        Ok((self.term(Value::Plus(index, offset)), size))
     }
     fn access(&mut self, s: &State, region: Region, index: Id, size: Size) -> Result<(), String> {
         self.number(index)?;
@@ -584,6 +662,7 @@ impl<'a> Builder<'a> {
                 return Err(format!("expected a scalar in scope, found '{n}'"));
             }
             Expr::Slice(..) => return Err("expected a scalar, found a slice".into()),
+            Expr::Record(..) => return Err("expected a scalar, found a struct".into()),
             Expr::Find(source, value) => {
                 if mode == Mode::Runtime {
                     return Err(
@@ -736,8 +815,14 @@ impl<'a> Builder<'a> {
             };
             self.line = line.0;
             match &line.1 {
-                Stmt::Let(n, e, mutable) => {
+                Stmt::Let(n, e, mutable, width) => {
                     let x = self.expr(&s, e, Mode::Runtime)?;
+                    if width.is_some_and(|w| w.narrow().is_some()) {
+                        return Err("a narrow variable needs a control graph".into());
+                    }
+                    if width.is_some_and(|w| w.tag() != self.tag(x)) {
+                        return Err(format!("incompatible type assigned to '{n}'"));
+                    }
                     if *mutable {
                         s.mutables.push(n.clone());
                     }
@@ -781,12 +866,7 @@ impl<'a> Builder<'a> {
                     self.number(x)?;
                     if let Ok(n) = u64::try_from(size.limit()) {
                         let limit = self.term(Value::Num(n));
-                        let reason = if size == Size::Byte {
-                            Reason::Byte
-                        } else {
-                            Reason::Narrowing
-                        };
-                        self.need(&s, reason, Test(x, Cmp::Lt, limit))?;
+                        self.need(&s, size.reason(), Test(x, Cmp::Lt, limit))?;
                     }
                     self.stores.push(Store {
                         parent: s.version,
@@ -894,7 +974,9 @@ impl<'a> Builder<'a> {
         }
         let (cmp, limit) = match self.function.result {
             Width::Word => (Cmp::Le, u64::MAX),
-            Width::Byte => (Cmp::Lt, 256),
+            Width::Byte => (Cmp::Lt, 1 << 8),
+            Width::Half => (Cmp::Lt, 1 << 16),
+            Width::Long => (Cmp::Lt, 1 << 32),
             Width::Bool => (Cmp::Lt, 2),
             Width::Enum(k) => (Cmp::Lt, self.function.enums[k].variants.len() as u64),
         };
@@ -1039,6 +1121,15 @@ pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Mod
     }
     if !f.others.is_empty() {
         return Err("several results need a control graph".into());
+    }
+    if f.signature.stack.is_some() || f.decreases.is_some() || !f.locals.is_empty() {
+        return Err("a stack bound needs a control graph".into());
+    }
+    if crate::parse::conditional(&f.body) {
+        return Err("a call in a condition needs a control graph".into());
+    }
+    if !f.tables.is_empty() {
+        return Err("a constant table needs a control graph".into());
     }
     if !f.helpers.is_empty() {
         return Err("several functions need a control graph".into());

@@ -176,6 +176,13 @@ two, four or eight bytes. The [proof](proof/reads.thy) relates each
 load to the individual byte comparisons. Use `compile-scalar` to keep
 them separate.
 
+`compile-vector` also turns a loop that skips common bytes into 16-byte
+steps. It recognizes a path that reads one byte, compares it with constants
+and advances an index by one, when at least half of all byte values stay on
+that path. The [JSON validator](examples/json.pel) and a
+[line search](examples/line_end.pel) both use it. This mode emits machine
+code without a proof. `verify.py` and `prove` reject its images.
+
 `read_u16_le(at)`, `read_u32_le(at)` and `read_u64_le(at)` read an
 unsigned little-endian integer at a byte offset. The result fits in a
 `usize`. No alignment is required. The caller must establish that all
@@ -191,6 +198,11 @@ and `write_u64_le(at, value)` store an unsigned integer in little-endian
 order. The byte offset can be unaligned. The proof must establish that
 the entire field fits and that the value fits in the field. A value of
 65536 cannot be stored in two bytes.
+
+`write(at, b"...")` stores a byte string. It stands for the widest writes
+that cover the string from left to right, so a contract can describe the
+result field by field. A constant can name up to eight bytes as one
+little-endian integer, as in `const TAG: usize = b"DATA";`.
 
 A read observes the writes that precede it, even when fields overlap.
 [Updating a field](examples/patch_field.pel) changes the middle two bytes of
@@ -472,7 +484,7 @@ satisfies the contract.
 ## Language
 
 Each file defines one total function. Scalar arguments and results can be
-`usize` (64 bits), `u8`, `bool` or an enum. Each byte slice occupies two consecutive
+`usize` or `u64` (64 bits), `u32`, `u16`, `u8`, `bool` or an enum. Each byte slice occupies two consecutive
 words for its address and length. A scalar occupies one word. Arguments
 use up to eight words in declaration order. The result is in x0. Enum
 tags start at zero in declaration order. A `bool` has two values, `false`
@@ -573,6 +585,110 @@ bytes. A write to a narrower element needs a value that fits. An access
 by index uses one scaled load or store. The pointer needs no alignment.
 Methods such as `read_u32_le` work on byte slices only.
 
+## Structs
+
+A `struct` groups numbers, `bool` values, enums and other structs under named
+fields.
+
+```
+struct Range { lo: usize, hi: usize }
+struct Token { span: Range, kind: u8 }
+
+fn widen(t: Token, by: usize) -> Token
+    requires t.span.hi + by <= 4096
+    ensures result.span.hi == t.span.hi + by, result.kind == t.kind
+{
+    let mut u = t;
+    u.span.hi = u.span.hi + by;
+    return u;
+}
+```
+
+A struct can be a local, a parameter or a result, also inside a tuple of
+results. `Range { lo, hi: n }` builds a value, and `Token { kind: 1, ..t }`
+takes the other fields from `t`. `==` and `!=` compare all fields. All of
+this also works in contracts, invariants, lemmas and specification
+functions, except that a specification function returns one scalar.
+
+A struct has no runtime cost of its own. Each field is a separate word, so a
+struct parameter uses one argument register for each field, and a result
+returns one value for each field. This differs from passing a small C struct
+by value.
+
+A slice can hold structs whose fields are all numbers. `a[i].kind` reads one
+field, `a[i].kind = 3` writes one, and `a[i]` stands for the whole struct.
+`a.len()` counts structs. The layout is that of a C struct: fields in order,
+each aligned to its size. A write leaves the padding unchanged.
+[nodes](examples/nodes.pel) keeps equal nodes only once in a slice of
+structs and proves that a new node differs from all earlier ones.
+
+## Narrow integers
+
+`u8`, `u16` and `u32` can be the type of a local, a parameter, a result or a
+field. Use `u64` or `usize` for a full word.
+
+```
+let low = x as u8;
+let mut sum: u16 = low;
+sum = sum + by;
+```
+
+`x as u8` keeps the low bits, as in Rust. Every other step to a narrower type
+needs a proof that the value fits: the first value of `sum`, each later
+assignment, a field, an argument and a result. A narrow value widens without
+a conversion, and arithmetic uses 64 bits, so `sum + by` alone cannot
+overflow at 16 bits. The compiler keeps the range of a narrow variable as an
+invariant of each loop that changes it.
+
+## Calls inside expressions
+
+A call can stand in any expression of the code: an operand, an index, an
+argument, a field, a condition or a stored value.
+
+```
+if i < s.len() && small(get(s, i)) { return 1; }
+s[slot(x)] = pick(s, x) + 1;
+let far = pair(x).hi;
+```
+
+Evaluation goes from left to right, also in a store: first the index, then the
+value. `&&` and `||` skip the right side as usual, and a call there can use
+what the left side established. An operand that reads memory before a later
+call writes keeps the old value. A call with several results still needs
+`let (a, b) = f(x);`.
+
+Two limits: the first comparison of a loop condition cannot contain a call,
+and no call in a loop condition can write. Specifications cannot call
+functions. When a call on the right of `&&` or `||` writes, the proof keeps
+less about the outcome of the condition.
+
+## Constant tables
+
+A constant can hold an array of `u8`, `u16`, `u32` or `u64`.
+
+```
+const HEX: [u8; 256] = [for c in 0..256: if hex(c) { 1 } else { 0 }];
+const DAYS: [u16; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+const DIGITS: [u8; 16] = b"0123456789abcdef";
+```
+
+The value is a formula over the index, a list, `[value; count]` or a byte
+string. The compiler evaluates it and refuses a value that does not fit.
+`DAYS[month - 1]` and `DAYS.len()` work in code and in specifications. In
+code, each index needs a proof that it is in range. A table cannot be
+written. Code can pass a whole table to a function that takes a slice.
+
+The table lies in the image after the code, so the claim about exact bytes
+covers its values. The code finds it with `adr` and copies nothing. The claim
+for such a function has one more assumption: the image is readable as data
+(`readable_image` in [tables](proof/tables.thy)). Functions without a table
+keep the old claim.
+
+Each table takes two of the twelve words that can describe slices. A public
+function with eight argument words can therefore use two tables. An interface
+file cannot offer a function that uses a table yet. A function with both a
+table and a `stack` bound compiles without a proof.
+
 ## Specification functions
 
 A `spec fn` describes a value for contracts and invariants. It has no
@@ -634,7 +750,8 @@ lemma stable(a: &[u32], t: usize, n: usize, m: usize)
 [json](examples/json.pel) checks a complete JSON text. The specification
 is a state machine over bytes with a stack of open arrays and objects.
 The result `Valid` or `Invalid` agrees with it. The function answers
-`Deep` past 61 open levels. It does not check UTF-8.
+`Deep` past 61 open levels. It does not check UTF-8. Two constant tables
+classify hexadecimal digits and escaped characters.
 
 A loop can write to a slice. Each write makes a new version of memory,
 and a clause names the version at its place. `old(...)` reads the
@@ -688,10 +805,10 @@ The compiler proves each function once. A call relies only on the
 contract of the called function, and the caller proves what it
 requires. An argument can be a part of a slice, such as `out[10..end]`.
 After a call that writes, the bytes outside that part are unchanged.
-The functions share one image without a stack. Registers a function
-does not use keep their values across a call. When the general registers
-run out, the compiler keeps values in vector registers. Recursion is not
-supported yet. [packet](examples/packet.pel) builds a message with two
+The functions share one image. Registers a function does not use keep
+their values across a call. When the general registers run out, the
+compiler keeps values in vector registers. A [stack bound](#stack-frames)
+allows more live values, recursion and local arrays. [packet](examples/packet.pel) builds a message with two
 helpers and proves its length, its checksum and its copy of the input.
 
 A `requires` clause has the same form as an `ensures` clause. It can use
@@ -760,6 +877,161 @@ number of bytes it used.
 host itself is not verified. It has no expiry, no persistence and a fixed
 memory size.
 
+[server](examples/server.pel) is a cache server for ordinary Redis clients,
+and [cache](examples/cache.pel) is its store. The functions that read a
+request and write replies have proofs. They stay inside their buffers for any
+request below 2^63 bytes. If the parser accepts a request that starts with `*`,
+the used bytes are exactly one request in the Redis format, and the command and
+its first argument are where the format puts them. Later arguments are proved
+to lie inside the request. An integer or bulk reply reads back as the value it
+was written for. The proofs do not promise that every valid request is
+accepted, and they say nothing about the text of errors. **The store, the
+commands and `cache_serve` have no proof yet.** They are tested. The proven
+`redis_serve` and `store_*` above stay as they are.
+
+- Strings: `GET`, `SET` with `NX`, `XX`, `GET`, `EX`, `PX`, `EXAT`, `PXAT` and
+  `KEEPTTL`, `SETNX`, `SETEX`, `PSETEX`, `GETDEL`, `GETSET`, `MGET`, `MSET`,
+  `INCR`, `DECR`, `INCRBY`, `DECRBY`, `APPEND`, `STRLEN`.
+- Keys: `DEL`, `UNLINK`, `EXISTS`, `TOUCH`, `TYPE`, `EXPIRE`, `PEXPIRE`,
+  `EXPIREAT`, `TTL`, `PTTL`, `PERSIST`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`.
+- Connections: `PING`, `ECHO`, `SELECT 0`, `QUIT`, and what `redis-cli` and
+  `redis-benchmark` need from `CLIENT`, `CONFIG GET` and `COMMAND`. `HELLO` is
+  refused, so clients stay on RESP2.
+
+`cache_serve` answers one request. It returns the length of the reply and the
+number of bytes it used.
+
+- `(0, 0)` means wait. A header word says how many bytes the request needs at
+  least, or how much room the reply needs. The store is unchanged.
+- `(n, 0)` means send the reply and close: a protocol error or `QUIT`. Input
+  that no further byte can make valid is an error at once.
+- A request or a reply above the limit of the host gets an error.
+
+The clock is a word in the store that the host sets, so the code itself reads
+no clock. An expired key is absent at once. `cache_sweep` removes a bounded
+number of expired records per call.
+
+Records lie in a circular log. Each write first moves or drops some of the
+oldest records, in proportion to its own size, so there is no separate
+compaction pause. The index grows by one bucket per new key. When live data
+reaches 7/8 of the memory, writes fail with the `OOM` error of Redis. With
+`--evict` the server drops old keys that were not read recently instead. A key
+and its value share one record of at most 1/64 of the memory.
+
+Differences from Redis: inline commands accept quotes only around a whole
+argument and no escapes, a bulk string must end in CRLF, and there is one
+database.
+
+[server.c](examples/server.c) is the socket host. It listens on the loopback
+interface and has no authentication. [cache.c](tests/cache.c) compares the
+store with a model under a simulated clock, and [cache.py](tests/cache.py)
+compares every reply with a local `redis-server`.
+
+### Surviving a crash
+
+[log](examples/log.pel) and [restore](examples/restore.pel) keep the store on
+disk. Pel code builds and checks every byte of the file. The host in
+[durable.h](examples/durable.h) moves bytes, calls the system and reads the
+length of a frame when it copies one to a new file.
+
+The host relies on these assumptions about the file system, and on no others:
+
+1. A write that is not synced yet can be lost in any part. After a crash each
+   byte it covers holds the old or the new value, in any mixture and any order.
+2. Bytes past the end of the last synced file can hold anything. The length can
+   be any value between the lengths before and after the unsynced calls.
+3. A successful sync makes the bytes and the length of the file durable. On
+   macOS this is `fcntl(F_FULLFSYNC)`, because `fsync` there leaves the data in
+   the cache of the drive. On Linux it is `fsync` for a new file and `fdatasync`
+   for an append, which also makes the new length durable.
+4. `rename` is atomic. After a crash the name leads to the old or the new file.
+   A sync of the directory makes the new name durable.
+5. Synced bytes do not change on their own, and the drive does not lie about a
+   sync. After a failed sync nothing is known about the bytes it covered.
+6. If only the process dies, the system still completes its writes or keeps
+   them in memory for the next process.
+
+The claim is: after a crash the recovered state equals the state after some
+prefix of the commands, and the prefix contains every command whose reply
+was sent. A command with several keys is in the prefix as a whole.
+
+A log file has a 32 byte header and a sequence of frames. Integers are
+little-endian 64-bit words.
+
+| Part | Fields |
+| --- | --- |
+| header | `PELLOG1\n`, generation, length of the part that was synced before the file got its name, check |
+| frame | length of the entries, sequence number, time in ms, entries, zeros up to a multiple of 8, check |
+| entry | kind (1 byte), key length (4), value length (4), deadline (8), key, value |
+
+An entry describes a change of the state, not a command: put, drop, new
+deadline or clear. The functions of the cache write it when they make the
+change, so a command cannot forget it. A key that expires or that `--evict`
+drops gets an entry too, and so it does not come back after a restart. The check of a frame covers all its words and starts from the
+check of the frame before it. The first one starts from the generation, so an old
+frame that shows up in a reused block does not continue the log.
+
+One frame holds the changes of all requests that the host read in one round. The
+host writes it, syncs once and then sends the replies. If a write or a sync
+fails, the process stops without a reply.
+
+Recovery reads the header, takes the longest prefix of valid frames, applies
+it and cuts the file there. Nothing expires while the log is applied, because
+every removal has its own entry. The cache then goes on from the last recorded
+time. It then writes the last frame
+again and syncs the file and the directory before it answers any request. The
+second write matters after a failed sync: the cache can hold a frame that the
+disk does not have. A file whose prefix ends before the length in the header is
+damaged, and the host refuses to start.
+
+To shorten the log, a child process writes the live entries to a new file and
+syncs it. The parent goes on with the old file, then copies the frames written in
+the meantime, syncs the new file, renames it and syncs the directory. A crash
+before the rename leaves the old file in place. A crash after it finds a
+complete new file.
+
+These functions have proofs about the machine code:
+
+- `log_note` appends one entry and leaves the earlier ones alone.
+- `log_seal` turns the waiting entries into a valid frame.
+- `log_scan` returns the longest prefix of valid frames.
+- `log_survives` states the link to the assumptions: if two files agree on the
+  synced bytes, every frame that is valid in the first is valid in the second at
+  the same place. With `log_scan`, recovery finds every synced frame.
+- `log_open`, `log_head` and `log_last` write the header, read it and find
+  the last frame.
+
+`log_apply`, `log_replay` and `log_dump` have no proof yet, and neither has the
+store below them. That the recovered table equals the state
+of the prefix is tested, not proven. The host is C and is tested only.
+
+The check is a 64-bit hash without a key. It is not a proof against every
+corruption. A torn frame that happens to have the right check would be accepted.
+For random damage the chance is about one in 2^64. Someone who can write
+to the file can forge it.
+
+[A test](tests/durable.c) runs the same host code on a simulated disk. It stops
+a random run at every write, sync, rename and cut, builds the file from
+arbitrary parts of the unsynced writes, recovers and compares every key, value
+and deadline with the states before the crash. It also evicts keys, lets them
+expire, turns the clock back, stops the process alone, fails syncs and crashes
+again during recovery. It does not crash the two processes of a rewrite at
+separate points.
+[Another test](tests/durable.py) kills the real server under load. No test cuts
+the power of a real machine.
+
+```sh
+server --port 6380 --log data/store.log --rewrite 64
+```
+
+`--rewrite` sets the size in MiB below which the log is never rewritten. Above
+it, the host rewrites a log that has doubled.
+
+The time of the cache never goes back while the server runs, even if the clock
+of the machine does. After a restart it is at least the time of the last
+recorded change. A clock that went back can therefore make a remaining time to
+live longer, but a key that a client saw expire stays away.
+
 [terms](examples/terms.pel) is the kernel of a proof checker for higher-order
 logic. Types, terms, hypothesis lists, theorems and the evidence for each
 step are nodes in one store. Equal nodes get the same number, so comparing
@@ -774,6 +1046,13 @@ two terms compares two numbers. Old nodes never change.
   that contains its own body, so no rule depends on a name.
 - The answer `4294967295` means that the step was refused or a table was
   full. The contract does not promise that every valid step is accepted.
+
+The table of nodes places a node near the nodes it was built from. A trace
+mostly uses recent nodes, so most lookups stay in the cache. The hash only
+affects speed: the contract does not depend on it.
+
+The store keeps every theorem with its derivation, so it only grows. A
+proof with 10 million steps needs about 1.8 GB.
 
 The rules are stated in the source as specification functions. They are the
 part to review: the proof shows that the machine code follows them, not that
@@ -790,6 +1069,41 @@ the kernel rules and comes first:
 checker examples/checker/logic.trace base.holproof arm.holproof
 ```
 
+[trace](examples/trace.pel) reads the text of a proof trace in one pass and
+writes a table of numbers. Each line becomes its kind, its argument count and
+its arguments. Names become numbers from a table that later files can share.
+
+- A line has one space between words and ends with a newline. Words hold
+  printable ASCII, numbers are below 4294967295, and each kind of line has a
+  fixed argument pattern. The first line that breaks a rule is reported.
+- This is stricter than `hol/check.py`, which ignores some surplus arguments
+  and accepts other white space.
+- The proof covers termination, arithmetic without overflow and access inside
+  the three slices. For the helpers that read a number and a keyword it also
+  covers the exact value. The contract does not yet relate the whole table to
+  the text. A native test compares both with a separate reading in Python.
+
+[replay](examples/replay.pel) is the rest of the checker in Pel. `trace_check`
+takes the table and does the work of `checker/main.c`: types, terms,
+definitions, sealed and named theorems, every rule, evidence for
+substitutions and the expansion of arithmetic. Its [host](examples/replay.c)
+only maps files and memory and prints the counts.
+
+- `trace_check` has no proof. The kernel functions check each step, but
+  nothing proves that their preconditions hold here or that the program stays
+  inside its tables.
+- It uses 1840 bytes of stack for any input. Deep terms and long lists use a
+  fixed area in the caller's memory. When that or a table is full, it refuses
+  the step.
+- It accepts a definition that repeats an earlier one exactly, also one from
+  `logic.trace`, and arithmetic beyond the depth limit of `hol/check.py`. It
+  refuses unpaired arguments and some very large terms that `hol/check.py`
+  accepts.
+
+```sh
+replay core/examples/checker/logic.trace base.holproof arm.holproof
+```
+
 A caller cannot import a contract with a specification function yet.
 
 The body of a lemma can use `if` and `else` to call other lemmas in separate
@@ -799,6 +1113,54 @@ within the first 12.
 General alias reasoning between dynamic offsets is outside this subset.
 The compiler can reject valid programs outside its instruction, register
 or proof limits.
+
+## Stack frames
+
+Proofs do not cover stack frames yet. The compiler emits code for these
+functions, and the verifier rejects them.
+
+`stack N` after the result type lets the selected function and its helpers
+use up to `N` bytes below the stack pointer. `N` is a multiple of 16.
+Without this clause the image uses no stack.
+
+```
+fn walk(t: &[u32], at: usize, left: usize) -> usize
+    decreases left
+{
+    if at >= t.len() || left == 0 { return 0; }
+    let a = walk(t, t[at] & 65535, left - 1);
+    let b = walk(t, t[at] >> 16, left - 1);
+    if a < b { return b + 1; }
+    return a + 1;
+}
+
+fn height(t: &[u32]) -> usize
+    stack 4096
+{
+    let n = walk(t, 0, 40);
+    return n;
+}
+```
+
+- A private function can call itself if it has a `decreases` clause. The
+  measure is an expression over its parameters. That it gets smaller in each
+  call is an obligation of the proof, so only a proof will establish it.
+- The compiler adds up the frames along each chain of calls and rejects a
+  bound that is too small. For a recursive function it multiplies the frame
+  by the measure at the first call. If that measure is not a constant,
+  the calling function needs its own `stack` clause, and the compiler does
+  not check that bound.
+- `let mut buf: [u8; 64];` at the start of a body reserves an array for the
+  duration of the call. It can be read, written and passed like a mutable
+  slice. Its initial contents are arbitrary. One frame holds at most 4080
+  bytes. Parameters and arrays together use at most twelve words, two for
+  each array.
+- Two functions cannot call each other in turn. A declaration cannot state a
+  stack bound yet.
+
+[descent](examples/descent.pel) checks a JSON text by recursive descent. It
+gives the same answers as [json](examples/json.pel) in a native test. It is
+not proven.
 
 ## Several functions in one file
 

@@ -1,7 +1,8 @@
-use super::{Access, Size, Width};
+use super::{Access, Unit, Width};
 
 pub const INPUTS: usize = 20;
 pub const DIRECT: usize = 12;
+pub const STACK: u64 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Region(pub usize);
@@ -17,7 +18,8 @@ pub struct Buffer {
     pub name: String,
     pub region: Region,
     pub access: Access,
-    pub unit: Size,
+    pub unit: Unit,
+    pub fixed: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -31,6 +33,7 @@ pub struct Scalar {
 pub struct Signature {
     pub buffers: Vec<Buffer>,
     pub scalars: Vec<Scalar>,
+    pub stack: Option<u64>,
 }
 
 impl Signature {
@@ -49,27 +52,42 @@ impl Signature {
             .find(|v| v.slot == slot)
             .map(|v| v.width)
     }
-    pub fn unit(&self, region: Region) -> Size {
+    pub fn unit(&self, region: Region) -> Unit {
         self.buffers
             .iter()
             .find(|b| b.region == region)
-            .map_or(Size::Byte, |b| b.unit)
+            .map_or(Unit::BYTE, |b| b.unit)
+    }
+    pub fn fixed(&self, region: Region) -> Option<u64> {
+        let found = self.buffers.iter().find(|b| b.region == region);
+        found.and_then(|b| b.fixed)
+    }
+    pub fn add_local(&mut self, name: String, unit: Unit, count: u64) {
+        self.add_buffer(name, Access::Write, unit);
+        if let Some(own) = self.buffers.last_mut() {
+            own.fixed = Some(count);
+        }
     }
     pub fn room(&self, region: Region) -> String {
-        match self.unit(region) {
-            Size::Byte => format!("r {}", region.length()),
-            unit => format!("r {} * {}", region.length(), unit.bytes()),
+        let stride = self.unit(region).stride;
+        if let Some(count) = self.fixed(region) {
+            return (count * stride).to_string();
+        }
+        match stride {
+            1 => format!("r {}", region.length()),
+            stride => format!("r {} * {stride}", region.length()),
         }
     }
     pub fn wide(&self) -> bool {
-        self.buffers.iter().any(|b| b.unit != Size::Byte)
+        self.buffers.iter().any(|b| b.unit != Unit::BYTE)
     }
-    pub fn add_buffer(&mut self, name: String, access: Access, unit: Size) {
+    pub fn add_buffer(&mut self, name: String, access: Access, unit: Unit) {
         self.buffers.push(Buffer {
             name,
             region: Region(self.slots()),
             access,
             unit,
+            fixed: None,
         });
     }
     pub fn add_scalar(&mut self, name: String, width: Width) {
@@ -91,6 +109,12 @@ impl Signature {
         }
         if self.buffers.iter().any(|b| b.region.length() >= DIRECT) {
             return Err("a slice must lie in the first twelve input words".into());
+        }
+        if self
+            .stack
+            .is_some_and(|n| n == 0 || n % 16 != 0 || n > STACK)
+        {
+            return Err("a stack bound is a multiple of 16 bytes up to 1048576".into());
         }
         let mut names = std::collections::BTreeSet::from(["result"]);
         for name in self

@@ -372,7 +372,7 @@ impl<E> Graph<E> {
             let len = self.signature.room(b.region);
             facts.push(format!("ordinary (r {base}) ({len}) h"));
             facts.push(format!("r {} < WORD", b.region.length()));
-            if b.unit != Size::Byte {
+            if b.unit.stride != 1 {
                 facts.push(format!("{len} < WORD"));
             }
             for prev in &self.signature.buffers[..pos] {

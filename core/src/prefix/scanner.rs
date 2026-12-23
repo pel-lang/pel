@@ -52,21 +52,19 @@ fn offset(rel: &Relation, x: &Expr) -> Result<u64, String> {
 }
 
 fn field(rel: &Relation, x: &Expr, header: &mut u64) -> Result<Field, String> {
-    let Expr::At(name, index, size) = x else {
+    let Expr::At(name, index, part) = x else {
         return Err("expected a constant or a fixed record field".into());
     };
     if name != &rel.slice {
         return Err("unknown input slice".into());
     }
+    let (_, size) = Unit::BYTE.part(*part)?;
     let offset = offset(rel, index)?;
     let end = offset
         .checked_add(size.bytes())
         .ok_or("record field exceeds a machine word")?;
     *header = (*header).max(end);
-    Ok(Field {
-        offset,
-        size: *size,
-    })
+    Ok(Field { offset, size })
 }
 
 impl Span {

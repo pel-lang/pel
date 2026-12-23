@@ -1,6 +1,6 @@
 use super::{answer, cell, same};
 use super::{place, Simulation, Writer, TRY};
-use crate::arm::input;
+use crate::arm::{input, Reg};
 use crate::flow::solve::Known;
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot, Term};
@@ -123,7 +123,7 @@ impl Writer<'_> {
             .map(|&x| self.flow.show(x, &plain))
             .collect::<Vec<_>>();
         let before = self.memory(self.flow.blocks[k].left, &plain);
-        let mut regs = BTreeMap::<u8, String>::new();
+        let mut regs = BTreeMap::<Reg, String>::new();
         for (j, word) in words.iter().enumerate() {
             regs.insert(input(j), word.clone());
         }
@@ -216,9 +216,9 @@ impl Writer<'_> {
                 return Err("expected a slice argument".into());
             };
             let len = self.law.signature.room(Region(from));
-            let count = match buffer.unit {
-                Size::Byte => words[size].clone(),
-                unit => format!("({} * {})", words[size], unit.bytes()),
+            let count = match buffer.unit.stride {
+                1 => words[size].clone(),
+                stride => format!("({} * {stride})", words[size]),
             };
             let (start, count) = (&words[at], &count);
             let first = match self.flow.node(args[at]) {

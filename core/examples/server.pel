@@ -1,0 +1,1446 @@
+use log;
+use cache;
+
+const ZERO: usize = 9223372036854775808;
+const FAR: usize = 9223372036854775807;
+const LONG: usize = 536870912;
+const MANY: usize = 1048576;
+
+const ARGC: usize = 20;
+const FROM: usize = 21;
+const UPTO: usize = 22;
+const REST: usize = 23;
+const VERB: usize = 24;
+
+const GET: usize = b"get";
+const SET: usize = b"set";
+const DEL: usize = b"del";
+const TTL: usize = b"ttl";
+const INCR: usize = b"incr";
+const DECR: usize = b"decr";
+const MGET: usize = b"mget";
+const MSET: usize = b"mset";
+const PING: usize = b"ping";
+const ECHO: usize = b"echo";
+const PTTL: usize = b"pttl";
+const TYPE: usize = b"type";
+const QUIT: usize = b"quit";
+const SETNX: usize = b"setnx";
+const SETEX: usize = b"setex";
+const TOUCH: usize = b"touch";
+const HELLO: usize = b"hello";
+const GETDEL: usize = b"getdel";
+const GETSET: usize = b"getset";
+const EXISTS: usize = b"exists";
+const INCRBY: usize = b"incrby";
+const DECRBY: usize = b"decrby";
+const APPEND: usize = b"append";
+const STRLEN: usize = b"strlen";
+const EXPIRE: usize = b"expire";
+const DBSIZE: usize = b"dbsize";
+const SELECT: usize = b"select";
+const CLIENT: usize = b"client";
+const CONFIG: usize = b"config";
+const UNLINK: usize = b"unlink";
+const PSETEX: usize = b"psetex";
+const PEXPIRE: usize = b"pexpire";
+const PERSIST: usize = b"persist";
+const FLUSHDB: usize = b"flushdb";
+const COMMAND: usize = b"command";
+const FLUSHALL: usize = b"flushall";
+const EXPIREAT: usize = b"expireat";
+
+const EX: usize = b"ex";
+const PX: usize = b"px";
+const NX: usize = b"nx";
+const XX: usize = b"xx";
+const GT: usize = b"gt";
+const LT: usize = b"lt";
+const EXAT: usize = b"exat";
+const PXAT: usize = b"pxat";
+const KEEPTTL: usize = b"keepttl";
+const ID: usize = b"id";
+const GETNAME: usize = b"getname";
+const SETNAME: usize = b"setname";
+const SETINFO: usize = b"setinfo";
+const COUNTED: usize = b"count";
+const ASYNC: usize = b"async";
+const SYNC: usize = b"sync";
+const SAVE: usize = b"save";
+const APPENDON: usize = b"appendon";
+const LY: usize = b"ly";
+
+spec fn digit(c: usize) -> bool { c >= 48 && c <= 57 }
+
+spec fn extent(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if extent(s, n - 1) == n - 1 && digit(s[n - 1]) == true { n } else { extent(s, n - 1) }
+    }
+}
+
+spec fn amount(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { amount(s, n - 1) * 10 + (s[n - 1] - 48) }
+}
+
+spec fn width(s: &[u8]) -> usize { extent(s, s.len()) }
+
+spec fn numeral(s: &[u8], p: usize) -> usize { amount(s[p..s.len()], width(s[p..s.len()])) }
+
+spec fn body(s: &[u8], p: usize) -> usize { p + 3 + width(s[p + 1..s.len()]) }
+
+spec fn header(s: &[u8], p: usize, mark: usize) -> bool {
+    p < s.len() && s[p] == mark && width(s[p + 1..s.len()]) >= 1 && body(s, p) <= s.len()
+        && s[body(s, p) - 2] == 13 && s[body(s, p) - 1] == 10
+}
+
+spec fn tail(s: &[u8], p: usize) -> usize { body(s, p) + numeral(s, p + 1) }
+
+spec fn framed(s: &[u8], p: usize) -> bool {
+    header(s, p, 36) == true && tail(s, p) + 2 <= s.len() && s[tail(s, p)] == 13 && s[tail(s, p) + 1] == 10
+}
+
+spec fn begin(s: &[u8], k: usize) -> usize {
+    if k == 0 { body(s, 0) } else { tail(s, begin(s, k - 1)) + 2 }
+}
+
+spec fn whole(s: &[u8], k: usize) -> bool {
+    if k == 0 { header(s, 0, 42) } else { whole(s, k - 1) && framed(s, begin(s, k - 1)) == true }
+}
+
+lemma halts(s: &[u8], i: usize, n: usize)
+    ensures extent(s, i) == i && i < n && digit(s[i]) == false ==> extent(s, n) == i
+{
+    induction n;
+}
+
+fn length(s: &[u8]) -> (usize, usize)
+    requires s.len() <= FAR
+    ensures result.0 <= s.len(), result.0 >= 2 ==> result.0 >= 3, result.1 <= 9999999999,
+        result.0 >= 2 ==> s[result.0 - 2] == 13 && s[result.0 - 1] == 10,
+        result.0 >= 2 ==> result.0 == width(s) + 2,
+        result.0 >= 2 ==> result.1 == amount(s, width(s))
+{
+    let mut i = 0;
+    let mut n = 0;
+    while i < s.len()
+        invariant i <= s.len(), n <= 9999999999, extent(s, i) == i, n == amount(s, i)
+    {
+        let c = s[i];
+        if c == 13 {
+            if i == 0 { return (1, 0); }
+            if s.len() - i == 1 { return (0, 0); }
+            if s[i + 1] != 10 { return (1, 0); }
+            assert digit(s[i]) == false;
+            halts(s, i, s.len());
+            return (i + 2, n);
+        }
+        if c < 48 || c > 57 { return (1, 0); }
+        if i > 0 && n == 0 { return (1, 0); }
+        if n > 999999999 { return (1, 0); }
+        n = n * 10 + (c - 48);
+        i = i + 1;
+    }
+    return (0, 0);
+}
+
+fn string(s: &[u8], p: usize) -> (usize, usize, usize)
+    requires p <= s.len(), s.len() <= FAR
+    ensures result.0 <= s.len(), result.0 == 0 ==> result.1 > s.len(),
+        result.0 == 1 ==> result.1 >= 3 && result.1 <= 5, result.0 == 1 ==> result.2 <= 255,
+        result.0 >= 2 ==> p + 4 <= result.1, result.0 >= 2 ==> result.1 <= result.2,
+        result.0 >= 2 ==> result.2 + 2 == result.0, result.0 >= 2 ==> s[p] == 36,
+        result.0 >= 2 ==> s[result.2] == 13 && s[result.2 + 1] == 10,
+        result.0 >= 2 ==> framed(s, p) == true,
+        result.0 >= 2 ==> result.1 == body(s, p) && result.2 == tail(s, p)
+{
+    if p == s.len() { return (0, s.len() + 1, 0); }
+    if s[p] != 36 { return (1, 4, s[p]); }
+    let (w, n) = length(s[p + 1..s.len()]);
+    if w == 0 { return (0, s.len() + 1, 0); }
+    if w == 1 || n > LONG { return (1, 3, 0); }
+    let at = p + 1 + w;
+    let end = at + n;
+    if end + 2 > s.len() { return (0, end + 2, 0); }
+    if s[end] != 13 || s[end + 1] != 10 { return (1, 5, 0); }
+    return (end + 2, at, end);
+}
+
+fn blank(c: usize) -> bool { return c == 32 || c >= 9 && c <= 13; }
+
+fn token(s: &[u8], from: usize) -> (usize, usize, usize)
+    requires from <= s.len(), s.len() <= FAR
+    ensures result.0 <= s.len() + 3, result.0 == 1 ==> result.1 == 9,
+        result.0 >= 3 ==> from <= result.1, result.0 >= 3 ==> result.1 <= result.2,
+        result.0 >= 3 ==> result.2 + 3 <= result.0, result.0 >= 3 ==> from + 4 <= result.0
+{
+    let mut p = from;
+    while p < s.len()
+        invariant from <= p, p <= s.len()
+    {
+        let c = s[p];
+        if c == 10 { return (2, 0, 0); }
+        let gap = blank(c);
+        if gap == false { break; }
+        p = p + 1;
+    }
+    if p == s.len() { return (0, 0, 0); }
+    let quote = s[p];
+    if quote != 34 && quote != 39 {
+        let mut i = p + 1;
+        while i < s.len()
+            invariant p < i, i <= s.len()
+        {
+            let c = s[i];
+            let gap = blank(c);
+            if gap == true { return (i + 3, p, i); }
+            if c == 34 || c == 39 { return (1, 9, 0); }
+            i = i + 1;
+        }
+        return (0, 0, 0);
+    }
+    let mut i = p + 1;
+    while i < s.len()
+        invariant p < i, i <= s.len()
+    {
+        let c = s[i];
+        if c == 92 || c == 10 { return (1, 9, 0); }
+        if c == quote {
+            if i + 1 == s.len() { return (0, 0, 0); }
+            let gap = blank(s[i + 1]);
+            if gap == false { return (1, 9, 0); }
+            return (i + 4, p + 1, i);
+        }
+        i = i + 1;
+    }
+    return (0, 0, 0);
+}
+
+fn inline(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
+    requires s.len() <= FAR
+    ensures result.0 <= 9, result.0 == 0 ==> result.1 > s.len(), result.0 == 1 ==> result.1 <= s.len(),
+        result.0 == 1 ==> result.1 > 0, result.3 <= result.4, result.4 <= s.len(), result.5 <= result.6,
+        result.6 <= s.len(), result.7 <= s.len(), result.2 <= s.len(), result.0 >= 2 ==> result.1 <= 255
+{
+    let mut p = 0;
+    let mut n = 0;
+    let mut a = 0;
+    let mut b = 0;
+    let mut c = 0;
+    let mut e = 0;
+    let mut third = 0;
+    while p < s.len()
+        invariant p <= s.len(), n <= p, a <= b, b <= s.len(), c <= e, e <= s.len(), third <= s.len()
+    {
+        let (next, x, y) = token(s, p);
+        if next == 0 { break; }
+        if next == 1 { return (x, 0, 0, 0, 0, 0, 0, 0); }
+        if next == 2 {
+            while p < s.len()
+                invariant p <= s.len()
+            {
+                if s[p] == 10 { return (1, p + 1, n, a, b, c, e, third); }
+                p = p + 1;
+            }
+            break;
+        }
+        p = next - 3;
+        if n == 0 { a = x; b = y; third = p; }
+        if n == 1 { c = x; e = y; third = p; }
+        n = n + 1;
+    }
+    if s.len() > 65536 { return (8, 0, 0, 0, 0, 0, 0, 0); }
+    return (0, s.len() + 1, 0, 0, 0, 0, 0, 0);
+}
+
+fn parse(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
+    requires s.len() > 0, s.len() <= FAR
+    ensures result.0 <= 9, result.0 == 0 ==> result.1 > s.len(), result.0 == 1 ==> result.1 <= s.len(),
+        result.0 == 1 ==> result.1 > 0, result.0 >= 2 ==> result.1 <= 255,
+        result.3 <= result.4, result.4 <= s.len(), result.5 <= result.6, result.6 <= s.len(),
+        result.7 <= s.len(),
+        result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> whole(s, result.2) == true,
+        result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.2 == numeral(s, 1),
+        result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.1 == begin(s, result.2),
+        result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.3 == body(s, begin(s, 0)) && result.4 == tail(s, begin(s, 0)),
+        result.0 == 1 && result.2 >= 2 && s[0] == 42 ==> result.5 == body(s, begin(s, 1)) && result.6 == tail(s, begin(s, 1)),
+        result.0 == 1 && result.2 >= 2 && s[0] == 42 ==> result.7 == begin(s, 2)
+{
+    if s[0] != 42 { return inline(s); }
+    if s.len() == 1 { return (0, 2, 0, 0, 0, 0, 0, 0); }
+    if s[1] == 45 {
+        let (skip, v) = length(s[2..s.len()]);
+        if skip == 0 { return (0, s.len() + 1, 0, 0, 0, 0, 0, 0); }
+        if skip == 1 || v == 0 { return (2, 0, 0, 0, 0, 0, 0, 0); }
+        return (1, 2 + skip, 0, 0, 0, 0, 0, 0);
+    }
+    let (w, n) = length(s[1..s.len()]);
+    if w == 0 { return (0, s.len() + 1, 0, 0, 0, 0, 0, 0); }
+    if w == 1 || n > MANY { return (2, 0, 0, 0, 0, 0, 0, 0); }
+    let at = 1 + w;
+    let mut p = at;
+    let mut k = 0;
+    let mut a = 0;
+    let mut b = 0;
+    let mut c = 0;
+    let mut e = 0;
+    let mut third = 0;
+    while k < n
+        invariant k <= n, at <= p, p <= s.len(), a <= b, b <= s.len(), c <= e, e <= s.len(), third <= s.len(),
+            whole(s, k) == true, p == begin(s, k),
+            k >= 1 ==> a == body(s, begin(s, 0)) && b == tail(s, begin(s, 0)),
+            k >= 2 ==> c == body(s, begin(s, 1)) && e == tail(s, begin(s, 1)),
+            k >= 2 ==> third == begin(s, 2)
+    {
+        let (next, x, y) = string(s, p);
+        if next == 0 { return (0, x, 0, 0, 0, 0, 0, 0); }
+        if next == 1 { return (x, y, 0, 0, 0, 0, 0, 0); }
+        p = next;
+        if k == 0 { a = x; b = y; third = p; }
+        if k == 1 { c = x; e = y; third = p; }
+        k = k + 1;
+    }
+    return (1, p, n, a, b, c, e, third);
+}
+
+fn item(s: &[u8], p: usize) -> (usize, usize, usize)
+    requires p <= s.len(), 0 < s.len(), s.len() <= FAR
+    ensures p <= result.0, result.0 <= s.len(), p <= result.1, result.1 <= result.2, result.2 <= s.len()
+{
+    if s[0] == 42 {
+        let (next, a, b) = string(s, p);
+        if next < 2 { return (p, p, p); }
+        return (next, a, b);
+    }
+    let (after, x, y) = token(s, p);
+    if after < 3 { return (p, p, p); }
+    return (after - 3, x, y);
+}
+
+fn word(s: &[u8], a: usize, b: usize) -> usize
+    requires a <= b, b <= s.len()
+{
+    let n = b - a;
+    if n == 0 || n > 8 { return 0; }
+    if s.len() - a >= 8 {
+        return (s.read_u64_le(a) | 2314885530818453536) & 18446744073709551615 >> 64 - n * 8;
+    }
+    let mut w = 0;
+    let mut i = b;
+    while i > a
+        invariant a <= i, i <= b
+    {
+        i = i - 1;
+        w = w << 8 | s[i] | 32;
+    }
+    return w;
+}
+
+fn integer(s: &[u8]) -> (bool, usize)
+    ensures result.0 == false ==> result.1 == 0
+{
+    if s.len() == 0 || s.len() > 20 { return (false, 0); }
+    let mut i = 0;
+    let mut top = FAR;
+    if s[0] == 45 {
+        i = 1;
+        top = ZERO;
+    }
+    if i == s.len() { return (false, 0); }
+    if s[i] == 48 {
+        if s.len() == 1 { return (true, ZERO); }
+        return (false, 0);
+    }
+    let mut n = 0;
+    while i < s.len()
+        invariant i <= s.len(), n <= top, top == FAR || top == ZERO
+    {
+        let c = s[i];
+        if c < 48 || c > 57 { return (false, 0); }
+        if n > 922337203685477580 { return (false, 0); }
+        n = n * 10 + (c - 48);
+        if n > top { return (false, 0); }
+        i = i + 1;
+    }
+    if top == FAR { return (true, ZERO + n); }
+    return (true, ZERO - n);
+}
+
+spec fn quot(n: usize, k: usize) -> usize { if k == 0 { n } else { quot(n, k - 1) / 10 } }
+
+spec fn low(s: &[u8], w: usize, n: usize, k: usize) -> bool {
+    if k == 0 { true } else {
+        low(s, w, n, k - 1) && s[w - k] == 48 + quot(n, k - 1) % 10
+    }
+}
+
+lemma tenth(n: usize, k: usize)
+    ensures k >= 1 ==> quot(n, k) == quot(n, k - 1) / 10
+{}
+
+lemma digits_of(s: &[u8], w: usize, n: usize, j: usize, k: usize)
+    ensures j >= 1 && j <= k && low(s, w, n, k) == true ==> s[w - j] == 48 + quot(n, j - 1) % 10
+{
+    induction k;
+}
+
+lemma reads(s: &[u8], w: usize, n: usize, j: usize)
+    requires low(s, w, n, w) == true, quot(n, w) == 0, w <= s.len()
+    ensures j <= w ==> amount(s, j) == quot(n, w - j)
+{
+    induction j;
+    digits_of(s, w, n, w - j + 1, w);
+    tenth(n, w - j + 1);
+}
+
+lemma runs(s: &[u8], w: usize, n: usize, j: usize)
+    requires low(s, w, n, w) == true, w <= s.len()
+    ensures j <= w ==> extent(s, j) == j
+{
+    induction j;
+    digits_of(s, w, n, w - j + 1, w);
+}
+
+lemma rests(a: &[u8], b: &[u8], w: usize, n: usize, i: usize, k: usize)
+    requires a.len() == b.len(), w <= a.len(), forall x in i..w: a[x] == b[x]
+    ensures k + i <= w && low(a, w, n, k) == true ==> low(b, w, n, k) == true
+{
+    induction k;
+}
+
+fn measured(n: usize) -> usize
+    ensures 1 <= result, result <= 20, quot(n, result) == 0
+{
+    let mut w = 1;
+    let mut q = n;
+    while q >= 10
+        invariant 1 <= w, w <= 20, q == quot(n, w - 1),
+            w == 1 ==> q <= 18446744073709551615,
+            w == 2 ==> q <= 1844674407370955161,
+            w == 3 ==> q <= 184467440737095516,
+            w == 4 ==> q <= 18446744073709551,
+            w == 5 ==> q <= 1844674407370955,
+            w == 6 ==> q <= 184467440737095,
+            w == 7 ==> q <= 18446744073709,
+            w == 8 ==> q <= 1844674407370,
+            w == 9 ==> q <= 184467440737,
+            w == 10 ==> q <= 18446744073,
+            w == 11 ==> q <= 1844674407,
+            w == 12 ==> q <= 184467440,
+            w == 13 ==> q <= 18446744,
+            w == 14 ==> q <= 1844674,
+            w == 15 ==> q <= 184467,
+            w == 16 ==> q <= 18446,
+            w == 17 ==> q <= 1844,
+            w == 18 ==> q <= 184,
+            w == 19 ==> q <= 18,
+            w == 20 ==> q <= 1
+    {
+        q = q / 10;
+        w = w + 1;
+    }
+    return w;
+}
+
+fn decimal(d: &mut [u8], n: usize) -> usize
+    requires quot(n, d.len()) == 0, d.len() <= 20
+    ensures result == 0, low(d, d.len(), n, d.len()) == true
+{
+    let mut q = n;
+    let mut k = 0;
+    while k < d.len()
+        invariant k <= d.len(), q == quot(n, k), low(d, d.len(), n, k) == true
+    {
+        snapshot b = d;
+        d[d.len() - k - 1] = 48 + q % 10;
+        rests(b, d, d.len(), n, d.len() - k, k);
+        q = q / 10;
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn digits(d: &mut [u8], at: usize, n: usize) -> usize
+    requires at + 20 <= d.len()
+    ensures at < result, result <= at + 20, forall j in 0..at: d[j] == old(d[j]),
+        forall j in result..d.len(): d[j] == old(d[j]),
+        low(d[at..result], result - at, n, result - at) == true, quot(n, result - at) == 0
+{
+    let w = measured(n);
+    decimal(d[at..at + w], n);
+    return at + w;
+}
+
+lemma sized(d: &[u8], at: usize, w: usize, n: usize, mark: usize)
+    requires w >= 1, at + w + 3 <= d.len(), d[at] == mark, d[at + w + 1] == 13, d[at + w + 2] == 10,
+        low(d[at + 1..at + w + 1], w, n, w) == true, quot(n, w) == 0
+    ensures header(d, at, mark) == true, body(d, at) == at + w + 3, numeral(d, at + 1) == n
+{
+    reads(d[at + 1..at + w + 1], w, n, w);
+    runs(d[at + 1..at + w + 1], w, n, w);
+    halts(d[at + 1..d.len()], w, d.len() - at - 1);
+}
+
+fn number(d: &mut [u8], n: usize) -> usize
+    requires d.len() >= 32
+    ensures 4 <= result, result <= 23, header(d, 0, 58) == true, body(d, 0) == result, numeral(d, 1) == n
+{
+    d[0] = 58;
+    let at = digits(d, 1, n);
+    snapshot e = d;
+    d[at] = 13;
+    d[at + 1] = 10;
+    rests(e[1..at], d[1..at], at - 1, n, 0, at - 1);
+    sized(d, 0, at - 1, n, 58);
+    return at + 2;
+}
+
+fn bulk(d: &mut [u8], at: usize, v: &[u8]) -> usize
+    requires at <= d.len(), v.len() <= FAR
+    ensures result <= d.len(), result != 0 ==> at + 5 + v.len() <= result,
+        result != 0 ==> framed(d, at) == true,
+        result != 0 ==> result == body(d, at) + v.len() + 2,
+        result != 0 ==> numeral(d, at + 1) == v.len(),
+        forall j in 0..v.len(): result != 0 ==> d[body(d, at) + j] == v[j],
+        forall j in 0..at: d[j] == old(d[j])
+{
+    if d.len() - at < v.len() + 32 { return 0; }
+    d[at] = 36;
+    let p = digits(d, at + 1, v.len());
+    snapshot e = d;
+    d[p] = 13;
+    d[p + 1] = 10;
+    copy(d[p + 2..p + 2 + v.len()], v);
+    let end = p + 2 + v.len();
+    d[end] = 13;
+    d[end + 1] = 10;
+    assert forall j in 0..p: d[j] == e[j];
+    rests(e[at + 1..p], d[at + 1..p], p - at - 1, v.len(), 0, p - at - 1);
+    sized(d, at, p - at - 1, v.len(), 36);
+    return end + 2;
+}
+
+fn okay(d: &mut [u8]) -> usize
+    requires d.len() >= 32
+    ensures result == 5
+{
+    d.write(0, b"+OK\r\n");
+    return 5;
+}
+
+fn none(d: &mut [u8]) -> usize
+    requires d.len() >= 32
+    ensures result == 5
+{
+    d.write(0, b"$-1\r\n");
+    return 5;
+}
+
+fn more(t: &mut [u64], d: &mut [u8], n: usize) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if n > t[MOST] {
+        d.write(0, b"-ERR the reply is too large\r\n");
+        return 29;
+    }
+    t[ROOM] = n;
+    return 0;
+}
+
+fn spell(d: &mut [u8], from: usize, verb: usize) -> usize
+    requires from + 32 <= d.len()
+    ensures from < result, result <= from + 19
+{
+    let mut at = from;
+    let mut w = verb;
+    while w > 0
+        invariant from <= at, at <= from + 8,
+            at == from + 0 ==> w <= 18446744073709551615,
+            at == from + 1 ==> w <= 72057594037927935,
+            at == from + 2 ==> w <= 281474976710655,
+            at == from + 3 ==> w <= 1099511627775,
+            at == from + 4 ==> w <= 4294967295,
+            at == from + 5 ==> w <= 16777215,
+            at == from + 6 ==> w <= 65535,
+            at == from + 7 ==> w <= 255,
+            at == from + 8 ==> w <= 0
+    {
+        d[at] = w & 255;
+        w = w >> 8;
+        at = at + 1;
+    }
+    d.write(at, b"' command\r\n");
+    return at + 11;
+}
+
+fn arity(d: &mut [u8], verb: usize) -> usize
+    requires d.len() >= 1024
+    ensures 0 < result, result <= 64
+{
+    d.write(0, b"-ERR wrong number of arguments for '");
+    return spell(d, 36, verb);
+}
+
+fn syntax(d: &mut [u8]) -> usize
+    requires d.len() >= 1024
+    ensures result == 19
+{
+    d.write(0, b"-ERR syntax error\r\n");
+    return 19;
+}
+
+fn unfit(d: &mut [u8]) -> usize
+    requires d.len() >= 1024
+    ensures result == 46
+{
+    d.write(0, b"-ERR value is not an integer or out of range\r\n");
+    return 46;
+}
+
+fn untimely(d: &mut [u8], verb: usize) -> usize
+    requires d.len() >= 1024
+    ensures 0 < result, result <= 64
+{
+    d.write(0, b"-ERR invalid expire time in '");
+    return spell(d, 29, verb);
+}
+
+fn full(d: &mut [u8], cap: usize, size: usize) -> usize
+    requires d.len() >= 1024, size <= FAR
+    ensures 0 < result, result <= 100
+{
+    if size + 40 > cap / 64 {
+        d.write(0, b"-ERR string exceeds maximum allowed size (proto-max-bulk-len)\r\n");
+        return 63;
+    }
+    d.write(0, b"-OOM command not allowed when used memory > 'maxmemory'.\r\n");
+    return 58;
+}
+
+fn quoted(d: &mut [u8], at: usize, s: &[u8]) -> usize
+    requires at + s.len() <= d.len()
+    ensures at <= result, result <= at + s.len(), forall j in 0..at: d[j] == old(d[j])
+{
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall j in 0..at: d[j] == old(d[j])
+    {
+        let mut c = s[i];
+        if c == 13 || c == 10 { c = 32; }
+        d[at + i] = c;
+        i = i + 1;
+    }
+    return at + i;
+}
+
+fn unknown(d: &mut [u8], s: &[u8], n: usize, a: usize, b: usize, from: usize) -> usize
+    requires d.len() >= 1024, a <= b, b <= s.len(), from <= s.len(), 0 < s.len(), s.len() <= FAR
+    ensures 0 < result, result <= 1024
+{
+    d.write(0, b"-ERR unknown command '");
+    let mut end = b;
+    if b - a > 128 { end = a + 128; }
+    let mut at = quoted(d, 22, s[a..end]);
+    if n == 1 {
+        d.write(at, b"'\r\n");
+        return at + 3;
+    }
+    d.write(at, b"', with args beginning with: ");
+    at = at + 29;
+    let base = at;
+    let mut p = from;
+    let mut k = 1;
+    while k < n
+        invariant base <= at, at <= base + 131, base <= 179, p <= s.len(), 1 <= k
+    {
+        if at - base >= 128 { break; }
+        let (next, x, y) = item(s, p);
+        p = next;
+        let left = 128 - (at - base);
+        let mut z = y;
+        if y - x > left { z = x + left; }
+        d[at] = 39;
+        at = quoted(d, at + 1, s[x..z]);
+        d.write(at, b"' ");
+        at = at + 2;
+        k = k + 1;
+    }
+    d.write(at, b"\r\n");
+    return at + 2;
+}
+
+fn broken(d: &mut [u8], code: usize, c: usize) -> usize
+    requires d.len() >= 1024, c <= 255
+    ensures 0 < result, result <= 100
+{
+    d.write(0, b"-ERR Protocol error: ");
+    if code == 2 {
+        d.write(21, b"invalid multibulk length\r\n");
+        return 47;
+    }
+    if code == 3 {
+        d.write(21, b"invalid bulk length\r\n");
+        return 42;
+    }
+    if code == 4 {
+        d.write(21, b"expected '$', got '");
+        d[40] = c;
+        if c == 13 || c == 10 { d[40] = 32; }
+        d.write(41, b"'\r\n");
+        return 44;
+    }
+    if code == 5 {
+        d.write(21, b"expected CRLF after a bulk string\r\n");
+        return 56;
+    }
+    if code == 8 {
+        d.write(21, b"too big inline request\r\n");
+        return 45;
+    }
+    if code == 9 {
+        d.write(21, b"unbalanced quotes in request\r\n");
+        return 51;
+    }
+    d.write(21, b"request too large\r\n");
+    return 40;
+}
+
+fn until(x: usize, unit: usize, base: usize) -> (usize, usize)
+    requires base <= FAR
+    ensures result.0 <= 2, result.1 <= FAR, result.0 == 1 ==> base < result.1
+{
+    if x <= ZERO {
+        if unit == 1000 && ZERO - x > 9223372036854775 { return (0, 0); }
+        return (2, 0);
+    }
+    let mut n = x - ZERO;
+    if unit == 1000 {
+        if n > 9223372036854775 { return (0, 0); }
+        n = n * 1000;
+    }
+    if n > FAR - base { return (0, 0); }
+    return (1, n + base);
+}
+
+fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() { return none(d); }
+    let from = p + NODE + key.len();
+    let n = m.read_u32_le(p + VALUE);
+    let size = bulk(d, 0, m[from..from + n]);
+    if size == 0 { return more(t, d, n + 32); }
+    return size;
+}
+
+fn deadline_of(m: &[u8], p: usize) -> usize
+{
+    if p == m.len() { return 0; }
+    return m.read_u64_le(p + DEADLINE);
+}
+
+fn options(s: &[u8], from: usize, count: usize) -> (usize, usize, usize)
+    requires from <= s.len(), 0 < s.len(), s.len() <= FAR
+    ensures result.1 <= result.2, result.2 <= s.len()
+{
+    let mut p = from;
+    let mut left = count;
+    let mut set = 0;
+    let mut a = 0;
+    let mut b = 0;
+    while left > 0
+        invariant p <= s.len(), a <= b, b <= s.len()
+    {
+        let (next, x, y) = item(s, p);
+        let w = word(s, x, y);
+        p = next;
+        left = left - 1;
+        let mut bit = 0;
+        let mut bar = 0;
+        if w == EX { bit = 16; bar = 232; }
+        if w == PX { bit = 32; bar = 216; }
+        if w == EXAT { bit = 64; bar = 184; }
+        if w == PXAT { bit = 128; bar = 120; }
+        if w == NX { bit = 1; bar = 2; }
+        if w == XX { bit = 2; bar = 1; }
+        if w == GET { bit = 4; }
+        if w == KEEPTTL { bit = 8; bar = 240; }
+        if bit == 0 || set & bar != 0 { return (1024, 0, 0); }
+        set = set | bit;
+        if bit >= 16 {
+            if left == 0 { return (1024, 0, 0); }
+            let (after, u, v) = item(s, p);
+            a = u;
+            b = v;
+            p = after;
+            left = left - 1;
+        }
+    }
+    return (set, a, b);
+}
+
+fn moment(t: &[u64], s: &[u8], set: usize) -> (usize, usize)
+    requires t.len() >= 1056, t[NOW] <= FAR
+    ensures result.0 <= 3, result.0 == 1 ==> result.1 <= FAR
+{
+    let (good, x) = integer(s);
+    if good == false { return (3, 0); }
+    if x <= ZERO { return (0, 0); }
+    let mut unit = 1000;
+    if set & 160 != 0 { unit = 1; }
+    let mut base = t[NOW];
+    if set & 192 != 0 { base = 0; }
+    let (state, when) = until(x, unit, 0);
+    if state == 1 && when > FAR - base { return (1, FAR); }
+    return (state, when + base);
+}
+
+fn keep(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, d: &mut [u8], size: usize) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let done = cache_put(t, m, key, value, deadline);
+    if done == false { return full(d, t[CAP], key.len() + value.len()); }
+    if size != 0 { return size; }
+    return okay(d);
+}
+
+fn set_with(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (next, a, b) = item(s, t[REST]);
+    let (set, u, v) = options(s, next, t[ARGC] - 3);
+    if set == 1024 { return syntax(d); }
+    let mut deadline = 0;
+    if set >= 16 {
+        let (state, when) = moment(t, s[u..v], set);
+        if state == 3 { return unfit(d); }
+        if state != 1 { return untimely(d, SET); }
+        deadline = when;
+    }
+    let at = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    if set & 8 != 0 { deadline = deadline_of(m, at); }
+    let mut size = 0;
+    if set & 4 != 0 {
+        size = get(t, m, s[t[FROM]..t[UPTO]], d);
+        if size == 0 || d[0] == 45 { return size; }
+    }
+    if at == m.len() && set & 2 != 0 || at != m.len() && set & 1 != 0 {
+        if size != 0 { return size; }
+        return none(d);
+    }
+    if set >= 16 && deadline <= t[NOW] {
+        cache_drop(t, m, s[t[FROM]..t[UPTO]]);
+        if size != 0 { return size; }
+        return okay(d);
+    }
+    return keep(t, m, s[t[FROM]..t[UPTO]], s[a..b], deadline, d, size);
+}
+
+fn set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if t[ARGC] > 3 { return set_with(t, m, s, d); }
+    let (_, a, b) = item(s, t[REST]);
+    return keep(t, m, s[t[FROM]..t[UPTO]], s[a..b], 0, d, 0);
+}
+
+fn set_new(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let at = cache_find(t, m, key);
+    if at != m.len() { return number(d, 0); }
+    let done = cache_put(t, m, key, value, 0);
+    if done == false { return full(d, t[CAP], key.len() + value.len()); }
+    return number(d, 1);
+}
+
+fn set_old(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let size = get(t, m, key, d);
+    if size == 0 || d[0] == 45 { return size; }
+    return keep(t, m, key, value, 0, d, size);
+}
+
+fn set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (next, a, b) = item(s, t[REST]);
+    let (_, x, y) = item(s, next);
+    let mut unit = 16;
+    if t[VERB] == PSETEX { unit = 32; }
+    let (state, when) = moment(t, s[a..b], unit);
+    if state == 3 { return unfit(d); }
+    if state != 1 { return untimely(d, t[VERB]); }
+    return keep(t, m, s[t[FROM]..t[UPTO]], s[x..y], when, d, 0);
+}
+
+fn get_del(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let size = get(t, m, key, d);
+    if size == 0 || d[0] == 45 { return size; }
+    cache_drop(t, m, key);
+    return size;
+}
+
+fn append(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() {
+        let made = cache_put(t, m, key, value, 0);
+        if made == false { return full(d, t[CAP], key.len() + value.len()); }
+        return number(d, value.len());
+    }
+    let have = m.read_u32_le(p + VALUE);
+    let size = have + value.len();
+    if value.len() == 0 { return number(d, have); }
+    if size + 40 + key.len() > t[CAP] / 64 { return full(d, t[CAP], size + key.len()); }
+    if d.len() < size { return more(t, d, size); }
+    let from = p + NODE + key.len();
+    let deadline = m.read_u64_le(p + DEADLINE);
+    copy(d[0..have], m[from..from + have]);
+    copy(d[have..size], value);
+    let done = cache_put(t, m, key, d[0..size], deadline);
+    if done == false { return full(d, t[CAP], key.len() + size); }
+    return number(d, size);
+}
+
+fn add(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], by: usize) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    let mut x = ZERO;
+    let mut deadline = 0;
+    if p != m.len() {
+        let from = p + NODE + key.len();
+        deadline = m.read_u64_le(p + DEADLINE);
+        let (good, v) = integer(m[from..from + m.read_u32_le(p + VALUE)]);
+        if good == false { return unfit(d); }
+        x = v;
+    }
+    if by >= ZERO && x > 18446744073709551615 - (by - ZERO) || by < ZERO && x < ZERO - by {
+        d.write(0, b"-ERR increment or decrement would overflow\r\n");
+        return 44;
+    }
+    if by >= ZERO { x = x + (by - ZERO); } else { x = x - (ZERO - by); }
+    d[0] = 58;
+    let mut end = 0;
+    if x >= ZERO {
+        end = digits(d, 1, x - ZERO);
+    } else {
+        d[1] = 45;
+        end = digits(d, 2, ZERO - x);
+    }
+    let done = cache_put(t, m, key, d[1..end], deadline);
+    if done == false { return full(d, t[CAP], key.len() + 20); }
+    d.write(end, b"\r\n");
+    return end + 2;
+}
+
+fn change(by: &[u8], verb: usize) -> (usize, usize)
+{
+    let (good, x) = integer(by);
+    if good == false { return (0, 0); }
+    if verb == INCRBY { return (1, x); }
+    if x == 0 { return (2, 0); }
+    if x >= ZERO { return (1, ZERO - (x - ZERO)); }
+    return (1, ZERO + (ZERO - x));
+}
+
+fn drop_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let mut gone = 0;
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 1;
+    while left > 0 {
+        let hit = cache_drop(t, m, s[a..b]);
+        if hit == true { gone = gone + 1; }
+        left = left - 1;
+        if left > 0 {
+            let (next, x, y) = item(s, at);
+            at = next;
+            a = x;
+            b = y;
+        }
+    }
+    return number(d, gone);
+}
+
+fn count_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let mut here = 0;
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 1;
+    while left > 0 {
+        let hit = cache_find(t, m, s[a..b]);
+        if hit != m.len() { here = here + 1; }
+        left = left - 1;
+        if left > 0 {
+            let (next, x, y) = item(s, at);
+            at = next;
+            a = x;
+            b = y;
+        }
+    }
+    return number(d, here);
+}
+
+fn get_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 1;
+    d[0] = 42;
+    let mut size = digits(d, 1, left);
+    d.write(size, b"\r\n");
+    size = size + 2;
+    while left > 0 {
+        if d.len() - size < 32 { return more(t, d, d.len() * 2); }
+        let q = cache_find(t, m, s[a..b]);
+        if q == m.len() {
+            d.write(size, b"$-1\r\n");
+            size = size + 5;
+        } else {
+            let from = q + NODE + b - a;
+            let have = m.read_u32_le(q + VALUE);
+            size = bulk(d, size, m[from..from + have]);
+            if size == 0 { return more(t, d, d.len() * 2 + have); }
+        }
+        left = left - 1;
+        if left > 0 {
+            let (next, x, y) = item(s, at);
+            at = next;
+            a = x;
+            b = y;
+        }
+    }
+    return size;
+}
+
+fn weigh(s: &[u8], n: usize, c: usize, e: usize, p: usize) -> (usize, usize)
+    requires p <= s.len(), 0 < s.len(), s.len() <= LONG, 0 < n, c <= e, e <= s.len(), n <= MANY
+{
+    let mut key = e - c;
+    let mut at = p;
+    let mut left = n - 1;
+    let mut total = 0;
+    let mut most = 0;
+    while left > 0
+        invariant left < n, at <= s.len(), key <= s.len(), most <= s.len() * 2 + 40, total + left * 1073741872 <= 1125899957198848
+    {
+        let (next, x, y) = item(s, at);
+        at = next;
+        left = left - 1;
+        if left % 2 == 1 {
+            let size = span(key, y - x);
+            total = total + size;
+            if size > most { most = size; }
+            if left == 1 { return (total, most); }
+        } else {
+            key = y - x;
+        }
+    }
+    return (total, most);
+}
+
+fn set_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if t[ARGC] < 3 || t[ARGC] % 2 == 0 { return arity(d, MSET); }
+    let (total, most) = weigh(s, t[ARGC], t[FROM], t[UPTO], t[REST]);
+    if most > t[CAP] / 64 { return full(d, t[CAP], most); }
+    let room = cache_room(t, m, total);
+    if room == false { return full(d, t[CAP], 0); }
+    t[ARGC] = t[ARGC] - 1;
+    while t[ARGC] > 0 {
+        let (next, x, y) = item(s, t[REST]);
+        t[REST] = next;
+        let done = cache_put(t, m, s[t[FROM]..t[UPTO]], s[x..y], 0);
+        if done == false { return full(d, t[CAP], 0); }
+        t[ARGC] = t[ARGC] - 2;
+        if t[ARGC] > 0 {
+            let (after, u, v) = item(s, t[REST]);
+            t[REST] = after;
+            t[FROM] = u;
+            t[UPTO] = v;
+        }
+    }
+    return okay(d);
+}
+
+fn conditions(s: &[u8], from: usize, count: usize) -> (usize, usize, usize)
+    requires from <= s.len(), 0 < s.len(), s.len() <= FAR
+    ensures result.1 <= result.2, result.2 <= s.len()
+{
+    let mut p = from;
+    let mut left = count;
+    let mut set = 0;
+    while left > 0
+        invariant p <= s.len()
+    {
+        let (next, x, y) = item(s, p);
+        let w = word(s, x, y);
+        p = next;
+        left = left - 1;
+        let mut bit = 0;
+        if w == NX { bit = 1; }
+        if w == XX { bit = 2; }
+        if w == GT { bit = 4; }
+        if w == LT { bit = 8; }
+        if bit == 0 { return (1024, x, y); }
+        set = set | bit;
+    }
+    return (set, 0, 0);
+}
+
+fn allowed(set: usize, had: usize, when: usize) -> bool
+{
+    if set == 0 { return true; }
+    if set & 1 != 0 && had != 0 { return false; }
+    if set & 2 != 0 && had == 0 { return false; }
+    if set & 4 != 0 && (had == 0 || when <= had) { return false; }
+    if set & 8 != 0 && had != 0 && when >= had { return false; }
+    return true;
+}
+
+fn expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (next, a, b) = item(s, t[REST]);
+    let (set, u, v) = conditions(s, next, t[ARGC] - 3);
+    if set == 1024 {
+        d.write(0, b"-ERR Unsupported option ");
+        let mut z = v;
+        if v - u > 128 { z = u + 128; }
+        let at = quoted(d, 24, s[u..z]);
+        d.write(at, b"\r\n");
+        return at + 2;
+    }
+    if set & 1 != 0 && set & 14 != 0 {
+        d.write(0, b"-ERR NX and XX, GT or LT options at the same time are not compatible\r\n");
+        return 70;
+    }
+    if set & 12 == 12 {
+        d.write(0, b"-ERR GT and LT options at the same time are not compatible\r\n");
+        return 60;
+    }
+    let (good, x) = integer(s[a..b]);
+    if good == false { return unfit(d); }
+    let mut unit = 1000;
+    if t[VERB] == PEXPIRE { unit = 1; }
+    let mut base = t[NOW];
+    if t[VERB] == EXPIREAT { base = 0; }
+    let (state, when) = until(x, unit, base);
+    if state == 0 { return untimely(d, t[VERB]); }
+    let q = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    if q == m.len() { return number(d, 0); }
+    let fine = allowed(set, m.read_u64_le(q + DEADLINE), when);
+    if fine == false { return number(d, 0); }
+    if state == 2 || when <= t[NOW] {
+        cache_drop(t, m, s[t[FROM]..t[UPTO]]);
+        return number(d, 1);
+    }
+    cache_expire(t, m, s[t[FROM]..t[UPTO]], when);
+    return number(d, 1);
+}
+
+fn remaining(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], unit: usize) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() {
+        d.write(0, b":-2\r\n");
+        return 5;
+    }
+    let deadline = m.read_u64_le(p + DEADLINE);
+    if deadline == 0 {
+        d.write(0, b":-1\r\n");
+        return 5;
+    }
+    let left = deadline - t[NOW];
+    if unit == 1 { return number(d, left); }
+    return number(d, (left + 500) / 1000);
+}
+
+fn persist(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() { return number(d, 0); }
+    if m.read_u64_le(p + DEADLINE) == 0 { return number(d, 0); }
+    cache_expire(t, m, key, 0);
+    return number(d, 1);
+}
+
+fn measure(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() { return number(d, 0); }
+    return number(d, m.read_u32_le(p + VALUE));
+}
+
+fn kind(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() {
+        d.write(0, b"+none\r\n");
+        return 7;
+    }
+    d.write(0, b"+string\r\n");
+    return 9;
+}
+
+fn odd(d: &mut [u8]) -> usize
+    requires d.len() >= 1024
+    ensures result == 54
+{
+    d.write(0, b"-ERR unknown subcommand or wrong number of arguments\r\n");
+    return 54;
+}
+
+fn client(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize) -> usize
+    requires d.len() >= 1024, c <= e, e <= s.len()
+    ensures 0 < result, result <= 64
+{
+    let w = word(s, c, e);
+    if w == ID && n == 2 { return number(d, 1); }
+    if w == GETNAME && n == 2 { return none(d); }
+    if w == SETNAME && n == 3 { return okay(d); }
+    if w == SETINFO && n == 4 { return okay(d); }
+    return odd(d);
+}
+
+fn config(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p: usize) -> usize
+    requires d.len() >= 1024, c <= e, e <= s.len(), p <= s.len(), 0 < s.len(), s.len() <= FAR
+    ensures 0 < result, result <= 64
+{
+    let w = word(s, c, e);
+    if w != GET || n != 3 { return odd(d); }
+    let (_, a, b) = item(s, p);
+    let name = word(s, a, b);
+    if name == SAVE {
+        d.write(0, b"*2\r\n$4\r\nsave\r\n$0\r\n\r\n");
+        return 20;
+    }
+    if b - a == 10 {
+        let head = word(s, a, a + 8);
+        let rest = word(s, a + 8, b);
+        if head == APPENDON && rest == LY {
+            d.write(0, b"*2\r\n$10\r\nappendonly\r\n$2\r\nno\r\n");
+            return 29;
+        }
+    }
+    d.write(0, b"*0\r\n");
+    return 4;
+}
+
+fn echo(t: &mut [u64], d: &mut [u8], v: &[u8]) -> usize
+    requires v.len() <= FAR, d.len() >= 1024, t.len() >= 1056
+{
+    let size = bulk(d, 0, v);
+    if size == 0 { return more(t, d, v.len() + 32); }
+    return size;
+}
+
+fn select(d: &mut [u8], s: &[u8]) -> usize
+    requires d.len() >= 1024
+    ensures 0 < result, result <= 64
+{
+    let (good, x) = integer(s);
+    if good == false { return unfit(d); }
+    if x == ZERO { return okay(d); }
+    d.write(0, b"-ERR DB index is out of range\r\n");
+    return 31;
+}
+
+fn plain(t: &mut [u64], d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p: usize, verb: usize) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if verb == PING {
+        if n == 1 {
+            d.write(0, b"+PONG\r\n");
+            return 7;
+        }
+        if n > 2 { return arity(d, verb); }
+        return echo(t, d, s[c..e]);
+    }
+    if verb == ECHO {
+        if n != 2 { return arity(d, verb); }
+        return echo(t, d, s[c..e]);
+    }
+    if verb == DBSIZE {
+        if n != 1 { return arity(d, verb); }
+        return number(d, t[KEYS]);
+    }
+    if verb == SELECT {
+        if n != 2 { return arity(d, verb); }
+        return select(d, s[c..e]);
+    }
+    if verb == CLIENT {
+        if n < 2 { return arity(d, verb); }
+        return client(d, s, n, c, e);
+    }
+    if verb == CONFIG {
+        if n < 2 { return arity(d, verb); }
+        return config(d, s, n, c, e, p);
+    }
+    if verb == HELLO {
+        d.write(0, b"-NOPROTO unsupported protocol version\r\n");
+        return 39;
+    }
+    if n == 2 {
+        let w = word(s, c, e);
+        if w == COUNTED { return number(d, 37); }
+    }
+    d.write(0, b"*0\r\n");
+    return 4;
+}
+
+fn flush(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if t[ARGC] > 2 { return syntax(d); }
+    if t[ARGC] == 2 {
+        let mode = word(s, t[FROM], t[UPTO]);
+        if mode != ASYNC && mode != SYNC { return syntax(d); }
+    }
+    cache_clear(t, m);
+    return okay(d);
+}
+
+fn shape(verb: usize) -> usize
+{
+    if verb == INCR || verb == DECR || verb == TTL || verb == PTTL { return 1; }
+    if verb == GETDEL || verb == STRLEN || verb == TYPE || verb == PERSIST { return 1; }
+    if verb == SETNX || verb == GETSET || verb == APPEND { return 2; }
+    if verb == INCRBY || verb == DECRBY { return 2; }
+    if verb == EXPIRE || verb == PEXPIRE || verb == EXPIREAT { return 3; }
+    if verb == SETEX || verb == PSETEX { return 4; }
+    if verb == DEL || verb == UNLINK { return 5; }
+    if verb == EXISTS || verb == TOUCH { return 6; }
+    if verb == MGET { return 7; }
+    if verb == MSET { return 8; }
+    if verb == PING || verb == ECHO || verb == DBSIZE || verb == FLUSHDB { return 9; }
+    if verb == FLUSHALL || verb == SELECT || verb == CLIENT || verb == CONFIG { return 9; }
+    if verb == HELLO || verb == COMMAND { return 9; }
+    return 0;
+}
+
+fn pair(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let verb = t[VERB];
+    let (_, a, b) = item(s, t[REST]);
+    if verb == SETNX { return set_new(t, m, s[t[FROM]..t[UPTO]], s[a..b], d); }
+    if verb == GETSET { return set_old(t, m, s[t[FROM]..t[UPTO]], s[a..b], d); }
+    if verb == APPEND { return append(t, m, s[t[FROM]..t[UPTO]], s[a..b], d); }
+    let (state, by) = change(s[a..b], verb);
+    if state == 0 { return unfit(d); }
+    if state == 2 {
+        d.write(0, b"-ERR decrement would overflow\r\n");
+        return 31;
+    }
+    return add(t, m, s[t[FROM]..t[UPTO]], d, by);
+}
+
+fn single(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let verb = t[VERB];
+    if verb == INCR { return add(t, m, key, d, 9223372036854775809); }
+    if verb == DECR { return add(t, m, key, d, 9223372036854775807); }
+    if verb == TTL { return remaining(t, m, key, d, 1000); }
+    if verb == PTTL { return remaining(t, m, key, d, 1); }
+    if verb == GETDEL { return get_del(t, m, key, d); }
+    if verb == STRLEN { return measure(t, m, key, d); }
+    if verb == TYPE { return kind(t, m, key, d); }
+    return persist(t, m, key, d);
+}
+
+fn run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let verb = t[VERB];
+    let n = t[ARGC];
+    if verb == GET {
+        if n != 2 { return arity(d, verb); }
+        return get(t, m, s[t[FROM]..t[UPTO]], d);
+    }
+    if verb == SET {
+        if n < 3 { return arity(d, SET); }
+        return set(t, m, s, d);
+    }
+    if verb == FLUSHDB || verb == FLUSHALL { return flush(t, m, s, d); }
+    let form = shape(verb);
+    if form == 9 { return plain(t, d, s, n, t[FROM], t[UPTO], t[REST], verb); }
+    if n < 2 || form <= 2 && n != form + 1 || form == 4 && n != 4 || form == 3 && n < 3 {
+        return arity(d, verb);
+    }
+    if form == 5 { return drop_all(t, m, s, d); }
+    if form == 6 { return count_all(t, m, s, d); }
+    if form == 7 { return get_all(t, m, s, d); }
+    if form == 8 { return set_all(t, m, s, d); }
+    if form == 3 { return expire(t, m, s, d); }
+    if form == 4 { return set_until(t, m, s, d); }
+    if form == 2 { return pair(t, m, s, d); }
+    return single(t, m, s[t[FROM]..t[UPTO]], d);
+}
+
+pub fn cache_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    requires t.len() >= 1056
+{
+    t[NEED] = 0;
+    t[ROOM] = 0;
+    if s.len() == 0 { return (0, 0); }
+    if d.len() < 1024 {
+        t[ROOM] = 1024;
+        return (0, 0);
+    }
+    let (state, end, n, a, b, c, e, p) = parse(s);
+    if state == 0 {
+        if end > t[MOST] {
+            let big = broken(d, 10, 0);
+            return (big, 0);
+        }
+        t[NEED] = end;
+        return (0, 0);
+    }
+    if state != 1 {
+        let bad = broken(d, state, end);
+        return (bad, 0);
+    }
+    if n == 0 { return (0, end); }
+    let verb = word(s, a, b);
+    if verb == QUIT {
+        okay(d);
+        return (5, 0);
+    }
+    let form = shape(verb);
+    if form == 0 && verb != GET && verb != SET {
+        let mut from = b;
+        if s[0] == 42 { from = b + 2; } else if s[b] == 34 || s[b] == 39 { from = b + 1; }
+        let size = unknown(d, s, n, a, b, from);
+        return (size, end);
+    }
+    t[ARGC] = n;
+    t[FROM] = c;
+    t[UPTO] = e;
+    t[REST] = p;
+    t[VERB] = verb;
+    t[TAKEN] = end;
+    let size = run(t, m, s, d);
+    if size == 0 { return (0, 0); }
+    return (size, t[TAKEN]);
+}

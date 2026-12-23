@@ -27,6 +27,10 @@ thread_local! {
     static CURRENT: RefCell<Option<Request>> = const { RefCell::new(None) };
 }
 
+pub fn open() {
+    SEARCH.with(|s| s.set(Search { open: true, ..s.get() }));
+}
+
 static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn serial() -> u64 {

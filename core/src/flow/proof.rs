@@ -1,15 +1,18 @@
 mod call;
 
-use super::emit::{Code, Segment};
+use super::data::Data;
+use super::emit::{Chain, Code, Joined, Segment};
 use super::solve::{Known, Solver};
 use super::spec::{Proved, Reasoning, FORMAL};
 use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
-use crate::arm::{cell, input, Insn, HIGH, SLOT};
+use crate::arm::{cell, input, Insn, Reg, HIGH, SLOT};
 use crate::contract::address;
 use crate::model::{Declaration, Size};
 use crate::module::rename;
+use crate::parse::Function;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -20,7 +23,7 @@ const SPILL: &str =
 
 const UPPER: &str = "hput_put, hget_upd, hget_hput, dget_hput, hget_below, hget_above, hget_hbelow, hget_habove, hcalm_low, hcalm_high";
 
-fn same(a: &str, b: &str, r: u8) -> String {
+fn same(a: &str, b: &str, r: Reg) -> String {
     format!("{} = {}", cell(a, r), cell(b, r))
 }
 
@@ -164,9 +167,10 @@ struct Writer<'a> {
     count: usize,
     fields: BTreeSet<(u8, u8)>,
     solve: bool,
-    jobs: Vec<(Known, Vec<Fact>, Claim)>,
+    jobs: Vec<Job>,
     callees: &'a [Part],
     private: Option<usize>,
+    data: &'a Data,
 }
 
 impl Flow {
@@ -288,9 +292,27 @@ impl Flow {
     }
 }
 
-pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
+pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
+    let list = data.list(parts);
+    Unit {
+        image: data.image(parts),
+        listing: list.iter().map(|i| i.term() + "\n").collect(),
+        reference: String::new(),
+        demands: String::new(),
+        source: String::new(),
+        candidate: String::new(),
+        origins: String::new(),
+    }
+}
+
+pub(super) fn unit(
+    parts: &mut [Part],
+    data: &Data,
+    function: &Function,
+    solve: bool,
+) -> Result<Unit, String> {
     let mut out = String::new();
-    image(&mut out, parts);
+    image(&mut out, parts, data);
     if parts.iter().any(|p| p.flow.bitwise()) {
         out.push_str(BITS);
     }
@@ -299,13 +321,23 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
         out.push_str(GAP);
     }
     let last = parts.len() - 1;
-    if parts[last].law.library.definitions.is_empty() {
+    let bare = match data.blocks.is_empty() {
+        true => None,
+        false => Some(crate::model::declare(&function.bare())?),
+    };
+    let public = bare.as_ref().unwrap_or(&parts[last].law);
+    if public.library.definitions.is_empty() {
         out.push_str(&parts[last].flow.library());
     }
     out.push_str(&parts[last].flow.rules());
+    if !data.blocks.is_empty() {
+        let granted = parts[last].law.admitted();
+        writeln!(out, "{}\ndefine granted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {granted};", data.fixed(&parts[last].flow)).unwrap();
+    }
     let mut origins = String::new();
     let mut count = 0;
     let mut fields = BTreeSet::new();
+    let mut drafts = Vec::new();
     for turn in 0..=parts.len() {
         let index = turn.checked_sub(1).unwrap_or(last);
         let (before, rest) = parts.split_at_mut(index);
@@ -325,6 +357,7 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
             fields: std::mem::take(&mut fields),
             callees: before,
             private: (index < last).then_some(index + 1),
+            data,
         };
         if turn == 0 {
             w.lemmas();
@@ -333,7 +366,8 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
                 w.contract(tag);
             }
             w.states();
-            for k in w.sequence() {
+            let fused = w.fused();
+            for k in w.sequence().into_iter().filter(|k| !fused.contains(k)) {
                 w.block(k)?;
                 if w.flow.blocks[k].rank.is_some() {
                     w.repeat(k);
@@ -341,7 +375,6 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
             }
             w.close();
         }
-        w.expand();
         let used = w.code.touched.iter().chain(&w.code.kept).max();
         let wide = w.law.signature.slots() > crate::model::DIRECT;
         if wide || used.is_some_and(|&r| r >= SLOT) {
@@ -354,15 +387,22 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
             let folded = format!("rewrite [{rules}, select_yes, select_no, reflexive");
             w.out = w.out.replace(plain, &folded);
         }
-        out.push_str(&match w.private {
+        let text = match w.private {
             Some(tag) => w.tagged(tag),
             None => std::mem::take(&mut w.out),
-        });
+        };
         origins = w.origins;
         count = w.count;
         fields = w.fields;
+        let jobs = w.jobs;
+        drafts.push((text, jobs, w.flow.clone()));
     }
-    let law = &parts[last].law;
+    out.push_str(&expand(drafts));
+    let law = bare.as_ref().unwrap_or(&parts[last].law);
+    let kind = if bare.is_some() { "_data" } else { "" };
+    if bare.is_some() {
+        out.push_str(&data.finish(law, parts[last].code.size));
+    }
     let pair = parts[last].flow.answers > 1;
     let (mut before, mut extra) = (law.library.definitions.clone(), "");
     let mut expected = "promises 16 agreed r h t";
@@ -379,17 +419,17 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
         meaning = "(?answer1. agreed r h answer answer1 after)";
         settle = "{ assumption } { rewrite [same]; exists \"also1\"; assumption }";
     }
-    let list = parts.iter().rev().flat_map(Part::list).collect::<Vec<_>>();
+    let list = data.list(parts);
     Ok(Unit {
-        image: crate::arm::bytes(&list),
+        image: data.image(parts),
         listing: list.iter().map(|i| i.term() + "\n").collect(),
         reference: format!(
-            "{before}define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\ndefine agreed (r:num -> num) (h:num -> num) (answer:num) {extra}(after:num -> num) = {};\ndefine expected (r:num -> num) (h:num -> num) t = {expected};\ndefine request image = conforms admitted expected image;\n",
+            "{before}define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\ndefine agreed (r:num -> num) (h:num -> num) (answer:num) {extra}(after:num -> num) = {};\ndefine expected (r:num -> num) (h:num -> num) t = {expected};\ndefine request image = conforms{kind} admitted expected image;\n",
             law.admitted(),
             law.clauses().join(" /\\ ")
         ),
         demands: format!(
-            "define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {laws};\ndefine possible = ?r h. admitted (\\i. T) (\\i. T) r h;\ndefine guaranteed image = certified 16 admitted expected laws image;\ndefine offered = !image. request image ==> guaranteed image;\ndefine safe_steps = possible;\ndefine definition_ok = safe_steps /\\ offered;\n",
+            "define laws (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {laws};\ndefine possible = ?r h. admitted (\\i. T) (\\i. T) r h;\ndefine guaranteed image = certified{kind} 16 admitted expected laws image;\ndefine offered = !image. request image ==> guaranteed image;\ndefine safe_steps = possible;\ndefine definition_ok = safe_steps /\\ offered;\n",
         ),
         source: law.witness("inhabited", "possible", "admitted")?
             + &format!(
@@ -400,7 +440,7 @@ proof intro; rewrite [laws_def, agreed_def, reflexive] qed
 theorem public_valid: offered
 proof
   unfold [offered_def, guaranteed_def, request_def]; intro
-  apply certify {{ intro; unfold [entails_def, expected_def, promises_def]; intro; exists "v"; exists "m"; split {settle} }} {{ assumption }}
+  apply certify{kind} {{ intro; unfold [entails_def, expected_def, promises_def]; intro; exists "v"; exists "m"; split {settle} }} {{ assumption }}
 qed
 
 theorem source_valid: definition_ok
@@ -412,8 +452,78 @@ proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid] qed
     })
 }
 
+type Job = (Known, Vec<Fact>, Claim);
+type Draft = (String, Vec<Job>, Flow);
+
+fn workers() -> usize {
+    let asked = std::env::var("PEL_WORKERS").ok();
+    let asked = asked.and_then(|n| n.parse::<NonZeroUsize>().ok());
+    let cores = || std::thread::available_parallelism().ok();
+    asked.or_else(cores).map_or(1, usize::from)
+}
+
+fn solved(drafts: Vec<Draft>) -> (Vec<String>, Vec<Vec<Option<String>>>) {
+    let (mut texts, mut asked, mut flows) = (Vec::new(), Vec::new(), Vec::new());
+    for (text, jobs, flow) in drafts {
+        texts.push(text);
+        asked.push(jobs);
+        flows.push(Mutex::new(flow));
+    }
+    let jobs = asked
+        .iter()
+        .enumerate()
+        .flat_map(|(d, own)| (0..own.len()).map(move |at| (d, at)))
+        .collect::<Vec<_>>();
+    let next = AtomicUsize::new(0);
+    let answers = Mutex::new(
+        asked
+            .iter()
+            .map(|own| vec![None; own.len()])
+            .collect::<Vec<_>>(),
+    );
+    let workers = workers().min(jobs.len().div_ceil(16));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let (next, answers, jobs, flows, asked) = (&next, &answers, &jobs, &flows, &asked);
+            scope.spawn(move || {
+                let mut held = None;
+                while let Some(&(d, at)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if held.as_ref().is_none_or(|(h, _)| *h != d) {
+                        held = Some((d, flows[d].lock().expect("solver").clone()));
+                    }
+                    let flow = &held.as_ref().expect("solver").1;
+                    let (known, base, goal) = &asked[d][at];
+                    let found = Solver::new(&mut flow.clone())
+                        .directly(known, base, goal)
+                        .or_else(|| Solver::new(&mut flow.clone()).prove(known, base, goal));
+                    answers.lock().expect("solver")[d][at] = found;
+                }
+            });
+        }
+    });
+    (texts, answers.into_inner().expect("solver"))
+}
+
+fn expand(drafts: Vec<Draft>) -> String {
+    let mut out = String::new();
+    let (texts, answers) = solved(drafts);
+    for (text, answers) in texts.iter().zip(answers) {
+        let mut pieces = text.split('\0');
+        out.push_str(pieces.next().unwrap_or_default());
+        for piece in pieces {
+            let (at, rest) = piece.split_once('\n').expect("proof job");
+            match &answers[at.parse::<usize>().expect("proof job")] {
+                Some(script) => out.push_str(script),
+                None => writeln!(out, "  {TRY}").unwrap(),
+            }
+            out.push_str(rest);
+        }
+    }
+    out
+}
+
 impl Part {
-    fn list(&self) -> impl Iterator<Item = Insn> + '_ {
+    pub(super) fn list(&self) -> impl Iterator<Item = Insn> + '_ {
         let segments = self.code.placed.iter().map(|k| &self.code.segments[k]);
         segments.flat_map(|segment| segment.code.iter().copied())
     }
@@ -424,14 +534,19 @@ impl Part {
             .collect()
     }
 
-    fn kept(&self) -> impl Iterator<Item = u8> + '_ {
+    fn kept(&self) -> impl Iterator<Item = Reg> + '_ {
         self.code.kept.iter().copied()
     }
 }
 
-fn image(out: &mut String, parts: &[Part]) {
-    let list = parts.iter().rev().flat_map(Part::list).collect::<Vec<_>>();
+fn image(out: &mut String, parts: &[Part], data: &Data) {
+    let list = data.list(parts);
     let n = parts[0].code.size;
+    let body = if data.blocks.is_empty() {
+        "body"
+    } else {
+        "code_bytes"
+    };
     let mut term = "Nil".to_string();
     for i in list.iter().rev() {
         let op = i.term();
@@ -444,27 +559,34 @@ fn image(out: &mut String, parts: &[Part]) {
     writeln!(
             out,
             r#"define code_image = {term};
-compute body = assemble code_image [code_image_def, split_word_def];
-
+{}
 theorem decode_image: !mem p.
-  aligned p /\ loaded body mem p ==> installed code_image (fetch mem) p
+  aligned p /\ loaded {body} mem p ==> installed code_image (fetch mem) p
 proof
-  unfold [body_def, code_image_def]
+  unfold [{body}_def, code_image_def]
   repeat {{ apply load_word {{ compute [decode_def, reg_def, sext_def, word_def] }} }}
   intro; apply load_nil >> assumption
 qed
 
 theorem install_image: !mem p.
-  aligned p ==> loaded body mem p ==> p + {n} < WORD ==>
+  aligned p ==> loaded {body} mem p ==> p + {n} < WORD ==>
   installed code_image (within p (p + {n}) (fetch mem)) p
 proof
   intro
-  have len "size code_image = {n}" {{ simp [code_image_def, size_def] }}
+  have len "size code_image = {}" {{ simp [code_image_def, size_def] }}
   apply installed_within {{ apply decode_image >> assumption }} {{ arith }} {{ rewrite [len]; arith }}
 qed
-"#
+"#,
+            data.header(),
+            data.code,
         )
         .unwrap();
+    if !data.stub.is_empty() {
+        let code = data.stub.iter().enumerate();
+        let code = code.map(|(i, op)| format!("f {} = {}", place(4 * i), op.term()));
+        let code = code.collect::<Vec<_>>().join(" /\\ ");
+        writeln!(out, "define stub (f:num -> instr) p = {code};").unwrap();
+    }
     let mut names = Vec::new();
     let mut pieces = Vec::new();
     for (index, part) in parts.iter().enumerate().rev() {
@@ -494,14 +616,19 @@ qed
         .unwrap();
         names.push(k);
     }
-    let whole = names
+    let lead = (!data.stub.is_empty()).then(|| "stub".to_string());
+    let every = lead
+        .into_iter()
+        .chain(names.iter().map(|k| format!("part{k}")));
+    let every = every.collect::<Vec<_>>();
+    let whole = every
         .iter()
-        .map(|k| format!("part{k} f p"))
+        .map(|k| format!("{k} f p"))
         .collect::<Vec<_>>()
         .join(" /\\ ");
-    let defs = names
+    let defs = every
         .iter()
-        .map(|k| format!("part{k}_def"))
+        .map(|k| format!("{k}_def"))
         .collect::<Vec<_>>()
         .join(", ");
     writeln!(
@@ -572,7 +699,7 @@ qed"#,
         rename(&names, &self.out)
     }
 
-    fn kept(&self) -> Vec<u8> {
+    fn kept(&self) -> Vec<Reg> {
         match self.private {
             Some(_) => self.code.kept.clone(),
             None => Vec::new(),
@@ -591,7 +718,8 @@ qed"#,
     fn admitted(&self) -> String {
         match self.private {
             Some(tag) => format!("need{tag}"),
-            None => "admitted".into(),
+            None if self.data.blocks.is_empty() => "admitted".into(),
+            None => "granted".into(),
         }
     }
 
@@ -607,6 +735,11 @@ qed"#,
             .iter()
             .map(|&p| format!(" {}", names(Slot::Param(p))))
             .collect()
+    }
+
+    fn fused(&self) -> BTreeSet<usize> {
+        let chains = self.code.segments.values().filter_map(|s| s.chain.as_ref());
+        chains.flat_map(|c| c.links.iter().copied()).collect()
     }
 
     fn sequence(&self) -> Vec<usize> {
@@ -1104,51 +1237,6 @@ qed"#,
         Some(format!("\0{}\n", self.jobs.len() - 1))
     }
 
-    fn solved(&self) -> Vec<Option<String>> {
-        let jobs = &self.jobs;
-        let next = AtomicUsize::new(0);
-        let answers = jobs.iter().map(|_| Mutex::new(None)).collect::<Vec<_>>();
-        let workers = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(jobs.len().div_ceil(16))
-            .min(6);
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let flow = self.flow.clone();
-                let (next, answers) = (&next, &answers);
-                scope.spawn(move || loop {
-                    let at = next.fetch_add(1, Ordering::Relaxed);
-                    let Some((known, base, goal)) = jobs.get(at) else {
-                        break;
-                    };
-                    let found = Solver::new(&mut flow.clone())
-                        .directly(known, base, goal)
-                        .or_else(|| Solver::new(&mut flow.clone()).prove(known, base, goal));
-                    *answers[at].lock().expect("solver") = found;
-                });
-            }
-        });
-        answers
-            .into_iter()
-            .map(|a| a.into_inner().expect("solver"))
-            .collect()
-    }
-
-    fn expand(&mut self) {
-        let answers = self.solved();
-        let mut pieces = self.out.split('\0');
-        let mut out = pieces.next().unwrap_or_default().to_string();
-        for piece in pieces {
-            let (at, rest) = piece.split_once('\n').expect("proof job");
-            match &answers[at.parse::<usize>().expect("proof job")] {
-                Some(script) => out.push_str(script),
-                None => writeln!(out, "  {TRY}").unwrap(),
-            }
-            out.push_str(rest);
-        }
-        self.out = out;
-    }
-
     fn check(
         &mut self,
         line: usize,
@@ -1369,7 +1457,7 @@ qed"#,
             if machine.entry[r] {
                 let text = format!(
                     "have g{r} \"{} = {text}\" {{ assumption }}",
-                    cell("u", r as u8)
+                    cell("u", r as Reg)
                 );
                 self.out.push_str(&format!("  {text}\n"));
             }
@@ -1403,6 +1491,10 @@ qed"#,
         while let Some(&op) = code.get(i) {
             let at = offset + 4 * i;
             match op {
+                Insn::Bhs(_) | Insn::Beq(_) if segment.chain.is_some() => {
+                    let chain = segment.chain.clone().expect("a chain");
+                    return self.meet(k, m, i, op, &chain);
+                }
                 Insn::Bhs(_) | Insn::Blo(_) | Insn::Bne(_) | Insn::Beq(_) => {
                     return self.fork(k, m, i, op, facts);
                 }
@@ -1412,15 +1504,7 @@ qed"#,
                     return self.arrive(k, m, to);
                 }
                 Insn::Back(d) => {
-                    let start = at - d as usize;
-                    self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
-                    let back = 0u64.wrapping_sub(u64::from(d));
-                    self.line(format!(
-                        "have raw \"WADD {} {back} = p + {start}\" {{ apply pc_back >> arith }}\n  have back \"WADD {} {back} = {}\" {{ arith }}\n  rewrite [go_def, back]",
-                        place(at),
-                        place(at),
-                        place(start)
-                    ));
+                    self.rewind(at, d);
                     return self.arrive(k, m, to);
                 }
                 Insn::Call(off) => {
@@ -1444,6 +1528,25 @@ qed"#,
                     m.flags = Some((x.clone(), k.to_string()));
                     self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ apply wadd_small >> arith }}\n  intro", place(at + 4)));
                 }
+                Insn::Orelse(n, _) | Insn::OrelseSame(n, _) => {
+                    let x = m.read(n);
+                    let im = u8::from(matches!(op, Insn::Orelse(..)));
+                    let (v, value) = match op {
+                        Insn::OrelseSame(_, r) => (u64::from(r), m.read(r)),
+                        Insn::Orelse(_, v) => (u64::from(v), v.to_string()),
+                        _ => unreachable!(),
+                    };
+                    let rules = m.rules();
+                    let flat =
+                        format!("rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}]");
+                    let read = format!("{{ simp [UPDATE_def{rules}, WORD_def] }}");
+                    self.line(format!("apply compare_joined \"{im}\" \"{v}\" \"{value}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {read} {{ arith }} {{ assumption | {{ {flat} >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ apply wadd_small >> arith }}\n  intro", place(at + 4)));
+                    let past = m.joined.take().unwrap_or_else(|| {
+                        let (a, b) = m.flags.clone().unwrap_or_default();
+                        format!("{a} = {b}")
+                    });
+                    m.joined = Some(format!("({past} \\/ {x} = {value})"));
+                }
                 Insn::Cmp(n, r) => {
                     m.flags = Some((m.read(n), m.read(r)));
                     self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
@@ -1454,6 +1557,42 @@ qed"#,
             i += 1;
         }
         self.arrive(k, m, to)
+    }
+
+    fn rewind(&mut self, at: usize, d: u32) {
+        let start = place(at - d as usize);
+        let back = 0u64.wrapping_sub(u64::from(d));
+        let here = place(at);
+        self.line(format!(
+            "apply enter \"{}\" {{ assumption }}",
+            Insn::Back(d).term()
+        ));
+        self.line(format!(
+            "have raw \"WADD {here} {back} = p + {}\" {{ apply pc_back >> arith }}\n  have back \"WADD {here} {back} = {start}\" {{ arith }}\n  rewrite [go_def, back]",
+            at - d as usize
+        ));
+    }
+
+    fn leave_chain(
+        &mut self,
+        k: usize,
+        m: &Simulation,
+        i: usize,
+        from: usize,
+        to: usize,
+    ) -> Result<(), String> {
+        let segment = &self.code.segments[&k];
+        let at = segment.offset + 4 * i;
+        match segment.code.get(i).copied() {
+            None => {}
+            Some(op @ Insn::Jump(d)) => {
+                self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+                self.advance(at, at + d as usize, "", m);
+            }
+            Some(Insn::Back(d)) => self.rewind(at, d),
+            _ => return Err("unexpected end of a chain".into()),
+        }
+        self.arrive(from, m, to)
     }
 
     fn advance(&mut self, at: usize, to: usize, extra: &str, m: &Simulation) {
@@ -1532,6 +1671,13 @@ qed"#,
                 extra = format!(", sum{i}");
                 (d, sum)
             }
+            Insn::Subi(d, n, c) if m.wraps.contains(&i) => {
+                let value = format!("(WSUB {} {c})", m.read(n));
+                self.line(format!(
+                    "have below{i} \"{value} < WORD\" {{ apply difference_below }}"
+                ));
+                (d, value)
+            }
             Insn::Sub(d, n, _) | Insn::Subi(d, n, _) => {
                 let a = m.read(n);
                 let b = match op {
@@ -1580,6 +1726,7 @@ qed"#,
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, shift{i}");
                 (d, value)
             }
+            Insn::Field(d, n, 8, 63) => (d, format!("(DIV {} 256)", m.read(n))),
             Insn::Field(d, n, r, last) => {
                 let a = m.read(n);
                 self.field(r, last);
@@ -1847,6 +1994,72 @@ qed"#,
         Ok(())
     }
 
+    fn meet(
+        &mut self,
+        k: usize,
+        m: &mut Simulation,
+        i: usize,
+        op: Insn,
+        chain: &Chain,
+    ) -> Result<(), String> {
+        let at = self.code.segments[&k].offset + 4 * i;
+        let (a, b) = m.flags.clone().ok_or("missing compare")?;
+        let (jump, cond, extra) = match op {
+            Insn::Beq(d) => {
+                let cond = m.joined.clone().ok_or("missing joined compare")?;
+                (d, cond, ", ago_def, aholds_def, select_yes, reflexive")
+            }
+            Insn::Bhs(d) => (d, format!("{b} <= {a}"), ""),
+            _ => return Err("unexpected joined branch".into()),
+        };
+        let blocks = std::iter::once(k).chain(chain.links.iter().copied());
+        let blocks = blocks.collect::<Vec<_>>();
+        let mut tests = Vec::new();
+        for &j in &blocks {
+            let End::Branch(fact, yes, _) = self.flow.blocks[j].end else {
+                return Err("unexpected end in a chain".into());
+            };
+            tests.push(if yes == chain.to { fact } else { fact.invert() });
+        }
+        self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+        let here = place(at);
+        let pc = |guard: &str, proof: &str, choose: &str, to: usize| {
+            format!("have guard{i} \"{guard}\" {{ {proof} }}\n  have pc{at} \"(if {cond} then WADD {here} {jump} else WADD {here} 4) = {}\" {{ apply {choose} {{ assumption }} {{ apply wadd_small >> arith }} }}\n  rewrite [go_def{extra}, pc{at}]", place(to))
+        };
+        for (n, (&j, &test)) in blocks.iter().zip(&tests).enumerate() {
+            let proof = match chain.test {
+                Joined::Any(..) => "simp".to_string(),
+                Joined::Outside(x, low, high) => format!(
+                    "apply outside_taken \"{}\" \"{low}\" \"{high}\" \"{}\" >> {{ {TRY} | {{ left; arith }} | {{ right; arith }} }}",
+                    self.flow.show(x, &plain),
+                    high - low
+                ),
+            };
+            let text = self.flow.state(test, &plain);
+            let rest = self.flow.state(test.invert(), &plain);
+            self.line(format!(
+                "cases \"{text}\"\n  {{ have side{n} \"{text}\" {{ assumption }}"
+            ));
+            self.line(pc(&cond, &proof, "take_yes", at + jump as usize));
+            self.arrive(j, m, chain.to)?;
+            self.line(format!(
+                "}}\n  {{ have side{n} \"{rest}\" {{ assumption | arith }}"
+            ));
+        }
+        let proof = match chain.test {
+            Joined::Any(..) => "simp".to_string(),
+            Joined::Outside(x, low, high) => format!(
+                "apply outside_passed \"{}\" \"{low}\" \"{high}\" \"{}\" >> {TRY}",
+                self.flow.show(x, &plain),
+                high - low
+            ),
+        };
+        self.line(pc(&format!("~({cond})"), &proof, "take_no", at + 4));
+        self.leave_chain(k, m, i + 1, blocks[blocks.len() - 1], chain.out)?;
+        self.line("}".repeat(blocks.len()));
+        Ok(())
+    }
+
     fn arrive(&mut self, k: usize, m: &Simulation, to: usize) -> Result<(), String> {
         let block = &self.flow.blocks[k];
         let map = self
@@ -1889,6 +2102,18 @@ qed"#,
                 .unwrap_or_default();
             let goal = self.flow.state(real.goal, &plain);
             writeln!(raised, "  have folded \"{text}\" {{ assumption }}\n  have raised \"{raw}\" {{ intro; have part \"{goal}\" {{ {{ apply folded{given} >> {TRY} }} | simp }}; {TRY} }}").unwrap();
+        }
+        for (from, claim, fact) in &self.flow.blocks[to].notes {
+            if *from != k {
+                continue;
+            }
+            let text = self.flow.announce(claim, &plain);
+            let (goal, note) = (
+                self.flow.state(claim.goal, &plain),
+                self.flow.state(*fact, &plain),
+            );
+            let guards = " { assumption | arith | simp }".repeat(claim.guards.len());
+            writeln!(raised, "  have given \"{text}\" {{ assumption }}\n  have part \"{goal}\" {{ assumption | {{ apply given{guards} }} }}\n  have note \"{note}\" {{ assumption | arith | simp }}").unwrap();
         }
         self.out.push_str(&raised);
         let flow = &*self.flow;
@@ -2107,6 +2332,11 @@ qed"#,
         let n = self.code.size;
         let known = self.known(first).texts(self.flow, &plain).len();
         let count = self.code.segments[&first].entry.len();
+        if !self.data.blocks.is_empty() {
+            let text = self.data.entry(first, known, count, n);
+            self.out.push_str(&text);
+            return;
+        }
         let open = match self.flow.blocks[first].stated.is_empty() {
             true => "",
             false => "\n  have allowed \"admitted R W r h\" { assumption }\n  unfold_at allowed [admitted_def]",
@@ -2143,6 +2373,7 @@ struct Simulation {
     entry: Vec<bool>,
     memory: String,
     flags: Option<(String, String)>,
+    joined: Option<String>,
     wraps: BTreeSet<usize>,
     rooms: Vec<String>,
 }
@@ -2162,16 +2393,17 @@ impl Simulation {
             entry,
             memory,
             flags: None,
+            joined: None,
             wraps: segment.wraps.clone(),
             rooms: Vec::new(),
         }
     }
 
-    fn read(&self, r: u8) -> String {
+    fn read(&self, r: Reg) -> String {
         self.regs[r as usize].clone()
     }
 
-    fn write(&mut self, r: u8, value: String) {
+    fn write(&mut self, r: Reg, value: String) {
         self.regs[r as usize] = value;
     }
 

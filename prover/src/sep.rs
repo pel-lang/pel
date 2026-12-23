@@ -277,6 +277,14 @@ fn jump_premise(prems: &[Term]) -> Option<usize> {
     })
 }
 
+pub(super) struct Opened {
+    source: Thm,
+    vars: Vec<Term>,
+    prems: Vec<Term>,
+    concl: Term,
+    theorem: Thm,
+}
+
 struct OpenRule {
     theorem: Thm,
     order: Vec<usize>,
@@ -348,27 +356,61 @@ impl Context {
         Ok(rule)
     }
 
-    fn bound_rule(&self, g: &Goal, name: &str, source: &Thm, args: &[Arg]) -> Option<(Thm, Vec<Term>)> {
-        if !source.hyps().is_empty() || g.concl.has_redex() {
-            return None;
-        }
-        let rule = self.instruction(name, source).ok()?;
-        let open = rule.open.as_ref()?;
-        if args.len() > rule.vars.len() {
-            return None;
-        }
+    pub(super) fn bind(&self, g: &Goal, vars: &[Term], args: &[Arg]) -> Option<Match> {
         let mut m = Match::default();
+        if args.len() > vars.len() {
+            return None;
+        }
         if !args.is_empty() {
             let context = g.free();
-            for (v, a) in rule.vars.iter().zip(args) {
+            for (v, a) in vars.iter().zip(args) {
                 let Arg::Str(text) = a else { return None };
-                let t = self.parse_bound(text, &context, None).ok()?;
+                let t = self.parse_bound(text, &context, Some(v.ty())).ok()?;
                 if t.ty() != v.ty() {
                     return None;
                 }
                 m.terms.push((v.clone(), t));
             }
         }
+        Some(m)
+    }
+
+    pub(crate) fn remember(&self, name: &str, source: &Thm, steps: &[Step], theorem: Thm, concl: Term) {
+        let vars = steps.iter().filter_map(|s| if let Step::Var(x) = s { Some(x.clone()) } else { None });
+        let prems = steps.iter().filter_map(|s| if let Step::Premise(a) = s { Some(a.clone()) } else { None });
+        let rule = Opened { source: source.clone(), vars: vars.collect(), prems: prems.collect(), concl, theorem };
+        self.opened.borrow_mut().insert(name.into(), std::rc::Rc::new(rule));
+    }
+
+    fn opened_rule(&self, g: &Goal, name: &str, source: &Thm, args: &[Arg]) -> Option<(Thm, Vec<Term>)> {
+        let rule = self.opened.borrow().get(name).cloned()?;
+        if !std::ptr::eq(rule.source.step(), source.step()) {
+            return None;
+        }
+        let mut m = self.bind(g, &rule.vars, args)?;
+        if !match_term(&rule.concl, &g.concl, &rule.vars, &mut vec![], &mut m)
+            || !m.types.iter().all(|(n, t)| *t == Type::Var(n.clone()))
+            || rule.vars.iter().any(|v| m.get(v).is_none()) {
+            return None;
+        }
+        let th = Thm::inst(&m.terms, &rule.theorem).ok()?;
+        if th.concl() != &g.concl {
+            return None;
+        }
+        let goals = rule.prems.iter().map(|p| Some(Thm::inst(&m.terms, &Thm::assume(p).ok()?).ok()?.concl().clone()));
+        Some((th, goals.collect::<Option<_>>()?))
+    }
+
+    fn bound_rule(&self, g: &Goal, name: &str, source: &Thm, args: &[Arg]) -> Option<(Thm, Vec<Term>)> {
+        if !source.hyps().is_empty() || g.concl.has_redex() {
+            return None;
+        }
+        if let Some(found) = self.opened_rule(g, name, source, args) {
+            return Some(found);
+        }
+        let rule = self.instruction(name, source).ok()?;
+        let open = rule.open.as_ref()?;
+        let mut m = self.bind(g, &rule.vars, args)?;
         if !match_term(&rule.concl, &g.concl, &rule.vars, &mut vec![], &mut m)
             || rule.vars.iter().any(|v| m.get(v).is_none()) {
             return None;

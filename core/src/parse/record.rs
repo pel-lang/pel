@@ -1,0 +1,531 @@
+use super::{Condition, Expr, Guard, Line, Parser, Stmt};
+use crate::model::{Cmp, Part, Size, Unit, Width};
+use std::ops::Range;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum Shape {
+    Scalar(Width),
+    Record(usize),
+    Slice(Unit),
+}
+
+struct Field {
+    name: String,
+    shape: Shape,
+    leaves: Range<usize>,
+}
+
+struct Leaf {
+    path: String,
+    width: Width,
+    offset: u64,
+}
+
+pub(super) struct Record {
+    name: String,
+    fields: Vec<Field>,
+    leaves: Vec<Leaf>,
+    size: u64,
+    align: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct Form {
+    pub name: String,
+    pub params: Vec<Shape>,
+    pub results: Vec<Shape>,
+    pub tables: Vec<String>,
+    pub writes: bool,
+}
+
+pub(super) fn form<'a>(forms: &'a [Form], name: &str) -> Option<&'a Form> {
+    forms.iter().find(|f| f.name == name)
+}
+
+fn mentions(e: &Expr, names: &[String]) -> bool {
+    match e {
+        Expr::Name(name) => names.contains(name),
+        Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) => false,
+        Expr::Predicate(c) => mentions(&c.0, names) || mentions(&c.2, names),
+        Expr::At(_, a, _) | Expr::Matches(_, a, _) | Expr::Old(a) => mentions(a, names),
+        Expr::Spec(_, all) | Expr::Record(_, all) => all.iter().any(|a| mentions(a, names)),
+        Expr::Find(a, b)
+        | Expr::Slice(_, a, b)
+        | Expr::Plus(a, b)
+        | Expr::Times(a, b)
+        | Expr::Minus(a, b)
+        | Expr::Binary(_, a, b) => mentions(a, names) || mentions(b, names),
+    }
+}
+
+impl Parser<'_> {
+    pub(super) fn structure(&mut self) -> Result<(), String> {
+        self.expect("struct")?;
+        let name = self.ident()?;
+        if self.record(&name).is_some() || self.enumeration(&name).is_ok() {
+            return Err(format!("duplicate type '{name}'"));
+        }
+        self.expect("{")?;
+        let mut fields = Vec::<Field>::new();
+        let mut leaves = Vec::new();
+        let (mut size, mut align) = (0u64, 1);
+        while !self.eat("}") {
+            let field = self.ident()?;
+            if fields.iter().any(|f| f.name == field) {
+                return Err(format!("duplicate field '{field}'"));
+            }
+            self.expect(":")?;
+            let shape = self.shape()?;
+            let from = leaves.len();
+            let (bytes, own) = match shape {
+                Shape::Scalar(width) => {
+                    let bytes = width.size().map_or(1, |s| s.bytes());
+                    (bytes, bytes)
+                }
+                Shape::Record(k) => (self.records[k].size, self.records[k].align),
+                Shape::Slice(_) => return Err("a struct cannot hold a slice".into()),
+            };
+            let start = size.next_multiple_of(own);
+            match shape {
+                Shape::Record(k) => leaves.extend(self.records[k].leaves.iter().map(|leaf| Leaf {
+                    path: format!("{field}.{}", leaf.path),
+                    width: leaf.width,
+                    offset: start + leaf.offset,
+                })),
+                Shape::Scalar(width) => leaves.push(Leaf {
+                    path: field.clone(),
+                    width,
+                    offset: start,
+                }),
+                Shape::Slice(_) => {}
+            }
+            size = start + bytes;
+            align = align.max(own);
+            fields.push(Field {
+                name: field,
+                shape,
+                leaves: from..leaves.len(),
+            });
+            if !self.eat(",") {
+                self.expect("}")?;
+                break;
+            }
+        }
+        if leaves.is_empty() || leaves.len() > 64 {
+            return Err(format!("'{name}' needs one to 64 fields"));
+        }
+        self.records.push(Record {
+            name,
+            fields,
+            leaves,
+            size: size.next_multiple_of(align),
+            align,
+        });
+        Ok(())
+    }
+
+    pub(super) fn record(&self, name: &str) -> Option<usize> {
+        self.records.iter().position(|r| r.name == name)
+    }
+
+    pub(super) fn shape(&mut self) -> Result<Shape, String> {
+        if let Some(k) = self.record(self.token()) {
+            self.pos += 1;
+            return Ok(Shape::Record(k));
+        }
+        self.scalar().map(Shape::Scalar)
+    }
+
+    pub(super) fn stored(&self, record: usize) -> Result<Unit, String> {
+        let own = &self.records[record];
+        if own.leaves.iter().any(|l| l.width.size().is_none()) {
+            return Err(format!(
+                "a slice of '{}' needs numbers in all fields",
+                own.name
+            ));
+        }
+        Ok(Unit {
+            stride: own.size,
+            record: Some(record),
+        })
+    }
+
+    pub(super) fn parts(&self, name: &str, shape: Shape) -> Vec<(String, Width)> {
+        match shape {
+            Shape::Scalar(width) => vec![(name.into(), width)],
+            Shape::Record(k) => {
+                let leaves = self.records[k].leaves.iter();
+                leaves
+                    .map(|l| (format!("{name}.{}", l.path), l.width))
+                    .collect()
+            }
+            Shape::Slice(_) => Vec::new(),
+        }
+    }
+
+    pub(super) fn declare(&mut self, name: &str, shape: Shape) -> Result<(), String> {
+        let wide = |s: Shape| matches!(s, Shape::Record(_));
+        if name == "result" && wide(shape)
+            || self.known_table(name).is_some()
+            || self.typed(name).is_some_and(|old| wide(old) || wide(shape))
+        {
+            return Err(format!("reserved or repeated binding '{name}'"));
+        }
+        self.types.push((name.into(), shape));
+        Ok(())
+    }
+
+    pub(super) fn typed(&self, name: &str) -> Option<Shape> {
+        let mut found = self.types.iter().rev();
+        found.find(|(n, _)| n == name).map(|x| x.1)
+    }
+
+    pub(super) fn variable(&self, name: &str) -> Option<Expr> {
+        let Some(Shape::Record(k)) = self.typed(name) else {
+            return None;
+        };
+        let parts = self.parts(name, Shape::Record(k)).into_iter();
+        Some(Expr::Record(k, parts.map(|p| Expr::Name(p.0)).collect()))
+    }
+
+    pub(super) fn element_of(&self, name: String, index: Expr) -> Expr {
+        let Some(Shape::Slice(Unit {
+            record: Some(k), ..
+        })) = self.typed(&name)
+        else {
+            return Expr::At(name, Box::new(index), Part::Element);
+        };
+        let leaves = self.records[k].leaves.iter().filter_map(|leaf| {
+            let part = Part::Field(leaf.offset, leaf.width.size()?);
+            Some(Expr::At(name.clone(), Box::new(index.clone()), part))
+        });
+        Expr::Record(k, leaves.collect())
+    }
+
+    pub(super) fn project(&mut self, mut value: Expr) -> Result<Expr, String> {
+        while self.token() == "." {
+            let Expr::Record(k, mut all) = value else {
+                return Ok(value);
+            };
+            self.pos += 1;
+            let name = self.ident()?;
+            let own = &self.records[k];
+            let field = own.fields.iter().find(|f| f.name == name);
+            let field = field.ok_or_else(|| format!("'{}' has no field '{name}'", own.name))?;
+            let mut found = all.drain(field.leaves.clone());
+            value = match field.shape {
+                Shape::Record(inner) => Expr::Record(inner, found.collect()),
+                _ => found.next().ok_or("missing field")?,
+            };
+        }
+        Ok(value)
+    }
+
+    pub(super) fn literal(&mut self, k: usize, depth: usize) -> Result<Expr, String> {
+        self.expect("{")?;
+        let mut found = vec![None; self.records[k].leaves.len()];
+        while !self.eat("}") {
+            if self.eat("..") {
+                let Expr::Record(other, all) = self.expr(depth + 1)? else {
+                    return Err("expected a struct after '..'".into());
+                };
+                if other != k {
+                    return Err(format!("expected '{}' after '..'", self.records[k].name));
+                }
+                for (slot, value) in found.iter_mut().zip(all) {
+                    slot.get_or_insert(value);
+                }
+                self.expect("}")?;
+                break;
+            }
+            let start = self.pos;
+            let name = self.ident()?;
+            let own = &self.records[k];
+            let field = own.fields.iter().find(|f| f.name == name);
+            let field = field.ok_or_else(|| format!("'{}' has no field '{name}'", own.name))?;
+            let (leaves, shape) = (field.leaves.clone(), field.shape);
+            if !self.eat(":") {
+                self.pos = start;
+            }
+            let mark = self.mark();
+            let value = self.expr(depth + 1)?;
+            for slot in &mut found {
+                if let Some(own) = slot.take() {
+                    *slot = Some(self.held(mark, own)?);
+                }
+            }
+            self.expects(&value, shape)?;
+            let values = self.spread(vec![value]);
+            for (slot, value) in found[leaves].iter_mut().zip(values) {
+                if slot.replace(value).is_some() {
+                    return Err(format!("repeated field '{name}'"));
+                }
+            }
+            if !self.eat(",") {
+                self.expect("}")?;
+                break;
+            }
+        }
+        let all = found.into_iter().collect::<Option<Vec<_>>>();
+        let all = all.ok_or_else(|| format!("missing field in '{}'", self.records[k].name))?;
+        Ok(Expr::Record(k, all))
+    }
+
+    fn title(&self, shape: Shape) -> String {
+        match shape {
+            Shape::Record(k) => format!("the struct '{}'", self.records[k].name),
+            Shape::Slice(_) => "a slice".into(),
+            Shape::Scalar(_) => "a scalar".into(),
+        }
+    }
+
+    pub(super) fn expects(&self, value: &Expr, shape: Shape) -> Result<(), String> {
+        let found = match value {
+            Expr::Record(k, _) => Some(*k),
+            _ => None,
+        };
+        let wanted = match shape {
+            Shape::Record(k) => Some(k),
+            _ => None,
+        };
+        if found != wanted {
+            let found = found.map_or(Shape::Scalar(Width::Word), Shape::Record);
+            return Err(format!(
+                "expected {}, found {}",
+                self.title(shape),
+                self.title(found)
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn spread(&self, values: Vec<Expr>) -> Vec<Expr> {
+        let mut out = Vec::new();
+        for value in values {
+            match value {
+                Expr::Record(_, all) => out.extend(all),
+                value => out.push(value),
+            }
+        }
+        out
+    }
+
+    pub(super) fn given(&self, form: Option<&Form>, args: Vec<Expr>) -> Result<Vec<Expr>, String> {
+        let wide = |e: &Expr| matches!(e, Expr::Record(..));
+        match form {
+            Some(form) if form.params.len() == args.len() => {
+                for (arg, &shape) in args.iter().zip(&form.params) {
+                    self.expects(arg, shape)?;
+                }
+            }
+            Some(form) => {
+                return Err(format!(
+                    "'{}' takes {} arguments, found {}",
+                    form.name,
+                    form.params.len(),
+                    args.len()
+                ))
+            }
+            None if args.iter().any(wide) => {
+                return Err("a struct argument needs a function in this file".into())
+            }
+            None => {}
+        }
+        Ok(self.spread(args))
+    }
+
+    pub(super) fn answer(&mut self) -> Result<Expr, String> {
+        let total = self.answers.iter();
+        let total = total.map(|&s| self.parts("", s).len()).sum::<usize>();
+        let name = |k: usize| match total {
+            1 => "result".into(),
+            _ => format!("result.{k}"),
+        };
+        let mut from = 0;
+        let mut at = 0;
+        if self.answers.len() != 1 && self.token() == "." {
+            self.pos += 1;
+            at = self.number()? as usize;
+            if at >= self.answers.len() {
+                return Err(format!("unknown result {at}"));
+            }
+            for &shape in &self.answers[..at] {
+                from += self.parts("", shape).len();
+            }
+        }
+        match self.answers.get(at) {
+            Some(&Shape::Record(k)) => {
+                let all = 0..self.records[k].leaves.len();
+                let all = all.map(|i| Expr::Name(name(from + i))).collect();
+                Ok(Expr::Record(k, all))
+            }
+            _ if at == 0 && self.answers.len() != 1 && from == 0 && total > 1 => {
+                Ok(Expr::Name("result.0".into()))
+            }
+            _ => Ok(Expr::Name(name(from))),
+        }
+    }
+
+    pub(super) fn matching(&self, line: usize, a: Expr, op: Cmp, b: Expr) -> Result<Guard, String> {
+        let (Expr::Record(j, x), Expr::Record(k, y)) = (a, b) else {
+            return Err("compare a struct with a struct".into());
+        };
+        if j != k || !matches!(op, Cmp::Eq | Cmp::Ne) {
+            return Err("structs of one type support only equality and inequality".into());
+        }
+        let tests = x.into_iter().zip(y);
+        let tests = tests.map(|(a, b)| Guard::Test(line, Condition(a, op, b)));
+        let whole = tests.reduce(|a, b| match op {
+            Cmp::Eq => Guard::And(Box::new(a), Box::new(b)),
+            _ => Guard::Or(Box::new(a), Box::new(b)),
+        });
+        whole.ok_or_else(|| "expected a field".into())
+    }
+
+    pub(super) fn bound(
+        &mut self,
+        line: usize,
+        name: &str,
+        shape: Option<Shape>,
+        value: Expr,
+        mutable: bool,
+        out: &mut Vec<Line>,
+    ) -> Result<(), String> {
+        if let Some(shape) = shape {
+            self.expects(&value, shape)?;
+        }
+        let shape = match (shape, &value) {
+            (None, Expr::Record(k, _)) => Some(Shape::Record(*k)),
+            (shape, _) => shape,
+        };
+        self.declare(name, shape.unwrap_or(Shape::Scalar(Width::Word)))?;
+        let Some(shape) = shape else {
+            return super::search::expand(line, Stmt::Let(name.into(), value, mutable, None), out);
+        };
+        for ((part, width), value) in self
+            .parts(name, shape)
+            .into_iter()
+            .zip(self.spread(vec![value]))
+        {
+            let stmt = Stmt::Let(part, value, mutable, Some(width));
+            super::search::expand(line, stmt, out)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn widest(&self, e: &Expr) -> Size {
+        let found = match e {
+            _ if self.answers.is_empty() => None,
+            Expr::Name(name) => match self.typed(name) {
+                Some(Shape::Scalar(width)) => width.size(),
+                _ => self.field_width(name),
+            },
+            Expr::At(name, _, part) => match (part, self.typed(name)) {
+                (_, Some(Shape::Slice(unit))) => unit.part(*part).ok().map(|p| p.1),
+                _ => None,
+            },
+            _ => None,
+        };
+        found.unwrap_or(Size::Double)
+    }
+
+    fn field_width(&self, name: &str) -> Option<Size> {
+        let (own, path) = name.split_once('.')?;
+        let Shape::Record(k) = self.typed(own)? else {
+            return None;
+        };
+        let leaf = self.records[k].leaves.iter().find(|l| l.path == path)?;
+        leaf.width.size()
+    }
+
+    pub(super) fn hidden(&mut self) -> String {
+        self.fresh += 1;
+        format!("#{}", self.fresh)
+    }
+
+    fn settled(&mut self, line: usize, value: Expr, out: &mut Vec<Line>) -> Result<Expr, String> {
+        if matches!(value, Expr::Name(_) | Expr::Num(_) | Expr::Variant(..)) {
+            return Ok(value);
+        }
+        let name = self.hidden();
+        super::search::expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
+        Ok(Expr::Name(name))
+    }
+
+    pub(super) fn assign(
+        &mut self,
+        line: usize,
+        place: Expr,
+        value: Expr,
+        out: &mut Vec<Line>,
+    ) -> Result<(), String> {
+        let shape = match &place {
+            Expr::Record(k, _) => Shape::Record(*k),
+            _ => Shape::Scalar(Width::Word),
+        };
+        self.expects(&value, shape)?;
+        let places = self.spread(vec![place]);
+        let mut values = self.spread(vec![value]);
+        if places.len() > 1 {
+            let names = places.iter().filter_map(|p| match p {
+                Expr::Name(name) => Some(name.clone()),
+                _ => None,
+            });
+            let names = names.collect::<Vec<_>>();
+            for (at, value) in values.iter_mut().enumerate() {
+                let own = std::mem::replace(value, Expr::Num(0));
+                *value = match (&own, names.get(..at)) {
+                    (Expr::Name(_), Some(set)) if mentions(&own, set) => {
+                        let name = self.hidden();
+                        out.push(Line(line, Stmt::Let(name.clone(), own, false, None)));
+                        Expr::Name(name)
+                    }
+                    (_, Some(set)) if !mentions(&own, set) => own,
+                    _ => self.settled(line, own, out)?,
+                };
+            }
+        }
+        for (place, value) in places.into_iter().zip(values) {
+            let stmt = match place {
+                Expr::Name(name) if matches!(&value, Expr::Name(own) if *own == name) => continue,
+                Expr::Name(name) => Stmt::Set(name, value),
+                Expr::At(name, index, part) => Stmt::Write(name, *index, value, part),
+                _ => return Err("expected a place to assign".into()),
+            };
+            super::search::expand(line, stmt, out)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn called(
+        &mut self,
+        line: usize,
+        function: String,
+        args: Vec<Expr>,
+        out: &mut Vec<Line>,
+    ) -> Result<Vec<Expr>, String> {
+        let results = match form(&self.functions, &function) {
+            Some(form) => form.results.clone(),
+            None => vec![Shape::Scalar(Width::Word)],
+        };
+        let mut all = Vec::new();
+        let mut names = Vec::new();
+        for shape in results {
+            let name = self.hidden();
+            let own = self.parts(&name, shape).into_iter().map(|p| p.0);
+            let own = own.collect::<Vec<_>>();
+            all.push(match shape {
+                Shape::Record(k) => Expr::Record(k, own.iter().cloned().map(Expr::Name).collect()),
+                _ => Expr::Name(name),
+            });
+            names.extend(own.into_iter().map(|n| (n, false)));
+        }
+        let stmt = match names.as_slice() {
+            [(name, _)] => Stmt::BindCall(name.clone(), function, args, false),
+            _ => Stmt::Unpack(names, function, args),
+        };
+        self.flush(out);
+        super::search::expand(line, stmt, out)?;
+        Ok(all)
+    }
+}

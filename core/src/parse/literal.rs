@@ -1,3 +1,5 @@
+use crate::model::Size;
+
 pub(super) fn length(s: &str) -> Result<usize, &'static str> {
     let delimiter = s.as_bytes()[1];
     let mut escaped = false;
@@ -40,4 +42,26 @@ pub(super) fn decode(token: &str) -> Result<Vec<u8>, String> {
         });
     }
     Ok(result)
+}
+
+pub(super) fn word(bytes: &[u8]) -> u64 {
+    let digits = bytes.iter().rev();
+    digits.fold(0, |n, b| n << 8 | u64::from(*b))
+}
+
+pub(super) fn words(bytes: &[u8]) -> Vec<(u64, u64, Size)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    for (n, size) in [
+        (8, Size::Double),
+        (4, Size::Word),
+        (2, Size::Half),
+        (1, Size::Byte),
+    ] {
+        while bytes.len() - from >= n {
+            found.push((from as u64, word(&bytes[from..from + n]), size));
+            from += n;
+        }
+    }
+    found
 }

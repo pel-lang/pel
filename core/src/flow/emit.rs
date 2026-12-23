@@ -1,9 +1,9 @@
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
-use crate::arm::{input, Insn, HIGH, SLOT};
-use crate::model::{Cmp, Size};
+use crate::arm::{input, Insn, Lanes, FRAME, HIGH, SLOT};
+use crate::model::{Cmp, Size, DIRECT, INPUTS};
 use std::collections::{BTreeMap, BTreeSet};
 
-type Reg = u8;
+type Reg = u16;
 
 #[derive(Default)]
 pub(super) struct Segment {
@@ -13,6 +13,21 @@ pub(super) struct Segment {
     pub jumped: Option<usize>,
     pub wraps: BTreeSet<usize>,
     pub back: BTreeMap<Term, (usize, Reg)>,
+    pub chain: Option<Chain>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Chain {
+    pub links: Vec<usize>,
+    pub to: usize,
+    pub out: usize,
+    pub test: Joined,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum Joined {
+    Any(Term, Vec<u16>),
+    Outside(Term, u16, u16),
 }
 
 pub(super) struct Code {
@@ -24,10 +39,53 @@ pub(super) struct Code {
     pub touched: BTreeSet<Reg>,
     pub kept: Vec<Reg>,
     pub left: BTreeMap<usize, Reg>,
+    pub frame: u16,
+    pub depth: Depth,
 }
 
+const VECTOR: Reg = SLOT + 24;
+const CONSTANT: Reg = VECTOR + 3;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Depth {
+    pub unit: u64,
+    pub base: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Mode {
+    pub private: bool,
+    pub roomy: bool,
+    pub recursive: bool,
+}
+
+impl Code {
+    fn again(callees: &[&Self]) -> Self {
+        let mut touched = (0..15).collect::<BTreeSet<_>>();
+        let far = (DIRECT..INPUTS).map(input);
+        touched.extend(far.flat_map(|r| [Some(r), lost(r)]).flatten());
+        for code in callees {
+            touched.extend(&code.touched);
+        }
+        Self {
+            placed: Vec::new(),
+            segments: BTreeMap::new(),
+            size: 0,
+            base: 0,
+            linked: true,
+            touched,
+            kept: Vec::new(),
+            left: BTreeMap::new(),
+            frame: 0,
+            depth: Depth::default(),
+        }
+    }
+}
+
+const PRESSURE: &str = "register pressure exceeds the available registers without a stack bound";
 const SKIP: u32 = u32::MAX;
 const CODE: usize = 1 << 20;
+const CELLS: Reg = 510;
 
 struct Near<'a> {
     next: Option<usize>,
@@ -56,9 +114,12 @@ impl From<&str> for Stop {
     }
 }
 
-fn slots() -> impl Iterator<Item = Reg> {
+fn slots(mode: Mode) -> Vec<Reg> {
     let low = (SLOT..SLOT + 8).chain(SLOT + 16..HIGH);
-    low.chain(HIGH..HIGH + 8).chain(HIGH + 16..HIGH + 32)
+    let all = low.chain(HIGH..HIGH + 8).chain(HIGH + 16..HIGH + 32);
+    let near = all.filter(|_| !mode.recursive);
+    let far = (FRAME..FRAME + CELLS).filter(|_| mode.roomy);
+    near.chain(far).collect()
 }
 
 fn lost(r: Reg) -> Option<Reg> {
@@ -67,6 +128,8 @@ fn lost(r: Reg) -> Option<Reg> {
 
 struct Limits<'a> {
     file: Reg,
+    lanes: bool,
+    slots: &'a [Reg],
     spilled: &'a BTreeSet<Term>,
     fixed: Option<Term>,
     prefer: &'a BTreeMap<Term, BTreeSet<Reg>>,
@@ -77,7 +140,8 @@ impl Limits<'_> {
     fn order(&self, x: Term) -> Vec<Reg> {
         let has =
             |of: &BTreeMap<Term, BTreeSet<Reg>>, r| of.get(&x).is_some_and(|s| s.contains(&r));
-        let mut out = slots().collect::<Vec<_>>();
+        let mut out = self.slots.to_vec();
+        out.retain(|&r| !self.lanes || r >= FRAME || r % 32 < VECTOR % 32);
         out.sort_by_key(|&r| (!has(self.prefer, r), !has(self.reuse, r)));
         out
     }
@@ -89,9 +153,8 @@ fn returned(code: &Code, args: &[Term], x: Term) -> Option<(usize, Reg)> {
 }
 
 fn intact(code: &Code, args: &[Term], x: Term, r: Reg) -> bool {
-    let mut other = args.iter().enumerate().filter(|a| *a.1 != x);
-    let taken = |j: usize| input(j) == r || lost(input(j)) == Some(r);
-    !code.touched.contains(&r) && !other.any(|(j, _)| taken(j))
+    let taken = |(j, &y): (usize, &Term)| input(j) == r && y != x || lost(input(j)) == Some(r);
+    !code.touched.contains(&r) && !args.iter().enumerate().any(taken)
 }
 
 struct Machine<'a> {
@@ -150,9 +213,7 @@ impl Machine<'_> {
         };
         let order = self.limits.order(x).into_iter();
         let mut order = order.filter(|r| *r >= SLOT);
-        order
-            .find(open)
-            .ok_or_else(|| "register pressure exceeds the available registers".into())
+        order.find(open).ok_or_else(|| PRESSURE.into())
     }
 
     fn avoids(&self, x: Term, r: Reg) -> bool {
@@ -259,6 +320,8 @@ impl Flow {
                 let base = self.ids[&Node::Arg(region.0)];
                 vec![base, self.element(index, size).unwrap_or(index), value]
             }
+            Node::Mask(_, region, index, _) => vec![self.ids[&Node::Arg(region.0)], index],
+            Node::Lead(a) => vec![a],
             Node::Pow2(_) => Vec::new(),
             Node::Div(a, b) => match self.node(b) {
                 Node::Num(n) if super::exponent(n).is_some() => vec![a],
@@ -295,7 +358,33 @@ impl Flow {
                 Some((a, ..)) => vec![a],
                 None => vec![fact.0, fact.2],
             },
-            End::Jump(_, args) | End::Call(_, args, _) => args.clone(),
+            End::Jump(to, args) => {
+                let given = self.blocks[*to].params.iter().zip(args);
+                let given = given.filter(|(p, _)| !self.idle.contains(p));
+                given.map(|(_, &x)| x).collect()
+            }
+            End::Call(_, args, _) => args.clone(),
+        }
+    }
+
+    fn unused(&self) -> BTreeSet<usize> {
+        let mut out = self.order.iter().filter(|&&k| !self.resumes(k));
+        let mut out = out
+            .by_ref()
+            .flat_map(|&k| self.blocks[k].params.iter().copied())
+            .collect::<BTreeSet<_>>();
+        let mut flow = self.clone();
+        loop {
+            flow.idle.clone_from(&out);
+            let before = out.len();
+            for x in flow.wanted() {
+                if let Node::Param(p) = self.node(x) {
+                    out.remove(&p);
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
         }
     }
 
@@ -439,6 +528,7 @@ impl Flow {
                 }
                 own.extend(&code.touched);
                 own.insert(30);
+                own.extend((0..args.len()).filter_map(|j| lost(input(j))));
                 let taken = args.iter().enumerate().filter(|(_, &y)| y != x);
                 let taken = taken.map(|(j, _)| input(j));
                 own.extend(taken.flat_map(|r| [Some(r), lost(r)]).flatten());
@@ -459,6 +549,114 @@ impl Flow {
             }
         }
         out
+    }
+
+    fn brief(&self, k: usize) -> bool {
+        match &self.blocks[k].end {
+            End::Return(_, all) => all.iter().all(|&x| self.number(x).is_some()),
+            _ => false,
+        }
+    }
+
+    fn toward(&self, k: usize, to: usize) -> Option<(Term, Cmp, u16, usize)> {
+        let End::Branch(fact, yes, no) = self.blocks[k].end else {
+            return None;
+        };
+        let (fact, other) = match to {
+            to if to == yes => (fact, no),
+            to if to == no => (fact.invert(), yes),
+            _ => return None,
+        };
+        let (x, op, n) = self.immediate(fact)?;
+        Some((x, op, n, other))
+    }
+
+    fn chain(&self, k: usize, plans: &BTreeMap<usize, Plan>) -> Option<Chain> {
+        let End::Branch(_, yes, no) = self.blocks[k].end else {
+            return None;
+        };
+        [yes, no]
+            .into_iter()
+            .find_map(|to| self.linked(k, to, plans))
+    }
+
+    fn linked(&self, k: usize, to: usize, plans: &BTreeMap<usize, Plan>) -> Option<Chain> {
+        let (x, first, n, mut out) = self.toward(k, to)?;
+        let mut links = Vec::new();
+        let mut tests = vec![(first, n)];
+        loop {
+            let block = &self.blocks[out];
+            let hollow = plans[&out].computed.is_empty() && block.items.is_empty();
+            if !hollow || block.entries.len() != 1 || !block.params.is_empty() {
+                break;
+            }
+            let Some((y, op, n, after)) = self.toward(out, to) else {
+                break;
+            };
+            let fits = match (first, op) {
+                (Cmp::Eq, Cmp::Eq) => true,
+                (Cmp::Lt, Cmp::Ge) => tests.len() == 1 && tests[0].1 < n,
+                (Cmp::Ge, Cmp::Lt) => tests.len() == 1 && n < tests[0].1,
+                _ => false,
+            };
+            if x != y || !fits || after == to {
+                break;
+            }
+            tests.push((op, n));
+            links.push(out);
+            out = after;
+        }
+        let test = match (first, &tests[..]) {
+            (_, [_]) => return None,
+            (Cmp::Eq, all) => Joined::Any(x, all.iter().map(|t| t.1).collect()),
+            (Cmp::Lt, [low, high]) => Joined::Outside(x, low.1, high.1),
+            (_, [high, low]) => Joined::Outside(x, low.1, high.1),
+            _ => return None,
+        };
+        Some(Chain {
+            links,
+            to,
+            out,
+            test,
+        })
+    }
+
+    fn join(&self, m: &mut Machine, chain: &Chain) -> Result<(), Stop> {
+        let to = chain.to as u32;
+        match &chain.test {
+            Joined::Any(x, all) => {
+                let r = m.grab(*x)?;
+                let small = |n: &&u16| **n < 32;
+                let first = all.iter().find(|n| !small(n)).unwrap_or(&all[0]);
+                let mut held = Vec::new();
+                for n in all.iter().filter(|n| *n != first) {
+                    held.push(match small(&n) {
+                        true => Insn::Orelse(r, *n as u8),
+                        false => {
+                            let d = m.free(Term(usize::MAX))?;
+                            m.pins.insert(d);
+                            m.code.push(Insn::Movz(d, *n));
+                            Insn::OrelseSame(r, d)
+                        }
+                    });
+                }
+                m.code.push(Insn::Cmpi(r, *first));
+                m.code.extend(held);
+                m.code.push(Insn::Beq(to));
+            }
+            Joined::Outside(x, low, high) => {
+                let r = m.grab(*x)?;
+                let d = m.free(Term(usize::MAX))?;
+                m.wraps.insert(m.code.len());
+                let test = [
+                    Insn::Subi(d, r, *low),
+                    Insn::Cmpi(d, high - low),
+                    Insn::Bhs(to),
+                ];
+                m.code.extend(test);
+            }
+        }
+        Ok(())
     }
 
     fn landing(&self) -> BTreeSet<usize> {
@@ -483,6 +681,7 @@ impl Flow {
             seen.insert(k);
             let block = &self.blocks[k];
             let rare = |to: usize| match block.end {
+                End::Branch(_, yes, no) if self.brief(yes) != self.brief(no) => self.brief(to),
                 End::Branch(Fact(_, op, _), yes, no) => {
                     op == Cmp::Eq && to == yes || op == Cmp::Ne && to == no
                 }
@@ -533,7 +732,15 @@ impl Flow {
         placed
     }
 
-    pub(super) fn emit(&mut self, callees: &[&Code], private: bool) -> Result<Code, String> {
+    pub(super) fn emit(&mut self, callees: &[&Code], mode: Mode) -> Result<Code, String> {
+        let mut again = Code::again(callees);
+        if !self.glides.is_empty() {
+            again.touched.extend(VECTOR..HIGH);
+            again.touched.extend((VECTOR..HIGH).filter_map(lost));
+        }
+        let more = [&again];
+        let more = more.iter().filter(|_| mode.recursive);
+        let callees = &callees.iter().chain(more).copied().collect::<Vec<_>>();
         for region in (0..crate::model::INPUTS).map(crate::model::Region) {
             self.term(Node::Arg(region.0));
         }
@@ -542,13 +749,15 @@ impl Flow {
             self.term(Node::Link);
         }
         self.carry.clear();
-        if private && linked {
+        self.idle.clear();
+        self.idle = self.unused();
+        if mode.private && linked && !mode.recursive {
             self.carry = self.carried(callees);
         }
-        match self.allocate(callees, private) {
+        match self.allocate(callees, mode) {
             Err(_) if !self.carry.is_empty() => {
                 self.carry.clear();
-                self.allocate(callees, private)
+                self.allocate(callees, mode)
             }
             found => found,
         }
@@ -574,7 +783,9 @@ impl Flow {
         out
     }
 
-    fn allocate(&mut self, callees: &[&Code], private: bool) -> Result<Code, String> {
+    fn allocate(&mut self, callees: &[&Code], mode: Mode) -> Result<Code, String> {
+        let private = mode.private;
+        let slots = slots(mode);
         let plans = self.plans();
         let avoid = self.hazards(&plans, callees);
         let mut prefer = BTreeMap::<Term, BTreeSet<Reg>>::new();
@@ -596,6 +807,8 @@ impl Flow {
         loop {
             let limits = Limits {
                 file: if private { 15 } else { 16 },
+                lanes: !self.glides.is_empty(),
+                slots: &slots,
                 spilled: &spilled,
                 fixed: self.ids.get(&Node::Link).copied().filter(|_| !private),
                 prefer: &prefer,
@@ -610,7 +823,7 @@ impl Flow {
                 .into_iter()
                 .filter(|x| !spilled.contains(x) && costs.contains_key(x))
                 .min_by(|x, y| costs[x].total_cmp(&costs[y]).then(x.cmp(y)));
-            let victim = victim.ok_or("register pressure exceeds the available registers")?;
+            let victim = victim.ok_or(PRESSURE)?;
             spilled.insert(victim);
         }
     }
@@ -652,6 +865,15 @@ impl Flow {
         let spots = placed.iter().enumerate().map(|(i, &k)| (k, i));
         let spots = spots.collect::<BTreeMap<_, _>>();
         let mut left = BTreeMap::<usize, Reg>::new();
+        let mut chains = BTreeMap::new();
+        let mut fused = BTreeSet::new();
+        for &k in &self.order {
+            let chain = self.chain(k, plans).filter(|_| !fused.contains(&k));
+            if let Some(chain) = chain.filter(|c| spots[&c.to] > spots[&k]) {
+                fused.extend(chain.links.iter().copied());
+                chains.insert(k, chain);
+            }
+        }
         for &k in &self.order {
             let mut entry = BTreeMap::new();
             let mut back = BTreeMap::new();
@@ -743,8 +965,9 @@ impl Flow {
             for &x in &plans[&k].computed {
                 self.compute(&mut m, x)?;
             }
+            let mut rest = placed[spots[&k] + 1..].iter();
             let near = Near {
-                next: placed.get(spots[&k] + 1).copied(),
+                next: rest.find(|k| !fused.contains(k)).copied(),
                 spots: &spots,
             };
             if matches!(self.blocks[k].end, End::Return(..)) {
@@ -758,7 +981,18 @@ impl Flow {
                     }
                 }
             }
-            let jumped = self.leave(&mut m, k, &near, plans, &mut homes)?;
+            let chain = chains.get(&k).cloned();
+            let jumped = match &chain {
+                _ if fused.contains(&k) => None,
+                Some(chain) => {
+                    self.join(&mut m, chain)?;
+                    if near.next != Some(chain.out) {
+                        m.code.push(Insn::Jump(chain.out as u32));
+                    }
+                    Some(chain.to)
+                }
+                None => self.leave(&mut m, k, &near, plans, &mut homes)?,
+            };
             let mut after = m.held;
             after.retain(|x, _| m.keep.contains(x));
             for (&x, &r) in &homed {
@@ -776,6 +1010,7 @@ impl Flow {
                     jumped,
                     wraps: m.wraps,
                     back,
+                    chain,
                 },
             );
         }
@@ -791,6 +1026,8 @@ impl Flow {
                 segments.get_mut(k).unwrap().code.pop();
             }
         }
+        let frame = self.lower(&mut segments)?;
+        left.retain(|_, r| *r < FRAME);
         let mut size = 0;
         for k in &placed {
             let segment = segments.get_mut(k).unwrap();
@@ -842,7 +1079,7 @@ impl Flow {
                 touched.extend(&callees[index].touched);
             }
         }
-        touched.retain(|&r| !(16..SLOT).contains(&r));
+        touched.retain(|&r| r < FRAME && !(16..SLOT).contains(&r));
         Ok(Code {
             placed,
             segments,
@@ -852,7 +1089,44 @@ impl Flow {
             touched,
             kept: Vec::new(),
             left,
+            frame,
+            depth: Depth::default(),
         })
+    }
+
+    fn lower(&self, segments: &mut BTreeMap<usize, Segment>) -> Result<u16, String> {
+        let codes = segments.values().flat_map(|s| &s.code);
+        let used = codes.filter_map(|op| op.written()).max();
+        let cells = used.map_or(0, |r| (r + 1).saturating_sub(FRAME));
+        let mut size = (8 * u64::from(cells)).next_multiple_of(16);
+        let segment = segments.get_mut(&self.order[0]).unwrap();
+        let mut open = Vec::new();
+        for (&slot, &count) in &self.fixed {
+            let base = self.ids.get(&Node::Arg(slot));
+            if base.is_some_and(|x| segment.entry.contains_key(x)) {
+                open.push(Insn::Near(input(slot), size as u16));
+            }
+            let bytes = count * self.unit(crate::model::Region(slot)).stride;
+            size += bytes.next_multiple_of(16);
+        }
+        if size == 0 {
+            return Ok(0);
+        }
+        if size > 4080 {
+            return Err(format!("a frame of {size} bytes exceeds 4080"));
+        }
+        let frame = size as u16;
+        open.insert(0, Insn::Lower(frame));
+        let shift = open.len();
+        segment.wraps = segment.wraps.iter().map(|i| i + shift).collect();
+        segment.code.splice(0..0, open);
+        for segment in segments.values_mut() {
+            if segment.code.last() == Some(&Insn::Ret) {
+                let end = segment.code.len() - 1;
+                segment.code.insert(end, Insn::Raise(frame));
+            }
+        }
+        Ok(frame)
     }
 
     fn compute(&self, m: &mut Machine, x: Term) -> Result<(), Stop> {
@@ -931,6 +1205,12 @@ impl Flow {
                 m.code.push(op);
             }
             Node::Pow2(_) => return Err("a power has no direct machine code".into()),
+            Node::Mask(_, _, _, class) => self.sift(&mut m.code, d, (regs[0], regs[1]), class),
+            Node::Lead(_) => m.code.extend([
+                Insn::Reverse(d, regs[0]),
+                Insn::Zeros(d, d),
+                Insn::Field(d, d, super::scan::NIBBLE.trailing_zeros() as u8, 63),
+            ]),
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),
             Node::Store(..) | Node::Memory | Node::After | Node::Link => {
                 return Err("memory has no register".into())
@@ -1051,6 +1331,11 @@ impl Flow {
             }
             End::Jump(to, args) => {
                 self.moves(m, *to, args, plans, homes)?;
+                if let Some((_, class)) = self.glides.get(to).filter(|g| g.0 != k) {
+                    let constants = self.splats(*class).into_iter();
+                    m.code
+                        .extend(constants.map(|(d, n)| Insn::Lanes(Lanes::Splat(d, n))));
+                }
                 if Some(*to) != next {
                     m.code.push(Insn::Jump(*to as u32));
                 }
@@ -1155,6 +1440,31 @@ impl Flow {
     }
 }
 
+impl Flow {
+    fn splats(&self, class: usize) -> Vec<(Reg, u8)> {
+        (CONSTANT..).zip(self.classes[class].constants()).collect()
+    }
+
+    fn sift(&self, code: &mut Vec<Insn>, d: Reg, (base, index): (Reg, Reg), class: usize) {
+        let (bytes, part, all) = (VECTOR, VECTOR + 1, VECTOR + 2);
+        let splats = self.splats(class);
+        let held = |n: u8| splats.iter().find(|s| s.1 == n).expect("placed").0;
+        code.push(Insn::Lanes(Lanes::Quad(bytes, base, index)));
+        for (i, &(op, n)) in self.classes[class].0.iter().enumerate() {
+            let to = if i == 0 { all } else { part };
+            code.push(match op {
+                Cmp::Ne => Insn::Lanes(Lanes::Same(to, bytes, held(n))),
+                Cmp::Ge => Insn::Lanes(Lanes::Above(to, held(n), bytes)),
+                _ => Insn::Lanes(Lanes::Above(to, bytes, held(n))),
+            });
+            if i > 0 {
+                code.push(Insn::Lanes(Lanes::Either(all, all, part)));
+            }
+        }
+        code.extend([Insn::Lanes(Lanes::Nibbles(all, all)), Insn::Recall(d, all)]);
+    }
+}
+
 fn transfer(d: Reg, s: Reg) -> Insn {
     match (d >= SLOT, s >= SLOT) {
         (false, false) => Insn::Mov(d, s),
@@ -1182,16 +1492,20 @@ fn shuffle(
         (0..file).find(|&r| !taken.contains(&r) && !used(r))
     };
     while !pending.is_empty() {
-        let ready = pending
-            .iter()
-            .position(|&(d, _)| !pending.iter().any(|&(_, s)| s == d || Some(s) == lost(d)));
+        let open =
+            |&(d, _): &(Reg, Reg)| !pending.iter().any(|&(_, s)| s == d || Some(s) == lost(d));
+        let near = |&(d, s): &(Reg, Reg)| d < SLOT || s < SLOT;
+        let ready = pending.iter().position(|p| open(p) && near(p));
+        let ready = ready.or_else(|| pending.iter().position(open));
         if let Some(i) = ready {
-            let (d, s) = pending.swap_remove(i);
-            if d >= SLOT && s >= SLOT {
-                let by = spare(&pending).ok_or_else(|| full(m))?;
-                m.code.extend([Insn::Recall(by, s), Insn::Stash(d, by)]);
-            } else {
+            let (d, s) = pending[i];
+            if near(&(d, s)) {
+                pending.swap_remove(i);
                 m.code.push(transfer(d, s));
+            } else {
+                let by = spare(&pending).ok_or_else(|| full(m))?;
+                pending.swap_remove(i);
+                m.code.extend([Insn::Recall(by, s), Insn::Stash(d, by)]);
             }
         } else {
             let from = pending[0].1;
@@ -1216,8 +1530,8 @@ fn shuffle(
     Ok(())
 }
 
-pub(super) fn layout(parts: &mut [super::Part]) -> Result<(), String> {
-    let mut size = 0;
+pub(super) fn layout(parts: &mut [super::Part], lead: usize) -> Result<(), String> {
+    let mut size = lead;
     let mut bases = vec![0; parts.len()];
     for (index, part) in parts.iter().enumerate().rev() {
         bases[index] = size;
@@ -1227,7 +1541,7 @@ pub(super) fn layout(parts: &mut [super::Part]) -> Result<(), String> {
         return Err("too many machine instructions".into());
     }
     let codes = parts.iter().flat_map(|p| p.code.segments.values());
-    let high = |op: &Insn| matches!(op, Insn::Stash(HIGH.., _));
+    let high = |op: &Insn| matches!(op, Insn::Stash(HIGH..FRAME, _));
     if !codes.flat_map(|s| &s.code).any(high) {
         for part in parts.iter_mut() {
             part.code.touched.retain(|&r| r < HIGH);
@@ -1246,8 +1560,12 @@ pub(super) fn layout(parts: &mut [super::Part]) -> Result<(), String> {
         for segment in part.code.segments.values_mut() {
             segment.offset += bases[index];
             for (i, op) in segment.code.iter_mut().enumerate() {
-                if let Insn::Call(to) = op {
-                    *to = (bases[*to as usize] - segment.offset - 4 * i) as u32;
+                if let Insn::Call(to) = *op {
+                    let (at, to) = (segment.offset + 4 * i, bases[to as usize]);
+                    *op = match to.checked_sub(at) {
+                        Some(off) => Insn::Call(off as u32),
+                        None => Insn::Again((at - to) as u32),
+                    };
                 }
             }
         }

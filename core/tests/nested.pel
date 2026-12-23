@@ -1,0 +1,50 @@
+struct Pair { lo: usize, hi: usize }
+fn small(x: usize) -> bool ensures result == true ==> x < 10, result == false ==> x >= 10 { return x < 10; }
+fn get(s: &[u8], i: usize) -> usize requires i < s.len() ensures result == s[i] { return s[i]; }
+fn bump(s: &mut [u8], i: usize) -> usize
+    requires i < s.len()
+    ensures result == old(s[i]), s[i] == (old(s[i]) + 1) % 256, forall k in 0..s.len(): k == i || s[k] == old(s[k])
+{ let v = s[i]; s[i] = (v + 1) as u8; return v; }
+fn pair(x: usize) -> Pair ensures result.lo == x % 256, result.hi == x / 256 { return Pair { lo: x % 256, hi: x / 256 }; }
+
+pub fn guarded(s: &[u8], i: usize) -> usize
+    ensures result == 1 ==> i < s.len() && s[i] < 10, result == 0 ==> i >= s.len() || s[i] >= 10, result <= 1
+{
+    if i < s.len() && small(get(s, i)) { return 1; }
+    return 0;
+}
+pub fn either(s: &[u8], i: usize) -> usize
+    ensures result == 1 ==> i >= s.len() || s[i] < 10, result == 0 ==> i < s.len(), result <= 1
+{
+    if i >= s.len() || small(get(s, i)) { return 1; }
+    return 0;
+}
+pub fn order(s: &mut [u8]) -> usize
+    requires s.len() >= 2
+    ensures result == old(s[0]) * 65536 + old(s[0]) * 256 + (old(s[0]) + 1) % 256
+{
+    return s[0] * 65536 + bump(s, 0) * 256 + s[0];
+}
+pub fn chain(s: &mut [u8], n: usize) -> usize
+    requires s.len() >= 4
+{
+    if n > 3 && bump(s, 0) > 5 && bump(s, 1) > 5 || bump(s, 2) == 7 { s[3] = pair(n).lo; return bump(s, 3) + s[3] * 1000; }
+    return s[0] * 1000 + s[1];
+}
+pub fn count(s: &[u8]) -> usize
+    ensures result <= s.len()
+{
+    let mut i = 0;
+    while i < s.len() && small(get(s, i))
+        invariant i <= s.len()
+    { i = i + 1; }
+    return i;
+}
+pub fn store(s: &mut [u8]) -> usize
+    requires s.len() >= 260
+{
+    s[bump(s, 0)] = bump(s, 0) as u8;
+    let p = pair(get(s, 1) + get(s, 2) * 256);
+    if pair(p.hi).lo == p.lo { return 1; }
+    return get(s, get(s, get(s, 0)));
+}

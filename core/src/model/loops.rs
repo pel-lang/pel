@@ -77,7 +77,9 @@ fn implied(
             Value::Num(n) | Value::Variant(_, n) => n < bound,
             Value::Read(_, _, _, size) => size.limit() <= u128::from(bound),
             Value::Argument(k) => match function.signature.scalar(k).unwrap_or(Width::Word) {
-                Width::Byte => 256 <= bound,
+                Width::Byte => 1 << 8 <= bound,
+                Width::Half => 1 << 16 <= bound,
+                Width::Long => 1 << 32 <= bound,
                 Width::Bool => 2 <= bound,
                 Width::Enum(n) => function.enums[n].variants.len() as u64 <= bound,
                 Width::Word => false,

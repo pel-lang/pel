@@ -233,8 +233,10 @@ impl Proof<'_> {
             let mut facts = String::new();
             match op {
                 Call(off) => return self.invoke(i, off, s, depth),
-                Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..) | Field(..)
-                | Fetch(..) | Place(..) | Stash(..) | Recall(..) | Cmpi(..) => {
+                Adr(..) | Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..)
+                | Field(..) | Fetch(..) | Place(..) | Stash(..) | Recall(..) | Cmpi(..)
+                | Reverse(..) | Zeros(..) | Lanes(_) | Lower(_) | Raise(_) | Near(..)
+                | Again(_) | Orelse(..) | OrelseSame(..) => {
                     return Err("unsupported instruction".into())
                 }
                 Load(..) | Store(..) => {

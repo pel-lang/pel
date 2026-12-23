@@ -1,0 +1,44 @@
+fn load(s: &[u8], at: usize, buf: &mut [u8]) -> usize
+    requires at <= s.len()
+    ensures result <= buf.len(), at + result <= s.len(),
+        forall j in 0..result: buf[j] == s[at + j]
+{
+    let mut i = 0;
+    while i < buf.len()
+        invariant i <= buf.len(), at + i <= s.len(),
+            forall j in 0..i: buf[j] == s[at + j]
+    {
+        if at + i == s.len() { return i; }
+        buf[i] = s[at + i];
+        i = i + 1;
+    }
+    return i;
+}
+
+fn reverse(s: &[u8], out: &mut [u8]) -> usize
+    stack 512
+    requires out.len() == s.len()
+{
+    let mut buf: [u8; 100];
+    let mut count: [u64; 16];
+    for k in 0..16 { count[k] = 0; }
+    let mut at = 0;
+    let mut most = 0;
+    while at < s.len()
+        invariant at <= s.len(), out.len() == s.len()
+    {
+        let n = load(s, at, buf);
+        if n == 0 { return 0; }
+        for j in 0..n {
+            let c = buf[j];
+            let seen = count[c & 15].wrapping_add(1);
+            count[c & 15] = seen;
+            if seen > most { most = seen; }
+            if at + j < out.len() {
+                out[out.len() - 1 - (at + j)] = c;
+            }
+        }
+        at = at + n;
+    }
+    return most;
+}

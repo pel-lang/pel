@@ -1,0 +1,20 @@
+fn walk(t: &[u32], at: usize, left: usize) -> (usize, usize)
+    decreases left
+    requires left <= 40
+{
+    if at >= t.len() { return (0, 0); }
+    if left == 0 { return (1, 0); }
+    let node = t[at];
+    let (a, x) = walk(t, node & 65535, left - 1);
+    let (b, y) = walk(t, node >> 16, left - 1);
+    let sum = (x.wrapping_add(y)).wrapping_add(at);
+    if a < b { return (b + 1, sum); }
+    return (a + 1, sum);
+}
+
+fn tree(t: &[u32], at: usize) -> usize
+    stack 4096
+{
+    let (height, sum) = walk(t, at, 40);
+    return sum.wrapping_mul(64).wrapping_add(height);
+}

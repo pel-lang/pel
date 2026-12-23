@@ -177,3 +177,34 @@ fn a_record_guard_leaves_short_outputs_untouched() {
         }
     }
 }
+
+#[test]
+fn a_byte_string_is_written_in_order_and_only_where_it_fits() {
+    let src = r#"
+        const TAG: usize = b"DATA";
+        fn put(a: &mut [u8], at: usize) -> usize {
+            a.write(at, b"-ERR what\r\n");
+            return TAG;
+        }"#;
+    let m = reference(src).unwrap();
+    for len in 0..=17 {
+        for at in 0..=18 {
+            let mut memory = [0x5A; 17];
+            let reply = m.evaluate(&mut memory[..len], &[at as u64]);
+            if at + 11 <= len {
+                let mut expected = [0x5A; 17];
+                expected[at..at + 11].copy_from_slice(b"-ERR what\r\n");
+                assert_eq!(reply, Ok(u64::from(u32::from_le_bytes(*b"DATA"))));
+                assert_eq!(memory, expected);
+            } else {
+                assert!(reply.is_err());
+            }
+        }
+    }
+    for wrong in [
+        "const TAG: usize = b\"123456789\"; fn f(n: usize) -> usize { return n; }",
+        "fn f(a: &mut [u8]) -> usize { a.write(0, 7); return 0; }",
+    ] {
+        assert!(reference(wrong).is_err());
+    }
+}

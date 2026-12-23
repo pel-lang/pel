@@ -246,7 +246,11 @@ impl<'a> Solver<'a> {
                     visit(flow, a, seen, out);
                     visit(flow, b, seen, out);
                 }
-                Node::Wrap(a) | Node::Pow2(a) => {
+                Node::Mask(_, _, index, _) => {
+                    visit(flow, index, seen, out);
+                    out.push(x);
+                }
+                Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => {
                     visit(flow, a, seen, out);
                     out.push(x);
                 }

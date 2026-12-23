@@ -19,12 +19,19 @@ pub fn declaration(src: &str) -> Result<model::Declaration, String> {
     model::declare(&function)
 }
 
+pub use flow::Goal;
+
 pub enum Route {
     Tree(Box<model::Model>),
     Graph(Box<flow::Unit>),
 }
 
-pub fn route(src: &str, solve: bool) -> Result<Route, String> {
+pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
+    if goal == Goal::Lanes {
+        if let Ok(unit) = flow::compile(src, goal) {
+            return Ok(Route::Graph(Box::new(unit)));
+        }
+    }
     let tree = reference(src).and_then(|m| {
         m.contract()?;
         arm::compile(&m)?;
@@ -32,7 +39,7 @@ pub fn route(src: &str, solve: bool) -> Result<Route, String> {
     });
     match tree {
         Ok(m) => Ok(Route::Tree(Box::new(m))),
-        Err(e) => flow::compile(src, solve)
+        Err(e) => flow::compile(src, goal)
             .map(|unit| Route::Graph(Box::new(unit)))
             .map_err(|found| {
                 if e.contains("a control graph") {
@@ -46,6 +53,6 @@ pub fn route(src: &str, solve: bool) -> Result<Route, String> {
 
 pub fn reference(src: &str) -> Result<model::Model, String> {
     let function = parse::parse(src)?;
-    function.signature.exported()?;
+    function.bare().signature.exported()?;
     model::elaborate(&function)
 }

@@ -1,4 +1,4 @@
-use super::{End, Fact, Flow, Logic, Node, Term};
+use super::{Claim, End, Fact, Flow, Logic, Node, Term};
 use crate::model::Cmp;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,6 +32,8 @@ impl Flow {
                 _ => (0, MAX),
             },
             Node::Pow2(_) => (1, 1 << 63),
+            Node::Mask(..) => (0, MAX),
+            Node::Lead(_) => (0, u128::from(super::scan::LANES)),
             Node::Arg(_) | Node::Answer(_) | Node::Spec(..) => (0, MAX),
             Node::Load(.., size) => (0, size.limit() - 1),
             Node::Store(..) | Node::Memory | Node::After | Node::Link => return None,
@@ -182,6 +184,61 @@ impl Flow {
             at = self.blocks[k].above;
         }
         false
+    }
+
+    pub(super) fn shown(&self, fact: Fact, block: usize) -> bool {
+        let own = &self.blocks[block];
+        let near = |p| own.owned().any(|q| q == p) || self.reaches(block, p);
+        self.scope(fact).into_iter().all(near)
+    }
+
+    pub(super) fn resolved(
+        &mut self,
+        from: usize,
+        split: usize,
+        block: usize,
+        last: Option<Fact>,
+    ) -> Vec<(Claim, Fact)> {
+        let mut stated = Vec::new();
+        let mut at = Some(from);
+        while let Some(k) = at.filter(|&k| k != split) {
+            let own = self.blocks[k].stated.iter().map(|c| c.1.clone());
+            stated.extend(own.filter(|c| c.bound.is_none()));
+            at = self.blocks[k].above;
+        }
+        if stated.is_empty() {
+            return Vec::new();
+        }
+        let mut facts = self.facts_after(from);
+        facts.extend(last);
+        stated.retain(|c| c.guards.iter().all(|&g| self.entails(&facts, g)));
+        stated.extend(last.map(Claim::from));
+        let mut map = BTreeMap::new();
+        for _ in 0..stated.len() {
+            for claim in &stated {
+                let Fact(a, Cmp::Eq, b) = claim.goal else {
+                    continue;
+                };
+                for (a, b) in [(a, b), (b, a)] {
+                    let (Node::Param(p), b) = (self.node(a), self.replace(b, &map)) else {
+                        continue;
+                    };
+                    let hidden = !self.shown(Fact(a, Cmp::Eq, a), block);
+                    if hidden && self.shown(Fact(b, Cmp::Eq, b), block) {
+                        map.entry(p).or_insert(b);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for claim in stated {
+            let fact = self.replace_fact(claim.goal, &map);
+            let plain = self.number(fact.0).is_some() && self.number(fact.2).is_some();
+            if fact.0 != fact.2 && !plain && self.shown(fact, block) {
+                out.push((claim, fact));
+            }
+        }
+        out
     }
 
     pub(super) fn infer(&mut self) {

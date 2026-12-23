@@ -1,0 +1,329 @@
+const SLOTS: usize = 16;
+const PLACES: usize = 1048592;
+const LETTERS: usize = 2097168;
+const NAMES: usize = 1048575;
+const BAD: usize = 4294967295;
+
+spec fn digit(c: usize) -> bool { c >= 48 && c <= 57 }
+
+spec fn digits(t: &[u8], at: usize, n: usize) -> bool {
+    if n == 0 { true } else { digits(t, at, n - 1) && digit(t[at + n - 1]) == true }
+}
+
+spec fn number(t: &[u8], at: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { number(t, at, n - 1) * 10 + (t[at + n - 1] - 48) }
+}
+
+spec fn packed(t: &[u8], at: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { packed(t, at, n - 1) * 256 + t[at + n - 1] }
+}
+
+fn numeral(t: &[u8], at: usize) -> (usize, usize)
+    requires at <= t.len()
+    ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1,
+        result.0 != BAD ==> digits(t, at, result.1 - at) == true,
+        result.0 != BAD ==> result.0 == number(t, at, result.1 - at)
+{
+    let mut i = at;
+    let mut n = 0;
+    while i < t.len()
+        invariant at <= i, i <= t.len(), n <= BAD, digits(t, at, i - at) == true, n == number(t, at, i - at)
+    {
+        let c = t[i];
+        if c < 48 || c > 57 { break; }
+        if n > 429496728 { return (BAD, i); }
+        assert digit(t[i]) == true;
+        n = n * 10 + (c - 48);
+        i = i + 1;
+    }
+    if i == at { return (BAD, i); }
+    return (n, i);
+}
+
+fn keyword(t: &[u8], at: usize) -> (usize, usize)
+    requires at <= t.len()
+    ensures at <= result.1, result.1 <= t.len(), result.0 != 0 ==> result.0 == packed(t, at, result.1 - at)
+{
+    let mut i = at;
+    let mut k = 0;
+    while i < t.len()
+        invariant at <= i, i <= t.len(), k == packed(t, at, i - at)
+    {
+        let c = t[i];
+        if c <= 32 { break; }
+        if k >= 72057594037927936 { return (0, i); }
+        k = k * 256 + c;
+        i = i + 1;
+    }
+    return (k, i);
+}
+
+fn kind(k: usize) -> (usize, usize, usize)
+    ensures result.0 < 64, result.1 < 256, result.2 < 256
+{
+    if k < 256 {
+        if k == 97 { return (1, 5, 0); }
+        if k == 108 { return (2, 5, 0); }
+        if k == 118 { return (3, 6, 0); }
+        if k == 99 { return (4, 6, 0); }
+        if k == 98 { return (5, 5, 0); }
+        return (0, 0, 0);
+    }
+    if k < 4294967296 {
+        if k == 1129270594 { return (17, 5, 0); }
+        if k == 1162956112 { return (18, 5, 0); }
+        if k == 1229869908 { return (22, 1, 5); }
+        if k == 1380271692 { return (14, 1, 0); }
+        if k == 1111839809 { return (16, 1, 0); }
+        if k == 29793 { return (7, 2, 1); }
+        if k == 29814 { return (6, 2, 0); }
+        if k == 1936023916 { return (9, 5, 0); }
+        if k == 4276819 { return (21, 5, 0); }
+        if k == 4474182 { return (26, 2, 0); }
+        if k == 4543553 { return (34, 1, 0); }
+        return (0, 0, 0);
+    }
+    if k == 362157264467 { return (19, 5, 0); }
+    if k == 75064289870676 { return (20, 5, 0); }
+    if k == 91556913366340 { return (24, 1, 0); }
+    if k == 71826136190277 { return (15, 1, 0); }
+    if k == 422608071022 { return (8, 0, 0); }
+    if k == 5282251034609668165 { return (23, 1, 6); }
+    if k == 336103032132 { return (25, 2, 0); }
+    if k == 18946016918459461 { return (30, 1, 1); }
+    if k == 465558138209 { return (13, 22, 0); }
+    if k == 110386672660069 { return (10, 6, 0); }
+    if k == 280654073677 { return (29, 2, 0); }
+    if k == 32765882169189741 { return (12, 22, 0); }
+    if k == 28258988386250853 { return (11, 106, 0); }
+    if k == 71753121547600 { return (27, 2, 0); }
+    if k == 90457652675155 { return (28, 2, 0); }
+    if k == 91557097456468 { return (31, 1, 0); }
+    if k == 80600602329940 { return (32, 1, 0); }
+    if k == 71753121747524 { return (33, 5, 0); }
+    return (0, 0, 0);
+}
+
+fn seat(w: &mut [u32], len: usize, hash: usize) -> usize
+    requires w.len() >= LETTERS, w.len() < BAD, len <= BAD
+    ensures result <= BAD
+{
+    let n = w[0];
+    let from = w[1];
+    if n >= NAMES / 2 || from < LETTERS || from + len > w.len() { return BAD; }
+    let mut at = (hash ^ hash >> 29) & NAMES;
+    let mut fuel = NAMES;
+    while fuel > 0 && w[SLOTS + at] != 0
+        invariant fuel <= NAMES, at <= NAMES
+    {
+        let e = w[SLOTS + at] - 1;
+        if e >= n { return BAD; }
+        let b = w[PLACES + e * 2];
+        if w[PLACES + e * 2 + 1] == len {
+            if b + len > w.len() { return BAD; }
+            let mut i = 0;
+            while i < len && w[b + i] == w[from + i]
+                invariant i <= len
+            {
+                i = i + 1;
+            }
+            if i == len { return e; }
+        }
+        at = at + 1;
+        if at > NAMES { at = 0; }
+        fuel = fuel - 1;
+    }
+    if fuel == 0 { return BAD; }
+    w[SLOTS + at] = n + 1;
+    w[PLACES + n * 2] = from;
+    w[PLACES + n * 2 + 1] = len;
+    w[0] = n + 1;
+    w[1] = from + len;
+    return n;
+}
+
+fn name(t: &[u8], w: &mut [u32], at: usize) -> (usize, usize)
+    requires at <= t.len(), w.len() >= LETTERS, w.len() < BAD
+    ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1
+{
+    let from = w[1];
+    let mut i = at;
+    let mut hash = 0;
+    while i < t.len()
+        invariant at <= i, i <= t.len(), i - at <= w.len(), w.len() < BAD, from <= BAD
+    {
+        let c = t[i];
+        if c <= 32 || c >= 127 { break; }
+        if from + (i - at) >= w.len() { return (BAD, i); }
+        w[from + (i - at)] = c;
+        hash = (hash ^ c).wrapping_mul(11400714819323198485);
+        i = i + 1;
+    }
+    if i == at { return (BAD, i); }
+    let n = seat(w, i - at, hash);
+    return (n, i);
+}
+
+fn argument(t: &[u8], w: &mut [u32], at: usize, form: usize) -> (usize, usize)
+    requires at <= t.len(), w.len() >= LETTERS, w.len() < BAD
+    ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1
+{
+    if form == 1 {
+        let (x, y) = numeral(t, at);
+        return (x, y);
+    }
+    if form == 2 {
+        let (x, y) = name(t, w, at);
+        return (x, y);
+    }
+    return (BAD, at);
+}
+
+fn line(t: &[u8], w: &mut [u32], d: &mut [u32], from: usize, o: usize) -> (usize, usize)
+    requires from <= t.len(), o <= d.len(), w.len() >= LETTERS, w.len() < BAD, d.len() < BAD
+    ensures result.0 <= t.len(), result.1 <= d.len(), result.0 != 0 ==> from < result.0,
+        result.0 != 0 ==> o < result.1
+{
+    let (key, start) = keyword(t, from);
+    let (k, s, r) = kind(key);
+    if k == 0 || o >= d.len() { return (0, o); }
+    let mut at = start;
+    let mut p = s;
+    let mut e = o + 1;
+    while at < t.len()
+        invariant from <= at, at <= t.len(), o < e, e <= d.len()
+    {
+        if t[at] != 32 { break; }
+        if p == 0 { p = r; }
+        if e >= d.len() { return (0, o); }
+        let (v, next) = argument(t, w, at + 1, p % 4);
+        if v == BAD { return (0, o); }
+        at = next;
+        d[e] = v;
+        e = e + 1;
+        p = p / 4;
+    }
+    if at >= t.len() { return (0, o); }
+    if t[at] != 10 || p != 0 { return (0, o); }
+    if e - o > 1048576 { return (0, o); }
+    d[o] = k + (e - o - 1) * 64;
+    return (at + 1, e);
+}
+
+fn preset(w: &mut [u32], text: usize, more: usize) -> usize
+    requires w.len() >= LETTERS, w.len() < BAD
+    ensures result <= BAD
+{
+    let from = w[1];
+    let mut left = text;
+    let mut rest = more;
+    let mut hash = 0;
+    let mut n = 0;
+    let mut fuel = 17;
+    while fuel > 0 && left > 0
+        invariant n + fuel == 17, w.len() < BAD, from <= BAD
+    {
+        if from + n >= w.len() || n >= 16 { return BAD; }
+        fuel = fuel - 1;
+        let c = left % 256;
+        w[from + n] = c;
+        hash = (hash ^ c).wrapping_mul(11400714819323198485);
+        left = left / 256;
+        n = n + 1;
+        if left == 0 { left = rest; rest = 0; }
+    }
+    let r = seat(w, n, hash);
+    return r;
+}
+
+const PRESETS: usize = 43;
+
+fn literal(i: usize) -> (usize, usize)
+{
+    if i == 0 { return (1819242338, 0); }
+    if i == 1 { return (48, 0); }
+    if i == 2 { return (84, 0); }
+    if i == 3 { return (70, 0); }
+    if i == 4 { return (97, 0); }
+    if i == 5 { return (98, 0); }
+    if i == 6 { return (100, 0); }
+    if i == 7 { return (109, 0); }
+    if i == 8 { return (110, 0); }
+    if i == 9 { return (113, 0); }
+    if i == 10 { return (114, 0); }
+    if i == 11 { return (112, 0); }
+    if i == 12 { return (6581865, 0); }
+    if i == 13 { return (7173486, 0); }
+    if i == 14 { return (4412755, 0); }
+    if i == 15 { return (810830146, 0); }
+    if i == 16 { return (827607362, 0); }
+    if i == 17 { return (126, 0); }
+    if i == 18 { return (43, 0); }
+    if i == 19 { return (42, 0); }
+    if i == 20 { return (60, 0); }
+    if i == 21 { return (15676, 0); }
+    if i == 22 { return (1179011396, 0); }
+    if i == 23 { return (5654852, 0); }
+    if i == 24 { return (4476749, 0); }
+    if i == 25 { return (23599, 0); }
+    if i == 26 { return (12124, 0); }
+    if i == 27 { return (4078909, 0); }
+    if i == 28 { return (61, 0); }
+    if i == 29 { return (1145982787, 0); }
+    if i == 30 { return (7239014, 0); }
+    if i == 31 { return (64, 0); }
+    if i == 32 { return (21285, 0); }
+    if i == 33 { return (23077, 0); }
+    if i == 34 { return (24871, 0); }
+    if i == 35 { return (114849395930149, 0); }
+    if i == 36 { return (29382667793687589, 0); }
+    if i == 37 { return (32760384559870757, 0); }
+    if i == 38 { return (8388357179923392805, 121); }
+    if i == 39 { return (1635018021, 0); }
+    if i == 40 { return (127970252186995, 0); }
+    if i == 41 { return (8751735898823356009, 0); }
+    if i == 42 { return (6386789, 0); }
+    return (0, 0);
+}
+
+fn prepare(w: &mut [u32]) -> usize
+    requires w.len() >= LETTERS, w.len() < BAD
+{
+    if w[0] != 0 { return 1; }
+    w[1] = LETTERS;
+    let mut i = 0;
+    while i < PRESETS
+        invariant i <= PRESETS
+    {
+        let (x, y) = literal(i);
+        let n = preset(w, x, y);
+        if n != i { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
+    requires w.len() >= LETTERS, w.len() < BAD, d.len() >= 1, d.len() < BAD, t.len() < BAD
+    ensures result.0 <= d.len()
+{
+    let ready = prepare(w);
+    if ready == 0 || t.len() < 10 { return (0, 1); }
+    if t.read_u64_le(0) == 3273113522420868464 && t.read_u16_le(8) == 2611 {
+        let mut at = 10;
+        let mut o = 1;
+        let mut n = 2;
+        while at < t.len()
+            invariant at <= t.len(), o <= d.len(), n <= at
+        {
+            let (x, y) = line(t, w, d, at, o);
+            if x <= at { return (0, n); }
+            at = x;
+            o = y;
+            n = n + 1;
+        }
+        d[0] = o;
+        return (o, n);
+    }
+    return (0, 1);
+}

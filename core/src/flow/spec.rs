@@ -1,6 +1,6 @@
 use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
 use crate::contract::comparison;
-use crate::model::{Cmp, Region, Size, Width};
+use crate::model::{Cmp, Region, Size, Unit, Width};
 use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec, Step};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -11,7 +11,7 @@ pub(super) const FORMAL: usize = 100;
 pub(super) fn tag(width: Width) -> Tag {
     match width {
         Width::Bool | Width::Enum(_) => Some(width),
-        Width::Byte | Width::Word => None,
+        _ => None,
     }
 }
 
@@ -26,17 +26,17 @@ pub(super) struct Env {
     pub scalars: BTreeMap<String, (Term, Tag)>,
     pub slices: BTreeMap<String, View>,
     pub past: BTreeMap<String, Term>,
-    pub units: BTreeMap<String, Size>,
+    pub units: BTreeMap<String, Unit>,
 }
 
 impl Env {
-    fn unit(&self, e: &Expr) -> Size {
+    fn unit(&self, e: &Expr) -> Unit {
         match e {
             Expr::Name(name) | Expr::Slice(name, ..) => {
-                self.units.get(name).copied().unwrap_or(Size::Byte)
+                self.units.get(name).copied().unwrap_or(Unit::BYTE)
             }
             Expr::Old(inner) => self.unit(inner),
-            _ => Size::Byte,
+            _ => Unit::BYTE,
         }
     }
 }
@@ -215,7 +215,7 @@ fn itself(guard: &Guard, name: usize) -> bool {
     match guard {
         Guard::Test(_, Condition(a, _, b)) => calls(a, name) || calls(b, name),
         Guard::And(a, b) | Guard::Or(a, b) => itself(a, name) || itself(b, name),
-        Guard::Not(a) => itself(a, name),
+        Guard::Not(a) | Guard::Do(_, a) => itself(a, name),
     }
 }
 
@@ -223,6 +223,7 @@ fn calls(e: &Expr, name: usize) -> bool {
     match e {
         Expr::Spec(k, args) => *k == name || args.iter().any(|a| calls(a, name)),
         Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_) => false,
+        Expr::Record(_, all) => all.iter().any(|a| calls(a, name)),
         Expr::Predicate(c) => calls(&c.0, name) || calls(&c.2, name),
         Expr::At(_, a, _) | Expr::Matches(_, a, _) | Expr::Old(a) => calls(a, name),
         Expr::Find(a, b)
@@ -302,9 +303,8 @@ impl Flow {
         let mut requires = Vec::new();
         for (word, (_, kind)) in places.iter().zip(&lemma.params) {
             let limit = match kind {
-                Kind::Scalar(Width::Byte) => 255,
-                Kind::Scalar(Width::Bool) => 1,
-                _ => continue,
+                Kind::Scalar(Width::Word | Width::Enum(_)) | Kind::Slice(_) => continue,
+                Kind::Scalar(width) => width.most(&[]),
             };
             let x = self.term(Node::Arg(FORMAL + word));
             let limit = self.constant(limit);
@@ -375,6 +375,7 @@ impl Flow {
         match guard {
             Guard::Test(_, c) => Ok(vec![Reasoning::Case(self.compare(env, c)?, yes, no)]),
             Guard::Not(inner) => self.cases(env, inner, no, yes),
+            Guard::Do(..) => Err("a specification cannot call a function".into()),
             Guard::And(a, b) => {
                 let rest = self.cases(env, b, yes, no.clone())?;
                 self.cases(env, a, rest, no)
@@ -582,7 +583,7 @@ impl Flow {
                 self.measures(this, a, out);
                 self.measures(this, b, out);
             }
-            Node::Wrap(a) | Node::Pow2(a) => self.measures(this, a, out),
+            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.measures(this, a, out),
             _ => {}
         }
     }
@@ -676,7 +677,7 @@ impl Flow {
             | Node::Mod(a, b)
             | Node::Bits(_, a, b)
             | Node::Decide(a, _, b) => self.reading(a) || self.reading(b),
-            Node::Wrap(a) | Node::Pow2(a) => self.reading(a),
+            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.reading(a),
             _ => false,
         }
     }
@@ -701,7 +702,7 @@ impl Flow {
                 self.cells(a, out);
                 self.cells(b, out);
             }
-            Node::Wrap(a) | Node::Pow2(a) => self.cells(a, out),
+            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.cells(a, out),
             _ => {}
         }
         let own = match self.node(x) {
@@ -1004,6 +1005,7 @@ impl Flow {
                 Tree::Test(fact, Box::new(yes), Box::new(no))
             }
             Guard::Not(inner) => self.decide(env, inner, no, yes, scope)?,
+            Guard::Do(..) => return Err("a specification cannot call a function".into()),
             Guard::And(a, b) => {
                 let rest = self.decide(env, b, yes, no.clone(), scope)?;
                 self.decide(env, a, rest, no, scope)?
@@ -1043,17 +1045,34 @@ impl Flow {
                 | Expr::Times(a, b)
                 | Expr::Minus(a, b)
                 | Expr::Binary(_, a, b) => stack.extend([a.as_ref(), b.as_ref()]),
+                Expr::Record(_, all) => stack.extend(all),
                 Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_) => {}
             }
         }
         Ok(())
     }
 
-    fn natural(&mut self, env: &Env, e: &Expr) -> Result<Term, String> {
+    pub(super) fn natural(&mut self, env: &Env, e: &Expr) -> Result<Term, String> {
         match self.translate(env, e)? {
             (x, None) => Ok(x),
             _ => Err("expected a number".into()),
         }
+    }
+
+    pub(super) fn height(&mut self, env: &Env, e: &Expr) -> Result<Term, String> {
+        let x = self.natural(env, e)?;
+        let mut open = vec![x];
+        while let Some(x) = open.pop() {
+            match self.node(x) {
+                Node::Num(_) | Node::Arg(_) | Node::Param(_) => {}
+                Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) | Node::Div(a, b) => {
+                    open.extend([a, b]);
+                }
+                Node::Load(..) => return Ok(x),
+                _ => return Err("a measure uses only numbers and lengths".into()),
+            }
+        }
+        Ok(x)
     }
 
     fn view(&mut self, env: &Env, e: &Expr) -> Result<View, String> {
@@ -1080,29 +1099,41 @@ impl Flow {
         }
     }
 
-    pub(super) fn scaled(&mut self, x: Term, unit: Size) -> Term {
-        match unit {
-            Size::Byte => x,
-            _ => {
-                let n = self.constant(unit.bytes());
-                self.term(Node::Mul(x, n))
-            }
+    pub(super) fn scaled(&mut self, x: Term, unit: Unit) -> Term {
+        let n = self.constant(unit.stride);
+        self.term(Node::Mul(x, n))
+    }
+
+    pub(super) fn spot(&mut self, x: Term, unit: Unit, offset: u64) -> Term {
+        let first = self.scaled(x, unit);
+        let offset = self.constant(offset);
+        self.term(Node::Add(first, offset))
+    }
+
+    pub(super) fn unit(&self, region: Region) -> Unit {
+        self.units.get(&region.0).copied().unwrap_or(Unit::BYTE)
+    }
+
+    pub(super) fn length(&mut self, region: Region) -> Term {
+        match self.fixed.get(&region.0) {
+            Some(&n) => self.constant(n),
+            None => self.term(Node::Arg(region.length())),
         }
     }
 
-    pub(super) fn unit(&self, region: Region) -> Size {
-        self.units.get(&region.0).copied().unwrap_or(Size::Byte)
-    }
-
     pub(super) fn extent(&mut self, region: Region) -> Term {
-        let count = self.term(Node::Arg(region.length()));
+        let count = self.length(region);
         self.scaled(count, self.unit(region))
     }
 
     pub(super) fn room(&self, region: Region) -> String {
-        match self.unit(region) {
-            Size::Byte => format!("r {}", region.length()),
-            unit => format!("r {} * {}", region.length(), unit.bytes()),
+        let stride = self.unit(region).stride;
+        if let Some(count) = self.fixed.get(&region.0) {
+            return (count * stride).to_string();
+        }
+        match stride {
+            1 => format!("r {}", region.length()),
+            stride => format!("r {} * {stride}", region.length()),
         }
     }
 
@@ -1134,13 +1165,14 @@ impl Flow {
                 let env = self.earlier(env);
                 return self.translate(&env, inner);
             }
-            Expr::At(name, index, size) => {
+            Expr::At(name, index, part) => {
                 let (memory, region, start, _) = self.view(env, &Expr::Name(name.clone()))?;
                 let index = self.natural(env, index)?;
-                let unit = env.units.get(name).copied().unwrap_or(Size::Byte);
-                let index = self.scaled(index, unit);
+                let unit = env.units.get(name).copied().unwrap_or(Unit::BYTE);
+                let (offset, size) = unit.part(*part)?;
+                let index = self.spot(index, unit, offset);
                 let index = self.term(Node::Add(start, index));
-                Node::Load(memory, region, index, unit.element(*size)?)
+                Node::Load(memory, region, index, size)
             }
             Expr::Plus(a, b) => Node::Add(self.natural(env, a)?, self.natural(env, b)?),
             Expr::Times(a, b) => Node::Mul(self.natural(env, a)?, self.natural(env, b)?),
@@ -1160,6 +1192,7 @@ impl Flow {
                 let x = self.term(Node::Decide(a, op, b));
                 return Ok((x, Some(Width::Bool)));
             }
+            Expr::Record(..) => return Err("expected a scalar, found a struct".into()),
             Expr::Slice(..) | Expr::Find(..) | Expr::Matches(..) => {
                 return Err("the control graph does not support slice searches yet".into())
             }
@@ -1557,6 +1590,11 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
             }
             Node::Wrap(a) => format!("(MOD {} 18446744073709551616)", self.show(a, names)),
             Node::Pow2(a) => format!("(pow2 {})", self.show(a, names)),
+            Node::Mask(memory, region, index, class) => {
+                let at = self.place(region, index, names);
+                format!("(sift class{class} {} {at})", self.show(memory, names))
+            }
+            Node::Lead(a) => format!("(lead {})", self.show(a, names)),
         }
     }
 

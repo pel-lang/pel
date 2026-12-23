@@ -1,0 +1,50 @@
+fn bit_of(hi: usize, lo: usize, i: usize) -> usize
+    requires i < 128
+    ensures result <= 1
+{
+    if i < 64 { return lo >> i & 1; }
+    return hi >> (i - 64) & 1;
+}
+
+fn smaller(ah: usize, al: usize, bh: usize, bl: usize) -> usize
+{
+    if ah < bh { return 1; }
+    if ah > bh { return 0; }
+    if al < bl { return 1; }
+    return 0;
+}
+
+fn minus(ah: usize, al: usize, bh: usize, bl: usize) -> (usize, usize)
+{
+    let l = (18446744073709551615 - bl).wrapping_add(al).wrapping_add(1);
+    let t = (18446744073709551615 - bh).wrapping_add(ah);
+    if al < bl { return (t, l); }
+    return (t.wrapping_add(1), l);
+}
+
+fn divide(ah: usize, al: usize, bh: usize, bl: usize) -> (usize, usize)
+{
+    if bh == 0 && bl == 0 { return (0, 0); }
+    if ah == 0 && bh == 0 { return (al / bl, al % bl); }
+    let mut qh = 0;
+    let mut ql = 0;
+    let mut rh = 0;
+    let mut rl = 0;
+    let mut i = 128;
+    while i > 0 {
+        i = i - 1;
+        let b = bit_of(ah, al, i);
+        let top = rh >> 63;
+        rh = rh << 1 | rl >> 63;
+        rl = rl << 1 | b;
+        qh = qh << 1 | ql >> 63;
+        ql = ql << 1;
+        let g = smaller(rh, rl, bh, bl);
+        if top == 0 && g == 1 { continue; }
+        let (u, v) = minus(rh, rl, bh, bl);
+        rh = u;
+        rl = v;
+        ql = ql | 1;
+    }
+    return (ql, rl);
+}

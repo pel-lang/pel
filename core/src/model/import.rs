@@ -52,11 +52,11 @@ impl Builder<'_> {
                 if self.tag(value) != width.tag() {
                     return Err("incompatible scalar argument".into());
                 }
-                if width == Width::Byte
-                    && !matches!(self.values[value.0], Value::Argument(i) if input.scalar(i) == Some(width))
-                {
-                    let bound = self.term(Value::Num(256));
-                    self.need(s, Reason::Byte, Test(value, Cmp::Lt, bound))?;
+                if let Some(size) = width.narrow().filter(|_| {
+                    !matches!(self.values[value.0], Value::Argument(i) if input.scalar(i) == Some(width))
+                }) {
+                    let bound = self.term(Value::Num(1 << (8 * size.bytes())));
+                    self.need(s, size.reason(), Test(value, Cmp::Lt, bound))?;
                 }
                 words.push(value);
             }

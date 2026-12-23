@@ -1,9 +1,15 @@
 mod literal;
 pub mod module;
+mod nest;
+mod record;
 mod search;
 mod spec;
-use crate::model::{Access, Cmp, Signature, Size, Width};
+mod table;
+use crate::model::{Access, Cmp, Part, Signature, Size, Unit, Width};
+pub use nest::conditional;
+use record::{Form, Record, Shape};
 pub use spec::{Body, Kind, Lemma, Spec, Step};
+pub use table::Table;
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -13,7 +19,8 @@ pub enum Expr {
     Name(String),
     Length(String),
     Find(Box<Expr>, Box<Expr>),
-    At(String, Box<Expr>, Size),
+    At(String, Box<Expr>, Part),
+    Record(usize, Vec<Expr>),
     Matches(String, Box<Expr>, Vec<u8>),
     Slice(String, Box<Expr>, Box<Expr>),
     Old(Box<Expr>),
@@ -53,14 +60,15 @@ pub enum Guard {
     And(Box<Self>, Box<Self>),
     Or(Box<Self>, Box<Self>),
     Not(Box<Self>),
+    Do(Vec<Line>, Box<Self>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Stmt {
-    Let(String, Expr, bool),
+    Let(String, Expr, bool, Option<Width>),
     Set(String, Expr),
     Snapshot(String, String),
-    Write(String, Expr, Expr, Size),
+    Write(String, Expr, Expr, Part),
     Assert(Condition),
     State(Vec<Claim>),
     Invariant(Vec<(usize, Claim)>),
@@ -77,7 +85,7 @@ pub enum Stmt {
     Unpack(Vec<(String, bool)>, String, Vec<Expr>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Line(pub usize, pub Stmt);
 
 #[derive(Debug, Clone)]
@@ -94,10 +102,13 @@ pub struct Function {
     pub others: Vec<Width>,
     pub name: String,
     pub signature: Signature,
+    pub decreases: Option<(usize, Expr)>,
+    pub locals: Vec<(String, Unit, u64)>,
     pub requires: Vec<(usize, Claim)>,
     pub ensures: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
     pub helpers: Vec<Self>,
+    pub tables: Vec<Table>,
     pub(crate) interface: String,
     pub(crate) reduction: Option<Reduction>,
 }
@@ -135,6 +146,7 @@ impl Guard {
             Self::Test(_, c) if holds => Ok(vec![vec![c.clone()]]),
             Self::Test(_, c) => Ok(vec![vec![c.clone().invert()]]),
             Self::Not(a) => a.clauses(!holds),
+            Self::Do(..) => Err("a specification cannot call a function".into()),
             Self::And(a, b) | Self::Or(a, b) => {
                 let (a, b) = (a.clauses(holds)?, b.clauses(holds)?);
                 if matches!(self, Self::And(..)) == holds {
@@ -155,7 +167,16 @@ struct Parser<'a> {
     specs: Vec<Spec>,
     lemmas: Vec<Lemma>,
     constants: Vec<(String, u64)>,
-    results: usize,
+    records: Vec<Record>,
+    types: Vec<(String, Shape)>,
+    functions: Vec<Form>,
+    ghosts: Vec<Form>,
+    answers: Vec<Shape>,
+    tables: Vec<Table>,
+    ghost: bool,
+    pending: Vec<Line>,
+    writes: usize,
+    fresh: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -227,7 +248,16 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         specs: Vec::new(),
         lemmas: Vec::new(),
         constants: Vec::new(),
-        results: 1,
+        records: Vec::new(),
+        types: Vec::new(),
+        functions: Vec::new(),
+        ghosts: Vec::new(),
+        answers: Vec::new(),
+        tables: Vec::new(),
+        ghost: false,
+        pending: Vec::new(),
+        writes: 0,
+        fresh: 0,
     })
 }
 
@@ -239,8 +269,13 @@ pub fn parse(src: &str) -> Result<Function, String> {
 
 pub(crate) fn declaration(src: &str) -> Result<Function, String> {
     let mut p = tokenize(src)?;
-    p.function(true)
-        .map_err(|e| format!("line {}: {e}", p.line()))
+    let found = p
+        .function(true)
+        .map_err(|e| format!("line {}: {e}", p.line()))?;
+    if found.signature.stack.is_some() || found.decreases.is_some() {
+        return Err("a declaration cannot state a stack bound yet".into());
+    }
+    Ok(found)
 }
 
 #[derive(Clone, Debug)]
@@ -336,8 +371,13 @@ impl<'a> Parser<'a> {
                     | "invariant"
                     | "lemma"
                     | "const"
+                    | "struct"
+                    | "as"
                     | "usize"
                     | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
                     | "bool"
                     | "true"
                     | "false"
@@ -380,9 +420,10 @@ impl<'a> Parser<'a> {
             };
             self.pos += 2;
             self.expect("(")?;
+            let mark = self.mark();
             let y = Box::new(self.expr(depth + 1)?);
             self.expect(")")?;
-            x = Expr::Binary(op, Box::new(x), y);
+            x = Expr::Binary(op, Box::new(self.held(mark, x)?), y);
         }
         Err("too many operands".into())
     }
@@ -401,7 +442,9 @@ impl<'a> Parser<'a> {
         if self.eat("(") {
             let x = self.expr(depth + 1)?;
             let value = if let Some(op) = self.comparison() {
-                Expr::Predicate(Box::new(Condition(x, op, self.expr(depth + 1)?)))
+                let mark = self.mark();
+                let y = self.expr(depth + 1)?;
+                Expr::Predicate(Box::new(Condition(self.held(mark, x)?, op, y)))
             } else {
                 x
             };
@@ -411,7 +454,14 @@ impl<'a> Parser<'a> {
             self.expect("(")?;
             let x = self.expr(depth + 1)?;
             self.expect(")")?;
-            Ok(Expr::Old(Box::new(x)))
+            let old = |x| Expr::Old(Box::new(x));
+            match x {
+                Expr::Record(k, all) => {
+                    let all = all.into_iter().map(old).collect();
+                    self.project(Expr::Record(k, all))
+                }
+                x => Ok(old(x)),
+            }
         } else if self.eat("true") {
             Ok(Expr::Variant(Width::Bool, 1))
         } else if self.eat("false") {
@@ -429,11 +479,23 @@ impl<'a> Parser<'a> {
             let name = self.ident()?;
             if let Some((_, n)) = self.constants.iter().find(|(c, _)| *c == name) {
                 Ok(Expr::Num(*n))
+            } else if self.known_table(&name).is_some() {
+                self.lookup(name, depth)
             } else if let Some(index) = self.known(&name).filter(|_| self.token() == "(") {
                 self.apply(index, depth)
-            } else if name == "result" && self.token() == "." {
-                self.pos += 1;
-                Ok(Expr::Name(format!("result.{}", self.number()?)))
+            } else if self.token() == "(" {
+                if self.ghost {
+                    return Err(format!("a specification cannot call '{name}'"));
+                }
+                self.nested(name)
+            } else if name == "result" && !self.answers.is_empty() {
+                let value = self.answer()?;
+                self.project(value)
+            } else if let Some(k) = self.record(&name).filter(|_| self.token() == "{") {
+                let value = self.literal(k, depth)?;
+                self.project(value)
+            } else if let Some(value) = self.variable(&name) {
+                self.project(value)
             } else if self.eat("::") {
                 let label = self.ident()?;
                 let ty = self.enumeration(&name)?;
@@ -444,18 +506,21 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| format!("unknown variant '{name}::{label}'"))?;
                 Ok(Expr::Variant(Width::Enum(ty), tag as u64))
             } else if self.eat("[") {
-                let lo = Box::new(self.expr(depth + 1)?);
+                let lo = self.expr(depth + 1)?;
                 if !self.eat("..") {
                     self.expect("]")?;
-                    return Ok(Expr::At(name, lo, Size::Byte));
+                    let value = self.element_of(name, lo);
+                    return self.project(value);
                 }
+                let mark = self.mark();
                 let hi = if self.token() == "]" {
                     Expr::Length(name.clone())
                 } else {
                     self.expr(depth + 1)?
                 };
+                let lo = self.held(mark, lo)?;
                 self.expect("]")?;
-                let slice = Expr::Slice(name, lo, Box::new(hi));
+                let slice = Expr::Slice(name, Box::new(lo), Box::new(hi));
                 if self.eat(".") {
                     self.expect("find")?;
                     return self.find(slice, depth);
@@ -499,7 +564,7 @@ impl<'a> Parser<'a> {
                 self.expect("(")?;
                 let index = Box::new(self.expr(depth + 1)?);
                 self.expect(")")?;
-                Ok(Expr::At(name, index, size))
+                Ok(Expr::At(name, index, Part::Wide(size)))
             } else {
                 Ok(Expr::Name(name))
             }
@@ -511,8 +576,28 @@ impl<'a> Parser<'a> {
         self.expect(")")?;
         Ok(Expr::Find(Box::new(source), Box::new(value)))
     }
-    fn product(&mut self, depth: usize, count: &mut usize) -> Result<Expr, String> {
+    fn converted(&mut self, depth: usize) -> Result<Expr, String> {
         let mut x = self.atom(depth)?;
+        while self.eat("as") {
+            let width = self.scalar()?;
+            let Some(size) = width.size() else {
+                return Err("a conversion needs a number type".into());
+            };
+            if let Expr::Record(..) = x {
+                return Err("a struct cannot be converted".into());
+            }
+            if let Ok(limit) = u64::try_from(size.limit()) {
+                x = match x {
+                    Expr::Num(n) => Expr::Num(n % limit),
+                    x if self.widest(&x) <= size => x,
+                    x => Expr::Binary(Op::Rem, Box::new(x), Box::new(Expr::Num(limit))),
+                };
+            }
+        }
+        Ok(x)
+    }
+    fn product(&mut self, depth: usize, count: &mut usize) -> Result<Expr, String> {
+        let mut x = self.converted(depth)?;
         while let Some(op) =
             self.operator(&[("*", None), ("/", Some(Op::Div)), ("%", Some(Op::Rem))])
         {
@@ -520,7 +605,9 @@ impl<'a> Parser<'a> {
             if *count > 64 {
                 return Err("too many operands".into());
             }
-            let y = Box::new(self.atom(depth)?);
+            let mark = self.mark();
+            let y = Box::new(self.converted(depth)?);
+            x = self.held(mark, x)?;
             x = match op {
                 None => Expr::Times(Box::new(x), y),
                 Some(op) => Expr::Binary(op, Box::new(x), y),
@@ -553,8 +640,9 @@ impl<'a> Parser<'a> {
             if count > 64 {
                 return Err("too many operands".into());
             }
+            let mark = self.mark();
             let y = self.bits(depth, level + 1)?;
-            x = Expr::Binary(op, Box::new(x), Box::new(y));
+            x = Expr::Binary(op, Box::new(self.held(mark, x)?), Box::new(y));
         }
         Ok(x)
     }
@@ -570,7 +658,9 @@ impl<'a> Parser<'a> {
             if count > 64 {
                 return Err("too many operands".into());
             }
+            let mark = self.mark();
             let y = self.product(depth, &mut count)?;
+            x = self.held(mark, x)?;
             x = if plus {
                 Expr::Plus(Box::new(x), Box::new(y))
             } else {
@@ -593,15 +683,23 @@ impl<'a> Parser<'a> {
         Some(op)
     }
 
-    fn condition(&mut self) -> Result<Condition, String> {
+    fn test(&mut self) -> Result<Guard, String> {
+        let line = self.line();
         let x = self.expr(0)?;
-        if let Some(op) = self.comparison() {
-            Ok(Condition(x, op, self.expr(0)?))
+        let c = if let Some(op) = self.comparison() {
+            let mark = self.mark();
+            let y = self.expr(0)?;
+            let x = self.held(mark, x)?;
+            if matches!(x, Expr::Record(..)) || matches!(y, Expr::Record(..)) {
+                return self.matching(line, x, op, y);
+            }
+            Condition(x, op, y)
         } else if let Expr::Predicate(c) = x {
-            Ok(*c)
+            *c
         } else {
-            Ok(Condition(x, Cmp::Eq, Expr::Variant(Width::Bool, 1)))
-        }
+            Condition(x, Cmp::Eq, Expr::Variant(Width::Bool, 1))
+        };
+        Ok(Guard::Test(line, c))
     }
     fn grouped_condition(&self) -> bool {
         if self.token() != "(" {
@@ -651,7 +749,7 @@ impl<'a> Parser<'a> {
             self.expect(")")?;
             inner
         } else {
-            Guard::Test(self.line(), self.condition()?)
+            self.test()?
         };
         let mut count = 0;
         loop {
@@ -668,12 +766,9 @@ impl<'a> Parser<'a> {
                 return Err("too many boolean terms".into());
             }
             self.pos += 1;
+            let (line, mark) = (self.line(), self.mark());
             let rhs = self.guard(power + 1, depth + 1)?;
-            node = if power == 2 {
-                Guard::And(Box::new(node), Box::new(rhs))
-            } else {
-                Guard::Or(Box::new(node), Box::new(rhs))
-            };
+            node = self.combined(line, mark, power == 2, node, rhs)?;
         }
     }
     fn range(&mut self) -> Result<(String, Expr, Expr), String> {
@@ -681,7 +776,9 @@ impl<'a> Parser<'a> {
         self.expect("in")?;
         let lo = self.expr(0)?;
         self.expect("..")?;
-        Ok((var, lo, self.expr(0)?))
+        let mark = self.mark();
+        let hi = self.expr(0)?;
+        Ok((var, self.held(mark, lo)?, hi))
     }
     fn reduced(&mut self) -> Result<Option<Reduction>, String> {
         let name = if self.eat("let") {
@@ -740,6 +837,9 @@ impl<'a> Parser<'a> {
         Ok((out, reduction))
     }
     fn claim(&mut self) -> Result<Vec<Claim>, String> {
+        self.ghostly(Self::stated)
+    }
+    fn stated(&mut self) -> Result<Vec<Claim>, String> {
         let range = if self.eat("forall") {
             let range = self.range()?;
             self.expect(":")?;
@@ -793,17 +893,7 @@ impl<'a> Parser<'a> {
             && self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "(")
         {
             let name = self.ident()?;
-            self.expect("(")?;
-            let mut args = vec![];
-            if !self.eat(")") {
-                loop {
-                    args.push(self.expr(0)?);
-                    if self.eat(")") {
-                        break;
-                    }
-                    self.expect(",")?;
-                }
-            }
+            let args = self.passed(&name)?;
             Ok(Some((name, args)))
         } else {
             Ok(None)
@@ -814,6 +904,7 @@ impl<'a> Parser<'a> {
             return Err("too many nested blocks".into());
         }
         let mut c = self.guard(0, 0)?;
+        self.flush(out);
         search::guard(line, &mut c, out)?;
         let yes = self.block(depth + 1)?;
         let mut no = Vec::new();
@@ -828,11 +919,39 @@ impl<'a> Parser<'a> {
         out.push(Line(line, Stmt::If(c, yes, no)));
         Ok(())
     }
+    fn local(&mut self) -> Result<Option<(String, Unit, u64)>, String> {
+        let ahead = |k: usize| self.tokens.get(self.pos + k).map_or("", |t| t.1);
+        if [ahead(0), ahead(1), ahead(3), ahead(4)] != ["let", "mut", ":", "["] {
+            return Ok(None);
+        }
+        self.pos += 2;
+        let name = self.ident()?;
+        self.pos += 2;
+        let unit = self.unit()?;
+        self.expect(";")?;
+        let Expr::Num(count) = self.atom(0)? else {
+            return Err("an array needs a constant length".into());
+        };
+        self.expect("]")?;
+        self.expect(";")?;
+        if count == 0 || count.checked_mul(unit.stride).is_none_or(|n| n > 4064) {
+            return Err("a local array holds 1 to 4064 bytes".into());
+        }
+        self.declare(&name, Shape::Slice(unit))?;
+        Ok(Some((name, unit, count)))
+    }
     fn block(&mut self, depth: usize) -> Result<Vec<Line>, String> {
         if depth > 48 {
             return Err("too many nested blocks".into());
         }
         self.expect("{")?;
+        self.rest(depth)
+    }
+    fn rest(&mut self, depth: usize) -> Result<Vec<Line>, String> {
+        if !self.pending.is_empty() {
+            return Err("a call cannot stand here".into());
+        }
+        let scope = self.types.len();
         let mut out = Vec::new();
         while !self.eat("}") {
             if exits(&out) {
@@ -840,7 +959,7 @@ impl<'a> Parser<'a> {
             }
             let line = self.line();
             let range = if self.eat("forall") {
-                let range = self.range()?;
+                let range = self.ghostly(Self::range)?;
                 self.expect(":")?;
                 Some(range)
             } else {
@@ -851,17 +970,21 @@ impl<'a> Parser<'a> {
                 .filter(|_| self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "("));
             let stmt = if let Some(index) = lemma {
                 let name = self.ident()?;
-                let count = self.lemmas[index].params.len();
-                Stmt::Apply(index, self.arguments(&name, count, 0)?, range)
+                let args = self.ghostly(|p| p.arguments(&name, 0))?;
+                Stmt::Apply(index, args, range)
             } else if range.is_some() {
                 return Err("expected a lemma after forall".into());
             } else if self.eat("for") {
                 let (var, lo, hi) = self.range()?;
+                self.flush(&mut out);
                 let body = self.traversal(depth + 1, None)?;
                 out.push(Line(line, Stmt::For(var, lo, hi, body)));
                 continue;
             } else if self.eat("while") {
                 let (cond, rest) = leading(self.guard(0, 0)?)?;
+                if !self.pending.is_empty() {
+                    return Err("a loop condition starts with a comparison without a call, and its calls cannot write".into());
+                }
                 let body = self.traversal(depth + 1, rest)?;
                 out.push(Line(line, Stmt::While(cond, body)));
                 continue;
@@ -874,10 +997,10 @@ impl<'a> Parser<'a> {
                 continue;
             } else if self.token() == "let" && self.follows("(") {
                 self.pos += 2;
-                let mut names = Vec::new();
+                let mut given = Vec::new();
                 loop {
                     let mutable = self.eat("mut");
-                    names.push((self.ident()?, mutable));
+                    given.push((self.ident()?, mutable));
                     if !self.eat(",") {
                         break;
                     }
@@ -887,20 +1010,54 @@ impl<'a> Parser<'a> {
                 let Some((name, args)) = self.call()? else {
                     return Err("expected a function call".into());
                 };
+                let shapes = record::form(&self.functions, &name);
+                let shapes = shapes.map_or(Vec::new(), |f| f.results.clone());
+                if !shapes.is_empty() && shapes.len() != given.len() {
+                    return Err(format!("'{name}' returns another number of results"));
+                }
+                let mut names = Vec::new();
+                for (at, (own, mutable)) in given.into_iter().enumerate() {
+                    let shape = shapes.get(at).copied();
+                    let shape = shape.unwrap_or(Shape::Scalar(Width::Word));
+                    let parts = self.parts(&own, shape).into_iter();
+                    names.extend(parts.map(|(part, _)| match own.as_str() {
+                        "_" => ("_".to_string(), false),
+                        _ => (part, mutable),
+                    }));
+                    if own != "_" {
+                        self.declare(&own, shape)?;
+                    }
+                }
                 Stmt::Unpack(names, name, args)
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
                 let n = self.ident()?;
+                let shape = match self.eat(":") {
+                    true => Some(self.shape()?),
+                    false => None,
+                };
                 self.expect("=")?;
-                if let Some((name, args)) = self.call()? {
+                let form = record::form(&self.functions, self.token());
+                let wide = form.is_some_and(|f| matches!(f.results[..], [Shape::Record(_)]));
+                let direct = shape.is_none() && !wide && self.whole();
+                if let Some((name, args)) = if direct { self.call()? } else { None } {
+                    self.declare(&n, Shape::Scalar(Width::Word))?;
                     Stmt::BindCall(n, name, args, mutable)
                 } else {
-                    Stmt::Let(n, self.expr(0)?, mutable)
+                    let value = self.expr(0)?;
+                    self.flush(&mut out);
+                    self.bound(line, &n, shape, value, mutable, &mut out)?;
+                    self.expect(";")?;
+                    continue;
                 }
             } else if self.eat("snapshot") {
                 let n = self.ident()?;
                 self.expect("=")?;
-                Stmt::Snapshot(n, self.ident()?)
+                let from = self.ident()?;
+                if let Some(shape @ Shape::Slice(_)) = self.typed(&from) {
+                    self.declare(&n, shape)?;
+                }
+                Stmt::Snapshot(n, from)
             } else if self.eat("assert") {
                 let claims = self.claim()?;
                 match claims.as_slice() {
@@ -908,18 +1065,48 @@ impl<'a> Parser<'a> {
                     _ => Stmt::State(claims),
                 }
             } else if self.eat("return") {
-                if let Some((name, args)) = self.call()? {
-                    Stmt::Call(name, args)
-                } else if self.results > 1 {
-                    self.expect("(")?;
-                    let mut values = vec![self.expr(0)?];
-                    while self.eat(",") {
-                        values.push(self.expr(0)?);
+                if let Some((name, args)) = if self.whole() { self.call()? } else { None } {
+                    let form = record::form(&self.functions, &name);
+                    let same = |a: &Shape, b: &Shape| match (a, b) {
+                        (Shape::Record(a), Shape::Record(b)) => a == b,
+                        (Shape::Record(_), _) | (_, Shape::Record(_)) => false,
+                        _ => true,
+                    };
+                    if form.is_some_and(|f| {
+                        f.results.len() != self.answers.len()
+                            || !f.results.iter().zip(&self.answers).all(|(a, b)| same(a, b))
+                    }) {
+                        return Err(format!("'{name}' returns another type"));
                     }
-                    self.expect(")")?;
-                    Stmt::Give(values)
+                    Stmt::Call(name, args)
+                } else if self.answers.len() > 1 || matches!(self.answers[..], [Shape::Record(_)]) {
+                    let several = self.answers.len() > 1;
+                    if several {
+                        self.expect("(")?;
+                    }
+                    let mut values = vec![self.expr(0)?];
+                    while several && self.eat(",") {
+                        let mark = self.mark();
+                        let next = self.expr(0)?;
+                        values = self.all_held(mark, values)?;
+                        values.push(next);
+                    }
+                    if several {
+                        self.expect(")")?;
+                    }
+                    if values.len() != self.answers.len() {
+                        return Err("incorrect number of results".into());
+                    }
+                    for (value, &shape) in values.iter().zip(&self.answers) {
+                        self.expects(value, shape)?;
+                    }
+                    let mut values = self.spread(values);
+                    match values.len() {
+                        1 => Stmt::Return(values.remove(0)),
+                        _ => Stmt::Give(values),
+                    }
                 } else {
-                    let start = self.pos;
+                    let (start, mark) = (self.pos, self.mark());
                     let value = self.expr(0);
                     if self.token() == ";"
                         && matches!(&value,Ok(e) if !matches!(e,Expr::Predicate(_)))
@@ -927,6 +1114,7 @@ impl<'a> Parser<'a> {
                         Stmt::Return(value?)
                     } else {
                         self.pos = start;
+                        self.pending.truncate(mark.0);
                         let test = self.guard(0, 0)?;
                         let answer =
                             |v| vec![Line(line, Stmt::Return(Expr::Variant(Width::Bool, v)))];
@@ -934,43 +1122,76 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if let Some((name, args)) = self.call()? {
-                Stmt::BindCall(format!("#{}", self.pos), name, args, false)
+                self.called(line, name, args, &mut out)?;
+                self.expect(";")?;
+                continue;
             } else {
+                let start = self.pos;
                 let n = self.ident()?;
-                if self.eat("=") {
-                    if let Some((name, args)) = self.call()? {
-                        let hidden = format!("#{}", self.pos);
-                        let call = Stmt::BindCall(hidden.clone(), name, args, false);
-                        out.push(Line(line, call));
-                        Stmt::Set(n, Expr::Name(hidden))
-                    } else {
-                        Stmt::Set(n, self.expr(0)?)
+                let tail = self.tokens.get(self.pos + 1).map(|t| t.1);
+                if self.token() == "." && tail == Some("write") && self.variable(&n).is_none() {
+                    self.pos += 2;
+                    self.expect("(")?;
+                    let at = self.expr(0)?;
+                    self.expect(",")?;
+                    if !self.token().starts_with("b\"") {
+                        return Err("expected a byte string".into());
                     }
-                } else if self.eat(".") {
-                    let size = match self.token() {
-                        "write_u16_le" => Size::Half,
-                        "write_u32_le" => Size::Word,
-                        "write_u64_le" => Size::Double,
-                        method => return Err(format!("unknown slice write '{method}'")),
-                    };
+                    let bytes = literal::decode(self.token())?;
                     self.pos += 1;
+                    self.expect(")")?;
+                    self.expect(";")?;
+                    self.flush(&mut out);
+                    for (offset, word, size) in literal::words(&bytes) {
+                        let at = match (&at, offset) {
+                            (Expr::Num(n), _) => Expr::Num(n.saturating_add(offset)),
+                            (_, 0) => at.clone(),
+                            _ => Expr::Plus(Box::new(at.clone()), Box::new(Expr::Num(offset))),
+                        };
+                        let write = Stmt::Write(n.clone(), at, Expr::Num(word), Part::Wide(size));
+                        search::expand(line, write, &mut out)?;
+                    }
+                    continue;
+                }
+                let method = match (self.token(), self.tokens.get(self.pos + 1)) {
+                    (".", Some(&(_, "write_u16_le"))) => Some(Size::Half),
+                    (".", Some(&(_, "write_u32_le"))) => Some(Size::Word),
+                    (".", Some(&(_, "write_u64_le"))) => Some(Size::Double),
+                    _ => None,
+                };
+                if let Some(size) = method {
+                    self.pos += 2;
                     self.expect("(")?;
                     let i = self.expr(0)?;
                     self.expect(",")?;
+                    let mark = self.mark();
                     let value = self.expr(0)?;
+                    let i = self.held(mark, i)?;
                     self.expect(")")?;
-                    Stmt::Write(n, i, value, size)
+                    Stmt::Write(n, i, value, Part::Wide(size))
                 } else {
-                    self.expect("[")?;
-                    let i = self.expr(0)?;
-                    self.expect("]")?;
+                    let plain = self.token() == "=" && self.variable(&n).is_none();
+                    let place = if plain {
+                        Expr::Name(n)
+                    } else {
+                        self.pos = start;
+                        self.plain(0)?
+                    };
                     self.expect("=")?;
-                    Stmt::Write(n, i, self.expr(0)?, Size::Byte)
+                    let mark = self.mark();
+                    let value = self.expr(0)?;
+                    let place = self.rooted(mark, place)?;
+                    self.flush(&mut out);
+                    self.assign(line, place, value, &mut out)?;
+                    self.expect(";")?;
+                    continue;
                 }
             };
             self.expect(";")?;
+            self.flush(&mut out);
             search::expand(line, stmt, &mut out)?;
         }
+        self.types.truncate(scope);
         Ok(out)
     }
     fn enumeration(&self, name: &str) -> Result<usize, String> {
@@ -979,8 +1200,18 @@ impl<'a> Parser<'a> {
             .position(|e| e.name == name)
             .ok_or_else(|| format!("unknown type '{name}'"))
     }
-    fn element(&mut self) -> Result<Size, String> {
+    fn element(&mut self) -> Result<Unit, String> {
         self.expect("[")?;
+        let unit = self.unit()?;
+        self.expect("]")?;
+        Ok(unit)
+    }
+    fn unit(&mut self) -> Result<Unit, String> {
+        if let Some(record) = self.record(self.token()) {
+            let unit = self.stored(record)?;
+            self.pos += 1;
+            return Ok(unit);
+        }
         let unit = match self.token() {
             "u8" => Size::Byte,
             "u16" => Size::Half,
@@ -989,18 +1220,20 @@ impl<'a> Parser<'a> {
             other => return Err(format!("unsupported slice element '{other}'")),
         };
         self.pos += 1;
-        self.expect("]")?;
-        Ok(unit)
+        Ok(Unit::of(unit))
     }
     fn scalar(&mut self) -> Result<Width, String> {
-        if self.eat("usize") {
-            return Ok(Width::Word);
-        }
-        if self.eat("u8") {
-            return Ok(Width::Byte);
-        }
-        if self.eat("bool") {
-            return Ok(Width::Bool);
+        let known = match self.token() {
+            "usize" | "u64" => Some(Width::Word),
+            "u32" => Some(Width::Long),
+            "u16" => Some(Width::Half),
+            "u8" => Some(Width::Byte),
+            "bool" => Some(Width::Bool),
+            _ => None,
+        };
+        if let Some(width) = known {
+            self.pos += 1;
+            return Ok(width);
         }
         let name = self.ident()?;
         self.enumeration(&name).map(Width::Enum)
@@ -1114,7 +1347,12 @@ impl<'a> Parser<'a> {
             if helpers.iter().any(|h| h.name == found.name) {
                 return Err(format!("duplicate function '{}'", found.name));
             }
-            if self.token().is_empty() {
+            let last = self.token().is_empty();
+            found.furnish(&self.tables, &self.functions, last);
+            if let Some(form) = self.functions.last_mut() {
+                form.tables = found.tables.iter().map(|t| t.name.clone()).collect();
+            }
+            if last {
                 found.helpers = helpers;
                 return Ok(found);
             }
@@ -1127,20 +1365,38 @@ impl<'a> Parser<'a> {
     }
 
     fn items(&mut self, skipped: &mut Vec<std::ops::Range<usize>>) -> Result<(), String> {
-        while matches!(self.token(), "spec" | "lemma" | "const") {
+        while matches!(self.token(), "spec" | "lemma" | "const" | "struct") {
             if self.eat("const") {
                 let name = self.ident()?;
-                for token in [":", "usize", "="] {
+                self.expect(":")?;
+                if self.token() == "[" {
+                    self.constant_table(name)?;
+                    continue;
+                }
+                for token in ["usize", "="] {
                     self.expect(token)?;
                 }
-                let Expr::Num(n) = self.atom(0)? else {
+                let n = if self.token().starts_with("b\"") {
+                    let bytes = literal::decode(self.token())?;
+                    if bytes.len() > 8 {
+                        return Err("a constant holds at most eight bytes".into());
+                    }
+                    self.pos += 1;
+                    literal::word(&bytes)
+                } else if let Expr::Num(n) = self.atom(0)? {
+                    n
+                } else {
                     return Err("a constant needs a number".into());
                 };
                 self.expect(";")?;
-                if self.constants.iter().any(|(c, _)| *c == name) {
+                if self.constants.iter().any(|(c, _)| *c == name)
+                    || self.known_table(&name).is_some()
+                {
                     return Err(format!("duplicate constant '{name}'"));
                 }
                 self.constants.push((name, n));
+            } else if self.token() == "struct" {
+                self.structure()?;
             } else if self.token() == "spec" {
                 let spec = self.spec()?;
                 self.specs.push(spec);
@@ -1164,6 +1420,9 @@ impl<'a> Parser<'a> {
         let name = self.ident()?;
         self.expect("(")?;
         let mut signature = Signature::default();
+        let mut params = Vec::new();
+        self.types.clear();
+        self.answers.clear();
         let mut first = true;
         while self.token() != ")" {
             if !first {
@@ -1178,30 +1437,62 @@ impl<'a> Parser<'a> {
                     Access::Read
                 };
                 let unit = self.element()?;
+                params.push(Shape::Slice(unit));
+                self.declare(&n, Shape::Slice(unit))?;
                 signature.add_buffer(n, access, unit);
             } else {
-                let ty = self.scalar()?;
-                signature.add_scalar(n, ty);
+                let shape = self.shape()?;
+                params.push(shape);
+                for (part, width) in self.parts(&n, shape) {
+                    signature.add_scalar(part, width);
+                }
+                self.declare(&n, shape)?;
             }
             first = false;
         }
         self.expect(")")?;
         self.expect("->")?;
-        let mut others = Vec::new();
-        let result = if self.eat("(") {
-            let first = self.scalar()?;
+        let mut results = Vec::new();
+        if self.eat("(") {
+            results.push(self.shape()?);
             while self.eat(",") {
-                others.push(self.scalar()?);
+                results.push(self.shape()?);
             }
             self.expect(")")?;
-            if others.is_empty() || others.len() > 7 {
+            if results.len() < 2 {
                 return Err("a function returns one to eight values".into());
             }
-            first
         } else {
-            self.scalar()?
+            results.push(self.shape()?);
+        }
+        let mut others = results.iter().flat_map(|&s| self.parts("", s));
+        let result = others.next().ok_or("missing result")?.1;
+        let others = others.map(|p| p.1).collect::<Vec<_>>();
+        if others.len() > 7 {
+            return Err("a function returns one to eight values".into());
+        }
+        self.answers.clone_from(&results);
+        self.functions.push(Form {
+            name: name.clone(),
+            params,
+            results,
+            tables: Vec::new(),
+            writes: signature.has_writes(),
+        });
+        if self.eat("stack") {
+            let Expr::Num(n) = self.atom(0)? else {
+                return Err("a stack bound needs a number of bytes".into());
+            };
+            signature.stack = Some(n);
+        }
+        let decreases = match self.token() {
+            "decreases" => {
+                let line = self.line();
+                self.pos += 1;
+                Some((line, self.expr(0)?))
+            }
+            _ => None,
         };
-        self.results = 1 + others.len();
         let requires = self.claims("requires")?;
         let (ensures, reduction) = self.post()?;
         let used = reduction
@@ -1221,14 +1512,20 @@ impl<'a> Parser<'a> {
             .collect::<Vec<_>>()
             .join(" ")
             + ";";
+        let mut locals = Vec::new();
         let body = if declaration {
             self.expect(";")?;
             Vec::new()
         } else {
-            self.block(0)?
+            self.expect("{")?;
+            while let Some(local) = self.local()? {
+                locals.push(local);
+            }
+            self.rest(0)?
         };
         Ok(Function {
             helpers: Vec::new(),
+            tables: Vec::new(),
             interface,
             reduction,
             enums: self.enums.clone(),
@@ -1238,6 +1535,8 @@ impl<'a> Parser<'a> {
             others,
             name,
             signature,
+            decreases,
+            locals,
             requires,
             ensures,
             body,

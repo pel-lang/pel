@@ -43,6 +43,20 @@ struct Sample<'a> {
     deep: Cell<bool>,
 }
 
+pub(super) fn constant(flow: &Flow, spec: usize, at: u64) -> Option<u64> {
+    let mut flow = flow.clone();
+    let at = flow.constant(at);
+    let list = flow.list(vec![Actual::Scalar(at)]);
+    let x = flow.term(Node::Spec(spec, list));
+    let sample = Sample {
+        flow: &flow,
+        look: &|_| None,
+        fuel: Cell::new(1 << 16),
+        deep: Cell::new(false),
+    };
+    sample.value(x, &Frame::default()).ok()
+}
+
 impl Demand {
     pub fn new(flow: Flow, claims: Vec<Claim>) -> Self {
         Self { flow, claims }
@@ -168,7 +182,7 @@ impl Sample<'_> {
             Node::Load(_, region, index, size) => {
                 let (region, at) = self.slice(region, self.value(index, frame)?, frame)?;
                 let count = self.get(Gap::Argument(region.length()))?;
-                let unit = self.flow.unit(region).bytes();
+                let unit = self.flow.unit(region).stride;
                 let limit = count.checked_mul(unit).ok_or(Gap::Invalid)?;
                 if at > limit || size.bytes() > limit - at {
                     return Err(Gap::Invalid);

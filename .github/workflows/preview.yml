@@ -74,12 +74,10 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Verify reference programs and receiver-selected policies
+      - name: Verify reference programs, receiver-selected policies and submissions
         run: |
           sh core/build.sh
-          python3 -IB core/tests/verification.py
-      - name: Verify independent submissions and proof reuse
-        run: python3 -IB core/tests/submission.py
+          python3 -IB core/tests/parallel.py --jobs 3
   preview:
     needs: tree
     if: needs.tree.outputs.verified != 'true'

@@ -1,0 +1,2229 @@
+use terms;
+use trace;
+
+const NODES: usize = 0;
+const AGE: usize = 1;
+const SP: usize = 2;
+const NTYPES: usize = 3;
+const NTERMS: usize = 4;
+const NTHMS: usize = 5;
+const FILE: usize = 6;
+const LOOSE: usize = 7;
+const REPORTED: usize = 8;
+const EPOCH: usize = 9;
+const READY: usize = 10;
+const DIGITS: usize = 11;
+const ANY: usize = 12;
+const TRUTH: usize = 13;
+const DETACH: usize = 14;
+const MARK: usize = 15;
+const LASTN: usize = 16;
+const LEAF: usize = 32;
+const FORMS: usize = 64;
+const LAWS: usize = 96;
+const XS: usize = 128;
+const BINDS: usize = 256;
+const LASTS: usize = 512;
+const SCRATCH: usize = 1024;
+const DEPTH: usize = 4195328;
+const TYPES: usize = 8389632;
+const TERMS: usize = 12583936;
+const THMS: usize = 16778240;
+const CONSTS: usize = 20972544;
+const SORTS: usize = 23069696;
+const NAMED: usize = 25166848;
+const REPORT: usize = 25691136;
+const SEALS: usize = 27788288;
+const CASTS: usize = 61342720;
+const COVERS: usize = 128451584;
+const RESULTS: usize = 195560448;
+const PARTS: usize = 262669312;
+const CODES: usize = 329778176;
+const WORDS: usize = 396887040;
+const TABLE: usize = 405275648;
+const ROOM: usize = 4194304;
+const NAMED_ROOM: usize = 524288;
+const EMPTY: usize = 1;
+const BOOL: usize = 2;
+const IND: usize = 3;
+const ALWAYS: usize = 4294967295;
+
+fn fld(a: &[u32], n: usize, i: usize, f: usize) -> usize
+    requires n * 8 <= a.len(), f < 8
+    ensures result <= NONE
+{
+    if i >= n { return NONE; }
+    return a[i * 8 + f];
+}
+
+fn mk(h: &mut [u32], a: &mut [u32], s: &mut [u32], k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> usize
+{
+    let n = s[NODES];
+    if x > NONE || u > NONE || v > NONE || k >= 32 { return NONE; }
+    let (i, r) = admit(a, n, k, x, y, z, u, v, w, d, e, f);
+    if i == NONE { return NONE; }
+    let (j, c) = add(h, a, n, k, x, y, z, i, r, w);
+    s[NODES] = c;
+    return j;
+}
+
+fn node_of(h: &mut [u32], a: &mut [u32], s: &mut [u32], k: usize, x: usize, y: usize, z: usize) -> usize
+{
+    let r = mk(h, a, s, k, x, y, z, 0, 0, 0, 0, 0, 0);
+    return r;
+}
+
+fn proof(h: &mut [u32], a: &mut [u32], s: &mut [u32], l: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> usize
+{
+    let r = mk(h, a, s, THM, l, c, 0, u, v, w, d, e, f);
+    return r;
+}
+
+fn derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, p: usize, t: usize) -> usize
+{
+    let n = s[NODES];
+    let g = s[AGE] + 1;
+    if m > 3 || p >= n || t >= n || g >= NONE { return NONE; }
+    let f = fits(a, n, m, p);
+    if f == false { return NONE; }
+    let (r, e) = rebuild(h, a, n, q, s[SCRATCH..DEPTH], g, m, p, t);
+    s[AGE] = g;
+    s[NODES] = e;
+    if r == NONE { return NONE; }
+    let (i, c) = add(h, a, e, DONE + m, p, t, r, 0, 0, 0);
+    s[NODES] = c;
+    return i;
+}
+
+fn maps_from(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, y: usize) -> usize
+{
+    let r = mk(h, a, s, FUN, x, y, 0, 0, 0, 0, 0, 0, 0);
+    return r;
+}
+
+fn apply(h: &mut [u32], a: &mut [u32], s: &mut [u32], f: usize, x: usize) -> usize
+{
+    let n = s[NODES];
+    let t = fld(a, n, f, 3);
+    let k = fld(a, n, t, 0);
+    if k != FUN { return NONE; }
+    let z = fld(a, n, t, 2);
+    let r = mk(h, a, s, APP, f, x, z, 0, 0, 0, 0, 0, 0);
+    return r;
+}
+
+fn abstraction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, b: usize) -> usize
+{
+    let x = fld(a, s[NODES], t, 1);
+    let d = derive(h, a, q, s, 2, x, b);
+    let r = mk(h, a, s, LAM, x, b, t, 0, 0, 0, d, 0, 0);
+    return r;
+}
+
+fn equate(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, y: usize) -> usize
+{
+    let t = fld(a, s[NODES], x, 3);
+    let i = maps_from(h, a, s, t, BOOL);
+    let j = maps_from(h, a, s, t, i);
+    let c = node_of(h, a, s, CONST, 0, 0, j);
+    let l = apply(h, a, s, c, x);
+    let r = apply(h, a, s, l, y);
+    return r;
+}
+
+fn halves(a: &[u32], n: usize, c: usize) -> (usize, usize)
+{
+    if c >= n { return (NONE, NONE); }
+    if a[c * 8] != APP { return (NONE, NONE); }
+    let f = a[c * 8 + 1];
+    if f >= n { return (NONE, NONE); }
+    if a[f * 8] != APP { return (NONE, NONE); }
+    return (a[f * 8 + 2], a[c * 8 + 2]);
+}
+
+fn parts_of(a: &[u32], n: usize, t: usize) -> (usize, usize)
+{
+    if t >= n { return (NONE, NONE); }
+    if a[t * 8] != THM { return (NONE, NONE); }
+    return (a[t * 8 + 1], a[t * 8 + 2]);
+}
+
+fn head(a: &[u32], n: usize, l: usize) -> (usize, usize)
+{
+    if l >= n { return (NONE, NONE); }
+    if a[l * 8] != LIST { return (NONE, NONE); }
+    return (a[l * 8 + 1], a[l * 8 + 2]);
+}
+
+fn unwind(h: &mut [u32], a: &mut [u32], s: &mut [u32], b: usize, n: usize, l: usize) -> usize
+{
+    let mut i = n;
+    let mut r = l;
+    while i > 0 {
+        i = i - 1;
+        r = node_of(h, a, s, LIST, s[b + i], r, 0);
+    }
+    return r;
+}
+
+fn insert(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, l: usize) -> usize
+{
+    let n = s[NODES];
+    let b = s[SP];
+    let mut i = 0;
+    let mut r = l;
+    let mut fuel = n;
+    while fuel > 0 {
+        let (y, t) = head(a, n, r);
+        if y == x { return l; }
+        if y > x { break; }
+        if b + i >= TYPES { return NONE; }
+        s[b + i] = y;
+        i = i + 1;
+        r = t;
+        fuel = fuel - 1;
+    }
+    r = node_of(h, a, s, LIST, x, r, 0);
+    r = unwind(h, a, s, b, i, r);
+    return r;
+}
+
+fn merge(h: &mut [u32], a: &mut [u32], s: &mut [u32], left: usize, right: usize, no: usize, not: usize) -> usize
+{
+    if left == right && no == NONE && not == NONE { return left; }
+    let n = s[NODES];
+    let b = s[SP];
+    let mut i = 0;
+    let mut x = left;
+    let mut y = right;
+    let mut r = EMPTY;
+    let mut fuel = n + n + 3;
+    while fuel > 0 {
+        let (u, v) = head(a, n, x);
+        let (t, w) = head(a, n, y);
+        fuel = fuel - 1;
+        if u == NONE && not == NONE { r = y; break; }
+        if t == NONE && no == NONE { r = x; break; }
+        if u == NONE && t == NONE { break; }
+        if b + i >= TYPES { return NONE; }
+        if u != NONE && u == no { x = v; continue; }
+        if t != NONE && t == not { y = w; continue; }
+        if u < t {
+            s[b + i] = u;
+            x = v;
+        } else if t < u {
+            s[b + i] = t;
+            y = w;
+        } else {
+            s[b + i] = u;
+            x = v;
+            y = w;
+        }
+        i = i + 1;
+    }
+    if fuel == 0 { return NONE; }
+    r = unwind(h, a, s, b, i, r);
+    return r;
+}
+
+fn cells(a: &[u32], s: &mut [u32], l: usize) -> usize
+{
+    let n = s[NODES];
+    let b = s[SP];
+    let mut i = 0;
+    let mut r = l;
+    while b + i < TYPES {
+        let (x, t) = head(a, n, r);
+        if x == NONE { return i; }
+        s[b + i] = r;
+        i = i + 1;
+        r = t;
+    }
+    return NONE;
+}
+
+fn absent_from(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, l: usize) -> usize
+{
+    let b = s[SP];
+    let m = cells(a, s, l);
+    if m == NONE { return NONE; }
+    let mut i = m;
+    let mut r = node_of(h, a, s, CLEAR, x, EMPTY, 0);
+    while i > 0 {
+        i = i - 1;
+        let c = s[b + i];
+        let y = fld(a, s[NODES], c, 1);
+        let d = derive(h, a, q, s, 0, x, y);
+        r = mk(h, a, s, CLEAR, x, c, 0, 0, 0, 0, d, r, 0);
+    }
+    return r;
+}
+
+fn sons(a: &[u32], n: usize, t: usize) -> (usize, usize)
+{
+    if t >= n { return (0, 0); }
+    let k = a[t * 8];
+    if k == APP || k == FUN || k == TARG { return (a[t * 8 + 1], a[t * 8 + 2]); }
+    if k == TVAR || k == NIL { return (0, 0); }
+    if k == TAPP { return (a[t * 8 + 2], 0); }
+    if k == LAM { return (a[t * 8 + 3], a[t * 8 + 2]); }
+    return (a[t * 8 + 3], 0);
+}
+
+fn chosen_for(a: &[u32], n: usize, e: usize, t: usize) -> usize
+{
+    let mut l = e;
+    let mut fuel = n;
+    while fuel > 0 {
+        if l >= n { return t; }
+        if a[l * 8] != ENV { return t; }
+        if a[l * 8 + 1] == t { return a[l * 8 + 2]; }
+        l = a[l * 8 + 3];
+        fuel = fuel - 1;
+    }
+    return t;
+}
+
+fn remake(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, t: usize, x: usize, y: usize) -> usize
+{
+    let n = s[NODES];
+    let k = fld(a, n, t, 0);
+    if k == NIL { return t; }
+    if k == TVAR {
+        let r = chosen_for(a, n, e, t);
+        return r;
+    }
+    if k == APP {
+        let r = apply(h, a, s, x, y);
+        return r;
+    }
+    if k == LAM {
+        let r = abstraction(h, a, q, s, x, y);
+        return r;
+    }
+    if k == TARG || k == FUN {
+        let r = node_of(h, a, s, k, x, y, 0);
+        return r;
+    }
+    if k == TAPP {
+        let r = node_of(h, a, s, k, a[t * 8 + 1], x, a[t * 8 + 3]);
+        return r;
+    }
+    let r = node_of(h, a, s, k, a[t * 8 + 1], a[t * 8 + 2], x);
+    return r;
+}
+
+fn noted(s: &[u32], base: usize, key: usize, t: usize) -> usize
+{
+    if t == 0 { return 0; }
+    if t >= 33554432 { return NONE; }
+    if s[base + t * 2] == key { return s[base + t * 2 + 1]; }
+    return NONE;
+}
+
+fn retype(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, t: usize) -> usize
+{
+    let b = s[SP];
+    let mut i = 1;
+    if b >= TYPES || t >= s[NODES] { return NONE; }
+    s[b] = t;
+    while i > 0 {
+        let u = s[b + i - 1];
+        let r = noted(s, CASTS, e, u);
+        if r != NONE { i = i - 1; continue; }
+        let (x, y) = sons(a, s[NODES], u);
+        if b + i >= TYPES { return NONE; }
+        let v = noted(s, CASTS, e, x);
+        if v == NONE { s[b + i] = x; i = i + 1; continue; }
+        let w = noted(s, CASTS, e, y);
+        if w == NONE { s[b + i] = y; i = i + 1; continue; }
+        let g = fld(a, s[NODES], v, 3);
+        let f = fld(a, s[NODES], w, 3);
+        let z = remake(h, a, q, s, e, u, g, f);
+        let d = mk(h, a, s, RECAST, e, u, z, 0, 0, 0, v, w, 0);
+        if d == NONE { return NONE; }
+        s[CASTS + u * 2] = e;
+        s[CASTS + u * 2 + 1] = d;
+        i = i - 1;
+    }
+    let r = noted(s, CASTS, e, t);
+    return r;
+}
+
+fn shift(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, t: usize) -> usize
+{
+    if m == 4 {
+        let r = retype(h, a, q, s, e, t);
+        return r;
+    }
+    let r = derive(h, a, q, s, 3, e, t);
+    return r;
+}
+
+fn move_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, l: usize) -> usize
+{
+    let mut r = EMPTY;
+    let mut t = l;
+    let mut fuel = s[NODES];
+    while fuel > 0 {
+        let (x, y) = head(a, s[NODES], t);
+        if x == NONE { return r; }
+        let d = shift(h, a, q, s, m, e, x);
+        let v = fld(a, s[NODES], d, 3);
+        if v == NONE { return NONE; }
+        r = insert(h, a, s, v, r);
+        t = y;
+        fuel = fuel - 1;
+    }
+    return NONE;
+}
+
+fn map_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, l: usize, to: usize) -> usize
+{
+    let b = s[SP];
+    let mut i = cells(a, s, l);
+    if i == NONE { return NONE; }
+    let mut f = 0;
+    s[SP] = b + i;
+    while i > 0 {
+        i = i - 1;
+        let c = s[b + i];
+        let x = fld(a, s[NODES], c, 1);
+        let d = shift(h, a, q, s, m, e, x);
+        f = mk(h, a, s, MAPPED + m - 3, e, c, to, 0, 0, 0, d, f, 0);
+    }
+    s[SP] = b;
+    return f;
+}
+
+fn moving(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, t: usize) -> usize
+{
+    let (l, c) = parts_of(a, s[NODES], t);
+    let d = shift(h, a, q, s, m, e, c);
+    let v = fld(a, s[NODES], d, 3);
+    let mut to = EMPTY;
+    let mut f = 0;
+    if l != EMPTY {
+        to = move_all(h, a, q, s, m, e, l);
+        f = map_all(h, a, q, s, m, e, l, to);
+    }
+    let mut rule = INST;
+    if m == 4 { rule = CAST; }
+    let r = proof(h, a, s, to, v, rule, t, e, d, f, 0);
+    return r;
+}
+
+fn within_type(h: &mut [u32], a: &mut [u32], s: &mut [u32], t: usize, g: usize) -> usize
+{
+    let n = s[NODES];
+    let b = s[SP];
+    let mut i = 1;
+    if b + 1 >= TYPES { return NONE; }
+    s[b] = g;
+    s[b + 1] = 0;
+    while i > 0 {
+        let u = s[b + i * 2 - 2];
+        let j = s[b + i * 2 - 1];
+        if u == t { break; }
+        let k = fld(a, n, u, 0);
+        let mut c = 0;
+        if k == TAPP {
+            if j == 0 { c = a[u * 8 + 2]; }
+        } else if k == TARG || k == FUN {
+            if j == 0 { c = a[u * 8 + 1]; }
+            if j == 1 { c = a[u * 8 + 2]; }
+        }
+        if c == 0 { i = i - 1; continue; }
+        s[b + i * 2 - 1] = j + 1;
+        if b + i * 2 + 1 >= TYPES { return NONE; }
+        s[b + i * 2] = c;
+        s[b + i * 2 + 1] = 0;
+        i = i + 1;
+    }
+    if i == 0 { return NONE; }
+    let mut d = 0;
+    while i > 0 {
+        i = i - 1;
+        d = mk(h, a, s, OCCURS, t, s[b + i * 2], 0, 0, 0, 0, d, 0, 0);
+    }
+    return d;
+}
+
+fn cover_all(h: &mut [u32], a: &mut [u32], s: &mut [u32], t: usize, g: usize) -> usize
+{
+    let b = s[SP];
+    let mut i = 1;
+    if b >= TYPES || t >= s[NODES] { return NONE; }
+    s[b] = t;
+    while i > 0 {
+        let u = s[b + i - 1];
+        let r = noted(s, COVERS, g, u);
+        if r != NONE { i = i - 1; continue; }
+        let (x, y) = sons(a, s[NODES], u);
+        if b + i >= TYPES { return NONE; }
+        let mut v = noted(s, COVERS, g, x);
+        if v == NONE { s[b + i] = x; i = i + 1; continue; }
+        let w = noted(s, COVERS, g, y);
+        if w == NONE { s[b + i] = y; i = i + 1; continue; }
+        let k = fld(a, s[NODES], u, 0);
+        if k == TVAR {
+            s[SP] = b + i;
+            v = within_type(h, a, s, u, g);
+            s[SP] = b;
+        }
+        let d = mk(h, a, s, COVER, u, g, 0, 0, 0, 0, v, w, 0);
+        if d == NONE { return NONE; }
+        s[COVERS + u * 2] = g;
+        s[COVERS + u * 2 + 1] = d;
+        i = i - 1;
+    }
+    let r = noted(s, COVERS, g, t);
+    return r;
+}
+
+fn before(s: &[u32], x: usize, y: usize) -> bool
+{
+    if x >= NAMED_ROOM || y >= NAMED_ROOM { return false; }
+    let b = s[WORDS + PLACES + x * 2];
+    let m = s[WORDS + PLACES + x * 2 + 1];
+    let c = s[WORDS + PLACES + y * 2];
+    let n = s[WORDS + PLACES + y * 2 + 1];
+    if WORDS + b + m > TABLE || WORDS + c + n > TABLE { return false; }
+    let mut i = 0;
+    while i < m {
+        if i >= n { return false; }
+        if s[WORDS + b + i] < s[WORDS + c + i] { return true; }
+        if s[WORDS + b + i] > s[WORDS + c + i] { return false; }
+        i = i + 1;
+    }
+    return m < n;
+}
+
+fn place_var(a: &[u32], s: &mut [u32], b: usize, n: usize, t: usize) -> usize
+{
+    if b + n >= TYPES { return NONE; }
+    let x = fld(a, s[NODES], t, 1);
+    let mut i = n;
+    while i > 0 {
+        let y = fld(a, s[NODES], s[b + i - 1], 1);
+        let g = before(s, x, y);
+        if g == false { break; }
+        s[b + i] = s[b + i - 1];
+        i = i - 1;
+    }
+    s[b + i] = t;
+    return n + 1;
+}
+
+fn type_vars(a: &[u32], s: &mut [u32], t: usize) -> usize
+{
+    let m = s[MARK] + 1;
+    if m >= 2147483648 { return NONE; }
+    s[MARK] = m;
+    let key = NONE - m;
+    let b = s[SP];
+    let c = b + 1024;
+    let mut n = 0;
+    let mut i = 1;
+    if c >= TYPES { return NONE; }
+    s[c] = t;
+    while i > 0 {
+        i = i - 1;
+        let u = s[c + i];
+        if u == 0 { continue; }
+        if u >= s[NODES] || n >= 1000 { return NONE; }
+        if s[COVERS + u * 2] == key { continue; }
+        s[COVERS + u * 2] = key;
+        if a[u * 8] == TVAR {
+            n = place_var(a, s, b, n, u);
+            if n == NONE { return NONE; }
+        }
+        let (x, y) = sons(a, s[NODES], u);
+        if c + i + 1 >= TYPES { return NONE; }
+        s[c + i] = x;
+        s[c + i + 1] = y;
+        i = i + 2;
+    }
+    return n;
+}
+
+fn bind_type(s: &mut [u32], n: usize, p: usize, t: usize) -> usize
+{
+    let mut i = 0;
+    while i < n {
+        if s[BINDS + i * 2] == p {
+            if s[BINDS + i * 2 + 1] == t { return n; }
+            return NONE;
+        }
+        i = i + 1;
+    }
+    if n >= 64 { return NONE; }
+    s[BINDS + n * 2] = p;
+    s[BINDS + n * 2 + 1] = t;
+    return n + 1;
+}
+
+fn instance(a: &[u32], s: &mut [u32], p: usize, t: usize) -> bool
+{
+    let n = s[NODES];
+    let b = s[SP];
+    let mut m = 0;
+    let mut i = 1;
+    if b + 1 >= TYPES { return false; }
+    s[b] = p;
+    s[b + 1] = t;
+    while i > 0 {
+        i = i - 1;
+        let u = s[b + i * 2];
+        let v = s[b + i * 2 + 1];
+        if u >= n || v >= n { return false; }
+        if b + i * 2 + 3 >= TYPES { return false; }
+        let k = a[u * 8];
+        if k == TVAR {
+            m = bind_type(s, m, u, v);
+            if m == NONE { return false; }
+            continue;
+        }
+        if k == NIL {
+            if u != v { return false; }
+            continue;
+        }
+        if a[v * 8] != k { return false; }
+        if k == TAPP {
+            if a[u * 8 + 1] != a[v * 8 + 1] || a[u * 8 + 3] != a[v * 8 + 3] { return false; }
+        } else {
+            if k != TARG && k != FUN { return false; }
+            s[b + i * 2] = a[u * 8 + 1];
+            s[b + i * 2 + 1] = a[v * 8 + 1];
+            i = i + 1;
+        }
+        s[b + i * 2] = a[u * 8 + 2];
+        s[b + i * 2 + 1] = a[v * 8 + 2];
+        i = i + 1;
+    }
+    return true;
+}
+
+fn named_constant(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, t: usize) -> usize
+{
+    if x >= NAMED_ROOM { return NONE; }
+    if s[CONSTS + x * 4] == 0 { return NONE; }
+    let g = instance(a, s, s[CONSTS + x * 4 + 3], t);
+    if g == false { return NONE; }
+    let r = node_of(h, a, s, CONST, s[CONSTS + x * 4 + 1], s[CONSTS + x * 4 + 2], t);
+    return r;
+}
+
+fn record(s: &mut [u32], base: usize, x: usize, u: usize, v: usize, w: usize) -> usize
+{
+    if x >= NAMED_ROOM { return NONE; }
+    s[base + x * 4] = 1;
+    s[base + x * 4 + 1] = u;
+    s[base + x * 4 + 2] = v;
+    s[base + x * 4 + 3] = w;
+    return 0;
+}
+
+fn define(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, t: usize) -> usize
+{
+    let n = s[NODES];
+    if x >= NAMED_ROOM || t >= n { return NONE; }
+    if s[CONSTS + x * 4] != 0 {
+        if s[CONSTS + x * 4 + 1] == t && s[CONSTS + x * 4 + 2] == 1 { return 0; }
+        return NONE;
+    }
+    if a[t * 8 + 5] != 0 || a[t * 8 + 6] != 0 { return NONE; }
+    let y = a[t * 8 + 3];
+    let d = cover_all(h, a, s, t, y);
+    if d == NONE { return NONE; }
+    let r = record(s, CONSTS, x, t, 1, y);
+    return r;
+}
+
+fn definition(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize) -> usize
+{
+    if x >= NAMED_ROOM { return NONE; }
+    if s[CONSTS + x * 4] == 0 || s[CONSTS + x * 4 + 2] != 1 { return NONE; }
+    let t = s[CONSTS + x * 4 + 1];
+    let y = s[CONSTS + x * 4 + 3];
+    let c = node_of(h, a, s, CONST, t, 1, y);
+    let e = equate(h, a, s, c, t);
+    let d = cover_all(h, a, s, t, y);
+    let r = proof(h, a, s, EMPTY, e, DEFN, 0, 0, d, 0, 0);
+    return r;
+}
+
+fn new_type(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, ab: usize, rep: usize, t: usize) -> usize
+{
+    if x >= NAMED_ROOM || ab >= NAMED_ROOM || rep >= NAMED_ROOM || ab == rep { return NONE; }
+    if s[SORTS + x * 4] != 0 || s[CONSTS + ab * 4] != 0 || s[CONSTS + rep * 4] != 0 { return NONE; }
+    let (l, c) = parts_of(a, s[NODES], t);
+    if l != EMPTY { return NONE; }
+    let k = fld(a, s[NODES], c, 0);
+    if k != APP { return NONE; }
+    let p = a[c * 8 + 1];
+    let w = fld(a, s[NODES], a[c * 8 + 2], 3);
+    let m = type_vars(a, s, p);
+    if m == NONE { return NONE; }
+    let b = s[SP];
+    let mut g = EMPTY;
+    let mut i = m;
+    while i > 0 {
+        i = i - 1;
+        g = node_of(h, a, s, TARG, s[b + i], g, 0);
+    }
+    let d = cover_all(h, a, s, p, g);
+    let y = mk(h, a, s, TYDEF, t, g, 0, 0, 0, 0, d, 0, 0);
+    let z = node_of(h, a, s, TAPP, y, g, 1);
+    let to = maps_from(h, a, s, w, z);
+    let from = maps_from(h, a, s, z, w);
+    if y == NONE || to == NONE || from == NONE { return NONE; }
+    let i1 = record(s, SORTS, x, 1, y, m);
+    let i2 = record(s, CONSTS, ab, y, 2, to);
+    let i3 = record(s, CONSTS, rep, y, 3, from);
+    return 0;
+}
+
+fn variable(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, t: usize) -> usize
+{
+    let r = mk(h, a, s, VAR, x, 0, t, 0, 0, 0, 0, 0, 0);
+    return r;
+}
+
+fn bijection(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, second: usize) -> usize
+{
+    if x >= NAMED_ROOM { return NONE; }
+    if s[SORTS + x * 4] == 0 || s[SORTS + x * 4 + 1] != 1 { return NONE; }
+    let y = s[SORTS + x * 4 + 2];
+    let t = fld(a, s[NODES], y, 1);
+    let g = fld(a, s[NODES], y, 2);
+    let c = fld(a, s[NODES], t, 2);
+    let p = fld(a, s[NODES], c, 1);
+    let i = fld(a, s[NODES], c, 2);
+    let w = fld(a, s[NODES], i, 3);
+    let z = node_of(h, a, s, TAPP, y, g, 1);
+    let to = maps_from(h, a, s, w, z);
+    let ab = node_of(h, a, s, CONST, y, 2, to);
+    let from = maps_from(h, a, s, z, w);
+    let rep = node_of(h, a, s, CONST, y, 3, from);
+    if second == 1 {
+        let r = variable(h, a, s, 10, w);
+        let u = apply(h, a, s, ab, r);
+        let v = apply(h, a, s, rep, u);
+        let e = equate(h, a, s, v, r);
+        let f = apply(h, a, s, p, r);
+        let o = equate(h, a, s, f, e);
+        let j = proof(h, a, s, EMPTY, o, REPABS, 0, 0, 0, 0, 0);
+        return j;
+    }
+    let v = variable(h, a, s, 4, z);
+    let u = apply(h, a, s, rep, v);
+    let f = apply(h, a, s, ab, u);
+    let o = equate(h, a, s, f, v);
+    let j = proof(h, a, s, EMPTY, o, ABSREP, 0, 0, 0, 0, 0);
+    return j;
+}
+
+fn law_text(i: usize) -> (usize, usize)
+{
+    if i == 0 { return (29885889, 0); }
+    if i == 1 { return (956578280, 0); }
+    if i == 2 { return (30583044616, 0); }
+    if i == 3 { return (919009, 0); }
+    if i == 4 { return (29640961, 0); }
+    if i == 5 { return (29640744, 0); }
+    if i == 6 { return (1002282412384743, 0); }
+    if i == 7 { return (1003381924045287, 0); }
+    if i == 8 { return (1003381924012551, 0); }
+    if i == 9 { return (32068983455228423, 0); }
+    if i == 10 { return (29412609, 0); }
+    if i == 11 { return (31322399154663, 0); }
+    if i == 12 { return (32175670432473607, 0); }
+    if i == 13 { return (1004395252919384260, 0); }
+    if i == 14 { return (31388451165325509, 0); }
+    if i == 15 { return (31387386013468868, 0); }
+    if i == 16 { return (1004431536802052293, 0); }
+    if i == 17 { return (1004439233384495300, 0); }
+    if i == 18 { return (1004439233383446725, 0); }
+    if i == 19 { return (29454600, 0); }
+    if i == 20 { return (31391818419685573, 0); }
+    if i == 21 { return (185357143537700009, 29225271); }
+    if i == 22 { return (185357143537700009, 29225304); }
+    if i == 23 { return (953070978, 0); }
+    if i == 24 { return (954119555, 0); }
+    if i == 25 { return (29746530, 0); }
+    if i == 26 { return (29484387, 0); }
+    if i == 27 { return (29452642, 0); }
+    if i == 28 { return (29747555, 0); }
+    if i == 29 { return (921122, 0); }
+    if i == 30 { return (920099, 0); }
+    return (0, 0);
+}
+
+fn law_form(h: &mut [u32], a: &mut [u32], s: &mut [u32], i: usize) -> usize
+{
+    let (u, v) = law_text(i);
+    let b = s[SP];
+    let mut w = u;
+    let mut rest = v;
+    let mut n = 0;
+    if b + 32 >= TYPES { return NONE; }
+    while w > 0 && n <= 24 {
+        let c = w % 32;
+        w = w / 32;
+        if w == 0 { w = rest; rest = 0; }
+        let f = s[LEAF + c];
+        if f == 0 { return 0; }
+        if c < 14 {
+            s[b + n] = f;
+            n = n + 1;
+            continue;
+        }
+        if n == 0 { return NONE; }
+        let last = s[b + n - 1];
+        if c < 18 {
+            let g = apply(h, a, s, f, last);
+            s[b + n - 1] = g;
+            continue;
+        }
+        if n == 1 { return NONE; }
+        let left = s[b + n - 2];
+        if c == 28 {
+            let g = equate(h, a, s, left, last);
+            s[b + n - 2] = g;
+            n = n - 1;
+            continue;
+        }
+        if c < 28 {
+            let g = apply(h, a, s, f, left);
+            let e = apply(h, a, s, g, last);
+            s[b + n - 2] = e;
+            n = n - 1;
+            continue;
+        }
+        if n == 2 { return NONE; }
+        let g = apply(h, a, s, f, s[b + n - 3]);
+        let e = apply(h, a, s, g, left);
+        let d = apply(h, a, s, e, last);
+        s[b + n - 3] = d;
+        n = n - 2;
+    }
+    return s[b];
+}
+
+fn leaf_const(h: &mut [u32], a: &mut [u32], s: &mut [u32], c: usize, t: usize) -> usize
+{
+    if c >= 32 { return NONE; }
+    if s[CONSTS + c * 4] == 0 { s[LEAF + c] = 0; return 0; }
+    let r = named_constant(h, a, s, c, t);
+    s[LEAF + c] = r;
+    return r;
+}
+
+fn leaf_var(h: &mut [u32], a: &mut [u32], s: &mut [u32], c: usize, x: usize, t: usize) -> usize
+{
+    if c >= 32 { return NONE; }
+    let r = variable(h, a, s, x, t);
+    s[LEAF + c] = r;
+    return r;
+}
+
+fn leaf_type(s: &[u32], c: usize, one: usize, two: usize, test: usize, flip: usize, logic: usize) -> usize
+{
+    if c == 1 { return s[DIGITS]; }
+    if c < 4 { return BOOL; }
+    if c < 17 { return one; }
+    if c == 17 { return flip; }
+    if c == 20 || c == 21 { return test; }
+    if c < 25 { return two; }
+    return logic;
+}
+
+fn vocabulary(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
+{
+    if s[SORTS + 52] == 0 { return NONE; }
+    let t = node_of(h, a, s, TAPP, s[SORTS + 54], EMPTY, s[SORTS + 53]);
+    s[DIGITS] = t;
+    let v = node_of(h, a, s, TVAR, 34, 0, 0);
+    let one = maps_from(h, a, s, t, t);
+    let two = maps_from(h, a, s, t, one);
+    let half = maps_from(h, a, s, t, BOOL);
+    let test = maps_from(h, a, s, t, half);
+    let flip = maps_from(h, a, s, BOOL, BOOL);
+    let logic = maps_from(h, a, s, BOOL, flip);
+    let mut c = 1;
+    while c < 28 {
+        if c >= 4 && c < 11 {
+            let x = leaf_var(h, a, s, c, c, t);
+        } else if c == 11 {
+            let x = leaf_var(h, a, s, c, 11, BOOL);
+        } else if c == 12 || c == 13 {
+            let x = leaf_var(h, a, s, c, c - 8, v);
+        } else {
+            let y = leaf_type(s, c, one, two, test, flip, logic);
+            let x = leaf_const(h, a, s, c, y);
+            if x == NONE { return NONE; }
+        }
+        c = c + 1;
+    }
+    let e = node_of(h, a, s, CONST, 0, 0, test);
+    s[LEAF + 28] = e;
+    s[ANY] = v;
+    let i = maps_from(h, a, s, v, v);
+    let j = maps_from(h, a, s, v, i);
+    let k = maps_from(h, a, s, BOOL, j);
+    let x = leaf_const(h, a, s, 29, k);
+    return x;
+}
+
+fn prepared(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
+{
+    if s[READY] == 1 { return 1; }
+    let v = vocabulary(h, a, s);
+    if v == NONE { return NONE; }
+    let mut i = 0;
+    while i < 31 {
+        let x = law_form(h, a, s, i);
+        s[FORMS + i] = x;
+        i = i + 1;
+    }
+    if s[NAMED + 35] == 0 || s[NAMED + 36] == 0 { return NONE; }
+    s[TRUTH] = s[NAMED + 35] - 1;
+    s[DETACH] = s[NAMED + 36] - 1;
+    if s[LEAF + 24] != 0 && s[LEAF + 22] != 0 { s[READY] = 1; }
+    return 1;
+}
+
+fn grant(a: &[u32], s: &mut [u32], t: usize) -> usize
+{
+    let (l, c) = parts_of(a, s[NODES], t);
+    if l != EMPTY || c == 0 { return NONE; }
+    let mut i = 0;
+    while i < 31 {
+        if s[FORMS + i] == c {
+            s[LAWS + i] = t + 1;
+            return 1;
+        }
+        i = i + 1;
+    }
+    return NONE;
+}
+
+fn law(s: &[u32], i: usize) -> usize
+{
+    if i >= 32 { return NONE; }
+    if s[LAWS + i] == 0 { return NONE; }
+    return s[LAWS + i] - 1;
+}
+
+fn ends(a: &[u32], n: usize, t: usize) -> (usize, usize)
+{
+    if t >= n { return (NONE, NONE); }
+    let (l, r) = halves(a, n, a[t * 8 + 2]);
+    return (l, r);
+}
+
+fn result_of(a: &[u32], n: usize, t: usize) -> usize
+{
+    let (l, r) = ends(a, n, t);
+    return r;
+}
+
+fn reflexive(h: &mut [u32], a: &mut [u32], s: &mut [u32], t: usize) -> usize
+{
+    let e = equate(h, a, s, t, t);
+    let r = proof(h, a, s, EMPTY, e, REFL, 0, 0, 0, 0, 0);
+    return r;
+}
+
+fn chained_by(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, y: usize) -> usize
+{
+    if x == 0 { return y; }
+    if y == 0 { return x; }
+    let (l, m) = ends(a, s[NODES], x);
+    let (i, r) = ends(a, s[NODES], y);
+    let e = equate(h, a, s, l, r);
+    let t = proof(h, a, s, EMPTY, e, TRANS, x, y, 0, 0, 0);
+    return t;
+}
+
+fn congruent(h: &mut [u32], a: &mut [u32], s: &mut [u32], f: usize, u: usize, x: usize, v: usize) -> usize
+{
+    if u == 0 && v == 0 { return 0; }
+    let mut g = u;
+    let mut w = v;
+    if u == 0 { g = reflexive(h, a, s, f); }
+    if v == 0 { w = reflexive(h, a, s, x); }
+    let (i, j) = ends(a, s[NODES], g);
+    let (k, l) = ends(a, s[NODES], w);
+    let p = apply(h, a, s, i, k);
+    let q = apply(h, a, s, j, l);
+    let e = equate(h, a, s, p, q);
+    let r = proof(h, a, s, EMPTY, e, COMB, g, w, 0, 0, 0);
+    return r;
+}
+
+fn turned(h: &mut [u32], a: &mut [u32], s: &mut [u32], e: usize, t: usize) -> usize
+{
+    let c = result_of(a, s[NODES], e);
+    let r = proof(h, a, s, EMPTY, c, EQMP, e, t, 0, 0, 0);
+    return r;
+}
+
+fn put(h: &mut [u32], a: &mut [u32], s: &mut [u32], c: usize, v: usize, e: usize) -> usize
+{
+    if c >= 32 { return NONE; }
+    let r = node_of(h, a, s, ENV, s[LEAF + c], v, e);
+    return r;
+}
+
+fn law_at(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, e: usize) -> usize
+{
+    let t = law(s, i);
+    if t == NONE { return NONE; }
+    let r = moving(h, a, q, s, 3, e, t);
+    return r;
+}
+
+fn law_one(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, c: usize, v: usize) -> usize
+{
+    let e = put(h, a, s, c, v, EMPTY);
+    let r = law_at(h, a, q, s, i, e);
+    return r;
+}
+
+fn law_two(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, m: usize, n: usize) -> usize
+{
+    let d = put(h, a, s, 8, n, EMPTY);
+    let e = put(h, a, s, 7, m, d);
+    let r = law_at(h, a, q, s, i, e);
+    return r;
+}
+
+fn law_three(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, x: usize, y: usize, z: usize) -> usize
+{
+    let d = put(h, a, s, 6, z, EMPTY);
+    let e = put(h, a, s, 5, y, d);
+    let f = put(h, a, s, 4, x, e);
+    let r = law_at(h, a, q, s, i, f);
+    return r;
+}
+
+fn detached(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, e: usize) -> usize
+{
+    let n = s[NODES];
+    let i = fld(a, n, t, 2);
+    let c = fld(a, n, i, 2);
+    let j = fld(a, n, i, 1);
+    let p = fld(a, n, j, 1);
+    let o = fld(a, n, j, 2);
+    let l = congruent(h, a, s, p, 0, o, e);
+    let m = congruent(h, a, s, j, l, c, 0);
+    let u = turned(h, a, s, m, t);
+    let v = variable(h, a, s, 9, BOOL);
+    let g = node_of(h, a, s, ENV, v, c, EMPTY);
+    let d = moving(h, a, q, s, 3, g, s[DETACH]);
+    let r = turned(h, a, s, d, u);
+    return r;
+}
+
+fn as_true(h: &mut [u32], a: &mut [u32], s: &mut [u32], t: usize) -> usize
+{
+    let c = fld(a, s[NODES], t, 2);
+    let e = equate(h, a, s, c, s[LEAF + 2]);
+    let r = proof(h, a, s, EMPTY, e, DEDUCT, t, s[TRUTH], 0, 0, 0);
+    return r;
+}
+
+fn done_already(s: &[u32], t: usize) -> usize
+{
+    if t >= 33554432 { return NONE; }
+    let e = s[RESULTS + t * 2 + 1];
+    if e == ALWAYS || e == s[EPOCH] { return s[RESULTS + t * 2]; }
+    return NONE;
+}
+
+fn keep_result(s: &mut [u32], t: usize, r: usize, e: usize) -> usize
+{
+    if r == NONE || t >= 33554432 { return NONE; }
+    s[RESULTS + t * 2] = r;
+    s[RESULTS + t * 2 + 1] = e;
+    return r;
+}
+
+fn number_of(a: &[u32], s: &[u32], t: usize) -> (usize, usize, usize)
+{
+    let n = s[NODES];
+    let zero = s[LEAF + 1];
+    let one = s[LEAF + 16];
+    let two = s[LEAF + 15];
+    let mut u = t;
+    let mut i = 0;
+    let mut hi = 0;
+    let mut lo = 0;
+    let mut bit = 1;
+    while i <= 128 {
+        if u == zero { return (1, hi, lo); }
+        if u >= n || i == 128 { return (0, 0, 0); }
+        if a[u * 8] != APP { return (0, 0, 0); }
+        let f = a[u * 8 + 1];
+        if f != one && f != two { return (0, 0, 0); }
+        if i == 64 { bit = 1; }
+        if f == one {
+            if i < 64 { lo = lo | bit; } else { hi = hi | bit; }
+        }
+        bit = bit.wrapping_add(bit);
+        u = a[u * 8 + 2];
+        i = i + 1;
+    }
+    return (0, 0, 0);
+}
+
+fn bit_of(hi: usize, lo: usize, i: usize) -> usize
+    requires i < 128
+    ensures result <= 1
+{
+    if i < 64 { return lo >> i & 1; }
+    return hi >> (i - 64) & 1;
+}
+
+fn numeral_of(h: &mut [u32], a: &mut [u32], s: &mut [u32], hi: usize, lo: usize) -> usize
+{
+    let zero = s[LEAF + 1];
+    let mut i = 128;
+    let mut t = zero;
+    while i > 0 {
+        i = i - 1;
+        let b = bit_of(hi, lo, i);
+        if b == 0 && t == zero { continue; }
+        t = apply(h, a, s, s[LEAF + 15 + b], t);
+    }
+    return t;
+}
+
+fn smaller(ah: usize, al: usize, bh: usize, bl: usize) -> usize
+{
+    if ah < bh { return 1; }
+    if ah > bh { return 0; }
+    if al < bl { return 1; }
+    return 0;
+}
+
+fn minus(ah: usize, al: usize, bh: usize, bl: usize) -> (usize, usize)
+{
+    let l = (18446744073709551615 - bl).wrapping_add(al).wrapping_add(1);
+    let t = (18446744073709551615 - bh).wrapping_add(ah);
+    if al < bl { return (t, l); }
+    return (t.wrapping_add(1), l);
+}
+
+fn divide(ah: usize, al: usize, bh: usize, bl: usize) -> (usize, usize, usize, usize)
+{
+    if bh == 0 && bl == 0 { return (0, 0, 0, 0); }
+    if ah == 0 && bh == 0 { return (0, al / bl, 0, al % bl); }
+    let mut qh = 0;
+    let mut ql = 0;
+    let mut rh = 0;
+    let mut rl = 0;
+    let mut i = 128;
+    while i > 0 {
+        i = i - 1;
+        let b = bit_of(ah, al, i);
+        let top = rh >> 63;
+        rh = rh << 1 | rl >> 63;
+        rl = rl << 1 | b;
+        qh = qh << 1 | ql >> 63;
+        ql = ql << 1;
+        let g = smaller(rh, rl, bh, bl);
+        if top == 0 && g == 1 { continue; }
+        let (u, v) = minus(rh, rl, bh, bl);
+        rh = u;
+        rl = v;
+        ql = ql | 1;
+    }
+    return (qh, ql, rh, rl);
+}
+
+fn call_term(h: &mut [u32], a: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize) -> usize
+{
+    if c >= 32 { return NONE; }
+    let f = apply(h, a, s, s[LEAF + c], x);
+    let r = apply(h, a, s, f, y);
+    return r;
+}
+
+fn next_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, m: usize) -> usize
+{
+    let known = done_already(s, t);
+    if known != NONE { return known; }
+    if m == s[LEAF + 1] {
+        let u = law(s, 0);
+        let r = keep_result(s, t, u, ALWAYS);
+        return r;
+    }
+    let f = fld(a, s[NODES], m, 1);
+    if f != s[LEAF + 15] { return NONE; }
+    let k = fld(a, s[NODES], m, 2);
+    let u = law_one(h, a, q, s, 1, 8, k);
+    let r = keep_result(s, t, u, ALWAYS);
+    return r;
+}
+
+fn next_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, below: usize) -> usize
+{
+    let k = fld(a, s[NODES], m, 2);
+    let u = law_one(h, a, q, s, 2, 8, k);
+    let v = congruent(h, a, s, s[LEAF + 15], 0, 0, below);
+    let w = chained_by(h, a, s, u, v);
+    let t = apply(h, a, s, s[LEAF + 14], m);
+    let r = keep_result(s, t, w, ALWAYS);
+    return r;
+}
+
+fn successor(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) -> usize
+{
+    let b = s[SP];
+    let mut m = x;
+    let mut i = 0;
+    let mut r = NONE;
+    while i < 200 && b + i < TYPES {
+        let t = apply(h, a, s, s[LEAF + 14], m);
+        r = next_base(h, a, q, s, t, m);
+        if r != NONE { break; }
+        s[b + i] = m;
+        i = i + 1;
+        m = fld(a, s[NODES], m, 2);
+        if m == NONE { return NONE; }
+    }
+    while i > 0 && r != NONE {
+        i = i - 1;
+        r = next_step(h, a, q, s, s[b + i], r);
+    }
+    return r;
+}
+
+fn sum_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, x: usize, y: usize) -> usize
+{
+    let known = done_already(s, t);
+    if known != NONE { return known; }
+    if x == s[LEAF + 1] {
+        let u = law_one(h, a, q, s, 4, 8, y);
+        let r = keep_result(s, t, u, ALWAYS);
+        return r;
+    }
+    if y == s[LEAF + 1] {
+        let u = law_one(h, a, q, s, 5, 8, x);
+        let r = keep_result(s, t, u, ALWAYS);
+        return r;
+    }
+    return NONE;
+}
+
+fn carried(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], below: usize) -> usize
+{
+    let d = congruent(h, a, s, s[LEAF + 14], 0, 0, below);
+    let m = result_of(a, s[NODES], below);
+    let e = successor(h, a, q, s, m);
+    let r = chained_by(h, a, s, d, e);
+    return r;
+}
+
+fn sum_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, y: usize, below: usize) -> usize
+{
+    let i = fld(a, s[NODES], x, 1);
+    let j = fld(a, s[NODES], y, 1);
+    let mut k = 6;
+    if i == s[LEAF + 16] { k = k + 2; }
+    if j == s[LEAF + 16] { k = k + 1; }
+    let mut c = below;
+    if k == 9 { c = carried(h, a, q, s, below); }
+    let mut f = 15;
+    if k == 7 || k == 8 { f = 16; }
+    let o = congruent(h, a, s, s[LEAF + f], 0, 0, c);
+    let u = fld(a, s[NODES], x, 2);
+    let v = fld(a, s[NODES], y, 2);
+    let g = law_two(h, a, q, s, k, u, v);
+    let w = chained_by(h, a, s, g, o);
+    let t = call_term(h, a, s, 18, x, y);
+    let r = keep_result(s, t, w, ALWAYS);
+    return r;
+}
+
+fn addition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize, right: usize) -> usize
+{
+    let b = s[SP];
+    let mut x = left;
+    let mut y = right;
+    let mut i = 0;
+    let mut r = NONE;
+    while i < 200 && b + i * 2 + 1 < TYPES {
+        let t = call_term(h, a, s, 18, x, y);
+        r = sum_base(h, a, q, s, t, x, y);
+        if r != NONE || t == NONE { break; }
+        s[b + i * 2] = x;
+        s[b + i * 2 + 1] = y;
+        i = i + 1;
+        x = fld(a, s[NODES], x, 2);
+        y = fld(a, s[NODES], y, 2);
+    }
+    s[SP] = b + i * 2;
+    while i > 0 && r != NONE {
+        i = i - 1;
+        r = sum_step(h, a, q, s, s[b + i * 2], s[b + i * 2 + 1], r);
+    }
+    s[SP] = b;
+    return r;
+}
+
+fn product_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, y: usize, below: usize) -> usize
+{
+    let mut d = congruent(h, a, s, s[LEAF + 15], 0, 0, below);
+    let z = result_of(a, s[NODES], below);
+    if z == s[LEAF + 1] {
+        let o = law(s, 3);
+        d = chained_by(h, a, s, d, o);
+    }
+    let t = call_term(h, a, s, 19, x, y);
+    let f = fld(a, s[NODES], x, 1);
+    let k = fld(a, s[NODES], x, 2);
+    if f != s[LEAF + 16] {
+        let u = law_two(h, a, q, s, 11, k, y);
+        let v = chained_by(h, a, s, u, d);
+        let r = keep_result(s, t, v, ALWAYS);
+        return r;
+    }
+    let u = law_two(h, a, q, s, 12, k, y);
+    let g = apply(h, a, s, s[LEAF + 18], y);
+    let v = congruent(h, a, s, g, 0, 0, d);
+    let w = chained_by(h, a, s, u, v);
+    let e = result_of(a, s[NODES], d);
+    let o = addition(h, a, q, s, y, e);
+    let p = chained_by(h, a, s, w, o);
+    let r = keep_result(s, t, p, ALWAYS);
+    return r;
+}
+
+fn product(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize, y: usize) -> usize
+{
+    let b = s[SP];
+    let mut x = left;
+    let mut i = 0;
+    let mut r = NONE;
+    while i < 200 && b + i < TYPES {
+        let t = call_term(h, a, s, 19, x, y);
+        r = done_already(s, t);
+        if r != NONE || t == NONE { break; }
+        if x == s[LEAF + 1] {
+            r = law_one(h, a, q, s, 10, 8, y);
+            r = keep_result(s, t, r, ALWAYS);
+            break;
+        }
+        s[b + i] = x;
+        i = i + 1;
+        x = fld(a, s[NODES], x, 2);
+    }
+    s[SP] = b + i;
+    while i > 0 && r != NONE {
+        i = i - 1;
+        r = product_step(h, a, q, s, s[b + i], y, r);
+    }
+    s[SP] = b;
+    return r;
+}
+
+fn distance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, n: usize) -> usize
+{
+    let u = successor(h, a, q, s, n);
+    let f = apply(h, a, s, s[LEAF + 18], x);
+    let c = congruent(h, a, s, f, 0, 0, u);
+    let m = result_of(a, s[NODES], u);
+    let d = addition(h, a, q, s, x, m);
+    let r = chained_by(h, a, s, c, d);
+    return r;
+}
+
+fn verdict(c: usize, less: usize, more: usize) -> (usize, usize)
+{
+    if c == 20 {
+        if less == 1 { return (13, 1); }
+        return (14, 0);
+    }
+    if c == 21 {
+        if more == 1 { return (16, 1); }
+        return (15, 0);
+    }
+    if less == 1 { return (17, 1); }
+    return (18, 1);
+}
+
+fn measured(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, strict: usize, x: usize, y: usize, low: usize, dh: usize, dl: usize) -> usize
+{
+    let mut p = 0;
+    let mut d = 0;
+    if strict == 1 {
+        let (u, v) = minus(dh, dl, 0, 1);
+        d = numeral_of(h, a, s, u, v);
+        p = distance(h, a, q, s, low, d);
+    } else {
+        d = numeral_of(h, a, s, dh, dl);
+        p = addition(h, a, q, s, low, d);
+    }
+    let l = law_three(h, a, q, s, k, x, y, d);
+    let e = as_true(h, a, s, p);
+    let r = detached(h, a, q, s, l, e);
+    return r;
+}
+
+fn compared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize) -> usize
+{
+    let t = call_term(h, a, s, c, x, y);
+    let known = done_already(s, t);
+    if known != NONE { return known; }
+    let (i, ah, al) = number_of(a, s, x);
+    let (j, bh, bl) = number_of(a, s, y);
+    if i == 0 || j == 0 { return NONE; }
+    let less = smaller(ah, al, bh, bl);
+    let more = smaller(bh, bl, ah, al);
+    if c == 28 && less == more {
+        let u = law_one(h, a, q, s, 19, 8, x);
+        let r = keep_result(s, t, u, ALWAYS);
+        return r;
+    }
+    let (k, strict) = verdict(c, less, more);
+    if less == 1 || k == 15 {
+        let (dh, dl) = minus(bh, bl, ah, al);
+        let m = measured(h, a, q, s, k, strict, x, y, x, dh, dl);
+        let r = keep_result(s, t, m, ALWAYS);
+        return r;
+    }
+    let (dh, dl) = minus(ah, al, bh, bl);
+    let m = measured(h, a, q, s, k, strict, x, y, y, dh, dl);
+    let r = keep_result(s, t, m, ALWAYS);
+    return r;
+}
+
+fn quotient(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize, u: usize, v: usize) -> usize
+{
+    let p = product(h, a, q, s, u, y);
+    let m = result_of(a, s[NODES], p);
+    let g = apply(h, a, s, s[LEAF + 18], m);
+    let i = congruent(h, a, s, s[LEAF + 18], 0, 0, p);
+    let j = congruent(h, a, s, g, i, v, 0);
+    let k = addition(h, a, q, s, m, v);
+    let o = chained_by(h, a, s, j, k);
+    let e1 = put(h, a, s, 10, v, EMPTY);
+    let e2 = put(h, a, s, 9, u, e1);
+    let e3 = put(h, a, s, 5, y, e2);
+    let e4 = put(h, a, s, 4, x, e3);
+    let l = law_at(h, a, q, s, c - 2, e4);
+    let f = as_true(h, a, s, o);
+    let w = detached(h, a, q, s, l, f);
+    let z = compared(h, a, q, s, 20, v, y);
+    let r = detached(h, a, q, s, w, z);
+    return r;
+}
+
+fn divided(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize) -> usize
+{
+    let t = call_term(h, a, s, c, x, y);
+    let known = done_already(s, t);
+    if known != NONE { return known; }
+    let (i, ah, al) = number_of(a, s, x);
+    let (j, bh, bl) = number_of(a, s, y);
+    if i == 0 || j == 0 { return NONE; }
+    if c == 22 {
+        let less = smaller(ah, al, bh, bl);
+        if less == 1 { return NONE; }
+        let (dh, dl) = minus(ah, al, bh, bl);
+        let m = measured(h, a, q, s, 20, 0, x, y, y, dh, dl);
+        let r = keep_result(s, t, m, ALWAYS);
+        return r;
+    }
+    if bh == 0 && bl == 0 { return NONE; }
+    let (qh, ql, rh, rl) = divide(ah, al, bh, bl);
+    let u = numeral_of(h, a, s, qh, ql);
+    let v = numeral_of(h, a, s, rh, rl);
+    let m = quotient(h, a, q, s, c, x, y, u, v);
+    let r = keep_result(s, t, m, ALWAYS);
+    return r;
+}
+
+fn suspend(a: &[u32], s: &mut [u32], t: usize, r: usize) -> usize
+{
+    if r == NONE || t >= 33554432 { return NONE; }
+    if r == 0 { return NONE; }
+    s[PARTS + t * 2] = r;
+    s[PARTS + t * 2 + 1] = s[EPOCH];
+    let u = result_of(a, s[NODES], r);
+    return u;
+}
+
+fn resume(h: &mut [u32], a: &mut [u32], s: &mut [u32], t: usize) -> usize
+{
+    let r = s[PARTS + t * 2];
+    let u = result_of(a, s[NODES], r);
+    let v = done_already(s, u);
+    if v == NONE { return u; }
+    let w = chained_by(h, a, s, r, v);
+    let k = keep_result(s, t, w, s[EPOCH]);
+    if k == NONE { return NONE; }
+    return 0;
+}
+
+fn finished(s: &mut [u32], t: usize, r: usize) -> usize
+{
+    let k = keep_result(s, t, r, s[EPOCH]);
+    if k == NONE { return NONE; }
+    return 0;
+}
+
+fn spine(a: &[u32], s: &mut [u32], t: usize) -> (usize, usize, usize)
+{
+    let n = s[NODES];
+    let mut f = t;
+    let mut m = 0;
+    let mut open = 0;
+    while m <= 64 {
+        if f >= n { return (NONE, 0, 0); }
+        if a[f * 8] == CONST { return (f, m, open); }
+        if a[f * 8] != APP || m == 64 { return (NONE, 0, 0); }
+        let x = a[f * 8 + 2];
+        s[XS + 63 - m] = x;
+        let d = done_already(s, x);
+        if d == NONE { open = x; }
+        m = m + 1;
+        f = a[f * 8 + 1];
+    }
+    return (NONE, 0, 0);
+}
+
+fn first_value(h: &mut [u32], a: &mut [u32], s: &mut [u32], f: usize, x: usize) -> (usize, usize)
+{
+    let e = done_already(s, x);
+    let r = congruent(h, a, s, f, 0, x, e);
+    if e == 0 { return (r, x); }
+    let c = result_of(a, s[NODES], e);
+    return (r, c);
+}
+
+fn choice(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, f: usize) -> usize
+{
+    let x = s[XS + 61];
+    let y = s[XS + 62];
+    let z = s[XS + 63];
+    let e = done_already(s, x);
+    if e == NONE { return x; }
+    let (r1, c) = first_value(h, a, s, f, x);
+    let g = apply(h, a, s, f, x);
+    let r2 = congruent(h, a, s, g, r1, y, 0);
+    let i = apply(h, a, s, g, y);
+    let r3 = congruent(h, a, s, i, r2, z, 0);
+    let mut k = 24;
+    if c == s[LEAF + 2] { k = 23; } else if c != s[LEAF + 3] { return NONE; }
+    let o = law(s, k);
+    if o == NONE { return NONE; }
+    let ty = fld(a, s[NODES], y, 3);
+    let e1 = node_of(h, a, s, ENV, s[ANY], ty, EMPTY);
+    let l = moving(h, a, q, s, 4, e1, o);
+    let v2 = variable(h, a, s, 5, ty);
+    let e2 = node_of(h, a, s, ENV, v2, z, EMPTY);
+    let v1 = variable(h, a, s, 4, ty);
+    let e3 = node_of(h, a, s, ENV, v1, y, e2);
+    let m = moving(h, a, q, s, 3, e3, l);
+    let r4 = chained_by(h, a, s, r3, m);
+    let r = suspend(a, s, t, r4);
+    return r;
+}
+
+fn junction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, f: usize) -> usize
+{
+    let x = s[XS + 62];
+    let y = s[XS + 63];
+    let e = done_already(s, x);
+    if e == NONE { return x; }
+    let (r1, c) = first_value(h, a, s, f, x);
+    let g = apply(h, a, s, f, x);
+    let r2 = congruent(h, a, s, g, r1, y, 0);
+    let mut k = 25;
+    if f == s[LEAF + 26] { k = 27; }
+    if c == s[LEAF + 3] { k = k + 1; } else if c != s[LEAF + 2] { return NONE; }
+    let m = law_one(h, a, q, s, k, 11, y);
+    let r3 = chained_by(h, a, s, r2, m);
+    let r = suspend(a, s, t, r3);
+    return r;
+}
+
+fn arguments(h: &mut [u32], a: &mut [u32], s: &mut [u32], f: usize, m: usize) -> usize
+{
+    let mut g = f;
+    let mut r = 0;
+    let mut i = 64 - m;
+    while i < 64 {
+        let x = s[XS + i];
+        let e = done_already(s, x);
+        r = congruent(h, a, s, g, r, x, e);
+        g = apply(h, a, s, g, x);
+        if e != 0 {
+            let v = result_of(a, s[NODES], e);
+            s[XS + i] = v;
+        }
+        if r == NONE || g == NONE { return NONE; }
+        i = i + 1;
+    }
+    return r;
+}
+
+fn operator(s: &[u32], f: usize) -> usize
+{
+    let mut c = 18;
+    while c <= 28 {
+        if s[LEAF + c] == f { return c; }
+        c = c + 1;
+    }
+    return 0;
+}
+
+fn unfold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, f: usize, m: usize, r: usize) -> usize
+{
+    let k = s[CODES + f * 2];
+    let (left, right) = ends(a, s[NODES], k);
+    let mut l = left;
+    let mut e = EMPTY;
+    let mut i = 64;
+    while i > 64 - m {
+        i = i - 1;
+        let v = fld(a, s[NODES], l, 2);
+        e = node_of(h, a, s, ENV, v, s[XS + i], e);
+        l = fld(a, s[NODES], l, 1);
+    }
+    if l != f { return NONE; }
+    let mut u = k;
+    if m > 0 { u = moving(h, a, q, s, 3, e, k); }
+    let w = chained_by(h, a, s, r, u);
+    let o = suspend(a, s, t, w);
+    return o;
+}
+
+fn operation(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, m: usize) -> usize
+{
+    let y = s[XS + 63];
+    if m == 1 {
+        if f == s[LEAF + 14] {
+            let e = successor(h, a, q, s, y);
+            return e;
+        }
+        if f == s[LEAF + 17] {
+            let mut k = 30;
+            if y == s[LEAF + 2] { k = 29; }
+            let e = law(s, k);
+            return e;
+        }
+        return 0;
+    }
+    if m != 2 { return 0; }
+    let x = s[XS + 62];
+    let c = operator(s, f);
+    if c == 0 || c == 25 || c == 26 || c == 27 { return 0; }
+    if c == 18 {
+        let e = addition(h, a, q, s, x, y);
+        return e;
+    }
+    if c == 19 {
+        let e = product(h, a, q, s, x, y);
+        return e;
+    }
+    if c == 22 || c == 23 || c == 24 {
+        let e = divided(h, a, q, s, c, x, y);
+        return e;
+    }
+    let e = compared(h, a, q, s, c, x, y);
+    return e;
+}
+
+fn visit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
+{
+    if t >= s[NODES] || t >= 33554432 { return NONE; }
+    if s[PARTS + t * 2 + 1] == s[EPOCH] {
+        let r = resume(h, a, s, t);
+        return r;
+    }
+    let (g, hi, lo) = number_of(a, s, t);
+    if g == 1 || t == s[LEAF + 2] || t == s[LEAF + 3] {
+        let k = keep_result(s, t, 0, ALWAYS);
+        return k;
+    }
+    let (f, m, open) = spine(a, s, t);
+    if f == NONE { return NONE; }
+    if m == 3 && s[CONSTS + 116] != 0 {
+        if a[f * 8 + 1] == s[CONSTS + 117] && a[f * 8 + 2] == s[CONSTS + 118] {
+            let r = choice(h, a, q, s, t, f);
+            return r;
+        }
+    }
+    if m == 2 {
+        if f == s[LEAF + 25] || f == s[LEAF + 26] {
+            let r = junction(h, a, q, s, t, f);
+            return r;
+        }
+    }
+    if open != 0 { return open; }
+    let r = arguments(h, a, s, f, m);
+    if r == NONE { return NONE; }
+    let e = operation(h, a, q, s, f, m);
+    if e != 0 {
+        let u = chained_by(h, a, s, r, e);
+        let v = finished(s, t, u);
+        return v;
+    }
+    if s[CODES + f * 2 + 1] == s[EPOCH] {
+        let v = unfold(h, a, q, s, t, f, m, r);
+        return v;
+    }
+    let v = finished(s, t, r);
+    return v;
+}
+
+fn evaluate(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
+{
+    let b = s[SP];
+    let mut i = 1;
+    let mut fuel = 1073741824;
+    if b + 1 >= TYPES { return NONE; }
+    s[b] = t;
+    while i > 0 {
+        if fuel == 0 { return NONE; }
+        fuel = fuel - 1;
+        let u = s[b + i - 1];
+        let d = done_already(s, u);
+        if d != NONE { i = i - 1; continue; }
+        if b + i + 1 >= TYPES || i >= 1000000 { return NONE; }
+        s[SP] = b + i;
+        let v = visit(h, a, q, s, u);
+        s[SP] = b;
+        if v == NONE { return NONE; }
+        if v != 0 {
+            s[b + i] = v;
+            i = i + 1;
+        }
+    }
+    let r = done_already(s, t);
+    return r;
+}
+
+fn number_at(s: &[u32], o: usize) -> usize
+{
+    if o >= s.len() { return NONE; }
+    return s[o];
+}
+
+fn pick(s: &[u32], count: usize, base: usize, o: usize) -> usize
+{
+    let x = number_at(s, o);
+    if x >= s[count] || x >= ROOM { return NONE; }
+    return s[base + x];
+}
+
+fn keep_item(s: &mut [u32], count: usize, base: usize, x: usize) -> usize
+{
+    let n = s[count];
+    if x == NONE || n >= ROOM { return NONE; }
+    s[base + n] = x;
+    s[count] = n + 1;
+    return 0;
+}
+
+fn same_codes(s: &mut [u32], o: usize, n: usize) -> usize
+{
+    let mut same = 1;
+    if n != s[LASTN] { same = 0; }
+    let mut i = 0;
+    while i < n {
+        let t = pick(s, NTHMS, THMS, o + i);
+        if t == NONE { return NONE; }
+        if s[LASTS + i] != t { same = 0; }
+        s[LASTS + i] = t;
+        i = i + 1;
+    }
+    s[LASTN] = n;
+    return same;
+}
+
+fn install(a: &[u32], s: &mut [u32], n: usize) -> usize
+{
+    let e = s[EPOCH] + 1;
+    if e >= ALWAYS { return NONE; }
+    s[EPOCH] = e;
+    let m = s[NODES];
+    let mut i = 0;
+    while i < n {
+        let t = s[LASTS + i];
+        let (l, r) = ends(a, m, t);
+        let mut f = l;
+        let mut fuel = 65;
+        while fuel > 0 {
+            if f >= m { return NONE; }
+            if a[f * 8] != APP { break; }
+            f = a[f * 8 + 1];
+            fuel = fuel - 1;
+        }
+        if f >= 33554432 { return NONE; }
+        if a[f * 8] != CONST { return NONE; }
+        s[CODES + f * 2] = t;
+        s[CODES + f * 2 + 1] = e;
+        i = i + 1;
+    }
+    return e;
+}
+
+fn compute(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], o: usize, m: usize) -> usize
+{
+    let ready = prepared(h, a, s);
+    if ready == NONE || m < 4 { return NONE; }
+    let t = pick(s, NTERMS, TERMS, o + 1);
+    if t >= s[NODES] { return NONE; }
+    if a[t * 8 + 5] != 0 { return NONE; }
+    let n = number_at(s, o + 2);
+    if n > m - 4 { return NONE; }
+    let mut i = 0;
+    while i < n {
+        let x = pick(s, NTHMS, THMS, o + 3 + i);
+        let g = grant(a, s, x);
+        if g == NONE { return NONE; }
+        i = i + 1;
+    }
+    let c = number_at(s, o + 3 + n);
+    if c > m - 4 - n || c > 400 { return NONE; }
+    let same = same_codes(s, o + 4 + n, c);
+    if same == NONE { return NONE; }
+    if same == 0 {
+        let e = install(a, s, c);
+        if e == NONE { s[LASTN] = NONE; return NONE; }
+    }
+    let d = number_at(s, o + 4 + n + c);
+    if d != m - 4 - n - c { return NONE; }
+    i = 0;
+    while i < d {
+        let x = pick(s, NTERMS, TERMS, o + 5 + n + c + i);
+        if x == NONE { return NONE; }
+        i = i + 1;
+    }
+    let r = evaluate(h, a, q, s, t);
+    if r == 0 {
+        let e = reflexive(h, a, s, t);
+        return e;
+    }
+    return r;
+}
+
+fn pair_rule(h: &mut [u32], a: &mut [u32], s: &mut [u32], k: usize, v: usize, w: usize) -> usize
+{
+    let (i, c) = parts_of(a, s[NODES], v);
+    let (j, d) = parts_of(a, s[NODES], w);
+    if c == NONE || d == NONE { return NONE; }
+    if k == 20 {
+        let l = merge(h, a, s, i, j, d, c);
+        let e = equate(h, a, s, c, d);
+        let r = proof(h, a, s, l, e, DEDUCT, v, w, 0, 0, 0);
+        return r;
+    }
+    let l = merge(h, a, s, i, j, NONE, NONE);
+    let (x, y) = halves(a, s[NODES], c);
+    if k == 18 {
+        let r = proof(h, a, s, l, y, EQMP, v, w, 0, 0, 0);
+        return r;
+    }
+    let (z, u) = halves(a, s[NODES], d);
+    if k == 19 {
+        let e = equate(h, a, s, x, u);
+        let r = proof(h, a, s, l, e, TRANS, v, w, 0, 0, 0);
+        return r;
+    }
+    let f = apply(h, a, s, x, z);
+    let g = apply(h, a, s, y, u);
+    let e = equate(h, a, s, f, g);
+    let r = proof(h, a, s, l, e, COMB, v, w, 0, 0, 0);
+    return r;
+}
+
+fn reduce(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) -> usize
+{
+    let n = s[NODES];
+    let f = fld(a, n, x, 1);
+    let y = fld(a, n, x, 2);
+    let k = fld(a, n, x, 0);
+    let j = fld(a, n, f, 0);
+    if k != APP || j != LAM { return NONE; }
+    let b = fld(a, n, f, 2);
+    let d = derive(h, a, q, s, 1, y, b);
+    let c = fld(a, s[NODES], d, 3);
+    let e = equate(h, a, s, x, c);
+    let r = proof(h, a, s, EMPTY, e, BETA, 0, 0, d, 0, 0);
+    return r;
+}
+
+fn abstract_both(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, w: usize) -> usize
+{
+    let (l, c) = parts_of(a, s[NODES], w);
+    let (i, j) = halves(a, s[NODES], c);
+    let d = derive(h, a, q, s, 0, x, i);
+    let e = derive(h, a, q, s, 0, x, j);
+    let f = absent_from(h, a, q, s, x, l);
+    let tx = fld(a, s[NODES], x, 3);
+    let ti = fld(a, s[NODES], i, 3);
+    let ty = maps_from(h, a, s, tx, ti);
+    let u = fld(a, s[NODES], d, 3);
+    let v = fld(a, s[NODES], e, 3);
+    let y = abstraction(h, a, q, s, ty, u);
+    let z = abstraction(h, a, q, s, ty, v);
+    let o = equate(h, a, s, y, z);
+    let r = proof(h, a, s, l, o, ABS, x, w, d, e, f);
+    return r;
+}
+
+fn substitution(h: &mut [u32], a: &mut [u32], s: &mut [u32], k: usize, o: usize, m: usize) -> usize
+{
+    if m % 2 == 0 { return NONE; }
+    let mut e = EMPTY;
+    let mut i = m;
+    while i > 1 {
+        let mut x = 0;
+        let mut y = 0;
+        if k == 22 {
+            x = pick(s, NTERMS, TERMS, o + i - 1);
+            y = pick(s, NTERMS, TERMS, o + i);
+        } else {
+            let n = number_at(s, o + i - 1);
+            x = node_of(h, a, s, TVAR, n, 0, 0);
+            y = pick(s, NTYPES, TYPES, o + i);
+        }
+        e = node_of(h, a, s, ENV, x, y, e);
+        i = i - 2;
+    }
+    return e;
+}
+
+fn sealed_theorem(s: &[u32], x: usize) -> usize
+{
+    if x >= 16777216 { return NONE; }
+    if s[SEALS + x * 2] != s[FILE] { return NONE; }
+    return s[SEALS + x * 2 + 1];
+}
+
+fn known_theorem(s: &[u32], x: usize) -> usize
+{
+    if x >= NAMED_ROOM { return NONE; }
+    if s[NAMED + x] == 0 { return NONE; }
+    return s[NAMED + x] - 1;
+}
+
+fn axiom(s: &[u32], x: usize) -> usize
+{
+    let mut k = 39;
+    if x == 40 { k = 37; } else if x == 41 { k = 38; } else if x != 42 { return NONE; }
+    let r = known_theorem(s, k);
+    return r;
+}
+
+fn primitive(h: &mut [u32], a: &mut [u32], s: &mut [u32], k: usize, o: usize) -> usize
+{
+    if k == 34 {
+        let x = pick(s, NTERMS, TERMS, o + 1);
+        let i = fld(a, s[NODES], x, 2);
+        let j = fld(a, s[NODES], i, 1);
+        let e = equate(h, a, s, x, j);
+        let r = proof(h, a, s, EMPTY, e, ETA, 0, 0, 0, 0, 0);
+        return r;
+    }
+    let v = pick(s, NTHMS, THMS, o + 1);
+    let (l, c) = parts_of(a, s[NODES], v);
+    if k == 33 {
+        let x = pick(s, NTERMS, TERMS, o + 2);
+        let r = proof(h, a, s, l, x, ABSURD, v, 0, 0, 0, 0);
+        return r;
+    }
+    if k == 32 {
+        let (x, y) = halves(a, s[NODES], c);
+        let i = fld(a, s[NODES], x, 2);
+        let j = fld(a, s[NODES], y, 2);
+        let e = equate(h, a, s, i, j);
+        let r = proof(h, a, s, l, e, INJECT, v, 0, 0, 0, 0);
+        return r;
+    }
+    let x = fld(a, s[NODES], c, 1);
+    let ty = fld(a, s[NODES], x, 3);
+    let i = fld(a, s[NODES], ty, 1);
+    let t = maps_from(h, a, s, ty, i);
+    let g = node_of(h, a, s, CONST, 1, 0, t);
+    let w = apply(h, a, s, g, x);
+    let e = apply(h, a, s, x, w);
+    let r = proof(h, a, s, l, e, SELECT, v, 0, 0, 0, 0);
+    return r;
+}
+
+fn single_rule(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, o: usize) -> usize
+{
+    let x = pick(s, NTERMS, TERMS, o + 1);
+    if k == 14 {
+        let r = reflexive(h, a, s, x);
+        return r;
+    }
+    if k == 15 {
+        let l = node_of(h, a, s, LIST, x, EMPTY, 0);
+        let r = proof(h, a, s, l, x, ASSUME, 0, 0, 0, 0, 0);
+        return r;
+    }
+    if k == 16 {
+        let r = reduce(h, a, q, s, x);
+        return r;
+    }
+    let w = pick(s, NTHMS, THMS, o + 2);
+    let r = abstract_both(h, a, q, s, x, w);
+    return r;
+}
+
+fn infer(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, o: usize, m: usize) -> usize
+{
+    if k >= 17 && k <= 20 {
+        let v = pick(s, NTHMS, THMS, o + 1);
+        let w = pick(s, NTHMS, THMS, o + 2);
+        let r = pair_rule(h, a, s, k, v, w);
+        return r;
+    }
+    if k == 22 || k == 23 {
+        let v = pick(s, NTHMS, THMS, o + 1);
+        let e = substitution(h, a, s, k, o, m);
+        if e == NONE { return NONE; }
+        let r = moving(h, a, q, s, k - 19, e, v);
+        return r;
+    }
+    if k <= 21 {
+        let r = single_rule(h, a, q, s, k, o);
+        return r;
+    }
+    if k == 30 {
+        let r = compute(h, a, q, s, o, m);
+        return r;
+    }
+    if k > 30 {
+        if s[LOOSE] == 0 { return NONE; }
+        let r = primitive(h, a, s, k, o);
+        return r;
+    }
+    let x = number_at(s, o + 1);
+    if k == 24 {
+        let r = sealed_theorem(s, x);
+        return r;
+    }
+    if k == 25 {
+        let r = known_theorem(s, x);
+        return r;
+    }
+    if k == 26 {
+        let r = definition(h, a, s, x);
+        return r;
+    }
+    if k == 29 {
+        let r = axiom(s, x);
+        return r;
+    }
+    let r = bijection(h, a, s, x, k - 27);
+    return r;
+}
+
+fn type_line(h: &mut [u32], a: &mut [u32], s: &mut [u32], o: usize, m: usize) -> usize
+{
+    let x = number_at(s, o + 1);
+    if x == 30 {
+        if m != 3 { return NONE; }
+        let u = pick(s, NTYPES, TYPES, o + 2);
+        let v = pick(s, NTYPES, TYPES, o + 3);
+        let r = maps_from(h, a, s, u, v);
+        return r;
+    }
+    if x >= NAMED_ROOM { return NONE; }
+    if s[SORTS + x * 4] == 0 || s[SORTS + x * 4 + 3] != m - 1 { return NONE; }
+    let mut l = EMPTY;
+    let mut i = m;
+    while i > 1 {
+        let u = pick(s, NTYPES, TYPES, o + i);
+        l = node_of(h, a, s, TARG, u, l, 0);
+        i = i - 1;
+    }
+    let r = node_of(h, a, s, TAPP, s[SORTS + x * 4 + 2], l, s[SORTS + x * 4 + 1]);
+    return r;
+}
+
+fn term_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, o: usize) -> usize
+{
+    if k == 1 {
+        let f = pick(s, NTERMS, TERMS, o + 1);
+        let x = pick(s, NTERMS, TERMS, o + 2);
+        let r = apply(h, a, s, f, x);
+        return r;
+    }
+    if k == 2 {
+        let t = pick(s, NTYPES, TYPES, o + 1);
+        let b = pick(s, NTERMS, TERMS, o + 2);
+        let r = abstraction(h, a, q, s, t, b);
+        return r;
+    }
+    let x = number_at(s, o + 1);
+    let t = pick(s, NTYPES, TYPES, o + 2);
+    if k == 3 {
+        let r = variable(h, a, s, x, t);
+        return r;
+    }
+    if k == 4 {
+        let r = named_constant(h, a, s, x, t);
+        return r;
+    }
+    let r = node_of(h, a, s, BOUND, x, 0, t);
+    return r;
+}
+
+fn seal_line(s: &mut [u32], o: usize) -> usize
+{
+    let x = number_at(s, o + 1);
+    let t = pick(s, NTHMS, THMS, o + 2);
+    if x >= 16777216 || t == NONE { return NONE; }
+    if s[SEALS + x * 2] == s[FILE] { return NONE; }
+    s[SEALS + x * 2] = s[FILE];
+    s[SEALS + x * 2 + 1] = t;
+    return 0;
+}
+
+fn report(a: &[u32], s: &mut [u32], k: usize, o: usize) -> usize
+{
+    let x = number_at(s, o + 1);
+    let t = pick(s, NTHMS, THMS, o + 2);
+    let c = pick(s, NTERMS, TERMS, o + 3);
+    let (l, d) = parts_of(a, s[NODES], t);
+    let v = fld(a, s[NODES], c, 6);
+    if c == NONE || d != c || l != EMPTY || x >= NAMED_ROOM { return NONE; }
+    if v != 0 && s[LOOSE] == 0 { return NONE; }
+    if k == 13 {
+        if s[NAMED + x] != 0 { return NONE; }
+        s[NAMED + x] = t + 1;
+    }
+    let n = s[REPORTED];
+    if n >= 1048576 { return NONE; }
+    s[REPORT + n * 2] = x;
+    s[REPORT + n * 2 + 1] = t;
+    s[REPORTED] = n + 1;
+    return 0;
+}
+
+fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, o: usize, m: usize) -> usize
+{
+    if k <= 5 {
+        let x = term_line(h, a, q, s, k, o);
+        let r = keep_item(s, NTERMS, TERMS, x);
+        return r;
+    }
+    if k >= 14 {
+        let x = infer(h, a, q, s, k, o, m);
+        let r = keep_item(s, NTHMS, THMS, x);
+        return r;
+    }
+    if k == 7 {
+        let x = type_line(h, a, s, o, m);
+        let r = keep_item(s, NTYPES, TYPES, x);
+        return r;
+    }
+    if k == 6 {
+        let n = number_at(s, o + 1);
+        let x = node_of(h, a, s, TVAR, n, 0, 0);
+        let r = keep_item(s, NTYPES, TYPES, x);
+        return r;
+    }
+    if k == 8 {
+        s[NTYPES] = 0;
+        s[NTERMS] = 0;
+        s[NTHMS] = 0;
+        return 0;
+    }
+    if k == 9 {
+        let r = seal_line(s, o);
+        return r;
+    }
+    let x = number_at(s, o + 1);
+    if k == 10 {
+        let t = pick(s, NTERMS, TERMS, o + 2);
+        let r = define(h, a, s, x, t);
+        return r;
+    }
+    if k == 11 {
+        let y = number_at(s, o + 2);
+        let z = number_at(s, o + 3);
+        let t = pick(s, NTHMS, THMS, o + 4);
+        let r = new_type(h, a, s, x, y, z, t);
+        return r;
+    }
+    let r = report(a, s, k, o);
+    return r;
+}
+
+fn begin(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
+{
+    s[SP] = DEPTH;
+    s[EPOCH] = 1;
+    let i = node_of(h, a, s, NIL, 1, 0, 0);
+    let e = node_of(h, a, s, NIL, 0, 0, 0);
+    let b = node_of(h, a, s, TAPP, 0, EMPTY, 0);
+    let d = node_of(h, a, s, TAPP, 1, EMPTY, 0);
+    if i != 0 || e != EMPTY || b != BOOL || d != IND { return NONE; }
+    let v = node_of(h, a, s, TVAR, 34, 0, 0);
+    let t = maps_from(h, a, s, v, BOOL);
+    let u = maps_from(h, a, s, v, t);
+    let w = maps_from(h, a, s, t, v);
+    let r1 = record(s, SORTS, 0, 0, 0, 0);
+    let r2 = record(s, SORTS, 12, 0, 1, 0);
+    let r3 = record(s, CONSTS, 28, 0, 0, u);
+    let r4 = record(s, CONSTS, 31, 1, 0, w);
+    let f = maps_from(h, a, s, IND, IND);
+    let r5 = record(s, CONSTS, 32, 2, 0, f);
+    let r6 = record(s, CONSTS, 33, 3, 0, IND);
+    return 0;
+}
+
+fn open_file(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
+{
+    if s[NODES] == 0 {
+        let r = begin(h, a, s);
+        if r == NONE { return NONE; }
+    }
+    if s[FILE] >= 1048576 { return NONE; }
+    s[FILE] = s[FILE] + 1;
+    s[NTYPES] = 0;
+    s[NTERMS] = 0;
+    s[NTHMS] = 0;
+    s[REPORTED] = 0;
+    s[LOOSE] = 0;
+    if s[FILE] == 1 { s[LOOSE] = 1; return 0; }
+    s[CONSTS + 128] = 0;
+    s[CONSTS + 132] = 0;
+    return 0;
+}
+
+pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> (usize, usize)
+    stack 2048
+    requires h.len() > 0, h.len() < 4294967296, s.len() >= 405276672, s.len() < NONE,
+        a.len() <= 268435456, q.len() >= 4, q.len() < 4294967296
+{
+    let ready = open_file(h, a, s);
+    if ready == NONE { return (0, 1); }
+    let end = s[TABLE];
+    if end > s.len() - TABLE { return (0, 1); }
+    let mut o = 1;
+    let mut n = 2;
+    while o < end {
+        let w = s[TABLE + o];
+        let m = w / 64;
+        if m >= end - o { return (0, n); }
+        let r = entry(h, a, q, s, w % 64, TABLE + o, m);
+        if r == NONE { return (0, n); }
+        o = o + m + 1;
+        n = n + 1;
+    }
+    return (1, n);
+}

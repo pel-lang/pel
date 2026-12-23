@@ -8,10 +8,11 @@ mod traverse;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub type Reg = u8;
+pub type Reg = u16;
 
 pub const SLOT: Reg = 32;
 pub const HIGH: Reg = 64;
+pub const FRAME: Reg = 96;
 
 pub fn input(slot: usize) -> Reg {
     match slot.checked_sub(DIRECT) {
@@ -31,6 +32,7 @@ pub fn cell(state: &str, r: Reg) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Insn<R = Reg> {
     Movz(R, u16),
+    Adr(R, u32),
     Movk(R, u8, u16),
     Mov(R, R),
     Add(R, R, R),
@@ -51,6 +53,9 @@ pub enum Insn<R = Reg> {
     Place(R, R, R, Size),
     Stash(Reg, R),
     Recall(R, Reg),
+    Lower(u16),
+    Raise(u16),
+    Near(R, u16),
     LoadPair(R, R, R),
     StorePair(R, R, R),
     Cmp(R, R),
@@ -60,21 +65,77 @@ pub enum Insn<R = Reg> {
     Bne(u32),
     Jump(u32),
     Call(u32),
+    Again(u32),
     Repeat(u32),
     RepeatHs(u32),
     Beq(u32),
     Back(u32),
+    Reverse(R, R),
+    Zeros(R, R),
+    Orelse(R, u8),
+    OrelseSame(R, R),
+    Lanes(Lanes),
     Ret,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lanes {
+    Splat(Reg, u8),
+    Quad(Reg, Reg, Reg),
+    Same(Reg, Reg, Reg),
+    Above(Reg, Reg, Reg),
+    Either(Reg, Reg, Reg),
+    Nibbles(Reg, Reg),
+}
+
+impl Lanes {
+    fn written(self) -> Reg {
+        use Lanes::*;
+        match self {
+            Splat(d, _) | Quad(d, ..) | Same(d, ..) | Above(d, ..) | Either(d, ..) => d,
+            Nibbles(d, _) => d,
+        }
+    }
+
+    fn encode(self) -> u32 {
+        use Lanes::*;
+        let rd = |d: Reg| (d - SLOT) as u32;
+        let rn = |n: Reg| rd(n) << 5;
+        let rm = |m: Reg| rd(m) << 16;
+        match self {
+            Splat(d, n) => 0x4f00e400 | (n as u32 >> 5) << 16 | (n as u32 & 31) << 5 | rd(d),
+            Quad(d, n, m) => 0x3ce06800 | (m as u32) << 16 | (n as u32) << 5 | rd(d),
+            Same(d, n, m) => 0x6e208c00 | rm(m) | rn(n) | rd(d),
+            Above(d, n, m) => 0x6e203400 | rm(m) | rn(n) | rd(d),
+            Either(d, n, m) => 0x4ea01c00 | rm(m) | rn(n) | rd(d),
+            Nibbles(d, n) => 0x0f0c8400 | rn(n) | rd(d),
+        }
+    }
+
+    fn term(self) -> String {
+        use Lanes::*;
+        let v = |r: Reg| r - SLOT;
+        match self {
+            Splat(d, n) => format!("Vector (Vmovi {} {n})", v(d)),
+            Quad(d, n, m) => format!("Vector (Vldr 16 {} {n} {m})", v(d)),
+            Same(d, n, m) => format!("Vector (Vceq {} {} {})", v(d), v(n), v(m)),
+            Above(d, n, m) => format!("Vector (Vchi {} {} {})", v(d), v(n), v(m)),
+            Either(d, n, m) => format!("Vector (Vorr {} {} {})", v(d), v(n), v(m)),
+            Nibbles(d, n) => format!("Vector (Vshrn {} {})", v(d), v(n)),
+        }
+    }
 }
 
 impl Insn {
     pub fn written(self) -> Option<Reg> {
         use Insn::*;
         match self {
-            Movz(d, _) | Movk(d, ..) | Mov(d, _) | Field(d, ..) => Some(d),
+            Movz(d, _) | Adr(d, _) | Movk(d, ..) | Mov(d, _) | Field(d, ..) => Some(d),
             Add(d, ..) | Mul(d, ..) | Div(d, ..) | And(d, ..) | Or(d, ..) | Xor(d, ..) => Some(d),
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
-            Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) => Some(d),
+            Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) | Near(d, _) => Some(d),
+            Reverse(d, _) | Zeros(d, _) => Some(d),
+            Lanes(op) => Some(op.written()),
             _ => None,
         }
     }
@@ -86,6 +147,7 @@ impl Insn {
         let rm = |m: Reg| (m as u32) << 16;
         match self {
             Movz(d, n) => 0xd2800000 | (n as u32) << 5 | rd(d),
+            Adr(d, off) => 0x10000000 | (off / 4) << 5 | rd(d),
             Movk(d, lane, n) => 0xf2800000 | (lane as u32) << 21 | (n as u32) << 5 | rd(d),
             Mov(d, n) => 0xaa0003e0 | rm(n) | rd(d),
             Mul(d, n, m) => 0x9b007c00 | rm(m) | rn(n) | rd(d),
@@ -104,6 +166,11 @@ impl Insn {
             Store(t, n, m, size) => 0x38206800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Fetch(t, n, m, size) => 0x38607800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Place(t, n, m, size) => 0x38207800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
+            Stash(d @ FRAME.., n) => 0xf90003e0 | ((d - FRAME) as u32) << 10 | rd(n),
+            Recall(d, n @ FRAME..) => 0xf94003e0 | ((n - FRAME) as u32) << 10 | rd(d),
+            Lower(n) => 0xd10003ff | (n as u32) << 10,
+            Raise(n) => 0x910003ff | (n as u32) << 10,
+            Near(d, n) => 0x910003e0 | (n as u32) << 10 | rd(d),
             Stash(d @ HIGH.., n) => 0x4e181c00 | rn(n) | rd(d - HIGH),
             Recall(d, n @ HIGH..) => 0x4e183c00 | rn(n - HIGH) | rd(d),
             Stash(d, n) => 0x9e670000 | rn(n) | rd(d - SLOT),
@@ -116,11 +183,17 @@ impl Insn {
             Blo(off) => 0x54000003 | (off / 4) << 5,
             Bne(off) => 0x54000001 | (off / 4) << 5,
             Call(off) => 0x94000000 | (off / 4),
+            Again(off) => 0x94000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
             Jump(off) => 0x14000000 | (off / 4),
             Beq(off) => 0x54000000 | (off / 4) << 5,
             RepeatHs(off) => 0x54000002 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Repeat(off) => 0x54000003 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Back(off) => 0x14000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
+            Reverse(d, n) => 0xdac00000 | rn(n) | rd(d),
+            Zeros(d, n) => 0xdac01000 | rn(n) | rd(d),
+            Orelse(n, i) => 0xfa401804 | (i as u32) << 16 | rn(n),
+            OrelseSame(n, m) => 0xfa401004 | rm(m) | rn(n),
+            Lanes(op) => op.encode(),
             Ret => 0xd65f03c0,
         }
     }
@@ -128,6 +201,7 @@ impl Insn {
         use Insn::*;
         match self {
             Movz(d, n) => format!("Movz {d} {n}"),
+            Adr(d, off) => format!("Adr {d} {off}"),
             Movk(d, lane, n) => format!("Ext (Movw 1 3 {d} {lane} {n})"),
             Mov(d, n) => format!("Mov {d} {n}"),
             Mul(d, n, m) => format!("Mul {d} {n} {m}"),
@@ -137,6 +211,7 @@ impl Insn {
             Xor(d, n, m) => format!("Eor {d} {n} {m}"),
             Lslv(d, n, m) => format!("Ext (Dp2 1 8 {d} {n} {m})"),
             Lsrv(d, n, m) => format!("Ext (Dp2 1 9 {d} {n} {m})"),
+            Field(d, n, 8, 63) => format!("Lsr8 {d} {n}"),
             Field(d, n, r, s) => format!("Ext (Bfm 1 2 {d} {n} {r} {s})"),
             Add(d, n, m) => format!("Add {d} {n} {m}"),
             Sub(d, n, m) => format!("Sub {d} {n} {m}"),
@@ -150,6 +225,11 @@ impl Insn {
             Place(d, n, m, Size::Double) => format!("Strq {d} {n} {m}"),
             Fetch(d, n, m, size) => format!("Ext (Ldsr {} 1 {d} {n} {m} 3 1)", size as u8),
             Place(d, n, m, size) => format!("Ext (Ldsr {} 0 {d} {n} {m} 3 1)", size as u8),
+            Stash(d @ FRAME.., n) => format!("Strx {n} {}", 8 * (d - FRAME)),
+            Recall(d, n @ FRAME..) => format!("Ldrx {d} {}", 8 * (n - FRAME)),
+            Lower(n) => format!("Subsp {n}"),
+            Raise(n) => format!("Addsp {n}"),
+            Near(d, n) => format!("Spadd {d} {n}"),
             Stash(d @ HIGH.., n) => format!("Vector (Vinsh {} {n})", d - HIGH),
             Recall(d, n @ HIGH..) => format!("Vector (Vmovh {d} {})", n - HIGH),
             Stash(d, n) => format!("Vector (Vfmovd {} {n})", d - SLOT),
@@ -162,11 +242,17 @@ impl Insn {
             Blo(off) => format!("Blo {off}"),
             Bne(off) => format!("Bne {off}"),
             Call(off) => format!("Ext (Bl {off})"),
+            Again(off) => format!("Ext (Bl {})", 0u64.wrapping_sub(u64::from(off))),
             Jump(off) => format!("Branch {off}"),
             Beq(off) => format!("Ext (Bcond 0 {off})"),
             RepeatHs(off) => format!("Bhs {}", 0u64.wrapping_sub(u64::from(off))),
             Repeat(off) => format!("Blo {}", 0u64.wrapping_sub(u64::from(off))),
             Back(off) => format!("Branch {}", 0u64.wrapping_sub(u64::from(off))),
+            Reverse(d, n) => format!("Ext (Dp1 1 0 {d} {n})"),
+            Zeros(d, n) => format!("Ext (Dp1 1 4 {d} {n})"),
+            Orelse(n, i) => format!("Ext (Ccmp 1 1 1 {n} {i} 1 4)"),
+            OrelseSame(n, m) => format!("Ext (Ccmp 1 1 0 {n} {m} 1 4)"),
+            Lanes(op) => op.term(),
             Ret => "Ret".into(),
         }
     }
@@ -532,15 +618,15 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
         .enumerate()
         .map(|(i, chunk)| {
             let word = u32::from_le_bytes(*chunk);
-            let d = (word & 15) as u8;
-            let n = ((word >> 5) & 15) as u8;
-            let m = ((word >> 16) & 15) as u8;
+            let d = (word & 15) as Reg;
+            let n = ((word >> 5) & 15) as Reg;
+            let m = ((word >> 16) & 15) as Reg;
             let offset = ((word >> 5) & 0x7ffff) * 4;
             let size = [Size::Byte, Size::Half, Size::Word, Size::Double][(word >> 30) as usize];
             [
                 Movz(d, (word >> 5) as u16),
                 Movk(d, ((word >> 21) & 3) as u8, (word >> 5) as u16),
-                Mov((word & 31) as u8, ((word >> 16) & 31) as u8),
+                Mov((word & 31) as Reg, ((word >> 16) & 31) as Reg),
                 Call((word & 0x03ffffff) * 4),
                 Mul(d, n, m),
                 Add(d, n, m),
@@ -551,8 +637,8 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
                 Store(d, n, m, size),
                 Fetch(d, n, m, size),
                 Place(d, n, m, size),
-                LoadPair(d, ((word >> 10) & 15) as u8, n),
-                StorePair(d, ((word >> 10) & 15) as u8, n),
+                LoadPair(d, ((word >> 10) & 15) as Reg, n),
+                StorePair(d, ((word >> 10) & 15) as Reg, n),
                 Cmp(n, m),
                 if offset >= 1 << 20 {
                     Repeat((1 << 21) - offset)
