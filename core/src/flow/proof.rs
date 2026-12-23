@@ -1192,6 +1192,21 @@ qed"#,
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, literal{i}");
                 (d, y.to_string())
             }
+            Insn::Add(d, n, _) | Insn::Addi(d, n, _) | Insn::Mul(d, n, _)
+                if m.wraps.contains(&i) =>
+            {
+                let a = m.read(n);
+                let (b, name, sign) = match op {
+                    Insn::Add(_, _, r) => (m.read(r), "WADD", "+"),
+                    Insn::Addi(_, _, c) => (c.to_string(), "WADD", "+"),
+                    Insn::Mul(_, _, r) => (m.read(r), "WMUL", "*"),
+                    _ => unreachable!(),
+                };
+                let value = format!("(MOD ({a} {sign} {b}) 18446744073709551616)");
+                self.line(format!("have wrap{i} \"{name} {a} {b} = {value}\" {{ rewrite [{name}_def, WORD_def] }}"));
+                extra = format!(", wrap{i}");
+                (d, value)
+            }
             Insn::Add(d, n, _) | Insn::Addi(d, n, _) => {
                 let a = m.read(n);
                 let b = match op {
@@ -1260,7 +1275,14 @@ qed"#,
                 let value = field_value(&a, r, last);
                 self.line(format!("have field{i} \"!y. MOD (abfm 1 2 {r} {last} y (MOD {a} WORD)) WORD = {value}\" {{ apply field_{r}_{last}; {TRY} }}"));
                 extra = format!(", ago_def, aget_def, aput_def, alim_def, field{i}");
-                (d, value)
+                if last == 63 || r == 0 || m.wraps.contains(&i) {
+                    (d, value)
+                } else {
+                    let product = format!("({a} * {})", 1u64 << (64 - r));
+                    self.line(format!("have product{i} \"{value} = {product}\" {{ apply arith_mod \"{product}\" \"18446744073709551616\" \"0\" \"{product}\" >> {TRY} }}"));
+                    write!(extra, ", product{i}").unwrap();
+                    (d, product)
+                }
             }
             Insn::Load(..) | Insn::Store(..) => return self.access(m, i, at, op),
             _ => return Err("unsupported instruction in a control graph".into()),
@@ -1652,13 +1674,13 @@ qed"#,
             false => "{ intro; { ifs >> { arith | { apply saved >> assumption } } | { apply saved >> assumption } } }",
         };
         if let Some(tag) = self.private {
-            self.line(format!("unfold [done{tag}_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [settles_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [give{tag}_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
+            self.line(format!("unfold [done{tag}_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [settles_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [give{tag}_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }}"));
             return Ok(());
         }
         let calm = calm
             .replace("j = 30", "i = 30")
             .replace("u j = r j", "u i = r i");
-        self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
+        self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }}"));
         Ok(())
     }
 
@@ -1760,6 +1782,7 @@ struct Simulation {
     entry: Vec<bool>,
     memory: String,
     flags: Option<(String, String)>,
+    wraps: BTreeSet<usize>,
 }
 
 impl Simulation {
@@ -1775,6 +1798,7 @@ impl Simulation {
             entry,
             memory,
             flags: None,
+            wraps: segment.wraps.clone(),
         }
     }
 

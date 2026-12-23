@@ -1,0 +1,62 @@
+const NONE: usize = 18446744073709551615;
+
+spec fn key(t: &[u8], j: usize) -> usize { t.read_u64_le(j * 16) }
+
+spec fn home(k: usize, mask: usize) -> usize {
+    k.wrapping_mul(11400714819323198485) >> 32 & mask
+}
+
+spec fn spot(cap: usize, from: usize, d: usize) -> usize {
+    if from + d < cap { from + d } else { from + d - cap }
+}
+
+spec fn gap(cap: usize, from: usize, j: usize) -> usize {
+    if from <= j { j - from } else { j + cap - from }
+}
+
+spec fn full(t: &[u8], cap: usize, from: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        full(t, cap, from, n - 1) && key(t, spot(cap, from, n - 1)) != 0
+    }
+}
+
+lemma held(t: &[u8], cap: usize, from: usize, d: usize, n: usize)
+    ensures d < n && full(t, cap, from, n) == true ==> key(t, spot(cap, from, d)) != 0
+{
+    induction n;
+}
+
+lemma back(cap: usize, from: usize, j: usize)
+    requires from < cap, j < cap
+    ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
+{}
+
+fn probe(t: &[u8], mask: usize, k: usize) -> usize
+    requires k != 0, mask < 1000000000, (mask + 1) * 16 == t.len(),
+        forall j in 0..mask + 1: key(t, j) != 0 ==>
+            full(t, mask + 1, home(key(t, j), mask), gap(mask + 1, home(key(t, j), mask), j)) == true
+    ensures result <= mask ==> key(t, result) == k,
+        forall j in 0..mask + 1: result > mask ==> key(t, j) != k
+{
+    let from = k.wrapping_mul(11400714819323198485) >> 32 & mask;
+    let mut i = from;
+    let mut d = 0;
+    while d <= mask
+        invariant d <= mask + 1, i <= mask, i == spot(mask + 1, from, d) || d == mask + 1,
+            full(t, mask + 1, from, d) == true,
+            forall j in 0..d: key(t, spot(mask + 1, from, j)) != k
+    {
+        let found = t.read_u64_le(i * 16);
+        if found == k { return i; }
+        if found == 0 {
+            forall j in 0..mask + 1: back(mask + 1, from, j);
+            forall j in 0..mask + 1: held(t, mask + 1, from, d, gap(mask + 1, from, j));
+            return NONE;
+        }
+        i = i + 1;
+        if i > mask { i = 0; }
+        d = d + 1;
+    }
+    forall j in 0..mask + 1: back(mask + 1, from, j);
+    return NONE;
+}

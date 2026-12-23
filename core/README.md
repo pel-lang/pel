@@ -541,16 +541,17 @@ several loops and nested loops. The compiler builds a control graph for
 it and proves each block once, so the proof grows with the code. Paths
 that rejoin share the bounds that hold on all of them. A loop must bring
 the two sides of its condition closer on every back edge. The recipient
-checks the contract directly against the machine code. Folds, searches
-and writes in such functions are not supported yet.
+checks the contract directly against the machine code. Folds and
+searches in such functions are not supported yet.
 
 ## Operators
 
 Numbers support `+ - * / % & | ^ << >>` with the precedence of Rust.
 Addition, subtraction and multiplication require a representable result.
 Division and remainder require a nonzero divisor. Shifts require a
-distance below 64, and `<<` drops the bits above 64. A contract can use
-the same operators. [space](examples/space.pel) classifies white space
+distance below 64, and `<<` drops the bits above 64.
+`a.wrapping_add(b)` and `a.wrapping_mul(b)` keep the low 64 bits of the
+result. A contract can use the same operators. [space](examples/space.pel) classifies white space
 with a bit mask. `//` starts a comment.
 
 ## Specification functions
@@ -642,13 +643,21 @@ helpers and proves its length, its checksum and its copy of the input.
 A `requires` clause has the same form as an `ensures` clause. It can use
 `forall`, `==>`, `&&`, `||`, `!` and specification functions. The
 compiler finds an input that meets the preconditions of the selected
-function and proves that it does. It cannot do so yet for a recursive
-specification function, so only a helper can require one.
+function and proves that it does. A precondition of the selected
+function can name a recursive specification function if some input meets
+it without a recursive step.
 
 [tape](examples/tape.pel) parses a JSON text and writes the positions of
 its tokens as 32-bit numbers. The contract fixes each entry: a token
 starts at entry `k`, and exactly `k` tokens start before it. The four
 helpers read strings, literals, digits and numbers.
+
+[probe](examples/probe.pel) and [insert](examples/insert.pel) work on an
+open-addressing hash table of 64-bit keys and values. Their contracts
+share one table invariant: no empty slot lies between the home slot of a
+key and the slot that holds it. `probe` returns the slot of a key, or
+proves that no slot holds it. `insert` keeps the invariant and every
+other entry. Neither function removes a key.
 
 A caller cannot import a contract with a specification function yet.
 

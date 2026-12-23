@@ -35,14 +35,32 @@ struct Builder<'a> {
     line: usize,
 }
 
+fn jumps(lines: &[Line]) -> bool {
+    lines.iter().any(|Line(_, stmt)| match stmt {
+        Stmt::Continue | Stmt::Break => true,
+        Stmt::If(_, a, b) => jumps(a) || jumps(b),
+        _ => false,
+    })
+}
+
+fn returns(lines: &[Line]) -> bool {
+    let last = match lines.last() {
+        Some(Line(_, Stmt::Return(_))) => true,
+        Some(Line(_, Stmt::If(_, a, b))) => returns(a) && returns(b),
+        _ => false,
+    };
+    last && !jumps(lines)
+}
+
+fn repeated(arms: [&[Line]; 2]) -> impl Iterator<Item = &[Line]> {
+    arms.into_iter().filter(|arm| !returns(arm))
+}
+
 fn assigned(lines: &[Line], out: &mut Vec<String>) {
     for Line(_, stmt) in lines {
         match stmt {
             Stmt::Set(name, _) if !out.contains(name) => out.push(name.clone()),
-            Stmt::If(_, a, b) => {
-                assigned(a, out);
-                assigned(b, out);
-            }
+            Stmt::If(_, a, b) => repeated([a, b]).for_each(|arm| assigned(arm, out)),
             Stmt::For(_, _, _, body) | Stmt::While(_, body) => assigned(body, out),
             _ => {}
         }
@@ -53,7 +71,7 @@ fn stores(lines: &[Line], writes: &dyn Fn(&str) -> bool) -> bool {
     lines.iter().any(|Line(_, stmt)| match stmt {
         Stmt::Write(..) => true,
         Stmt::Call(name, _) | Stmt::BindCall(_, name, ..) => writes(name),
-        Stmt::If(_, a, b) => stores(a, writes) || stores(b, writes),
+        Stmt::If(_, a, b) => repeated([a, b]).any(|arm| stores(arm, writes)),
         Stmt::For(_, _, _, body) | Stmt::While(_, body) => stores(body, writes),
         _ => false,
     })

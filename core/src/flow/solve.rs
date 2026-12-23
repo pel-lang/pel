@@ -1,6 +1,6 @@
 use super::spec::{Actual, Tree, View};
 use super::{plain, Claim, Fact, Flow, Node, Path, Slot, Term};
-use crate::model::{Cmp, Region, Size};
+use crate::model::{Cmp, Region, Size, Width};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -72,6 +72,7 @@ struct State {
     paired: BTreeSet<(Term, Term, usize)>,
     inside: bool,
     nested: bool,
+    woken: BTreeSet<Term>,
 }
 
 pub(super) struct Solver<'a> {
@@ -85,9 +86,11 @@ pub(super) struct Solver<'a> {
     fixed: Vec<(Region, String)>,
     later: Vec<Fact>,
     direct: Vec<Fact>,
+    asleep: Vec<(bool, Term)>,
 }
 
-const ARITH: &str = "{ assumption | arith | { diffs; arith } | close | simp }";
+const ARITH: &str =
+    "{ assumption | arith | { apply word_top >> assumption } | { diffs; arith } | close | simp }";
 
 impl<'a> Solver<'a> {
     pub fn new(flow: &'a mut Flow) -> Self {
@@ -102,6 +105,7 @@ impl<'a> Solver<'a> {
             fixed: Vec::new(),
             later: Vec::new(),
             direct: Vec::new(),
+            asleep: Vec::new(),
         }
     }
 
@@ -111,6 +115,7 @@ impl<'a> Solver<'a> {
             rules: Vec::new(),
             cases: Vec::new(),
             opened: BTreeSet::new(),
+            woken: BTreeSet::new(),
             reduced: BTreeSet::new(),
             used: BTreeSet::new(),
             depth: BTreeMap::new(),
@@ -141,7 +146,12 @@ impl<'a> Solver<'a> {
             state.facts.push(Fact(x, Cmp::Lt, hi));
         }
         state.facts.extend(&goal.guards);
-        self.attempt(state, goal.goal, SPLITS).then_some(self.out)
+        let aim = goal.goal;
+        let done = match aim.1 {
+            Cmp::Ne => self.split(&state, aim.invert(), aim, SPLITS + 1),
+            _ => self.attempt(state, aim, SPLITS),
+        };
+        done.then_some(self.out)
     }
 
     fn fresh(&mut self, stem: &str) -> String {
@@ -240,6 +250,7 @@ impl<'a> Solver<'a> {
             let mut progress = false;
             self.later.clear();
             self.direct.clear();
+            self.asleep.clear();
             for &x in &atoms {
                 progress |= self.reduce(&mut s, x);
             }
@@ -311,6 +322,14 @@ impl<'a> Solver<'a> {
             if progress {
                 continue;
             }
+            if choices.is_empty() && s.woken.len() < 8 {
+                self.asleep.sort_unstable();
+                let next = self.asleep.first().copied();
+                if let Some((_, x)) = next.filter(|n| !n.0 || s.cases.is_empty()) {
+                    s.woken.insert(x);
+                    continue;
+                }
+            }
             if choices.is_empty() && s.cases.is_empty() && !s.inside {
                 choices.extend(self.later.first());
             }
@@ -346,6 +365,10 @@ impl<'a> Solver<'a> {
     }
 
     fn split(&mut self, s: &State, guard: Fact, goal: Fact, splits: usize) -> bool {
+        let guard = match guard.1 {
+            Cmp::Ne => guard.invert(),
+            _ => guard,
+        };
         let text = self.state(guard);
         self.line(&format!("cases \"{text}\""));
         for side in [guard, guard.invert()] {
@@ -674,6 +697,9 @@ impl<'a> Solver<'a> {
             {
                 continue;
             }
+            if axiom.guard.is_some() && self.flow.inconsistent(&s.facts) {
+                return progress;
+            }
             self.learn(s, axiom.fact, &axiom.proof);
             progress = true;
         }
@@ -798,6 +824,12 @@ impl<'a> Solver<'a> {
         }
         s.opened.insert(x);
         self.inherit(s, x, old);
+        match side {
+            "below" => self.order(s, j, Cmp::Lt, i),
+            "above" => self.order(s, i, Cmp::Lt, j),
+            "same" => self.order(s, i, Cmp::Eq, j),
+            _ => {}
+        }
         let [base, from, heap, i, j, value] = [
             plain(Slot::Arg(at.0)),
             plain(Slot::Arg(to.0)),
@@ -856,6 +888,26 @@ impl<'a> Solver<'a> {
         true
     }
 
+    fn order(&mut self, s: &State, low: Term, op: Cmp, high: Term) {
+        let [Some((a, n)), Some((b, m))] = [low, high].map(|x| self.multiple(x)) else {
+            return;
+        };
+        let fact = Fact(a, op, b);
+        if n == m && a != b && self.flow.entails(&s.facts, fact) {
+            let name = self.fresh("order");
+            let text = self.state(fact);
+            self.line(&format!("have {name} \"{text}\" {ARITH}"));
+        }
+    }
+
+    fn multiple(&self, x: Term) -> Option<(Term, u64)> {
+        match self.flow.node(x) {
+            Node::Mul(a, n) => Some((a, self.flow.number(n)?)),
+            Node::Add(a, n) if self.flow.number(n).is_some() => self.multiple(a),
+            _ => None,
+        }
+    }
+
     fn unfold(&mut self, s: &mut State, x: Term, pending: &mut Vec<Fact>) -> bool {
         if let Node::Decide(a, op, b) = self.flow.node(x) {
             if s.opened.contains(&x) {
@@ -886,8 +938,9 @@ impl<'a> Solver<'a> {
             return false;
         }
         let def = self.flow.specs[k].clone();
-        let settled = self.settled(s, x);
+        let settled = !s.woken.contains(&x) && self.settled(s, x);
         if settled && def.descent.is_some() {
+            self.asleep.push((def.result != Width::Bool, x));
             return false;
         }
         let mut words = self.flow.words(list, &plain);
@@ -974,7 +1027,7 @@ impl<'a> Solver<'a> {
                     .flow
                     .show(self.flow.actual_word(list, w).unwrap(), &plain);
                 let name = self.fresh("same");
-                self.line(&format!("have {name} \"{shown} = {call}\" {{ have even \"{old} = {whole}\" {{ arith }}; rewrite [even] }}"));
+                self.line(&format!("have {name} \"{shown} = {call}\" {{ have even \"{old} = {whole}\" {ARITH}; rewrite [even] }}"));
             }
         }
         args.extend(
@@ -1255,9 +1308,17 @@ impl<'a> Solver<'a> {
                     let name = self.fresh("even");
                     let text = self.state(Fact(a, Cmp::Eq, b));
                     write!(proof, "have {name} \"{text}\" {ARITH}; ").unwrap();
-                    names.push(name);
+                    names.push((self.flow.show(a, &plain).len(), name));
                 }
-                write!(proof, "rewrite [{}]", names.join(", ")).unwrap();
+                names.sort_unstable();
+                let single = names.iter().rev().map(|n| format!("rewrite [{}]", n.1));
+                let single = single.collect::<Vec<_>>().join("; ");
+                let names = names.into_iter().map(|n| n.1).collect::<Vec<_>>();
+                let all = format!("rewrite [{}]", names.join(", "));
+                proof.push_str(&match names.len() {
+                    0 | 1 => all,
+                    _ => format!("{{ {{ {all} }} | {{ {single} }} }}"),
+                });
                 self.learn(s, fact, &proof);
                 return true;
             }

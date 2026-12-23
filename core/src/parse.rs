@@ -32,6 +32,8 @@ pub enum Op {
     Xor,
     Shl,
     Shr,
+    Add,
+    Mul,
 }
 
 #[derive(Clone, Debug)]
@@ -334,6 +336,28 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
     fn atom(&mut self, depth: usize) -> Result<Expr, String> {
+        let mut x = self.plain(depth)?;
+        for _ in 0..64 {
+            let Some(op) = self.wrapping() else {
+                return Ok(x);
+            };
+            self.pos += 2;
+            self.expect("(")?;
+            let y = Box::new(self.expr(depth + 1)?);
+            self.expect(")")?;
+            x = Expr::Binary(op, Box::new(x), y);
+        }
+        Err("too many operands".into())
+    }
+    fn wrapping(&self) -> Option<Op> {
+        let name = self.tokens.get(self.pos + 1)?.1;
+        match (self.token(), name) {
+            (".", "wrapping_add") => Some(Op::Add),
+            (".", "wrapping_mul") => Some(Op::Mul),
+            _ => None,
+        }
+    }
+    fn plain(&mut self, depth: usize) -> Result<Expr, String> {
         if depth > 64 {
             return Err("expression too deep".into());
         }
@@ -397,7 +421,7 @@ impl<'a> Parser<'a> {
                     return self.find(slice, depth);
                 }
                 Ok(slice)
-            } else if self.eat(".") {
+            } else if self.wrapping().is_none() && self.eat(".") {
                 if self.eat("len") {
                     self.expect("(")?;
                     self.expect(")")?;

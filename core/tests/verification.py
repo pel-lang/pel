@@ -949,6 +949,7 @@ class Verification(unittest.TestCase):
             return 0;
         }"""
         self.session.check(pick)
+        self.session.check(pick.replace(b"&& s.len() == 3", b"&& total(s, n) == 3"))
         calls = b"""spec fn total(s: &[u8], n: usize) -> usize {
             if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
         }
@@ -982,7 +983,7 @@ class Verification(unittest.TestCase):
             (low, b"n + 2 < s.len()", b"n < s.len() || n > 3", "access"),
             (low, b"c < 128 &&", b"c < 129 &&", "postcondition"),
             (low, b"n + 2 < s.len()", b"n < s.len() && n > s.len()", "witness"),
-            (pick, b"&& s.len() == 3", b"&& total(s, n) == 3", "recursive"),
+            (pick, b"|| n == 7 && s.len() == 3", b", total(s, n) == 3", "recursive"),
             (
                 calls,
                 b"let a = add(s, 0, 10, 0)",
@@ -1022,12 +1023,72 @@ class Verification(unittest.TestCase):
             (
                 b"i = quoted(s, i, stack, KTEXT)",
                 b"i = quoted(s, i, stack, TEXT)",
-                "assertion",
+                "precondition",
             ),
             (b"requires s.len() < 4294967296, ", b"requires ", "narrowing"),
         ):
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_hash_table(self):
+        sources = {name: example(name) for name in ("probe", "insert")}
+        exe = self.link(
+            CORE / "tests/table.c", "table", dict.fromkeys(sources, {}), sources=sources
+        )
+        rng = random.Random(7)
+        for mask in (0, 1, 2, 7, 12, 63):
+            known, ops, wanted = {}, [], []
+            keys = [rng.randrange(1, 2**64) for _ in range(mask + 3)]
+            keys += [1, 2**64 - 1, 2**32]
+            for _ in range(4000):
+                key, value = rng.choice(keys), rng.getrandbits(64)
+                write = rng.random() < 0.3
+                ops.append(struct.pack("=3Q", write, key, value))
+                if not write:
+                    wanted.append((key in known, known.get(key, 0)))
+                    continue
+                fits = key in known or len(known) <= mask
+                if fits:
+                    known[key] = value
+                wanted.append((fits, 0))
+            data = struct.pack("=Q", mask) + b"".join(ops)
+            out = subprocess.run(
+                [exe], input=data, capture_output=True, check=True, timeout=20
+            ).stdout
+            self.assertEqual(out, b"".join(struct.pack("=2Q", *w) for w in wanted))
+
+    def test_hash_table_mutants(self):
+        for name, old, new, cause in (
+            ("probe", b"if i > mask { i = 0; }", b"", "invariant"),
+            ("probe", b"if found == 0 {", b"if found == 1 {", "cannot prove"),
+            (
+                "insert",
+                b"t.write_u64_le(i * 16, k);",
+                b"t.write_u64_le(i * 16, v);",
+                "cannot prove",
+            ),
+            ("insert", b"result * 16 + 8) == v", b"result * 16) == v", "postcondition"),
+            ("insert", b"if found == 0 {", b"if found < 2 {", "cannot prove"),
+        ):
+            source = example(name)
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_wrapping_arithmetic(self):
+        source = b"""fn mix(k: usize, n: usize) -> usize
+            ensures result == (k.wrapping_mul(11400714819323198485) >> 32).wrapping_add(n)
+        {
+            return (k.wrapping_mul(11400714819323198485) >> 32).wrapping_add(n);
+        }"""
+        self.session.check(source)
+        for old, new in (
+            (b"        return (k.wrapping_mul", b"        return (k.wrapping_add"),
+            (b">> 32).wrapping_add(n);", b">> 32) + n;"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))
 
     def test_memory_updates(self):

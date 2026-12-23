@@ -761,6 +761,8 @@ impl Flow {
             Op::And => Node::Bits(Logic::And, a, b),
             Op::Or => Node::Bits(Logic::Or, a, b),
             Op::Xor => Node::Bits(Logic::Xor, a, b),
+            Op::Add => Node::Wrap(self.term(Node::Add(a, b))),
+            Op::Mul => Node::Wrap(self.term(Node::Mul(a, b))),
             Op::Shl | Op::Shr => {
                 let power = match self.number(b) {
                     Some(n) if n > 63 => return Err("a shift distance must be below 64".into()),
