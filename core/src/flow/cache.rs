@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-const SOURCES: [(&str, &str); 23] = [
+const SOURCES: [(&str, &str); 24] = [
     ("build.rs", include_str!("build.rs")),
     ("cache.rs", include_str!("cache.rs")),
     ("carry.rs", include_str!("carry.rs")),
@@ -24,6 +24,7 @@ const SOURCES: [(&str, &str); 23] = [
     ("proof/frame.rs", include_str!("proof/frame.rs")),
     ("proof/glide.rs", include_str!("proof/glide.rs")),
     ("proof/system.rs", include_str!("proof/system.rs")),
+    ("proof/local.rs", include_str!("proof/local.rs")),
     ("sample.rs", include_str!("sample.rs")),
     ("scan.rs", include_str!("scan.rs")),
     ("solve.rs", include_str!("solve.rs")),

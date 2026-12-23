@@ -1,8 +1,9 @@
 use super::spec::{Actual, Tree, FORMAL};
 use super::{Claim, Fact, Flow, Logic, Node, Term};
 use crate::model::Region;
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 pub(crate) enum Gap {
     Argument(usize),
@@ -42,7 +43,7 @@ struct Sample<'a> {
     flow: &'a Flow,
     look: Look<'a>,
     fuel: Cell<usize>,
-    deep: Cell<bool>,
+    deep: RefCell<BTreeSet<(usize, u64)>>,
 }
 
 pub(super) fn constant(flow: &Flow, spec: usize, at: u64) -> Option<u64> {
@@ -54,7 +55,7 @@ pub(super) fn constant(flow: &Flow, spec: usize, at: u64) -> Option<u64> {
         flow: &flow,
         look: &|_| None,
         fuel: Cell::new(1 << 16),
-        deep: Cell::new(false),
+        deep: Default::default(),
     };
     sample.value(x, &Frame::default()).ok()
 }
@@ -77,10 +78,40 @@ impl Demand {
         out
     }
 
-    pub fn recursive(&self, look: Look<'_>) -> bool {
+    pub fn unrolled(&self, look: Look<'_>, label: &str) -> Option<(String, String, Vec<String>)> {
         let sample = self.sample(look);
         let _ = self.claims.iter().try_for_each(|c| sample.claim(c));
-        sample.deep.get()
+        let reached = sample.deep.into_inner();
+        if reached.len() > 64 {
+            return None;
+        }
+        let (mut theorems, mut notes, mut rules) = (String::new(), String::new(), Vec::new());
+        let mut steps = 0;
+        for (k, def) in self.flow.specs.iter().enumerate() {
+            let own = reached.iter().filter(|r| r.0 == k).map(|r| r.1);
+            let own = own.collect::<Vec<_>>();
+            if own.is_empty() {
+                continue;
+            }
+            let name = &def.name;
+            theorems.push_str(&self.flow.recursion(k, label));
+            theorems.push_str(&self.flow.unrolling(k, label));
+            for n in own {
+                match n.checked_sub(1) {
+                    None => rules.push(format!("{label}{name}_first")),
+                    Some(last) => {
+                        steps += 1;
+                        writeln!(
+                            notes,
+                            "  note step {label}{name}_later \"{last}\"; unfold_at step [add_zero]"
+                        )
+                        .unwrap();
+                        rules.push(format!("h{steps}"));
+                    }
+                }
+            }
+        }
+        Some((theorems, notes, rules))
     }
 
     pub fn ranges(&self, look: Look<'_>) -> Vec<(String, u64)> {
@@ -99,7 +130,7 @@ impl Demand {
             flow: &self.flow,
             look,
             fuel: Cell::new(1 << 16),
-            deep: Cell::new(false),
+            deep: Default::default(),
         }
     }
 
@@ -222,10 +253,10 @@ impl Sample<'_> {
         let def = &self.flow.specs[k];
         let mut at = &def.step;
         if let (Some(w), Some(base)) = (def.descent, &def.base) {
-            self.deep.set(true);
             let Word::Value(n) = next.words[w] else {
                 return Err(Gap::Invalid);
             };
+            self.deep.borrow_mut().insert((k, n));
             match n.checked_sub(1) {
                 None => at = base,
                 Some(n) => next.words[w] = Word::Value(n),

@@ -1,8 +1,8 @@
 use super::spec::{tag, Actual, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
-use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST};
+use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST, WORDS};
 use crate::parse::{Condition, Expr, Function, Guard, Line, Op, Stmt};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 #[derive(Clone)]
 struct Slot {
@@ -104,6 +104,12 @@ fn named(env: &mut Env, answers: &[Term], kinds: &[Width]) {
     }
 }
 
+#[derive(Clone, Default)]
+struct Mixed {
+    facts: Vec<Fact>,
+    map: BTreeMap<usize, Term>,
+}
+
 fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -> Builder<'a> {
     let mut signature = function.signature.clone();
     for (name, unit, count) in &function.locals {
@@ -120,7 +126,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
         signature,
         flow: Flow {
             nodes: Vec::new(),
-            ids: HashMap::new(),
+            ids: Default::default(),
             free: Vec::new(),
             blocks: Vec::new(),
             order: Vec::new(),
@@ -138,6 +144,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
             labels: BTreeMap::new(),
             ensures: Vec::new(),
             answers: function.results().len(),
+            words: 0,
             rich: false,
             classes: Vec::new(),
             glides: BTreeMap::new(),
@@ -225,7 +232,13 @@ impl Builder<'_> {
         let memory = self.flow.term(Node::Memory);
         self.remember(entry, memory);
         if f.effects {
-            self.flow.blocks[entry].fuel = Some(self.flow.term(Node::Arg(GHOST)));
+            self.flow.words = f.signature.words.len();
+            for (j, name) in f.signature.words.iter().enumerate() {
+                let title = format!("old({name})");
+                self.flow.titles.args.insert(WORDS + j, title);
+            }
+            let state = (0..=self.flow.words).map(|j| self.flow.term(Node::Arg(GHOST + j)));
+            self.flow.blocks[entry].state = state.collect();
         }
         let cursor = Cursor {
             block: entry,
@@ -255,6 +268,10 @@ impl Builder<'_> {
             .map(|k| self.flow.term(Node::Answer(k)))
             .collect::<Vec<_>>();
         named(&mut env, &answers, &kinds);
+        for (j, name) in f.signature.words.iter().enumerate() {
+            let x = self.flow.term(Node::Answer(WORDS + j));
+            env.scalars.insert(name.clone(), (x, None));
+        }
         let after = self.flow.term(Node::After);
         for view in env.slices.values_mut() {
             if self.signature.writes(view.1) {
@@ -310,18 +327,35 @@ impl Builder<'_> {
             ));
         }
         let given = &callee.signature;
-        if args.len() != given.buffers.len() + given.scalars.len() {
+        if args.len() != given.real().count() + given.scalars.len() {
             return Err(format!("'{name}' expects another number of arguments"));
         }
         let mut slots = given
-            .buffers
-            .iter()
+            .real()
             .map(|b| (b.region.0, None, Some(b)))
             .chain(given.scalars.iter().map(|v| (v.slot, Some(v), None)))
             .collect::<Vec<_>>();
         slots.sort_by_key(|slot| slot.0);
         let mut env = Env::default();
         let mut raw = Env::default();
+        let own = self.flow.blocks[s.block].left.ok_or("missing memory")?;
+        let entry = self.flow.term(Node::Memory);
+        for buffer in given.buffers.iter().filter(|b| b.ghost) {
+            let len = self.flow.length(buffer.region);
+            let zero = self.flow.constant(0);
+            for (env, memory) in [(&mut env, entry), (&mut raw, own)] {
+                env.units.insert(buffer.name.clone(), buffer.unit);
+                env.slices
+                    .insert(buffer.name.clone(), (memory, buffer.region, zero, len));
+            }
+        }
+        for (j, name) in given.words.iter().enumerate() {
+            let x = self.flow.blocks[s.block].state[j + 1];
+            for env in [&mut env, &mut raw] {
+                env.scalars.insert(name.clone(), (x, None));
+                env.before.insert(name.clone(), x);
+            }
+        }
         let mut words = Vec::new();
         let mut windows = Vec::new();
         for ((_, scalar, buffer), arg) in slots.into_iter().zip(args) {
@@ -403,6 +437,17 @@ impl Builder<'_> {
         }
         named(&mut env, &answers, &kinds);
         named(&mut raw, &answers, &kinds);
+        self.flow.blocks[next].state = self.flow.blocks[s.block].state.clone();
+        if callee.effects {
+            for j in 0..self.flow.blocks[next].state.len() {
+                self.refuel(next, j);
+            }
+        }
+        for (j, name) in given.words.iter().enumerate() {
+            let x = self.flow.blocks[next].state[j + 1];
+            env.scalars.insert(name.clone(), (x, None));
+            raw.scalars.insert(name.clone(), (x, None));
+        }
         let mut stated = self.answered(callee, &answers);
         for (_, c) in &callee.ensures {
             stated.push(self.flow.claim(&env, c)?);
@@ -418,9 +463,9 @@ impl Builder<'_> {
         }
         let line = self.line;
         self.flow.blocks[next].stated = stated.into_iter().map(|c| (line, c)).collect();
-        self.flow.blocks[next].fuel = self.flow.blocks[s.block].fuel;
-        if let (true, Some(before)) = (callee.effects, self.flow.blocks[s.block].fuel) {
-            let after = self.refuel(next);
+        let (before, after) = (s.block, next);
+        let [before, after] = [before, after].map(|k| self.flow.blocks[k].fuel());
+        if let (true, Some((before, after))) = (callee.effects, before.zip(after)) {
             let less = match self.spent.get(index) {
                 Some(true) => Cmp::Lt,
                 _ => Cmp::Le,
@@ -575,6 +620,12 @@ impl Builder<'_> {
             env.slices
                 .insert(buffer.name.clone(), (memory, buffer.region, zero, len));
         }
+        for (j, name) in self.function.signature.words.iter().enumerate() {
+            let x = self.flow.blocks[s.block].state[j + 1];
+            env.scalars.insert(name.clone(), (x, None));
+            let old = self.flow.term(Node::Arg(WORDS + j));
+            env.before.insert(name.clone(), old);
+        }
         for (name, slot) in &s.names {
             let Some(region) = slot.region else {
                 env.scalars.insert(name.clone(), (slot.term, slot.tag));
@@ -601,13 +652,48 @@ impl Builder<'_> {
         self.flow.blocks[block].left = Some(memory);
     }
 
-    fn refuel(&mut self, block: usize) -> Term {
+    fn refuel(&mut self, block: usize, j: usize) {
         let p = self.flow.params;
         self.flow.params += 1;
-        self.flow.blocks[block].tank = Some(p);
-        let fuel = self.flow.term(Node::Param(p));
-        self.flow.blocks[block].fuel = Some(fuel);
-        fuel
+        self.flow.blocks[block].tanks.push((j, p));
+        if let Some(name) = j.checked_sub(1) {
+            let name = self.function.signature.words[name].clone();
+            self.flow.titles.values.insert(p, name);
+        }
+        self.flow.blocks[block].state[j] = self.flow.term(Node::Param(p));
+    }
+
+    fn mixed(&mut self, block: usize, entries: &[usize]) -> Vec<Mixed> {
+        let states = entries.iter().map(|&k| self.flow.blocks[k].state.clone());
+        let states = states.collect::<Vec<_>>();
+        let mut out = vec![Mixed::default(); entries.len()];
+        let Some(first) = states.first() else {
+            return out;
+        };
+        self.flow.blocks[block].state.clone_from(first);
+        for j in 0..first.len() {
+            if states.iter().all(|s| s[j] == first[j]) {
+                continue;
+            }
+            self.refuel(block, j);
+            let now = self.flow.blocks[block].state[j];
+            for (mixed, state) in out.iter_mut().zip(&states).filter(|_| j > 0) {
+                match self.flow.node(state[j]) {
+                    Node::Param(p) if !self.flow.reaches(block, p) => {
+                        mixed.map.insert(p, now);
+                    }
+                    _ => mixed.facts.push(Fact(now, Cmp::Eq, state[j])),
+                }
+            }
+        }
+        out
+    }
+
+    fn acts(&self, lines: &[Line]) -> bool {
+        stores(lines, &|name| {
+            let found = self.helpers.iter().find(|h| h.name == name);
+            found.is_some_and(|h| h.effects)
+        })
     }
 
     fn renew(&mut self, block: usize, call: Option<String>) {
@@ -935,15 +1021,8 @@ impl Builder<'_> {
         if let Some(memory) = entries.first().and_then(|&k| self.flow.blocks[k].left) {
             self.remember(block, memory);
         }
-        let fuels = entries.iter().map(|&k| self.flow.blocks[k].fuel);
-        let fuels = fuels.collect::<Vec<_>>();
-        if let Some(&fuel) = fuels.first() {
-            self.flow.blocks[block].fuel = fuel;
-            if fuels.iter().any(|f| *f != fuel) {
-                self.refuel(block);
-            }
-        }
         self.flow.blocks[block].above = Some(split);
+        let mixed = self.mixed(block, &entries);
         let taken = |flow: &Flow, from: usize| match flow.blocks[from].end {
             End::Branch(fact, yes, _) if yes == block => Some(fact),
             End::Branch(fact, ..) => Some(fact.invert()),
@@ -957,8 +1036,12 @@ impl Builder<'_> {
             return;
         }
         let mut paths = Vec::new();
-        for from in entries {
-            let route = self.route(from, split);
+        for (from, mixed) in entries.into_iter().zip(mixed) {
+            let mut route = self.route(from, split);
+            if !mixed.map.is_empty() {
+                route = self.renamed(&route, &mixed.map);
+            }
+            route.facts.extend(mixed.facts);
             let mut facts = self.visible(&route, block);
             let last = taken(&self.flow, from);
             let shown = last.filter(|&f| self.flow.shown(f, block));
@@ -1002,6 +1085,24 @@ impl Builder<'_> {
         path.claims.reverse();
         path.inner.reverse();
         path
+    }
+
+    fn hidden(&self, path: &Path, block: usize) -> BTreeMap<usize, Term> {
+        let mut out = BTreeMap::new();
+        let claims = path.claims.iter().filter(|c| c.is_plain());
+        for Fact(a, op, b) in claims.map(|c| c.goal).chain(path.facts.iter().copied()) {
+            for (x, y) in [(a, b), (b, a)] {
+                let Node::Param(p) = self.flow.node(x) else {
+                    continue;
+                };
+                let used = self.flow.scope(Fact(y, op, y));
+                let seen = used.iter().all(|&q| self.flow.reaches(block, q));
+                if op == Cmp::Eq && seen && !self.flow.reaches(block, p) {
+                    out.entry(p).or_insert(y);
+                }
+            }
+        }
+        out
     }
 
     fn renamed(&mut self, path: &Path, map: &BTreeMap<usize, Term>) -> Path {
@@ -1092,16 +1193,14 @@ impl Builder<'_> {
             Some(memory) if lefts.iter().all(|&l| l == lefts[0]) => self.remember(block, memory),
             _ => self.renew(block, None),
         }
-        let fuels = incoming.iter().map(|s| self.flow.blocks[s.block].fuel);
-        let fuels = fuels.collect::<Vec<_>>();
-        self.flow.blocks[block].fuel = fuels[0];
-        if fuels.iter().any(|f| *f != fuels[0]) {
-            self.refuel(block);
-        }
+        let sources = incoming.iter().map(|s| s.block).collect::<Vec<_>>();
+        let mixed = self.mixed(block, &sources);
         let mut names = outer.clone();
         let mut args = vec![Vec::new(); incoming.len()];
         let mut maps = vec![BTreeMap::new(); incoming.len()];
         let mut equal = vec![Vec::new(); incoming.len()];
+        let told = paths.iter().map(|p| self.hidden(p, block));
+        let told = told.collect::<Vec<_>>();
         for (name, slot) in &mut names {
             let values = incoming
                 .iter()
@@ -1121,8 +1220,18 @@ impl Builder<'_> {
                     equal[at].push(Fact(slot.term, Cmp::Eq, value));
                 } else if let Node::Param(p) = self.flow.node(value) {
                     maps[at].insert(p, slot.term);
+                } else {
+                    let value = self.flow.replace(value, &told[at]);
+                    let used = self.flow.scope(Fact(value, Cmp::Eq, value));
+                    if used.iter().all(|&p| self.flow.reaches(block, p)) {
+                        equal[at].push(Fact(slot.term, Cmp::Eq, value));
+                    }
                 }
             }
+        }
+        for ((map, equal), mixed) in maps.iter_mut().zip(&mut equal).zip(mixed) {
+            map.extend(mixed.map);
+            equal.extend(mixed.facts);
         }
         if let Some(p) = self.flow.blocks[block].fresh {
             let memory = self.flow.term(Node::Param(p));
@@ -1465,9 +1574,12 @@ impl Builder<'_> {
             }
             _ => self.renew(header, None),
         }
-        self.flow.blocks[header].fuel = self.flow.blocks[s.block].fuel;
-        if self.function.effects {
-            self.refuel(header);
+        self.flow.blocks[header].state = self.flow.blocks[s.block].state.clone();
+        let acts = self.acts(body);
+        for j in 0..self.flow.blocks[header].state.len() {
+            if j == 0 || acts {
+                self.refuel(header, j);
+            }
         }
         let mut carried = Vec::new();
         assigned(body, &mut carried);
@@ -1527,6 +1639,7 @@ impl Builder<'_> {
                     .fresh
                     .zip(self.flow.blocks[from].left),
             )
+            .chain(self.flow.blocks[header].refilled(&self.flow.blocks[from]))
             .collect();
         for (line, claim) in self.flow.blocks[header].stated.clone() {
             let claim = self.flow.replace_claim(&claim, &map);
@@ -1583,7 +1696,7 @@ impl Builder<'_> {
     }
 
     fn spend(&mut self, header: usize) {
-        let Some(tank) = self.flow.blocks[header].fuel else {
+        let Some(tank) = self.flow.blocks[header].fuel() else {
             return;
         };
         if !self.flow.passes(header, Some(header)) {
@@ -1592,7 +1705,7 @@ impl Builder<'_> {
         let line = self.line;
         for block in &mut self.flow.blocks {
             let back = matches!(block.end, End::Jump(to, _) if to == header);
-            let (true, Some(now)) = (back && block.loops.contains(&header), block.fuel) else {
+            let (true, Some(now)) = (back && block.loops.contains(&header), block.fuel()) else {
                 continue;
             };
             let progress = |i: &&mut Item| matches!(i, Item::Need(_, Reason::Progress, _));
@@ -1657,8 +1770,8 @@ impl Builder<'_> {
         args.extend(carried);
         if self.flow.blocks[header].endless {
             let (now, tank) = (
-                self.flow.blocks[s.block].fuel,
-                self.flow.blocks[header].fuel,
+                self.flow.blocks[s.block].fuel(),
+                self.flow.blocks[header].fuel(),
             );
             let (now, tank) = now.zip(tank).ok_or("a loop outside an io function")?;
             self.need(s.block, Reason::Progress, Fact(now, Cmp::Lt, tank));

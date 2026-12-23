@@ -20,6 +20,9 @@ const MARK: usize = 15;
 const LASTN: usize = 16;
 const HIDDEN: usize = 17;
 const LOGIC: usize = 18;
+const OTHERS: usize = 19;
+const EPOCHS: usize = 20;
+const TOTALS: usize = 20;
 const LEAF: usize = 32;
 const FORMS: usize = 64;
 const LAWS: usize = 96;
@@ -42,7 +45,14 @@ const RESULTS: usize = 195560448;
 const PARTS: usize = 262669312;
 const CODES: usize = 329778176;
 const WORDS: usize = 396887040;
-const TABLE: usize = 405275648;
+const LOG: usize = 405275648;
+const BOOK: usize = 505938944;
+const TABLE: usize = 510133248;
+const LOGGED: usize = 16777216;
+const TAGS: usize = 33554432;
+const HEADS: usize = 50331648;
+const LOGS: usize = 100663296;
+const SORTED: usize = 2097152;
 const ROOM: usize = 4194304;
 const NAMED_ROOM: usize = 524288;
 const EMPTY: usize = 1;
@@ -841,7 +851,7 @@ fn before(s: &[u32], x: usize, y: usize) -> bool
     let m = s[WORDS + PLACES + x * 2 + 1];
     let c = s[WORDS + PLACES + y * 2];
     let n = s[WORDS + PLACES + y * 2 + 1];
-    if WORDS + b + m > TABLE || WORDS + c + n > TABLE { return false; }
+    if WORDS + b + m > LOG || WORDS + c + n > LOG { return false; }
     let mut i = 0;
     while i < m {
         if i >= n { return false; }
@@ -1051,7 +1061,7 @@ fn record(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], base: usiz
     requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
-        base <= TABLE
+        base <= LOG
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
 {
@@ -1139,7 +1149,7 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
         g = node_of(h, a, q, s, TARG, s[b + i], g, 0);
     }
     let d = cover_all(h, a, q, s, p, g);
-    let y = mk(h, a, q, s, TYDEF, t, g, 0, 0, 0, 0, d, 0, 0);
+    let y = mk(h, a, q, s, TYDEF, t, g, x, 0, 0, 0, d, 0, 0);
     let z = node_of(h, a, q, s, TAPP, y, g, 1);
     let to = maps_from(h, a, q, s, w, z);
     let from = maps_from(h, a, q, s, z, w);
@@ -3262,6 +3272,669 @@ fn file_closed(s: &[u32], k: usize) -> bool
     return false;
 }
 
+spec fn at_cell(d: &[u32], i: usize) -> usize { if i < d.len() { d[i] } else { 0 } }
+
+spec fn start_at(d: &[u32], k: usize) -> usize {
+    if k == 0 { 1 } else {
+        if start_at(d, k - 1) < d.len() { start_at(d, k - 1) + 1 + d[start_at(d, k - 1)] / 64 } else { start_at(d, k - 1) }
+    }
+}
+
+lemma slot_start(d: &[u32], k: usize, m: usize)
+    requires slot(d, m) <= d.len()
+    ensures k <= m ==> start_at(d, k) == slot(d, k)
+{
+    induction k;
+    rising(d, k - 1, m);
+    following(d, k - 1);
+}
+
+spec fn kind_at(d: &[u32], k: usize) -> usize { if start_at(d, k) < d.len() { d[start_at(d, k)] % 64 } else { 0 } }
+
+spec fn size(d: &[u32], k: usize) -> usize { if start_at(d, k) < d.len() { d[start_at(d, k)] / 64 } else { 0 } }
+
+spec fn arg(d: &[u32], k: usize, i: usize) -> usize { if start_at(d, k) + i < d.len() { d[start_at(d, k) + i] } else { 0 } }
+
+spec fn class(k: usize) -> usize {
+    if k <= 5 { 1 } else { if k <= 7 { 2 } else { if k >= 14 { 3 } else { if k >= 12 { 4 } else { 0 } } } }
+}
+
+spec fn tally(d: &[u32], k: usize, c: usize) -> usize {
+    if k == 0 { 0 } else {
+        if kind_at(d, k - 1) == 8 && c != 4 { 0 } else {
+            if class(kind_at(d, k - 1)) == c { tally(d, k - 1, c) + 1 } else { tally(d, k - 1, c) }
+        }
+    }
+}
+
+spec fn item(d: &[u32], g: &[u32], k: usize, c: usize, x: usize) -> usize {
+    if k == 0 { NONE } else {
+        if kind_at(d, k - 1) == 8 { NONE } else {
+            if class(kind_at(d, k - 1)) == c && tally(d, k - 1, c) == x { if k - 1 < g.len() { g[k - 1] } else { NONE } } else { item(d, g, k - 1, c, x) }
+        }
+    }
+}
+
+spec fn begins(d: &[u32], k: usize) -> usize {
+    if k == 0 { 0 } else { if kind_at(d, k - 1) == 8 { begins(d, k - 1) + 1 } else { begins(d, k - 1) } }
+}
+
+lemma more_begins(d: &[u32], j: usize, k: usize)
+    ensures j <= k ==> begins(d, j) <= begins(d, k)
+{
+    induction k;
+}
+
+lemma more_counted(d: &[u32], j: usize, k: usize, c: usize)
+    ensures j <= k && begins(d, j) == begins(d, k) ==> tally(d, j, c) <= tally(d, k, c)
+{
+    induction k;
+    more_begins(d, j, k - 1);
+}
+
+lemma resolved(d: &[u32], g: &[u32], j: usize, k: usize, c: usize)
+    requires c != 0, class(kind_at(d, j)) == c, j < g.len()
+    ensures j < k && begins(d, j) == begins(d, k) ==> item(d, g, k, c, tally(d, j, c)) == g[j]
+{
+    induction k;
+    more_begins(d, j, k - 1);
+    more_begins(d, j + 1, k - 1);
+    more_counted(d, j + 1, k - 1, c);
+}
+
+spec fn is(a: &[u32], n: usize, i: usize, k: usize) -> bool { i < n && at_cell(a, i * 8) == k }
+
+spec fn tail(a: &[u32], l: usize, i: usize) -> usize {
+    if i == 0 { l } else { at_cell(a, tail(a, l, i - 1) * 8 + 2) }
+}
+
+spec fn listed(a: &[u32], n: usize, g: &[u32], d: &[u32], k: usize, l: usize, i: usize) -> bool {
+    if i == 0 { true } else {
+        listed(a, n, g, d, k, l, i - 1) && is(a, n, tail(a, l, i - 1), TARG) == true
+            && at_cell(a, tail(a, l, i - 1) * 8 + 1) == item(d, g, k, 2, arg(d, k, i + 1))
+    }
+}
+
+spec fn constant_of(a: &[u32], b: &[u32], i: usize, x: usize, l: usize) -> bool {
+    if x == 28 { at_cell(a, i * 8 + 1) == 0 && at_cell(a, i * 8 + 2) == 0 } else {
+        if x == 31 { at_cell(a, i * 8 + 1) == 1 && at_cell(a, i * 8 + 2) == 0 } else {
+            if l != 0 && x == 32 { at_cell(a, i * 8 + 1) == 2 && at_cell(a, i * 8 + 2) == 0 } else {
+                if l != 0 && x == 33 { at_cell(a, i * 8 + 1) == 3 && at_cell(a, i * 8 + 2) == 0 } else {
+                    x < NAMED_ROOM && at_cell(b, x * 4) != 0 && (l != 0 || at_cell(b, x * 4) == 2)
+                        && at_cell(a, i * 8 + 1) == at_cell(b, x * 4 + 1) && at_cell(a, i * 8 + 2) == at_cell(b, x * 4 + 2)
+                }
+            }
+        }
+    }
+}
+
+spec fn sort_of(a: &[u32], b: &[u32], i: usize, x: usize) -> bool {
+    if x == 0 { at_cell(a, i * 8 + 1) == 0 } else {
+        if x == 12 { at_cell(a, i * 8 + 1) == 1 } else {
+            x < NAMED_ROOM && at_cell(b, SORTED + x * 4) != 0 && at_cell(a, i * 8 + 1) == at_cell(b, SORTED + x * 4 + 1)
+        }
+    }
+}
+
+spec fn told_term(a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+    if kind_at(d, k) == 1 {
+        is(a, n, at_cell(g, k), APP) == true && at_cell(a, at_cell(g, k) * 8 + 1) == item(d, g, k, 1, arg(d, k, 1)) && at_cell(a, at_cell(g, k) * 8 + 2) == item(d, g, k, 1, arg(d, k, 2))
+    } else { if kind_at(d, k) == 2 {
+        is(a, n, at_cell(g, k), LAM) == true && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 1)) && at_cell(a, at_cell(g, k) * 8 + 2) == item(d, g, k, 1, arg(d, k, 2))
+    } else { if kind_at(d, k) == 3 {
+        is(a, n, at_cell(g, k), VAR) == true && at_cell(a, at_cell(g, k) * 8 + 1) == arg(d, k, 1) && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 2))
+    } else { if kind_at(d, k) == 4 {
+        is(a, n, at_cell(g, k), CONST) == true && constant_of(a, b, at_cell(g, k), arg(d, k, 1), l) == true && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 2))
+    } else {
+        is(a, n, at_cell(g, k), BOUND) == true && at_cell(a, at_cell(g, k) * 8 + 1) == arg(d, k, 1) && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 2))
+    } } } }
+}
+
+spec fn told_type(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+    if kind_at(d, k) == 6 { is(a, n, at_cell(g, k), TVAR) == true && at_cell(a, at_cell(g, k) * 8 + 1) == arg(d, k, 1) } else {
+        if arg(d, k, 1) == 30 {
+            is(a, n, at_cell(g, k), FUN) == true && at_cell(a, at_cell(g, k) * 8 + 1) == item(d, g, k, 2, arg(d, k, 2)) && at_cell(a, at_cell(g, k) * 8 + 2) == item(d, g, k, 2, arg(d, k, 3))
+        } else {
+            is(a, n, at_cell(g, k), TAPP) == true && sort_of(a, b, at_cell(g, k), arg(d, k, 1)) == true
+                && size(d, k) >= 1 && listed(a, n, g, d, k, at_cell(a, at_cell(g, k) * 8 + 2), size(d, k) - 1) == true
+                && tail(a, at_cell(a, at_cell(g, k) * 8 + 2), size(d, k) - 1) == EMPTY
+        }
+    }
+}
+
+spec fn free_name(x: usize, l: usize) -> bool { x != 28 && x != 31 && (l == 0 || x != 32 && x != 33) }
+
+spec fn entered(b: &[u32], x: usize, y: usize, z: usize) -> bool {
+    x < NAMED_ROOM && at_cell(b, x * 4) != 0 && at_cell(b, x * 4 + 1) == y && at_cell(b, x * 4 + 2) == z
+}
+
+spec fn told_define(l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+    free_name(arg(d, k, 1), l) == true && entered(b, arg(d, k, 1), item(d, g, k, 1, arg(d, k, 2)), 1) == true
+}
+
+spec fn new_sort(b: &[u32], d: &[u32], k: usize) -> usize { at_cell(b, SORTED + arg(d, k, 1) * 4 + 1) }
+
+spec fn told_sort(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+    arg(d, k, 1) < NAMED_ROOM && arg(d, k, 1) != 0 && arg(d, k, 1) != 12 && arg(d, k, 1) != 30
+        && at_cell(b, SORTED + arg(d, k, 1) * 4) != 0
+        && is(a, n, new_sort(b, d, k), TYDEF) == true
+        && at_cell(a, new_sort(b, d, k) * 8 + 1) == item(d, g, k, 3, arg(d, k, 4))
+        && at_cell(a, new_sort(b, d, k) * 8 + 3) == arg(d, k, 1)
+}
+
+spec fn told_maps(l: usize, b: &[u32], d: &[u32], k: usize) -> bool {
+    free_name(arg(d, k, 2), l) == true && free_name(arg(d, k, 3), l) == true
+        && entered(b, arg(d, k, 2), new_sort(b, d, k), 2) == true
+        && entered(b, arg(d, k, 3), new_sort(b, d, k), 3) == true
+}
+
+spec fn told_report(a: &[u32], n: usize, s: &[u32], g: &[u32], d: &[u32], k: usize) -> bool {
+    at_cell(s, REPORT + tally(d, k, 4) * 2) == arg(d, k, 1)
+        && at_cell(s, REPORT + tally(d, k, 4) * 2 + 1) == item(d, g, k, 3, arg(d, k, 2))
+        && is(a, n, at_cell(s, REPORT + tally(d, k, 4) * 2 + 1), THM) == true
+        && at_cell(a, at_cell(s, REPORT + tally(d, k, 4) * 2 + 1) * 8 + 1) == EMPTY
+        && at_cell(a, at_cell(s, REPORT + tally(d, k, 4) * 2 + 1) * 8 + 2) == item(d, g, k, 1, arg(d, k, 3))
+}
+
+spec fn told(a: &[u32], n: usize, l: usize, s: &[u32], g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+    if kind_at(d, k) <= 5 { told_term(a, n, l, g, b, d, k) } else {
+        if kind_at(d, k) <= 7 { told_type(a, n, g, b, d, k) } else {
+            if kind_at(d, k) == 10 { told_define(l, g, b, d, k) } else { if kind_at(d, k) == 11 { told_sort(a, n, g, b, d, k) == true && told_maps(l, b, d, k) == true } else {
+                if kind_at(d, k) == 12 || kind_at(d, k) == 13 { told_report(a, n, s, g, d, k) } else { true }
+            } }
+        }
+    }
+}
+
+spec fn names(d: &[u32], k: usize, x: usize) -> bool {
+    if k == 0 { false } else {
+        names(d, k - 1, x) || kind_at(d, k - 1) == 10 && x == arg(d, k - 1, 1)
+            || kind_at(d, k - 1) == 11 && (x == NAMED_ROOM + arg(d, k - 1, 1) || x == arg(d, k - 1, 2) || x == arg(d, k - 1, 3))
+    }
+}
+
+fn found(g: &[u32], d: &[u32], k: usize, c: usize, e: usize, from: usize, x: usize) -> usize
+    requires g.len() == LOGS, k <= LOGGED, c >= 1, c <= 3, e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result <= NONE, result != NONE ==> result == item(d, g, k, c, x)
+{
+    if from >= LOGGED || x >= LOGGED - from { return NONE; }
+    let j = g[HEADS + (c - 1) * LOGGED + from + x];
+    if j >= k { return NONE; }
+    if g[LOGGED + j] != x { return NONE; }
+    let v = g[TAGS + j];
+    if v % 8 != c || v / 8 != e { return NONE; }
+    resolved(d, g, j, k, c);
+    return g[j];
+}
+
+fn same_constant(a: &[u32], n: usize, l: usize, b: &[u32], i: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), i < n, b.len() == 4194304
+    ensures result == true ==> constant_of(a, b, i, x, l) == true
+{
+    let u = a[i * 8 + 1];
+    let v = a[i * 8 + 2];
+    if x == 28 { return u == 0 && v == 0; }
+    if x == 31 { return u == 1 && v == 0; }
+    if l != 0 && x == 32 { return u == 2 && v == 0; }
+    if l != 0 && x == 33 { return u == 3 && v == 0; }
+    if x >= NAMED_ROOM { return false; }
+    let e = b[x * 4];
+    if e == 0 { return false; }
+    if l == 0 && e != 2 { return false; }
+    return u == b[x * 4 + 1] && v == b[x * 4 + 2];
+}
+
+fn same_term(a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize, o: usize, types: usize, terms: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), b.len() == 4194304, g.len() == LOGS, k < LOGGED, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(),
+        e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> told_term(a, n, l, g, b, d, k) == true
+{
+    if o + 2 >= d.len() { return false; }
+    let c = d[o] % 64;
+    let u = d[o + 1];
+    let v = d[o + 2];
+    let i = g[k];
+    if i >= n { return false; }
+    let z = a[i * 8];
+    let p = a[i * 8 + 1];
+    if c == 1 {
+        let f = found(g, d, k, 1, e, terms, u);
+        let x = found(g, d, k, 1, e, terms, v);
+        if f == NONE || x == NONE { return false; }
+        return z == APP && p == f && a[i * 8 + 2] == x;
+    }
+    if c == 2 {
+        let y = found(g, d, k, 2, e, types, u);
+        let x = found(g, d, k, 1, e, terms, v);
+        if y == NONE || x == NONE { return false; }
+        return z == LAM && a[i * 8 + 3] == y && a[i * 8 + 2] == x;
+    }
+    let y = found(g, d, k, 2, e, types, v);
+    if y == NONE { return false; }
+    if a[i * 8 + 3] != y { return false; }
+    if c == 3 { return z == VAR && p == u; }
+    if c == 4 {
+        if z != CONST { return false; }
+        let r = same_constant(a, n, l, b, i, u);
+        return r;
+    }
+    return z == BOUND && p == u;
+}
+
+fn same_list(a: &[u32], n: usize, g: &[u32], d: &[u32], k: usize, o: usize, types: usize, l: usize, m: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(), l <= NONE, m < NONE,
+        k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> listed(a, n, g, d, k, l, m) == true,
+        result == true ==> tail(a, l, m) == EMPTY
+{
+    let mut i = 0;
+    let mut z = l;
+    while i < m
+        invariant i <= m, z <= NONE, z == tail(a, l, i), listed(a, n, g, d, k, l, i) == true
+    {
+        if z >= n || o + 2 + i >= d.len() { return false; }
+        let y = found(g, d, k, 2, e, types, d[o + 2 + i]);
+        if y == NONE { return false; }
+        if a[z * 8] != TARG || a[z * 8 + 1] != y { return false; }
+        z = a[z * 8 + 2];
+        i = i + 1;
+    }
+    return z == EMPTY;
+}
+
+fn same_sort(a: &[u32], n: usize, b: &[u32], i: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), i < n, b.len() == 4194304
+    ensures result == true ==> sort_of(a, b, i, x) == true
+{
+    let u = a[i * 8 + 1];
+    if x == 0 { return u == 0; }
+    if x == 12 { return u == 1; }
+    if x >= NAMED_ROOM { return false; }
+    let e = b[SORTED + x * 4];
+    if e == 0 { return false; }
+    return u == b[SORTED + x * 4 + 1];
+}
+
+fn same_type(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize, o: usize, types: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), b.len() == 4194304, g.len() == LOGS, k < LOGGED, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(),
+        e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> told_type(a, n, g, b, d, k) == true
+{
+    if o + 1 >= d.len() { return false; }
+    let c = d[o] % 64;
+    let m = d[o] / 64;
+    let x = d[o + 1];
+    let i = g[k];
+    if i >= n { return false; }
+    let z = a[i * 8];
+    let p = a[i * 8 + 1];
+    if c == 6 { return z == TVAR && p == x; }
+    if x == 30 {
+        if o + 3 >= d.len() { return false; }
+        let u = found(g, d, k, 2, e, types, d[o + 2]);
+        let v = found(g, d, k, 2, e, types, d[o + 3]);
+        if u == NONE || v == NONE { return false; }
+        return z == FUN && p == u && a[i * 8 + 2] == v;
+    }
+    if z != TAPP || m == 0 { return false; }
+    let r = same_sort(a, n, b, i, x);
+    if r == false { return false; }
+    let w = same_list(a, n, g, d, k, o, types, a[i * 8 + 2], m - 1, e);
+    return w;
+}
+
+fn same_entry(b: &[u32], x: usize, y: usize, z: usize, l: usize) -> bool
+    requires b.len() == 4194304
+    ensures result == true ==> free_name(x, l) == true,
+        result == true ==> entered(b, x, y, z) == true
+{
+    if x >= NAMED_ROOM || x == 28 || x == 31 { return false; }
+    if b[x * 4] == 0 { return false; }
+    if b[x * 4 + 1] != y || b[x * 4 + 2] != z { return false; }
+    if l == 0 { return true; }
+    return x != 32 && x != 33;
+}
+
+fn same_define(l: usize, b: &[u32], d: &[u32], g: &[u32], k: usize, o: usize, terms: usize, e: usize) -> bool
+    requires b.len() == 4194304, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o,
+        k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> told_define(l, g, b, d, k) == true
+{
+    if o >= d.len() || d.len() - o < 3 { return false; }
+    let y = found(g, d, k, 1, e, terms, d[o + 2]);
+    if y == NONE { return false; }
+    let r = same_entry(b, d[o + 1], y, 1, l);
+    return r;
+}
+
+fn same_new(a: &[u32], b: &[u32], d: &[u32], g: &[u32], n: usize, k: usize, o: usize, thms: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), b.len() == 4194304, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o,
+        k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> told_sort(a, n, g, b, d, k) == true
+{
+    if o >= d.len() || d.len() - o < 5 { return false; }
+    let x = d[o + 1];
+    if x >= NAMED_ROOM || x == 0 || x == 12 || x == 30 { return false; }
+    let y = found(g, d, k, 3, e, thms, d[o + 4]);
+    let i = b[SORTED + x * 4 + 1];
+    if y == NONE || b[SORTED + x * 4] == 0 || i >= n { return false; }
+    return a[i * 8] == TYDEF && a[i * 8 + 1] == y && a[i * 8 + 3] == x;
+}
+
+fn same_maps(l: usize, b: &[u32], d: &[u32], k: usize, o: usize) -> bool
+    requires b.len() == 4194304, o <= start_at(d, k), start_at(d, k) <= o
+    ensures result == true ==> told_maps(l, b, d, k) == true
+{
+    if o >= d.len() || d.len() - o < 5 { return false; }
+    let x = d[o + 1];
+    if x >= NAMED_ROOM { return false; }
+    let i = b[SORTED + x * 4 + 1];
+    let u = same_entry(b, d[o + 2], i, 2, l);
+    let v = same_entry(b, d[o + 3], i, 3, l);
+    if u == false { return false; }
+    return v;
+}
+
+fn same_report(a: &[u32], n: usize, s: &[u32], g: &[u32], d: &[u32], k: usize, o: usize, terms: usize, thms: usize, w: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), s.len() == 405275648, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(),
+        w <= tally(d, k, 4), tally(d, k, 4) <= w,
+        k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> told_report(a, n, s, g, d, k) == true
+{
+    if o + 3 >= d.len() || w >= 1048576 { return false; }
+    let y = found(g, d, k, 3, e, thms, d[o + 2]);
+    let x = found(g, d, k, 1, e, terms, d[o + 3]);
+    let i = s[REPORT + w * 2 + 1];
+    if y == NONE || x == NONE || i != y || i >= n { return false; }
+    if s[REPORT + w * 2] != d[o + 1] { return false; }
+    return a[i * 8] == THM && a[i * 8 + 1] == EMPTY && a[i * 8 + 2] == x;
+}
+
+fn same_record(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], n: usize, l: usize, k: usize, o: usize, types: usize, terms: usize, thms: usize, w: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), s.len() == 405275648, b.len() == 4194304, g.len() == LOGS, k < LOGGED, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(), w <= tally(d, k, 4), tally(d, k, 4) <= w,
+        e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> told(a, n, l, s, g, b, d, k) == true
+{
+    let c = d[o] % 64;
+    if c <= 5 { let r = same_term(a, n, l, g, b, d, k, o, types, terms, e); return r; }
+    if c <= 7 { let r = same_type(a, n, g, b, d, k, o, types, e); return r; }
+    if c == 10 { let r = same_define(l, b, d, g, k, o, terms, e); return r; }
+    if c == 11 {
+        let u = same_new(a, b, d, g, n, k, o, thms, e);
+        if u == false { return false; }
+        let v = same_maps(l, b, d, k, o);
+        return v;
+    }
+    if c == 12 || c == 13 { let r = same_report(a, n, s, g, d, k, o, terms, thms, w, e); return r; }
+    return true;
+}
+
+fn classify(c: usize) -> usize
+    ensures result == class(c), result <= 4
+{
+    if c <= 5 { return 1; }
+    if c <= 7 { return 2; }
+    if c >= 14 { return 3; }
+    if c >= 12 { return 4; }
+    return 0;
+}
+
+fn tallied(d: &[u32], k: usize, o: usize, c: usize, n: usize) -> usize
+    requires n == tally(d, k, c), n <= k, k < LOGGED, o == kind_at(d, k)
+    ensures result == tally(d, k + 1, c), result <= k + 1
+{
+    if o == 8 && c != 4 { return 0; }
+    let y = classify(o);
+    if y == c { return n + 1; }
+    return n;
+}
+
+fn begun_by(d: &[u32], k: usize, o: usize, e: usize) -> usize
+    requires e == begins(d, k), e <= k, k < LOGGED, o == kind_at(d, k)
+    ensures result == begins(d, k + 1), result <= k + 1
+{
+    if o == 8 { return e + 1; }
+    return e;
+}
+
+fn one_of(d: &[u32], k: usize, y: usize, other: usize, terms: usize, types: usize, thms: usize, w: usize) -> usize
+    requires y <= 4, other == tally(d, k, 0), terms == tally(d, k, 1), types == tally(d, k, 2), thms == tally(d, k, 3), w == tally(d, k, 4)
+    ensures result == tally(d, k, y)
+{
+    if y == 0 { return other; }
+    if y == 1 { return terms; }
+    if y == 2 { return types; }
+    if y == 3 { return thms; }
+    return w;
+}
+
+fn agreed(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], m: usize) -> bool
+    requires s.len() == LOG, s[NODES] * 8 <= a.len(), g.len() == LOGS, b.len() == 4194304, m <= LOGGED
+    ensures forall k in 0..m: result == true ==> told(a, s[NODES], s[LOOSE], s, g, b, d, k) == true,
+        result == true ==> s[REPORTED] == tally(d, m, 4)
+{
+    let mut k = 0;
+    let mut o = 1;
+    let mut e = 0;
+    let mut terms = 0;
+    let mut types = 0;
+    let mut thms = 0;
+    let mut from1 = 0;
+    let mut from2 = 0;
+    let mut from3 = 0;
+    let mut w = 0;
+    let mut other = 0;
+    while k < m
+        invariant k <= m, o == start_at(d, k), e == begins(d, k), e <= k, w <= k, terms <= k, types <= k, thms <= k, other <= k,
+            from1 <= k * 16777216, from2 <= k * 16777216, from3 <= k * 16777216,
+            other == tally(d, k, 0), terms == tally(d, k, 1), types == tally(d, k, 2), thms == tally(d, k, 3), w == tally(d, k, 4),
+            forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+            forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j)),
+            forall j in 0..k: told(a, s[NODES], s[LOOSE], s, g, b, d, j) == true
+    {
+        if o >= d.len() { return false; }
+        let r = same_record(a, s, g, b, d, s[NODES], s[LOOSE], k, o, from2, from1, from3, w, e);
+        if r == false { return false; }
+        let c = d[o] % 64;
+        let y = classify(c);
+        let i = one_of(d, k, y, other, terms, types, thms, w);
+        if g[LOGGED + k] != i || g[TAGS + k] != e * 8 + y { return false; }
+        o = o + 1 + d[o] / 64;
+        if c == 8 {
+            from1 = from1 + terms;
+            from2 = from2 + types;
+            from3 = from3 + thms;
+        }
+        other = tallied(d, k, c, 0, other);
+        terms = tallied(d, k, c, 1, terms);
+        types = tallied(d, k, c, 2, types);
+        thms = tallied(d, k, c, 3, thms);
+        w = tallied(d, k, c, 4, w);
+        e = begun_by(d, k, c, e);
+        k = k + 1;
+    }
+    return w == s[REPORTED];
+}
+
+fn mark(e: usize, l: usize) -> usize
+    ensures result >= 1, result <= 2, e == 2 ==> result == 2
+{
+    if e == 2 { return 2; }
+    if l == 0 { return 2; }
+    return 1;
+}
+
+fn enter(b: &mut [u32], z: usize, u: usize, v: usize, l: usize) -> bool
+    requires b.len() == 4194304, u <= NONE, v <= NONE
+    ensures forall i in 0..1048576: i != z ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+{
+    if z >= 1048576 { return false; }
+    let e = b[z * 4];
+    let w = mark(e, l);
+    if e != 0 {
+        b[z * 4] = w;
+        return true;
+    }
+    b[z * 4] = w;
+    b[z * 4 + 1] = u;
+    b[z * 4 + 2] = v;
+    return true;
+}
+
+lemma more_names(d: &[u32], k: usize, x: usize)
+    ensures names(d, k + 1, x) == false ==> names(d, k, x) == false
+{}
+
+fn learn(b: &mut [u32], s: &[u32], d: &[u32], k: usize, o: usize, l: usize) -> bool
+    requires s.len() == LOG, b.len() == 4194304, k < LOGGED, o == start_at(d, k), o < d.len()
+    ensures forall i in 0..1048576: names(d, k + 1, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+{
+    let c = d[o] % 64;
+    if c != 10 && c != 11 { return true; }
+    if d.len() - o < 3 { return false; }
+    let x = d[o + 1];
+    if x >= NAMED_ROOM { return false; }
+    if c == 10 {
+        let r = enter(b, x, s[CONSTS + x * 4 + 1], 1, l);
+        return r;
+    }
+    if d.len() - o < 5 { return false; }
+    let y = d[o + 2];
+    let z = d[o + 3];
+    let i = s[SORTS + x * 4 + 2];
+    let r = enter(b, NAMED_ROOM + x, i, 0, l);
+    let u = enter(b, y, i, 2, l);
+    let v = enter(b, z, i, 3, l);
+    return r;
+}
+
+fn learned(b: &mut [u32], s: &[u32], d: &[u32], m: usize, l: usize) -> bool
+    requires s.len() == LOG, b.len() == 4194304, m <= LOGGED
+    ensures forall i in 0..1048576: result == true && names(d, m, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+{
+    let mut k = 0;
+    let mut o = 1;
+    while k < m
+        invariant k <= m, o == start_at(d, k),
+            forall i in 0..1048576: names(d, k, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+            forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+            forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+    {
+        if o >= d.len() { return false; }
+        let r = learn(b, s, d, k, o, l);
+        if r == false { return false; }
+        forall i in 0..1048576: more_names(d, k, i);
+        o = o + 1 + d[o] / 64;
+        k = k + 1;
+    }
+    return true;
+}
+
+fn log_as(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, r: usize, x: usize, c: usize) -> usize
+    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+        i < LOGGED, c <= 4
+    ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+{
+    let set1 = poke(h, a, q, s, LOG + i, r);
+    let set2 = poke(h, a, q, s, LOG + LOGGED + i, x);
+    let set3 = poke(h, a, q, s, LOG + TAGS + i, s[EPOCHS] * 8 + c);
+    if c == 0 || c == 4 { return 0; }
+    let n = s[TOTALS + c];
+    if n >= LOGGED { return NONE; }
+    let set4 = poke(h, a, q, s, LOG + HEADS + (c - 1) * LOGGED + n, i);
+    let set5 = poke(h, a, q, s, TOTALS + c, n + 1);
+    return 0;
+}
+
+fn last_of(s: &[u32], n: usize) -> usize
+    requires n < 32, s.len() >= 405275648
+{
+    if s[n] == 0 { return 0; }
+    return s[n] - 1;
+}
+
+fn log_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, i: usize) -> usize
+    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+    ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+{
+    if i >= LOGGED { return NONE; }
+    let c = classify(k);
+    if c == 1 {
+        let x = last_of(s, NTERMS);
+        if x >= ROOM { return NONE; }
+        let r = log_as(h, a, q, s, i, s[TERMS + x], x, 1);
+        return r;
+    }
+    if c == 2 {
+        let x = last_of(s, NTYPES);
+        if x >= ROOM { return NONE; }
+        let r = log_as(h, a, q, s, i, s[TYPES + x], x, 2);
+        return r;
+    }
+    if c == 3 {
+        let x = last_of(s, NTHMS);
+        if x >= ROOM { return NONE; }
+        let r = log_as(h, a, q, s, i, s[THMS + x], x, 3);
+        return r;
+    }
+    if c == 4 {
+        let x = last_of(s, REPORTED);
+        let r = log_as(h, a, q, s, i, 0, x, 4);
+        return r;
+    }
+    let x = s[OTHERS];
+    let r = log_as(h, a, q, s, i, 0, x, 0);
+    if r == NONE { return NONE; }
+    let set1 = poke(h, a, q, s, OTHERS, x + 1);
+    if k != 8 { return 0; }
+    let set2 = poke(h, a, q, s, OTHERS, 0);
+    let set3 = poke(h, a, q, s, EPOCHS, s[EPOCHS] + 1);
+    return 0;
+}
+
+fn new_log(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
+    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+    ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+{
+    let set1 = poke(h, a, q, s, OTHERS, 0);
+    let set2 = poke(h, a, q, s, EPOCHS, 0);
+    let set3 = poke(h, a, q, s, TOTALS + 1, 0);
+    let set4 = poke(h, a, q, s, TOTALS + 2, 0);
+    let set5 = poke(h, a, q, s, TOTALS + 3, 0);
+    return 0;
+}
+
 spec fn stated(a: &[u32], s: &[u32], i: usize) -> bool {
     s[REPORT + i * 2 + 1] < s[NODES] && field(a, s[REPORT + i * 2 + 1], 0) == THM
         && field(a, s[REPORT + i * 2 + 1], 1) == EMPTY
@@ -3290,22 +3963,23 @@ fn confirmed(a: &[u32], s: &[u32]) -> bool
 }
 
 fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32]) -> (usize, usize)
-    requires s.len() >= 405275648, input.len() >= 1, input.len() < NONE, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= BOOK, input.len() >= 1, input.len() < NONE, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
-        result.0 == 1 ==> result.1 >= 2 && slot(input, result.1 - 2) == input[0] && input[0] <= input.len()
+        result.0 == 1 ==> result.1 >= 2 && result.1 - 2 <= LOGGED && slot(input, result.1 - 2) == input[0] && input[0] <= input.len()
 {
     let ready = open_file(h, a, q, s);
     if ready == NONE { return (0, 1); }
+    let clean = new_log(h, a, q, s);
     let end = input[0];
     if end > input.len() || end == 0 { return (0, 1); }
     let mut o = 1;
     let mut n = 2;
     let mut k = 9;
     while o < end
-        invariant end <= input.len(), o <= end, n >= 2, n <= o + 1, o == slot(input, n - 2),
+        invariant end <= input.len(), o <= end, n >= 2, n <= o + 1, n - 2 <= LOGGED, o == slot(input, n - 2),
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
             store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     {
@@ -3315,6 +3989,9 @@ fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32]
         k = w % 64;
         let r = entry(h, a, q, s, input, k, o, m);
         if r == NONE { return (0, n); }
+        if n - 2 >= LOGGED { return (0, n); }
+        let noted = log_line(h, a, q, s, k, n - 2);
+        if noted == NONE { return (0, n); }
         following(input, n - 2);
         o = o + m + 1;
         n = n + 1;
@@ -3331,9 +4008,32 @@ lemma table_same(d: &[u32], e: &[u32], k: usize)
     if slot(d, k) <= d.len() { slot_same(d, e, k, d.len()); } else {}
 }
 
+fn booked(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize, r: usize) -> bool
+    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+        s.len() > 510133248, r == 1 ==> n >= 2, r == 1 ==> n - 2 <= LOGGED
+    ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+        result == true ==> r == 1, s[NODES] == old(s[NODES]),
+        forall j in TABLE..s.len(): s[j] == old(s[j]),
+        forall i in 0..1048576: result == true && names(s[TABLE..s.len()], n - 2, i) == false ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
+        forall i in 0..1048576: old(s[BOOK + i * 4]) != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
+        forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2
+{
+    if r != 1 { return false; }
+    snapshot x = h;
+    snapshot b = a;
+    snapshot l = q;
+    let more = learned(s[BOOK..TABLE], s[0..LOG], s[TABLE..], n - 2, s[LOOSE]);
+    store_same(x, h, b, a, s[NODES]);
+    calm_same(l, q, s[AGE] + 1, q.len());
+    return more;
+}
+
 pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> (usize, usize)
     stack 2048
-    requires h.len() > 0, h.len() < 4294967296, s.len() > 405275648, s.len() < NONE,
+    requires h.len() > 0, h.len() < 4294967296, s.len() > 510133248, s.len() < NONE,
         a.len() <= 268435456, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
@@ -3342,17 +4042,29 @@ pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
         forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
         forall i in 0..s[NODES]: fine(a, i) == true, forall i in 0..q.len(): aged(q, s[AGE] + 1, i) == true,
         forall i in 0..s[REPORTED]: result.0 == 1 ==> stated(a, s, i) == true,
-        result.0 == 1 ==> result.1 >= 2 && slot(s[405275648..s.len()], result.1 - 2) == s[TABLE]
+        result.0 == 1 ==> result.1 >= 2 && slot(s[TABLE..s.len()], result.1 - 2) == s[TABLE],
+        forall k in 0..result.1 - 1: result.0 == 1 ==> start_at(s[TABLE..s.len()], k) == slot(s[TABLE..s.len()], k),
+        result.0 == 1 ==> s[REPORTED] == tally(s[TABLE..s.len()], result.1 - 2, 4),
+        forall k in 0..result.1 - 2: result.0 == 1 ==> told(a, s[NODES], s[LOOSE], s[0..LOG], s[LOG..BOOK], s[BOOK..TABLE], s[TABLE..s.len()], k) == true,
+        forall i in 0..1048576: result.0 == 1 && names(s[TABLE..s.len()], result.1 - 2, i) == false ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
+        forall i in 0..1048576: old(s[BOOK + i * 4]) != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
+        forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2
 {
     storing(h, a, s[NODES], s[NODES]);
     calming(q, s[AGE] + 1, q.len());
     snapshot t = s;
-    let (r, n) = run(h, a, q, s[0..TABLE], s[TABLE..]);
+    let (r, n) = run(h, a, q, s[0..BOOK], s[TABLE..]);
+    assert forall j in BOOK..TABLE: s[j] == t[j];
+    let more = booked(h, a, q, s, n, r);
     assert forall j in TABLE..s.len(): s[j] == t[j];
     table_same(t[TABLE..s.len()], s[TABLE..s.len()], n - 2);
     forall i in 0..s[NODES]: member(h, a, s[NODES], i);
     forall i in 0..q.len(): calmed(q, s[AGE] + 1, i);
+    if more == false { return (0, n); }
     let sure = confirmed(a, s);
     if sure == false { return (0, n); }
-    return (r, n);
+    let all = agreed(a, s[0..LOG], s[LOG..BOOK], s[BOOK..TABLE], s[TABLE..], n - 2);
+    if all == false { return (0, n); }
+    forall k in 0..n - 1: slot_start(s[TABLE..s.len()], k, n - 2);
+    return (1, n);
 }

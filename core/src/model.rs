@@ -5,7 +5,9 @@ mod pattern;
 mod signature;
 mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
-pub use signature::{Buffer, Region, Scalar, Signature, DIRECT, GHOST, INPUTS};
+pub use signature::{
+    Buffer, Region, Scalar, Signature, DIRECT, GHOST, GHOSTS, INPUTS, STREAMS, WORDS,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -358,6 +360,7 @@ pub struct Graph<E> {
     pub requires: Vec<Test>,
     pub(crate) laws: Vec<Obligation>,
     pub(crate) derived: Option<Test>,
+    pub(crate) titles: HashMap<usize, String>,
     pub(crate) reduction: Option<Reduction>,
     pub checks: Vec<Obligation>,
     pub(crate) library: Library,
@@ -371,6 +374,29 @@ pub(crate) struct Library {
     pub clauses: Vec<String>,
     pub needs: Vec<String>,
     pub demand: Option<crate::flow::sample::Demand>,
+}
+
+impl Graph<Outcome> {
+    pub(crate) fn mixed(&self) -> bool {
+        self.effect.straight()
+            && self.values.iter().any(|x| match *x {
+                Value::Read(Version::Final, region, _, size) => {
+                    let mut stores = self.stores.iter();
+                    stores.any(|s| s.region == region && s.size != size)
+                }
+                _ => false,
+            })
+    }
+}
+
+impl Outcome {
+    fn straight(&self) -> bool {
+        match self {
+            Self::Return(..) => true,
+            Self::Case(_, yes, no) => yes.straight() && no.straight(),
+            _ => false,
+        }
+    }
 }
 
 pub type Model = Graph<Outcome>;
@@ -489,6 +515,7 @@ struct Builder<'a> {
     pending: Option<loops::Pending<'a>>,
     edges: Vec<loops::Edge>,
     derived: Option<Test>,
+    titles: HashMap<usize, String>,
 }
 
 impl<'a> Builder<'a> {
@@ -791,6 +818,7 @@ impl<'a> Builder<'a> {
             self.number(lo)?;
             self.number(hi)?;
             let j = self.term(Value::Bound);
+            self.titles.insert(j.0, n.clone());
             self.bind(&mut s, n, Binding::Scalar(j))?;
             s.range = Some(Quantifier { lo, hi, guards: 0 });
             s.path.extend([Test(lo, Cmp::Le, j), Test(j, Cmp::Lt, hi)]);
@@ -1027,7 +1055,13 @@ impl<'a> Builder<'a> {
         for (line, c) in &f.requires {
             self.line = *line;
             let Some(c) = c.plain() else { continue };
+            let first = self.checks.len();
             let t = self.test(&s, c, Mode::Ghost)?;
+            for check in &mut self.checks[first..] {
+                if matches!(check.why, Reason::Addition | Reason::Multiplication) {
+                    check.assumptions.push(t);
+                }
+            }
             self.assume(&mut s, t);
         }
         let requires = s.path.clone();
@@ -1068,6 +1102,7 @@ impl<'a> Builder<'a> {
             checks: std::mem::take(&mut self.checks),
             requires,
             derived: self.derived,
+            titles: std::mem::take(&mut self.titles),
             reduction,
             laws,
             library: Library::default(),
@@ -1090,6 +1125,7 @@ fn builder(f: &Function) -> Builder<'_> {
         pending: None,
         edges: Vec::new(),
         derived: None,
+        titles: HashMap::new(),
     }
 }
 

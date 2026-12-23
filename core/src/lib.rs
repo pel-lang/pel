@@ -34,7 +34,8 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
         arm::compile(&m)?;
         Ok(m)
     });
-    if tree.is_ok() && goal != Goal::Scalar && flow::scans(src) {
+    let mixed = tree.as_ref().is_ok_and(|m| m.mixed());
+    if tree.is_ok() && goal != Goal::Scalar && (mixed || flow::scans(src)) {
         if let Ok(unit) = flow::compile(src, goal) {
             return Ok(Route::Graph(Box::new(unit)));
         }

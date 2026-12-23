@@ -189,9 +189,23 @@ lemma stuck(s: &[u8], i: usize, n: usize)
     induction n;
 }
 
+spec fn deep(s: &[u8], n: usize) -> bool {
+    if n == 0 { false }
+    else if deep(s, n - 1) == true { true }
+    else { state(s, n) / 64 >= 4611686018427387904 }
+}
+
+lemma sunk(s: &[u8], i: usize, n: usize)
+    requires i <= n, deep(s, i) == true
+    ensures deep(s, n) == true
+{
+    induction n;
+}
+
 fn validate(s: &[u8]) -> Verdict
     ensures result == Verdict::Valid ==> finished(state(s, s.len())) == true,
-        result == Verdict::Invalid ==> finished(state(s, s.len())) == false
+        result == Verdict::Invalid ==> finished(state(s, s.len())) == false,
+        result == Verdict::Deep ==> deep(s, s.len()) == true
 {
     let mut i = 0;
     let mut stack = 1;
@@ -362,6 +376,7 @@ fn validate(s: &[u8]) -> Verdict
             continue;
         } else if c == b'{' {
             if stack >= 2305843009213693952 {
+                sunk(s, i, s.len());
                 return Verdict::Deep;
             }
             stack = stack * 2;
@@ -369,6 +384,7 @@ fn validate(s: &[u8]) -> Verdict
             continue;
         } else if c == b'[' {
             if stack >= 2305843009213693952 {
+                sunk(s, i, s.len());
                 return Verdict::Deep;
             }
             stack = stack * 2 + 1;

@@ -1,5 +1,89 @@
+use pel_core::arm::Insn;
+use pel_core::flow::Unit;
+use pel_core::model::Model;
 use pel_core::Goal;
-use std::{env, fs, path::Path, process::ExitCode};
+use std::{env, fs, io::Write, path::Path, process::ExitCode};
+
+fn save(out: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+    let mut all = files.iter();
+    all.try_for_each(|(name, data)| fs::write(out.join(name), data).map_err(|e| e.to_string()))
+}
+
+fn picture(unit: &Unit, out: &Path) -> Result<(), String> {
+    let listing = unit.listing.as_bytes();
+    save(out, &[("body.bin", &unit.image), ("body.txt", listing)])
+}
+
+fn instructions(code: &[Insn], out: &Path) -> Result<Vec<u8>, String> {
+    let bytes = pel_core::arm::bytes(code);
+    let listing = code.iter().map(|i| i.term() + "\n").collect::<String>();
+    let listing = listing.as_bytes();
+    save(out, &[("body.bin", &bytes), ("body.txt", listing)])?;
+    Ok(bytes)
+}
+
+fn outline(unit: &Unit, out: &Path) -> Result<(), String> {
+    if unit.reference.is_empty() {
+        return Err(pel_core::OPEN.into());
+    }
+    let files = [
+        ("reference.thy", unit.reference.as_bytes()),
+        ("demands.thy", unit.demands.as_bytes()),
+        ("source.thy", unit.source.as_bytes()),
+        ("origins.tsv", unit.origins.as_bytes()),
+    ];
+    save(out, &files)
+}
+
+fn contract(model: &Model, out: &Path) -> Result<(), String> {
+    let p = model.contract()?;
+    let files = [
+        ("reference.thy", p.reference.as_bytes()),
+        ("demands.thy", p.demands.as_bytes()),
+        ("source.thy", p.proof.as_bytes()),
+        ("origins.tsv", p.origins.as_bytes()),
+    ];
+    save(out, &files)
+}
+
+fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
+    let code = pel_core::arm::inspect(image)?;
+    let sig = pel_core::parse::parse(source)?.signature;
+    sig.exported()?;
+    let proof = pel_core::evidence::evidence(&code, &sig)?;
+    let empty = ["search.txt", "reasons.txt", "pieces.txt", "pieces.thy"];
+    save(out, &empty.map(|name| (name, &[][..])))?;
+    if !out.join("origins.tsv").exists() {
+        save(out, &[("origins.tsv", &[])])?;
+    }
+    save(out, &[("candidate.thy", proof.as_bytes())])
+}
+
+fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
+    if unit.candidate.is_empty() {
+        return Err(pel_core::OPEN.into());
+    }
+    let rows = unit.files.iter().map(|f| {
+        let (proves, uses) = (f.proves.join(","), f.uses.join(","));
+        format!("{}\t{}\t{proves}\t{uses}\n", f.name, f.text.len())
+    });
+    let rows = rows.collect::<String>();
+    let found = pel_core::flow::cache::close();
+    let files = [
+        ("search.txt", found.as_bytes()),
+        ("reasons.txt", unit.reasons.as_bytes()),
+        ("origins.tsv", unit.origins.as_bytes()),
+        ("pieces.txt", rows.as_bytes()),
+        ("candidate.thy", unit.candidate.as_bytes()),
+    ];
+    save(out, &files)?;
+    let texts = fs::File::create(out.join("pieces.thy"));
+    let mut texts = texts.map_err(|e| e.to_string())?;
+    let mut all = unit.files.iter();
+    all.try_for_each(|file| texts.write_all(file.text.as_bytes()))
+        .map_err(|e| e.to_string())
+}
+
 fn run() -> Result<(), String> {
     let argv = env::args().collect::<Vec<_>>();
     if let [_, action, level, source, out, rest @ ..] = argv.as_slice() {
@@ -79,45 +163,47 @@ fn run() -> Result<(), String> {
             }
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let out = Path::new(out);
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
             if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, goal) {
                 if unit.image == bytes {
-                    if unit.candidate.is_empty() {
-                        return Err(pel_core::OPEN.into());
-                    }
-                    fs::create_dir_all(out).map_err(|e| e.to_string())?;
-                    let out = Path::new(out);
-                    fs::write(out.join("search.txt"), pel_core::flow::cache::close())
-                        .map_err(|e| e.to_string())?;
-                    fs::write(out.join("reasons.txt"), unit.reasons).map_err(|e| e.to_string())?;
-                    let rows = unit.files.iter().map(|f| {
-                        let (proves, uses) = (f.proves.join(","), f.uses.join(","));
-                        format!("{}\t{}\t{proves}\t{uses}\n", f.name, f.text.len())
-                    });
-                    let rows = rows.collect::<String>();
-                    fs::write(out.join("pieces.txt"), rows).map_err(|e| e.to_string())?;
-                    let texts = fs::File::create(out.join("pieces.thy"));
-                    let mut texts = texts.map_err(|e| e.to_string())?;
-                    for file in &unit.files {
-                        let bytes = file.text.as_bytes();
-                        std::io::Write::write_all(&mut texts, bytes).map_err(|e| e.to_string())?;
-                    }
-                    return fs::write(out.join("candidate.thy"), unit.candidate)
-                        .map_err(|e| e.to_string());
+                    outline(&unit, out)?;
+                    return certificate(&unit, out);
                 }
                 if pel_core::reference(&source).is_err() {
                     return Err("the image differs from the compiled control graph".into());
                 }
             }
-            let code = pel_core::arm::inspect(&bytes)?;
-            let sig = pel_core::parse::parse(&source)?.signature;
-            sig.exported()?;
-            let proof = pel_core::evidence::evidence(&code, &sig)?;
-            fs::create_dir_all(out).map_err(|e| e.to_string())?;
-            for name in ["search.txt", "reasons.txt", "pieces.txt", "pieces.thy"] {
-                fs::write(Path::new(out).join(name), "").map_err(|e| e.to_string())?;
+            contract(&pel_core::reference(&source)?, out)?;
+            return evidence(&bytes, &source, out);
+        }
+    }
+    if let [_, action, source, out, stored @ ..] = argv.as_slice() {
+        let goal = match action.as_str() {
+            "whole" => Some(Goal::Proof),
+            "whole-split" => Some(Goal::Apart),
+            _ => None,
+        };
+        if let Some(goal) = goal {
+            if let [folder, again @ ..] = stored {
+                pel_core::flow::cache::open(Path::new(folder), again);
             }
-            return fs::write(Path::new(out).join("candidate.thy"), proof)
-                .map_err(|e| e.to_string());
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let out = Path::new(out);
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            return match pel_core::route(&source, goal)? {
+                pel_core::Route::Graph(unit) => {
+                    outline(&unit, out)?;
+                    certificate(&unit, out)?;
+                    picture(&unit, out)
+                }
+                pel_core::Route::Tree(model) => {
+                    let code = pel_core::module::Program::parse(&source, &[])?.compile()?;
+                    let bytes = instructions(&code, out)?;
+                    evidence(&bytes, &source, out)?;
+                    contract(&model, out)
+                }
+            };
         }
     }
     if let [_, action, source, name, out, used @ ..] = argv.as_slice() {
@@ -161,20 +247,10 @@ fn run() -> Result<(), String> {
     };
     if callers.is_empty() && (compile || action == "reference") {
         if let pel_core::Route::Graph(unit) = pel_core::route(&src, goal)? {
-            let save = |name: &str, data: &[u8]| {
-                fs::write(out.join(name), data).map_err(|e| e.to_string())
-            };
             if compile {
-                save("body.bin", &unit.image)?;
-                return save("body.txt", unit.listing.as_bytes());
+                return picture(&unit, out);
             }
-            if unit.candidate.is_empty() {
-                return Err(pel_core::OPEN.into());
-            }
-            save("reference.thy", unit.reference.as_bytes())?;
-            save("demands.thy", unit.demands.as_bytes())?;
-            save("source.thy", unit.source.as_bytes())?;
-            return save("origins.tsv", unit.origins.as_bytes());
+            return outline(&unit, out);
         }
     }
     if compile {
@@ -190,22 +266,12 @@ fn run() -> Result<(), String> {
         } else {
             program.compile()?
         };
-        fs::write(out.join("body.bin"), pel_core::arm::bytes(&code)).map_err(|e| e.to_string())?;
-        let listing = code.iter().map(|i| i.term()).collect::<Vec<_>>().join("\n");
-        return fs::write(out.join("body.txt"), listing + "\n").map_err(|e| e.to_string());
+        return instructions(&code, out).map(|_| ());
     }
     let m = pel_core::reference(&src)?;
     match action.as_str() {
         "reference" => {
-            let p = m.contract()?;
-            for (name, text) in [
-                ("reference.thy", p.reference),
-                ("demands.thy", p.demands),
-                ("source.thy", p.proof),
-                ("origins.tsv", p.origins),
-            ] {
-                fs::write(out.join(name), text).map_err(|e| e.to_string())?;
-            }
+            contract(&m, out)?;
         }
         _ => return Err(format!("unknown command {action}")),
     }

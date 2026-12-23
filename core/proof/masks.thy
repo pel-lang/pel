@@ -15,32 +15,6 @@ proof
   rewrite [ago_def, alogic_def, h1, none]; simp [alog_def, aputsp_def, alim_def, one, low]
 qed
 
-theorem bitw_low: !f n a b. bitw f n (MOD a (pow2 n)) b = bitw f n a b
-proof
-  intro1; apply num_induct
-  { intro; simp }
-  { intro
-    have two "0 < 2" { arith }
-    note pos pow2_pos "n"
-    note whole div_mod "a" "2"
-    have size "pow2 (SUC n) = 2 * pow2 n" { apply pow2_suc }
-    note half div_mod "DIV a 2" "pow2 n"
-    note turn arith_mult_comm "DIV (DIV a 2) (pow2 n)" "2 * pow2 n"
-    note group arith_mult_assoc "2" "pow2 n" "DIV (DIV a 2) (pow2 n)"
-    have order "DIV (DIV a 2) (pow2 n) * (2 * pow2 n) = 2 * (pow2 n * DIV (DIV a 2) (pow2 n))" { rewrite [turn, group] }
-    have form "MOD a (2 * pow2 n) = 2 * MOD (DIV a 2) (pow2 n) + MOD a 2"
-    { apply arith_mod "a" "2 * pow2 n" "DIV (DIV a 2) (pow2 n)" "2 * MOD (DIV a 2) (pow2 n) + MOD a 2" { rewrite [order]; arith } { arith } }
-    have low "MOD (2 * MOD (DIV a 2) (pow2 n) + MOD a 2) 2 = MOD a 2"
-    { apply arith_mod "2 * MOD (DIV a 2) (pow2 n) + MOD a 2" "2" "MOD (DIV a 2) (pow2 n)" "MOD a 2" >> arith }
-    have high "DIV (2 * MOD (DIV a 2) (pow2 n) + MOD a 2) 2 = MOD (DIV a 2) (pow2 n)"
-    { apply arith_div "2 * MOD (DIV a 2) (pow2 n) + MOD a 2" "2" "MOD (DIV a 2) (pow2 n)" "MOD a 2" >> arith }
-    note past h1 "DIV a 2" "DIV b 2"
-    rewrite [size, form, bitw_suc, low, high, past] }
-qed
-
-theorem word_size: WORD = pow2 64
-proof rewrite [pow2_64, WORD_def] qed
-
 theorem mask_and: !k s t v d n R W (r:num -> num) z c p (h:num -> num) nf vf. amask 1 k s t = v ==> ~(n = 31) ==>
   ago (LogI 1 0 d n k s t) R W r z c p h nf vf = Mach (UPDATE r d (BAND (r n) v)) z c (WADD p 4) h nf vf
 proof

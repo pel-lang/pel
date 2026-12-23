@@ -12,6 +12,8 @@ typedef struct {
   u64 x, y;
 } pair;
 extern pair trace_read(const char *, u64, u32 *, u64, u32 *, u64);
+extern u64 trace_names(const char *, u64, const u32 *, u64, const u32 *, u64,
+                       u64);
 extern void trace_check(void);
 extern void on_stack(u64 *args, void *top, void (*code)(void)) __asm__(
     "on_stack");
@@ -23,7 +25,7 @@ __asm__(".text\n.p2align 2\n.globl on_stack\non_stack:\n"
         "mov sp, x19\nstp x0, x1, [x20]\n"
         "ldp x19, x20, [sp, #16]\nldp x29, x30, [sp], #32\nret\n");
 
-enum { NAMES = 396887040, TABLE = 405275648, REPORTED = 8, MARK = 0xa5 };
+enum { NAMES = 396887040, LOG = 405275648, TABLE = 510133248, REPORTED = 8, MARK = 0xa5 };
 static const u64 HASH = 1u << 26, STORE = 1u << 28, MEMO = 1u << 18,
                  STEPS = 1u << 24;
 
@@ -62,7 +64,10 @@ int main(int argc, char **argv) {
       at += (u64)n;
     }
     close(fd);
-    pair r = trace_read(text, size, s + NAMES, TABLE - NAMES, s + TABLE, STEPS);
+    pair r = trace_read(text, size, s + NAMES, LOG - NAMES, s + TABLE, STEPS);
+    if (r.x && !trace_names(text, size, s + NAMES, LOG - NAMES, s + TABLE,
+                            STEPS, r.y - 2))
+      r.x = 0;
     if (r.x) {
       u64 args[8] = {(u64)h, HASH, (u64)a, STORE,
                      (u64)q, MEMO, (u64)s, TABLE + STEPS};

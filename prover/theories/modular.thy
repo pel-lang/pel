@@ -236,6 +236,14 @@ proof
     { apply hget_small } }
   { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
     { intro; note t vb4_small "BAND (vw4 (lanes r x1) (DIV i 4)) (vw4 (lanes r x2) (DIV i 4))" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; have w255 "255 < WORD" { arith [WORD_def] }; cases "lanes r x2 i < lanes r x1 i" >> simp } }
+  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
+    { intro; cases "i < 8"
+      { have pos "0 < 256" { simp }
+        note v div_mod "DIV (MOD (lanes r x1 (2 * i)) 256 + 256 * MOD (lanes r x1 (2 * i + 1)) 256) 16" "256"
+        simp; arith [WORD_def] }
+      { have zero "0 < WORD" { arith [WORD_def] }; simp } } }
 qed
 
 theorem alim_mod: !v sf. MOD v (alim sf) < WORD

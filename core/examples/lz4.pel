@@ -1,0 +1,141 @@
+enum Answer { Ok, Invalid, Full }
+
+fn extend(src: &[u8], from: usize, base: usize) -> (usize, usize)
+    requires from <= src.len(), src.len() < 4294967296, base < 256
+    ensures result.0 <= src.len()
+{
+    let mut i = from;
+    let mut n = base;
+    while i < src.len()
+        invariant from <= i, i <= src.len(), n <= base + 255 * (i - from)
+    {
+        let b = src[i];
+        i = i + 1;
+        n = n + b;
+        if b != 255 { return (i, n); }
+    }
+    return (0, 0);
+}
+
+fn literals(out: &mut [u8], to: usize, src: &[u8], from: usize, n: usize) -> usize
+    requires to <= out.len(), n <= out.len() - to, from <= src.len(), n <= src.len() - from
+{
+    let mut k = 0;
+    if n >= 16 {
+        while n - k > 16
+            invariant k + 16 <= n
+        {
+            out.write_u64_le(to + k, src.read_u64_le(from + k));
+            out.write_u64_le(to + k + 8, src.read_u64_le(from + k + 8));
+            k = k + 16;
+        }
+        out.write_u64_le(to + n - 16, src.read_u64_le(from + n - 16));
+        out.write_u64_le(to + n - 8, src.read_u64_le(from + n - 8));
+        return 0;
+    }
+    if n >= 8 {
+        out.write_u64_le(to, src.read_u64_le(from));
+        out.write_u64_le(to + n - 8, src.read_u64_le(from + n - 8));
+        return 0;
+    }
+    while k < n
+        invariant k <= n
+    {
+        out[to + k] = src[from + k];
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn repeat(out: &mut [u8], to: usize, back: usize, n: usize) -> usize
+    requires to <= out.len(), n <= out.len() - to, 0 < back, back <= to
+{
+    let mut k = 0;
+    if n >= 16 && back >= 16 {
+        while n - k > 16
+            invariant k + 16 <= n
+        {
+            out.write_u64_le(to + k, out.read_u64_le(to + k - back));
+            out.write_u64_le(to + k + 8, out.read_u64_le(to + k + 8 - back));
+            k = k + 16;
+        }
+        out.write_u64_le(to + n - 16, out.read_u64_le(to + n - 16 - back));
+        out.write_u64_le(to + n - 8, out.read_u64_le(to + n - 8 - back));
+        return 0;
+    }
+    while k < n && k < 16
+        invariant k <= n
+    {
+        out[to + k] = out[to + k - back];
+        k = k + 1;
+    }
+    if k == n { return 0; }
+    let far = back * (1 + 15 / back);
+    while n - k > 8
+        invariant 16 <= k, k <= n
+    {
+        out.write_u64_le(to + k, out.read_u64_le(to + k - far));
+        k = k + 8;
+    }
+    out.write_u64_le(to + n - 8, out.read_u64_le(to + n - 8 - back * (1 + 7 / back)));
+    return 0;
+}
+
+pub fn lz4_block(out: &mut [u8], start: usize, src: &[u8]) -> (Answer, usize)
+    requires start <= out.len(), out.len() < 281474976710656, src.len() < 4294967296
+    ensures result.0 == Answer::Ok ==> start <= result.1 && result.1 <= out.len()
+{
+    let mut i = 0;
+    let mut o = start;
+    while i < src.len()
+        invariant i <= src.len(), start <= o, o <= out.len()
+    {
+        let token = src[i];
+        if src.len() - i >= 32 && out.len() - o >= 48 && token < 240 {
+            let run = token >> 4;
+            out.write_u64_le(o, src.read_u64_le(i + 1));
+            out.write_u64_le(o + 8, src.read_u64_le(i + 9));
+            let at = o + run;
+            let back = src.read_u16_le(i + 1 + run);
+            let size = (token & 15) + 4;
+            if size < 19 && back >= 8 && back <= at {
+                out.write_u64_le(at, out.read_u64_le(at - back));
+                out.write_u64_le(at + 8, out.read_u64_le(at + 8 - back));
+                out.write_u64_le(at + 16, out.read_u64_le(at + 16 - back));
+                i = i + 3 + run;
+                o = at + size;
+                continue;
+            }
+        }
+        let mut from = i + 1;
+        let mut run = token >> 4;
+        if run == 15 {
+            let (next, all) = extend(src, from, 15);
+            if next == 0 { return (Answer::Invalid, i); }
+            from = next;
+            run = all;
+        }
+        if run > src.len() - from { return (Answer::Invalid, i); }
+        if run > out.len() - o { return (Answer::Full, i); }
+        literals(out, o, src, from, run);
+        o = o + run;
+        from = from + run;
+        if from == src.len() { return (Answer::Ok, o); }
+        if src.len() - from < 2 { return (Answer::Invalid, i); }
+        let back = src.read_u16_le(from);
+        if back == 0 || back > o { return (Answer::Invalid, i); }
+        from = from + 2;
+        let mut size = (token & 15) + 4;
+        if size == 19 {
+            let (next, all) = extend(src, from, 19);
+            if next == 0 { return (Answer::Invalid, i); }
+            from = next;
+            size = all;
+        }
+        if size > out.len() - o { return (Answer::Full, i); }
+        repeat(out, o, back, size);
+        o = o + size;
+        i = from;
+    }
+    return (Answer::Invalid, i);
+}

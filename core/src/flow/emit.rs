@@ -35,6 +35,7 @@ pub(super) struct Code {
     pub placed: Vec<usize>,
     pub segments: BTreeMap<usize, Segment>,
     pub size: usize,
+    pub own: usize,
     pub base: usize,
     pub linked: bool,
     pub touched: BTreeSet<Reg>,
@@ -76,6 +77,7 @@ impl Code {
             placed: Vec::new(),
             segments: BTreeMap::new(),
             size: 0,
+            own: 0,
             base: 0,
             linked: true,
             touched,
@@ -1229,6 +1231,7 @@ impl Flow {
             placed,
             segments,
             size,
+            own: 0,
             base: 0,
             linked,
             touched,
@@ -1376,10 +1379,7 @@ impl Flow {
             }
             Node::Pow2(_) => m.code.push(Insn::Lslv(d, regs[0], regs[1])),
             Node::Scan(_, _, _, class) => {
-                m.pins.extend([regs[0], regs[1], d]);
-                let by = m.free(Term(usize::MAX))?;
-                m.pins.clear();
-                self.sift(&mut m.code, (d, by), (regs[0], regs[1]), class);
+                self.sift(&mut m.code, d, (regs[0], regs[1]), class);
             }
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),
             Node::Store(..) | Node::Memory | Node::After | Node::Link => {
@@ -1635,13 +1635,7 @@ impl Flow {
         }
     }
 
-    fn sift(
-        &self,
-        code: &mut Vec<Insn>,
-        (d, by): (Reg, Reg),
-        (base, index): (Reg, Reg),
-        class: usize,
-    ) {
+    fn sift(&self, code: &mut Vec<Insn>, d: Reg, (base, index): (Reg, Reg), class: usize) {
         let (bytes, part, all) = (VECTOR, VECTOR + 1, VECTOR + 2);
         let splats = self.splats();
         let held = |n: u8| splats.iter().find(|s| s.1 == n).expect("placed").0;
@@ -1649,30 +1643,23 @@ impl Flow {
         lane(Lanes::Quad(bytes, base, index));
         for (i, &(op, n)) in self.classes[class].0.iter().enumerate() {
             let to = if i == 0 { all } else { part };
-            if op == Cmp::Ne {
-                lane(Lanes::Same(to, bytes, held(n)));
-                lane(Lanes::Same(to, to, ZERO));
-            } else {
-                lane(Lanes::Least(to, bytes, held(n)));
-                let other = if op == Cmp::Ge { held(n) } else { bytes };
-                lane(Lanes::Same(to, to, other));
-            }
+            let edge = held(super::scan::limit((op, n)));
+            lane(match op {
+                Cmp::Ne => Lanes::Differ(to, bytes, edge),
+                Cmp::Ge => Lanes::Above(to, bytes, edge),
+                _ => Lanes::Above(to, edge, bytes),
+            });
             if i > 0 {
                 lane(Lanes::Least(all, all, part));
             }
         }
         lane(Lanes::Same(all, all, ZERO));
+        lane(Lanes::Narrow(all, all));
         code.extend([
             Insn::Recall(d, all),
-            Insn::Recall(by, all + HIGH - SLOT),
-            Insn::Reverse(d, d),
-            Insn::Reverse(by, by),
+            Insn::Mirror(d, d),
             Insn::Zeros(d, d),
-            Insn::Zeros(by, by),
-            Insn::Addi(by, by, 64),
-            Insn::Cmpi(d, 64),
-            Insn::Pick(d, by, d),
-            Insn::Field(d, d, 3, 63),
+            Insn::Field(d, d, 2, 63),
         ]);
     }
 }
@@ -1770,12 +1757,13 @@ pub(super) fn layout(parts: &mut [super::Part], lead: usize) -> Result<(), Strin
     }
     for (index, part) in parts.iter_mut().enumerate() {
         part.code.base = bases[index];
+        part.code.own = part.code.size;
         part.code.size = size;
         for segment in part.code.segments.values_mut() {
-            segment.offset += bases[index];
             for (i, op) in segment.code.iter_mut().enumerate() {
                 if let Insn::Call(to) = *op {
-                    let (at, to) = (segment.offset + 4 * i, bases[to as usize]);
+                    let at = bases[index] + segment.offset + 4 * i;
+                    let to = bases[to as usize];
                     *op = match to.checked_sub(at) {
                         Some(off) => Insn::Call(off as u32),
                         None => Insn::Again((at - to) as u32),

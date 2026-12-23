@@ -182,7 +182,11 @@ fn kind(k: usize) -> usize
 
 fn seat(w: &mut [u32], len: usize, hash: usize) -> usize
     requires w.len() >= LETTERS, w.len() < BAD, len <= BAD
-    ensures result <= BAD
+    ensures result <= BAD,
+        old(w[0]) <= w[0],
+        old(w[1]) <= w[1],
+        forall u in 0..1048576: u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+        forall u in LETTERS..w.len(): u < old(w[1]) ==> w[u] == old(w[u])
 {
     let n = w[0];
     let from = w[1];
@@ -221,14 +225,23 @@ fn seat(w: &mut [u32], len: usize, hash: usize) -> usize
 fn name(t: &[u8], w: &mut [u32], at: usize) -> (usize, usize)
     requires at <= t.len(), w.len() >= LETTERS, w.len() < BAD
     ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1,
-        forall j in at..result.1: t[j] > 32
+        forall j in at..result.1: t[j] > 32,
+        old(w[0]) <= w[0],
+        old(w[1]) <= w[1],
+        forall u in 0..1048576: u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+        forall u in LETTERS..w.len(): u < old(w[1]) ==> w[u] == old(w[u])
 {
     let from = w[1];
+    if from < LETTERS { return (BAD, at); }
     let mut i = at;
     let mut hash = 0;
     while i < t.len()
         invariant at <= i, i <= t.len(), i - at <= w.len(), w.len() < BAD, from <= BAD,
-            forall j in at..i: t[j] > 32
+            forall j in at..i: t[j] > 32, from == w[1], from >= LETTERS,
+            old(w[0]) <= w[0],
+            old(w[1]) <= w[1],
+            forall u in 0..1048576: u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+            forall u in LETTERS..w.len(): u < old(w[1]) ==> w[u] == old(w[u])
     {
         let c = t[i];
         if c <= 32 || c >= 127 { break; }
@@ -419,7 +432,11 @@ fn argument(t: &[u8], w: &mut [u32], at: usize, form: usize) -> (usize, usize)
         forall j in at..result.1: t[j] > 32,
         result.0 != BAD ==> form == 1 || form == 2,
         result.0 != BAD && form == 1 ==> digits(t[at..t.len()], result.1 - at) == true,
-        result.0 != BAD && form == 1 ==> result.0 == number(t[at..t.len()], result.1 - at)
+        result.0 != BAD && form == 1 ==> result.0 == number(t[at..t.len()], result.1 - at),
+        old(w[0]) <= w[0],
+        old(w[1]) <= w[1],
+        forall u in 0..1048576: u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+        forall u in LETTERS..w.len(): u < old(w[1]) ==> w[u] == old(w[u])
 {
     if form == 1 {
         let (x, y) = numeral(t, at);
@@ -434,16 +451,25 @@ fn argument(t: &[u8], w: &mut [u32], at: usize, form: usize) -> (usize, usize)
 
 fn preset(w: &mut [u32], text: usize, more: usize) -> usize
     requires w.len() >= LETTERS, w.len() < BAD
-    ensures result <= BAD
+    ensures result <= BAD,
+        old(w[0]) <= w[0],
+        old(w[1]) <= w[1],
+        forall u in 0..1048576: u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+        forall u in LETTERS..w.len(): u < old(w[1]) ==> w[u] == old(w[u])
 {
     let from = w[1];
+    if from < LETTERS { return BAD; }
     let mut left = text;
     let mut rest = more;
     let mut hash = 0;
     let mut n = 0;
     let mut fuel = 17;
     while fuel > 0 && left > 0
-        invariant n + fuel == 17, w.len() < BAD, from <= BAD
+        invariant n + fuel == 17, w.len() < BAD, from <= BAD, from == w[1], from >= LETTERS,
+            old(w[0]) <= w[0],
+            old(w[1]) <= w[1],
+            forall u in 0..1048576: u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+            forall u in LETTERS..w.len(): u < old(w[1]) ==> w[u] == old(w[u])
     {
         if from + n >= w.len() || n >= 16 { return BAD; }
         fuel = fuel - 1;
@@ -510,12 +536,16 @@ fn literal(i: usize) -> (usize, usize)
 
 fn prepare(w: &mut [u32]) -> usize
     requires w.len() >= LETTERS, w.len() < BAD
+    ensures old(w[0]) != 0 ==> old(w[0]) <= w[0],
+        old(w[0]) != 0 ==> old(w[1]) <= w[1],
+        forall u in 0..1048576: old(w[0]) != 0 && u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+        forall u in LETTERS..w.len(): old(w[0]) != 0 && u < old(w[1]) ==> w[u] == old(w[u])
 {
     if w[0] != 0 { return 1; }
     w[1] = LETTERS;
     let mut i = 0;
     while i < PRESETS
-        invariant i <= PRESETS
+        invariant i <= PRESETS, old(w[0]) == 0
     {
         let (x, y) = literal(i);
         let n = preset(w, x, y);
@@ -530,7 +560,7 @@ spec fn headed(t: &[u8]) -> bool {
 }
 
 fn header(t: &[u8]) -> bool
-    ensures result == true ==> headed(t) == true, result == true ==> t.len() >= 10,
+    ensures result == true ==> headed(t) == true, result == true ==> t.len() >= 10, result == true ==> t[9] == 10,
         result == true ==> breaks(t, 10) == 1
 {
     if t.len() < 10 { return false; }
@@ -557,13 +587,24 @@ fn header(t: &[u8]) -> bool
     return true;
 }
 
+lemma still_unbroken(t: &[u8], from: usize, at: usize, next: usize, i: usize)
+    requires forall j in from..at: t[j] != 10, t[at] == 32, forall j in at + 1..next: t[j] > 32
+    ensures from <= i && i < next ==> t[i] != 10
+{
+    if i < at {} else { if i == at {} else {} }
+}
+
 pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
     requires w.len() >= LETTERS, w.len() < BAD, d.len() >= 1, d.len() < BAD, t.len() < BAD
     ensures result.0 <= d.len(), result.0 != 0 ==> headed(t) == true,
         result.0 != 0 ==> t[t.len() - 1] == 10, result.0 != 0 ==> result.1 == breaks(t, t.len()) + 1,
         result.0 != 0 ==> result.0 == slot(d, breaks(t, t.len()) - 1), result.0 != 0 ==> d[0] == result.0,
         result.0 != 0 ==> line_start(t, d, breaks(t, t.len()) - 1) == t.len(),
-        forall i in 0..breaks(t, t.len()) - 1: result.0 != 0 ==> line_matches(t, d, i) == true
+        forall i in 0..breaks(t, t.len()) - 1: result.0 != 0 ==> line_matches(t, d, i) == true,
+        old(w[0]) != 0 ==> old(w[0]) <= w[0],
+        old(w[0]) != 0 ==> old(w[1]) <= w[1],
+        forall u in 0..1048576: old(w[0]) != 0 && u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+        forall u in LETTERS..w.len(): old(w[0]) != 0 && u < old(w[1]) ==> w[u] == old(w[u])
 {
     let ready = prepare(w);
     if ready == 0 { return (0, 1); }
@@ -575,7 +616,11 @@ pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
     while from < t.len()
         invariant from >= 10, from <= t.len(), o >= 1, o <= d.len(), k <= from, t[from - 1] == 10,
             k + 1 == breaks(t, from), o <= slot(d, k), slot(d, k) <= o, from <= line_start(t, d, k), line_start(t, d, k) <= from,
-            forall i in 0..k: line_matches(t, d, i) == true
+            forall i in 0..k: line_matches(t, d, i) == true,
+            old(w[0]) != 0 ==> old(w[0]) <= w[0],
+            old(w[0]) != 0 ==> old(w[1]) <= w[1],
+            forall u in 0..1048576: old(w[0]) != 0 && u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+            forall u in LETTERS..w.len(): old(w[0]) != 0 && u < old(w[1]) ==> w[u] == old(w[u])
     {
         snapshot a = d;
         let (word_key, start) = keyword(t, from);
@@ -591,7 +636,11 @@ pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
             invariant from <= at, at < t.len(), o + 1 + m <= d.len(), t[at] <= 32,
                 p <= shape_at(first_shape(c), r, m), shape_at(first_shape(c), r, m) <= p, start_of(t, from, m + 1) == at + 1,
                 forall j in from..at: t[j] != 10, all_read(t, from, c, d, o, m) == true,
-                forall j in 1..o: d[j] == a[j]
+                forall j in 1..o: d[j] == a[j],
+                old(w[0]) != 0 ==> old(w[0]) <= w[0],
+                old(w[0]) != 0 ==> old(w[1]) <= w[1],
+                forall u in 0..1048576: old(w[0]) != 0 && u < old(w[0]) * 2 ==> w[PLACES + u] == old(w[PLACES + u]),
+                forall u in LETTERS..w.len(): old(w[0]) != 0 && u < old(w[1]) ==> w[u] == old(w[u])
         {
             if t[at] != 32 { break; }
             let f = reload(p, r);
@@ -601,6 +650,7 @@ pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
             if v == BAD || next >= t.len() { return (0, k + 2); }
             if t[next] > 32 { return (0, k + 2); }
             spans(t, at + 1, next);
+            forall i in from..next: still_unbroken(t, from, at, next, i);
             d[o + 1 + m] = v;
             assert forall j in 1..o + 1 + m: d[j] == b[j];
             all_same(t, from, c, b, d, o, m, o + 1 + m);
@@ -634,4 +684,391 @@ pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
     place_same(t, b, d, k, o);
     forall i in 0..k: kept_record(t, b, d, k, o, i);
     return (o, k + 2);
+}
+
+spec fn spells(t: &[u8], p: usize, w: &[u32], b: usize, n: usize) -> bool {
+    if n == 0 { true } else { spells(t, p, w, b, n - 1) && w[b + n - 1] == t[p + n - 1] }
+}
+
+spec fn begins_at(w: &[u32], e: usize) -> usize { w[PLACES + e * 2] }
+
+spec fn long_as(w: &[u32], e: usize) -> usize { w[PLACES + e * 2 + 1] }
+
+spec fn named(t: &[u8], p: usize, w: &[u32], e: usize) -> bool {
+    e < w[0] && long_as(w, e) == word(t, p) && spells(t, p, w, begins_at(w, e), word(t, p)) == true
+}
+
+spec fn line_code(t: &[u8], d: &[u32], k: usize) -> usize { code(key(t, line_start(t, d, k))) }
+
+spec fn argument_named(t: &[u8], w: &[u32], d: &[u32], k: usize, j: usize) -> bool {
+    form(line_code(t, d, k), j) != 2 || named(t, start_of(t, line_start(t, d, k), j + 1), w, d[slot(d, k) + 1 + j]) == true
+}
+
+spec fn line_named(t: &[u8], w: &[u32], d: &[u32], k: usize, m: usize) -> bool {
+    if m == 0 { true } else { line_named(t, w, d, k, m - 1) && argument_named(t, w, d, k, m - 1) == true }
+}
+
+fn same_word(t: &[u8], w: &[u32], p: usize, e: usize) -> usize
+    requires w.len() >= LETTERS, w.len() < BAD, p < t.len()
+    ensures result <= t.len(), result != 0 ==> named(t, p, w, e) == true, result != 0 ==> result == p + word(t, p), result != 0 ==> p < result && result < t.len()
+{
+    if e >= w[0] || e > NAMES / 2 { return 0; }
+    let b = w[PLACES + e * 2];
+    let n = w[PLACES + e * 2 + 1];
+    if n == 0 || n >= t.len() - p || b + n > w.len() { return 0; }
+    let mut i = 0;
+    while i < n
+        invariant i <= n, spells(t, p, w, b, i) == true, forall j in p..p + i: t[j] > 32
+    {
+        let c = t[p + i];
+        if c <= 32 || w[b + i] != c { return 0; }
+        i = i + 1;
+    }
+    if t[p + n] > 32 { return 0; }
+    spans(t, p, p + n);
+    return p + n;
+}
+
+spec fn hashed(w: &[u32], b: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { (hashed(w, b, n - 1) ^ w[b + n - 1]).wrapping_mul(11400714819323198485) }
+}
+
+spec fn first_at(h: usize, j: usize) -> usize { ((h ^ h >> 29) % 1048576 + j) % 1048576 }
+
+spec fn entry_at(w: &[u32], e: usize, j: usize) -> usize { w[SLOTS + first_at(hashed(w, begins_at(w, e), long_as(w, e)), j)] }
+
+spec fn same_letters(w: &[u32], x: usize, y: usize, n: usize) -> bool {
+    if n == 0 { true } else { same_letters(w, x, y, n - 1) && w[x + n - 1] == w[y + n - 1] }
+}
+
+spec fn one_word(w: &[u32], e: usize, f: usize) -> bool {
+    long_as(w, e) == long_as(w, f) && same_letters(w, begins_at(w, e), begins_at(w, f), long_as(w, e)) == true
+}
+
+spec fn unmet(w: &[u32], e: usize, j: usize) -> bool {
+    if j == 0 { true } else { unmet(w, e, j - 1) && entry_at(w, e, j - 1) >= 1 && one_word(w, e, entry_at(w, e, j - 1) - 1) != true }
+}
+
+spec fn met(w: &[u32], e: usize, j: usize) -> usize {
+    if j == 0 { 0 } else {
+        if met(w, e, j - 1) < j - 1 { met(w, e, j - 1) } else { if entry_at(w, e, j - 1) == e + 1 { j - 1 } else { j } }
+    }
+}
+
+spec fn single(w: &[u32], e: usize) -> bool {
+    met(w, e, 1048576) < 1048576 && unmet(w, e, met(w, e, 1048576)) == true && entry_at(w, e, met(w, e, 1048576)) == e + 1
+}
+
+lemma same_hash(w: &[u32], x: usize, y: usize, n: usize)
+    ensures same_letters(w, x, y, n) == true ==> hashed(w, x, n) == hashed(w, y, n)
+{
+    induction n;
+}
+
+lemma same_back(w: &[u32], x: usize, y: usize, n: usize)
+    ensures same_letters(w, x, y, n) == true ==> same_letters(w, y, x, n) == true
+{
+    induction n;
+}
+
+lemma alike_back(w: &[u32], e: usize, f: usize)
+    ensures one_word(w, e, f) == true ==> one_word(w, f, e) == true
+{
+    same_back(w, begins_at(w, e), begins_at(w, f), long_as(w, e));
+}
+
+lemma alike_entry(w: &[u32], e: usize, f: usize, j: usize)
+    ensures one_word(w, e, f) == true ==> entry_at(w, e, j) == entry_at(w, f, j)
+{
+    same_hash(w, begins_at(w, e), begins_at(w, f), long_as(w, e));
+}
+
+lemma passed(w: &[u32], e: usize, g: usize, i: usize, j: usize)
+    requires entry_at(w, e, i) == g + 1
+    ensures unmet(w, e, j) == true && i < j ==> one_word(w, e, g) != true
+{
+    induction j;
+}
+
+lemma met_stays(w: &[u32], e: usize, i: usize, j: usize)
+    requires met(w, e, i) == i, entry_at(w, e, i) == e + 1
+    ensures i < j ==> met(w, e, j) == i
+{
+    induction j;
+}
+
+lemma earlier(w: &[u32], e: usize, f: usize, i: usize, j: usize)
+    requires entry_at(w, e, i) == e + 1, unmet(w, f, j) == true, one_word(w, e, f) == true
+    ensures i >= j
+{
+    alike_entry(w, e, f, i);
+    alike_back(w, e, f);
+    passed(w, f, e, i, j);
+}
+
+lemma apart_at(w: &[u32], e: usize, f: usize, i: usize, j: usize)
+    requires entry_at(w, e, i) == e + 1, unmet(w, e, i) == true, entry_at(w, f, j) == f + 1, unmet(w, f, j) == true, e != f
+    ensures one_word(w, e, f) != true
+{
+    if one_word(w, e, f) == true {
+        earlier(w, e, f, i, j);
+        alike_back(w, e, f);
+        earlier(w, f, e, j, i);
+        alike_entry(w, e, f, i);
+    } else {}
+}
+
+lemma opened(w: &[u32], e: usize)
+    ensures single(w, e) == true ==> unmet(w, e, met(w, e, 1048576)) == true, single(w, e) == true ==> entry_at(w, e, met(w, e, 1048576)) == e + 1
+{}
+
+lemma apart(w: &[u32], e: usize, f: usize)
+    requires single(w, e) == true, single(w, f) == true, e != f
+    ensures one_word(w, e, f) != true
+{
+    opened(w, e);
+    opened(w, f);
+    apart_at(w, e, f, met(w, e, 1048576), met(w, f, 1048576));
+}
+
+fn hash_of(w: &[u32], b: usize, n: usize) -> usize
+    requires b + n <= w.len(), w.len() < BAD, b < BAD, n < BAD + 1
+    ensures result == hashed(w, b, n)
+{
+    let mut i = 0;
+    let mut h = 0;
+    while i < n
+        invariant i <= n, h == hashed(w, b, i)
+    {
+        h = (h ^ w[b + i]).wrapping_mul(11400714819323198485);
+        i = i + 1;
+    }
+    return h;
+}
+
+lemma letters_differ(w: &[u32], x: usize, y: usize, i: usize, n: usize)
+    requires w[x + i] != w[y + i]
+    ensures i < n ==> same_letters(w, x, y, n) == false
+{
+    induction n;
+}
+
+fn unlike(w: &[u32], e: usize, f: usize) -> bool
+    requires w.len() >= LETTERS, w.len() < BAD, e <= NAMES / 2, f <= NAMES / 2
+    ensures result == true ==> one_word(w, e, f) != true
+{
+    let x = w[PLACES + e * 2];
+    let y = w[PLACES + f * 2];
+    let n = w[PLACES + e * 2 + 1];
+    if n != w[PLACES + f * 2 + 1] { return true; }
+    if x + n > w.len() || y + n > w.len() { return false; }
+    let mut i = 0;
+    while i < n
+        invariant i <= n
+    {
+        if w[x + i] != w[y + i] {
+            letters_differ(w, x, y, i, n);
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+spec fn stored_name(w: &[u32], e: usize) -> bool { begins_at(w, e) >= LETTERS && begins_at(w, e) + long_as(w, e) <= w[1] }
+
+fn once(w: &[u32], e: usize) -> bool
+    requires w.len() >= LETTERS, w.len() < BAD
+    ensures result == true ==> single(w, e) == true, result == true ==> stored_name(w, e) == true
+{
+    if e > NAMES / 2 { return false; }
+    let b = w[PLACES + e * 2];
+    let n = w[PLACES + e * 2 + 1];
+    if b + n > w.len() || b < LETTERS || b + n > w[1] { return false; }
+    let h = hash_of(w, b, n);
+    let home = (h ^ h >> 29) % 1048576;
+    let mut j = 0;
+    while j < 1048576
+        invariant j <= 1048576, unmet(w, e, j) == true, met(w, e, j) == j
+    {
+        let f = w[SLOTS + (home + j) % 1048576];
+        if f == e + 1 {
+            met_stays(w, e, j, 1048576);
+            return true;
+        }
+        if f == 0 || f > NAMES / 2 { return false; }
+        let r = unlike(w, e, f - 1);
+        if r == false { return false; }
+        j = j + 1;
+    }
+    return false;
+}
+
+spec fn others(w: &[u32], e: usize, n: usize) -> bool {
+    if n == 0 { true } else { others(w, e, n - 1) && (n - 1 == e || one_word(w, e, n - 1) != true) }
+}
+
+lemma all_apart(w: &[u32], e: usize, n: usize, m: usize)
+    requires single(w, e) == true, forall f in 0..m: single(w, f) == true
+    ensures n <= m ==> others(w, e, n) == true
+{
+    induction n;
+    if n >= 1 && n <= m && n - 1 != e { apart(w, e, n - 1); } else {}
+}
+
+fn all_single(w: &[u32]) -> bool
+    requires w.len() >= LETTERS, w.len() < BAD
+    ensures forall e in 0..w[0]: result == true ==> others(w, e, w[0]) == true,
+        forall e in 0..w[0]: result == true ==> stored_name(w, e) == true
+{
+    let n = w[0];
+    let mut e = 0;
+    while e < n
+        invariant e <= n, forall f in 0..e: single(w, f) == true, forall f in 0..e: stored_name(w, f) == true
+    {
+        let r = once(w, e);
+        if r == false { return false; }
+        e = e + 1;
+    }
+    forall f in 0..n: all_apart(w, f, n, n);
+    return true;
+}
+
+spec fn lettered(w: &[u32], b: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { lettered(w, b, n - 1) * 256 + w[b + n - 1] }
+}
+
+spec fn reads_as(w: &[u32], e: usize, n: usize, v: usize) -> bool {
+    e < w[0] && long_as(w, e) == n && lettered(w, begins_at(w, e), n) == v
+}
+
+fn fixed_name(w: &[u32], e: usize, n: usize, v: usize) -> bool
+    requires w.len() >= LETTERS, w.len() < BAD, e < 64, n <= 4
+    ensures result == true ==> reads_as(w, e, n, v) == true
+{
+    let b = w[PLACES + e * 2];
+    if e >= w[0] || w[PLACES + e * 2 + 1] != n || b + n > w.len() { return false; }
+    let mut i = 0;
+    let mut x = 0;
+    while i < n
+        invariant i <= n, x <= 72057594037927936, x == lettered(w, b, i)
+    {
+        if x > 16777216 { return false; }
+        x = x * 256 + w[b + i];
+        i = i + 1;
+    }
+    return x == v;
+}
+
+fn word_end(t: &[u8], p: usize) -> usize
+    requires p < t.len()
+    ensures result <= t.len(), result != 0 ==> result < t.len(), result != 0 ==> p < result, result != 0 ==> result == p + word(t, p)
+{
+    let mut i = p;
+    while i < t.len()
+        invariant p <= i, i <= t.len(), forall j in p..i: t[j] > 32
+    {
+        if t[i] <= 32 {
+            if i == p { return 0; }
+            spans(t, p, i);
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn argument_right(t: &[u8], w: &[u32], p: usize, f: usize, e: usize) -> usize
+    requires w.len() >= LETTERS, w.len() < BAD, p < t.len()
+    ensures result <= t.len(), result != 0 ==> named(t, p, w, e) == true || f != 2, result != 0 ==> result == p + word(t, p),
+        result != 0 ==> p < result && result < t.len()
+{
+    if f == 2 {
+        let r = same_word(t, w, p, e);
+        return r;
+    }
+    let r = word_end(t, p);
+    return r;
+}
+
+lemma argument_holds(t: &[u8], w: &[u32], d: &[u32], k: usize, j: usize, c: usize, f: usize, p: usize, o: usize)
+    requires c <= line_code(t, d, k), line_code(t, d, k) <= c, form(c, j) <= f, f <= form(c, j), o <= slot(d, k), slot(d, k) <= o,
+        start_of(t, line_start(t, d, k), j + 1) == p, named(t, p, w, d[o + 1 + j]) == true || f != 2
+    ensures argument_named(t, w, d, k, j) == true
+{}
+
+fn line_right(t: &[u8], w: &[u32], d: &[u32], k: usize, from: usize, o: usize) -> usize
+    requires w.len() >= LETTERS, w.len() < BAD, d.len() < BAD, from < t.len(), from <= line_start(t, d, k), line_start(t, d, k) <= from,
+        o <= slot(d, k), slot(d, k) <= o, o < d.len()
+    ensures result <= t.len(), result != 0 ==> result == line_start(t, d, k + 1),
+        result != 0 ==> line_named(t, w, d, k, d[slot(d, k)] / 64) == true
+{
+    let (word_key, start) = keyword(t, from);
+    let c = kind(word_key);
+    if c == 0 || start >= t.len() || start == from { return 0; }
+    if t[start] > 32 { return 0; }
+    spans(t, from, start);
+    named_key(t, from, start, word_key);
+    let r = c / 65536;
+    let n = d[o] / 64;
+    if n >= d.len() - o { return 0; }
+    let mut at = start;
+    let mut p = c / 64 % 1024;
+    let mut m = 0;
+    while m < n
+        invariant m <= n, from < at, at < t.len(),
+            c <= line_code(t, d, k), line_code(t, d, k) <= c,
+            p <= shape_at(first_shape(c), r, m), shape_at(first_shape(c), r, m) <= p, start_of(t, from, m + 1) == at + 1,
+            line_named(t, w, d, k, m) == true
+    {
+        if at + 1 >= t.len() { return 0; }
+        let f = reload(p, r);
+        formed(c, m, p, f);
+        let next = argument_right(t, w, at + 1, f % 4, d[o + 1 + m]);
+        if next == 0 { return 0; }
+        argument_holds(t, w, d, k, m, c, f % 4, at + 1, o);
+        at = next;
+        m = m + 1;
+        p = f / 4;
+    }
+    return at + 1;
+}
+
+pub fn trace_names(t: &[u8], w: &[u32], d: &[u32], m: usize) -> bool
+    requires w.len() >= LETTERS, w.len() < BAD, d.len() >= 1, d.len() < BAD, t.len() < BAD
+    ensures forall k in 0..m: result == true ==> line_named(t, w, d, k, d[slot(d, k)] / 64) == true,
+        forall e in 0..w[0]: result == true ==> others(w, e, w[0]) == true,
+        forall e in 0..w[0]: result == true ==> stored_name(w, e) == true,
+        result == true ==> reads_as(w, 0, 4, 1651470188) == true, result == true ==> reads_as(w, 12, 3, 6909540) == true,
+        result == true ==> reads_as(w, 28, 1, 61) == true, result == true ==> reads_as(w, 30, 3, 6714734) == true,
+        result == true ==> reads_as(w, 31, 1, 64) == true
+{
+    let a1 = fixed_name(w, 0, 4, 1651470188);
+    if a1 == false { return false; }
+    let a2 = fixed_name(w, 12, 3, 6909540);
+    if a2 == false { return false; }
+    let a3 = fixed_name(w, 28, 1, 61);
+    if a3 == false { return false; }
+    let a4 = fixed_name(w, 30, 3, 6714734);
+    if a4 == false { return false; }
+    let a5 = fixed_name(w, 31, 1, 64);
+    if a5 == false { return false; }
+    let a6 = all_single(w);
+    if a6 == false { return false; }
+    let mut from = 10;
+    let mut o = 1;
+    let mut k = 0;
+    while k < m
+        invariant k <= m, from <= line_start(t, d, k), line_start(t, d, k) <= from, o <= slot(d, k), slot(d, k) <= o,
+            forall i in 0..k: line_named(t, w, d, i, d[slot(d, i)] / 64) == true
+    {
+        if from >= t.len() || o >= d.len() { return false; }
+        let next = line_right(t, w, d, k, from, o);
+        if next == 0 { return false; }
+        following(d, k);
+        from = next;
+        o = o + 1 + d[o] / 64;
+        k = k + 1;
+    }
+    return true;
 }

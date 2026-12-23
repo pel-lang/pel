@@ -1165,10 +1165,12 @@ proof
   have n46 "DIV w 1024 = 1279495 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
   have n47 "DIV w 1024 = 1279503 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
   have n48 "DIV w 2097152 = 625 /\ MOD (DIV w 1024) 64 = 7 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
-  have n49 "DIV w 16777216 = 180 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
-  have n50 "DIV w 67108864 = 5 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n49 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 13 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n50 "DIV w 1024 = 246561 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n51 "DIV w 16777216 = 180 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n52 "DIV w 67108864 = 5 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
   rewrite [decode_def]
-  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48, n49, n50]
+  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48, n49, n50, n51, n52]
   rewrite [own]
   rewrite [cond_false, cond_true]
   simp [reg_def, v0, v1, v2, v3, v4, v5]
@@ -2409,6 +2411,175 @@ proof
   simp [reg_def, v0, v1, v2, v3, v4, v5, v6, v7, v8]
 qed
 
+theorem trip_vhi: !d n m.
+  d < 32 /\ n < 32 /\ m < 32 ==>
+  decode (encode (Vector (Vhi d n m))) = Vector (Vhi d n m)
+proof
+  intro
+  obtain "?w. w = encode (Vector (Vhi d n m))" { exists "encode (Vector (Vhi d n m))"; simp }
+  have wd "w = encode (Vector (Vhi d n m))" { assumption }
+  have we "w = 1847604224 + d + 32 * n + 65536 * m" { rewrite [wd, encode_def]; simp [vencode_def]; arith }
+  have back "encode (Vector (Vhi d n m)) = w" { rewrite [wd] }
+  rewrite [back]
+  clear wd h4
+  have v0 "DIV (w) 2097152 = 881 /\ MOD (w) 2097152 = 13312 + d + 32 * n + 65536 * m"
+    { apply div_is { arith } { arith } }
+  have v1 "DIV (w) 32 = 57737632 + n + 2048 * m /\ MOD (w) 32 = d"
+    { apply div_is { arith } { arith } }
+  have v2 "DIV (w) 1024 = 1804301 + 64 * m /\ MOD (w) 1024 = d + 32 * n"
+    { apply div_is { arith } { arith } }
+  have v3 "DIV (w) 4194304 = 440 /\ MOD (w) 4194304 = 2110464 + d + 32 * n + 65536 * m"
+    { apply div_is { arith } { arith } }
+  have v4 "DIV (w) 16777216 = 110 /\ MOD (w) 16777216 = 2110464 + d + 32 * n + 65536 * m"
+    { apply div_is { arith } { arith } }
+  have v5 "DIV (1804301 + 64 * m) 64 = 28192 + m /\ MOD (1804301 + 64 * m) 64 = 13"
+    { apply div_is { arith } { arith } }
+  have v6 "DIV (57737632 + n + 2048 * m) 32 = 1804301 + 64 * m /\ MOD (57737632 + n + 2048 * m) 32 = n"
+    { apply div_is { arith } { arith } }
+  have v7 "DIV (w) 65536 = 28192 + m /\ MOD (w) 65536 = 13312 + d + 32 * n"
+    { apply div_is { arith } { arith } }
+  have v8 "DIV (28192 + m) 32 = 881 /\ MOD (28192 + m) 32 = m"
+    { apply div_is { arith } { arith } }
+  clear we back
+  have n0 "DIV w 2097152 = 1684 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n1 "DIV w 2097152 = 1360 /\ MOD (DIV w 32) 2048 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n2 "DIV w 2097152 = 1238 /\ MOD (DIV w 1024) 64 = 2 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n3 "DIV w 2097152 = 1104 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n4 "DIV w 2097152 = 1360 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n5 "DIV w 2097152 = 1616 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n6 "DIV w 2097152 = 1624 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n7 "DIV w 2097152 = 1112 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n8 "DIV w 2097152 = 1240 /\ MOD (DIV w 1024) 64 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n9 "DIV w 2097152 = 1880 /\ MOD (DIV w 1024) 64 = 0 /\ MOD w 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n10 "DIV w 32 = 81066175 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n11 "DIV w 32 = 81066303 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n12 "DIV w 1024 = 3461695 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n13 "DIV w 2097152 = 451 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n14 "DIV w 2097152 = 449 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n15 "DIV w 2097152 = 1987 /\ MOD (DIV w 1024) 64 = 30 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n16 "DIV w 2097152 = 1985 /\ MOD (DIV w 1024) 64 = 30 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n17 "DIV w 4194304 = 836 /\ MOD w 1024 = 1023 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n18 "DIV w 4194304 = 580 /\ MOD w 1024 = 1023 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n19 "DIV w 4194304 = 580 /\ MOD (DIV w 32) 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n20 "DIV w 4194304 = 996 /\ MOD (DIV w 32) 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n21 "DIV w 4194304 = 997 /\ MOD (DIV w 32) 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n22 "DIV w 16777216 = 16 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n23 "DIV w 1024 = 3510208 /\ MOD w 32 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n24 "DIV w 4194304 = 580 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n25 "DIV w 4194304 = 836 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n26 "DIV w 16777216 = 84 /\ MOD w 32 = 1 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n27 "DIV w 16777216 = 84 /\ MOD w 32 = 3 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n28 "DIV w 16777216 = 84 /\ MOD w 32 = 2 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n29 "DIV w 2097152 = 483 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n30 "DIV w 2097152 = 1507 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n31 "DIV w 2097152 = 2019 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n32 "DIV w 2097152 = 487 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n33 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 35 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n34 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 27 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n35 "DIV w 2097152 = 629 /\ MOD (DIV w 1024) 64 = 33 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n36 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 7 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n37 "DIV w 2097152 = 633 /\ MOD (DIV w 1024) 64 = 21 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n38 "DIV w 2097152 = 889 /\ MOD (DIV w 1024) 64 = 17 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n39 "DIV w 2097152 = 880 /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 2 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n40 "DIV w 1024 = 1805418 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n41 "DIV w 1024 = 229455 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n42 "DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 10 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n43 "DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 2 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have n44 "DIV w 1024 = 2595264 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n45 "DIV w 1024 = 2595200 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n46 "DIV w 1024 = 1279495 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n47 "DIV w 1024 = 1279503 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8]; arith }
+  have n48 "DIV w 2097152 = 625 /\ MOD (DIV w 1024) 64 = 7 <=> F" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  have own "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 13 <=> T" { simp [v0, v1, v2, v3, v4, v5, v6, v7, v8] }
+  rewrite [decode_def]
+  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48]
+  rewrite [own]
+  rewrite [cond_false, cond_true]
+  simp [reg_def, v0, v1, v2, v3, v4, v5, v6, v7, v8]
+qed
+
+theorem trip_vshrn: !d n.
+  d < 32 /\ n < 32 ==>
+  decode (encode (Vector (Vshrn d n))) = Vector (Vshrn d n)
+proof
+  intro
+  obtain "?w. w = encode (Vector (Vshrn d n))" { exists "encode (Vector (Vshrn d n))"; simp }
+  have wd "w = encode (Vector (Vshrn d n))" { assumption }
+  have we "w = 252478464 + d + 32 * n" { rewrite [wd, encode_def]; simp [vencode_def]; arith }
+  have back "encode (Vector (Vshrn d n)) = w" { rewrite [wd] }
+  rewrite [back]
+  clear wd h3
+  have v0 "DIV (w) 2097152 = 120 /\ MOD (w) 2097152 = 820224 + d + 32 * n"
+    { apply div_is { arith } { arith } }
+  have v1 "DIV (w) 32 = 7889952 + n /\ MOD (w) 32 = d"
+    { apply div_is { arith } { arith } }
+  have v2 "DIV (w) 1024 = 246561 /\ MOD (w) 1024 = d + 32 * n"
+    { apply div_is { arith } { arith } }
+  have v3 "DIV (w) 4194304 = 60 /\ MOD (w) 4194304 = 820224 + d + 32 * n"
+    { apply div_is { arith } { arith } }
+  have v4 "DIV (w) 16777216 = 15 /\ MOD (w) 16777216 = 820224 + d + 32 * n"
+    { apply div_is { arith } { arith } }
+  have v5 "DIV (7889952 + n) 32 = 246561 /\ MOD (7889952 + n) 32 = n"
+    { apply div_is { arith } { arith } }
+  clear we back
+  have n0 "DIV w 2097152 = 1684 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n1 "DIV w 2097152 = 1360 /\ MOD (DIV w 32) 2048 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n2 "DIV w 2097152 = 1238 /\ MOD (DIV w 1024) 64 = 2 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n3 "DIV w 2097152 = 1104 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n4 "DIV w 2097152 = 1360 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n5 "DIV w 2097152 = 1616 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n6 "DIV w 2097152 = 1624 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n7 "DIV w 2097152 = 1112 /\ MOD (DIV w 1024) 64 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n8 "DIV w 2097152 = 1240 /\ MOD (DIV w 1024) 64 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n9 "DIV w 2097152 = 1880 /\ MOD (DIV w 1024) 64 = 0 /\ MOD w 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n10 "DIV w 32 = 81066175 <=> F" { simp [v0, v1, v2, v3, v4, v5]; arith }
+  have n11 "DIV w 32 = 81066303 <=> F" { simp [v0, v1, v2, v3, v4, v5]; arith }
+  have n12 "DIV w 1024 = 3461695 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n13 "DIV w 2097152 = 451 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n14 "DIV w 2097152 = 449 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n15 "DIV w 2097152 = 1987 /\ MOD (DIV w 1024) 64 = 30 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n16 "DIV w 2097152 = 1985 /\ MOD (DIV w 1024) 64 = 30 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n17 "DIV w 4194304 = 836 /\ MOD w 1024 = 1023 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n18 "DIV w 4194304 = 580 /\ MOD w 1024 = 1023 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n19 "DIV w 4194304 = 580 /\ MOD (DIV w 32) 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n20 "DIV w 4194304 = 996 /\ MOD (DIV w 32) 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n21 "DIV w 4194304 = 997 /\ MOD (DIV w 32) 32 = 31 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n22 "DIV w 16777216 = 16 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n23 "DIV w 1024 = 3510208 /\ MOD w 32 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n24 "DIV w 4194304 = 580 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n25 "DIV w 4194304 = 836 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n26 "DIV w 16777216 = 84 /\ MOD w 32 = 1 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n27 "DIV w 16777216 = 84 /\ MOD w 32 = 3 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n28 "DIV w 16777216 = 84 /\ MOD w 32 = 2 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n29 "DIV w 2097152 = 483 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n30 "DIV w 2097152 = 1507 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n31 "DIV w 2097152 = 2019 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n32 "DIV w 2097152 = 487 /\ MOD (DIV w 1024) 64 = 26 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n33 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 35 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n34 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 27 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n35 "DIV w 2097152 = 629 /\ MOD (DIV w 1024) 64 = 33 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n36 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 7 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n37 "DIV w 2097152 = 633 /\ MOD (DIV w 1024) 64 = 21 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n38 "DIV w 2097152 = 889 /\ MOD (DIV w 1024) 64 = 17 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n39 "DIV w 2097152 = 880 /\ MOD (DIV w 32768) 2 = 0 /\ MOD (DIV w 1024) 2 = 0 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n40 "DIV w 1024 = 1805418 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n41 "DIV w 1024 = 229455 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n42 "DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 10 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n43 "DIV w 2097152 = 243 /\ MOD (DIV w 1024) 64 = 2 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n44 "DIV w 1024 = 2595264 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n45 "DIV w 1024 = 2595200 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n46 "DIV w 1024 = 1279495 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n47 "DIV w 1024 = 1279503 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n48 "DIV w 2097152 = 625 /\ MOD (DIV w 1024) 64 = 7 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have n49 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 13 <=> F" { simp [v0, v1, v2, v3, v4, v5] }
+  have own "DIV w 1024 = 246561 <=> T" { simp [v0, v1, v2, v3, v4, v5] }
+  rewrite [decode_def]
+  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48, n49]
+  rewrite [own]
+  rewrite [cond_false, cond_true]
+  simp [reg_def, v0, v1, v2, v3, v4, v5]
+qed
+
 theorem trip_vldr1: !t n m.
   t < 32 /\ n < 31 /\ m < 31 ==>
   decode (encode (Vector (Vldr 1 t n m))) = Vector (Vldr 1 t n m)
@@ -2870,6 +3041,8 @@ proof
   have n46 "DIV w 1024 = 1279495 <=> F" { split { intro; have pk "0 < 1024" { simp }; note dk div_mod "w" "1024"; arith } { intro; absurd } }
   have n47 "DIV w 1024 = 1279503 <=> F" { split { intro; have pk "0 < 1024" { simp }; note dk div_mod "w" "1024"; arith } { intro; absurd } }
   have n48 "DIV w 2097152 = 625 /\ MOD (DIV w 1024) 64 = 7 <=> F" { split { intro; have pk "0 < 2097152" { simp }; note dk div_mod "w" "2097152"; arith } { intro; absurd } }
+  have n49 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 13 <=> F" { split { intro; have pk "0 < 2097152" { simp }; note dk div_mod "w" "2097152"; arith } { intro; absurd } }
+  have n50 "DIV w 1024 = 246561 <=> F" { split { intro; have pk "0 < 1024" { simp }; note dk div_mod "w" "1024"; arith } { intro; absurd } }
   have rd "d = 31 <=> F" { split { intro; arith } { intro; absurd } }
   clear we back
   have n10 "DIV w 32 = 81066175 <=> F" { simp [v0, v1, v2]; arith }
@@ -2880,7 +3053,7 @@ proof
   have n28 "DIV w 16777216 = 84 /\ MOD w 32 = 2 <=> F" { simp [v0, v1, v2] }
   have own "DIV w 16777216 = 180 <=> T" { simp [v0, v1, v2, rd] }
   rewrite [decode_def]
-  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48]
+  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48, n49, n50]
   rewrite [own]
   rewrite [cond_false, cond_true]
   simp [reg_def, v0, v1, v2, rd, js]
@@ -2955,11 +3128,13 @@ proof
   have n46 "DIV w 1024 = 1279495 <=> F" { split { intro; have pk "0 < 1024" { simp }; note dk div_mod "w" "1024"; arith } { intro; absurd } }
   have n47 "DIV w 1024 = 1279503 <=> F" { split { intro; have pk "0 < 1024" { simp }; note dk div_mod "w" "1024"; arith } { intro; absurd } }
   have n48 "DIV w 2097152 = 625 /\ MOD (DIV w 1024) 64 = 7 <=> F" { split { intro; have pk "0 < 2097152" { simp }; note dk div_mod "w" "2097152"; arith } { intro; absurd } }
-  have n49 "DIV w 16777216 = 180 <=> F" { split { intro; have pk "0 < 16777216" { simp }; note dk div_mod "w" "16777216"; arith } { intro; absurd } }
+  have n49 "DIV w 2097152 = 881 /\ MOD (DIV w 1024) 64 = 13 <=> F" { split { intro; have pk "0 < 2097152" { simp }; note dk div_mod "w" "2097152"; arith } { intro; absurd } }
+  have n50 "DIV w 1024 = 246561 <=> F" { split { intro; have pk "0 < 1024" { simp }; note dk div_mod "w" "1024"; arith } { intro; absurd } }
+  have n51 "DIV w 16777216 = 180 <=> F" { split { intro; have pk "0 < 16777216" { simp }; note dk div_mod "w" "16777216"; arith } { intro; absurd } }
   clear we back
   have own "DIV w 67108864 = 5 <=> T" { simp [v0] }
   rewrite [decode_def]
-  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48, n49]
+  rewrite [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20, n21, n22, n23, n24, n25, n26, n27, n28, n29, n30, n31, n32, n33, n34, n35, n36, n37, n38, n39, n40, n41, n42, n43, n44, n45, n46, n47, n48, n49, n50, n51]
   rewrite [own]
   rewrite [cond_false, cond_true]
   simp [reg_def, v0, js]

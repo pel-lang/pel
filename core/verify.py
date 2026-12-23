@@ -21,6 +21,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 JOBS = 3
 PIECE = "piece{:02}"
+CONTRACT = ("reference.thy", "demands.thy", "source.thy")
+WHOLE = {"prove": "whole", "split": "whole-split"}
+SCRIPTS = ("candidate.thy", "pieces.thy", "pieces.txt")
 ROLES = ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client")
 LAYER = ("Policy", "Caller", "Assembly")
 MODEL = ("base", "arm", "machine", "decoding", "bridge")
@@ -136,6 +139,7 @@ def word(n):
 
 class Worker:
     def __init__(self, *args):
+        self.program = Path(args[0])
         self.process = subprocess.Popen(
             args, env=environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
@@ -307,7 +311,82 @@ class Prover:
 
 
 def basis(prover, theories, model=MODEL):
+    inputs = dict(theory_files(theories, model))
+    program = prover.worker.program
+    names = [[name, [digest(text) for text in texts]] for name, texts in inputs.items()]
+    shelf = program.parent / "model"
+    place = shelf / identity("model", stamp(program), names)
+    fresh = os.environ.get("PEL_MODEL") == "0"
+    if not fresh:
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+            return borrow(prover, place, model)
     proofs = []
+    for name, texts in inputs.items():
+        node, _ = prover.build(name, proofs, texts)
+        proofs.append(node)
+    if fresh:
+        compare(place, proofs)
+        return proofs
+    shutil.rmtree(place, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        keep(shelf, place, proofs)
+    return proofs
+
+
+def compare(place, proofs):
+    if not place.exists():
+        return
+    for p in proofs:
+        made = {".lib": stamp(p.library), ".holproof": p.sha, "key": p.key}
+        try:
+            row = json.loads((place / "index.json").read_text())[p.path.stem]
+            files = [stamp(place / (p.path.stem + s)) for s in (".lib", ".holproof")]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise RuntimeError(f"cannot read the stored model in {place}: {e}") from e
+        if row != made or files != [made[".lib"], made[".holproof"]]:
+            raise RuntimeError(
+                f"the stored model in {place} does not follow from the theory files: "
+                f"{p.path.stem} differs"
+            )
+
+
+def borrow(prover, place, model):
+    rows = json.loads((place / "index.json").read_text())
+    folder = Path(tempfile.mkdtemp(dir=prover.store, prefix="model-"))
+    proofs = []
+    for name in model:
+        row = rows[name]
+        for suffix in (".lib", ".holproof"):
+            file = folder / (name + suffix)
+            shutil.copyfile(place / file.name, file)
+            if stamp(file) != row[suffix]:
+                raise ValueError(f"{file.name} changed")
+        trace = folder / (name + ".holproof")
+        proofs.append(Proof(trace, row[".holproof"], row["key"]))
+    os.utime(place)
+    return proofs
+
+
+def keep(shelf, place, proofs):
+    shelf.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=shelf) as name:
+        folder = Path(name) / "model"
+        folder.mkdir()
+        rows = {}
+        for p in proofs:
+            for file in (p.library, p.path):
+                shutil.copyfile(file, folder / file.name)
+            sums = {".lib": stamp(p.library), ".holproof": p.sha}
+            rows[p.path.stem] = {**sums, "key": p.key}
+        (folder / "index.json").write_text(json.dumps(rows))
+        with contextlib.suppress(OSError):
+            folder.rename(place)
+    old = sorted(shelf.iterdir(), key=lambda path: path.stat().st_mtime)
+    for path in old[:-4]:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def theory_files(theories, model):
     for name in model:
         folder = HERE / "proof" if name == "bridge" else theories
         parts = BASE if name == "base" else (name,)
@@ -332,9 +411,7 @@ def basis(prover, theories, model=MODEL):
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
         if name == "machine":
             inputs.append((HERE / "proof/target.thy").read_bytes())
-        node, _ = prover.build(name, proofs, inputs)
-        proofs.append(node)
-    return proofs
+        yield name, inputs
 
 
 def explain(message, origins, reasons=""):
@@ -354,10 +431,8 @@ def explain(message, origins, reasons=""):
                     for row in reasons.split("\n")
                     if row.startswith(number + "\x1f")
                 ]
-                goal, *notes = told[0] if told else [None]
-                info = (
-                    f"line {line}: cannot prove {reason.lower()} ({goal or predicate})"
-                )
+                goal, *notes = told[0] if told else predicate.split("\x1f")
+                info = f"line {line}: cannot prove {reason.lower()} ({goal})"
                 known = [f"  {note}" for note in notes if not note.startswith("hint: ")]
                 hints = [f"  {note}" for note in notes if note.startswith("hint: ")]
                 known = ["  known:", *(f"  {note}" for note in known)] if known else []
@@ -538,7 +613,7 @@ class Session(contextlib.ExitStack):
             self.bin = binaries.resolve()
             self.store = Path(self.enter_context(tempfile.TemporaryDirectory()))
             self.checker = checker
-            self.compilation = "compile-scalar" if scalar else "compile"
+            self.scalar = scalar
             self.pool = self.enter_context(ThreadPoolExecutor(max_workers=2))
             prover = ("pel-prover", "--worker", "--preload", str(len(MODEL)))
             left = self.worker(*prover)
@@ -578,31 +653,33 @@ class Session(contextlib.ExitStack):
 
     def propose(self, source, image, destination, *again):
         stored = () if self.cache is None else (self.cache, *again)
-        texts = ("candidate.thy", "pieces.thy", "pieces.txt")
-        *scripts, reasons, found = self.compiler.render(
-            (*texts, "reasons.txt", "search.txt"),
-            self.division,
-            image,
-            source,
-            OUTPUT,
-            *stored,
-        )
-        (destination / "reasons.txt").write_bytes(reasons)
+        files = (*SCRIPTS, "reasons.txt", "origins.tsv", "search.txt")
+        if image is None:
+            files = (*CONTRACT, "body.bin", "body.txt", *files)
+            args = (WHOLE[self.division], source, OUTPUT)
+        else:
+            files = (*CONTRACT, *files)
+            args = (self.division, image, source, OUTPUT)
+        made = self.compiler.render(files, *args, *stored)
+        made = dict(zip(files, made, strict=True))
+        head, *reused = made.pop("search.txt").decode().splitlines() or ["0 0"]
         changed = False
-        for name, script in zip(texts, scripts, strict=True):
+        for name, text in made.items():
             path = destination / name
-            changed |= not path.exists() or path.read_bytes() != script
-            path.write_bytes(script)
-        head, *reused = found.decode().splitlines() or ["0 0"]
+            if name in SCRIPTS:
+                changed |= not path.exists() or path.read_bytes() != text
+            if text or name != "origins.tsv":
+                path.write_bytes(text)
         return changed, set(reused), [int(n) for n in head.split()]
 
     def generate(self, source, image, destination):
-        if image is None:
+        if image is None and self.scalar:
             image, listing = self.compiler.render(
-                ("body.bin", "body.txt"), self.compilation, source, OUTPUT
+                ("body.bin", "body.txt"), "compile-scalar", source, OUTPUT
             )
             (destination / "body.txt").write_bytes(listing)
-        (destination / "body.bin").write_bytes(image)
+        if image is not None:
+            (destination / "body.bin").write_bytes(image)
         _, reused, goals = self.propose(source, image, destination)
         again = []
 
@@ -714,12 +791,16 @@ class Session(contextlib.ExitStack):
             )
 
     def select(self, text):
-        folder = text.parent
-        files = ("reference.thy", "demands.thy", "source.thy", "origins.tsv")
-        self.compiler.emit(folder, files, "reference", text.read_bytes(), OUTPUT)
-        return self.reference.build(
-            "reference", self.base, [(folder / "reference.thy").read_bytes()]
-        )
+        self.outline(text.read_bytes(), text.parent)
+        return self.refer(text.parent)
+
+    def outline(self, source, folder):
+        files = (*CONTRACT, "origins.tsv")
+        self.compiler.emit(folder, files, "reference", source, OUTPUT)
+
+    def refer(self, folder):
+        text = (folder / "reference.thy").read_bytes()
+        return self.reference.build("reference", self.base, [text])
 
     def accept(
         self,
@@ -966,13 +1047,9 @@ class Session(contextlib.ExitStack):
             if relation is not None:
                 (folder / "relation.pel").write_bytes(relation[1])
                 client = self.compiler.relation(relation, source)
-            backend = self.pool.submit(self.generate, source, image, folder)
-            try:
-                reference, ref_hit = self.select(text)
-            finally:
-                backend.exception()
-            renew, goals = backend.result()
+            renew, goals = self.generate(source, image, folder)
             prepared = measure(start)
+            reference, ref_hit = self.refer(folder)
             common = [*self.base, reference]
             if not ref_hit:
                 replay.start(common)

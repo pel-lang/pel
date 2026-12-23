@@ -259,6 +259,8 @@ KINDS += [
     plain("Vinsh", 1310202880, [("d", 1, 5), ("n", 32, 5)], "n", head="Vector (Vinsh d n)", label="vinsh", wtac="simp [vencode_def]; "),
     plain("Vmovh", 1310211072, [("d", 1, 5), ("n", 32, 5)], "d", head="Vector (Vmovh d n)", label="vmovh", wtac="simp [vencode_def]; "),
     plain("Vand", 1310727168, R3(), head="Vector (Vand d n m)", label="vand", wtac="simp [vencode_def]; "),
+    plain("Vhi", 1847604224, R3(), head="Vector (Vhi d n m)", label="vhi", wtac="simp [vencode_def]; "),
+    plain("Vshrn", 252478464, [("d", 1, 5), ("n", 32, 5)], head="Vector (Vshrn d n)", label="vshrn", wtac="simp [vencode_def]; "),
 ] + [
     plain("Vldr", VL[w], [("t", 1, 5), ("n", 32, 5), ("m", 65536, 5)], "nm", head=f"Vector (Vldr {w} t n m)",
           find=rf"Vldr {w} ", label=f"vldr{w}", wtac="simp [vencode_def]; ")

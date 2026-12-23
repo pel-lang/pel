@@ -7,123 +7,174 @@ const AGAIN: usize = 35;
 const INTERNET: usize = 528;
 const FRACTIONS: usize = 1000;
 
+system io {
+    input: [u8], got: usize, ended: usize,
+    output: [u8], sent: usize,
+    faults: usize,
+}
+
+spec fn failures(before: usize, error: usize) -> usize {
+    if error == 0 || error == INTERRUPTED { before } else { before + 1 }
+}
+
 system fn read(file: usize, buf: &mut [u8]) -> (usize, usize) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
-        forall j in result.0..buf.len(): buf[j] == old(buf[j])
+        forall j in result.0..buf.len(): buf[j] == old(buf[j]),
+        io.got == old(io.got) + result.0,
+        result.0 > 0 ==> io.got <= io.input.len(),
+        forall j in 0..result.0: buf[j] == io.input[old(io.got) + j],
+        result.0 > 0 ==> io.ended == 0,
+        result.0 == 0 && result.1 == 0 && buf.len() > 0 ==> io.ended == 1,
+        result.0 == 0 && (result.1 != 0 || buf.len() == 0) ==> io.ended == old(io.ended),
+        io.faults == failures(old(io.faults), result.1)
     = macos 3(file, buf, buf.len());
 
 system fn write(file: usize, buf: &[u8]) -> (usize, usize) with io
-    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
+        file == OUTPUT ==> io.sent == old(io.sent) + result.0,
+        file == OUTPUT && result.0 > 0 ==> io.sent <= io.output.len(),
+        forall j in 0..result.0: file == OUTPUT ==> io.output[old(io.sent) + j] == buf[j],
+        file != OUTPUT ==> io.sent == old(io.sent),
+        result.1 != 0 || result.0 > 0 || buf.len() == 0 ==>
+            io.faults == failures(old(io.faults), result.1),
+        result.1 == 0 && result.0 == 0 && buf.len() > 0 ==> io.faults == old(io.faults) + 1
     = macos 4(file, buf, buf.len());
 
 system fn read_at(file: usize, buf: &mut [u8], at: usize) -> (usize, usize) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
-        forall j in result.0..buf.len(): buf[j] == old(buf[j])
+        forall j in result.0..buf.len(): buf[j] == old(buf[j]),
+        io.faults == failures(old(io.faults), result.1)
     = macos 153(file, buf, buf.len(), at);
 
 system fn write_at(file: usize, buf: &[u8], at: usize) -> (usize, usize) with io
-    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
+        file != OUTPUT ==> io.sent == old(io.sent),
+        io.faults == failures(old(io.faults), result.1)
     = macos 154(file, buf, buf.len(), at);
 
 system fn open_read(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 5(path, 16777216, 0);
 
 system fn open_write(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 5(path, 16777218, 0);
 
 system fn create(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 5(path, 16779778, 384);
 
 system fn remove(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 10(path);
 
 system fn rename(from: &[u8], to: &[u8]) -> (usize, usize) with io
     requires 0 < from.len(), from[from.len() - 1] == 0, 0 < to.len(), to[to.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 128(from, to);
 
 system fn file_size(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 199(file, 0, 2);
 
 system fn cut(file: usize, size: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 201(file, size);
 
 system fn lock(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 131(file, 6);
 
 system fn sync(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 92(file, 51, 0);
 
 system fn sync_data(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 92(file, 51, 0);
 
 system fn close(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 6(file);
 
 system fn socket() -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 97(2, 1, 0);
 
 system fn reuse_address(file: usize, on: &[u8]) -> (usize, usize) with io
     requires 4 <= on.len()
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 105(file, 65535, 4, on, 4);
 
 system fn send_early(file: usize, on: &[u8]) -> (usize, usize) with io
     requires 4 <= on.len()
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 105(file, 6, 1, on, 4);
 
 system fn bind(file: usize, address: &[u8]) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 104(file, address, address.len());
 
 system fn listen(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 106(file, 511);
 
 system fn never_wait(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 92(file, 4, 4);
 
 system fn accept(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 30(file, 0, 0);
 
 system fn receive(file: usize, buf: &mut [u8]) -> (usize, usize) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
-        forall j in result.0..buf.len(): buf[j] == old(buf[j])
+        forall j in result.0..buf.len(): buf[j] == old(buf[j]),
+        io.faults == failures(old(io.faults), result.1)
     = macos 29(file, buf, buf.len(), 128, 0, 0);
 
 system fn send(file: usize, buf: &[u8]) -> (usize, usize) with io
-    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
+        file != OUTPUT ==> io.sent == old(io.sent),
+        io.faults == failures(old(io.faults), result.1)
     = macos 133(file, buf, buf.len(), 524416, 0, 0);
 
 system fn wait(polls: &mut [u8], count: usize, limit: &mut [u8], milliseconds: usize) -> (usize, usize) with io
     requires 8 * count <= polls.len(), 16 <= limit.len()
-    ensures result.0 <= count, result.1 != 0 ==> result.0 == 0
+    ensures result.0 <= count, result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 230(polls, count, milliseconds);
 
 system fn real_time(out: &mut [u8]) -> (usize, usize) with io
     requires 16 <= out.len()
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 116(out, 0, 0);
 
 system fn random(out: &mut [u8]) -> (usize, usize) with io
     requires out.len() <= 256
-    ensures result.1 != 0 ==> result.0 == 0
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
     = macos 500(out, out.len());

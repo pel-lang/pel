@@ -16,6 +16,7 @@ pub enum Word {
 
 #[derive(Clone, Debug)]
 pub struct System {
+    pub line: usize,
     pub kernel: Kernel,
     pub number: u16,
     pub words: Vec<Word>,
@@ -32,6 +33,7 @@ impl Parser<'_> {
 
     pub(super) fn system(&mut self, signature: &Signature) -> Result<System, String> {
         self.expect("=")?;
+        let line = self.line();
         let kernel = match self.ident()?.as_str() {
             "linux" => Kernel::Linux,
             "macos" => Kernel::Macos,
@@ -51,6 +53,7 @@ impl Parser<'_> {
             return Err("a system call takes at most six words".into());
         }
         Ok(System {
+            line,
             kernel,
             number,
             words,

@@ -3,6 +3,7 @@ mod laws;
 mod memory;
 mod relations;
 mod search;
+mod told;
 use crate::arm::{cell, input};
 use crate::model::*;
 use relations::Consequences;
@@ -434,6 +435,9 @@ impl<E> Graph<E> {
         for buffer in &self.signature.buffers {
             let base = buffer.region.0;
             let len = self.signature.room(buffer.region);
+            if buffer.ghost {
+                continue;
+            }
             pre.push(format!("permits R (r {base}) ({len})"));
             if buffer.access == Access::Write {
                 pre.push(format!("permits W (r {base}) ({len})"));
@@ -655,7 +659,7 @@ impl Model {
                 "{number}\t{}\t{:?}\t{}",
                 c.line,
                 c.why,
-                self.predicate(c.goal)
+                self.told(c)
             )
             .unwrap();
             if c.published {
@@ -736,7 +740,7 @@ impl Declaration {
 define wanted (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {};
 define available = ?r h. asked (\i. T) (\i. T) r h;
 "#,
-            self.admitted(),
+            own(&self.admitted()),
             own(&self.published(&self.clauses()))
         );
         policy.insert_str(0, &own(&self.library.definitions));
@@ -766,7 +770,11 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
         if !prove {
             return Ok((policy, None));
         }
-        proof.push_str(&self.witness("witness_request", "available", "asked")?);
+        proof.push_str(&own(&self.witness(
+            "witness_request",
+            "available",
+            "asked",
+        )?));
         let all = crate::module::declared(&self.library.definitions)
             .map(|name| format!("policy_{name}_def, {name}_def"))
             .collect::<Vec<_>>()
@@ -781,6 +789,9 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
         } else {
             format!("rewrite [{}]; ", same.join(", "))
         };
+        let mut given = vec!["asked_def".to_string()];
+        given.extend(same);
+        let given = given.join(", ");
         let rest = match self.signature.stack {
             Some(_) => "exists \"rest\"; ",
             None => "",
@@ -791,8 +802,8 @@ proof
   apply replace_contract "admitted" "expected" "laws"
   {{ unfold_at h1 [guaranteed_def]; assumption }}
   {{ unfold [viable_def]; note live witness_request; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
-  {{ intro; unfold_at h2 [asked_def]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
-  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; {rest}{expand}conjs >> {{ assumption | arith | simp{} }} }}
+  {{ intro; unfold_at h2 [{given}]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
+  {{ intro; unfold_at h2 [{given}]; unfold_at h3 [laws_def]; unfold [wanted_def]; {rest}{expand}conjs >> {{ assumption | arith | simp{} }} }}
 qed"#,verified.join(", "),self.exhibit()).unwrap();
         if leaf {
             proof.push_str(

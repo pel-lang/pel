@@ -95,6 +95,8 @@ VL = {
     'Vinsh': ('qvinsh', ['n', 'm'], [('rm', 'm')], [('va', 'n')], False),
     'Vmovh': ('qvmovh', ['d', 'n'], [], [('vn', 'n')], False),
     'Vand': ('qvand', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
+    'Vhi': ('qvhi', ['d', 'n', 'm'], [], [('vn', 'n'), ('vm', 'm')], False),
+    'Vshrn': ('qvshrn', ['d', 'n'], [], [('vn', 'n')], False),
 }
 
 

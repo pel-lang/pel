@@ -44,7 +44,7 @@ type request struct {
 	Reference object
 	Demands   object
 	Source    object
-	Pieces     []object `json:",omitempty"`
+	Pieces    []object `json:",omitempty"`
 	Candidate object
 	Delivery  object
 	Policy    *object `json:",omitempty"`
@@ -63,7 +63,7 @@ type receipt struct {
 	Demands   string
 	Source    string
 	Reused    []int
-	Pieces     []string `json:",omitempty"`
+	Pieces    []string `json:",omitempty"`
 	Candidate string
 	Delivery  string
 	Policy    string        `json:",omitempty"`
@@ -89,8 +89,8 @@ type checked struct {
 
 const (
 	modelFiles = 5
-	pieceRole   = 8
-	mostPieces  = 48
+	pieceRole  = 8
+	mostPieces = 48
 	noRole     = -1
 )
 

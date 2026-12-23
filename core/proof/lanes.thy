@@ -1,3 +1,92 @@
+theorem bitw_low: !f n a b. bitw f n (MOD a (pow2 n)) b = bitw f n a b
+proof
+  intro1; apply num_induct
+  { intro; simp }
+  { intro
+    have two "0 < 2" { arith }
+    note pos pow2_pos "n"
+    note whole div_mod "a" "2"
+    have size "pow2 (SUC n) = 2 * pow2 n" { apply pow2_suc }
+    note half div_mod "DIV a 2" "pow2 n"
+    note turn arith_mult_comm "DIV (DIV a 2) (pow2 n)" "2 * pow2 n"
+    note group arith_mult_assoc "2" "pow2 n" "DIV (DIV a 2) (pow2 n)"
+    have order "DIV (DIV a 2) (pow2 n) * (2 * pow2 n) = 2 * (pow2 n * DIV (DIV a 2) (pow2 n))" { rewrite [turn, group] }
+    have form "MOD a (2 * pow2 n) = 2 * MOD (DIV a 2) (pow2 n) + MOD a 2"
+    { apply arith_mod "a" "2 * pow2 n" "DIV (DIV a 2) (pow2 n)" "2 * MOD (DIV a 2) (pow2 n) + MOD a 2" { rewrite [order]; arith } { arith } }
+    have low "MOD (2 * MOD (DIV a 2) (pow2 n) + MOD a 2) 2 = MOD a 2"
+    { apply arith_mod "2 * MOD (DIV a 2) (pow2 n) + MOD a 2" "2" "MOD (DIV a 2) (pow2 n)" "MOD a 2" >> arith }
+    have high "DIV (2 * MOD (DIV a 2) (pow2 n) + MOD a 2) 2 = MOD (DIV a 2) (pow2 n)"
+    { apply arith_div "2 * MOD (DIV a 2) (pow2 n) + MOD a 2" "2" "MOD (DIV a 2) (pow2 n)" "MOD a 2" >> arith }
+    note past h1 "DIV a 2" "DIV b 2"
+    rewrite [size, form, bitw_suc, low, high, past] }
+qed
+
+theorem word_size: WORD = pow2 64
+proof rewrite [pow2_64, WORD_def] qed
+
+theorem bitw_split: !f k n a b. bitw f (k + n) a b = bitw f k a b + pow2 k * bitw f n (DIV a (pow2 k)) (DIV b (pow2 k))
+proof
+  intro1; apply num_induct
+  { intro; have one "!x. DIV x 1 = x" { intro; arith }; have z "0 + n = n" { arith }; rewrite [z, pow2_zero, bitw_zero, one]; arith }
+  { intro
+    have s "SUC n + n' = SUC (n + n')" { arith }
+    have past "bitw f (n + n') (DIV a 2) (DIV b 2) = bitw f n (DIV a 2) (DIV b 2) + pow2 n * bitw f n' (DIV (DIV a 2) (pow2 n)) (DIV (DIV b 2) (pow2 n))" { apply h1 }
+    note pos pow2_pos "n"
+    have two "!x. DIV (DIV x 2) (pow2 n) = DIV x (2 * pow2 n)" { intro; apply table_divide { arith } { assumption } }
+    note group arith_mult_assoc "2" "pow2 n" "bitw f n' (DIV a (2 * pow2 n)) (DIV b (2 * pow2 n))"
+    unfold_at past [two]
+    rewrite [s, bitw_suc, h2, pow2_suc, arith_mult_add, group]; arith }
+qed
+
+theorem xor_range: !x y. x < 2 /\ y < 2 ==> xor_bit x y < 2
+proof intro; have c "x = 0 \/ x = 1" { arith }; have d "y = 0 \/ y = 1" { arith }; cases c >> { cases d >> simp [xor_bit_def] } qed
+
+theorem differ_none: !n a b. a < pow2 n ==> b < pow2 n ==> (bitw xor_bit n a b = 0 <=> a = b)
+proof
+  apply num_induct
+  { intro; unfold_at h1 [pow2_zero]; unfold_at h2 [pow2_zero]; have a0 "a = 0" { arith }; have b0 "b = 0" { arith }; simp }
+  { intro; unfold_at h2 [pow2_suc]; unfold_at h3 [pow2_suc]
+    have two "0 < 2" { arith }
+    note da div_mod "a" "2"; note db div_mod "b" "2"
+    have past "bitw xor_bit n (DIV a 2) (DIV b 2) = 0 <=> DIV a 2 = DIV b 2" { apply h1 >> arith }
+    have low "xor_bit (MOD a 2) (MOD b 2) = 0 <=> MOD a 2 = MOD b 2"
+    { have c "MOD a 2 = 0 \/ MOD a 2 = 1" { arith }; have d "MOD b 2 = 0 \/ MOD b 2 = 1" { arith }; cases c >> { cases d >> simp [xor_bit_def] } }
+    rewrite [bitw_suc]; split
+    { intro; have p "bitw xor_bit n (DIV a 2) (DIV b 2) = 0" { arith }; have q "xor_bit (MOD a 2) (MOD b 2) = 0" { arith }; have pp "DIV a 2 = DIV b 2" { unfold_at p [past]; assumption }; have qq "MOD a 2 = MOD b 2" { unfold_at q [low]; assumption }; arith }
+    { intro; have same "a = b" { assumption }; have p "bitw xor_bit n (DIV a 2) (DIV b 2) = 0" { rewrite [past]; rewrite [same] }; have q "xor_bit (MOD a 2) (MOD b 2) = 0" { rewrite [low]; rewrite [same] }; rewrite [p, q]; arith } }
+qed
+
+define differ x y = bitw xor_bit 8 x y;
+
+theorem differ_zero: !x y. x < 256 ==> y < 256 ==> (differ x y = 0) = (x = y)
+proof intro; unfold [differ_def]; apply differ_none >> { rewrite [pow2_8]; assumption } qed
+
+theorem differ_low: !x y. differ x y = differ (MOD x 256) (MOD y 256)
+proof
+  intro; unfold [differ_def]
+  note swap bitw_comm "xor_bit"
+  have turn "!a b. bitw xor_bit 8 a b = bitw xor_bit 8 b a" { intro; apply swap; intro; unfold [xor_bit_def]; have s "x + y = y + x" { arith }; rewrite [s] }
+  note one bitw_low "xor_bit" "8" "x" "MOD y 256"; unfold_at one [pow2_8]
+  note two bitw_low "xor_bit" "8" "y" "x"; unfold_at two [pow2_8]
+  note t1 turn "x" "MOD y 256"; note t2 turn "y" "x"
+  arith
+qed
+
+theorem differ_part: !a b k m. k + (8 + m) = 64 ==> MOD (DIV (BXOR a b) (pow2 k)) 256 = differ (DIV a (pow2 k)) (DIV b (pow2 k))
+proof
+  intro; unfold [BXOR_def, differ_def]
+  note one bitw_split "xor_bit" "k" "8 + m" "a" "b"; unfold_at one [h1]
+  note two bitw_split "xor_bit" "8" "m" "DIV a (pow2 k)" "DIV b (pow2 k)"; unfold_at two [pow2_8]
+  note wide bitw_width "xor_bit"
+  have low "bitw xor_bit k a b < pow2 k" { apply wide; intro; apply xor_range; assumption }
+  have byte "bitw xor_bit 8 (DIV a (pow2 k)) (DIV b (pow2 k)) < 256" { have w "bitw xor_bit 8 (DIV a (pow2 k)) (DIV b (pow2 k)) < pow2 8" { apply wide; intro; apply xor_range; assumption }; unfold_at w [pow2_8]; assumption }
+  note turn arith_mult_comm "bitw xor_bit (8 + m) (DIV a (pow2 k)) (DIV b (pow2 k))" "pow2 k"
+  have high "DIV (bitw xor_bit 64 a b) (pow2 k) = bitw xor_bit (8 + m) (DIV a (pow2 k)) (DIV b (pow2 k))"
+  { apply arith_div "bitw xor_bit 64 a b" "pow2 k" "bitw xor_bit (8 + m) (DIV a (pow2 k)) (DIV b (pow2 k))" "bitw xor_bit k a b" >> arith }
+  rewrite [high]
+  apply arith_mod "bitw xor_bit (8 + m) (DIV a (pow2 k)) (DIV b (pow2 k))" "256" "bitw xor_bit m (DIV (DIV a (pow2 k)) 256) (DIV (DIV b (pow2 k)) 256)" "bitw xor_bit 8 (DIV a (pow2 k)) (DIV b (pow2 k))" >> arith
+qed
+
 theorem run_exists: ?g. (!(P:num -> bool). g 0 P = 0) /\
   (!n P. g (SUC n) P = if P 0 then 1 + g n (\i. P (i + 1)) else 0)
 proof
@@ -35,26 +124,6 @@ proof
       unfold_at h2 [run_def, no]; simp_at h2 []; arith } }
 qed
 
-theorem run_ends: !n (P:num -> bool) k. k <= n ==> (!j. j < k ==> P j) ==> (k < n ==> ~P k) ==> run n P = k
-proof
-  apply num_induct
-  { intro; rewrite [run_def]; arith }
-  { intro; cases "k = 0"
-    { have zero "k = 0" { assumption }
-      have none "~P 0" { have at "~P k" { apply h4; arith }; unfold_at at [zero]; assumption }
-      rewrite [run_def, zero]; simp [none] }
-    { have some "P 0" { apply h3; arith }
-      have back "DIFF k 1 + 1 = k" { note d diff_spec "k" "1"; have u "k = 1 + DIFF k 1" { apply d; arith }; arith }
-      have rest "run n (\i. P (i + 1)) = DIFF k 1"
-      { note past h1 "\(i:num). P (i + 1)" "DIFF k 1"
-        apply past
-        { arith }
-        { intro; apply h3; arith }
-        { intro; have top "~P k" { apply h4; arith }; have now "P (DIFF k 1 + 1)" { assumption }; unfold_at now [back]; absurd } }
-      have yes "P 0 = T" { simp }
-      rewrite [run_def, yes, rest, select_yes]; arith } }
-qed
-
 theorem length_of: !n k x. k <= n ==> x < pow2 k ==> (0 < k ==> pow2 (DIFF k 1) <= x) ==> alen n x = k
 proof
   apply num_induct
@@ -81,195 +150,119 @@ proof
       rewrite [alen_def]; simp [some, rest]; arith } }
 qed
 
-define octets a b c d e f g h =
-  a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * (h:num)))))));
-
-theorem octet_step: !x y k a. x < 256 ==> arev (SUC k) 256 (x + 256 * y) a = arev k 256 y (a * 256 + x)
+theorem mirror_zeros: !t n y. arev (t + n) 2 (pow2 t * y) 0 = arev n 2 y 0
 proof
-  intro
-  have low "MOD (x + 256 * y) 256 = x" { apply arith_mod "x + 256 * y" "256" "y" "x" >> arith }
-  have high "DIV (x + 256 * y) 256 = y" { apply arith_div "x + 256 * y" "256" "y" "x" >> arith }
-  rewrite [arev_def, low, high]
+  apply num_induct
+  { intro; have a "0 + n = n" { arith }; have b "1 * y = y" { arith }; rewrite [a, pow2_zero, b] }
+  { intro
+    have a "SUC n + n' = SUC (n + n')" { arith }
+    note g arith_mult_assoc "2" "pow2 n" "y"
+    have low "MOD (2 * pow2 n * y) 2 = 0" { apply arith_mod "2 * pow2 n * y" "2" "pow2 n * y" "0" >> arith }
+    have high "DIV (2 * pow2 n * y) 2 = pow2 n * y" { apply arith_div "2 * pow2 n * y" "2" "pow2 n * y" "0" >> arith }
+    have z "0 * 2 + 0 = 0" { arith }
+    rewrite [a, arev_def, pow2_suc, low, high, z]; apply h1 }
 qed
 
-theorem reversed_octets: !b0 b1 b2 b3 b4 b5 b6 b7. b0 < 256 ==> b1 < 256 ==> b2 < 256 ==> b3 < 256 ==> b4 < 256 ==> b5 < 256 ==> b6 < 256 ==> b7 < 256 ==>
-  aone 1 3 (octets b0 b1 b2 b3 b4 b5 b6 b7) = octets b7 b6 b5 b4 b3 b2 b1 b0
+theorem mirror_range: !k x a. pow2 k * a <= arev k 2 x a /\ arev k 2 x a < pow2 k * a + pow2 k
 proof
-  intro
-  have eight "DIV (abits 1) 8 = 8" { simp [abits_def] }
-  have form "aone 1 3 (octets b0 b1 b2 b3 b4 b5 b6 b7) = arev 8 256 (octets b0 b1 b2 b3 b4 b5 b6 b7) 0" { simp [aone_def, abits_def] }
-  rewrite [form]; unfold [octets_def]
-  have s0 "arev 8 256 (b0 + 256 * (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))))))) 0 = arev 7 256 (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))))) (0 + b0)"
-  { have big "SUC 7 = 8" { simp }
-    note t octet_step "b0" "b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))))" "7" "0"
-    have go "arev (SUC 7) 256 (b0 + 256 * (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))))))) 0 = arev 7 256 (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))))) (0 * 256 + b0)" { apply t; assumption }
-    unfold_at go [big]; assumption }
-  have s1 "arev 7 256 (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))))) (0 + b0) = arev 6 256 (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))))) (((0 + b0)) * 256 + b1)"
-  { have big "SUC 6 = 7" { simp }
-    note t octet_step "b1" "b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))))" "6" "(0 + b0)"
-    have go "arev (SUC 6) 256 (b1 + 256 * (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))))) (0 + b0) = arev 6 256 (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))))) (((0 + b0)) * 256 + b1)" { apply t; assumption }
-    unfold_at go [big]; assumption }
-  have s2 "arev 6 256 (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))))) (((0 + b0)) * 256 + b1) = arev 5 256 (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))) (((((0 + b0)) * 256 + b1)) * 256 + b2)"
-  { have big "SUC 5 = 6" { simp }
-    note t octet_step "b2" "b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))" "5" "(((0 + b0)) * 256 + b1)"
-    have go "arev (SUC 5) 256 (b2 + 256 * (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))))) (((0 + b0)) * 256 + b1) = arev 5 256 (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))) (((((0 + b0)) * 256 + b1)) * 256 + b2)" { apply t; assumption }
-    unfold_at go [big]; assumption }
-  have s3 "arev 5 256 (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))) (((((0 + b0)) * 256 + b1)) * 256 + b2) = arev 4 256 (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))) (((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)"
-  { have big "SUC 4 = 5" { simp }
-    note t octet_step "b3" "b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))" "4" "(((((0 + b0)) * 256 + b1)) * 256 + b2)"
-    have go "arev (SUC 4) 256 (b3 + 256 * (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7))))) (((((0 + b0)) * 256 + b1)) * 256 + b2) = arev 4 256 (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))) (((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)" { apply t; assumption }
-    unfold_at go [big]; assumption }
-  have s4 "arev 4 256 (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))) (((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3) = arev 3 256 (b5 + 256 * (b6 + 256 * (b7))) (((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)"
-  { have big "SUC 3 = 4" { simp }
-    note t octet_step "b4" "b5 + 256 * (b6 + 256 * (b7))" "3" "(((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)"
-    have go "arev (SUC 3) 256 (b4 + 256 * (b5 + 256 * (b6 + 256 * (b7)))) (((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3) = arev 3 256 (b5 + 256 * (b6 + 256 * (b7))) (((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)" { apply t; assumption }
-    unfold_at go [big]; assumption }
-  have s5 "arev 3 256 (b5 + 256 * (b6 + 256 * (b7))) (((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4) = arev 2 256 (b6 + 256 * (b7)) (((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)"
-  { have big "SUC 2 = 3" { simp }
-    note t octet_step "b5" "b6 + 256 * (b7)" "2" "(((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)"
-    have go "arev (SUC 2) 256 (b5 + 256 * (b6 + 256 * (b7))) (((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4) = arev 2 256 (b6 + 256 * (b7)) (((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)" { apply t; assumption }
-    unfold_at go [big]; assumption }
-  have s6 "arev 2 256 (b6 + 256 * (b7)) (((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5) = arev 1 256 (b7) (((((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)) * 256 + b6)"
-  { have big "SUC 1 = 2" { simp }
-    note t octet_step "b6" "b7" "1" "(((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)"
-    have go "arev (SUC 1) 256 (b6 + 256 * (b7)) (((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5) = arev 1 256 (b7) (((((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)) * 256 + b6)" { apply t; assumption }
-    unfold_at go [big]; assumption }
-  have s7 "arev 1 256 (b7) (((((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)) * 256 + b6) = arev 0 256 (0) (((((((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)) * 256 + b6)) * 256 + b7)"
-  { have big "SUC 0 = 1" { simp }
-    note t octet_step "b7" "0" "0" "(((((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)) * 256 + b6)"
-    have go "arev (SUC 0) 256 (b7 + 256 * (0)) (((((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)) * 256 + b6) = arev 0 256 (0) (((((((((((((((0 + b0)) * 256 + b1)) * 256 + b2)) * 256 + b3)) * 256 + b4)) * 256 + b5)) * 256 + b6)) * 256 + b7)" { apply t; assumption }
-    unfold_at go [big, add_zero]; assumption }
-  rewrite [s0, s1, s2, s3, s4, s5, s6, s7, arev_def]; arith
+  apply num_induct
+  { intro; rewrite [arev_def, pow2_zero]; split >> arith }
+  { intro
+    note past h1 "DIV x 2" "a * 2 + MOD x 2"
+    have two "0 < 2" { arith }
+    note d div_mod "x" "2"
+    note m arith_mult_add "pow2 n" "a * 2" "MOD x 2"
+    note g arith_mult_assoc "pow2 n" "a" "2"
+    note g2 arith_mult_assoc "2" "pow2 n" "a"
+    rewrite [arev_def, pow2_suc]
+    have c "MOD x 2 = 0 \/ MOD x 2 = 1" { arith }
+    cases c
+    { have z "MOD x 2 = 0" { assumption }; unfold_at past [z]; rewrite [z]; have e "pow2 n * (a * 2 + 0) = 2 * pow2 n * a" { have f "a * 2 + 0 = a * 2" { arith }; rewrite [f, g]; arith }; split >> arith }
+    { have z "MOD x 2 = 1" { assumption }; unfold_at past [z]; rewrite [z]; have e "pow2 n * (a * 2 + 1) = 2 * pow2 n * a + pow2 n" { note m2 arith_mult_add "pow2 n" "a * 2" "1"; have o "pow2 n * 1 = pow2 n" { arith }; arith }; split >> arith } }
 qed
 
-theorem clean_octets: !(P:num -> bool) b0 b1 b2 b3 b4 b5 b6 b7. (P 0 ==> b0 = 0) ==> (~P 0 ==> b0 = 255) ==> (P 1 ==> b1 = 0) ==> (~P 1 ==> b1 = 255) ==> (P 2 ==> b2 = 0) ==> (~P 2 ==> b2 = 255) ==> (P 3 ==> b3 = 0) ==> (~P 3 ==> b3 = 255) ==> (P 4 ==> b4 = 0) ==> (~P 4 ==> b4 = 255) ==> (P 5 ==> b5 = 0) ==> (~P 5 ==> b5 = 255) ==> (P 6 ==> b6 = 0) ==> (~P 6 ==> b6 = 255) ==> (P 7 ==> b7 = 0) ==> (~P 7 ==> b7 = 255) ==>
-  aone 1 4 (aone 1 3 (octets b0 b1 b2 b3 b4 b5 b6 b7)) = 8 * run 8 P
+theorem trailing_count: !t y. t < 64 ==> aone 1 4 (aone 1 0 (pow2 t * (1 + 2 * y))) = t
 proof
   intro
-  have small "!j. 0 <= j" { intro; arith }
-  have n0 "b0 < 256" { cases "(P:num -> bool) 0" { have z "b0 = 0" { apply h1; assumption }; arith } { have z "b0 = 255" { apply h2; assumption }; arith } }
-  have n1 "b1 < 256" { cases "(P:num -> bool) 1" { have z "b1 = 0" { apply h3; assumption }; arith } { have z "b1 = 255" { apply h4; assumption }; arith } }
-  have n2 "b2 < 256" { cases "(P:num -> bool) 2" { have z "b2 = 0" { apply h5; assumption }; arith } { have z "b2 = 255" { apply h6; assumption }; arith } }
-  have n3 "b3 < 256" { cases "(P:num -> bool) 3" { have z "b3 = 0" { apply h7; assumption }; arith } { have z "b3 = 255" { apply h8; assumption }; arith } }
-  have n4 "b4 < 256" { cases "(P:num -> bool) 4" { have z "b4 = 0" { apply h9; assumption }; arith } { have z "b4 = 255" { apply h10; assumption }; arith } }
-  have n5 "b5 < 256" { cases "(P:num -> bool) 5" { have z "b5 = 0" { apply h11; assumption }; arith } { have z "b5 = 255" { apply h12; assumption }; arith } }
-  have n6 "b6 < 256" { cases "(P:num -> bool) 6" { have z "b6 = 0" { apply h13; assumption }; arith } { have z "b6 = 255" { apply h14; assumption }; arith } }
-  have n7 "b7 < 256" { cases "(P:num -> bool) 7" { have z "b7 = 0" { apply h15; assumption }; arith } { have z "b7 = 255" { apply h16; assumption }; arith } }
-  have turn "aone 1 3 (octets b0 b1 b2 b3 b4 b5 b6 b7) = octets b7 b6 b5 b4 b3 b2 b1 b0" { apply reversed_octets >> assumption }
-  rewrite [turn]; simp [aone_def, aclz_def, abits_def]; unfold [octets_def]
-  cases "(P:num -> bool) 0"
-  { have yes0 "P 0" { assumption }
-    cases "(P:num -> bool) 1"
-    { have yes1 "P 1" { assumption }
-      cases "(P:num -> bool) 2"
-      { have yes2 "P 2" { assumption }
-        cases "(P:num -> bool) 3"
-        { have yes3 "P 3" { assumption }
-          cases "(P:num -> bool) 4"
-          { have yes4 "P 4" { assumption }
-            cases "(P:num -> bool) 5"
-            { have yes5 "P 5" { assumption }
-              cases "(P:num -> bool) 6"
-              { have yes6 "P 6" { assumption }
-                cases "(P:num -> bool) 7"
-                { have yes7 "P 7" { assumption }
-                  have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 0" { apply h3; assumption }; have e2 "b2 = 0" { apply h5; assumption }; have e3 "b3 = 0" { apply h7; assumption }; have e4 "b4 = 0" { apply h9; assumption }; have e5 "b5 = 0" { apply h11; assumption }; have e6 "b6 = 0" { apply h13; assumption }; have e7 "b7 = 0" { apply h15; assumption }; 
-                  have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 0" { apply length_of { arith } { simp [pow2_zero]; arith } { intro; arith } }
-                  have all "run 8 P = 8" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { cases "j = 1" { have same "j = 1" { assumption }; rewrite [same]; assumption } { cases "j = 2" { have same "j = 2" { assumption }; rewrite [same]; assumption } { cases "j = 3" { have same "j = 3" { assumption }; rewrite [same]; assumption } { cases "j = 4" { have same "j = 4" { assumption }; rewrite [same]; assumption } { cases "j = 5" { have same "j = 5" { assumption }; rewrite [same]; assumption } { cases "j = 6" { have same "j = 6" { assumption }; rewrite [same]; assumption } { cases "j = 7" { have same "j = 7" { assumption }; rewrite [same]; assumption } { arith } } } } } } } } } { intro; arith } }
-                  rewrite [whole, all]; diffs; arith }
-                { have no "~P 7" { assumption }
-                  have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 0" { apply h3; assumption }; have e2 "b2 = 0" { apply h5; assumption }; have e3 "b3 = 0" { apply h7; assumption }; have e4 "b4 = 0" { apply h9; assumption }; have e5 "b5 = 0" { apply h11; assumption }; have e6 "b6 = 0" { apply h13; assumption }; have e7 "b7 = 255" { apply h16; assumption }
-                  have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 8" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 8 1 = 7" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-                  have some "run 8 P = 7" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { cases "j = 1" { have same "j = 1" { assumption }; rewrite [same]; assumption } { cases "j = 2" { have same "j = 2" { assumption }; rewrite [same]; assumption } { cases "j = 3" { have same "j = 3" { assumption }; rewrite [same]; assumption } { cases "j = 4" { have same "j = 4" { assumption }; rewrite [same]; assumption } { cases "j = 5" { have same "j = 5" { assumption }; rewrite [same]; assumption } { cases "j = 6" { have same "j = 6" { assumption }; rewrite [same]; assumption } { arith } } } } } } } } { intro1; assumption } }
-                  rewrite [whole, some]; diffs; arith }
-              }
-              { have no "~P 6" { assumption }
-                have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 0" { apply h3; assumption }; have e2 "b2 = 0" { apply h5; assumption }; have e3 "b3 = 0" { apply h7; assumption }; have e4 "b4 = 0" { apply h9; assumption }; have e5 "b5 = 0" { apply h11; assumption }; have e6 "b6 = 255" { apply h14; assumption }
-                have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 16" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 16 1 = 15" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-                have some "run 8 P = 6" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { cases "j = 1" { have same "j = 1" { assumption }; rewrite [same]; assumption } { cases "j = 2" { have same "j = 2" { assumption }; rewrite [same]; assumption } { cases "j = 3" { have same "j = 3" { assumption }; rewrite [same]; assumption } { cases "j = 4" { have same "j = 4" { assumption }; rewrite [same]; assumption } { cases "j = 5" { have same "j = 5" { assumption }; rewrite [same]; assumption } { arith } } } } } } } { intro1; assumption } }
-                rewrite [whole, some]; diffs; arith }
-            }
-            { have no "~P 5" { assumption }
-              have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 0" { apply h3; assumption }; have e2 "b2 = 0" { apply h5; assumption }; have e3 "b3 = 0" { apply h7; assumption }; have e4 "b4 = 0" { apply h9; assumption }; have e5 "b5 = 255" { apply h12; assumption }
-              have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 24" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 24 1 = 23" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-              have some "run 8 P = 5" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { cases "j = 1" { have same "j = 1" { assumption }; rewrite [same]; assumption } { cases "j = 2" { have same "j = 2" { assumption }; rewrite [same]; assumption } { cases "j = 3" { have same "j = 3" { assumption }; rewrite [same]; assumption } { cases "j = 4" { have same "j = 4" { assumption }; rewrite [same]; assumption } { arith } } } } } } { intro1; assumption } }
-              rewrite [whole, some]; diffs; arith }
-          }
-          { have no "~P 4" { assumption }
-            have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 0" { apply h3; assumption }; have e2 "b2 = 0" { apply h5; assumption }; have e3 "b3 = 0" { apply h7; assumption }; have e4 "b4 = 255" { apply h10; assumption }
-            have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 32" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 32 1 = 31" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-            have some "run 8 P = 4" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { cases "j = 1" { have same "j = 1" { assumption }; rewrite [same]; assumption } { cases "j = 2" { have same "j = 2" { assumption }; rewrite [same]; assumption } { cases "j = 3" { have same "j = 3" { assumption }; rewrite [same]; assumption } { arith } } } } } { intro1; assumption } }
-            rewrite [whole, some]; diffs; arith }
-        }
-        { have no "~P 3" { assumption }
-          have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 0" { apply h3; assumption }; have e2 "b2 = 0" { apply h5; assumption }; have e3 "b3 = 255" { apply h8; assumption }
-          have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 40" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 40 1 = 39" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-          have some "run 8 P = 3" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { cases "j = 1" { have same "j = 1" { assumption }; rewrite [same]; assumption } { cases "j = 2" { have same "j = 2" { assumption }; rewrite [same]; assumption } { arith } } } } { intro1; assumption } }
-          rewrite [whole, some]; diffs; arith }
-      }
-      { have no "~P 2" { assumption }
-        have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 0" { apply h3; assumption }; have e2 "b2 = 255" { apply h6; assumption }
-        have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 48" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 48 1 = 47" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-        have some "run 8 P = 2" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { cases "j = 1" { have same "j = 1" { assumption }; rewrite [same]; assumption } { arith } } } { intro1; assumption } }
-        rewrite [whole, some]; diffs; arith }
-    }
-    { have no "~P 1" { assumption }
-      have e0 "b0 = 0" { apply h1; assumption }; have e1 "b1 = 255" { apply h4; assumption }
-      have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 56" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 56 1 = 55" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-      have some "run 8 P = 1" { apply run_ends { arith } { intro; cases "j = 0" { have same "j = 0" { assumption }; rewrite [same]; assumption } { arith } } { intro1; assumption } }
-      rewrite [whole, some]; diffs; arith }
-  }
-  { have no "~P 0" { assumption }
-    have e0 "b0 = 255" { apply h2; assumption }
-    have whole "alen 64 (b7 + 256 * (b6 + 256 * (b5 + 256 * (b4 + 256 * (b3 + 256 * (b2 + 256 * (b1 + 256 * (b0)))))))) = 64" { apply length_of { arith } { simp [pow2_num]; arith } { intro; have low "DIFF 64 1 = 63" { diffs; arith }; rewrite [low]; simp [pow2_num]; arith } }
-    have some "run 8 P = 0" { apply run_ends { arith } { intro; arith } { intro1; assumption } }
-    rewrite [whole, some]; diffs; arith }
+  have d "t + SUC (DIFF 63 t) = 64" { note s diff_spec "63" "t"; have u "63 = t + DIFF 63 t" { apply s; arith }; arith }
+  have z "arev 64 2 (pow2 t * (1 + 2 * y)) 0 = arev (SUC (DIFF 63 t)) 2 (1 + 2 * y) 0" { note v mirror_zeros "t" "SUC (DIFF 63 t)" "1 + 2 * y"; unfold_at v [d]; assumption }
+  have low "MOD (1 + 2 * y) 2 = 1" { apply arith_mod "1 + 2 * y" "2" "y" "1" >> arith }
+  have high "DIV (1 + 2 * y) 2 = y" { apply arith_div "1 + 2 * y" "2" "y" "1" >> arith }
+  have one "0 * 2 + 1 = 1" { arith }
+  have form "arev (SUC (DIFF 63 t)) 2 (1 + 2 * y) 0 = arev (DIFF 63 t) 2 y 1" { rewrite [arev_def, low, high, one] }
+  note r mirror_range "DIFF 63 t" "y" "1"
+  have o "pow2 (DIFF 63 t) * 1 = pow2 (DIFF 63 t)" { arith }
+  unfold_at r [o]
+  note top pow2_suc "DIFF 63 t"
+  have len "alen 64 (arev (DIFF 63 t) 2 y 1) = SUC (DIFF 63 t)"
+  { apply length_of { arith } { arith } { intro; have b "DIFF (SUC (DIFF 63 t)) 1 = DIFF 63 t" { diffs; arith }; rewrite [b]; arith } }
+  simp [aone_def, aclz_def, abits_def]
+  diffs; arith
 qed
-theorem lanes_at: !(r:num -> num) t j. lanes r t j = r (64 + 16 * t + j)
-proof intro; unfold [lanes_def, slice_def]; simp qed
 
-theorem run_stop: !n (P:num -> bool). run n P < n ==> ~P (run n P)
+theorem nibs_exists: ?g. (!(P:num -> bool). g 0 P = 0) /\
+  (!n P. g (SUC n) P = (if P 0 then 0 else 15) + 16 * g n (\i. P (i + 1)))
+proof
+  use num_rec "\(P:num -> bool). 0" "\(g:(num -> bool) -> num) (n:num) P. (if P 0 then 0 else 15) + 16 * g (\i. P (i + 1))"
+  exists "g"; split >> intro >> simp
+qed
+
+specify nibs_def nibs nibs_exists;
+
+theorem nibs_none: !n (P:num -> bool). run n P = n ==> nibs n P = 0
+proof
+  apply num_induct
+  { intro; rewrite [nibs_def] }
+  { intro; unfold_at h2 [run_def]; rewrite [nibs_def]; cases "(P:num -> bool) 0"
+    { have yes "P 0 = T" { simp }; unfold_at h2 [yes]; simp_at h2 []
+      have past "nibs n (\i. P (i + 1)) = 0" { apply h1; arith }
+      rewrite [yes, past]; simp }
+    { have no "P 0 = F" { simp }; unfold_at h2 [no]; simp_at h2 []; arith } }
+qed
+
+theorem nibs_some: !n (P:num -> bool). run n P < n ==> ?y. nibs n P = pow2 (4 * run n P) * (1 + 2 * y)
 proof
   apply num_induct
   { intro; arith }
   { intro; cases "(P:num -> bool) 0"
     { have yes "P 0 = T" { simp }
       have form "run (SUC n) P = 1 + run n (\i. P (i + 1))" { rewrite [run_def, yes, select_yes] }
-      note past h1 "\(i:num). P (i + 1)"
-      have less "run n (\i. P (i + 1)) < n" { arith }
-      have stop "~P (run n (\i. P (i + 1)) + 1)" { apply past; assumption }
-      have whole "run (SUC n) P = run n (\i. P (i + 1)) + 1" { arith }
-      have now "P (run (SUC n) P)" { assumption }
-      unfold_at now [whole]; absurd }
+      unfold_at h2 [form]
+      have past "?y. nibs n (\i. P (i + 1)) = pow2 (4 * run n (\i. P (i + 1))) * (1 + 2 * y)" { apply h1; arith }
+      cases past
+      exists "y"
+      have up "pow2 (4 * (1 + run n (\i. P (i + 1)))) = 16 * pow2 (4 * run n (\i. P (i + 1)))"
+      { have e "4 * (1 + run n (\i. P (i + 1))) = SUC (SUC (SUC (SUC (4 * run n (\i. P (i + 1))))))" { arith }; rewrite [e, pow2_suc]; arith }
+      note g arith_mult_assoc "16" "pow2 (4 * run n (\i. P (i + 1)))" "1 + 2 * y"
+      rewrite [form, nibs_def, yes, select_yes, up]; arith }
     { have no "P 0 = F" { simp }
       have form "run (SUC n) P = 0" { rewrite [run_def, no, select_no] }
-      have now "P (run (SUC n) P)" { assumption }
-      unfold_at now [form]; absurd } }
+      exists "7 + 8 * nibs n (\i. P (i + 1))"
+      have z "4 * 0 = 0" { arith }
+      rewrite [form, nibs_def, no, select_no, z, pow2_zero]; arith } }
 qed
 
-theorem run_halves: !(P:num -> bool). run 16 P = (if run 8 P = 8 then 8 + run 8 (\i. P (8 + i)) else run 8 P)
+theorem nibs_count: !(P:num -> bool). aone 1 4 (aone 1 0 (nibs 16 P)) = 4 * run 16 P
 proof
-  intro; note most run_most "8" "P"; cases "run 8 P = 8"
-  { have full "run 8 P = 8" { assumption }
-    note rest run_most "8" "\(i:num). P (8 + i)"
-    have ends "run 16 P = 8 + run 8 (\i. P (8 + i))"
-    { apply run_ends
-      { arith }
-      { intro; cases "j < 8"
-        { apply run_each "8" "P"; arith }
-        { have back "8 + DIFF j 8 = j" { note d diff_spec "j" "8"; have u "j = 8 + DIFF j 8" { apply d; arith }; arith }
-          note each run_each "8" "\(i:num). P (8 + i)" "DIFF j 8"
-          have part "P (8 + DIFF j 8)" { apply each; arith }
-          unfold_at part [back]; assumption } }
-      { intro1; note stop run_stop "8" "\(i:num). P (8 + i)"; apply stop; arith } }
-    rewrite [ends, full, reflexive, select_yes] }
-  { have part "(run 8 P = 8) = F" { simp }
-    rewrite [part, select_no]
-    apply run_ends
-    { arith }
-    { intro; apply run_each "8" "P"; assumption }
-    { intro1; apply run_stop; arith } }
+  intro
+  note most run_most "16" "P"
+  cases "run 16 P = 16"
+  { have all "run 16 P = 16" { assumption }
+    have none "nibs 16 P = 0" { apply nibs_none; assumption }
+    have z "arev 64 2 0 0 = arev 0 2 0 0" { note v mirror_zeros "64" "0" "0"; have a "64 + 0 = 64" { arith }; have b "pow2 64 * 0 = 0" { arith }; unfold_at v [a, b]; assumption }
+    have zero "arev 0 2 0 0 = 0" { rewrite [arev_def] }
+    have len "alen 64 0 = 0" { apply length_of { arith } { rewrite [pow2_zero]; arith } { intro; arith } }
+    rewrite [none, all]; simp [aone_def, aclz_def, abits_def]; diffs; arith }
+  { have some "?y. nibs 16 P = pow2 (4 * run 16 P) * (1 + 2 * y)" { apply nibs_some; arith }
+    cases some
+    rewrite [h2]; apply trailing_count; arith }
 qed
+
+define octets a b c d e f g h =
+  a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * (h:num)))))));
+
+theorem lanes_at: !(r:num -> num) t j. lanes r t j = r (64 + 16 * t + j)
+proof intro; unfold [lanes_def, slice_def]; simp qed
 
 theorem low_lanes: !(r:num -> num) t b0 b1 b2 b3 b4 b5 b6 b7.
   b0 < 256 ==> b1 < 256 ==> b2 < 256 ==> b3 < 256 ==> b4 < 256 ==> b5 < 256 ==> b6 < 256 ==> b7 < 256 ==>
@@ -283,45 +276,7 @@ proof
   simp [byte_value, h1, h2, h3, h4, h5, h6, h7, h8]
 qed
 
-theorem high_lanes: !(r:num -> num) t b0 b1 b2 b3 b4 b5 b6 b7.
-  b0 < 256 ==> b1 < 256 ==> b2 < 256 ==> b3 < 256 ==> b4 < 256 ==> b5 < 256 ==> b6 < 256 ==> b7 < 256 ==>
-  r (64 + 16 * t + 8) = b0 ==> r (64 + 16 * t + 9) = b1 ==> r (64 + 16 * t + 10) = b2 ==> r (64 + 16 * t + 11) = b3 ==>
-  r (64 + 16 * t + 12) = b4 ==> r (64 + 16 * t + 13) = b5 ==> r (64 + 16 * t + 14) = b6 ==> r (64 + 16 * t + 15) = b7 ==>
-  hget r t = octets b0 b1 b2 b3 b4 b5 b6 b7
-proof
-  intro; unfold [hget_def, lanes_at, octets_def]
-  rewrite [h9, h10, h11, h12, h13, h14, h15, h16]
-  simp [byte_value, h1, h2, h3, h4, h5, h6, h7, h8]
-qed
-
 define flagged (r:num -> num) t P = !j. j < 16 ==> r (64 + 16 * t + j) = (if P j then 0 else 255);
-
-theorem flag_small: !p. (if p then 0 else 255) < 256
-proof intro; cases "p" >> simp qed
-
-theorem count_low: !(r:num -> num) t P. flagged r t P ==> aone 1 4 (aone 1 3 (dget r t)) = 8 * run 8 P
-proof
-  intro; unfold_at h1 [flagged_def]
-  have z "64 + 16 * t = 64 + 16 * t + 0" { arith }
-  have form "dget r t = octets (if P 0 then 0 else 255) (if P 1 then 0 else 255) (if P 2 then 0 else 255) (if P 3 then 0 else 255) (if P 4 then 0 else 255) (if P 5 then 0 else 255) (if P 6 then 0 else 255) (if P 7 then 0 else 255)"
-  { apply low_lanes >> { { apply flag_small } | { apply h1; arith } | { have first "r (64 + 16 * t + 0) = (if P 0 then 0 else 255)" { apply h1; arith }; unfold_at first [add_zero]; assumption } } }
-  rewrite [form]; apply clean_octets >> { intro; simp }
-qed
-
-theorem count_high: !(r:num -> num) t P. flagged r t P ==> aone 1 4 (aone 1 3 (hget r t)) = 8 * run 8 (\i. P (8 + i))
-proof
-  intro; unfold_at h1 [flagged_def]
-  have form "hget r t = octets (if P 8 then 0 else 255) (if P 9 then 0 else 255) (if P 10 then 0 else 255) (if P 11 then 0 else 255) (if P 12 then 0 else 255) (if P 13 then 0 else 255) (if P 14 then 0 else 255) (if P 15 then 0 else 255)"
-  { apply high_lanes >> { { apply flag_small } | { apply h1; arith } } }
-  rewrite [form]; apply clean_octets >> { intro; simp_at h2 []; simp }
-qed
-theorem split_lane: !y t. 64 + 16 * t <= y ==> y < 64 + 16 * t + 16 ==> ?j. j < 16 /\ y = 64 + 16 * t + j
-proof
-  intro; exists "DIFF y (64 + 16 * t)"
-  note d diff_spec "y" "64 + 16 * t"
-  have u "y = 64 + 16 * t + DIFF y (64 + 16 * t)" { apply d; assumption }
-  split >> arith
-qed
 
 theorem lane_load: !t n m a q f R W r z c p h nf vf P.
   f p = Vector (Vldr 16 t n m) ==> WADD p 4 = q ==> r n + r m = a ==> a + 16 < WORD ==>
@@ -389,56 +344,116 @@ proof
     rewrite [got, val] }
 qed
 
+theorem word_part: !(f:num -> num) j i. i < 4 ==> (!i. i < 4 ==> f (4 * j + i) < 256) ==>
+  MOD (DIV (vw4 f j) (pow2 (8 * i))) 256 = f (4 * j + i)
+proof
+  intro; unfold [vw4_def]
+  have a0 "f (4 * j) < 256" { have t "f (4 * j + 0) < 256" { apply h2; arith }; have z "4 * j + 0 = 4 * j" { arith }; unfold_at t [z]; assumption }
+  have a1 "f (4 * j + 1) < 256" { apply h2; arith }
+  have a2 "f (4 * j + 2) < 256" { apply h2; arith }
+  have a3 "f (4 * j + 3) < 256" { apply h2; arith }
+  simp [byte_value, a0, a1, a2, a3]
+  have c "i = 0 \/ i = 1 \/ i = 2 \/ i = 3" { arith }
+  cases c
+  { have one "DIV (f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))) 1 = f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))" { apply arith_div "f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))" "1" "f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))" "0" >> arith }
+    have low "MOD (f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))) 256 = f (4 * j)" { apply arith_mod "f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))" "256" "f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3))" "f (4 * j)" >> arith }
+    simp [pow2_num, pow2_zero, add_zero]; rewrite [one, low] }
+  { have cut "DIV (f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))) 256 = f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3))" { apply arith_div "f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))" "256" "f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3))" "f (4 * j)" >> arith }
+    have low "MOD (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3))) 256 = f (4 * j + 1)" { apply arith_mod "f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3))" "256" "f (4 * j + 2) + 256 * f (4 * j + 3)" "f (4 * j + 1)" >> arith }
+    simp [pow2_num]; rewrite [cut, low] }
+  { have cut "DIV (f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))) 65536 = f (4 * j + 2) + 256 * f (4 * j + 3)" { apply arith_div "f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))" "65536" "f (4 * j + 2) + 256 * f (4 * j + 3)" "f (4 * j) + 256 * f (4 * j + 1)" >> arith }
+    have low "MOD (f (4 * j + 2) + 256 * f (4 * j + 3)) 256 = f (4 * j + 2)" { apply arith_mod "f (4 * j + 2) + 256 * f (4 * j + 3)" "256" "f (4 * j + 3)" "f (4 * j + 2)" >> arith }
+    simp [pow2_num]; rewrite [cut, low] }
+  { have cut "DIV (f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))) 16777216 = f (4 * j + 3)" { apply arith_div "f (4 * j) + 256 * (f (4 * j + 1) + 256 * (f (4 * j + 2) + 256 * f (4 * j + 3)))" "16777216" "f (4 * j + 3)" "f (4 * j) + 256 * (f (4 * j + 1) + 256 * f (4 * j + 2))" >> arith }
+    have low "MOD (f (4 * j + 3)) 256 = f (4 * j + 3)" { apply arith_mod "f (4 * j + 3)" "256" "0" "f (4 * j + 3)" >> arith }
+    simp [pow2_num]; rewrite [cut, low] }
+qed
+
+theorem lane_above: !t n m X Y q f R W r z c p h nf vf P.
+  f p = Vector (Vhi t n m) ==> WADD p 4 = q ==>
+  (!j. j < 16 ==> r (64 + 16 * n + j) = X j) ==> (!j. j < 16 ==> r (64 + 16 * m + j) = Y j) ==>
+  (!k. (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> k y = r y) ==>
+    (!j. j < 16 ==> k (64 + 16 * t + j) = (if Y j < X j then 255 else 0)) ==> returns f R W (Mach k z c q h nf vf) P) ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  apply enter "Vector (Vhi t n m)" { assumption }
+  rewrite [go_def, vgo_def, pc]
+  apply h5
+  { intro; unfold [setv_def]; apply splice_out; assumption }
+  { intro; unfold [setv_def]; note at splice_at "r" "64 + 16 * t" "16" "\i. if lanes r m i < lanes r n i then 255 else 0" "j"
+    have got "splice r (64 + 16 * t) 16 (\i. if lanes r m i < lanes r n i then 255 else 0) (64 + 16 * t + j) = (if lanes r m j < lanes r n j then 255 else 0)" { apply at; assumption }
+    have x "r (64 + 16 * n + j) = X j" { apply h3; assumption }
+    have y "r (64 + 16 * m + j) = Y j" { apply h4; assumption }
+    have val "(if lanes r m j < lanes r n j then 255 else 0) = (if Y j < X j then 255 else 0)" { rewrite [lanes_at, x, y] }
+    rewrite [got, val] }
+qed
+
+theorem lane_differ: !t n m X Y q f R W r z c p h nf vf P.
+  f p = Vector (Veor t n m) ==> WADD p 4 = q ==>
+  (!j. j < 16 ==> r (64 + 16 * n + j) = X j) ==> (!j. j < 16 ==> r (64 + 16 * m + j) = Y j) ==>
+  (!j. j < 16 ==> X j < 256) ==> (!j. j < 16 ==> Y j < 256) ==>
+  (!k. (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> k y = r y) ==>
+    (!j. j < 16 ==> k (64 + 16 * t + j) = differ (X j) (Y j)) ==> returns f R W (Mach k z c q h nf vf) P) ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc "WADD p 4 = q" { assumption }
+  apply enter "Vector (Veor t n m)" { assumption }
+  rewrite [go_def, vgo_def, pc]
+  apply h7
+  { intro; unfold [setv_def]; apply splice_out; assumption }
+  { intro; unfold [setv_def]; note at splice_at "r" "64 + 16 * t" "16" "\i. vb4 (BXOR (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i" "j"
+    have got "splice r (64 + 16 * t) 16 (\i. vb4 (BXOR (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i) (64 + 16 * t + j) = vb4 (BXOR (vw4 (lanes r n) (DIV j 4)) (vw4 (lanes r m) (DIV j 4))) j" { apply at; assumption }
+    have four "0 < 4" { arith }
+    note d div_mod "j" "4"
+    have own "4 * DIV j 4 + MOD j 4 = j" { arith }
+    have x "MOD (DIV (vw4 (lanes r n) (DIV j 4)) (pow2 (8 * MOD j 4))) 256 = X j"
+    { have g "MOD (DIV (vw4 (lanes r n) (DIV j 4)) (pow2 (8 * MOD j 4))) 256 = lanes r n (4 * DIV j 4 + MOD j 4)"
+      { apply word_part { arith } { intro; have low "4 * DIV j 4 + i < 16" { arith }; have a "r (64 + 16 * n + (4 * DIV j 4 + i)) = X (4 * DIV j 4 + i)" { apply h3; assumption }; rewrite [lanes_at, a]; apply h5; assumption } }
+      have a "r (64 + 16 * n + j) = X j" { apply h3; assumption }
+      rewrite [g, own, lanes_at, a] }
+    have y "MOD (DIV (vw4 (lanes r m) (DIV j 4)) (pow2 (8 * MOD j 4))) 256 = Y j"
+    { have g "MOD (DIV (vw4 (lanes r m) (DIV j 4)) (pow2 (8 * MOD j 4))) 256 = lanes r m (4 * DIV j 4 + MOD j 4)"
+      { apply word_part { arith } { intro; have low "4 * DIV j 4 + i < 16" { arith }; have a "r (64 + 16 * m + (4 * DIV j 4 + i)) = Y (4 * DIV j 4 + i)" { apply h4; assumption }; rewrite [lanes_at, a]; apply h6; assumption } }
+      have a "r (64 + 16 * m + j) = Y j" { apply h4; assumption }
+      rewrite [g, own, lanes_at, a] }
+    have part "MOD (DIV (BXOR (vw4 (lanes r n) (DIV j 4)) (vw4 (lanes r m) (DIV j 4))) (pow2 (8 * MOD j 4))) 256 = differ (DIV (vw4 (lanes r n) (DIV j 4)) (pow2 (8 * MOD j 4))) (DIV (vw4 (lanes r m) (DIV j 4)) (pow2 (8 * MOD j 4)))"
+    { apply differ_part "vw4 (lanes r n) (DIV j 4)" "vw4 (lanes r m) (DIV j 4)" "8 * MOD j 4" "DIFF 56 (8 * MOD j 4)"; diffs; arith }
+    note low differ_low "DIV (vw4 (lanes r n) (DIV j 4)) (pow2 (8 * MOD j 4))" "DIV (vw4 (lanes r m) (DIV j 4)) (pow2 (8 * MOD j 4))"
+    have val "vb4 (BXOR (vw4 (lanes r n) (DIV j 4)) (vw4 (lanes r m) (DIV j 4))) j = differ (X j) (Y j)"
+    { unfold [vb4_def]; rewrite [part, low, x, y] }
+    rewrite [got, val] }
+qed
+
+theorem low_nibs: !(r:num -> num) t P. (!j. j < 16 ==> r (64 + 16 * t + j) = (if j < 8 then (if P (2 * j) then 0 else 15) + 16 * (if P (2 * j + 1) then 0 else 15) else 0)) ==> dget r t = nibs 16 P
+proof
+  intro
+  have form "dget r t = octets ((if P 0 then 0 else 15) + 16 * (if P 1 then 0 else 15)) ((if P 2 then 0 else 15) + 16 * (if P 3 then 0 else 15)) ((if P 4 then 0 else 15) + 16 * (if P 5 then 0 else 15)) ((if P 6 then 0 else 15) + 16 * (if P 7 then 0 else 15)) ((if P 8 then 0 else 15) + 16 * (if P 9 then 0 else 15)) ((if P 10 then 0 else 15) + 16 * (if P 11 then 0 else 15)) ((if P 12 then 0 else 15) + 16 * (if P 13 then 0 else 15)) ((if P 14 then 0 else 15) + 16 * (if P 15 then 0 else 15))"
+  { have small "!p q. (if p then 0 else 15) + 16 * (if q then 0 else 15) < 256" { intro; cases "p" >> { cases "q" >> simp } }
+    have g0 "r (64 + 16 * t) = (if P 0 then 0 else 15) + 16 * (if P 1 then 0 else 15)" { have t "r (64 + 16 * t + 0) = (if 0 < 8 then (if P (2 * 0) then 0 else 15) + 16 * (if P (2 * 0 + 1) then 0 else 15) else 0)" { apply h1; arith }; simp_at t [add_zero]; assumption }
+    have g1 "r (64 + 16 * t + 1) = (if P 2 then 0 else 15) + 16 * (if P 3 then 0 else 15)" { have t "r (64 + 16 * t + 1) = (if 1 < 8 then (if P (2 * 1) then 0 else 15) + 16 * (if P (2 * 1 + 1) then 0 else 15) else 0)" { apply h1; arith }; rewrite [t]; simp }
+    have g2 "r (64 + 16 * t + 2) = (if P 4 then 0 else 15) + 16 * (if P 5 then 0 else 15)" { have t "r (64 + 16 * t + 2) = (if 2 < 8 then (if P (2 * 2) then 0 else 15) + 16 * (if P (2 * 2 + 1) then 0 else 15) else 0)" { apply h1; arith }; rewrite [t]; simp }
+    have g3 "r (64 + 16 * t + 3) = (if P 6 then 0 else 15) + 16 * (if P 7 then 0 else 15)" { have t "r (64 + 16 * t + 3) = (if 3 < 8 then (if P (2 * 3) then 0 else 15) + 16 * (if P (2 * 3 + 1) then 0 else 15) else 0)" { apply h1; arith }; rewrite [t]; simp }
+    have g4 "r (64 + 16 * t + 4) = (if P 8 then 0 else 15) + 16 * (if P 9 then 0 else 15)" { have t "r (64 + 16 * t + 4) = (if 4 < 8 then (if P (2 * 4) then 0 else 15) + 16 * (if P (2 * 4 + 1) then 0 else 15) else 0)" { apply h1; arith }; rewrite [t]; simp }
+    have g5 "r (64 + 16 * t + 5) = (if P 10 then 0 else 15) + 16 * (if P 11 then 0 else 15)" { have t "r (64 + 16 * t + 5) = (if 5 < 8 then (if P (2 * 5) then 0 else 15) + 16 * (if P (2 * 5 + 1) then 0 else 15) else 0)" { apply h1; arith }; rewrite [t]; simp }
+    have g6 "r (64 + 16 * t + 6) = (if P 12 then 0 else 15) + 16 * (if P 13 then 0 else 15)" { have t "r (64 + 16 * t + 6) = (if 6 < 8 then (if P (2 * 6) then 0 else 15) + 16 * (if P (2 * 6 + 1) then 0 else 15) else 0)" { apply h1; arith }; rewrite [t]; simp }
+    have g7 "r (64 + 16 * t + 7) = (if P 14 then 0 else 15) + 16 * (if P 15 then 0 else 15)" { have t "r (64 + 16 * t + 7) = (if 7 < 8 then (if P (2 * 7) then 0 else 15) + 16 * (if P (2 * 7 + 1) then 0 else 15) else 0)" { apply h1; arith }; rewrite [t]; simp }
+    apply low_lanes >> { { apply small } | assumption } }
+  have n16 "SUC 15 = 16" { arith }
+  rewrite [form]; unfold [octets_def]
+  have step "!n (Q:num -> bool). 0 < n ==> nibs n Q = (if Q 0 then 0 else 15) + 16 * nibs (DIFF n 1) (\i. Q (i + 1))"
+  { intro; have d "1 <= n" { arith }; note m diff_spec "n" "1"; have e "SUC (DIFF n 1) = n" { rewrite [arith_suc_add]; arith }; have g "nibs n Q = nibs (SUC (DIFF n 1)) Q" { rewrite [e] }; rewrite [g, nibs_def] }
+  simp [step, nibs_def]; arith
+qed
+
 theorem lane_other: !(k:num -> num) r t u j. (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> k y = r y) ==>
   ~(u = t) ==> j < 16 ==> k (64 + 16 * u + j) = r (64 + 16 * u + j)
 proof
   intro; apply h1; intro
   have same "u = (t:num)" { arith }; absurd
 qed
-theorem octets_word: !b0 b1 b2 b3 b4 b5 b6 b7. b0 < 256 ==> b1 < 256 ==> b2 < 256 ==> b3 < 256 ==>
-  b4 < 256 ==> b5 < 256 ==> b6 < 256 ==> b7 < 256 ==> octets b0 b1 b2 b3 b4 b5 b6 b7 < WORD
-proof intro; unfold [octets_def, WORD_def]; arith qed
-
-theorem turned_low: !(r:num -> num) t. aone 1 3 (dget r t) < WORD
-proof
-  intro
-  have small "!x. MOD x 256 < 256" { intro; have pos "0 < 256" { arith }; note d div_mod "x" "256"; arith }
-  have form "dget r t = octets (MOD (lanes r t 0) 256) (MOD (lanes r t 1) 256) (MOD (lanes r t 2) 256) (MOD (lanes r t 3) 256) (MOD (lanes r t 4) 256) (MOD (lanes r t 5) 256) (MOD (lanes r t 6) 256) (MOD (lanes r t 7) 256)"
-  { unfold [dget_def, octets_def]; simp }
-  have turn "aone 1 3 (octets (MOD (lanes r t 0) 256) (MOD (lanes r t 1) 256) (MOD (lanes r t 2) 256) (MOD (lanes r t 3) 256) (MOD (lanes r t 4) 256) (MOD (lanes r t 5) 256) (MOD (lanes r t 6) 256) (MOD (lanes r t 7) 256)) = octets (MOD (lanes r t 7) 256) (MOD (lanes r t 6) 256) (MOD (lanes r t 5) 256) (MOD (lanes r t 4) 256) (MOD (lanes r t 3) 256) (MOD (lanes r t 2) 256) (MOD (lanes r t 1) 256) (MOD (lanes r t 0) 256)"
-  { apply reversed_octets >> { apply small } }
-  rewrite [form, turn]; apply octets_word >> { apply small }
-qed
-
-theorem turned_high: !(r:num -> num) t. aone 1 3 (hget r t) < WORD
-proof
-  intro
-  have small "!x. MOD x 256 < 256" { intro; have pos "0 < 256" { arith }; note d div_mod "x" "256"; arith }
-  have form "hget r t = octets (MOD (lanes r t 8) 256) (MOD (lanes r t 9) 256) (MOD (lanes r t 10) 256) (MOD (lanes r t 11) 256) (MOD (lanes r t 12) 256) (MOD (lanes r t 13) 256) (MOD (lanes r t 14) 256) (MOD (lanes r t 15) 256)"
-  { unfold [hget_def, octets_def]; simp }
-  have turn "aone 1 3 (octets (MOD (lanes r t 8) 256) (MOD (lanes r t 9) 256) (MOD (lanes r t 10) 256) (MOD (lanes r t 11) 256) (MOD (lanes r t 12) 256) (MOD (lanes r t 13) 256) (MOD (lanes r t 14) 256) (MOD (lanes r t 15) 256)) = octets (MOD (lanes r t 15) 256) (MOD (lanes r t 14) 256) (MOD (lanes r t 13) 256) (MOD (lanes r t 12) 256) (MOD (lanes r t 11) 256) (MOD (lanes r t 10) 256) (MOD (lanes r t 9) 256) (MOD (lanes r t 8) 256)"
-  { apply reversed_octets >> { apply small } }
-  rewrite [form, turn]; apply octets_word >> { apply small }
-qed
-
-define duo d b x y (r:num -> num) = \i. if i = d then x else if i = b then y else r i;
-
-theorem duo_left: !d b x y r v. UPDATE (duo d b x y r) d v = duo d b v y r
-proof intro; unfold [duo_def, UPDATE_def]; apply ext_eq; intro; cases "x' = (d:num)" { simp } { simp } qed
-
-theorem duo_right: !d b x y r v. ~(d = b) ==> UPDATE (duo d b x y r) b v = duo d b x v r
-proof
-  intro; unfold [duo_def, UPDATE_def]; apply ext_eq; intro
-  cases "x' = (d:num)"
-  { have no "~(x' = b)" { intro; have e "d = b" { arith }; absurd }; simp }
-  { cases "x' = (b:num)" { simp } { simp } }
-qed
-
-theorem duo_first: !d b x y r. duo d b x y r d = x
-proof intro; unfold [duo_def]; simp qed
-
-theorem duo_second: !d b x y r. ~(d = b) ==> duo d b x y r b = y
-proof intro; unfold [duo_def]; have no "~(b = d)" { intro; have e "d = b" { arith }; absurd }; simp qed
 
 theorem write_form: !i s z' c' nf' vf' q f R W r z c p h nf vf P.
   f p = i ==> go i R W r z c p h nf vf = Mach s z' c' q h nf' vf' ==>
@@ -447,94 +462,92 @@ proof
   intro; apply enter "i" { assumption }; rewrite [h2]; assumption
 qed
 
-theorem within_number: !x. x < WORD ==> MOD x 18446744073709551616 = x
+theorem lane_nibs: !t P q f R W r z c p h nf vf G.
+  f p = Vector (Vshrn t t) ==> WADD p 4 = q ==> flagged r t P ==>
+  (!k. (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> k y = r y) ==> dget k t = nibs 16 P ==>
+    returns f R W (Mach k z c q h nf vf) G) ==>
+  returns f R W (Mach r z c p h nf vf) G
 proof
-  intro; have big "WORD = 18446744073709551616" { simp [WORD_def] }
-  apply arith_mod "x" "18446744073709551616" "0" "x" >> arith
+  intro
+  unfold_at h3 [flagged_def]
+  have flags "!j. j < 16 ==> r (64 + 16 * t + j) = (if P j then 0 else 255)" { assumption }
+  have pc "WADD p 4 = q" { assumption }
+  apply enter "Vector (Vshrn t t)" { assumption }
+  rewrite [go_def, vgo_def, pc]
+  apply h4
+  { intro; unfold [setv_def]; apply splice_out; assumption }
+  { apply low_nibs; intro; unfold [setv_def]
+    note at splice_at "r" "64 + 16 * t" "16" "\i. if i < 8 then MOD (DIV (MOD (lanes r t (2 * i)) 256 + 256 * MOD (lanes r t (2 * i + 1)) 256) 16) 256 else 0" "j"
+    have got "splice r (64 + 16 * t) 16 (\i. if i < 8 then MOD (DIV (MOD (lanes r t (2 * i)) 256 + 256 * MOD (lanes r t (2 * i + 1)) 256) 16) 256 else 0) (64 + 16 * t + j) = (if j < 8 then MOD (DIV (MOD (lanes r t (2 * j)) 256 + 256 * MOD (lanes r t (2 * j + 1)) 256) 16) 256 else 0)" { apply at; assumption }
+    rewrite [got]; cases "j < 8"
+    { have x "r (64 + 16 * t + 2 * j) = (if P (2 * j) then 0 else 255)" { apply flags; arith }
+      have y "r (64 + 16 * t + (2 * j + 1)) = (if P (2 * j + 1) then 0 else 255)" { apply flags; arith }
+      have yes "(j < 8) = T" { simp }
+      rewrite [yes, select_yes, lanes_at, x, y]
+      cases "(P:num -> bool) (2 * j)" >> { cases "(P:num -> bool) (2 * j + 1)" >> simp } }
+    { simp } }
 qed
 
-theorem count_lanes: !t d b X q f R W r z c p h nf vf P.
-  f p = Vector (Vfmovx d t) ==> f (p + 4) = Vector (Vmovh b t) ==>
-  f (p + 8) = Ext (Dp1 1 3 d d) ==> f (p + 12) = Ext (Dp1 1 3 b b) ==>
-  f (p + 16) = Ext (Dp1 1 4 d d) ==> f (p + 20) = Ext (Dp1 1 4 b b) ==>
-  f (p + 24) = Addi b b 64 ==> f (p + 28) = Ext (AddI 1 1 1 31 d 64) ==>
-  f (p + 32) = Ext (Csel 1 0 0 d b d 0) ==> f (p + 36) = Ext (Bfm 1 2 d d 3 63) ==>
-  p + 40 = q ==> q < WORD ==> d < 16 ==> b < 16 ==> ~(d = b) ==> flagged r t X ==>
-  (!k e g a s. (!y. ~(y = d) ==> ~(y = b) ==> k y = r y) ==> k d = run 16 X ==>
-    returns f R W (Mach k e g q h a s) P) ==>
-  returns f R W (Mach r z c p h nf vf) P
+theorem count_nibs: !t d P q f R W r z c p h nf vf G.
+  f p = Vector (Vshrn t t) ==> f (p + 4) = Vector (Vfmovx d t) ==>
+  f (p + 8) = Ext (Dp1 1 0 d d) ==> f (p + 12) = Ext (Dp1 1 4 d d) ==> f (p + 16) = Ext (Bfm 1 2 d d 2 63) ==>
+  p + 20 = q ==> q < WORD ==> d < 16 ==> flagged r t P ==>
+  (!k u. (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> u y = r y) ==> (!y. ~(y = d) ==> k y = u y) ==> k d = run 16 P ==>
+    returns f R W (Mach k z c q h nf vf) G) ==>
+  returns f R W (Mach r z c p h nf vf) G
 proof
   intro
   have p1 "WADD p 4 = p + 4" { apply wadd_small >> arith }
   have p2 "WADD (p + 4) 4 = p + 8" { apply wadd_small >> arith }
   have p3 "WADD (p + 8) 4 = p + 12" { apply wadd_small >> arith }
   have p4 "WADD (p + 12) 4 = p + 16" { apply wadd_small >> arith }
-  have p5 "WADD (p + 16) 4 = p + 20" { apply wadd_small >> arith }
-  have p6 "WADD (p + 20) 4 = p + 24" { apply wadd_small >> arith }
-  have p7 "WADD (p + 24) 4 = p + 28" { apply wadd_small >> arith }
-  have p8 "WADD (p + 28) 4 = p + 32" { apply wadd_small >> arith }
-  have p9 "WADD (p + 32) 4 = p + 36" { apply wadd_small >> arith }
-  have pt "WADD (p + 36) 4 = q" { apply wadd_small >> arith }
+  have pt "WADD (p + 16) 4 = q" { apply wadd_small >> arith }
   have nd "(d = 31) = F" { have u "~(d = 31)" { arith }; simp }
-  have nb "(b = 31) = F" { have u "~(b = 31)" { arith }; simp }
-  have low "aone 1 4 (aone 1 3 (dget r t)) = 8 * run 8 X" { apply count_low; assumption }
-  have high "aone 1 4 (aone 1 3 (hget r t)) = 8 * run 8 (\i. X (8 + i))" { apply count_high; assumption }
-  note most run_most "8" "X"
-  note more run_most "8" "\(i:num). X (8 + i)"
-  have big "WORD = 18446744073709551616" { simp [WORD_def] }
-  note s0 dget_small "r" "t"; note s1 hget_small "r" "t"
-  note s2 turned_low "r" "t"; note s3 turned_high "r" "t"
-  have m0 "MOD (dget r t) 18446744073709551616 = dget r t" { apply within_number; assumption }
-  have m1 "MOD (hget r t) 18446744073709551616 = hget r t" { apply within_number; assumption }
-  have m2 "MOD (aone 1 3 (dget r t)) 18446744073709551616 = aone 1 3 (dget r t)" { apply within_number; assumption }
-  have m3 "MOD (aone 1 3 (hget r t)) 18446744073709551616 = aone 1 3 (hget r t)" { apply within_number; assumption }
-  have m4 "MOD (8 * run 8 X) 18446744073709551616 = 8 * run 8 X" { apply within_number; arith }
-  have m5 "MOD (8 * run 8 (\i. X (8 + i))) 18446744073709551616 = 8 * run 8 (\i. X (8 + i))" { apply within_number; arith }
-  have m6 "MOD (8 * run 8 (\i. X (8 + i)) + 64) 18446744073709551616 = 8 * run 8 (\i. X (8 + i)) + 64" { apply within_number; arith }
-  have low1 "duo d b (dget r t) (r b) r d = dget r t" { apply duo_first }
-  have base "UPDATE r d (dget r t) = duo d b (dget r t) (r b) r"
-  { unfold [duo_def, UPDATE_def]; apply ext_eq; intro; cases "x = (d:num)" { simp } { cases "x = (b:num)" { simp } { simp } } }
-  have same "hget (duo d b (dget r t) (r b) r) t = hget r t"
-  { unfold [hget_def, lanes_at]
-    have away "!j. duo d b (dget r t) (r b) r (64 + 16 * t + j) = r (64 + 16 * t + j)"
-    { intro; unfold [duo_def]; have n1 "~(64 + 16 * t + j = d)" { arith }; have n2 "~(64 + 16 * t + j = b)" { arith }; simp }
-    rewrite [away] }
-  apply write_form "Vector (Vfmovx d t)" "duo d b (dget r t) (r b) r" "z" "c" "nf" "vf" "p + 4" { assumption } { rewrite [go_def, vgo_def, p1, base] }
-  apply write_form "Vector (Vmovh b t)" "duo d b (dget r t) (hget r t) r" "z" "c" "nf" "vf" "p + 8" { assumption } { have sw "UPDATE (duo d b (dget r t) (r b) r) b (hget r t) = duo d b (dget r t) (hget r t) r" { apply duo_right; assumption }; rewrite [go_def, vgo_def, p2, same, sw] }
-  apply write_form "Ext (Dp1 1 3 d d)" "duo d b (aone 1 3 (dget r t)) (hget r t) r" "z" "c" "nf" "vf" "p + 12" { assumption } { rewrite [go_def, ago_def, aput_def, aget_def, nd, select_no, duo_first, alim_def]; simp [m0, m2, duo_left, p3] }
-  apply write_form "Ext (Dp1 1 3 b b)" "duo d b (aone 1 3 (dget r t)) (aone 1 3 (hget r t)) r" "z" "c" "nf" "vf" "p + 16" { assumption }
-  { have at "duo d b (aone 1 3 (dget r t)) (hget r t) r b = hget r t" { apply duo_second; assumption }
-    have sw "UPDATE (duo d b (aone 1 3 (dget r t)) (hget r t) r) b (aone 1 3 (hget r t)) = duo d b (aone 1 3 (dget r t)) (aone 1 3 (hget r t)) r" { apply duo_right; assumption }
-    rewrite [go_def, ago_def, aput_def, aget_def, nb, select_no, at, alim_def]; simp [m1, m3, sw, p4] }
-  apply write_form "Ext (Dp1 1 4 d d)" "duo d b (8 * run 8 X) (aone 1 3 (hget r t)) r" "z" "c" "nf" "vf" "p + 20" { assumption }
-  { rewrite [go_def, ago_def, aput_def, aget_def, nd, select_no, duo_first, alim_def]; simp [m2, low, m4, duo_left, p5] }
-  apply write_form "Ext (Dp1 1 4 b b)" "duo d b (8 * run 8 X) (8 * run 8 (\i. X (8 + i))) r" "z" "c" "nf" "vf" "p + 24" { assumption }
-  { have at "duo d b (8 * run 8 X) (aone 1 3 (hget r t)) r b = aone 1 3 (hget r t)" { apply duo_second; assumption }
-    have sw "UPDATE (duo d b (8 * run 8 X) (aone 1 3 (hget r t)) r) b (8 * run 8 (\i. X (8 + i))) = duo d b (8 * run 8 X) (8 * run 8 (\i. X (8 + i))) r" { apply duo_right; assumption }
-    rewrite [go_def, ago_def, aput_def, aget_def, nb, select_no, at, alim_def]; simp [m3, high, m5, sw, p6] }
-  apply write_form "Addi b b 64" "duo d b (8 * run 8 X) (8 * run 8 (\i. X (8 + i)) + 64) r" "z" "c" "nf" "vf" "p + 28" { assumption }
-  { have at "duo d b (8 * run 8 X) (8 * run 8 (\i. X (8 + i))) r b = 8 * run 8 (\i. X (8 + i))" { apply duo_second; assumption }
-    have sum "WADD (8 * run 8 (\i. X (8 + i))) 64 = 8 * run 8 (\i. X (8 + i)) + 64" { apply wadd_small >> arith }
-    have sw "UPDATE (duo d b (8 * run 8 X) (8 * run 8 (\i. X (8 + i))) r) b (8 * run 8 (\i. X (8 + i)) + 64) = duo d b (8 * run 8 X) (8 * run 8 (\i. X (8 + i)) + 64) r" { apply duo_right; assumption }
-    rewrite [go_def, at, sum, sw, p7] }
-  apply compare_small "64" "d" "8 * run 8 X" "p + 32" { assumption } { apply duo_first } { arith } { arith } { assumption }
+  note most run_most "16" "P"
+  note tally nibs_count "P"
+  apply lane_nibs "t" "P" "p + 4" { assumption } { assumption } { assumption }
   intro
-  have at "duo d b (8 * run 8 X) (8 * run 8 (\i. X (8 + i)) + 64) r b = 8 * run 8 (\i. X (8 + i)) + 64" { apply duo_second; assumption }
-  have pick "(if 8 * run 8 X = 64 then 8 * run 8 (\i. X (8 + i)) + 64 else 8 * run 8 X) = 8 * run 16 X"
-  { note both run_halves "X"; rewrite [both]; cases "run 8 X = 8" { have v "run 8 X = 8" { assumption }; rewrite [v]; simp; arith } { have v "~(8 * run 8 X = 64)" { arith }; simp } }
-  note all run_most "16" "X"
-  have m7 "MOD (8 * run 16 X) 18446744073709551616 = 8 * run 16 X" { apply within_number; arith }
-  apply write_form "Ext (Csel 1 0 0 d b d 0)" "duo d b (8 * run 16 X) (8 * run 8 (\i. X (8 + i)) + 64) r" "8 * run 8 X = 64" "64 <= 8 * run 8 X" "a" "b'" "p + 36" { assumption }
-  { rewrite [go_def, ago_def, aput_def, aget_def, acs_def, aholds_def, nd, nb, select_no, duo_first, at, alim_def]; simp [m4, m6, pick, m7, duo_left, p9] }
-  have third "MOD (abfm 1 2 3 63 (8 * run 16 X) (8 * run 16 X)) 18446744073709551616 = run 16 X"
+  have value "dget k t = nibs 16 P" { assumption }
+  note small dget_small "k" "t"
+  have tiny "nibs 16 P < WORD" { unfold_at small [value]; assumption }
+  have m0 "MOD (nibs 16 P) WORD = nibs 16 P" { apply within_word; assumption }
+  have m1 "MOD (aone 1 0 (nibs 16 P)) WORD = aone 1 0 (nibs 16 P)"
+  { apply within_word; simp [aone_def, abits_def]; note g mirror_range "64" "nibs 16 P" "0"; have o "pow2 64 * 0 = 0" { arith }; have w "WORD = pow2 64" { apply word_size }; rewrite [w]; unfold_at g [o]; arith }
+  have m2 "MOD (4 * run 16 P) WORD = 4 * run 16 P" { apply within_word; unfold [WORD_def]; arith }
+  have over "!a b. UPDATE (UPDATE k d a) d b = UPDATE k d b" { intro; unfold [UPDATE_def]; apply ext_eq; intro; cases "x = (d:num)" >> simp }
+  have own "!a. UPDATE k d a d = a" { intro; simp [UPDATE_def] }
+  apply write_form "Vector (Vfmovx d t)" "UPDATE k d (nibs 16 P)" "z" "c" "nf" "vf" "p + 8" { assumption } { rewrite [go_def, vgo_def, p2, value] }
+  apply write_form "Ext (Dp1 1 0 d d)" "UPDATE k d (aone 1 0 (nibs 16 P))" "z" "c" "nf" "vf" "p + 12" { assumption } { rewrite [go_def, ago_def, aput_def, aget_def, nd, select_no, own, alim_def]; simp [m0, m1, over, p3] }
+  apply write_form "Ext (Dp1 1 4 d d)" "UPDATE k d (4 * run 16 P)" "z" "c" "nf" "vf" "p + 16" { assumption } { rewrite [go_def, ago_def, aput_def, aget_def, nd, select_no, own, alim_def]; simp [m1, tally, m2, over, p4] }
+  have last "MOD (abfm 1 2 2 63 (4 * run 16 P) (4 * run 16 P)) WORD = run 16 P"
   { simp [abfm_def, abfk_def, abfsrc_def, abfpos_def, afield_def, abits_def, pow2_num, pow2_def]
-    have cut "DIV (8 * run 16 X) 8 = run 16 X" { apply arith_div "8 * run 16 X" "8" "run 16 X" "0" >> arith }
-    rewrite [cut]; arith }
-  apply write_form "Ext (Bfm 1 2 d d 3 63)" "duo d b (run 16 X) (8 * run 8 (\i. X (8 + i)) + 64) r" "8 * run 8 X = 64" "64 <= 8 * run 8 X" "a" "b'" "q" { assumption }
-  { rewrite [go_def, ago_def, aput_def, aget_def, nd, select_no, duo_first, alim_def]; simp [m7, third, duo_left, pt] }
-  apply h17
-  { intro; unfold [duo_def]; simp }
-  { apply duo_first }
+    have cut "DIV (4 * run 16 P) 4 = run 16 P" { apply arith_div "4 * run 16 P" "4" "run 16 P" "0" >> arith }
+    rewrite [cut]; have m3 "MOD (run 16 P) WORD = run 16 P" { apply within_word; unfold [WORD_def]; arith }; have cap "MOD (run 16 P) 4611686018427387904 = run 16 P" { apply arith_mod "run 16 P" "4611686018427387904" "0" "run 16 P" >> arith }; have o "run 16 P * 1 = run 16 P" { arith }; rewrite [cap, o, m3] }
+  apply write_form "Ext (Bfm 1 2 d d 2 63)" "UPDATE k d (run 16 P)" "z" "c" "nf" "vf" "q" { assumption } { rewrite [go_def, ago_def, aput_def, aget_def, nd, select_no, own, alim_def]; simp [m2, last, over, pt] }
+  apply h10 "UPDATE k d (run 16 P)" "k"
+  { assumption }
+  { intro; simp [UPDATE_def] }
+  { apply own }
+qed
+
+define least (a:num) b = if a <= b then a else b;
+
+theorem least_zero: !a b. (least a b = 0) = (a = 0 \/ b = 0)
+proof
+  intro; unfold [least_def]; cases "a <= b"
+  { have e "(if a <= b then a else b) = a" { simp }; rewrite [e]; split
+    { intro; left; assumption }
+    { intro; have o "a = 0 \/ b = 0" { assumption }; cases o >> arith } }
+  { have e "(if a <= b then a else b) = b" { simp }; rewrite [e]; split
+    { intro; right; assumption }
+    { intro; have o "a = 0 \/ b = 0" { assumption }; cases o >> arith } }
+qed
+
+theorem above_zero: !n x. ((if n < x then 255 else 0) = 0) = (x <= n)
+proof
+  intro; cases "n < x"
+  { have no "(x <= n) = F" { have u "~(x <= n)" { arith }; simp }; rewrite [no]; simp }
+  { have yes "x <= n" { arith }; simp }
 qed
 
 theorem lane_keep: !t u (k:num -> num) r X. (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> k y = r y) ==>
@@ -553,31 +566,6 @@ proof
   have b "X j = Y j" { apply h2; assumption }
   rewrite [a, b]
 qed
-
-theorem mark_other: !x (n:num). (if (if x = n then 255 else 0) = 0 then 255 else 0) = (if ~(x = n) then 255 else 0)
-proof intro; cases "x = (n:num)" >> simp qed
-
-theorem mark_from: !x n. (if (if x <= n then x else n) = n then 255 else 0) = (if n <= x then 255 else 0)
-proof
-  intro; cases "x <= n"
-  { cases "x = n"
-    { have a "n <= x" { arith }; have b "n <= n" { arith }; simp }
-    { have a "~(n <= x)" { arith }; simp } }
-  { have a "n <= x" { arith }; simp }
-qed
-
-theorem mark_upto: !x n. (if (if x <= n then x else n) = x then 255 else 0) = (if x <= n then 255 else 0)
-proof
-  intro; cases "x <= n"
-  { simp }
-  { have a "~(n = x)" { arith }; simp }
-qed
-
-theorem mark_both: !p q. (if (if p then 255 else 0) <= (if q then 255 else 0) then (if p then 255 else 0) else (if q then 255 else 0)) = (if p /\ q then 255 else 0)
-proof intro; cases "p" >> { cases "q" >> simp } qed
-
-theorem mark_turn: !p. (if (if p then 255 else 0) = 0 then 255 else 0) = (if p then 0 else 255)
-proof intro; cases "p" >> simp qed
 
 theorem flags_from: !t (r:num -> num) X. (!j. j < 16 ==> r (64 + 16 * t + j) = (if X j then 0 else 255)) ==> flagged r t X
 proof intro; unfold [flagged_def]; assumption qed
@@ -672,10 +660,6 @@ proof
         rewrite [no, select_no]; rewrite [h7]; apply spread_byte >> assumption } }
     unfold_at up [lanes_at]; assumption }
 qed
-
-theorem named_state: !f R W r z c p h nf vf P.
-  (!w. (!y. w y = r y) ==> returns f R W (Mach w z c p h nf vf) P) ==> returns f R W (Mach r z c p h nf vf) P
-proof intro; apply h1; intro; close qed
 
 define near (w:num -> num) r d b = !y. ~(y = d) ==> ~(y = b) ==> ~(448 <= y /\ y < 576) ==> w y = r y;
 

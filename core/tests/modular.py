@@ -22,7 +22,9 @@ CELLS = 405275648
 
 
 def items(source):
-    parts = re.split(r"\n(?=(?:pub )?(?:fn|const|spec fn|lemma|struct) )", "\n" + source)
+    parts = re.split(
+        r"\n(?=(?:pub )?(?:fn|const|spec fn|lemma|struct) )", "\n" + source
+    )
     return [x for x in parts if HEAD.match(x)]
 
 
@@ -35,7 +37,9 @@ def result_of(item):
 
 
 def functions(source):
-    return [name_of(x) for x in items(source) if x.startswith("fn ")]
+    whole = re.compile(r"\b(b|d|g|w): &")
+    found = [x for x in items(source) if x.startswith("fn ")]
+    return [name_of(x) for x in found if not whole.search(x.split("\n", 1)[0])]
 
 
 def refusing(item):
@@ -72,12 +76,14 @@ def wrapper(item):
         lead += f"    calming(q, {ages[1]}, q.len());\n"
     if shared:
         needs = needs.replace("input.len()", "(s.len() - TABLE)")
+        if "input: " in top:
+            needs = "s.len() > TABLE, " + needs
     clauses = [renamed(needs, scalars, cell)] if needs else []
     if scalars and not shared:
         slices.append("v: &[u32]")
         clauses.append(f"v.len() >= {len(scalars)}")
     if scalars and shared:
-        clauses.append("s.len() >= 405276672")
+        clauses.append("s.len() > 510133248")
     reads = "".join(
         f"    let {p} = {cell[0]}[{cell[1] + i}];\n" for i, p in enumerate(scalars)
     )

@@ -167,6 +167,12 @@ static uint64_t next(uint64_t x) {
   return v;
 }
 
+static int equal(uint64_t x, uint64_t y) {
+  uint64_t base = table[BASE], cap = table[CAP];
+  uint64_t p = x >= base ? x - base : x + cap - base, q = y >= base ? y - base : y + cap - base;
+  return field(x, 16) == field(y, 16) && !memcmp(memory + p + 32, memory + q + 32, field(x, 16));
+}
+
 static void invariant(void) {
   static uint8_t seen[1 << 20];
   uint64_t base = table[BASE], cap = table[CAP], edge = table[EDGE];
@@ -195,6 +201,7 @@ static void invariant(void) {
       check(x < last && x % 8 == 0 && seen[x / 8 % (cap / 8)] == 1);
       uint64_t to = field(x, 24) & (table[HALF] * 2 - 1);
       check((to >= table[COUNT] ? to - table[HALF] : to) == b);
+      for (uint64_t y = next(x); y >= tail; y = next(y)) check(!equal(x, y));
       seen[x / 8 % (cap / 8)] = 2;
       last = x;
       live--;

@@ -1,0 +1,37 @@
+pel-hol-3
+ta bool
+b 0 0
+ta fun 0 0
+l 1 0
+ta fun 1 0
+ta fun 1 2
+c = 3
+a 2 1
+a 3 1
+l 1 4
+a 5 4
+BETA 6
+ta fun 0 1
+c = 4
+REFL 7
+COMB 1 0
+REFL 6
+COMB 2 3
+REFL 6
+EQMP 4 5
+REFL 1
+EQMP 6 7
+deftype A absA repA 8
+deftype C absC repC 8
+ta A
+ta C
+ta fun 5 0
+c repA 7
+ta fun 0 6
+c absC 8
+a 9 4
+a 8 10
+REFL 11
+a 7 11
+a 12 11
+theorem illtyped 9 13

@@ -48,3 +48,13 @@ pub fn table(t: &mut [u32], n: usize) -> usize
     ensures result == old(t[2 * n]), t[0] == old(t[n]), t[n] == old(t[n]), t[2 * n] == 7,
         forall i in 1..2 * n: t[i] == old(t[i])
 { return three(t[0..n], t[n..2 * n], t[2 * n..]); }
+pub fn rest(t: &mut [u32], s: &mut [u8]) -> usize
+    requires t.len() >= 2, t[0] <= s.len(), 2 * t[0] >= s.len(), 2 * t[0] <= s.len() + 1, t[0] <= 1000
+    ensures t[0] == old(t[0]), t[1] == 9, forall i in 0..s.len() - old(t[0]): s[old(t[0]) + i] == old(s[i]),
+        forall i in 0..t[0]: s[i] == old(s[i])
+{
+    let n = t[0];
+    copy(s[0..s.len() - n], s[n..s.len()]);
+    t[1] = 9;
+    return 0;
+}

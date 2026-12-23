@@ -10,8 +10,8 @@ mod cpu {
     const C: u64 = 1 << 29;
     const N: u64 = 1 << 31;
     const V: u64 = 1 << 28;
-    const KINDS: u64 = 25;
-    const VECTOR_KINDS: u64 = 20;
+    const KINDS: u64 = 27;
+    const VECTOR_KINDS: u64 = 22;
     const PAGE: usize = 1 << 14;
 
     unsafe extern "C" {
@@ -160,6 +160,8 @@ mod cpu {
                 0xD3400000 | (64 - k) << 16 | (63 - k) << 10 | n << 5 | d
             }
             23 => 0x0B000000 | m << 16 | n << 5 | d,
+            24 => 0x9BC07C00 | m << 16 | n << 5 | d,
+            25 => 0xDAC00000 | n << 5 | d,
             _ => 0x14000000 | ((r.offset(1 << 17) / 4) as u32 & 0x3FFFFFF),
         }
     }
@@ -172,7 +174,7 @@ mod cpu {
         code.write(middle + 1, &pads[..SIZE / 4 - middle - 1]);
         let base = code.0 as u64 + middle as u64 * 4;
         let mut r = Rng(0x9E3779B97F4A7C15);
-        let mut out = "primrec after:\n  (!r z c p h nf vf (Q:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool -> bool -> bool).\n    after (Mach r z c p h nf vf) Q <=> Q r z c p h nf vf);\n\n".to_string();
+        let mut out = "primrec after:\n  (!r z c p h nf vf (Q:(num -> num) -> bool -> bool -> num -> (num -> num) -> bool -> bool -> bool).\n    after (Mach r z c p h nf vf) Q <=> Q r z c p h nf vf);\n\ntheorem arev_num: !k b x a. 0 < k ==> arev k b x a = arev (DIFF k 1) b (DIV x b) (a * b + MOD x b)\nproof intro; have d \"1 <= k\" { arith }; have e \"SUC (DIFF k 1) = k\" { note m diff_spec \"k\" \"1\"; rewrite [arith_suc_add]; arith }; have g \"arev k b x a = arev (SUC (DIFF k 1)) b x a\" { rewrite [e] }; rewrite [g, arev_def] qed\n\n".to_string();
         let bit = |b: bool| if b { "T" } else { "F" };
         for i in 0..KINDS * each {
             let kind = i % KINDS;
@@ -213,7 +215,7 @@ mod cpu {
                 .chain((0..8).map(|k| format!("g {} = {}", start + k as u64, data[k])))
                 .collect();
             out += &format!(
-                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap} {} {})\n  (\\m z c p g nf vf. (z <=> {}) /\\ (c <=> {}) /\\ (nf <=> {}) /\\ (vf <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def, aneg_def, asum_def, aov_def, anot_def, alim_def, ago_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, ains_def, abits_def, aget_def, aput_def, aadd_def, ashift_def, pow2_num] qed\n\n",
+                "theorem cpu_{i}: after (go (decode {word}) (\\q. T) (\\q. T)\n  {regs}\n  {} {} {base}\n  {heap} {} {})\n  (\\m z c p g nf vf. (z <=> {}) /\\ (c <=> {}) /\\ (nf <=> {}) /\\ (vf <=> {}) /\\ p = {} /\\\n  {})\nproof simp [decode_def, reg_def, sext_def, UPDATE_def, WADD_def, WSUB_def, WMUL_def, WDIV_def, WORD_def, BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def, aneg_def, asum_def, aov_def, anot_def, alim_def, ago_def, abfm_def, abfk_def, abfpos_def, abfsrc_def, afield_def, ains_def, abits_def, aget_def, aput_def, aadd_def, ashift_def, adp3_def, aone_def, arev_num, arev_def, pow2_num] qed\n\n",
                 bit(before.flags & Z != 0),
                 bit(before.flags & C != 0),
                 bit(before.flags & N != 0),
@@ -281,7 +283,9 @@ mod cpu {
             16 => (0x6E000000 | (r.below(16) as u32) << 11 | fields, 0),
             17 => (0x4E181C00 | fields & 0xFFFF, 0),
             18 => (0x4E183C00 | fields & 0xFFFF, 0),
-            _ => (0x4E201C00 | fields, 0),
+            19 => (0x4E201C00 | fields, 0),
+            20 => (0x6E203400 | fields, 0),
+            _ => (0x0F0C8400 | fields & 0xFFFF, 0),
         };
         if width > 0 && n == m {
             return vector_sample(code, at, base, i, r);
@@ -293,6 +297,20 @@ mod cpu {
         for lane in s.vectors.iter_mut().flatten() {
             let byte = r.next() as u8;
             *lane = if few { byte & 1 } else { byte.max(floor) };
+        }
+        if kind >= 20 {
+            for k in 0..16 {
+                let edges = [0, 1, 15, 16, 127, 128, 240, 255];
+                if r.below(2) == 0 {
+                    s.vectors[n][k] = edges[r.below(8) as usize];
+                }
+                match r.below(6) {
+                    0 => s.vectors[m][k] = s.vectors[n][k],
+                    1 => s.vectors[m][k] = s.vectors[n][k].wrapping_add(1),
+                    2 => s.vectors[m][k] = edges[r.below(8) as usize],
+                    _ => {}
+                }
+            }
         }
         if kind == 8 || kind == 9 {
             let a = double(r);
@@ -330,7 +348,7 @@ mod cpu {
             if kind == 17 {
                 regs = format!("(UPDATE {regs} {n} {})", s.regs[n]);
             }
-            let two = kind < 6 || kind == 8 || kind == 9 || kind == 12 || kind == 13 || kind == 16 || kind == 19;
+            let two = kind < 6 || kind == 8 || kind == 9 || kind == 12 || kind == 13 || kind == 16 || kind == 19 || kind == 20;
             let read = if kind == 17 {
                 vec![d]
             } else if kind == 15 && n != d {

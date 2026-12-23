@@ -107,6 +107,54 @@ spec fn whole(s: &[u8], k: usize) -> bool {
     if k == 0 { header(s, 0, 42) } else { whole(s, k - 1) && framed(s, begin(s, k - 1)) == true }
 }
 
+spec fn calm(d: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { calm(d, n - 1) == true && d[n - 1] != 13 && d[n - 1] != 10 }
+}
+
+spec fn line(d: &[u8], n: usize) -> bool {
+    if d[0] == 43 || d[0] == 45 { calm(d, n - 2) == true && d[n - 2] == 13 && d[n - 1] == 10 } else { false }
+}
+
+spec fn nil(d: &[u8], n: usize) -> bool {
+    n == 5 && d[0] == 36 && d[1] == 45 && d[2] == 49 && d[3] == 13 && d[4] == 10
+}
+
+spec fn count(d: &[u8], n: usize) -> bool { header(d, 0, 58) == true && body(d, 0) == n }
+
+spec fn text(d: &[u8], n: usize) -> bool { framed(d, 0) == true && tail(d, 0) + 2 == n }
+
+spec fn reply(d: &[u8], n: usize) -> bool {
+    if 3 <= n && n <= d.len() {
+        line(d, n) == true || nil(d, n) == true || count(d, n) == true || text(d, n) == true
+    } else { false }
+}
+
+lemma quiet(d: &[u8], n: usize)
+    requires forall j in 0..n: d[j] != 13, forall j in 0..n: d[j] != 10
+    ensures calm(d, n) == true
+{
+    induction n;
+}
+
+lemma lined(d: &[u8], n: usize)
+    requires 3 <= n, n <= d.len(), line(d, n) == true
+    ensures reply(d, n) == true
+{}
+
+lemma counted_reply(d: &[u8], n: usize)
+    requires 3 <= n, n <= d.len(), header(d, 0, 58) == true, body(d, 0) == n
+    ensures reply(d, n) == true
+{}
+
+lemma text_reply(d: &[u8], n: usize)
+    ensures 3 <= n && n <= d.len() && framed(d, 0) == true && tail(d, 0) + 2 == n ==> reply(d, n) == true
+{}
+
+lemma nil_reply(d: &[u8])
+    requires 5 <= d.len(), nil(d, 5) == true
+    ensures reply(d, 5) == true
+{}
+
 lemma halts(s: &[u8], i: usize, n: usize)
     ensures extent(s, i) == i && i < n && digit(s[i]) == false ==> extent(s, n) == i
 {
@@ -529,17 +577,21 @@ fn okay(d: &mut [u8]) -> usize
 
 fn none(d: &mut [u8]) -> usize
     requires d.len() >= 32
-    ensures result == 5
+    ensures result == 5, reply(d, 5) == true, nil(d, 5) == true
 {
     d.write(0, b"$-1\r\n");
+    nil_reply(d);
     return 5;
 }
 
 fn more(t: &mut [u64], d: &mut [u8], n: usize) -> usize
     requires d.len() >= 1024, t.len() >= 1056
+    ensures result <= 29, result != 0 ==> reply(d, result) == true, forall i in 0..t.len(): i != ROOM ==> t[i] == old(t[i])
 {
     if n > t[MOST] {
         d.write(0, b"-ERR the reply is too large\r\n");
+        quiet(d, 27);
+        lined(d, 29);
         return 29;
     }
     t[ROOM] = n;
@@ -721,15 +773,168 @@ fn until(x: usize, unit: usize, base: usize) -> (usize, usize)
     return (1, n + base);
 }
 
-fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+fn enlarge(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result <= 29, result != 0 ==> reply(d, result) == true
 {
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = more(t, d, n);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn tell(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, count(d, result) == true, numeral(d, 1) == n
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = number(d, n);
+    counted_reply(d, size);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn absent(t: &mut [u64], m: &mut [u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, nil(d, result) == true, reply(d, result) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = none(d);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn show(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, n: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, from + n <= m.len(), n <= FAR
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true, result != 0 ==> numeral(d, 1) == n
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = bulk(d, 0, m[from..from + n]);
+    text_reply(d, size);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+lemma erased_fine(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize)
+    ensures erased(t, u, m, w, key, y) == true ==> fine(u, w, y) == true
+{}
+
+fn seek(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        result != m.len() ==> result + NODE + key.len() + m.read_u32_le(result + VALUE) <= m.len(),
+        result != m.len() ==> holds(m, result, key) == true
+{
+    snapshot u = t;
+    snapshot w = m;
     let p = cache_find(t, m, key);
-    if p == m.len() { return none(d); }
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    if p == m.len() {
+        forall y in t[TAIL]..t[HEAD]: erased_fine(u, t, w, m, key, y);
+        return p;
+    }
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    holds_opens(m, p, key);
+    weighs(m, p);
+    return p;
+}
+
+fn strike(t: &mut [u64], m: &mut [u8], key: &[u8]) -> bool
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == true ==> t[KEYS] + 1 == old(t[KEYS])
+{
+    snapshot u = t;
+    snapshot w = m;
+    let hit = cache_drop(t, m, key);
+    forall y in t[TAIL]..t[HEAD]: erased_fine(u, t, w, m, key, y);
+    return hit;
+}
+
+fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true
+{
+    let p = seek(t, m, key);
+    if p == m.len() { return absent(t, m, d); }
     let from = p + NODE + key.len();
     let n = m.read_u32_le(p + VALUE);
-    let size = bulk(d, 0, m[from..from + n]);
-    if size == 0 { return more(t, d, n + 32); }
+    let size = show(t, m, d, from, n);
+    if size == 0 { return enlarge(t, m, d, n + 32); }
     return size;
 }
 
@@ -950,15 +1155,24 @@ fn change(by: &[u8], verb: usize) -> (usize, usize)
 }
 
 fn drop_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, count(d, result) == true, numeral(d, 1) < old(t[ARGC])
 {
     let mut gone = 0;
     let mut a = t[FROM];
     let mut b = t[UPTO];
     let mut at = t[REST];
-    let mut left = t[ARGC] - 1;
-    while left > 0 {
-        let hit = cache_drop(t, m, s[a..b]);
+    let all = t[ARGC] - 1;
+    let mut left = all;
+    while left > 0
+        invariant store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+            forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true,
+            a <= b, b <= s.len(), at <= s.len(), left <= all, gone <= all - left
+    {
+        let hit = strike(t, m, s[a..b]);
         if hit == true { gone = gone + 1; }
         left = left - 1;
         if left > 0 {
@@ -968,19 +1182,28 @@ fn drop_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             b = y;
         }
     }
-    return number(d, gone);
+    return tell(t, m, d, gone);
 }
 
 fn count_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, count(d, result) == true, numeral(d, 1) < old(t[ARGC])
 {
     let mut here = 0;
     let mut a = t[FROM];
     let mut b = t[UPTO];
     let mut at = t[REST];
-    let mut left = t[ARGC] - 1;
-    while left > 0 {
-        let hit = cache_find(t, m, s[a..b]);
+    let all = t[ARGC] - 1;
+    let mut left = all;
+    while left > 0
+        invariant store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+            forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true,
+            a <= b, b <= s.len(), at <= s.len(), left <= all, here <= all - left
+    {
+        let hit = seek(t, m, s[a..b]);
         if hit != m.len() { here = here + 1; }
         left = left - 1;
         if left > 0 {
@@ -990,7 +1213,7 @@ fn count_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             b = y;
         }
     }
-    return number(d, here);
+    return tell(t, m, d, here);
 }
 
 fn get_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
@@ -1183,11 +1406,15 @@ fn persist(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
 }
 
 fn measure(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true
 {
-    let p = cache_find(t, m, key);
-    if p == m.len() { return number(d, 0); }
-    return number(d, m.read_u32_le(p + VALUE));
+    let p = seek(t, m, key);
+    let mut n = 0;
+    if p != m.len() { n = m.read_u32_le(p + VALUE); }
+    return tell(t, m, d, n);
 }
 
 fn kind(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
@@ -1246,7 +1473,7 @@ fn config(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p: usize) -> usi
     return 4;
 }
 
-fn echo(t: &mut [u64], d: &mut [u8], v: &[u8]) -> usize
+fn repeated(t: &mut [u64], d: &mut [u8], v: &[u8]) -> usize
     requires v.len() <= FAR, d.len() >= 1024, t.len() >= 1056
 {
     let size = bulk(d, 0, v);
@@ -1274,11 +1501,11 @@ fn plain(t: &mut [u64], d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p:
             return 7;
         }
         if n > 2 { return arity(d, verb); }
-        return echo(t, d, s[c..e]);
+        return repeated(t, d, s[c..e]);
     }
     if verb == ECHO {
         if n != 2 { return arity(d, verb); }
-        return echo(t, d, s[c..e]);
+        return repeated(t, d, s[c..e]);
     }
     if verb == DBSIZE {
         if n != 1 { return arity(d, verb); }

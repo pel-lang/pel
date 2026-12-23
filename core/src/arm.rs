@@ -17,10 +17,11 @@ pub const HIGH: Reg = 64;
 pub const FRAME: Reg = 96;
 pub const CELLS: Reg = 510;
 pub const FUEL: Reg = FRAME + CELLS;
+pub const TOP: Reg = FUEL + (GHOSTS - GHOST) as Reg;
 
 pub fn input(slot: usize) -> Reg {
-    if slot == GHOST {
-        return FUEL;
+    if slot >= GHOST {
+        return FUEL + (slot - GHOST) as Reg;
     }
     match slot.checked_sub(DIRECT) {
         Some(k) => SLOT + k as Reg,
@@ -31,6 +32,7 @@ pub fn input(slot: usize) -> Reg {
 pub fn cell(state: &str, r: Reg) -> String {
     match r {
         FUEL => format!("{state} 1000"),
+        _ if r > FUEL => format!("{state} {}", GHOST + usize::from(r - FUEL)),
         HIGH.. => format!("hget {state} {}", r - HIGH),
         SLOT.. => format!("dget {state} {}", r - SLOT),
         _ => format!("{state} {r}"),
@@ -107,12 +109,20 @@ pub enum Lanes {
     Quad(Reg, Reg, Reg),
     Same(Reg, Reg, Reg),
     Least(Reg, Reg, Reg),
+    Above(Reg, Reg, Reg),
+    Differ(Reg, Reg, Reg),
+    Narrow(Reg, Reg),
 }
 
 impl Lanes {
     fn written(self) -> Reg {
         use Lanes::*;
-        let (Quad(d, ..) | Same(d, ..) | Least(d, ..)) = self;
+        let (Quad(d, ..)
+        | Same(d, ..)
+        | Least(d, ..)
+        | Above(d, ..)
+        | Differ(d, ..)
+        | Narrow(d, ..)) = self;
         d
     }
 
@@ -125,6 +135,9 @@ impl Lanes {
             Quad(d, n, m) => 0x3ce06800 | (m as u32) << 16 | (n as u32) << 5 | rd(d),
             Same(d, n, m) => 0x6e208c00 | rm(m) | rn(n) | rd(d),
             Least(d, n, m) => 0x6e206c00 | rm(m) | rn(n) | rd(d),
+            Above(d, n, m) => 0x6e203400 | rm(m) | rn(n) | rd(d),
+            Differ(d, n, m) => 0x6e201c00 | rm(m) | rn(n) | rd(d),
+            Narrow(d, n) => 0x0f0c8400 | rn(n) | rd(d),
         }
     }
 
@@ -135,6 +148,9 @@ impl Lanes {
             Quad(d, n, m) => format!("Vector (Vldr 16 {} {n} {m})", v(d)),
             Same(d, n, m) => format!("Vector (Vceq {} {} {})", v(d), v(n), v(m)),
             Least(d, n, m) => format!("Vector (Vmin {} {} {})", v(d), v(n), v(m)),
+            Above(d, n, m) => format!("Vector (Vhi {} {} {})", v(d), v(n), v(m)),
+            Differ(d, n, m) => format!("Vector (Veor {} {} {})", v(d), v(n), v(m)),
+            Narrow(d, n) => format!("Vector (Vshrn {} {})", v(d), v(n)),
         }
     }
 }

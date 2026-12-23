@@ -272,16 +272,22 @@ impl<E> Graph<E> {
         } else {
             ""
         };
+        let own = format!("{label}_");
+        let demand = self.library.demand.as_ref();
+        let steps = match demand.map(|d| d.unrolled(&|gap| point.read(gap), &own)) {
+            None => Default::default(),
+            Some(steps) => steps.ok_or("the preconditions need too many steps of a recursive specification for an entry witness")?,
+        };
+        let (theorems, notes, unrolled) = steps;
         let plain = self.library.functions.iter();
-        let rules = plain
-            .map(|(name, _)| format!(", {name}_def"))
-            .collect::<String>();
+        let plain =
+            plain.filter(|(name, _)| !theorems.contains(&format!("theorem {own}{name}_first:")));
+        let rules = plain.map(|(name, _)| format!(", {name}_def"));
+        let rules = rules.chain(unrolled.iter().map(|name| format!(", {name}")));
+        let rules = rules.collect::<String>();
         let close = match &self.library.demand {
             None => String::new(),
             Some(demand) => {
-                if demand.recursive(&|gap| point.read(gap)) {
-                    return Err("a precondition of the selected function cannot use a recursive specification yet".into());
-                }
                 let open = " [read_number, load_def]";
                 let mut tries = String::new();
                 for (name, last) in demand.ranges(&|gap| point.read(gap)) {
@@ -297,9 +303,9 @@ impl<E> Graph<E> {
             }
         };
         Ok(format!(
-            r#"theorem {label}: {premise}
+            r#"{theorems}theorem {label}: {premise}
 proof
-  unfold [{premise}_def]
+{notes}  unfold [{premise}_def]
   exists "\j. {regs}"
   exists "\j. {memory}"
   have bytes_ok "!j. {memory} < 256" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}

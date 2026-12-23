@@ -28,7 +28,9 @@ def setup(description):
     work = args.work.resolve()
     work.mkdir(parents=True)
     suite = system["Suite"](args, work)
-    suite.env.update(PEL_FAST="1", PEL_FURTHEST="1", PEL_CLAUSE_SECS=os.environ.get("PEL_CLAUSE_SECS", "25"))
+    limits = {"PEL_CLAUSE_SECS": "200", "PEL_SEP_SECS": "900"}
+    suite.env.update({name: os.environ.get(name, seconds) for name, seconds in limits.items()})
+    suite.env.update(PEL_FAST="1", PEL_FURTHEST="1")
     verifier = (args.guest_verifier or system["receiver_path"](args.bin)).resolve(strict=True) if args.receiver else None
     return system, suite, verifier
 

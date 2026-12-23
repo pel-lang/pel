@@ -169,8 +169,8 @@ impl Flow {
         terms
             .extend((0..crate::model::INPUTS).filter_map(|k| self.ids.get(&Node::Arg(k)).copied()));
         for (_, args) in self.edges(block) {
-            let tank = self.blocks[block].tank;
-            let own = args.iter().filter(|a| Some(*a.0) != tank);
+            let tanks = &self.blocks[block].tanks;
+            let own = args.iter().filter(|a| tanks.iter().all(|t| t.1 != *a.0));
             terms.extend(own.map(|a| a.1));
         }
         for b in &self.blocks {
@@ -201,7 +201,7 @@ impl Flow {
     pub(super) fn reaches(&self, block: usize, param: usize) -> bool {
         let mut at = self.blocks[block].above;
         while let Some(k) = at {
-            if self.blocks[k].params.contains(&param) || self.blocks[k].fresh == Some(param) {
+            if self.blocks[k].owned().any(|p| p == param) {
                 return true;
             }
             at = self.blocks[k].above;
@@ -274,7 +274,7 @@ impl Flow {
             .copied()
             .filter(|&k| {
                 let block = &self.blocks[k];
-                (!block.params.is_empty() || block.tank.is_some()) && !self.resumes(k)
+                (!block.params.is_empty() || block.tank().is_some()) && !self.resumes(k)
             })
             .collect::<Vec<_>>();
         for &k in &merges {
@@ -302,8 +302,8 @@ impl Flow {
                     facts.push(Fact(y, Cmp::Le, x));
                 }
             }
-            let above = self.blocks[k].above.and_then(|a| self.blocks[a].fuel);
-            if let Some((p, before)) = self.blocks[k].tank.zip(above) {
+            let above = self.blocks[k].above.and_then(|a| self.blocks[a].fuel());
+            if let Some((p, before)) = self.blocks[k].tank().zip(above) {
                 let x = self.term(Node::Param(p));
                 facts.push(Fact(x, Cmp::Lt, before));
                 facts.push(Fact(x, Cmp::Le, before));
