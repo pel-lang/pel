@@ -1,0 +1,743 @@
+use double;
+
+enum Reply { Ok, Invalid, Range, Full }
+
+const TEXT: usize = b"\"";
+const DECODED: usize = b"s";
+const ARRAY: usize = b"[";
+const OBJECT: usize = b"{";
+const LTRUE: usize = b"true";
+const LNULL: usize = b"null";
+const LFALS: usize = b"fals";
+const TRUE: usize = b"t";
+const FALSE: usize = b"f";
+const NULL: usize = b"n";
+const NATURAL: usize = b"u";
+const NEGATIVE: usize = b"i";
+const DOUBLE: usize = b"d";
+const LARGE: usize = b"D";
+const HARD: usize = 1;
+const END: usize = 0;
+const FULL: usize = 1;
+const WRONG: usize = 2;
+const COLON: usize = 3;
+const WORDS: usize = 4;
+const DIGITS: usize = 5;
+const ROOT: usize = 256;
+const KEY: usize = 257;
+const READY: usize = 512;
+const FARTHEST: usize = 1100;
+const FIRST: usize = 2;
+const ROOM: usize = SCRATCH + 4;
+const SPACES: usize = 2314885530818453536;
+
+fn plain(c: u8) -> usize
+    ensures result < 128
+{
+    if c == b'n' { return 10; }
+    if c == b'"' || c == b'\\' || c == b'/' { return c; }
+    if c == b't' { return 9; }
+    if c == b'r' { return 13; }
+    if c == b'b' { return 8; }
+    if c == b'f' { return 12; }
+    return 0;
+}
+
+fn nibble(c: u8) -> usize
+    ensures result <= 16
+{
+    if c >= b'0' && c <= b'9' { return c - b'0'; }
+    let low = c | 32;
+    if low >= b'a' && low <= b'f' { return low - 87; }
+    return 16;
+}
+
+fn skip(s: &[u8], from: usize) -> usize
+    requires from <= s.len()
+    ensures from <= result, result <= s.len()
+{
+    let mut i = from;
+    while i < s.len()
+        invariant from <= i, i <= s.len()
+    {
+        if s.len() - i >= 8 && s.read_u64_le(i) == SPACES {
+            i = i + 8;
+            continue;
+        }
+        let c = s[i];
+        if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
+            i = i + 1;
+            continue;
+        }
+        return i;
+    }
+    return i;
+}
+
+fn rune(s: &[u8], at: usize) -> usize
+    requires at < s.len()
+    ensures result <= 4, at + result <= s.len()
+{
+    let a = s[at];
+    let left = s.len() - at;
+    if a < 224 {
+        if a < 194 || left < 2 { return 0; }
+        if s[at + 1] >> 6 != 2 { return 0; }
+        return 2;
+    }
+    if left < 3 { return 0; }
+    let b = s[at + 1];
+    if b >> 6 != 2 || s[at + 2] >> 6 != 2 { return 0; }
+    if a < 240 {
+        if a == 224 && b < 160 { return 0; }
+        if a == 237 && b >= 160 { return 0; }
+        return 3;
+    }
+    if left < 4 || a > 244 { return 0; }
+    if s[at + 3] >> 6 != 2 { return 0; }
+    if a == 240 && b < 144 { return 0; }
+    if a == 244 && b >= 144 { return 0; }
+    return 4;
+}
+
+fn unit(s: &[u8], at: usize) -> usize
+    requires at <= s.len()
+    ensures result <= 65536, result < 65536 ==> at + 4 <= s.len()
+{
+    if s.len() - at < 4 { return 65536; }
+    let a = nibble(s[at]);
+    let b = nibble(s[at + 1]);
+    let c = nibble(s[at + 2]);
+    let d = nibble(s[at + 3]);
+    if a > 15 || b > 15 || c > 15 || d > 15 { return 65536; }
+    return a * 4096 + b * 256 + c * 16 + d;
+}
+
+fn escape(out: &mut [u8], to: usize, s: &[u8], at: usize) -> (usize, usize)
+    requires at < s.len(), to <= out.len(), s.len() - at <= out.len() - to
+    ensures result.0 <= s.len(), result.0 > 0 ==> at < result.0,
+        result.0 > 0 ==> to < result.1 && result.1 + at <= to + result.0
+{
+    let x = unit(s, at + 1);
+    if x < 128 {
+        out[to] = x;
+        return (at + 5, to + 1);
+    }
+    if x < 2048 {
+        out[to] = 192 + (x >> 6);
+        out[to + 1] = 128 + (x & 63);
+        return (at + 5, to + 2);
+    }
+    if x >= 65536 { return (0, 0); }
+    if x < 55296 || x >= 57344 {
+        out[to] = 224 + (x >> 12);
+        out[to + 1] = 128 + (x >> 6 & 63);
+        out[to + 2] = 128 + (x & 63);
+        return (at + 5, to + 3);
+    }
+    if x >= 56320 || s.len() - at < 11 { return (0, 0); }
+    if s[at + 5] != b'\\' || s[at + 6] != b'u' { return (0, 0); }
+    let y = unit(s, at + 7);
+    if y < 56320 || y >= 57344 { return (0, 0); }
+    let code = 65536 + (x - 55296) * 1024 + (y - 56320);
+    out[to] = 240 + (code >> 18);
+    out[to + 1] = 128 + (code >> 12 & 63);
+    out[to + 2] = 128 + (code >> 6 & 63);
+    out[to + 3] = 128 + (code & 63);
+    return (at + 11, to + 4);
+}
+
+fn copy(out: &mut [u8], to: usize, s: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= s.len(), to + (end - from) <= out.len()
+    ensures result == to + (end - from)
+{
+    let mut i = from;
+    let mut o = to;
+    while end - i >= 8
+        invariant from <= i, i <= end, end <= s.len(), o + from == to + i
+    {
+        out.write_u64_le(o, s.read_u64_le(i));
+        i = i + 8;
+        o = o + 8;
+    }
+    while i < end
+        invariant from <= i, i <= end, end <= s.len(), o + from == to + i
+    {
+        out[o] = s[i];
+        i = i + 1;
+        o = o + 1;
+    }
+    return o;
+}
+
+fn decode(out: &mut [u8], s: &[u8], from: usize, first: usize, used: usize) -> (usize, usize, usize)
+    requires from <= first, first <= s.len(), used <= from, s.len() <= out.len()
+    ensures result.0 <= s.len(), result.0 > 0 ==> first < result.0 && result.2 <= result.0
+{
+    let mut i = first;
+    let mut o = copy(out, used, s, from, first);
+    while i < s.len()
+        invariant first <= i, i <= s.len(), s.len() <= out.len(), used <= o, o <= i
+    {
+        if s.len() - i >= 8 {
+            let x = s.read_u64_le(i);
+            out.write_u64_le(o, x);
+            let low = x.wrapping_add(16131858542891098080);
+            let quote = (x ^ 2459565876494606882).wrapping_add(18374403900871474943);
+            let slash = (x ^ 6655295901103053916).wrapping_add(18374403900871474943);
+            let marks = (x | low | quote | slash) & 9259542123273814144;
+            let more = marks.trailing_zeros() >> 3;
+            i = i + more;
+            o = o + more;
+            if more == 8 { continue; }
+        }
+        let c = s[i];
+        if c == b'\\' {
+            i = i + 1;
+            if i == s.len() { return (0, i, 0); }
+            let e = s[i];
+            if e == b'u' {
+                let (next, to) = escape(out, o, s, i);
+                if next == 0 { return (0, i, 0); }
+                i = next;
+                o = to;
+                continue;
+            }
+            let mut p = e;
+            if e != b'/' && e != b'"' && e != b'\\' {
+                p = plain(e);
+                if p == 0 { return (0, i, 0); }
+            }
+            out[o] = p;
+            i = i + 1;
+            o = o + 1;
+            continue;
+        }
+        if c == b'"' { return (i + 1, DECODED + (o - used << 8), o); }
+        if c < 32 { return (0, i, 0); }
+        let place = i;
+        while s.len() - i >= 4
+            invariant place <= i, i <= s.len(), used <= o, o <= i
+        {
+            let a = s[i];
+            if a < 225 || a > 239 || a == 237 { break; }
+            if s[i + 1] >> 6 != 2 || s[i + 2] >> 6 != 2 { break; }
+            out.write_u32_le(o, s.read_u32_le(i));
+            i = i + 3;
+            o = o + 3;
+        }
+        if i > place { continue; }
+        let mut n = 1;
+        if c >= 128 {
+            n = rune(s, i);
+            if n == 0 { return (0, i, 0); }
+        }
+        let end = i + n;
+        while i < end
+            invariant first <= i, i <= end, end <= s.len(), used <= o, o <= i
+        {
+            out[o] = s[i];
+            i = i + 1;
+            o = o + 1;
+        }
+    }
+    return (0, i, 0);
+}
+
+fn power(s: &[u8], from: usize) -> (usize, usize, usize)
+    requires from <= s.len()
+    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0, result.1 < BIAS
+{
+    let mut i = from;
+    let mut e = 0;
+    let mut minus = 0;
+    if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+        if s[i] == b'-' { minus = 1; }
+        i = i + 1;
+    }
+    let start = i;
+    while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
+        invariant from <= start, start <= i, i <= s.len(), e < BIAS
+    {
+        if e < FAR { e = e * 10 + (s[i] - b'0'); }
+        i = i + 1;
+    }
+    if i == start { return (0, 0, 0); }
+    return (i, e, minus);
+}
+
+fn fraction(s: &[u8], start: usize, dot: usize, whole: u64) -> (usize, usize, usize)
+    requires start < dot, dot < s.len(), s.len() < FAR
+    ensures result.0 <= s.len(), result.0 > 0 ==> dot < result.0
+{
+    let mut i = dot;
+    let mut w = whole;
+    let mut digits = dot - start;
+    let mut shift = 0;
+    if s[i] == b'.' {
+        i = i + 1;
+        while s.len() - i >= 8
+            invariant dot < i, i <= s.len()
+        {
+            let x = s.read_u64_le(i);
+            let y = x.wrapping_add(434041037028460038) & 17361641481138401520;
+            if x & 17361641481138401520 | y >> 4 != 3689348814741910323 { break; }
+            let two = (x & 1085102592571150095).wrapping_mul(2561) >> 8;
+            let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
+            let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+            w = w.wrapping_mul(100000000).wrapping_add(eight);
+            i = i + 8;
+        }
+        while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
+            invariant dot < i, i <= s.len()
+        {
+            w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
+            i = i + 1;
+        }
+        shift = i - dot - 1;
+        if shift == 0 { return (0, 0, i); }
+        digits = digits + shift;
+    }
+    let mut scale = BIAS - shift;
+    if i < s.len() && s[i] | 32 == b'e' {
+        let (end, e, minus) = power(s, i + 1);
+        if end == 0 { return (0, 0, i); }
+        i = end;
+        if minus == 1 { scale = scale - e; } else { scale = scale + e; }
+    }
+    if digits > 19 { return (i, HARD, 0); }
+    let bits = scaled(w, scale, BIAS);
+    return (i, DOUBLE, bits);
+}
+
+fn digits(s: &[u8], from: usize) -> (usize, usize, usize)
+    requires from < s.len(), s.len() < FAR
+    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0
+{
+    let mut i = from;
+    if s[i] == b'-' {
+        i = i + 1;
+        if i == s.len() { return (0, 0, i); }
+    }
+    let start = i;
+    let first = s[i];
+    if first < b'0' || first > b'9' { return (0, 0, i); }
+    i = i + 1;
+    let mut w = first - b'0';
+    if w > 0 {
+        while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
+            invariant start < i, i <= s.len()
+        {
+            w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
+            i = i + 1;
+        }
+    }
+    if i < s.len() && (s[i] == b'.' || s[i] | 32 == b'e') {
+        let (end, tag, bits) = fraction(s, start, i, w);
+        if tag == DOUBLE && start > from { return (end, tag, bits | 1 << 63); }
+        return (end, tag, bits);
+    }
+    let digits = i - start;
+    if digits > 20 { return (i, HARD, 0); }
+    if digits == 20 && (first != b'1' || w < 10000000000000000000) { return (i, HARD, 0); }
+    if start == from || w == 0 { return (i, NATURAL, w); }
+    if w > 1 << 63 { return (i, HARD, 0); }
+    return (i, NEGATIVE, (w - 1) ^ 18446744073709551615);
+}
+
+fn whole(s: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= s.len()
+    ensures result == DOUBLE || result == LARGE
+{
+    let mut i = from;
+    while i < end
+        invariant from <= i, i <= end, end <= s.len()
+    {
+        if s[i] < b'0' || s[i] > b'9' { return DOUBLE; }
+        i = i + 1;
+    }
+    return LARGE;
+}
+
+fn number(big: &mut [u64], s: &[u8], from: usize) -> (usize, usize, u64)
+    requires from < s.len(), SCRATCH <= big.len(), s.len() < FAR
+    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0
+{
+    let (end, word, data) = digits(s, from);
+    if word != HARD { return (end, word, data); }
+    let mut start = from;
+    let mut minus = 0;
+    if s[from] == b'-' {
+        start = from + 1;
+        minus = 1 << 63;
+    }
+    let tag = whole(s, start, end);
+    let bits = precise(big, s, start, end);
+    return (end, tag, bits | minus);
+}
+
+fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize, end: usize, sum: usize) -> (usize, usize, usize, usize, usize, usize, usize)
+    requires from <= s.len(), size <= tape.len(), tape.len() < FAR, s.len() < FAR
+{
+    let mut i = from;
+    let mut n = size;
+    let mut up = top;
+    let mut close = end;
+    let mut count = sum;
+    while i < s.len()
+        invariant i <= s.len(), n <= tape.len()
+    {
+        while i < s.len()
+            invariant i <= s.len(), n <= tape.len()
+        {
+            let d = s[i];
+            if d == b',' {
+                if close >= ROOT { return (WRONG, i, i, n, up, close, count); }
+                count = count + 1;
+                i = i + 1;
+                if close == b'}' { close = KEY; }
+                break;
+            }
+            if d == close {
+                i = i + 1;
+                let word = tape[up];
+                let above = tape[up + 1];
+                if n > up + 2 { count = count + 1; }
+                tape[up] = close - 2 + (count << 8);
+                tape[up + 1] = n;
+                count = word >> 8;
+                up = above;
+                close = ROOT;
+                if up > 0 { close = (tape[up] & 255) + 2; }
+                continue;
+            }
+            if d != b' ' && d != b'\n' && d != b'\r' && d != b'\t' {
+                if close < READY { return (WRONG, i, i, n, up, close, count); }
+                close = close - READY;
+                break;
+            }
+            i = i + 1;
+            while s.len() - i >= 8
+                invariant i <= s.len()
+            {
+                if s.read_u64_le(i) == SPACES {
+                    i = i + 8;
+                    continue;
+                }
+                if s.read_u32_le(i) == 538976288 { i = i + 4; }
+                if s.read_u16_le(i) == 8224 { i = i + 2; }
+                if s[i] == b' ' { i = i + 1; }
+                break;
+            }
+            while i < s.len() && s[i] == b' '
+                invariant i <= s.len()
+            {
+                i = i + 1;
+            }
+        }
+        while i < s.len()
+            invariant i <= s.len(), n <= tape.len()
+        {
+            let c = s[i];
+            if n + ROOM > tape.len() { return (FULL, i, i, n, up, close, count); }
+            if c == b'"' {
+                let start = i + 1;
+                i = start;
+                while i < s.len()
+                    invariant start <= i, i <= s.len()
+                {
+                    let b = s[i];
+                    if b >= 32 && b < 128 && b != b'"' && b != b'\\' {
+                        i = i + 1;
+                        continue;
+                    }
+                    if b == b'"' { break; }
+                    if b < 128 { return (WORDS, start, i, n, up, close, count); }
+                    let first = i;
+                    while s.len() - i >= 3
+                        invariant first <= i, i <= s.len()
+                    {
+                        let a = s[i];
+                        if a < 225 || a > 239 || a == 237 { break; }
+                        if s[i + 1] >> 6 != 2 || s[i + 2] >> 6 != 2 { break; }
+                        i = i + 3;
+                    }
+                    if i == first { return (WORDS, start, i, n, up, close, count); }
+                }
+                if i == s.len() { return (WORDS, start, i, n, up, close, count); }
+                let span = i - start;
+                if span < 16 {
+                    let mut left = span;
+                    i = start;
+                    if left >= 8 { left = left - 8; i = i + 8; }
+                    if left >= 4 { left = left - 4; i = i + 4; }
+                    if left >= 2 { left = left - 2; i = i + 2; }
+                    if left >= 1 { i = i + 1; }
+                }
+                tape[n] = TEXT + (span << 8);
+                tape[n + 1] = start;
+                n = n + 2;
+                i = i + 1;
+                if close == KEY {
+                    if i == s.len() || s[i] != b':' { return (COLON, i, i, n, up, close, count); }
+                    close = b'}';
+                    i = i + 1;
+                    if i < s.len() && s[i] == b' ' { i = i + 1; }
+                    continue;
+                }
+            } else if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
+                i = i + 1;
+                while s.len() - i >= 8
+                    invariant i <= s.len()
+                {
+                    if s.read_u64_le(i) == SPACES {
+                        i = i + 8;
+                        continue;
+                    }
+                    if s.read_u32_le(i) == 538976288 { i = i + 4; }
+                    if s.read_u16_le(i) == 8224 { i = i + 2; }
+                    if s[i] == b' ' { i = i + 1; }
+                    break;
+                }
+                while i < s.len() && s[i] == b' '
+                    invariant i <= s.len()
+                {
+                    i = i + 1;
+                }
+                continue;
+            } else if close == KEY {
+                if c != b'}' || n != up + 2 { return (WRONG, i, i, n, up, close, count); }
+                close = b'}';
+            } else if c == b'-' || c >= b'0' && c <= b'9' {
+                let first = i;
+                let mut minus = 0;
+                if c == b'-' {
+                    minus = 1 << 63;
+                    i = i + 1;
+                    if i == s.len() { return (WRONG, i, i, n, up, close, count); }
+                }
+                let start = i;
+                let mut w = s[i];
+                if w < b'0' || w > b'9' { return (WRONG, i, i, n, up, close, count); }
+                w = w - b'0';
+                i = i + 1;
+                if w > 0 {
+                    while s.len() - i >= 8 && s[i + 2] >= b'0' && s[i + 2] <= b'9'
+                        invariant start < i, i <= s.len()
+                    {
+                        let x = s.read_u64_le(i);
+                        let y = x.wrapping_add(434041037028460038) & 17361641481138401520;
+                        let z = (x & 17361641481138401520 | y >> 4) ^ 3689348814741910323;
+                        let k = z.trailing_zeros() >> 3;
+                        if k == 8 {
+                            let two = (x & 1085102592571150095).wrapping_mul(2561) >> 8;
+                            let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
+                            let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+                            w = w.wrapping_mul(100000000).wrapping_add(eight);
+                            i = i + 8;
+                            continue;
+                        }
+                        let part = x << 8 << 56 - 8 * k;
+                        let two = (part & 1085102592571150095).wrapping_mul(2561) >> 8;
+                        let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
+                        let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+                        let five = POWERS[2 * (LOWEST + k)];
+                        w = w.wrapping_mul(five >> five.trailing_zeros() << k).wrapping_add(eight);
+                        i = i + k;
+                        break;
+                    }
+                    while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
+                        invariant start < i, i <= s.len()
+                    {
+                        w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
+                        i = i + 1;
+                    }
+                }
+                let digits = i - start;
+                if i < s.len() && (s[i] == b'.' || s[i] | 32 == b'e') {
+                    let mut shift = 0;
+                    if s[i] == b'.' {
+                        i = i + 1;
+                        let dot = i;
+                        while s.len() - i >= 8
+                            invariant dot <= i, i <= s.len()
+                        {
+                            let x = s.read_u64_le(i);
+                            let y = x.wrapping_add(434041037028460038) & 17361641481138401520;
+                            let z = (x & 17361641481138401520 | y >> 4) ^ 3689348814741910323;
+                            let k = z.trailing_zeros() >> 3;
+                            if k == 8 {
+                                let two = (x & 1085102592571150095).wrapping_mul(2561) >> 8;
+                                let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
+                                let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+                                w = w.wrapping_mul(100000000).wrapping_add(eight);
+                                i = i + 8;
+                                continue;
+                            }
+                            let part = x << 8 << 56 - 8 * k;
+                            let two = (part & 1085102592571150095).wrapping_mul(2561) >> 8;
+                            let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
+                            let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+                            let five = POWERS[2 * (LOWEST + k)];
+                            w = w.wrapping_mul(five >> five.trailing_zeros() << k).wrapping_add(eight);
+                            i = i + k;
+                            break;
+                        }
+                        while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
+                            invariant dot <= i, i <= s.len()
+                        {
+                            w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
+                            i = i + 1;
+                        }
+                        shift = i - dot;
+                        if shift == 0 { return (WRONG, i, i, n, up, close, count); }
+                    }
+                    if digits + shift > 19 || w == 0 { return (DIGITS, first, i, n, up, close, count); }
+                    let mut power = FARTHEST + LOWEST - shift;
+                    if i < s.len() && s[i] | 32 == b'e' {
+                        i = i + 1;
+                        let mut less = 0;
+                        if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
+                            if s[i] == b'-' { less = 1; }
+                            i = i + 1;
+                        }
+                        let place = i;
+                        let mut e = 0;
+                        while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
+                            invariant place <= i, i <= s.len()
+                        {
+                            e = e.wrapping_mul(10).wrapping_add(s[i] - b'0');
+                            i = i + 1;
+                        }
+                        if i == place || i - place > 3 { return (DIGITS, first, i, n, up, close, count); }
+                        if less > 0 { power = power - e; } else { power = power + e; }
+                        if power < FARTHEST || power > FARTHEST + 650 {
+                            return (DIGITS, first, i, n, up, close, count);
+                        }
+                    }
+                    power = power - FARTHEST;
+                    let lead = w.leading_zeros();
+                    w = w << lead;
+                    let five = POWERS[2 * power];
+                    let x = w >> 32;
+                    let y = w & 4294967295;
+                    let u = five >> 32;
+                    let v = five & 4294967295;
+                    let mid = (x * v).wrapping_add(y * v >> 32);
+                    let rest = (y * u).wrapping_add(mid & 4294967295);
+                    let high = (x * u).wrapping_add(mid >> 32).wrapping_add(rest >> 32);
+                    let upper = high >> 63;
+                    let bits = high >> upper + 9;
+                    let scale = (217706 * power + 58980 >> 16) + upper;
+                    if high & 511 == 511 || bits & 3 == 1 && bits << upper + 9 == high || scale <= lead + 52 || scale > lead + 2096 {
+                        return (DIGITS, first, i, n, up, close, count);
+                    }
+                    tape[n] = DOUBLE;
+                    tape[n + 1] = minus | (scale - lead - 52 << 52) + (bits + (bits & 1) >> 1);
+                } else {
+                    if digits > 19 || minus > 0 && w > 1 << 63 {
+                        return (DIGITS, first, i, n, up, close, count);
+                    }
+                    tape[n] = NATURAL;
+                    if minus > 0 && w > 0 {
+                        tape[n] = NEGATIVE;
+                        w = (w - 1) ^ 18446744073709551615;
+                    }
+                    tape[n + 1] = w;
+                }
+                n = n + 2;
+            } else if c == b'[' || c == b'{' {
+                tape[n] = c + (count << 8);
+                tape[n + 1] = up;
+                up = n;
+                n = n + 2;
+                count = 0;
+                close = c + 2;
+                if close == b'}' { close = KEY; }
+                i = i + 1;
+                continue;
+            } else if c == b']' || c == b'}' {
+                if n != up + 2 || c != close { return (WRONG, i, i, n, up, close, count); }
+            } else {
+                if s.len() - i < 4 { return (WRONG, i, i, n, up, close, count); }
+                let word = s.read_u32_le(i);
+                tape[n + 1] = 0;
+                if word == LTRUE {
+                    tape[n] = TRUE;
+                    i = i + 4;
+                } else if word == LNULL {
+                    tape[n] = NULL;
+                    i = i + 4;
+                } else {
+                    if word != LFALS || s.len() - i < 5 { return (WRONG, i, i, n, up, close, count); }
+                    if s[i + 4] != b'e' { return (WRONG, i, i, n, up, close, count); }
+                    tape[n] = FALSE;
+                    i = i + 5;
+                }
+                n = n + 2;
+            }
+            break;
+        }
+    }
+    if close == ROOT { return (END, i, i, n, up, close, count); }
+    return (WRONG, i, i, n, up, close, count);
+}
+
+pub fn json_read(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> (Reply, usize)
+    requires s.len() < FAR, tape.len() < FAR, s.len() <= out.len()
+{
+    if tape.len() < FIRST + ROOM { return (Reply::Full, 0); }
+    let mut i = 0;
+    let mut n = FIRST;
+    let mut up = 0;
+    let mut close = ROOT + READY;
+    let mut count = 0;
+    let mut used = 0;
+    tape[0] = 0;
+    tape[1] = 0;
+    while i <= s.len()
+        invariant i <= s.len(), n <= tape.len(), used <= i
+    {
+        let (event, at, stop, size, top, end, sum) = plain_values(tape, s, i, n, up, close, count);
+        n = size;
+        up = top;
+        close = end;
+        count = sum;
+        if event == END { break; }
+        if event == FULL { return (Reply::Full, at); }
+        if event == WRONG { return (Reply::Invalid, at); }
+        if event == COLON {
+            i = skip(s, at);
+            if i == s.len() || s[i] != b':' { return (Reply::Invalid, i); }
+            i = i + 1;
+            close = b'}' + READY;
+            continue;
+        }
+        if event == WORDS {
+            let (next, word, more) = decode(out, s, at, stop, used);
+            if next == 0 { return (Reply::Invalid, word); }
+            tape[n] = word;
+            tape[n + 1] = used;
+            i = next;
+            used = more;
+            n = n + 2;
+            if close == KEY {
+                i = skip(s, i);
+                if i == s.len() || s[i] != b':' { return (Reply::Invalid, i); }
+                i = i + 1;
+                close = b'}' + READY;
+                }
+            continue;
+        }
+        let (next, tag, bits) = number(tape[n..tape.len()], s, at);
+        if next == 0 { return (Reply::Invalid, bits); }
+        if tag | 32 == DOUBLE && bits & INFINITE == INFINITE { return (Reply::Range, at); }
+        tape[n] = tag;
+        tape[n + 1] = bits;
+        i = next;
+        n = n + 2;
+    }
+    tape[0] = n;
+    tape[1] = used;
+    return (Reply::Ok, n);
+}

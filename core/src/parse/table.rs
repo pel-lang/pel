@@ -1,6 +1,7 @@
 use super::record::{form, Form};
 use super::{
-    literal, Body, Claim, Condition, Expr, Function, Guard, Kind, Line, Parser, Spec, Stmt,
+    constant, literal, Body, Claim, Condition, Expr, Function, Guard, Kind, Line, Parser, Spec,
+    Stmt,
 };
 use crate::model::{Access, Cmp, Part, Region, Signature, Size, Unit, Width};
 use std::collections::BTreeSet;
@@ -97,7 +98,9 @@ fn pass(lines: &mut [Line], tables: &impl Fn(&str) -> Vec<String>) {
             | Stmt::Unpack(_, name, args) => {
                 args.splice(0..0, tables(name).into_iter().map(Expr::Name));
             }
-            Stmt::For(_, _, _, body) | Stmt::While(_, body) => pass(body, tables),
+            Stmt::For(_, _, _, body) | Stmt::While(_, body) | Stmt::Loop(body) => {
+                pass(body, tables)
+            }
             Stmt::If(guard, yes, no) => {
                 within(guard, tables);
                 pass(yes, tables);
@@ -130,6 +133,7 @@ fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
                 visit(b, out);
                 names(body, forms, out);
             }
+            Stmt::Loop(body) => names(body, forms, out),
             Stmt::While(c, body) => {
                 visit(&c.0, out);
                 visit(&c.2, out);
@@ -162,6 +166,8 @@ impl Function {
             lemmas: self.lemmas.clone(),
             result: self.result,
             others: self.others.clone(),
+            effects: self.effects,
+            system: None,
             decreases: None,
             locals: Vec::new(),
             name: self.name.clone(),
@@ -306,9 +312,7 @@ impl Parser<'_> {
         self.expect("[")?;
         let size = self.scalar()?.size().ok_or("a table holds numbers")?;
         self.expect(";")?;
-        let Expr::Num(count) = self.ghostly(|p| p.expr(0))? else {
-            return Err("a table needs a constant length".into());
-        };
+        let count = self.fixed()?;
         self.expect("]")?;
         self.expect("=")?;
         if count == 0 || count > 65536 {
@@ -320,7 +324,7 @@ impl Parser<'_> {
             self.types.clear();
             self.answers.clear();
             let (index, lo, hi) = self.ghostly(Self::range)?;
-            if !matches!((lo, hi), (Expr::Num(0), Expr::Num(n)) if n == count) {
+            if constant::value(&lo)? != 0 || constant::value(&hi)? != count {
                 return Err(format!("the values of '{name}' need the range 0..{count}"));
             }
             self.expect(":")?;
@@ -369,11 +373,9 @@ impl Parser<'_> {
         self.expect("[")?;
         let mut out = Vec::new();
         while !self.eat("]") {
-            let Expr::Num(n) = self.expr(0)? else {
-                return Err("a table needs constant values".into());
-            };
+            let n = self.fixed()?;
             if out.is_empty() && self.eat(";") {
-                if !matches!(self.expr(0)?, Expr::Num(n) if n == count) {
+                if self.fixed()? != count {
                     return Err(format!("repeat the value {count} times"));
                 }
                 self.expect("]")?;

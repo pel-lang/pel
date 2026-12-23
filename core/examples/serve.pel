@@ -1,0 +1,650 @@
+use system;
+use files;
+use log;
+use disk;
+use cache;
+use server;
+use restore;
+
+const FAILED: usize = 2;
+const PART: usize = 65536;
+const LOANS: usize = 2;
+const WIDE: usize = 1;
+const LAST: usize = 2;
+const RECORD: usize = 64;
+const SCRATCH: usize = 128;
+const SPARE: usize = 16384;
+const CHUNK: usize = 1048576;
+const MOST_CLIENTS: usize = 4096;
+const READABLE: usize = 1;
+const WRITABLE: usize = 4;
+const TROUBLE: usize = 24;
+const BUDGET: usize = 20000;
+
+struct Client { from: usize, to: usize, sent: usize, made: usize, need: usize, mode: usize, part: usize, loan: usize }
+struct Span { from: usize, to: usize }
+struct Space { base: usize, size: usize }
+struct Board { slots: usize, count: usize, big: usize, loans: usize, free: usize }
+struct Log { file: usize, end: usize, seq: usize, prev: usize, cap: usize, base: usize, generation: usize }
+
+fn client_at(a: &[u8], i: usize) -> Client
+    requires SPARE + (i + 1) * RECORD <= a.len(), i < 65536
+{
+    let p = SPARE + i * RECORD;
+    return Client {
+        from: a.read_u64_le(p), to: a.read_u64_le(p + 8), sent: a.read_u64_le(p + 16),
+        made: a.read_u64_le(p + 24), need: a.read_u64_le(p + 32), mode: a.read_u64_le(p + 40),
+        part: a.read_u64_le(p + 48),
+        loan: a.read_u64_le(p + 56)
+    };
+}
+
+fn put_client(a: &mut [u8], i: usize, c: Client) -> usize
+    requires SPARE + (i + 1) * RECORD <= a.len(), i < 65536
+{
+    let p = SPARE + i * RECORD;
+    a.write_u64_le(p, c.from);
+    a.write_u64_le(p + 8, c.to);
+    a.write_u64_le(p + 16, c.sent);
+    a.write_u64_le(p + 24, c.made);
+    a.write_u64_le(p + 32, c.need);
+    a.write_u64_le(p + 40, c.mode);
+    a.write_u64_le(p + 48, c.part);
+    a.write_u64_le(p + 56, c.loan);
+    return 0;
+}
+
+fn polls_at(b: Board) -> usize
+    requires b.slots <= MOST_CLIENTS
+{
+    return SPARE + b.slots * RECORD;
+}
+
+fn slide_up(a: &mut [u8], to: usize, from: usize, n: usize) -> usize
+    requires from <= to, n <= a.len(), to <= a.len() - n
+{
+    let mut j = n;
+    while j > 0 {
+        j = j - 1;
+        a[to + j] = a[from + j];
+    }
+    return n;
+}
+
+fn slide(a: &mut [u8], to: usize, from: usize, end: usize) -> usize
+    requires to <= from, from <= end, end <= a.len()
+{
+    let mut j = from;
+    let mut k = to;
+    while end - j >= 8 && k + 8 <= j {
+        let word = a.read_u64_le(j);
+        a.write_u64_le(k, word);
+        j = j + 8;
+        k = k + 8;
+    }
+    while j < end {
+        a[k] = a[j];
+        j = j + 1;
+        k = k + 1;
+    }
+    return k;
+}
+
+fn space(b: Board, c: Client) -> Space
+    requires b.slots <= MOST_CLIENTS, c.part < b.slots, c.loan <= LOANS
+{
+    if c.loan > 0 {
+        return Space { base: b.loans + 2 * b.big * (c.loan - 1), size: b.big };
+    }
+    return Space { base: SPARE + b.slots * (RECORD + 8) + 2 * PART * c.part, size: PART };
+}
+
+fn borrow(a: &mut [u8], b: Board, c: Client) -> Client {
+    let mut loan = 0;
+    if b.free % 2 == 1 {
+        loan = 1;
+    } else if b.free >= 2 {
+        loan = 2;
+    } else {
+        return c;
+    }
+    let d = Client { loan: loan, from: 0, to: c.to - c.from, mode: 0, ..c };
+    let old_space = space(b, c);
+    let new_space = space(b, d);
+    slide_up(a, new_space.base, old_space.base + c.from, c.to - c.from);
+    return d;
+}
+
+fn give_back(a: &mut [u8], b: Board, c: Client) -> Client {
+    let d = Client { loan: 0, from: 0, to: c.to - c.from, ..c };
+    let old_space = space(b, c);
+    let new_space = space(b, d);
+    slide(a, new_space.base, old_space.base + c.from, old_space.base + c.to);
+    return d;
+}
+
+fn file_at(a: &[u8], b: Board, i: usize) -> usize {
+    return a.read_u32_le(polls_at(b) + 8 * i);
+}
+
+fn ready_at(a: &[u8], b: Board, i: usize) -> usize {
+    let p = polls_at(b) + 8 * i;
+    return a[p + 6];
+}
+
+fn watch(a: &mut [u8], b: Board, i: usize, file: usize, events: usize) -> usize {
+    let p = polls_at(b) + 8 * i;
+    a.write_u32_le(p, file % 4294967296);
+    a.write_u32_le(p + 4, events);
+    return 0;
+}
+
+fn clock(a: &mut [u8]) -> usize with io
+    requires 16 <= a.len()
+{
+    a.write_u64_le(8, 0);
+    let (_, error) = real_time(a[0..16]);
+    if error != 0 {
+        return 0;
+    }
+    return a.read_u64_le(0) * 1000 + a.read_u64_le(8) / FRACTIONS;
+}
+
+fn commit(m: &mut [u8], l: Log, time: usize) -> (Log, usize) with io {
+    if l.cap >= m.len() {
+        return (l, 0);
+    }
+    if m.read_u64_le(l.cap) == 0 {
+        return (l, 0);
+    }
+    let p = Place { end: l.end, seq: l.seq, prev: l.prev };
+    let (next, error) = log_save(l.file, m[l.cap..m.len()], p, time);
+    return (Log { end: next.end, seq: next.seq, prev: next.prev, ..l }, error);
+}
+
+fn snapshot_to(t: &[u64], m: &mut [u8], cap: usize, file: usize, first: usize) -> (Place, usize) with io {
+    let mut p = Place { end: LOG_HEAD, seq: 0, prev: first };
+    let mut from = 0;
+    let mut room = CHUNK;
+    if room > m.len() - cap {
+        room = m.len() - cap;
+    }
+    for k in 0..18446744073709551615 {
+        from = log_dump(t, m[0..cap], m[cap..cap + room], from);
+        if m.read_u64_le(cap) > 0 || from == 0 && p.seq == 0 {
+            let (next, error) = log_put(file, m[cap..m.len()], p, t[NOW]);
+            if error != 0 {
+                return (p, error);
+            }
+            p = next;
+        } else if from != 0 {
+            if room == m.len() - cap {
+                return (p, LARGE);
+            }
+            room = m.len() - cap;
+        }
+        if from == 0 {
+            break;
+        }
+    }
+    return (p, 0);
+}
+
+fn rewrite(t: &[u64], m: &mut [u8], names: &[u8], n: Names, head: &mut [u8], l: Log) -> (Log, usize) with io
+    requires head.len() == LOG_HEAD
+{
+    let (file, none) = log_new(names, n);
+    if none != 0 {
+        return (l, none);
+    }
+    let first = log_open(head, l.generation + 1, LOG_HEAD);
+    let (p, error) = snapshot_to(t, m, l.cap, file, first);
+    if error != 0 {
+        return (l, error);
+    }
+    let lost = log_swap(names, n, file, head, l.generation + 1, p.end);
+    if lost != 0 {
+        return (l, lost);
+    }
+    let (_, open) = close(l.file);
+    if open != 0 && open != INTERRUPTED {
+        return (l, open);
+    }
+    return (Log { file: file, end: p.end, seq: p.seq, prev: p.prev, base: p.end, generation: l.generation + 1, ..l }, 0);
+}
+
+fn flush(text: &[u8], file: usize) -> (usize, bool) with io
+    ensures result.0 <= text.len()
+{
+    let mut sent = 0;
+    while sent < text.len()
+        invariant sent <= text.len()
+    {
+        let (n, error) = send(file, text[sent..text.len()]);
+        if error == 0 {
+            if n == 0 {
+                return (sent, false);
+            }
+            sent = sent + n;
+        } else if error == AGAIN {
+            return (sent, true);
+        } else if error != INTERRUPTED {
+            return (sent, false);
+        }
+    }
+    return (sent, true);
+}
+
+fn answer(t: &mut [u64], m: &mut [u8], a: &mut [u8], o: Space, big: usize, c: Client) -> Client {
+    let mut from = c.from;
+    let mut made = c.made;
+    let mut need = c.need;
+    let mut mode = c.mode;
+    while from < c.to && mode == 0 {
+        if c.to - from < need {
+            break;
+        }
+        let (size, used) = cache_serve(t, m, a[o.base + from..o.base + c.to], a[o.base + o.size + made..o.base + 2 * o.size]);
+        made = made + size;
+        from = from + used;
+        need = 0;
+        if used == 0 {
+            if size > 0 {
+                mode = LAST;
+            } else {
+                if t[NEED] > 0 {
+                    need = t[NEED];
+                    if need > o.size {
+                        mode = WIDE;
+                    }
+                    if need > big {
+                        mode = LAST;
+                    }
+                } else if made == 0 {
+                    mode = WIDE;
+                    if o.size == big {
+                        mode = LAST;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return Client { from: from, made: made, need: need, mode: mode, ..c };
+}
+
+fn collect(room: &mut [u8], file: usize, start: Span, need: usize) -> (Span, bool) with io
+    requires start.from <= start.to, start.to <= room.len()
+{
+    let mut from = start.from;
+    let mut to = start.to;
+    if from == to {
+        from = 0;
+        to = 0;
+    }
+    if from > 0 && (to == room.len() || need > room.len() - from) {
+        to = slide(room, 0, from, to);
+        from = 0;
+    }
+    if to < room.len() {
+        let (n, error) = receive(file, room[to..room.len()]);
+        if error == 0 && n == 0 {
+            return (start, false);
+        }
+        if error != 0 && error != AGAIN && error != INTERRUPTED {
+            return (start, false);
+        }
+        to = to + n;
+    }
+    return (Span { from: from, to: to }, true);
+}
+
+fn waiting(c: Client) -> bool {
+    if c.mode == WIDE {
+        return true;
+    }
+    return c.made == 0 && c.mode == 0 && c.from < c.to && c.to - c.from >= c.need;
+}
+
+fn drop_client(a: &mut [u8], b: Board, i: usize) -> (Board, usize) with io {
+    let (_, error) = close(file_at(a, b, i));
+    let z = b.count - 1;
+    let gone = client_at(a, i);
+    let c = client_at(a, z);
+    let file = file_at(a, b, z);
+    let state = ready_at(a, b, z);
+    put_client(a, i, c);
+    put_client(a, z, Client { part: gone.part, loan: 0, ..c });
+    let mut events = READABLE;
+    if c.made > 0 {
+        events = WRITABLE;
+    }
+    watch(a, b, i, file, events + 65536 * state);
+    let mut lost = error;
+    if error == INTERRUPTED {
+        lost = 0;
+    }
+    return (Board { count: z, free: b.free + gone.loan, ..b }, lost);
+}
+
+fn finish(a: &mut [u8], b: Board, i: usize) -> (Board, usize) with io {
+    let c = client_at(a, i);
+    let file = file_at(a, b, i);
+    let o = space(b, c);
+    let out = o.base + o.size;
+    let (n, good) = flush(a[out + c.sent..out + c.made], file);
+    let mut left = Client { sent: c.sent + n, ..c };
+    if left.sent == left.made {
+        left.sent = 0;
+        left.made = 0;
+    }
+    if good == false || left.made == 0 && left.mode == LAST {
+        return drop_client(a, b, i);
+    }
+    if left.made > 0 {
+        put_client(a, i, left);
+        watch(a, b, i, file, WRITABLE);
+        return (b, 0);
+    }
+    watch(a, b, i, file, READABLE);
+    if left.loan > 0 && left.to - left.from <= PART && left.need <= PART {
+        put_client(a, i, give_back(a, b, left));
+        return (Board { free: b.free + left.loan, ..b }, 0);
+    }
+    put_client(a, i, left);
+    return (b, 0);
+}
+
+fn welcome(a: &mut [u8], b: Board) -> Board with io {
+    let mut n = b.count;
+    a.write_u32_le(32, 1);
+    let door = file_at(a, b, 0);
+    loop {
+        if n >= b.slots {
+            break;
+        }
+        let (file, error) = accept(door);
+        if error != 0 {
+            break;
+        }
+        let (_, slow) = send_early(file, a[32..36]);
+        if slow != 0 {
+            let (_, lost) = close(file);
+            if lost != 0 {
+                break;
+            }
+            continue;
+        }
+        let gone = client_at(a, n);
+        put_client(a, n, Client { from: 0, to: 0, sent: 0, made: 0, need: 0, mode: 0, part: gone.part, loan: 0 });
+        watch(a, b, n, file, READABLE);
+        n = n + 1;
+    }
+    return Board { count: n, ..b };
+}
+
+fn run(t: &mut [u64], m: &mut [u8], a: &mut [u8], start: Board, first: Log, least: usize) -> usize with io {
+    let mut b = start;
+    let mut l = first;
+    let mut busy = false;
+    let mut behind = false;
+    let mut short = false;
+    loop {
+        a.write_u64_le(16, 0);
+        a.write_u64_le(24, 0);
+        let mut pause = 0;
+        if busy == false && behind == false {
+            pause = 100;
+            if short == true {
+                pause = 1;
+            }
+            a.write_u64_le(24, pause * 1000000);
+        }
+        let p = polls_at(b);
+        let mut ready = 0;
+        let (found, error) = wait(a[p..p + 8 * b.count], b.count, a[16..32], pause);
+        if error == 0 {
+            ready = found;
+        } else if error != INTERRUPTED {
+            return error;
+        }
+        if l.cap < m.len() && l.end > least && l.end / 2 > l.base {
+            let (saved, stale) = commit(m, l, t[NOW]);
+            if stale != 0 {
+                return stale;
+            }
+            let n = Names { path: a.read_u64_le(64), next: a.read_u64_le(72), folder: a.read_u64_le(80) };
+            let (fresh, lost) = rewrite(t, m, a[SCRATCH..SPARE], n, a[0..32], saved);
+            if lost != 0 {
+                return lost;
+            }
+            l = fresh;
+        }
+        let now = clock(a);
+        if now > t[NOW] {
+            t[NOW] = now;
+        }
+        if ready == 0 || busy == true {
+            busy = false;
+            if cache_sweep(t, m, BUDGET) > BUDGET / 4 {
+                busy = true;
+            }
+        }
+        if ready > 0 || behind == true || short == true {
+            behind = false;
+            short = false;
+            let door = ready_at(a, b, 0);
+            let mut i = b.count - 1;
+            while i > 0 {
+                let state = ready_at(a, b, i);
+                let c = client_at(a, i);
+                if state % 32 != 0 || waiting(c) == true {
+                    let o = space(b, c);
+                    let mut open = true;
+                    let mut next = c;
+                    if c.made == 0 && c.mode == 0 {
+                        let have = Span { from: c.from, to: c.to };
+                        let (more, good) = collect(a[o.base..o.base + o.size], file_at(a, b, i), have, c.need);
+                        next = Client { from: more.from, to: more.to, ..c };
+                        open = good;
+                    } else if state % 32 >= TROUBLE || state / 16 % 2 == 1 {
+                        open = false;
+                    }
+                    if open == true {
+                        next = answer(t, m, a, o, b.big, next);
+                        if next.mode == WIDE && next.made == 0 && next.loan == 0 {
+                            next = borrow(a, b, next);
+                            b.free = b.free - next.loan;
+                            if next.loan > 0 {
+                                behind = true;
+                            } else {
+                                short = true;
+                            }
+                        }
+                        put_client(a, i, next);
+                        if t[LOST] != 0 {
+                            return LARGE;
+                        }
+                        if l.cap < m.len() {
+                            if m.read_u64_le(l.cap) > l.cap / 4 {
+                                let (saved, lost) = commit(m, l, t[NOW]);
+                                if lost != 0 {
+                                    return lost;
+                                }
+                                l = saved;
+                            }
+                        }
+                    } else {
+                        let (rest, stuck) = drop_client(a, b, i);
+                        if stuck != 0 {
+                            return stuck;
+                        }
+                        b = rest;
+                    }
+                }
+                i = i - 1;
+            }
+            let (saved, lost) = commit(m, l, t[NOW]);
+            if lost != 0 {
+                return lost;
+            }
+            l = saved;
+            i = b.count - 1;
+            while i > 0 {
+                let c = client_at(a, i);
+                if c.made > 0 || c.mode == LAST {
+                    let (rest, stuck) = finish(a, b, i);
+                    if stuck != 0 {
+                        return stuck;
+                    }
+                    b = rest;
+                    if i < b.count {
+                        if waiting(client_at(a, i)) == true {
+                            behind = true;
+                        }
+                    }
+                }
+                i = i - 1;
+            }
+            if door != 0 {
+                b = welcome(a, b);
+            }
+        } else {
+            let (saved, lost) = commit(m, l, t[NOW]);
+            if lost != 0 {
+                return lost;
+            }
+            l = saved;
+        }
+    }
+}
+
+fn open_door(a: &mut [u8], port: usize) -> (usize, usize) with io
+    requires 64 <= a.len(), port < 65536
+{
+    let (door, none) = socket();
+    if none != 0 {
+        return (0, none);
+    }
+    a.write_u32_le(32, 1);
+    let (_, held) = reuse_address(door, a[32..36]);
+    if held != 0 {
+        return (0, held);
+    }
+    a.write_u64_le(40, INTERNET + port / 256 * 65536 + port % 256 * 16777216 + 127 * 4294967296);
+    a[47] = 1;
+    a.write_u64_le(48, 0);
+    let (_, taken) = bind(door, a[40..56]);
+    if taken != 0 {
+        return (0, taken);
+    }
+    let (_, deaf) = listen(door);
+    if deaf != 0 {
+        return (0, deaf);
+    }
+    let (_, slow) = never_wait(door);
+    return (door, slow);
+}
+
+fn number(s: &[u8]) -> usize {
+    let mut n = 0;
+    for j in 0..s.len() {
+        if s[j] < b'0' || s[j] > b'9' || n > 65535 {
+            return 0;
+        }
+        n = n * 10 + (s[j] - b'0');
+    }
+    return n;
+}
+
+fn fail(a: &mut [u8], error: usize) -> usize with io
+    requires 64 <= a.len()
+{
+    a.write(0, b"serve: error ");
+    let mut k = 17;
+    let mut left = error;
+    a[18] = 10;
+    while k > 12 {
+        a[k] = b'0' + left % 10;
+        left = left / 10;
+        k = k - 1;
+    }
+    if write_all(ERRORS, a[0..19]) != 0 {
+        return FAILED + 1;
+    }
+    return FAILED;
+}
+
+fn restore(t: &mut [u64], m: &mut [u8], a: &mut [u8], n: Names, seed: usize, cap: usize) -> (Log, usize) with io {
+    let none = Log { file: 0, end: 0, seq: 0, prev: 0, cap: cap, base: 0, generation: 0 };
+    let (file, p, error) = log_start(a[SCRATCH..SCRATCH + n.folder], n, a[SPARE..a.len()]);
+    if error != 0 {
+        return (none, error);
+    }
+    cache_open(t, seed, cap);
+    m.write_u64_le(cap, 0);
+    if p.seq > 0 {
+        let left = log_replay(t, m[0..cap], a[SPARE..SPARE + p.end], LOG_HEAD, p.seq);
+        if left != 0 {
+            return (none, LARGE);
+        }
+    }
+    let generation = a.read_u64_le(SPARE + 8);
+    let base = a.read_u64_le(SPARE + 16);
+    return (Log { file: file, end: p.end, seq: p.seq, prev: p.prev, cap: cap, base: base, generation: generation }, 0);
+}
+
+pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8]) -> usize with io
+    stack 4096
+    requires 2048 <= table.len(), 1048576 <= memory.len(), 4194304 <= area.len()
+{
+    let (from, end) = argument(args, 1);
+    let port = number(args[from..end]);
+    if port == 0 || port > 65535 {
+        return fail(area, 0);
+    }
+    let (_, dull) = random(area[0..8]);
+    if dull != 0 {
+        return fail(area, dull);
+    }
+    let seed = area.read_u64_le(0);
+    let (start, stop) = argument(args, 2);
+    let mut l = Log { file: 0, end: 0, seq: 0, prev: 0, cap: memory.len(), base: 0, generation: 0 };
+    if start < stop && stop < args.len() {
+        if stop - start > 4096 {
+            return fail(area, LARGE);
+        }
+        let n = set_names(area[SCRATCH..SPARE], args[start..stop]);
+        area.write_u64_le(64, n.path);
+        area.write_u64_le(72, n.next);
+        area.write_u64_le(80, n.folder);
+        let (found, error) = restore(table, memory, area, n, seed, (memory.len() - 4096) / 3);
+        if error != 0 {
+            return fail(area, error);
+        }
+        l = found;
+    } else {
+        cache_open(table, seed, memory.len());
+    }
+    let big = area.len() / (4 * LOANS);
+    table[MOST] = big / 2;
+    let mut slots = (area.len() / 2 - SPARE) / (2 * PART + RECORD + 8);
+    if slots > MOST_CLIENTS {
+        slots = MOST_CLIENTS;
+    }
+    let (door, error) = open_door(area, port);
+    if error != 0 {
+        return fail(area, error);
+    }
+    let b = Board { slots: slots, count: 1, big: big, loans: area.len() - 2 * LOANS * big, free: 3 };
+    for i in 0..slots {
+        put_client(area, i, Client { from: 0, to: 0, sent: 0, made: 0, need: 0, mode: 0, part: i, loan: 0 });
+    }
+    watch(area, b, 0, door, READABLE);
+    let (low, high) = argument(args, 3);
+    let mut least = 64;
+    if low < high {
+        least = number(args[low..high]);
+    }
+    return fail(area, run(table, memory, area, b, l, least * CHUNK));
+}

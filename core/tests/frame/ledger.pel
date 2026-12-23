@@ -1,0 +1,41 @@
+fn total(b: &[u8]) -> u64
+    requires b.len() <= 64
+    ensures result <= 255 * b.len()
+{
+    let mut i = 0;
+    let mut t = 0;
+    while i < b.len()
+        invariant i <= b.len(), t <= 255 * i, b.len() <= 64
+    {
+        t = t + b[i];
+        i = i + 1;
+    }
+    return t;
+}
+
+fn walk(s: &[u8], at: usize, left: usize, out: &mut [u32]) -> u64
+    decreases left
+    requires at <= s.len(), out.len() == 4, left <= 20
+    ensures out[0] == old(out[0]), result <= 21
+{
+    let mut t: [u8; 16];
+    let mut c: [u16; 8];
+    for k in 0..16 invariant out[0] == old(out[0]) { t[k] = k; }
+    for k in 0..8 invariant out[0] == old(out[0]) { c[k] = 7; }
+    if left == 0 || at == s.len() { return 1; }
+    t[3] = s[at];
+    let a = total(t);
+    out[1] = a & 65535;
+    let n = walk(s, at + 1, left - 1, out);
+    if t[3] == s[at] { return left; }
+    return n;
+}
+
+fn ledger(s: &[u8], out: &mut [u32]) -> u64
+    stack 4096
+    requires out.len() == 4
+    ensures out[0] == old(out[0])
+{
+    let n = walk(s, 0, 20, out);
+    return n;
+}

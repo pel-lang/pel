@@ -130,3 +130,48 @@ proof
       { have next "m = n + 1" { arith }; rewrite [next]; apply h2; intro; apply h3; assumption } } }
   intro; apply all "n"; arith
 qed
+
+theorem octet_some: !n. 0 < octet_limit n
+proof apply num_induct { rewrite [octet_limit_def]; arith } { intro; rewrite [octet_limit_def]; arith } qed
+
+theorem store_byte: !d w h a v. d < w ==> store w h a v (a + d) = MOD (DIV v (octet_limit d)) 256
+proof
+  apply num_induct
+  { intro; have more "?k. w = SUC k" { exists "DIFF w 1"; rewrite [arith_suc_add]; diffs; arith }
+    cases more; have at "w = SUC k" { assumption }
+    rewrite [at, store_def, octet_limit_def, add_zero]
+    have low "store k (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256) a = UPDATE h a (MOD v 256) a"
+    { have raw "store k (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256) (a + 0) = UPDATE h a (MOD v 256) (a + 0)" { apply store_put_below; arith }; unfold_at raw [add_zero]; assumption }
+    have own "UPDATE h a (MOD v 256) a = MOD v 256" { rewrite [UPDATE_def, reflexive, select_yes] }
+    have one "DIV v 1 = v" { arith }
+    rewrite [low, own, one] }
+  { intro; unfold_at h2 [arith_suc_add]; have more "?k. w = SUC k" { exists "DIFF w 1"; rewrite [arith_suc_add]; diffs; arith }
+    cases more; have at "w = SUC k" { assumption }
+    have far "a + SUC n = (a + 1) + n" { rewrite [arith_suc_add]; arith }
+    rewrite [at, store_def, octet_limit_def, far]
+    have two "0 < octet_limit n" { apply octet_some }
+    have cut "DIV v (256 * octet_limit n) = DIV (DIV v 256) (octet_limit n)" { have raw "DIV (DIV v 256) (octet_limit n) = DIV v (256 * octet_limit n)" { apply table_divide >> { assumption | arith } }; rewrite [raw] }
+    rewrite [cut]; apply h1; arith }
+qed
+
+theorem octet_values: octet_limit 0 = 1 /\ octet_limit 1 = 256 /\ octet_limit 2 = 65536 /\ octet_limit 3 = 16777216 /\ octet_limit 4 = 4294967296 /\ octet_limit 5 = 1099511627776 /\ octet_limit 6 = 281474976710656 /\ octet_limit 7 = 72057594037927936
+proof
+  have step "!n m. n = SUC m ==> octet_limit n = 256 * octet_limit m" { intro; rewrite [h1, octet_limit_def] }
+  have a0 "octet_limit 0 = 1" { rewrite [octet_limit_def] }
+  have a1 "octet_limit 1 = 256" { have raw "octet_limit 1 = 256 * octet_limit 0" { apply step; rewrite [arith_suc_add]; arith }; unfold_at raw [a0]; arith }
+  have a2 "octet_limit 2 = 65536" { have raw "octet_limit 2 = 256 * octet_limit 1" { apply step; rewrite [arith_suc_add]; arith }; unfold_at raw [a1]; arith }
+  have a3 "octet_limit 3 = 16777216" { have raw "octet_limit 3 = 256 * octet_limit 2" { apply step; rewrite [arith_suc_add]; arith }; unfold_at raw [a2]; arith }
+  have a4 "octet_limit 4 = 4294967296" { have raw "octet_limit 4 = 256 * octet_limit 3" { apply step; rewrite [arith_suc_add]; arith }; unfold_at raw [a3]; arith }
+  have a5 "octet_limit 5 = 1099511627776" { have raw "octet_limit 5 = 256 * octet_limit 4" { apply step; rewrite [arith_suc_add]; arith }; unfold_at raw [a4]; arith }
+  have a6 "octet_limit 6 = 281474976710656" { have raw "octet_limit 6 = 256 * octet_limit 5" { apply step; rewrite [arith_suc_add]; arith }; unfold_at raw [a5]; arith }
+  have a7 "octet_limit 7 = 72057594037927936" { have raw "octet_limit 7 = 256 * octet_limit 6" { apply step; rewrite [arith_suc_add]; arith }; unfold_at raw [a6]; arith }
+  conjs >> assumption
+qed
+
+theorem store_part: !p h i j v n d q. i + d = j ==> d < n ==> octet_limit d = q ==>
+  store n h (p + i) v (p + j) = MOD (DIV v q) 256
+proof
+  intro; have far "p + j = (p + i) + d" { arith }
+  rewrite [far]; have raw "store n h (p + i) v ((p + i) + d) = MOD (DIV v (octet_limit d)) 256" { apply store_byte; assumption }
+  unfold_at raw [h3]; assumption
+qed

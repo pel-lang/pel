@@ -67,8 +67,11 @@ fn run() -> Result<(), String> {
             return Ok(());
         }
     }
-    if let [_, action, image, source, out] = argv.as_slice() {
+    if let [_, action, image, source, out, stored @ ..] = argv.as_slice() {
         if action == "prove" {
+            if let [folder, again @ ..] = stored {
+                pel_core::flow::cache::open(Path::new(folder), again);
+            }
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
             if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, Goal::Proof) {
@@ -76,10 +79,14 @@ fn run() -> Result<(), String> {
                     return Err("the image differs from the compiled control graph".into());
                 }
                 if unit.candidate.is_empty() {
-                    return Err("a proof about stack frames is not available yet".into());
+                    return Err(pel_core::OPEN.into());
                 }
                 fs::create_dir_all(out).map_err(|e| e.to_string())?;
-                return fs::write(Path::new(out).join("candidate.thy"), unit.candidate)
+                let out = Path::new(out);
+                fs::write(out.join("search.txt"), pel_core::flow::cache::close())
+                    .map_err(|e| e.to_string())?;
+                fs::write(out.join("reasons.txt"), unit.reasons).map_err(|e| e.to_string())?;
+                return fs::write(out.join("candidate.thy"), unit.candidate)
                     .map_err(|e| e.to_string());
             }
             let code = pel_core::arm::inspect(&bytes)?;
@@ -87,6 +94,9 @@ fn run() -> Result<(), String> {
             sig.exported()?;
             let proof = pel_core::evidence::evidence(&code, &sig)?;
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            for name in ["search.txt", "reasons.txt"] {
+                fs::write(Path::new(out).join(name), "").map_err(|e| e.to_string())?;
+            }
             return fs::write(Path::new(out).join("candidate.thy"), proof)
                 .map_err(|e| e.to_string());
         }
@@ -143,7 +153,7 @@ fn run() -> Result<(), String> {
                 return save("body.txt", unit.listing.as_bytes());
             }
             if unit.candidate.is_empty() {
-                return Err("a proof about stack frames is not available yet".into());
+                return Err(pel_core::OPEN.into());
             }
             save("reference.thy", unit.reference.as_bytes())?;
             save("demands.thy", unit.demands.as_bytes())?;

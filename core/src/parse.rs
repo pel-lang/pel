@@ -1,14 +1,17 @@
+mod constant;
 mod literal;
 pub mod module;
 mod nest;
 mod record;
 mod search;
 mod spec;
+mod system;
 mod table;
 use crate::model::{Access, Cmp, Part, Signature, Size, Unit, Width};
 pub use nest::conditional;
 use record::{Form, Record, Shape};
 pub use spec::{Body, Kind, Lemma, Spec, Step};
+pub use system::{Kernel, System, Word};
 pub use table::Table;
 
 #[derive(Clone, Debug)]
@@ -42,6 +45,8 @@ pub enum Op {
     Shr,
     Add,
     Mul,
+    Leading,
+    Trailing,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +80,7 @@ pub enum Stmt {
     Apply(usize, Vec<Expr>, Option<(String, Expr, Expr)>),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
+    Loop(Vec<Line>),
     Continue,
     Break,
     If(Guard, Vec<Line>, Vec<Line>),
@@ -102,6 +108,8 @@ pub struct Function {
     pub others: Vec<Width>,
     pub name: String,
     pub signature: Signature,
+    pub effects: bool,
+    pub system: Option<System>,
     pub decreases: Option<(usize, Expr)>,
     pub locals: Vec<(String, Unit, u64)>,
     pub requires: Vec<(usize, Claim)>,
@@ -272,8 +280,8 @@ pub(crate) fn declaration(src: &str) -> Result<Function, String> {
     let found = p
         .function(true)
         .map_err(|e| format!("line {}: {e}", p.line()))?;
-    if found.signature.stack.is_some() || found.decreases.is_some() {
-        return Err("a declaration cannot state a stack bound yet".into());
+    if found.decreases.is_some() {
+        return Err("a declaration cannot be recursive".into());
     }
     Ok(found)
 }
@@ -330,8 +338,17 @@ fn exits(lines: &[Line]) -> bool {
             true
         }
         Some(Stmt::If(_, a, b)) => exits(a) && exits(b),
+        Some(Stmt::Loop(body)) => !breaks(body),
         _ => false,
     }
+}
+
+fn breaks(lines: &[Line]) -> bool {
+    lines.iter().any(|Line(_, stmt)| match stmt {
+        Stmt::Break => true,
+        Stmt::If(_, a, b) => breaks(a) || breaks(b),
+        _ => false,
+    })
 }
 
 impl<'a> Parser<'a> {
@@ -421,7 +438,15 @@ impl<'a> Parser<'a> {
             self.pos += 2;
             self.expect("(")?;
             let mark = self.mark();
-            let y = Box::new(self.expr(depth + 1)?);
+            let alone = matches!(op, Op::Leading | Op::Trailing);
+            if self.ghost && alone {
+                return Err("a specification cannot use this method yet".into());
+            }
+            let y = match alone {
+                true => Expr::Num(0),
+                false => self.expr(depth + 1)?,
+            };
+            let y = Box::new(y);
             self.expect(")")?;
             x = Expr::Binary(op, Box::new(self.held(mark, x)?), y);
         }
@@ -432,6 +457,8 @@ impl<'a> Parser<'a> {
         match (self.token(), name) {
             (".", "wrapping_add") => Some(Op::Add),
             (".", "wrapping_mul") => Some(Op::Mul),
+            (".", "leading_zeros") => Some(Op::Leading),
+            (".", "trailing_zeros") => Some(Op::Trailing),
             _ => None,
         }
     }
@@ -929,9 +956,7 @@ impl<'a> Parser<'a> {
         self.pos += 2;
         let unit = self.unit()?;
         self.expect(";")?;
-        let Expr::Num(count) = self.atom(0)? else {
-            return Err("an array needs a constant length".into());
-        };
+        let count = self.fixed()?;
         self.expect("]")?;
         self.expect(";")?;
         if count == 0 || count.checked_mul(unit.stride).is_none_or(|n| n > 4064) {
@@ -988,6 +1013,11 @@ impl<'a> Parser<'a> {
                 let body = self.traversal(depth + 1, rest)?;
                 out.push(Line(line, Stmt::While(cond, body)));
                 continue;
+            } else if self.token() == "loop" && (self.follows("{") || self.follows("invariant")) {
+                self.pos += 1;
+                let body = self.traversal(depth + 1, None)?;
+                out.push(Line(line, Stmt::Loop(body)));
+                continue;
             } else if self.eat("continue") {
                 Stmt::Continue
             } else if self.eat("break") {
@@ -1028,7 +1058,9 @@ impl<'a> Parser<'a> {
                         self.declare(&own, shape)?;
                     }
                 }
-                Stmt::Unpack(names, name, args)
+                let stmt = Stmt::Unpack(names, name, args);
+                self.watch(&stmt)?;
+                stmt
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
                 let n = self.ident()?;
@@ -1122,6 +1154,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if let Some((name, args)) = self.call()? {
+                self.dropped(&name)?;
                 self.called(line, name, args, &mut out)?;
                 self.expect(";")?;
                 continue;
@@ -1318,32 +1351,13 @@ impl<'a> Parser<'a> {
             self.folds.push((fold, start..self.pos));
         }
         let start = self.pos;
-        while self.eat("enum") {
-            let name = self.ident()?;
-            if self.enumeration(&name).is_ok() {
-                return Err(format!("duplicate type '{name}'"));
-            }
-            self.expect("{")?;
-            let mut variants = vec![];
-            loop {
-                let v = self.ident()?;
-                if variants.contains(&v) {
-                    return Err(format!("duplicate variant '{v}'"));
-                }
-                variants.push(v);
-                if !self.eat(",") || self.token() == "}" {
-                    break;
-                }
-            }
-            self.expect("}")?;
-            self.enums.push(Enumeration { name, variants });
-        }
         let mut skipped = Vec::new();
         let mut helpers = Vec::<Function>::new();
         loop {
             self.items(&mut skipped)?;
             let from = self.pos;
-            let mut found = self.single(declaration, start, &skipped)?;
+            let outside = !declaration && self.eat("system");
+            let mut found = self.single(declaration, outside, start, &skipped)?;
             if helpers.iter().any(|h| h.name == found.name) {
                 return Err(format!("duplicate function '{}'", found.name));
             }
@@ -1351,6 +1365,9 @@ impl<'a> Parser<'a> {
             found.furnish(&self.tables, &self.functions, last);
             if let Some(form) = self.functions.last_mut() {
                 form.tables = found.tables.iter().map(|t| t.name.clone()).collect();
+            }
+            if last && outside {
+                return Err("a system call cannot be selected".into());
             }
             if last {
                 found.helpers = helpers;
@@ -1364,9 +1381,33 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn variants(&mut self) -> Result<(), String> {
+        let name = self.ident()?;
+        if self.enumeration(&name).is_ok() || self.record(&name).is_some() {
+            return Err(format!("duplicate type '{name}'"));
+        }
+        self.expect("{")?;
+        let mut variants = vec![];
+        loop {
+            let v = self.ident()?;
+            if variants.contains(&v) {
+                return Err(format!("duplicate variant '{v}'"));
+            }
+            variants.push(v);
+            if !self.eat(",") || self.token() == "}" {
+                break;
+            }
+        }
+        self.expect("}")?;
+        self.enums.push(Enumeration { name, variants });
+        Ok(())
+    }
+
     fn items(&mut self, skipped: &mut Vec<std::ops::Range<usize>>) -> Result<(), String> {
-        while matches!(self.token(), "spec" | "lemma" | "const" | "struct") {
-            if self.eat("const") {
+        while matches!(self.token(), "spec" | "lemma" | "const" | "struct" | "enum") {
+            if self.eat("enum") {
+                self.variants()?;
+            } else if self.eat("const") {
                 let name = self.ident()?;
                 self.expect(":")?;
                 if self.token() == "[" {
@@ -1383,10 +1424,8 @@ impl<'a> Parser<'a> {
                     }
                     self.pos += 1;
                     literal::word(&bytes)
-                } else if let Expr::Num(n) = self.atom(0)? {
-                    n
                 } else {
-                    return Err("a constant needs a number".into());
+                    self.fixed()?
                 };
                 self.expect(";")?;
                 if self.constants.iter().any(|(c, _)| *c == name)
@@ -1413,6 +1452,7 @@ impl<'a> Parser<'a> {
     fn single(
         &mut self,
         declaration: bool,
+        outside: bool,
         start: usize,
         skipped: &[std::ops::Range<usize>],
     ) -> Result<Function, String> {
@@ -1478,11 +1518,20 @@ impl<'a> Parser<'a> {
             results,
             tables: Vec::new(),
             writes: signature.has_writes(),
+            effects: false,
+            outside,
         });
+        let effects = self.effects()?;
+        if let Some(form) = self.functions.last_mut() {
+            form.effects = effects;
+        }
+        if outside && (!effects || (result, &others[..]) != (Width::Word, &[Width::Word])) {
+            return Err(
+                "a system call has the results (usize, usize) with io: a value and an error".into(),
+            );
+        }
         if self.eat("stack") {
-            let Expr::Num(n) = self.atom(0)? else {
-                return Err("a stack bound needs a number of bytes".into());
-            };
+            let n = self.fixed()?;
             signature.stack = Some(n);
         }
         let decreases = match self.token() {
@@ -1513,7 +1562,13 @@ impl<'a> Parser<'a> {
             .join(" ")
             + ";";
         let mut locals = Vec::new();
-        let body = if declaration {
+        let system = match outside {
+            true => Some(self.system(&signature)?),
+            false => None,
+        };
+        let body = if outside {
+            Vec::new()
+        } else if declaration {
             self.expect(";")?;
             Vec::new()
         } else {
@@ -1535,6 +1590,8 @@ impl<'a> Parser<'a> {
             others,
             name,
             signature,
+            effects,
+            system,
             decreases,
             locals,
             requires,

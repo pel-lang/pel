@@ -178,7 +178,7 @@ them separate.
 
 `compile-vector` also turns a loop that skips common bytes into 16-byte
 steps. It recognizes a path that reads one byte, compares it with constants
-and advances an index by one, when at least half of all byte values stay on
+and advances an index by one, when at least a quarter of all byte values stay on
 that path. The [JSON validator](examples/json.pel) and a
 [line search](examples/line_end.pel) both use it. This mode emits machine
 code without a proof. `verify.py` and `prove` reject its images.
@@ -263,7 +263,20 @@ Each compilation step depends on its input bytes, including the imported
 declaration for a call. The session can reuse the generated artifacts.
 `CompilerHits` and `CompilerJobs` count that work. Each request still goes
 to the independent receiver. Its `Hits` and `Files` count proofs with matching
-content and dependencies. A new session starts with empty caches.
+content and dependencies. A new session starts with empty proof caches.
+
+The search for a proof script is remembered on disk, goal by goal, in
+`~/.cache/pel` or in the directory named by `PEL_CACHE`. `PEL_CACHE=0` turns
+this off. Sessions and worktrees share the entries. A goal is found again by
+its facts, its claim and the definitions it uses, whatever its place in the
+file. An entry belongs to one version of the compiler's proof sources. Failed
+searches are remembered too. `ReusedGoals` and `Goals` count this work.
+
+An entry only suggests a script. The prover still runs it, and the receiver
+still replays the whole proof. If the prover rejects a script that came from
+the cache, the session searches the goal again before it reports an error.
+The two files stay below about 128 MB together, and the least recently used
+entries leave first.
 
 The proof workers prepare the common imports for the next task while they
 work on the current one. A prepared import must match its path and contents.
@@ -568,6 +581,9 @@ distance below 64, and `<<` drops the bits above 64.
 result. A contract can use the same operators. [space](examples/space.pel) classifies white space
 with a bit mask. `//` starts a comment.
 
+`x.leading_zeros()` and `x.trailing_zeros()` count zero bits from either end
+and give 64 for zero. They work in code only.
+
 ## Slices of wider elements
 
 A slice can hold `u8`, `u16`, `u32` or `u64` elements in little-endian
@@ -661,6 +677,13 @@ Two limits: the first comparison of a loop condition cannot contain a call,
 and no call in a loop condition can write. Specifications cannot call
 functions. When a call on the right of `&&` or `||` writes, the proof keeps
 less about the outcome of the condition.
+
+## Constant expressions
+
+A constant can use the constants before it: `const NEXT: usize = BASE + 2 * 32;`
+or `const MASK: usize = (1 << 12) - 1;`. Array lengths, table values and `stack`
+bounds take the same expressions. The compiler refuses a result below zero or
+above 64 bits, a division by zero and a shift by 64 or more.
 
 ## Constant tables
 
@@ -805,6 +828,9 @@ The compiler proves each function once. A call relies only on the
 contract of the called function, and the caller proves what it
 requires. An argument can be a part of a slice, such as `out[10..end]`.
 After a call that writes, the bytes outside that part are unchanged.
+One call can take several parts of a writable slice, as in
+`fill(s[0..n], s[n..])`. The caller proves that a written part does not
+overlap another part.
 The functions share one image. Registers a function does not use keep
 their values across a call. When the general registers run out, the
 compiler keeps values in vector registers. A [stack bound](#stack-frames)
@@ -822,6 +848,39 @@ it without a recursive step.
 its tokens into a `u32` slice. The contract fixes each entry: a token
 starts at entry `k`, and exactly `k` tokens start before it. The four
 helpers read strings, literals, digits and numbers.
+
+[document](examples/document.pel) reads a JSON text into a tape that a program
+can use without reading the text again. `json_read(tape, out, text)` returns a
+code and a number. **It has no proof yet.** It is tested against the
+JSONTestSuite and against Python on random and changed documents.
+
+- `tape` holds two 64-bit words for each value, in document order. The first
+  value starts at word 2. A key stands before its value. Word 0 is the length
+  of the tape and word 1 the number of bytes used in `out`.
+- The low byte of the first word is a tag. The bits above it are a size.
+
+| Tag | Value | Size | Second word |
+| --- | --- | --- | --- |
+| `n` `t` `f` | null, true, false | 0 | 0 |
+| `u` | integer from 0 to 2^64 - 1 | 0 | the integer |
+| `i` | integer from -2^63 to -1 | 0 | two's complement |
+| `d` | number with a fraction or an exponent | 0 | nearest IEEE double |
+| `D` | integer outside both ranges | 0 | nearest IEEE double |
+| `"` | string without escapes | bytes | offset in the text |
+| `s` | string with escapes | bytes | offset of the decoded bytes in `out` |
+| `[` `{` | array, object | elements, pairs | word after its last value |
+
+- `Ok` comes with the length of the tape. `Invalid` comes with the place of the
+  error. The text must be UTF-8, and an escaped surrogate needs its partner.
+- `Range` means that a number is too large for a double. The parser never turns
+  it into an infinity. A number too small for a double becomes the nearest one,
+  which can be zero.
+- `Full` means that the tape is too short. For a valid text of `n` bytes,
+  `n + 200` words are enough. `out` needs `n` bytes. There is no limit on depth.
+
+[double](examples/double.pel) rounds a decimal to the nearest double, ties to
+even. It multiplies by a table of powers of five. If more than 19 digits leave
+two candidates, it compares the exact numbers.
 
 [probe](examples/probe.pel) and [insert](examples/insert.pel) work on an
 open-addressing hash table. A `u64` slice holds the keys and values.
@@ -885,9 +944,19 @@ the used bytes are exactly one request in the Redis format, and the command and
 its first argument are where the format puts them. Later arguments are proved
 to lie inside the request. An integer or bulk reply reads back as the value it
 was written for. The proofs do not promise that every valid request is
-accepted, and they say nothing about the text of errors. **The store, the
-commands and `cache_serve` have no proof yet.** They are tested. The proven
-`redis_serve` and `store_*` above stay as they are.
+accepted, and they say nothing about the text of errors. **The commands and
+`cache_serve` have no proof yet.** They are tested. The proven `redis_serve`
+and `store_*` above stay as they are.
+
+Two steps of the store have proofs: `find`, which looks up a key, and
+`unlink`, which removes one. Both rely on an invariant. Records follow each
+other from the oldest to the newest position without overlap. The chain of a
+bucket goes from newer to older records and holds exactly the live records of
+that bucket. The counts of keys, bytes and deadlines are exact. `find` returns
+a live record with the key, or no live record has it. `unlink` removes that
+record, keeps all others and keeps the invariant. **No proof shows yet that the
+other functions keep the invariant**, so nothing is proved about a whole
+request. `core/tests/cache.c` checks the invariant between random commands.
 
 - Strings: `GET`, `SET` with `NX`, `XX`, `GET`, `EX`, `PX`, `EXAT`, `PXAT` and
   `KEEPTTL`, `SETNX`, `SETEX`, `PSETEX`, `GETDEL`, `GETSET`, `MGET`, `MSET`,
@@ -1052,7 +1121,7 @@ mostly uses recent nodes, so most lookups stay in the cache. The hash only
 affects speed: the contract does not depend on it.
 
 The store keeps every theorem with its derivation, so it only grows. A
-proof with 10 million steps needs about 1.8 GB.
+proof with 21 million steps needs about 3 GB.
 
 The rules are stated in the source as specification functions. They are the
 part to review: the proof shows that the machine code follows them, not that
@@ -1078,10 +1147,13 @@ its arguments. Names become numbers from a table that later files can share.
   fixed argument pattern. The first line that breaks a rule is reported.
 - This is stricter than `hol/check.py`, which ignores some surplus arguments
   and accepts other white space.
-- The proof covers termination, arithmetic without overflow and access inside
-  the three slices. For the helpers that read a number and a keyword it also
-  covers the exact value. The contract does not yet relate the whole table to
-  the text. A native test compares both with a separate reading in Python.
+- If `trace_read` succeeds, the text starts with the header, ends with a
+  newline and was read to its end. The table has one record per line, in
+  order. Each record holds the kind of its line and the number of its
+  arguments, and every number equals the digits in the text.
+- The contract does not say which letters a name number stands for or that
+  different names get different numbers. A native test checks both. It also
+  does not promise that every valid text is accepted.
 
 [replay](examples/replay.pel) is the rest of the checker in Pel. `trace_check`
 takes the table and does the work of `checker/main.c`: types, terms,
@@ -1095,10 +1167,11 @@ only maps files and memory and prints the counts.
 - It uses 1840 bytes of stack for any input. Deep terms and long lists use a
   fixed area in the caller's memory. When that or a table is full, it refuses
   the step.
-- It accepts a definition that repeats an earlier one exactly, also one from
-  `logic.trace`, and arithmetic beyond the depth limit of `hol/check.py`. It
-  refuses unpaired arguments and some very large terms that `hol/check.py`
-  accepts.
+- A constant that only `logic.trace` defines is unknown in a later file until
+  that file defines it in the same way. A later file cannot define a constant
+  twice, end inside a block, or define only part of the standard logic.
+- It accepts arithmetic beyond the depth limit of `hol/check.py`. It refuses
+  unpaired arguments and some very large terms that `hol/check.py` accepts.
 
 ```sh
 replay core/examples/checker/logic.trace base.holproof arm.holproof
@@ -1116,12 +1189,15 @@ or proof limits.
 
 ## Stack frames
 
-Proofs do not cover stack frames yet. The compiler emits code for these
-functions, and the verifier rejects them.
-
 `stack N` after the result type lets the selected function and its helpers
 use up to `N` bytes below the stack pointer. `N` is a multiple of 16.
 Without this clause the image uses no stack.
+
+The bound is part of the public contract. The caller must provide an aligned
+stack pointer and `N` readable and writable bytes below it that do not
+overlap any slice. The image may leave any values in those bytes. The contract
+covers all other memory as before. A declaration states the same bound as its
+implementation.
 
 ```
 fn walk(t: &[u32], at: usize, left: usize) -> usize
@@ -1143,24 +1219,31 @@ fn height(t: &[u32]) -> usize
 ```
 
 - A private function can call itself if it has a `decreases` clause. The
-  measure is an expression over its parameters. That it gets smaller in each
-  call is an obligation of the proof, so only a proof will establish it.
+  measure is an expression over its parameters. The proof must show that it
+  gets smaller in each call.
 - The compiler adds up the frames along each chain of calls and rejects a
   bound that is too small. For a recursive function it multiplies the frame
   by the measure at the first call. If that measure is not a constant,
-  the calling function needs its own `stack` clause, and the compiler does
-  not check that bound.
+  the calling function needs its own `stack` clause, and the proof must show
+  that the bound is large enough. Compilation alone checks neither this nor
+  the measure.
 - `let mut buf: [u8; 64];` at the start of a body reserves an array for the
   duration of the call. It can be read, written and passed like a mutable
-  slice. Its initial contents are arbitrary. One frame holds at most 4080
+  slice. Its initial contents are arbitrary. A loop that writes to an array
+  forgets what other writable slices hold, as with any write, so its invariant
+  must repeat the facts that are still needed. One frame holds at most 4080
   bytes. Parameters and arrays together use at most twelve words, two for
   each array.
-- Two functions cannot call each other in turn. A declaration cannot state a
-  stack bound yet.
+- Two functions cannot call each other in turn.
 
-[descent](examples/descent.pel) checks a JSON text by recursive descent. It
-gives the same answers as [json](examples/json.pel) in a native test. It is
-not proven.
+[descent](examples/descent.pel) checks a JSON text by recursive descent. The
+proof covers memory safety, termination and stack use. The contract does not
+say which texts are valid. A native test compares its answers with
+[json](examples/json.pel).
+
+[cover](examples/cover.pel) walks a table of terms with two recursive
+functions. Its contract gives the exact answer: every type variable of one
+term occurs in another. It follows at most 200 levels.
 
 ## Several functions in one file
 
@@ -1179,8 +1262,128 @@ that function alone. One public function can call another.
 
 `use store;` at the top of a file makes the declarations of `store.pel` in
 the same directory available. `select` puts the used declarations in front
-of the chosen function, so the result is still one file. A used file cannot
-use other files.
+of the chosen function, so the result is still one file. A used file can use
+other files, but not in a circle. `verify.py` finds them all. `select` takes
+their paths in the order a reader meets them, each file before the files it
+uses.
+
+A name means the declaration of its own file first, then one of a file it uses
+directly. So a private helper or constant never clashes with a name of another
+file. If two used files have the name, the public function wins, and otherwise
+the call is refused. In the combined text the compiler renames a hidden twin,
+for example to `step_in_store`. The proof covers the combined text.
+
+## System calls
+
+A function that acts on the system says so with `with io`:
+
+```pel
+fn load(file: usize, room: &mut [u8]) -> (usize, usize) with io
+```
+
+A function without `with io` cannot call one that has it. So pure functions
+stay pure, and a reader sees the difference in the signature.
+
+**Such programs have no proof yet.** `verify.py` refuses them. They compile
+and are tested. Pure functions that they call keep their own proofs.
+
+A system call is a function with a contract and no body:
+
+```pel
+system fn read(file: usize, buf: &mut [u8]) -> (usize, usize) with io
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
+        forall j in result.0..buf.len(): buf[j] == old(buf[j])
+    = linux 63(file, buf, buf.len());
+```
+
+The last line names the kernel, the call number and the words in order. A
+slice name is its address, `buf.len()` its length. A call takes at most six
+words. The contract is an assumption about the kernel, so review it.
+
+Every call returns a value and an error number. The error is 0 when the call
+worked, on Linux and on macOS. The value can be smaller than asked for. The
+compiler refuses a program that names no variable for the error, never uses
+it, or drops the result of an `io` function. The caller must handle short
+reads, short writes and interrupted calls. [json_check](examples/json_check.pel)
+shows such loops.
+
+`loop { ... }` repeats until `break` or `return`. It has no measure, so every
+round must call an `io` function. The compiler refuses a round that calls none.
+It fits calls that can be interrupted without end, and servers.
+
+[system/linux.pel](system/linux.pel) and [system/macos.pel](system/macos.pel)
+declare the same functions for both kernels. A program says `use system;`.
+The builder supplies the right file and writes a command:
+
+```sh
+python3 -IB core/program.py core/examples/json_check.pel json_check --out json_check
+./json_check data.json
+```
+
+`--system linux` or `--system macos` selects the kernel. The Linux result is a
+static file without a C library. The macOS result links the system start code.
+The function takes the command line as `&[u8]`, each argument followed by a
+zero byte. Up to three `&mut` slices of numbers follow. They are separate
+zeroed memory of 16 MiB each, or `--room NAME=BYTES`. The start code reserves
+them with `mmap`, so unused pages cost nothing. The result is the exit status.
+
+These points are assumed, not proven:
+
+- The kernel follows the contracts in the system file.
+- A call changes only its result registers, the flags and the slices that its
+  contract names as `&mut`.
+- A failed call leaves its slices unchanged.
+- No signal handler, thread or shared mapping changes the memory.
+- The kernel does not change a slice after the call that named it returned.
+- The start code passes the arguments and rooms as described. It relies on the
+  kernel to store the argument strings one after another.
+
+A native test runs the command against the real kernel. It also replaces each
+call by a simulated kernel with short transfers, interruptions and errors.
+
+[notes](examples/notes.pel) is a second command. It keeps lines in a log file:
+
+```sh
+python3 -IB core/program.py core/examples/notes.pel notes --room stage=33554432 --out notes
+printf 'first\nsecond\n' | ./notes notes.log
+```
+
+It prints the notes in the file, then appends each input line. It prints the
+number of a note only after the note is synced. [disk](examples/disk.pel)
+creates the file under another name, syncs it, renames it and syncs the
+folder. After a crash it finds the last complete frame, writes it again, cuts
+the rest and syncs. A lock keeps a second program out. On macOS the sync call
+is `F_FULLFSYNC`.
+
+A test stops this program at each write, sync, rename and cut, with power loss
+or without, and with failed syncs. After every restart the confirmed notes are
+there, unchanged and in order. The test found each protection it removed,
+except the cut of a damaged tail. The simulated disk is a model, not a real one.
+
+[serve](examples/serve.pel) is the cache server without a C host. It uses the
+same `cache_serve`, the same log format and `poll`:
+
+```sh
+python3 -IB core/program.py core/examples/serve.pel serve --out serve \
+  --room table=268435456 --room memory=1073741824 --room area=1073741824
+./serve 6380 cache.log 64
+```
+
+The arguments are the port, the log file and the size in MiB at which the log
+is rewritten. Without a file the server keeps data in memory only. It differs
+from the C host in these points:
+
+- It rewrites the log in place of serving, not in a child process. Clients
+  wait during a rewrite.
+- Each client has two buffers of 64 KiB. Two clients at a time can borrow
+  buffers of an eighth of `area`. Others wait for them.
+- It does not read a monotonic clock, only the real time. Time in the cache
+  still never goes back.
+- It has no option for eviction.
+
+It gives the same replies as Redis in the comparison test and keeps every
+confirmed command when it is killed. Power loss during a log rewrite is not
+simulated for this program. `MSG_NOSIGNAL` needs a recent macOS.
 
 ## Trust boundary
 

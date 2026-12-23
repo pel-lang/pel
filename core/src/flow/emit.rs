@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Reg = u16;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Segment {
     pub code: Vec<Insn>,
     pub entry: BTreeMap<Term, Reg>,
@@ -30,6 +30,7 @@ pub(super) enum Joined {
     Outside(Term, u16, u16),
 }
 
+#[derive(Clone)]
 pub(super) struct Code {
     pub placed: Vec<usize>,
     pub segments: BTreeMap<usize, Segment>,
@@ -40,11 +41,14 @@ pub(super) struct Code {
     pub kept: Vec<Reg>,
     pub left: BTreeMap<usize, Reg>,
     pub frame: u16,
+    pub cells: u16,
+    pub spots: BTreeMap<usize, u16>,
     pub depth: Depth,
 }
 
 const VECTOR: Reg = SLOT + 24;
 const CONSTANT: Reg = VECTOR + 3;
+const ZERO: Reg = VECTOR + 7;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Depth {
@@ -57,6 +61,7 @@ pub(super) struct Mode {
     pub private: bool,
     pub roomy: bool,
     pub recursive: bool,
+    pub upper: bool,
 }
 
 impl Code {
@@ -77,15 +82,20 @@ impl Code {
             kept: Vec::new(),
             left: BTreeMap::new(),
             frame: 0,
+            cells: 0,
+            spots: BTreeMap::new(),
             depth: Depth::default(),
         }
     }
 }
 
-const PRESSURE: &str = "register pressure exceeds the available registers without a stack bound";
+pub(super) const PRESSURE: &str =
+    "register pressure exceeds the available registers without a stack bound";
+const ADDRESS: f64 = 3.0;
+const LOOP: f64 = 8.0;
 const SKIP: u32 = u32::MAX;
 const CODE: usize = 1 << 20;
-const CELLS: Reg = 510;
+pub(super) const CELLS: Reg = 510;
 
 struct Near<'a> {
     next: Option<usize>,
@@ -116,8 +126,12 @@ impl From<&str> for Stop {
 
 fn slots(mode: Mode) -> Vec<Reg> {
     let low = (SLOT..SLOT + 8).chain(SLOT + 16..HIGH);
-    let all = low.chain(HIGH..HIGH + 8).chain(HIGH + 16..HIGH + 32);
-    let near = all.filter(|_| !mode.recursive);
+    let high = (HIGH..HIGH + 8).chain(HIGH + 16..HIGH + 32);
+    let all = match mode.upper {
+        true => high.chain(low).collect::<Vec<_>>(),
+        false => low.chain(high).collect(),
+    };
+    let near = all.into_iter().filter(|_| !mode.recursive);
     let far = (FRAME..FRAME + CELLS).filter(|_| mode.roomy);
     near.chain(far).collect()
 }
@@ -259,7 +273,7 @@ impl Machine<'_> {
     }
 }
 
-fn load_constant(code: &mut Vec<Insn>, d: Reg, n: u64) {
+pub(super) fn load_constant(code: &mut Vec<Insn>, d: Reg, n: u64) {
     code.push(Insn::Movz(d, n as u16));
     for lane in 1..4 {
         let part = (n >> (16 * lane)) as u16;
@@ -320,15 +334,15 @@ impl Flow {
                 let base = self.ids[&Node::Arg(region.0)];
                 vec![base, self.element(index, size).unwrap_or(index), value]
             }
-            Node::Mask(_, region, index, _) => vec![self.ids[&Node::Arg(region.0)], index],
-            Node::Lead(a) => vec![a],
-            Node::Pow2(_) => Vec::new(),
+            Node::Scan(_, region, index, _) => vec![self.ids[&Node::Arg(region.0)], index],
+            Node::Pow2(b) => vec![self.ids[&Node::Num(1)], b],
             Node::Div(a, b) => match self.node(b) {
                 Node::Num(n) if super::exponent(n).is_some() => vec![a],
                 Node::Pow2(b) => vec![a, b],
                 _ => vec![a, b],
             },
             Node::Mod(a, _) => vec![a],
+            Node::Bits(Logic::Leading | Logic::Trailing, a, _) => vec![a],
             Node::Bits(_, a, b) => vec![a, b],
             Node::Wrap(x) => match self.node(x) {
                 Node::Mul(a, b) => match self.node(b) {
@@ -828,15 +842,59 @@ impl Flow {
         }
     }
 
+    fn origin(&self, x: Term) -> Term {
+        match self.node(x) {
+            Node::Add(a, b) if self.number(b).is_some() => a,
+            _ => x,
+        }
+    }
+
+    fn rates(&self) -> BTreeMap<usize, f64> {
+        let cold = self.cold();
+        let depth = |k: usize| self.blocks[k].loops.len() as i32;
+        let mut rates = BTreeMap::<usize, f64>::new();
+        for &k in &self.order {
+            let share = |&from: &usize| {
+                let rate = rates.get(&from)?;
+                let part = match self.blocks[from].end {
+                    End::Branch(_, yes, no) => match (cold.contains(&yes), cold.contains(&no)) {
+                        (true, false) | (false, true) if cold.contains(&k) => 0.01,
+                        (true, false) | (false, true) => 1.0,
+                        _ => 0.5,
+                    },
+                    _ => 1.0,
+                };
+                let left = (depth(from) - depth(k)).max(0);
+                Some(rate * part * LOOP.powi(-left) * 2f64.powi(left))
+            };
+            let given = self.blocks[k].entries.iter().filter_map(share).sum::<f64>();
+            let given = if self.blocks[k].entries.is_empty() {
+                1.0
+            } else {
+                given
+            };
+            let heads = self.blocks[k].loops.last() == Some(&k);
+            rates.insert(k, if heads { given * LOOP } else { given });
+        }
+        rates
+    }
+
     fn costs(&self, plans: &BTreeMap<usize, Plan>, private: bool) -> BTreeMap<Term, f64> {
+        let rates = self.rates();
         let mut uses = BTreeMap::<Term, f64>::new();
         let mut spans = BTreeMap::<Term, f64>::new();
         for (&k, plan) in plans {
-            let weight = 8f64.powi(self.blocks[k].loops.len() as i32);
+            let weight = rates[&k];
             let made = plan.computed.iter().copied();
             let read = plan.computed.iter().flat_map(|&x| self.operands(x));
             for x in made.chain(read).chain(self.roots(k)) {
                 *uses.entry(x).or_default() += weight;
+            }
+            for &x in &plan.computed {
+                if let Node::Load(_, _, index, size) = self.node(x) {
+                    let at = self.element(index, size).unwrap_or(index);
+                    *uses.entry(self.origin(at)).or_default() += ADDRESS * weight;
+                }
             }
             for &x in &plan.live {
                 *spans.entry(x).or_default() += weight;
@@ -1026,8 +1084,9 @@ impl Flow {
                 segments.get_mut(k).unwrap().code.pop();
             }
         }
-        let frame = self.lower(&mut segments)?;
-        left.retain(|_, r| *r < FRAME);
+        let mut spots = BTreeMap::new();
+        let (frame, cells) = self.lower(&mut segments, &mut spots)?;
+        left.retain(|j, r| *r < FRAME && !self.fixed.contains_key(j));
         let mut size = 0;
         for k in &placed {
             let segment = segments.get_mut(k).unwrap();
@@ -1079,6 +1138,7 @@ impl Flow {
                 touched.extend(&callees[index].touched);
             }
         }
+        touched.extend(self.fixed.keys().map(|&slot| input(slot)));
         touched.retain(|&r| r < FRAME && !(16..SLOT).contains(&r));
         Ok(Code {
             placed,
@@ -1090,18 +1150,26 @@ impl Flow {
             kept: Vec::new(),
             left,
             frame,
+            cells,
+            spots,
             depth: Depth::default(),
         })
     }
 
-    fn lower(&self, segments: &mut BTreeMap<usize, Segment>) -> Result<u16, String> {
+    fn lower(
+        &self,
+        segments: &mut BTreeMap<usize, Segment>,
+        spots: &mut BTreeMap<usize, u16>,
+    ) -> Result<(u16, u16), String> {
         let codes = segments.values().flat_map(|s| &s.code);
         let used = codes.filter_map(|op| op.written()).max();
         let cells = used.map_or(0, |r| (r + 1).saturating_sub(FRAME));
         let mut size = (8 * u64::from(cells)).next_multiple_of(16);
+        let own = size;
         let segment = segments.get_mut(&self.order[0]).unwrap();
         let mut open = Vec::new();
         for (&slot, &count) in &self.fixed {
+            spots.insert(slot, size as u16);
             let base = self.ids.get(&Node::Arg(slot));
             if base.is_some_and(|x| segment.entry.contains_key(x)) {
                 open.push(Insn::Near(input(slot), size as u16));
@@ -1110,7 +1178,7 @@ impl Flow {
             size += bytes.next_multiple_of(16);
         }
         if size == 0 {
-            return Ok(0);
+            return Ok((0, 0));
         }
         if size > 4080 {
             return Err(format!("a frame of {size} bytes exceeds 4080"));
@@ -1126,7 +1194,7 @@ impl Flow {
                 segment.code.insert(end, Insn::Raise(frame));
             }
         }
-        Ok(frame)
+        Ok((frame, own as u16))
     }
 
     fn compute(&self, m: &mut Machine, x: Term) -> Result<(), Stop> {
@@ -1180,11 +1248,19 @@ impl Flow {
                 let n = n.ok_or("unsupported remainder")?;
                 m.code.push(Insn::Field(d, regs[0], 0, n - 1));
             }
-            Node::Bits(op, ..) => m.code.push(match op {
-                Logic::And => Insn::And(d, regs[0], regs[1]),
-                Logic::Or => Insn::Or(d, regs[0], regs[1]),
-                Logic::Xor => Insn::Xor(d, regs[0], regs[1]),
-            }),
+            Node::Bits(op, ..) => {
+                let code = match op {
+                    Logic::And => Insn::And(d, regs[0], regs[1]),
+                    Logic::Or => Insn::Or(d, regs[0], regs[1]),
+                    Logic::Xor => Insn::Xor(d, regs[0], regs[1]),
+                    Logic::Leading => Insn::Zeros(d, regs[0]),
+                    Logic::Trailing => {
+                        m.code.push(Insn::Mirror(d, regs[0]));
+                        Insn::Zeros(d, d)
+                    }
+                };
+                m.code.push(code);
+            }
             Node::Wrap(x) => {
                 let op = match self.node(x) {
                     Node::Mul(_, b) => match self.node(b) {
@@ -1204,13 +1280,13 @@ impl Flow {
                 m.wraps.insert(m.code.len());
                 m.code.push(op);
             }
-            Node::Pow2(_) => return Err("a power has no direct machine code".into()),
-            Node::Mask(_, _, _, class) => self.sift(&mut m.code, d, (regs[0], regs[1]), class),
-            Node::Lead(_) => m.code.extend([
-                Insn::Reverse(d, regs[0]),
-                Insn::Zeros(d, d),
-                Insn::Field(d, d, super::scan::NIBBLE.trailing_zeros() as u8, 63),
-            ]),
+            Node::Pow2(_) => m.code.push(Insn::Lslv(d, regs[0], regs[1])),
+            Node::Scan(_, _, _, class) => {
+                m.pins.extend([regs[0], regs[1], d]);
+                let by = m.free(Term(usize::MAX))?;
+                m.pins.clear();
+                self.sift(&mut m.code, (d, by), (regs[0], regs[1]), class);
+            }
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),
             Node::Store(..) | Node::Memory | Node::After | Node::Link => {
                 return Err("memory has no register".into())
@@ -1331,10 +1407,11 @@ impl Flow {
             }
             End::Jump(to, args) => {
                 self.moves(m, *to, args, plans, homes)?;
-                if let Some((_, class)) = self.glides.get(to).filter(|g| g.0 != k) {
-                    let constants = self.splats(*class).into_iter();
-                    m.code
-                        .extend(constants.map(|(d, n)| Insn::Lanes(Lanes::Splat(d, n))));
+                if self.glides.get(to).is_some_and(|&clean| clean != k) {
+                    let mut taken = homes.values().copied().collect::<BTreeSet<_>>();
+                    taken.extend(m.keep.iter().filter_map(|x| m.held.get(x)));
+                    let by = (0..m.limits.file).find(|r| !taken.contains(r));
+                    self.prime(m, by.ok_or("no register for a lane constant")?);
                 }
                 if Some(*to) != next {
                     m.code.push(Insn::Jump(*to as u32));
@@ -1441,27 +1518,59 @@ impl Flow {
 }
 
 impl Flow {
-    fn splats(&self, class: usize) -> Vec<(Reg, u8)> {
-        (CONSTANT..).zip(self.classes[class].constants()).collect()
+    fn splats(&self) -> Vec<(Reg, u8)> {
+        let all = self.classes.iter().flat_map(|c| c.constants());
+        let own = all.filter(|&n| n > 0).collect::<BTreeSet<_>>();
+        (CONSTANT..).zip(own).chain([(ZERO, 0)]).collect()
     }
 
-    fn sift(&self, code: &mut Vec<Insn>, d: Reg, (base, index): (Reg, Reg), class: usize) {
+    fn prime(&self, m: &mut Machine, by: Reg) {
+        for (d, n) in self.splats() {
+            load_constant(&mut m.code, by, u64::from(n) * (u64::MAX / 255));
+            m.code.push(Insn::Stash(d, by));
+            m.code.push(Insn::Stash(d + HIGH - SLOT, by));
+        }
+    }
+
+    fn sift(
+        &self,
+        code: &mut Vec<Insn>,
+        (d, by): (Reg, Reg),
+        (base, index): (Reg, Reg),
+        class: usize,
+    ) {
         let (bytes, part, all) = (VECTOR, VECTOR + 1, VECTOR + 2);
-        let splats = self.splats(class);
+        let splats = self.splats();
         let held = |n: u8| splats.iter().find(|s| s.1 == n).expect("placed").0;
-        code.push(Insn::Lanes(Lanes::Quad(bytes, base, index)));
+        let mut lane = |op| code.push(Insn::Lanes(op));
+        lane(Lanes::Quad(bytes, base, index));
         for (i, &(op, n)) in self.classes[class].0.iter().enumerate() {
             let to = if i == 0 { all } else { part };
-            code.push(match op {
-                Cmp::Ne => Insn::Lanes(Lanes::Same(to, bytes, held(n))),
-                Cmp::Ge => Insn::Lanes(Lanes::Above(to, held(n), bytes)),
-                _ => Insn::Lanes(Lanes::Above(to, bytes, held(n))),
-            });
+            if op == Cmp::Ne {
+                lane(Lanes::Same(to, bytes, held(n)));
+                lane(Lanes::Same(to, to, ZERO));
+            } else {
+                lane(Lanes::Least(to, bytes, held(n)));
+                let other = if op == Cmp::Ge { held(n) } else { bytes };
+                lane(Lanes::Same(to, to, other));
+            }
             if i > 0 {
-                code.push(Insn::Lanes(Lanes::Either(all, all, part)));
+                lane(Lanes::Least(all, all, part));
             }
         }
-        code.extend([Insn::Lanes(Lanes::Nibbles(all, all)), Insn::Recall(d, all)]);
+        lane(Lanes::Same(all, all, ZERO));
+        code.extend([
+            Insn::Recall(d, all),
+            Insn::Recall(by, all + HIGH - SLOT),
+            Insn::Reverse(d, d),
+            Insn::Reverse(by, by),
+            Insn::Zeros(d, d),
+            Insn::Zeros(by, by),
+            Insn::Addi(by, by, 64),
+            Insn::Cmpi(d, 64),
+            Insn::Pick(d, by, d),
+            Insn::Field(d, d, 3, 63),
+        ]);
     }
 }
 
@@ -1553,6 +1662,8 @@ pub(super) fn layout(parts: &mut [super::Part], lead: usize) -> Result<(), Strin
         part.code.kept = kept.copied().collect();
         let used = part.code.touched.iter();
         wanted.extend(used.filter(|&&r| r >= SLOT));
+        let held = part.code.segments.values().flat_map(|s| s.entry.values());
+        wanted.extend(held.filter(|&r| (SLOT..FRAME).contains(r)));
     }
     for (index, part) in parts.iter_mut().enumerate() {
         part.code.base = bases[index];

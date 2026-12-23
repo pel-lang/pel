@@ -13,6 +13,8 @@ struct Slot {
     width: Width,
 }
 
+type Window = (Region, Term, Term, bool);
+
 #[derive(Clone)]
 struct Cursor {
     block: usize,
@@ -63,7 +65,9 @@ fn assigned(lines: &[Line], out: &mut Vec<String>) {
         match stmt {
             Stmt::Set(name, _) if !out.contains(name) => out.push(name.clone()),
             Stmt::If(_, a, b) => repeated([a, b]).for_each(|arm| assigned(arm, out)),
-            Stmt::For(_, _, _, body) | Stmt::While(_, body) => assigned(body, out),
+            Stmt::For(_, _, _, body) | Stmt::While(_, body) | Stmt::Loop(body) => {
+                assigned(body, out)
+            }
             _ => {}
         }
     }
@@ -76,7 +80,7 @@ fn stores(lines: &[Line], writes: &dyn Fn(&str) -> bool) -> bool {
             writes(name)
         }
         Stmt::If(_, a, b) => repeated([a, b]).any(|arm| stores(arm, writes)),
-        Stmt::For(_, _, _, body) | Stmt::While(_, body) => stores(body, writes),
+        Stmt::For(_, _, _, body) | Stmt::While(_, body) | Stmt::Loop(body) => stores(body, writes),
         _ => false,
     })
 }
@@ -137,6 +141,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
             classes: Vec::new(),
             glides: BTreeMap::new(),
             measure: None,
+            titles: super::tell::Titles::default(),
         },
         loops: Vec::new(),
         line: 1,
@@ -180,6 +185,9 @@ impl Builder<'_> {
         let mut names = BTreeMap::new();
         for buffer in self.signature.buffers.clone() {
             let n = self.flow.length(buffer.region);
+            let args = &mut self.flow.titles.args;
+            args.insert(buffer.region.0, buffer.name.clone());
+            args.insert(buffer.region.length(), format!("{}.len()", buffer.name));
             self.flow.globals.push(Fact(n, Cmp::Le, max));
             if buffer.unit.stride != 1 {
                 let size = self.flow.extent(buffer.region);
@@ -188,6 +196,10 @@ impl Builder<'_> {
         }
         for scalar in &f.signature.scalars {
             let term = self.flow.term(Node::Arg(scalar.slot));
+            self.flow
+                .titles
+                .args
+                .insert(scalar.slot, scalar.name.clone());
             let limit = self.flow.constant(scalar.width.most(&f.enums));
             self.flow.globals.push(Fact(term, Cmp::Le, limit));
             names.insert(
@@ -281,6 +293,11 @@ impl Builder<'_> {
             false => format!("unknown function '{name}'"),
         })?;
         let callee = &helpers[index];
+        if callee.effects && !self.function.effects {
+            return Err(format!(
+                "'{name}' acts on the system, so add 'with io' here"
+            ));
+        }
         let given = &callee.signature;
         if args.len() != given.buffers.len() + given.scalars.len() {
             return Err(format!("'{name}' expects another number of arguments"));
@@ -318,11 +335,7 @@ impl Builder<'_> {
                 if write && !self.signature.writes(region) {
                     return Err(format!("'{}' needs a writable slice", buffer.name));
                 }
-                let clash = |w: &(Region, Term, Term, bool)| w.0 == region && (write || w.3);
-                if windows.iter().any(clash) {
-                    return Err("two arguments use the same writable slice".into());
-                }
-                windows.push((region, start, len, write));
+                self.apart(s.block, &mut windows, (region, start, len, write));
                 let memory = self.flow.blocks[s.block].left.ok_or("missing memory")?;
                 raw.slices
                     .insert(buffer.name.clone(), (memory, region, start, len));
@@ -358,10 +371,14 @@ impl Builder<'_> {
         let next = self.block(Some(s.block), None);
         let kinds = callee.results();
         let answers = kinds.iter().map(|_| self.param(next)).collect::<Vec<_>>();
+        for &x in &answers {
+            let title = format!("{name}@{}", self.line);
+            self.flow.entitle(x, &title);
+        }
         let before = self.flow.blocks[s.block].left.ok_or("missing memory")?;
         self.remember(next, before);
         if given.has_writes() {
-            self.renew(next);
+            self.renew(next, Some(name.to_string()));
         }
         for buffer in &given.buffers {
             let view = env.slices.get_mut(&buffer.name).ok_or("missing slice")?;
@@ -448,12 +465,7 @@ impl Builder<'_> {
         }
     }
 
-    fn untouched(
-        &mut self,
-        before: Term,
-        next: usize,
-        windows: &[(Region, Term, Term, bool)],
-    ) -> Vec<Claim> {
+    fn untouched(&mut self, before: Term, next: usize, windows: &[Window]) -> Vec<Claim> {
         let mut out = Vec::new();
         let zero = self.flow.constant(0);
         let signature = self.signature.clone();
@@ -464,14 +476,13 @@ impl Builder<'_> {
         {
             let region = buffer.region;
             let all = self.flow.extent(region);
-            let parts = match windows.iter().find(|w| w.0 == region && w.3) {
-                None => vec![(zero, all)],
-                Some(&(_, start, len, _)) => {
-                    let size = self.flow.scaled(len, buffer.unit);
-                    let end = self.flow.term(Node::Add(start, size));
-                    vec![(zero, start), (end, all)]
-                }
-            };
+            let mut parts = Vec::new();
+            let mut from = zero;
+            for window in windows.iter().filter(|w| w.0 == region && w.3) {
+                parts.push((from, window.1));
+                from = self.finish_of(window);
+            }
+            parts.push((from, all));
             let after = self.current(next, region);
             for (lo, hi) in parts.into_iter().filter(|(lo, hi)| lo != hi) {
                 let p = self.flow.params;
@@ -487,6 +498,31 @@ impl Builder<'_> {
             }
         }
         out
+    }
+
+    fn finish_of(&mut self, window: &Window) -> Term {
+        let size = self.flow.scaled(window.2, self.flow.unit(window.0));
+        self.flow.term(Node::Add(window.1, size))
+    }
+
+    fn apart(&mut self, block: usize, windows: &mut Vec<Window>, new: Window) {
+        let facts = self.flow.facts_after(block);
+        let mut place = 0;
+        for (at, &old) in windows.iter().enumerate() {
+            if old.0 != new.0 || !(old.3 || new.3) {
+                continue;
+            }
+            let ends = [old, new].map(|w| self.finish_of(&w));
+            let after = Fact(ends[0], Cmp::Le, new.1);
+            let before = Fact(ends[1], Cmp::Le, old.1);
+            if self.flow.entails(&facts, before) && !self.flow.entails(&facts, after) {
+                self.need(block, Reason::Disjoint, before);
+            } else {
+                self.need(block, Reason::Disjoint, after);
+                place = at + 1;
+            }
+        }
+        windows.insert(place, new);
     }
 
     fn window(&mut self, s: &Cursor, arg: &Expr) -> Result<(Region, Term, Term), String> {
@@ -545,10 +581,11 @@ impl Builder<'_> {
         self.flow.blocks[block].left = Some(memory);
     }
 
-    fn renew(&mut self, block: usize) {
+    fn renew(&mut self, block: usize, call: Option<String>) {
         let p = self.flow.params;
         self.flow.params += 1;
         self.flow.blocks[block].fresh = Some(p);
+        self.flow.titles.states.insert(p, (self.line, call));
         let memory = self.flow.term(Node::Param(p));
         self.remember(block, memory);
     }
@@ -559,6 +596,7 @@ impl Builder<'_> {
             above,
             via,
             loops,
+            line: self.line,
             ..Block::default()
         });
         self.flow.blocks.len() - 1
@@ -771,8 +809,12 @@ impl Builder<'_> {
             Op::Shl | Op::Shr if self.flow.number(b).is_none() => {
                 let limit = self.flow.constant(63);
                 self.need(s.block, Reason::Shift, Fact(b, Cmp::Le, limit));
+                self.flow.constant(1);
                 let power = self.flow.term(Node::Pow2(b));
                 self.typed(s.block, power);
+                if op == Op::Shl && self.flow.number(a) == Some(1) {
+                    return Ok((power, None));
+                }
             }
             _ => {}
         }
@@ -984,7 +1026,7 @@ impl Builder<'_> {
             .collect::<Vec<_>>();
         match lefts[0] {
             Some(memory) if lefts.iter().all(|&l| l == lefts[0]) => self.remember(block, memory),
-            _ => self.renew(block),
+            _ => self.renew(block, None),
         }
         let mut names = outer.clone();
         let mut args = vec![Vec::new(); incoming.len()];
@@ -1000,6 +1042,7 @@ impl Builder<'_> {
                 continue;
             }
             slot.term = self.param(block);
+            self.flow.entitle(slot.term, name);
             self.narrowed(block, slot);
             for (at, value) in values.into_iter().enumerate() {
                 args[at].push(value);
@@ -1089,6 +1132,7 @@ impl Builder<'_> {
                     };
                     self.fresh(&s, name)?;
                     s = next;
+                    self.flow.entitle(*term, name);
                     s.names.insert(
                         name.clone(),
                         Slot {
@@ -1111,6 +1155,7 @@ impl Builder<'_> {
                             continue;
                         }
                         self.fresh(&s, name)?;
+                        self.flow.entitle(term, name);
                         s.names.insert(
                             name.clone(),
                             Slot {
@@ -1140,6 +1185,7 @@ impl Builder<'_> {
                         return Err(format!("incompatible type assigned to '{name}'"));
                     }
                     slot.term = term;
+                    self.flow.entitle(term, name);
                     let width = slot.width;
                     self.fits(s.block, term, width);
                 }
@@ -1252,6 +1298,18 @@ impl Builder<'_> {
                     };
                     s = next;
                 }
+                Stmt::Loop(body) => {
+                    let (header, carried, inside) = self.enter(&s, body, None)?;
+                    self.flow.blocks[header].endless = true;
+                    let ends = self.circle(&s, header, carried, inside, body)?;
+                    if rest.is_empty() {
+                        return Ok(ends);
+                    }
+                    let Some(next) = self.join(header, &s.names, ends, rest)? else {
+                        return Ok(Vec::new());
+                    };
+                    s = next;
+                }
                 Stmt::Invariant(_) => {}
                 Stmt::Apply(index, args, range) => {
                     let mut env = self.environment(&s);
@@ -1334,7 +1392,7 @@ impl Builder<'_> {
             Some(memory) if !stores(body, &|name| self.updates(name)) => {
                 self.remember(header, memory)
             }
-            _ => self.renew(header),
+            _ => self.renew(header, None),
         }
         let mut carried = Vec::new();
         assigned(body, &mut carried);
@@ -1343,6 +1401,7 @@ impl Builder<'_> {
         let mut args = Vec::new();
         if let Some((name, start)) = counter {
             let term = self.param(header);
+            self.flow.entitle(term, name);
             names.insert(
                 name.into(),
                 Slot {
@@ -1358,6 +1417,7 @@ impl Builder<'_> {
         for name in &carried {
             args.push(s.names[name].term);
             let term = self.param(header);
+            self.flow.entitle(term, name);
             let slot = names.get_mut(name).ok_or("missing loop variable")?;
             slot.term = term;
             self.narrowed(header, slot);
@@ -1447,6 +1507,57 @@ impl Builder<'_> {
         Ok((outside, ends))
     }
 
+    fn circle(
+        &mut self,
+        s: &Cursor,
+        header: usize,
+        carried: Vec<String>,
+        inside: Cursor,
+        body: &[Line],
+    ) -> Result<Vec<Cursor>, String> {
+        let line = self.line;
+        self.loops.push(Loop {
+            header,
+            counter: None,
+            carried,
+            outside: s.names.clone(),
+            exits: Vec::new(),
+        });
+        for end in self.lines(inside, body)? {
+            self.again(&end)?;
+        }
+        if self.idles(header) {
+            self.line = line;
+            return Err("every round of 'loop' must call an io function".into());
+        }
+        let scope = self.loops.pop().ok_or("missing loop scope")?;
+        let mut ends = scope.exits;
+        for end in &mut ends {
+            end.names.retain(|name, _| s.names.contains_key(name));
+        }
+        Ok(ends)
+    }
+
+    fn idles(&self, header: usize) -> bool {
+        let mut open = vec![header];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(k) = open.pop() {
+            let end = &self.flow.blocks[k].end;
+            if matches!(end, End::Call(index, ..) if self.helpers[*index].effects) {
+                continue;
+            }
+            for to in self.flow.blocks[k].targets() {
+                if to == header {
+                    return true;
+                }
+                if seen.insert(to) {
+                    open.push(to);
+                }
+            }
+        }
+        false
+    }
+
     fn again(&mut self, s: &Cursor) -> Result<(), String> {
         let scope = self.loops.last().ok_or("continue outside a loop")?;
         let header = scope.header;
@@ -1465,6 +1576,10 @@ impl Builder<'_> {
             args.push(next);
         }
         args.extend(carried);
+        if self.flow.blocks[header].endless {
+            self.establish(s.block, header, &args, Reason::Invariant);
+            return self.finish(s.block, End::Jump(header, args));
+        }
         let (high, low) = self.flow.blocks[header].rank.ok_or("missing loop rank")?;
         let map = self.flow.blocks[header]
             .params

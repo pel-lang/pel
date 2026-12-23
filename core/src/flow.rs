@@ -1,4 +1,6 @@
 mod build;
+pub mod cache;
+mod carry;
 mod data;
 mod emit;
 mod infer;
@@ -8,6 +10,8 @@ pub(crate) mod sample;
 mod scan;
 mod solve;
 mod spec;
+mod system;
+mod tell;
 
 use crate::arm::{cell, input};
 use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value, Version};
@@ -63,8 +67,7 @@ pub enum Node {
     Bits(Logic, Term, Term),
     Wrap(Term),
     Pow2(Term),
-    Mask(Term, Region, Term, usize),
-    Lead(Term),
+    Scan(Term, Region, Term, usize),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -72,6 +75,8 @@ pub enum Logic {
     And,
     Or,
     Xor,
+    Leading,
+    Trailing,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -165,6 +170,7 @@ impl Path {
 
 #[derive(Clone, Debug, Default)]
 struct Block {
+    line: usize,
     params: Vec<usize>,
     above: Option<usize>,
     via: Option<Fact>,
@@ -177,6 +183,7 @@ struct Block {
     items: Vec<Item>,
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
+    endless: bool,
     memory: Option<Term>,
     left: Option<Term>,
     fresh: Option<usize>,
@@ -223,8 +230,9 @@ pub struct Flow {
     answers: usize,
     rich: bool,
     classes: Vec<scan::Class>,
-    glides: BTreeMap<usize, (usize, usize)>,
+    glides: BTreeMap<usize, usize>,
     measure: Option<Term>,
+    titles: tell::Titles,
 }
 
 pub struct Unit {
@@ -235,6 +243,7 @@ pub struct Unit {
     pub source: String,
     pub candidate: String,
     pub origins: String,
+    pub reasons: String,
 }
 
 impl Flow {
@@ -275,6 +284,8 @@ impl Flow {
                 Logic::And => a & b,
                 Logic::Or => a | b,
                 Logic::Xor => a ^ b,
+                Logic::Leading => u64::from(a.leading_zeros()),
+                Logic::Trailing => u64::from(a.trailing_zeros()),
             }),
             Node::Wrap(a) => self.number(a),
             Node::Pow2(a) => self.number(a).filter(|&n| n < 64).map(|n| 1 << n),
@@ -352,13 +363,13 @@ impl Flow {
                 out
             }
             Node::Param(p) => BTreeSet::from([p]),
-            Node::Load(m, _, index, _) | Node::Mask(m, _, index, _) => {
+            Node::Load(m, _, index, _) | Node::Scan(m, _, index, _) => {
                 &self.free[m.0] | &self.free[index.0]
             }
             Node::Store(m, _, index, x, _) => {
                 &(&self.free[m.0] | &self.free[index.0]) | &self.free[x.0]
             }
-            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.free[a.0].clone(),
+            Node::Wrap(a) | Node::Pow2(a) => self.free[a.0].clone(),
             Node::Decide(a, _, b)
             | Node::Add(a, b)
             | Node::Sub(a, b)
@@ -387,9 +398,8 @@ impl Flow {
             | Node::Link => return x,
             Node::Wrap(a) => Node::Wrap(with(self, a)),
             Node::Pow2(a) => Node::Pow2(with(self, a)),
-            Node::Lead(a) => Node::Lead(with(self, a)),
-            Node::Mask(m, region, index, class) => {
-                Node::Mask(with(self, m), region, with(self, index), class)
+            Node::Scan(m, region, index, class) => {
+                Node::Scan(with(self, m), region, with(self, index), class)
             }
             Node::Decide(a, op, b) => Node::Decide(with(self, a), op, with(self, b)),
             Node::Add(a, b) => Node::Add(with(self, a), with(self, b)),
@@ -450,6 +460,25 @@ impl Flow {
                 .map(|&g| self.replace_fact(g, with))
                 .collect(),
             goal: self.replace_fact(claim.goal, with),
+        }
+    }
+
+    fn recall(&mut self, x: Term, old: Term, new: Term) -> Term {
+        match self.node(x) {
+            Node::Memory => old,
+            Node::After => new,
+            _ => self.children(x, &mut |flow, y| flow.recall(y, old, new)),
+        }
+    }
+
+    fn recall_claim(&mut self, claim: &Claim, old: Term, new: Term) -> Claim {
+        let fact = |flow: &mut Self, f: Fact| {
+            Fact(flow.recall(f.0, old, new), f.1, flow.recall(f.2, old, new))
+        };
+        Claim {
+            bound: claim.bound,
+            guards: claim.guards.iter().map(|&g| fact(self, g)).collect(),
+            goal: fact(self, claim.goal),
         }
     }
 
@@ -652,9 +681,11 @@ impl Flow {
     }
 }
 
+#[derive(Clone)]
 struct Part {
     flow: Flow,
     law: Declaration,
+    inner: Option<Declaration>,
     code: emit::Code,
 }
 
@@ -667,6 +698,13 @@ pub enum Goal {
 }
 
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
+    match arrange(src, goal, false) {
+        Err(e) if e.contains(emit::PRESSURE) => arrange(src, goal, true).map_err(|_| e),
+        found => found,
+    }
+}
+
+fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
     let function = crate::parse::parse(src)?;
     function.bare().signature.exported()?;
     if function.others.len() > 1 {
@@ -693,17 +731,30 @@ pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
         if recursive && function.signature.stack.is_none() {
             return Err("a recursive function needs a stack bound on the selected function".into());
         }
+        if let Some(system) = &part.system {
+            let flow = build::contract(part)?;
+            let code = system::code(system);
+            parts.push(Part {
+                flow,
+                law,
+                inner: None,
+                code,
+            });
+            continue;
+        }
         let known = index + usize::from(recursive);
         let mut flow = build(part, &function.helpers[..known], private)?;
         flow.infer();
         if goal == Goal::Lanes && flow.accelerate() {
             flow.infer();
         }
+        let calls = flow.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
         let codes = parts.iter().map(|p| &p.code).collect::<Vec<_>>();
         let mode = emit::Mode {
             private,
             roomy: function.signature.stack.is_some(),
             recursive,
+            upper: tight && private && calls,
         };
         let found = flow.emit(&codes, mode);
         let named = |e: String| format!("{}: {e}", part.name);
@@ -712,7 +763,19 @@ pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
         code.depth = flow
             .depth(&depths, index, code.frame, part.signature.stack)
             .map_err(named)?;
-        parts.push(Part { flow, law, code });
+        let inner = (!part.locals.is_empty()).then(|| {
+            let mut inner = law.clone();
+            for (name, unit, count) in &part.locals {
+                inner.signature.add_local(name.clone(), *unit, *count);
+            }
+            inner
+        });
+        parts.push(Part {
+            flow,
+            law,
+            inner,
+            code,
+        });
     }
     let needed = parts.last().map_or(0, |p| p.code.depth.base);
     if needed > 0 && function.signature.stack.is_none() {
@@ -725,7 +788,10 @@ pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     let mut data = data::Data::new(&function, &parts[last].flow)?;
     data.place(&mut parts)?;
     let drafted = matches!(goal, Goal::Image | Goal::Lanes);
-    if drafted || function.signature.stack.is_some() {
+    let effects = function.effects;
+    let mixed = function.signature.stack.is_some() && !data.blocks.is_empty();
+    let counted = parts.iter().any(|p| p.flow.counts());
+    if drafted || mixed || effects || counted {
         return Ok(proof::unproven(&parts, &data));
     }
     proof::unit(&mut parts, &data, &function, goal == Goal::Proof)
@@ -815,6 +881,7 @@ impl Flow {
                     Logic::And => "band",
                     Logic::Or => "bor",
                     Logic::Xor => "bxor",
+                    Logic::Leading | Logic::Trailing => return out,
                 };
                 let proof = format!("note bounds {rule}_facts \"{left}\" \"{right}\"; arith");
                 add(None, Fact(x, Cmp::Le, max), proof.clone());
@@ -832,6 +899,7 @@ impl Flow {
                         let proof = format!("have small \"{right} < WORD\" {{ arith }}; note bounds or_bounds \"{right}\" \"{left}\"; note swap bor_comm \"{left}\" \"{right}\"; arith");
                         add(Some(Fact(b, Cmp::Le, max)), Fact(b, Cmp::Le, x), proof);
                     }
+                    Logic::Leading | Logic::Trailing => {}
                     Logic::Xor => add(
                         None,
                         Fact(x, Cmp::Le, sum),
@@ -877,6 +945,13 @@ impl Flow {
         })
     }
 
+    fn counts(&self) -> bool {
+        let new = |op| matches!(op, Logic::Leading | Logic::Trailing);
+        self.nodes
+            .iter()
+            .any(|n| matches!(n, Node::Bits(op, ..) if new(*op)))
+    }
+
     fn operate(&mut self, op: Op, a: Term, b: Term) -> Result<Node, String> {
         Ok(match op {
             Op::Div => Node::Div(a, b),
@@ -884,6 +959,8 @@ impl Flow {
             Op::And => Node::Bits(Logic::And, a, b),
             Op::Or => Node::Bits(Logic::Or, a, b),
             Op::Xor => Node::Bits(Logic::Xor, a, b),
+            Op::Leading => Node::Bits(Logic::Leading, a, b),
+            Op::Trailing => Node::Bits(Logic::Trailing, a, b),
             Op::Add | Op::Mul => {
                 let whole = self.term(match op {
                     Op::Add => Node::Add(a, b),

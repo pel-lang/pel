@@ -73,6 +73,8 @@ impl Parser<'_> {
             results: Vec::new(),
             tables: Vec::new(),
             writes: false,
+            effects: false,
+            outside: false,
         });
         let requires = self.claims("requires")?;
         let ensures = self.claims("ensures")?;
@@ -242,6 +244,8 @@ impl Parser<'_> {
             results: Vec::new(),
             tables: Vec::new(),
             writes: false,
+            effects: false,
+            outside: false,
         });
         self.specs.push(Spec {
             name,

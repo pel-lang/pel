@@ -1,0 +1,391 @@
+use super::solve::Known;
+use super::spec::{Actual, FORMAL};
+use super::{Claim, Fact, Flow, Logic, Node, Term};
+use crate::model::{Cmp, Region, Size};
+use std::collections::{BTreeMap, BTreeSet};
+
+const MOST: usize = 8;
+
+#[derive(Clone, Default, Debug)]
+pub(super) struct Titles {
+    pub args: BTreeMap<usize, String>,
+    pub values: BTreeMap<usize, String>,
+    pub states: BTreeMap<usize, (usize, Option<String>)>,
+    pub formal: Vec<String>,
+}
+
+impl Flow {
+    pub(super) fn entitle(&mut self, x: Term, name: &str) {
+        if let Node::Param(p) = self.node(x) {
+            let free = self.titles.values.get(&p).is_none_or(|t| t.contains('@'));
+            if free {
+                self.titles.values.insert(p, name.into());
+            }
+        }
+    }
+
+    pub(super) fn explain(&self, known: &Known, base: &[Fact], goal: &Claim) -> String {
+        let mut own = Seen::default();
+        self.look_claim(goal, &mut own);
+        let now = own.states.iter().copied().max_by_key(|&m| self.age(m));
+        let now = known.live.last().copied().or(now);
+        let voice = Voice { flow: self, now };
+        let globals = base.iter().map(|&f| Claim::from(f)).collect::<Vec<_>>();
+        let mut all = Vec::new();
+        for claim in globals.iter().chain(&known.claims) {
+            let mut seen = Seen::default();
+            self.look_claim(claim, &mut seen);
+            let score = 4 * seen.specs.intersection(&own.specs).count()
+                + 2 * seen.cells.intersection(&own.cells).count()
+                + seen.names.intersection(&own.names).count();
+            let text = voice.claim(claim);
+            if score > 0 && !self.obvious(claim) && !all.iter().any(|(_, _, t)| *t == text) {
+                all.push((score, all.len(), text));
+            }
+        }
+        all.sort_by_key(|&(score, at, _)| (std::cmp::Reverse(score), at));
+        all.truncate(MOST);
+        all.sort_by_key(|x| x.1);
+        let mut out = voice.claim(goal);
+        for (_, _, text) in all {
+            out.push('\u{1f}');
+            out.push_str(&text);
+        }
+        for hint in self.hints(known, &own, &voice) {
+            out.push_str("\u{1f}hint: ");
+            out.push_str(&hint);
+        }
+        out.replace(['\t', '\n'], " ")
+    }
+
+    fn age(&self, memory: Term) -> usize {
+        match self.node(memory) {
+            Node::Memory => 0,
+            Node::Param(p) => 2 * p + 2,
+            Node::Store(from, ..) => self.age(from) + 1,
+            _ => usize::MAX,
+        }
+    }
+
+    fn hints(&self, known: &Known, own: &Seen, voice: &Voice) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut others = Seen::default();
+        for claim in &known.claims {
+            self.look_claim(claim, &mut others);
+        }
+        for &(k, memory) in &own.reads {
+            let before = others.reads.iter().filter(|r| r.0 == k && r.1 != memory);
+            let Some(&(_, before)) = before.max_by_key(|r| self.age(r.1)) else {
+                continue;
+            };
+            if others.reads.contains(&(k, memory)) {
+                continue;
+            }
+            let def = &self.specs[k];
+            let name = def.name.trim_start_matches("spec_");
+            if def.reach.is_none() && def.carry.near.is_none() {
+                out.push(format!("'{name}' (line {}) reads places the compiler cannot bound, so a write does not keep its value; state a lemma", def.line));
+                continue;
+            }
+            let inside = matches!(self.node(memory), Node::Store(..));
+            if inside && def.carry.near.is_none() && def.carry.same.is_some() {
+                out.push(format!("the cells that '{name}' (line {}) reads are not one range the compiler can compute, so a store into its slice does not keep its value; state a lemma", def.line));
+                continue;
+            }
+            let from = voice.moment(before);
+            let cause = match self.root(memory) {
+                Some((line, Some(call))) => format!("; '{call}', called on line {line}, must say in its contract which cells it keeps, such as `forall j in 0..at: d[j] == old(d[j])`"),
+                Some((line, None)) => format!("; the loop or branch on line {line} must state it"),
+                None => "; the store may touch a cell it reads".into(),
+            };
+            out.push(format!(
+                "'{name}' is known {from}, not for the current contents{cause}"
+            ));
+        }
+        out.truncate(2);
+        out
+    }
+
+    fn root(&self, memory: Term) -> Option<(usize, Option<String>)> {
+        match self.node(memory) {
+            Node::Param(p) => self.titles.states.get(&p).cloned(),
+            _ => None,
+        }
+    }
+
+    fn obvious(&self, claim: &Claim) -> bool {
+        let Fact(a, op, b) = claim.goal;
+        let large = |x: Term| self.number(x).is_some_and(|n| n >= u64::from(u32::MAX));
+        claim.is_plain()
+            && (a == b
+                || op == Cmp::Le && (large(b) || self.number(a) == Some(0))
+                || self.entails(&[], claim.goal))
+    }
+
+    fn look_claim(&self, claim: &Claim, out: &mut Seen) {
+        for fact in claim.guards.iter().chain([&claim.goal]) {
+            self.look(fact.0, out);
+            self.look(fact.2, out);
+        }
+        if let Some((_, lo, hi)) = claim.bound {
+            self.look(lo, out);
+            self.look(hi, out);
+        }
+    }
+
+    fn look(&self, x: Term, out: &mut Seen) {
+        match self.node(x) {
+            Node::Arg(_) | Node::Param(_) | Node::Answer(_) => {
+                out.names.insert(x);
+            }
+            Node::Load(memory, region, index, _) | Node::Scan(memory, region, index, _) => {
+                out.states.insert(memory);
+                out.cells.insert(region.0);
+                self.look(index, out);
+            }
+            Node::Spec(k, list) => {
+                out.specs.insert(k);
+                for actual in &self.lists[list] {
+                    match *actual {
+                        Actual::Scalar(y) => self.look(y, out),
+                        Actual::Slice(memory, region, start, _) => {
+                            out.states.insert(memory);
+                            out.reads.insert((k, memory));
+                            out.cells.insert(region.0);
+                            self.look(start, out);
+                        }
+                    }
+                }
+            }
+            Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Mod(a, b)
+            | Node::Bits(_, a, b)
+            | Node::Decide(a, _, b) => {
+                self.look(a, out);
+                self.look(b, out);
+            }
+            Node::Wrap(a) | Node::Pow2(a) => self.look(a, out),
+            _ => {}
+        }
+    }
+
+    fn ratio(&self, x: Term, n: u64, voice: &Voice) -> Option<String> {
+        if n == 1 {
+            return Some(voice.term(x, false));
+        }
+        match self.node(x) {
+            Node::Num(k) => (k % n == 0).then(|| (k / n).to_string()),
+            Node::Mul(a, b) => {
+                let times = self.number(b)?;
+                match times / n {
+                    _ if times % n != 0 => None,
+                    1 => Some(voice.term(a, false)),
+                    k => Some(format!("{} * {k}", voice.term(a, true))),
+                }
+            }
+            Node::Add(a, b) => Some(format!(
+                "{} + {}",
+                self.ratio(a, n, voice)?,
+                self.ratio(b, n, voice)?
+            )),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    names: BTreeSet<Term>,
+    cells: BTreeSet<usize>,
+    specs: BTreeSet<usize>,
+    states: BTreeSet<Term>,
+    reads: BTreeSet<(usize, Term)>,
+}
+
+struct Voice<'a> {
+    flow: &'a Flow,
+    now: Option<Term>,
+}
+
+impl Voice<'_> {
+    fn moment(&self, memory: Term) -> String {
+        match self.flow.node(memory) {
+            Node::Memory => "on entry".into(),
+            Node::Param(p) => match self.flow.titles.states.get(&p) {
+                Some((line, _)) => format!("for the contents at line {line}"),
+                None => "for earlier contents".into(),
+            },
+            _ => "before the last write".into(),
+        }
+    }
+
+    fn slice(&self, memory: Term, region: Region) -> (String, bool) {
+        let titles = &self.flow.titles;
+        let name = match titles.args.get(&region.0) {
+            Some(name) => name.clone(),
+            None => match titles.formal.get(region.0.wrapping_sub(FORMAL)) {
+                Some(name) => name.clone(),
+                None => format!("slice{}", region.0),
+            },
+        };
+        let mark = match self.flow.node(memory) {
+            _ if Some(memory) == self.now => return (name, false),
+            Node::Memory => return (name, self.now.is_some()),
+            Node::Param(p) => match titles.states.get(&p) {
+                Some((line, _)) => format!("@{line}"),
+                None => "'".into(),
+            },
+            Node::Store(..) => "'".into(),
+            _ => String::new(),
+        };
+        (name + &mark, false)
+    }
+
+    fn load(&self, memory: Term, region: Region, index: Term, size: Size) -> String {
+        let (name, old) = self.slice(memory, region);
+        let unit = match region.0 >= FORMAL {
+            true => size.bytes(),
+            false => self.flow.unit(region).stride,
+        };
+        let place = match (unit == size.bytes()).then(|| self.flow.ratio(index, unit, self)) {
+            Some(Some(at)) => format!("{name}[{at}]"),
+            _ if size == Size::Byte => format!("{name}[{}]", self.term(index, false)),
+            _ => format!(
+                "{name}.read_u{}_le({})",
+                8 * size.bytes(),
+                self.term(index, false)
+            ),
+        };
+        if old {
+            format!("old({place})")
+        } else {
+            place
+        }
+    }
+
+    fn applied(&self, k: usize, list: usize) -> String {
+        let mut past = false;
+        let mut words = Vec::new();
+        for actual in &self.flow.lists[list] {
+            words.push(match *actual {
+                Actual::Scalar(x) => self.term(x, false),
+                Actual::Slice(memory, region, start, len) => {
+                    let (name, old) = self.slice(memory, region);
+                    past |= old;
+                    let unit = self.flow.unit(region).stride;
+                    if self.flow.number(start) == Some(0) {
+                        name
+                    } else {
+                        let at = self.flow.ratio(start, unit, self);
+                        let at = at.unwrap_or_else(|| self.term(start, false));
+                        format!("{name}[{at}..][..{}]", self.term(len, false))
+                    }
+                }
+            });
+        }
+        let name = self.flow.specs[k].name.trim_start_matches("spec_");
+        let text = format!("{name}({})", words.join(", "));
+        if past {
+            format!("old({text})")
+        } else {
+            text
+        }
+    }
+
+    fn term(&self, x: Term, tight: bool) -> String {
+        let titles = &self.flow.titles;
+        let join = |a: Term, op: &str, b: Term, close: bool| {
+            let text = format!("{} {op} {}", self.term(a, close), self.term(b, true));
+            if tight {
+                format!("({text})")
+            } else {
+                text
+            }
+        };
+        match self.flow.node(x) {
+            Node::Num(n) => n.to_string(),
+            Node::Arg(k) if k >= FORMAL => {
+                let name = titles.formal.get(k - FORMAL).cloned();
+                name.unwrap_or_else(|| format!("a{}", k - FORMAL))
+            }
+            Node::Arg(k) => titles
+                .args
+                .get(&k)
+                .cloned()
+                .unwrap_or_else(|| format!("argument {k}")),
+            Node::Param(p) => match (titles.values.get(&p), self.flow.labels.get(&p)) {
+                (Some(name), _) | (None, Some(name)) => name.clone(),
+                _ => "j".into(),
+            },
+            Node::Answer(0) => "result".into(),
+            Node::Answer(k) => format!("result.{k}"),
+            Node::Load(memory, region, index, size) => self.load(memory, region, index, size),
+            Node::Spec(k, list) => self.applied(k, list),
+            Node::Decide(a, op, b) => format!("({})", self.fact(Fact(a, op, b))),
+            Node::Add(a, b) => join(a, "+", b, false),
+            Node::Sub(a, b) => join(a, "-", b, false),
+            Node::Mul(a, b) => join(a, "*", b, true),
+            Node::Div(a, b) => join(a, "/", b, true),
+            Node::Mod(a, b) => join(a, "%", b, true),
+            Node::Bits(Logic::Leading, a, _) => {
+                format!("{}.leading_zeros()", self.term(a, true))
+            }
+            Node::Bits(Logic::Trailing, a, _) => {
+                format!("{}.trailing_zeros()", self.term(a, true))
+            }
+            Node::Bits(op, a, b) => {
+                let op = match op {
+                    Logic::And => "&",
+                    Logic::Or => "|",
+                    _ => "^",
+                };
+                join(a, op, b, true)
+            }
+            Node::Pow2(a) => format!("(1 << {})", self.term(a, true)),
+            Node::Wrap(a) => format!("({} modulo 2^64)", self.term(a, false)),
+            Node::Memory | Node::After | Node::Link | Node::Store(..) => "memory".into(),
+            Node::Scan(_, region, index, _) => {
+                let name = titles.args.get(&region.0).cloned().unwrap_or_default();
+                format!("scan({name}, {})", self.term(index, false))
+            }
+        }
+    }
+
+    fn fact(&self, Fact(a, op, b): Fact) -> String {
+        let op = match op {
+            Cmp::Eq => "==",
+            Cmp::Ne => "!=",
+            Cmp::Lt => "<",
+            Cmp::Le => "<=",
+            Cmp::Gt => ">",
+            Cmp::Ge => ">=",
+        };
+        let truth = |x: Term, n: Option<u64>| match (self.flow.node(x), n) {
+            (Node::Spec(k, _), Some(n @ 0..=1)) if self.flow.narrows(k) => Some(n == 1),
+            _ => None,
+        };
+        let side = |x: Term, other: Term| match truth(other, self.flow.number(x)) {
+            Some(value) => value.to_string(),
+            None => self.term(x, false),
+        };
+        format!("{} {op} {}", side(a, b), side(b, a))
+    }
+
+    fn claim(&self, claim: &Claim) -> String {
+        let mut out = String::new();
+        if let Some((p, lo, hi)) = claim.bound {
+            let j = self.flow.ids.get(&Node::Param(p));
+            let j = j.map_or_else(|| "j".into(), |&j| self.term(j, false));
+            let (lo, hi) = (self.term(lo, true), self.term(hi, true));
+            out = format!("forall {j} in {lo}..{hi}: ");
+        }
+        for &guard in &claim.guards {
+            out.push_str(&self.fact(guard));
+            out.push_str(" ==> ");
+        }
+        out + &self.fact(claim.goal)
+    }
+}

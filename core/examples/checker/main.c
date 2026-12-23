@@ -251,14 +251,6 @@ static void sides(u32 c, u32 *l, u32 *r) {
 
 static u32 cons(u32 x, u32 l) { return mk(LIST, x, l, 0, 0, 0); }
 
-static u32 insert(u32 x, u32 l) {
-  if (at(l, 0) == NIL || at(l, 1) > x)
-    return cons(x, l);
-  if (at(l, 1) == x)
-    return l;
-  return cons(at(l, 1), insert(x, at(l, 2)));
-}
-
 static u32 extend(u32 x, u32 l, u32 a, u32 b) {
   if (at(a, 0) != NIL && at(a, 1) == x && at(a, 2) == l)
     return a;
@@ -375,12 +367,25 @@ static u32 move(u32 m, u32 e, u32 t, u32 *r) {
   return d;
 }
 
+static int by_id(const void *x, const void *y) {
+  u32 a_ = *(const u32 *)x, b_ = *(const u32 *)y;
+  return (a_ > b_) - (a_ < b_);
+}
+
+static vec images;
+
 static u32 image_list(u32 m, u32 e, u32 l) {
   u32 out = nil, r;
+  images.n = 0;
   for (; at(l, 0) != NIL; l = at(l, 2)) {
     move(m, e, at(l, 1), &r);
-    out = insert(r, out);
+    push(&images, r);
   }
+  if (images.n > 1)
+    qsort(images.p, images.n, 4, by_id);
+  for (u64 i = images.n; i--;)
+    if (i + 1 == images.n || images.p[i] != images.p[i + 1])
+      out = cons(images.p[i], out);
   return out;
 }
 

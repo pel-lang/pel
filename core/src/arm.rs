@@ -71,30 +71,30 @@ pub enum Insn<R = Reg> {
     Beq(u32),
     Back(u32),
     Reverse(R, R),
+    Mirror(R, R),
     Zeros(R, R),
     Orelse(R, u8),
     OrelseSame(R, R),
+    Pick(R, R, R),
     Lanes(Lanes),
+    Trap(u16),
+    Cmni(R, u16),
+    Choose(R, R, R, bool, bool),
     Ret,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lanes {
-    Splat(Reg, u8),
     Quad(Reg, Reg, Reg),
     Same(Reg, Reg, Reg),
-    Above(Reg, Reg, Reg),
-    Either(Reg, Reg, Reg),
-    Nibbles(Reg, Reg),
+    Least(Reg, Reg, Reg),
 }
 
 impl Lanes {
     fn written(self) -> Reg {
         use Lanes::*;
-        match self {
-            Splat(d, _) | Quad(d, ..) | Same(d, ..) | Above(d, ..) | Either(d, ..) => d,
-            Nibbles(d, _) => d,
-        }
+        let (Quad(d, ..) | Same(d, ..) | Least(d, ..)) = self;
+        d
     }
 
     fn encode(self) -> u32 {
@@ -103,12 +103,9 @@ impl Lanes {
         let rn = |n: Reg| rd(n) << 5;
         let rm = |m: Reg| rd(m) << 16;
         match self {
-            Splat(d, n) => 0x4f00e400 | (n as u32 >> 5) << 16 | (n as u32 & 31) << 5 | rd(d),
             Quad(d, n, m) => 0x3ce06800 | (m as u32) << 16 | (n as u32) << 5 | rd(d),
             Same(d, n, m) => 0x6e208c00 | rm(m) | rn(n) | rd(d),
-            Above(d, n, m) => 0x6e203400 | rm(m) | rn(n) | rd(d),
-            Either(d, n, m) => 0x4ea01c00 | rm(m) | rn(n) | rd(d),
-            Nibbles(d, n) => 0x0f0c8400 | rn(n) | rd(d),
+            Least(d, n, m) => 0x6e206c00 | rm(m) | rn(n) | rd(d),
         }
     }
 
@@ -116,12 +113,9 @@ impl Lanes {
         use Lanes::*;
         let v = |r: Reg| r - SLOT;
         match self {
-            Splat(d, n) => format!("Vector (Vmovi {} {n})", v(d)),
             Quad(d, n, m) => format!("Vector (Vldr 16 {} {n} {m})", v(d)),
             Same(d, n, m) => format!("Vector (Vceq {} {} {})", v(d), v(n), v(m)),
-            Above(d, n, m) => format!("Vector (Vchi {} {} {})", v(d), v(n), v(m)),
-            Either(d, n, m) => format!("Vector (Vorr {} {} {})", v(d), v(n), v(m)),
-            Nibbles(d, n) => format!("Vector (Vshrn {} {})", v(d), v(n)),
+            Least(d, n, m) => format!("Vector (Vmin {} {} {})", v(d), v(n), v(m)),
         }
     }
 }
@@ -134,7 +128,7 @@ impl Insn {
             Add(d, ..) | Mul(d, ..) | Div(d, ..) | And(d, ..) | Or(d, ..) | Xor(d, ..) => Some(d),
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
             Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) | Near(d, _) => Some(d),
-            Reverse(d, _) | Zeros(d, _) => Some(d),
+            Mirror(d, _) | Reverse(d, _) | Zeros(d, _) | Pick(d, ..) | Choose(d, ..) => Some(d),
             Lanes(op) => Some(op.written()),
             _ => None,
         }
@@ -189,11 +183,19 @@ impl Insn {
             RepeatHs(off) => 0x54000002 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Repeat(off) => 0x54000003 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Back(off) => 0x14000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
-            Reverse(d, n) => 0xdac00000 | rn(n) | rd(d),
+            Mirror(d, n) => 0xdac00000 | rn(n) | rd(d),
+            Reverse(d, n) => 0xdac00c00 | rn(n) | rd(d),
             Zeros(d, n) => 0xdac01000 | rn(n) | rd(d),
             Orelse(n, i) => 0xfa401804 | (i as u32) << 16 | rn(n),
+            Pick(d, n, m) => 0x9a800000 | rm(m) | rn(n) | rd(d),
             OrelseSame(n, m) => 0xfa401004 | rm(m) | rn(n),
             Lanes(op) => op.encode(),
+            Trap(n) => 0xd4000001 | (n as u32) << 5,
+            Cmni(n, i) => 0xb100001f | (i as u32) << 10 | rn(n),
+            Choose(d, n, m, high, minus) => {
+                let form = if minus { 0xda800400 } else { 0x9a800000 };
+                form | rm(m) | (if high { 2 } else { 3 }) << 12 | rn(n) | rd(d)
+            }
             Ret => 0xd65f03c0,
         }
     }
@@ -248,11 +250,19 @@ impl Insn {
             RepeatHs(off) => format!("Bhs {}", 0u64.wrapping_sub(u64::from(off))),
             Repeat(off) => format!("Blo {}", 0u64.wrapping_sub(u64::from(off))),
             Back(off) => format!("Branch {}", 0u64.wrapping_sub(u64::from(off))),
-            Reverse(d, n) => format!("Ext (Dp1 1 0 {d} {n})"),
+            Mirror(d, n) => format!("Ext (Dp1 1 0 {d} {n})"),
+            Reverse(d, n) => format!("Ext (Dp1 1 3 {d} {n})"),
             Zeros(d, n) => format!("Ext (Dp1 1 4 {d} {n})"),
             Orelse(n, i) => format!("Ext (Ccmp 1 1 1 {n} {i} 1 4)"),
+            Pick(d, n, m) => format!("Ext (Csel 1 0 0 {d} {n} {m} 0)"),
             OrelseSame(n, m) => format!("Ext (Ccmp 1 1 0 {n} {m} 1 4)"),
             Lanes(op) => op.term(),
+            Trap(_) => "Undefined".into(),
+            Cmni(n, i) => format!("Ext (AddI 1 0 1 31 {n} {i})"),
+            Choose(d, n, m, high, minus) => {
+                let (minus, high) = (u8::from(minus), if high { 2 } else { 3 });
+                format!("Ext (Csel 1 {minus} {minus} {d} {n} {m} {high})")
+            }
             Ret => "Ret".into(),
         }
     }

@@ -26,6 +26,8 @@ pub enum Route {
     Graph(Box<flow::Unit>),
 }
 
+pub const OPEN: &str = "no proof is available yet for system calls, for a table with a stack bound, or for leading_zeros and trailing_zeros";
+
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     if goal == Goal::Lanes {
         if let Ok(unit) = flow::compile(src, goal) {

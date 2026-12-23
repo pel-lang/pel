@@ -25,6 +25,7 @@ impl Flow {
                     Logic::And => (0, a.1.min(b.1)),
                     Logic::Or => (a.0, (a.1 + b.1).min(MAX)),
                     Logic::Xor => (0, (a.1 + b.1).min(MAX)),
+                    Logic::Leading | Logic::Trailing => (0, 64),
                 }
             }
             Node::Wrap(a) => match self.range(a, known, facts)? {
@@ -32,8 +33,7 @@ impl Flow {
                 _ => (0, MAX),
             },
             Node::Pow2(_) => (1, 1 << 63),
-            Node::Mask(..) => (0, MAX),
-            Node::Lead(_) => (0, u128::from(super::scan::LANES)),
+            Node::Scan(..) => (0, u128::from(super::scan::LANES)),
             Node::Arg(_) | Node::Answer(_) | Node::Spec(..) => (0, MAX),
             Node::Load(.., size) => (0, size.limit() - 1),
             Node::Store(..) | Node::Memory | Node::After | Node::Link => return None,
@@ -110,7 +110,7 @@ impl Flow {
                                 continue;
                             }
                             (lo, hi) = (lo.min(a), hi.max(b));
-                            if block.rank.is_some() && round > 2 {
+                            if (block.rank.is_some() || block.endless) && round > 2 {
                                 if lo < a {
                                     lo = levels.range(..=lo).next_back().copied().unwrap_or(0);
                                 }
@@ -134,7 +134,23 @@ impl Flow {
         known
     }
 
-    fn landmarks(&self, block: usize) -> Vec<Term> {
+    pub(super) fn heaps(&self) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        for b in &self.blocks {
+            out.extend(b.fresh);
+            for mut x in b.memory.into_iter().chain(b.left) {
+                while let Node::Store(below, ..) = self.node(x) {
+                    x = below;
+                }
+                if let Node::Param(p) = self.node(x) {
+                    out.insert(p);
+                }
+            }
+        }
+        out
+    }
+
+    fn landmarks(&self, block: usize, heaps: &BTreeSet<usize>) -> Vec<Term> {
         let mut out = Vec::new();
         let mut at = self.blocks[block].above;
         let own = self.blocks[block]
@@ -163,6 +179,11 @@ impl Flow {
             }
         }
         let mut seen = BTreeSet::new();
+        terms.retain(|&x| match self.node(x) {
+            Node::Memory | Node::Store(..) => false,
+            Node::Param(p) => !heaps.contains(&p),
+            _ => true,
+        });
         terms.retain(|&x| {
             let mut used = BTreeSet::new();
             self.mentions(x, &mut used);
@@ -243,6 +264,7 @@ impl Flow {
 
     pub(super) fn infer(&mut self) {
         let known = self.intervals();
+        let heaps = self.heaps();
         let max = self.constant(u64::MAX);
         let merges = self
             .order
@@ -251,8 +273,9 @@ impl Flow {
             .filter(|&k| !self.blocks[k].params.is_empty() && !self.resumes(k))
             .collect::<Vec<_>>();
         for &k in &merges {
-            let params = self.blocks[k].params.clone();
-            let near = self.landmarks(k);
+            let mut params = self.blocks[k].params.clone();
+            params.retain(|p| !heaps.contains(p));
+            let near = self.landmarks(k, &heaps);
             let mut facts = Vec::new();
             let terms = params
                 .iter()

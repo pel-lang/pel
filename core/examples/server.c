@@ -184,7 +184,9 @@ static int turn(int fd, struct client *c, int ready) {
   return !(c->last && !c->out.to);
 }
 
-static int closed(int i, int count) {
+static int count = 1;
+
+static void closed(int i) {
   struct client *c = &clients[i];
   close(polls[i].fd);
   free(c->in.data);
@@ -193,13 +195,16 @@ static int closed(int i, int count) {
   *c = clients[count];
   polls[i] = polls[count];
   clients[count] = (struct client){0};
-  return count;
+}
+
+static void leave_sockets(void) {
+  for (int i = 0; i < count; i++) close(polls[i].fd);
 }
 
 int main(int argc, char **argv) {
   uint64_t port = 6380, next, passed = 0, least = 64;
   const char *path = NULL;
-  int one = 1, count = 1, evict = 0;
+  int one = 1, evict = 0;
   bytes = (uint64_t)1 << 30;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--port") && i + 1 < argc) port = strtoull(argv[++i], NULL, 10);
@@ -216,6 +221,7 @@ int main(int argc, char **argv) {
   if (path) {
     logging = 1;
     durable_open(&disk, path, &store, reset);
+    disk.forked = leave_sockets;
   } else {
     reset(&store, 0);
   }
@@ -258,7 +264,7 @@ int main(int argc, char **argv) {
         polls[i].events = c->out.to ? POLLOUT : POLLIN;
         continue;
       }
-      count = closed(i, count);
+      closed(i);
     }
     if (logging) durable_commit(&disk, table[NOW]);
     for (int i = logging ? count - 1 : 0; i > 0; i--) {
@@ -266,7 +272,7 @@ int main(int argc, char **argv) {
       if (!c->late) continue;
       c->late = 0;
       if (!flush(polls[i].fd, &c->out) || (c->last && !c->out.to)) {
-        count = closed(i, count);
+        closed(i);
         continue;
       }
       polls[i].events = c->out.to ? POLLOUT : POLLIN;

@@ -246,11 +246,11 @@ impl<'a> Solver<'a> {
                     visit(flow, a, seen, out);
                     visit(flow, b, seen, out);
                 }
-                Node::Mask(_, _, index, _) => {
+                Node::Scan(_, _, index, _) => {
                     visit(flow, index, seen, out);
                     out.push(x);
                 }
-                Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => {
+                Node::Wrap(a) | Node::Pow2(a) => {
                     visit(flow, a, seen, out);
                     out.push(x);
                 }
@@ -983,6 +983,11 @@ impl<'a> Solver<'a> {
         } else {
             "store_load"
         };
+        if kind == "store_put" && at == to && !matches!(self.flow.node(value), Node::Load(..)) {
+            if let Some(d) = self.within(s, i, j, wrote) {
+                return self.byte(s, x, d);
+            }
+        }
         let same = Fact(i, Cmp::Eq, j);
         let old = self.flow.term(Node::Load(before, to, j, read));
         let (side, facts, result) = if at != to {
@@ -1095,6 +1100,45 @@ impl<'a> Solver<'a> {
             self.line(&format!("unfold_at {name} [add_zero]"));
         }
         self.learn(s, Fact(x, Cmp::Eq, result), "assumption");
+        true
+    }
+
+    fn within(&mut self, s: &State, i: Term, j: Term, wrote: Size) -> Option<u64> {
+        (0..wrote.bytes()).find(|&d| {
+            let step = self.flow.constant(d);
+            let at = self.flow.term(Node::Add(i, step));
+            self.flow.entails(&s.facts, Fact(at, Cmp::Eq, j))
+        })
+    }
+
+    fn byte(&mut self, s: &mut State, x: Term, d: u64) -> bool {
+        let Node::Load(memory, region, j, _) = self.flow.node(x) else {
+            return false;
+        };
+        let Node::Store(before, _, i, value, wrote) = self.flow.node(memory) else {
+            return false;
+        };
+        s.opened.insert(x);
+        let [q, limit] = [1 << (8 * d), 256].map(|n| self.flow.constant(n));
+        let high = self.flow.term(Node::Div(value, q));
+        let part = self.flow.term(Node::Mod(high, limit));
+        self.inherit(s, x, value);
+        let base = plain(Slot::Arg(region.0));
+        let [heap, i, j, value, q] = [before, i, j, value, q].map(|x| self.flow.show(x, &plain));
+        let n = wrote.bytes();
+        let name = self.fresh("cell");
+        self.line(&format!("have {name} \"store {n} {heap} ({base} + {i}) {value} ({base} + {j}) = MOD (DIV {value} {q}) 256\" {{ apply store_part \"{base}\" \"{heap}\" \"{i}\" \"{j}\" \"{value}\" \"{n}\" \"{d}\" {ARITH} {{ arith }} {{ rewrite [octet_values] }} }}"));
+        if i == "0" || j == "0" {
+            self.line(&format!("unfold_at {name} [add_zero]"));
+        }
+        if d == 0 {
+            let whole = self.fresh("whole");
+            self.line(&format!(
+                "have {whole} \"DIV {value} 1 = {value}\" {{ arith }}"
+            ));
+            self.line(&format!("unfold_at {name} [{whole}]"));
+        }
+        self.learn(s, Fact(x, Cmp::Eq, part), "assumption | arith");
         true
     }
 
@@ -1280,6 +1324,17 @@ impl<'a> Solver<'a> {
             let name = self.fresh("fact");
             let mut pairs = Vec::new();
             self.differ(leaf, value, &names, &mut pairs);
+            let count = def.descent.and_then(|d| {
+                let n = words[d].parse::<u64>().ok()?;
+                Some((format!("({n} + 1)"), (n + 1).to_string()))
+            });
+            if let Some((word, folded)) = count {
+                for (a, b) in pairs.clone() {
+                    if a.contains(&word) {
+                        pairs.push((a.replace(&word, &folded), b));
+                    }
+                }
+            }
             let evens = pairs
                 .iter()
                 .enumerate()
@@ -1352,7 +1407,13 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn differ(&self, raw: Term, real: Term, names: Names, out: &mut Vec<(String, String)>) {
+    pub(super) fn differ(
+        &self,
+        raw: Term,
+        real: Term,
+        names: Names,
+        out: &mut Vec<(String, String)>,
+    ) {
         let flow = &*self.flow;
         match (flow.node(raw), flow.node(real)) {
             (Node::Load(_, p, a, _), Node::Load(_, q, b, _)) => {
@@ -1600,6 +1661,42 @@ impl<'a> Solver<'a> {
         progress
     }
 
+    fn alike(&mut self, s: &State, different: Vec<(Term, Term)>) -> String {
+        let shared = different
+            .iter()
+            .any(|&(a, b)| different.iter().any(|&(c, d)| a == c && b != d));
+        let mut turned = Vec::new();
+        for (a, b) in different {
+            let (left, right) = (self.flow.number(a), self.flow.number(b));
+            let back = left.is_some() || shared && right.is_none();
+            let pair = if back { (b, a) } else { (a, b) };
+            if !turned.contains(&pair) {
+                turned.push(pair);
+            }
+        }
+        let mut proof = String::new();
+        let mut names = Vec::new();
+        for (a, b) in turned {
+            self.order(s, a, Cmp::Le, b);
+            self.order(s, b, Cmp::Le, a);
+            let name = self.fresh("even");
+            let text = self.state(Fact(a, Cmp::Eq, b));
+            write!(proof, "have {name} \"{text}\" {ARITH}; ").unwrap();
+            names.push((self.flow.show(a, &plain).len(), name));
+        }
+        names.sort_unstable();
+        let single = names.iter().rev().map(|n| format!("rewrite [{}]", n.1));
+        let single = single.collect::<Vec<_>>().join("; ");
+        let names = names.into_iter().map(|n| n.1).collect::<Vec<_>>();
+        let all = format!("rewrite [{}]", names.join(", "));
+        proof.push_str(&match names.len() {
+            0 => all,
+            1 => format!("{{ {{ {all} }} | {{ rewrite [{}, add_zero] }} }}", names[0]),
+            _ => format!("{{ {{ {all} }} | {{ {single} }} }}"),
+        });
+        proof
+    }
+
     fn congruence(&mut self, s: &mut State, atoms: &[Term]) -> bool {
         for (i, &x) in atoms.iter().enumerate() {
             for &y in &atoms[i + 1..] {
@@ -1650,28 +1747,7 @@ impl<'a> Solver<'a> {
                 {
                     continue;
                 }
-                let mut proof = String::new();
-                let mut names = Vec::new();
-                for (a, b) in different {
-                    let (a, b) = match self.flow.number(a) {
-                        Some(_) => (b, a),
-                        None => (a, b),
-                    };
-                    let name = self.fresh("even");
-                    let text = self.state(Fact(a, Cmp::Eq, b));
-                    write!(proof, "have {name} \"{text}\" {ARITH}; ").unwrap();
-                    names.push((self.flow.show(a, &plain).len(), name));
-                }
-                names.sort_unstable();
-                let single = names.iter().rev().map(|n| format!("rewrite [{}]", n.1));
-                let single = single.collect::<Vec<_>>().join("; ");
-                let names = names.into_iter().map(|n| n.1).collect::<Vec<_>>();
-                let all = format!("rewrite [{}]", names.join(", "));
-                proof.push_str(&match names.len() {
-                    0 => all,
-                    1 => format!("{{ {{ {all} }} | {{ rewrite [{}, add_zero] }} }}", names[0]),
-                    _ => format!("{{ {{ {all} }} | {{ {single} }} }}"),
-                });
+                let proof = self.alike(s, different);
                 self.learn(s, fact, &proof);
                 return true;
             }
@@ -1817,9 +1893,10 @@ impl<'a> Solver<'a> {
                 continue;
             }
             let mark = self.out.len();
+            let zero = self.flow.constant(0);
             let width = self.flow.constant(size.bytes());
             let views = [(memory, region), (before, other)].map(|(m, r)| (m, r, index, width));
-            if self.agree(s, views, width).is_none() {
+            if self.agree(s, views, [zero, width]).is_none() {
                 self.out.truncate(mark);
                 continue;
             }
@@ -1838,9 +1915,6 @@ impl<'a> Solver<'a> {
         if s.facts.iter().any(known) || s.paired.contains(&(x, y, splits)) {
             return false;
         }
-        let Some(reach) = self.flow.specs[k].reach.clone() else {
-            return false;
-        };
         let mut even = Vec::new();
         let mut moved = false;
         let mut word = 0;
@@ -1862,25 +1936,42 @@ impl<'a> Solver<'a> {
         }
         even.retain(|(a, b)| a != b);
         if !moved
-            || reach.is_empty()
             || !even
                 .iter()
                 .all(|&(a, b)| self.flow.entails(&s.facts, Fact(b, Cmp::Eq, a)))
         {
             return false;
         }
+        let carry = self.flow.specs[k].carry.clone();
+        let zero = self.flow.constant(0);
+        let reach = self.flow.specs[k].reach.clone().unwrap_or_default();
+        let reach = reach.into_iter().map(|(w, end)| (w, zero, end)).collect();
+        let framed = self.flow.framed_here(k, a, &s.facts);
         s.paired.insert((x, y, splits));
-        let mark = self.out.len();
-        let mut names = Vec::new();
-        for &(word, bound) in &reach {
-            let views = [a, b].map(|l| self.flow.formal_view(l, word).expect("slice view"));
-            let bound = self.flow.rebase(bound, a, None);
-            let Some(name) = self.agree(s, views, bound) else {
-                self.out.truncate(mark);
-                return false;
-            };
-            names.push(name);
-        }
+        let ways = [
+            ("near", carry.ranges, Vec::new(), carry.near.is_some()),
+            ("same", reach, carry.needs, framed),
+        ];
+        let found = ways.into_iter().find_map(|(kind, ranges, needs, ready)| {
+            let mark = self.out.len();
+            if !ready || ranges.is_empty() {
+                return None;
+            }
+            let mut names = Vec::new();
+            for (word, low, high) in ranges {
+                let views = [a, b].map(|l| self.flow.formal_view(l, word).expect("slice view"));
+                let span = [low, high].map(|x| self.flow.rebase(x, a, None));
+                let Some(name) = self.agree(s, views, span) else {
+                    self.out.truncate(mark);
+                    return None;
+                };
+                names.push(name);
+            }
+            Some((kind, names, needs))
+        });
+        let Some((kind, names, needs)) = found else {
+            return false;
+        };
         let own = self.flow.words(a, &plain);
         let far = self.flow.words(b, &plain);
         let def = &self.flow.specs[k];
@@ -1897,9 +1988,13 @@ impl<'a> Solver<'a> {
         let given = args.iter().map(|a| format!(" \"{a}\"")).collect::<String>();
         let nearby = names
             .iter()
-            .map(|n| format!(" | {{ intro; apply {n}; arith }}"))
+            .map(|n| format!(" | {{ intro; apply {n} >> arith }}"))
+            .chain((!needs.is_empty()).then(|| format!(" | arith | {{ intro; {ARITH} }}")))
             .collect::<String>();
-        let rule = format!("apply {}_same{given} >> {{ assumption{nearby} }}", def.name);
+        let rule = format!(
+            "apply {}_{kind}{given} >> {{ assumption{nearby} }}",
+            def.name
+        );
         let [left, middle, right] = [&own, &mixed, &far].map(|w| self.flow.applied(k, w));
         if middle == right {
             self.learn(s, Fact(x, Cmp::Eq, y), &rule);
@@ -1907,21 +2002,16 @@ impl<'a> Solver<'a> {
         }
         let near = self.fresh("near");
         self.line(&format!("have {near} \"{left} = {middle}\" {{ {rule} }}"));
-        let mut proof = String::new();
-        let mut rules = Vec::new();
-        for (a, b) in even {
-            let name = self.fresh("even");
-            let text = self.state(Fact(b, Cmp::Eq, a));
-            write!(proof, "have {name} \"{text}\" {ARITH}; ").unwrap();
-            rules.push(name);
-        }
-        let rules = rules.join(", ");
-        write!(proof, "{{ {{ rewrite [{rules}]; assumption }} | {{ unfold_at {near} [{rules}]; rewrite [{rules}]; assumption }} }}").unwrap();
+        let step = self.fresh("step");
+        let equal = self.alike(s, even.into_iter().map(|(a, b)| (b, a)).collect());
+        let proof = format!(
+            "have {step} \"{middle} = {right}\" {{ {equal} }}; rewrite [{near}]; assumption"
+        );
         self.learn(s, Fact(x, Cmp::Eq, y), &proof);
         true
     }
 
-    fn agree(&mut self, s: &State, views: [View; 2], bound: Term) -> Option<String> {
+    fn agree(&mut self, s: &State, views: [View; 2], [low, high]: [Term; 2]) -> Option<String> {
         let p = self.flow.params;
         self.flow.params += 1;
         let j = self.flow.term(Node::Param(p));
@@ -1944,9 +2034,13 @@ impl<'a> Solver<'a> {
             }
         }
         let name = self.fresh("agree");
-        let end = self.flow.show(bound, &plain);
+        let end = self.flow.show(high, &plain);
+        let from = match self.flow.number(low) {
+            Some(0) => String::new(),
+            _ => format!("{} <= {v} ==> ", self.flow.show(low, &plain)),
+        };
         self.line(&format!(
-            "have {name} \"!{v}. {v} < {end} ==> {} = {}\"",
+            "have {name} \"!{v}. {from}{v} < {end} ==> {} = {}\"",
             sides[0], sides[1]
         ));
         self.line("{ intro");
@@ -1958,7 +2052,10 @@ impl<'a> Solver<'a> {
         let mut next = s.clone();
         next.nested = true;
         next.inside = true;
-        next.facts.push(Fact(j, Cmp::Lt, bound));
+        if self.flow.number(low) != Some(0) {
+            next.facts.push(Fact(low, Cmp::Le, j));
+        }
+        next.facts.push(Fact(j, Cmp::Lt, high));
         let (limit, steps) = (self.limit, self.steps);
         self.limit = (steps + CUT).min(limit);
         let found = self.aside(next, goal);

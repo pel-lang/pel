@@ -71,6 +71,16 @@ def environment():
     }
 
 
+def shared_cache():
+    chosen = os.environ.get("PEL_CACHE")
+    if chosen == "0":
+        return None
+    if chosen:
+        return Path(chosen).absolute()
+    base = os.environ.get("XDG_CACHE_HOME")
+    return (Path(base) if base else Path.home() / ".cache") / "pel"
+
+
 def artifact(path, limit):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -258,7 +268,9 @@ def basis(prover, theories, model=MODEL):
                 "stores",
                 "calls",
                 "compare",
+                "frames",
                 "search",
+                "lanes",
             )
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
         if name == "machine":
@@ -268,7 +280,7 @@ def basis(prover, theories, model=MODEL):
     return proofs
 
 
-def explain(message, origins):
+def explain(message, origins, reasons=""):
     if "source_transition:" in message:
         return "cannot prove the fold transition\n" + message
     if re.search(r"\b(?:layer\d+_)?(?:direct|source_combined):", message):
@@ -280,8 +292,27 @@ def explain(message, origins):
         for row in origins.splitlines():
             number, line, reason, predicate = row.split("\t")
             if number == match[1]:
-                info = f"line {line}: cannot prove {reason.lower()} ({predicate})"
-                return info + "\n" + message
+                told = [
+                    row.split("\x1f")[1:]
+                    for row in reasons.split("\n")
+                    if row.startswith(number + "\x1f")
+                ]
+                goal, *notes = told[0] if told else [None]
+                info = (
+                    f"line {line}: cannot prove {reason.lower()} ({goal or predicate})"
+                )
+                known = [f"  {note}" for note in notes if not note.startswith("hint: ")]
+                hints = [f"  {note}" for note in notes if note.startswith("hint: ")]
+                known = ["  known:", *(f"  {note}" for note in known)] if known else []
+                return "\n".join([info, *known, *hints, message])
+    match = re.search(r": line \d+: (go\d+(?:_\d+)?):", message)
+    for row in reasons.split("\n") if match else ():
+        name, *place = row.split("\x1f")
+        if name == match[1]:
+            return (
+                f"line {place[0]}: the proof of the machine code of '{place[1]}' "
+                f"failed; this is a gap in the prover, not in the contracts\n{message}"
+            )
     return message
 
 
@@ -429,8 +460,11 @@ class Replay:
 
 
 class Session(contextlib.ExitStack):
-    def __init__(self, binaries, theories, checker=None, *, scalar=False):
+    def __init__(
+        self, binaries, theories, checker=None, *, scalar=False, cache=OUTPUT
+    ):
         super().__init__()
+        self.cache = shared_cache() if cache is OUTPUT else cache
         try:
             self.bin = binaries.resolve()
             self.store = Path(self.enter_context(tempfile.TemporaryDirectory()))
@@ -470,6 +504,19 @@ class Session(contextlib.ExitStack):
         request = ("select", source, name, OUTPUT, *used)
         return self.compiler.render(("chosen.pel",), *request)[0]
 
+    def propose(self, source, image, destination, *again):
+        stored = () if self.cache is None else (self.cache, *again)
+        files = ("candidate.thy", "search.txt", "reasons.txt")
+        script, found, reasons = self.compiler.render(
+            files, "prove", image, source, OUTPUT, *stored
+        )
+        (destination / "reasons.txt").write_bytes(reasons)
+        path = destination / "candidate.thy"
+        changed = not path.exists() or path.read_bytes() != script
+        path.write_bytes(script)
+        head, *reused = found.decode().splitlines() or ["0 0"]
+        return changed, set(reused), [int(n) for n in head.split()]
+
     def generate(self, source, image, destination):
         if image is None:
             image, listing = self.compiler.render(
@@ -477,9 +524,19 @@ class Session(contextlib.ExitStack):
             )
             (destination / "body.txt").write_bytes(listing)
         (destination / "body.bin").write_bytes(image)
-        self.compiler.emit(
-            destination, ("candidate.thy",), "prove", image, source, OUTPUT
-        )
+        _, reused, goals = self.propose(source, image, destination)
+        again = []
+
+        def renew(message):
+            found = re.search(r": line \d+: (\w+):", message)
+            if not reused or len(again) > 1:
+                return False
+            if not again and found and found[1] not in reused:
+                return False
+            again.append("*" if again or not found else found[1])
+            return self.propose(source, image, destination, *again)[0]
+
+        return renew, goals
 
     def authorize(self, common, folder):
         start = time.perf_counter()
@@ -497,18 +554,22 @@ class Session(contextlib.ExitStack):
             raise Rejected(explain(str(e), (folder / "origins.tsv").read_text())) from e
         return demands, checks, hit + cached, measure(start)
 
-    def certify(self, common, folder):
+    def certify(self, common, folder, renew):
         start = time.perf_counter()
-        try:
-            node, hit = self.candidate.build(
-                "candidate",
-                common,
-                [(folder / "candidate.thy").read_bytes()],
-                "exact_image",
-            )
-        except Rejected as e:
-            raise Rejected(explain(str(e), (folder / "origins.tsv").read_text())) from e
-        return node, hit, measure(start)
+        while True:
+            try:
+                node, hit = self.candidate.build(
+                    "candidate",
+                    common,
+                    [(folder / "candidate.thy").read_bytes()],
+                    "exact_image",
+                )
+                return node, hit, measure(start)
+            except Rejected as e:
+                if not renew(str(e)):
+                    files = ("origins.tsv", "reasons.txt")
+                    rows = [(folder / name).read_text() for name in files]
+                    raise Rejected(explain(str(e), *rows)) from e
 
     def declaration(self, signature, prove):
         if prove:
@@ -790,12 +851,12 @@ class Session(contextlib.ExitStack):
                 reference, ref_hit = self.select(text)
             finally:
                 backend.exception()
-            backend.result()
+            renew, goals = backend.result()
             prepared = measure(start)
             common = [*self.base, reference]
             if not ref_hit:
                 replay.start(common)
-            certificate = self.pool.submit(self.certify, common, folder)
+            certificate = self.pool.submit(self.certify, common, folder, renew)
             try:
                 demands, checks, hits, safety = self.authorize(common, folder)
                 if hits < 2 and not certificate.done():
@@ -868,6 +929,8 @@ class Session(contextlib.ExitStack):
                 PreparationMs=prepared,
                 CompilerJobs=self.compiler.calls - calls,
                 CompilerHits=self.compiler.hits - hits_before,
+                ReusedGoals=goals[0],
+                Goals=goals[1],
                 SourceMs=safety,
                 MachineMs=machine,
                 ReusedBuilds=int(ref_hit) + hits + int(hit),
@@ -917,9 +980,25 @@ def write_bundle(output, folder, proofs, receipt, request, compact):
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
-def imports(path):
-    names = re.findall(rb"^use (\w+);", path.read_bytes(), re.MULTILINE)
-    return [path.with_name(n.decode("ascii") + ".pel").read_bytes() for n in names]
+SYSTEM = "macos" if sys.platform == "darwin" else "linux"
+
+
+def used_files(path, system=SYSTEM):
+    found = {}
+
+    def visit(source):
+        for name in re.findall(r"^use (\w+);", source.read_text(), re.MULTILINE):
+            if name not in found:
+                own = HERE / "system" / (system + ".pel")
+                found[name] = own if name == "system" else path.with_name(name + ".pel")
+                visit(found[name])
+
+    visit(path)
+    return list(found.values())
+
+
+def imports(path, system=SYSTEM):
+    return [file.read_bytes() for file in used_files(path, system)]
 
 
 def main():

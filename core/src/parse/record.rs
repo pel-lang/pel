@@ -36,6 +36,8 @@ pub(super) struct Form {
     pub results: Vec<Shape>,
     pub tables: Vec<String>,
     pub writes: bool,
+    pub effects: bool,
+    pub outside: bool,
 }
 
 pub(super) fn form<'a>(forms: &'a [Form], name: &str) -> Option<&'a Form> {

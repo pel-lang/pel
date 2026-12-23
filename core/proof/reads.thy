@@ -56,6 +56,10 @@ qed
 theorem both_true: !a b. a ==> b ==> (a /\ b) = T
 proof intro; simp qed
 
+theorem access_ok: !(R:num -> bool) r n a k.
+  ~(n = 31) ==> a + k <= WORD ==> (!j. j < k ==> R (a + j)) ==> aok R r n a k = T
+proof intro; unfold [aok_def]; apply both_true >> { assumption | { left; assumption } } qed
+
 theorem match_last: !h a b (yes:'a) no.
   (if h a = b then yes else no) = (if load 1 h a = b then yes else no)
 proof

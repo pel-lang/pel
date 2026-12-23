@@ -36,48 +36,105 @@ const NODE: usize = 32;
 const MIX: usize = 11400714819323198485;
 const STIR: usize = 13787848793156543929;
 
+spec fn stirred(h: usize, w: usize) -> usize {
+    (h ^ w).wrapping_mul(MIX) ^ (h ^ w).wrapping_mul(MIX) >> 32
+}
+
+spec fn rolled(s: &[u8], seed: usize, n: usize) -> usize {
+    if n == 0 { seed ^ s.len() } else { stirred(rolled(s, seed, n - 1), s.read_u64_le(8 * (n - 1))) }
+}
+
+spec fn joined(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { joined(s, n - 1) << 8 | s[n - 1] }
+}
+
+spec fn finished(h: usize, w: usize) -> usize {
+    (stirred(h, w)).wrapping_mul(STIR) >> 32
+}
+
+spec fn code(s: &[u8], seed: usize) -> usize {
+    if s.len() >= 8 { finished(rolled(s, seed, s.len() / 8), s.read_u64_le(s.len() - 8)) } else {
+        finished(seed ^ s.len(), joined(s, s.len()))
+    }
+}
+
+fn finish(h: usize, w: usize) -> usize
+    ensures result < 4294967296, result == finished(h, w)
+{
+    let x = (h ^ w).wrapping_mul(MIX);
+    let y = (x ^ (x >> 32)).wrapping_mul(STIR);
+    return y >> 32;
+}
+
 fn hashed(key: &[u8], seed: usize) -> usize
-    ensures result < 4294967296
+    ensures result < 4294967296, result == code(key, seed)
 {
     let mut h = seed ^ key.len();
     let mut i = 0;
-    while key.len() - i >= 8
-        invariant i <= key.len()
+    while i < key.len() / 8
+        invariant i <= key.len() / 8, h == rolled(key, seed, i)
     {
-        h = (h ^ key.read_u64_le(i)).wrapping_mul(MIX);
+        h = (h ^ key.read_u64_le(8 * i)).wrapping_mul(MIX);
         h = h ^ (h >> 32);
-        i = i + 8;
-    }
-    let mut w = 0;
-    if key.len() >= 8 {
-        w = key.read_u64_le(key.len() - 8);
-        i = key.len();
-    }
-    while i < key.len()
-        invariant i <= key.len()
-    {
-        w = w << 8 | key[i];
         i = i + 1;
     }
-    h = (h ^ w).wrapping_mul(MIX);
-    h = (h ^ (h >> 32)).wrapping_mul(STIR);
-    return h >> 32;
+    if key.len() >= 8 {
+        return finish(h, key.read_u64_le(key.len() - 8));
+    }
+    let mut w = 0;
+    let mut j = 0;
+    while j < key.len()
+        invariant j <= key.len(), w == joined(key, j)
+    {
+        w = w << 8 | key[j];
+        j = j + 1;
+    }
+    return finish(seed ^ key.len(), w);
 }
+
+spec fn agree(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { agree(a, b, n - 1) && a[n - 1] == b[n - 1] }
+}
+
+lemma agree_at(a: &[u8], b: &[u8], j: usize, n: usize)
+    ensures agree(a, b, n) == true && j < n ==> a[j] == b[j]
+{
+    induction n;
+}
+
+lemma agree_word(a: &[u8], b: &[u8], i: usize, n: usize)
+    ensures agree(a, b, n) == true && i + 8 <= n ==> a.read_u64_le(i) == b.read_u64_le(i)
+{
+    forall j in i..i + 8: agree_at(a, b, j, n);
+}
+
+lemma agree_grow(a: &[u8], b: &[u8], i: usize)
+    requires forall j in i..i + 8: a[j] == b[j]
+    ensures agree(a, b, i) == true ==> agree(a, b, i + 8) == true
+{}
 
 fn alike(a: &[u8], b: &[u8]) -> bool
     requires a.len() == b.len()
+    ensures result == agree(a, b, b.len())
 {
     let mut i = 0;
     while b.len() - i >= 8
-        invariant i <= b.len()
+        invariant i <= b.len(), agree(a, b, i) == true
     {
-        if a.read_u64_le(i) != b.read_u64_le(i) { return false; }
+        if a.read_u64_le(i) != b.read_u64_le(i) {
+            agree_word(a, b, i, b.len());
+            return false;
+        }
+        agree_grow(a, b, i);
         i = i + 8;
     }
     while i < b.len()
-        invariant i <= b.len()
+        invariant i <= b.len(), agree(a, b, i) == true
     {
-        if a[i] != b[i] { return false; }
+        if a[i] != b[i] {
+            agree_at(a, b, i, b.len());
+            return false;
+        }
         i = i + 1;
     }
     return true;
@@ -116,7 +173,7 @@ fn shift(m: &mut [u8], to: usize, from: usize, n: usize) -> usize
 
 fn span(key: usize, value: usize) -> usize
     requires key < 4294967296, value < 4294967296
-    ensures result >= NODE + key + value, result <= NODE + key + value + 7, result % 8 == 0
+    ensures result == (key + value + 39) / 8 * 8
 {
     return (key + value + NODE + 7) >> 3 << 3;
 }
@@ -133,8 +190,13 @@ fn place(at: usize, base: usize, cap: usize) -> usize
     return at + cap - base;
 }
 
+spec fn drawer(count: usize, half: usize, h: usize) -> usize {
+    if h & half * 2 - 1 >= count { (h & half * 2 - 1) - half + BUCKETS } else { (h & half * 2 - 1) + BUCKETS }
+}
+
 fn bucket(t: &[u64], h: usize) -> usize
-    requires t.len() >= 1056
+    requires t.len() >= 1056, t[HALF] >= 1, t[HALF] < 4294967296, t[COUNT] >= t[HALF]
+    ensures result == drawer(t[COUNT], t[HALF], h), result >= BUCKETS, result < t[COUNT] + BUCKETS
 {
     let half = t[HALF];
     let b = h & half * 2 - 1;
@@ -142,8 +204,194 @@ fn bucket(t: &[u64], h: usize) -> usize
     return b + BUCKETS;
 }
 
+spec fn weight(m: &[u8], p: usize) -> usize {
+    (m.read_u32_le(p + KEY) + m.read_u32_le(p + VALUE) + 39) / 8 * 8
+}
+
+spec fn fit(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize) -> bool {
+    if x >= base { x + NODE <= head && x + weight(m, x - base) <= head } else {
+        x + NODE <= edge && x + weight(m, x + cap - base) <= edge
+    }
+}
+
+spec fn line(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, n: usize) -> bool {
+    if n == 0 { x == head } else {
+        if x == head { true } else {
+            if x == edge && x < base { line(m, base, cap, edge, head, base, n - 1) } else {
+                fit(m, base, cap, edge, head, x) == true
+                    && line(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), n - 1) == true
+            }
+        }
+    }
+}
+
+spec fn hit(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if x == head { false } else {
+            if x == edge && x < base { hit(m, base, cap, edge, head, base, y, n - 1) } else {
+                if x == y { true } else {
+                    hit(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, n - 1)
+                }
+            }
+        }
+    }
+}
+
+lemma hit_fits(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, n: usize)
+    ensures line(m, base, cap, edge, head, x, n) == true && hit(m, base, cap, edge, head, x, y, n) == true
+        ==> fit(m, base, cap, edge, head, y) == true
+{
+    induction n;
+    hit_fits(m, base, cap, edge, head, base, y, n - 1);
+    hit_fits(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, n - 1);
+}
+
+spec fn frame(t: &[u64], n: usize) -> bool {
+    t.len() >= 1056 && 8 <= t[TAIL] && t[TAIL] <= t[HEAD] && t[BASE] <= t[HEAD] && t[HEAD] <= t[TAIL] + t[CAP]
+        && t[HEAD] <= t[BASE] + t[CAP] && t[CAP] <= n && 1 <= t[CAP] && t[HEAD] <= 4611686018427387904
+        && t[CAP] <= 4611686018427387904 && t[EDGE] <= t[BASE] && 1 <= t[HALF] && t[HALF] <= t[COUNT]
+        && t[COUNT] < 2 * t[HALF] && t[HALF] < 4294967296 && t[COUNT] + BUCKETS <= t.len()
+}
+
+spec fn walked(t: &[u64], m: &[u8]) -> bool {
+    line(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], t[CAP])
+}
+
+spec fn at_seat(t: &[u64], x: usize) -> usize { seat(x, t[BASE], t[CAP]) }
+
+spec fn known(t: &[u64], m: &[u8], x: usize) -> bool {
+    hit(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, t[CAP]) == true && m.read_u32_le(at_seat(t, x) + STATE) != 0
+}
+
+spec fn after(t: &[u64], m: &[u8], x: usize) -> usize { m.read_u64_le(at_seat(t, x)) }
+
+spec fn slot(t: &[u64], m: &[u8], x: usize) -> usize {
+    drawer(t[COUNT], t[HALF], m.read_u32_le(at_seat(t, x) + HASH))
+}
+
+spec fn joins(t: &[u64], m: &[u8], x: usize, b: usize) -> bool {
+    if x < t[TAIL] { true } else { x < t[HEAD] && known(t, m, x) == true && slot(t, m, x) == b }
+}
+
+spec fn holds(m: &[u8], p: usize, key: &[u8]) -> bool {
+    m.read_u32_le(p + KEY) == key.len() && agree(m[p + NODE..m.len()], key, key.len()) == true
+}
+
+spec fn free(t: &[u64], m: &[u8], b: usize, y: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        if n - 1 > y && known(t, m, n - 1) == true && slot(t, m, n - 1) == b { false } else { free(t, m, b, y, n - 1) }
+    }
+}
+
+spec fn sane(t: &[u64], m: &[u8], x: usize) -> bool {
+    if known(t, m, x) == false { true } else {
+        after(t, m, x) < x && joins(t, m, after(t, m, x), slot(t, m, x)) == true
+            && free(t, m, slot(t, m, x), after(t, m, x), x) == true
+    }
+}
+
+spec fn led(t: &[u64], m: &[u8], b: usize) -> bool {
+    joins(t, m, t[b], b) == true && free(t, m, b, t[b], t[HEAD]) == true
+}
+
+lemma free_at(t: &[u64], m: &[u8], b: usize, y: usize, n: usize, x: usize)
+    ensures free(t, m, b, y, n) == true && y < x && x < n && slot(t, m, x) == b ==> known(t, m, x) == false
+{
+    induction n;
+}
+
+lemma sane_opens(t: &[u64], m: &[u8], x: usize)
+    ensures sane(t, m, x) == true && known(t, m, x) == true ==> after(t, m, x) < x,
+        sane(t, m, x) == true && known(t, m, x) == true ==> joins(t, m, after(t, m, x), slot(t, m, x)) == true,
+        sane(t, m, x) == true && known(t, m, x) == true ==> free(t, m, slot(t, m, x), after(t, m, x), x) == true
+{}
+
+lemma joins_opens(t: &[u64], m: &[u8], x: usize, b: usize)
+    ensures joins(t, m, x, b) == true && t[TAIL] <= x ==> x < t[HEAD],
+        joins(t, m, x, b) == true && t[TAIL] <= x ==> known(t, m, x) == true,
+        joins(t, m, x, b) == true && t[TAIL] <= x ==> slot(t, m, x) == b
+{}
+
+lemma known_fits(t: &[u64], m: &[u8], x: usize)
+    ensures walked(t, m) == true && known(t, m, x) == true ==> fit(m, t[BASE], t[CAP], t[EDGE], t[HEAD], x) == true
+{
+    hit_fits(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, t[CAP]);
+}
+
+lemma known_room(t: &[u64], m: &[u8], x: usize)
+    requires frame(t, m.len()) == true
+    ensures walked(t, m) == true && known(t, m, x) == true && t[TAIL] <= x && x < t[HEAD]
+            ==> at_seat(t, x) + NODE <= t[CAP],
+        walked(t, m) == true && known(t, m, x) == true && t[TAIL] <= x && x < t[HEAD]
+            ==> at_seat(t, x) + NODE <= m.len(),
+        walked(t, m) == true && known(t, m, x) == true && t[TAIL] <= x && x < t[HEAD]
+            ==> at_seat(t, x) + weight(m, at_seat(t, x)) <= t[CAP]
+{
+    known_fits(t, m, x);
+}
+
+lemma weighs(m: &[u8], p: usize)
+    ensures weight(m, p) >= NODE + m.read_u32_le(p + KEY) + m.read_u32_le(p + VALUE)
+{}
+
+lemma led_opens(t: &[u64], m: &[u8], b: usize)
+    ensures led(t, m, b) == true ==> joins(t, m, t[b], b) == true
+{}
+
+lemma reaches(t: &[u64], n: usize, x: usize)
+    ensures frame(t, n) == true && t[TAIL] <= x ==> t[BASE] <= x + t[CAP],
+        frame(t, n) == true && x < t[HEAD] ==> x + t[CAP] <= 9223372036854775808
+{}
+
+lemma chain_down(t: &[u64], m: &[u8], x: usize, b: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, joins(t, m, x, b) == true, t[TAIL] <= x,
+        sane(t, m, x) == true
+    ensures x < t[HEAD], known(t, m, x) == true, slot(t, m, x) == b, after(t, m, x) < x,
+        joins(t, m, after(t, m, x), b) == true, free(t, m, b, after(t, m, x), x) == true,
+        at_seat(t, x) + NODE <= t[CAP], at_seat(t, x) + weight(m, at_seat(t, x)) <= t[CAP],
+        at_seat(t, x) + NODE <= m.len(), t[BASE] <= x + t[CAP], x + t[CAP] <= 9223372036854775808,
+        at_seat(t, x) + NODE + m.read_u32_le(at_seat(t, x) + KEY) <= m.len()
+{
+    reaches(t, m.len(), x);
+    weighs(m, at_seat(t, x));
+    joins_opens(t, m, x, b);
+    sane_opens(t, m, x);
+    known_room(t, m, x);
+}
+
+spec fn other(t: &[u64], m: &[u8], key: &[u8], h: usize, x: usize) -> bool {
+    if known(t, m, x) == true && m.read_u32_le(at_seat(t, x) + HASH) == h {
+        holds(m, at_seat(t, x), key) == false
+    } else { true }
+}
+
+lemma passed_by(t: &[u64], m: &[u8], key: &[u8], h: usize, b: usize, at: usize, x: usize)
+    requires b == drawer(t[COUNT], t[HALF], h)
+    ensures other(t, m, key, h, at) == true && free(t, m, b, after(t, m, at), at) == true
+            && after(t, m, at) < x && x <= at ==> other(t, m, key, h, x) == true
+{
+    free_at(t, m, b, after(t, m, at), at, x);
+}
+
+lemma starts_by(t: &[u64], m: &[u8], key: &[u8], h: usize, b: usize, x: usize)
+    requires b == drawer(t[COUNT], t[HALF], h)
+    ensures led(t, m, b) == true && t[b] < x && x < t[HEAD] ==> other(t, m, key, h, x) == true
+{
+    free_at(t, m, b, t[b], t[HEAD], x);
+}
+
 fn find(t: &[u64], m: &[u8], key: &[u8], h: usize) -> (usize, usize)
-    requires t.len() >= 1056
+    requires frame(t, m.len()) == true, walked(t, m) == true, key.len() < 4294967296, h < 4294967296,
+        forall x in t[TAIL]..t[HEAD]: sane(t, m, x) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures result.0 != 0 ==> result.0 >= t[TAIL] && result.0 < t[HEAD],
+        result.0 != 0 ==> known(t, m, result.0) == true,
+        result.0 != 0 ==> m.read_u32_le(at_seat(t, result.0) + HASH) == h,
+        result.0 != 0 ==> holds(m, at_seat(t, result.0), key) == true,
+        result.0 != 0 && result.1 == 0 ==> t[drawer(t[COUNT], t[HALF], h)] == result.0,
+        result.0 != 0 && result.1 != 0 ==> joins(t, m, result.1, drawer(t[COUNT], t[HALF], h)) == true,
+        result.0 != 0 && result.1 != 0 ==> after(t, m, result.1) == result.0 && result.1 >= t[TAIL],
+        forall x in t[TAIL]..t[HEAD]: result.0 == 0 ==> other(t, m, key, h, x) == true
 {
     let b = bucket(t, h);
     let base = t[BASE];
@@ -151,13 +399,25 @@ fn find(t: &[u64], m: &[u8], key: &[u8], h: usize) -> (usize, usize)
     let tail = t[TAIL];
     let mut prev = 0;
     let mut at = t[b];
-    while at >= tail {
-        let mut p = at + cap - base;
-        if at >= base { p = at - base; }
+    led_opens(t, m, b);
+    forall x in t[TAIL]..t[HEAD]: starts_by(t, m, key, h, b, x);
+    while at >= tail
+        invariant joins(t, m, at, b) == true, prev == 0 ==> at == t[b],
+            prev != 0 ==> joins(t, m, prev, b) == true,
+            prev != 0 ==> after(t, m, prev) == at && prev >= tail,
+            forall x in t[TAIL]..t[HEAD]: x > at ==> other(t, m, key, h, x) == true
+    {
+        chain_down(t, m, at, b);
+        let mut top = at;
+        if at < base { top = at + cap; }
+        let p = top - base;
+        assert p == at_seat(t, at);
         if m.read_u32_le(p + HASH) == h && m.read_u32_le(p + KEY) == key.len() {
             let same = alike(m[p + NODE..p + NODE + key.len()], key);
             if same == true { return (at, prev); }
         }
+        assert other(t, m, key, h, at) == true;
+        forall x in t[TAIL]..t[HEAD]: passed_by(t, m, key, h, b, at, x);
         prev = at;
         at = m.read_u64_le(p);
     }
@@ -180,23 +440,1056 @@ fn prior(t: &[u64], m: &[u8], b: usize, goal: usize) -> usize
     return prev;
 }
 
-fn unlink(t: &mut [u64], m: &mut [u8], at: usize, prev: usize) -> usize
-    requires t.len() >= 1056
+lemma hit_low(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, n: usize)
+    requires edge <= base
+    ensures hit(m, base, cap, edge, head, x, y, n) == true ==> x <= y
 {
-    let p = place(at, t[BASE], t[CAP]);
-    let next = m.read_u64_le(p);
-    if prev == 0 {
-        let b = bucket(t, m.read_u32_le(p + HASH));
-        t[b] = next;
-    } else {
-        let q = place(prev, t[BASE], t[CAP]);
-        m.write_u64_le(q, next);
+    induction n;
+    hit_low(m, base, cap, edge, head, base, y, n - 1);
+    hit_low(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, n - 1);
+}
+
+lemma hit_order(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, z: usize, n: usize)
+    requires edge <= base
+    ensures hit(m, base, cap, edge, head, x, y, n) == true && hit(m, base, cap, edge, head, x, z, n) == true && y < z
+        ==> y + weight(m, seat(y, base, cap)) <= z
+{
+    induction n;
+    hit_low(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), z, n - 1);
+    hit_low(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, n - 1);
+    hit_order(m, base, cap, edge, head, base, y, z, n - 1);
+    hit_order(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, z, n - 1);
+}
+
+lemma hit_self(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, k: usize)
+    requires edge <= base, base <= head
+    ensures line(m, base, cap, edge, head, x, k + 1) == true && x != head && (x != edge || x >= base)
+            ==> hit(m, base, cap, edge, head, x, x, k + 1) == true,
+        line(m, base, cap, edge, head, x, k + 1) == true && x != head && (x != edge || x >= base) ==> x < head
+{}
+
+lemma line_step(m: &[u8], w: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, k: usize)
+    requires weight(w, seat(x, base, cap)) == weight(m, seat(x, base, cap))
+    ensures x != head && (x != edge || x >= base) && line(m, base, cap, edge, head, x, k + 1) == true
+            && line(w, base, cap, edge, head, x + weight(m, seat(x, base, cap)), k) == true
+        ==> line(w, base, cap, edge, head, x, k + 1) == true
+{}
+
+lemma line_next(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, k: usize)
+    ensures line(m, base, cap, edge, head, x, k + 1) == true && x != head && (x != edge || x >= base)
+            ==> line(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), k) == true
+{}
+
+lemma line_same(m: &[u8], w: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, n: usize)
+    requires edge <= base, base <= head, line(m, base, cap, edge, head, x, n) == true,
+        forall y in x..head: hit(m, base, cap, edge, head, x, y, n) == true
+        ==> weight(w, seat(y, base, cap)) == weight(m, seat(y, base, cap))
+    ensures line(w, base, cap, edge, head, x, n) == true
+{
+    induction n;
+    if n != 0 {
+        if x != head {
+            if x == edge && x < base { line_same(m, w, base, cap, edge, head, base, n - 1); } else {
+                line_next(m, base, cap, edge, head, x, n - 1);
+                hit_self(m, base, cap, edge, head, x, n - 1);
+                line_same(m, w, base, cap, edge, head, x + weight(m, seat(x, base, cap)), n - 1);
+                line_step(m, w, base, cap, edge, head, x, n - 1);
+            }
+        }
     }
-    let size = span(m.read_u32_le(p + KEY), m.read_u32_le(p + VALUE));
+}
+
+spec fn record(t: &[u64], m: &[u8], x: usize) -> bool {
+    hit(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, t[CAP])
+}
+
+lemma frame_opens(u: &[u64], n: usize)
+    requires frame(u, n) == true
+    ensures u.len() >= 1056, 8 <= u[TAIL], u[TAIL] <= u[HEAD], u[BASE] <= u[HEAD], u[HEAD] <= u[TAIL] + u[CAP],
+        u[HEAD] <= u[BASE] + u[CAP], u[CAP] <= n, 1 <= u[CAP], u[HEAD] <= 4611686018427387904,
+        u[CAP] <= 4611686018427387904, u[EDGE] <= u[BASE], 1 <= u[HALF], u[HALF] <= u[COUNT],
+        u[COUNT] < 2 * u[HALF], u[HALF] < 4294967296, u[COUNT] + BUCKETS <= u.len()
+{}
+
+lemma frame_builds(u: &[u64], n: usize)
+    requires u.len() >= 1056, 8 <= u[TAIL], u[TAIL] <= u[HEAD], u[BASE] <= u[HEAD], u[HEAD] <= u[TAIL] + u[CAP],
+        u[HEAD] <= u[BASE] + u[CAP], u[CAP] <= n, 1 <= u[CAP], u[HEAD] <= 4611686018427387904,
+        u[CAP] <= 4611686018427387904, u[EDGE] <= u[BASE], 1 <= u[HALF], u[HALF] <= u[COUNT],
+        u[COUNT] < 2 * u[HALF], u[HALF] < 4294967296, u[COUNT] + BUCKETS <= u.len()
+    ensures frame(u, n) == true
+{}
+
+lemma seat_fits(tail: usize, base: usize, cap: usize, edge: usize, head: usize, x: usize, w: usize)
+    requires edge <= base, base <= head, head <= tail + cap, head <= base + cap, tail <= x, x + w <= head
+    ensures x >= base || x + w <= edge ==> seat(x, base, cap) + w <= cap
+{}
+
+lemma seats_apart(tail: usize, base: usize, cap: usize, edge: usize, head: usize, x: usize, v: usize, y: usize, w: usize)
+    requires edge <= base, base <= head, head <= tail + cap, head <= base + cap, tail <= x, x + v <= y, y + w <= head
+    ensures (x >= base || x + v <= edge) && (y >= base || y + w <= edge)
+        ==> seat(x, base, cap) + v <= seat(y, base, cap) || seat(y, base, cap) + w <= seat(x, base, cap)
+{}
+
+lemma fit_opens(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, w: usize)
+    requires fit(m, base, cap, edge, head, x) == true, edge <= base, base <= head, w == weight(m, seat(x, base, cap))
+    ensures x + w <= head, x >= base || x + w <= edge
+{}
+
+lemma weight_floor(m: &[u8], p: usize)
+    ensures weight(m, p) >= NODE
+{}
+
+lemma record_fits(t: &[u64], m: &[u8], x: usize, w: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, w == weight(m, at_seat(t, x))
+    ensures t[TAIL] <= x, x + w <= t[HEAD], x >= t[BASE] || x + w <= t[EDGE], at_seat(t, x) + w <= t[CAP], w >= NODE
+{
+    frame_opens(t, m.len());
+    hit_low(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, t[CAP]);
+    hit_fits(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, t[CAP]);
+    fit_opens(m, t[BASE], t[CAP], t[EDGE], t[HEAD], x, w);
+    seat_fits(t[TAIL], t[BASE], t[CAP], t[EDGE], t[HEAD], x, w);
+    weight_floor(m, at_seat(t, x));
+}
+
+lemma records_apart(t: &[u64], m: &[u8], x: usize, v: usize, y: usize, w: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, record(t, m, y) == true, x < y,
+        v == weight(m, at_seat(t, x)), w == weight(m, at_seat(t, y))
+    ensures at_seat(t, x) + v <= at_seat(t, y) || at_seat(t, y) + w <= at_seat(t, x)
+{
+    frame_opens(t, m.len());
+    record_fits(t, m, x, v);
+    record_fits(t, m, y, w);
+    hit_order(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, y, t[CAP]);
+    seats_apart(t[TAIL], t[BASE], t[CAP], t[EDGE], t[HEAD], x, v, y, w);
+}
+
+lemma kept_word(m: &[u8], w: &[u8], q: usize, r: usize, p: usize, a: usize)
+    requires m.len() == w.len(),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures a + 8 <= m.len() && (a + 8 <= q || q + r <= a) && (a + 8 <= p + STATE || p + NODE <= a)
+        ==> w.read_u64_le(a) == m.read_u64_le(a)
+{}
+
+lemma kept_half(m: &[u8], w: &[u8], q: usize, r: usize, p: usize, a: usize)
+    requires m.len() == w.len(),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures a + 4 <= m.len() && (a + 4 <= q || q + r <= a) && (a + 4 <= p + STATE || p + NODE <= a)
+        ==> w.read_u32_le(a) == m.read_u32_le(a)
+{}
+
+lemma cells_apart(t: &[u64], m: &[u8], x: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, record(t, m, y) == true
+    ensures x != y ==> at_seat(t, x) + NODE <= at_seat(t, y) || at_seat(t, y) + NODE <= at_seat(t, x)
+{
+    record_fits(t, m, x, weight(m, at_seat(t, x)));
+    record_fits(t, m, y, weight(m, at_seat(t, y)));
+    if x < y { records_apart(t, m, x, weight(m, at_seat(t, x)), y, weight(m, at_seat(t, y))); }
+    if y < x { records_apart(t, m, y, weight(m, at_seat(t, y)), x, weight(m, at_seat(t, x))); }
+}
+
+spec fn body(m: &[u8], w: &[u8], s: usize) -> bool {
+    w.read_u32_le(s + KEY) == m.read_u32_le(s + KEY) && w.read_u32_le(s + VALUE) == m.read_u32_le(s + VALUE)
+        && w.read_u32_le(s + HASH) == m.read_u32_le(s + HASH) && w.read_u64_le(s + DEADLINE) == m.read_u64_le(s + DEADLINE)
+}
+
+lemma body_makes(m: &[u8], w: &[u8], q: usize, r: usize, p: usize, s: usize)
+    requires m.len() == w.len(), s + NODE <= m.len(), r == 0 || r == 8,
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        s == p || s + NODE <= p || p + NODE <= s, r == 0 || s == q || s + NODE <= q || q + NODE <= s
+    ensures body(m, w, s) == true
+{
+    kept_half(m, w, q, r, p, s + KEY);
+    kept_half(m, w, q, r, p, s + VALUE);
+    kept_half(m, w, q, r, p, s + HASH);
+    kept_word(m, w, q, r, p, s + DEADLINE);
+}
+
+lemma hit_step(m: &[u8], w: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, k: usize)
+    requires weight(w, seat(x, base, cap)) == weight(m, seat(x, base, cap)), x != head, x != edge || x >= base,
+        hit(w, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, k)
+            == hit(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, k)
+    ensures hit(w, base, cap, edge, head, x, y, k + 1) == hit(m, base, cap, edge, head, x, y, k + 1)
+{}
+
+lemma hit_same(m: &[u8], w: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, n: usize)
+    requires edge <= base, base <= head, line(m, base, cap, edge, head, x, n) == true,
+        forall i in x..head: hit(m, base, cap, edge, head, x, i, n) == true
+            ==> weight(w, seat(i, base, cap)) == weight(m, seat(i, base, cap))
+    ensures hit(w, base, cap, edge, head, x, y, n) == hit(m, base, cap, edge, head, x, y, n)
+{
+    induction n;
+    if n != 0 {
+        if x != head {
+            if x == edge && x < base { hit_same(m, w, base, cap, edge, head, base, y, n - 1); } else {
+                line_next(m, base, cap, edge, head, x, n - 1);
+                hit_self(m, base, cap, edge, head, x, n - 1);
+                hit_same(m, w, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, n - 1);
+                hit_step(m, w, base, cap, edge, head, x, y, n - 1);
+            }
+        }
+    }
+}
+
+lemma free_joins(t: &[u64], m: &[u8], b: usize, a: usize, c: usize, n: usize)
+    ensures free(t, m, b, c, n) == true && free(t, m, b, a, c) == true && known(t, m, c) == false && c < n
+        ==> free(t, m, b, a, n) == true
+{
+    induction n;
+}
+
+lemma free_chain(t: &[u64], m: &[u8], b: usize, a: usize, c: usize, n: usize)
+    requires free(t, m, b, c, n) == true, free(t, m, b, a, c) == true, known(t, m, c) == false, c < n
+    ensures free(t, m, b, a, n) == true
+{
+    free_joins(t, m, b, a, c, n);
+}
+
+lemma free_moves(t: &[u64], u: &[u64], m: &[u8], w: &[u8], b: usize, a: usize, n: usize)
+    requires forall y in 0..n: known(u, w, y) == true && slot(u, w, y) == b ==> known(t, m, y) == true && slot(t, m, y) == b
+    ensures free(t, m, b, a, n) == true ==> free(u, w, b, a, n) == true
+{
+    induction n;
+}
+
+lemma body_weighs(m: &[u8], w: &[u8], s: usize)
+    requires body(m, w, s) == true
+    ensures weight(w, s) == weight(m, s)
+{}
+
+lemma body_kept(t: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures record(t, m, y) == true ==> body(m, w, at_seat(t, y)) == true
+{
+    if record(t, m, y) == true {
+        frame_opens(t, m.len());
+        cells_apart(t, m, x, y);
+        if r != 0 { cells_apart(t, m, z, y); }
+        record_fits(t, m, y, weight(m, at_seat(t, y)));
+        body_makes(m, w, q, r, p, at_seat(t, y));
+    }
+}
+
+lemma weight_kept(t: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures record(t, m, y) == true ==> weight(w, at_seat(t, y)) == weight(m, at_seat(t, y))
+{
+    body_kept(t, m, w, q, r, p, x, z, y);
+    if record(t, m, y) == true { body_weighs(m, w, at_seat(t, y)); }
+}
+
+lemma weight_raw(t: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures hit(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], y, t[CAP]) == true
+        ==> weight(w, seat(y, t[BASE], t[CAP])) == weight(m, seat(y, t[BASE], t[CAP]))
+{
+    weight_kept(t, m, w, q, r, p, x, z, y);
+}
+
+spec fn steady(t: &[u64], u: &[u64]) -> bool {
+    u.len() == t.len() && t.len() >= 1056 && u[BASE] == t[BASE] && u[CAP] == t[CAP] && u[EDGE] == t[EDGE]
+        && u[HEAD] == t[HEAD] && u[TAIL] == t[TAIL] && u[COUNT] == t[COUNT] && u[HALF] == t[HALF]
+}
+
+lemma steady_opens(t: &[u64], u: &[u64], n: usize)
+    requires steady(t, u) == true
+    ensures u.len() == t.len(), t.len() >= 1056, u[BASE] == t[BASE], u[CAP] == t[CAP], u[EDGE] == t[EDGE],
+        u[HEAD] == t[HEAD], u[TAIL] == t[TAIL], u[COUNT] == t[COUNT], u[HALF] == t[HALF]
+{}
+
+lemma frame_kept(t: &[u64], u: &[u64], n: usize)
+    requires steady(t, u) == true, frame(t, n) == true
+    ensures frame(u, n) == true
+{
+    steady_opens(t, u, n);
+    frame_opens(t, n);
+    frame_builds(u, n);
+}
+
+lemma walk_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires steady(t, u) == true, frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true,
+        m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures walked(u, w) == true, record(u, w, y) == record(t, m, y)
+{
+    steady_opens(t, u, m.len());
+    frame_opens(t, m.len());
+    forall i in t[TAIL]..t[HEAD]: weight_raw(t, m, w, q, r, p, x, z, i);
+    line_same(m, w, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], t[CAP]);
+    hit_same(m, w, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], y, t[CAP]);
+}
+
+lemma state_kept(t: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures record(t, m, y) == true && y != x ==> w.read_u32_le(at_seat(t, y) + STATE) == m.read_u32_le(at_seat(t, y) + STATE)
+{
+    if record(t, m, y) == true {
+        frame_opens(t, m.len());
+        cells_apart(t, m, x, y);
+        if r != 0 { cells_apart(t, m, z, y); }
+        record_fits(t, m, y, weight(m, at_seat(t, y)));
+        kept_half(m, w, q, r, p, at_seat(t, y) + STATE);
+    }
+}
+
+lemma next_kept(t: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures record(t, m, y) == true && (r == 0 || y != z) ==> w.read_u64_le(at_seat(t, y)) == m.read_u64_le(at_seat(t, y))
+{
+    if record(t, m, y) == true {
+        frame_opens(t, m.len());
+        cells_apart(t, m, x, y);
+        if r != 0 { cells_apart(t, m, z, y); }
+        record_fits(t, m, y, weight(m, at_seat(t, y)));
+        kept_word(m, w, q, r, p, at_seat(t, y));
+    }
+}
+
+lemma seat_kept(t: &[u64], u: &[u64], y: usize)
+    requires steady(t, u) == true
+    ensures at_seat(u, y) == at_seat(t, y)
+{
+    steady_opens(t, u, 0);
+}
+
+lemma known_parts(t: &[u64], m: &[u8], y: usize)
+    ensures known(t, m, y) == true ==> record(t, m, y) == true,
+        known(t, m, y) == true ==> m.read_u32_le(at_seat(t, y) + STATE) != 0,
+        record(t, m, y) == true && m.read_u32_le(at_seat(t, y) + STATE) != 0 ==> known(t, m, y) == true
+{}
+
+lemma known_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures known(u, w, y) == true ==> known(t, m, y) == true, known(u, w, y) == true ==> y != x,
+        known(t, m, y) == true && y != x ==> known(u, w, y) == true
+{
+    walk_kept(t, u, m, w, q, r, p, x, z, y);
+    state_kept(t, m, w, q, r, p, x, z, y);
+    seat_kept(t, u, y);
+    known_parts(t, m, y);
+    known_parts(u, w, y);
+}
+
+lemma body_hash(m: &[u8], w: &[u8], s: usize)
+    requires body(m, w, s) == true
+    ensures w.read_u32_le(s + HASH) == m.read_u32_le(s + HASH)
+{}
+
+lemma slot_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires steady(t, u) == true, frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true,
+        m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures record(t, m, y) == true ==> slot(u, w, y) == slot(t, m, y)
+{
+    body_kept(t, m, w, q, r, p, x, z, y);
+    steady_opens(t, u, 0);
+    seat_kept(t, u, y);
+    if record(t, m, y) == true { body_hash(m, w, at_seat(t, y)); }
+}
+
+lemma after_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires steady(t, u) == true, frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true,
+        m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures record(t, m, y) == true && (r == 0 || y != z) ==> after(u, w, y) == after(t, m, y)
+{
+    next_kept(t, m, w, q, r, p, x, z, y);
+    seat_kept(t, u, y);
+}
+
+lemma joins_builds(t: &[u64], m: &[u8], y: usize, b: usize)
+    ensures y < t[TAIL] ==> joins(t, m, y, b) == true,
+        y < t[HEAD] && known(t, m, y) == true && slot(t, m, y) == b ==> joins(t, m, y, b) == true
+{}
+
+lemma joins_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize, b: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures joins(t, m, y, b) == true && y != x ==> joins(u, w, y, b) == true
+{
+    known_kept(t, u, m, w, q, r, p, x, z, y);
+    slot_kept(t, u, m, w, q, r, p, x, z, y);
+    known_parts(t, m, y);
+    steady_opens(t, u, 0);
+    joins_opens(t, m, y, b);
+    joins_builds(u, w, y, b);
+}
+
+lemma point_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize, b: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures known(u, w, y) == true && slot(u, w, y) == b ==> known(t, m, y) == true && slot(t, m, y) == b
+{
+    known_kept(t, u, m, w, q, r, p, x, z, y);
+    slot_kept(t, u, m, w, q, r, p, x, z, y);
+    known_parts(t, m, y);
+}
+
+lemma free_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, b: usize, a: usize, n: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures free(t, m, b, a, n) == true ==> free(u, w, b, a, n) == true
+{
+    forall y in 0..n: point_kept(t, u, m, w, q, r, p, x, z, y, b);
+    free_moves(t, u, m, w, b, a, n);
+}
+
+lemma sane_builds(t: &[u64], m: &[u8], y: usize)
+    ensures known(t, m, y) == false ==> sane(t, m, y) == true,
+        after(t, m, y) < y && joins(t, m, after(t, m, y), slot(t, m, y)) == true
+            && free(t, m, slot(t, m, y), after(t, m, y), y) == true ==> sane(t, m, y) == true
+{}
+
+lemma sole(t: &[u64], m: &[u8], x: usize, y: usize, z: usize)
+    requires t[TAIL] <= x, sane(t, m, y) == true, sane(t, m, z) == true, known(t, m, y) == true,
+        known(t, m, z) == true,
+        after(t, m, z) == x, slot(t, m, z) == slot(t, m, x)
+    ensures after(t, m, y) == x ==> y == z
+{
+    sane_opens(t, m, y);
+    sane_opens(t, m, z);
+    joins_opens(t, m, after(t, m, y), slot(t, m, y));
+    if y < z { free_at(t, m, slot(t, m, z), x, z, y); }
+    if z < y { free_at(t, m, slot(t, m, y), x, y, z); }
+}
+
+lemma sane_other(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        sane(t, m, y) == true, after(t, m, y) != x, r == 0 || y != z
+    ensures sane(u, w, y) == true
+{
+    known_kept(t, u, m, w, q, r, p, x, z, y);
+    if known(t, m, y) == true {
+        known_parts(t, m, y);
+        slot_kept(t, u, m, w, q, r, p, x, z, y);
+        after_kept(t, u, m, w, q, r, p, x, z, y);
+        sane_opens(t, m, y);
+        joins_kept(t, u, m, w, q, r, p, x, z, after(t, m, y), slot(t, m, y));
+        free_kept(t, u, m, w, q, r, p, x, z, slot(t, m, y), after(t, m, y), y);
+    }
+    sane_builds(u, w, y);
+}
+
+lemma sane_makes(t: &[u64], m: &[u8], y: usize, a: usize, b: usize)
+    requires after(t, m, y) == a, slot(t, m, y) == b, a < y, joins(t, m, a, b) == true, free(t, m, b, a, y) == true
+    ensures sane(t, m, y) == true
+{}
+
+lemma sane_free(t: &[u64], m: &[u8], y: usize, a: usize, b: usize)
+    requires sane(t, m, y) == true, known(t, m, y) == true, after(t, m, y) == a, slot(t, m, y) == b
+    ensures free(t, m, b, a, y) == true
+{}
+
+lemma known_gone(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures known(u, w, x) == false
+{
+    known_kept(t, u, m, w, q, r, p, x, z, x);
+}
+
+lemma sane_relinked(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j], r == 8,
+        x < z, t[TAIL] <= x, sane(t, m, x) == true, sane(t, m, z) == true, known(t, m, x) == true,
+        known(t, m, z) == true, after(t, m, z) == x, slot(t, m, z) == slot(t, m, x), after(u, w, z) == after(t, m, x)
+    ensures sane(u, w, z) == true
+{
+    known_gone(t, u, m, w, q, r, p, x, z);
+    known_kept(t, u, m, w, q, r, p, x, z, z);
+    known_parts(t, m, z);
+    slot_kept(t, u, m, w, q, r, p, x, z, z);
+    sane_opens(t, m, x);
+    sane_free(t, m, z, x, slot(t, m, x));
+    joins_kept(t, u, m, w, q, r, p, x, z, after(t, m, x), slot(t, m, x));
+    free_kept(t, u, m, w, q, r, p, x, z, slot(t, m, x), after(t, m, x), x);
+    free_kept(t, u, m, w, q, r, p, x, z, slot(t, m, x), x, z);
+    free_chain(u, w, slot(t, m, x), after(t, m, x), x, z);
+    sane_makes(u, w, z, after(t, m, x), slot(t, m, x));
+}
+
+lemma led_builds(t: &[u64], m: &[u8], b: usize)
+    ensures joins(t, m, t[b], b) == true && free(t, m, b, t[b], t[HEAD]) == true ==> led(t, m, b) == true
+{}
+
+lemma led_free(t: &[u64], m: &[u8], b: usize)
+    ensures led(t, m, b) == true ==> free(t, m, b, t[b], t[HEAD]) == true
+{}
+
+lemma led_other(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, b: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        led(t, m, b) == true, t[b] != x, u[b] == t[b]
+    ensures led(u, w, b) == true
+{
+    steady_opens(t, u, 0);
+    led_opens(t, m, b);
+    led_free(t, m, b);
+    joins_kept(t, u, m, w, q, r, p, x, z, t[b], b);
+    free_kept(t, u, m, w, q, r, p, x, z, b, t[b], t[HEAD]);
+    led_builds(u, w, b);
+}
+
+lemma led_relinked(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, b: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        led(t, m, b) == true, t[b] == x, u[b] == after(t, m, x), b == slot(t, m, x), t[TAIL] <= x,
+        x < t[HEAD], sane(t, m, x) == true, known(t, m, x) == true
+    ensures led(u, w, b) == true
+{
+    steady_opens(t, u, 0);
+    known_gone(t, u, m, w, q, r, p, x, z);
+    sane_opens(t, m, x);
+    led_free(t, m, b);
+    joins_kept(t, u, m, w, q, r, p, x, z, after(t, m, x), b);
+    free_kept(t, u, m, w, q, r, p, x, z, b, after(t, m, x), x);
+    free_kept(t, u, m, w, q, r, p, x, z, b, x, t[HEAD]);
+    free_chain(u, w, b, after(t, m, x), x, t[HEAD]);
+    led_builds(u, w, b);
+}
+
+spec fn part(m: &[u8], p: usize, kind: usize) -> usize {
+    if m.read_u32_le(p + STATE) == 0 { 0 } else {
+        if kind == 0 { weight(m, p) } else {
+            if kind == 1 { 1 } else { if m.read_u64_le(p + DEADLINE) == 0 { 0 } else { 1 } }
+        }
+    }
+}
+
+spec fn sum(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, kind: usize, x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if x == head { 0 } else {
+            if x == edge && x < base { sum(m, base, cap, edge, head, kind, base, n - 1) } else {
+                part(m, seat(x, base, cap), kind)
+                    + sum(m, base, cap, edge, head, kind, x + weight(m, seat(x, base, cap)), n - 1)
+            }
+        }
+    }
+}
+
+lemma sum_step(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, kind: usize, x: usize, k: usize)
+    ensures x != head && (x != edge || x >= base) ==> sum(m, base, cap, edge, head, kind, x, k + 1)
+        == part(m, seat(x, base, cap), kind) + sum(m, base, cap, edge, head, kind, x + weight(m, seat(x, base, cap)), k)
+{}
+
+lemma hit_next(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, k: usize)
+    ensures hit(m, base, cap, edge, head, x, y, k + 1) == true && x != head && (x != edge || x >= base) && x != y
+        ==> hit(m, base, cap, edge, head, x + weight(m, seat(x, base, cap)), y, k) == true
+{}
+
+lemma sum_same(m: &[u8], w: &[u8], base: usize, cap: usize, edge: usize, head: usize, kind: usize, x: usize, n: usize)
+    requires edge <= base, base <= head, line(m, base, cap, edge, head, x, n) == true,
+        forall i in x..head: hit(m, base, cap, edge, head, x, i, n) == true
+            ==> weight(w, seat(i, base, cap)) == weight(m, seat(i, base, cap)),
+        forall i in x..head: hit(m, base, cap, edge, head, x, i, n) == true
+            ==> part(w, seat(i, base, cap), kind) == part(m, seat(i, base, cap), kind)
+    ensures sum(w, base, cap, edge, head, kind, x, n) == sum(m, base, cap, edge, head, kind, x, n)
+{
+    induction n;
+    if n != 0 {
+        if x != head {
+            if x == edge && x < base { sum_same(m, w, base, cap, edge, head, kind, base, n - 1); } else {
+                line_next(m, base, cap, edge, head, x, n - 1);
+                hit_self(m, base, cap, edge, head, x, n - 1);
+                sum_same(m, w, base, cap, edge, head, kind, x + weight(m, seat(x, base, cap)), n - 1);
+                sum_step(m, base, cap, edge, head, kind, x, n - 1);
+                sum_step(w, base, cap, edge, head, kind, x, n - 1);
+            }
+        }
+    }
+}
+
+lemma sum_less(m: &[u8], w: &[u8], base: usize, cap: usize, edge: usize, head: usize, kind: usize, x: usize, y: usize, n: usize)
+    requires edge <= base, base <= head, line(m, base, cap, edge, head, x, n) == true,
+        hit(m, base, cap, edge, head, x, y, n) == true, part(w, seat(y, base, cap), kind) == 0,
+        forall i in x..head: hit(m, base, cap, edge, head, x, i, n) == true
+            ==> weight(w, seat(i, base, cap)) == weight(m, seat(i, base, cap)),
+        forall i in x..head: hit(m, base, cap, edge, head, x, i, n) == true && i != y
+            ==> part(w, seat(i, base, cap), kind) == part(m, seat(i, base, cap), kind)
+    ensures sum(w, base, cap, edge, head, kind, x, n) + part(m, seat(y, base, cap), kind)
+        == sum(m, base, cap, edge, head, kind, x, n)
+{
+    induction n;
+    if n != 0 {
+        if x != head {
+            if x == edge && x < base { sum_less(m, w, base, cap, edge, head, kind, base, y, n - 1); } else {
+                line_next(m, base, cap, edge, head, x, n - 1);
+                hit_self(m, base, cap, edge, head, x, n - 1);
+                weight_floor(m, seat(x, base, cap));
+                sum_step(m, base, cap, edge, head, kind, x, n - 1);
+                sum_step(w, base, cap, edge, head, kind, x, n - 1);
+                if x == y { sum_same(m, w, base, cap, edge, head, kind, x + weight(m, seat(x, base, cap)), n - 1); } else {
+                    hit_next(m, base, cap, edge, head, x, y, n - 1);
+                    sum_less(m, w, base, cap, edge, head, kind, x + weight(m, seat(x, base, cap)), y, n - 1);
+                }
+            }
+        }
+    }
+}
+
+lemma sane_idle(t: &[u64], m: &[u8], y: usize)
+    requires known(t, m, y) == false
+    ensures sane(t, m, y) == true
+{}
+
+lemma bucket_top(t: &[u64], m: &[u8], b: usize, x: usize, y: usize)
+    requires led(t, m, b) == true, t[b] == x, known(t, m, y) == true, slot(t, m, y) == b, y < t[HEAD]
+    ensures y <= x
+{
+    led_free(t, m, b);
+    free_at(t, m, b, x, t[HEAD], y);
+}
+
+lemma leads_to(t: &[u64], m: &[u8], x: usize, y: usize)
+    requires t[TAIL] <= x, sane(t, m, y) == true, known(t, m, y) == true, after(t, m, y) == x
+    ensures slot(t, m, x) == slot(t, m, y), x < y
+{
+    sane_opens(t, m, y);
+    joins_opens(t, m, x, slot(t, m, y));
+}
+
+lemma link_sane(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        t[TAIL] <= x, x < t[HEAD],
+        known(t, m, x) == true, sane(t, m, x) == true, r == 0 ==> t[slot(t, m, x)] == x,
+        r != 0 ==> known(t, m, z) == true, r != 0 ==> sane(t, m, z) == true, r != 0 ==> after(t, m, z) == x,
+        r != 0 ==> slot(t, m, z) == slot(t, m, x), r != 0 ==> x < z, r != 0 ==> after(u, w, z) == after(t, m, x),
+        r == 0 ==> led(t, m, slot(t, m, x)) == true, sane(t, m, y) == true, y < t[HEAD]
+    ensures sane(u, w, y) == true
+{
+    known_kept(t, u, m, w, q, r, p, x, z, y);
+    if known(t, m, y) == false { sane_idle(u, w, y); }
+    if y == x { sane_idle(u, w, y); }
+    if known(t, m, y) == true && y != x {
+        if r != 0 && y == z { sane_relinked(t, u, m, w, q, r, p, x, z); } else {
+            if after(t, m, y) == x {
+                leads_to(t, m, x, y);
+                if r == 0 { bucket_top(t, m, slot(t, m, x), x, y); }
+                if r != 0 { sole(t, m, x, y, z); }
+            } else { sane_other(t, u, m, w, q, r, p, x, z, y); }
+        }
+    }
+}
+
+lemma link_led(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, b: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        t[TAIL] <= x, x < t[HEAD],
+        known(t, m, x) == true, sane(t, m, x) == true, r == 0 ==> t[slot(t, m, x)] == x,
+        r != 0 ==> known(t, m, z) == true, r != 0 ==> sane(t, m, z) == true, r != 0 ==> after(t, m, z) == x,
+        r != 0 ==> slot(t, m, z) == slot(t, m, x), r != 0 ==> x < z, r != 0 ==> after(u, w, z) == after(t, m, x),
+        led(t, m, b) == true, r == 0 ==> u[slot(t, m, x)] == after(t, m, x),
+        r != 0 || b != slot(t, m, x) ==> u[b] == t[b],
+        r != 0 ==> z < t[HEAD]
+    ensures led(u, w, b) == true
+{
+    if t[b] == x {
+        led_opens(t, m, b);
+        joins_opens(t, m, x, b);
+        if r == 0 { led_relinked(t, u, m, w, q, r, p, x, z, b); }
+        if r != 0 { bucket_top(t, m, b, x, z); }
+    } else { led_other(t, u, m, w, q, r, p, x, z, b); }
+}
+
+lemma sum_holds(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, kind: usize, x: usize, y: usize, n: usize)
+    requires hit(m, base, cap, edge, head, x, y, n) == true
+    ensures part(m, seat(y, base, cap), kind) <= sum(m, base, cap, edge, head, kind, x, n)
+{
+    induction n;
+    if n != 0 {
+        if x != head {
+            if x == edge && x < base { sum_holds(m, base, cap, edge, head, kind, base, y, n - 1); } else {
+                sum_step(m, base, cap, edge, head, kind, x, n - 1);
+                if x != y {
+                    hit_next(m, base, cap, edge, head, x, y, n - 1);
+                    sum_holds(m, base, cap, edge, head, kind, x + weight(m, seat(x, base, cap)), y, n - 1);
+                }
+            }
+        }
+    }
+}
+
+spec fn total(t: &[u64], m: &[u8], kind: usize) -> usize {
+    sum(m, t[BASE], t[CAP], t[EDGE], t[HEAD], kind, t[TAIL], t[CAP])
+}
+
+lemma total_holds(t: &[u64], m: &[u8], kind: usize, y: usize)
+    requires record(t, m, y) == true
+    ensures part(m, at_seat(t, y), kind) <= total(t, m, kind)
+{
+    sum_holds(m, t[BASE], t[CAP], t[EDGE], t[HEAD], kind, t[TAIL], y, t[CAP]);
+}
+
+lemma part_same(m: &[u8], w: &[u8], s: usize, kind: usize)
+    requires body(m, w, s) == true, w.read_u32_le(s + STATE) == m.read_u32_le(s + STATE)
+    ensures part(w, s, kind) == part(m, s, kind)
+{
+    body_weighs(m, w, s);
+}
+
+lemma part_raw(t: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, kind: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures hit(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], y, t[CAP]) == true && y != x
+        ==> part(w, seat(y, t[BASE], t[CAP]), kind) == part(m, seat(y, t[BASE], t[CAP]), kind)
+{
+    body_kept(t, m, w, q, r, p, x, z, y);
+    state_kept(t, m, w, q, r, p, x, z, y);
+    if record(t, m, y) == true && y != x { part_same(m, w, at_seat(t, y), kind); }
+}
+
+lemma part_gone(w: &[u8], p: usize, kind: usize)
+    requires w.read_u32_le(p + STATE) == 0
+    ensures part(w, p, kind) == 0
+{}
+
+lemma total_less(t: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, kind: usize)
+    requires w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures total(t, w, kind) + part(m, p, kind) == total(t, m, kind)
+{
+    frame_opens(t, m.len());
+    part_gone(w, p, kind);
+    forall i in t[TAIL]..t[HEAD]: weight_raw(t, m, w, q, r, p, x, z, i);
+    forall i in t[TAIL]..t[HEAD]: part_raw(t, m, w, q, r, p, x, z, kind, i);
+    sum_less(m, w, t[BASE], t[CAP], t[EDGE], t[HEAD], kind, t[TAIL], x, t[CAP]);
+}
+
+lemma total_moves(t: &[u64], u: &[u64], w: &[u8], kind: usize)
+    requires steady(t, u) == true
+    ensures total(u, w, kind) == total(t, w, kind)
+{
+    steady_opens(t, u, 0);
+}
+
+spec fn counted(t: &[u64], m: &[u8]) -> bool {
+    t[LIVE] == total(t, m, 0) && t[KEYS] == total(t, m, 1) && t[TIMED] == total(t, m, 2)
+}
+
+fn discount(t: &mut [u64], size: usize, deadline: usize) -> usize
+    requires t.len() >= 1056, t[LIVE] >= size, t[KEYS] >= 1, deadline != 0 ==> t[TIMED] >= 1
+    ensures t[LIVE] == old(t[LIVE]) - size, t[KEYS] == old(t[KEYS]) - 1,
+        deadline != 0 ==> t[TIMED] == old(t[TIMED]) - 1, deadline == 0 ==> t[TIMED] == old(t[TIMED]),
+        forall i in 0..t.len(): i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i])
+{
     t[LIVE] = t[LIVE] - size;
     t[KEYS] = t[KEYS] - 1;
-    if m.read_u64_le(p + DEADLINE) != 0 { t[TIMED] = t[TIMED] - 1; }
+    if deadline == 0 { return 0; }
+    t[TIMED] = t[TIMED] - 1;
+    return 0;
+}
+
+lemma counted_opens(t: &[u64], m: &[u8])
+    requires counted(t, m) == true
+    ensures t[LIVE] == total(t, m, 0), t[KEYS] == total(t, m, 1), t[TIMED] == total(t, m, 2)
+{}
+
+lemma counted_builds(t: &[u64], m: &[u8])
+    requires t[LIVE] == total(t, m, 0), t[KEYS] == total(t, m, 1), t[TIMED] == total(t, m, 2)
+    ensures counted(t, m) == true
+{}
+
+lemma part_values(m: &[u8], p: usize)
+    requires m.read_u32_le(p + STATE) != 0
+    ensures part(m, p, 0) == weight(m, p), part(m, p, 1) == 1,
+        m.read_u64_le(p + DEADLINE) == 0 ==> part(m, p, 2) == 0,
+        m.read_u64_le(p + DEADLINE) != 0 ==> part(m, p, 2) == 1
+{}
+
+lemma counts_hold(t: &[u64], m: &[u8], x: usize)
+    requires counted(t, m) == true, known(t, m, x) == true
+    ensures t[LIVE] >= weight(m, at_seat(t, x)), t[KEYS] >= 1,
+        m.read_u64_le(at_seat(t, x) + DEADLINE) != 0 ==> t[TIMED] >= 1
+{
+    known_parts(t, m, x);
+    counted_opens(t, m);
+    part_values(m, at_seat(t, x));
+    total_holds(t, m, 0, x);
+    total_holds(t, m, 1, x);
+    total_holds(t, m, 2, x);
+}
+
+lemma counts_kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        counted(t, m) == true, known(t, m, x) == true, u[LIVE] == t[LIVE] - weight(m, p),
+        u[KEYS] == t[KEYS] - 1, m.read_u64_le(p + DEADLINE) != 0 ==> u[TIMED] == t[TIMED] - 1,
+        m.read_u64_le(p + DEADLINE) == 0 ==> u[TIMED] == t[TIMED]
+    ensures counted(u, w) == true
+{
+    known_parts(t, m, x);
+    counted_opens(t, m);
+    part_values(m, p);
+    total_less(t, m, w, q, r, p, x, z, 0);
+    total_less(t, m, w, q, r, p, x, z, 1);
+    total_less(t, m, w, q, r, p, x, z, 2);
+    total_moves(t, u, w, 0);
+    total_moves(t, u, w, 1);
+    total_moves(t, u, w, 2);
+    counted_builds(u, w);
+}
+
+lemma steady_builds(t: &[u64], u: &[u64])
+    requires u.len() == t.len(), t.len() >= 1056, u[BASE] == t[BASE], u[CAP] == t[CAP], u[EDGE] == t[EDGE],
+        u[HEAD] == t[HEAD], u[TAIL] == t[TAIL], u[COUNT] == t[COUNT], u[HALF] == t[HALF]
+    ensures steady(t, u) == true
+{}
+
+
+spec fn drawn(t: &[u64], m: &[u8], p: usize) -> usize { drawer(t[COUNT], t[HALF], m.read_u32_le(p + HASH)) }
+
+fn detach(t: &mut [u64], m: &mut [u8], p: usize) -> usize
+    requires t.len() >= 1056, p + NODE <= m.len(), t[HALF] >= 1, t[HALF] < 4294967296, t[COUNT] >= t[HALF],
+        t[COUNT] + BUCKETS <= t.len(), t[LIVE] >= weight(m, p), t[KEYS] >= 1,
+        m.read_u64_le(p + DEADLINE) != 0 ==> t[TIMED] >= 1
+    ensures t[LIVE] == old(t[LIVE]) - old(weight(m, p)), t[KEYS] == old(t[KEYS]) - 1,
+        old(m.read_u64_le(p + DEADLINE)) != 0 ==> t[TIMED] == old(t[TIMED]) - 1,
+        old(m.read_u64_le(p + DEADLINE)) == 0 ==> t[TIMED] == old(t[TIMED]),
+        t[old(drawn(t, m, p))] == old(m.read_u64_le(p)), old(drawn(t, m, p)) >= BUCKETS,
+        old(drawn(t, m, p)) < old(t[COUNT]) + BUCKETS,
+        t[BASE] == old(t[BASE]), t[CAP] == old(t[CAP]), t[EDGE] == old(t[EDGE]), t[HEAD] == old(t[HEAD]),
+        t[TAIL] == old(t[TAIL]), t[COUNT] == old(t[COUNT]), t[HALF] == old(t[HALF]),
+        forall i in 0..t.len(): i != LIVE && i != KEYS && i != TIMED && i != old(drawn(t, m, p)) ==> t[i] == old(t[i]),
+        m.read_u32_le(p + STATE) == 0,
+        forall j in 0..m.len(): j < p + STATE || p + NODE <= j ==> m[j] == old(m[j])
+{
+    let b = bucket(t, m.read_u32_le(p + HASH));
+    let next = m.read_u64_le(p);
+    let size = span(m.read_u32_le(p + KEY), m.read_u32_le(p + VALUE));
+    let deadline = m.read_u64_le(p + DEADLINE);
+    t[b] = next;
+    discount(t, size, deadline);
     m.write_u32_le(p + STATE, 0);
+    return 0;
+}
+
+lemma slot_drawn(t: &[u64], m: &[u8], x: usize)
+    ensures slot(t, m, x) == drawn(t, m, at_seat(t, x))
+{}
+
+lemma struck(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        counted(t, m) == true, known(t, m, x) == true, u[LIVE] == t[LIVE] - weight(m, p),
+        u[KEYS] == t[KEYS] - 1, m.read_u64_le(p + DEADLINE) != 0 ==> u[TIMED] == t[TIMED] - 1,
+        m.read_u64_le(p + DEADLINE) == 0 ==> u[TIMED] == t[TIMED]
+    ensures frame(u, m.len()) == true, walked(u, w) == true, counted(u, w) == true, known(u, w, x) == false
+{
+    frame_kept(t, u, m.len());
+    walk_kept(t, u, m, w, q, r, p, x, z, x);
+    known_kept(t, u, m, w, q, r, p, x, z, x);
+    counts_kept(t, u, m, w, q, r, p, x, z);
+}
+
+lemma each_sane(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        t[TAIL] <= x, x < t[HEAD],
+        known(t, m, x) == true, sane(t, m, x) == true, r == 0 ==> t[slot(t, m, x)] == x,
+        r != 0 ==> known(t, m, z) == true, r != 0 ==> sane(t, m, z) == true, r != 0 ==> after(t, m, z) == x,
+        r != 0 ==> slot(t, m, z) == slot(t, m, x), r != 0 ==> x < z, r != 0 ==> after(u, w, z) == after(t, m, x),
+        r == 0 ==> led(t, m, slot(t, m, x)) == true
+    ensures sane(t, m, y) == true && y < t[HEAD] ==> sane(u, w, y) == true
+{
+    if sane(t, m, y) == true && y < t[HEAD] { link_sane(t, u, m, w, q, r, p, x, z, y); }
+}
+
+lemma each_led(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, b: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        t[TAIL] <= x, x < t[HEAD],
+        known(t, m, x) == true, sane(t, m, x) == true, r == 0 ==> t[slot(t, m, x)] == x,
+        r != 0 ==> known(t, m, z) == true, r != 0 ==> sane(t, m, z) == true, r != 0 ==> after(t, m, z) == x,
+        r != 0 ==> slot(t, m, z) == slot(t, m, x), r != 0 ==> x < z, r != 0 ==> after(u, w, z) == after(t, m, x),
+        r == 0 ==> u[slot(t, m, x)] == after(t, m, x),
+        r != 0 ==> z < t[HEAD]
+    ensures led(t, m, b) == true && (u[b] == t[b] || r == 0 && b == slot(t, m, x)) ==> led(u, w, b) == true
+{
+    if led(t, m, b) == true && (u[b] == t[b] || r == 0 && b == slot(t, m, x)) { link_led(t, u, m, w, q, r, p, x, z, b); }
+}
+
+fn bypass(t: &mut [u64], m: &mut [u8], p: usize, q: usize) -> usize
+    requires t.len() >= 1056, q + NODE <= p || p + NODE <= q, q + NODE <= m.len(), p + NODE <= m.len(),
+        t[HALF] >= 1, t[HALF] < 4294967296, t[COUNT] >= t[HALF],
+        t[COUNT] + BUCKETS <= t.len(), t[LIVE] >= weight(m, p), t[KEYS] >= 1,
+        m.read_u64_le(p + DEADLINE) != 0 ==> t[TIMED] >= 1
+    ensures t[LIVE] == old(t[LIVE]) - old(weight(m, p)), t[KEYS] == old(t[KEYS]) - 1,
+        old(m.read_u64_le(p + DEADLINE)) != 0 ==> t[TIMED] == old(t[TIMED]) - 1,
+        old(m.read_u64_le(p + DEADLINE)) == 0 ==> t[TIMED] == old(t[TIMED]),
+        forall i in 0..t.len(): i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        t[BASE] == old(t[BASE]), t[CAP] == old(t[CAP]), t[EDGE] == old(t[EDGE]), t[HEAD] == old(t[HEAD]),
+        t[TAIL] == old(t[TAIL]), t[COUNT] == old(t[COUNT]), t[HALF] == old(t[HALF]),
+        m.read_u32_le(p + STATE) == 0,
+        m.read_u64_le(q) == old(m.read_u64_le(p)),
+        forall j in 0..m.len(): (j < q || q + 8 <= j) && (j < p + STATE || p + NODE <= j) ==> m[j] == old(m[j])
+{
+    let next = m.read_u64_le(p);
+    let size = span(m.read_u32_le(p + KEY), m.read_u32_le(p + VALUE));
+    let deadline = m.read_u64_le(p + DEADLINE);
+    discount(t, size, deadline);
+    m.write_u64_le(q, next);
+    m.write_u32_le(p + STATE, 0);
+    return 0;
+}
+
+lemma all_led(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, b: usize)
+    requires steady(t, u) == true, w.read_u32_le(p + STATE) == 0, frame(t, m.len()) == true, walked(t, m) == true,
+        record(t, m, x) == true, m.len() == w.len(),
+        r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z), p == at_seat(t, x),
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j],
+        t[TAIL] <= x, x < t[HEAD],
+        known(t, m, x) == true, sane(t, m, x) == true, r == 0 ==> t[slot(t, m, x)] == x,
+        r != 0 ==> known(t, m, z) == true, r != 0 ==> sane(t, m, z) == true, r != 0 ==> after(t, m, z) == x,
+        r != 0 ==> slot(t, m, z) == slot(t, m, x), r != 0 ==> x < z, r != 0 ==> after(u, w, z) == after(t, m, x),
+        r == 0 ==> u[slot(t, m, x)] == after(t, m, x),
+        r != 0 ==> z < t[HEAD],
+        forall c in BUCKETS..t.len(): r != 0 || c != slot(t, m, x) ==> u[c] == t[c]
+    ensures led(t, m, b) == true && b >= BUCKETS && b < t.len() ==> led(u, w, b) == true
+{
+    if led(t, m, b) == true && b >= BUCKETS && b < t.len() {
+        if r != 0 || b != slot(t, m, x) { each_led(t, u, m, w, q, r, p, x, z, b); } else { each_led(t, u, m, w, q, r, p, x, z, b); }
+    }
+}
+
+fn unhook(t: &mut [u64], m: &mut [u8], at: usize) -> usize
+    requires frame(t, m.len()) == true, walked(t, m) == true, counted(t, m) == true, known(t, m, at) == true,
+        t[TAIL] <= at, at < t[HEAD], forall y in t[TAIL]..t[HEAD]: sane(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        t[slot(t, m, at)] == at
+    ensures frame(t, m.len()) == true, walked(t, m) == true, counted(t, m) == true, known(t, m, at) == false,
+        forall y in t[TAIL]..t[HEAD]: sane(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall y in t[TAIL]..t[HEAD]: y != at && old(known(t, m, y)) == true ==> known(t, m, y) == true,
+        forall y in t[TAIL]..t[HEAD]: known(t, m, y) == true ==> old(known(t, m, y)) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        forall j in 0..m.len(): j < at_seat(t, at) + STATE || at_seat(t, at) + NODE <= j ==> m[j] == old(m[j])
+{
+    known_parts(t, m, at);
+    known_room(t, m, at);
+    reaches(t, m.len(), at);
+    frame_opens(t, m.len());
+    counts_hold(t, m, at);
+    let p = place(at, t[BASE], t[CAP]);
+    snapshot u = t;
+    snapshot w = m;
+    slot_drawn(t, m, at);
+    detach(t, m, p);
+    steady_builds(u, t);
+    seat_kept(u, t, at);
+    struck(u, t, w, m, 0, 0, p, at, 0);
+    forall y in t[TAIL]..t[HEAD]: known_kept(u, t, w, m, 0, 0, p, at, 0, y);
+    forall y in t[TAIL]..t[HEAD]: each_sane(u, t, w, m, 0, 0, p, at, 0, y);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: all_led(u, t, w, m, 0, 0, p, at, 0, c);
+    return 0;
+}
+fn relink(t: &mut [u64], m: &mut [u8], at: usize, prev: usize) -> usize
+    requires frame(t, m.len()) == true, walked(t, m) == true, counted(t, m) == true, known(t, m, at) == true,
+        t[TAIL] <= at, at < t[HEAD], forall y in t[TAIL]..t[HEAD]: sane(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        prev != 0, known(t, m, prev) == true, after(t, m, prev) == at, slot(t, m, prev) == slot(t, m, at), at < prev,
+        prev < t[HEAD]
+    ensures frame(t, m.len()) == true, walked(t, m) == true, counted(t, m) == true, known(t, m, at) == false,
+        forall y in t[TAIL]..t[HEAD]: sane(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall y in t[TAIL]..t[HEAD]: y != at && old(known(t, m, y)) == true ==> known(t, m, y) == true,
+        forall y in t[TAIL]..t[HEAD]: known(t, m, y) == true ==> old(known(t, m, y)) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        forall j in 0..m.len(): (j < at_seat(t, prev) || at_seat(t, prev) + 8 <= j)
+            && (j < at_seat(t, at) + STATE || at_seat(t, at) + NODE <= j) ==> m[j] == old(m[j])
+{
+    known_parts(t, m, at);
+    known_room(t, m, at);
+    reaches(t, m.len(), at);
+    known_parts(t, m, prev);
+    known_room(t, m, prev);
+    reaches(t, m.len(), prev);
+    cells_apart(t, m, at, prev);
+    frame_opens(t, m.len());
+    counts_hold(t, m, at);
+    let p = place(at, t[BASE], t[CAP]);
+    let q = place(prev, t[BASE], t[CAP]);
+    snapshot u = t;
+    snapshot w = m;
+    bypass(t, m, p, q);
+    steady_builds(u, t);
+    seat_kept(u, t, at);
+    seat_kept(u, t, prev);
+    struck(u, t, w, m, q, 8, p, at, prev);
+    forall y in t[TAIL]..t[HEAD]: known_kept(u, t, w, m, q, 8, p, at, prev, y);
+    forall y in t[TAIL]..t[HEAD]: each_sane(u, t, w, m, q, 8, p, at, prev, y);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: all_led(u, t, w, m, q, 8, p, at, prev, c);
+    return 0;
+}
+
+fn unlink(t: &mut [u64], m: &mut [u8], at: usize, prev: usize) -> usize
+    requires frame(t, m.len()) == true, walked(t, m) == true, counted(t, m) == true, known(t, m, at) == true,
+        t[TAIL] <= at, at < t[HEAD], forall y in t[TAIL]..t[HEAD]: sane(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        prev == 0 ==> t[slot(t, m, at)] == at, prev != 0 ==> known(t, m, prev) == true,
+        prev != 0 ==> after(t, m, prev) == at, prev != 0 ==> slot(t, m, prev) == slot(t, m, at),
+        prev != 0 ==> at < prev, prev != 0 ==> prev < t[HEAD]
+    ensures frame(t, m.len()) == true, walked(t, m) == true, counted(t, m) == true, known(t, m, at) == false,
+        forall y in t[TAIL]..t[HEAD]: sane(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall y in t[TAIL]..t[HEAD]: y != at && old(known(t, m, y)) == true ==> known(t, m, y) == true,
+        forall y in t[TAIL]..t[HEAD]: known(t, m, y) == true ==> old(known(t, m, y)) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        forall j in 0..m.len(): (prev == 0 || j < at_seat(t, prev) || at_seat(t, prev) + 8 <= j)
+            && (j < at_seat(t, at) + STATE || at_seat(t, at) + NODE <= j) ==> m[j] == old(m[j])
+{
+    if prev == 0 {
+        unhook(t, m, at);
+        return 0;
+    }
+    relink(t, m, at, prev);
     return 0;
 }
 

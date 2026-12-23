@@ -31,7 +31,7 @@ fn deferred(guard: &Guard) -> bool {
 pub fn conditional(lines: &[Line]) -> bool {
     lines.iter().any(|Line(_, stmt)| match stmt {
         Stmt::If(guard, yes, no) => deferred(guard) || conditional(yes) || conditional(no),
-        Stmt::For(_, _, _, body) | Stmt::While(_, body) => conditional(body),
+        Stmt::For(_, _, _, body) | Stmt::While(_, body) | Stmt::Loop(body) => conditional(body),
         _ => false,
     })
 }

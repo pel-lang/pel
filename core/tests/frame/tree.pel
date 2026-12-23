@@ -1,6 +1,7 @@
 fn walk(t: &[u32], at: usize, left: usize) -> (usize, usize)
     decreases left
     requires left <= 40
+    ensures result.0 <= left + 1
 {
     if at >= t.len() { return (0, 0); }
     if left == 0 { return (1, 0); }

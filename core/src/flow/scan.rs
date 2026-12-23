@@ -3,9 +3,8 @@ use crate::model::{Cmp, Reason, Region, Size};
 use std::collections::BTreeMap;
 
 pub(super) const LANES: u64 = 16;
-pub(super) const NIBBLE: u64 = 4;
-const COMMON: usize = 128;
-const CONSTANTS: usize = 5;
+const COMMON: usize = 64;
+const CONSTANTS: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Class(pub Vec<(Cmp, u8)>);
@@ -170,10 +169,18 @@ impl Flow {
             let glides = routes.iter().filter_map(|r| self.glide(k, r));
             found.extend(glides.max_by_key(|g| g.class.width()));
         }
+        let mut used = std::collections::BTreeSet::new();
+        let mut any = false;
         for glide in &found {
-            self.widen(glide);
+            let mut all = used.clone();
+            all.extend(glide.class.constants().into_iter().filter(|&n| n > 0));
+            if all.len() <= CONSTANTS {
+                used = all;
+                any = true;
+                self.widen(glide);
+            }
         }
-        !found.is_empty()
+        any
     }
 
     fn fork(&mut self, above: Option<usize>, via: Option<Fact>, like: usize) -> usize {
@@ -250,7 +257,6 @@ impl Flow {
         let mut order = vec![top];
         let mut from = top;
         let lanes = self.constant(LANES);
-        let zero = self.constant(0);
         if !safe {
             let fact = Fact(at, Cmp::Le, high);
             from = self.part(from, fact, h, &held, &mut order);
@@ -270,17 +276,17 @@ impl Flow {
                 self.classes.len() - 1
             }
         };
-        let mask = self.term(Node::Mask(glide.memory, glide.region, at, class));
-        let lead = self.term(Node::Lead(mask));
+        let scan = Node::Scan(glide.memory, glide.region, at, class);
+        let scan = self.term(scan);
         let mut past = held.clone();
-        past[glide.index] = self.term(Node::Add(at, lead));
-        let clean = self.part(body, Fact(mask, Cmp::Eq, zero), h, &past, &mut order);
+        past[glide.index] = self.term(Node::Add(at, scan));
+        let clean = self.part(body, Fact(scan, Cmp::Eq, lanes), h, &past, &mut order);
         let mut next = held.clone();
         next[glide.index] = end;
         self.settle(clean, top, next);
         let spot = self.order.iter().position(|&k| k == h).expect("placed");
         self.order.splice(spot..spot, order);
-        self.glides.insert(top, (clean, class));
+        self.glides.insert(top, clean);
     }
 
     fn part(

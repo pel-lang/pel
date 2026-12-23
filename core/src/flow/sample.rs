@@ -25,6 +25,7 @@ struct Frame {
 
 type Look<'a> = &'a dyn Fn(&Gap) -> Option<u64>;
 
+#[derive(Clone)]
 pub(crate) struct Demand {
     flow: Flow,
     claims: Vec<Claim>,
@@ -177,6 +178,7 @@ impl Sample<'_> {
                 Logic::And => Some(a & b),
                 Logic::Or => Some(a | b),
                 Logic::Xor => Some(a ^ b),
+                Logic::Leading | Logic::Trailing => None,
             })?,
             Node::Decide(a, op, b) => Some(u64::from(self.test(Fact(a, op, b), frame)?)),
             Node::Load(_, region, index, size) => {

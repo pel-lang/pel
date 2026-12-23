@@ -371,7 +371,9 @@ impl<E> Graph<E> {
             let base = b.region.0;
             let len = self.signature.room(b.region);
             facts.push(format!("ordinary (r {base}) ({len}) h"));
-            facts.push(format!("r {} < WORD", b.region.length()));
+            if b.fixed.is_none() {
+                facts.push(format!("r {} < WORD", b.region.length()));
+            }
             if b.unit.stride != 1 {
                 facts.push(format!("{len} < WORD"));
             }
@@ -397,6 +399,35 @@ impl<E> Graph<E> {
         facts
     }
     pub(crate) fn admitted(&self) -> String {
+        let mut pre = vec![self.entry()];
+        if let Some(n) = self.signature.stack {
+            let base = format!("(DIFF (r 31) {n})");
+            pre.push("MOD (r 31) 16 = 0".into());
+            pre.push("r 31 < WORD".into());
+            pre.push(format!("{n} <= r 31"));
+            pre.push(format!("permits R {base} {n}"));
+            pre.push(format!("permits W {base} {n}"));
+            pre.push(format!("ordinary {base} {n} h"));
+            for buffer in &self.signature.buffers {
+                let len = self.signature.room(buffer.region);
+                pre.push(format!(
+                    "separate (r {}) ({len}) {base} {n}",
+                    buffer.region.0
+                ));
+            }
+        }
+        pre.join(" /\\ ")
+    }
+    pub(crate) fn published(&self, clauses: &[String]) -> String {
+        let laws = clauses.join(" /\\ ");
+        let Some(n) = self.signature.stack else {
+            return laws;
+        };
+        let names = HashMap::from([("after", "rest".to_string())]);
+        let laws = crate::module::rename(&names, &laws);
+        format!("?rest. (!x. ~byte_in (DIFF (r 31) {n}) {n} x ==> after x = rest x) /\\ {laws}")
+    }
+    pub(crate) fn entry(&self) -> String {
         let mut pre = self.domain();
         pre.extend(self.requires.iter().map(|&t| self.predicate(t)));
         pre.extend(self.library.needs.iter().cloned());
@@ -706,7 +737,7 @@ define wanted (r:num -> num) (h:num -> num) (answer:num) (after:num -> num) = {}
 define available = ?r h. asked (\i. T) (\i. T) r h;
 "#,
             self.admitted(),
-            own(&self.clauses().join(" /\\ "))
+            own(&self.published(&self.clauses()))
         );
         policy.insert_str(0, &own(&self.library.definitions));
         let mut proof = String::new();
@@ -750,6 +781,10 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
         } else {
             format!("rewrite [{}]; ", same.join(", "))
         };
+        let rest = match self.signature.stack {
+            Some(_) => "exists \"rest\"; ",
+            None => "",
+        };
         writeln!(proof,r#"theorem instance: !image. guaranteed image ==> policy image
 proof
   intro; unfold [policy_def]; split {{ simp [{}] }}
@@ -757,7 +792,7 @@ proof
   {{ unfold_at h1 [guaranteed_def]; assumption }}
   {{ unfold [viable_def]; note live witness_request; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
   {{ intro; unfold_at h2 [asked_def]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
-  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; {expand}conjs >> {{ assumption | arith | simp{} }} }}
+  {{ intro; unfold_at h2 [asked_def]; unfold_at h3 [laws_def]; unfold [wanted_def]; {rest}{expand}conjs >> {{ assumption | arith | simp{} }} }}
 qed"#,verified.join(", "),self.exhibit()).unwrap();
         if leaf {
             proof.push_str(

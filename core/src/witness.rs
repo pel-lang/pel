@@ -138,6 +138,13 @@ impl Point {
             };
             base = next;
         }
+        if let Some(n) = m.signature.stack {
+            let top = base.checked_add(n);
+            let Some(top) = top.and_then(|n| n.checked_next_multiple_of(16)) else {
+                return false;
+            };
+            self.0.insert(Slot::Register(31), top);
+        }
         true
     }
     fn function(&self, registers: bool) -> String {

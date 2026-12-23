@@ -1,0 +1,124 @@
+const TVAR: usize = 0;
+const TAPP: usize = 1;
+const FUN: usize = 2;
+const CONST: usize = 4;
+const BOUND: usize = 5;
+const APP: usize = 6;
+const LAM: usize = 7;
+const NIL: usize = 8;
+const TARG: usize = 17;
+const DEEP: usize = 200;
+
+spec fn field(a: &[u32], i: usize, k: usize) -> usize {
+    if i < a.len() && i * 4 + k < a.len() { a[i * 4 + k] } else { NIL }
+}
+
+spec fn pair(k: usize) -> bool { k == TARG || k == FUN }
+
+spec fn occurs(a: &[u32], t: usize, g: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if t == g { true }
+        else if field(a, g, 0) == TAPP { occurs(a, t, field(a, g, 2), n - 1) == true }
+        else if pair(field(a, g, 0)) == true {
+            occurs(a, t, field(a, g, 1), n - 1) == true || occurs(a, t, field(a, g, 2), n - 1) == true
+        } else { false }
+    }
+}
+
+spec fn covered(a: &[u32], t: usize, g: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if field(a, t, 0) == NIL { true }
+        else if field(a, t, 0) == TVAR { occurs(a, t, g, DEEP) == true }
+        else if field(a, t, 0) == TAPP { covered(a, field(a, t, 2), g, n - 1) == true }
+        else if pair(field(a, t, 0)) == true || field(a, t, 0) == APP {
+            covered(a, field(a, t, 1), g, n - 1) == true && covered(a, field(a, t, 2), g, n - 1) == true
+        } else if field(a, t, 0) == LAM {
+            covered(a, field(a, t, 3), g, n - 1) == true && covered(a, field(a, t, 2), g, n - 1) == true
+        } else { field(a, t, 0) >= CONST && field(a, t, 0) <= BOUND && covered(a, field(a, t, 3), g, n - 1) == true }
+    }
+}
+
+fn read(a: &[u32], i: usize, k: usize) -> usize
+    requires k < 4
+    ensures result == field(a, i, k)
+{
+    if i >= a.len() { return NIL; }
+    if i >= (a.len() + 3) / 4 { return NIL; }
+    let at = i * 4 + k;
+    if at >= a.len() { return NIL; }
+    return a[at];
+}
+
+fn occur(a: &[u32], t: usize, g: usize, left: usize) -> usize
+    decreases left
+    requires left <= DEEP
+    ensures result <= 1,
+        result == 1 ==> occurs(a, t, g, left) == true,
+        result == 0 ==> occurs(a, t, g, left) == false
+{
+    if left == 0 { return 0; }
+    if t == g { return 1; }
+    let kind = read(a, g, 0);
+    let y = read(a, g, 2);
+    if kind == TAPP {
+        let r = occur(a, t, y, left - 1);
+        return r;
+    }
+    if kind != TARG {
+        if kind != FUN { return 0; }
+    }
+    let x = read(a, g, 1);
+    let one = occur(a, t, x, left - 1);
+    if one == 1 { return 1; }
+    let two = occur(a, t, y, left - 1);
+    return two;
+}
+
+fn walk(a: &[u32], t: usize, g: usize, left: usize) -> usize
+    decreases left
+    requires left <= DEEP
+    ensures result <= 1,
+        result == 1 ==> covered(a, t, g, left) == true,
+        result == 0 ==> covered(a, t, g, left) == false
+{
+    if left == 0 { return 0; }
+    let kind = read(a, t, 0);
+    if kind == NIL { return 1; }
+    if kind == TVAR {
+        let r = occur(a, t, g, DEEP);
+        return r;
+    }
+    let y = read(a, t, 2);
+    if kind == TAPP {
+        let r = walk(a, y, g, left - 1);
+        return r;
+    }
+    if kind == TARG || kind == FUN || kind == APP {
+        let x = read(a, t, 1);
+        let one = walk(a, x, g, left - 1);
+        if one == 0 { return 0; }
+        let two = walk(a, y, g, left - 1);
+        return two;
+    }
+    let z = read(a, t, 3);
+    if kind == LAM {
+        let one = walk(a, z, g, left - 1);
+        if one == 0 { return 0; }
+        let two = walk(a, y, g, left - 1);
+        return two;
+    }
+    if kind < CONST { return 0; }
+    if kind > BOUND { return 0; }
+    let r = walk(a, z, g, left - 1);
+    return r;
+}
+
+fn cover(a: &[u32], t: usize, g: usize) -> usize
+    stack 32768
+    ensures result <= 1,
+        result == 1 ==> covered(a, t, g, DEEP) == true,
+        result == 0 ==> covered(a, t, g, DEEP) == false
+{
+    let r = walk(a, t, g, DEEP);
+    return r;
+}

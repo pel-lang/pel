@@ -1,3 +1,4 @@
+import os
 import random
 import signal
 import socket
@@ -202,11 +203,61 @@ def commands(server, port, rounds):
     print(f"{rounds} kills with all commands, the state stayed the same")
 
 
+class Watch(threading.Thread):
+    def __init__(self, pid):
+        super().__init__(daemon=True)
+        self.command = ["pgrep", "-P", str(pid)]
+        self.child, self.done = None, False
+
+    def run(self):
+        while not self.done and self.child is None:
+            found = subprocess.run(self.command, capture_output=True).stdout.split()
+            if found:
+                os.kill(int(found[0]), signal.SIGSTOP)
+                self.child = int(found[0])
+
+
+def orphans(server, port):
+    body = random.Random(3).randbytes(65536)
+    with tempfile.TemporaryDirectory() as d:
+        command = [server, "--port", str(port), "--log", Path(d) / "log"]
+        run = start(*command, "--memory", "512", "--rewrite", "64")
+        s = connect(port)
+        f = s.makefile("rb")
+        watch = Watch(run.pid)
+        watch.start()
+        for i in range(0, 6000, 10):
+            s.sendall(
+                b"".join(packed(b"SET", b"%d" % k, body) for k in range(i, i + 10))
+            )
+            for _ in range(10):
+                answer(f)
+            if watch.child is not None:
+                break
+        watch.done = True
+        watch.join()
+        if watch.child is None:
+            raise SystemExit("the log was never rewritten")
+        run.send_signal(signal.SIGKILL)
+        run.wait()
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        except ConnectionRefusedError:
+            print("a server killed during a rewrite refuses connections")
+        else:
+            raise SystemExit("a killed server still accepts connections")
+        finally:
+            os.kill(watch.child, signal.SIGKILL)
+        s.close()
+
+
 def main():
     server, rounds = sys.argv[1], int(sys.argv[2])
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     commands(server, port, rounds)
+    if "blocking" not in sys.argv[3:]:
+        orphans(server, port)
     rng = random.Random(5)
     with tempfile.TemporaryDirectory() as d:
         log = Path(d) / "log"
@@ -249,6 +300,9 @@ def main():
 
 try:
     main()
+except OSError:
+    print("the server ended with", [run.poll() for run in RUNNING], file=sys.stderr)
+    raise
 finally:
     for run in RUNNING:
         run.kill()
