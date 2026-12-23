@@ -10,14 +10,23 @@ pub(super) struct Segment {
     pub code: Vec<Insn>,
     pub entry: BTreeMap<Term, Reg>,
     pub offset: usize,
+    pub jumped: Option<usize>,
 }
 
 pub(super) struct Code {
+    pub placed: Vec<usize>,
     pub segments: BTreeMap<usize, Segment>,
     pub size: usize,
     pub base: usize,
     pub linked: bool,
     pub touched: BTreeSet<Reg>,
+}
+
+const SKIP: u32 = u32::MAX;
+
+struct Near<'a> {
+    next: Option<usize>,
+    spots: &'a BTreeMap<usize, usize>,
 }
 
 struct Plan {
@@ -81,6 +90,20 @@ impl Flow {
         self.number(x).filter(|&n| n < 4096).map(|n| n as u16)
     }
 
+    fn immediate(&self, Fact(a, op, b): Fact) -> Option<(Term, Cmp, u16)> {
+        let (a, op, n) = match (self.number(a), self.number(b)) {
+            (None, Some(n)) => (a, op, n),
+            (Some(n), None) => (b, op.reverse(), n),
+            _ => return None,
+        };
+        let (op, n) = match op {
+            Cmp::Gt => (Cmp::Ge, n.checked_add(1)?),
+            Cmp::Le => (Cmp::Lt, n.checked_add(1)?),
+            _ => (op, n),
+        };
+        (n < 4096).then_some((a, op, n as u16))
+    }
+
     fn operands(&self, x: Term) -> Vec<Term> {
         match self.node(x) {
             Node::Num(_)
@@ -128,7 +151,10 @@ impl Flow {
                 let link = self.ids.get(&Node::Link).copied();
                 std::iter::once(*x).chain(link).collect()
             }
-            End::Branch(Fact(a, _, b), _, _) => vec![*a, *b],
+            End::Branch(fact, _, _) => match self.immediate(*fact) {
+                Some((a, ..)) => vec![a],
+                None => vec![fact.0, fact.2],
+            },
             End::Jump(_, args) | End::Call(_, args, _) => args.clone(),
         }
     }
@@ -268,6 +294,58 @@ impl Flow {
         out
     }
 
+    fn cold(&self) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        for &k in self.order.iter().rev() {
+            if self.blocks[k].targets().iter().all(|to| out.contains(to)) {
+                out.insert(k);
+            }
+        }
+        out
+    }
+
+    fn placement(&self) -> Vec<usize> {
+        let cold = self.cold();
+        let spots = self.order.iter().enumerate().map(|(i, &k)| (k, i));
+        let spots = spots.collect::<BTreeMap<_, _>>();
+        let mut placed = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut pending = Vec::<(bool, bool, usize, usize)>::new();
+        let mut at = self.order.first().copied();
+        while let Some(k) = at {
+            placed.push(k);
+            seen.insert(k);
+            let block = &self.blocks[k];
+            let rare = |to: usize| match block.end {
+                End::Branch(Fact(_, op, _), yes, no) => {
+                    op == Cmp::Eq && to == yes || op == Cmp::Ne && to == no
+                }
+                _ => false,
+            };
+            let mut ahead = block
+                .targets()
+                .into_iter()
+                .filter(|to| !seen.contains(to))
+                .map(|to| {
+                    let leaves = self.blocks[to].loops.len() < block.loops.len();
+                    (cold.contains(&to), leaves || rare(to), spots[&to], to)
+                })
+                .collect::<Vec<_>>();
+            ahead.sort_unstable();
+            let follow = ahead.first().copied();
+            pending.extend(ahead);
+            pending.retain(|p| !seen.contains(&p.3));
+            let wait = pending.iter().min().copied();
+            at = match follow {
+                Some(f) if !f.0 || cold.contains(&k) || matches!(block.end, End::Call(..)) => {
+                    Some(f.3)
+                }
+                _ => wait.map(|w| w.3),
+            };
+        }
+        placed
+    }
+
     pub(super) fn emit(&mut self, callees: &[&BTreeSet<Reg>]) -> Result<Code, String> {
         for region in (0..8).map(crate::model::Region) {
             self.term(Node::Arg(region.0));
@@ -281,8 +359,10 @@ impl Flow {
         let mut ends = BTreeMap::<usize, BTreeMap<Term, Reg>>::new();
         let mut homes = BTreeMap::<usize, Reg>::new();
         let mut segments = BTreeMap::new();
-        for (at, &k) in self.order.iter().enumerate() {
-            let next = self.order.get(at + 1).copied();
+        let placed = self.placement();
+        let spots = placed.iter().enumerate().map(|(i, &k)| (k, i));
+        let spots = spots.collect::<BTreeMap<_, _>>();
+        for &k in &self.order {
             let mut entry = BTreeMap::new();
             for &x in &plans[&k].live {
                 let reg = match self.node(x) {
@@ -328,7 +408,11 @@ impl Flow {
             for &x in &plans[&k].computed {
                 self.compute(&mut m, x)?;
             }
-            self.leave(&mut m, k, next, &plans, &mut homes)?;
+            let near = Near {
+                next: placed.get(spots[&k] + 1).copied(),
+                spots: &spots,
+            };
+            let jumped = self.leave(&mut m, k, &near, &plans, &mut homes)?;
             let mut after = m.held;
             after.retain(|x, _| m.keep.contains(x));
             for (&x, &r) in &homed {
@@ -343,11 +427,12 @@ impl Flow {
                     code: m.code,
                     entry,
                     offset: 0,
+                    jumped,
                 },
             );
         }
         let mut size = 0;
-        for k in &self.order {
+        for k in &placed {
             let segment = segments.get_mut(k).unwrap();
             segment.offset = size;
             size += 4 * segment.code.len();
@@ -363,7 +448,10 @@ impl Flow {
             for (i, op) in segment.code.iter_mut().enumerate() {
                 let at = segment.offset + 4 * i;
                 let resolve = |to: u32| {
-                    let to = starts[&(to as usize)];
+                    let to = match to {
+                        SKIP => at + 8,
+                        to => starts[&(to as usize)],
+                    };
                     if to > at {
                         Ok((to - at) as u32)
                     } else {
@@ -391,6 +479,7 @@ impl Flow {
         }
         touched.retain(|&r| r < 16);
         Ok(Code {
+            placed,
             segments,
             size,
             base: 0,
@@ -474,10 +563,11 @@ impl Flow {
         &self,
         m: &mut Machine,
         k: usize,
-        next: Option<usize>,
+        near: &Near,
         plans: &BTreeMap<usize, Plan>,
         homes: &mut BTreeMap<usize, Reg>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<usize>, String> {
+        let next = near.next;
         match &self.blocks[k].end {
             End::Open => return Err("missing return on this path".into()),
             End::Call(index, args, to) => {
@@ -519,25 +609,44 @@ impl Flow {
                 m.code.push(Insn::Ret);
             }
             End::Branch(Fact(a, op, b), yes, no) => {
-                let (yes, no, op) = if Some(*yes) == next {
-                    (*no, *yes, op.invert())
-                } else {
-                    (*yes, *no, *op)
+                let forward = |to: usize| near.spots[&to] > near.spots[&k];
+                let (yes, no) = (*yes, *no);
+                let flip = match next {
+                    Some(n) if n == yes && forward(no) => true,
+                    Some(n) if n == no && forward(yes) => false,
+                    _ => !forward(yes) && forward(no),
                 };
-                let (ra, rb) = (m.held[a], m.held[b]);
-                let to = yes as u32;
-                let (compare, jump) = match op {
-                    Cmp::Lt => (Insn::Cmp(ra, rb), Insn::Blo(to)),
-                    Cmp::Ge => (Insn::Cmp(ra, rb), Insn::Bhs(to)),
-                    Cmp::Gt => (Insn::Cmp(rb, ra), Insn::Blo(to)),
-                    Cmp::Le => (Insn::Cmp(rb, ra), Insn::Bhs(to)),
-                    Cmp::Eq => (Insn::Cmp(ra, rb), Insn::Beq(to)),
-                    Cmp::Ne => (Insn::Cmp(ra, rb), Insn::Bne(to)),
+                let (yes, no, op) = match flip {
+                    true => (no, yes, op.invert()),
+                    false => (yes, no, *op),
+                };
+                let direct = forward(yes);
+                let to = if direct { yes as u32 } else { SKIP };
+                let (compare, op) = match self.immediate(Fact(*a, op, *b)) {
+                    Some((x, op, n)) => (Insn::Cmpi(m.held[&x], n), op),
+                    None => {
+                        let (ra, rb) = (m.held[a], m.held[b]);
+                        match op {
+                            Cmp::Gt => (Insn::Cmp(rb, ra), Cmp::Lt),
+                            Cmp::Le => (Insn::Cmp(rb, ra), Cmp::Ge),
+                            op => (Insn::Cmp(ra, rb), op),
+                        }
+                    }
+                };
+                let jump = match op {
+                    Cmp::Lt => Insn::Blo(to),
+                    Cmp::Ge => Insn::Bhs(to),
+                    Cmp::Eq => Insn::Beq(to),
+                    _ => Insn::Bne(to),
                 };
                 m.code.extend([compare, jump]);
-                if Some(no) != next {
+                if Some(no) != next || !direct {
                     m.code.push(Insn::Jump(no as u32));
                 }
+                if !direct {
+                    m.code.push(Insn::Jump(yes as u32));
+                }
+                return Ok(Some(yes));
             }
             End::Jump(to, args) => {
                 self.moves(m, *to, args, plans, homes)?;
@@ -546,7 +655,7 @@ impl Flow {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn moves(

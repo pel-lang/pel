@@ -360,7 +360,7 @@ proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid] qed
 
 impl Part {
     fn list(&self) -> impl Iterator<Item = Insn> + '_ {
-        let segments = self.flow.order.iter().map(|k| &self.code.segments[k]);
+        let segments = self.code.placed.iter().map(|k| &self.code.segments[k]);
         segments.flat_map(|segment| segment.code.iter().copied())
     }
 
@@ -408,7 +408,7 @@ qed
     let mut names = Vec::new();
     let mut pieces = Vec::new();
     for (index, part) in parts.iter().enumerate().rev() {
-        for &k in &part.flow.order {
+        for &k in &part.code.placed {
             let name = match index + 1 == parts.len() {
                 true => k.to_string(),
                 false => format!("{}_{k}", index + 1),
@@ -1148,6 +1148,12 @@ qed"#,
                     self.line(format!("rewrite [go_def, select_yes, select_no, reflexive, UPDATE_def{link}{rules}]\n  apply leave"));
                     return self.finish(k, m, facts);
                 }
+                Insn::Cmpi(n, k) => {
+                    let x = m.read(n);
+                    let rules = m.rules();
+                    m.flags = Some((x.clone(), k.to_string()));
+                    self.line(format!("apply compare_small \"{k}\" \"{n}\" \"{x}\" \"{}\" {{ assumption }} {{ assumption | {{ rewrite [select_yes, select_no, reflexive, UPDATE_def{rules}] >> {{ assumption | arith }} }} | simp }} {TRY} {{ arith }} {{ apply wadd_small >> arith }}\n  intro", place(at + 4)));
+                }
                 Insn::Cmp(n, r) => {
                     m.flags = Some((m.read(n), m.read(r)));
                     self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
@@ -1422,16 +1428,15 @@ qed"#,
         } else {
             format!("{b} <= {a}")
         };
-        let End::Branch(_, yes, no) = self.flow.blocks[k].end else {
+        let End::Branch(fact, yes, no) = self.flow.blocks[k].end else {
             return Err("unexpected branch".into());
         };
-        let order = &self.flow.order;
-        let place_of = order.iter().position(|&b| b == k).ok_or("missing block")?;
-        let (jumped, other) = if order.get(place_of + 1) == Some(&yes) {
-            (no, yes)
-        } else {
-            (yes, no)
-        };
+        let segment = &self.code.segments[&k];
+        let jumped = segment.jumped.ok_or("missing jump")?;
+        let swapped = jumped == no;
+        let other = if swapped { yes } else { no };
+        let beyond = i + jump as usize / 4;
+        let beyond = (beyond < segment.code.len()).then_some(beyond);
         let far = at + jump as usize;
         let near = at + 4;
         let (yes, no) = if taken { (jump, 4) } else { (4, jump) };
@@ -1440,7 +1445,10 @@ qed"#,
             let (step, to) = if taken { (yes, far) } else { (4, near) };
             self.line(format!("have pc{at} \"WADD {} {step} = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, ago_def, aholds_def, select_yes, reflexive, pc{at}]", place(at), place(to)));
             return if taken {
-                self.arrive(k, m, jumped)
+                match beyond {
+                    Some(i) => self.run(k, m, i, jumped, facts),
+                    None => self.arrive(k, m, jumped),
+                }
             } else {
                 self.run(k, m, i + 1, other, facts)
             };
@@ -1462,8 +1470,20 @@ qed"#,
             let here = place(at);
             self.line(format!("{{ have guard{i} \"{guard}\" {{ assumption }}\n  have pc{at} \"(if {cond} then WADD {here} {yes} else WADD {here} {no}) = {}\" {{ apply {choose} {{ assumption }} {{ apply wadd_small >> arith }} }}\n  rewrite [go_def{extra}, pc{at}]", place(to)));
             let mut side = m.clone();
+            let holds = if (positive == taken) == !swapped {
+                fact
+            } else {
+                fact.invert()
+            };
+            let text = self.flow.state(holds, &plain);
+            if text.trim_matches(['(', ')']) != guard {
+                self.line(format!("have side{i} \"{text}\" {{ assumption | arith }}"));
+            }
             if positive == taken {
-                self.arrive(k, &side, jumped)?;
+                match beyond {
+                    Some(i) => self.run(k, &mut side, i, jumped, facts)?,
+                    None => self.arrive(k, &side, jumped)?,
+                }
             } else {
                 self.run(k, &mut side, i + 1, other, facts)?;
             }

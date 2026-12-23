@@ -43,6 +43,7 @@ impl Insn<usize> {
             | Lsrv(_, n, m)
             | Load(_, n, m, _)
             | Cmp(n, m) => vec![n, m],
+            Cmpi(n, _) => vec![n],
             Store(t, n, m, _) => vec![t, n, m],
             Call(_) => (0..8).collect(),
             Ret => vec![0],
@@ -76,6 +77,7 @@ impl Insn<usize> {
             StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),
             RepeatHs(k) => RepeatHs(k),
             Cmp(n, m) => Cmp(reg[n], reg[m]),
+            Cmpi(n, i) => Cmpi(reg[n], i),
             Bhs(k) => Bhs(k),
             Blo(k) => Blo(k),
             Bne(k) => Bne(k),
