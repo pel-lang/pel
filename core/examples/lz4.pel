@@ -1,13 +1,91 @@
 enum Answer { Ok, Invalid, Full }
 
+const STEPS: usize = 1012195045879056384;
+const COPIES: [u64; 8] = [
+    0, 72340172838076673, 281479271743489, 281474993487873, 4294967297, 1099511627777,
+    281474976710657, 72057594037927937
+];
+
+spec fn extra(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { extra(s, p, n - 1) + s[p + n - 1] }
+}
+
+spec fn stop(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { p } else { if s[p] == 255 { stop(s, p + 1, n - 1) } else { p } }
+}
+
+spec fn past(s: &[u8], p: usize) -> usize { stop(s, p, s.len() - p) + 1 }
+
+spec fn body(s: &[u8], i: usize) -> usize {
+    if s[i] >> 4 == 15 { past(s, i + 1) } else { i + 1 }
+}
+
+spec fn literals(s: &[u8], i: usize) -> usize {
+    if s[i] >> 4 == 15 { 15 + extra(s, i + 1, past(s, i + 1) - (i + 1)) } else { s[i] >> 4 }
+}
+
+spec fn link(s: &[u8], i: usize) -> usize { body(s, i) + literals(s, i) }
+
+spec fn next(s: &[u8], i: usize) -> usize {
+    if s[i] & 15 == 15 { past(s, link(s, i) + 2) } else { link(s, i) + 2 }
+}
+
+spec fn matched(s: &[u8], i: usize) -> usize {
+    if s[i] & 15 == 15 { 19 + extra(s, link(s, i) + 2, next(s, i) - (link(s, i) + 2)) }
+    else { (s[i] & 15) + 4 }
+}
+
+spec fn sequence(s: &[u8], k: usize) -> usize {
+    if k == 0 { 0 } else { next(s, sequence(s, k - 1)) }
+}
+
+spec fn place(s: &[u8], start: usize, k: usize) -> usize {
+    if k == 0 { start } else {
+        place(s, start, k - 1) + literals(s, sequence(s, k - 1)) + matched(s, sequence(s, k - 1))
+    }
+}
+
+spec fn last(s: &[u8], i: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { if link(s, i) == s.len() { 0 } else { 1 + last(s, next(s, i), n - 1) } }
+}
+
+spec fn stored(out: &[u8], at: usize, s: &[u8], from: usize, n: usize) -> bool {
+    if n == 0 { true } else { stored(out, at, s, from, n - 1) && out[at + n - 1] == s[from + n - 1] }
+}
+
+spec fn repeats(out: &[u8], at: usize, back: usize, n: usize) -> bool {
+    if n == 0 { true } else { repeats(out, at, back, n - 1) && out[at + n - 1] == out[at + n - 1 - back] }
+}
+
+spec fn copied(out: &[u8], o: usize, s: &[u8], i: usize) -> bool {
+    stored(out, o, s, body(s, i), literals(s, i))
+}
+
+spec fn linked(out: &[u8], at: usize, s: &[u8], i: usize) -> bool {
+    0 < s.read_u16_le(link(s, i)) && s.read_u16_le(link(s, i)) <= at
+        && repeats(out, at, s.read_u16_le(link(s, i)), matched(s, i))
+}
+
+spec fn unpacked(out: &[u8], start: usize, s: &[u8], k: usize) -> bool {
+    if k == 0 { true } else {
+        unpacked(out, start, s, k - 1) && copied(out, place(s, start, k - 1), s, sequence(s, k - 1))
+            && linked(out, place(s, start, k - 1) + literals(s, sequence(s, k - 1)), s, sequence(s, k - 1))
+    }
+}
+
 fn extend(src: &[u8], from: usize, base: usize) -> (usize, usize)
     requires from <= src.len(), src.len() < 4294967296, base < 256
-    ensures result.0 <= src.len()
+    ensures result.0 <= src.len(),
+        result.0 != 0 ==> from < result.0 && result.1 == base + extra(src, from, result.0 - from)
+            && src[result.0 - 1] != 255,
+        forall j in from..src.len(): j + 1 < result.0 ==> src[j] == 255,
+        forall j in from..src.len(): result.0 == 0 ==> src[j] == 255
 {
     let mut i = from;
     let mut n = base;
     while i < src.len()
-        invariant from <= i, i <= src.len(), n <= base + 255 * (i - from)
+        invariant from <= i, i <= src.len(), n == base + extra(src, from, i - from),
+            n <= base + 255 * (i - from), forall j in from..i: src[j] == 255
     {
         let b = src[i];
         i = i + 1;
@@ -17,96 +95,274 @@ fn extend(src: &[u8], from: usize, base: usize) -> (usize, usize)
     return (0, 0);
 }
 
-fn literals(out: &mut [u8], to: usize, src: &[u8], from: usize, n: usize) -> usize
-    requires to <= out.len(), n <= out.len() - to, from <= src.len(), n <= src.len() - from
+fn copy(out: &mut [u8], src: &[u8]) -> usize
+    requires out.len() == src.len()
+    ensures forall j in 0..src.len(): out[j] == src[j]
 {
+    let n = src.len();
     let mut k = 0;
-    if n >= 16 {
-        while n - k > 16
-            invariant k + 16 <= n
-        {
-            out.write_u64_le(to + k, src.read_u64_le(from + k));
-            out.write_u64_le(to + k + 8, src.read_u64_le(from + k + 8));
-            k = k + 16;
-        }
-        out.write_u64_le(to + n - 16, src.read_u64_le(from + n - 16));
-        out.write_u64_le(to + n - 8, src.read_u64_le(from + n - 8));
-        return 0;
+    while n - k >= 64
+        invariant k <= n, forall j in 0..k: out[j] == src[j]
+    {
+        out.write_u64_le(k, src.read_u64_le(k));
+        out.write_u64_le(k + 8, src.read_u64_le(k + 8));
+        out.write_u64_le(k + 16, src.read_u64_le(k + 16));
+        out.write_u64_le(k + 24, src.read_u64_le(k + 24));
+        out.write_u64_le(k + 32, src.read_u64_le(k + 32));
+        out.write_u64_le(k + 40, src.read_u64_le(k + 40));
+        out.write_u64_le(k + 48, src.read_u64_le(k + 48));
+        out.write_u64_le(k + 56, src.read_u64_le(k + 56));
+        k = k + 64;
     }
-    if n >= 8 {
-        out.write_u64_le(to, src.read_u64_le(from));
-        out.write_u64_le(to + n - 8, src.read_u64_le(from + n - 8));
-        return 0;
+    while n - k >= 8
+        invariant k <= n, forall j in 0..k: out[j] == src[j]
+    {
+        out.write_u64_le(k, src.read_u64_le(k));
+        k = k + 8;
     }
     while k < n
-        invariant k <= n
+        invariant k <= n, forall j in 0..k: out[j] == src[j]
     {
-        out[to + k] = src[from + k];
+        out[k] = src[k];
         k = k + 1;
     }
     return 0;
 }
 
-fn repeat(out: &mut [u8], to: usize, back: usize, n: usize) -> usize
-    requires to <= out.len(), n <= out.len() - to, 0 < back, back <= to
+fn slide(out: &mut [u8], at: usize, back: usize, n: usize) -> usize
+    requires at <= out.len(), n <= out.len() - at, 8 <= back, back <= at
+    ensures forall j in at..at + n: out[j] == out[j - back],
+        forall j in 0..at: out[j] == old(out[j]),
+        forall j in at + n..out.len(): out[j] == old(out[j])
 {
-    let mut k = 0;
-    if n >= 16 && back >= 16 {
-        while n - k > 16
-            invariant k + 16 <= n
-        {
-            out.write_u64_le(to + k, out.read_u64_le(to + k - back));
-            out.write_u64_le(to + k + 8, out.read_u64_le(to + k + 8 - back));
-            k = k + 16;
-        }
-        out.write_u64_le(to + n - 16, out.read_u64_le(to + n - 16 - back));
-        out.write_u64_le(to + n - 8, out.read_u64_le(to + n - 8 - back));
-        return 0;
-    }
-    while k < n && k < 16
-        invariant k <= n
+    let end = at + n;
+    let mut k = at;
+    while end - k >= 32 && back >= 32
+        invariant at <= k, k <= end, forall j in at..k: out[j] == out[j - back],
+            forall j in 0..at: out[j] == old(out[j]),
+            forall j in k..out.len(): out[j] == old(out[j])
     {
-        out[to + k] = out[to + k - back];
-        k = k + 1;
+        let from = k - back;
+        let a = out.read_u64_le(from);
+        let b = out.read_u64_le(from + 8);
+        let c = out.read_u64_le(from + 16);
+        let d = out.read_u64_le(from + 24);
+        out.write_u64_le(k, a);
+        out.write_u64_le(k + 8, b);
+        out.write_u64_le(k + 16, c);
+        out.write_u64_le(k + 24, d);
+        k = k + 32;
     }
-    if k == n { return 0; }
-    let far = back * (1 + 15 / back);
-    while n - k > 8
-        invariant 16 <= k, k <= n
+    while end - k >= 8
+        invariant at <= k, k <= end, forall j in at..k: out[j] == out[j - back],
+            forall j in 0..at: out[j] == old(out[j]),
+            forall j in k..out.len(): out[j] == old(out[j])
     {
-        out.write_u64_le(to + k, out.read_u64_le(to + k - far));
+        out.write_u64_le(k, out.read_u64_le(k - back));
         k = k + 8;
     }
-    out.write_u64_le(to + n - 8, out.read_u64_le(to + n - 8 - back * (1 + 7 / back)));
+    while k < end
+        invariant at <= k, k <= end, forall j in at..k: out[j] == out[j - back],
+            forall j in 0..at: out[j] == old(out[j]),
+            forall j in k..out.len(): out[j] == old(out[j])
+    {
+        out[k] = out[k - back];
+        k = k + 1;
+    }
     return 0;
+}
+
+fn spread(out: &mut [u8], at: usize, back: usize) -> usize
+    requires at <= out.len(), 8 <= out.len() - at, 0 < back, back < 8, back <= at
+    ensures forall j in at..at + 8: out[j] == out[j - back],
+        forall j in 0..at: out[j] == old(out[j]),
+        forall j in at + 8..out.len(): out[j] == old(out[j]),
+        result == STEPS >> 8 * back & 15
+{
+    let end = at + 8;
+    let mut k = at;
+    while k < end
+        invariant at <= k, k <= end, forall j in at..k: out[j] == out[j - back],
+            forall j in 0..at: out[j] == old(out[j]),
+            forall j in k..out.len(): out[j] == old(out[j])
+    {
+        out[k] = out[k - back];
+        k = k + 1;
+    }
+    return STEPS >> 8 * back & 15;
+}
+
+fn repeat(out: &mut [u8], at: usize, back: usize, n: usize) -> usize
+    requires at <= out.len(), n <= out.len() - at, 0 < back, back <= at
+    ensures forall j in at..at + n: out[j] == out[j - back],
+        forall j in 0..at: out[j] == old(out[j]),
+        forall j in at + n..out.len(): out[j] == old(out[j])
+{
+    if back >= 8 { return slide(out, at, back, n); }
+    let end = at + n;
+    let mut k = at;
+    if n < 8 {
+        while k < end
+            invariant at <= k, k <= end, forall j in at..k: out[j] == out[j - back],
+                forall j in 0..at: out[j] == old(out[j]),
+                forall j in k..out.len(): out[j] == old(out[j])
+        {
+            out[k] = out[k - back];
+            k = k + 1;
+        }
+        return 0;
+    }
+    let far = spread(out, at, back);
+    k = at + 8;
+    if far == 8 {
+        let x = out.read_u64_le(at);
+        while end - k >= 32
+            invariant at + 8 <= k, k <= end
+        {
+            out.write_u64_le(k, x);
+            out.write_u64_le(k + 8, x);
+            out.write_u64_le(k + 16, x);
+            out.write_u64_le(k + 24, x);
+            k = k + 32;
+        }
+    }
+    return slide(out, k, far, end - k);
+}
+
+fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize)
+    requires first + 40 <= src.len(), start + 80 <= out.len()
+    ensures first <= result.0, result.0 <= src.len(), start <= result.1, result.1 <= out.len()
+{
+    let ends = src.len() - 40;
+    let full = out.len() - 80;
+    let mut i = first;
+    let mut o = start;
+    while i <= ends && o <= full
+        invariant first <= i, i <= src.len(), start <= o, o <= out.len()
+    {
+        let token = src[i];
+        let past = i + 3;
+        let mut run = token >> 4;
+        let mut p = past + run;
+        if run < 15 {
+            out.write_u64_le(o, src.read_u64_le(i + 1));
+            out.write_u64_le(o + 8, src.read_u64_le(i + 9));
+        } else {
+            let mut b = src[i + 1];
+            p = i + 2;
+            run = run + b;
+            while p < ends && b == 255
+                invariant p <= src.len()
+            {
+                b = src[p];
+                p = p + 1;
+                run = run + b;
+            }
+            if run > 512 || p + run > ends || o + run > full { return (i, o); }
+            let mut k = 0;
+            while k < run
+                invariant k <= run + 32
+            {
+                out.write_u64_le(o + k, src.read_u64_le(p + k));
+                out.write_u64_le(o + k + 8, src.read_u64_le(p + k + 8));
+                out.write_u64_le(o + k + 16, src.read_u64_le(p + k + 16));
+                out.write_u64_le(o + k + 24, src.read_u64_le(p + k + 24));
+                k = k + 32;
+            }
+            p = p + run + 2;
+        }
+        let at = o + run;
+        let back = src.read_u16_le(p - 2);
+        if back > at { return (i, o); }
+        let from = at - back;
+        let mut size = (token & 15) + 4;
+        if size < 19 && back >= 8 {
+            out.write_u64_le(at, out.read_u64_le(from));
+            out.write_u64_le(at + 8, out.read_u64_le(from + 8));
+            out.write_u64_le(at + 16, out.read_u64_le(from + 16));
+            i = p;
+            o = at + size;
+            continue;
+        }
+        if size == 19 {
+            let mut b = src[p];
+            p = p + 1;
+            size = size + b;
+            while p < src.len() && b == 255
+                invariant p <= src.len()
+            {
+                b = src[p];
+                p = p + 1;
+                size = size + b;
+            }
+            if b == 255 { return (i, o); }
+        }
+        if back == 0 || at + size > full { return (i, o); }
+        let end = at + size;
+        let mut k = at;
+        let mut far = back;
+        if back < 8 {
+            let x = (out.read_u64_le(from) & ((1 << 8 * back) - 1)).wrapping_mul(COPIES[back]);
+            out.write_u64_le(at, x);
+            k = at + 8;
+            far = STEPS >> 8 * back & 15;
+            while k < end && far == 8
+                invariant at <= k, k <= end + 32
+            {
+                out.write_u64_le(k, x);
+                out.write_u64_le(k + 8, x);
+                out.write_u64_le(k + 16, x);
+                out.write_u64_le(k + 24, x);
+                k = k + 32;
+            }
+        }
+        while k < end && far >= 32
+            invariant at <= k, k <= end + 32
+        {
+            let a = out.read_u64_le(k - far);
+            let b = out.read_u64_le(k - far + 8);
+            let c = out.read_u64_le(k - far + 16);
+            let d = out.read_u64_le(k - far + 24);
+            out.write_u64_le(k, a);
+            out.write_u64_le(k + 8, b);
+            out.write_u64_le(k + 16, c);
+            out.write_u64_le(k + 24, d);
+            k = k + 32;
+        }
+        while k < end
+            invariant at <= k, k <= end + 32
+        {
+            out.write_u64_le(k, out.read_u64_le(k - far));
+            k = k + 8;
+        }
+        i = p;
+        o = end;
+    }
+    return (i, o);
 }
 
 pub fn lz4_block(out: &mut [u8], start: usize, src: &[u8]) -> (Answer, usize)
     requires start <= out.len(), out.len() < 281474976710656, src.len() < 4294967296
-    ensures result.0 == Answer::Ok ==> start <= result.1 && result.1 <= out.len()
+    ensures result.0 == Answer::Ok ==> start <= result.1 && result.1 <= out.len(),
+        result.0 == Answer::Ok ==> result.1 == place(src, start, last(src, 0, src.len()))
+            + literals(src, sequence(src, last(src, 0, src.len()))),
+        result.0 == Answer::Ok ==> unpacked(out, start, src, last(src, 0, src.len())) == true,
+        result.0 == Answer::Ok ==> copied(out, place(src, start, last(src, 0, src.len())), src,
+            sequence(src, last(src, 0, src.len()))) == true,
+        forall j in 0..start: out[j] == old(out[j])
 {
     let mut i = 0;
     let mut o = start;
     while i < src.len()
         invariant i <= src.len(), start <= o, o <= out.len()
     {
-        let token = src[i];
-        if src.len() - i >= 32 && out.len() - o >= 48 && token < 240 {
-            let run = token >> 4;
-            out.write_u64_le(o, src.read_u64_le(i + 1));
-            out.write_u64_le(o + 8, src.read_u64_le(i + 9));
-            let at = o + run;
-            let back = src.read_u16_le(i + 1 + run);
-            let size = (token & 15) + 4;
-            if size < 19 && back >= 8 && back <= at {
-                out.write_u64_le(at, out.read_u64_le(at - back));
-                out.write_u64_le(at + 8, out.read_u64_le(at + 8 - back));
-                out.write_u64_le(at + 16, out.read_u64_le(at + 16 - back));
-                i = i + 3 + run;
-                o = at + size;
-                continue;
-            }
+        if src.len() - i >= 40 && out.len() - o >= 80 {
+            let (next, end) = rush(out, o, src, i);
+            i = next;
+            o = end;
+            if i >= src.len() { return (Answer::Invalid, i); }
         }
+        let token = src[i];
         let mut from = i + 1;
         let mut run = token >> 4;
         if run == 15 {
@@ -117,7 +373,7 @@ pub fn lz4_block(out: &mut [u8], start: usize, src: &[u8]) -> (Answer, usize)
         }
         if run > src.len() - from { return (Answer::Invalid, i); }
         if run > out.len() - o { return (Answer::Full, i); }
-        literals(out, o, src, from, run);
+        copy(out[o..o + run], src[from..from + run]);
         o = o + run;
         from = from + run;
         if from == src.len() { return (Answer::Ok, o); }

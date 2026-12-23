@@ -1,0 +1,183 @@
+pel-hol-3
+ta bool
+tv 'a
+tv 'b
+b 0 0
+ta fun 0 0
+l 3 0
+ta fun 3 0
+ta fun 3 4
+c = 5
+a 2 1
+a 3 1
+ta fun 0 3
+c = 6
+a 5 0
+a 6 4
+l 3 7
+a 8 4
+BETA 9
+a 5 4
+a 10 4
+REFL 5
+COMB 1 0
+REFL 9
+COMB 2 3
+REFL 9
+EQMP 4 5
+REFL 4
+EQMP 6 7
+deftype U absU repU 8
+ta U
+b 0 2
+ta fun 2 2
+l 8 12
+ta fun 8 0
+ta fun 8 9
+c = 10
+a 14 13
+a 15 13
+ta fun 1 0
+l 11 16
+v x 1
+a 17 18
+BETA 19
+REFL 5
+COMB 10 9
+REFL 19
+COMB 11 12
+REFL 19
+EQMP 13 14
+REFL 13
+EQMP 15 16
+deftype T absT repT 17
+ta T 0 7
+ta fun 0 7
+c absU 13
+ta fun 7 0
+c repU 14
+ta fun 7 12
+c absT 15
+ta fun 12 7
+c repT 16
+ABSREP T
+INSTTYPE 18 'a 7 'b 0
+v t 12
+v s 12
+v a 12
+INST 19 26 24
+a 23 24
+ABSREP U
+v a 7
+INST 21 28 27
+a 21 27
+a 20 29
+REPABS U
+v r 0
+INST 23 31 29
+a 8 29
+a 21 30
+a 5 33
+a 34 29
+REFL 5
+COMB 25 24
+REFL 32
+COMB 26 27
+REFL 32
+EQMP 28 29
+REFL 21
+COMB 31 22
+EQMP 30 32
+BETA 32
+EQMP 34 33
+ta fun 7 14
+c = 17
+REFL 36
+COMB 36 22
+REFL 30
+COMB 37 38
+REFL 30
+EQMP 39 40
+REFL 20
+COMB 42 35
+TRANS 41 43
+a 20 4
+a 22 27
+ta fun 12 0
+ta fun 12 18
+c = 19
+REFL 39
+COMB 45 20
+REFL 38
+COMB 46 47
+REFL 38
+EQMP 48 49
+REFL 22
+COMB 51 44
+TRANS 50 52
+a 22 37
+INST 19 26 25
+a 23 25
+ABSREP U
+INST 55 28 41
+a 21 41
+a 20 42
+REPABS U
+INST 57 31 42
+a 8 42
+a 21 43
+a 5 45
+a 46 42
+REFL 5
+COMB 59 58
+REFL 44
+COMB 60 61
+REFL 44
+EQMP 62 63
+REFL 21
+COMB 65 56
+EQMP 64 66
+BETA 44
+EQMP 68 67
+REFL 36
+COMB 70 56
+REFL 43
+COMB 71 72
+REFL 43
+EQMP 73 74
+REFL 20
+COMB 76 69
+TRANS 75 77
+a 22 41
+REFL 39
+COMB 79 54
+REFL 48
+COMB 80 81
+REFL 48
+EQMP 82 83
+REFL 22
+COMB 85 78
+TRANS 84 86
+REFL 39
+COMB 88 87
+REFL 25
+COMB 89 90
+REFL 25
+EQMP 91 92
+TRANS 53 93
+ABS 25 94
+ABS 24 95
+b 1 12
+ta fun 12 12
+l 20 49
+ta fun 12 20
+l 21 50
+b 0 12
+l 20 52
+l 21 53
+ta fun 21 0
+ta fun 21 22
+c = 23
+a 55 51
+a 56 54
+theorem single 96 57

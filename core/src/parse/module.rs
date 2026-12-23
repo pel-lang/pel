@@ -6,6 +6,7 @@ struct Item<'a> {
     name: &'a str,
     public: bool,
     outside: bool,
+    inline: bool,
     tokens: std::ops::Range<usize>,
 }
 
@@ -40,9 +41,14 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
         at += usize::from(public);
         let outside = !public && tokens[at].1 == "system";
         at += usize::from(outside);
+        let inline = !public && !outside && tokens[at].1 == "inline";
+        at += usize::from(inline);
         let kind = tokens[at].1;
         if outside && !matches!(kind, "fn" | "io") {
             return Err(format!("line {line}: expected 'system fn'"));
+        }
+        if inline && kind != "fn" {
+            return Err(format!("line {line}: expected 'inline fn'"));
         }
         at += usize::from(kind != "io");
         if kind == "spec" {
@@ -63,7 +69,8 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             at += 1;
             depth += i32::from(t == "{") - i32::from(t == "}");
             let next = tokens.get(at).map_or("", |t| t.1);
-            let last = next.is_empty() || matches!(next, "pub" | "system") || opens(next);
+            let last =
+                next.is_empty() || matches!(next, "pub" | "system" | "inline") || opens(next);
             if depth <= 0 && last && (t == "}" || t == ";" && (kind == "const" || outside)) {
                 break;
             }
@@ -76,6 +83,7 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             name,
             public,
             outside,
+            inline,
             tokens: from..at,
         });
     }
@@ -235,9 +243,12 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
         .filter_map(|&t| find(t))
         .collect::<Vec<_>>();
     if found.len() > 1 {
-        let public = |&(t, k): &Place| texts[t].items[k].public;
-        if found.iter().filter(|p| public(p)).count() == 1 {
-            found.retain(public);
+        let offered = |&(t, k): &Place| {
+            let item = &texts[t].items[k];
+            item.public || item.outside
+        };
+        if found.iter().filter(|p| offered(p)).count() == 1 {
+            found.retain(offered);
         }
     }
     match found[..] {
@@ -340,8 +351,9 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
         let renamed = |at: usize| {
             let own = || {
                 let item = text.items.iter().position(|i| {
-                    let skip =
-                        usize::from(i.public || i.outside) + usize::from(i.kind == "spec") + 1;
+                    let skip = usize::from(i.public || i.outside || i.inline)
+                        + usize::from(i.kind == "spec")
+                        + 1;
                     i.tokens.start + skip == at
                 })?;
                 Some((t, item))

@@ -1,5 +1,6 @@
-use super::spec::Tree;
-use super::{emit, sample, Fact, Flow, Part};
+use super::solve::{Known, Solver};
+use super::spec::{Actual, Tree};
+use super::{emit, sample, Cmp, Fact, Flow, Node, Part};
 use crate::arm::{input, Insn};
 use crate::model::Size;
 use crate::parse::Function;
@@ -183,12 +184,47 @@ impl Block {
         ]
     }
 
+    fn unrolled(&self, flow: &Flow) -> bool {
+        let mut names = vec![format!("spec_{}", self.name)];
+        let mut at = 0;
+        while let Some(name) = names.get(at).cloned() {
+            at += 1;
+            let Some(def) = flow.specs.iter().find(|d| d.name == name) else {
+                continue;
+            };
+            if def.descent.is_some() {
+                return true;
+            }
+            let text = flow.formula(&def.step, &super::plain);
+            let word = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+            for word in text.split(word).filter(|w| w.starts_with("spec_")) {
+                if !names.iter().any(|n| n == word) {
+                    names.push(word.to_string());
+                }
+            }
+        }
+        false
+    }
+
+    fn found(&self, flow: &Flow, i: usize, value: u64) -> Option<String> {
+        let mut flow = flow.clone();
+        let name = format!("spec_{}", self.name);
+        let k = flow.specs.iter().position(|d| d.name == name)?;
+        let at = flow.constant(i as u64);
+        let list = flow.list(vec![Actual::Scalar(at)]);
+        let call = flow.term(Node::Spec(k, list));
+        let goal = Fact(call, Cmp::Eq, flow.constant(value)).into();
+        Solver::fully(&flow, &Known::default(), &[], &goal)
+    }
+
     fn rows(&self, k: usize, flow: &Flow) -> String {
         let (name, w, whole) = (&self.name, self.size.bytes() as usize, self.formula());
         let spec = format!("spec_{name}");
         let mut out = String::new();
         let mut leaves = Vec::new();
-        if let Some(def) = flow.specs.iter().find(|d| d.name == spec) {
+        let unrolled = self.unrolled(flow);
+        let def = flow.specs.iter().find(|d| d.name == spec);
+        if let Some(def) = def.filter(|_| !unrolled) {
             let mut walk = Walk {
                 flow,
                 spec: &spec,
@@ -205,7 +241,9 @@ impl Block {
                 .map(|b| format!("Byte {b} ("))
                 .collect::<String>();
             let close = ")".repeat(w);
+            let found = unrolled.then(|| self.found(flow, i, *v)).flatten();
             let find = match leaves.get(i) {
+                _ if found.is_some() => format!("\n{}  ", found.unwrap_or_default()),
                 Some(leaf) if leaves.len() == self.values.len() => format!("apply {leaf} >> arith"),
                 _ => format!("simp [{spec}_def]"),
             };
@@ -307,7 +345,7 @@ impl Data {
         let defs = defs.map(|d| format!("{}_def", d.name)).collect::<Vec<_>>();
         let mut out = String::new();
         for (k, block) in self.blocks.iter().enumerate() {
-            if block.size != Size::Byte && block.values.len() > 64 {
+            if block.size != Size::Byte && block.values.len() > 64 || block.unrolled(flow) {
                 out.push_str(&block.rows(k, flow));
                 continue;
             }

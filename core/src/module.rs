@@ -1,10 +1,12 @@
 use crate::contract::Abi;
+use crate::narrow::Narrow;
 use crate::{arm, evidence, model, parse};
 use std::collections::HashMap;
 
 pub struct Program {
     entry: model::Model,
     imports: Vec<model::Model>,
+    front: Vec<arm::Insn>,
 }
 
 impl Program {
@@ -14,10 +16,11 @@ impl Program {
         }
         let mut imports = Vec::new();
         let mut previous = parse::parse(leaf)?;
+        let front = Narrow::of(&previous)?.map_or_else(Vec::new, |n| n.code());
         let mut entry = model::elaborate(&previous)?;
         for text in callers {
             let import = model::declare(&previous)?;
-            let function = parse::parse(text)?;
+            let function = outermost(text)?;
             if imports
                 .iter()
                 .any(|m: &model::Model| m.name == function.name)
@@ -28,7 +31,11 @@ impl Program {
             entry = consumer(&function, &import)?;
             previous = function;
         }
-        Ok(Self { entry, imports })
+        Ok(Self {
+            entry,
+            imports,
+            front,
+        })
     }
     pub fn compile(&self) -> Result<Vec<arm::Insn>, String> {
         self.lower(arm::compile)
@@ -42,10 +49,13 @@ impl Program {
         &self,
         emit: fn(&model::Model) -> Result<Vec<arm::Insn>, String>,
     ) -> Result<Vec<arm::Insn>, String> {
-        let mut code = emit(&self.entry)?;
-        for next in self.imports.iter().rev() {
-            code.extend(emit(next)?);
+        let mut code = Vec::new();
+        for next in std::iter::once(&self.entry).chain(self.imports.iter().rev()) {
+            code.push(emit(next)?);
         }
+        let last = code.len() - 1;
+        code.insert(last, self.front.clone());
+        let code = code.concat();
         Ok(code)
     }
 
@@ -58,6 +68,14 @@ impl Program {
         self.entry
             .evaluate_with(memory, ranges, args, &self.imports)
     }
+}
+
+fn outermost(text: &str) -> Result<parse::Function, String> {
+    let function = parse::parse(text)?;
+    if Narrow::of(&function)?.is_some() {
+        return Err("a separately proved caller takes its numbers as usize".into());
+    }
+    Ok(function)
 }
 
 fn consumer(
@@ -140,7 +158,12 @@ pub(crate) fn rename(bindings: &HashMap<&str, String>, input: &str) -> String {
     output
 }
 
-fn scope(level: usize, definition: &str, proof: &str) -> Result<(String, String), String> {
+fn scope(
+    level: usize,
+    end: &str,
+    definition: &str,
+    proof: &str,
+) -> Result<(String, String), String> {
     if !(1..=8).contains(&level) {
         return Err("expected one to eight callers".into());
     }
@@ -149,11 +172,19 @@ fn scope(level: usize, definition: &str, proof: &str) -> Result<(String, String)
         bindings.insert(name, symbol(name, level));
     }
     for (local, previous) in [
+        ("import_outer", "policy"),
+        ("import_asked", "asked"),
+        ("import_wanted", "wanted"),
+        ("import_callable", "callable"),
+    ] {
+        bindings.insert(local, symbol(previous, level - 1));
+    }
+    for (local, previous) in [
         ("import_input", "asked"),
         ("import_law", "wanted"),
         ("import_policy", "policy"),
     ] {
-        bindings.insert(local, symbol(previous, level - 1));
+        bindings.insert(local, symbol(previous, level - 1) + end);
     }
     Ok((rename(&bindings, definition), rename(&bindings, proof)))
 }
@@ -161,7 +192,7 @@ fn scope(level: usize, definition: &str, proof: &str) -> Result<(String, String)
 pub fn contract(level: usize, source: &str, saved: &str) -> Result<String, String> {
     let abi = Abi::from(saved)?;
     let (policy, _) = crate::declaration(source)?.declare_interface(false, abi, false)?;
-    Ok(scope(level, &policy, "")?.0)
+    Ok(scope(level, "", &policy, "")?.0)
 }
 
 fn assembly(level: usize) -> String {
@@ -196,7 +227,14 @@ pub fn caller(
 ) -> Result<Layer, String> {
     let target = Abi::from(saved)?;
     let import = crate::declaration(dependency)?;
-    let function = parse::parse(src)?;
+    let narrow = Narrow::arguments(&import.signature, false);
+    let end = narrow.as_ref().map_or("", |_| "_low");
+    let restrict = narrow.map_or_else(String::new, |n| n.restrict(target.preserved()));
+    let (given, step) = match end {
+        "" => ("import_policy", "; assumption"),
+        _ => ("import_outer", " { apply restrict; assumption }"),
+    };
+    let function = outermost(src)?;
     let model = consumer(&function, &import)?;
     if target == Abi::Caller && model.effect.resumes() {
         return Err(format!(
@@ -228,19 +266,21 @@ pub fn caller(
         reference.proof,
         instructions,
         instance.unwrap(),
-        r#"theorem transforms: !target. import_policy target ==> policy (join body target)
+        restrict,
+        format!(
+            r#"theorem transforms: !target. {given} target ==> policy (join body target)
 proof
   intro; apply instance
   note facts source_valid
   unfold_at facts [definition_ok_def, offered_def]
-  have offers "!image. request image ==> guaranteed image" { assumption }
-  apply offers; apply dispatch; assumption
+  have offers "!image. request image ==> guaranteed image" {{ assumption }}
+  apply offers; apply dispatch{step}
 qed
 "#
-        .into(),
+        ),
     ]
     .join("\n");
-    let (policy, proof) = scope(level, &policy, &proof)?;
+    let (policy, proof) = scope(level, end, &policy, &proof)?;
     Ok(Layer {
         interface: function.interface,
         image,

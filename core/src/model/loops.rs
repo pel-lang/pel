@@ -82,7 +82,7 @@ fn implied(
                 Width::Long => 1 << 32 <= bound,
                 Width::Bool => 2 <= bound,
                 Width::Enum(n) => function.enums[n].variants.len() as u64 <= bound,
-                Width::Word => false,
+                Width::Word | Width::Vector(_) => false,
             },
             _ => false,
         };

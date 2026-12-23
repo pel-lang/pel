@@ -1,0 +1,25 @@
+use log;
+use cache;
+use pool;
+
+fn bare(p: &mut [u8]) -> usize
+    requires START <= p.len()
+    ensures forall c in 0..CLASSES: p.read_u32_le(LISTS + 4 * c) == 0
+{
+    let mut i = 0;
+    while i < CLASSES
+        invariant i <= CLASSES, forall c in 0..i: p.read_u32_le(LISTS + 4 * c) == 0
+    {
+        p.write_u32_le(LISTS + 4 * i, 0);
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn pool_links(p: &mut [u8]) -> usize
+    requires START + UNIT <= p.len(), p.len() <= WIDEST
+{
+    bare(p);
+    pool_link(p, START, 1);
+    return pool_unlink(p, START, 1);
+}

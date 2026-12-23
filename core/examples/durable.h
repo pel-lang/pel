@@ -65,7 +65,7 @@ static int disk_create(const char *path) {
 
 static int disk_lock(int fd) {
   int r;
-  for (int i = 0; (r = flock(fd, LOCK_EX | LOCK_NB)) && i < 500; i++) {
+  for (int i = 0; (r = flock(fd, LOCK_EX | LOCK_NB)) && i < 3000; i++) {
     if (errno != EWOULDBLOCK && errno != EINTR) break;
     usleep(10000);
   }
@@ -139,8 +139,6 @@ static void *disk_room(uint64_t size) {
 static void disk_free(void *p, uint64_t size) { munmap(p, size); }
 
 static int disk_fork(void) { return fork(); }
-
-static void disk_child(int fd) { close(fd); }
 
 static int disk_orphan(void) { return getppid() == 1; }
 
@@ -316,7 +314,12 @@ static void durable_open(struct durable *d, const char *path,
 
 static void log_snapshot(struct durable *d, const struct log_store *s,
                          uint64_t time) {
-  disk_child(d->fd);
+#ifdef BREAK_ORPHAN
+  disk_close(d->fd);
+#endif
+#ifdef PAUSE_CHILD
+  usleep(PAUSE_CHILD);
+#endif
   int fd = disk_create(d->temp);
   if (fd < 0) disk_leave(0);
   struct log_place p = {32, 0, log_start(d->generation + 1)};

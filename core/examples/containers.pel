@@ -1,0 +1,172 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use wait;
+use hash;
+use set;
+use list;
+use sorted;
+use mix;
+use stream;
+use group;
+
+const UNKNOWN: usize = 1;
+const HRANDFIE: usize = b"hrandfie";
+const HINCRBYF: usize = b"hincrbyf";
+const LOAT: usize = b"loat";
+const BRPOPLPU: usize = b"brpoplpu";
+const SH: usize = b"sh";
+const LD: usize = b"ld";
+const SISMEMBE: usize = b"sismembe";
+const SMISMEMB: usize = b"smismemb";
+const SRANDMEM: usize = b"srandmem";
+const SINTERST: usize = b"sinterst";
+const SUNIONST: usize = b"sunionst";
+const SDIFFSTO: usize = b"sdiffsto";
+const SINTERCA: usize = b"sinterca";
+const R: usize = b"r";
+const ER: usize = b"er";
+const BER: usize = b"ber";
+const RE: usize = b"re";
+const RD: usize = b"rd";
+const ORE: usize = b"ore";
+const RPOPLPUS: usize = b"rpoplpus";
+const H: usize = b"h";
+const ZLEXCOUN: usize = b"zlexcoun";
+const ZREVRANG: usize = b"zrevrang";
+const ZRANGEBY: usize = b"zrangeby";
+const ZRANGEST: usize = b"zrangest";
+const ZREMRANG: usize = b"zremrang";
+const ZRANDMEM: usize = b"zrandmem";
+const XREVRANG: usize = b"xrevrang";
+const XREADGRO: usize = b"xreadgro";
+const XAUTOCLA: usize = b"xautocla";
+const AND_UP: usize = b"up";
+const AND_IM: usize = b"im";
+const AND_T: usize = b"t";
+const AND_E: usize = b"e";
+const AND_SCORE: usize = b"score";
+const AND_EBYSCORE: usize = b"ebyscore";
+const AND_LEX: usize = b"lex";
+const AND_EBYLEX: usize = b"ebylex";
+const AND_ORE: usize = b"ore";
+const AND_EBYRANK: usize = b"ebyrank";
+const AND_BER: usize = b"ber";
+
+fn container_name(s: &[u8], a: usize, b: usize) -> usize
+{
+    if b - a <= 8 { return word(s, a, b); }
+    if b - a > 16 { return 0; }
+    let w = word(s, a, a + 8);
+    let e = word(s, a + 8, b);
+    if w == HRANDFIE && e == LD { return HRANDFIELD; }
+    if w == SISMEMBE && e == R { return SISMEMBER; }
+    if w == SMISMEMB && e == ER { return SMISMEMBER; }
+    if w == SRANDMEM && e == BER { return SRANDMEMBER; }
+    if w == SINTERST && e == ORE { return SINTERSTORE; }
+    if w == SUNIONST && e == ORE { return SUNIONSTORE; }
+    if w == SDIFFSTO && e == RE { return SDIFFSTORE; }
+    if w == SINTERCA && e == RD { return SINTERCARD; }
+    if w == RPOPLPUS && e == H { return RPOPLPUSH; }
+    if w == BRPOPLPU && e == SH { return BRPOPLPUSH; }
+    if w == ZLEXCOUN && e == AND_T { return ZLEXCOUNT; }
+    if w == XREVRANG && e == AND_E { return XREVRANGE; }
+    if w == XREADGRO && e == AND_UP { return XREADGROUP; }
+    if w == XAUTOCLA && e == AND_IM { return XAUTOCLAIM; }
+    if w == ZREVRANG && e == AND_E { return ZREVRANGE; }
+    if w == ZRANGEBY && e == AND_SCORE { return ZRANGEBYSCORE; }
+    if w == ZREVRANG && e == AND_EBYSCORE { return ZREVRANGEBYSCORE; }
+    if w == ZRANGEBY && e == AND_LEX { return ZRANGEBYLEX; }
+    if w == ZREVRANG && e == AND_EBYLEX { return ZREVRANGEBYLEX; }
+    if w == ZRANGEST && e == AND_ORE { return ZRANGESTORE; }
+    if w == ZREMRANG && e == AND_EBYRANK { return ZREMRANGEBYRANK; }
+    if w == ZREMRANG && e == AND_EBYSCORE { return ZREMRANGEBYSCORE; }
+    if w == ZREMRANG && e == AND_EBYLEX { return ZREMRANGEBYLEX; }
+    if w == ZRANDMEM && e == AND_BER { return ZRANDMEMBER; }
+    if w == ZUNIONST && e == AND_ORE { return ZUNIONSTORE; }
+    if w == ZINTERST && e == AND_ORE { return ZINTERSTORE; }
+    if w == ZDIFFSTO && e == RE { return ZDIFFSTORE; }
+    if w == ZINTERCA && e == RD { return ZINTERCARD; }
+    if w == HINCRBYF && e == LOAT { return HINCRBYFLOAT; }
+    return 0;
+}
+
+fn container_limits(verb: usize) -> (usize, usize)
+{
+    let (a, b) = hash_limits(verb);
+    if a != 0 { return (a, b); }
+    let (c, e) = set_limits(verb);
+    if c != 0 { return (c, e); }
+    let (f, g) = list_limits(verb);
+    if f != 0 { return (f, g); }
+    let (h, k) = sorted_limits(verb);
+    if h != 0 { return (h, k); }
+    let (x, y) = mix_limits(verb);
+    if x != 0 { return (x, y); }
+    let (z, w) = stream_limits(verb);
+    if z != 0 { return (z, w); }
+    return group_limits(verb);
+}
+
+fn container_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let (a, _) = hash_limits(verb);
+    if a != 0 { return hash_run(t, m, s, d, verb); }
+    let (b, _) = set_limits(verb);
+    if b != 0 { return set_run(t, m, s, d, verb); }
+    let (c, _) = list_limits(verb);
+    if c != 0 { return list_run(t, m, s, d, verb); }
+    let (e, _) = sorted_limits(verb);
+    if e != 0 { return sorted_run(t, m, s, d, verb); }
+    let (f, _) = mix_limits(verb);
+    if f != 0 { return mix_run(t, m, s, d, verb); }
+    let (g, _) = stream_limits(verb);
+    if g != 0 { return stream_run(t, m, s, d, verb); }
+    return group_run(t, m, s, d, verb);
+}
+
+fn container_misused(d: &mut [u8], s: &[u8]) -> usize
+{
+    d.write(0, b"-ERR wrong number of arguments for '");
+    let mut i = 0;
+    while i < s.len() {
+        let mut c = s[i];
+        if c >= 65 && c <= 90 { c = c + 32; }
+        d[36 + i] = c;
+        i = i + 1;
+    }
+    d.write(36 + i, b"' command\r\n");
+    return 47 + i;
+}
+
+pub fn serve_containers(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    stack 16384
+    requires t.len() >= 1056
+{
+    t[VERB] = UNKNOWN;
+    let (size, used) = cache_serve(t, m[0..t[POOL]], s, d);
+    if t[VERB] != UNKNOWN || used == 0 || size == 0 { return (size, used); }
+    let (_, end, n, a, b, c, e, p) = parse(s);
+    let verb = container_name(s, a, b);
+    let (least, most) = container_limits(verb);
+    if least == 0 { return (size, used); }
+    if n < least || n > most {
+        let bad = container_misused(d, s[a..b]);
+        return (bad, used);
+    }
+    t[ARGC] = n;
+    t[FROM] = c;
+    t[UPTO] = e;
+    t[REST] = p;
+    t[VERB] = verb;
+    t[TAKEN] = end;
+    let made = container_run(t, m, s, d, verb);
+    if made == 0 { return (0, 0); }
+    return (made, used);
+}

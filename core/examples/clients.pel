@@ -1,0 +1,360 @@
+use system;
+use log;
+use cache;
+use server;
+
+const PART: usize = 65536;
+const SIDE: usize = 262144;
+const QUEUE_MOST: usize = 196608;
+const EARS: usize = 65536;
+const LOANS: usize = 8;
+const DEEPS: usize = 4;
+const BUFFERS: usize = 2 * LOANS + 1 + DEEPS;
+const RECORD: usize = 320;
+
+const HOST_WIDE: usize = 1;
+const LAST: usize = 2;
+const DEAD: usize = 3;
+
+const COUNT_OPEN: usize = 16384;
+const FREE_LOANS: usize = 16392;
+const FREE_SLOTS: usize = 16400;
+const AGAIN_COUNT: usize = 16408;
+const READY_COUNT: usize = 16416;
+const EVENT_QUEUE: usize = 16424;
+const NEXT_ID: usize = 16432;
+const STOPPING: usize = 16440;
+const STARTED: usize = 16448;
+const ACCEPTED: usize = 16456;
+const REFUSED: usize = 16464;
+const COMMANDS: usize = 16472;
+const SHORTEN: usize = 16480;
+const ANCHOR: usize = 16488;
+const ANCHORED: usize = 16496;
+const UNSYNCED: usize = 16504;
+const SYNCED: usize = 16512;
+const TIMED_OUT: usize = 16520;
+const OPEN_CHANNELS: usize = 16528;
+const OPEN_GLOBS: usize = 16536;
+const FREE_ENTRY: usize = 16544;
+const MADE_ENTRIES: usize = 16552;
+const REWRITING: usize = 16560;
+const PEAK: usize = 16568;
+const SELF: usize = 16760;
+const SELF_SIZE: usize = 16768;
+
+const HEAD_GLOB: usize = 16576;
+const HELD_COUNT: usize = 16608;
+const HELD_SEEN: usize = 16616;
+const RESETTING: usize = 16624;
+const FREE_DEEP: usize = 16872;
+const WANTED: usize = 16880;
+const CLOCK_NOW: usize = 16888;
+const TURN: usize = 16896;
+const TURNED_BY: usize = 16904;
+const RUNNING: usize = 16912;
+const INDEX: usize = 4456448;
+
+const EVENTS: usize = 32768;
+const MOST_EVENTS: usize = 1024;
+const CLIENTS: usize = 65536;
+
+const F_ID: usize = 64;
+const F_BORN: usize = 72;
+const F_SEEN: usize = 80;
+const F_FLAGS: usize = 88;
+const F_MODE: usize = 96;
+const F_QUEUED: usize = 104;
+const F_WATCHED: usize = 112;
+const F_KEPT: usize = 120;
+const F_NAMED: usize = 128;
+const F_VERB: usize = 136;
+const F_PEER: usize = 144;
+const F_CHANNELS: usize = 152;
+const F_GLOBS: usize = 160;
+const F_LISTED: usize = 168;
+const F_WATCHES: usize = 176;
+const F_EARS: usize = 184;
+const F_NAME: usize = 192;
+const F_HELD: usize = 256;
+const F_UNTIL: usize = 264;
+const F_DEEP: usize = 272;
+const F_MOVED: usize = 280;
+
+const KNOWN: usize = 1;
+const THIRD: usize = 2;
+
+struct Client { file: usize, from: usize, to: usize, sent: usize, made: usize, need: usize, mode: usize, loan: usize }
+struct Space { base: usize, size: usize }
+struct Board { slots: usize, parts: usize, big: usize, loans: usize }
+
+fn spot(i: usize) -> usize
+    requires i < 65536
+{
+    return CLIENTS + i * RECORD;
+}
+
+fn field(a: &[u8], i: usize, f: usize) -> usize {
+    return a.read_u64_le(spot(i) + f);
+}
+
+fn put_field(a: &mut [u8], i: usize, f: usize, value: usize) -> usize {
+    a.write_u64_le(spot(i) + f, value);
+    return 0;
+}
+
+fn client_at(a: &[u8], i: usize) -> Client {
+    let p = spot(i);
+    return Client {
+        file: a.read_u64_le(p), from: a.read_u64_le(p + 8), to: a.read_u64_le(p + 16), sent: a.read_u64_le(p + 24),
+        made: a.read_u64_le(p + 32), need: a.read_u64_le(p + 40), mode: a.read_u64_le(p + 48), loan: a.read_u64_le(p + 56)
+    };
+}
+
+fn put_client(a: &mut [u8], i: usize, c: Client) -> usize {
+    let p = spot(i);
+    a.write_u64_le(p, c.file);
+    a.write_u64_le(p + 8, c.from);
+    a.write_u64_le(p + 16, c.to);
+    a.write_u64_le(p + 24, c.sent);
+    a.write_u64_le(p + 32, c.made);
+    a.write_u64_le(p + 40, c.need);
+    a.write_u64_le(p + 48, c.mode);
+    a.write_u64_le(p + 56, c.loan);
+    return 0;
+}
+
+fn part_of(b: Board, i: usize) -> usize {
+    return b.parts + i * (2 * PART + SIDE);
+}
+
+fn side_of(b: Board, i: usize) -> usize {
+    return part_of(b, i) + 2 * PART;
+}
+
+fn ears_of(b: Board, i: usize) -> usize {
+    return side_of(b, i) + QUEUE_MOST;
+}
+
+fn space(b: Board, c: Client, i: usize) -> Space {
+    if c.loan > 0 {
+        return Space { base: b.loans + 2 * b.big * (c.loan - 1), size: b.big };
+    }
+    return Space { base: part_of(b, i), size: PART };
+}
+
+fn queue_of(a: &[u8], b: Board, i: usize) -> Space {
+    let deep = field(a, i, F_DEEP);
+    if deep > 0 {
+        return Space { base: b.loans + (2 * LOANS + deep) * b.big, size: b.big };
+    }
+    return Space { base: side_of(b, i), size: QUEUE_MOST };
+}
+
+fn drop_queue(a: &mut [u8], i: usize) -> usize {
+    let deep = field(a, i, F_DEEP);
+    if deep > 0 {
+        a.write_u64_le(FREE_DEEP, a.read_u64_le(FREE_DEEP) | 1 << deep);
+        put_field(a, i, F_DEEP, 0);
+    }
+    put_field(a, i, F_KEPT, 0);
+    return 0;
+}
+
+fn first_bit(mask: usize) -> usize {
+    let mut k = 0;
+    while k < 63 {
+        if mask >> k & 1 == 1 {
+            break;
+        }
+        k = k + 1;
+    }
+    return k;
+}
+
+fn slide_up(a: &mut [u8], to: usize, from: usize, n: usize) -> usize
+    requires from <= to, n <= a.len(), to <= a.len() - n
+{
+    let mut j = n;
+    while j > 0 {
+        j = j - 1;
+        a[to + j] = a[from + j];
+    }
+    return n;
+}
+
+fn slide_down(a: &mut [u8], to: usize, from: usize, end: usize) -> usize
+    requires to <= from, from <= end, end <= a.len()
+{
+    let mut j = from;
+    let mut k = to;
+    while end - j >= 8 && k + 8 <= j {
+        let word = a.read_u64_le(j);
+        a.write_u64_le(k, word);
+        j = j + 8;
+        k = k + 8;
+    }
+    while j < end {
+        a[k] = a[j];
+        j = j + 1;
+        k = k + 1;
+    }
+    return k;
+}
+
+fn borrow(a: &mut [u8], b: Board, i: usize) -> bool {
+    let c = client_at(a, i);
+    let free = a.read_u64_le(FREE_LOANS);
+    if free == 0 || c.loan > 0 {
+        return false;
+    }
+    let loan = first_bit(free);
+    a.write_u64_le(FREE_LOANS, free - (1 << loan));
+    put_field(a, i, F_MOVED, a.read_u64_le(CLOCK_NOW));
+    let mut mode = c.mode;
+    if mode == HOST_WIDE {
+        mode = 0;
+    }
+    let d = Client { loan: loan, from: 0, to: c.to - c.from, sent: 0, made: c.made - c.sent, mode: mode, ..c };
+    let old_space = space(b, c, i);
+    let new_space = space(b, d, i);
+    slide_up(a, new_space.base, old_space.base + c.from, d.to);
+    slide_up(a, new_space.base + new_space.size, old_space.base + old_space.size + c.sent, d.made);
+    put_client(a, i, d);
+    return true;
+}
+
+fn give_back(a: &mut [u8], b: Board, i: usize) -> usize {
+    let c = client_at(a, i);
+    if c.loan == 0 || c.made > 0 || c.to - c.from > PART || c.need > PART {
+        return 0;
+    }
+    let d = Client { loan: 0, from: 0, to: c.to - c.from, ..c };
+    let old_space = space(b, c, i);
+    let new_space = space(b, d, i);
+    slide_down(a, new_space.base, old_space.base + c.from, old_space.base + c.to);
+    put_client(a, i, d);
+    a.write_u64_le(FREE_LOANS, a.read_u64_le(FREE_LOANS) | 1 << c.loan);
+    return 0;
+}
+
+fn again_list(b: Board) -> usize { return CLIENTS + b.slots * RECORD; }
+
+fn ready_list(b: Board) -> usize { return again_list(b) + 4 * b.slots; }
+
+fn free_list(b: Board) -> usize { return again_list(b) + 8 * b.slots; }
+
+fn held_list(b: Board) -> usize { return again_list(b) + 12 * b.slots; }
+
+fn hold(a: &mut [u8], b: Board, i: usize, until: usize) -> usize {
+    let n = a.read_u64_le(HELD_COUNT);
+    a.write_u32_le(held_list(b) + 4 * n, i);
+    a.write_u64_le(HELD_COUNT, n + 1);
+    put_field(a, i, F_HELD, 1);
+    put_field(a, i, F_UNTIL, until);
+    return 0;
+}
+
+fn let_go(a: &mut [u8], b: Board, i: usize) -> usize {
+    if field(a, i, F_HELD) == 0 {
+        return 0;
+    }
+    put_field(a, i, F_HELD, 0);
+    let list = held_list(b);
+    let n = a.read_u64_le(HELD_COUNT);
+    let mut k = 0;
+    let mut to = 0;
+    while k < n {
+        let j = a.read_u32_le(list + 4 * k);
+        if j != i {
+            a.write_u32_le(list + 4 * to, j);
+            to = to + 1;
+        }
+        k = k + 1;
+    }
+    a.write_u64_le(HELD_COUNT, to);
+    return 0;
+}
+
+fn enlist(a: &mut [u8], list: usize, count: usize, bit: usize, i: usize) -> usize {
+    let listed = field(a, i, F_LISTED);
+    if listed & bit != 0 {
+        return 0;
+    }
+    put_field(a, i, F_LISTED, listed | bit);
+    let n = a.read_u64_le(count);
+    a.write_u32_le(list + 4 * n, i);
+    a.write_u64_le(count, n + 1);
+    return 0;
+}
+
+fn serve_again(a: &mut [u8], b: Board, i: usize) -> usize {
+    return enlist(a, again_list(b), AGAIN_COUNT, 1, i);
+}
+
+fn send_soon(a: &mut [u8], b: Board, i: usize) -> usize {
+    return enlist(a, ready_list(b), READY_COUNT, 2, i);
+}
+
+fn take_one(a: &mut [u8], list: usize, count: usize, bit: usize) -> usize {
+    let n = a.read_u64_le(count) - 1;
+    a.write_u64_le(count, n);
+    let i = a.read_u32_le(list + 4 * n);
+    put_field(a, i, F_LISTED, field(a, i, F_LISTED) & 3 - bit);
+    return i;
+}
+
+fn is_open(a: &[u8], i: usize) -> bool {
+    if field(a, i, F_ID) == 0 {
+        return false;
+    }
+    return true;
+}
+
+fn doom(a: &mut [u8], b: Board, i: usize) -> usize {
+    let c = client_at(a, i);
+    put_client(a, i, Client { mode: DEAD, ..c });
+    return send_soon(a, b, i);
+}
+
+fn watch(a: &mut [u8], i: usize, what: usize) -> usize with io {
+    if field(a, i, F_WATCHES) == what {
+        return 0;
+    }
+    put_field(a, i, F_WATCHES, what);
+    let file = client_at(a, i).file;
+    let queue = a.read_u64_le(EVENT_QUEUE);
+    return watch_file(queue, file, i, what, a[0..64]);
+}
+
+fn append_out(a: &mut [u8], b: Board, i: usize, n: usize) -> usize {
+    let c = client_at(a, i);
+    if c.mode == DEAD {
+        return 0;
+    }
+    let o = space(b, c, i);
+    if o.size - c.made >= n {
+        send_soon(a, b, i);
+        return o.base + o.size + c.made;
+    }
+    if c.sent > 0 && o.size - (c.made - c.sent) >= n {
+        slide_down(a, o.base + o.size, o.base + o.size + c.sent, o.base + o.size + c.made);
+        put_client(a, i, Client { sent: 0, made: c.made - c.sent, ..c });
+        send_soon(a, b, i);
+        return o.base + o.size + (c.made - c.sent);
+    }
+    if b.big - (c.made - c.sent) >= n && borrow(a, b, i) == true {
+        let d = client_at(a, i);
+        let wide = space(b, d, i);
+        send_soon(a, b, i);
+        return wide.base + wide.size + d.made;
+    }
+    doom(a, b, i);
+    return 0;
+}
+
+fn appended(a: &mut [u8], i: usize, n: usize) -> usize {
+    let c = client_at(a, i);
+    put_client(a, i, Client { made: c.made + n, ..c });
+    return 0;
+}

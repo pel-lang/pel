@@ -1,0 +1,676 @@
+use log;
+use cache;
+use server;
+use strings;
+use pool;
+use table;
+use row;
+use match;
+use kinds;
+use score;
+
+const HSET: usize = b"hset";
+const HSETNX: usize = b"hsetnx";
+const HMSET: usize = b"hmset";
+const HGET: usize = b"hget";
+const HMGET: usize = b"hmget";
+const HDEL: usize = b"hdel";
+const HLEN: usize = b"hlen";
+const HEXISTS: usize = b"hexists";
+const HSTRLEN: usize = b"hstrlen";
+const HGETALL: usize = b"hgetall";
+const HKEYS: usize = b"hkeys";
+const HVALS: usize = b"hvals";
+const HINCRBY: usize = b"hincrby";
+const HSCAN: usize = b"hscan";
+const WITHVALS: usize = b"withvalu";
+const NOVALUES: usize = b"novalues";
+const MATCH: usize = b"match";
+const HRANDFIELD: usize = 16;
+const HINCRBYFLOAT: usize = 17;
+
+fn hash_limits(verb: usize) -> (usize, usize)
+{
+    if verb == HSET || verb == HMSET { return (4, FAR); }
+    if verb == HGET || verb == HEXISTS || verb == HSTRLEN { return (3, 3); }
+    if verb == HSETNX || verb == HINCRBY { return (4, 4); }
+    if verb == HMGET || verb == HDEL || verb == HSCAN { return (3, FAR); }
+    if verb == HLEN || verb == HGETALL || verb == HKEYS || verb == HVALS { return (2, 2); }
+    if verb == HRANDFIELD { return (2, FAR); }
+    if verb == HINCRBYFLOAT { return (4, 4); }
+    return (0, 0);
+}
+
+fn hash_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let n = t[ARGC];
+    if n % 2 == 1 { return arity(d, verb); }
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    if n > 4 && t[TAKEN] + 64 > d.len() { return more(t, d, t[TAKEN] + 64); }
+    let room = kinds_ready(t, m, t[TAKEN]);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..end], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut r = found;
+    if state == 0 {
+        r = kind_make(t, m, s[key..end], HASH_KIND);
+        if r == 0 { return exhausted(t, d); }
+    }
+    let seed = table_seed(m[base..m.len()]);
+    let mut at = t[REST];
+    let mut left = (n - 2) / 2;
+    let mut fresh = 0;
+    while left > 0 {
+        left = left - 1;
+        let before = at;
+        let (x, a, b) = item(s, at);
+        let (y, c, e) = item(s, x);
+        at = y;
+        let h = hashed(s[a..b], seed);
+        if verb == HSETNX {
+            let (_, have, _) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+            if have != 0 { return integral(d, 0); }
+        }
+        let done = table_put(m[base..m.len()], r, s[a..b], s[c..e], PAIRS, h);
+        if done == 0 {
+            let ended = kind_end(t, m, s[key..end], r);
+            if ended == true || before == t[REST] { return exhausted(t, d); }
+            return kind_partly(t, m, s, d, n - 2 * left - 2, before);
+        }
+        if done == 1 { fresh = fresh + 1; }
+    }
+    let kept = kind_keep(t, m, s[key..end], r);
+    if kept == false { return exhausted(t, d); }
+    kind_log(t, m, s);
+    if verb == HMSET { return okay(d); }
+    return integral(d, fresh);
+}
+
+fn hash_find(t: &mut [u64], m: &mut [u8], s: &[u8]) -> (usize, usize, usize)
+{
+    let base = t[POOL];
+    let p = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
+    if p == base { return (0, 0, 0); }
+    if m[p + STATE + 1] != HASH_KIND { return (2, 0, 0); }
+    let (_, a, b) = item(s, t[REST]);
+    let mid = p + NODE + (t[UPTO] - t[FROM]);
+    if m.read_u32_le(p + VALUE) != 8 {
+        let (spot, size) = small_seek(m, mid, s[a..b]);
+        if spot == 0 { return (0, 0, 0); }
+        return (1, spot, size);
+    }
+    let r = m.read_u64_le(mid) * UNIT + 4;
+    let h = hashed(s[a..b], table_seed(m[base..m.len()]));
+    let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+    if at == 0 { return (0, 0, 0); }
+    let (from, n, _) = text_at(m[base..m.len()], tail);
+    return (1, base + from, n);
+}
+
+fn hash_one(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let (state, from, n) = hash_find(t, m, s);
+    if state == 2 { return mistyped(d); }
+    if verb == HEXISTS { return integral(d, state); }
+    if verb == HSTRLEN { return integral(d, n); }
+    if state == 0 { return none(d); }
+    if n + 32 > d.len() { return more(t, d, n + 32); }
+    return bulk(d, 0, m[from..from + n]);
+}
+
+fn hash_many(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    let base = t[POOL];
+    let seed = table_seed(m[base..m.len()]);
+    let all = t[ARGC] - 2;
+    let mut need = 32;
+    let mut at = t[REST];
+    let mut left = all;
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, at);
+        at = next;
+        need = need + 32;
+        if state == 1 {
+            let (_, hit, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, hashed(s[a..b], seed));
+            if hit != 0 {
+                let (_, n, _) = text_at(m[base..m.len()], tail);
+                need = need + n;
+            }
+        }
+    }
+    if need > d.len() { return more(t, d, need); }
+    let mut out = heading(d, 0, all);
+    at = t[REST];
+    left = all;
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, at);
+        at = next;
+        let mut hit = 0;
+        let mut tail = 0;
+        if state == 1 {
+            let (_, x, y) = table_find(m[base..m.len()], r, s[a..b], PAIRS, hashed(s[a..b], seed));
+            hit = x;
+            tail = y;
+        }
+        if hit == 0 {
+            out = nothing(d, out);
+        } else {
+            let (from, n, _) = text_at(m[base..m.len()], tail);
+            out = bulk(d, out, m[base + from..base + from + n]);
+        }
+    }
+    return out;
+}
+
+fn hash_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    let base = t[POOL];
+    let seed = table_seed(m[base..m.len()]);
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut gone = 0;
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, at);
+        at = next;
+        let hit = table_remove(m[base..m.len()], r, s[a..b], PAIRS, hashed(s[a..b], seed));
+        if hit == true { gone = gone + 1; }
+    }
+    if gone != 0 {
+        let kept = kind_keep(t, m, s[t[FROM]..t[UPTO]], r);
+        if kept == false { return exhausted(t, d); }
+        kind_log(t, m, s);
+        kind_end(t, m, s[t[FROM]..t[UPTO]], r);
+    }
+    return integral(d, gone);
+}
+
+fn hash_size(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    return integral(d, m.read_u32_le(t[POOL] + r + TOTAL));
+}
+
+fn hash_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return heading(d, 0, 0); }
+    let base = t[POOL];
+    let count = m.read_u32_le(base + r + TOTAL);
+    let mut each = count;
+    if verb == HGETALL { each = count * 2; }
+    let need = root_bytes(m, base + r) + each * 15 + 64;
+    if need > d.len() { return more(t, d, need); }
+    let mut out = heading(d, 0, each);
+    let size = m.read_u32_le(base + r + SIZE);
+    let mut i = 0;
+    while i < size {
+        let b = table_bucket(m[base..m.len()], r, i);
+        i = i + 1;
+        if b != 0 {
+            let mut at = b + BODY;
+            let end = at + m.read_u32_le(base + b + USED);
+            while at < end {
+                let (from, n, tail) = text_at(m[base..m.len()], at);
+                let (v, k, next) = text_at(m[base..m.len()], tail);
+                if verb != HVALS { out = bulk(d, out, m[base + from..base + from + n]); }
+                if verb != HKEYS { out = bulk(d, out, m[base + v..base + v + k]); }
+                at = next;
+            }
+        }
+    }
+    return out;
+}
+
+fn hash_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut v: [u8; 32];
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    let (x, a, b) = item(s, t[REST]);
+    let (_, c, e) = item(s, x);
+    let (good, by) = integer(s[c..e]);
+    if good == false { return unfit(d); }
+    let room = kinds_ready(t, m, t[TAKEN]);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..end], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    let h = hashed(s[a..b], table_seed(m[base..m.len()]));
+    let mut r = found;
+    let mut was = ZERO;
+    if state == 1 {
+        let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+        if at != 0 {
+            let (from, n, _) = text_at(m[base..m.len()], tail);
+            let (whole, w) = integer(m[base + from..base + from + n]);
+            if whole == false {
+                d.write(0, b"-ERR hash value is not an integer\r\n");
+                return 35;
+            }
+            was = w;
+        }
+    }
+    let (fits, now) = summed(was, by);
+    if fits == false { return overflown(d); }
+    if state == 0 {
+        r = kind_make(t, m, s[key..end], HASH_KIND);
+        if r == 0 { return exhausted(t, d); }
+    }
+    let size = signed(v[0..32], 0, now);
+    let done = table_put(m[base..m.len()], r, s[a..b], v[0..size], PAIRS, h);
+    if done == 0 {
+        kind_end(t, m, s[key..end], r);
+        return exhausted(t, d);
+    }
+    let kept = kind_keep(t, m, s[key..end], r);
+    if kept == false { return exhausted(t, d); }
+    kind_log(t, m, s);
+    d[0] = 58;
+    copy(d[1..1 + size], v[0..size]);
+    d.write(1 + size, b"\r\n");
+    return size + 3;
+}
+
+fn hash_add_real(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    let (x, a, b) = item(s, t[REST]);
+    let (_, c, e) = item(s, x);
+    let (two, under) = real(s[c..e], d, PLACES);
+    if two == 0 {
+        d.write(0, b"-ERR value is not a valid float\r\n");
+        return 33;
+    }
+    if two == 2 {
+        d.write(0, b"-ERR value is NaN or Infinity\r\n");
+        return 31;
+    }
+    let room = kinds_ready(t, m, t[TAKEN] + 400);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..end], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    let h = hashed(s[a..b], table_seed(m[base..m.len()]));
+    let mut r = found;
+    let mut one = 1;
+    let mut below = false;
+    let mut hit = 0;
+    if state == 1 {
+        let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+        hit = at;
+        if at != 0 {
+            let (from, n, _) = text_at(m[base..m.len()], tail);
+            let (good, minus) = real(m[base + from..base + from + n], d, 0);
+            one = good;
+            below = minus;
+        }
+    }
+    if hit == 0 { real(s[0..0], d, 0); }
+    if one == 0 {
+        d.write(0, b"-ERR hash value is not a float\r\n");
+        return 32;
+    }
+    let stop = real_sum(d, one, below, two, under);
+    if stop == 0 {
+        d.write(0, b"-ERR increment would produce NaN or Infinity\r\n");
+        return 46;
+    }
+    if state == 0 {
+        r = kind_make(t, m, s[key..end], HASH_KIND);
+        if r == 0 { return exhausted(t, d); }
+    }
+    let done = table_put(m[base..m.len()], r, s[a..b], d[PLACES + 8..stop], PAIRS, h);
+    if done == 0 {
+        kind_end(t, m, s[key..end], r);
+        return exhausted(t, d);
+    }
+    let kept = kind_keep(t, m, s[key..end], r);
+    if kept == false { return exhausted(t, d); }
+    kind_log(t, m, s);
+    let size = stop - PLACES - 8;
+    d[0] = 36;
+    let to = digits(d, 1, size) + 2;
+    d.write(to - 2, b"\r\n");
+    let mut i = 0;
+    while i < size {
+        d[to + i] = d[PLACES + 8 + i];
+        i = i + 1;
+    }
+    d.write(to + size, b"\r\n");
+    return to + size + 2;
+}
+
+fn emit(m: &[u8], base: usize, d: &mut [u8], out: usize, at: usize, mode: usize, values: bool) -> usize
+{
+    let (from, n, tail) = text_at(m[base..m.len()], at);
+    let next = bulk(d, out, m[base + from..base + from + n]);
+    if mode == SCORES { return score_put(d, next, m.read_u64_le(base + tail)); }
+    if values == false || mode != PAIRS { return next; }
+    let (v, k, _) = text_at(m[base..m.len()], tail);
+    return bulk(d, next, m[base + v..base + v + k]);
+}
+
+fn weigh_entry(p: &[u8], at: usize, mode: usize, values: bool) -> usize
+{
+    let (_, n, tail) = text_at(p, at);
+    if mode == SCORES { return n + 96; }
+    if values == false || mode != PAIRS { return n + 32; }
+    let (_, k, _) = text_at(p, tail);
+    return n + k + 64;
+}
+
+fn sample_some(t: &mut [u64], m: &mut [u8], d: &mut [u8], r: usize, want: usize, mode: usize, values: bool) -> usize
+{
+    let mut seen: [u32; 64];
+    let base = t[POOL];
+    let luck = m.read_u64_le(base + LUCK);
+    let mut round = 0;
+    let mut out = 0;
+    let mut need = 32;
+    while round < 2 {
+        m.write_u64_le(base + LUCK, luck);
+        let mut k = 0;
+        while k < want {
+            let (_, at) = table_pick(m[base..m.len()], r, mode);
+            let mut twice = false;
+            let mut j = 0;
+            while j < k {
+                if seen[j] == at & 4294967295 { twice = true; }
+                j = j + 1;
+            }
+            if twice == false {
+                seen[k] = at & 4294967295;
+                k = k + 1;
+                if round == 0 { need = need + weigh_entry(m[base..m.len()], at, mode, values); }
+                if round == 1 { out = emit(m, base, d, out, at, mode, values); }
+            }
+        }
+        if round == 0 {
+            if need > d.len() {
+                m.write_u64_le(base + LUCK, luck);
+                return more(t, d, need);
+            }
+            let mut each = want;
+            if values == true { each = want * 2; }
+            out = heading(d, 0, each);
+        }
+        round = round + 1;
+    }
+    return out;
+}
+
+fn sample_most(t: &mut [u64], m: &mut [u8], d: &mut [u8], r: usize, want: usize, mode: usize, values: bool) -> usize
+{
+    let base = t[POOL];
+    let count = m.read_u32_le(base + r + TOTAL);
+    let mut each = want;
+    if values == true { each = want * 2; }
+    let need = root_bytes(m, base + r) + each * 32 + 64;
+    if need > d.len() { return more(t, d, need); }
+    let mut out = heading(d, 0, each);
+    let size = m.read_u32_le(base + r + SIZE);
+    let mut i = 0;
+    let mut rest = count;
+    let mut open = want;
+    while i < size {
+        let b = table_bucket(m[base..m.len()], r, i);
+        i = i + 1;
+        if b != 0 {
+            let mut at = b + BODY;
+            let end = at + m.read_u32_le(base + b + USED);
+            while at < end {
+                let (_, _, tail) = text_at(m[base..m.len()], at);
+                let x = pool_luck(m[base..m.len()]);
+                if x % rest < open {
+                    out = emit(m, base, d, out, at, mode, values);
+                    open = open - 1;
+                }
+                rest = rest - 1;
+                at = table_past(m[base..m.len()], tail, mode);
+            }
+        }
+    }
+    return out;
+}
+
+fn sample_again(t: &mut [u64], m: &mut [u8], d: &mut [u8], r: usize, want: usize, mode: usize, values: bool) -> usize
+{
+    let base = t[POOL];
+    let luck = m.read_u64_le(base + LUCK);
+    let mut need = 64;
+    let mut k = 0;
+    while k < want {
+        let (_, at) = table_pick(m[base..m.len()], r, mode);
+        need = need + weigh_entry(m[base..m.len()], at, mode, values);
+        k = k + 1;
+        if need > t[MOST] { return more(t, d, need); }
+    }
+    m.write_u64_le(base + LUCK, luck);
+    if need > d.len() { return more(t, d, need); }
+    let mut each = want;
+    if values == true { each = want * 2; }
+    let mut out = heading(d, 0, each);
+    while k > 0 {
+        let (_, at) = table_pick(m[base..m.len()], r, mode);
+        out = emit(m, base, d, out, at, mode, values);
+        k = k - 1;
+    }
+    return out;
+}
+
+fn sample(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -> usize
+{
+    let n = t[ARGC];
+    let base = t[POOL];
+    let mode = root_mode(kind);
+    let mut x = ZERO;
+    let mut values = false;
+    if n > 2 {
+        let (next, a, b) = item(s, t[REST]);
+        let (good, v) = integer(s[a..b]);
+        if good == false { return unfit(d); }
+        x = v;
+        if x == 0 {
+            d.write(0, b"-ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807\r\n");
+            return 93;
+        }
+        if n > 4 || n == 4 && mode != PAIRS { return syntax(d); }
+        if n == 4 {
+            let (_, c, e) = item(s, next);
+            if e - c != 10 { return syntax(d); }
+            if word(s, c, c + 8) != WITHVALS || word(s, c + 8, e) != 29541 { return syntax(d); }
+            values = true;
+            if x <= ZERO / 2 || x >= ZERO + ZERO / 2 { return ranged(d); }
+        }
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], kind);
+    if state == 2 { return mistyped(d); }
+    if n == 2 {
+        if state == 0 { return none(d); }
+        let (_, at) = table_pick(m[base..m.len()], r, mode);
+        let need = weigh_entry(m[base..m.len()], at, mode, false);
+        if need > d.len() { return more(t, d, need); }
+        return emit(m, base, d, 0, at, mode, false);
+    }
+    if state == 0 || x == ZERO { return heading(d, 0, 0); }
+    if x < ZERO { return sample_again(t, m, d, r, ZERO - x, mode, values); }
+    let mut want = x - ZERO;
+    let count = m.read_u32_le(base + r + TOTAL);
+    if want > count { want = count; }
+    if want <= 64 && want * 4 <= count { return sample_some(t, m, d, r, want, mode, values); }
+    return sample_most(t, m, d, r, want, mode, values);
+}
+
+fn unscanned(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR invalid cursor\r\n");
+    return 21;
+}
+
+fn scan_row(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], r: usize, glob: usize, stop: usize) -> usize
+{
+    let base = t[POOL];
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut round = 0;
+    let mut hits = 0;
+    let mut out = 0;
+    let need = root_bytes(m, base + r) + total * 96 + 64;
+    if need > d.len() { return more(t, d, need); }
+    while round < 2 {
+        let mut i = 0;
+        while i < total {
+            let (first, n) = row_get(m[base..m.len()], r, i, SCORES);
+            let mut at = first;
+            let mut left = n;
+            while left > 0 {
+                left = left - 1;
+                let (f, k, tail) = text_at(m[base..m.len()], at);
+                let mut hit = true;
+                if stop != 0 { hit = matches(s[glob..stop - 1], m[base + f..base + f + k]); }
+                if hit == true {
+                    if round == 0 { hits = hits + 2; } else { out = emit(m, base, d, out, at, SCORES, true); }
+                }
+                at = tail + 8;
+            }
+            i = i + n;
+        }
+        if round == 0 {
+            d.write(0, b"*2\r\n$1\r\n0\r\n");
+            out = heading(d, 11, hits);
+        }
+        round = round + 1;
+    }
+    return out;
+}
+
+fn scan_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -> usize
+{
+    let base = t[POOL];
+    let mode = root_mode(kind);
+    let (first, a, b) = item(s, t[REST]);
+    let (good, from) = cursor(s[a..b]);
+    if good == false { return unscanned(d); }
+    let (state, root) = kind_open(t, m, s[t[FROM]..t[UPTO]], kind);
+    if state == 2 { return mistyped(d); }
+    if state == 0 {
+        d.write(0, b"*2\r\n$1\r\n0\r\n*0\r\n");
+        return 15;
+    }
+    let mut at = first;
+    let mut left = t[ARGC] - 3;
+    let mut want = 10;
+    let mut glob = 0;
+    let mut stop = 0;
+    let mut values = true;
+    while left > 0 {
+        let (x, c, e) = item(s, at);
+        let name = word(s, c, e);
+        if name == NOVALUES {
+            if kind != HASH_KIND {
+                d.write(0, b"-ERR NOVALUES option can only be used in HSCAN\r\n");
+                return 48;
+            }
+            values = false;
+            at = x;
+            left = left - 1;
+        } else {
+            if left == 1 || name != MATCH && name != COUNTED { return syntax(d); }
+            let (y, f, g) = item(s, x);
+            if name == MATCH {
+                glob = f;
+                stop = g + 1;
+            } else {
+                let (whole, k) = integer(s[f..g]);
+                if whole == false { return unfit(d); }
+                if k <= ZERO { return syntax(d); }
+                want = k - ZERO;
+            }
+            at = y;
+            left = left - 2;
+        }
+    }
+    let mut r = root;
+    if kind == SORTED_KIND {
+        r = root_side(m[base..m.len()], root);
+        if r == 0 { return scan_row(t, m, s, d, root, glob, stop); }
+    }
+    let mut start = from;
+    if from > 4294967295 { start = 0; }
+    if m.read_u32_le(base + r + SIZE) == 1 { start = 0; }
+    let mut round = 0;
+    let mut out = 0;
+    let mut hits = 0;
+    let mut need = 96;
+    while round < 2 {
+        let mut c = start;
+        let mut seen = 0;
+        let mut turns = want;
+        while turns > 0 {
+            turns = turns - 1;
+            let (i, next) = table_step(m[base..m.len()], r, c);
+            let bin = table_bucket(m[base..m.len()], r, i);
+            c = next;
+            if bin != 0 {
+                let mut e = bin + BODY;
+                let end = e + m.read_u32_le(base + bin + USED);
+                while e < end {
+                    let (f, n, tail) = text_at(m[base..m.len()], e);
+                    let mut hit = true;
+                    if stop != 0 { hit = matches(s[glob..stop - 1], m[base + f..base + f + n]); }
+                    if hit == true {
+                        if round == 0 {
+                            hits = hits + 1;
+                            need = need + weigh_entry(m[base..m.len()], e, mode, values);
+                        } else {
+                            out = emit(m, base, d, out, e, mode, values);
+                        }
+                    }
+                    seen = seen + 1;
+                    e = table_past(m[base..m.len()], tail, mode);
+                }
+            }
+            if c == 0 || seen >= want { turns = 0; }
+        }
+        if round == 0 {
+            if need > d.len() { return more(t, d, need); }
+            d.write(0, b"*2\r\n$");
+            let wide = measured(c);
+            let x = digits(d, 5, wide);
+            d.write(x, b"\r\n");
+            let y = digits(d, x + 2, c);
+            d.write(y, b"\r\n");
+            if values == true && mode == PAIRS || mode == SCORES { hits = hits * 2; }
+            out = heading(d, y + 2, hits);
+        }
+        round = round + 1;
+    }
+    return out;
+}
+
+fn hash_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    if verb == HGET || verb == HEXISTS || verb == HSTRLEN { return hash_one(t, m, s, d, verb); }
+    if verb == HSET || verb == HMSET || verb == HSETNX { return hash_set(t, m, s, d, verb); }
+    if verb == HMGET { return hash_many(t, m, s, d); }
+    if verb == HDEL { return hash_drop(t, m, s, d); }
+    if verb == HLEN { return hash_size(t, m, s, d); }
+    if verb == HINCRBY { return hash_add(t, m, s, d); }
+    if verb == HINCRBYFLOAT { return hash_add_real(t, m, s, d); }
+    if verb == HSCAN { return scan_kind(t, m, s, d, HASH_KIND); }
+    if verb == HRANDFIELD { return sample(t, m, s, d, HASH_KIND); }
+    return hash_all(t, m, s, d, verb);
+}

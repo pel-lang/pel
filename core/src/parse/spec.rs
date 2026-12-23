@@ -1,7 +1,8 @@
 use super::history::past;
 use super::record::{self, Form, Shape};
 use super::{Claim, Expr, Guard, Parser};
-use crate::model::{Unit, Width};
+use crate::model::{Cmp, Unit, Width};
+use std::sync::Arc;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -248,15 +249,16 @@ impl Parser<'_> {
             effects: false,
             outside: false,
         });
-        self.specs.push(Spec {
+        self.specs.push(Arc::new(Spec {
             name,
             params,
             result,
             body: Body::Leaf(Expr::Num(0)),
             line,
-        });
+        }));
         let body = self.definition(result, 0)?;
-        let mut spec = self.specs.pop().ok_or("missing specification")?;
+        let spec = self.specs.pop().ok_or("missing specification")?;
+        let mut spec = Arc::unwrap_or_clone(spec);
         spec.body = body;
         Ok(spec)
     }
@@ -328,7 +330,9 @@ impl Expr {
         match self {
             Self::Name(name) => name.starts_with("result"),
             Self::Num(_) | Self::Variant(..) | Self::Length(_) => false,
-            Self::Spec(_, args) | Self::Record(_, args) => args.iter().any(Self::answers),
+            Self::Spec(_, args) | Self::Record(_, args) | Self::Lane(_, args) => {
+                args.iter().any(Self::answers)
+            }
             Self::Predicate(c) => c.0.answers() || c.2.answers(),
             Self::At(_, a, _) | Self::Matches(_, a, _) | Self::Old(a) => a.answers(),
             Self::Find(a, b)
@@ -340,9 +344,26 @@ impl Expr {
         }
     }
 
+    pub(crate) fn searches(&self) -> bool {
+        match self {
+            Self::Find(..) => true,
+            Self::Num(_) | Self::Variant(..) | Self::Length(_) | Self::Name(_) => false,
+            Self::Record(_, all) | Self::Spec(_, all) | Self::Lane(_, all) => {
+                all.iter().any(Self::searches)
+            }
+            Self::Predicate(c) => c.0.searches() || c.2.searches(),
+            Self::Old(a) | Self::At(_, a, _) | Self::Matches(_, a, _) => a.searches(),
+            Self::Slice(_, a, b)
+            | Self::Plus(a, b)
+            | Self::Times(a, b)
+            | Self::Minus(a, b)
+            | Self::Binary(_, a, b) => a.searches() || b.searches(),
+        }
+    }
+
     pub(crate) fn specified(&self) -> bool {
         match self {
-            Self::Spec(..) | Self::Binary(..) => true,
+            Self::Spec(..) | Self::Binary(..) | Self::Lane(..) => true,
             Self::Name(name) => name.starts_with("result.") || past(name),
             Self::Num(_) | Self::Variant(..) => false,
             Self::Length(name) => past(name),
@@ -359,12 +380,60 @@ impl Expr {
 }
 
 impl super::Condition {
+    pub(crate) fn sought(&self) -> Option<[Claim; 3]> {
+        let Self(a, op, b) = self;
+        let (answer, found) = match b {
+            Expr::Find(..) => (a, b),
+            _ => (b, a),
+        };
+        let Expr::Find(source, needle) = found else {
+            return None;
+        };
+        let (Expr::Name(source), Expr::Name(_)) = (source.as_ref(), answer) else {
+            return None;
+        };
+        if *op != Cmp::Eq || needle.searches() {
+            return None;
+        }
+        let index = "$index".to_string();
+        let at = Box::new(Expr::Name(index.clone()));
+        let read = |at| Expr::At(source.clone(), at, crate::model::Part::Element);
+        let end = Expr::Length(source.clone());
+        let claim = |range, guards, goal| Claim {
+            range,
+            guards,
+            goal,
+        };
+        let test = |op| Self(answer.clone(), op, end.clone());
+        let hit = read(Box::new(answer.clone()));
+        let hit = Self(hit, Cmp::Eq, needle.as_ref().clone());
+        let miss = Self(read(at), Cmp::Ne, needle.as_ref().clone());
+        let range = Some((index, Expr::Num(0), answer.clone()));
+        Some([
+            claim(None, Vec::new(), test(Cmp::Le)),
+            claim(None, vec![test(Cmp::Lt)], hit),
+            claim(range, Vec::new(), miss),
+        ])
+    }
+
     pub(crate) fn specified(&self) -> bool {
         self.0.specified() || self.2.specified()
     }
 }
 
 impl super::Claim {
+    pub(crate) fn searches(&self) -> bool {
+        let range = self.range.iter().flat_map(|(_, a, b)| [a, b]);
+        let tests = self.guards.iter().chain([&self.goal]);
+        let mut all = tests.flat_map(|c| [&c.0, &c.2]).chain(range);
+        all.any(Expr::searches)
+    }
+
+    pub(crate) fn sought(&self) -> Option<[Self; 3]> {
+        let parts = self.plain()?.sought()?;
+        matches!(&parts[0].goal.0, Expr::Name(name) if name == "result").then_some(parts)
+    }
+
     pub(crate) fn plain(&self) -> Option<&super::Condition> {
         let flat = self.range.is_none() && self.guards.is_empty() && !self.specified();
         flat.then_some(&self.goal)

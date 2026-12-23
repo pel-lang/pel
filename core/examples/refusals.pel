@@ -1,0 +1,491 @@
+use value;
+use nesting;
+use spelling;
+use events;
+
+lemma open_end(s: &[u8])
+    requires settled_mode(mode(s, s.len())) == false || state(s, s.len()) / 128 != 1
+    ensures valid(s) == false
+{
+}
+
+lemma wrong_step(s: &[u8], q: usize)
+    requires q < s.len(), step(mode(s, q), state(s, q) / 128, s[q]) == BAD
+    ensures valid(s) == false
+{
+    advance(s, q);
+    dead(s, q + 1);
+}
+
+lemma ended_wrong(k: usize, c: usize)
+    requires blank(c) == false, k >= 1
+    ensures k == 1 ==> ended(k, c) == BAD, k > 1 && k % 2 == 1 && c != 44 && c != 93 ==> ended(k, c) == BAD,
+        k > 1 && k % 2 == 0 && c != 44 && c != 125 ==> ended(k, c) == BAD
+{
+}
+
+lemma goes_after(k: usize, c: usize)
+    ensures step(AFTER, k, c) == ended(k, c)
+{
+}
+
+lemma goes_past(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT || m == FRAC || m == POWER, digit(c) == false, c != 46, c != 101, c != 69
+    ensures step(m, k, c) == ended(k, c)
+{
+}
+
+lemma runs_digit(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT || m == FRAC || m == POWER, digit(c) == true
+    ensures step(m, k, c) == BAD || step(m, k, c) == k * 128 + m
+{
+}
+
+lemma runs_dot(m: usize, k: usize)
+    requires m == ZERO || m == INT || m == FRAC || m == POWER
+    ensures step(m, k, 46) == BAD || step(m, k, 46) == k * 128 + DOT
+{
+}
+
+lemma runs_tenth(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT || m == FRAC || m == POWER, c == 101 || c == 69
+    ensures step(m, k, c) == BAD || step(m, k, c) == k * 128 + EXP
+{
+}
+
+lemma runs_mode(x: usize, k: usize, m: usize)
+    requires x == k * 128 + m, m >= MINUS, m <= POWER
+    ensures numeral(x % 128) == true
+{
+    split_state(x, k, m);
+}
+
+lemma runs_on(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT || m == FRAC || m == POWER, digit(c) == true || c == 46 || c == 101 || c == 69
+    ensures step(m, k, c) != BAD ==> numeral(step(m, k, c) % 128) == true
+{
+    if step(m, k, c) != BAD {
+        if digit(c) == true { runs_digit(m, k, c); runs_mode(step(m, k, c), k, m); } else {
+            if c == 46 { runs_dot(m, k); runs_mode(step(m, k, c), k, DOT); } else {
+                runs_tenth(m, k, c);
+                runs_mode(step(m, k, c), k, EXP);
+            }
+        }
+    }
+}
+
+lemma goes_on(m: usize, k: usize, c: usize)
+    requires settled_mode(m) == true, numeral(step(m, k, c) % 128) == false
+    ensures step(m, k, c) != BAD ==> step(m, k, c) == ended(k, c)
+{
+    if m == AFTER { goes_after(k, c); } else {
+        if digit(c) == true || c == 46 || c == 101 || c == 69 { runs_on(m, k, c); } else { goes_past(m, k, c); }
+    }
+}
+
+lemma after_stops(s: &[u8], i: usize)
+    requires mode(s, i) == AFTER, i <= s.len()
+    ensures stops(s, i) == true
+{
+    advance(s, i);
+    ended_mode(state(s, i) / 128, s[i]);
+    stops_make(s, i);
+}
+
+lemma refuse_after(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires done(s, i, close, n, up) == true, stops(s, i) == true, i < s.len(), blank(s[i]) == false, s[i] != close,
+        s[i] != 44 || close == 256
+    ensures valid(s) == false
+{
+    after_parts(close, mode(s, i), state(s, i) / 128, n, up);
+    stops_parts(s, i);
+    advance(s, i);
+    goes_on(mode(s, i), state(s, i) / 128, s[i]);
+    ended_wrong(state(s, i) / 128, s[i]);
+    wrong_step(s, i);
+}
+
+lemma key_wrong(m: usize, k: usize, c: usize)
+    requires m == FIRST || m == KEY, blank(c) == false, c != 34, c != 125 || m == KEY
+    ensures step(m, k, c) == BAD
+{
+}
+
+lemma name_mode(m: usize, k: usize, n: usize, up: usize)
+    requires expects(257, m, k, n, up) == true
+    ensures n == up + 2 ==> m == FIRST, n != up + 2 ==> m == KEY
+{
+}
+
+lemma refuse_name(s: &[u8], i: usize, n: usize, up: usize)
+    requires ready(s, i, 257, n, up) == true, i < s.len(), blank(s[i]) == false, s[i] != 34, s[i] != 125 || n != up + 2
+    ensures valid(s) == false
+{
+    name_mode(mode(s, i), state(s, i) / 128, n, up);
+    key_wrong(mode(s, i), state(s, i) / 128, s[i]);
+    wrong_step(s, i);
+}
+
+spec fn begins(c: usize) -> bool { c == 34 || c == 45 || digit(c) || c == 91 || c == 123 || c == 116 || c == 102 || c == 110 }
+
+lemma value_wrong(m: usize, k: usize, c: usize)
+    requires m == VALUE || m == ITEM, blank(c) == false, begins(c) == false, c != 93 || m == VALUE
+    ensures step(m, k, c) == BAD
+{
+}
+
+lemma refuse_value(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, i < s.len(), blank(s[i]) == false, begins(s[i]) == false,
+        s[i] != 93 || close != 93 || n != up + 2
+    ensures valid(s) == false
+{
+    value_mode(close, mode(s, i), state(s, i) / 128, n, up);
+    expects_parts(close, mode(s, i), state(s, i) / 128, n, up);
+    value_wrong(mode(s, i), state(s, i) / 128, s[i]);
+    wrong_step(s, i);
+}
+
+lemma refuse_colon(s: &[u8], i: usize)
+    requires mode(s, i) == COLON, i <= s.len(), i < s.len() ==> blank(s[i]) == false && s[i] != 58
+    ensures valid(s) == false
+{
+    if i == s.len() { open_end(s); } else { wrong_step(s, i); }
+}
+
+lemma refuse_open(s: &[u8], close: usize, n: usize, up: usize)
+    requires ready(s, s.len(), close, n, up) == true
+    ensures valid(s) == false
+{
+    ready_parts(s, s.len(), close, n, up);
+    open_end(s);
+}
+
+lemma refuse_unclosed(s: &[u8], close: usize, n: usize, up: usize)
+    requires done(s, s.len(), close, n, up) == true, close != 256
+    ensures valid(s) == false
+{
+    after_parts(close, mode(s, s.len()), state(s, s.len()) / 128, n, up);
+    open_end(s);
+}
+
+spec fn asks_digit(m: usize) -> bool { m == MINUS || m == DOT || m == SIGN || m == EXP }
+
+lemma digit_missing(m: usize, k: usize, c: usize)
+    requires asks_digit(m) == true, digit(c) == false, m != EXP || c != 43 && c != 45
+    ensures step(m, k, c) == BAD
+{
+}
+
+lemma refuse_digit(s: &[u8], q: usize)
+    requires asks_digit(mode(s, q)) == true, q <= s.len(),
+        q < s.len() ==> digit(s[q]) == false && (mode(s, q) != EXP || s[q] != 43 && s[q] != 45)
+    ensures valid(s) == false
+{
+    if q == s.len() { open_end(s); } else {
+        digit_missing(mode(s, q), state(s, q) / 128, s[q]);
+        wrong_step(s, q);
+    }
+}
+
+lemma refuse_minus(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, i < s.len(), s[i] == 45, i + 1 < s.len() ==> digit(s[i + 1]) == false
+    ensures valid(s) == false
+{
+    first_step(s, i, close, n, up);
+    minus_step(state(s, i) / 128, s[i]);
+    split_state(state(s, i + 1), state(s, i) / 128, MINUS);
+    refuse_digit(s, i + 1);
+}
+
+lemma dot_mode(m: usize, k: usize)
+    requires m == ZERO || m == INT
+    ensures step(m, k, 46) == k * 128 + DOT
+{
+}
+
+lemma refuse_dot(s: &[u8], q: usize)
+    requires mode(s, q) == ZERO || mode(s, q) == INT, q < s.len(), s[q] == 46, q + 1 < s.len() ==> digit(s[q + 1]) == false
+    ensures valid(s) == false
+{
+    advance(s, q);
+    dot_mode(mode(s, q), state(s, q) / 128);
+    split_state(state(s, q + 1), state(s, q) / 128, DOT);
+    refuse_digit(s, q + 1);
+}
+
+lemma tenth_mode(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT || m == FRAC, c == 101 || c == 69
+    ensures step(m, k, c) == k * 128 + EXP
+{
+}
+
+lemma sign_mode(k: usize, c: usize)
+    requires c == 43 || c == 45
+    ensures step(EXP, k, c) == k * 128 + SIGN
+{
+}
+
+spec fn powerless(s: &[u8], q: usize) -> bool {
+    if q >= s.len() { true } else {
+        if s[q] == 43 || s[q] == 45 { if q + 1 >= s.len() { true } else { digit(s[q + 1]) == false } } else { digit(s[q]) == false }
+    }
+}
+
+lemma powerless_make(s: &[u8], q: usize, a: usize)
+    requires a == q && (q >= s.len() || s[q] != 43 && s[q] != 45) || a == q + 1 && q < s.len() && (s[q] == 43 || s[q] == 45),
+        a < s.len() ==> digit(s[a]) == false
+    ensures powerless(s, q) == true
+{
+}
+
+lemma powerless_parts(s: &[u8], q: usize)
+    requires powerless(s, q) == true, q < s.len()
+    ensures s[q] != 43 && s[q] != 45 ==> digit(s[q]) == false,
+        (s[q] == 43 || s[q] == 45) && q + 1 < s.len() ==> digit(s[q + 1]) == false
+{
+}
+
+lemma refuse_exponent(s: &[u8], q: usize)
+    requires mode(s, q) == ZERO || mode(s, q) == INT || mode(s, q) == FRAC, q < s.len(), s[q] == 101 || s[q] == 69,
+        powerless(s, q + 1) == true
+    ensures valid(s) == false
+{
+    advance(s, q);
+    tenth_mode(mode(s, q), state(s, q) / 128, s[q]);
+    split_state(state(s, q + 1), state(s, q) / 128, EXP);
+    if q + 1 == s.len() { refuse_digit(s, q + 1); } else {
+        powerless_parts(s, q + 1);
+        if s[q + 1] == 43 || s[q + 1] == 45 {
+            advance(s, q + 1);
+            sign_mode(state(s, q) / 128, s[q + 1]);
+            split_state(state(s, q + 2), state(s, q) / 128, SIGN);
+            refuse_digit(s, q + 2);
+        } else { refuse_digit(s, q + 1); }
+    }
+}
+
+spec fn holds_word(s: &[u8], i: usize) -> bool {
+    if s.len() < i + 4 { false } else {
+        if s[i] == 116 { s[i + 1] == 114 && s[i + 2] == 117 && s[i + 3] == 101 }
+        else if s[i] == 110 { s[i + 1] == 117 && s[i + 2] == 108 && s[i + 3] == 108 }
+        else if s[i] == 102 { s.len() >= i + 5 && s[i + 1] == 97 && s[i + 2] == 108 && s[i + 3] == 115 && s[i + 4] == 101 }
+        else { false }
+    }
+}
+
+lemma letter_mode(k: usize, c: usize)
+    requires c == 116 || c == 102 || c == 110
+    ensures c == 116 ==> begin(k, c) == k * 128 + T1, c == 102 ==> begin(k, c) == k * 128 + F1, c == 110 ==> begin(k, c) == k * 128 + N1
+{
+}
+
+lemma refuse_letter(s: &[u8], q: usize, k: usize, m: usize)
+    requires state(s, q) == k * 128 + m, m >= T1, m < BAD, q <= s.len(), q < s.len() ==> s[q] != expected(m)
+    ensures valid(s) == false
+{
+    split_state(state(s, q), k, m);
+    if q == s.len() { open_end(s); } else { wrong_step(s, q); }
+}
+
+lemma refuse_letters(s: &[u8], q: usize, k: usize, m: usize)
+    requires state(s, q) == k * 128 + m, m == T1 || m == N1 || m == F2, q <= s.len(),
+        s.len() < q + 3 || s[q] != expected(m) || s[q + 1] != expected(m + 1) || s[q + 2] != expected(m + 2)
+    ensures valid(s) == false
+{
+    if q == s.len() { refuse_letter(s, q, k, m); } else {
+        if s[q] != expected(m) { refuse_letter(s, q, k, m); } else {
+            letter_step(s, q, k, m);
+            if q + 1 == s.len() { refuse_letter(s, q + 1, k, m + 1); } else {
+                if s[q + 1] != expected(m + 1) { refuse_letter(s, q + 1, k, m + 1); } else {
+                    letter_step(s, q + 1, k, m + 1);
+                    refuse_letter(s, q + 2, k, m + 2);
+                }
+            }
+        }
+    }
+}
+
+lemma refuse_false(s: &[u8], q: usize, k: usize)
+    requires state(s, q) == k * 128 + F1, q <= s.len(),
+        s.len() < q + 4 || s[q] != 97 || s[q + 1] != 108 || s[q + 2] != 115 || s[q + 3] != 101
+    ensures valid(s) == false
+{
+    if q == s.len() { refuse_letter(s, q, k, F1); } else {
+        if s[q] != 97 { refuse_letter(s, q, k, F1); } else {
+            letter_step(s, q, k, F1);
+            refuse_letters(s, q + 1, k, F2);
+        }
+    }
+}
+
+lemma word_missing(s: &[u8], i: usize)
+    requires holds_word(s, i) == false
+    ensures s[i] == 116 ==> s.len() < i + 4 || s[i + 1] != 114 || s[i + 2] != 117 || s[i + 3] != 101,
+        s[i] == 110 ==> s.len() < i + 4 || s[i + 1] != 117 || s[i + 2] != 108 || s[i + 3] != 108,
+        s[i] == 102 ==> s.len() < i + 5 || s[i + 1] != 97 || s[i + 2] != 108 || s[i + 3] != 115 || s[i + 4] != 101
+{
+}
+
+lemma refuse_word(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, i < s.len(), blank(s[i]) == false,
+        s[i] != 34, s[i] != 45, digit(s[i]) == false, s[i] != 91, s[i] != 123, s[i] != 93, s[i] != 125, holds_word(s, i) == false
+    ensures valid(s) == false
+{
+    if s[i] == 116 || s[i] == 102 || s[i] == 110 {
+        first_step(s, i, close, n, up);
+        letter_mode(state(s, i) / 128, s[i]);
+        word_missing(s, i);
+        if s[i] == 116 { refuse_letters(s, i + 1, state(s, i) / 128, T1); } else {
+            if s[i] == 110 { refuse_letters(s, i + 1, state(s, i) / 128, N1); } else { refuse_false(s, i + 1, state(s, i) / 128); }
+        }
+    } else { refuse_value(s, i, close, n, up); }
+}
+
+spec fn slack(m: usize) -> usize { if waiting(m) { 0 } else { 1 } }
+
+lemma count_step(s: &[u8], i: usize)
+    ensures starts(s, i) == true ==> count(s, i + 1) == count(s, i) + 1, starts(s, i) == false ==> count(s, i + 1) == count(s, i)
+{
+}
+
+lemma depth_step(s: &[u8], i: usize)
+    ensures opens(s, i) == true ==> depth(s, i + 1) == depth(s, i) + 1,
+        opens(s, i) == false && closes(s, i) == true ==> depth(s, i) <= depth(s, i + 1) + 1 && depth(s, i + 1) <= depth(s, i),
+        opens(s, i) == false && closes(s, i) == false ==> depth(s, i + 1) == depth(s, i)
+{
+}
+
+lemma opens_starts(s: &[u8], i: usize)
+    ensures starts(s, i) == false ==> opens(s, i) == false, starts(s, i) == true ==> waiting(mode(s, i)) == true,
+        starts(s, i) == true ==> blank(s[i]) == false && s[i] != 93 && s[i] != 125,
+        starts(s, i) == true && opens(s, i) == false ==> s[i] != 91 && s[i] != 123
+{
+}
+
+lemma busy_begin(k: usize, c: usize)
+    requires c != 91, c != 123, begin(k, c) != BAD
+    ensures waiting(begin(k, c) % 128) == false
+{
+}
+
+lemma busy_gap(m: usize, k: usize, c: usize)
+    requires waiting(m) == true, blank(c) == false, c != 91, c != 123, c != 93, c != 125, step(m, k, c) != BAD
+    ensures waiting(step(m, k, c) % 128) == false
+{
+    if m == VALUE || m == ITEM { busy_begin(k, c); }
+}
+
+lemma shut_step(m: usize, k: usize, c: usize)
+    requires m < BAD, c == 93 || c == 125, step(m, k, c) != BAD
+    ensures waiting(step(m, k, c) % 128) == false
+{
+}
+
+lemma closes_low(s: &[u8], i: usize)
+    requires closes(s, i) == true
+    ensures mode(s, i) < BAD, s[i] == 93 || s[i] == 125
+{
+}
+
+lemma slack_most(m: usize)
+    ensures slack(m) <= 1, waiting(m) == true ==> slack(m) == 0, waiting(m) == false ==> slack(m) == 1
+{
+}
+
+lemma room_step(s: &[u8], i: usize)
+    requires state(s, i + 1) != BAD, 2 * count(s, i) <= i + depth(s, i) + slack(mode(s, i))
+    ensures 2 * count(s, i + 1) <= i + 1 + depth(s, i + 1) + slack(mode(s, i + 1))
+{
+    advance(s, i);
+    count_step(s, i);
+    depth_step(s, i);
+    opens_starts(s, i);
+    slack_most(mode(s, i));
+    slack_most(mode(s, i + 1));
+    if starts(s, i) == true {
+        if opens(s, i) == false { busy_gap(mode(s, i), state(s, i) / 128, s[i]); }
+    } else {
+        if closes(s, i) == true {
+            closes_low(s, i);
+            shut_step(mode(s, i), state(s, i) / 128, s[i]);
+        }
+    }
+}
+
+lemma roomy(s: &[u8], i: usize)
+    ensures state(s, i) != BAD ==> 2 * count(s, i) <= i + depth(s, i) + slack(mode(s, i))
+{
+    induction i;
+    stuck(s, i - 1);
+    if state(s, i) != BAD { room_step(s, i - 1); }
+}
+
+lemma depth_falls(s: &[u8], i: usize, n: usize)
+    ensures i <= n ==> depth(s, i) <= depth(s, n) + (n - i)
+{
+    induction n;
+    if i < n { depth_step(s, n - 1); }
+}
+
+lemma alive(s: &[u8], i: usize)
+    requires valid(s) == true, i <= s.len()
+    ensures state(s, i) != BAD
+{
+    if state(s, i) == BAD { dead(s, i); }
+}
+
+lemma flat_end(s: &[u8])
+    requires valid(s) == true
+    ensures depth(s, s.len()) == 0
+{
+    alive(s, s.len());
+    if state(s, s.len()) / 128 != 1 { open_end(s); }
+    if depth(s, s.len()) > 0 { stack_some(s, s.len()); }
+}
+
+lemma values_fit(s: &[u8], i: usize)
+    requires valid(s) == true, waiting(mode(s, i)) == true, i <= s.len()
+    ensures 2 * count(s, i) <= s.len()
+{
+    alive(s, i);
+    roomy(s, i);
+    slack_most(mode(s, i));
+    flat_end(s);
+    depth_falls(s, i, s.len());
+}
+
+lemma short_make(tape: &[u64], s: &[u8])
+    requires valid(s) == false || tape.len() < s.len() + 200
+    ensures too_short(tape, s) == true
+{
+}
+
+lemma refuse_full(tape: &[u64], s: &[u8], i: usize, n: usize, room: usize)
+    requires waiting(mode(s, i)) == true, i <= s.len(), n == entry(s, i), tape.len() < n + room, room <= 198
+    ensures too_short(tape, s) == true
+{
+    if valid(s) == true { values_fit(s, i); }
+    short_make(tape, s);
+}
+
+pub fn refusals(t: &[u64], s: &[u8], i: usize, close: usize, n: usize, up: usize) -> usize
+    ensures result == 0
+{
+    let none = 0;
+    if i < none {
+        after_stops(s, i);
+        refuse_after(s, i, close, n, up);
+        refuse_name(s, i, n, up);
+        refuse_value(s, i, close, n, up);
+        refuse_word(s, i, close, n, up);
+        refuse_colon(s, i);
+        refuse_open(s, close, n, up);
+        refuse_unclosed(s, close, n, up);
+        refuse_minus(s, i, close, n, up);
+        refuse_dot(s, i);
+        powerless_make(s, i, close);
+        refuse_exponent(s, i);
+        refuse_full(t, s, i, n, up);
+    }
+    return none;
+}

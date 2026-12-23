@@ -1,0 +1,1160 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use entries;
+use score;
+use real;
+use sorted;
+use containers;
+use fields;
+use ordering;
+use hyper;
+use digits;
+
+const GEO_TURN: usize = 4580687790476533049;
+const GEO_EARTH: usize = 4708600750251774096;
+const GEO_WORLD: usize = 4716144046444872991;
+const GEO_TOP: usize = 4635685358060011264;
+const GEO_SIDE: usize = 4640537203540230144;
+const GEO_POLE: usize = 4636033603912859648;
+const GEO_66: usize = 4634344754052595712;
+const GEO_80: usize = 4635329916471083008;
+const PI_HIGH: usize = 4614256656552045848;
+const PI_LOW: usize = 4368955796522032135;
+const HALF_HIGH: usize = 4609753056924675352;
+const HALF_LOW: usize = 4364452196894661639;
+const QUARTER: usize = 4605249457297304856;
+const QUARTERS: usize = 4612488097114038738;
+const ONE_REAL: usize = 4607182418800017408;
+const TWO_REAL: usize = 4611686018427387904;
+const HALF_REAL: usize = 4602678819172646912;
+const KILO: usize = 4652007308841189376;
+const FOOT: usize = 4599162408583596029;
+const MILE: usize = 4654792767618531983;
+const TEN_KILO: usize = 4666723172467343360;
+const SIXTH: usize = 4595172819793696085;
+const FORTIETHS: usize = 4590068740216009523;
+const GEOADD: usize = b"geoadd";
+const GEOPOS: usize = b"geopos";
+const GEODIST: usize = b"geodist";
+const GEOHASH: usize = b"geohash";
+const GEORADIUS: usize = 200;
+const GEORADIUS_RO: usize = 201;
+const GEORADIUSBYMEMBER: usize = 202;
+const GEORADIUSBYMEMBER_RO: usize = 203;
+const GEOSEARCH: usize = 204;
+const GEOSEARCHSTORE: usize = 205;
+const GEORADIU: usize = b"georadiu";
+const GEOSEARC: usize = b"geosearc";
+const SBYMEMBE: usize = b"sbymembe";
+const WITHCOOR: usize = b"withcoor";
+const WITHDIST: usize = b"withdist";
+const WITHHASH: usize = b"withhash";
+const FROMMEMB: usize = b"frommemb";
+const FROMLONL: usize = b"fromlonl";
+const BYRADIUS: usize = b"byradius";
+const STOREDIS: usize = b"storedis";
+const BYBOX: usize = b"bybox";
+const COUNTED_BY: usize = b"count";
+const ANY_ONE: usize = b"any";
+const END_ER: usize = b"er";
+const END_AT: usize = b"at";
+const END_D: usize = b"d";
+const END_T: usize = b"t";
+const END_S: usize = b"s";
+const END_H: usize = b"h";
+const END_R: usize = b"r";
+const END_HSTORE: usize = b"hstore";
+const UNIT_M: usize = b"m";
+const UNIT_KM: usize = b"km";
+const UNIT_FT: usize = b"ft";
+const UNIT_MI: usize = b"mi";
+
+const ONLY_NEW: usize = b"nx";
+const ONLY_OLD: usize = b"xx";
+const RO: usize = 7303807;
+const O_COORD: usize = 1;
+const O_DIST: usize = 2;
+const O_HASH: usize = 3;
+const O_ANY: usize = 4;
+const O_ASC: usize = 5;
+const O_DESC: usize = 6;
+const O_COUNT: usize = 7;
+const O_STORE: usize = 8;
+const O_STOREDIST: usize = 9;
+const O_MEMBER: usize = 10;
+const O_PLACE: usize = 11;
+const O_RADIUS: usize = 12;
+const O_BOX: usize = 13;
+
+struct Shape { lon: usize, lat: usize, wide: usize, high: usize, unit: usize, boxed: bool, slope: usize, most: usize }
+
+fn geo_name(s: &[u8], a: usize, b: usize) -> usize
+{
+    let n = b - a;
+    if n < 9 { return 0; }
+    let w = word(s, a, a + 8);
+    if w == GEOSEARC {
+        if n == 9 && word(s, a + 8, b) == END_H { return GEOSEARCH; }
+        if n == 14 && word(s, a + 8, b) == END_HSTORE { return GEOSEARCHSTORE; }
+        return 0;
+    }
+    if w != GEORADIU { return 0; }
+    if n == 9 && word(s, a + 8, b) == END_S { return GEORADIUS; }
+    if n == 12 && word(s, a + 8, a + 9) == END_S && word(s, a + 9, b) == RO { return GEORADIUS_RO; }
+    if n < 17 { return 0; }
+    if word(s, a + 8, a + 16) != SBYMEMBE || word(s, a + 16, a + 17) != END_R { return 0; }
+    if n == 17 { return GEORADIUSBYMEMBER; }
+    if n == 20 && word(s, a + 17, b) == RO { return GEORADIUSBYMEMBER_RO; }
+    return 0;
+}
+
+fn geo_limits(verb: usize) -> (usize, usize)
+{
+    if verb == GEOPOS || verb == GEOHASH { return (2, FAR); }
+    if verb == GEODIST { return (4, FAR); }
+    if verb == GEOADD || verb == GEORADIUSBYMEMBER || verb == GEORADIUSBYMEMBER_RO { return (5, FAR); }
+    if verb == GEORADIUS || verb == GEORADIUS_RO { return (6, FAR); }
+    if verb == GEOSEARCH { return (7, FAR); }
+    if verb == GEOSEARCHSTORE { return (8, FAR); }
+    return (0, 0);
+}
+
+fn geo_times(a: usize, b: usize) -> usize
+{
+    let sign = (a ^ b) & TOPBIT;
+    let x = a & TOPBIT - 1;
+    let y = b & TOPBIT - 1;
+    let e = x >> 52;
+    let f = y >> 52;
+    if e == 2047 || f == 2047 { return sign | ENDLESS_SCORE; }
+    if e == 0 || f == 0 || e + f < 1026 { return sign; }
+    if e + f > 3060 { return sign | ENDLESS_SCORE; }
+    return sign | real_times(x, y);
+}
+
+fn geo_over(a: usize, b: usize) -> usize
+{
+    let sign = (a ^ b) & TOPBIT;
+    let x = a & TOPBIT - 1;
+    let y = b & TOPBIT - 1;
+    let e = x >> 52;
+    let f = y >> 52;
+    if f == 0 || e == 2047 || e > f + 1020 { return sign | ENDLESS_SCORE; }
+    if e == 0 || f == 2047 || e + 1020 < f { return sign; }
+    return sign | real_over(x, y);
+}
+
+fn geo_minus(a: usize, b: usize) -> usize { return real_add(a, b ^ TOPBIT); }
+
+fn geo_less(a: usize, b: usize) -> bool
+{
+    return row_order(a) < row_order(b);
+}
+
+fn geo_half(x: usize) -> usize
+{
+    if (x & TOPBIT - 1) < 2 * REAL_STEP { return x & TOPBIT; }
+    return x - REAL_STEP;
+}
+
+fn geo_odd(t: usize) -> usize
+{
+    let mut p = 4389130328383466826;
+    p = real_add(geo_times(p, t), 13648976655441704991);
+    p = real_add(geo_times(p, t), 4460272573143870729);
+    p = real_add(geo_times(p, t), 13716528800881525988);
+    p = real_add(geo_times(p, t), 4523617214285662004);
+    p = real_add(geo_times(p, t), 13774824197408792602);
+    p = real_add(geo_times(p, t), 4575957461383581969);
+    p = real_add(geo_times(p, t), 13818544856648471893);
+    return p;
+}
+
+fn geo_even(t: usize) -> usize
+{
+    let mut p = 4407590220077447199;
+    p = real_add(geo_times(p, t), 13666517717442657437);
+    p = real_add(geo_times(p, t), 4477122120089393304);
+    p = real_add(geo_times(p, t), 13732177094651715420);
+    p = real_add(geo_times(p, t), 4537941361671905306);
+    p = real_add(geo_times(p, t), 13787419979223755799);
+    p = real_add(geo_times(p, t), 4586165620538955093);
+    return p;
+}
+
+fn geo_sine_near(z: usize) -> usize
+{
+    let t = geo_times(z, z);
+    return real_add(z, geo_times(geo_times(z, t), geo_odd(t)));
+}
+
+fn geo_cosine_near(z: usize) -> usize
+{
+    let t = geo_times(z, z);
+    let rest = geo_minus(geo_half(t), geo_times(geo_times(t, t), geo_even(t)));
+    return geo_minus(ONE_REAL, rest);
+}
+
+fn geo_sine(x: usize) -> usize
+{
+    let sign = x & TOPBIT;
+    let y = x & TOPBIT - 1;
+    if y > QUARTERS { return sign ^ geo_sine_near(real_add(geo_minus(PI_HIGH, y), PI_LOW)); }
+    if y > QUARTER { return sign ^ geo_cosine_near(real_add(geo_minus(HALF_HIGH, y), HALF_LOW)); }
+    return sign ^ geo_sine_near(y);
+}
+
+fn geo_cosine(x: usize) -> usize
+{
+    let y = x & TOPBIT - 1;
+    if y > QUARTERS { return TOPBIT ^ geo_cosine_near(real_add(geo_minus(PI_HIGH, y), PI_LOW)); }
+    if y > QUARTER { return geo_sine_near(real_add(geo_minus(HALF_HIGH, y), HALF_LOW)); }
+    return geo_cosine_near(y);
+}
+
+fn geo_arc_near(y: usize) -> usize
+{
+    let t = geo_times(y, y);
+    let start = geo_times(t, real_add(SIXTH, geo_times(t, FORTIETHS)));
+    let mut a = real_add(y, geo_times(y, start));
+    let mut k = 0;
+    while k < 2 {
+        a = real_add(a, geo_over(geo_minus(y, geo_sine_near(a)), geo_cosine_near(a)));
+        k = k + 1;
+    }
+    return a;
+}
+
+fn geo_root(x: usize) -> usize
+{
+    if x >> 52 == 0 { return 0; }
+    return real_root(x);
+}
+
+fn geo_arcsine(y: usize) -> usize
+{
+    if y >> 52 == 0 { return 0; }
+    if y >= ONE_REAL { return HALF_HIGH; }
+    if y <= HALF_REAL { return geo_arc_near(y); }
+    let half = geo_arc_near(geo_root(geo_half(geo_minus(ONE_REAL, y))));
+    if half == 0 { return HALF_HIGH; }
+    return real_add(geo_minus(HALF_HIGH, half + REAL_STEP), HALF_LOW);
+}
+
+fn geo_spread(x: usize) -> usize
+{
+    let mut v = x & 4294967295;
+    v = (v | v << 16) & 281470681808895;
+    v = (v | v << 8) & 71777214294589695;
+    v = (v | v << 4) & 1085102592571150095;
+    v = (v | v << 2) & 3689348814741910323;
+    return (v | v << 1) & 6148914691236517205;
+}
+
+fn geo_gather(x: usize) -> usize
+{
+    let mut v = x & 6148914691236517205;
+    v = (v | v >> 1) & 3689348814741910323;
+    v = (v | v >> 2) & 1085102592571150095;
+    v = (v | v >> 4) & 71777214294589695;
+    v = (v | v >> 8) & 281470681808895;
+    return (v | v >> 16) & 4294967295;
+}
+
+fn geo_line(side: usize, i: usize, step: usize) -> usize
+{
+    let middle = 1 << step;
+    let k = 2 * (i & 4294967295);
+    if k == middle { return 0; }
+    if k > middle { return geo_times(side, score_whole(k - middle)) - (step << 52); }
+    return TOPBIT | geo_times(side, score_whole(middle - k)) - (step << 52);
+}
+
+fn geo_middle(side: usize, i: usize) -> usize
+{
+    let x = geo_half(real_add(geo_line(side, i, 26), geo_line(side, i + 1, 26)));
+    if (x & TOPBIT - 1) > side { return x & TOPBIT | side; }
+    return x;
+}
+
+fn geo_floor(x: usize) -> usize
+{
+    let e = x >> 52;
+    if x >= TOPBIT || e < 1023 { return 0; }
+    if e >= 1087 { return 18446744073709551615; }
+    let m = x & REAL_REST | REAL_STEP;
+    if e >= 1075 { return m << e - 1075; }
+    return m >> 1075 - e;
+}
+
+fn geo_split(score: usize) -> (usize, usize)
+{
+    let hash = geo_floor(score);
+    return (geo_middle(GEO_SIDE, geo_gather(hash >> 1)), geo_middle(GEO_TOP, geo_gather(hash)));
+}
+
+fn geo_cell(side: usize, x: usize, step: usize) -> usize
+{
+    let part = geo_over(real_add(x, side), side + REAL_STEP);
+    if part == 0 { return 0; }
+    return geo_floor(part + (step << 52));
+}
+
+fn geo_join(lat: usize, lon: usize) -> usize
+{
+    return geo_spread(lat) | geo_spread(lon) << 1;
+}
+
+fn geo_level(a: usize, b: usize) -> usize
+{
+    return geo_times(GEO_EARTH, geo_minus(geo_times(b, GEO_TURN), geo_times(a, GEO_TURN)) & TOPBIT - 1);
+}
+
+fn geo_slant(lon: usize, lat: usize, slope: usize, x: usize, y: usize) -> usize
+{
+    let v = geo_sine(geo_half(geo_minus(geo_times(x, GEO_TURN), geo_times(lon, GEO_TURN))));
+    if v & TOPBIT - 1 == 0 { return ENDLESS_SCORE; }
+    let b = geo_times(y, GEO_TURN);
+    let u = geo_sine(geo_half(geo_minus(b, geo_times(lat, GEO_TURN))));
+    return real_add(geo_times(u, u), geo_times(geo_times(geo_times(slope, geo_cosine(b)), v), v));
+}
+
+fn geo_length(slant: usize) -> usize
+{
+    return geo_times(GEO_EARTH + REAL_STEP, geo_arcsine(geo_root(slant)));
+}
+
+fn geo_distance(lon: usize, lat: usize, x: usize, y: usize) -> usize
+{
+    let slant = geo_slant(lon, lat, geo_cosine(geo_times(lat, GEO_TURN)), x, y);
+    if slant == ENDLESS_SCORE { return geo_level(lat, y); }
+    return geo_length(slant);
+}
+
+fn geo_ready(c: Shape) -> Shape
+{
+    let half = geo_half(geo_over(geo_times(c.wide, c.unit), GEO_EARTH));
+    let mut most = ENDLESS_SCORE;
+    if half < HALF_HIGH {
+        let x = geo_sine(half);
+        most = geo_times(x, x) + 65536;
+    }
+    return Shape { slope: geo_cosine(geo_times(c.lat, GEO_TURN)), most: most, ..c };
+}
+
+fn geo_unit(s: &[u8], a: usize, b: usize) -> usize
+{
+    let w = word(s, a, b);
+    if w == UNIT_M { return ONE_REAL; }
+    if w == UNIT_KM { return KILO; }
+    if w == UNIT_FT { return FOOT; }
+    if w == UNIT_MI { return MILE; }
+    return 0;
+}
+
+fn geo_padded(d: &mut [u8], at: usize, x: usize, n: usize) -> usize
+{
+    let mut left = x;
+    let mut i = n;
+    while i > 0 {
+        i = i - 1;
+        d[at + i] = (48 + left % 10) as u8;
+        left = left / 10;
+    }
+    return at + n;
+}
+
+fn geo_six(d: &mut [u8], from: usize, x: usize) -> usize
+{
+    let mut big: [u64; 40];
+    let mut at = from;
+    if x >= TOPBIT {
+        d[at] = 45;
+        at = at + 1;
+    }
+    let y = x & TOPBIT - 1;
+    let e = y >> 52;
+    if e == 2047 {
+        d.write(at, b"inf");
+        return at + 3;
+    }
+    let mut whole = 0;
+    let mut part = 0;
+    let m = y & REAL_REST | REAL_STEP;
+    if e >= 1075 {
+        let mut i = 0;
+        while i < 40 {
+            big[i] = 0;
+            i = i + 1;
+        }
+        big[0] = m % 1000000000;
+        big[1] = m / 1000000000;
+        let mut left = e - 1075;
+        while left > 0 {
+            left = left - 1;
+            let mut carry = 0;
+            i = 0;
+            while i < 40 {
+                let z = 2 * big[i] + carry;
+                carry = z / 1000000000;
+                big[i] = z % 1000000000;
+                i = i + 1;
+            }
+        }
+        while i > 0 && big[i - 1] < 1 { i = i - 1; }
+        i = i - 1;
+        at = digits(d, at, big[i]);
+        while i > 0 {
+            i = i - 1;
+            at = geo_padded(d, at, big[i], 9);
+        }
+    } else {
+        if e >= 1023 {
+            whole = m >> 1075 - e;
+            part = m << e - 1011;
+        } else if e >= 959 {
+            part = m << 11 >> 1022 - e;
+        }
+        let low = (part & 4294967295) * 1000000;
+        let high = (part >> 32) * 1000000 + (low >> 32);
+        let mut n = high >> 32;
+        let rest = high << 32 | low & 4294967295;
+        if rest > TOPBIT || rest == TOPBIT && n & 1 == 1 { n = n + 1; }
+        if n == 1000000 {
+            n = 0;
+            whole = whole + 1;
+        }
+        at = digits(d, at, whole);
+        part = n;
+    }
+    d[at] = 46;
+    return geo_padded(d, at + 1, part, 6);
+}
+
+fn geo_four(d: &mut [u8], out: usize, x: usize) -> usize
+{
+    let mut v: [u8; 48];
+    let y = geo_times(x, TEN_KILO);
+    let e = y >> 52;
+    let mut n = 0;
+    if e >= 1086 {
+        n = FAR;
+    } else if e >= 1075 {
+        n = (y & REAL_REST | REAL_STEP) << e - 1075;
+    } else if e >= 1022 {
+        let m = y & REAL_REST | REAL_STEP;
+        let by = 1075 - e;
+        n = m >> by;
+        let rest = m & (1 << by) - 1;
+        let half = 1 << by - 1;
+        if rest > half || rest == half && n & 1 == 1 { n = n + 1; }
+    }
+    let at = digits(v[0..48], 0, n / 10000);
+    v[at] = 46;
+    let end = geo_padded(v[0..48], at + 1, n % 10000, 4);
+    return bulk(d, out, v[0..end]);
+}
+
+fn geo_unplaced(d: &mut [u8], lon: usize, lat: usize) -> usize
+{
+    d.write(0, b"-ERR invalid longitude,latitude pair ");
+    let mid = geo_six(d, 37, lon);
+    d[mid] = 44;
+    let end = geo_six(d, mid + 1, lat);
+    d.write(end, b"\r\n");
+    return end + 2;
+}
+
+fn geo_unscaled(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR unsupported unit provided. please use M, KM, FT, MI\r\n");
+    return 58;
+}
+
+fn geo_place(s: &[u8], at: usize) -> (usize, usize, usize, usize)
+{
+    let (next, a, b) = item(s, at);
+    let (after, u, v) = item(s, next);
+    let (good, x) = score_read(s[a..b]);
+    let (fine, y) = score_read(s[u..v]);
+    if good != 1 || fine != 1 { return (1, 0, 0, after); }
+    let mut lon = x;
+    let mut lat = y;
+    if x == 0 && s[a] == 45 { lon = TOPBIT; }
+    if y == 0 && s[u] == 45 { lat = TOPBIT; }
+    if (lon & TOPBIT - 1) > GEO_SIDE || (lat & TOPBIT - 1) > GEO_TOP { return (2, lon, lat, after); }
+    return (0, lon, lat, after);
+}
+
+fn geo_misplaced(d: &mut [u8], state: usize, lon: usize, lat: usize) -> usize
+{
+    if state == 1 { return sorted_unreal(d); }
+    return geo_unplaced(d, lon, lat);
+}
+
+fn geo_run(t: &mut [u64], m: &mut [u8], d: &mut [u8], q: usize, fresh: bool) -> usize
+{
+    let argc = t[ARGC];
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let rest = t[REST];
+    let taken = t[TAKEN];
+    let (_, _, n, _, _, a, b, p) = parse(d[0..q]);
+    if fresh == true {
+        let room = kinds_ready(t, m, q);
+        if room == false { return exhausted(t, d); }
+        cache_drop(t, m[0..t[POOL]], d[a..b]);
+    }
+    t[ARGC] = n;
+    t[FROM] = a;
+    t[UPTO] = b;
+    t[REST] = p;
+    t[TAKEN] = q;
+    let size = sorted_run(t, m, d[0..q], d[q..d.len()], ZADD);
+    t[ARGC] = argc;
+    t[FROM] = from;
+    t[UPTO] = upto;
+    t[REST] = rest;
+    t[TAKEN] = taken;
+    if size == 0 { return exhausted(t, d); }
+    return field_down(d, q, q + size);
+}
+
+fn geo_count(d: &mut [u8], out: usize, n: usize) -> usize
+{
+    let mut v: [u8; 24];
+    let end = digits(v[0..24], 0, n);
+    return bulk(d, out, v[0..end]);
+}
+
+fn geo_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let need = 2 * t[TAKEN] + 40 * t[ARGC] + 2048;
+    if d.len() < need { return more(t, d, need); }
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut set = 0;
+    let mut options = true;
+    while left > 0 && options == true {
+        let (next, a, b) = item(s, at);
+        let w = word(s, a, b);
+        if w == ONLY_NEW { set = set | 1; }
+        if w == ONLY_OLD { set = set | 2; }
+        if w == ONLY_NEW || w == ONLY_OLD || w == CH {
+            at = next;
+            left = left - 1;
+            if w == CH { set = set | 4; }
+        } else {
+            options = false;
+        }
+    }
+    if left == 0 || left % 3 != 0 || set & 3 == 3 { return syntax(d); }
+    let count = left / 3;
+    let mut words = 2 + 2 * count;
+    if set & 3 != 0 { words = words + 1; }
+    if set & 4 != 0 { words = words + 1; }
+    let mut out = heading(d, 0, words);
+    d.write(out, b"$4\r\nZADD\r\n");
+    out = bulk(d, out + 10, s[t[FROM]..t[UPTO]]);
+    if set & 1 != 0 { d.write(out, b"$2\r\nNX\r\n"); out = out + 8; }
+    if set & 2 != 0 { d.write(out, b"$2\r\nXX\r\n"); out = out + 8; }
+    if set & 4 != 0 { d.write(out, b"$2\r\nCH\r\n"); out = out + 8; }
+    left = count;
+    while left > 0 {
+        left = left - 1;
+        let (state, lon, lat, next) = geo_place(s, at);
+        if state != 0 { return geo_misplaced(d, state, lon, lat); }
+        let (after, a, b) = item(s, next);
+        at = after;
+        let hash = geo_join(geo_cell(GEO_TOP, lat, 26), geo_cell(GEO_SIDE, lon, 26));
+        out = geo_count(d, out, hash);
+        out = bulk(d, out, s[a..b]);
+    }
+    return geo_run(t, m, d, out, false);
+}
+
+fn geo_letters(d: &mut [u8], out: usize, hash: usize) -> usize
+{
+    d.write(out, b"$11\r\n");
+    let mut i = 0;
+    while i < 11 {
+        let mut k = 0;
+        if i < 10 { k = hash >> 47 - 5 * i & 31; }
+        let mut c = 48 + k;
+        if k > 9 { c = 88 + k; }
+        if k > 16 { c = 89 + k; }
+        if k > 18 { c = 90 + k; }
+        if k > 20 { c = 91 + k; }
+        d[out + 5 + i] = c as u8;
+        i = i + 1;
+    }
+    d.write(out + 16, b"\r\n");
+    return out + 18;
+}
+
+fn geo_ask(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], places: bool) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    let base = t[POOL];
+    let mut left = t[ARGC] - 2;
+    if left * 80 + 64 > d.len() { return more(t, d, left * 80 + 64); }
+    let mut out = heading(d, 0, left);
+    let mut at = t[REST];
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, at);
+        at = next;
+        let mut had = false;
+        let mut score = 0;
+        if state == 1 {
+            let (x, y) = sorted_find(m[base..m.len()], r, s[a..b]);
+            had = x;
+            score = y;
+        }
+        if had == false {
+            if places == true {
+                d.write(out, b"*-1\r\n");
+                out = out + 5;
+            } else {
+                out = nothing(d, out);
+            }
+        } else {
+            let (lon, lat) = geo_split(score);
+            if places == true {
+                out = heading(d, out, 2);
+                out = score_put(d, out, lon);
+                out = score_put(d, out, lat);
+            } else {
+                out = geo_letters(d, out, geo_join(geo_cell(GEO_POLE, lat, 26), geo_cell(GEO_SIDE, lon, 26)));
+            }
+        }
+    }
+    return out;
+}
+
+fn geo_between(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (next, a, b) = item(s, t[REST]);
+    let (after, u, v) = item(s, next);
+    let mut unit = ONE_REAL;
+    if t[ARGC] == 5 {
+        let (_, x, y) = item(s, after);
+        unit = geo_unit(s, x, y);
+        if unit == 0 { return geo_unscaled(d); }
+    }
+    if t[ARGC] > 5 { return syntax(d); }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return nothing(d, 0); }
+    let base = t[POOL];
+    let (one, x) = sorted_find(m[base..m.len()], r, s[a..b]);
+    let (two, y) = sorted_find(m[base..m.len()], r, s[u..v]);
+    if one == false || two == false { return nothing(d, 0); }
+    let (lon, lat) = geo_split(x);
+    let (far, high) = geo_split(y);
+    return geo_four(d, 0, geo_over(geo_distance(lon, lat, far, high), unit));
+}
+
+fn geo_option(s: &[u8], a: usize, b: usize) -> usize
+{
+    let n = b - a;
+    if n <= 8 {
+        let w = word(s, a, b);
+        if w == WITHDIST { return O_DIST; }
+        if w == WITHHASH { return O_HASH; }
+        if w == ANY_ONE { return O_ANY; }
+        if w == ASC { return O_ASC; }
+        if w == DESC { return O_DESC; }
+        if w == COUNTED_BY { return O_COUNT; }
+        if w == STORED { return O_STORE; }
+        if w == BYRADIUS { return O_RADIUS; }
+        if w == BYBOX { return O_BOX; }
+        return 0;
+    }
+    if n > 10 { return 0; }
+    let w = word(s, a, a + 8);
+    let e = word(s, a + 8, b);
+    if w == WITHCOOR && e == END_D { return O_COORD; }
+    if w == STOREDIS && e == END_T { return O_STOREDIST; }
+    if w == FROMMEMB && e == END_ER { return O_MEMBER; }
+    if w == FROMLONL && e == END_AT { return O_PLACE; }
+    return 0;
+}
+
+fn geo_faulty(d: &mut [u8], state: usize) -> usize
+{
+    if state == 3 {
+        d.write(0, b"-ERR need numeric radius\r\n");
+        return 26;
+    }
+    if state == 4 {
+        d.write(0, b"-ERR radius cannot be negative\r\n");
+        return 32;
+    }
+    if state == 5 { return geo_unscaled(d); }
+    if state == 6 {
+        d.write(0, b"-ERR need numeric width\r\n");
+        return 25;
+    }
+    if state == 7 {
+        d.write(0, b"-ERR need numeric height\r\n");
+        return 26;
+    }
+    if state == 8 {
+        d.write(0, b"-ERR height or width cannot be negative\r\n");
+        return 41;
+    }
+    if state == 9 {
+        d.write(0, b"-ERR could not decode requested zset member\r\n");
+        return 45;
+    }
+    if state == 10 { return unfit(d); }
+    if state == 11 {
+        d.write(0, b"-ERR COUNT must be > 0\r\n");
+        return 24;
+    }
+    return syntax(d);
+}
+
+fn geo_negative(x: usize) -> bool
+{
+    return x > TOPBIT;
+}
+
+fn geo_extent(s: &[u8], at: usize, boxed: bool) -> (usize, usize, usize, usize, usize)
+{
+    let (next, a, b) = item(s, at);
+    let (good, wide) = score_read(s[a..b]);
+    if good != 1 {
+        if boxed == true { return (6, 0, 0, 0, at); }
+        return (3, 0, 0, 0, at);
+    }
+    let mut high = wide;
+    let mut after = next;
+    let bad = geo_negative(wide);
+    if boxed == true {
+        let (later, u, v) = item(s, next);
+        let (fine, y) = score_read(s[u..v]);
+        if fine != 1 { return (7, 0, 0, 0, at); }
+        let worse = geo_negative(y);
+        if bad == true || worse == true { return (8, 0, 0, 0, at); }
+        high = y;
+        after = later;
+    } else if bad == true {
+        return (4, 0, 0, 0, at);
+    }
+    let (end, x, y) = item(s, after);
+    let unit = geo_unit(s, x, y);
+    if unit == 0 { return (5, 0, 0, 0, at); }
+    return (0, wide, high, unit, end);
+}
+
+fn geo_steps(range: usize, lat: usize) -> usize
+{
+    if range >> 52 < 900 { return 26; }
+    let mut step = 1;
+    let mut x = range;
+    while step < 200 && x < GEO_WORLD {
+        x = x + REAL_STEP;
+        step = step + 1;
+    }
+    let mut less = 2;
+    let y = lat & TOPBIT - 1;
+    if y > GEO_66 { less = 3; }
+    if y > GEO_80 { less = 4; }
+    if step <= less { return 1; }
+    if step - less > 26 { return 26; }
+    return step - less;
+}
+
+fn geo_boxes(c: Shape, b: &mut [u8]) -> usize
+    requires b.len() >= 72
+{
+    let mut high = c.high;
+    let mut wide = c.wide;
+    let mut range = c.wide;
+    if c.boxed == true {
+        high = geo_half(high);
+        wide = geo_half(wide);
+        range = geo_root(real_add(geo_times(wide, wide), geo_times(high, high)));
+    }
+    range = geo_times(range, c.unit);
+    high = geo_times(high, c.unit);
+    wide = geo_times(wide, c.unit);
+    let mut step = geo_steps(range, c.lat);
+    let mut keep = 511;
+    let mut lat = geo_cell(GEO_TOP, c.lat, step);
+    let mut lon = geo_cell(GEO_SIDE, c.lon, step);
+    if step > 1 {
+        let up = geo_over(geo_over(high, GEO_EARTH), GEO_TURN);
+        let low = geo_minus(c.lat, up);
+        let top = real_add(c.lat, up);
+        let mut edge = top;
+        if geo_less(c.lat, 0) { edge = low; }
+        let side = geo_over(geo_over(geo_over(wide, GEO_EARTH), geo_cosine(geo_times(edge, GEO_TURN))), GEO_TURN);
+        let west = geo_minus(c.lon, side);
+        let east = real_add(c.lon, side);
+        let most = (1 << step) - 1;
+        let mut less = false;
+        if geo_less(geo_line(GEO_TOP, (lat + 1 & most) + 1, step), top) { less = true; }
+        if geo_less(low, geo_line(GEO_TOP, lat + most & most, step)) { less = true; }
+        if geo_less(geo_line(GEO_SIDE, (lon + 1 & most) + 1, step), east) { less = true; }
+        if geo_less(west, geo_line(GEO_SIDE, lon + most & most, step)) { less = true; }
+        if less == true {
+            step = step - 1;
+            lat = geo_cell(GEO_TOP, c.lat, step);
+            lon = geo_cell(GEO_SIDE, c.lon, step);
+        }
+        if step >= 2 {
+            if geo_less(geo_line(GEO_TOP, lat, step), low) { keep = keep & 511 - 4 - 128 - 256; }
+            if geo_less(top, geo_line(GEO_TOP, lat + 1, step)) { keep = keep & 511 - 2 - 32 - 64; }
+            if geo_less(geo_line(GEO_SIDE, lon, step), west) { keep = keep & 511 - 16 - 256 - 64; }
+            if geo_less(east, geo_line(GEO_SIDE, lon + 1, step)) { keep = keep & 511 - 8 - 128 - 32; }
+        }
+    }
+    let most = (1 << step) - 1;
+    let north = lat + 1 & most;
+    let south = lat + most & most;
+    let right = lon + 1 & most;
+    let left = lon + most & most;
+    b.write_u64_le(0, geo_join(lat, lon));
+    b.write_u64_le(8, geo_join(north, lon));
+    b.write_u64_le(16, geo_join(south, lon));
+    b.write_u64_le(24, geo_join(lat, right));
+    b.write_u64_le(32, geo_join(lat, left));
+    b.write_u64_le(40, geo_join(north, right));
+    b.write_u64_le(48, geo_join(north, left));
+    b.write_u64_le(56, geo_join(south, right));
+    b.write_u64_le(64, geo_join(south, left));
+    return keep << 8 | step;
+}
+
+fn geo_inside(c: Shape, score: usize) -> (bool, usize)
+{
+    let (lon, lat) = geo_split(score);
+    let up = geo_level(c.lat, lat);
+    if c.boxed == false {
+        let most = geo_times(c.wide, c.unit);
+        if up > most + 1024 { return (false, 0); }
+        let slant = geo_slant(c.lon, c.lat, c.slope, lon, lat);
+        let mut far = up;
+        if slant != ENDLESS_SCORE {
+            if slant > c.most { return (false, 0); }
+            far = geo_length(slant);
+        }
+        if far > most { return (false, 0); }
+        return (true, far);
+    }
+    if up > geo_half(geo_times(c.high, c.unit)) { return (false, 0); }
+    if geo_distance(lon, lat, c.lon, lat) > geo_half(geo_times(c.wide, c.unit)) { return (false, 0); }
+    return (true, geo_distance(c.lon, c.lat, lon, lat));
+}
+
+fn geo_scan(p: &[u8], d: &mut [u8], r: usize, c: Shape, limit: usize) -> (bool, usize)
+{
+    let spot = d.len() - 72;
+    let made = geo_boxes(c, d[spot..spot + 72]);
+    let step = made & 255;
+    let keep = made >> 8;
+    let by = 52 - 2 * step;
+    let mut n = 0;
+    let mut last = 0;
+    let mut i = 0;
+    while i < 9 {
+        let mut skip = false;
+        if keep >> i & 1 == 0 { skip = true; }
+        let box = d.read_u64_le(spot + 8 * i);
+        if last > 0 && skip == false && box == d.read_u64_le(spot + 8 * last) { skip = true; }
+        if skip == false {
+            if n > 0 && limit > 0 && n >= limit { return (true, n); }
+            let (first, _) = row_rank(p, r, row_order(score_whole(box << by)), p[0..0], 1);
+            let (end, _) = row_rank(p, r, row_order(score_whole(box + 1 << by)), p[0..0], 1);
+            let mut k = first;
+            while k < end {
+                let (start, some) = row_get(p, r, k, SCORES);
+                let mut at = start;
+                let mut left = some;
+                if end - k < left { left = end - k; }
+                k = k + left;
+                while left > 0 {
+                    left = left - 1;
+                    let (_, _, tail) = text_at(p, at);
+                    let (inside, far) = geo_inside(c, p.read_u64_le(tail));
+                    if inside == true {
+                        if d.len() < 2 * PLACE * n + 2 * PLACE + 1024 { return (false, n); }
+                        d.write_u64_le(PLACE * n, at);
+                        d.write_u64_le(PLACE * n + 8, 0);
+                        d.write_u64_le(PLACE * n + 16, row_order(far));
+                        n = n + 1;
+                        if limit > 0 && n >= limit {
+                            left = 0;
+                            k = end;
+                        }
+                    }
+                    at = tail + 8;
+                }
+            }
+            last = i;
+        }
+        i = i + 1;
+    }
+    return (true, n);
+}
+
+fn geo_find(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let verb = t[VERB];
+    let base = t[POOL];
+    let (_, _, _, h, i, _, _, _) = parse(s);
+    let mut c = Shape { lon: 0, lat: 0, wide: 0, high: 0, unit: ONE_REAL, boxed: false, slope: 0, most: 0 };
+    let mut from = t[FROM];
+    let mut upto = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut searching = false;
+    let mut fixed = false;
+    let mut to = 0;
+    let mut end = 0;
+    let mut stored = false;
+    if verb == GEORADIUS_RO || verb == GEORADIUSBYMEMBER_RO { fixed = true; }
+    if verb == GEOSEARCH || verb == GEOSEARCHSTORE { searching = true; }
+    if verb == GEOSEARCHSTORE {
+        to = from;
+        end = upto;
+        stored = true;
+        let (next, a, b) = item(s, at);
+        at = next;
+        from = a;
+        upto = b;
+        left = left - 1;
+    }
+    let (state, r) = kind_open(t, m, s[from..upto], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if verb == GEORADIUS || verb == GEORADIUS_RO {
+        let (bad, lon, lat, next) = geo_place(s, at);
+        if bad != 0 { return geo_misplaced(d, bad, lon, lat); }
+        let (wrong, wide, high, unit, after) = geo_extent(s, next, false);
+        if wrong != 0 { return geo_faulty(d, wrong); }
+        c = Shape { lon: lon, lat: lat, wide: wide, high: high, unit: unit, boxed: false, ..c };
+        at = after;
+        left = left - 4;
+    }
+    if verb == GEORADIUSBYMEMBER || verb == GEORADIUSBYMEMBER_RO {
+        let (next, a, b) = item(s, at);
+        if state == 1 {
+            let (had, score) = sorted_find(m[base..m.len()], r, s[a..b]);
+            if had == false { return geo_faulty(d, 9); }
+            let (lon, lat) = geo_split(score);
+            let (wrong, wide, high, unit, _) = geo_extent(s, next, false);
+            if wrong != 0 { return geo_faulty(d, wrong); }
+            c = Shape { lon: lon, lat: lat, wide: wide, high: high, unit: unit, boxed: false, ..c };
+        }
+        let (after, _, _) = item(s, next);
+        let (later, _, _) = item(s, after);
+        at = later;
+        left = left - 3;
+    }
+    let mut with = 0;
+    let mut sorting = 0;
+    let mut count = 0;
+    let mut any = false;
+    let mut farther = false;
+    let mut by_member = false;
+    let mut by_place = false;
+    let mut by_radius = false;
+    let mut by_box = false;
+    while left > 0 {
+        let (next, a, b) = item(s, at);
+        let w = geo_option(s, a, b);
+        at = next;
+        left = left - 1;
+        let mut good = false;
+        if w == O_COORD { with = with | 1; good = true; }
+        if w == O_DIST { with = with | 2; good = true; }
+        if w == O_HASH { with = with | 4; good = true; }
+        if w == O_ANY { any = true; good = true; }
+        if w == O_ASC { sorting = 1; good = true; }
+        if w == O_DESC { sorting = 2; good = true; }
+        if w == O_COUNT && left > 0 {
+            let (after, u, v) = item(s, at);
+            let (fine, x) = integer(s[u..v]);
+            if fine == false { return unfit(d); }
+            if x <= ZERO { return geo_faulty(d, 11); }
+            count = x - ZERO;
+            at = after;
+            left = left - 1;
+            good = true;
+        }
+        if (w == O_STORE || w == O_STOREDIST) && left > 0 && fixed == false && searching == false {
+            let (after, u, v) = item(s, at);
+            stored = true;
+            farther = false;
+            if w == O_STOREDIST { farther = true; }
+            to = u;
+            end = v;
+            at = after;
+            left = left - 1;
+            good = true;
+        } else if w == O_STOREDIST && verb == GEOSEARCHSTORE {
+            farther = true;
+            good = true;
+        }
+        if searching == true {
+            if w == O_MEMBER && left > 0 && by_place == false {
+                let (after, u, v) = item(s, at);
+                if state == 1 {
+                    let (had, score) = sorted_find(m[base..m.len()], r, s[u..v]);
+                    if had == false { return geo_faulty(d, 9); }
+                    let (lon, lat) = geo_split(score);
+                    c = Shape { lon: lon, lat: lat, ..c };
+                }
+                by_member = true;
+                at = after;
+                left = left - 1;
+                good = true;
+            }
+            if w == O_PLACE && left > 1 && by_member == false {
+                let (bad, lon, lat, after) = geo_place(s, at);
+                if bad != 0 { return geo_misplaced(d, bad, lon, lat); }
+                c = Shape { lon: lon, lat: lat, ..c };
+                by_place = true;
+                at = after;
+                left = left - 2;
+                good = true;
+            }
+            if w == O_RADIUS && left > 1 && by_box == false {
+                let (wrong, wide, high, unit, after) = geo_extent(s, at, false);
+                if wrong != 0 { return geo_faulty(d, wrong); }
+                c = Shape { wide: wide, high: high, unit: unit, boxed: false, ..c };
+                by_radius = true;
+                at = after;
+                left = left - 2;
+                good = true;
+            }
+            if w == O_BOX && left > 2 && by_radius == false {
+                let (wrong, wide, high, unit, after) = geo_extent(s, at, true);
+                if wrong != 0 { return geo_faulty(d, wrong); }
+                c = Shape { wide: wide, high: high, unit: unit, boxed: true, ..c };
+                by_box = true;
+                at = after;
+                left = left - 3;
+                good = true;
+            }
+        }
+        if good == false { return syntax(d); }
+    }
+    if stored == true && with != 0 {
+        if verb == GEOSEARCHSTORE {
+            d.write(0, b"-ERR GEOSEARCHSTORE is not compatible with WITHDIST, WITHHASH and WITHCOORD options\r\n");
+            return 85;
+        }
+        d.write(0, b"-ERR STORE option in GEORADIUS is not compatible with WITHDIST, WITHHASH and WITHCOORD options\r\n");
+        return 96;
+    }
+    if searching == true && (by_member == false && by_place == false || by_radius == false && by_box == false) {
+        let mut mid = 71;
+        if by_member == false && by_place == false {
+            d.write(0, b"-ERR exactly one of FROMMEMBER or FROMLONLAT can be specified for ");
+            mid = 66;
+        } else {
+            d.write(0, b"-ERR exactly one of BYRADIUS and BYBOX can be specified for ");
+            mid = 60;
+        }
+        let stop = quoted(d, mid, s[h..i]);
+        d.write(stop, b"\r\n");
+        return stop + 2;
+    }
+    if any == true && count == 0 {
+        d.write(0, b"-ERR the ANY argument requires COUNT argument\r\n");
+        return 47;
+    }
+    if state == 0 {
+        if stored == true {
+            cache_drop(t, m[0..base], s[to..end]);
+            return integral(d, 0);
+        }
+        return heading(d, 0, 0);
+    }
+    if count != 0 && sorting == 0 && any == false { sorting = 1; }
+    let mut limit = 0;
+    if any == true { limit = count; }
+    let (whole, n) = geo_scan(m[base..m.len()], d, r, geo_ready(c), limit);
+    if whole == false { return more(t, d, 2 * d.len()); }
+    let mut kept = n;
+    if count != 0 && count < n { kept = count; }
+    let mut order = 0;
+    if sorting != 0 && n > 1 { order = sort_all(m, d, n, sorting - 1); }
+    let start = 2 * PLACE * n;
+    let mut out = start;
+    if stored == true {
+        if n == 0 {
+            cache_drop(t, m[0..base], s[to..end]);
+            return integral(d, 0);
+        }
+        out = heading(d, out, 2 * kept + 2);
+        d.write(out, b"$4\r\nZADD\r\n");
+        out = out + 10;
+        if d.len() - out < end - to + 64 { return sort_wider(t, d, end - to + 64); }
+        out = bulk(d, out, s[to..end]);
+    } else {
+        out = heading(d, out, kept);
+    }
+    let mut parts = 1;
+    if with & 1 != 0 { parts = parts + 1; }
+    if with & 2 != 0 { parts = parts + 1; }
+    if with & 4 != 0 { parts = parts + 1; }
+    let mut k = 0;
+    while k < kept {
+        let x = order + PLACE * k;
+        k = k + 1;
+        let (u, size, tail) = text_at(m[base..m.len()], d.read_u64_le(x));
+        let far = geo_over(d.read_u64_le(x + 16) & TOPBIT - 1, c.unit);
+        let score = m.read_u64_le(base + tail);
+        if d.len() - out < size + 320 { return sort_wider(t, d, size + 320); }
+        if stored == true {
+            if farther == true { out = score_put(d, out, far); } else { out = score_put(d, out, score); }
+            out = bulk(d, out, m[base + u..base + u + size]);
+        } else {
+            if parts > 1 { out = heading(d, out, parts); }
+            out = bulk(d, out, m[base + u..base + u + size]);
+            if with & 2 != 0 { out = geo_four(d, out, far); }
+            if with & 4 != 0 {
+                d[out] = 58;
+                out = digits(d, out + 1, geo_floor(score));
+                d.write(out, b"\r\n");
+                out = out + 2;
+            }
+            if with & 1 != 0 {
+                let (lon, lat) = geo_split(score);
+                out = heading(d, out, 2);
+                out = score_put(d, out, lon);
+                out = score_put(d, out, lat);
+            }
+        }
+    }
+    let size = field_down(d, start, out);
+    if stored == false { return size; }
+    if d.len() < 2 * size + 2048 { return more(t, d, 2 * size + 2048); }
+    return geo_run(t, m, d, size, true);
+}
+
+fn geo(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if verb == GEOADD { return geo_add(t, m, s, d); }
+    if verb == GEOPOS { return geo_ask(t, m, s, d, true); }
+    if verb == GEOHASH { return geo_ask(t, m, s, d, false); }
+    if verb == GEODIST { return geo_between(t, m, s, d); }
+    return geo_find(t, m, s, d);
+}

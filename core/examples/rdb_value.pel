@@ -1,0 +1,48 @@
+use log;
+use cache;
+use pool;
+use table;
+use row;
+use kinds;
+use entries;
+use walk;
+use digits;
+use batch;
+use rdb;
+
+fn type_number(kind: usize) -> usize {
+    if kind == LIST_KIND {
+        return 1;
+    }
+    if kind == SET_KIND {
+        return 2;
+    }
+    if kind == HASH_KIND {
+        return 4;
+    }
+    return 5;
+}
+
+fn put_elements(w: &mut [u8], start: usize, p: &[u8], r: usize, kind: usize, from: usize) -> (usize, usize) {
+    let mut at = start;
+    let mut cursor = from;
+    while cursor != ENDED {
+        let one = walk_next(p, r, kind, cursor);
+        if one.next == 0 {
+            return (at, ENDED);
+        }
+        if w.len() - at < 32 + one.size + one.extent {
+            return (at, cursor);
+        }
+        at = put_text(w, at, p[one.from..one.from + one.size]);
+        if kind == HASH_KIND {
+            at = put_text(w, at, p[one.second..one.second + one.extent]);
+        }
+        if kind == SORTED_KIND {
+            w.write_u64_le(at, one.second);
+            at = at + 8;
+        }
+        cursor = one.next;
+    }
+    return (at, ENDED);
+}

@@ -1,0 +1,168 @@
+const DIGEST: usize = 8;
+const KEYS: usize = 72;
+const SHA_ROOM: usize = 136;
+const LOW: usize = 4294967295;
+
+fn turn(x: usize, n: usize) -> usize
+    requires x <= LOW, 1 <= n, n <= 31
+    ensures result <= LOW
+{
+    return (x >> n | x << 32 - n) & LOW;
+}
+
+fn sha_keys(w: &mut [u32]) -> usize
+    requires w.len() >= SHA_ROOM
+{
+    w[0] = 1779033703;
+    w[1] = 3144134277;
+    w[2] = 1013904242;
+    w[3] = 2773480762;
+    w[4] = 1359893119;
+    w[5] = 2600822924;
+    w[6] = 528734635;
+    w[7] = 1541459225;
+    w[72] = 1116352408;
+    w[73] = 1899447441;
+    w[74] = 3049323471;
+    w[75] = 3921009573;
+    w[76] = 961987163;
+    w[77] = 1508970993;
+    w[78] = 2453635748;
+    w[79] = 2870763221;
+    w[80] = 3624381080;
+    w[81] = 310598401;
+    w[82] = 607225278;
+    w[83] = 1426881987;
+    w[84] = 1925078388;
+    w[85] = 2162078206;
+    w[86] = 2614888103;
+    w[87] = 3248222580;
+    w[88] = 3835390401;
+    w[89] = 4022224774;
+    w[90] = 264347078;
+    w[91] = 604807628;
+    w[92] = 770255983;
+    w[93] = 1249150122;
+    w[94] = 1555081692;
+    w[95] = 1996064986;
+    w[96] = 2554220882;
+    w[97] = 2821834349;
+    w[98] = 2952996808;
+    w[99] = 3210313671;
+    w[100] = 3336571891;
+    w[101] = 3584528711;
+    w[102] = 113926993;
+    w[103] = 338241895;
+    w[104] = 666307205;
+    w[105] = 773529912;
+    w[106] = 1294757372;
+    w[107] = 1396182291;
+    w[108] = 1695183700;
+    w[109] = 1986661051;
+    w[110] = 2177026350;
+    w[111] = 2456956037;
+    w[112] = 2730485921;
+    w[113] = 2820302411;
+    w[114] = 3259730800;
+    w[115] = 3345764771;
+    w[116] = 3516065817;
+    w[117] = 3600352804;
+    w[118] = 4094571909;
+    w[119] = 275423344;
+    w[120] = 430227734;
+    w[121] = 506948616;
+    w[122] = 659060556;
+    w[123] = 883997877;
+    w[124] = 958139571;
+    w[125] = 1322822218;
+    w[126] = 1537002063;
+    w[127] = 1747873779;
+    w[128] = 1955562222;
+    w[129] = 2024104815;
+    w[130] = 2227730452;
+    w[131] = 2361852424;
+    w[132] = 2428436474;
+    w[133] = 2756734187;
+    w[134] = 3204031479;
+    w[135] = 3329325298;
+    return 0;
+}
+
+fn sha_block(text: &[u8], at: usize, w: &mut [u32]) -> usize
+    requires w.len() >= SHA_ROOM, at + 64 <= text.len()
+{
+    for i in 0..16 {
+        let j = at + i * 4;
+        w[DIGEST + i] = text[j] << 24 | text[j + 1] << 16 | text[j + 2] << 8 | text[j + 3];
+    }
+    for i in 16..64 {
+        let x = w[DIGEST + i - 15];
+        let y = w[DIGEST + i - 2];
+        let p1 = turn(x, 7);
+        let p2 = turn(x, 18);
+        let q1 = turn(y, 17);
+        let q2 = turn(y, 19);
+        w[DIGEST + i] = w[DIGEST + i - 16] + (p1 ^ p2 ^ x >> 3) + w[DIGEST + i - 7] + (q1 ^ q2 ^ y >> 10) & LOW;
+    }
+    let mut a = w[0];
+    let mut b = w[1];
+    let mut c = w[2];
+    let mut d = w[3];
+    let mut e = w[4];
+    let mut f = w[5];
+    let mut g = w[6];
+    let mut h = w[7];
+    for i in 0..64
+        invariant a <= LOW, b <= LOW, c <= LOW, d <= LOW, e <= LOW, f <= LOW, g <= LOW, h <= LOW
+    {
+        let r1 = turn(e, 6);
+        let r2 = turn(e, 11);
+        let r3 = turn(e, 25);
+        let t = h + (r1 ^ r2 ^ r3) + (g ^ e & (f ^ g)) + w[KEYS + i] + w[DIGEST + i];
+        let s1 = turn(a, 2);
+        let s2 = turn(a, 13);
+        let s3 = turn(a, 22);
+        let u = (s1 ^ s2 ^ s3) + (a & b | c & (a | b));
+        h = g;
+        g = f;
+        f = e;
+        e = d + t & LOW;
+        d = c;
+        c = b;
+        b = a;
+        a = t + u & LOW;
+    }
+    w[0] = w[0] + a & LOW;
+    w[1] = w[1] + b & LOW;
+    w[2] = w[2] + c & LOW;
+    w[3] = w[3] + d & LOW;
+    w[4] = w[4] + e & LOW;
+    w[5] = w[5] + f & LOW;
+    w[6] = w[6] + g & LOW;
+    w[7] = w[7] + h & LOW;
+    return 0;
+}
+
+pub fn sha256(text: &[u8], w: &mut [u32], tail: &mut [u8]) -> usize
+    requires w.len() >= SHA_ROOM, tail.len() >= 128, text.len() < 1 << 60
+{
+    let start = sha_keys(w);
+    let n = text.len();
+    let mut at = 0;
+    while n - at >= 64
+        invariant at <= n, n == text.len()
+    {
+        let done = sha_block(text, at, w);
+        at = at + 64;
+    }
+    let left = n - at;
+    for i in 0..128 { tail[i] = 0; }
+    for i in 0..left { tail[i] = text[at + i]; }
+    tail[left] = 128;
+    let mut end = 64;
+    if left >= 56 { end = 128; }
+    for i in 0..8 { tail[end - 1 - i] = n * 8 >> i * 8 & 255; }
+    let one = sha_block(tail, 0, w);
+    if end == 128 { let two = sha_block(tail, 64, w); }
+    return 0;
+}

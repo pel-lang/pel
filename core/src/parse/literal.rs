@@ -49,7 +49,7 @@ pub(super) fn word(bytes: &[u8]) -> u64 {
     digits.fold(0, |n, b| n << 8 | u64::from(*b))
 }
 
-pub(super) fn words(bytes: &[u8]) -> Vec<(u64, u64, Size)> {
+pub(crate) fn words(bytes: &[u8]) -> Vec<(u64, u64, Size)> {
     let mut found = Vec::new();
     let mut from = 0;
     for (n, size) in [

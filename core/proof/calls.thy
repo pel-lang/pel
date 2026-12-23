@@ -173,5 +173,13 @@ proof
   { have pick "(if c then 0 else x) = 0" { apply take_yes { assumption } { rewrite [reflexive] } }; arith }
   { have pick "(if c then 0 else x) = x" { apply take_no { assumption } { rewrite [reflexive] } }; split { assumption } { arith } }
 qed
+theorem if_known: !c y (x:num) n. (if c then x else y) = n ==> c ==> x = n
+proof
+  intro; have pick "(if c then x else y) = x" { apply take_yes { assumption } { rewrite [reflexive] } }; arith
+qed
+theorem if_other: !c (x:num) y n. (if c then x else y) = n ==> ~c ==> y = n
+proof
+  intro; have pick "(if c then x else y) = y" { apply take_no { assumption } { rewrite [reflexive] } }; arith
+qed
 theorem bit_if: !c x y. x <= 1 ==> y <= 1 ==> (if c then x else y) <= 1
 proof intro; cases "c" >> { simp >> arith } qed

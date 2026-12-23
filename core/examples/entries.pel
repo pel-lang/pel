@@ -1,0 +1,273 @@
+use log;
+use cache;
+use pool;
+use table;
+use row;
+
+const META: usize = 112;
+const LAST_MS: usize = 40;
+const LAST_SEQ: usize = 48;
+const GONE_MS: usize = 56;
+const GONE_SEQ: usize = 64;
+const ADDED: usize = 72;
+const SHAPES: usize = 80;
+const BEFORE_MS: usize = 88;
+const BEFORE_SEQ: usize = 96;
+const ADDED_AT: usize = 104;
+const NAMED: usize = 4;
+const SHAPE_BODY: usize = 8;
+const SHAPE_ROOM: usize = 1000;
+const SHAPE_MOST: usize = 15;
+const STEEP: usize = 4611686018427387904;
+const LONG_MARK: usize = 16;
+
+spec fn turned(p: &[u8], x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { 256 * turned(p, x, n - 1) + p[x + n - 1] }
+}
+
+spec fn entry_ms(p: &[u8], at: usize) -> usize {
+    if p[text_start(p, at)] == LONG_MARK { turned(p, text_start(p, at) + 1, 8) } else { score_at(p, at) }
+}
+
+spec fn entry_seq(p: &[u8], at: usize) -> usize {
+    if p[text_start(p, at)] == LONG_MARK { turned(p, text_start(p, at) + 9, 8) } else {
+        turned(p, text_start(p, at) + 1, p[text_start(p, at)])
+    }
+}
+
+spec fn entry_body(p: &[u8], at: usize) -> usize { text_start(p, at) + 1 + p[text_start(p, at)] }
+
+spec fn mark_fair(p: &[u8], at: usize) -> bool {
+    if p[text_start(p, at)] == LONG_MARK {
+        score_at(p, at) == STEEP && STEEP <= entry_ms(p, at)
+    } else {
+        p[text_start(p, at)] <= 8 && score_at(p, at) < STEEP
+            && (p[text_start(p, at)] == 0 || p[text_start(p, at) + 1] != 0)
+    }
+}
+
+spec fn mark_size(p: &[u8], at: usize) -> usize { 1 + p[text_start(p, at)] }
+
+spec fn mark_right(p: &[u8], at: usize) -> bool { mark_fair(p, at) == true && mark_size(p, at) < text_long(p, at) }
+
+spec fn field_end(p: &[u8], x: usize) -> usize {
+    if p[x] == 255 { x + 5 + p.read_u32_le(x + 1) } else { x + 1 + p[x] }
+}
+
+spec fn fields_end(p: &[u8], x: usize, n: usize) -> usize {
+    if n == 0 { x } else { fields_end(p, field_end(p, x), n - 1) }
+}
+
+spec fn shape_at(p: &[u8], s: usize, k: usize) -> usize {
+    if k == 0 { s + SHAPE_BODY } else { shape_at(p, s, k - 1) + p.read_u16_le(shape_at(p, s, k - 1)) }
+}
+
+spec fn shape_right(p: &[u8], x: usize) -> bool {
+    1 <= p[x + 2] && fields_end(p, x + 3, p[x + 2]) == x + p.read_u16_le(x)
+}
+
+spec fn shapes_right(p: &[u8], s: usize, n: usize) -> bool {
+    if n == 0 { true } else { shapes_right(p, s, n - 1) == true && shape_right(p, shape_at(p, s, n - 1)) == true }
+}
+
+spec fn shapes_whole(p: &[u8], meta: usize) -> bool {
+    p.read_u32_le(meta + SHAPES) == 0
+        || p.read_u32_le(UNIT * p.read_u32_le(meta + SHAPES) + 4 + NAMED) <= SHAPE_MOST
+            && 4 + SHAPE_BODY + p.read_u32_le(UNIT * p.read_u32_le(meta + SHAPES) + 4) <= UNIT * units(p, UNIT * p.read_u32_le(meta + SHAPES))
+            && shapes_right(p, UNIT * p.read_u32_le(meta + SHAPES) + 4, p.read_u32_le(UNIT * p.read_u32_le(meta + SHAPES) + 4 + NAMED)) == true
+            && shape_at(p, UNIT * p.read_u32_le(meta + SHAPES) + 4, p.read_u32_le(UNIT * p.read_u32_le(meta + SHAPES) + 4 + NAMED))
+                == UNIT * p.read_u32_le(meta + SHAPES) + 4 + SHAPE_BODY + p.read_u32_le(UNIT * p.read_u32_le(meta + SHAPES) + 4)
+}
+
+spec fn own_right(p: &[u8], at: usize, x: usize) -> bool {
+    if p[x] == 255 {
+        fields_end(p, x + 5, 2 * p.read_u32_le(x + 1)) == text_start(p, at) + text_long(p, at)
+    } else {
+        1 <= p[x] && fields_end(p, x + 1, 2 * p[x]) == text_start(p, at) + text_long(p, at)
+    }
+}
+
+spec fn entry_right(p: &[u8], meta: usize, at: usize) -> bool {
+    if p[entry_body(p, at)] == 0 { mark_right(p, at) == true && own_right(p, at, entry_body(p, at) + 1) == true } else {
+        mark_right(p, at) == true && p.read_u32_le(meta + SHAPES) != 0
+            && p[entry_body(p, at)] <= p.read_u32_le(UNIT * p.read_u32_le(meta + SHAPES) + 4 + NAMED)
+            && fields_end(p, entry_body(p, at) + 1, p[shape_at(p, UNIT * p.read_u32_le(meta + SHAPES) + 4, p[entry_body(p, at)] - 1) + 2])
+                == text_start(p, at) + text_long(p, at)
+    }
+}
+
+spec fn entries_right(p: &[u8], r: usize, meta: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        entries_right(p, r, meta, n - 1) == true && entry_right(p, meta, row_nth(p, r, n - 1, SCORES)) == true
+    }
+}
+
+spec fn reached(p: &[u8], meta: usize, at: usize) -> bool {
+    entry_ms(p, at) < p.read_u64_le(meta + LAST_MS)
+        || entry_ms(p, at) == p.read_u64_le(meta + LAST_MS) && entry_seq(p, at) <= p.read_u64_le(meta + LAST_SEQ)
+}
+
+fn mark_turn(p: &[u8], x: usize, n: usize) -> usize
+{
+    let mut v = 0;
+    let mut i = 0;
+    while i < n {
+        v = v << 8 | p[x + i];
+        i = i + 1;
+    }
+    return v;
+}
+
+fn mark_bytes(v: &mut [u8], at: usize, x: usize, n: usize) -> usize
+{
+    let mut i = 0;
+    while i < n {
+        v[at + i] = x >> 8 * (n - 1 - i) & 255;
+        i = i + 1;
+    }
+    return at + n;
+}
+
+fn mark_put(v: &mut [u8], ms: usize, seq: usize) -> (usize, usize)
+{
+    if ms >= STEEP {
+        v[0] = LONG_MARK;
+        mark_bytes(v, 1, ms, 8);
+        return (mark_bytes(v, 9, seq, 8), STEEP);
+    }
+    let mut n = 0;
+    if seq != 0 { n = (71 - seq.leading_zeros()) / 8; }
+    v[0] = n;
+    return (mark_bytes(v, 1, seq, n), ms);
+}
+
+fn mark_at(p: &[u8], at: usize) -> (usize, usize, usize, usize)
+{
+    let (from, n, tail) = text_at(p, at);
+    let head = p[from];
+    if head == LONG_MARK { return (mark_turn(p, from + 1, 8), mark_turn(p, from + 9, 8), from + 17, from + n); }
+    return (p.read_u64_le(tail), mark_turn(p, from + 1, head), from + 1 + head, from + n);
+}
+
+fn mark_rank(p: &[u8], r: usize, ms: usize, seq: usize) -> usize
+{
+    let mut v: [u8; 24];
+    let (n, score) = mark_put(v[0..24], ms, seq);
+    let (k, _) = row_rank(p, r, score | TOPBIT, v[0..n], 0);
+    return k;
+}
+
+fn mark_less(a: usize, b: usize, c: usize, e: usize) -> bool
+{
+    if a == c { return b < e; }
+    return a < c;
+}
+
+fn field_at(p: &[u8], x: usize) -> (usize, usize)
+{
+    let n = p[x];
+    if n < 255 { return (x + 1, n); }
+    return (x + 5, p.read_u32_le(x + 1));
+}
+
+fn field_put(d: &mut [u8], to: usize, v: &[u8]) -> usize
+{
+    let n = v.len();
+    let mut at = to + 1;
+    if n < 255 {
+        d[to] = n;
+    } else {
+        d[to] = 255;
+        d.write_u32_le(to + 1, n);
+        at = to + 5;
+    }
+    copy(d[at..at + n], v);
+    return at + n;
+}
+
+fn shape_body(p: &[u8], meta: usize, k: usize) -> usize
+{
+    let mut x = p.read_u32_le(meta + SHAPES) * UNIT + 4 + SHAPE_BODY;
+    let mut left = k;
+    while left > 1 {
+        left = left - 1;
+        x = x + p.read_u16_le(x);
+    }
+    return x;
+}
+
+fn entry_pairs(p: &[u8], meta: usize, x: usize) -> (usize, usize, usize, usize)
+{
+    let k = p[x];
+    if k == 0 {
+        let n = p[x + 1];
+        if n < 255 { return (n, x + 2, 0, 0); }
+        return (p.read_u32_le(x + 2), x + 6, 0, 0);
+    }
+    let q = shape_body(p, meta, k);
+    return (p[q + 2], x + 1, q + 3, p.read_u16_le(q));
+}
+
+fn fields_past(p: &[u8], x: usize, n: usize, end: usize) -> usize
+{
+    let mut at = x;
+    let mut left = n;
+    while left > 0 {
+        if at >= end { return 0; }
+        let (from, size) = field_at(p, at);
+        at = from + size;
+        left = left - 1;
+    }
+    return at;
+}
+
+fn shapes_check(p: &[u8], meta: usize) -> (bool, usize)
+{
+    let ref = p.read_u32_le(meta + SHAPES);
+    if ref == 0 { return (true, 0); }
+    let s = ref * UNIT + 4;
+    let end = s + SHAPE_BODY + p.read_u32_le(s);
+    let count = p.read_u32_le(s + NAMED);
+    if count > SHAPE_MOST || SHAPE_BODY + p.read_u32_le(s) > pool_space(p, ref * UNIT) { return (false, 0); }
+    let mut x = s + SHAPE_BODY;
+    let mut left = count;
+    while left > 0 {
+        left = left - 1;
+        if x + 4 > end || p[x + 2] == 0 { return (false, 0); }
+        let next = x + p.read_u16_le(x);
+        if next > end || fields_past(p, x + 3, p[x + 2], next) != next { return (false, 0); }
+        x = next;
+    }
+    if x != end { return (false, 0); }
+    return (true, count);
+}
+
+fn mark_check(p: &[u8], at: usize) -> usize
+{
+    let (from, n, tail) = text_at(p, at);
+    let score = p.read_u64_le(tail);
+    if n == 0 { return 0; }
+    let head = p[from];
+    if head == LONG_MARK {
+        if n < 17 || score != STEEP { return 0; }
+        if mark_turn(p, from + 1, 8) < STEEP { return 0; }
+        return 17;
+    }
+    if head > 8 || head + 1 > n || score >= STEEP { return 0; }
+    if head != 0 && p[from + 1] == 0 { return 0; }
+    return 1 + head;
+}
+
+fn entry_check(p: &[u8], meta: usize, at: usize, shapes: usize) -> bool
+{
+    let (from, n, _) = text_at(p, at);
+    let size = mark_check(p, at);
+    if size == 0 || size >= n { return false; }
+    let x = from + size;
+    if p[x] > shapes { return false; }
+    if p[x] == 0 && (x + 1 >= from + n || p[x + 1] == 0) { return false; }
+    let (pairs, first, names, _) = entry_pairs(p, meta, x);
+    let mut fields = pairs;
+    if names == 0 { fields = pairs * 2; }
+    return fields_past(p, first, fields, from + n) == from + n;
+}

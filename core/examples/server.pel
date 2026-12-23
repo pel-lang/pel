@@ -49,6 +49,7 @@ const FLUSHDB: usize = b"flushdb";
 const COMMAND: usize = b"command";
 const FLUSHALL: usize = b"flushall";
 const EXPIREAT: usize = b"expireat";
+const PEXPIREAT: usize = 6;
 
 const EX: usize = b"ex";
 const PX: usize = b"px";
@@ -100,7 +101,9 @@ spec fn framed(s: &[u8], p: usize) -> bool {
 }
 
 spec fn begin(s: &[u8], k: usize) -> usize {
-    if k == 0 { body(s, 0) } else { tail(s, begin(s, k - 1)) + 2 }
+    if k == 0 { if 0 < s.len() { body(s, 0) } else { 0 } } else {
+        if begin(s, k - 1) < s.len() { tail(s, begin(s, k - 1)) + 2 } else { 0 }
+    }
 }
 
 spec fn whole(s: &[u8], k: usize) -> bool {
@@ -119,13 +122,18 @@ spec fn nil(d: &[u8], n: usize) -> bool {
     n == 5 && d[0] == 36 && d[1] == 45 && d[2] == 49 && d[3] == 13 && d[4] == 10
 }
 
-spec fn count(d: &[u8], n: usize) -> bool { header(d, 0, 58) == true && body(d, 0) == n }
+spec fn count(d: &[u8], n: usize) -> bool { header(d, 0, 58) == true && body(d, 0) == n && numeral(d, 1) <= FAR }
 
 spec fn text(d: &[u8], n: usize) -> bool { framed(d, 0) == true && tail(d, 0) + 2 == n }
 
+spec fn list(d: &[u8], n: usize) -> bool { whole(d, numeral(d, 1)) == true && begin(d, numeral(d, 1)) == n }
+
+spec fn minus(d: &[u8], n: usize) -> bool { d[0] == 58 && header(d, 1, 45) == true && body(d, 1) == n && numeral(d, 2) <= FAR + 1 }
+
 spec fn reply(d: &[u8], n: usize) -> bool {
     if 3 <= n && n <= d.len() {
-        line(d, n) == true || nil(d, n) == true || count(d, n) == true || text(d, n) == true
+        line(d, n) == true || nil(d, n) == true || count(d, n) == true || text(d, n) == true || list(d, n) == true
+            || minus(d, n) == true
     } else { false }
 }
 
@@ -141,8 +149,17 @@ lemma lined(d: &[u8], n: usize)
     ensures reply(d, n) == true
 {}
 
+lemma spoken(d: &[u8], n: usize)
+    requires 3 <= n, n <= d.len(), d[0] == 43 || d[0] == 45, forall j in 0..n - 2: d[j] != 13,
+        forall j in 0..n - 2: d[j] != 10, d[n - 2] == 13, d[n - 1] == 10
+    ensures reply(d, n) == true
+{
+    quiet(d, n - 2);
+    lined(d, n);
+}
+
 lemma counted_reply(d: &[u8], n: usize)
-    requires 3 <= n, n <= d.len(), header(d, 0, 58) == true, body(d, 0) == n
+    requires 3 <= n, n <= d.len(), header(d, 0, 58) == true, body(d, 0) == n, numeral(d, 1) <= FAR
     ensures reply(d, n) == true
 {}
 
@@ -161,12 +178,119 @@ lemma halts(s: &[u8], i: usize, n: usize)
     induction n;
 }
 
+lemma extent_most(s: &[u8], n: usize)
+    ensures extent(s, n) <= n
+{
+    induction n;
+}
+
+lemma extent_last(s: &[u8], n: usize)
+    ensures extent(s, n) == n && 1 <= n ==> extent(s, n - 1) == n - 1,
+        extent(s, n) == n && 1 <= n ==> digit(s[n - 1]) == true
+{
+    if 1 <= n {
+        extent_most(s, n - 1);
+        if extent(s, n - 1) == n - 1 { if digit(s[n - 1]) == true {} }
+    }
+}
+
+lemma digit_least(c: usize)
+    ensures digit(c) == true ==> 48 <= c
+{}
+
+lemma extent_self(s: &[u8], n: usize)
+    ensures extent(s, extent(s, n)) == extent(s, n)
+{
+    induction n;
+}
+
+lemma amount_step(s: &[u8], n: usize)
+    ensures extent(s, n) == n && 1 <= n ==> amount(s, n - 1) <= amount(s, n)
+{
+    extent_last(s, n);
+    if 1 <= n { digit_least(s[n - 1]); }
+}
+
+lemma amount_grows(s: &[u8], i: usize, n: usize)
+    ensures i <= n && extent(s, n) == n ==> amount(s, i) <= amount(s, n)
+{
+    induction n;
+    extent_last(s, n);
+    amount_step(s, n);
+    if i == n {}
+}
+
+lemma extent_grows(s: &[u8], i: usize, n: usize)
+    ensures extent(s, i) == i && i <= n ==> i <= extent(s, n)
+{
+    induction n;
+}
+
+spec fn metered(s: &[u8]) -> bool {
+    if 1 <= width(s) && width(s) + 2 <= s.len() {
+        if s[width(s)] == 13 && s[width(s) + 1] == 10 {
+            if width(s) == 1 || s[0] != 48 { amount(s, width(s)) <= LONG } else { false }
+        } else { false }
+    } else { false }
+}
+
+lemma metered_opens(s: &[u8])
+    ensures metered(s) == true ==> 1 <= width(s) && width(s) + 2 <= s.len(),
+        metered(s) == true ==> s[width(s)] == 13 && s[width(s) + 1] == 10,
+        metered(s) == true && width(s) >= 2 ==> s[0] != 48, metered(s) == true ==> amount(s, width(s)) <= LONG
+{}
+
+lemma ends(s: &[u8], i: usize)
+    requires i < s.len(), extent(s, i) == i, digit(s[i]) == false, i == 0 || i + 2 > s.len() || s[i] != 13 || s[i + 1] != 10
+    ensures metered(s) == false
+{
+    halts(s, i, s.len());
+    metered_opens(s);
+}
+
+lemma extent_one(s: &[u8], i: usize)
+    ensures extent(s, i) == i && 1 <= i ==> digit(s[0]) == true
+{
+    induction i;
+    extent_last(s, i);
+    if i == 1 {}
+}
+
+lemma lead(s: &[u8], i: usize)
+    ensures extent(s, i) == i && 1 <= i && amount(s, i) == 0 ==> s[0] == 48
+{
+    induction i;
+    extent_last(s, i);
+    if 1 <= i { digit_least(s[i - 1]); }
+    if i == 1 {}
+}
+
+lemma extent_first(s: &[u8], n: usize)
+    ensures 1 <= extent(s, n) ==> digit(s[0]) == true
+{
+    extent_self(s, n);
+    extent_one(s, extent(s, n));
+}
+
+lemma more_digits(s: &[u8], i: usize)
+    requires i < s.len(), extent(s, i) == i, digit(s[i]) == true, i > 0 && amount(s, i) == 0 || amount(s, i) > 999999999
+    ensures metered(s) == false
+{
+    metered_opens(s);
+    extent_grows(s, i + 1, s.len());
+    extent_self(s, s.len());
+    amount_grows(s, i, width(s));
+    if i > 0 {
+        lead(s, i);
+    }
+}
+
 fn length(s: &[u8]) -> (usize, usize)
     requires s.len() <= FAR
     ensures result.0 <= s.len(), result.0 >= 2 ==> result.0 >= 3, result.1 <= 9999999999,
         result.0 >= 2 ==> s[result.0 - 2] == 13 && s[result.0 - 1] == 10,
         result.0 >= 2 ==> result.0 == width(s) + 2,
-        result.0 >= 2 ==> result.1 == amount(s, width(s))
+        result.0 >= 2 ==> result.1 == amount(s, width(s)), metered(s) == true ==> result.0 >= 2
 {
     let mut i = 0;
     let mut n = 0;
@@ -175,20 +299,69 @@ fn length(s: &[u8]) -> (usize, usize)
     {
         let c = s[i];
         if c == 13 {
-            if i == 0 { return (1, 0); }
-            if s.len() - i == 1 { return (0, 0); }
-            if s[i + 1] != 10 { return (1, 0); }
             assert digit(s[i]) == false;
+            if i == 0 {
+                ends(s, i);
+                return (1, 0);
+            }
+            if s.len() - i == 1 {
+                ends(s, i);
+                metered_opens(s);
+    return (0, 0);
+            }
+            if s[i + 1] != 10 {
+                ends(s, i);
+                return (1, 0);
+            }
             halts(s, i, s.len());
             return (i + 2, n);
         }
-        if c < 48 || c > 57 { return (1, 0); }
-        if i > 0 && n == 0 { return (1, 0); }
-        if n > 999999999 { return (1, 0); }
+        if c < 48 || c > 57 {
+            assert digit(s[i]) == false;
+            ends(s, i);
+            return (1, 0);
+        }
+        assert digit(s[i]) == true;
+        if i > 0 && n == 0 {
+            more_digits(s, i);
+            return (1, 0);
+        }
+        if n > 999999999 {
+            more_digits(s, i);
+            return (1, 0);
+        }
         n = n * 10 + (c - 48);
         i = i + 1;
     }
     return (0, 0);
+}
+
+spec fn fitting(s: &[u8], p: usize) -> bool {
+    if p < s.len() && framed(s, p) == true { metered(s[p + 1..s.len()]) == true } else { false }
+}
+
+lemma header_facts(s: &[u8], p: usize, mark: usize)
+    ensures header(s, p, mark) == true ==> p < s.len(), header(s, p, mark) == true ==> s[p] == mark
+{}
+
+lemma framed_facts(s: &[u8], p: usize)
+    ensures framed(s, p) == true ==> header(s, p, 36) == true, framed(s, p) == true ==> tail(s, p) + 2 <= s.len(),
+        framed(s, p) == true ==> s[tail(s, p)] == 13 && s[tail(s, p) + 1] == 10
+{}
+
+lemma fitting_parts(s: &[u8], p: usize)
+    ensures fitting(s, p) == true ==> framed(s, p) == true, fitting(s, p) == true ==> metered(s[p + 1..s.len()]) == true
+{}
+
+lemma fitting_opens(s: &[u8], p: usize)
+    ensures fitting(s, p) == true ==> p < s.len() && s[p] == 36, fitting(s, p) == true ==> metered(s[p + 1..s.len()]) == true,
+        fitting(s, p) == true ==> tail(s, p) + 2 <= s.len() && s[tail(s, p)] == 13 && s[tail(s, p) + 1] == 10,
+        fitting(s, p) == true ==> numeral(s, p + 1) <= LONG
+{
+    fitting_parts(s, p);
+    framed_facts(s, p);
+    header_facts(s, p, 36);
+    if fitting(s, p) == true { metered_opens(s[p + 1..s.len()]); }
 }
 
 fn string(s: &[u8], p: usize) -> (usize, usize, usize)
@@ -199,8 +372,10 @@ fn string(s: &[u8], p: usize) -> (usize, usize, usize)
         result.0 >= 2 ==> result.2 + 2 == result.0, result.0 >= 2 ==> s[p] == 36,
         result.0 >= 2 ==> s[result.2] == 13 && s[result.2 + 1] == 10,
         result.0 >= 2 ==> framed(s, p) == true,
-        result.0 >= 2 ==> result.1 == body(s, p) && result.2 == tail(s, p)
+        result.0 >= 2 ==> result.1 == body(s, p) && result.2 == tail(s, p),
+        fitting(s, p) == true ==> result.0 >= 2
 {
+    fitting_opens(s, p);
     if p == s.len() { return (0, s.len() + 1, 0); }
     if s[p] != 36 { return (1, 4, s[p]); }
     let (w, n) = length(s[p + 1..s.len()]);
@@ -215,6 +390,8 @@ fn string(s: &[u8], p: usize) -> (usize, usize, usize)
 
 fn blank(c: usize) -> bool { return c == 32 || c >= 9 && c <= 13; }
 
+fn parted(c: usize) -> bool { return c == 32 || c == 9 || c == 10 || c == 13 || c == 0; }
+
 fn token(s: &[u8], from: usize) -> (usize, usize, usize)
     requires from <= s.len(), s.len() <= FAR
     ensures result.0 <= s.len() + 3, result.0 == 1 ==> result.1 == 9,
@@ -226,7 +403,7 @@ fn token(s: &[u8], from: usize) -> (usize, usize, usize)
         invariant from <= p, p <= s.len()
     {
         let c = s[p];
-        if c == 10 { return (2, 0, 0); }
+        if c == 10 || c == 0 { return (2, 0, 0); }
         let gap = blank(c);
         if gap == false { break; }
         p = p + 1;
@@ -239,7 +416,7 @@ fn token(s: &[u8], from: usize) -> (usize, usize, usize)
             invariant p < i, i <= s.len()
         {
             let c = s[i];
-            let gap = blank(c);
+            let gap = parted(c);
             if gap == true { return (i + 3, p, i); }
             if c == 34 || c == 39 { return (1, 9, 0); }
             i = i + 1;
@@ -251,11 +428,11 @@ fn token(s: &[u8], from: usize) -> (usize, usize, usize)
         invariant p < i, i <= s.len()
     {
         let c = s[i];
-        if c == 92 || c == 10 { return (1, 9, 0); }
+        if c == 92 || c == 10 || c == 0 { return (1, 9, 0); }
         if c == quote {
             if i + 1 == s.len() { return (0, 0, 0); }
             let gap = blank(s[i + 1]);
-            if gap == false { return (1, 9, 0); }
+            if gap == false && s[i + 1] != 0 { return (1, 9, 0); }
             return (i + 4, p + 1, i);
         }
         i = i + 1;
@@ -267,7 +444,8 @@ fn inline(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
     requires s.len() <= FAR
     ensures result.0 <= 9, result.0 == 0 ==> result.1 > s.len(), result.0 == 1 ==> result.1 <= s.len(),
         result.0 == 1 ==> result.1 > 0, result.3 <= result.4, result.4 <= s.len(), result.5 <= result.6,
-        result.6 <= s.len(), result.7 <= s.len(), result.2 <= s.len(), result.0 >= 2 ==> result.1 <= 255
+        result.6 <= s.len(), result.7 <= s.len(), result.2 <= s.len(), result.0 >= 2 ==> result.1 <= 255,
+        result.0 == 1 ==> result.4 < result.1 && result.6 < result.1 && result.7 < result.1
 {
     let mut p = 0;
     let mut n = 0;
@@ -277,14 +455,14 @@ fn inline(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
     let mut e = 0;
     let mut third = 0;
     while p < s.len()
-        invariant p <= s.len(), n <= p, a <= b, b <= s.len(), c <= e, e <= s.len(), third <= s.len()
+        invariant p <= s.len(), n <= p, a <= b, b <= p, c <= e, e <= p, third <= p
     {
         let (next, x, y) = token(s, p);
         if next == 0 { break; }
         if next == 1 { return (x, 0, 0, 0, 0, 0, 0, 0); }
         if next == 2 {
             while p < s.len()
-                invariant p <= s.len()
+                invariant p <= s.len(), b <= p, e <= p, third <= p
             {
                 if s[p] == 10 { return (1, p + 1, n, a, b, c, e, third); }
                 p = p + 1;
@@ -300,21 +478,72 @@ fn inline(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
     return (0, s.len() + 1, 0, 0, 0, 0, 0, 0);
 }
 
+spec fn suits(s: &[u8], k: usize) -> bool {
+    if k == 0 { s.len() > 0 && metered(s[1..s.len()]) == true } else {
+        if suits(s, k - 1) == true { fitting(s, begin(s, k - 1)) == true } else { false }
+    }
+}
+
+lemma suits_at(s: &[u8], k: usize, n: usize)
+    ensures suits(s, n) == true && k < n ==> fitting(s, begin(s, k)) == true
+{
+    induction n;
+    if k + 1 == n {}
+}
+
+lemma suits_head(s: &[u8], n: usize)
+    ensures suits(s, n) == true ==> s.len() > 0 && metered(s[1..s.len()]) == true
+{
+    induction n;
+}
+
+lemma metered_first(s: &[u8])
+    ensures metered(s) == true ==> s.len() >= 3 && digit(s[0]) == true
+{
+    metered_opens(s);
+    extent_first(s, s.len());
+}
+
+lemma unsuited(s: &[u8], k: usize, n: usize)
+    requires k < n, fitting(s, begin(s, k)) == false
+    ensures suits(s, n) == false
+{
+    suits_at(s, k, n);
+}
+
+spec fn head(s: &[u8], k: usize) -> usize {
+    if begin(s, k) < s.len() { body(s, begin(s, k)) } else { 0 }
+}
+
+spec fn foot(s: &[u8], k: usize) -> usize {
+    if begin(s, k) < s.len() { tail(s, begin(s, k)) } else { 0 }
+}
+
+lemma head_foot(s: &[u8], k: usize)
+    requires begin(s, k) < s.len()
+    ensures head(s, k) == body(s, begin(s, k)), foot(s, k) == tail(s, begin(s, k))
+{}
+
 fn parse(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
     requires s.len() > 0, s.len() <= FAR
     ensures result.0 <= 9, result.0 == 0 ==> result.1 > s.len(), result.0 == 1 ==> result.1 <= s.len(),
-        result.0 == 1 ==> result.1 > 0, result.0 >= 2 ==> result.1 <= 255,
+        result.0 == 1 ==> result.1 > 0, result.0 == 1 ==> result.2 <= FAR, result.0 >= 2 ==> result.1 <= 255,
         result.3 <= result.4, result.4 <= s.len(), result.5 <= result.6, result.6 <= s.len(),
-        result.7 <= s.len(),
+        result.7 <= s.len(), result.0 == 1 ==> result.4 <= result.1 && result.6 <= result.1 && result.7 <= result.1,
+        result.0 == 1 && result.2 >= 1 && s[0] != 42 ==> result.4 < result.1,
+        result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.4 + 2 <= result.1,
         result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> whole(s, result.2) == true,
         result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.2 == numeral(s, 1),
         result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.1 == begin(s, result.2),
-        result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.3 == body(s, begin(s, 0)) && result.4 == tail(s, begin(s, 0)),
-        result.0 == 1 && result.2 >= 2 && s[0] == 42 ==> result.5 == body(s, begin(s, 1)) && result.6 == tail(s, begin(s, 1)),
-        result.0 == 1 && result.2 >= 2 && s[0] == 42 ==> result.7 == begin(s, 2)
+        result.0 == 1 && result.2 >= 1 && s[0] == 42 ==> result.3 == head(s, 0) && result.4 == foot(s, 0),
+        result.0 == 1 && result.2 >= 2 && s[0] == 42 ==> result.5 == head(s, 1) && result.6 == foot(s, 1),
+        result.0 == 1 && result.2 >= 2 && s[0] == 42 ==> result.7 == begin(s, 2),
+        s[0] == 42 && suits(s, numeral(s, 1)) == true && numeral(s, 1) <= MANY ==> result.0 == 1 && result.2 == numeral(s, 1)
 {
     if s[0] != 42 { return inline(s); }
+    suits_head(s, numeral(s, 1));
     if s.len() == 1 { return (0, 2, 0, 0, 0, 0, 0, 0); }
+    metered_first(s[1..s.len()]);
     if s[1] == 45 {
         let (skip, v) = length(s[2..s.len()]);
         if skip == 0 { return (0, s.len() + 1, 0, 0, 0, 0, 0, 0); }
@@ -323,8 +552,10 @@ fn parse(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
     }
     let (w, n) = length(s[1..s.len()]);
     if w == 0 { return (0, s.len() + 1, 0, 0, 0, 0, 0, 0); }
-    if w == 1 || n > MANY { return (2, 0, 0, 0, 0, 0, 0, 0); }
+    if w == 1 || n > 2147483647 { return (2, 0, 0, 0, 0, 0, 0, 0); }
+    if n > MANY { return (6, 0, 0, 0, 0, 0, 0, 0); }
     let at = 1 + w;
+    assert n == numeral(s, 1);
     let mut p = at;
     let mut k = 0;
     let mut a = 0;
@@ -334,14 +565,25 @@ fn parse(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
     let mut third = 0;
     while k < n
         invariant k <= n, at <= p, p <= s.len(), a <= b, b <= s.len(), c <= e, e <= s.len(), third <= s.len(),
+            b <= p, e <= p, third <= p, k >= 1 ==> b + 2 <= p,
             whole(s, k) == true, p == begin(s, k),
-            k >= 1 ==> a == body(s, begin(s, 0)) && b == tail(s, begin(s, 0)),
-            k >= 2 ==> c == body(s, begin(s, 1)) && e == tail(s, begin(s, 1)),
+            k >= 1 ==> a == head(s, 0) && b == foot(s, 0),
+            k >= 2 ==> c == head(s, 1) && e == foot(s, 1),
             k >= 2 ==> third == begin(s, 2)
     {
         let (next, x, y) = string(s, p);
-        if next == 0 { return (0, x, 0, 0, 0, 0, 0, 0); }
-        if next == 1 { return (x, y, 0, 0, 0, 0, 0, 0); }
+        if next == 0 {
+            assert fitting(s, p) == false;
+            unsuited(s, k, n);
+            return (0, x, 0, 0, 0, 0, 0, 0);
+        }
+        if next == 1 {
+            assert fitting(s, p) == false;
+            unsuited(s, k, n);
+            return (x, y, 0, 0, 0, 0, 0, 0);
+        }
+        if k == 0 { head_foot(s, 0); }
+        if k == 1 { head_foot(s, 1); }
         p = next;
         if k == 0 { a = x; b = y; third = p; }
         if k == 1 { c = x; e = y; third = p; }
@@ -352,7 +594,8 @@ fn parse(s: &[u8]) -> (usize, usize, usize, usize, usize, usize, usize, usize)
 
 fn item(s: &[u8], p: usize) -> (usize, usize, usize)
     requires p <= s.len(), 0 < s.len(), s.len() <= FAR
-    ensures p <= result.0, result.0 <= s.len(), p <= result.1, result.1 <= result.2, result.2 <= s.len()
+    ensures p <= result.0, result.0 <= s.len(), p <= result.1, result.1 <= result.2, result.2 <= s.len(),
+        s[0] == 42 && p < s.len() && fitting(s, p) == true ==> result.1 == body(s, p) && result.2 == tail(s, p)
 {
     if s[0] == 42 {
         let (next, a, b) = string(s, p);
@@ -364,11 +607,18 @@ fn item(s: &[u8], p: usize) -> (usize, usize, usize)
     return (after - 3, x, y);
 }
 
+spec fn titled(s: &[u8], a: usize, x: usize, y: usize, z: usize) -> bool {
+    s[a] | 32 == x && s[a + 1] | 32 == y && s[a + 2] | 32 == z
+}
+
 fn word(s: &[u8], a: usize, b: usize) -> usize
     requires a <= b, b <= s.len()
+    ensures b == a + 3 && a + 8 <= s.len() && titled(s, a, b'g', b'e', b't') == true ==> result == GET,
+        b == a + 3 && a + 8 <= s.len() && titled(s, a, b's', b'e', b't') == true ==> result == SET
 {
     let n = b - a;
-    if n == 0 || n > 8 { return 0; }
+    if n == 0 { return 0; }
+    if n > 8 { return 0; }
     if s.len() - a >= 8 {
         return (s.read_u64_le(a) | 2314885530818453536) & 18446744073709551615 >> 64 - n * 8;
     }
@@ -542,6 +792,15 @@ fn number(d: &mut [u8], n: usize) -> usize
     return at + 2;
 }
 
+fn integral(d: &mut [u8], n: usize) -> usize
+    requires d.len() >= 32, n <= FAR
+    ensures 4 <= result, result <= 23, reply(d, result) == true, count(d, result) == true, numeral(d, 1) == n
+{
+    let size = number(d, n);
+    counted_reply(d, size);
+    return size;
+}
+
 fn bulk(d: &mut [u8], at: usize, v: &[u8]) -> usize
     requires at <= d.len(), v.len() <= FAR
     ensures result <= d.len(), result != 0 ==> at + 5 + v.len() <= result,
@@ -567,11 +826,69 @@ fn bulk(d: &mut [u8], at: usize, v: &[u8]) -> usize
     return end + 2;
 }
 
+lemma single_digit(d: &[u8], at: usize, n: usize, mark: usize)
+    requires at + 4 <= d.len(), d[at] == mark, d[at + 1] == 48 + n, n <= 9, d[at + 2] == 13, d[at + 3] == 10
+    ensures header(d, at, mark) == true, body(d, at) == at + 4, numeral(d, at + 1) == n
+{
+    sized(d, at, 1, n, mark);
+}
+
+lemma double_digit(d: &[u8], at: usize, a: usize, b: usize, mark: usize)
+    requires at + 5 <= d.len(), d[at] == mark, d[at + 1] == 48 + a, a <= 9, d[at + 2] == 48 + b, b <= 9, d[at + 3] == 13,
+        d[at + 4] == 10
+    ensures header(d, at, mark) == true, body(d, at) == at + 5, numeral(d, at + 1) == a * 10 + b
+{
+    sized(d, at, 2, a * 10 + b, mark);
+}
+
+lemma list_reply(d: &[u8], n: usize)
+    requires 3 <= n, n <= d.len(), whole(d, numeral(d, 1)) == true, begin(d, numeral(d, 1)) == n
+    ensures reply(d, n) == true
+{}
+
+lemma framed_by(d: &[u8], at: usize, p: usize, n: usize)
+    requires header(d, at, 36) == true, body(d, at) == p, numeral(d, at + 1) == n, p + n + 2 <= d.len(), d[p + n] == 13,
+        d[p + n + 1] == 10
+    ensures framed(d, at) == true, tail(d, at) == p + n
+{}
+
+lemma starts(d: &[u8])
+    ensures whole(d, 0) == header(d, 0, 42), d.len() > 0 ==> begin(d, 0) == body(d, 0)
+{}
+
+lemma follows(d: &[u8], k: usize)
+    ensures whole(d, k) == true && framed(d, begin(d, k)) == true ==> whole(d, k + 1) == true,
+        begin(d, k) < d.len() ==> begin(d, k + 1) == tail(d, begin(d, k)) + 2
+{}
+
+lemma pair_reply(d: &[u8], p: usize, q: usize, n: usize)
+    requires 3 <= n, n <= d.len(), header(d, 0, 42) == true, numeral(d, 1) == 2, body(d, 0) == p, framed(d, p) == true,
+        tail(d, p) + 2 == q, framed(d, q) == true, tail(d, q) + 2 == n
+    ensures reply(d, n) == true
+{
+    starts(d);
+    follows(d, 0);
+    follows(d, 1);
+    list_reply(d, n);
+}
+
+fn empty(d: &mut [u8]) -> usize
+    requires d.len() >= 32
+    ensures result == 4, reply(d, result) == true
+{
+    d.write(0, b"*0\r\n");
+    single_digit(d, 0, 0, 42);
+    starts(d);
+    list_reply(d, 4);
+    return 4;
+}
+
 fn okay(d: &mut [u8]) -> usize
     requires d.len() >= 32
-    ensures result == 5
+    ensures result == 5, d[0] == 43, d[1] == 79, d[2] == 75, d[3] == 13, d[4] == 10, reply(d, result) == true
 {
     d.write(0, b"+OK\r\n");
+    spoken(d, 5);
     return 5;
 }
 
@@ -584,14 +901,152 @@ fn none(d: &mut [u8]) -> usize
     return 5;
 }
 
+spec fn tells(d: &[u8], n: usize, v: &[u8]) -> bool {
+    if text(d, n) == true && numeral(d, 1) == v.len() { agree(d[body(d, 0)..d.len()], v, v.len()) == true } else { false }
+}
+
+lemma tells_builds(d: &[u8], n: usize, v: &[u8])
+    requires framed(d, 0) == true, n == body(d, 0) + v.len() + 2, numeral(d, 1) == v.len(),
+        forall j in 0..v.len(): d[body(d, 0) + j] == v[j]
+    ensures tells(d, n, v) == true
+{
+    agree_all(d[body(d, 0)..d.len()], v, v.len());
+}
+
+lemma tells_moves(d: &[u8], n: usize, v: &[u8], w: &[u8])
+    requires v.len() == w.len(), agree(v, w, v.len()) == true
+    ensures tells(d, n, v) == true ==> tells(d, n, w) == true
+{
+    if tells(d, n, v) == true { agree_chain(d[body(d, 0)..d.len()], v, w, v.len()); }
+}
+
+spec fn live(t: &[u64], m: &[u8], key: &[u8], y: usize) -> bool {
+    if owns(t, m, key, y) == true && dead(t, m, y) == false { m.read_u32_le(at_seat(t, y) + STATE) < 256 } else { false }
+}
+
+spec fn serves(t: &[u64], m: &[u8], d: &[u8], n: usize, k: usize, y: usize) -> bool {
+    tells(d, n, m[at_seat(t, y) + NODE + k..at_seat(t, y) + NODE + k + m.read_u32_le(at_seat(t, y) + VALUE)])
+}
+
+spec fn hits(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize) -> bool {
+    if live(t, m, key, y) == true {
+        if p == at_seat(t, y) && p != m.len() { intact(m, w, p) == true && w.read_u32_le(p + STATE) < 256 } else { false }
+    } else { true }
+}
+
+lemma hits_opens(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    ensures hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> p == at_seat(t, y) && p != m.len(),
+        hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> intact(m, w, p) == true,
+        hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> w.read_u32_le(p + STATE) < 256
+{}
+
+lemma live_opens(t: &[u64], m: &[u8], key: &[u8], y: usize)
+    ensures live(t, m, key, y) == true ==> owns(t, m, key, y) == true, live(t, m, key, y) == true ==> dead(t, m, y) == false,
+        live(t, m, key, y) == true ==> m.read_u32_le(at_seat(t, y) + STATE) < 256
+{}
+
+lemma hits_builds(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    requires p == at_seat(t, y), p != m.len(), intact(m, w, p) == true, w.read_u32_le(p + STATE) < 256
+    ensures hits(t, m, w, key, p, y) == true
+{}
+
+lemma hits_idle(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    requires live(t, m, key, y) == false
+    ensures hits(t, m, w, key, p, y) == true
+{}
+
+lemma misses(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    requires owns(t, m, key, y) == true ==> dead(t, m, y) == true
+    ensures hits(t, m, w, key, p, y) == true
+{
+    live_opens(t, m, key, y);
+    if live(t, m, key, y) == false { hits_idle(t, m, w, key, p, y); }
+}
+
+lemma strikes(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], m.len() == w.len(), p != m.len(),
+        owns(u, w, key, y) == true ==> at_seat(u, y) == p,
+        m.read_u32_le(p + STATE) < 256 ==> w.read_u32_le(p + STATE) < 256
+    ensures lasts(t, u, m, w, 0, y) == true ==> hits(t, m, w, key, p, y) == true
+{
+    if live(t, m, key, y) == false { hits_idle(t, m, w, key, p, y); } else {
+        if lasts(t, u, m, w, 0, y) == true {
+            live_opens(t, m, key, y);
+            owns_opens(t, m, key, y);
+            lasts_opens(t, u, m, w, 0, y);
+            level_seat(t, u, y);
+            holds_kept(m, w, at_seat(t, y), key);
+            owns_opens(u, w, key, y);
+            hits_builds(t, m, w, key, p, y);
+        }
+    }
+}
+
+lemma low_byte(m: &[u8], p: usize)
+    ensures m.read_u32_le(p) < 256 ==> m[p + 1] == 0
+{}
+
+lemma value_at(m: &[u8], w: &[u8], p: usize, k: usize, j: usize)
+    requires printed(m, w, p) == true, k == m.read_u32_le(p + KEY), weight(m, p) >= NODE + k + m.read_u32_le(p + VALUE)
+    ensures j < m.read_u32_le(p + VALUE) ==> w[p + NODE + k + j] == m[p + NODE + k + j]
+{
+    print_at(m, w, p, k + m.read_u32_le(p + VALUE), k + j);
+}
+
+lemma told(d: &[u8], n: usize, v: &[u8])
+    requires n != 0 ==> framed(d, 0) == true, n != 0 ==> n == body(d, 0) + v.len() + 2, n != 0 ==> numeral(d, 1) == v.len(),
+        forall j in 0..v.len(): n != 0 ==> d[body(d, 0) + j] == v[j]
+    ensures n != 0 ==> tells(d, n, v) == true
+{
+    if n != 0 { tells_builds(d, n, v); }
+}
+
+lemma nobody(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    requires p == m.len() || w[p + STATE + 1] != 0
+    ensures hits(t, m, w, key, p, y) == true ==> live(t, m, key, y) == false
+{
+    if hits(t, m, w, key, p, y) == true {
+        hits_opens(t, m, w, key, p, y);
+        if p != m.len() { low_byte(w, p + STATE); }
+    }
+}
+
+lemma sizes(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    ensures hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true
+        ==> m.read_u32_le(at_seat(t, y) + VALUE) == w.read_u32_le(p + VALUE)
+{
+    if hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true {
+        hits_opens(t, m, w, key, p, y);
+        intact_opens(m, w, p);
+        body_value(m, w, p);
+    }
+}
+
+lemma served(t: &[u64], m: &[u8], w: &[u8], d: &[u8], n: usize, key: &[u8], p: usize, y: usize)
+    requires m.len() == w.len(), w.read_u32_le(p + KEY) == key.len(), p + NODE + key.len() + w.read_u32_le(p + VALUE) <= w.len(),
+        tells(d, n, w[p + NODE + key.len()..p + NODE + key.len() + w.read_u32_le(p + VALUE)]) == true
+    ensures hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> serves(t, m, d, n, key.len(), y) == true
+{
+    if hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true {
+        hits_opens(t, m, w, key, p, y);
+        intact_opens(m, w, p);
+        body_value(m, w, p);
+        weighs(m, p);
+        forall j in 0..m.read_u32_le(p + VALUE): value_at(m, w, p, key.len(), j);
+        agree_all(w[p + NODE + key.len()..p + NODE + key.len() + w.read_u32_le(p + VALUE)],
+            m[p + NODE + key.len()..p + NODE + key.len() + m.read_u32_le(p + VALUE)], m.read_u32_le(p + VALUE));
+        tells_moves(d, n, w[p + NODE + key.len()..p + NODE + key.len() + w.read_u32_le(p + VALUE)],
+            m[p + NODE + key.len()..p + NODE + key.len() + m.read_u32_le(p + VALUE)]);
+    }
+}
+
 fn more(t: &mut [u64], d: &mut [u8], n: usize) -> usize
     requires d.len() >= 1024, t.len() >= 1056
-    ensures result <= 29, result != 0 ==> reply(d, result) == true, forall i in 0..t.len(): i != ROOM ==> t[i] == old(t[i])
+    ensures result <= 29, result != 0 ==> reply(d, result) == true, result != 0 ==> n > t[MOST], result != 0 ==> d[0] == 45, forall i in 0..t.len(): i != ROOM ==> t[i] == old(t[i])
 {
     if n > t[MOST] {
         d.write(0, b"-ERR the reply is too large\r\n");
-        quiet(d, 27);
-        lined(d, 29);
+        spoken(d, 29);
         return 29;
     }
     t[ROOM] = n;
@@ -600,12 +1055,15 @@ fn more(t: &mut [u64], d: &mut [u8], n: usize) -> usize
 
 fn spell(d: &mut [u8], from: usize, verb: usize) -> usize
     requires from + 32 <= d.len()
-    ensures from < result, result <= from + 19
+    ensures from < result, result <= from + 19, from + 11 <= result, forall j in 0..from: d[j] == old(d[j]),
+        forall j in from..result - 2: d[j] != 13, forall j in from..result - 2: d[j] != 10,
+        d[result - 2] == 13, d[result - 1] == 10
 {
     let mut at = from;
     let mut w = verb;
     while w > 0
-        invariant from <= at, at <= from + 8,
+        invariant from <= at, at <= from + 8, forall j in 0..from: d[j] == old(d[j]),
+            forall j in from..at: d[j] != 13, forall j in from..at: d[j] != 10,
             at == from + 0 ==> w <= 18446744073709551615,
             at == from + 1 ==> w <= 72057594037927935,
             at == from + 2 ==> w <= 281474976710655,
@@ -616,7 +1074,9 @@ fn spell(d: &mut [u8], from: usize, verb: usize) -> usize
             at == from + 7 ==> w <= 255,
             at == from + 8 ==> w <= 0
     {
-        d[at] = w & 255;
+        let mut c = w & 255;
+        if c == 13 || c == 10 { c = 32; }
+        d[at] = c;
         w = w >> 8;
         at = at + 1;
     }
@@ -626,67 +1086,88 @@ fn spell(d: &mut [u8], from: usize, verb: usize) -> usize
 
 fn arity(d: &mut [u8], verb: usize) -> usize
     requires d.len() >= 1024
-    ensures 0 < result, result <= 64
+    ensures 0 < result, result <= 64, reply(d, result) == true
 {
     d.write(0, b"-ERR wrong number of arguments for '");
-    return spell(d, 36, verb);
+    let size = spell(d, 36, verb);
+    spoken(d, size);
+    return size;
 }
 
 fn syntax(d: &mut [u8]) -> usize
     requires d.len() >= 1024
-    ensures result == 19
+    ensures result == 19, reply(d, result) == true
 {
     d.write(0, b"-ERR syntax error\r\n");
+    spoken(d, 19);
     return 19;
+}
+
+fn mistyped(d: &mut [u8]) -> usize
+    requires d.len() >= 1024
+    ensures result == 68, d[0] == 45, reply(d, result) == true
+{
+    d.write(0, b"-WRONGTYPE Operation against a key holding the wrong kind of value\r\n");
+    spoken(d, 68);
+    return 68;
 }
 
 fn unfit(d: &mut [u8]) -> usize
     requires d.len() >= 1024
-    ensures result == 46
+    ensures result == 46, reply(d, result) == true
 {
     d.write(0, b"-ERR value is not an integer or out of range\r\n");
+    spoken(d, 46);
     return 46;
 }
 
 fn untimely(d: &mut [u8], verb: usize) -> usize
     requires d.len() >= 1024
-    ensures 0 < result, result <= 64
+    ensures 0 < result, result <= 64, reply(d, result) == true
 {
     d.write(0, b"-ERR invalid expire time in '");
-    return spell(d, 29, verb);
+    let size = spell(d, 29, verb);
+    spoken(d, size);
+    return size;
 }
 
 fn full(d: &mut [u8], cap: usize, size: usize) -> usize
     requires d.len() >= 1024, size <= FAR
-    ensures 0 < result, result <= 100
+    ensures 0 < result, result <= 100, d[0] == 45, reply(d, result) == true
 {
     if size + 40 > cap / 64 {
         d.write(0, b"-ERR string exceeds maximum allowed size (proto-max-bulk-len)\r\n");
+        spoken(d, 63);
         return 63;
     }
     d.write(0, b"-OOM command not allowed when used memory > 'maxmemory'.\r\n");
+    spoken(d, 58);
     return 58;
 }
 
 fn quoted(d: &mut [u8], at: usize, s: &[u8]) -> usize
     requires at + s.len() <= d.len()
-    ensures at <= result, result <= at + s.len(), forall j in 0..at: d[j] == old(d[j])
+    ensures at <= result, result <= at + s.len(), forall j in 0..at: d[j] == old(d[j]),
+        forall j in at..result: d[j] != 13, forall j in at..result: d[j] != 10
 {
+    let mut p = at;
     let mut i = 0;
     while i < s.len()
-        invariant i <= s.len(), forall j in 0..at: d[j] == old(d[j])
+        invariant i <= s.len(), p == at + i, forall j in 0..at: d[j] == old(d[j]),
+            forall j in at..p: d[j] != 13, forall j in at..p: d[j] != 10
     {
         let mut c = s[i];
         if c == 13 || c == 10 { c = 32; }
-        d[at + i] = c;
+        d[p] = c;
+        p = p + 1;
         i = i + 1;
     }
-    return at + i;
+    return p;
 }
 
 fn unknown(d: &mut [u8], s: &[u8], n: usize, a: usize, b: usize, from: usize) -> usize
     requires d.len() >= 1024, a <= b, b <= s.len(), from <= s.len(), 0 < s.len(), s.len() <= FAR
-    ensures 0 < result, result <= 1024
+    ensures 0 < result, result <= 1024, reply(d, result) == true
 {
     d.write(0, b"-ERR unknown command '");
     let mut end = b;
@@ -694,6 +1175,7 @@ fn unknown(d: &mut [u8], s: &[u8], n: usize, a: usize, b: usize, from: usize) ->
     let mut at = quoted(d, 22, s[a..end]);
     if n == 1 {
         d.write(at, b"'\r\n");
+        spoken(d, at + 3);
         return at + 3;
     }
     d.write(at, b"', with args beginning with: ");
@@ -702,7 +1184,8 @@ fn unknown(d: &mut [u8], s: &[u8], n: usize, a: usize, b: usize, from: usize) ->
     let mut p = from;
     let mut k = 1;
     while k < n
-        invariant base <= at, at <= base + 131, base <= 179, p <= s.len(), 1 <= k
+        invariant base <= at, at <= base + 131, base <= 179, p <= s.len(), 1 <= k, 1 <= base, d[0] == 45,
+            forall j in 0..at: d[j] != 13, forall j in 0..at: d[j] != 10
     {
         if at - base >= 128 { break; }
         let (next, x, y) = item(s, p);
@@ -717,42 +1200,58 @@ fn unknown(d: &mut [u8], s: &[u8], n: usize, a: usize, b: usize, from: usize) ->
         k = k + 1;
     }
     d.write(at, b"\r\n");
+    spoken(d, at + 2);
     return at + 2;
 }
 
 fn broken(d: &mut [u8], code: usize, c: usize) -> usize
     requires d.len() >= 1024, c <= 255
-    ensures 0 < result, result <= 100
+    ensures 0 < result, result <= 100, reply(d, result) == true
 {
     d.write(0, b"-ERR Protocol error: ");
     if code == 2 {
         d.write(21, b"invalid multibulk length\r\n");
+        spoken(d, 47);
         return 47;
     }
     if code == 3 {
         d.write(21, b"invalid bulk length\r\n");
+        spoken(d, 42);
         return 42;
     }
     if code == 4 {
         d.write(21, b"expected '$', got '");
-        d[40] = c;
-        if c == 13 || c == 10 { d[40] = 32; }
+        let mut x = c;
+        if x == 13 || x == 10 { x = 32; }
+        assert x != 13;
+        assert x != 10;
+        d[40] = x;
         d.write(41, b"'\r\n");
+        spoken(d, 44);
         return 44;
     }
     if code == 5 {
         d.write(21, b"expected CRLF after a bulk string\r\n");
+        spoken(d, 56);
         return 56;
+    }
+    if code == 6 {
+        d.write(21, b"too many arguments, the limit is 1048576\r\n");
+        spoken(d, 63);
+        return 63;
     }
     if code == 8 {
         d.write(21, b"too big inline request\r\n");
+        spoken(d, 45);
         return 45;
     }
     if code == 9 {
         d.write(21, b"unbalanced quotes in request\r\n");
+        spoken(d, 51);
         return 51;
     }
     d.write(21, b"request too large\r\n");
+    spoken(d, 40);
     return 40;
 }
 
@@ -773,11 +1272,117 @@ fn until(x: usize, unit: usize, base: usize) -> (usize, usize)
     return (1, n + base);
 }
 
+fn phrase(d: &mut [u8], what: usize) -> usize
+    requires d.len() >= 1024
+    ensures reply(d, result) == true, result != 0, what == 6 ==> d[0] == 45
+{
+    if what == 1 { return syntax(d); }
+    if what == 2 { return unfit(d); }
+    if what == 3 {
+        d.write(0, b"+none\r\n");
+        spoken(d, 7);
+        return 7;
+    }
+    if what == 4 {
+        d.write(0, b"+string\r\n");
+        spoken(d, 9);
+        return 9;
+    }
+    if what == 5 {
+        d.write(0, b"-ERR decrement would overflow\r\n");
+        spoken(d, 31);
+        return 31;
+    }
+    if what == 6 { return mistyped(d); }
+    if what == 7 {
+        d.write(0, b"+hash\r\n");
+        spoken(d, 7);
+        return 7;
+    }
+    if what == 8 {
+        d.write(0, b"+list\r\n");
+        spoken(d, 7);
+        return 7;
+    }
+    if what == 9 {
+        d.write(0, b"+set\r\n");
+        spoken(d, 6);
+        return 6;
+    }
+    if what == 10 {
+        d.write(0, b"+zset\r\n");
+        spoken(d, 7);
+        return 7;
+    }
+    if what == 11 {
+        d.write(0, b"+stream\r\n");
+        spoken(d, 9);
+        return 9;
+    }
+    return okay(d);
+}
+
+fn say(t: &mut [u64], m: &mut [u8], d: &mut [u8], what: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, result != 0,
+        what == 6 ==> d[0] == 45
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = phrase(d, what);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn refuse(t: &mut [u64], m: &mut [u8], d: &mut [u8], verb: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, result != 0
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = arity(d, verb);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
 fn enlarge(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
-        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result <= 29, result != 0 ==> reply(d, result) == true
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result <= 29, result != 0 ==> reply(d, result) == true,
+        result != 0 ==> n > t[MOST], result != 0 ==> d[0] == 45, t[MOST] == old(t[MOST])
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -801,7 +1406,7 @@ fn enlarge(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
 }
 
 fn tell(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires d.len() >= 1024, n <= FAR, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, count(d, result) == true, numeral(d, 1) == n
@@ -810,8 +1415,7 @@ fn tell(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
     frame_opens(t, m.len());
     snapshot u = t;
     snapshot w = m;
-    let size = number(d, n);
-    counted_reply(d, size);
+    let size = integral(d, n);
     steady_builds(u, t);
     assert forall c in BUCKETS..t.len(): t[c] == u[c];
     forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
@@ -859,7 +1463,8 @@ fn show(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, n: usize) -> usi
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, from + n <= m.len(), n <= FAR
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
-        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true, result != 0 ==> numeral(d, 1) == n
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true, result != 0 ==> numeral(d, 1) == n,
+        result != 0 ==> tells(d, result, old(m[from..from + n])) == true, t[MOST] == old(t[MOST])
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -867,6 +1472,7 @@ fn show(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, n: usize) -> usi
     snapshot w = m;
     let size = bulk(d, 0, m[from..from + n]);
     text_reply(d, size);
+    told(d, size, w[from..from + n]);
     steady_builds(u, t);
     assert forall c in BUCKETS..t.len(): t[c] == u[c];
     forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
@@ -883,9 +1489,62 @@ fn show(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, n: usize) -> usi
     return size;
 }
 
-lemma erased_fine(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize)
-    ensures erased(t, u, m, w, key, y) == true ==> fine(u, w, y) == true
+spec fn origin(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize) -> bool {
+    if owns(t, m, key, y) == true && dead(t, m, y) == false {
+        if at_seat(t, y) == p { intact(m, w, p) == true } else { false }
+    } else { false }
+}
+
+spec fn traced(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if origin(t, m, w, key, p, n - 1) == true { true } else { traced(t, m, w, key, p, n - 1) }
+    }
+}
+
+lemma origin_opens(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    ensures origin(t, m, w, key, p, y) == true ==> owns(t, m, key, y) == true && dead(t, m, y) == false,
+        origin(t, m, w, key, p, y) == true ==> at_seat(t, y) == p && intact(m, w, p) == true
 {}
+
+lemma origin_builds(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    requires owns(t, m, key, y) == true, dead(t, m, y) == false, at_seat(t, y) == p, intact(m, w, p) == true
+    ensures origin(t, m, w, key, p, y) == true
+{}
+
+lemma dead_opens(t: &[u64], m: &[u8], y: usize)
+    ensures dead(t, m, y) == true ==> m.read_u64_le(at_seat(t, y) + DEADLINE) != 0,
+        dead(t, m, y) == true ==> m.read_u64_le(at_seat(t, y) + DEADLINE) <= t[NOW]
+{}
+
+lemma origin_from(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], m.len() == w.len(), holds(w, p, key) == true,
+        w.read_u64_le(p + DEADLINE) == 0 || t[NOW] < w.read_u64_le(p + DEADLINE), at_seat(u, y) == p, known(u, w, y) == true
+    ensures lasts(t, u, m, w, 0, y) == true ==> origin(t, m, w, key, p, y) == true
+{
+    if lasts(t, u, m, w, 0, y) == true {
+        lasts_opens(t, u, m, w, 0, y);
+        level_seat(t, u, y);
+        holds_kept(m, w, p, key);
+        owns_opens(t, m, key, y);
+        intact_opens(m, w, p);
+        body_deadline(m, w, p);
+        dead_opens(t, m, y);
+        origin_builds(t, m, w, key, p, y);
+    }
+}
+
+lemma placed_traced(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, n: usize)
+    requires 8 <= t[TAIL], frame(u, w.len()) == true, walked(u, w) == true, u[TAIL] == t[TAIL], u[HEAD] == t[HEAD], u[BASE] == t[BASE], u[CAP] == t[CAP], m.len() == w.len(), holds(w, p, key) == true,
+        w.read_u64_le(p + DEADLINE) == 0 || t[NOW] < w.read_u64_le(p + DEADLINE),
+        forall y in t[TAIL]..t[HEAD]: lasts(t, u, m, w, 0, y) == true
+    ensures n <= t[HEAD] && placed(u, w, p, n) == true ==> traced(t, m, w, key, p, n) == true
+{
+    induction n;
+    if 1 <= n && n <= t[HEAD] {
+        outside(u, w, n - 1);
+        if known(u, w, n - 1) == true && at_seat(u, n - 1) == p { origin_from(t, u, m, w, key, p, n - 1); }
+    }
+}
 
 fn seek(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
     requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -893,7 +1552,10 @@ fn seek(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         result != m.len() ==> result + NODE + key.len() + m.read_u32_le(result + VALUE) <= m.len(),
-        result != m.len() ==> holds(m, result, key) == true
+        result != m.len() ==> holds(m, result, key) == true, t[MOST] == old(t[MOST]),
+        t[TAIL] == old(t[TAIL]), t[HEAD] == old(t[HEAD]),
+        result != m.len() ==> traced(old(t), old(m), m, key, result, t[HEAD]) == true,
+        forall y in t[TAIL]..t[HEAD]: hits(old(t), old(m), m, key, result, y) == true
 {
     snapshot u = t;
     snapshot w = m;
@@ -902,9 +1564,12 @@ fn seek(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
     frame_opens(t, m.len());
     if p == m.len() {
         forall y in t[TAIL]..t[HEAD]: erased_fine(u, t, w, m, key, y);
+        forall y in t[TAIL]..t[HEAD]: misses(u, w, m, key, p, y);
         return p;
     }
     forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    forall y in t[TAIL]..t[HEAD]: strikes(u, t, w, m, key, p, y);
+    placed_traced(u, t, w, m, key, p, t[HEAD]);
     holds_opens(m, p, key);
     weighs(m, p);
     return p;
@@ -923,18 +1588,89 @@ fn strike(t: &mut [u64], m: &mut [u8], key: &[u8]) -> bool
     return hit;
 }
 
+spec fn sourced(t: &[u64], m: &[u8], key: &[u8], d: &[u8], n: usize, k: usize) -> bool {
+    if k == 0 { false } else {
+        if owns(t, m, key, k - 1) == true && dead(t, m, k - 1) == false {
+            if d[0] == 45 { true } else {
+                if serves(t, m, d, n, key.len(), k - 1) == true { true } else { sourced(t, m, key, d, n, k - 1) }
+            }
+        } else { sourced(t, m, key, d, n, k - 1) }
+    }
+}
+
+lemma value_moves(t: &[u64], m: &[u8], w: &[u8], d: &[u8], n: usize, key: &[u8], p: usize, y: usize)
+    requires m.len() == w.len(), w.read_u32_le(p + KEY) == key.len(), p + NODE + key.len() + w.read_u32_le(p + VALUE) <= w.len(),
+        p == at_seat(t, y), intact(m, w, p) == true,
+        tells(d, n, w[p + NODE + key.len()..p + NODE + key.len() + w.read_u32_le(p + VALUE)]) == true
+    ensures serves(t, m, d, n, key.len(), y) == true
+{
+    intact_opens(m, w, p);
+    body_value(m, w, p);
+    weighs(m, p);
+    forall j in 0..m.read_u32_le(p + VALUE): value_at(m, w, p, key.len(), j);
+    agree_all(w[p + NODE + key.len()..p + NODE + key.len() + w.read_u32_le(p + VALUE)],
+        m[p + NODE + key.len()..p + NODE + key.len() + m.read_u32_le(p + VALUE)], m.read_u32_le(p + VALUE));
+    tells_moves(d, n, w[p + NODE + key.len()..p + NODE + key.len() + w.read_u32_le(p + VALUE)],
+        m[p + NODE + key.len()..p + NODE + key.len() + m.read_u32_le(p + VALUE)]);
+}
+
+lemma refused(t: &[u64], m: &[u8], w: &[u8], d: &[u8], n: usize, key: &[u8], p: usize, k: usize)
+    requires d[0] == 45
+    ensures traced(t, m, w, key, p, k) == true ==> sourced(t, m, key, d, n, k) == true
+{
+    induction k;
+    if 1 <= k { origin_opens(t, m, w, key, p, k - 1); }
+}
+
+lemma sources(t: &[u64], m: &[u8], w: &[u8], d: &[u8], n: usize, key: &[u8], p: usize, k: usize)
+    requires m.len() == w.len(), w.read_u32_le(p + KEY) == key.len(), p + NODE + key.len() + w.read_u32_le(p + VALUE) <= w.len(),
+        tells(d, n, w[p + NODE + key.len()..p + NODE + key.len() + w.read_u32_le(p + VALUE)]) == true
+    ensures traced(t, m, w, key, p, k) == true ==> sourced(t, m, key, d, n, k) == true
+{
+    induction k;
+    if 1 <= k {
+        origin_opens(t, m, w, key, p, k - 1);
+        if origin(t, m, w, key, p, k - 1) == true { value_moves(t, m, w, d, n, key, p, k - 1); }
+    }
+}
+
 fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
-        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true,
+        result != 0 && nil(d, result) == false ==> sourced(old(t), old(m), key, d, result, old(t[HEAD])) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): result != 0 && old(live(t, m, key, y)) == true
+            && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST])
+            ==> serves(old(t), old(m), d, result, key.len(), y) == true
 {
+    snapshot u = t;
+    snapshot w = m;
     let p = seek(t, m, key);
-    if p == m.len() { return absent(t, m, d); }
+    snapshot z = m;
+    if p == m.len() {
+        forall y in u[TAIL]..u[HEAD]: nobody(u, w, z, key, p, y);
+        return absent(t, m, d);
+    }
+    if m[p + STATE + 1] != 0 {
+        forall y in u[TAIL]..u[HEAD]: nobody(u, w, z, key, p, y);
+        let size = say(t, m, d, 6);
+        refused(u, w, z, d, size, key, p, u[HEAD]);
+        return size;
+    }
+    holds_opens(m, p, key);
+    forall y in u[TAIL]..u[HEAD]: sizes(u, w, z, key, p, y);
     let from = p + NODE + key.len();
     let n = m.read_u32_le(p + VALUE);
     let size = show(t, m, d, from, n);
-    if size == 0 { return enlarge(t, m, d, n + 32); }
+    if size == 0 {
+        let big = enlarge(t, m, d, n + 32);
+        if big == 0 { return 0; }
+        refused(u, w, z, d, big, key, p, u[HEAD]);
+        return big;
+    }
+    sources(u, w, z, d, size, key, p, u[HEAD]);
+    forall y in u[TAIL]..u[HEAD]: served(u, w, z, d, size, key, p, y);
     return size;
 }
 
@@ -1009,8 +1745,125 @@ fn keep(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, 
     return okay(d);
 }
 
+fn agreed(t: &mut [u64], m: &mut [u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 5, t[MOST] == old(t[MOST]),
+        d[0] == 43, d[1] == 79, d[2] == 75, d[3] == 13, d[4] == 10
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = okay(d);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn denied(t: &mut [u64], m: &mut [u8], d: &mut [u8], size: usize) -> usize
+    requires d.len() >= 1024, size <= FAR, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0, d[0] == 45, t[MOST] == old(t[MOST]),
+        reply(d, result) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let made = full(d, t[CAP], size);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return made;
+}
+
+lemma okayed(d: &[u8])
+    requires d.len() >= 32, d[0] == 43, d[1] == 79, d[2] == 75, d[3] == 13, d[4] == 10
+    ensures reply(d, 5) == true
+{
+    spoken(d, 5);
+}
+
+fn write_value(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, m.len() <= LIMIT, key.len() < 4294967296, value.len() < 4294967296,
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0, t[MOST] == old(t[MOST]),
+        reply(d, result) == true, d[0] == 43 ==> stored(t, m, key, value, 0, t[HEAD]) == true
+{
+    agreed(t, m, d);
+    let done = cache_put(t, m, key, value, 0);
+    if done == false { return denied(t, m, d, key.len() + value.len()); }
+    okayed(d);
+    return 5;
+}
+
+spec fn holding(t: &[u64], m: &[u8], s: &[u8]) -> bool {
+    if head(s, 1) <= foot(s, 1) && foot(s, 1) <= s.len() {
+        if head(s, 2) <= foot(s, 2) && foot(s, 2) <= s.len() {
+            stored(t, m, s[head(s, 1)..foot(s, 1)], s[head(s, 2)..foot(s, 2)], 0, t[HEAD]) == true
+        } else { false }
+    } else { false }
+}
+
+spec fn posed(t: &[u64], s: &[u8]) -> bool {
+    if s[0] == 42 && suits(s, 3) == true { t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1) && t[REST] == begin(s, 2) } else {
+        false
+    }
+}
+
+lemma posed_opens(t: &[u64], s: &[u8])
+    ensures posed(t, s) == true ==> s[0] == 42 && fitting(s, begin(s, 2)) == true,
+        posed(t, s) == true ==> t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1) && t[REST] == begin(s, 2),
+        posed(t, s) == true ==> begin(s, 2) < s.len()
+{
+    suits_at(s, 2, 3);
+    fitting_opens(s, begin(s, 2));
+}
+
+lemma third(s: &[u8])
+    ensures begin(s, 2) < s.len() ==> head(s, 2) == body(s, begin(s, 2)) && foot(s, 2) == tail(s, begin(s, 2))
+{}
+
+lemma holding_builds(u: &[u64], t: &[u64], m: &[u8], s: &[u8], a: usize, b: usize)
+    requires u[FROM] <= u[UPTO], u[UPTO] <= s.len(), a <= b, b <= s.len()
+    ensures posed(u, s) == true && a == head(s, 2) && b == foot(s, 2)
+            && stored(t, m, s[u[FROM]..u[UPTO]], s[a..b], 0, t[HEAD]) == true ==> holding(t, m, s) == true
+{
+    posed_opens(u, s);
+}
+
 fn set_with(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let (next, a, b) = item(s, t[REST]);
     let (set, u, v) = options(s, next, t[ARGC] - 3);
@@ -1035,6 +1888,7 @@ fn set_with(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     }
     if set >= 16 && deadline <= t[NOW] {
         cache_drop(t, m, s[t[FROM]..t[UPTO]]);
+        t[CHANGES] = t[CHANGES].wrapping_add(1);
         if size != 0 { return size; }
         return okay(d);
     }
@@ -1042,15 +1896,33 @@ fn set_with(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 }
 
 fn set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, m.len() <= LIMIT, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true,
+        old(t[ARGC]) == 3 ==> t[MOST] == old(t[MOST]),
+        old(t[ARGC]) == 3 && old(posed(t, s)) == true && result != 0 && d[0] == 43 ==> holding(t, m, s) == true
 {
     if t[ARGC] > 3 { return set_with(t, m, s, d); }
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    posed_opens(t, s);
+    third(s);
+    let from = t[FROM];
+    let upto = t[UPTO];
     let (_, a, b) = item(s, t[REST]);
-    return keep(t, m, s[t[FROM]..t[UPTO]], s[a..b], 0, d, 0);
+    snapshot u = t;
+    let size = write_value(t, m, s[from..upto], s[a..b], d);
+    holding_builds(u, t, m, s, a, b);
+    return size;
 }
 
 fn set_new(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296, value.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let at = cache_find(t, m, key);
     if at != m.len() { return number(d, 0); }
@@ -1060,7 +1932,10 @@ fn set_new(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) 
 }
 
 fn set_old(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296, value.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let size = get(t, m, key, d);
     if size == 0 || d[0] == 45 { return size; }
@@ -1068,7 +1943,11 @@ fn set_old(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) 
 }
 
 fn set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let (next, a, b) = item(s, t[REST]);
     let (_, x, y) = item(s, next);
@@ -1081,7 +1960,10 @@ fn set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 }
 
 fn get_del(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let size = get(t, m, key, d);
     if size == 0 || d[0] == 45 { return size; }
@@ -1090,7 +1972,10 @@ fn get_del(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
 }
 
 fn append(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296, value.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let p = cache_find(t, m, key);
     if p == m.len() {
@@ -1098,9 +1983,13 @@ fn append(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -
         if made == false { return full(d, t[CAP], key.len() + value.len()); }
         return number(d, value.len());
     }
+    if m[p + STATE + 1] != 0 { return mistyped(d); }
     let have = m.read_u32_le(p + VALUE);
     let size = have + value.len();
-    if value.len() == 0 { return number(d, have); }
+    if value.len() == 0 {
+        t[CHANGES] = t[CHANGES].wrapping_add(1);
+        return number(d, have);
+    }
     if size + 40 + key.len() > t[CAP] / 64 { return full(d, t[CAP], size + key.len()); }
     if d.len() < size { return more(t, d, size); }
     let from = p + NODE + key.len();
@@ -1113,12 +2002,16 @@ fn append(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -
 }
 
 fn add(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], by: usize) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let p = cache_find(t, m, key);
     let mut x = ZERO;
     let mut deadline = 0;
     if p != m.len() {
+        if m[p + STATE + 1] != 0 { return mistyped(d); }
         let from = p + NODE + key.len();
         deadline = m.read_u64_le(p + DEADLINE);
         let (good, v) = integer(m[from..from + m.read_u32_le(p + VALUE)]);
@@ -1157,7 +2050,7 @@ fn change(by: &[u8], verb: usize) -> (usize, usize)
 fn drop_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[ARGC] <= FAR, t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, count(d, result) == true, numeral(d, 1) < old(t[ARGC])
 {
@@ -1188,7 +2081,7 @@ fn drop_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 fn count_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[ARGC] <= FAR, t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, count(d, result) == true, numeral(d, 1) < old(t[ARGC])
 {
@@ -1217,7 +2110,11 @@ fn count_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 }
 
 fn get_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let mut a = t[FROM];
     let mut b = t[UPTO];
@@ -1229,7 +2126,10 @@ fn get_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     size = size + 2;
     while left > 0 {
         if d.len() - size < 32 { return more(t, d, d.len() * 2); }
-        let q = cache_find(t, m, s[a..b]);
+        let mut q = cache_find(t, m, s[a..b]);
+        if q != m.len() {
+            if m[q + STATE + 1] != 0 { q = m.len(); }
+        }
         if q == m.len() {
             d.write(size, b"$-1\r\n");
             size = size + 5;
@@ -1277,7 +2177,11 @@ fn weigh(s: &[u8], n: usize, c: usize, e: usize, p: usize) -> (usize, usize)
 }
 
 fn set_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     if t[ARGC] < 3 || t[ARGC] % 2 == 0 { return arity(d, MSET); }
     let (total, most) = weigh(s, t[ARGC], t[FROM], t[UPTO], t[REST]);
@@ -1337,7 +2241,11 @@ fn allowed(set: usize, had: usize, when: usize) -> bool
 }
 
 fn expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let (next, a, b) = item(s, t[REST]);
     let (set, u, v) = conditions(s, next, t[ARGC] - 3);
@@ -1360,9 +2268,9 @@ fn expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let (good, x) = integer(s[a..b]);
     if good == false { return unfit(d); }
     let mut unit = 1000;
-    if t[VERB] == PEXPIRE { unit = 1; }
+    if t[VERB] == PEXPIRE || t[VERB] == PEXPIREAT { unit = 1; }
     let mut base = t[NOW];
-    if t[VERB] == EXPIREAT { base = 0; }
+    if t[VERB] == EXPIREAT || t[VERB] == PEXPIREAT { base = 0; }
     let (state, when) = until(x, unit, base);
     if state == 0 { return untimely(d, t[VERB]); }
     let q = cache_find(t, m, s[t[FROM]..t[UPTO]]);
@@ -1378,7 +2286,10 @@ fn expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 }
 
 fn remaining(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], unit: usize) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let p = cache_find(t, m, key);
     if p == m.len() {
@@ -1396,7 +2307,10 @@ fn remaining(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], unit: usize)
 }
 
 fn persist(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let p = cache_find(t, m, key);
     if p == m.len() { return number(d, 0); }
@@ -1412,37 +2326,40 @@ fn measure(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true
 {
     let p = seek(t, m, key);
-    let mut n = 0;
-    if p != m.len() { n = m.read_u32_le(p + VALUE); }
+    if p == m.len() { return tell(t, m, d, 0); }
+    if m[p + STATE + 1] != 0 { return say(t, m, d, 6); }
+    let n = m.read_u32_le(p + VALUE);
     return tell(t, m, d, n);
 }
 
 fn kind(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let p = cache_find(t, m, key);
-    if p == m.len() {
-        d.write(0, b"+none\r\n");
-        return 7;
-    }
-    d.write(0, b"+string\r\n");
-    return 9;
+    let p = seek(t, m, key);
+    if p == m.len() { return say(t, m, d, 3); }
+    let what = m[p + STATE + 1];
+    if what == 0 { return say(t, m, d, 4); }
+    return say(t, m, d, 6 + what);
 }
 
 fn odd(d: &mut [u8]) -> usize
     requires d.len() >= 1024
-    ensures result == 54
+    ensures result == 54, reply(d, result) == true
 {
     d.write(0, b"-ERR unknown subcommand or wrong number of arguments\r\n");
+    spoken(d, 54);
     return 54;
 }
 
 fn client(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize) -> usize
     requires d.len() >= 1024, c <= e, e <= s.len()
-    ensures 0 < result, result <= 64
+    ensures 0 < result, result <= 64, reply(d, result) == true
 {
     let w = word(s, c, e);
-    if w == ID && n == 2 { return number(d, 1); }
+    if w == ID && n == 2 { return integral(d, 1); }
     if w == GETNAME && n == 2 { return none(d); }
     if w == SETNAME && n == 3 { return okay(d); }
     if w == SETINFO && n == 4 { return okay(d); }
@@ -1451,7 +2368,7 @@ fn client(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize) -> usize
 
 fn config(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p: usize) -> usize
     requires d.len() >= 1024, c <= e, e <= s.len(), p <= s.len(), 0 < s.len(), s.len() <= FAR
-    ensures 0 < result, result <= 64
+    ensures 0 < result, result <= 64, reply(d, result) == true
 {
     let w = word(s, c, e);
     if w != GET || n != 3 { return odd(d); }
@@ -1459,6 +2376,12 @@ fn config(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p: usize) -> usi
     let name = word(s, a, b);
     if name == SAVE {
         d.write(0, b"*2\r\n$4\r\nsave\r\n$0\r\n\r\n");
+        single_digit(d, 0, 2, 42);
+        single_digit(d, 4, 4, 36);
+        single_digit(d, 14, 0, 36);
+        framed_by(d, 4, 8, 4);
+        framed_by(d, 14, 18, 0);
+        pair_reply(d, 4, 14, 20);
         return 20;
     }
     if b - a == 10 {
@@ -1466,38 +2389,48 @@ fn config(d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p: usize) -> usi
         let rest = word(s, a + 8, b);
         if head == APPENDON && rest == LY {
             d.write(0, b"*2\r\n$10\r\nappendonly\r\n$2\r\nno\r\n");
+            single_digit(d, 0, 2, 42);
+            double_digit(d, 4, 1, 0, 36);
+            single_digit(d, 21, 2, 36);
+            framed_by(d, 4, 9, 10);
+            framed_by(d, 21, 25, 2);
+            pair_reply(d, 4, 21, 29);
             return 29;
         }
     }
-    d.write(0, b"*0\r\n");
-    return 4;
+    return empty(d);
 }
 
 fn repeated(t: &mut [u64], d: &mut [u8], v: &[u8]) -> usize
     requires v.len() <= FAR, d.len() >= 1024, t.len() >= 1056
+    ensures result == 0 || reply(d, result) == true, forall i in 0..t.len(): i != ROOM ==> t[i] == old(t[i])
 {
     let size = bulk(d, 0, v);
     if size == 0 { return more(t, d, v.len() + 32); }
+    text_reply(d, size);
     return size;
 }
 
 fn select(d: &mut [u8], s: &[u8]) -> usize
     requires d.len() >= 1024
-    ensures 0 < result, result <= 64
+    ensures 0 < result, result <= 64, reply(d, result) == true
 {
     let (good, x) = integer(s);
     if good == false { return unfit(d); }
     if x == ZERO { return okay(d); }
     d.write(0, b"-ERR DB index is out of range\r\n");
+    spoken(d, 31);
     return 31;
 }
 
 fn plain(t: &mut [u64], d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p: usize, verb: usize) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, t.len() >= 1056, t[KEYS] <= FAR, 0 < s.len(), s.len() <= FAR, c <= e, e <= s.len(), p <= s.len()
+    ensures result == 0 || reply(d, result) == true, forall i in 0..t.len(): i != ROOM ==> t[i] == old(t[i])
 {
     if verb == PING {
         if n == 1 {
             d.write(0, b"+PONG\r\n");
+            spoken(d, 7);
             return 7;
         }
         if n > 2 { return arity(d, verb); }
@@ -1509,7 +2442,7 @@ fn plain(t: &mut [u64], d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p:
     }
     if verb == DBSIZE {
         if n != 1 { return arity(d, verb); }
-        return number(d, t[KEYS]);
+        return integral(d, t[KEYS]);
     }
     if verb == SELECT {
         if n != 2 { return arity(d, verb); }
@@ -1525,26 +2458,59 @@ fn plain(t: &mut [u64], d: &mut [u8], s: &[u8], n: usize, c: usize, e: usize, p:
     }
     if verb == HELLO {
         d.write(0, b"-NOPROTO unsupported protocol version\r\n");
+        spoken(d, 39);
         return 39;
     }
     if n == 2 {
         let w = word(s, c, e);
-        if w == COUNTED { return number(d, 37); }
+        if w == COUNTED { return integral(d, 195); }
     }
-    d.write(0, b"*0\r\n");
-    return 4;
+    return empty(d);
+}
+
+fn aside(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, 0 < s.len(), s.len() <= FAR,
+        t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    total_bound(t, m, 1);
+    snapshot u = t;
+    snapshot w = m;
+    let size = plain(t, d, s, t[ARGC], t[FROM], t[UPTO], t[REST], t[VERB]);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
 }
 
 fn flush(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        t[FROM] <= t[UPTO], t[UPTO] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true
 {
-    if t[ARGC] > 2 { return syntax(d); }
+    if t[ARGC] > 2 { return say(t, m, d, 1); }
     if t[ARGC] == 2 {
         let mode = word(s, t[FROM], t[UPTO]);
-        if mode != ASYNC && mode != SYNC { return syntax(d); }
+        if mode != ASYNC && mode != SYNC { return say(t, m, d, 1); }
     }
     cache_clear(t, m);
-    return okay(d);
+    return say(t, m, d, 0);
 }
 
 fn shape(verb: usize) -> usize
@@ -1566,7 +2532,11 @@ fn shape(verb: usize) -> usize
 }
 
 fn pair(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let verb = t[VERB];
     let (_, a, b) = item(s, t[REST]);
@@ -1574,16 +2544,16 @@ fn pair(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if verb == GETSET { return set_old(t, m, s[t[FROM]..t[UPTO]], s[a..b], d); }
     if verb == APPEND { return append(t, m, s[t[FROM]..t[UPTO]], s[a..b], d); }
     let (state, by) = change(s[a..b], verb);
-    if state == 0 { return unfit(d); }
-    if state == 2 {
-        d.write(0, b"-ERR decrement would overflow\r\n");
-        return 31;
-    }
+    if state == 0 { return say(t, m, d, 2); }
+    if state == 2 { return say(t, m, d, 5); }
     return add(t, m, s[t[FROM]..t[UPTO]], d, by);
 }
 
 fn single(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
     let verb = t[VERB];
     if verb == INCR { return add(t, m, key, d, 9223372036854775809); }
@@ -1597,23 +2567,36 @@ fn single(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
 }
 
 fn run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, m.len() <= LIMIT, 1 <= t[ARGC], t[ARGC] <= FAR,
+        t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true,
+        old(t[VERB]) == GET && old(t[ARGC]) == 2 && result != 0 && nil(d, result) == false
+            ==> sourced(old(t), old(m), s[old(t[FROM])..old(t[UPTO])], d, result, old(t[HEAD])) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[VERB]) == GET && old(t[ARGC]) == 2 && result != 0
+            && old(live(t, m, s[t[FROM]..t[UPTO]], y)) == true && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST])
+            ==> serves(old(t), old(m), d, result, old(t[UPTO]) - old(t[FROM]), y) == true,
+        old(t[VERB]) == SET && old(t[ARGC]) == 3 ==> t[MOST] == old(t[MOST]),
+        old(t[VERB]) == SET && old(t[ARGC]) == 3 && old(posed(t, s)) == true && result != 0 && d[0] == 43
+            ==> holding(t, m, s) == true
 {
     let verb = t[VERB];
     let n = t[ARGC];
     if verb == GET {
-        if n != 2 { return arity(d, verb); }
+        if n != 2 { return refuse(t, m, d, verb); }
         return get(t, m, s[t[FROM]..t[UPTO]], d);
     }
     if verb == SET {
-        if n < 3 { return arity(d, SET); }
+        if n < 3 { return refuse(t, m, d, SET); }
         return set(t, m, s, d);
     }
     if verb == FLUSHDB || verb == FLUSHALL { return flush(t, m, s, d); }
     let form = shape(verb);
-    if form == 9 { return plain(t, d, s, n, t[FROM], t[UPTO], t[REST], verb); }
+    if form == 9 { return aside(t, m, s, d); }
     if n < 2 || form <= 2 && n != form + 1 || form == 4 && n != 4 || form == 3 && n < 3 {
-        return arity(d, verb);
+        return refuse(t, m, d, verb);
     }
     if form == 5 { return drop_all(t, m, s, d); }
     if form == 6 { return count_all(t, m, s, d); }
@@ -1625,22 +2608,62 @@ fn run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     return single(t, m, s[t[FROM]..t[UPTO]], d);
 }
 
-pub fn cache_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
-    requires t.len() >= 1056
+spec fn asks(s: &[u8], k: usize, name: usize) -> bool {
+    if 0 < s.len() && s.len() < 4294967296 && s[0] == 42 {
+        if numeral(s, 1) == k && suits(s, k) == true {
+            if foot(s, 0) == head(s, 0) + 3 && head(s, 0) + 8 <= s.len() {
+                if name == GET { titled(s, head(s, 0), b'g', b'e', b't') == true } else {
+                    if name == SET { titled(s, head(s, 0), b's', b'e', b't') == true } else { false }
+                }
+            } else { false }
+        } else { false }
+    } else { false }
+}
+
+lemma asks_opens(s: &[u8], k: usize, name: usize)
+    ensures asks(s, k, name) == true ==> 0 < s.len() && s.len() < 4294967296 && s[0] == 42 && numeral(s, 1) == k,
+        asks(s, k, name) == true ==> suits(s, k) == true, asks(s, k, name) == true ==> suits(s, numeral(s, 1)) == true,
+        asks(s, k, name) == true ==> foot(s, 0) == head(s, 0) + 3 && head(s, 0) + 8 <= s.len(),
+        asks(s, k, name) == true && name == GET ==> titled(s, head(s, 0), b'g', b'e', b't') == true,
+        asks(s, k, name) == true && name == SET ==> titled(s, head(s, 0), b's', b'e', b't') == true
+{}
+
+lemma begins(s: &[u8])
+    ensures s.len() > 0 ==> begin(s, 0) == body(s, 0), begin(s, 0) < s.len() ==> begin(s, 1) == tail(s, begin(s, 0)) + 2,
+        begin(s, 1) < s.len() ==> begin(s, 2) == tail(s, begin(s, 1)) + 2
+{}
+
+fn heed(t: &mut [u64], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    requires t.len() >= 1056, s.len() <= FAR
+    ensures result.0 == 0 || reply(d, result.0) == true, result.1 <= s.len(), t[TAKEN] <= s.len(), t[TAKEN] < 4294967296,
+        t[TAKEN] != 0 ==> d.len() >= 1024 && 1 <= t[ARGC] && t[ARGC] <= FAR,
+        t[TAKEN] != 0 ==> t[FROM] <= t[UPTO] && t[UPTO] <= t[TAKEN] && t[REST] <= t[TAKEN],
+        asks(s, 2, GET) == true || asks(s, 3, SET) == true ==> result.0 == 0,
+        asks(s, 2, GET) == true && t[TAKEN] != 0 ==> t[VERB] == GET && t[ARGC] == 2,
+        asks(s, 2, GET) == true && t[TAKEN] != 0 ==> t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1) && t[TAKEN] == begin(s, 2),
+        asks(s, 3, SET) == true && t[TAKEN] != 0 ==> t[VERB] == SET && t[ARGC] == 3,
+        asks(s, 3, SET) == true && t[TAKEN] != 0 ==> t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1) && t[TAKEN] == begin(s, 3),
+        asks(s, 3, SET) == true && t[TAKEN] != 0 ==> t[REST] == begin(s, 2),
+        forall i in 0..t.len(): i != NEED && i != ROOM && i != TAKEN && (i < ARGC || i > VERB) ==> t[i] == old(t[i])
 {
-    t[NEED] = 0;
-    t[ROOM] = 0;
-    if s.len() == 0 { return (0, 0); }
-    if d.len() < 1024 {
-        t[ROOM] = 1024;
+    asks_opens(s, 2, GET);
+    asks_opens(s, 3, SET);
+    if s.len() == 0 || d.len() < 1024 {
+        t[NEED] = 0;
+        t[ROOM] = 0;
+        t[TAKEN] = 0;
+        if s.len() != 0 { t[ROOM] = 1024; }
         return (0, 0);
     }
     let (state, end, n, a, b, c, e, p) = parse(s);
+    t[NEED] = 0;
+    t[ROOM] = 0;
+    t[TAKEN] = 0;
+    if state <= 1 && end >= 4294967296 || state == 0 && end > t[MOST] {
+        let big = broken(d, 10, 0);
+        return (big, 0);
+    }
     if state == 0 {
-        if end > t[MOST] {
-            let big = broken(d, 10, 0);
-            return (big, 0);
-        }
         t[NEED] = end;
         return (0, 0);
     }
@@ -1658,6 +2681,7 @@ pub fn cache_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usiz
     if form == 0 && verb != GET && verb != SET {
         let mut from = b;
         if s[0] == 42 { from = b + 2; } else if s[b] == 34 || s[b] == 39 { from = b + 1; }
+        if from > s.len() { from = s.len(); }
         let size = unknown(d, s, n, a, b, from);
         return (size, end);
     }
@@ -1667,7 +2691,465 @@ pub fn cache_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usiz
     t[REST] = p;
     t[VERB] = verb;
     t[TAKEN] = end;
-    let size = run(t, m, s, d);
-    if size == 0 { return (0, 0); }
-    return (size, t[TAKEN]);
+    return (0, 0);
+}
+
+fn widen(t: &mut [u64], m: &mut [u8]) -> usize
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
+        forall y in t[TAIL]..t[HEAD]: lasts(old(t), t, old(m), m, 0, y) == true,
+        forall y in t[TAIL]..t[HEAD]: known(t, m, y) == true
+            ==> m.read_u32_le(at_seat(t, y) + STATE) == old(m.read_u32_le(at_seat(t, y) + STATE)),
+        forall i in 0..BUCKETS: i != COUNT && i != HALF ==> t[i] == old(t[i])
+{
+    cache_grow(t, m);
+    return 0;
+}
+
+lemma live_makes(t: &[u64], m: &[u8], key: &[u8], y: usize)
+    requires owns(t, m, key, y) == true, dead(t, m, y) == false, m.read_u32_le(at_seat(t, y) + STATE) < 256
+    ensures live(t, m, key, y) == true
+{}
+
+lemma dead_moves(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
+    requires u[BASE] == t[BASE], u[CAP] == t[CAP], u[NOW] == t[NOW],
+        w.read_u64_le(at_seat(t, y) + DEADLINE) == m.read_u64_le(at_seat(t, y) + DEADLINE)
+    ensures dead(u, w, y) == dead(t, m, y)
+{
+    level_seat(t, u, y);
+}
+
+lemma live_moves(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], u[NOW] == t[NOW], m.len() == w.len(),
+        known(u, w, y) == true ==> w.read_u32_le(at_seat(u, y) + STATE) == m.read_u32_le(at_seat(u, y) + STATE)
+    ensures lasts(t, u, m, w, 0, y) == true && live(t, m, key, y) == true ==> live(u, w, key, y) == true,
+        lasts(t, u, m, w, 0, y) == true && live(t, m, key, y) == true
+            ==> w.read_u32_le(at_seat(u, y) + VALUE) == m.read_u32_le(at_seat(t, y) + VALUE),
+        lasts(t, u, m, w, 0, y) == true && live(t, m, key, y) == true ==> intact(m, w, at_seat(t, y)) == true,
+        at_seat(u, y) == at_seat(t, y)
+{
+    level_seat(t, u, y);
+    if lasts(t, u, m, w, 0, y) == true && live(t, m, key, y) == true {
+        live_opens(t, m, key, y);
+        owns_opens(t, m, key, y);
+        lasts_opens(t, u, m, w, 0, y);
+        holds_kept(m, w, at_seat(t, y), key);
+        intact_opens(m, w, at_seat(t, y));
+        body_deadline(m, w, at_seat(t, y));
+        body_value(m, w, at_seat(t, y));
+        owns_opens(u, w, key, y);
+        dead_moves(t, u, m, w, y);
+        live_makes(u, w, key, y);
+    }
+}
+
+lemma owner_back(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], u[NOW] == t[NOW], m.len() == w.len(), lasts(t, u, m, w, 0, y) == true,
+        owns(u, w, key, y) == true, dead(u, w, y) == false
+    ensures owns(t, m, key, y) == true, dead(t, m, y) == false, at_seat(u, y) == at_seat(t, y), intact(m, w, at_seat(t, y)) == true
+{
+    owns_opens(u, w, key, y);
+    level_seat(t, u, y);
+    lasts_opens(t, u, m, w, 0, y);
+    holds_kept(m, w, at_seat(t, y), key);
+    intact_opens(m, w, at_seat(t, y));
+    body_deadline(m, w, at_seat(t, y));
+    owns_opens(t, m, key, y);
+    dead_moves(t, u, m, w, y);
+}
+
+lemma serves_back(t: &[u64], u: &[u64], m: &[u8], w: &[u8], d: &[u8], n: usize, key: &[u8], y: usize)
+    requires m.len() == w.len(), at_seat(u, y) == at_seat(t, y), intact(m, w, at_seat(t, y)) == true,
+        w.read_u32_le(at_seat(u, y) + KEY) == key.len(),
+        at_seat(u, y) + NODE + key.len() + w.read_u32_le(at_seat(u, y) + VALUE) <= w.len(), serves(u, w, d, n, key.len(), y) == true
+    ensures serves(t, m, d, n, key.len(), y) == true
+{
+    value_moves(t, m, w, d, n, key, at_seat(t, y), y);
+}
+
+lemma owner_room(t: &[u64], m: &[u8], key: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true
+    ensures owns(t, m, key, y) == true ==> m.read_u32_le(at_seat(t, y) + KEY) == key.len(), owns(t, m, key, y) == true ==> t[TAIL] <= y,
+        owns(t, m, key, y) == true ==> at_seat(t, y) + NODE + key.len() + m.read_u32_le(at_seat(t, y) + VALUE) <= m.len()
+{
+    if owns(t, m, key, y) == true {
+        owns_opens(t, m, key, y);
+        outside(t, m, y);
+        known_room(t, m, y);
+        weighs(m, at_seat(t, y));
+        holds_opens(m, at_seat(t, y), key);
+    }
+}
+
+lemma sourced_back(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], d: &[u8], n: usize, k: usize)
+    requires 8 <= t[TAIL], frame(u, w.len()) == true, walked(u, w) == true, u[TAIL] == t[TAIL], u[HEAD] == t[HEAD], u[BASE] == t[BASE],
+        u[CAP] == t[CAP], u[NOW] == t[NOW], m.len() == w.len(), forall y in t[TAIL]..t[HEAD]: lasts(t, u, m, w, 0, y) == true
+    ensures k <= t[HEAD] && sourced(u, w, key, d, n, k) == true ==> sourced(t, m, key, d, n, k) == true
+{
+    induction k;
+    if 1 <= k && k <= t[HEAD] {
+        if owns(u, w, key, k - 1) == true && dead(u, w, k - 1) == false {
+            owner_room(u, w, key, k - 1);
+            owner_back(t, u, m, w, key, k - 1);
+            if serves(u, w, d, n, key.len(), k - 1) == true { serves_back(t, u, m, w, d, n, key, k - 1); }
+        }
+    }
+}
+
+lemma cut_extent(s: &[u8], e: usize, n: usize)
+    ensures n <= e && e <= s.len() ==> extent(s[0..e], n) == extent(s, n)
+{
+    induction n;
+}
+
+lemma cut_amount(s: &[u8], e: usize, n: usize)
+    ensures n <= e && e <= s.len() && extent(s, n) == n ==> amount(s[0..e], n) == amount(s, n)
+{
+    induction n;
+    extent_last(s, n);
+    if 1 <= n { digit_least(s[n - 1]); }
+}
+
+lemma cut_width(s: &[u8], e: usize)
+    requires e <= s.len(), width(s) < e, digit(s[width(s)]) == false
+    ensures width(s[0..e]) == width(s), amount(s[0..e], width(s)) == amount(s, width(s))
+{
+    extent_self(s, s.len());
+    cut_extent(s, e, width(s));
+    cut_amount(s, e, width(s));
+    halts(s[0..e], width(s), e);
+}
+
+lemma cut_metered(s: &[u8], e: usize)
+    requires metered(s) == true, width(s) + 2 <= e, e <= s.len()
+    ensures metered(s[0..e]) == true, width(s[0..e]) == width(s), amount(s[0..e], width(s)) == amount(s, width(s))
+{
+    metered_opens(s);
+    cut_width(s, e);
+}
+
+lemma fitting_builds(s: &[u8], p: usize)
+    requires framed(s, p) == true, p < s.len(), metered(s[p + 1..s.len()]) == true
+    ensures fitting(s, p) == true
+{}
+
+lemma body_fits(s: &[u8], p: usize)
+    ensures fitting(s, p) == true ==> body(s, p) == p + 3 + width(s[p + 1..s.len()]) && 1 <= width(s[p + 1..s.len()]),
+        fitting(s, p) == true ==> tail(s, p) == body(s, p) + amount(s[p + 1..s.len()], width(s[p + 1..s.len()]))
+{
+    fitting_opens(s, p);
+    if fitting(s, p) == true { metered_opens(s[p + 1..s.len()]); }
+}
+
+lemma framed_makes(s: &[u8], p: usize, b: usize, z: usize)
+    requires p < s.len(), s[p] == 36, body(s, p) == b, 1 <= width(s[p + 1..s.len()]), b <= z, s[b - 2] == 13, s[b - 1] == 10,
+        tail(s, p) == z, z + 2 <= s.len(), s[z] == 13, s[z + 1] == 10
+    ensures framed(s, p) == true
+{}
+
+lemma cut_fitting(s: &[u8], p: usize, e: usize)
+    requires fitting(s, p) == true, tail(s, p) + 2 <= e, e <= s.len()
+    ensures fitting(s[0..e], p) == true, body(s[0..e], p) == body(s, p), tail(s[0..e], p) == tail(s, p)
+{
+    fitting_opens(s, p);
+    body_fits(s, p);
+    metered_opens(s[p + 1..s.len()]);
+    cut_metered(s[p + 1..s.len()], e - p - 1);
+    framed_makes(s[0..e], p, body(s, p), tail(s, p));
+    fitting_builds(s[0..e], p);
+}
+
+lemma suits_less(s: &[u8], k: usize, n: usize)
+    ensures suits(s, n) == true && k <= n ==> suits(s, k) == true
+{
+    induction n;
+    if k == n {}
+}
+
+lemma begin_grows(s: &[u8], k: usize, n: usize)
+    ensures suits(s, n) == true && k <= n ==> begin(s, k) <= begin(s, n)
+{
+    induction n;
+    if k == n {} else {
+        if 1 <= n {
+            suits_at(s, n - 1, n);
+            fitting_opens(s, begin(s, n - 1));
+            body_fits(s, begin(s, n - 1));
+        }
+    }
+}
+
+lemma suits_first(s: &[u8])
+    requires 0 < s.len(), metered(s[1..s.len()]) == true
+    ensures suits(s, 0) == true
+{}
+
+lemma suits_next(s: &[u8], k: usize)
+    requires suits(s, k) == true, fitting(s, begin(s, k)) == true
+    ensures suits(s, k + 1) == true
+{}
+
+lemma cut_first(s: &[u8], e: usize)
+    requires suits(s, 0) == true, begin(s, 0) <= e, e <= s.len(), 1 <= e
+    ensures suits(s[0..e], 0) == true, begin(s[0..e], 0) == begin(s, 0)
+{
+    suits_head(s, 0);
+    starts(s);
+    metered_opens(s[1..s.len()]);
+    cut_metered(s[1..s.len()], e - 1);
+    suits_first(s[0..e]);
+    starts(s[0..e]);
+}
+
+lemma cut_next(s: &[u8], e: usize, k: usize)
+    requires suits(s, k + 1) == true, begin(s, k + 1) <= e, e <= s.len(), suits(s[0..e], k) == true, begin(s[0..e], k) == begin(s, k)
+    ensures suits(s[0..e], k + 1) == true, begin(s[0..e], k + 1) == begin(s, k + 1), head(s[0..e], k) == head(s, k),
+        foot(s[0..e], k) == foot(s, k)
+{
+    suits_at(s, k, k + 1);
+    begin_grows(s, k, k + 1);
+    fitting_opens(s, begin(s, k));
+    body_fits(s, begin(s, k));
+    follows(s, k);
+    cut_fitting(s, begin(s, k), e);
+    suits_next(s[0..e], k);
+    follows(s[0..e], k);
+}
+
+lemma begin_least(s: &[u8])
+    ensures 0 < s.len() ==> 3 <= begin(s, 0)
+{}
+
+lemma cut_posed(t: &[u64], s: &[u8], e: usize)
+    requires suits(s, 3) == true, s[0] == 42, begin(s, 3) == e, e <= s.len(),
+        t[FROM] == head(s, 1), t[UPTO] == foot(s, 1), t[REST] == begin(s, 2)
+    ensures posed(t, s[0..e]) == true, head(s[0..e], 1) == head(s, 1), foot(s[0..e], 1) == foot(s, 1),
+        head(s[0..e], 2) == head(s, 2), foot(s[0..e], 2) == foot(s, 2)
+{
+    suits_less(s, 0, 3);
+    suits_less(s, 1, 3);
+    suits_less(s, 2, 3);
+    begin_grows(s, 0, 3);
+    begin_grows(s, 1, 3);
+    begin_grows(s, 2, 3);
+    suits_head(s, 3);
+    begin_least(s);
+    cut_first(s, e);
+    cut_next(s, e, 0);
+    cut_next(s, e, 1);
+    cut_next(s, e, 2);
+}
+
+lemma still(u: &[u64], m: &[u8], w: &[u8], y: usize)
+    requires m.len() == w.len(), frame(u, w.len()) == true, walked(u, w) == true, forall j in 0..m.len(): w[j] == m[j]
+    ensures known(u, w, y) == true ==> w.read_u32_le(at_seat(u, y) + STATE) == m.read_u32_le(at_seat(u, y) + STATE)
+{
+    outside(u, w, y);
+    known_room(u, w, y);
+}
+
+lemma relayed(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], d: &[u8], n: usize, y: usize, verb: usize, count: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], u[NOW] == t[NOW], u[MOST] == t[MOST], m.len() == w.len(),
+        frame(u, w.len()) == true, walked(u, w) == true,
+        known(u, w, y) == true ==> w.read_u32_le(at_seat(u, y) + STATE) == m.read_u32_le(at_seat(u, y) + STATE),
+        verb == GET && count == 2 && n != 0 && live(u, w, key, y) == true && w.read_u32_le(at_seat(u, y) + VALUE) + 32 <= u[MOST]
+            ==> serves(u, w, d, n, key.len(), y) == true
+    ensures verb == GET && count == 2 && n != 0 && lasts(t, u, m, w, 0, y) == true && live(t, m, key, y) == true
+            && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST] ==> serves(t, m, d, n, key.len(), y) == true
+{
+    live_moves(t, u, m, w, key, y);
+    if verb == GET && count == 2 && n != 0 {
+        if lasts(t, u, m, w, 0, y) == true && live(t, m, key, y) == true {
+            if m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST] {
+                live_opens(u, w, key, y);
+                owner_room(u, w, key, y);
+                serves_back(t, u, m, w, d, n, key, y);
+            }
+        }
+    }
+}
+
+lemma posed_moves(t: &[u64], u: &[u64], s: &[u8])
+    requires u[FROM] == t[FROM], u[UPTO] == t[UPTO], u[REST] == t[REST]
+    ensures posed(t, s) == true ==> posed(u, s) == true
+{}
+
+fn obey(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        0 < s.len(), s.len() < 4294967296, m.len() <= LIMIT, 1 <= t[ARGC], t[ARGC] <= FAR,
+        t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true,
+        old(t[VERB]) == GET && old(t[ARGC]) == 2 && result != 0 && nil(d, result) == false
+            ==> sourced(old(t), old(m), s[old(t[FROM])..old(t[UPTO])], d, result, old(t[HEAD])) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[VERB]) == GET && old(t[ARGC]) == 2 && result != 0
+            && old(live(t, m, s[t[FROM]..t[UPTO]], y)) == true && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST])
+            ==> serves(old(t), old(m), d, result, old(t[UPTO]) - old(t[FROM]), y) == true,
+        old(t[VERB]) == SET && old(t[ARGC]) == 3 ==> t[MOST] == old(t[MOST]),
+        old(t[VERB]) == SET && old(t[ARGC]) == 3 && old(posed(t, s)) == true && result != 0 && d[0] == 43
+            ==> holding(t, m, s) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let verb = t[VERB];
+    let count = t[ARGC];
+    widen(t, m);
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    posed_moves(u, t, s);
+    snapshot v = t;
+    snapshot z = m;
+    let made = run(t, m, s, d);
+    forall y in u[TAIL]..u[HEAD]: relayed(u, v, w, z, s[from..upto], d, made, y, verb, count);
+    sourced_back(u, v, w, z, s[from..upto], d, made, u[HEAD]);
+    return made;
+}
+
+spec fn wanted(t: &[u64], m: &[u8], s: &[u8], y: usize) -> bool {
+    if head(s, 1) <= foot(s, 1) && foot(s, 1) <= s.len() { live(t, m, s[head(s, 1)..foot(s, 1)], y) == true } else { false }
+}
+
+spec fn given(t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, y: usize) -> bool {
+    if head(s, 1) <= foot(s, 1) { serves(t, m, d, n, foot(s, 1) - head(s, 1), y) == true } else { false }
+}
+
+spec fn backed(t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize) -> bool {
+    if head(s, 1) <= foot(s, 1) && foot(s, 1) <= s.len() {
+        sourced(t, m, s[head(s, 1)..foot(s, 1)], d, n, t[HEAD]) == true
+    } else { false }
+}
+
+lemma backed_by(t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, from: usize, upto: usize)
+    requires asks(s, 2, GET) == true ==> from == head(s, 1) && upto == foot(s, 1), from <= upto, upto <= s.len()
+    ensures asks(s, 2, GET) == true && sourced(t, m, s[from..upto], d, n, t[HEAD]) == true ==> backed(t, m, s, d, n) == true
+{}
+
+lemma given_by(t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, from: usize, upto: usize, y: usize)
+    requires asks(s, 2, GET) == true ==> from == head(s, 1) && upto == foot(s, 1), from <= upto, upto <= s.len(),
+        asks(s, 2, GET) == true && n != 0 && live(t, m, s[from..upto], y) == true && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST]
+            ==> serves(t, m, d, n, upto - from, y) == true
+    ensures asks(s, 2, GET) == true && n != 0 && wanted(t, m, s, y) == true && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST]
+            ==> given(t, m, s, d, n, y) == true
+{}
+
+lemma posed_by(t: &[u64], s: &[u8], e: usize)
+    requires asks(s, 3, SET) == true ==> t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1),
+        asks(s, 3, SET) == true ==> t[REST] == begin(s, 2) && e == begin(s, 3), e <= s.len()
+    ensures asks(s, 3, SET) == true ==> posed(t, s[0..e]) == true
+{
+    asks_opens(s, 3, SET);
+    if asks(s, 3, SET) == true { cut_posed(t, s, e); }
+}
+
+lemma holding_kept(t: &[u64], m: &[u8], s: &[u8], e: usize)
+    requires holding(t, m, s[0..e]) == true, e <= s.len(), head(s[0..e], 1) == head(s, 1), foot(s[0..e], 1) == foot(s, 1),
+        head(s[0..e], 2) == head(s, 2), foot(s[0..e], 2) == foot(s, 2)
+    ensures holding(t, m, s) == true
+{}
+
+lemma holding_cut(u: &[u64], t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, e: usize, verb: usize, count: usize)
+    requires asks(s, 3, SET) == true ==> u[FROM] == head(s, 1) && u[UPTO] == foot(s, 1),
+        asks(s, 3, SET) == true ==> u[REST] == begin(s, 2) && e == begin(s, 3), e <= s.len(),
+        asks(s, 3, SET) == true ==> verb == SET && count == 3,
+        verb == SET && count == 3 && posed(u, s[0..e]) == true && n != 0 && d[0] == 43 ==> holding(t, m, s[0..e]) == true
+    ensures asks(s, 3, SET) == true && n != 0 && d[0] == 43 ==> holding(t, m, s) == true
+{
+    asks_opens(s, 3, SET);
+    if asks(s, 3, SET) == true {
+        cut_posed(u, s, e);
+        if n != 0 && d[0] == 43 { holding_kept(t, m, s, e); }
+    }
+}
+
+lemma answered(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], d: &[u8], n: usize, from: usize, upto: usize, y: usize, verb: usize, count: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], u[NOW] == t[NOW], u[MOST] == t[MOST], m.len() == w.len(),
+        frame(u, w.len()) == true, walked(u, w) == true, forall j in 0..m.len(): w[j] == m[j],
+        lasts(t, u, m, w, 0, y) == true, from <= upto, upto <= s.len(),
+        asks(s, 2, GET) == true ==> from == head(s, 1) && upto == foot(s, 1), asks(s, 2, GET) == true ==> verb == GET && count == 2,
+        verb == GET && count == 2 && n != 0 && live(u, w, s[from..upto], y) == true && w.read_u32_le(at_seat(u, y) + VALUE) + 32 <= u[MOST]
+            ==> serves(u, w, d, n, upto - from, y) == true
+    ensures asks(s, 2, GET) == true && n != 0 && wanted(t, m, s, y) == true && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST]
+            ==> given(t, m, s, d, n, y) == true
+{
+    still(u, m, w, y);
+    relayed(t, u, m, w, s[from..upto], d, n, y, verb, count);
+    given_by(t, m, s, d, n, from, upto, y);
+}
+
+lemma traceable(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], d: &[u8], n: usize, from: usize, upto: usize, verb: usize, count: usize)
+    requires 8 <= t[TAIL], frame(u, w.len()) == true, walked(u, w) == true, u[TAIL] == t[TAIL], u[HEAD] == t[HEAD], u[BASE] == t[BASE],
+        u[CAP] == t[CAP], u[NOW] == t[NOW], m.len() == w.len(), forall y in t[TAIL]..t[HEAD]: lasts(t, u, m, w, 0, y) == true,
+        from <= upto, upto <= s.len(), asks(s, 2, GET) == true ==> from == head(s, 1) && upto == foot(s, 1),
+        asks(s, 2, GET) == true ==> verb == GET && count == 2,
+        verb == GET && count == 2 && n != 0 && nil(d, n) == false ==> sourced(u, w, s[from..upto], d, n, u[HEAD]) == true
+    ensures asks(s, 2, GET) == true && n != 0 && nil(d, n) == false ==> backed(t, m, s, d, n) == true
+{
+    sourced_back(t, u, m, w, s[from..upto], d, n, t[HEAD]);
+    backed_by(t, m, s, d, n, from, upto);
+}
+
+lemma limit_kept(s: &[u8], verb: usize, count: usize, now: usize, before: usize)
+    requires asks(s, 3, SET) == true ==> verb == SET && count == 3, verb == SET && count == 3 ==> now == before
+    ensures asks(s, 3, SET) == true ==> now == before
+{}
+
+pub fn cache_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    requires s.len() <= FAR, m.len() <= LIMIT, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result.0 == 0 || reply(d, result.0) == true, result.1 <= s.len(),
+        asks(s, 2, GET) == true && result.0 != 0 ==> result.1 == begin(s, 2),
+        asks(s, 3, SET) == true && result.0 != 0 ==> result.1 == begin(s, 3),
+        asks(s, 3, SET) == true ==> t[MOST] == old(t[MOST]),
+        asks(s, 3, SET) == true && result.0 != 0 && d[0] == 43 ==> holding(t, m, s) == true,
+        asks(s, 2, GET) == true && result.0 != 0 && nil(d, result.0) == false ==> backed(old(t), old(m), s, d, result.0) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): asks(s, 2, GET) == true && result.0 != 0 && old(wanted(t, m, s, y)) == true
+            && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST]) ==> given(old(t), old(m), s, d, result.0, y) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let (size, used) = heed(t, s, d);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    let end = t[TAKEN];
+    if end == 0 { return (size, used); }
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot v = t;
+    snapshot z = m;
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let verb = t[VERB];
+    let count = t[ARGC];
+    posed_by(v, s, end);
+    let most = t[MOST];
+    assert most == u[MOST];
+    let made = obey(t, m, s[0..end], d);
+    limit_kept(s, verb, count, t[MOST], most);
+    if made == 0 { return (0, 0); }
+    holding_cut(v, t, m, s, d, made, end, verb, count);
+    forall y in u[TAIL]..u[HEAD]: answered(u, v, w, z, s, d, made, from, upto, y, verb, count);
+    traceable(u, v, w, z, s, d, made, from, upto, verb, count);
+    return (made, end);
 }

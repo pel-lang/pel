@@ -1,4 +1,4 @@
-use super::{Block, End, Fact, Flow, Item, Node, Term};
+use super::{Block, Claim, End, Fact, Flow, Item, Node, Term};
 use crate::model::{Cmp, Reason, Region, Size};
 use std::collections::BTreeMap;
 
@@ -6,8 +6,19 @@ pub(super) const LANES: u64 = 16;
 const COMMON: usize = 64;
 const CONSTANTS: usize = 4;
 
+const SPREAD: u64 = u64::MAX / 255;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Class(pub Vec<(Cmp, u8)>);
+pub struct Class {
+    pub tests: Vec<(Cmp, u8)>,
+    pub keyed: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Key {
+    pub byte: Term,
+    pub wide: Term,
+}
 
 type Tests = Vec<(Cmp, u8)>;
 
@@ -22,7 +33,7 @@ pub(super) fn limit((op, n): (Cmp, u8)) -> u8 {
 impl Class {
     fn accepts(&self, c: u8) -> bool {
         let test = |&(op, n): &(Cmp, u8)| op.test(u64::from(c), u64::from(n));
-        self.0.iter().all(test)
+        self.tests.iter().all(test)
     }
 
     fn width(&self) -> usize {
@@ -31,7 +42,10 @@ impl Class {
 
     pub fn name(&self) -> String {
         let mut out = "clean".to_string();
-        for (op, n) in &self.0 {
+        if self.keyed {
+            out += "_key";
+        }
+        for (op, n) in &self.tests {
             let op = match op {
                 Cmp::Ne => "ne",
                 Cmp::Ge => "ge",
@@ -42,9 +56,16 @@ impl Class {
         out
     }
 
+    pub fn applied(&self, key: Option<&str>) -> String {
+        match key {
+            Some(key) => format!("{} {key}", self.name()),
+            None => self.name(),
+        }
+    }
+
     pub fn constants(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for &test in &self.0 {
+        for &test in &self.tests {
             let n = limit(test);
             if !out.contains(&n) {
                 out.push(n);
@@ -61,6 +82,8 @@ struct Found {
     memory: Term,
     region: Region,
     class: Class,
+    key: Option<Term>,
+    passed: Vec<Fact>,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +94,7 @@ pub(super) struct Glide {
     pub memory: Term,
     pub region: Region,
     pub class: usize,
+    pub key: Option<Key>,
     pub found: Term,
     pub slip: usize,
     pub clean: usize,
@@ -109,6 +133,31 @@ impl Flow {
         Some((memory, region, tests))
     }
 
+    fn fixed(&self, header: usize, x: Term) -> bool {
+        let inside = self.blocks.iter().filter(|b| b.loops.contains(&header));
+        match self.node(x) {
+            Node::Arg(_) => true,
+            Node::Param(p) => !inside.flat_map(|b| &b.params).any(|&q| q == p),
+            _ => false,
+        }
+    }
+
+    fn keyed(&self, header: usize, fact: Fact, index: Term) -> Option<(Term, Region, Term)> {
+        let Fact(a, Cmp::Ne, b) = fact else {
+            return None;
+        };
+        let own = |x: Term| match self.node(x) {
+            Node::Load(memory, region, at, Size::Byte) if at == index => Some((memory, region)),
+            _ => None,
+        };
+        let ((memory, region), key) = match (own(a), own(b)) {
+            (Some(load), None) => (load, b),
+            (None, Some(load)) => (load, a),
+            _ => return None,
+        };
+        self.fixed(header, key).then_some((memory, region, key))
+    }
+
     fn glide(&mut self, header: usize, route: &Route) -> Option<Found> {
         let End::Jump(_, args) = self.blocks[route.at].end.clone() else {
             return None;
@@ -130,13 +179,26 @@ impl Flow {
         let mut found = None;
         let mut bound = None;
         let mut class = Vec::new();
+        let mut key = None;
+        let mut passed = Vec::new();
         for &fact in &route.facts {
+            if let Some((memory, region, byte)) = self.keyed(header, fact, own) {
+                let other = found.is_some_and(|f| f != (memory, region));
+                if other || key.is_some_and(|k| k != byte) {
+                    return None;
+                }
+                found = Some((memory, region));
+                key = Some(byte);
+                passed.push(fact);
+                continue;
+            }
             if let Some((memory, region, tests)) = self.tested(fact, own) {
                 if found.is_some_and(|f| f != (memory, region)) {
                     return None;
                 }
                 found = Some((memory, region));
                 class.extend(tests);
+                passed.push(fact);
                 continue;
             }
             let high = match fact {
@@ -152,8 +214,15 @@ impl Flow {
         let (memory, region) = found?;
         let length = self.term(Node::Arg(region.length()));
         let ranked = self.blocks[header].rank == Some((length, own));
-        let class = Class(class);
+        let class = Class {
+            tests: class,
+            keyed: key.is_some(),
+        };
         let fits = class.constants().len() <= CONSTANTS;
+        let mut rounds = self.blocks[header].entries.iter();
+        let inside = |k: &usize| self.blocks[*k].loops.contains(&header);
+        let alone = rounds.all(|k| *k == route.at || !inside(k));
+        let fits = fits && (alone || key.is_none());
         (bound == Some(length) && ranked && fits && class.width() >= COMMON).then_some(Found {
             header,
             last: route.at,
@@ -161,6 +230,8 @@ impl Flow {
             memory,
             region,
             class,
+            key,
+            passed,
         })
     }
 
@@ -172,7 +243,10 @@ impl Flow {
         }];
         while let Some(route) = open.pop() {
             let block = &self.blocks[route.at];
-            let quiet = block.items.iter().all(|i| !matches!(i, Item::Write(_)));
+            let quiet = block
+                .items
+                .iter()
+                .all(|i| !matches!(i, Item::Write(_) | Item::Lane(_)));
             if !quiet || block.loops.last() != Some(&header) || out.len() > 64 {
                 continue;
             }
@@ -213,6 +287,7 @@ impl Flow {
             if all.len() <= CONSTANTS {
                 used = all;
                 any = true;
+                self.remember(glide);
                 self.widen(glide);
             }
         }
@@ -242,6 +317,88 @@ impl Flow {
         }
         self.blocks[to].entries.push(from);
         self.blocks[from].end = End::Jump(to, args);
+    }
+
+    fn sought(&self, h: usize, fact: Fact, own: Term) -> bool {
+        let Some((of, op, by)) = [(fact.0, fact.1, fact.2), (fact.2, fact.1.reverse(), fact.0)]
+            .into_iter()
+            .find(|f| matches!(self.node(f.0), Node::Load(_, _, at, _) if at == own))
+        else {
+            return false;
+        };
+        let asks = |claim: &Claim| {
+            let ranges = |x: Term| match claim.bound {
+                Some((j, ..)) => self.node(x) == Node::Param(j),
+                None => {
+                    let below = |g: &Fact| g.0 == x && g.1 == Cmp::Lt;
+                    x != own && claim.guards.iter().any(below)
+                }
+            };
+            let Fact(a, sign, b) = claim.goal;
+            [(a, sign, b), (b, sign.reverse(), a)].iter().any(|f| {
+                let loads = match (self.node(f.0), self.node(of)) {
+                    (Node::Load(_, r, at, Size::Byte), Node::Load(_, here, ..)) => {
+                        r == here && ranges(at)
+                    }
+                    _ => false,
+                };
+                loads && f.1 == op && f.2 == by
+            })
+        };
+        let known = self.blocks[h].stated.iter().any(|(_, claim)| asks(claim));
+        let items = self.blocks.iter().flat_map(|b| &b.items);
+        let mut needs = items.filter_map(|item| match item {
+            Item::Need(_, _, claim) => Some(claim),
+            _ => None,
+        });
+        !known && (needs.any(asks) || self.ensures.iter().chain(&self.asked).any(asks))
+    }
+
+    fn remember(&mut self, glide: &Found) {
+        let h = glide.header;
+        let entries = self.blocks[h].entries.clone();
+        let inside = |k: &&usize| self.blocks[**k].loops.contains(&h);
+        let outer = entries.iter().find(|k| !inside(k)).copied();
+        let (Some(outer), [_, _]) = (outer, &entries[..]) else {
+            return;
+        };
+        if !entries.contains(&glide.last) {
+            return;
+        }
+        let params = self.blocks[h].params.clone();
+        let own = params[glide.index];
+        let still = |x: Term| !self.free[x.0].iter().any(|p| params.contains(p));
+        let End::Jump(_, args) = &self.blocks[outer].end else {
+            return;
+        };
+        let low = args[glide.index];
+        if !still(glide.memory) || !still(low) {
+            return;
+        }
+        let at = self.term(Node::Param(own));
+        for &fact in &glide.passed {
+            if !self.sought(h, fact, at) {
+                continue;
+            }
+            let j = self.params;
+            self.params += 1;
+            let x = self.term(Node::Param(j));
+            let claim = Claim {
+                bound: Some((j, low, at)),
+                guards: Vec::new(),
+                goal: self.replace_fact(fact, &BTreeMap::from([(own, x)])),
+            };
+            for &from in &entries {
+                let End::Jump(_, args) = &self.blocks[from].end else {
+                    unreachable!("a loop is entered by a jump");
+                };
+                let map = params.iter().copied().zip(args.iter().copied()).collect();
+                let need = self.replace_claim(&claim, &map);
+                let need = Item::Need(1, Reason::Invariant, need);
+                self.blocks[from].items.push(need);
+            }
+            self.blocks[h].stated.push((1, claim));
+        }
     }
 
     fn widen(&mut self, glide: &Found) {
@@ -279,13 +436,32 @@ impl Flow {
         let at = held[glide.index];
         let rank = (self.replace(high, &map), self.replace(low, &map));
         self.blocks[top].rank = Some(rank);
+        let key = glide.key.map(|byte| {
+            let spread = self.constant(SPREAD);
+            let whole = self.term(Node::Mul(byte, spread));
+            let value = self.term(Node::Wrap(whole));
+            let q = self.params;
+            self.params += 1;
+            let wide = self.term(Node::Param(q));
+            self.blocks[top].params.push(q);
+            let claim = Fact(wide, Cmp::Eq, value).into();
+            self.blocks[top].stated.push((1, claim));
+            (Key { byte, wide }, value)
+        });
         for from in std::mem::take(&mut self.blocks[h].entries) {
             if from == glide.last {
                 self.blocks[h].entries.push(from);
                 continue;
             }
-            if let End::Jump(to, _) = &mut self.blocks[from].end {
+            let inside = self.blocks[from].loops.contains(&h);
+            let given = key.map(|(key, value)| (if inside { key.wide } else { value }, value));
+            if let End::Jump(to, args) = &mut self.blocks[from].end {
                 *to = top;
+                args.extend(given.map(|g| g.0));
+            }
+            if let Some((x, value)) = given {
+                let need = Item::Need(1, Reason::Invariant, Fact(x, Cmp::Eq, value).into());
+                self.blocks[from].items.push(need);
             }
             self.blocks[top].entries.push(from);
         }
@@ -297,6 +473,16 @@ impl Flow {
             let fact = Fact(at, Cmp::Le, high);
             from = self.part(from, fact, h, &held, &mut order);
         }
+        if let Some((key, _)) = key {
+            let edge = self.constant(256);
+            let fact = Fact(key.byte, Cmp::Lt, edge);
+            let mut facts = self.globals.clone();
+            facts.extend(self.facts_before(h));
+            if !self.entails(&facts, fact) {
+                from = self.part(from, fact, h, &held, &mut order);
+            }
+        }
+        let key = key.map(|k| k.0);
         let rest = self.term(Node::Sub(high, at));
         let fact = Fact(rest, Cmp::Ge, lanes);
         let body = self.part(from, fact, h, &held, &mut order);
@@ -312,7 +498,7 @@ impl Flow {
                 self.classes.len() - 1
             }
         };
-        let scan = Node::Scan(glide.memory, glide.region, at, class);
+        let scan = Node::Scan(glide.memory, glide.region, at, class, key);
         let scan = self.term(scan);
         let most = Fact(scan, Cmp::Le, lanes);
         self.blocks[body].items.push(Item::Typed(scan, most));
@@ -321,6 +507,7 @@ impl Flow {
         let clean = self.part(body, Fact(scan, Cmp::Eq, lanes), h, &past, &mut order);
         let mut next = held.clone();
         next[glide.index] = end;
+        next.extend(key.map(|k| k.wide));
         self.settle(clean, top, next);
         let spot = self.order.iter().position(|&k| k == h).expect("placed");
         self.order.splice(spot..spot, order);
@@ -334,6 +521,7 @@ impl Flow {
             memory: glide.memory,
             region: glide.region,
             class,
+            key,
             found: scan,
             slip,
             clean,

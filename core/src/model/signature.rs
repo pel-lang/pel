@@ -120,8 +120,8 @@ impl Signature {
             width,
         });
     }
-    pub fn exported(&self) -> Result<(), String> {
-        if self.slots() > 8 {
+    pub fn exported(&self, program: bool) -> Result<(), String> {
+        if self.slots() > if program { DIRECT } else { 8 } {
             return Err("too many input words".into());
         }
         self.validate()

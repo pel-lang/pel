@@ -209,8 +209,8 @@ fn first_field_uses_the_declared_delimiter_and_window() {
 
 #[test]
 fn an_early_call_can_skip_the_local_traversal() {
-    let choose = "fn choose(s:&[u8],key:&[u8],sep:usize,whole:bool)->bool {
-        if whole { return equal(s, key); }
+    let choose = "fn choose(s:&[u8],key:&[u8],sep:usize,whole:usize)->bool {
+        if whole == 1 { return equal(s, key); }
         return equal(s[0..s.find(sep)], key);
     }";
     let program = Program::parse(COMMON, &[EQUAL, choose]).unwrap();
@@ -223,4 +223,21 @@ fn an_early_call_can_skip_the_local_traversal() {
             assert_eq!(result, u64::from(width == if whole == 1 { 9 } else { 3 }));
         }
     }
+}
+
+#[test]
+fn prefers_system_calls_to_private_names() {
+    let system = "system fn open(n: usize) -> usize with io = macos 5(n);\n";
+    let format = "fn open(n: usize) -> usize { return n; }\npub fn begin(n: usize) -> usize { return open(n); }\n";
+    let main = "use system;\nuse format;\npub fn run(n: usize) -> usize with io { let a = begin(n); let b = open(a); return b; }\n";
+    let chosen = parse::module::select(main, "run", &[system, format]).unwrap();
+    assert!(chosen.contains("fn open_in_format(n: usize)"), "{chosen}");
+    assert!(chosen.contains("return open_in_format(n);"), "{chosen}");
+    assert!(chosen.contains("let b = open_in_system(a);"), "{chosen}");
+    let other = format.replace("fn open", "pub fn open");
+    let error = parse::module::select(main, "run", &[system, &other]).unwrap_err();
+    assert!(
+        error.contains("'open' is in both 'system' and 'format'"),
+        "{error}"
+    );
 }

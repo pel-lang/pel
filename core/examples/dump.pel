@@ -1,0 +1,327 @@
+use log;
+use cache;
+use server;
+use strings;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use entries;
+use score;
+use list;
+use containers;
+use fields;
+use digits;
+use batch;
+use walk;
+use rdb;
+use rdb_value;
+
+const DUMP: usize = b"dump";
+const RESTORE: usize = b"restore";
+const REPLACING: usize = b"replace";
+const ABSTTL: usize = b"absttl";
+const IDLING: usize = b"idletime";
+const FREQUENCY: usize = b"freq";
+const CHECK_MIX: usize = 10785157014839085493;
+const DUMP_FROM: usize = 64;
+const DUMP_VERSION: usize = 9;
+const DUMP_NEWEST: usize = 13;
+
+fn dump_check(s: &[u8]) -> usize
+{
+    let mut row: [u64; 16];
+    let mut i = 0;
+    while i < 16 {
+        let mut c = i;
+        let mut k = 0;
+        while k < 4 {
+            if c & 1 == 1 { c = c >> 1 ^ CHECK_MIX; } else { c = c >> 1; }
+            k = k + 1;
+        }
+        row[i] = c;
+        i = i + 1;
+    }
+    let mut c = 0;
+    i = 0;
+    while i < s.len() {
+        c = c ^ s[i] as usize;
+        c = row[c & 15] ^ c >> 4;
+        c = row[c & 15] ^ c >> 4;
+        i = i + 1;
+    }
+    return c;
+}
+
+fn dump_end(d: &mut [u8], from: usize, at: usize) -> usize
+{
+    d[at] = DUMP_VERSION;
+    d[at + 1] = 0;
+    d.write_u64_le(at + 2, dump_check(d[from..at + 2]));
+    let size = at + 10 - from;
+    d[0] = 36;
+    let to = digits(d, 1, size);
+    d.write(to, b"\r\n");
+    let mut i = 0;
+    while i < size {
+        d[to + 2 + i] = d[from + i];
+        i = i + 1;
+    }
+    d.write(to + 2 + size, b"\r\n");
+    return to + size + 4;
+}
+
+fn dump_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let base = t[POOL];
+    let p = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
+    if p == base { return nothing(d, 0); }
+    let kind = typed(m, p);
+    if kind == 0 {
+        let mid = p + NODE + (t[UPTO] - t[FROM]);
+        let have = m.read_u32_le(p + VALUE);
+        if d.len() < have + 256 { return more(t, d, have + 256); }
+        d[DUMP_FROM] = 0;
+        let end = put_text(d, DUMP_FROM + 1, m[mid..mid + have]);
+        return dump_end(d, DUMP_FROM, end);
+    }
+    if kind != LIST_KIND && kind != SET_KIND && kind != HASH_KIND && kind != SORTED_KIND {
+        d.write(0, b"-ERR DUMP of a stream is not supported\r\n");
+        return 40;
+    }
+    let r = walk_root(t, m, p);
+    let low = walk_base(t, m, p);
+    d[DUMP_FROM] = type_number(kind);
+    let first = put_length(d, DUMP_FROM + 1, walk_count(m[low..m.len()], r));
+    let room = d.len() - 64;
+    let (end, rest) = put_elements(d[0..room], first, m[low..m.len()], r, kind, 0);
+    if rest != ENDED { return more(t, d, 2 * d.len()); }
+    return dump_end(d, DUMP_FROM, end);
+}
+
+fn restore_options(s: &[u8], from: usize, count: usize) -> (usize, bool, bool)
+{
+    let mut at = from;
+    let mut left = count;
+    let mut replace = false;
+    let mut fixed = false;
+    let mut idle = false;
+    let mut often = false;
+    while left > 0 {
+        let (next, a, b) = item(s, at);
+        let w = word(s, a, b);
+        at = next;
+        left = left - 1;
+        if w == REPLACING {
+            replace = true;
+        } else if w == ABSTTL {
+            fixed = true;
+        } else if left > 0 && (w == IDLING && often == false || w == FREQUENCY && idle == false) {
+            let (after, u, v) = item(s, at);
+            let (good, x) = integer(s[u..v]);
+            at = after;
+            left = left - 1;
+            if good == false { return (2, false, false); }
+            if w == IDLING {
+                if x < ZERO { return (3, false, false); }
+                idle = true;
+            } else {
+                if x < ZERO || x > ZERO + 255 { return (4, false, false); }
+                often = true;
+            }
+        } else {
+            return (1, false, false);
+        }
+    }
+    return (0, replace, fixed);
+}
+
+fn restore_items(s: &[u8], from: usize, x: &mut [u8], y: &mut [u64], w: &mut [u8], key: &[u8], kind: usize) -> usize
+{
+    let (first, count, odd) = rdb_length(s, from);
+    if first == 0 || odd != 0 || count == 0 { return 0; }
+    let mut verb = SADDS;
+    if kind == 1 { verb = RPUSHES; }
+    if kind == 4 { verb = HSETS; }
+    if kind == 5 { verb = ZADDS; }
+    let mut at = first;
+    let mut left = count;
+    let mut b = batch_open(w, key);
+    while left > 0 {
+        let (c, next) = one_element(s, x, y, w, at, b, kind);
+        if next == 0 || c.at == 0 { return 0; }
+        at = next;
+        b = c;
+        left = left - 1;
+        if batch_full(b) == true {
+            if batch_close(w, b, verb, key) == 0 { return 0; }
+            b = batch_open(w, key);
+        }
+    }
+    if batch_close(w, b, verb, key) == 0 { return 0; }
+    return at;
+}
+
+fn restore_nodes(s: &[u8], from: usize, x: &mut [u8], w: &mut [u8], key: &[u8]) -> usize
+{
+    let (first, count, odd) = rdb_length(s, from);
+    if first == 0 || odd != 0 || count == 0 { return 0; }
+    let mut at = first;
+    let mut left = count;
+    while left > 0 {
+        left = left - 1;
+        let (next, form, strange) = rdb_length(s, at);
+        if next == 0 || strange != 0 || form < 1 || form > 2 { return 0; }
+        if form == 1 {
+            let v = rdb_text(s, next, x);
+            if v.next == 0 { return 0; }
+            if batch_close(w, add_text(w, batch_open(w, key), s, x, v), RPUSHES, key) == 0 { return 0; }
+            at = v.next;
+        } else {
+            at = rdb_packed(s, next, x, w, key, RPUSHES);
+            if at == 0 { return 0; }
+        }
+    }
+    return at;
+}
+
+fn restore_value(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], late: usize) -> bool
+{
+    let mut y: [u64; 256];
+    let kind = s[0];
+    let mut next = 0;
+    w.write_u64_le(0, 0);
+    if kind == 0 {
+        let v = rdb_text(s, 1, x);
+        if v.next == 0 { return false; }
+        let mut good = false;
+        if v.own == 1 {
+            good = log_note(w, 1, key, x[v.from..v.end], late);
+        } else {
+            good = log_note(w, 1, key, s[v.from..v.end], late);
+        }
+        if good == true { next = v.next; }
+    } else if kind == 1 || kind == 2 || kind == 4 || kind == 5 {
+        next = restore_items(s, 1, x, y, w, key, kind);
+    } else if kind == 18 {
+        next = restore_nodes(s, 1, x, w, key);
+    } else if kind == 11 {
+        next = rdb_packed(s, 1, x, w, key, 0);
+    } else if kind == 16 {
+        next = rdb_packed(s, 1, x, w, key, HSETS);
+    } else if kind == 17 {
+        next = rdb_packed(s, 1, x, w, key, ZADDS);
+    } else if kind == 20 {
+        next = rdb_packed(s, 1, x, w, key, SADDS);
+    }
+    return next != 0;
+}
+
+fn restore_run(t: &mut [u64], m: &mut [u8], w: &[u8], d: &mut [u8]) -> usize
+{
+    let argc = t[ARGC];
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let rest = t[REST];
+    let taken = t[TAKEN];
+    let end = 24 + w.read_u64_le(0);
+    let mut at = 24;
+    let mut bad = 0;
+    while at < end && bad == 0 {
+        let start = at + 17 + w.read_u32_le(at + 1);
+        let stop = start + w.read_u32_le(at + 5);
+        let (_, _, n, h, i, a, b, p) = parse(w[start..stop]);
+        t[ARGC] = n;
+        t[FROM] = a;
+        t[UPTO] = b;
+        t[REST] = p;
+        t[TAKEN] = stop - start;
+        let size = container_run(t, m, w[start..stop], d, container_name(w[start..stop], h, i));
+        if size == 0 { bad = exhausted(t, d); }
+        if size != 0 && d[0] == 45 { bad = size; }
+        at = stop;
+    }
+    t[ARGC] = argc;
+    t[FROM] = from;
+    t[UPTO] = upto;
+    t[REST] = rest;
+    t[TAKEN] = taken;
+    return bad;
+}
+
+fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let base = t[POOL];
+    let (next, a, b) = item(s, t[REST]);
+    let (after, u, v) = item(s, next);
+    let (state, replace, fixed) = restore_options(s, after, t[ARGC] - 4);
+    if state == 1 { return syntax(d); }
+    if state == 2 { return unfit(d); }
+    if state == 3 {
+        d.write(0, b"-ERR Invalid IDLETIME value, must be >= 0\r\n");
+        return 43;
+    }
+    if state == 4 {
+        d.write(0, b"-ERR Invalid FREQ value, must be >= 0 and <= 255\r\n");
+        return 50;
+    }
+    let p = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
+    if p != base && replace == false {
+        d.write(0, b"-BUSYKEY Target key name already exists.\r\n");
+        return 42;
+    }
+    let (good, ttl) = integer(s[a..b]);
+    if good == false { return unfit(d); }
+    if ttl < ZERO {
+        d.write(0, b"-ERR Invalid TTL value, must be >= 0\r\n");
+        return 38;
+    }
+    let n = v - u;
+    let mut sound = false;
+    if n > 10 && s[v - 9] == 0 && s[v - 10] <= DUMP_NEWEST {
+        let check = s.read_u64_le(v - 8);
+        if check == 0 || check == dump_check(s[u..v - 8]) { sound = true; }
+    }
+    if sound == false {
+        d.write(0, b"-ERR DUMP payload version or checksum are wrong\r\n");
+        return 49;
+    }
+    let mut late = ttl - ZERO;
+    if late != 0 && fixed == false { late = late + t[NOW]; }
+    let part = d.len() / 4;
+    let wide = 3 * part;
+    let mut read = false;
+    if part > n + 1024 {
+        let made = restore_value(s[u..v - 10], d[0..part], d[part..wide], s[t[FROM]..t[UPTO]], late);
+        if made == true { read = true; }
+    }
+    if read == false {
+        let kind = s[u];
+        if d.len() < 800 * n + 65536 && 2 * d.len() <= t[MOST] && (kind < 21 || part <= n + 1024) { return more(t, d, 2 * d.len()); }
+        d.write(0, b"-ERR Bad data format\r\n");
+        return 22;
+    }
+    let first = part + 24;
+    let whole = d.read_u64_le(part);
+    if d[first] != 1 {
+        if part < whole + 1024 { return more(t, d, 4 * whole + 8192); }
+        let room = kinds_ready(t, m, whole);
+        if room == false { return exhausted(t, d); }
+    }
+    cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
+    if late != 0 && late <= t[NOW] { return okay(d); }
+    if d[first] == 1 {
+        let start = first + 17 + d.read_u32_le(first + 1);
+        let stop = start + d.read_u32_le(first + 5);
+        let done = cache_put(t, m[0..base], s[t[FROM]..t[UPTO]], d[start..stop], late);
+        if done == false { return full(d, t[CAP], stop - start + (t[UPTO] - t[FROM])); }
+        return okay(d);
+    }
+    let bad = restore_run(t, m, d[part..wide], d[wide..d.len()]);
+    if bad != 0 { return field_down(d, wide, wide + bad); }
+    if late != 0 { cache_expire(t, m[0..base], s[t[FROM]..t[UPTO]], late); }
+    return okay(d);
+}

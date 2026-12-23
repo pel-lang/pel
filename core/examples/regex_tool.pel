@@ -1,0 +1,328 @@
+use system;
+use files;
+use regex;
+use regex_threads;
+use regex_fast;
+
+const FOUND: usize = 0;
+const NOTHING_FOUND: usize = 1;
+const BROKEN: usize = 2;
+
+const PROGRAM_ROOM: usize = 262144;
+const STATE: usize = 32;
+const LEAST_WORDS: usize = 2097152;
+const LEAST_BYTES: usize = 1048576;
+
+const COUNTED: usize = 0;
+const NUMBERED: usize = 1;
+const INVERTED: usize = 2;
+const NAMED_LINES: usize = 3;
+const USED_OUT: usize = 4;
+const TOTAL_LOW: usize = 5;
+const TOTAL_HIGH: usize = 6;
+const LINE_LOW: usize = 7;
+const LINE_HIGH: usize = 8;
+const NAME_FROM: usize = 9;
+const NAME_TO: usize = 10;
+const WAYS: usize = 11;
+
+const NEWLINES: usize = 723401728380766730;
+
+const TEXTS: [u8; 235] = b"usage: lines [-icnv] [--] pattern [file ...]\nlines: the pattern is wrong at byte \nlines: the pattern uses something unsupported at byte \nlines: the pattern is too large\nlines: cannot read \nlines: cannot write\nlines: a line is too long\n";
+
+fn note(from: usize, to: usize) -> usize with io
+    requires from <= to, to <= TEXTS.len()
+{
+    let lost = write_all(ERRORS, TEXTS[from..to]);
+    if lost != 0 { return BROKEN; }
+    return BROKEN;
+}
+
+fn newlines(text: &[u8], from: usize, to: usize) -> usize
+    requires from <= to, to <= text.len()
+{
+    let mut i = from;
+    let mut sum = 0;
+    while i + 8 <= to {
+        let x = text.read_u64_le(i) ^ NEWLINES;
+        let low = (x & 9187201950435737471).wrapping_add(9187201950435737471) | x;
+        let marks = (low & HIGH ^ HIGH) >> 7;
+        sum = sum + (marks.wrapping_mul(ONES) >> 56);
+        i = i + 8;
+    }
+    while i < to {
+        if text[i] == 10 { sum = sum + 1; }
+        i = i + 1;
+    }
+    return sum;
+}
+
+fn flush(words: &mut [u32], out: &[u8]) -> bool with io
+    requires words.len() >= STATE
+{
+    let used = words[USED_OUT];
+    words[USED_OUT] = 0;
+    if used == 0 { return true; }
+    return write_all(OUTPUT, out[0..used]) == 0;
+}
+
+fn emit_bytes(words: &mut [u32], out: &mut [u8], text: &[u8]) -> bool with io
+    requires words.len() >= STATE
+{
+    if out.len() - words[USED_OUT] < text.len() {
+        if flush(words, out) == false { return false; }
+        if out.len() < text.len() { return write_all(OUTPUT, text) == 0; }
+    }
+    let at = words[USED_OUT];
+    let n = text.len();
+    let mut i = 0;
+    while i + 8 <= n {
+        out.write_u64_le(at + i, text.read_u64_le(i));
+        i = i + 8;
+    }
+    while i < n {
+        out[at + i] = text[i];
+        i = i + 1;
+    }
+    words[USED_OUT] = at + n;
+    return true;
+}
+
+fn emit_number(words: &mut [u32], out: &mut [u8], value: usize, ending: usize) -> bool with io
+    requires words.len() >= STATE, ending < 256
+{
+    if out.len() - words[USED_OUT] < 24 {
+        if flush(words, out) == false { return false; }
+    }
+    let at = words[USED_OUT];
+    let mut size = 1;
+    let mut rest = value / 10;
+    while rest > 0 {
+        size = size + 1;
+        rest = rest / 10;
+    }
+    rest = value;
+    let mut k = size;
+    while k > 0 {
+        k = k - 1;
+        out[at + k] = b'0' + rest % 10;
+        rest = rest / 10;
+    }
+    out[at + size] = ending;
+    words[USED_OUT] = at + size + 1;
+    return true;
+}
+
+fn wide(words: &[u32], at: usize) -> usize
+    requires at + 1 < words.len()
+{
+    return words[at] + (words[at + 1] << 32);
+}
+
+fn set_wide(words: &mut [u32], at: usize, value: usize) -> usize
+    requires at + 1 < words.len()
+{
+    words[at] = value & NONE;
+    words[at + 1] = value >> 32;
+    return 0;
+}
+
+fn emit_name(args: &[u8], words: &mut [u32], out: &mut [u8]) -> bool with io
+    requires words.len() >= STATE
+{
+    if words[NAMED_LINES] == 0 { return true; }
+    if emit_bytes(words, out, args[words[NAME_FROM]..words[NAME_TO]]) == false { return false; }
+    return emit_bytes(words, out, TEXTS[5..6]);
+}
+
+fn show(args: &[u8], words: &mut [u32], out: &mut [u8], text: &[u8], number: usize) -> bool with io
+    requires words.len() >= STATE
+{
+    if emit_name(args, words, out) == false { return false; }
+    if words[NUMBERED] != 0 {
+        if emit_number(words, out, number, b':') == false { return false; }
+    }
+    if emit_bytes(words, out, text) == false { return false; }
+    if text.len() > 0 { if text[text.len() - 1] == 10 { return true; } }
+    return emit_bytes(words, out, TEXTS[44..45]);
+}
+
+fn show_all(args: &[u8], words: &mut [u32], out: &mut [u8], text: &[u8], number: usize) -> bool with io
+    requires words.len() >= STATE
+{
+    if words[NAMED_LINES] == 0 && words[NUMBERED] == 0 && text.len() > 0 {
+        if text[text.len() - 1] == 10 { return emit_bytes(words, out, text); }
+    }
+    let mut at = 0;
+    let mut k = number;
+    while at < text.len() {
+        let mut end = newline(text, at);
+        if end < text.len() { end = end + 1; }
+        if show(args, words, out, text[at..end], k) == false { return false; }
+        k = k + 1;
+        at = end;
+    }
+    return true;
+}
+
+fn scan(args: &[u8], words: &mut [u32], out: &mut [u8], text: &[u8]) -> bool with io
+    requires words.len() >= LEAST_WORDS
+{
+    let work = STATE + PROGRAM_ROOM;
+    let mut at = 0;
+    let mut sum = 0;
+    let mut line = wide(words, LINE_LOW);
+    let mut counted = 0;
+    let mut fuel = text.len() + 1;
+    while fuel > 0 && at < text.len() {
+        fuel = fuel - 1;
+        let (hit, _) = regex_first(words[work..words.len()], text, at);
+        let mut from = text.len();
+        let mut to = from;
+        if hit != ABSENT {
+            from = after_newline(text, hit, at);
+            to = newline(text, hit);
+            if to < text.len() { to = to + 1; }
+        }
+        if words[INVERTED] != 0 {
+            if from > at {
+                if words[COUNTED] != 0 {
+                    sum = sum + newlines(text, at, from);
+                    if text[from - 1] != 10 { sum = sum + 1; }
+                } else {
+                    sum = sum + 1;
+                    if words[NUMBERED] != 0 {
+                        line = line + newlines(text, counted, at);
+                        counted = at;
+                    }
+                    if show_all(args, words, out, text[at..from], line) == false { return false; }
+                }
+            }
+        } else if from < text.len() {
+            sum = sum + 1;
+            if words[COUNTED] == 0 {
+                if words[NUMBERED] != 0 {
+                    line = line + newlines(text, counted, from);
+                    counted = from;
+                }
+                if show(args, words, out, text[from..to], line) == false { return false; }
+            }
+        }
+        at = to;
+    }
+    if words[NUMBERED] != 0 { set_wide(words, LINE_LOW, line + newlines(text, counted, text.len())); }
+    set_wide(words, TOTAL_LOW, wide(words, TOTAL_LOW) + sum);
+    return true;
+}
+
+fn search_file(args: &[u8], words: &mut [u32], room: &mut [u8], out: &mut [u8], file: usize) -> usize with io
+    requires words.len() >= LEAST_WORDS, file < 4294967296
+{
+    let mut have = 0;
+    let mut searched = 0;
+    set_wide(words, TOTAL_LOW, 0);
+    set_wide(words, LINE_LOW, 1);
+    loop {
+        if have == room.len() { return note(209, 235); }
+        let (got, error) = read_some(file, room[have..room.len()]);
+        if error != 0 { return note(169, 189); }
+        have = have + got;
+        let mut end = have;
+        if got > 0 { end = after_newline(room, have, searched); }
+        if got > 0 && end == searched && searched == 0 { end = 0; }
+        if end > 0 && (got == 0 || end > searched) {
+            if scan(args, words, out, room[0..end]) == false { return note(189, 209); }
+            let mut k = 0;
+            while end + k < have {
+                room[k] = room[end + k];
+                k = k + 1;
+            }
+            have = have - end;
+        }
+        searched = have;
+        if got == 0 { break; }
+    }
+    let total = wide(words, TOTAL_LOW);
+    if words[COUNTED] != 0 {
+        if emit_name(args, words, out) == false { return note(189, 209); }
+        if emit_number(words, out, total, 10) == false { return note(189, 209); }
+    }
+    if total > 0 { return FOUND; }
+    return NOTHING_FOUND;
+}
+
+fn letters_of(words: &mut [u32], word: &[u8]) -> bool
+    requires words.len() >= STATE
+{
+    for k in 1..word.len() {
+        let c = word[k];
+        if c == b'i' { words[WAYS] = LINES + CASELESS; }
+        if c == b'c' { words[COUNTED] = 1; }
+        if c == b'n' { words[NUMBERED] = 1; }
+        if c == b'v' { words[INVERTED] = 1; }
+        if c != b'i' && c != b'c' && c != b'n' && c != b'v' { return false; }
+    }
+    return true;
+}
+
+pub fn lines(args: &[u8], words: &mut [u32], room: &mut [u8], out: &mut [u8]) -> usize with io
+    stack 65536
+    requires words.len() >= LEAST_WORDS, room.len() >= LEAST_BYTES, room.len() < 4294967295,
+        out.len() >= LEAST_BYTES, out.len() < 4294967295
+{
+    for k in 0..STATE { words[k] = 0; }
+    words[WAYS] = LINES;
+    let mut from = string_end(args, 0) + 1;
+    while from < args.len() {
+        let end = string_end(args, from);
+        if end - from < 2 { break; }
+        if args[from] != b'-' { break; }
+        let word = from;
+        from = end + 1;
+        if end - word == 2 && args[word + 1] == b'-' { break; }
+        if letters_of(words, args[word..end]) == false { return note(0, 45); }
+    }
+    if from >= args.len() { return note(0, 45); }
+    let end = string_end(args, from);
+    let ways = words[WAYS];
+    let work = STATE + PROGRAM_ROOM;
+    let (reply, at) = regex_parse(words[STATE..work], words[work..words.len()], args[from..end], ways);
+    if reply == Reply::Full || reply == Reply::Deep { return note(137, 169); }
+    if reply != Reply::Ok {
+        let mut told = 0;
+        if reply == Reply::Invalid { told = note(45, 81); } else { told = note(82, 136); }
+        if told != BROKEN { return BROKEN; }
+        words[USED_OUT] = 0;
+        if emit_number(words, out, at, 10) == false { return BROKEN; }
+        if write_all(ERRORS, out[0..words[USED_OUT]]) != 0 { return BROKEN; }
+        return BROKEN;
+    }
+    if regex_open(words[STATE..STATE + at], words[work..words.len()]) != 0 { return note(137, 169); }
+    from = end + 1;
+    let mut status = NOTHING_FOUND;
+    if from >= args.len() {
+        status = search_file(args, words, room, out, INPUT);
+    } else {
+        if string_end(args, from) + 1 < args.len() { words[NAMED_LINES] = 1; }
+        let mut wrong = false;
+        while from < args.len() {
+            let to = string_end(args, from);
+            if to >= args.len() { break; }
+            words[NAME_FROM] = from;
+            words[NAME_TO] = to;
+            let (file, missing) = open_input(args[from..to + 1]);
+            let mut found = BROKEN;
+            if missing != 0 { found = note(169, 189); } else {
+                found = search_file(args, words, room, out, file);
+                let (_, lost) = close(file);
+                if lost != 0 { found = BROKEN; }
+            }
+            if found == BROKEN { wrong = true; }
+            if found == FOUND { status = FOUND; }
+            from = to + 1;
+        }
+        if wrong { status = BROKEN; }
+    }
+    if flush(words, out) == false { return note(189, 209); }
+    return status;
+}

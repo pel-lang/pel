@@ -1,0 +1,370 @@
+use column;
+use column_run;
+
+const TABLES_AT: usize = 64;
+const COLUMNS_AT: usize = 128;
+const LINES_AT: usize = 1152;
+const PLAN_AT: usize = 1536;
+const RESULT_AT: usize = 3072;
+const TABLE_SIZE: usize = 8;
+const COLUMN_SIZE: usize = 8;
+const MOST_TABLES: usize = 8;
+const MOST_COLUMNS: usize = 128;
+
+const NAME: usize = 0;
+const NAME_SIZE: usize = 1;
+const PATH: usize = 2;
+const PATH_SIZE: usize = 3;
+const DIVIDER: usize = 4;
+const HEADED: usize = 5;
+const FIRST_COLUMN: usize = 6;
+const COUNTED: usize = 7;
+
+const TYPE: usize = 2;
+const DIGITS: usize = 3;
+const BYTES: usize = 4;
+const GAPS: usize = 5;
+const STARTS: usize = 6;
+const PLACED: usize = 7;
+
+const SKIPPED: usize = 8;
+const DATE: usize = 99;
+
+enum Load { Good, Fields, Value, Quote, Memory }
+
+fn field_end(s: &[u8], at: usize, divider: usize) -> usize {
+    let mut i = at;
+    if i < s.len() {
+        if s[i] == b'"' {
+            i = i + 1;
+            while i < s.len() {
+                if s[i] == b'"' {
+                    if i + 1 >= s.len() { return i + 1; }
+                    if s[i + 1] != b'"' { return i + 1; }
+                    i = i + 1;
+                }
+                i = i + 1;
+            }
+            return s.len() + 1;
+        }
+    }
+    while i < s.len() {
+        let x = s[i];
+        if x == divider || x == b'\n' { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn trimmed(s: &[u8], from: usize, end: usize) -> usize {
+    if end > from && end <= s.len() {
+        if s[end - 1] == b'\r' { return end - 1; }
+    }
+    return end;
+}
+
+fn after_field(s: &[u8], end: usize, divider: usize, left: usize) -> usize {
+    let mut i = end;
+    if left == 0 {
+        if i < s.len() {
+            if s[i] == divider { i = i + 1; }
+        }
+        if i < s.len() {
+            if s[i] == b'\r' { i = i + 1; }
+        }
+        if i >= s.len() { return i; }
+        if s[i] == b'\n' { return i + 1; }
+        return ONES;
+    }
+    if i >= s.len() { return ONES; }
+    if s[i] == divider { return i + 1; }
+    return ONES;
+}
+
+fn skip_line(s: &[u8], at: usize) -> usize {
+    let mut i = at;
+    while i < s.len() {
+        if s[i] == b'\n' { return i + 1; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn days_of(year: usize, month: usize, day: usize) -> u64 {
+    let mut y = year + 400;
+    let mut m = month + 9;
+    if month > 2 { m = month - 3; } else { y = y - 1; }
+    let era = y / 400;
+    let rest = y - 400 * era;
+    let place = (153 * m + 2) / 5 + day - 1;
+    let count = era * 146097 + rest * 365 + rest / 4 - rest / 100 + place;
+    return count.wrapping_add((865565 ^ ONES).wrapping_add(1));
+}
+
+const MONTHS: [u8; 13] = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+fn digits(s: &[u8], at: usize, n: usize) -> usize {
+    let mut k = 0;
+    let mut x = 0;
+    while k < n {
+        let c = s[at + k];
+        if c < b'0' || c > b'9' { return ONES; }
+        x = 10 * x + (c - b'0');
+        k = k + 1;
+    }
+    return x;
+}
+
+fn date_value(s: &[u8], from: usize, end: usize) -> (u64, bool) {
+    if end < from || end - from != 10 { return (0, false); }
+    if s[from + 4] != b'-' || s[from + 7] != b'-' { return (0, false); }
+    let year = digits(s, from, 4);
+    let month = digits(s, from + 5, 2);
+    let day = digits(s, from + 8, 2);
+    if year > 9999 || month == 0 || month > 12 || day == 0 || day > 31 { return (0, false); }
+    if day > MONTHS[month] { return (0, false); }
+    if month == 2 && day == 29 {
+        if year % 4 != 0 { return (0, false); }
+        if year % 100 == 0 && year % 400 != 0 { return (0, false); }
+    }
+    return (days_of(year, month, day), true);
+}
+
+fn number_value(s: &[u8], from: usize, end: usize, scale: usize) -> (u64, bool) {
+    let mut i = from;
+    let mut negative = false;
+    if i >= end { return (0, false); }
+    if s[i] == b'-' || s[i] == b'+' {
+        if s[i] == b'-' { negative = true; }
+        i = i + 1;
+    }
+    let mut x = 0;
+    let mut some = false;
+    let mut point = false;
+    let mut left = scale;
+    while i < end {
+        let c = s[i];
+        i = i + 1;
+        if c == b'.' && !point { point = true; continue; }
+        if c < b'0' || c > b'9' { return (0, false); }
+        some = true;
+        if point && left == 0 {
+            if c != b'0' { return (0, false); }
+            continue;
+        }
+        if point { left = left - 1; }
+        if x > 922337203685477580 { return (0, false); }
+        x = 10 * x + (c - b'0');
+        if x > TOP { return (0, false); }
+    }
+    if !some { return (0, false); }
+    while left > 0 {
+        left = left - 1;
+        if x > 922337203685477580 { return (0, false); }
+        x = 10 * x;
+        if x > TOP { return (0, false); }
+    }
+    if negative { return ((x ^ ONES).wrapping_add(1), true); }
+    if x == TOP { return (0, false); }
+    return (x, true);
+}
+
+fn in_type(kind: usize, x: u64) -> bool {
+    if kind == 3 { return true; }
+    let bits = 8 * width_of(kind);
+    if kind > 3 { return x >> bits == 0; }
+    return x.wrapping_add(1 << bits - 1) >> bits == 0;
+}
+
+fn unquoted(s: &[u8], from: usize, end: usize) -> usize {
+    let mut n = 0;
+    let mut i = from;
+    while i < end {
+        if s[i] == b'"' { i = i + 1; }
+        n = n + 1;
+        i = i + 1;
+    }
+    return n;
+}
+
+fn copy_text(area: &mut [u8], to: usize, from: usize, end: usize, quoted: bool) -> usize {
+    let mut i = from;
+    let mut o = to;
+    while i < end {
+        let x = area[i];
+        if quoted && x == b'"' { i = i + 1; }
+        area[o] = x;
+        o = o + 1;
+        i = i + 1;
+    }
+    return o;
+}
+
+fn measure(cells: &mut [u64], s: &[u8], t: usize) -> (Load, usize) {
+    let first = COLUMNS_AT + COLUMN_SIZE * cells[t + FIRST_COLUMN];
+    let last = first + COLUMN_SIZE * cells[t + COUNTED];
+    let divider = cells[t + DIVIDER];
+    let mut at = 0;
+    let mut rows = 0;
+    if first == last { return (Load::Fields, 0); }
+    if cells[t + HEADED] == 1 { at = skip_line(s, 0); }
+    while at < s.len() {
+        let mut k = first;
+        while k < last {
+            let end = field_end(s, at, divider);
+            if end > s.len() { return (Load::Quote, rows); }
+            if cells[k + TYPE] == TEXT {
+                let mut size = trimmed(s, at, end) - at;
+                if size > 0 {
+                    if s[at] == b'"' { size = unquoted(s, at + 1, end - 1); }
+                }
+                cells[k + BYTES] = cells[k + BYTES] + size;
+            }
+            k = k + COLUMN_SIZE;
+            at = after_field(s, end, divider, last - k);
+            if at == ONES { return (Load::Fields, rows); }
+        }
+        rows = rows + 1;
+    }
+    return (Load::Good, rows);
+}
+
+fn put_number(area: &mut [u8], at: usize, width: usize, x: u64) -> usize {
+    if width == 1 { area[at] = x as u8; return 0; }
+    if width == 2 { area.write_u16_le(at, x & 65535); return 0; }
+    if width == 4 { area.write_u32_le(at, x & WORD); return 0; }
+    area.write_u64_le(at, x);
+    return 0;
+}
+
+fn put_field(cells: &mut [u64], area: &mut [u8], k: usize, row: usize, from: usize, end: usize) -> bool {
+    let kind = cells[k + TYPE];
+    let base = cells[k + STARTS];
+    if kind == SKIPPED { return true; }
+    let mut a = from;
+    let mut b = trimmed(area, from, end);
+    let mut quoted = false;
+    if a < b {
+        if area[a] == b'"' {
+            quoted = true;
+            a = a + 1;
+            b = end - 1;
+        }
+    }
+    let mut live = 1;
+    if a == b && !quoted {
+        live = 0;
+        cells[k + GAPS] = 1;
+    }
+    let map = cells[k + PLACED] + (row >> 3);
+    if live == 1 { area[map] = area[map] | 1 << (row & 7); }
+    if kind == TEXT {
+        let o = copy_text(area, cells[k + BYTES], a, b, quoted);
+        cells[k + BYTES] = o;
+        area.write_u32_le(base + 4 * row + 4, o - cells[k + DIGITS]);
+        return true;
+    }
+    let width = width_of(kind);
+    if live == 0 {
+        put_number(area, base + width * row, width, 0);
+        return true;
+    }
+    if cells[k + DIGITS] == DATE {
+        let (x, good) = date_value(area, a, b);
+        put_number(area, base + width * row, width, x);
+        return good;
+    }
+    let (y, fine) = number_value(area, a, b, cells[k + DIGITS]);
+    put_number(area, base + width * row, width, y);
+    if !fine { return false; }
+    return in_type(kind, y);
+}
+
+fn fill_table(cells: &mut [u64], area: &mut [u8], t: usize, from: usize, to: usize) -> (Load, usize) {
+    let first = COLUMNS_AT + COLUMN_SIZE * cells[t + FIRST_COLUMN];
+    let last = first + COLUMN_SIZE * cells[t + COUNTED];
+    let divider = cells[t + DIVIDER];
+    let mut at = from;
+    let mut row = 0;
+    if cells[t + HEADED] == 1 { at = from + skip_line(area[from..to], 0); }
+    while at < to {
+        let mut k = first;
+        while k < last {
+            let end = at + field_end(area[at..to], 0, divider);
+            if !put_field(cells, area, k, row, at, end) { return (Load::Value, row); }
+            k = k + COLUMN_SIZE;
+            at = from + after_field(area[from..to], end - from, divider, last - k);
+        }
+        row = row + 1;
+    }
+    return (Load::Good, row);
+}
+
+fn round8(x: usize) -> usize { return x + 7 >> 3 << 3; }
+
+fn place_columns(cells: &mut [u64], area: &mut [u8], t: usize, rows: usize, low: usize, high: usize) -> usize {
+    let first = COLUMNS_AT + COLUMN_SIZE * cells[t + FIRST_COLUMN];
+    let last = first + COLUMN_SIZE * cells[t + COUNTED];
+    let mut at = round8(low);
+    let mut k = first;
+    while k < last {
+        let kind = cells[k + TYPE];
+        if kind != SKIPPED {
+            let mut size = round8(rows * width_of(kind));
+            if kind == TEXT { size = round8(4 * rows + 4 + cells[k + BYTES]); }
+            let map = rows + 7 >> 3;
+            if at + size + map + 8 > high { return ONES; }
+            cells[k + STARTS] = at;
+            cells[k + PLACED] = at + size;
+            if kind == TEXT {
+                if cells[k + BYTES] > WORD { return ONES; }
+                area.write_u32_le(at, 0);
+                cells[k + DIGITS] = at + 4 * rows + 4;
+                cells[k + BYTES] = at + 4 * rows + 4;
+            }
+            fill64(area[at + size..], round8(map) / 8, 0);
+            at = at + size + round8(map);
+        }
+        k = k + COLUMN_SIZE;
+    }
+    return at;
+}
+
+fn column_steps(cells: &mut [u64], t: usize, rows: usize) -> usize {
+    let mut id = cells[t + FIRST_COLUMN];
+    let last = id + cells[t + COUNTED];
+    while id < last {
+        let k = COLUMNS_AT + COLUMN_SIZE * id;
+        let p = PLAN_AT + STEP * id;
+        let kind = cells[k + TYPE];
+        cells[p + OP] = COLUMN;
+        cells[p + TO] = kind;
+        cells[p + A] = cells[k + STARTS];
+        cells[p + B] = 0;
+        if cells[k + GAPS] != 0 { cells[p + B] = cells[k + PLACED] + 1; }
+        cells[p + C] = 0;
+        if kind == TEXT { cells[p + C] = cells[k + DIGITS]; }
+        cells[p + D] = rows;
+        if kind == SKIPPED {
+            cells[p + TO] = 0;
+            cells[p + A] = 0;
+            cells[p + D] = 0;
+        }
+        id = id + 1;
+    }
+    return 0;
+}
+
+fn build_table(cells: &mut [u64], area: &mut [u8], t: usize, low: usize, from: usize, to: usize)
+    -> (Load, usize, usize)
+{
+    let (state, rows) = measure(cells, area[from..to], t);
+    if state != Load::Good { return (state, rows, 0); }
+    let end = place_columns(cells, area, t, rows, low, from);
+    if end == ONES { return (Load::Memory, 0, 0); }
+    let (filled, row) = fill_table(cells, area, t, from, to);
+    if filled != Load::Good { return (filled, row, 0); }
+    column_steps(cells, t, rows);
+    cells[t + COUNTED] = rows;
+    return (Load::Good, rows, end);
+}

@@ -1,0 +1,429 @@
+use btree_page;
+use btree_store;
+
+const LAST_SIZE: usize = 57;
+const LAST_KIND: usize = 58;
+const SEEN_KEYS: usize = 59;
+const NOTHING_YET: usize = 0;
+const A_KEY: usize = 1;
+const A_FENCE: usize = 2;
+
+spec fn key_start(d: &[u8], x: usize, i: usize) -> usize {
+    PAGE * x + cell_place(d[PAGE * x..PAGE * x + PAGE], i) + 2
+}
+
+spec fn key_length(d: &[u8], x: usize, i: usize) -> usize { key_long(d[PAGE * x..PAGE * x + PAGE], i) }
+
+spec fn page_cells(d: &[u8], x: usize) -> usize { d.read_u16_le(PAGE * x + COUNT) }
+
+spec fn shared(d: &[u8], a: usize, b: usize, i: usize, n: usize) -> usize {
+    if n == 0 { i } else {
+        if d[a + i] == d[b + i] { shared(d, a, b, i + 1, n - 1) } else { i }
+    }
+}
+
+spec fn smaller(n: usize, m: usize) -> usize { if n < m { n } else { m } }
+
+spec fn differ_below(d: &[u8], a: usize, b: usize, n: usize, m: usize, k: usize) -> bool {
+    if k == smaller(n, m) { n < m } else { d[a + k] < d[b + k] }
+}
+
+spec fn below(d: &[u8], a: usize, b: usize, n: usize, m: usize) -> bool {
+    differ_below(d, a, b, n, m, shared(d, a, b, 0, smaller(n, m)))
+}
+
+spec fn key_below(d: &[u8], x: usize, i: usize, y: usize, j: usize) -> bool {
+    below(d, key_start(d, x, i), key_start(d, y, j), key_length(d, x, i), key_length(d, y, j))
+}
+
+spec fn above_fence(d: &[u8], x: usize, i: usize, y: usize, j: usize) -> bool {
+    y == 0 || key_below(d, x, i, y, j) == false
+}
+
+spec fn under_fence(d: &[u8], x: usize, i: usize, y: usize, j: usize) -> bool {
+    y == 0 || key_below(d, x, i, y, j) == true
+}
+
+spec fn keys_between(d: &[u8], x: usize, a: usize, i: usize, b: usize, j: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        keys_between(d, x, a, i, b, j, n - 1) == true && above_fence(d, x, n - 1, a, i) == true
+            && under_fence(d, x, n - 1, b, j) == true && (n == 1 || key_below(d, x, n - 2, x, n - 1) == true)
+    }
+}
+
+spec fn ref_place(d: &[u8], x: usize, i: usize) -> usize {
+    if i == 0 { PAGE * x + CHILD } else { key_start(d, x, i - 1) + key_length(d, x, i - 1) }
+}
+
+spec fn long_place(d: &[u8], x: usize, i: usize) -> usize { key_start(d, x, i) + key_length(d, x, i) + 4 }
+
+spec fn refs(d: &[u8], x: usize, kind: usize) -> usize {
+    if x == 0 { 0 } else { if kind == 0 { 1 } else { if kind == 1 { page_cells(d, x) } else { page_cells(d, x) + 1 } } }
+}
+
+spec fn ref_page(d: &[u8], x: usize, kind: usize, i: usize) -> usize {
+    if kind == 0 { d.read_u32_le(PAGE * x + LINK) } else {
+        if kind == 1 {
+            if is_far(d[PAGE * x..PAGE * x + PAGE], i) == true { d.read_u32_le(long_place(d, x, i)) } else { 0 }
+        } else { d.read_u32_le(ref_place(d, x, i)) }
+    }
+}
+
+spec fn ref_stamp(d: &[u8], x: usize, kind: usize, i: usize) -> usize {
+    if kind == 0 { d.read_u32_le(PAGE * x + LINK_STAMP) } else {
+        if kind == 1 { d.read_u32_le(long_place(d, x, i) + 4) } else { d.read_u32_le(ref_place(d, x, i) + 4) }
+    }
+}
+
+spec fn either(a: usize, b: usize, x: usize, y: usize) -> usize { if a == b { x } else { y } }
+
+spec fn below_kind(kind: usize) -> usize { if kind <= 1 { 0 } else { kind - 1 } }
+
+spec fn hit(a: usize, b: usize) -> usize { if a == b { 1 } else { 0 } }
+
+spec fn reached(d: &[u8], x: usize, kind: usize, i: usize, q: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if i >= refs(d, x, kind) { 0 } else {
+            hit(ref_page(d, x, kind, i), q) + reached(d, ref_page(d, x, kind, i), below_kind(kind), 0, q, n - 1)
+                + reached(d, x, kind, i + 1, q, n - 1)
+        }
+    }
+}
+
+spec fn head_word(kind: usize) -> usize {
+    if kind == 0 { LONG } else { TREE + 256 * (kind - 1) }
+}
+
+spec fn linked(d: &[u8], x: usize, stamp: usize, word: usize) -> bool {
+    2 <= x && PAGE * x + PAGE <= d.len() && d.read_u32_le(PAGE * x + NUMBER) == x && d.read_u32_le(PAGE * x + STAMP) == stamp
+        && d.read_u16_le(PAGE * x + KIND) == word
+}
+
+spec fn cells_between(d: &[u8], x: usize, a: usize, ai: usize, b: usize, bi: usize) -> bool {
+    page_right(d[PAGE * x..PAGE * x + PAGE]) == true && 0 < page_cells(d, x) + d[PAGE * x + LEVEL] && keys_between(d, x, a, ai, b, bi, page_cells(d, x)) == true
+}
+
+spec fn page_between(d: &[u8], x: usize, kind: usize, i: usize, a: usize, ai: usize, b: usize, bi: usize) -> bool {
+    if i > 0 { true } else { if kind == 0 { true } else { cells_between(d, x, a, ai, b, bi) } }
+}
+
+spec fn ref_right(d: &[u8], x: usize, kind: usize, i: usize) -> bool {
+    if kind <= 1 && ref_page(d, x, kind, i) == 0 { true } else {
+        linked(d, ref_page(d, x, kind, i), ref_stamp(d, x, kind, i), head_word(below_kind(kind)))
+    }
+}
+
+spec fn deep(d: &[u8]) -> usize { d.len() / PAGE + 16 * 512 }
+
+spec fn chain_long(d: &[u8], x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if x == 0 { 0 } else { page_cells(d, x) + chain_long(d, d.read_u32_le(PAGE * x + LINK), n - 1) }
+    }
+}
+
+spec fn chain_right(d: &[u8], x: usize, n: usize) -> bool {
+    if n == 0 { x == 0 } else {
+        if x == 0 { true } else {
+            0 < page_cells(d, x) && page_cells(d, x) <= PAGE - BODY && chain_right(d, d.read_u32_le(PAGE * x + LINK), n - 1) == true
+        }
+    }
+}
+
+spec fn value_right(d: &[u8], x: usize, kind: usize, i: usize) -> bool {
+    if kind != 1 { true } else {
+        if ref_page(d, x, kind, i) == 0 { is_far(d[PAGE * x..PAGE * x + PAGE], i) == false } else {
+            chain_right(d, ref_page(d, x, kind, i), deep(d)) == true
+                && chain_long(d, ref_page(d, x, kind, i), deep(d)) == d.read_u32_le(long_place(d, x, i) - 4)
+        }
+    }
+}
+
+spec fn tree_right(d: &[u8], x: usize, kind: usize, i: usize, a: usize, ai: usize, b: usize, bi: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if x == 0 { true } else {
+            if i >= refs(d, x, kind) { page_between(d, x, kind, i, a, ai, b, bi) } else {
+                page_between(d, x, kind, i, a, ai, b, bi) == true && ref_right(d, x, kind, i) == true && value_right(d, x, kind, i) == true
+                && tree_right(d, ref_page(d, x, kind, i), below_kind(kind), 0, either(i, 0, a, x), either(i, 0, ai, i - 1),
+                    either(i, page_cells(d, x), b, x), either(i, page_cells(d, x), bi, i), n - 1) == true
+                && tree_right(d, x, kind, i + 1, a, ai, b, bi, n - 1) == true
+            }
+        }
+    }
+}
+
+spec fn rows(d: &[u8], x: usize, kind: usize, i: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if kind == 1 { page_cells(d, x) } else {
+            if i >= refs(d, x, kind) { 0 } else {
+                rows(d, ref_page(d, x, kind, i), kind - 1, 0, n - 1) + rows(d, x, kind, i + 1, n - 1)
+            }
+        }
+    }
+}
+
+spec fn free_total(d: &[u8], x: usize, from: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if x == 0 { 0 } else { page_cells(d, x) - from + free_total(d, d.read_u32_le(PAGE * x + LINK), 0, n - 1) }
+    }
+}
+
+spec fn free_here(d: &[u8], x: usize, from: usize, q: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if from < n { free_here(d, x, from, q, n - 1) + hit(d.read_u32_le(PAGE * x + BODY + 4 * (n - 1)), q) } else { 0 }
+    }
+}
+
+spec fn free_reached(d: &[u8], x: usize, from: usize, q: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if x == 0 { 0 } else {
+            hit(x, q) + free_here(d, x, from, q, page_cells(d, x)) + free_reached(d, d.read_u32_le(PAGE * x + LINK), 0, q, n - 1)
+        }
+    }
+}
+
+spec fn numbers_right(d: &[u8], x: usize, from: usize, top: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        if n <= from { true } else {
+            2 <= d.read_u32_le(PAGE * x + BODY + 4 * (n - 1)) && d.read_u32_le(PAGE * x + BODY + 4 * (n - 1)) < top
+                && numbers_right(d, x, from, top, n - 1) == true
+        }
+    }
+}
+
+spec fn free_right(d: &[u8], x: usize, stamp: usize, from: usize, top: usize, n: usize) -> bool {
+    if n == 0 { x == 0 } else {
+        if x == 0 { true } else {
+            linked(d, x, stamp, SPACE) == true && from < page_cells(d, x) && page_cells(d, x) <= NUMBERS
+                && numbers_right(d, x, from, top, page_cells(d, x)) == true
+                && free_right(d, d.read_u32_le(PAGE * x + LINK), d.read_u32_le(PAGE * x + LINK_STAMP), 0, top, n - 1) == true
+        }
+    }
+}
+
+spec fn field(d: &[u8], r: usize, k: usize) -> usize { d.read_u64_le(PAGE * r + 32 + 8 * (k - ROOT)) }
+
+spec fn times_used(d: &[u8], r: usize, q: usize) -> usize {
+    hit(field(d, r, ROOT), q) + reached(d, field(d, r, ROOT), field(d, r, DEPTH), 0, q, deep(d))
+        + free_reached(d, field(d, r, READY), field(d, r, READY_USED), q, deep(d)) + free_reached(d, field(d, r, HELD), 0, q, deep(d))
+}
+
+spec fn root_right(d: &[u8], r: usize) -> bool {
+    if field(d, r, ROOT) == 0 { field(d, r, KEYS) == 0 } else {
+        linked(d, field(d, r, ROOT), field(d, r, ROOT_STAMP), head_word(field(d, r, DEPTH))) == true
+            && tree_right(d, field(d, r, ROOT), field(d, r, DEPTH), 0, 0, 0, 0, 0, deep(d)) == true
+            && rows(d, field(d, r, ROOT), field(d, r, DEPTH), 0, deep(d)) == field(d, r, KEYS)
+    }
+}
+
+spec fn file_right(d: &[u8], r: usize) -> bool {
+    root_right(d, r) == true && free_right(d, field(d, r, READY), field(d, r, READY_STAMP), field(d, r, READY_USED), field(d, r, PAGES), deep(d)) == true
+        && free_right(d, field(d, r, HELD), field(d, r, HELD_STAMP), 0, field(d, r, PAGES), deep(d)) == true
+        && free_total(d, field(d, r, READY), field(d, r, READY_USED), deep(d)) + free_total(d, field(d, r, HELD), 0, deep(d))
+            == field(d, r, FREES)
+}
+
+spec fn seat_of(t: &[u64], b: usize) -> usize { t[CELLS + b] / 16 % 268435456 }
+
+spec fn home_of(t: &[u64], number: usize) -> usize { number.wrapping_mul(GOLD) >> t[SHIFT] }
+
+spec fn no_gap(t: &[u64], from: usize, b: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        t[CELLS + from] != 0 && (from == b || no_gap(t, (from + 1) % (t[MASK] + 1), b, n - 1) == true)
+    }
+}
+
+spec fn seats(t: &[u64], f: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { if t[CELLS + n - 1] == 0 { seats(t, f, n - 1) } else { seats(t, f, n - 1) + hit(seat_of(t, n - 1), f) } }
+}
+
+spec fn stacked(t: &[u64], f: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { stacked(t, f, n - 1) + hit(t[t[STACK] + n - 1], f) }
+}
+
+spec fn noted(t: &[u64], number: usize, n: usize) -> bool {
+    if n == 0 { false } else { t[t[LIST] + n - 1] == number || noted(t, number, n - 1) == true }
+}
+
+spec fn frame_once(t: &[u64], f: usize) -> bool { seats(t, f, t[MASK] + 1) + stacked(t, f, t[OPEN]) == 1 }
+
+spec fn soiled_right(t: &[u64], area: &[u8], b: usize) -> bool {
+    if t[CELLS + b] / 2 % 2 == 0 { true } else {
+        area[PAGE * seat_of(t, b) + MARK] == 1 && noted(t, t[CELLS + b] >> 32, t[DIRTY]) == true
+    }
+}
+
+spec fn frame_fits(area: &[u8], f: usize) -> bool {
+    if area[PAGE * f + KIND] == TREE { page_right(area[PAGE * f..PAGE * f + PAGE]) } else { true }
+}
+
+spec fn bucket_right(t: &[u64], area: &[u8], b: usize) -> bool {
+    if t[CELLS + b] == 0 { true } else {
+        FIRST_FRAME <= seat_of(t, b) && seat_of(t, b) < FIRST_FRAME + t[FRAMES]
+            && no_gap(t, home_of(t, t[CELLS + b] >> 32), b, t[MASK] + 1) == true
+            && area.read_u32_le(PAGE * seat_of(t, b) + NUMBER) == t[CELLS + b] >> 32
+            && soiled_right(t, area, b) == true && frame_fits(area, seat_of(t, b)) == true
+    }
+}
+
+fn mark(t: &[u64], marks: &mut [u8], number: usize) -> bool
+    requires t.len() >= CELLS
+{
+    if number < 2 || number >= t[PAGES] || number / 8 >= marks.len() { return false; }
+    let bit = 1 << number % 8;
+    if marks[number / 8] & bit != 0 { return false; }
+    marks[number / 8] = marks[number / 8] | bit;
+    return true;
+}
+
+fn follows(t: &mut [u64], area: &mut [u8], from: usize, size: usize, kind: usize) -> bool
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, size <= KEY_MOST
+{
+    let was = t[LAST_KIND];
+    if was != NOTHING_YET {
+        let way = order(area[KEY_ROOM..KEY_ROOM + t[LAST_SIZE]], area[from..from + size]);
+        if way == Order::More { return false; }
+        if way == Order::Same && (was == A_KEY || kind == A_FENCE) { return false; }
+    }
+    copy(area[KEY_ROOM..KEY_ROOM + size], area[from..from + size]);
+    t[LAST_SIZE] = size;
+    t[LAST_KIND] = kind;
+    return true;
+}
+
+fn check_long(t: &mut [u64], area: &mut [u8], marks: &mut [u8], first: usize, first_stamp: usize, size: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut number = first;
+    let mut stamp = first_stamp;
+    let mut left = size;
+    while left > 0 {
+        let full = reserve(t, area, 4);
+        if full != 0 { return full; }
+        if mark(t, marks, number) == false { return DAMAGED; }
+        let (p, error) = load(t, area, number, LONG_WANT + stamp);
+        if error != 0 { return error; }
+        let part = area.read_u16_le(p + COUNT);
+        if part == 0 || part > left { return DAMAGED; }
+        left = left - part;
+        number = area.read_u32_le(p + LINK);
+        stamp = area.read_u32_le(p + LINK_STAMP);
+    }
+    if number != 0 { return DAMAGED; }
+    return 0;
+}
+
+fn page_exact(p: &[u8]) -> bool
+    requires p.len() == PAGE
+{
+    let n = p.read_u16_le(COUNT);
+    if n == 0 { return true; }
+    let skip = p.read_u16_le(SKIP);
+    let first = key_at(slot_at(p, 0));
+    for i in 0..n {
+        let slot = slot_at(p, i);
+        let at = key_at(slot);
+        let key = key_size(slot);
+        if slot >> 32 != head_of(p[at..at + key], skip) { return false; }
+        if common(p[at..at + key], p[first..first + skip]) != skip { return false; }
+    }
+    return true;
+}
+
+fn check_node(t: &mut [u64], area: &mut [u8], marks: &mut [u8], number: usize, stamp: usize, level: usize) -> usize with io
+    decreases level
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, level < 256
+{
+    if mark(t, marks, number) == false { return DAMAGED; }
+    let mut i = 0;
+    let mut n = 1;
+    while i <= n {
+        let full = reserve(t, area, 4);
+        if full != 0 { return full; }
+        let (p, error) = load(t, area, number, tree_want(stamp, level));
+        if error != 0 { return error; }
+        n = area.read_u16_le(p + COUNT);
+        if i == 0 {
+            if page_exact(area[p..p + PAGE]) == false || n == 0 && level == 0 { return DAMAGED; }
+        }
+        if level == 0 {
+            if i < n {
+                let slot = slot_at(area[p..p + PAGE], i);
+                let at = p + key_at(slot);
+                let size = key_size(slot);
+                if follows(t, area, at, size, A_KEY) == false { return DAMAGED; }
+                t[SEEN_KEYS] = t[SEEN_KEYS] + 1;
+                if slot & FAR != 0 {
+                    let tail = at + size;
+                    let torn = check_long(t, area, marks, area.read_u32_le(tail + 4), area.read_u32_le(tail + 8), area.read_u32_le(tail));
+                    if torn != 0 { return torn; }
+                }
+            }
+        } else {
+            if i > 0 {
+                let slot = slot_at(area[p..p + PAGE], i - 1);
+                if follows(t, area, p + key_at(slot), key_size(slot), A_FENCE) == false { return DAMAGED; }
+            }
+            let at = p + child_at(area[p..p + PAGE], i);
+            let torn = check_node(t, area, marks, area.read_u32_le(at), area.read_u32_le(at + 4), level - 1);
+            if torn != 0 { return torn; }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn check_free(t: &mut [u64], area: &mut [u8], marks: &mut [u8], first: usize, first_stamp: usize, used: usize) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut number = first;
+    let mut stamp = first_stamp;
+    let mut from = used;
+    let mut count = 0;
+    let mut fuel = t[PAGES];
+    while number != 0 && fuel > 0 {
+        fuel = fuel - 1;
+        let full = reserve(t, area, 4);
+        if full != 0 { return (count, full); }
+        if mark(t, marks, number) == false { return (count, DAMAGED); }
+        let (p, error) = load(t, area, number, SPACE_WANT + stamp);
+        if error != 0 { return (count, error); }
+        let n = area.read_u16_le(p + COUNT);
+        if from >= n { return (count, DAMAGED); }
+        while from < n {
+            if mark(t, marks, area.read_u32_le(p + BODY + 4 * from)) == false { return (count, DAMAGED); }
+            count = count + 1;
+            from = from + 1;
+        }
+        from = 0;
+        number = area.read_u32_le(p + LINK);
+        stamp = area.read_u32_le(p + LINK_STAMP);
+    }
+    return (count, 0);
+}
+
+pub fn btree_check(t: &mut [u64], area: &mut [u8], marks: &mut [u8]) -> usize with io
+    stack 8192
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if t[MODE] != EDITS && t[MODE] != READS { return CLOSED; }
+    if t[ACTIVE] != 0 { return STALE; }
+    if marks.len() < t[PAGES] / 8 + 1 { return SMALL; }
+    for k in 0..marks.len() { marks[k] = 0; }
+    t[LAST_KIND] = NOTHING_YET;
+    t[SEEN_KEYS] = 0;
+    if t[ROOT] != 0 {
+        if t[DEPTH] == 0 || t[DEPTH] > DEEPEST { return DAMAGED; }
+        let torn = check_node(t, area, marks, t[ROOT], t[ROOT_STAMP], t[DEPTH] - 1);
+        if torn != 0 { return torn; }
+    }
+    if t[SEEN_KEYS] != t[KEYS] { return DAMAGED; }
+    let (a, first) = check_free(t, area, marks, t[READY], t[READY_STAMP], t[READY_USED]);
+    if first != 0 { return first; }
+    let (b, second) = check_free(t, area, marks, t[HELD], t[HELD_STAMP], 0);
+    if second != 0 { return second; }
+    if a + b != t[FREES] { return DAMAGED; }
+    for number in 2..t[PAGES] {
+        if marks[number / 8] >> number % 8 & 1 == 0 { return DAMAGED; }
+    }
+    return 0;
+}

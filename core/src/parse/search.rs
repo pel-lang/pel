@@ -84,7 +84,7 @@ fn lower(expr: &mut Expr, line: usize, out: &mut Vec<Line>) -> Result<(), String
             lower(&mut c.2, line, out)?;
         }
         Expr::At(_, i, _) | Expr::Matches(_, i, _) => lower(i, line, out)?,
-        Expr::Record(_, all) => {
+        Expr::Record(_, all) | Expr::Lane(_, all) => {
             for x in all {
                 lower(x, line, out)?;
             }

@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -14,6 +15,7 @@ typedef struct {
 extern pair trace_read(const char *, u64, u32 *, u64, u32 *, u64);
 extern u64 trace_names(const char *, u64, const u32 *, u64, const u32 *, u64,
                        u64);
+extern u64 trace_begin(u32 *, u64, u32 *, u64);
 extern void trace_check(void);
 extern void on_stack(u64 *args, void *top, void (*code)(void)) __asm__(
     "on_stack");
@@ -25,7 +27,13 @@ __asm__(".text\n.p2align 2\n.globl on_stack\non_stack:\n"
         "mov sp, x19\nstp x0, x1, [x20]\n"
         "ldp x19, x20, [sp, #16]\nldp x29, x30, [sp], #32\nret\n");
 
-enum { NAMES = 396887040, LOG = 405275648, TABLE = 510133248, REPORTED = 8, MARK = 0xa5 };
+enum {
+  BOOK = 851444736,
+  NAMES = 855639040,
+  TABLE = 864027648,
+  REPORTED = 8,
+  MARK = 0xa5
+};
 static const u64 HASH = 1u << 26, STORE = 1u << 28, MEMO = 1u << 18,
                  STEPS = 1u << 24;
 
@@ -50,6 +58,12 @@ int main(int argc, char **argv) {
     low[i] = MARK;
   u32 *h = (u32 *)fenced(HASH * 4), *a = (u32 *)fenced(STORE * 4),
       *q = (u32 *)fenced(MEMO * 4), *s = (u32 *)fenced((TABLE + STEPS) * 4);
+  memset(q, MARK, MEMO * 4);
+  memset(s, MARK, 12);
+  memset(s + NAMES, MARK, 4);
+  memset(s + BOOK, MARK, (NAMES - BOOK) * 4);
+  if (trace_begin(q, MEMO, s, TABLE + STEPS))
+    return 2;
   for (int i = 2; i < argc; i++) {
     struct stat st;
     int fd = open(argv[i], O_RDONLY);
@@ -64,8 +78,8 @@ int main(int argc, char **argv) {
       at += (u64)n;
     }
     close(fd);
-    pair r = trace_read(text, size, s + NAMES, LOG - NAMES, s + TABLE, STEPS);
-    if (r.x && !trace_names(text, size, s + NAMES, LOG - NAMES, s + TABLE,
+    pair r = trace_read(text, size, s + NAMES, TABLE - NAMES, s + TABLE, STEPS);
+    if (r.x && !trace_names(text, size, s + NAMES, TABLE - NAMES, s + TABLE,
                             STEPS, r.y - 2))
       r.x = 0;
     if (r.x) {

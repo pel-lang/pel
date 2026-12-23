@@ -49,6 +49,8 @@ impl Insn<usize> {
             | Fetch(_, n, m, _)
             | OrelseSame(n, m)
             | Pick(_, n, m)
+            | Select(_, n, m, _)
+            | High(_, n, m)
             | Choose(_, n, m, ..)
             | Cmp(n, m) => vec![n, m],
             Cmpi(n, _)
@@ -63,14 +65,15 @@ impl Insn<usize> {
             | Cmni(n, _) => {
                 vec![n]
             }
-            Store(t, n, m, _) | Place(t, n, m, _) => vec![t, n, m],
+            Store(t, n, m, _) | Place(t, n, m, _) | StoreTwo(t, n, m) => vec![t, n, m],
+            Spot(_, n, m) | Along(_, n, m, _) => vec![n, m],
             Call(_) | Again(_) => (0..8).collect(),
             Ret => vec![0],
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
             Movz(..) | Adr(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Recall(..)
-            | Fill(..) | Lanes(_) | Trap(_) | Lower(_) | Raise(_) | Near(..) => vec![],
+            | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Lower(_) | Raise(_) | Near(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
@@ -101,6 +104,8 @@ impl Insn<usize> {
             Store(t, n, m, size) => Store(reg[t], reg[n], reg[m], size),
             Fetch(t, n, m, size) => Fetch(reg[t], reg[n], reg[m], size),
             Place(t, n, m, size) => Place(reg[t], reg[n], reg[m], size),
+            Spot(d, n, m) => Spot(reg[d], reg[n], reg[m]),
+            StoreTwo(t, u, b) => StoreTwo(reg[t], reg[u], reg[b]),
             LoadPair(t, u, b) => LoadPair(reg[t], reg[u], reg[b]),
             StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),
             RepeatHs(k) => RepeatHs(k),
@@ -113,11 +118,15 @@ impl Insn<usize> {
             Mirror(d, n) => Mirror(reg[d], reg[n]),
             Zeros(d, n) => Zeros(reg[d], reg[n]),
             Lanes(op) => Lanes(op),
+            Vector(op) => Vector(op),
+            Along(d, n, m, k) => Along(reg[d], reg[n], reg[m], k),
             Fill(d, v) => Fill(reg[d], v),
             Empty(n, k) => Empty(reg[n], k),
             Filled(n, k) => Filled(reg[n], k),
             Masked(op, d, n, v) => Masked(op, reg[d], reg[n], v),
             Pick(d, n, m) => Pick(reg[d], reg[n], reg[m]),
+            High(d, n, m) => High(reg[d], reg[n], reg[m]),
+            Select(d, n, m, c) => Select(reg[d], reg[n], reg[m], c),
             Trap(n) => Trap(n),
             Cmni(n, i) => Cmni(reg[n], i),
             Choose(d, n, m, high, minus) => Choose(reg[d], reg[n], reg[m], high, minus),

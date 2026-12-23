@@ -1,0 +1,99 @@
+const LOW32: usize = 4294967295;
+
+fn sha1_turn(x: usize, n: usize) -> usize
+{
+    return (x << n | x >> 32 - n) & LOW32;
+}
+
+fn sha1_block(s: &[u8], at: usize, h: &mut [u32]) -> usize
+{
+    let mut w: [u32; 80];
+    let mut i = 0;
+    while i < 16 {
+        let j = at + 4 * i;
+        w[i] = s[j] << 24 | s[j + 1] << 16 | s[j + 2] << 8 | s[j + 3];
+        i = i + 1;
+    }
+    while i < 80 {
+        w[i] = sha1_turn(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        i = i + 1;
+    }
+    let mut a = h[0];
+    let mut b = h[1];
+    let mut c = h[2];
+    let mut d = h[3];
+    let mut e = h[4];
+    i = 0;
+    while i < 80 {
+        let mut f = b ^ c ^ d;
+        let mut k = 1859775393;
+        if i < 20 {
+            f = b & c | (b ^ LOW32) & d;
+            k = 1518500249;
+        } else if i >= 60 {
+            k = 3395469782;
+        } else if i >= 40 {
+            f = b & c | b & d | c & d;
+            k = 2400959708;
+        }
+        let next = sha1_turn(a, 5) + f + e + k + w[i] & LOW32;
+        e = d;
+        d = c;
+        c = sha1_turn(b, 30);
+        b = a;
+        a = next;
+        i = i + 1;
+    }
+    h[0] = h[0] + a & LOW32;
+    h[1] = h[1] + b & LOW32;
+    h[2] = h[2] + c & LOW32;
+    h[3] = h[3] + d & LOW32;
+    h[4] = h[4] + e & LOW32;
+    return 0;
+}
+
+fn sha1(s: &[u8], out: &mut [u8]) -> usize
+{
+    let mut h: [u32; 5];
+    let mut last: [u8; 128];
+    h[0] = 1732584193;
+    h[1] = 4023233417;
+    h[2] = 2562383102;
+    h[3] = 271733878;
+    h[4] = 3285377520;
+    let mut at = 0;
+    while s.len() - at >= 64 {
+        sha1_block(s, at, h[0..5]);
+        at = at + 64;
+    }
+    let left = s.len() - at;
+    let mut i = 0;
+    while i < 128 {
+        last[i] = 0;
+        if i < left { last[i] = s[at + i]; }
+        i = i + 1;
+    }
+    last[left] = 128;
+    let mut end = 64;
+    if left >= 56 { end = 128; }
+    let bits = s.len() * 8;
+    i = 0;
+    while i < 8 {
+        last[end - 1 - i] = bits >> 8 * i & 255;
+        i = i + 1;
+    }
+    sha1_block(last[0..128], 0, h[0..5]);
+    if end == 128 { sha1_block(last[0..128], 64, h[0..5]); }
+    i = 0;
+    while i < 20 {
+        out[i] = h[i / 4] >> 24 - 8 * (i % 4) & 255;
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn sha1_try(s: &[u8], out: &mut [u8]) -> usize
+    stack 4096
+{
+    return sha1(s, out);
+}

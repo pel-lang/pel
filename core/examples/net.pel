@@ -1,0 +1,274 @@
+use net_wire;
+use net_link;
+use tcp_state;
+use tcp;
+use tcp_input;
+
+enum Answer { Ok, Refused, Again, Large, Unknown, Ended }
+
+const SETTINGS: usize = 11;
+
+fn clear_cells(t: &mut [u64]) -> usize {
+    let mut i = 0;
+    while i < t.len() {
+        t[i] = 0;
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn net_open(t: &mut [u64], m: &mut [u8], k: &[u64]) -> Answer
+{
+    if k.len() < SETTINGS || t.len() < BUCKETS { return Answer::Refused; }
+    if k[MTU - 1] < 576 || k[MTU - 1] > 65535 { return Answer::Refused; }
+    if k[LINK - 1] != 0 && k[LINK - 1] != 14 { return Answer::Refused; }
+    if k[LOCAL - 1] == 0 || k[LOCAL - 1] > LOW32 || k[MASK - 1] > LOW32 || k[GATE - 1] > LOW32 || k[MAC - 1] > LOW48 {
+        return Answer::Refused;
+    }
+    let conns = k[CONNS - 1];
+    let side = k[SIDE - 1];
+    let mut wide = 1;
+    if conns > 0 {
+        if conns > 65536 || side < 2048 || side > WINDOW_MOST || side & side - 1 != 0 { return Answer::Refused; }
+        if m.len() / side / 2 < conns { return Answer::Refused; }
+        while wide < conns { wide = 2 * wide; }
+        if t.len() < BUCKETS + wide + conns * SLOT { return Answer::Refused; }
+    }
+    clear_cells(t);
+    t[NOW] = k[0];
+    t[WAKE] = FOREVER;
+    let mut i = 1;
+    while i < SETTINGS {
+        t[i + 1] = k[i];
+        i = i + 1;
+    }
+    let mut shift = 0;
+    while shift < 14 && side >> shift > 65535 { shift = shift + 1; }
+    t[SHIFT] = shift;
+    t[BUCKET_MASK] = wide - 1;
+    t[TABLE] = BUCKETS + wide;
+    t[LEAST] = 200000;
+    t[LINGER] = 60000000;
+    t[DELAY] = 40000;
+    t[TRIES_MOST] = 15;
+    t[SYNS_MOST] = 6;
+    t[PORT_NEXT] = t[KEY1] & 16383;
+    let mut j = conns;
+    while j > 0 {
+        j = j - 1;
+        let c = t[TABLE] + j * SLOT;
+        t[c + NEXT] = t[FREE];
+        t[FREE] = c;
+    }
+    return Answer::Ok;
+}
+
+fn port_add(t: &mut [u64], from: usize, end: usize, port: usize) -> Answer
+{
+    if port == 0 || port > LOW16 { return Answer::Refused; }
+    if port_find(t, from, end, port) != 0 { return Answer::Ok; }
+    let free = port_find(t, from, end, 0);
+    if free == 0 { return Answer::Refused; }
+    t[free] = port;
+    return Answer::Ok;
+}
+
+pub fn net_bind(t: &mut [u64], port: usize) -> Answer
+{
+    return port_add(t, PORTS, PORTS_END, port);
+}
+
+pub fn net_listen(t: &mut [u64], port: usize) -> Answer
+{
+    return port_add(t, LISTEN, LISTEN_END, port);
+}
+
+pub fn net_connect(t: &mut [u64], ip: usize, port: usize, from: usize) -> usize
+{
+    if t[CONNS] == 0 || port == 0 || port > LOW16 || from > LOW16 || ip > LOW32 || !is_host(t, ip) { return 0; }
+    let peer = ip | swap16(port) << 32;
+    let start = siphash(t[KEY1], t[KEY0], t[LOCAL] | ip << 32, port);
+    let mut fuel = 16384;
+    if from != 0 { fuel = 1; }
+    while fuel > 0 {
+        fuel = fuel - 1;
+        t[PORT_NEXT] = t[PORT_NEXT] + 1 & 16383;
+        let mut own = 49152 + ((start & 16383) + t[PORT_NEXT] & 16383);
+        if from != 0 { own = from; }
+        let key = peer | swap16(own) << 48;
+        if slot_find(t, key) == 0 {
+            let c = tcp_new(t, key, SYN_SENT);
+            if c == 0 { return 0; }
+            ready(t, c);
+            return t[c + NAME];
+        }
+    }
+    return 0;
+}
+
+pub fn net_send(t: &mut [u64], m: &mut [u8], s: &[u8], id: usize) -> (usize, Answer)
+{
+    let c = slot_named(t, id);
+    if c == 0 { return (0, Answer::Unknown); }
+    let state = t[c + STATE];
+    if state == CLOSED { return (0, Answer::Ended); }
+    if has(t, c, M_FIN) { return (0, Answer::Refused); }
+    let tail = t[c + TAIL];
+    let used = tail - most(t[c + UNA], BASE + 1);
+    let n = least(s.len(), t[SIDE] - used);
+    if n < s.len() { mark(t, c, M_WANT); }
+    if n == 0 { return (0, Answer::Again); }
+    ring_put(m, t[c + PLACE], t[SIDE], tail, s, 0, n);
+    t[c + TAIL] = tail + n;
+    if state >= ESTABLISHED { ready(t, c); }
+    return (n, Answer::Ok);
+}
+
+pub fn net_receive(t: &mut [u64], m: &[u8], s: &mut [u8], id: usize) -> (usize, Answer)
+{
+    let c = slot_named(t, id);
+    if c == 0 { return (0, Answer::Unknown); }
+    let read = t[c + READ];
+    let mut end = t[c + RNXT];
+    let mut over = false;
+    if t[c + RFIN] != 0 && end > t[c + RFIN] {
+        end = t[c + RFIN];
+        over = true;
+    }
+    let n = least(s.len(), end - read);
+    if n > 0 {
+        ring_get(s, 0, m, t[c + PLACE] + t[SIDE], t[SIDE], read, n);
+        t[c + READ] = read + n;
+        let state = t[c + STATE];
+        if state == ESTABLISHED || state == FIN_WAIT_1 || state == FIN_WAIT_2 {
+            if read + n + t[SIDE] >= t[c + ADV] + least(t[SIDE] / 2, 2 * t[c + SEEN]) {
+                mark(t, c, M_ACK);
+                ready(t, c);
+            }
+        }
+        return (n, Answer::Ok);
+    }
+    if over || t[c + STATE] == CLOSED { return (0, Answer::Ended); }
+    return (0, Answer::Again);
+}
+
+pub fn net_end(t: &mut [u64], id: usize, how: usize) -> Answer
+{
+    let c = slot_named(t, id);
+    if c == 0 { return Answer::Unknown; }
+    let state = t[c + STATE];
+    if how == 0 {
+        if state == CLOSED { return Answer::Ended; }
+        mark(t, c, M_FIN);
+        ready(t, c);
+        return Answer::Ok;
+    }
+    mark(t, c, M_LEFT);
+    if state == CLOSED {
+        slot_release(t, c);
+        return Answer::Ok;
+    }
+    if state == SYN_SENT || how == 2 && state == TIME_WAIT {
+        finish(t, c, BY_CLOSE);
+        return Answer::Ok;
+    }
+    let mut end = t[c + RNXT];
+    if t[c + RFIN] != 0 && end > t[c + RFIN] { end = t[c + RFIN]; }
+    if how == 2 || end > t[c + READ] { t[c + STATE] = ABORTING; } else {
+        mark(t, c, M_FIN);
+        if state == FIN_WAIT_2 { arm(t, c + TIMER, t[NOW] + t[LINGER]); }
+    }
+    ready(t, c);
+    return Answer::Ok;
+}
+
+pub fn net_event(t: &mut [u64]) -> (usize, usize)
+{
+    let mut fuel = t[CONNS];
+    while fuel > 0 && t[EVENT_HEAD] != 0 {
+        fuel = fuel - 1;
+        let c = t[EVENT_HEAD];
+        t[EVENT_HEAD] = t[c + EVENT_NEXT];
+        unmark(t, c, M_EVENT);
+        if has(t, c, M_LEFT) { slot_release(t, c); } else {
+            let news = t[c + NEWS] | t[c + REASON] << 8;
+            t[c + NEWS] = 0;
+            return (t[c + NAME], news);
+        }
+    }
+    return (0, 0);
+}
+
+pub fn net_peer(t: &[u64], id: usize) -> (usize, usize)
+{
+    let c = slot_named(t, id);
+    if c == 0 { return (0, 0); }
+    let peer = t[c + PEER];
+    return (peer & LOW32 | swap16(peer >> 32) << 32, swap16(peer >> 48));
+}
+
+fn take(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8]) -> usize
+{
+    count(t, TAKEN);
+    let at = t[LINK];
+    if at != 0 {
+        if p.len() < 14 {
+            count(t, BAD_FRAME);
+            return 0;
+        }
+        let to = p.read_u64_le(0) & LOW48;
+        let kind = p.read_u16_le(12);
+        if to != t[MAC] && to != LOW48 || p[6] & 1 == 1 || kind != KIND_IP && kind != KIND_ARP {
+            count(t, STRANGE);
+            return 0;
+        }
+        if kind == KIND_ARP {
+            let woke = arp_take(t, p, d);
+            if woke { tcp_woken(t); }
+            return 0;
+        }
+    }
+    let (protocol, source, from, end) = ip_take(t, p, at);
+    if protocol == 0 { return 0; }
+    if protocol == ICMP {
+        let error = icmp_take(t, p, d, from, end, source);
+        if error == 1 { tcp_error(t, p, from, end); }
+        return 0;
+    }
+    if protocol == UDP {
+        udp_take(t, p, d, from, end, source);
+        return 0;
+    }
+    if protocol == TCP && t[CONNS] > 0 {
+        tcp_take(t, m, p, d, from, end, source);
+        return 0;
+    }
+    count(t, STRANGE);
+    return 0;
+}
+
+pub fn net_step(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    t[OUT] = 0;
+    t[FLAGS] = 0;
+    if p.len() > 0 { take(t, m, p, d); }
+    if t[NOW] >= t[WAKE] { tcp_timers(t); }
+    let done = tcp_flush(t, m, d);
+    if !done { t[FLAGS] = t[FLAGS] | MORE; }
+    if t[EVENT_HEAD] != 0 { t[FLAGS] = t[FLAGS] | EVENTS; }
+    return (t[OUT], t[FLAGS]);
+}
+
+pub fn net_datagram(t: &mut [u64], d: &mut [u8], s: &[u8], peer: usize, port: usize) -> (usize, Answer)
+{
+    t[OUT] = 0;
+    if s.len() + 28 > t[MTU] || !room(t, d, s.len() + 28) { return (0, Answer::Large); }
+    let (mac, known) = route(t, d, peer & LOW32);
+    if !known {
+        count(t, NO_ROUTE);
+        return (t[OUT], Answer::Again);
+    }
+    if !room(t, d, s.len() + 28) { return (t[OUT], Answer::Again); }
+    udp_write(t, d, s, mac, peer, port);
+    return (t[OUT], Answer::Ok);
+}

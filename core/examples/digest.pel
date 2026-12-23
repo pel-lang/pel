@@ -1,0 +1,196 @@
+const ONE: usize = 11400714785074694791;
+const TWO: usize = 14029467366897019727;
+const THREE: usize = 1609587929392839161;
+const MIX_ONE: usize = 1609587791953885689;
+const MIX_TWO: usize = 11507291218515648293;
+const SMALL_ONE: usize = 2654435761;
+const SMALL_TWO: usize = 2246822519;
+const SMALL_THREE: usize = 3266489917;
+
+fn digest_key(k: &mut [u8]) -> usize
+{
+    k.write_u64_le(0, 13712233961653862072);
+    k.write_u64_le(8, 2066345149520216444);
+    k.write_u64_le(16, 15823274712020931806);
+    k.write_u64_le(24, 2262974939099578482);
+    k.write_u64_le(32, 8711581037947681227);
+    k.write_u64_le(40, 2410270004345854594);
+    k.write_u64_le(48, 10242386182634080440);
+    k.write_u64_le(56, 5487137525590930912);
+    k.write_u64_le(64, 14627906620379768892);
+    k.write_u64_le(72, 11758427054878871688);
+    k.write_u64_le(80, 5690594596133299313);
+    k.write_u64_le(88, 15613098826807580984);
+    k.write_u64_le(96, 4554437623014685352);
+    k.write_u64_le(104, 2111919702937427193);
+    k.write_u64_le(112, 3556072174620004746);
+    k.write_u64_le(120, 7238261902898274248);
+    k.write_u64_le(128, 14117609679423849962);
+    k.write_u64_le(136, 16961422590358880709);
+    k.write_u64_le(144, 5321830579834785047);
+    k.write_u64_le(152, 11414606528772380371);
+    k.write_u64_le(160, 18203909772493592107);
+    k.write_u64_le(168, 14857885871595124879);
+    k.write_u64_le(176, 2883454493032893253);
+    k.write_u64_le(184, 9097354517224871855);
+    return 0;
+}
+
+fn digest_fold(a: usize, b: usize) -> usize
+{
+    let c = a & 4294967295;
+    let e = a >> 32;
+    let x = b & 4294967295;
+    let y = b >> 32;
+    let low = c * x;
+    let cross = e * x + (low >> 32);
+    let other = c * y + (cross & 4294967295);
+    let high = e * y + (cross >> 32) + (other >> 32);
+    return a.wrapping_mul(b) ^ high;
+}
+
+fn digest_last(x: usize) -> usize
+{
+    let y = (x ^ x >> 37).wrapping_mul(MIX_ONE);
+    return y ^ y >> 32;
+}
+
+fn digest_short(x: usize) -> usize
+{
+    let y = (x ^ x >> 33).wrapping_mul(TWO);
+    let z = (y ^ y >> 29).wrapping_mul(THREE);
+    return z ^ z >> 32;
+}
+
+fn digest_turn(x: usize) -> usize
+{
+    let a = (x & 71777214294589695) << 8 | x >> 8 & 71777214294589695;
+    let b = (a & 281470681808895) << 16 | a >> 16 & 281470681808895;
+    return b << 32 | b >> 32;
+}
+
+fn digest_pair(v: &[u8], at: usize, k: &[u8], from: usize) -> usize
+{
+    return digest_fold(v.read_u64_le(at) ^ k.read_u64_le(from), v.read_u64_le(at + 8) ^ k.read_u64_le(from + 8));
+}
+
+fn digest_few(v: &[u8], k: &[u8]) -> usize
+{
+    let n = v.len();
+    if n > 8 {
+        let low = v.read_u64_le(0) ^ k.read_u64_le(24) ^ k.read_u64_le(32);
+        let high = v.read_u64_le(n - 8) ^ k.read_u64_le(40) ^ k.read_u64_le(48);
+        let sum = digest_turn(low).wrapping_add(n).wrapping_add(high).wrapping_add(digest_fold(low, high));
+        return digest_last(sum);
+    }
+    if n >= 4 {
+        let both = v.read_u32_le(n - 4) + (v.read_u32_le(0) << 32);
+        let x = both ^ k.read_u64_le(8) ^ k.read_u64_le(16);
+        let y = (x ^ (x << 49 | x >> 15) ^ (x << 24 | x >> 40)).wrapping_mul(MIX_TWO);
+        let z = (y ^ (y >> 35) + n).wrapping_mul(MIX_TWO);
+        return z ^ z >> 28;
+    }
+    if n > 0 {
+        let all = v[0] << 16 | v[n >> 1] << 24 | v[n - 1] | n << 8;
+        return digest_short(all ^ k.read_u32_le(0) ^ k.read_u32_le(4));
+    }
+    return digest_short(k.read_u64_le(56) ^ k.read_u64_le(64));
+}
+
+fn digest_some(v: &[u8], k: &[u8]) -> usize
+{
+    let n = v.len();
+    let mut sum = n.wrapping_mul(ONE);
+    let mut i = 0;
+    if n <= 128 {
+        let steps = (n - 1) / 32 + 1;
+        while i < steps {
+            sum = sum.wrapping_add(digest_pair(v, 16 * i, k, 32 * i));
+            sum = sum.wrapping_add(digest_pair(v, n - 16 * (i + 1), k, 32 * i + 16));
+            i = i + 1;
+        }
+        return digest_last(sum);
+    }
+    while i < 8 {
+        sum = sum.wrapping_add(digest_pair(v, 16 * i, k, 16 * i));
+        i = i + 1;
+    }
+    sum = digest_last(sum).wrapping_add(digest_pair(v, n - 16, k, 119));
+    while i < n / 16 {
+        sum = sum.wrapping_add(digest_pair(v, 16 * i, k, 16 * (i - 8) + 3));
+        i = i + 1;
+    }
+    return digest_last(sum);
+}
+
+fn digest_stripe(a: &mut [u64], v: &[u8], at: usize, k: &[u8], from: usize) -> usize
+{
+    let mut i = 0;
+    while i < 8 {
+        let x = v.read_u64_le(at + 8 * i);
+        let y = x ^ k.read_u64_le(from + 8 * i);
+        a[i ^ 1] = a[i ^ 1].wrapping_add(x);
+        a[i] = a[i].wrapping_add((y & 4294967295) * (y >> 32));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn digest_many(v: &[u8], k: &[u8]) -> usize
+{
+    let mut a: [u64; 8];
+    a[0] = SMALL_THREE;
+    a[1] = ONE;
+    a[2] = TWO;
+    a[3] = THREE;
+    a[4] = 9650029242287828579;
+    a[5] = SMALL_TWO;
+    a[6] = 2870177450012600261;
+    a[7] = SMALL_ONE;
+    let n = v.len();
+    let mut at = 0;
+    let mut step = 0;
+    while at + 64 < n {
+        digest_stripe(a[0..8], v, at, k, 8 * step);
+        at = at + 64;
+        step = step + 1;
+        if step == 16 && at < n {
+            step = 0;
+            let mut i = 0;
+            while i < 8 {
+                a[i] = (a[i] ^ a[i] >> 47 ^ k.read_u64_le(128 + 8 * i)).wrapping_mul(SMALL_ONE);
+                i = i + 1;
+            }
+        }
+    }
+    digest_stripe(a[0..8], v, n - 64, k, 121);
+    let mut sum = n.wrapping_mul(ONE);
+    let mut j = 0;
+    while j < 4 {
+        sum = sum.wrapping_add(digest_fold(a[2 * j] ^ k.read_u64_le(11 + 16 * j), a[2 * j + 1] ^ k.read_u64_le(19 + 16 * j)));
+        j = j + 1;
+    }
+    return digest_last(sum);
+}
+
+fn digest(v: &[u8]) -> usize
+{
+    let mut k: [u8; 192];
+    digest_key(k[0..192]);
+    if v.len() <= 16 { return digest_few(v, k[0..192]); }
+    if v.len() <= 240 { return digest_some(v, k[0..192]); }
+    return digest_many(v, k[0..192]);
+}
+
+fn digest_says(v: &[u8], x: usize) -> bool
+{
+    let mut i = 0;
+    while i < 16 {
+        let c = v[i];
+        let mut n = c - 48;
+        if c >= 65 && c <= 70 { n = c - 55; } else if c >= 97 && c <= 102 { n = c - 87; } else if c < 48 || c > 57 { return false; }
+        if n != x >> 60 - 4 * i & 15 { return false; }
+        i = i + 1;
+    }
+    return true;
+}

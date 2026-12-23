@@ -1,0 +1,1350 @@
+enum Reply { Ok, Invalid, Unsupported, Full, Deep }
+
+const CASELESS: usize = 1;
+const LINEWISE: usize = 2;
+const DOTALL: usize = 4;
+const LINES: usize = 16;
+
+const MAGIC: usize = 1919248498;
+const NONE: usize = 4294967295;
+const INF: usize = 65535;
+
+const SIZE: usize = 1;
+const CLASSES: usize = 2;
+const SETS: usize = 3;
+const BASE: usize = 4;
+const COUNT: usize = 5;
+const START: usize = 6;
+const BACK_BASE: usize = 7;
+const BACK_COUNT: usize = 8;
+const BACK_START: usize = 9;
+const GROUPS: usize = 10;
+const MODES: usize = 11;
+const STEPS: usize = 12;
+const FILTER: usize = 16;
+const OFFSET_A: usize = 17;
+const OFFSET_B: usize = 18;
+const FIXED: usize = 19;
+const LITERAL_SIZE: usize = 20;
+const EXACT: usize = 21;
+const RARE: usize = 22;
+const INNER_SIZE: usize = 23;
+const INNER_A: usize = 27;
+const INNER_B: usize = 28;
+const INNER_SCORE: usize = 29;
+const RUN: usize = 30;
+const PAIRS: usize = 24;
+const LITERAL: usize = 32;
+const CLASS_OF: usize = 64;
+const SAMPLE: usize = 320;
+const FIRST_AT: usize = 576;
+const SECOND_AT: usize = 832;
+const THIRD_AT: usize = 1088;
+const FOURTH_AT: usize = 1344;
+const INNER: usize = 1600;
+const SCRATCH: usize = 1632;
+const SETS_AT: usize = 1664;
+const PROGRAM_LEAST: usize = 2048;
+
+const BY_LITERAL: usize = 1;
+const BY_PAIRS: usize = 2;
+const BY_TABLE: usize = 3;
+const LONGEST: usize = 32;
+const WIDEST: usize = 32;
+const LEAVES: usize = 32;
+const COMMON: usize = 40000;
+const WORTH: usize = 8000;
+
+const OP_MATCH: usize = 0;
+const OP_RANGE: usize = 1;
+const OP_SET: usize = 2;
+const OP_SPLIT: usize = 3;
+const OP_SAVE: usize = 4;
+const OP_CHECK: usize = 5;
+
+const AT_START: usize = 0;
+const AT_END: usize = 1;
+const AT_LINE_START: usize = 2;
+const AT_LINE_END: usize = 3;
+const AT_WORD: usize = 4;
+const AT_INSIDE: usize = 5;
+
+const NODES: usize = 0;
+const CAT: usize = 1;
+const ALT: usize = 2;
+const DEPTH: usize = 3;
+const FLAGS: usize = 4;
+const LOOSE: usize = 5;
+const BITS: usize = 16;
+const FRAMES: usize = 32;
+const DEEPEST: usize = 100;
+const NODES_AT: usize = 432;
+const WORK_LEAST: usize = 1024;
+
+const EMPTY: usize = 0;
+const RANGE: usize = 1;
+const SET: usize = 2;
+const JOIN: usize = 3;
+const EITHER: usize = 4;
+const REPEAT: usize = 5;
+const GROUP: usize = 6;
+const CHECK: usize = 7;
+const NULLABLE: usize = 16;
+const GREEDY: usize = 32;
+
+spec fn step_right(p: &[u32], base: usize, count: usize, k: usize) -> bool {
+    let word = p[base + 2 * k];
+    p[base + 2 * k + 1] < count && word % 256 <= OP_CHECK
+        && (word % 256 != OP_SET || word / 256 < p[SETS])
+        && (word % 256 != OP_SPLIT || word / 256 < count)
+        && (word % 256 != OP_CHECK || word / 256 <= AT_INSIDE)
+}
+
+spec fn steps_right(p: &[u32], base: usize, count: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        steps_right(p, base, count, n - 1) == true && step_right(p, base, count, n - 1) == true
+    }
+}
+
+spec fn classes_right(p: &[u32], n: usize) -> bool {
+    if n == 0 { true } else {
+        classes_right(p, n - 1) == true && p[CLASS_OF + (n - 1)] < p[CLASSES]
+            && p[CLASS_OF + p[SAMPLE + p[CLASS_OF + (n - 1)]]] == p[CLASS_OF + (n - 1)]
+    }
+}
+
+spec fn program(p: &[u32]) -> bool {
+    PROGRAM_LEAST <= p.len() && p[0] == MAGIC && p[SIZE] <= p.len() && p[CLASSES] <= 256
+        && p[BASE] == SETS_AT + 8 * p[SETS] && p[BACK_BASE] == p[BASE] + 2 * p[COUNT]
+        && p[SIZE] == p[BACK_BASE] + 2 * p[BACK_COUNT]
+        && p[START] < p[COUNT] && p[BACK_START] < p[BACK_COUNT] && 1 <= p[GROUPS]
+        && steps_right(p, p[BASE], p[COUNT], p[COUNT]) == true
+        && steps_right(p, p[BACK_BASE], p[BACK_COUNT], p[BACK_COUNT]) == true
+        && classes_right(p, 256) == true
+}
+
+fn class_of(c: usize) -> usize {
+    if c == b'd' { return 1; }
+    if c == b'w' { return 2; }
+    if c == b's' { return 3; }
+    if c == b'D' { return 17; }
+    if c == b'W' { return 18; }
+    if c == b'S' { return 19; }
+    return 0;
+}
+
+inline fn between(c: usize, low: usize, high: usize) -> bool { return c >= low && c <= high; }
+
+inline fn letter(c: usize) -> bool { return c >= b'A' && (c | 32) >= b'a' && (c | 32) <= b'z'; }
+
+fn within(which: usize, c: usize) -> bool {
+    if which == 1 { return between(c, b'0', b'9'); }
+    if which == 2 { return between(c, b'0', b'9') || letter(c) || c == b'_'; }
+    if which == 3 { return c == b' ' || c >= 9 && c <= 13; }
+    if which == 4 { return letter(c); }
+    if which == 5 { return between(c, b'0', b'9') || letter(c); }
+    if which == 6 { return c < 128; }
+    if which == 7 { return c == b' ' || c == 9; }
+    if which == 8 { return c < 32 || c == 127; }
+    if which == 9 { return c > 32 && c < 127; }
+    if which == 10 { return between(c, b'a', b'z'); }
+    if which == 11 { return c >= 32 && c < 127; }
+    if which == 12 { return c > 32 && c < 127 && between(c, b'0', b'9') == false && letter(c) == false; }
+    if which == 13 { return between(c, b'A', b'Z'); }
+    if which == 14 { return between(c, b'0', b'9') || letter(c) && (c | 32) <= b'f'; }
+    return false;
+}
+
+const NAME_WORD: usize = b"word";
+const NAME_XDIG: usize = b"xdig";
+const NAME_IT: usize = b"it";
+const NAME_DIGIT: usize = b"digit";
+const NAME_SPACE: usize = b"space";
+const NAME_ALPHA: usize = b"alpha";
+const NAME_ALNUM: usize = b"alnum";
+const NAME_ASCII: usize = b"ascii";
+const NAME_BLANK: usize = b"blank";
+const NAME_CNTRL: usize = b"cntrl";
+const NAME_GRAPH: usize = b"graph";
+const NAME_LOWER: usize = b"lower";
+const NAME_PRINT: usize = b"print";
+const NAME_PUNCT: usize = b"punct";
+const NAME_UPPER: usize = b"upper";
+
+fn named(s: &[u8]) -> usize {
+    let n = s.len();
+    if n == 4 {
+        if s.read_u32_le(0) == NAME_WORD { return 2; }
+        return 0;
+    }
+    if n == 6 {
+        if s.read_u32_le(0) == NAME_XDIG && s.read_u16_le(4) == NAME_IT { return 14; }
+        return 0;
+    }
+    if n != 5 { return 0; }
+    let x = s.read_u32_le(0) + (s[4] << 32);
+    if x == NAME_DIGIT { return 1; }
+    if x == NAME_SPACE { return 3; }
+    if x == NAME_ALPHA { return 4; }
+    if x == NAME_ALNUM { return 5; }
+    if x == NAME_ASCII { return 6; }
+    if x == NAME_BLANK { return 7; }
+    if x == NAME_CNTRL { return 8; }
+    if x == NAME_GRAPH { return 9; }
+    if x == NAME_LOWER { return 10; }
+    if x == NAME_PRINT { return 11; }
+    if x == NAME_PUNCT { return 12; }
+    if x == NAME_UPPER { return 13; }
+    return 0;
+}
+
+fn has(bits: &[u32], c: usize) -> bool
+    requires bits.len() >= 8, c < 256
+{
+    return bits[c >> 5] >> (c & 31) & 1 == 1;
+}
+
+fn wipe(bits: &mut [u32]) -> usize
+    requires bits.len() >= 8
+{
+    for k in 0..8 { bits[k] = 0; }
+    return 0;
+}
+
+fn mark(bits: &mut [u32], c: usize) -> usize
+    requires bits.len() >= 8, c < 256
+{
+    bits[c >> 5] = bits[c >> 5] | 1 << (c & 31);
+    return 0;
+}
+
+fn mark_range(bits: &mut [u32], low: usize, high: usize) -> usize
+    requires bits.len() >= 8, high < 256
+{
+    let mut c = low;
+    while c <= high {
+        mark(bits, c);
+        c = c + 1;
+    }
+    return 0;
+}
+
+fn mark_class(bits: &mut [u32], which: usize) -> usize
+    requires bits.len() >= 8
+{
+    for c in 0..256 {
+        let inside = within(which & 15, c);
+        if inside && which < 16 || inside == false && which >= 16 { mark(bits, c); }
+    }
+    return 0;
+}
+
+fn both_cases(bits: &mut [u32]) -> usize
+    requires bits.len() >= 8
+{
+    let both = (bits[2] | bits[3]) & 134217726;
+    bits[2] = bits[2] | both;
+    bits[3] = bits[3] | both;
+    return 0;
+}
+
+fn hex(c: usize) -> usize
+    ensures result <= 16
+{
+    if c >= b'0' && c <= b'9' { return c - b'0'; }
+    let low = c | 32;
+    if low >= b'a' && low <= b'f' { return low - b'a' + 10; }
+    return 16;
+}
+
+fn control(c: usize) -> usize {
+    if c == b'n' { return 10; }
+    if c == b't' { return 9; }
+    if c == b'r' { return 13; }
+    if c == b'f' { return 12; }
+    if c == b'v' { return 11; }
+    if c == b'a' { return 7; }
+    return 256;
+}
+
+fn sign(c: usize) -> bool {
+    return c > 32 && c < 127 && within(5, c) == false && c != b'<' && c != b'>';
+}
+
+const BYTE: usize = 0;
+const CLASS: usize = 1;
+const PLACE: usize = 2;
+const WRONG: usize = 3;
+const FOREIGN: usize = 4;
+
+fn escape(p: &[u8], at: usize) -> (usize, usize, usize)
+    requires at < p.len()
+    ensures at <= result.2, result.2 <= p.len()
+{
+    let i = at + 1;
+    if i >= p.len() { return (WRONG, 0, at); }
+    let c = p[i];
+    let which = class_of(c);
+    if which != 0 { return (CLASS, which, i + 1); }
+    let value = control(c);
+    if value < 256 { return (BYTE, value, i + 1); }
+    if sign(c) { return (BYTE, c, i + 1); }
+    if c == b'x' {
+        if i + 2 < p.len() {
+            let high = hex(p[i + 1]);
+            let low = hex(p[i + 2]);
+            if high < 16 && low < 16 { return (BYTE, 16 * high + low, i + 3); }
+        }
+        if i + 1 < p.len() {
+            if p[i + 1] == b'{' {
+                let mut k = i + 2;
+                let mut sum = 0;
+                while k < p.len() {
+                    let digit = hex(p[k]);
+                    if digit == 16 { break; }
+                    sum = 16 * sum + digit;
+                    if sum > 1114111 { return (WRONG, 0, at); }
+                    k = k + 1;
+                }
+                if k == i + 2 || k >= p.len() { return (WRONG, 0, at); }
+                if p[k] != b'}' { return (WRONG, 0, at); }
+                if sum > 255 { return (FOREIGN, 0, at); }
+                return (BYTE, sum, k + 1);
+            }
+        }
+        return (WRONG, 0, at);
+    }
+    if c == b'b' { return (PLACE, AT_WORD, i + 1); }
+    if c == b'B' { return (PLACE, AT_INSIDE, i + 1); }
+    if c == b'A' { return (PLACE, AT_START, i + 1); }
+    if c == b'z' { return (PLACE, AT_END, i + 1); }
+    return (FOREIGN, 0, at);
+}
+
+fn node(work: &mut [u32], kind: usize, a: usize, b: usize) -> usize
+    requires work.len() >= WORK_LEAST
+{
+    let n = work[NODES];
+    let at = NODES_AT + 4 * n;
+    if at + 4 > work.len() || n >= 16777216 { return 0; }
+    work[at] = kind;
+    work[at + 1] = a;
+    work[at + 2] = b;
+    work[at + 3] = 0;
+    work[NODES] = n + 1;
+    return n;
+}
+
+fn kind_of(work: &[u32], n: usize) -> usize
+    requires NODES_AT + 4 * n + 4 <= work.len()
+{
+    return work[NODES_AT + 4 * n];
+}
+
+fn push(work: &mut [u32], list: usize, n: usize) -> bool
+    requires work.len() >= WORK_LEAST, list < BITS, NODES_AT + 4 * n + 4 <= work.len()
+{
+    if n == 0 { return false; }
+    work[NODES_AT + 4 * n + 3] = work[list];
+    work[list] = n;
+    return true;
+}
+
+fn shape(work: &[u32], last: usize, joined: bool) -> usize
+    requires work.len() >= WORK_LEAST
+{
+    let mut k = last;
+    let mut depth = 0;
+    let mut some = false;
+    let mut all = true;
+    let mut fuel = work[NODES];
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if k == 0 { break; }
+        let kind = kind_of(work, k);
+        if kind >> 8 > depth { depth = kind >> 8; }
+        if kind & NULLABLE != 0 { some = true; } else { all = false; }
+        k = work[NODES_AT + 4 * k + 3];
+    }
+    let mut bits = 0;
+    if joined && all || joined == false && some { bits = NULLABLE; }
+    return (depth + 1 << 8) + bits;
+}
+
+fn end_cat(work: &mut [u32]) -> bool
+    requires work.len() >= WORK_LEAST
+{
+    let last = work[CAT];
+    work[CAT] = 0;
+    if last == 0 { return push(work, ALT, node(work, EMPTY + NULLABLE, 0, 0)); }
+    if work[NODES_AT + 4 * last + 3] == 0 { return push(work, ALT, last); }
+    let bits = shape(work, last, true);
+    return push(work, ALT, node(work, JOIN + bits, last, 0));
+}
+
+fn end_alt(work: &mut [u32]) -> usize
+    requires work.len() >= WORK_LEAST
+{
+    if end_cat(work) == false { return 0; }
+    let last = work[ALT];
+    work[ALT] = 0;
+    if work[NODES_AT + 4 * last + 3] == 0 { return last; }
+    let bits = shape(work, last, false);
+    return node(work, EITHER + bits, last, 0);
+}
+
+fn set_node(prog: &mut [u32], work: &mut [u32]) -> usize
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST
+{
+    if work[FLAGS] & LINES != 0 { work[BITS] = work[BITS] & 4294966271; }
+    let mut low = 0;
+    while low < 256 {
+        if has(work[BITS..BITS + 8], low) { break; }
+        low = low + 1;
+    }
+    if low == 256 { return node(work, RANGE, 1, 0); }
+    let mut high = low;
+    while high < 255 {
+        if has(work[BITS..BITS + 8], high + 1) == false { break; }
+        high = high + 1;
+    }
+    let mut c = high + 1;
+    while c < 256 {
+        if has(work[BITS..BITS + 8], c) { break; }
+        c = c + 1;
+    }
+    if c >= 256 { return node(work, RANGE, low + (high << 8), 0); }
+    let sets = prog[SETS];
+    for k in 0..sets {
+        let mut j = 0;
+        while j < 8 {
+            if prog[SETS_AT + 8 * k + j] != work[BITS + j] { break; }
+            j = j + 1;
+        }
+        if j == 8 { return node(work, SET, k, 0); }
+    }
+    let at = SETS_AT + 8 * sets;
+    if at + 8 > prog.len() || sets >= 4096 { return 0; }
+    for j in 0..8 { prog[at + j] = work[BITS + j]; }
+    prog[SETS] = sets + 1;
+    return node(work, SET, sets, 0);
+}
+
+fn literal(prog: &mut [u32], work: &mut [u32], c: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST, c < 256
+{
+    if work[FLAGS] & CASELESS == 0 && (c != 10 || work[FLAGS] & LINES == 0) {
+        return node(work, RANGE, c + (c << 8), 0);
+    }
+    wipe(work[BITS..BITS + 8]);
+    mark(work[BITS..BITS + 8], c);
+    if work[FLAGS] & CASELESS != 0 { both_cases(work[BITS..BITS + 8]); }
+    return set_node(prog, work);
+}
+
+fn class_node(prog: &mut [u32], work: &mut [u32], which: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST
+{
+    wipe(work[BITS..BITS + 8]);
+    mark_class(work[BITS..BITS + 8], which);
+    return set_node(prog, work);
+}
+
+fn brackets(prog: &mut [u32], work: &mut [u32], p: &[u8], at: usize) -> (Reply, usize)
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST, at < p.len()
+{
+    let mut i = at + 1;
+    let mut negated = false;
+    if i < p.len() {
+        if p[i] == b'^' {
+            negated = true;
+            i = i + 1;
+        }
+    }
+    let first = i;
+    let mut closed = false;
+    wipe(work[BITS..BITS + 8]);
+    while i < p.len() {
+        let c = p[i];
+        if c == b']' && i > first {
+            closed = true;
+            i = i + 1;
+            break;
+        }
+        let mut next = 0;
+        if i + 1 < p.len() { next = p[i + 1]; }
+        if c == b'[' {
+            if next != b':' { return (Reply::Unsupported, i); }
+            let mut k = i + 2;
+            while k < p.len() {
+                if p[k] == b':' { break; }
+                k = k + 1;
+            }
+            if k + 1 >= p.len() { return (Reply::Unsupported, i); }
+            if p[k + 1] != b']' { return (Reply::Unsupported, i); }
+            let mut from = i + 2;
+            if p[from] == b'^' { from = from + 1; }
+            let which = named(p[from..k]);
+            if which == 0 { return (Reply::Unsupported, i); }
+            if from > i + 2 { mark_class(work[BITS..BITS + 8], which + 16); } else {
+                mark_class(work[BITS..BITS + 8], which);
+            }
+            i = k + 2;
+            continue;
+        }
+        if c == next && (c == b'&' || c == b'~' || c == b'-') && i + 2 < p.len() {
+            if c != b'-' || p[i + 2] != b']' { return (Reply::Unsupported, i); }
+        }
+        let mut low = c;
+        let mut to = i + 1;
+        if c == b'\\' {
+            let (kind, value, after) = escape(p, i);
+            if kind == WRONG { return (Reply::Invalid, i); }
+            if kind == PLACE || kind == FOREIGN { return (Reply::Unsupported, i); }
+            to = after;
+            if kind == CLASS {
+                mark_class(work[BITS..BITS + 8], value);
+                i = to;
+                if to + 1 < p.len() {
+                    if p[to] == b'-' && p[to + 1] != b']' { return (Reply::Invalid, to); }
+                }
+                continue;
+            }
+            low = value;
+        } else { if c >= 128 { return (Reply::Unsupported, i); } }
+        let mut high = low;
+        if to + 1 < p.len() {
+            if p[to] == b'-' && p[to + 1] != b']' {
+                let d = p[to + 1];
+                if c == b']' { return (Reply::Unsupported, i); }
+                high = d;
+                let mut after = to + 2;
+                if d == b'\\' {
+                    let (kind, value, end) = escape(p, to + 1);
+                    if kind == FOREIGN { return (Reply::Unsupported, i); }
+                    if kind != BYTE { return (Reply::Invalid, i); }
+                    high = value;
+                    after = end;
+                } else { if d >= 128 || d == b'[' || d == b'-' { return (Reply::Unsupported, i); } }
+                if high < low { return (Reply::Invalid, i); }
+                to = after;
+            }
+        }
+        mark_range(work[BITS..BITS + 8], low, high);
+        i = to;
+    }
+    if closed == false { return (Reply::Invalid, at); }
+    if work[FLAGS] & CASELESS != 0 { both_cases(work[BITS..BITS + 8]); }
+    if negated {
+        for k in 0..8 { work[BITS + k] = work[BITS + k] ^ NONE; }
+    }
+    if push(work, CAT, set_node(prog, work)) == false { return (Reply::Full, at); }
+    return (Reply::Ok, i);
+}
+
+fn number(p: &[u8], at: usize) -> (usize, usize)
+    requires at <= p.len()
+    ensures at <= result.1, result.1 <= p.len()
+{
+    let mut i = at;
+    let mut sum = 0;
+    while i < p.len() {
+        let c = p[i];
+        if c < b'0' || c > b'9' { break; }
+        sum = 10 * sum + (c - b'0');
+        if sum > INF { sum = INF; }
+        i = i + 1;
+    }
+    return (sum, i);
+}
+
+fn bounds(p: &[u8], at: usize) -> (usize, usize, usize)
+    requires at < p.len()
+    ensures result.2 <= p.len()
+{
+    let (low, i) = number(p, at + 1);
+    if i == at + 1 || i >= p.len() { return (0, 0, 0); }
+    if p[i] == b'}' { return (low, low, i + 1); }
+    if p[i] != b',' { return (0, 0, 0); }
+    if i + 1 >= p.len() { return (0, 0, 0); }
+    if p[i + 1] == b'}' { return (low, INF, i + 2); }
+    let (high, k) = number(p, i + 1);
+    if k == i + 1 || k >= p.len() { return (0, 0, 0); }
+    if p[k] != b'}' || high < low { return (0, 0, 0); }
+    if high >= INF { return (INF, INF, k + 1); }
+    return (low, high, k + 1);
+}
+
+fn repeat(work: &mut [u32], p: &[u8], at: usize) -> (Reply, usize)
+    requires work.len() >= WORK_LEAST, at < p.len()
+{
+    let last = work[CAT];
+    if last == 0 || at == work[LOOSE] { return (Reply::Invalid, at); }
+    let c = p[at];
+    let mut low = 0;
+    let mut high = INF;
+    let mut i = at + 1;
+    if c == b'+' { low = 1; }
+    if c == b'?' { high = 1; }
+    if c == b'{' {
+        let (least, most, after) = bounds(p, at);
+        if after == 0 { return (Reply::Invalid, at); }
+        if least >= INF { return (Reply::Full, at); }
+        low = least;
+        high = most;
+        i = after;
+    }
+    let mut bits = GREEDY;
+    if i < p.len() {
+        if p[i] == b'?' {
+            bits = 0;
+            i = i + 1;
+        }
+    }
+    let at_last = NODES_AT + 4 * last;
+    let kind = work[at_last];
+    if low == 0 { bits = bits | NULLABLE; }
+    bits = bits | kind & NULLABLE;
+    if kind >> 8 >= DEEPEST { return (Reply::Deep, at); }
+    work[CAT] = work[at_last + 3];
+    let n = node(work, REPEAT + bits + ((kind >> 8) + 1 << 8), last, low + (high << 16));
+    if push(work, CAT, n) == false { return (Reply::Full, at); }
+    return (Reply::Ok, i);
+}
+
+fn flags_of(p: &[u8], at: usize, saved: usize) -> (usize, usize)
+    requires at <= p.len()
+    ensures at <= result.1, result.1 <= p.len()
+{
+    let mut i = at;
+    let mut flags = saved;
+    let mut off = false;
+    let mut seen = 0;
+    while i < p.len() {
+        let c = p[i];
+        if c == b':' || c == b')' {
+            if i > at { if p[i - 1] == b'-' { return (0, at); } }
+            return (flags, i);
+        }
+        i = i + 1;
+        let mut bit = 0;
+        if c == b'-' && off == false { off = true; continue; }
+        if c == b'i' { bit = CASELESS; }
+        if c == b'm' { bit = LINEWISE; }
+        if c == b's' { bit = DOTALL; }
+        if bit == 0 || seen & bit != 0 { return (0, at); }
+        seen = seen | bit;
+        flags = flags | bit;
+        if off { flags = flags ^ bit; }
+    }
+    return (0, at);
+}
+
+fn open_group(prog: &mut [u32], work: &mut [u32], p: &[u8], at: usize) -> (Reply, usize)
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST, at < p.len()
+{
+    let mut i = at + 1;
+    let mut group = 0;
+    let saved = work[FLAGS];
+    let mut flags = saved;
+    let mut plain = true;
+    if i < p.len() { if p[i] == b'?' { plain = false; } }
+    if plain == false {
+        i = i + 1;
+        if i >= p.len() { return (Reply::Invalid, at); }
+        let mut c = p[i];
+        if c == b'P' && i + 1 < p.len() {
+            i = i + 1;
+            c = p[i];
+            if c != b'<' { return (Reply::Invalid, at); }
+        }
+        if c == b'=' || c == b'!' { return (Reply::Unsupported, at); }
+        if c == b'<' {
+            let first = i + 1;
+            i = first;
+            while i < p.len() {
+                if within(2, p[i]) == false { break; }
+                i = i + 1;
+            }
+            if i >= p.len() { return (Reply::Invalid, at); }
+            if i == first && (p[i] == b'=' || p[i] == b'!') { return (Reply::Unsupported, at); }
+            if i == first || p[i] != b'>' || within(1, p[first]) { return (Reply::Unsupported, at); }
+            i = i + 1;
+            plain = true;
+        } else {
+            let (changed, end) = flags_of(p, i, saved);
+            if end >= p.len() { return (Reply::Invalid, at); }
+            if p[end] != b':' && p[end] != b')' { return (Reply::Unsupported, at); }
+            i = end + 1;
+            flags = changed;
+            if p[end] == b')' {
+                if end == at + 2 { return (Reply::Invalid, at); }
+                work[FLAGS] = flags;
+                work[LOOSE] = i;
+                return (Reply::Ok, i);
+            }
+        }
+    }
+    if plain {
+        group = prog[GROUPS];
+        if group >= 65536 { return (Reply::Full, at); }
+        prog[GROUPS] = group + 1;
+    }
+    let depth = work[DEPTH];
+    if depth >= DEEPEST { return (Reply::Deep, at); }
+    let frame = FRAMES + 4 * depth;
+    work[frame] = work[CAT];
+    work[frame + 1] = work[ALT];
+    work[frame + 2] = group;
+    work[frame + 3] = saved;
+    work[DEPTH] = depth + 1;
+    work[CAT] = 0;
+    work[ALT] = 0;
+    work[FLAGS] = flags;
+    return (Reply::Ok, i);
+}
+
+fn close_group(work: &mut [u32]) -> Reply
+    requires work.len() >= WORK_LEAST
+{
+    if work[DEPTH] == 0 { return Reply::Invalid; }
+    let mut n = end_alt(work);
+    if n == 0 { return Reply::Full; }
+    let depth = work[DEPTH] - 1;
+    work[DEPTH] = depth;
+    let frame = FRAMES + 4 * depth;
+    let kind = kind_of(work, n);
+    let group = work[frame + 2];
+    if kind >> 8 >= DEEPEST { return Reply::Deep; }
+    if group != 0 {
+        n = node(work, GROUP + (kind & NULLABLE) + ((kind >> 8) + 1 << 8), n, group);
+        if n == 0 { return Reply::Full; }
+    }
+    work[CAT] = work[frame];
+    work[ALT] = work[frame + 1];
+    work[FLAGS] = work[frame + 3];
+    if push(work, CAT, n) == false { return Reply::Full; }
+    return Reply::Ok;
+}
+
+fn place(work: &mut [u32], which: usize) -> bool
+    requires work.len() >= WORK_LEAST
+{
+    let mut kind = which;
+    if kind < 2 && work[FLAGS] & LINES != 0 { kind = kind + 2; }
+    return push(work, CAT, node(work, CHECK + NULLABLE, kind, 0));
+}
+
+fn atom(prog: &mut [u32], work: &mut [u32], p: &[u8], at: usize) -> (Reply, usize)
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST, at < p.len()
+{
+    let c = p[at];
+    let flags = work[FLAGS];
+    let mut good = false;
+    let mut i = at + 1;
+    if c == b'\\' {
+        let (kind, value, after) = escape(p, at);
+        if kind == WRONG { return (Reply::Invalid, at); }
+        if kind == FOREIGN { return (Reply::Unsupported, at); }
+        i = after;
+        if kind == BYTE { good = push(work, CAT, literal(prog, work, value)); }
+        if kind == CLASS { good = push(work, CAT, class_node(prog, work, value)); }
+        if kind == PLACE { good = place(work, value); }
+        if good { return (Reply::Ok, i); }
+        return (Reply::Full, at);
+    }
+    if c == b'^' || c == b'$' {
+        let mut which = AT_START;
+        if c == b'$' { which = AT_END; }
+        if flags & LINEWISE != 0 { which = which + 2; }
+        if place(work, which) { return (Reply::Ok, i); }
+        return (Reply::Full, at);
+    }
+    if c == b'.' {
+        for k in 0..8 { work[BITS + k] = NONE; }
+        if flags & DOTALL == 0 { work[BITS] = work[BITS] ^ 1024; }
+        if push(work, CAT, set_node(prog, work)) { return (Reply::Ok, i); }
+        return (Reply::Full, at);
+    }
+    if c < 194 {
+        if push(work, CAT, literal(prog, work, c)) { return (Reply::Ok, i); }
+        return (Reply::Full, at);
+    }
+    let outer = work[CAT];
+    work[CAT] = 0;
+    good = push(work, CAT, literal(prog, work, c));
+    while i < p.len() {
+        if good == false || p[i] >> 6 != 2 { break; }
+        good = push(work, CAT, literal(prog, work, p[i]));
+        i = i + 1;
+    }
+    if good == false { return (Reply::Full, at); }
+    let last = work[CAT];
+    work[CAT] = outer;
+    if push(work, CAT, node(work, JOIN + 256, last, 0)) { return (Reply::Ok, i); }
+    return (Reply::Full, at);
+}
+
+fn read_all_of(prog: &mut [u32], work: &mut [u32], p: &[u8]) -> (Reply, usize)
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST
+{
+    let mut i = 0;
+    while i < p.len() {
+        let c = p[i];
+        let mut reply = Reply::Ok;
+        let mut next = i;
+        if c == b'(' {
+            let (r, k) = open_group(prog, work, p, i);
+            reply = r;
+            next = k;
+        } else if c == b')' {
+            reply = close_group(work);
+        } else if c == b'|' {
+            if end_cat(work) == false { reply = Reply::Full; }
+        } else if c == b'*' || c == b'+' || c == b'?' || c == b'{' {
+            let (r, k) = repeat(work, p, i);
+            reply = r;
+            next = k;
+        } else if c == b'[' {
+            let (r, k) = brackets(prog, work, p, i);
+            reply = r;
+            next = k;
+        } else {
+            let (r, k) = atom(prog, work, p, i);
+            reply = r;
+            next = k;
+        }
+        if reply != Reply::Ok { return (reply, next); }
+        if next <= i { next = i + 1; }
+        i = next;
+    }
+    if work[DEPTH] != 0 { return (Reply::Invalid, i); }
+    return (Reply::Ok, i);
+}
+
+fn put(prog: &mut [u32], op: usize, x: usize, next: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST
+{
+    let n = prog[COUNT];
+    let at = prog[BASE] + 2 * n;
+    if next == NONE || at + 2 > prog.len() || n >= 16777215 { return NONE; }
+    prog[at] = op + (x << 8);
+    prog[at + 1] = next;
+    prog[COUNT] = n + 1;
+    return n;
+}
+
+fn split(prog: &mut [u32], first: usize, second: usize, greedy: bool) -> usize
+    requires prog.len() >= PROGRAM_LEAST
+{
+    if first == NONE || second == NONE { return NONE; }
+    if greedy { return put(prog, OP_SPLIT, second, first); }
+    return put(prog, OP_SPLIT, first, second);
+}
+
+fn emit(prog: &mut [u32], work: &[u32], n: usize, next: usize, left: usize) -> usize
+    decreases left
+    requires prog.len() >= PROGRAM_LEAST, NODES_AT + 4 * n + 4 <= work.len()
+{
+    if left == 0 || next == NONE { return NONE; }
+    if prog[STEPS] == 0 { return NONE; }
+    prog[STEPS] = prog[STEPS] - 1;
+    let word = work[NODES_AT + 4 * n];
+    let kind = word & 15;
+    let a = work[NODES_AT + 4 * n + 1];
+    let b = work[NODES_AT + 4 * n + 2];
+    let mut e = next;
+    if kind == EMPTY { return e; }
+    if kind == RANGE { return put(prog, OP_RANGE, a, e); }
+    if kind == SET { return put(prog, OP_SET, a, e); }
+    if kind == CHECK { return put(prog, OP_CHECK, a, e); }
+    if kind == GROUP {
+        if prog[BACK_BASE] == 0 {
+            e = put(prog, OP_SAVE, 2 * b + 1, e);
+            e = emit(prog, work, a, e, left - 1);
+            return put(prog, OP_SAVE, 2 * b, e);
+        }
+        return emit(prog, work, a, e, left - 1);
+    }
+    if kind == JOIN || kind == EITHER {
+        let mut k = a;
+        let mut some = false;
+        let mut fuel = work[NODES];
+        while fuel > 0 {
+            fuel = fuel - 1;
+            if k == 0 || e == NONE { break; }
+            if kind == JOIN { e = emit(prog, work, k, e, left - 1); } else {
+                let x = emit(prog, work, k, next, left - 1);
+                if some { e = split(prog, x, e, true); } else { e = x; }
+                some = true;
+            }
+            k = work[NODES_AT + 4 * k + 3];
+        }
+        return e;
+    }
+    let low = b & 65535;
+    let high = b >> 16;
+    let mut greedy = false;
+    if word & GREEDY != 0 { greedy = true; }
+    let mut copies = low;
+    if high == INF {
+        let loop_at = put(prog, OP_SPLIT, next, next);
+        let body = emit(prog, work, a, loop_at, left - 1);
+        if body == NONE { return NONE; }
+        let at = prog[BASE] + 2 * loop_at;
+        if greedy { prog[at + 1] = body; } else { prog[at] = OP_SPLIT + (body << 8); }
+        e = body;
+        if low == 0 {
+            e = loop_at;
+            if kind_of(work, a) & NULLABLE != 0 { e = split(prog, body, next, greedy); }
+        } else { copies = low - 1; }
+    } else {
+        let mut extra = high - low;
+        while extra > 0 {
+            extra = extra - 1;
+            if e == NONE { break; }
+            let body = emit(prog, work, a, e, left - 1);
+            e = split(prog, body, next, greedy);
+        }
+    }
+    while copies > 0 {
+        copies = copies - 1;
+        if e == NONE { break; }
+        e = emit(prog, work, a, e, left - 1);
+    }
+    return e;
+}
+
+fn turn(work: &mut [u32]) -> usize
+    requires work.len() >= WORK_LEAST
+{
+    let nodes = work[NODES];
+    for n in 1..nodes {
+        let at = NODES_AT + 4 * n;
+        if at + 4 <= work.len() {
+            if work[at] & 15 == JOIN {
+                let mut k = work[at + 1];
+                let mut before = 0;
+                let mut fuel = nodes;
+                while fuel > 0 {
+                    fuel = fuel - 1;
+                    if k == 0 { break; }
+                    let after = work[NODES_AT + 4 * k + 3];
+                    work[NODES_AT + 4 * k + 3] = before;
+                    before = k;
+                    k = after;
+                }
+                work[at + 1] = before;
+            }
+        }
+    }
+    return 0;
+}
+
+fn divide(prog: &mut [u32], bits: &mut [u32]) -> usize
+    requires prog.len() >= PROGRAM_LEAST, bits.len() >= 8
+{
+    wipe(bits);
+    for k in 0..prog[SETS] {
+        for c in 1..256 {
+            let at = SETS_AT + 8 * k;
+            if has(prog[at..at + 8], c) != has(prog[at..at + 8], c - 1) { mark(bits, c); }
+        }
+    }
+    let base = prog[BASE];
+    for n in 0..prog[COUNT] {
+        let word = prog[base + 2 * n];
+        let op = word & 255;
+        if op == OP_RANGE {
+            let low = word >> 8 & 255;
+            let high = word >> 16;
+            if low <= high {
+                mark(bits, low);
+                if high < 255 { mark(bits, high + 1); }
+            }
+        }
+        if op == OP_CHECK {
+            let which = word >> 8;
+            if which == AT_LINE_START || which == AT_LINE_END { mark_range(bits, 10, 11); }
+            if which >= AT_WORD {
+                for c in 1..256 {
+                    if within(2, c) != within(2, c - 1) { mark(bits, c); }
+                }
+            }
+            prog[MODES] = 1;
+        }
+    }
+    let mut class = 0;
+    prog[SAMPLE] = 0;
+    for c in 0..256 {
+        if c > 0 && has(bits, c) {
+            class = class + 1;
+            prog[SAMPLE + class] = c;
+        }
+        prog[CLASS_OF + c] = class;
+    }
+    prog[CLASSES] = class + 1;
+    return 0;
+}
+
+inline fn takes(prog: &[u32], word: usize, c: usize) -> bool {
+    if word & 255 == OP_RANGE { return c >= word >> 8 & 255 && c <= word >> 16; }
+    if word & 255 != OP_SET { return false; }
+    return prog[SETS_AT + 8 * (word >> 8) + (c >> 5)] >> (c & 31) & 1 == 1;
+}
+
+const OFTEN: [u8; 128] = [
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 28, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    190, 3, 9, 2, 2, 1, 3, 4, 12, 9, 4, 1, 10, 6, 16, 7, 6, 4, 4, 3, 3, 2, 2, 2, 2, 2, 12, 4, 3, 5, 3, 1,
+    1, 5, 3, 6, 3, 5, 3, 2, 2, 7, 1, 1, 3, 2, 4, 3, 6, 1, 6, 7, 5, 2, 2, 3, 2, 1, 1, 4, 14, 4, 1, 14,
+    3, 39, 10, 21, 20, 68, 20, 9, 16, 37, 1, 4, 25, 15, 36, 34, 16, 2, 37, 38, 50, 18, 6, 7, 4, 9, 2, 4, 1, 4, 1, 1
+];
+
+fn often(c: usize) -> usize
+    requires c < 256
+{
+    if c >= 128 { return 2; }
+    return OFTEN[c];
+}
+
+fn pair_of(prog: &[u32], word: usize) -> (usize, usize, usize) {
+    let mut n = 0;
+    let mut one = 0;
+    let mut two = 0;
+    for c in 0..256 {
+        if takes(prog, word, c) {
+            if n == 0 { one = c; }
+            if n == 1 { two = c; }
+            n = n + 1;
+            if n == 3 { return (0, 0, 0); }
+        }
+    }
+    if n == 1 { return (1, one, 0); }
+    if n == 0 { return (0, 0, 0); }
+    let mask = one ^ two;
+    if mask & mask - 1 != 0 { return (0, 0, 0); }
+    return (2, two | one, mask);
+}
+
+fn literal_of(prog: &mut [u32]) -> usize
+    requires prog.len() >= PROGRAM_LEAST
+{
+    let base = prog[BASE];
+    let mut pc = prog[START];
+    let mut n = 0;
+    let mut exact = 1;
+    let mut fuel = prog[COUNT] + 1;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let word = prog[base + 2 * pc];
+        let op = word & 255;
+        if op == OP_MATCH { break; }
+        if op == OP_SPLIT { exact = 0; break; }
+        if op == OP_CHECK { exact = 0; }
+        if op == OP_RANGE || op == OP_SET {
+            let (count, value, mask) = pair_of(prog, word);
+            if count == 0 || n == LONGEST { exact = 0; break; }
+            prog[LITERAL + n] = value + (mask << 8);
+            n = n + 1;
+        }
+        pc = prog[base + 2 * pc + 1];
+    }
+    prog[LITERAL_SIZE] = n;
+    if n > 0 { prog[EXACT] = exact; }
+    return n;
+}
+
+fn weight(entry: usize) -> usize {
+    let value = entry & 255;
+    let mask = entry >> 8 & 255;
+    let sum = often(value);
+    if mask == 0 { return sum; }
+    return sum + often(value ^ mask);
+}
+
+fn rarest(prog: &[u32], at: usize, n: usize, other: usize) -> usize
+    requires at + n <= prog.len()
+{
+    let mut best = 0;
+    let mut least = 1000;
+    for k in 0..n {
+        let w = weight(prog[at + k]);
+        if k != other && w < least { best = k; least = w; }
+    }
+    return best;
+}
+
+fn reach(prog: &[u32], work: &mut [u32], from: usize, stamp: usize, out: usize, have: usize) -> usize {
+    let base = prog[BASE];
+    let count = prog[COUNT];
+    let seen = NODES_AT;
+    let stack = NODES_AT + count;
+    let mut top = 1;
+    let mut n = have;
+    work[stack] = from;
+    let mut fuel = 2 * count + 2;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if top == 0 { return n; }
+        top = top - 1;
+        let pc = work[stack + top];
+        if work[seen + pc] == stamp { continue; }
+        work[seen + pc] = stamp;
+        let word = prog[base + 2 * pc];
+        let op = word & 255;
+        if op == OP_MATCH { return NONE; }
+        if op == OP_RANGE || op == OP_SET {
+            if n >= WIDEST { return NONE; }
+            work[out + n] = word;
+            work[out + WIDEST + n] = prog[base + 2 * pc + 1];
+            n = n + 1;
+            continue;
+        }
+        if op == OP_SPLIT {
+            work[stack + top] = word >> 8;
+            top = top + 1;
+        }
+        work[stack + top] = prog[base + 2 * pc + 1];
+        top = top + 1;
+    }
+    return NONE;
+}
+
+fn allow(prog: &mut [u32], table: usize, word: usize, bit: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, table + 256 <= prog.len()
+{
+    for c in 0..256 {
+        if word == NONE { prog[table + c] = prog[table + c] | bit; } else {
+            if takes(prog, word, c) { prog[table + c] = prog[table + c] | bit; }
+        }
+    }
+    return 0;
+}
+
+fn share(prog: &[u32], table: usize, bit: usize) -> usize
+    requires table + 256 <= prog.len()
+{
+    let mut sum = 0;
+    for c in 0..256 { if prog[table + c] & bit != 0 { sum = sum + often(c); } }
+    return sum;
+}
+
+fn deeper(prog: &mut [u32], work: &mut [u32], bit: usize, stamp: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST
+{
+    let mut list = LEAVES + 2 * WIDEST;
+    let mut other = LEAVES + 4 * WIDEST;
+    let mut n = 1;
+    let mut single = 0;
+    for depth in 1..4 {
+        let mut more = 0;
+        for j in 0..n {
+            if more == NONE { break; }
+            more = reach(prog, work, work[list + WIDEST + j], stamp + depth, other, more);
+        }
+        if depth == 1 && more == 1 { single = work[other]; }
+        let table = FIRST_AT + 256 * depth;
+        if more == NONE {
+            for rest in depth..4 { allow(prog, FIRST_AT + 256 * rest, NONE, bit); }
+            return single;
+        }
+        for j in 0..more { allow(prog, table, work[other + j], bit); }
+        let swap = list;
+        list = other;
+        other = swap;
+        n = more;
+    }
+    return single;
+}
+
+fn beginnings(prog: &mut [u32], work: &mut [u32]) -> usize
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST
+{
+    let count = prog[COUNT];
+    if NODES_AT + 3 * count + 4 > work.len() { return 0; }
+    for k in 0..count { work[NODES_AT + k] = 0; }
+    let n = reach(prog, work, prog[START], 1, LEAVES, 0);
+    if n == NONE || n == 0 { return 0; }
+    let mut score = 0;
+    let mut pairs = n;
+    for k in 0..n {
+        let word = work[LEAVES + k];
+        let bit = 1 << (k & 31);
+        allow(prog, FIRST_AT, word, bit);
+        work[LEAVES + 3 * WIDEST] = work[LEAVES + WIDEST + k];
+        let next = deeper(prog, work, bit, 4 * k + 2);
+        score = score + share(prog, FIRST_AT, bit) * share(prog, SECOND_AT, bit);
+        if n <= 3 && next != 0 {
+            let (a, value, mask) = pair_of(prog, word);
+            let (b, value_two, mask_two) = pair_of(prog, next);
+            if a != 0 && b != 0 {
+                prog[PAIRS + k] = value + (mask << 8) + (value_two << 16) + (mask_two << 24);
+                pairs = pairs - 1;
+            }
+        }
+    }
+    if score > COMMON { return 0; }
+    if pairs != 0 { return BY_TABLE; }
+    for k in n..3 { prog[PAIRS + k] = prog[PAIRS]; }
+    return BY_PAIRS;
+}
+
+fn fixed_size(prog: &[u32], work: &mut [u32]) -> usize
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST
+{
+    let base = prog[BASE];
+    let count = prog[COUNT];
+    if NODES_AT + count > work.len() { return 0; }
+    for pc in 0..count {
+        let word = prog[base + 2 * pc];
+        let next = prog[base + 2 * pc + 1];
+        let op = word & 255;
+        let mut size = 1;
+        if op != OP_MATCH {
+            size = 0;
+            if next < pc { size = work[NODES_AT + next]; }
+            if size > 0 && (op == OP_RANGE || op == OP_SET) { size = size + 1; }
+            if op == OP_SPLIT {
+                let other = word >> 8;
+                if other >= pc { size = 0; } else { if work[NODES_AT + other] != size { size = 0; } }
+            }
+        }
+        work[NODES_AT + pc] = size;
+    }
+    return work[NODES_AT + prog[START]];
+}
+
+fn end_run(prog: &mut [u32]) -> usize
+    requires prog.len() >= PROGRAM_LEAST
+{
+    let n = prog[RUN];
+    prog[RUN] = 0;
+    if n == 0 { return 0; }
+    let a = rarest(prog, SCRATCH, n, NONE);
+    let b = rarest(prog, SCRATCH, n, a);
+    let mut score = weight(prog[SCRATCH + a]) * 1000;
+    if a != b { score = weight(prog[SCRATCH + a]) * weight(prog[SCRATCH + b]); }
+    if score >= prog[INNER_SCORE] { return 0; }
+    prog[INNER_SCORE] = score;
+    prog[INNER_SIZE] = n;
+    prog[INNER_A] = n - 1 - a;
+    prog[INNER_B] = n - 1 - b;
+    for k in 0..n { prog[INNER + k] = prog[SCRATCH + n - 1 - k]; }
+    return 0;
+}
+
+fn gather(prog: &mut [u32], work: &[u32], n: usize, left: usize) -> usize
+    decreases left
+    requires prog.len() >= PROGRAM_LEAST, NODES_AT + 4 * n + 4 <= work.len()
+{
+    if left == 0 { return 0; }
+    let kind = work[NODES_AT + 4 * n] & 15;
+    let a = work[NODES_AT + 4 * n + 1];
+    if kind == RANGE || kind == SET {
+        let (count, value, mask) = pair_of(prog, OP_RANGE + kind - RANGE + (a << 8));
+        if count == 0 || prog[RUN] == LONGEST { end_run(prog); }
+        if count == 0 { return 0; }
+        let size = prog[RUN];
+        prog[SCRATCH + size] = value + (mask << 8);
+        prog[RUN] = size + 1;
+        return 0;
+    }
+    if kind == GROUP { return gather(prog, work, a, left - 1); }
+    if kind == JOIN {
+        let mut k = a;
+        let mut fuel = work[NODES];
+        while fuel > 0 {
+            fuel = fuel - 1;
+            if k == 0 { break; }
+            gather(prog, work, k, left - 1);
+            k = work[NODES_AT + 4 * k + 3];
+        }
+        return 0;
+    }
+    if kind == EITHER || kind == REPEAT { end_run(prog); }
+    if kind == REPEAT && work[NODES_AT + 4 * n + 2] & 65535 > 0 {
+        gather(prog, work, a, left - 1);
+        end_run(prog);
+    }
+    return 0;
+}
+
+fn one_line(prog: &[u32]) -> bool
+    requires prog.len() >= PROGRAM_LEAST
+{
+    let base = prog[BASE];
+    for pc in 0..prog[COUNT] { if takes(prog, prog[base + 2 * pc], 10) { return false; } }
+    return true;
+}
+
+fn study(prog: &mut [u32], work: &mut [u32]) -> usize
+    requires prog.len() >= PROGRAM_LEAST, work.len() >= WORK_LEAST
+{
+    prog[FIXED] = fixed_size(prog, work);
+    let n = literal_of(prog);
+    let mut single = 1000;
+    if n == 1 { single = weight(prog[LITERAL]); }
+    if n >= 2 || prog[EXACT] == 1 || single <= 12 {
+        let a = rarest(prog, LITERAL, n, NONE);
+        let b = rarest(prog, LITERAL, n, a);
+        prog[OFFSET_A] = a;
+        prog[OFFSET_B] = b;
+        prog[FILTER] = BY_LITERAL;
+        prog[INNER_SIZE] = 0;
+        if weight(prog[LITERAL + a]) <= 2 && prog[LITERAL + a] < 256 && work[FLAGS] & LINES == 0 { prog[RARE] = 1; }
+        return 0;
+    }
+    prog[FILTER] = beginnings(prog, work);
+    if prog[INNER_SCORE] >= WORTH || one_line(prog) == false { prog[INNER_SIZE] = 0; }
+    return 0;
+}
+
+pub fn regex_parse(prog: &mut [u32], work: &mut [u32], pattern: &[u8], flags: usize) -> (Reply, usize)
+    stack 32768
+    requires pattern.len() < 4294967296, prog.len() < 1073741824, work.len() < 1073741824
+    ensures result.0 == Reply::Ok ==> program(prog) == true && result.1 == prog[SIZE],
+        result.0 != Reply::Ok ==> result.1 <= pattern.len()
+{
+    if prog.len() < PROGRAM_LEAST || work.len() < WORK_LEAST { return (Reply::Full, 0); }
+    for k in 0..CLASS_OF { prog[k] = 0; }
+    for k in FIRST_AT..SETS_AT { prog[k] = 0; }
+    for k in 0..NODES_AT { work[k] = 0; }
+    prog[GROUPS] = 1;
+    work[NODES] = 1;
+    work[FLAGS] = flags & 31;
+    let (reply, at) = read_all_of(prog, work, pattern);
+    if reply != Reply::Ok { return (reply, at); }
+    let root = end_alt(work);
+    if root == 0 { return (Reply::Full, at); }
+    if kind_of(work, root) >> 8 > DEEPEST { return (Reply::Deep, at); }
+    let base = SETS_AT + 8 * prog[SETS];
+    prog[BASE] = base;
+    prog[STEPS] = 4 * prog.len();
+    let accept = put(prog, OP_MATCH, 0, 0);
+    let start = emit(prog, work, root, accept, 110);
+    if start == NONE { return (Reply::Full, at); }
+    let count = prog[COUNT];
+    divide(prog, work[BITS..BITS + 8]);
+    prog[INNER_SCORE] = 1000000;
+    gather(prog, work, root, 110);
+    end_run(prog);
+    turn(work);
+    let back = base + 2 * count;
+    prog[BACK_BASE] = back;
+    prog[BASE] = back;
+    prog[COUNT] = 0;
+    prog[STEPS] = 4 * prog.len();
+    let first = put(prog, OP_MATCH, 0, 0);
+    let entry = emit(prog, work, root, first, 110);
+    if entry == NONE { return (Reply::Full, at); }
+    let more = prog[COUNT];
+    prog[BACK_COUNT] = more;
+    prog[BACK_START] = entry;
+    prog[BASE] = base;
+    prog[COUNT] = count;
+    prog[START] = start;
+    prog[SIZE] = back + 2 * more;
+    study(prog, work);
+    prog[0] = MAGIC;
+    return (Reply::Ok, back + 2 * more);
+}

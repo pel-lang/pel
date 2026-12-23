@@ -8,7 +8,6 @@ static int child_state, child_delay;
 static uint64_t clock_now, crashes, kills, recovered, extra;
 
 static void disk_close(int fd) { (void)fd; }
-static void disk_child(int fd) { (void)fd; }
 static int disk_orphan(void) { return 0; }
 
 static void *disk_map(uint64_t size) { return calloc(1, size); }
@@ -40,13 +39,14 @@ struct answer {
   uint64_t size, used;
 };
 
-struct answer cache_serve(uint64_t *, uint64_t, uint8_t *, uint64_t,
-                          const uint8_t *, uint64_t, uint8_t *, uint64_t);
+struct answer session_serve(uint64_t *, uint64_t, uint8_t *, uint64_t,
+                            const uint8_t *, uint64_t, uint8_t *, uint64_t);
 uint64_t cache_sweep(uint64_t *, uint64_t, uint8_t *, uint64_t, uint64_t);
 uint64_t cache_open(uint64_t *, uint64_t, uint64_t, uint64_t);
 uint64_t log_survives(const uint8_t *, uint64_t, const uint8_t *, uint64_t,
                       uint64_t, uint64_t, uint64_t, uint64_t);
 
+enum { PLACE = 65600 };
 enum { KEYS = 240, SLOTS = 1056 + 1024, BYTES = 1 << 18, ROOM = 1 << 15 };
 enum { PAST = 4096, NOW = 0, EVICT = 12, MOST_WORD = 16, EVICTED = 18, LOST = 26 };
 
@@ -59,13 +59,13 @@ struct state {
   struct entry keys[KEYS];
 };
 
-static uint64_t table[SLOTS];
+static uint64_t session[PLACE + SLOTS], *const table = session + PLACE;
 static uint8_t memory[BYTES + ROOM], dumped[BYTES * 2], replies[1 << 16];
 static struct state past[PAST];
 static int issued, acked;
 static uint8_t synced[MOST];
 static uint64_t synced_size, synced_frames, space, floor_time, evicted, expired;
-static struct log_store store = {table, memory, SLOTS, BYTES, ROOM};
+static struct log_store store = {session + PLACE, memory, SLOTS, BYTES, ROOM};
 static struct durable disk;
 
 static int reset(struct log_store *s, int grow) {
@@ -155,19 +155,22 @@ static void command(void) {
   else if (pick == 7) start(5), word("SET"), key(), number(dice(99)), word("PXAT"), number(dice(2) ? 1 : clock_now + dice(300));
   else if (pick == 8) start(4), word("SET"), key(), text(), word(dice(2) ? "KEEPTTL" : "XX");
   else if (pick < 12) start(2), word(one[dice(8)]), key();
-  else if (pick < 14) start(3), word(two[dice(3)]), key(), text();
+  else if (pick < 13) start(3), word(two[dice(3)]), key(), text();
+  else if (pick == 13) start(4), word(dice(2) ? "SETRANGE" : "SETBIT"), key(), number(dice(200)), number(dice(2));
+  else if (pick == 14 && dice(2)) start(3), word("GETEX"), key(), word("PERSIST");
   else if (pick == 14) start(3), word("INCRBY"), key(), number(dice(50));
   else if (pick == 15) start(4), word("DEL"), key(), key(), key();
-  else if (pick == 16) start(7), word("MSET"), key(), text(), key(), text(), key(), text();
+  else if (pick == 16) start(7), word(dice(3) ? "MSET" : "MSETNX"), key(), text(), key(), text(), key(), text();
   else if (pick == 17) start(5), word("MGET"), key(), key(), key(), key();
   else if (pick == 18) {
     int which = (int)dice(2);
     start(3 + which), word(late[which]), key(), number(1 + dice(400));
     if (which) text();
   } else if (dice(20)) start(3), word("EXPIREAT"), key(), number(dice(2) ? 0 : clock_now / 1000 + dice(3));
+  else if (dice(3)) start(3), word(dice(2) ? "RENAME" : "COPY"), key(), key();
   else start(1), word("FLUSHALL");
-  struct answer a = cache_serve(table, SLOTS, memory, store.bytes + ROOM, request,
-                                length, replies, sizeof replies);
+  struct answer a = session_serve(session, PLACE + SLOTS, memory, store.bytes + ROOM,
+                                  request, length, replies, sizeof replies);
   check(a.used == length && a.size, "a command was not served");
   check(!table[LOST], "a change does not fit");
 }

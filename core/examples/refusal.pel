@@ -1,0 +1,266 @@
+use replay;
+use terms;
+use trace;
+
+const FULL: usize = 31;
+
+fn say(out: &mut [u8], why: usize) -> usize
+    requires out.len() >= 128
+    ensures result <= 128
+{
+    if why == 1 { out.write(0, b"unknown format, expected pel-hol-3"); return 34; }
+    if why == 2 { out.write(0, b"the last line has no newline"); return 28; }
+    if why == 3 { out.write(0, b"unknown kind of line"); return 20; }
+    if why == 4 { out.write(0, b"the words do not fit this kind of line"); return 38; }
+    if why == 5 { out.write(0, b"the file is too large for the memory of the checker"); return 51; }
+    if why == 6 { out.write(0, b"a reference to a type, term or theorem that does not exist"); return 58; }
+    if why == 7 { out.write(0, b"the function and the argument do not fit"); return 40; }
+    if why == 8 { out.write(0, b"unknown type or wrong number of arguments"); return 41; }
+    if why == 9 { out.write(0, b"unknown constant"); return 16; }
+    if why == 10 { out.write(0, b"the type is not an instance of the type of the constant"); return 55; }
+    if why == 11 { out.write(0, b"the number is already sealed"); return 28; }
+    if why == 12 { out.write(0, b"the name is already defined"); return 27; }
+    if why == 13 { out.write(0, b"the definition is not closed or has free variables"); return 50; }
+    if why == 14 { out.write(0, b"the definition hides a type variable"); return 36; }
+    if why == 15 { out.write(0, b"expected a theorem about a predicate and a witness"); return 50; }
+    if why == 16 { out.write(0, b"the theorem has hypotheses"); return 26; }
+    if why == 17 { out.write(0, b"the statement differs from the theorem"); return 38; }
+    if why == 18 { out.write(0, b"the statement has free variables"); return 32; }
+    if why == 19 { out.write(0, b"the name is already proved"); return 26; }
+    if why == 20 { out.write(0, b"no theorem is sealed under this number"); return 38; }
+    if why == 21 { out.write(0, b"no earlier file proves this name"); return 32; }
+    if why == 22 { out.write(0, b"no such definition"); return 18; }
+    if why == 23 { out.write(0, b"this rule is only allowed in logic.trace"); return 40; }
+    if why == 24 { out.write(0, b"the rule does not apply"); return 23; }
+    if why == 25 { out.write(0, b"the file ends inside a block"); return 28; }
+    if why == 26 { out.write(0, b"the file defines only a part of the standard logic"); return 50; }
+    if why == 27 { out.write(0, b"the second look found a difference"); return 34; }
+    if why == 28 { out.write(0, b"the logic file is not the known logic.trace"); return 43; }
+    if why == 29 { out.write(0, b"cannot read the file"); return 20; }
+    if why == 30 { out.write(0, b"this file states something else under the same name"); return 51; }
+    if why == FULL { out.write(0, b"the checker has no room for more terms and theorems"); return 51; }
+    return 0;
+}
+
+fn line_at(t: &[u8], n: usize) -> usize
+    ensures result <= t.len()
+{
+    let mut i = 0;
+    let mut k = 1;
+    while i < t.len() && k < n
+        invariant i <= t.len()
+    {
+        if t[i] == 10 { k = k + 1; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn line_ends(t: &[u8], at: usize) -> usize
+    requires at <= t.len()
+    ensures at <= result, result <= t.len()
+{
+    let mut i = at;
+    while i < t.len()
+        invariant at <= i, i <= t.len()
+    {
+        if t[i] == 10 { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn why_text(t: &[u8], n: usize) -> usize {
+    let good = header(t);
+    if good == false { return 1; }
+    let at = line_at(t, n);
+    let end = line_ends(t, at);
+    if end >= t.len() { return 2; }
+    let (word_key, stop) = keyword(t, at);
+    let c = kind(word_key);
+    if c == 0 { return 3; }
+    return 4;
+}
+
+fn missing(s: &[u32], d: &[u32], count: usize, base: usize, o: usize) -> bool
+    requires s.len() >= LOG, count < 32, base <= THMS
+{
+    let x = pick(s, d, count, base, o);
+    return x == NONE;
+}
+
+fn why_type(s: &[u32], d: &[u32], o: usize, m: usize) -> usize
+    requires s.len() >= LOG
+{
+    let x = number_at(d, o + 1);
+    if x >= NAMED_ROOM || m == 0 { return 8; }
+    if x == 30 && m != 3 { return 8; }
+    if x != 30 && (s[SORTS + x * 4] == 0 || s[SORTS + x * 4 + 3] != m - 1) { return 8; }
+    if x != 30 {
+        let closed = shut(s, s[SORTS + x * 4]);
+        if closed { return 8; }
+    }
+    return 6;
+}
+
+fn why_term(s: &[u32], a: &[u32], d: &[u32], k: usize, o: usize) -> usize
+    requires s.len() >= LOG
+{
+    if k == 1 {
+        let f = missing(s, d, NTERMS, TERMS, o + 1);
+        let x = missing(s, d, NTERMS, TERMS, o + 2);
+        if f || x { return 6; }
+        return 7;
+    }
+    if k == 2 { return 6; }
+    let t = missing(s, d, NTYPES, TYPES, o + 2);
+    if t { return 6; }
+    if k != 4 { return 24; }
+    let x = number_at(d, o + 1);
+    let seen = visible(s, x);
+    if seen == false { return 9; }
+    return 10;
+}
+
+fn why_define(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
+    requires s.len() >= LOG
+{
+    let x = number_at(d, o + 1);
+    let t = pick(s, d, NTERMS, TERMS, o + 2);
+    if x >= NAMED_ROOM || t == NONE || t >= s[NODES] || t * 8 + 8 > a.len() { return 6; }
+    if s[CONSTS + x * 4] != 0 { return 12; }
+    if a[t * 8 + 5] != 0 || a[t * 8 + 6] != 0 { return 13; }
+    return 14;
+}
+
+fn why_deftype(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
+    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
+{
+    let x = number_at(d, o + 1);
+    let y = number_at(d, o + 2);
+    let z = number_at(d, o + 3);
+    let t = pick(s, d, NTHMS, THMS, o + 4);
+    if t == NONE { return 6; }
+    if x >= NAMED_ROOM || y >= NAMED_ROOM || z >= NAMED_ROOM || y == z { return 12; }
+    if s[SORTS + x * 4] != 0 || s[CONSTS + y * 4] != 0 || s[CONSTS + z * 4] != 0 { return 12; }
+    let (l, c) = parts_of(a, s[NODES], t);
+    if l != EMPTY { return 16; }
+    return 15;
+}
+
+fn why_theorem(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
+    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
+{
+    let x = number_at(d, o + 1);
+    let t = pick(s, d, NTHMS, THMS, o + 2);
+    let c = pick(s, d, NTERMS, TERMS, o + 3);
+    if t == NONE || c == NONE || x >= NAMED_ROOM { return 6; }
+    let (l, e) = parts_of(a, s[NODES], t);
+    if l != EMPTY { return 16; }
+    if e != c { return 17; }
+    let v = fld(a, s[NODES], c, 6);
+    if v != 0 && s[LOOSE] == 0 { return 18; }
+    return 19;
+}
+
+fn why_rule(s: &[u32], d: &[u32], k: usize, o: usize, m: usize) -> usize
+    requires s.len() >= LOG
+{
+    let x = number_at(d, o + 1);
+    if k == 24 { return 20; }
+    if k == 25 { return 21; }
+    if k >= 26 && k <= 28 { return 22; }
+    if k == 29 { return 24; }
+    if k > 30 && s[LOOSE] == 0 { return 23; }
+    if k >= 17 && k <= 20 {
+        let p = missing(s, d, NTHMS, THMS, o + 1);
+        let q = missing(s, d, NTHMS, THMS, o + 2);
+        if p || q { return 6; }
+    }
+    if k == 22 || k == 23 {
+        let p = missing(s, d, NTHMS, THMS, o + 1);
+        if p { return 6; }
+    }
+    return 24;
+}
+
+fn why_line(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
+    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
+{
+    if o >= d.len() { return 27; }
+    let k = d[o] % 64;
+    let m = d[o] / 64;
+    if s[NODES] * 8 + 512 > a.len() { return FULL; }
+    if k <= 5 { let r = why_term(s, a, d, k, o); return r; }
+    if k == 7 { let r = why_type(s, d, o, m); return r; }
+    if k == 9 {
+        let t = missing(s, d, NTHMS, THMS, o + 2);
+        if t { return 6; }
+        return 11;
+    }
+    if k == 10 { let r = why_define(s, a, d, o); return r; }
+    if k == 11 { let r = why_deftype(s, a, d, o); return r; }
+    if k == 12 || k == 13 { let r = why_theorem(s, a, d, o); return r; }
+    if k >= 14 { let r = why_rule(s, d, k, o, m); return r; }
+    return 5;
+}
+
+fn stated_as(s: &[u32], a: &[u32], w: usize) -> usize
+    requires s.len() >= BOOK, s[NODES] * 8 <= a.len()
+{
+    if w >= 1048576 { return NONE; }
+    let v = fld(a, s[NODES], s[REPORT + w * 2 + 1], 2);
+    return v;
+}
+
+fn renamed(s: &[u32], a: &[u32], d: &[u32], n: usize) -> usize
+    requires s.len() >= BOOK, s[NODES] * 8 <= a.len()
+{
+    let mut o = 1;
+    let mut k = 0;
+    let mut w = 0;
+    let mut name = NONE;
+    let mut first = 0;
+    while k < n {
+        if o >= d.len() { return 0; }
+        let c = d[o] % 64;
+        if c == 12 || c == 13 {
+            let x = number_at(d, o + 1);
+            let v = stated_as(s, a, w);
+            w = w + 1;
+            if name == NONE && x < NAMED_ROOM {
+                if s[LOG + HOMES + x] != v {
+                    name = x;
+                    first = v;
+                }
+            } else if x == name && v != first { return k + 2; }
+        }
+        o = o + 1 + d[o] / 64;
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn why_table(s: &[u32], a: &[u32], d: &[u32], line: usize) -> (usize, usize)
+    requires s.len() >= BOOK, s[NODES] * 8 <= a.len(), d.len() >= 1
+{
+    if line < 2 { return (line, 5); }
+    let mut o = 1;
+    let mut k = 0;
+    let mut last = 9;
+    while k + 2 < line && o < d[0] && o < d.len() {
+        last = d[o] % 64;
+        o = o + 1 + d[o] / 64;
+        k = k + 1;
+    }
+    if o < d[0] {
+        let r = why_line(s, a, d, o);
+        return (line, r);
+    }
+    if last < 9 || last > 13 { return (k + 1, 25); }
+    let whole = file_closed(s, last);
+    if whole == false { return (k + 1, 26); }
+    let twice = renamed(s, a, d, k);
+    if twice != 0 { return (twice, 30); }
+    return (k + 1, 27);
+}

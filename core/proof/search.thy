@@ -56,6 +56,16 @@ proof
   unfold [first_hit_def]; conjs >> assumption
 qed
 
+theorem find_same: !(h:num -> num) p n x i.
+  i <= n ==> (i < n ==> h (p + i) = x) ==> (!j. 0 <= j ==> j < i ==> ~(h (p + j) = x)) ==>
+  i = (@k. k <= n /\ (k < n ==> h (p + k) = x) /\ (!j. j < k ==> ~(h (p + j) = x)))
+proof
+  intro
+  have before "!j. j < i ==> ~(h (p + j) = x)" { intro1; intro1; apply h3 >> arith }
+  have found "(@k. k <= n /\ (k < n ==> h (p + k) = x) /\ (!j. j < k ==> ~(h (p + j) = x))) = i" { apply find_exact >> assumption }
+  rewrite [found]
+qed
+
 theorem find_from_start: !(h:num -> num) p s n x i.
   s <= i ==> i <= n ==> (i < n ==> h (p + i) = x) ==>
   (!j. s <= j ==> j < i ==> ~(h (p + j) = x)) ==>

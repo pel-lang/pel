@@ -1,0 +1,579 @@
+use net_wire;
+use net_link;
+
+const BUCKET_MASK: usize = 20;
+const TABLE: usize = 21;
+const FREE: usize = 22;
+const READY_HEAD: usize = 23;
+const READY_TAIL: usize = 24;
+const EVENT_HEAD: usize = 25;
+const EVENT_TAIL: usize = 26;
+const BORN: usize = 27;
+const PORT_NEXT: usize = 28;
+const LEAST: usize = 29;
+const LINGER: usize = 30;
+const DELAY: usize = 31;
+const TRIES_MOST: usize = 32;
+const SYNS_MOST: usize = 33;
+const SHIFT: usize = 34;
+const ROUTES: usize = 35;
+
+const NO_CONNECTION: usize = 138;
+const TABLE_FULL: usize = 139;
+const OUTSIDE: usize = 140;
+const CHALLENGES: usize = 141;
+const RESENT: usize = 142;
+const TIMEOUTS: usize = 143;
+const RECOVERIES: usize = 144;
+const RESETS_GIVEN: usize = 145;
+const RESETS_TAKEN: usize = 146;
+const NO_RANGE: usize = 147;
+const SEGMENTS: usize = 148;
+
+const BUCKETS: usize = 512;
+const SLOT: usize = 80;
+const BASE: usize = 1 << 32;
+const HALF: usize = 1 << 31;
+
+const STATE: usize = 0;
+const PEER: usize = 1;
+const NEXT: usize = 2;
+const NAME: usize = 3;
+const MARK: usize = 4;
+const ISS: usize = 5;
+const IRS: usize = 6;
+const UNA: usize = 7;
+const NXT: usize = 8;
+const MAX: usize = 9;
+const TAIL: usize = 10;
+const EDGE: usize = 11;
+const WL1: usize = 12;
+const WL2: usize = 13;
+const WIDEST: usize = 14;
+const OUT_SHIFT: usize = 15;
+const IN_SHIFT: usize = 16;
+const MSS: usize = 17;
+const CWND: usize = 18;
+const SSTHRESH: usize = 19;
+const DUPS: usize = 20;
+const RECOVER: usize = 21;
+const REDONE: usize = 22;
+const ACKED: usize = 23;
+const RTO: usize = 24;
+const SRTT: usize = 25;
+const VAR: usize = 26;
+const TIMER: usize = 27;
+const TRIES: usize = 28;
+const BACKOFF: usize = 29;
+const SAMPLE: usize = 30;
+const SAMPLED: usize = 31;
+const SENT_AT: usize = 32;
+const RNXT: usize = 33;
+const READ: usize = 34;
+const ADV: usize = 35;
+const RFIN: usize = 36;
+const ACK_AT: usize = 37;
+const UNACKED: usize = 38;
+const SEEN: usize = 39;
+const ROUTE: usize = 40;
+const ROUTED: usize = 41;
+const READY_NEXT: usize = 42;
+const EVENT_NEXT: usize = 43;
+const NEWS: usize = 44;
+const REASON: usize = 45;
+const LAST: usize = 46;
+const CHALLENGED: usize = 47;
+const PLACE: usize = 48;
+const HOLES: usize = 49;
+const MARKS: usize = 58;
+
+const HOLES_MOST: usize = 4;
+const MARKS_MOST: usize = 8;
+
+const CLOSED: usize = 0;
+const SYN_SENT: usize = 1;
+const SYN_RECEIVED: usize = 2;
+const ESTABLISHED: usize = 3;
+const FIN_WAIT_1: usize = 4;
+const FIN_WAIT_2: usize = 5;
+const CLOSE_WAIT: usize = 6;
+const CLOSING: usize = 7;
+const LAST_ACK: usize = 8;
+const TIME_WAIT: usize = 9;
+const ABORTING: usize = 10;
+
+const M_READY: usize = 1;
+const M_EVENT: usize = 2;
+const M_LEFT: usize = 4;
+const M_FIN: usize = 8;
+const M_ACK: usize = 16;
+const M_SACK: usize = 32;
+const M_SCALED: usize = 64;
+const M_NODELAY: usize = 128;
+const M_WANT: usize = 256;
+const M_RECOVER: usize = 512;
+const M_REDO: usize = 1024;
+const M_PROBE: usize = 2048;
+const M_WAITING: usize = 4096;
+const M_PASSIVE: usize = 8192;
+
+const B_FIN: usize = 1;
+const B_SYN: usize = 2;
+const B_RST: usize = 4;
+const B_PSH: usize = 8;
+const B_ACK: usize = 16;
+
+const OPENED: usize = 1;
+const READABLE: usize = 2;
+const WRITABLE: usize = 4;
+const FINISHED: usize = 8;
+const ENDED: usize = 16;
+const ACCEPTED: usize = 32;
+
+const BY_CLOSE: usize = 0;
+const BY_RESET: usize = 1;
+const BY_TIME: usize = 2;
+const BY_REFUSAL: usize = 3;
+
+const LONGEST: usize = 60000000;
+const FIRST: usize = 1000000;
+const AFTER_SYN: usize = 3000000;
+const CHALLENGE_GAP: usize = 50000;
+const WINDOW_MOST: usize = 1 << 30;
+
+inline fn least(a: usize, b: usize) -> usize {
+    if a < b { return a; }
+    return b;
+}
+
+inline fn most(a: usize, b: usize) -> usize {
+    if a < b { return b; }
+    return a;
+}
+
+inline fn has(t: &[u64], c: usize, mark: usize) -> bool {
+    return t[c + MARK] & mark != 0;
+}
+
+inline fn mark(t: &mut [u64], c: usize, bits: usize) -> usize {
+    t[c + MARK] = t[c + MARK] | bits;
+    return 0;
+}
+
+inline fn unmark(t: &mut [u64], c: usize, bits: usize) -> usize {
+    t[c + MARK] = t[c + MARK] & (bits ^ 18446744073709551615);
+    return 0;
+}
+
+inline fn arm(t: &mut [u64], cell: usize, when: usize) -> usize {
+    t[cell] = when;
+    if when < t[WAKE] { t[WAKE] = when; }
+    return 0;
+}
+
+fn near(first: usize, known: usize, seq: usize) -> usize
+    requires BASE <= known, first < BASE, seq < BASE
+{
+    let d = seq + 2 * BASE - (first + known & LOW32) & LOW32;
+    if d < HALF { return known + d; }
+    return known + d - BASE;
+}
+
+inline fn wire(first: usize, position: usize) -> usize {
+    return swap32(first + position & LOW32);
+}
+
+fn bucket(t: &[u64], key: usize) -> usize {
+    let h = (key ^ t[KEY0]).wrapping_mul(t[KEY1] | 1);
+    return BUCKETS + ((h ^ h >> 29) >> 32 & t[BUCKET_MASK]);
+}
+
+fn slot_find(t: &[u64], key: usize) -> usize
+{
+    let mut c = t[bucket(t, key)];
+    let mut fuel = t[CONNS];
+    while fuel > 0 && c != 0 {
+        fuel = fuel - 1;
+        if t[c + PEER] == key { return c; }
+        c = t[c + NEXT];
+    }
+    return 0;
+}
+
+fn slot_named(t: &[u64], id: usize) -> usize
+{
+    let k = id & LOW16;
+    if k >= t[CONNS] { return 0; }
+    let c = t[TABLE] + k * SLOT;
+    if t[c + NAME] != id || id == 0 || has(t, c, M_LEFT) { return 0; }
+    return c;
+}
+
+fn slot_release(t: &mut [u64], c: usize) -> usize
+{
+    if t[c + STATE] != CLOSED || t[c + MARK] & (M_LEFT | M_READY | M_EVENT) != M_LEFT { return 0; }
+    t[c + MARK] = 0;
+    t[c + NAME] = 0;
+    t[c + NEXT] = t[FREE];
+    t[FREE] = c;
+    return 0;
+}
+
+fn ready(t: &mut [u64], c: usize) -> usize
+{
+    if has(t, c, M_READY) { return 0; }
+    mark(t, c, M_READY);
+    t[c + READY_NEXT] = 0;
+    if t[READY_HEAD] == 0 { t[READY_HEAD] = c; } else { t[t[READY_TAIL] + READY_NEXT] = c; }
+    t[READY_TAIL] = c;
+    return 0;
+}
+
+fn tell(t: &mut [u64], c: usize, news: usize) -> usize
+{
+    if has(t, c, M_LEFT) { return 0; }
+    t[c + NEWS] = t[c + NEWS] | news;
+    if has(t, c, M_EVENT) { return 0; }
+    mark(t, c, M_EVENT);
+    t[c + EVENT_NEXT] = 0;
+    if t[EVENT_HEAD] == 0 { t[EVENT_HEAD] = c; } else { t[t[EVENT_TAIL] + EVENT_NEXT] = c; }
+    t[EVENT_TAIL] = c;
+    return 0;
+}
+
+fn unhash(t: &mut [u64], c: usize) -> usize
+{
+    let mut at = bucket(t, t[c + PEER]);
+    let mut fuel = t[CONNS];
+    while fuel > 0 && t[at] != 0 {
+        fuel = fuel - 1;
+        if t[at] == c {
+            t[at] = t[c + NEXT];
+            return 0;
+        }
+        at = t[at] + NEXT;
+    }
+    return 0;
+}
+
+fn finish(t: &mut [u64], c: usize, reason: usize) -> usize
+{
+    unhash(t, c);
+    t[c + STATE] = CLOSED;
+    t[c + TIMER] = 0;
+    t[c + ACK_AT] = 0;
+    t[c + REASON] = reason;
+    unmark(t, c, M_WAITING);
+    tell(t, c, ENDED);
+    slot_release(t, c);
+    return 0;
+}
+
+fn slot_take(t: &mut [u64]) -> usize
+{
+    if t[FREE] == 0 {
+        let mut best = 0;
+        let mut when = FOREVER;
+        let mut k = 0;
+        while k < t[CONNS] {
+            let c = t[TABLE] + k * SLOT;
+            if t[c + STATE] == TIME_WAIT && t[c + TIMER] < when && has(t, c, M_LEFT) {
+                best = c;
+                when = t[c + TIMER];
+            }
+            k = k + 1;
+        }
+        if best != 0 { finish(t, best, BY_CLOSE); }
+    }
+    let got = t[FREE];
+    if got != 0 { t[FREE] = t[got + NEXT]; }
+    return got;
+}
+
+fn tcp_new(t: &mut [u64], key: usize, state: usize) -> usize
+{
+    let c = slot_take(t);
+    if c == 0 {
+        count(t, TABLE_FULL);
+        return 0;
+    }
+    let mut i = 0;
+    while i < SLOT {
+        t[c + i] = 0;
+        i = i + 1;
+    }
+    let k = (c - t[TABLE]) / SLOT;
+    t[BORN] = t[BORN] + 1 & LOW32;
+    if t[BORN] == 0 { t[BORN] = 1; }
+    let now = t[NOW];
+    let first = siphash(t[KEY0], t[KEY1], t[LOCAL] | (key & LOW32) << 32, key >> 32);
+    t[c + STATE] = state;
+    t[c + PEER] = key;
+    t[c + NAME] = t[BORN] << 16 | k;
+    t[c + PLACE] = k * t[SIDE] * 2;
+    t[c + ISS] = (first & LOW32) + now / 4 & LOW32;
+    t[c + UNA] = BASE;
+    t[c + NXT] = BASE;
+    t[c + MAX] = BASE;
+    t[c + TAIL] = BASE + 1;
+    t[c + EDGE] = BASE;
+    t[c + RECOVER] = BASE;
+    t[c + RNXT] = BASE + 1;
+    t[c + READ] = BASE + 1;
+    t[c + ADV] = BASE + 1 + least(t[SIDE], 65535);
+    t[c + MSS] = least(536, t[MTU] - 40);
+    t[c + SEEN] = least(536, t[MTU] - 40);
+    t[c + RTO] = FIRST;
+    t[c + SSTHRESH] = WINDOW_MOST;
+    t[c + SENT_AT] = now;
+    let b = bucket(t, key);
+    t[c + NEXT] = t[b];
+    t[b] = c;
+    return c;
+}
+
+fn range_add(t: &mut [u64], at: usize, room: usize, from: usize, end: usize) -> (usize, bool)
+{
+    let n = t[at];
+    let mut i = 0;
+    while i < n {
+        if t[at + 2 + 2 * i] >= from { break; }
+        i = i + 1;
+    }
+    let mut a = from;
+    let mut b = end;
+    let mut j = i;
+    while j < n {
+        let lo = t[at + 1 + 2 * j];
+        if lo > b { break; }
+        a = least(a, lo);
+        b = most(b, t[at + 2 + 2 * j]);
+        j = j + 1;
+    }
+    if j == i {
+        if n == room { return (0, false); }
+        let mut k = n;
+        while k > i {
+            t[at + 1 + 2 * k] = t[at + 2 * k - 1];
+            t[at + 2 + 2 * k] = t[at + 2 * k];
+            k = k - 1;
+        }
+        t[at] = n + 1;
+    } else {
+        let gap = j - i - 1;
+        let mut q = j;
+        while gap > 0 && q < n {
+            t[at + 1 + 2 * (q - gap)] = t[at + 1 + 2 * q];
+            t[at + 2 + 2 * (q - gap)] = t[at + 2 + 2 * q];
+            q = q + 1;
+        }
+        t[at] = n - gap;
+    }
+    t[at + 1 + 2 * i] = a;
+    t[at + 2 + 2 * i] = b;
+    return (a, true);
+}
+
+fn range_cut(t: &mut [u64], at: usize, below: usize) -> usize
+{
+    let n = t[at];
+    let mut i = 0;
+    while i < n {
+        if t[at + 2 + 2 * i] > below { break; }
+        i = i + 1;
+    }
+    if i > 0 {
+        let mut j = i;
+        while j < n {
+            t[at + 1 + 2 * (j - i)] = t[at + 1 + 2 * j];
+            t[at + 2 + 2 * (j - i)] = t[at + 2 + 2 * j];
+            j = j + 1;
+        }
+        t[at] = n - i;
+    }
+    if t[at] > 0 && t[at + 1] < below { t[at + 1] = below; }
+    return 0;
+}
+
+fn range_bytes(t: &[u64], at: usize) -> usize
+{
+    let mut sum = 0;
+    let mut i = 0;
+    while i < t[at] {
+        sum = sum + t[at + 2 + 2 * i] - t[at + 1 + 2 * i];
+        i = i + 1;
+    }
+    return sum;
+}
+
+fn ring_put(m: &mut [u8], place: usize, side: usize, position: usize, p: &[u8], from: usize, n: usize) -> usize
+{
+    let at = position & side - 1;
+    let first = least(n, side - at);
+    copy_bytes(m, place + at, p, from, first);
+    if first < n { copy_bytes(m, place, p, from + first, n - first); }
+    return 0;
+}
+
+fn ring_sum(d: &mut [u8], to: usize, m: &[u8], place: usize, side: usize, position: usize, n: usize) -> usize
+{
+    let at = position & side - 1;
+    if side - at >= n { return copy_sum(d, to, m, place + at, n); }
+    copy_bytes(d, to, m, place + at, side - at);
+    copy_bytes(d, to + (side - at), m, place, n - (side - at));
+    return sum_bytes(d, to, to + n, 0);
+}
+
+fn ring_get(d: &mut [u8], to: usize, m: &[u8], place: usize, side: usize, position: usize, n: usize) -> usize
+{
+    let at = position & side - 1;
+    let first = least(n, side - at);
+    copy_bytes(d, to, m, place + at, first);
+    if first < n { copy_bytes(d, to + first, m, place, n - first); }
+    return 0;
+}
+
+spec fn slot_at(t: &[u64], k: usize) -> usize { t[TABLE] + k * SLOT }
+
+spec fn marked(t: &[u64], c: usize, bit: usize) -> bool { t[c + MARK] / bit % 2 == 1 }
+
+spec fn data_from(t: &[u64], c: usize) -> usize { if t[c + UNA] == BASE { BASE + 1 } else { t[c + UNA] } }
+
+spec fn send_right(t: &[u64], c: usize) -> bool {
+    BASE <= t[c + UNA] && t[c + UNA] <= t[c + NXT] && t[c + NXT] <= t[c + MAX] && BASE + 1 <= t[c + TAIL]
+        && (t[c + MAX] <= t[c + TAIL] || t[c + MAX] == t[c + TAIL] + 1 && marked(t, c, M_FIN) == true)
+        && t[c + TAIL] <= data_from(t, c) + t[SIDE]
+}
+
+spec fn receive_right(t: &[u64], c: usize) -> bool {
+    BASE + 1 <= t[c + READ] && t[c + READ] <= t[c + RNXT] && t[c + RNXT] <= t[c + ADV] && t[c + ADV] <= t[c + READ] + t[SIDE]
+}
+
+spec fn ranges_right(t: &[u64], at: usize, i: usize, low: usize, high: usize) -> bool {
+    if i == 0 { low <= high } else {
+        low < t[at + 2 * i - 1] && t[at + 2 * i - 1] < t[at + 2 * i] && t[at + 2 * i] <= high
+            && (i == 1 || t[at + 2 * i - 2] < t[at + 2 * i - 1]) && ranges_right(t, at, i - 1, low, high) == true
+    }
+}
+
+spec fn holes_right(t: &[u64], c: usize) -> bool {
+    t[c + HOLES] <= HOLES_MOST && ranges_right(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true
+}
+
+spec fn marks_right(t: &[u64], c: usize) -> bool {
+    t[c + MARKS] <= MARKS_MOST && ranges_right(t, c + MARKS, t[c + MARKS], t[c + UNA], t[c + MAX]) == true
+}
+
+spec fn fin_given(t: &[u64], c: usize) -> bool { marked(t, c, M_FIN) == true && t[c + MAX] == t[c + TAIL] + 1 }
+
+spec fn fin_taken(t: &[u64], c: usize) -> bool { t[c + RFIN] != 0 && t[c + RNXT] == t[c + RFIN] + 1 }
+
+spec fn fin_open(t: &[u64], c: usize) -> bool { t[c + RFIN] == 0 || t[c + RNXT] < t[c + RFIN] }
+
+spec fn state_right(t: &[u64], c: usize) -> bool {
+    if t[c + STATE] == SYN_SENT || t[c + STATE] == SYN_RECEIVED {
+        t[c + UNA] == BASE && t[c + MAX] <= BASE + 1 && t[c + RNXT] == BASE + 1 && t[c + RFIN] == 0
+    } else { if t[c + STATE] == ESTABLISHED {
+        BASE < t[c + UNA] && t[c + MAX] <= t[c + TAIL] && fin_open(t, c) == true
+    } else { if t[c + STATE] == FIN_WAIT_1 {
+        fin_given(t, c) == true && t[c + UNA] <= t[c + TAIL] && fin_open(t, c) == true
+    } else { if t[c + STATE] == FIN_WAIT_2 {
+        fin_given(t, c) == true && t[c + UNA] == t[c + MAX] && fin_open(t, c) == true
+    } else { if t[c + STATE] == CLOSE_WAIT {
+        t[c + MAX] <= t[c + TAIL] && fin_taken(t, c) == true
+    } else { if t[c + STATE] == CLOSING || t[c + STATE] == LAST_ACK {
+        fin_given(t, c) == true && t[c + UNA] <= t[c + TAIL] && fin_taken(t, c) == true
+    } else { if t[c + STATE] == TIME_WAIT {
+        fin_given(t, c) == true && t[c + UNA] == t[c + MAX] && fin_taken(t, c) == true
+    } else { t[c + STATE] == CLOSED || t[c + STATE] == ABORTING } } } } } } }
+}
+
+spec fn alive(t: &[u64], c: usize) -> bool { t[c + STATE] != CLOSED && t[c + STATE] != ABORTING }
+
+spec fn pending(t: &[u64], c: usize) -> bool {
+    t[c + UNA] < t[c + MAX] || t[c + UNA] < t[c + TAIL] && t[c + STATE] != SYN_SENT && t[c + STATE] != SYN_RECEIVED
+        || t[c + STATE] == SYN_SENT || t[c + STATE] == SYN_RECEIVED || t[c + STATE] == TIME_WAIT
+        || t[c + UNA] == t[c + TAIL] && marked(t, c, M_FIN) == true
+}
+
+spec fn timers_right(t: &[u64], c: usize) -> bool {
+    (t[c + TIMER] != 0 || pending(t, c) == false || marked(t, c, M_READY) == true)
+        && (t[c + TIMER] == 0 || t[WAKE] <= t[c + TIMER]) && (t[c + ACK_AT] == 0 || t[WAKE] <= t[c + ACK_AT])
+}
+
+spec fn sizes_right(t: &[u64], c: usize) -> bool {
+    64 <= t[c + MSS] && t[c + MSS] + 40 <= t[MTU] && (t[c + STATE] <= SYN_RECEIVED || t[c + STATE] == ABORTING || t[c + MSS] <= t[c + CWND])
+        && t[c + OUT_SHIFT] <= 14 && t[c + IN_SHIFT] <= 14 && t[c + RTO] <= LONGEST
+}
+
+spec fn chained(t: &[u64], from: usize, c: usize, n: usize) -> bool {
+    if n == 0 { false } else { if from == 0 { false } else { if from == c { true } else { chained(t, t[from + NEXT], c, n - 1) } } }
+}
+
+spec fn chained_ready(t: &[u64], from: usize, c: usize, n: usize) -> bool {
+    if n == 0 { false } else { if from == 0 { false } else { if from == c { true } else { chained_ready(t, t[from + READY_NEXT], c, n - 1) } } }
+}
+
+spec fn slot_right(t: &[u64], c: usize) -> bool {
+    if t[c + STATE] == CLOSED {
+        t[c + TIMER] == 0 && t[c + ACK_AT] == 0
+            && (t[c + NAME] != 0 && (marked(t, c, M_LEFT) == false || marked(t, c, M_READY) == true || marked(t, c, M_EVENT) == true)
+                || chained(t, t[FREE], c, t[CONNS]) == true)
+    } else {
+        send_right(t, c) == true && receive_right(t, c) == true && holes_right(t, c) == true && marks_right(t, c) == true
+            && state_right(t, c) == true && sizes_right(t, c) == true && (alive(t, c) == false || timers_right(t, c) == true)
+            && marked(t, c, M_READY) == chained_ready(t, t[READY_HEAD], c, t[CONNS])
+    }
+}
+
+spec fn slots_right(t: &[u64], n: usize) -> bool {
+    if n == 0 { true } else { slot_right(t, slot_at(t, n - 1)) == true && slots_right(t, n - 1) == true }
+}
+
+spec fn follows(a: usize, b: usize) -> bool {
+    a == b || b == CLOSED || b == ABORTING || a == CLOSED && b <= SYN_RECEIVED
+        || a == SYN_SENT || a == SYN_RECEIVED && ESTABLISHED <= b
+        || a == ESTABLISHED && ESTABLISHED < b
+        || a == FIN_WAIT_1 && (b == FIN_WAIT_2 || b == CLOSING || b == TIME_WAIT)
+        || a == FIN_WAIT_2 && b == TIME_WAIT || a == CLOSE_WAIT && b == LAST_ACK || a == CLOSING && b == TIME_WAIT
+}
+
+spec fn slot_kept(a: &[u64], t: &[u64], c: usize) -> bool {
+    a[c + NAME] != t[c + NAME] || a[c + STATE] == CLOSED && t[c + STATE] == CLOSED
+        || follows(a[c + STATE], t[c + STATE]) == true && a[c + ISS] == t[c + ISS] && a[c + PEER] == t[c + PEER]
+            && a[c + UNA] <= t[c + UNA] && a[c + MAX] <= t[c + MAX] && a[c + TAIL] <= t[c + TAIL]
+            && a[c + RNXT] <= t[c + RNXT] && a[c + READ] <= t[c + READ] && a[c + ADV] <= t[c + ADV]
+            && (a[c + RFIN] == 0 || a[c + RFIN] == t[c + RFIN])
+}
+
+spec fn slots_kept(a: &[u64], t: &[u64], n: usize) -> bool {
+    if n == 0 { true } else { slot_kept(a, t, slot_at(t, n - 1)) == true && slots_kept(a, t, n - 1) == true }
+}
+
+spec fn ring_holds(m: &[u8], place: usize, side: usize, s: &[u8], from: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        m[place + (from + n - 1) % side] == s[from + n - 1 - (BASE + 1)] && ring_holds(m, place, side, s, from, n - 1) == true
+    }
+}
+
+spec fn holes_hold(t: &[u64], m: &[u8], c: usize, s: &[u8], i: usize) -> bool {
+    if i == 0 { true } else {
+        ring_holds(m, t[c + PLACE] + t[SIDE], t[SIDE], s, t[c + HOLES + 2 * i - 1], t[c + HOLES + 2 * i] - t[c + HOLES + 2 * i - 1]) == true
+            && holes_hold(t, m, c, s, i - 1) == true
+    }
+}
+
+spec fn taken_end(t: &[u64], c: usize) -> usize {
+    if t[c + RFIN] != 0 && t[c + RFIN] < t[c + RNXT] { t[c + RFIN] } else { t[c + RNXT] }
+}
+
+spec fn sender_holds(t: &[u64], m: &[u8], c: usize, s: &[u8]) -> bool {
+    t[c + TAIL] <= BASE + 1 + s.len() && (t[c + UNA] > t[c + TAIL]
+        || ring_holds(m, t[c + PLACE], t[SIDE], s, data_from(t, c), t[c + TAIL] - data_from(t, c)) == true)
+}
+
+spec fn receiver_holds(t: &[u64], m: &[u8], c: usize, s: &[u8]) -> bool {
+    taken_end(t, c) <= BASE + 1 + s.len()
+        && ring_holds(m, t[c + PLACE] + t[SIDE], t[SIDE], s, t[c + READ], taken_end(t, c) - t[c + READ]) == true
+        && holes_hold(t, m, c, s, t[c + HOLES]) == true
+}

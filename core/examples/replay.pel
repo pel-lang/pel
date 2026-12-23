@@ -23,6 +23,8 @@ const LOGIC: usize = 18;
 const OTHERS: usize = 19;
 const EPOCHS: usize = 20;
 const TOTALS: usize = 20;
+const WITNESS: usize = 24;
+const BOUNDS: usize = 25;
 const LEAF: usize = 32;
 const FORMS: usize = 64;
 const LAWS: usize = 96;
@@ -40,21 +42,26 @@ const NAMED: usize = 25166848;
 const REPORT: usize = 25691136;
 const SEALS: usize = 27788288;
 const CASTS: usize = 61342720;
-const COVERS: usize = 128451584;
-const RESULTS: usize = 195560448;
-const PARTS: usize = 262669312;
-const CODES: usize = 329778176;
-const WORDS: usize = 396887040;
-const LOG: usize = 405275648;
-const BOOK: usize = 505938944;
-const TABLE: usize = 510133248;
+const COVERS: usize = 195560448;
+const RESULTS: usize = 329778176;
+const PARTS: usize = 463995904;
+const CODES: usize = 598213632;
+const LOG: usize = 732431360;
+const BOOK: usize = 851444736;
+const WORDS: usize = 855639040;
+const TABLE: usize = 864027648;
 const LOGGED: usize = 16777216;
 const TAGS: usize = 33554432;
 const HEADS: usize = 50331648;
-const LOGS: usize = 100663296;
+const HOMES: usize = 100663296;
+const PROOFS: usize = 101187584;
+const OWNERS: usize = 117964800;
+const SHUT: usize = 118489088;
+const LOGS: usize = 119013376;
 const SORTED: usize = 2097152;
 const ROOM: usize = 4194304;
 const NAMED_ROOM: usize = 524288;
+const NODE_ROOM: usize = 67108864;
 const EMPTY: usize = 1;
 const BOOL: usize = 2;
 const IND: usize = 3;
@@ -156,7 +163,7 @@ lemma store_same(h: &[u32], g: &[u32], a: &[u32], b: &[u32], n: usize)
 }
 
 fn seal_store(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize, g: usize, p: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, n < NONE, n * 8 <= a.len(), g < NONE,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, n < NONE, n * 8 <= a.len(), g < NONE,
         p <= ROOM, store(h, a, n) == true, calm(q, g + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true, s[NODES] == n,
@@ -175,7 +182,7 @@ fn seal_store(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usi
 }
 
 fn poke(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, v: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -192,7 +199,7 @@ fn poke(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, v:
 }
 
 fn hold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], v: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -204,7 +211,7 @@ fn hold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], v: usize) ->
 }
 
 fn mk(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -230,7 +237,7 @@ fn mk(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, x: u
 }
 
 fn node_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, x: usize, y: usize, z: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -243,7 +250,7 @@ fn node_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize,
 }
 
 fn proof(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -256,7 +263,7 @@ fn proof(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize, c
 }
 
 fn derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, p: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -293,7 +300,7 @@ fn derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, 
 }
 
 fn maps_from(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -304,7 +311,7 @@ fn maps_from(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
 }
 
 fn apply(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, x: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -320,7 +327,7 @@ fn apply(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, x
 }
 
 fn abstraction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, b: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -333,7 +340,7 @@ fn abstraction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: us
 }
 
 fn equate(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -376,7 +383,7 @@ fn head(a: &[u32], n: usize, l: usize) -> (usize, usize)
 }
 
 fn unwind(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize, n: usize, l: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         b <= TYPES, n <= ROOM
@@ -397,7 +404,7 @@ fn unwind(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize, 
 }
 
 fn insert(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, l: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -428,7 +435,7 @@ fn insert(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, 
 }
 
 fn merge(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize, right: usize, no: usize, not: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -469,7 +476,7 @@ fn merge(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize
 }
 
 fn cells(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -495,7 +502,7 @@ fn cells(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize) -
 }
 
 fn absent_from(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, l: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -548,7 +555,7 @@ fn chosen_for(a: &[u32], n: usize, e: usize, t: usize) -> usize
 }
 
 fn remake(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, t: usize, x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -583,17 +590,17 @@ fn remake(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, 
 }
 
 fn noted(s: &[u32], base: usize, key: usize, t: usize) -> usize
-    requires s.len() >= 405275648,
+    requires s.len() >= LOG,
         base <= COVERS
 {
     if t == 0 { return 0; }
-    if t >= 33554432 { return NONE; }
+    if t >= NODE_ROOM { return NONE; }
     if s[base + t * 2] == key { return s[base + t * 2 + 1]; }
     return NONE;
 }
 
 fn retype(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -633,7 +640,7 @@ fn retype(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, 
 }
 
 fn shift(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -648,7 +655,7 @@ fn shift(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e
 }
 
 fn move_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, l: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -674,7 +681,7 @@ fn move_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize
 }
 
 fn map_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, l: usize, to: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -703,7 +710,7 @@ fn map_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize,
 }
 
 fn moving(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -725,7 +732,7 @@ fn moving(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, 
 }
 
 fn path_to(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize, n: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         b + n * 2 <= TYPES
@@ -746,7 +753,7 @@ fn path_to(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize,
 }
 
 fn within_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, g: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -790,7 +797,7 @@ fn within_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: us
 }
 
 fn cover_leaf(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], u: usize, g: usize, v: usize, p: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -806,7 +813,7 @@ fn cover_leaf(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], u: usi
 }
 
 fn cover_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, g: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -843,27 +850,98 @@ fn cover_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
     return r;
 }
 
-fn before(s: &[u32], x: usize, y: usize) -> bool
-    requires s.len() >= 405275648
+spec fn at_cell(d: &[u32], i: usize) -> usize { if i < d.len() { d[i] } else { 0 } }
+
+spec fn under(w: &[u32], b: usize, m: usize, c: usize, n: usize, i: usize, f: usize) -> bool {
+    if f == 0 { false } else {
+        if i >= m { i < n } else {
+            if i >= n { false } else {
+                if b + i < w.len() && c + i < w.len() {
+                    if w[b + i] < w[c + i] { true } else {
+                        if w[b + i] > w[c + i] { false } else { under(w, b, m, c, n, i + 1, f - 1) }
+                    }
+                } else { false }
+            }
+        }
+    }
+}
+
+spec fn precedes(w: &[u32], x: usize, y: usize) -> bool {
+    if PLACES + x * 2 + 1 < w.len() && PLACES + y * 2 + 1 < w.len() {
+        under(w, w[PLACES + x * 2], w[PLACES + x * 2 + 1], w[PLACES + y * 2], w[PLACES + y * 2 + 1], 0, w[PLACES + y * 2 + 1] + 1)
+    } else { false }
+}
+
+spec fn label(a: &[u32], l: usize) -> usize { at_cell(a, at_cell(a, l * 8 + 1) * 8 + 1) }
+
+spec fn rest(a: &[u32], l: usize) -> usize { at_cell(a, l * 8 + 2) }
+
+spec fn ranked(a: &[u32], w: &[u32], l: usize, f: usize) -> bool {
+    if f == 0 { false } else {
+        if at_cell(a, l * 8) == NIL { true } else {
+            if at_cell(a, rest(a, l) * 8) == NIL { true } else {
+                precedes(w, label(a, l), label(a, rest(a, l))) == true && ranked(a, w, rest(a, l), f - 1) == true
+            }
+        }
+    }
+}
+
+lemma ranking(a: &[u32], w: &[u32], l: usize, f: usize)
+    requires f > 0, at_cell(a, l * 8) != NIL, at_cell(a, rest(a, l) * 8) != NIL, precedes(w, label(a, l), label(a, rest(a, l))) == true
+    ensures ranked(a, w, l, f) == ranked(a, w, rest(a, l), f - 1)
+{}
+
+fn before(w: &[u32], x: usize, y: usize) -> bool
+    requires w.len() == 8388608, x < NAMED_ROOM, y < NAMED_ROOM
+    ensures result == true ==> precedes(w, x, y) == true
 {
-    if x >= NAMED_ROOM || y >= NAMED_ROOM { return false; }
-    let b = s[WORDS + PLACES + x * 2];
-    let m = s[WORDS + PLACES + x * 2 + 1];
-    let c = s[WORDS + PLACES + y * 2];
-    let n = s[WORDS + PLACES + y * 2 + 1];
-    if WORDS + b + m > LOG || WORDS + c + n > LOG { return false; }
+    let b = w[PLACES + x * 2];
+    let m = w[PLACES + x * 2 + 1];
+    let c = w[PLACES + y * 2];
+    let n = w[PLACES + y * 2 + 1];
+    if b + m > w.len() || c + n > w.len() { return false; }
     let mut i = 0;
-    while i < m {
+    while i < m
+        invariant i <= m, i <= n, b + m <= w.len(), c + n <= w.len(),
+            under(w, b, m, c, n, 0, n + 1) == under(w, b, m, c, n, i, n + 1 - i)
+    {
         if i >= n { return false; }
-        if s[WORDS + b + i] < s[WORDS + c + i] { return true; }
-        if s[WORDS + b + i] > s[WORDS + c + i] { return false; }
+        if w[b + i] < w[c + i] { return true; }
+        if w[b + i] > w[c + i] { return false; }
         i = i + 1;
     }
     return m < n;
 }
 
-fn place_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize, n: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+fn ranks(a: &[u32], n: usize, w: &[u32], l: usize) -> bool
+    requires n * 8 <= a.len(), w.len() == 8388608
+    ensures result == true ==> ranked(a, w, l, 1001) == true
+{
+    let mut f = 1001;
+    let mut i = l;
+    while f > 0
+        invariant f <= 1001, n * 8 <= a.len(), w.len() == 8388608, ranked(a, w, l, 1001) == ranked(a, w, i, f)
+    {
+        if i >= n { return false; }
+        if a[i * 8] == NIL { return true; }
+        let x = a[i * 8 + 1];
+        let j = a[i * 8 + 2];
+        if j >= n || x >= n { return false; }
+        if a[j * 8] == NIL { return true; }
+        let y = a[j * 8 + 1];
+        if y >= n { return false; }
+        if a[x * 8 + 1] >= NAMED_ROOM || a[y * 8 + 1] >= NAMED_ROOM { return false; }
+        let g = before(w, a[x * 8 + 1], a[y * 8 + 1]);
+        if g == false { return false; }
+        ranking(a, w, i, f);
+        i = j;
+        f = f - 1;
+    }
+    return false;
+}
+
+fn place_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32], b: usize, n: usize, t: usize) -> usize
+    requires w.len() == 8388608, s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         b <= TYPES, n <= 1000
@@ -880,7 +958,8 @@ fn place_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usiz
             store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     {
         let y = fld(a, s[NODES], s[b + i - 1], 1);
-        let g = before(s, x, y);
+        if x >= NAMED_ROOM || y >= NAMED_ROOM { return NONE; }
+        let g = before(w, x, y);
         if g == false { break; }
         let set1 = poke(h, a, q, s, b + i, s[b + i - 1]);
         i = i - 1;
@@ -889,8 +968,8 @@ fn place_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usiz
     return n + 1;
 }
 
-fn note_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize, n: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+fn note_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32], b: usize, n: usize, t: usize) -> usize
+    requires w.len() == 8388608, s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         b <= TYPES, n <= 1000
@@ -900,12 +979,12 @@ fn note_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize
 {
     let k = fld(a, s[NODES], t, 0);
     if k != TVAR { return n; }
-    let r = place_var(h, a, q, s, b, n, t);
+    let r = place_var(h, a, q, s, w, b, n, t);
     return r;
 }
 
-fn type_vars(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+fn type_vars(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32], t: usize) -> usize
+    requires w.len() == 8388608, s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -932,10 +1011,10 @@ fn type_vars(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
         i = i - 1;
         let u = s[c + i];
         if u == 0 { continue; }
-        if u >= s[NODES] || u >= 33554432 || n >= 1000 { return NONE; }
+        if u >= s[NODES] || u >= NODE_ROOM || n >= 1000 { return NONE; }
         if s[COVERS + u * 2] == key { continue; }
         let set3 = poke(h, a, q, s, COVERS + u * 2, key);
-        n = note_var(h, a, q, s, b, n, u);
+        n = note_var(h, a, q, s, w, b, n, u);
         if n == NONE { return NONE; }
         let (x, y) = sons(a, s[NODES], u);
         if c + i + 1 >= TYPES { return NONE; }
@@ -947,7 +1026,7 @@ fn type_vars(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
 }
 
 fn bind_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize, p: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         n <= 64
@@ -973,7 +1052,7 @@ fn bind_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usiz
 }
 
 fn instance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize, t: usize) -> bool
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1028,21 +1107,70 @@ fn instance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize
         let set6 = poke(h, a, q, s, w + 3, f);
         i = i + 1;
     }
+    let kept = poke(h, a, q, s, BOUNDS, m);
     return i == 0;
 }
 
+fn shut(s: &[u32], v: usize) -> bool {
+    if v >= NAMED_ROOM { return false; }
+    let i = LOG + SHUT + v;
+    if i >= s.len() { return false; }
+    return s[i] != 0;
+}
+
 fn visible(s: &[u32], x: usize) -> bool
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     if x >= NAMED_ROOM { return false; }
     let v = s[CONSTS + x * 4];
     if v == 0 { return false; }
     if v == 2 && s[FILE] != 1 { return false; }
+    let closed = shut(s, v);
+    return closed == false;
+}
+
+fn witness(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize) -> usize
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+    ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+{
+    let m = s[BOUNDS];
+    if m > 64 { return NONE; }
+    let mut e = EMPTY;
+    let mut i = 0;
+    while i < m
+        invariant m <= 64, i <= m,
+            s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+    {
+        e = node_of(h, a, q, s, ENV, s[BINDS + i * 2], s[BINDS + i * 2 + 1], e);
+        if e == NONE { return NONE; }
+        i = i + 1;
+    }
+    let d = retype(h, a, q, s, e, p);
+    return d;
+}
+
+fn typed_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize, t: usize) -> bool
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+    ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+{
+    let g = instance(h, a, q, s, p, t);
+    if g == false { return false; }
+    if p == t { return true; }
+    let d = witness(h, a, q, s, p);
+    if d == NONE { return false; }
+    let set1 = poke(h, a, q, s, WITNESS, d);
     return true;
 }
 
 fn named_constant(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1051,14 +1179,14 @@ fn named_constant(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x:
     if x >= NAMED_ROOM { return NONE; }
     let seen = visible(s, x);
     if seen == false { return NONE; }
-    let g = instance(h, a, q, s, s[CONSTS + x * 4 + 3], t);
+    let g = typed_by(h, a, q, s, s[CONSTS + x * 4 + 3], t);
     if g == false { return NONE; }
     let r = node_of(h, a, q, s, CONST, s[CONSTS + x * 4 + 1], s[CONSTS + x * 4 + 2], t);
     return r;
 }
 
 fn record(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], base: usize, x: usize, u: usize, v: usize, w: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         base <= LOG
@@ -1074,7 +1202,7 @@ fn record(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], base: usiz
 }
 
 fn define(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1102,7 +1230,7 @@ fn define(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, 
 }
 
 fn definition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1120,8 +1248,8 @@ fn definition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usi
     return r;
 }
 
-fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, ab: usize, rep: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32], x: usize, ab: usize, rep: usize, t: usize) -> usize
+    requires w.len() == 8388608, s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1134,8 +1262,8 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
     let k = fld(a, s[NODES], c, 0);
     if k != APP { return NONE; }
     let p = a[c * 8 + 1];
-    let w = fld(a, s[NODES], a[c * 8 + 2], 3);
-    let m = type_vars(h, a, q, s, p);
+    let old_type = fld(a, s[NODES], a[c * 8 + 2], 3);
+    let m = type_vars(h, a, q, s, w, p);
     if m == NONE { return NONE; }
     let b = DEPTH + s[SP];
     let mut g = EMPTY;
@@ -1151,8 +1279,8 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
     let d = cover_all(h, a, q, s, p, g);
     let y = mk(h, a, q, s, TYDEF, t, g, x, 0, 0, 0, d, 0, 0);
     let z = node_of(h, a, q, s, TAPP, y, g, 1);
-    let to = maps_from(h, a, q, s, w, z);
-    let from = maps_from(h, a, q, s, z, w);
+    let to = maps_from(h, a, q, s, old_type, z);
+    let from = maps_from(h, a, q, s, z, old_type);
     if y == NONE || to == NONE || from == NONE { return NONE; }
     let set1 = record(h, a, q, s, SORTS, x, 1, y, m);
     let set2 = record(h, a, q, s, CONSTS, ab, y, 2, to);
@@ -1161,7 +1289,7 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
 }
 
 fn variable(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1172,7 +1300,7 @@ fn variable(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
 }
 
 fn bijection(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, second: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1180,6 +1308,8 @@ fn bijection(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
 {
     if x >= NAMED_ROOM { return NONE; }
     if s[SORTS + x * 4] == 0 || s[SORTS + x * 4 + 1] != 1 { return NONE; }
+    let closed = shut(s, s[SORTS + x * 4]);
+    if closed { return NONE; }
     let y = s[SORTS + x * 4 + 2];
     let t = fld(a, s[NODES], y, 1);
     let g = fld(a, s[NODES], y, 2);
@@ -1247,7 +1377,7 @@ fn law_text(i: usize) -> (usize, usize)
 }
 
 fn law_form(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1309,7 +1439,7 @@ fn law_form(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize
 }
 
 fn leaf_const(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1324,7 +1454,7 @@ fn leaf_const(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usi
 }
 
 fn leaf_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1337,7 +1467,7 @@ fn leaf_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize
 }
 
 fn leaf_type(s: &[u32], c: usize, one: usize, two: usize, test: usize, flip: usize, logic: usize) -> usize
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     if c == 1 { return s[DIGITS]; }
     if c < 4 { return BOOL; }
@@ -1349,7 +1479,7 @@ fn leaf_type(s: &[u32], c: usize, one: usize, two: usize, test: usize, flip: usi
 }
 
 fn leaf_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, t: usize, one: usize, two: usize, test: usize, flip: usize, logic: usize, v: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1373,7 +1503,7 @@ fn leaf_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize,
 }
 
 fn vocabulary(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1409,7 +1539,7 @@ fn vocabulary(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usi
 }
 
 fn worded(s: &[u32]) -> bool
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     let mut c = 1;
     while c < 30 {
@@ -1420,7 +1550,7 @@ fn worded(s: &[u32]) -> bool
 }
 
 fn prepared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1450,7 +1580,7 @@ fn prepared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
 }
 
 fn grant(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1474,7 +1604,7 @@ fn grant(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
 }
 
 fn law(s: &[u32], i: usize) -> usize
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     if i >= 32 { return NONE; }
     if s[LAWS + i] == 0 { return NONE; }
@@ -1497,7 +1627,7 @@ fn result_of(a: &[u32], n: usize, t: usize) -> usize
 }
 
 fn reflexive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1509,7 +1639,7 @@ fn reflexive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
 }
 
 fn chained_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1525,7 +1655,7 @@ fn chained_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usi
 }
 
 fn or_same(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, e: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1537,7 +1667,7 @@ fn or_same(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize,
 }
 
 fn congruent(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, u: usize, x: usize, v: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1556,7 +1686,7 @@ fn congruent(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
 }
 
 fn turned(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1568,7 +1698,7 @@ fn turned(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, 
 }
 
 fn put(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, v: usize, e: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1580,7 +1710,7 @@ fn put(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, v: 
 }
 
 fn law_at(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, e: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1593,7 +1723,7 @@ fn law_at(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, 
 }
 
 fn law_one(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, c: usize, v: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1605,7 +1735,7 @@ fn law_one(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize,
 }
 
 fn law_two(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, m: usize, n: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1618,7 +1748,7 @@ fn law_two(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize,
 }
 
 fn law_three(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, x: usize, y: usize, z: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1632,7 +1762,7 @@ fn law_three(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usiz
 }
 
 fn detached(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, e: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1655,7 +1785,7 @@ fn detached(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
 }
 
 fn as_true(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1668,29 +1798,29 @@ fn as_true(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize)
 }
 
 fn done_already(s: &[u32], t: usize) -> usize
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
-    if t >= 33554432 { return NONE; }
+    if t >= NODE_ROOM { return NONE; }
     let e = s[RESULTS + t * 2 + 1];
     if e == ALWAYS || e == s[EPOCH] { return s[RESULTS + t * 2]; }
     return NONE;
 }
 
 fn keep_result(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, r: usize, e: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
 {
-    if r == NONE || t >= 33554432 { return NONE; }
+    if r == NONE || t >= NODE_ROOM { return NONE; }
     let set1 = poke(h, a, q, s, RESULTS + t * 2, r);
     let set2 = poke(h, a, q, s, RESULTS + t * 2 + 1, e);
     return r;
 }
 
 fn number_of(a: &[u32], s: &[u32], t: usize) -> (usize, usize, usize)
-    requires s.len() >= 405275648, s[NODES] * 8 <= a.len()
+    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
 {
     let n = s[NODES];
     let zero = s[LEAF + 1];
@@ -1727,7 +1857,7 @@ fn bit_of(hi: usize, lo: usize, i: usize) -> usize
 }
 
 fn numeral_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], hi: usize, lo: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1792,7 +1922,7 @@ fn divide(ah: usize, al: usize, bh: usize, bl: usize) -> (usize, usize, usize, u
 }
 
 fn call_term(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1805,7 +1935,7 @@ fn call_term(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usiz
 }
 
 fn next_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1827,7 +1957,7 @@ fn next_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
 }
 
 fn next_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, below: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1843,7 +1973,7 @@ fn next_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usiz
 }
 
 fn successor(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1881,7 +2011,7 @@ fn successor(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
 }
 
 fn sum_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1903,7 +2033,7 @@ fn sum_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
 }
 
 fn carried(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], below: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1917,7 +2047,7 @@ fn carried(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], below: us
 }
 
 fn carry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, below: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1929,7 +2059,7 @@ fn carry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, b
 }
 
 fn sum_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, y: usize, below: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1954,7 +2084,7 @@ fn sum_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
 }
 
 fn addition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize, right: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -1997,7 +2127,7 @@ fn addition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: us
 }
 
 fn without_zero(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], z: usize, d: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2010,7 +2140,7 @@ fn without_zero(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], z: u
 }
 
 fn product_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, y: usize, below: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2040,7 +2170,7 @@ fn product_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: u
 }
 
 fn product_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2054,7 +2184,7 @@ fn product_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: u
 }
 
 fn product(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2094,7 +2224,7 @@ fn product(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usi
 }
 
 fn distance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, n: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2125,7 +2255,7 @@ fn verdict(c: usize, less: usize, more: usize) -> (usize, usize)
 }
 
 fn below_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], strict: usize, low: usize, d: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2140,7 +2270,7 @@ fn below_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], strict: 
 }
 
 fn measured(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, strict: usize, x: usize, y: usize, low: usize, dh: usize, dl: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         strict <= 1
@@ -2157,7 +2287,7 @@ fn measured(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize
 }
 
 fn compared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2190,7 +2320,7 @@ fn compared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize
 }
 
 fn quotient(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize, u: usize, v: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2217,7 +2347,7 @@ fn quotient(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize
 }
 
 fn divided(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, x: usize, y: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2247,13 +2377,13 @@ fn divided(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize,
 }
 
 fn suspend(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, r: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
 {
-    if r == NONE || t >= 33554432 { return NONE; }
+    if r == NONE || t >= NODE_ROOM { return NONE; }
     if r == 0 { return NONE; }
     let set1 = poke(h, a, q, s, PARTS + t * 2, r);
     let set2 = poke(h, a, q, s, PARTS + t * 2 + 1, s[EPOCH]);
@@ -2262,10 +2392,10 @@ fn suspend(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize,
 }
 
 fn resume(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
-        t < 33554432
+        t < NODE_ROOM
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
 {
@@ -2280,7 +2410,7 @@ fn resume(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) 
 }
 
 fn finished(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, r: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2292,7 +2422,7 @@ fn finished(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
 }
 
 fn spine(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> (usize, usize, usize)
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2322,7 +2452,7 @@ fn spine(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
 }
 
 fn first_value(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, x: usize) -> (usize, usize)
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2336,7 +2466,7 @@ fn first_value(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: us
 }
 
 fn choice(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, f: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2370,7 +2500,7 @@ fn choice(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, 
 }
 
 fn junction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, f: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2393,7 +2523,7 @@ fn junction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
 }
 
 fn arguments(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         m <= 64
@@ -2422,7 +2552,7 @@ fn arguments(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
 }
 
 fn operator(s: &[u32], f: usize) -> usize
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     let mut c = 18;
     while c <= 28 {
@@ -2433,7 +2563,7 @@ fn operator(s: &[u32], f: usize) -> usize
 }
 
 fn moved_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e: usize, t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2445,10 +2575,10 @@ fn moved_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize
 }
 
 fn unfold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, f: usize, m: usize, r: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
-        m <= 64, f < 33554432
+        m <= 64, f < NODE_ROOM
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
 {
@@ -2475,7 +2605,7 @@ fn unfold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, 
 }
 
 fn operation(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2516,13 +2646,13 @@ fn operation(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
 }
 
 fn visit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
 {
-    if t >= s[NODES] || t >= 33554432 { return NONE; }
+    if t >= s[NODES] || t >= NODE_ROOM { return NONE; }
     if s[PARTS + t * 2 + 1] == s[EPOCH] {
         let r = resume(h, a, q, s, t);
         return r;
@@ -2533,7 +2663,7 @@ fn visit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
         return k;
     }
     let (f, m, open) = spine(h, a, q, s, t);
-    if f >= 33554432 || f >= s[NODES] { return NONE; }
+    if f >= NODE_ROOM || f >= s[NODES] { return NONE; }
     if m == 3 && s[CONSTS + 116] != 0 {
         if a[f * 8 + 1] == s[CONSTS + 117] && a[f * 8 + 2] == s[CONSTS + 118] {
             let r = choice(h, a, q, s, t, f);
@@ -2564,7 +2694,7 @@ fn visit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
 }
 
 fn evaluate(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2604,7 +2734,7 @@ fn number_at(input: &[u32], o: usize) -> usize
 }
 
 fn pick(s: &[u32], input: &[u32], count: usize, base: usize, o: usize) -> usize
-    requires s.len() >= 405275648,
+    requires s.len() >= LOG,
         count < 32, base <= THMS
     ensures result <= NONE
 {
@@ -2614,7 +2744,7 @@ fn pick(s: &[u32], input: &[u32], count: usize, base: usize, o: usize) -> usize
 }
 
 fn keep_item(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], count: usize, base: usize, x: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         count < 32, base <= THMS
@@ -2629,7 +2759,7 @@ fn keep_item(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], count: 
 }
 
 fn same_codes(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], o: usize, n: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= 17179869184, n <= 400
@@ -2670,7 +2800,7 @@ fn leader(a: &[u32], n: usize, t: usize) -> usize
 }
 
 fn install(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         n <= 400
@@ -2690,7 +2820,7 @@ fn install(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize)
         let t = s[LASTS + i];
         let (l, r) = ends(a, m, t);
         let f = leader(a, m, l);
-        if f >= 33554432 { return NONE; }
+        if f >= NODE_ROOM { return NONE; }
         let set2 = poke(h, a, q, s, CODES + f * 2, t);
         let set3 = poke(h, a, q, s, CODES + f * 2 + 1, e);
         i = i + 1;
@@ -2699,7 +2829,7 @@ fn install(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize)
 }
 
 fn refresh(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], same: usize, c: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         c <= 400
@@ -2714,7 +2844,7 @@ fn refresh(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], same: usi
 }
 
 fn compute(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], o: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
@@ -2764,7 +2894,7 @@ fn compute(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[
 }
 
 fn pair_rule(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, v: usize, w: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2799,7 +2929,7 @@ fn pair_rule(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usiz
 }
 
 fn reduce(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2820,7 +2950,7 @@ fn reduce(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) 
 }
 
 fn abstract_both(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, w: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2844,7 +2974,7 @@ fn abstract_both(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: 
 }
 
 fn pair_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize, e: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -2865,7 +2995,7 @@ fn pair_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[
 }
 
 fn substitution(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
@@ -2886,7 +3016,7 @@ fn substitution(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], inpu
 }
 
 fn sealed_theorem(s: &[u32], x: usize) -> usize
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     if x >= 16777216 { return NONE; }
     if s[SEALS + x * 2] != s[FILE] { return NONE; }
@@ -2894,15 +3024,20 @@ fn sealed_theorem(s: &[u32], x: usize) -> usize
 }
 
 fn known_theorem(s: &[u32], x: usize) -> usize
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     if x >= NAMED_ROOM { return NONE; }
     if s[NAMED + x] == 0 { return NONE; }
+    let i = LOG + OWNERS + x;
+    if i < s.len() {
+        let closed = shut(s, s[i]);
+        if closed { return NONE; }
+    }
     return s[NAMED + x] - 1;
 }
 
 fn axiom(s: &[u32], x: usize) -> usize
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     let mut k = 39;
     if s[FILE] != 1 && s[HIDDEN] != 0 { return NONE; }
@@ -2912,7 +3047,7 @@ fn axiom(s: &[u32], x: usize) -> usize
 }
 
 fn primitive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
@@ -2954,7 +3089,7 @@ fn primitive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
 }
 
 fn single_rule(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
@@ -2981,7 +3116,7 @@ fn single_rule(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input
 }
 
 fn infer(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
@@ -3037,7 +3172,7 @@ fn infer(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
 }
 
 fn type_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], o: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
@@ -3054,6 +3189,8 @@ fn type_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
     }
     if x >= NAMED_ROOM || m == 0 { return NONE; }
     if s[SORTS + x * 4] == 0 || s[SORTS + x * 4 + 3] != m - 1 { return NONE; }
+    let closed = shut(s, s[SORTS + x * 4]);
+    if closed { return NONE; }
     let mut l = EMPTY;
     let mut i = m;
     while i > 1
@@ -3069,7 +3206,7 @@ fn type_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
 }
 
 fn term_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
@@ -3103,7 +3240,7 @@ fn term_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
 }
 
 fn seal_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], o: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
@@ -3120,7 +3257,7 @@ fn seal_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
 }
 
 fn report(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
@@ -3143,11 +3280,12 @@ fn report(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u
     let set3 = poke(h, a, q, s, REPORTED, n + 1);
     if k != 13 { return 0; }
     let set4 = poke(h, a, q, s, NAMED + x, t + 1);
+    let set5 = poke(h, a, q, s, LOG + OWNERS + x, s[FILE] + 1);
     return 0;
 }
 
-fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], k: usize, o: usize, m: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], w: &[u32], k: usize, o: usize, m: usize) -> usize
+    requires w.len() == 8388608, s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
@@ -3195,7 +3333,7 @@ fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
         let y = number_at(input, o + 2);
         let z = number_at(input, o + 3);
         let t = pick(s, input, NTHMS, THMS, o + 4);
-        let r = new_type(h, a, q, s, x, y, z, t);
+        let r = new_type(h, a, q, s, w, x, y, z, t);
         return r;
     }
     let r = report(h, a, q, s, input, k, o);
@@ -3203,7 +3341,7 @@ fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
 }
 
 fn begin(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -3231,7 +3369,7 @@ fn begin(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
 }
 
 fn begun(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -3243,7 +3381,7 @@ fn begun(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
 }
 
 fn open_file(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -3265,14 +3403,13 @@ fn open_file(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usiz
 }
 
 fn file_closed(s: &[u32], k: usize) -> bool
-    requires s.len() >= 405275648
+    requires s.len() >= LOG
 {
     if k < 9 || k > 13 { return false; }
     if s[FILE] == 1 || s[HIDDEN] == 0 || s[HIDDEN] == s[LOGIC] { return true; }
     return false;
 }
 
-spec fn at_cell(d: &[u32], i: usize) -> usize { if i < d.len() { d[i] } else { 0 } }
 
 spec fn start_at(d: &[u32], k: usize) -> usize {
     if k == 0 { 1 } else {
@@ -3355,12 +3492,12 @@ spec fn listed(a: &[u32], n: usize, g: &[u32], d: &[u32], k: usize, l: usize, i:
     }
 }
 
-spec fn constant_of(a: &[u32], b: &[u32], i: usize, x: usize, l: usize) -> bool {
+spec fn constant_of(a: &[u32], b: &[u32], i: usize, x: usize, l: usize, k: usize) -> bool {
     if x == 28 { at_cell(a, i * 8 + 1) == 0 && at_cell(a, i * 8 + 2) == 0 } else {
         if x == 31 { at_cell(a, i * 8 + 1) == 1 && at_cell(a, i * 8 + 2) == 0 } else {
             if l != 0 && x == 32 { at_cell(a, i * 8 + 1) == 2 && at_cell(a, i * 8 + 2) == 0 } else {
                 if l != 0 && x == 33 { at_cell(a, i * 8 + 1) == 3 && at_cell(a, i * 8 + 2) == 0 } else {
-                    x < NAMED_ROOM && at_cell(b, x * 4) != 0 && (l != 0 || at_cell(b, x * 4) == 2)
+                    x < NAMED_ROOM && at_cell(b, x * 4 + 3) <= k && at_cell(b, x * 4) != 0 && (l != 0 || at_cell(b, x * 4) == 2)
                         && at_cell(a, i * 8 + 1) == at_cell(b, x * 4 + 1) && at_cell(a, i * 8 + 2) == at_cell(b, x * 4 + 2)
                 }
             }
@@ -3368,12 +3505,38 @@ spec fn constant_of(a: &[u32], b: &[u32], i: usize, x: usize, l: usize) -> bool 
     }
 }
 
-spec fn sort_of(a: &[u32], b: &[u32], i: usize, x: usize) -> bool {
+spec fn sort_of(a: &[u32], b: &[u32], i: usize, x: usize, k: usize) -> bool {
     if x == 0 { at_cell(a, i * 8 + 1) == 0 } else {
         if x == 12 { at_cell(a, i * 8 + 1) == 1 } else {
-            x < NAMED_ROOM && at_cell(b, SORTED + x * 4) != 0 && at_cell(a, i * 8 + 1) == at_cell(b, SORTED + x * 4 + 1)
+            x < NAMED_ROOM && at_cell(b, SORTED + x * 4 + 3) <= k && at_cell(b, SORTED + x * 4) != 0 && at_cell(a, i * 8 + 1) == at_cell(b, SORTED + x * 4 + 1)
         }
     }
+}
+
+spec fn instance_of(a: &[u32], n: usize, e: usize, p: usize, t: usize) -> bool {
+    t == p || is(a, n, e, RECAST) == true && at_cell(a, e * 8 + 2) == p && at_cell(a, e * 8 + 3) == t
+}
+
+spec fn typed(a: &[u32], n: usize, e: usize, b: &[u32], i: usize, x: usize) -> bool {
+    if x == 28 || x == 31 || x == 32 || x == 33 || at_cell(b, x * 4 + 2) != 1 { true } else {
+        instance_of(a, n, e, at_cell(a, at_cell(b, x * 4 + 1) * 8 + 3), at_cell(a, i * 8 + 3)) == true
+    }
+}
+
+fn same_instance(a: &[u32], n: usize, e: usize, b: &[u32], i: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), i < n, b.len() == 4194304
+    ensures result == true ==> typed(a, n, e, b, i, x) == true
+{
+    if x == 28 || x == 31 || x == 32 || x == 33 { return true; }
+    if x >= NAMED_ROOM { return false; }
+    if b[x * 4 + 2] != 1 { return true; }
+    let u = b[x * 4 + 1];
+    if u >= n { return false; }
+    let p = a[u * 8 + 3];
+    let t = a[i * 8 + 3];
+    if t == p { return true; }
+    if e >= n { return false; }
+    return a[e * 8] == RECAST && a[e * 8 + 2] == p && a[e * 8 + 3] == t;
 }
 
 spec fn told_term(a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
@@ -3384,19 +3547,29 @@ spec fn told_term(a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32]
     } else { if kind_at(d, k) == 3 {
         is(a, n, at_cell(g, k), VAR) == true && at_cell(a, at_cell(g, k) * 8 + 1) == arg(d, k, 1) && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 2))
     } else { if kind_at(d, k) == 4 {
-        is(a, n, at_cell(g, k), CONST) == true && constant_of(a, b, at_cell(g, k), arg(d, k, 1), l) == true && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 2))
+        is(a, n, at_cell(g, k), CONST) == true && constant_of(a, b, at_cell(g, k), arg(d, k, 1), l, k) == true && typed(a, n, at_cell(g, PROOFS + k), b, at_cell(g, k), arg(d, k, 1)) == true && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 2))
     } else {
         is(a, n, at_cell(g, k), BOUND) == true && at_cell(a, at_cell(g, k) * 8 + 1) == arg(d, k, 1) && at_cell(a, at_cell(g, k) * 8 + 3) == item(d, g, k, 2, arg(d, k, 2))
     } } } }
 }
 
+spec fn arity(a: &[u32], l: usize, m: usize) -> bool {
+    tail(a, l, m) == EMPTY && (m == 0 || tail(a, l, m - 1) != EMPTY)
+}
+
+spec fn sized(a: &[u32], i: usize, x: usize, m: usize) -> bool {
+    if x == 0 || x == 12 { m == 0 && at_cell(a, i * 8 + 3) == 0 } else {
+        at_cell(a, i * 8 + 3) == 1 && arity(a, at_cell(a, at_cell(a, i * 8 + 1) * 8 + 2), m) == true
+    }
+}
+
 spec fn told_type(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
     if kind_at(d, k) == 6 { is(a, n, at_cell(g, k), TVAR) == true && at_cell(a, at_cell(g, k) * 8 + 1) == arg(d, k, 1) } else {
         if arg(d, k, 1) == 30 {
-            is(a, n, at_cell(g, k), FUN) == true && at_cell(a, at_cell(g, k) * 8 + 1) == item(d, g, k, 2, arg(d, k, 2)) && at_cell(a, at_cell(g, k) * 8 + 2) == item(d, g, k, 2, arg(d, k, 3))
+            size(d, k) == 3 && is(a, n, at_cell(g, k), FUN) == true && at_cell(a, at_cell(g, k) * 8 + 1) == item(d, g, k, 2, arg(d, k, 2)) && at_cell(a, at_cell(g, k) * 8 + 2) == item(d, g, k, 2, arg(d, k, 3))
         } else {
-            is(a, n, at_cell(g, k), TAPP) == true && sort_of(a, b, at_cell(g, k), arg(d, k, 1)) == true
-                && size(d, k) >= 1 && listed(a, n, g, d, k, at_cell(a, at_cell(g, k) * 8 + 2), size(d, k) - 1) == true
+            is(a, n, at_cell(g, k), TAPP) == true && sort_of(a, b, at_cell(g, k), arg(d, k, 1), k) == true
+                && size(d, k) >= 1 && sized(a, at_cell(g, k), arg(d, k, 1), size(d, k) - 1) == true && listed(a, n, g, d, k, at_cell(a, at_cell(g, k) * 8 + 2), size(d, k) - 1) == true
                 && tail(a, at_cell(a, at_cell(g, k) * 8 + 2), size(d, k) - 1) == EMPTY
         }
     }
@@ -3408,18 +3581,20 @@ spec fn entered(b: &[u32], x: usize, y: usize, z: usize) -> bool {
     x < NAMED_ROOM && at_cell(b, x * 4) != 0 && at_cell(b, x * 4 + 1) == y && at_cell(b, x * 4 + 2) == z
 }
 
-spec fn told_define(l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+spec fn told_define(a: &[u32], l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
     free_name(arg(d, k, 1), l) == true && entered(b, arg(d, k, 1), item(d, g, k, 1, arg(d, k, 2)), 1) == true
+        && at_cell(a, item(d, g, k, 1, arg(d, k, 2)) * 8 + 5) == 0 && at_cell(a, item(d, g, k, 1, arg(d, k, 2)) * 8 + 6) == 0
 }
 
 spec fn new_sort(b: &[u32], d: &[u32], k: usize) -> usize { at_cell(b, SORTED + arg(d, k, 1) * 4 + 1) }
 
-spec fn told_sort(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+spec fn told_sort(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize) -> bool {
     arg(d, k, 1) < NAMED_ROOM && arg(d, k, 1) != 0 && arg(d, k, 1) != 12 && arg(d, k, 1) != 30
         && at_cell(b, SORTED + arg(d, k, 1) * 4) != 0
         && is(a, n, new_sort(b, d, k), TYDEF) == true
         && at_cell(a, new_sort(b, d, k) * 8 + 1) == item(d, g, k, 3, arg(d, k, 4))
         && at_cell(a, new_sort(b, d, k) * 8 + 3) == arg(d, k, 1)
+        && ranked(a, w, at_cell(a, new_sort(b, d, k) * 8 + 2), 1001) == true
 }
 
 spec fn told_maps(l: usize, b: &[u32], d: &[u32], k: usize) -> bool {
@@ -3434,12 +3609,13 @@ spec fn told_report(a: &[u32], n: usize, s: &[u32], g: &[u32], d: &[u32], k: usi
         && is(a, n, at_cell(s, REPORT + tally(d, k, 4) * 2 + 1), THM) == true
         && at_cell(a, at_cell(s, REPORT + tally(d, k, 4) * 2 + 1) * 8 + 1) == EMPTY
         && at_cell(a, at_cell(s, REPORT + tally(d, k, 4) * 2 + 1) * 8 + 2) == item(d, g, k, 1, arg(d, k, 3))
+        && arg(d, k, 1) < NAMED_ROOM && at_cell(g, HOMES + arg(d, k, 1)) == item(d, g, k, 1, arg(d, k, 3))
 }
 
-spec fn told(a: &[u32], n: usize, l: usize, s: &[u32], g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+spec fn told(a: &[u32], n: usize, l: usize, s: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize) -> bool {
     if kind_at(d, k) <= 5 { told_term(a, n, l, g, b, d, k) } else {
         if kind_at(d, k) <= 7 { told_type(a, n, g, b, d, k) } else {
-            if kind_at(d, k) == 10 { told_define(l, g, b, d, k) } else { if kind_at(d, k) == 11 { told_sort(a, n, g, b, d, k) == true && told_maps(l, b, d, k) == true } else {
+            if kind_at(d, k) == 10 { told_define(a, l, g, b, d, k) } else { if kind_at(d, k) == 11 { told_sort(a, n, g, b, d, w, k) == true && told_maps(l, b, d, k) == true } else {
                 if kind_at(d, k) == 12 || kind_at(d, k) == 13 { told_report(a, n, s, g, d, k) } else { true }
             } }
         }
@@ -3469,9 +3645,9 @@ fn found(g: &[u32], d: &[u32], k: usize, c: usize, e: usize, from: usize, x: usi
     return g[j];
 }
 
-fn same_constant(a: &[u32], n: usize, l: usize, b: &[u32], i: usize, x: usize) -> bool
+fn same_constant(a: &[u32], n: usize, l: usize, b: &[u32], i: usize, x: usize, k: usize) -> bool
     requires n * 8 <= a.len(), i < n, b.len() == 4194304
-    ensures result == true ==> constant_of(a, b, i, x, l) == true
+    ensures result == true ==> constant_of(a, b, i, x, l, k) == true
 {
     let u = a[i * 8 + 1];
     let v = a[i * 8 + 2];
@@ -3481,7 +3657,7 @@ fn same_constant(a: &[u32], n: usize, l: usize, b: &[u32], i: usize, x: usize) -
     if l != 0 && x == 33 { return u == 3 && v == 0; }
     if x >= NAMED_ROOM { return false; }
     let e = b[x * 4];
-    if e == 0 { return false; }
+    if e == 0 || b[x * 4 + 3] > k { return false; }
     if l == 0 && e != 2 { return false; }
     return u == b[x * 4 + 1] && v == b[x * 4 + 2];
 }
@@ -3519,7 +3695,9 @@ fn same_term(a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32], k: 
     if c == 3 { return z == VAR && p == u; }
     if c == 4 {
         if z != CONST { return false; }
-        let r = same_constant(a, n, l, b, i, u);
+        let j = same_instance(a, n, g[PROOFS + k], b, i, u);
+        if j == false { return false; }
+        let r = same_constant(a, n, l, b, i, u, k);
         return r;
     }
     return z == BOUND && p == u;
@@ -3548,17 +3726,45 @@ fn same_list(a: &[u32], n: usize, g: &[u32], d: &[u32], k: usize, o: usize, type
     return z == EMPTY;
 }
 
-fn same_sort(a: &[u32], n: usize, b: &[u32], i: usize, x: usize) -> bool
+fn same_sort(a: &[u32], n: usize, b: &[u32], i: usize, x: usize, k: usize) -> bool
     requires n * 8 <= a.len(), i < n, b.len() == 4194304
-    ensures result == true ==> sort_of(a, b, i, x) == true
+    ensures result == true ==> sort_of(a, b, i, x, k) == true
 {
     let u = a[i * 8 + 1];
     if x == 0 { return u == 0; }
     if x == 12 { return u == 1; }
     if x >= NAMED_ROOM { return false; }
     let e = b[SORTED + x * 4];
-    if e == 0 { return false; }
+    if e == 0 || b[SORTED + x * 4 + 3] > k { return false; }
     return u == b[SORTED + x * 4 + 1];
+}
+
+fn same_arity(a: &[u32], n: usize, l: usize, m: usize) -> bool
+    requires n * 8 <= a.len()
+    ensures result == true ==> arity(a, l, m) == true
+{
+    let mut i = l;
+    let mut k = 0;
+    while k < m
+        invariant k <= m, i == tail(a, l, k), n * 8 <= a.len(), k > 0 ==> tail(a, l, k - 1) != EMPTY
+    {
+        if i == EMPTY || i >= n { return false; }
+        i = a[i * 8 + 2];
+        k = k + 1;
+    }
+    return i == EMPTY;
+}
+
+fn same_size(a: &[u32], n: usize, i: usize, x: usize, m: usize) -> bool
+    requires n * 8 <= a.len(), i < n
+    ensures result == true ==> sized(a, i, x, m) == true
+{
+    let z = a[i * 8 + 3];
+    if x == 0 || x == 12 { return m == 0 && z == 0; }
+    let y = a[i * 8 + 1];
+    if z != 1 || y >= n { return false; }
+    let r = same_arity(a, n, a[y * 8 + 2], m);
+    return r;
 }
 
 fn same_type(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize, o: usize, types: usize, e: usize) -> bool
@@ -3578,15 +3784,17 @@ fn same_type(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize, o: 
     let p = a[i * 8 + 1];
     if c == 6 { return z == TVAR && p == x; }
     if x == 30 {
-        if o + 3 >= d.len() { return false; }
+        if o + 3 >= d.len() || m != 3 { return false; }
         let u = found(g, d, k, 2, e, types, d[o + 2]);
         let v = found(g, d, k, 2, e, types, d[o + 3]);
         if u == NONE || v == NONE { return false; }
         return z == FUN && p == u && a[i * 8 + 2] == v;
     }
     if z != TAPP || m == 0 { return false; }
-    let r = same_sort(a, n, b, i, x);
+    let r = same_sort(a, n, b, i, x, k);
     if r == false { return false; }
+    let v = same_size(a, n, i, x, m - 1);
+    if v == false { return false; }
     let w = same_list(a, n, g, d, k, o, types, a[i * 8 + 2], m - 1, e);
     return w;
 }
@@ -3603,26 +3811,27 @@ fn same_entry(b: &[u32], x: usize, y: usize, z: usize, l: usize) -> bool
     return x != 32 && x != 33;
 }
 
-fn same_define(l: usize, b: &[u32], d: &[u32], g: &[u32], k: usize, o: usize, terms: usize, e: usize) -> bool
-    requires b.len() == 4194304, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o,
-        k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
-        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
-        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
-    ensures result == true ==> told_define(l, g, b, d, k) == true
-{
-    if o >= d.len() || d.len() - o < 3 { return false; }
-    let y = found(g, d, k, 1, e, terms, d[o + 2]);
-    if y == NONE { return false; }
-    let r = same_entry(b, d[o + 1], y, 1, l);
-    return r;
-}
-
-fn same_new(a: &[u32], b: &[u32], d: &[u32], g: &[u32], n: usize, k: usize, o: usize, thms: usize, e: usize) -> bool
+fn same_define(a: &[u32], n: usize, l: usize, b: &[u32], d: &[u32], g: &[u32], k: usize, o: usize, terms: usize, e: usize) -> bool
     requires n * 8 <= a.len(), b.len() == 4194304, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o,
         k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
         forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
         forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
-    ensures result == true ==> told_sort(a, n, g, b, d, k) == true
+    ensures result == true ==> told_define(a, l, g, b, d, k) == true
+{
+    if o >= d.len() || d.len() - o < 3 { return false; }
+    let y = found(g, d, k, 1, e, terms, d[o + 2]);
+    if y == NONE || y >= n { return false; }
+    if a[y * 8 + 5] != 0 || a[y * 8 + 6] != 0 { return false; }
+    let r = same_entry(b, d[o + 1], y, 1, l);
+    return r;
+}
+
+fn same_new(a: &[u32], b: &[u32], d: &[u32], g: &[u32], w: &[u32], n: usize, k: usize, o: usize, thms: usize, e: usize) -> bool
+    requires w.len() == 8388608, n * 8 <= a.len(), b.len() == 4194304, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o,
+        k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
+        forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
+        forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
+    ensures result == true ==> told_sort(a, n, g, b, d, w, k) == true
 {
     if o >= d.len() || d.len() - o < 5 { return false; }
     let x = d[o + 1];
@@ -3630,7 +3839,9 @@ fn same_new(a: &[u32], b: &[u32], d: &[u32], g: &[u32], n: usize, k: usize, o: u
     let y = found(g, d, k, 3, e, thms, d[o + 4]);
     let i = b[SORTED + x * 4 + 1];
     if y == NONE || b[SORTED + x * 4] == 0 || i >= n { return false; }
-    return a[i * 8] == TYDEF && a[i * 8 + 1] == y && a[i * 8 + 3] == x;
+    if a[i * 8] != TYDEF || a[i * 8 + 1] != y || a[i * 8 + 3] != x { return false; }
+    let r = ranks(a, n, w, a[i * 8 + 2]);
+    return r;
 }
 
 fn same_maps(l: usize, b: &[u32], d: &[u32], k: usize, o: usize) -> bool
@@ -3648,7 +3859,7 @@ fn same_maps(l: usize, b: &[u32], d: &[u32], k: usize, o: usize) -> bool
 }
 
 fn same_report(a: &[u32], n: usize, s: &[u32], g: &[u32], d: &[u32], k: usize, o: usize, terms: usize, thms: usize, w: usize, e: usize) -> bool
-    requires n * 8 <= a.len(), s.len() == 405275648, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(),
+    requires n * 8 <= a.len(), s.len() == LOG, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(),
         w <= tally(d, k, 4), tally(d, k, 4) <= w,
         k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
         forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
@@ -3660,23 +3871,26 @@ fn same_report(a: &[u32], n: usize, s: &[u32], g: &[u32], d: &[u32], k: usize, o
     let x = found(g, d, k, 1, e, terms, d[o + 3]);
     let i = s[REPORT + w * 2 + 1];
     if y == NONE || x == NONE || i != y || i >= n { return false; }
-    if s[REPORT + w * 2] != d[o + 1] { return false; }
+    let v = d[o + 1];
+    if s[REPORT + w * 2] != v || v >= NAMED_ROOM { return false; }
+    if g[HOMES + v] != x { return false; }
     return a[i * 8] == THM && a[i * 8 + 1] == EMPTY && a[i * 8 + 2] == x;
 }
 
-fn same_record(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], n: usize, l: usize, k: usize, o: usize, types: usize, terms: usize, thms: usize, w: usize, e: usize) -> bool
-    requires n * 8 <= a.len(), s.len() == 405275648, b.len() == 4194304, g.len() == LOGS, k < LOGGED, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(), w <= tally(d, k, 4), tally(d, k, 4) <= w,
+fn same_record(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], t: &[u32], l: usize, k: usize, o: usize, types: usize, terms: usize, thms: usize, w: usize, e: usize) -> bool
+    requires t.len() == 8388608, s[NODES] * 8 <= a.len(), s.len() == LOG, b.len() == 4194304, g.len() == LOGS, k < LOGGED, o <= start_at(d, k), start_at(d, k) <= o, o < d.len(), w <= tally(d, k, 4), tally(d, k, 4) <= w,
         e <= begins(d, k), begins(d, k) <= e,
         forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
         forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
-    ensures result == true ==> told(a, n, l, s, g, b, d, k) == true
+    ensures result == true ==> told(a, s[NODES], l, s, g, b, d, t, k) == true
 {
     let c = d[o] % 64;
+    let n = s[NODES];
     if c <= 5 { let r = same_term(a, n, l, g, b, d, k, o, types, terms, e); return r; }
     if c <= 7 { let r = same_type(a, n, g, b, d, k, o, types, e); return r; }
-    if c == 10 { let r = same_define(l, b, d, g, k, o, terms, e); return r; }
+    if c == 10 { let r = same_define(a, n, l, b, d, g, k, o, terms, e); return r; }
     if c == 11 {
-        let u = same_new(a, b, d, g, n, k, o, thms, e);
+        let u = same_new(a, b, d, g, t, n, k, o, thms, e);
         if u == false { return false; }
         let v = same_maps(l, b, d, k, o);
         return v;
@@ -3724,9 +3938,9 @@ fn one_of(d: &[u32], k: usize, y: usize, other: usize, terms: usize, types: usiz
     return w;
 }
 
-fn agreed(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], m: usize) -> bool
-    requires s.len() == LOG, s[NODES] * 8 <= a.len(), g.len() == LOGS, b.len() == 4194304, m <= LOGGED
-    ensures forall k in 0..m: result == true ==> told(a, s[NODES], s[LOOSE], s, g, b, d, k) == true,
+fn agreed(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], t: &[u32], m: usize) -> bool
+    requires t.len() == 8388608, s.len() == LOG, s[NODES] * 8 <= a.len(), g.len() == LOGS, b.len() == 4194304, m <= LOGGED
+    ensures forall k in 0..m: result == true ==> told(a, s[NODES], s[LOOSE], s, g, b, d, t, k) == true,
         result == true ==> s[REPORTED] == tally(d, m, 4)
 {
     let mut k = 0;
@@ -3746,10 +3960,10 @@ fn agreed(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], m: usize) -> bo
             other == tally(d, k, 0), terms == tally(d, k, 1), types == tally(d, k, 2), thms == tally(d, k, 3), w == tally(d, k, 4),
             forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
             forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j)),
-            forall j in 0..k: told(a, s[NODES], s[LOOSE], s, g, b, d, j) == true
+            forall j in 0..k: told(a, s[NODES], s[LOOSE], s, g, b, d, t, j) == true
     {
         if o >= d.len() { return false; }
-        let r = same_record(a, s, g, b, d, s[NODES], s[LOOSE], k, o, from2, from1, from3, w, e);
+        let r = same_record(a, s, g, b, d, t, s[LOOSE], k, o, from2, from1, from3, w, e);
         if r == false { return false; }
         let c = d[o] % 64;
         let y = classify(c);
@@ -3772,30 +3986,35 @@ fn agreed(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], m: usize) -> bo
     return w == s[REPORTED];
 }
 
-fn mark(e: usize, l: usize) -> usize
-    ensures result >= 1, result <= 2, e == 2 ==> result == 2
+fn mark(l: usize) -> usize
+    ensures result >= 1, result <= 2
 {
-    if e == 2 { return 2; }
     if l == 0 { return 2; }
     return 1;
 }
 
-fn enter(b: &mut [u32], z: usize, u: usize, v: usize, l: usize) -> bool
-    requires b.len() == 4194304, u <= NONE, v <= NONE
+fn enter(b: &mut [u32], z: usize, u: usize, v: usize, l: usize, k: usize) -> bool
+    requires b.len() == 4194304, u <= NONE, v <= NONE, k < LOGGED
     ensures forall i in 0..1048576: i != z ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
-        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
+        forall i in 0..1048576: b[i * 4 + 3] != old(b[i * 4 + 3]) ==> i == z && b[i * 4 + 3] == k + 1,
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
 {
     if z >= 1048576 { return false; }
     let e = b[z * 4];
-    let w = mark(e, l);
+    if e == 2 { return true; }
     if e != 0 {
-        b[z * 4] = w;
+        if l != 0 { return true; }
+        b[z * 4] = 2;
+        b[z * 4 + 3] = k + 1;
         return true;
     }
+    let w = mark(l);
     b[z * 4] = w;
     b[z * 4 + 1] = u;
     b[z * 4 + 2] = v;
+    b[z * 4 + 3] = k + 1;
     return true;
 }
 
@@ -3803,11 +4022,43 @@ lemma more_names(d: &[u32], k: usize, x: usize)
     ensures names(d, k + 1, x) == false ==> names(d, k, x) == false
 {}
 
+lemma type_names(d: &[u32], k: usize)
+    requires kind_at(d, k) == 11
+    ensures names(d, k + 1, NAMED_ROOM + arg(d, k, 1)) == true, names(d, k + 1, arg(d, k, 2)) == true, names(d, k + 1, arg(d, k, 3)) == true
+{}
+
+fn enter_named(b: &mut [u32], d: &[u32], k: usize, z: usize, u: usize, v: usize, l: usize) -> bool
+    requires b.len() == 4194304, u <= NONE, v <= NONE, k < LOGGED, z < 1048576 ==> names(d, k + 1, z) == true
+    ensures forall i in 0..1048576: names(d, k + 1, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
+        forall i in 0..1048576: b[i * 4 + 3] != old(b[i * 4 + 3]) ==> names(d, k + 1, i) == true && b[i * 4 + 3] == k + 1,
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
+{
+    let r = enter(b, z, u, v, l, k);
+    return r;
+}
+
+fn enter_maps(b: &mut [u32], d: &[u32], k: usize, y: usize, z: usize, i: usize, l: usize) -> bool
+    requires b.len() == 4194304, i <= NONE, k < LOGGED, y < 1048576 ==> names(d, k + 1, y) == true, z < 1048576 ==> names(d, k + 1, z) == true
+    ensures forall c in 0..1048576: names(d, k + 1, c) == false ==> b[c * 4] == old(b[c * 4]) && b[c * 4 + 1] == old(b[c * 4 + 1]) && b[c * 4 + 2] == old(b[c * 4 + 2]),
+        forall c in 0..1048576: old(b[c * 4]) != 0 ==> b[c * 4] != 0 && b[c * 4 + 1] == old(b[c * 4 + 1]) && b[c * 4 + 2] == old(b[c * 4 + 2]),
+        forall c in 0..1048576: old(b[c * 4]) == 2 ==> b[c * 4] == 2,
+        forall c in 0..1048576: b[c * 4 + 3] != old(b[c * 4 + 3]) ==> names(d, k + 1, c) == true && b[c * 4 + 3] == k + 1,
+        forall c in 0..1048576: b[c * 4 + 3] == 0 ==> old(b[c * 4 + 3]) == 0 && b[c * 4] == old(b[c * 4]) && b[c * 4 + 1] == old(b[c * 4 + 1]) && b[c * 4 + 2] == old(b[c * 4 + 2])
+{
+    let u = enter_named(b, d, k, y, i, 2, l);
+    let v = enter_named(b, d, k, z, i, 3, l);
+    return v;
+}
+
 fn learn(b: &mut [u32], s: &[u32], d: &[u32], k: usize, o: usize, l: usize) -> bool
     requires s.len() == LOG, b.len() == 4194304, k < LOGGED, o == start_at(d, k), o < d.len()
     ensures forall i in 0..1048576: names(d, k + 1, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
-        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
+        forall i in 0..1048576: b[i * 4 + 3] != old(b[i * 4 + 3]) ==> names(d, k + 1, i) == true && b[i * 4 + 3] == k + 1,
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
 {
     let c = d[o] % 64;
     if c != 10 && c != 11 { return true; }
@@ -3815,37 +4066,67 @@ fn learn(b: &mut [u32], s: &[u32], d: &[u32], k: usize, o: usize, l: usize) -> b
     let x = d[o + 1];
     if x >= NAMED_ROOM { return false; }
     if c == 10 {
-        let r = enter(b, x, s[CONSTS + x * 4 + 1], 1, l);
+        let r = enter_named(b, d, k, x, s[CONSTS + x * 4 + 1], 1, l);
         return r;
     }
     if d.len() - o < 5 { return false; }
+    type_names(d, k);
     let y = d[o + 2];
     let z = d[o + 3];
     let i = s[SORTS + x * 4 + 2];
-    let r = enter(b, NAMED_ROOM + x, i, 0, l);
-    let u = enter(b, y, i, 2, l);
-    let v = enter(b, z, i, 3, l);
+    let r = enter_named(b, d, k, NAMED_ROOM + x, i, 0, l);
+    let u = enter_maps(b, d, k, y, z, i, l);
     return r;
+}
+
+lemma stamped(d: &[u32], b: &[u32], e: &[u32], k: usize, i: usize)
+    requires b.len() == 4194304, e.len() == 4194304,
+        e[i * 4 + 3] != b[i * 4 + 3] ==> names(d, k + 1, i) == true && e[i * 4 + 3] == k + 1,
+        b[i * 4 + 3] != 0 ==> names(d, b[i * 4 + 3], i) == true && b[i * 4 + 3] <= k
+    ensures e[i * 4 + 3] != 0 ==> names(d, e[i * 4 + 3], i) == true && e[i * 4 + 3] <= k + 1
+{
+    if e[i * 4 + 3] == b[i * 4 + 3] {} else {}
+}
+
+fn unstamp(b: &mut [u32]) -> usize
+    requires b.len() == 4194304
+    ensures forall i in 0..1048576: b[i * 4 + 3] == 0, forall i in 0..1048576: b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
+{
+    let mut k = 0;
+    while k < 1048576
+        invariant k <= 1048576, forall i in 0..k: b[i * 4 + 3] == 0, forall i in 0..1048576: b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
+    {
+        b[k * 4 + 3] = 0;
+        k = k + 1;
+    }
+    return 0;
 }
 
 fn learned(b: &mut [u32], s: &[u32], d: &[u32], m: usize, l: usize) -> bool
     requires s.len() == LOG, b.len() == 4194304, m <= LOGGED
     ensures forall i in 0..1048576: result == true && names(d, m, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
-        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+        forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
+        forall i in 0..1048576: result == true && b[i * 4 + 3] != 0 ==> names(d, b[i * 4 + 3], i) == true,
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
 {
+    let clean = unstamp(b);
     let mut k = 0;
     let mut o = 1;
     while k < m
         invariant k <= m, o == start_at(d, k),
             forall i in 0..1048576: names(d, k, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
             forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
-            forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2
+            forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
+            forall i in 0..1048576: b[i * 4 + 3] != 0 ==> names(d, b[i * 4 + 3], i) == true && b[i * 4 + 3] <= k,
+            forall i in 0..1048576: b[i * 4 + 3] == 0 ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
     {
         if o >= d.len() { return false; }
+        snapshot c = b;
         let r = learn(b, s, d, k, o, l);
         if r == false { return false; }
         forall i in 0..1048576: more_names(d, k, i);
+        forall i in 0..1048576: stamped(d, c, b, k, i);
         o = o + 1 + d[o] / 64;
         k = k + 1;
     }
@@ -3853,7 +4134,7 @@ fn learned(b: &mut [u32], s: &[u32], d: &[u32], m: usize, l: usize) -> bool
 }
 
 fn log_as(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, r: usize, x: usize, c: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         i < LOGGED, c <= 4
@@ -3872,14 +4153,21 @@ fn log_as(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, 
 }
 
 fn last_of(s: &[u32], n: usize) -> usize
-    requires n < 32, s.len() >= 405275648
+    requires n < 32, s.len() >= LOG
 {
     if s[n] == 0 { return 0; }
     return s[n] - 1;
 }
 
+fn report_name(s: &[u32], x: usize) -> usize
+    requires s.len() >= LOG
+{
+    if x >= 1048576 { return NONE; }
+    return s[REPORT + x * 2];
+}
+
 fn log_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, i: usize) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -3890,6 +4178,7 @@ fn log_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize
     if c == 1 {
         let x = last_of(s, NTERMS);
         if x >= ROOM { return NONE; }
+        if k == 4 { let set5 = poke(h, a, q, s, LOG + PROOFS + i, s[WITNESS]); }
         let r = log_as(h, a, q, s, i, s[TERMS + x], x, 1);
         return r;
     }
@@ -3907,6 +4196,10 @@ fn log_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize
     }
     if c == 4 {
         let x = last_of(s, REPORTED);
+        let y = report_name(s, x);
+        if x >= 1048576 || y >= NAMED_ROOM { return NONE; }
+        let v = fld(a, s[NODES], s[REPORT + x * 2 + 1], 2);
+        let set4 = poke(h, a, q, s, LOG + HOMES + y, v);
         let r = log_as(h, a, q, s, i, 0, x, 4);
         return r;
     }
@@ -3921,7 +4214,7 @@ fn log_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize
 }
 
 fn new_log(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -3942,7 +4235,7 @@ spec fn stated(a: &[u32], s: &[u32], i: usize) -> bool {
 }
 
 fn confirmed(a: &[u32], s: &[u32]) -> bool
-    requires s.len() >= 405275648, s[NODES] * 8 <= a.len()
+    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
     ensures forall i in 0..s[REPORTED]: result == true ==> stated(a, s, i) == true
 {
     let n = s[REPORTED];
@@ -3962,8 +4255,8 @@ fn confirmed(a: &[u32], s: &[u32]) -> bool
     return true;
 }
 
-fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32]) -> (usize, usize)
-    requires s.len() >= BOOK, input.len() >= 1, input.len() < NONE, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32], w: &[u32]) -> (usize, usize)
+    requires w.len() == 8388608, s.len() >= BOOK, input.len() >= 1, input.len() < NONE, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
@@ -3983,11 +4276,11 @@ fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32]
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
             store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     {
-        let w = input[o];
-        let m = w / 64;
+        let v = input[o];
+        let m = v / 64;
         if m >= end - o { return (0, n); }
-        k = w % 64;
-        let r = entry(h, a, q, s, input, k, o, m);
+        k = v % 64;
+        let r = entry(h, a, q, s, input, w, k, o, m);
         if r == NONE { return (0, n); }
         if n - 2 >= LOGGED { return (0, n); }
         let noted = log_line(h, a, q, s, k, n - 2);
@@ -4009,23 +4302,27 @@ lemma table_same(d: &[u32], e: &[u32], k: usize)
 }
 
 fn booked(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize, r: usize) -> bool
-    requires s.len() >= 405275648, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
-        s.len() > 510133248, r == 1 ==> n >= 2, r == 1 ==> n - 2 <= LOGGED
+        s.len() > TABLE, r == 1 ==> n >= 2, r == 1 ==> n - 2 <= LOGGED
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         result == true ==> r == 1, s[NODES] == old(s[NODES]),
-        forall j in TABLE..s.len(): s[j] == old(s[j]),
+        s[FILE] == old(s[FILE]), s[LOOSE] == old(s[LOOSE]),
+        forall cell in 0..s[NODES] * 8: a[cell] == old(a[cell]),
+        forall j in WORDS..s.len(): s[j] == old(s[j]),
         forall i in 0..1048576: result == true && names(s[TABLE..s.len()], n - 2, i) == false ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
         forall i in 0..1048576: old(s[BOOK + i * 4]) != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
-        forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2
+        forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2,
+        forall i in 0..1048576: result == true && s[BOOK + i * 4 + 3] != 0 ==> names(s[TABLE..s.len()], s[BOOK + i * 4 + 3], i) == true,
+        forall i in 0..1048576: result == true && s[BOOK + i * 4 + 3] == 0 ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2])
 {
     if r != 1 { return false; }
     snapshot x = h;
     snapshot b = a;
     snapshot l = q;
-    let more = learned(s[BOOK..TABLE], s[0..LOG], s[TABLE..], n - 2, s[LOOSE]);
+    let more = learned(s[BOOK..WORDS], s[0..LOG], s[TABLE..], n - 2, s[LOOSE]);
     store_same(x, h, b, a, s[NODES]);
     calm_same(l, q, s[AGE] + 1, q.len());
     return more;
@@ -4033,38 +4330,78 @@ fn booked(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize, 
 
 pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> (usize, usize)
     stack 2048
-    requires h.len() > 0, h.len() < 4294967296, s.len() > 510133248, s.len() < NONE,
-        a.len() <= 268435456, q.len() >= 4, q.len() < 4294967296,
+    requires h.len() > 0, h.len() < 4294967296, s.len() > TABLE, s.len() < NONE,
+        a.len() <= 536870912, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
         forall i in 0..s[NODES]: fine(a, i) == true, forall i in 0..q.len(): aged(q, s[AGE] + 1, i) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
         forall i in 0..s[NODES]: fine(a, i) == true, forall i in 0..q.len(): aged(q, s[AGE] + 1, i) == true,
+        forall j in WORDS..s.len(): s[j] == old(s[j]),
+        result.0 <= 1, result.0 == 1 ==> s[FILE] == old(s[FILE]) + 1, result.0 == 1 && s[LOOSE] != 0 ==> s[FILE] == 1,
         forall i in 0..s[REPORTED]: result.0 == 1 ==> stated(a, s, i) == true,
         result.0 == 1 ==> result.1 >= 2 && slot(s[TABLE..s.len()], result.1 - 2) == s[TABLE],
         forall k in 0..result.1 - 1: result.0 == 1 ==> start_at(s[TABLE..s.len()], k) == slot(s[TABLE..s.len()], k),
         result.0 == 1 ==> s[REPORTED] == tally(s[TABLE..s.len()], result.1 - 2, 4),
-        forall k in 0..result.1 - 2: result.0 == 1 ==> told(a, s[NODES], s[LOOSE], s[0..LOG], s[LOG..BOOK], s[BOOK..TABLE], s[TABLE..s.len()], k) == true,
+        forall k in 0..result.1 - 2: result.0 == 1 ==> told(a, s[NODES], s[LOOSE], s[0..LOG], s[LOG..BOOK], s[BOOK..WORDS], s[TABLE..s.len()], s[WORDS..TABLE], k) == true,
         forall i in 0..1048576: result.0 == 1 && names(s[TABLE..s.len()], result.1 - 2, i) == false ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
         forall i in 0..1048576: old(s[BOOK + i * 4]) != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
-        forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2
+        forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2,
+        forall i in 0..1048576: result.0 == 1 && s[BOOK + i * 4 + 3] != 0 ==> names(s[TABLE..s.len()], s[BOOK + i * 4 + 3], i) == true,
+        forall i in 0..1048576: result.0 == 1 && s[BOOK + i * 4 + 3] == 0 ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2])
 {
     storing(h, a, s[NODES], s[NODES]);
     calming(q, s[AGE] + 1, q.len());
+    let f = s[FILE];
     snapshot t = s;
-    let (r, n) = run(h, a, q, s[0..BOOK], s[TABLE..]);
-    assert forall j in BOOK..TABLE: s[j] == t[j];
+    let (r, n) = run(h, a, q, s[0..BOOK], s[TABLE..], s[WORDS..TABLE]);
+    assert forall j in BOOK..s.len(): s[j] == t[j];
     let more = booked(h, a, q, s, n, r);
-    assert forall j in TABLE..s.len(): s[j] == t[j];
+    assert forall j in WORDS..s.len(): s[j] == t[j];
     table_same(t[TABLE..s.len()], s[TABLE..s.len()], n - 2);
     forall i in 0..s[NODES]: member(h, a, s[NODES], i);
     forall i in 0..q.len(): calmed(q, s[AGE] + 1, i);
     if more == false { return (0, n); }
+    if s[FILE] != f + 1 || s[LOOSE] != 0 && s[FILE] != 1 { return (0, n); }
     let sure = confirmed(a, s);
     if sure == false { return (0, n); }
-    let all = agreed(a, s[0..LOG], s[LOG..BOOK], s[BOOK..TABLE], s[TABLE..], n - 2);
+    let all = agreed(a, s[0..LOG], s[LOG..BOOK], s[BOOK..WORDS], s[TABLE..], s[WORDS..TABLE], n - 2);
     if all == false { return (0, n); }
     forall k in 0..n - 1: slot_start(s[TABLE..s.len()], k, n - 2);
     return (1, n);
+}
+
+lemma young(q: &[u32], i: usize)
+    requires forall j in 0..q.len(): q[j] == 0
+    ensures aged(q, 1, i) == true
+{}
+
+pub fn trace_begin(q: &mut [u32], s: &mut [u32]) -> usize
+    requires s.len() > TABLE, s.len() < NONE, q.len() >= 4, q.len() < 4294967296
+    ensures s[NODES] == 0, s[SP] == 0, s[AGE] == 0, s[WORDS] == 0, s[FILE] == 0,
+        forall i in 0..q.len(): aged(q, s[AGE] + 1, i) == true,
+        forall i in BOOK..WORDS: s[i] == 0
+{
+    let mut k = 0;
+    while k < q.len()
+        invariant k <= q.len(), forall i in 0..k: q[i] == 0
+    {
+        q[k] = 0;
+        k = k + 1;
+    }
+    let mut j = BOOK;
+    while j < WORDS
+        invariant j >= BOOK, j <= WORDS, forall i in BOOK..j: s[i] == 0, forall i in 0..q.len(): q[i] == 0
+    {
+        s[j] = 0;
+        j = j + 1;
+    }
+    s[NODES] = 0;
+    s[AGE] = 0;
+    s[SP] = 0;
+    s[FILE] = 0;
+    s[WORDS] = 0;
+    forall i in 0..q.len(): young(q, i);
+    return 0;
 }

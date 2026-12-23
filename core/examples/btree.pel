@@ -1,0 +1,949 @@
+use system;
+use files;
+use btree_page;
+use btree_store;
+
+const VALUE_MOST: usize = 1073741824;
+
+const C_ROOT: usize = 0;
+const C_STAMP: usize = 1;
+const C_DEPTH: usize = 2;
+const C_KEPT: usize = 3;
+const C_CHANGE: usize = 4;
+const C_STATE: usize = 5;
+const C_KEY: usize = 6;
+const C_KEY_SIZE: usize = 7;
+const C_VALUE: usize = 8;
+const C_VALUE_SIZE: usize = 9;
+const C_LONG: usize = 10;
+const C_LONG_STAMP: usize = 11;
+const C_FOUND: usize = 12;
+const C_PATH: usize = 16;
+const CURSOR: usize = 64;
+
+const INNER: usize = 0;
+const RIGHT_EDGE: usize = 1;
+const LEFT_EDGE: usize = 2;
+const SPARSE: usize = 3040;
+
+struct Answer { status: usize, size: usize }
+
+fn write_long(t: &mut [u64], area: &mut [u8], value: &[u8]) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut at = 0;
+    let mut first = 0;
+    let mut before = 0;
+    while at < value.len() {
+        let error = ready_to_edit(t, area);
+        if error != 0 { return (0, error); }
+        let (p, full) = new_page(t, area, LONG, 0);
+        if full != 0 { return (0, full); }
+        let number = area.read_u32_le(p + NUMBER);
+        let mut size = value.len() - at;
+        if size > PAGE - BODY { size = PAGE - BODY; }
+        copy(area[p + BODY..p + BODY + size], value[at..at + size]);
+        area.write_u16_le(p + COUNT, size);
+        if first == 0 { first = number; } else {
+            let (q, lost) = load(t, area, before, LONG_WANT + t[NOW]);
+            if lost != 0 { return (0, lost); }
+            let refused = own(t, area, q);
+            if refused != 0 { return (0, refused); }
+            area.write_u32_le(q + LINK, number);
+            area.write_u32_le(q + LINK_STAMP, t[NOW]);
+        }
+        before = number;
+        at = at + size;
+    }
+    return (first, 0);
+}
+
+fn drop_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut number = first;
+    let mut stamp = first_stamp;
+    let mut fuel = VALUE_MOST / (PAGE - BODY) + 2;
+    while number != 0 && fuel > 0 {
+        fuel = fuel - 1;
+        let mut error = ready_to_edit(t, area);
+        if error != 0 { return error; }
+        let (p, lost) = load(t, area, number, LONG_WANT + stamp);
+        if lost != 0 { return lost; }
+        let next = area.read_u32_le(p + LINK);
+        let next_stamp = area.read_u32_le(p + LINK_STAMP);
+        error = drop_page(t, area, number, stamp);
+        if error != 0 { return error; }
+        number = next;
+        stamp = next_stamp;
+    }
+    return 0;
+}
+
+fn read_long(t: &mut [u64], area: &mut [u8], first: usize, first_stamp: usize, out: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut number = first;
+    let mut stamp = first_stamp;
+    let mut at = 0;
+    while at < out.len() {
+        let error = reserve(t, area, 4);
+        if error != 0 { return error; }
+        let (p, lost) = load(t, area, number, LONG_WANT + stamp);
+        if lost != 0 { return lost; }
+        let size = area.read_u16_le(p + COUNT);
+        if size == 0 || size > out.len() - at { return DAMAGED; }
+        copy(out[at..at + size], area[p + BODY..p + BODY + size]);
+        at = at + size;
+        number = area.read_u32_le(p + LINK);
+        stamp = area.read_u32_le(p + LINK_STAMP);
+    }
+    if number != 0 { return DAMAGED; }
+    return 0;
+}
+
+fn descend(t: &mut [u64], area: &mut [u8], key: &[u8]) -> (bool, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut number = t[ROOT];
+    let mut stamp = t[ROOT_STAMP];
+    let mut level = t[DEPTH];
+    let mut found = false;
+    while level > 0 {
+        level = level - 1;
+        let (p, error) = load(t, area, number, tree_want(stamp, level));
+        if error != 0 { return (false, error); }
+        let (i, same) = find(area[p..p + PAGE], key);
+        t[PATH + 2 * level] = p;
+        if level == 0 {
+            t[PATH + 1] = i;
+            return (same, 0);
+        }
+        let mut k = i;
+        if same { k = i + 1; }
+        t[PATH + 2 * level + 1] = k;
+        let at = p + child_at(area[p..p + PAGE], k);
+        number = area.read_u32_le(at);
+        stamp = area.read_u32_le(at + 4);
+    }
+    return (found, 0);
+}
+
+fn own_path(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut level = t[DEPTH];
+    let mut ref = 0;
+    while level > 0 {
+        level = level - 1;
+        let p = t[PATH + 2 * level];
+        if area.read_u32_le(p + STAMP) != t[NOW] || area[p + MARK] != 1 {
+            let error = own(t, area, p);
+            if error != 0 { return error; }
+            if ref == 0 {
+                t[ROOT] = area.read_u32_le(p + NUMBER);
+                t[ROOT_STAMP] = t[NOW];
+            } else { area.write_u64_le(ref, area.read_u64_le(p + NUMBER)); }
+        }
+        if level > 0 { ref = p + child_at(area[p..p + PAGE], t[PATH + 2 * level + 1]); }
+    }
+    return 0;
+}
+
+fn edge_of(t: &[u64], area: &[u8]) -> usize
+    requires t.len() >= CELLS
+{
+    let mut right = true;
+    let mut left = true;
+    let mut level = t[DEPTH];
+    while level > 0 {
+        level = level - 1;
+        let i = t[PATH + 2 * level + 1];
+        if i != 0 { left = false; }
+        if i != area.read_u16_le(t[PATH + 2 * level] + COUNT) { right = false; }
+    }
+    if right { return RIGHT_EDGE; }
+    if left { return LEFT_EDGE; }
+    return INNER;
+}
+
+fn write_cell(p: &mut [u8], i: usize, key: &[u8], flag: usize, tail: &[u8]) -> usize
+    requires p.len() == PAGE
+{
+    let at = open_cell(p, i, key, flag, tail.len());
+    return copy(p[at..at + tail.len()], tail);
+}
+
+fn split_point(p: &[u8], i: usize, need: usize, edge: usize, leaf: usize) -> usize
+    requires p.len() == PAGE, i <= p.read_u16_le(COUNT)
+{
+    let n = p.read_u16_le(COUNT);
+    if edge == RIGHT_EDGE { return n; }
+    if edge == LEFT_EDGE { return leaf; }
+    let half = (PAGE - SLOTS - room(p) + need) / 2;
+    let mut sum = 0;
+    let mut k = 0;
+    while k < n {
+        if k == i { sum = sum + need; } else {
+            let mut from = k;
+            if k > i { from = k - 1; }
+            sum = sum + 8 + cell_size(p, from);
+        }
+        k = k + 1;
+        if sum >= half { return k; }
+    }
+    return n;
+}
+
+fn split_leaf(t: &[u64], area: &mut [u8], p: usize, q: usize, i: usize, key: &[u8], flag: usize, tail: &[u8], edge: usize) -> usize
+    requires area.len() >= PAGE * FIRST_FRAME
+{
+    let n = area.read_u16_le(p + COUNT);
+    let s = split_point(area[p..p + PAGE], i, 10 + key.len() + tail.len(), edge, 1);
+    let mut keep = s;
+    if i < s { keep = s - 1; }
+    gather(area[q..q + PAGE], area[p..p + PAGE], keep, n);
+    settle(area[q..q + PAGE]);
+    if keep < n { keep_cells(area[p..p + PAGE], keep, area[DRAFT..DRAFT + PAGE]); }
+    if i < s {
+        if gap(area[p..p + PAGE]) < 10 + key.len() + tail.len() { tidy(area[p..p + PAGE], area[DRAFT..DRAFT + PAGE]); }
+        write_cell(area[p..p + PAGE], i, key, flag, tail);
+    } else { write_cell(area[q..q + PAGE], i - s, key, flag, tail); }
+    let last = slot_at(area[p..p + PAGE], area.read_u16_le(p + COUNT) - 1);
+    let first = slot_at(area[q..q + PAGE], 0);
+    let a = p + key_at(last);
+    let b = q + key_at(first);
+    let size = common(area[a..a + key_size(last)], area[b..b + key_size(first)]) + 1;
+    return copy(area[UP_ROOM..UP_ROOM + size], area[b..b + size]);
+}
+
+fn split_inner(t: &[u64], area: &mut [u8], p: usize, q: usize, i: usize, key: &[u8], tail: &[u8], edge: usize) -> usize
+    requires area.len() >= PAGE * FIRST_FRAME, tail.len() == 8
+{
+    let n = area.read_u16_le(p + COUNT);
+    let s = split_point(area[p..p + PAGE], i, 18 + key.len(), edge, 0);
+    let mut size = key.len();
+    let mut keep = s;
+    if i == s {
+        copy(area[UP_ROOM..UP_ROOM + size], key);
+        copy(area[q + CHILD..q + CHILD + 8], tail);
+        gather(area[q..q + PAGE], area[p..p + PAGE], s, n);
+    } else {
+        let mut up = s;
+        if i < s {
+            up = s - 1;
+            keep = s - 1;
+        }
+        let slot = slot_at(area[p..p + PAGE], up);
+        let at = p + key_at(slot);
+        size = key_size(slot);
+        copy(area[UP_ROOM..UP_ROOM + size], area[at..at + size]);
+        copy(area[q + CHILD..q + CHILD + 8], area[at + size..at + size + 8]);
+        gather(area[q..q + PAGE], area[p..p + PAGE], up + 1, n);
+    }
+    settle(area[q..q + PAGE]);
+    if keep < n { keep_cells(area[p..p + PAGE], keep, area[DRAFT..DRAFT + PAGE]); }
+    if i < s { write_cell(area[p..p + PAGE], i, key, 0, tail); }
+    if i > s { write_cell(area[q..q + PAGE], i - s - 1, key, 0, tail); }
+    return size;
+}
+
+fn place(t: &mut [u64], area: &mut [u8], level: usize, key: &[u8], flag: usize, tail: &[u8], edge: usize) -> (usize, usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, level < DEEPEST
+{
+    let p = t[PATH + 2 * level];
+    let i = t[PATH + 2 * level + 1];
+    let need = 10 + key.len() + tail.len();
+    if gap(area[p..p + PAGE]) < need {
+        if room(area[p..p + PAGE]) < need {
+            let (q, error) = new_page(t, area, TREE, level);
+            if error != 0 { return (0, 0, error); }
+            t[TAIL] = 0;
+            let number = area.read_u32_le(q + NUMBER);
+            if level == 0 {
+                let size = split_leaf(t, area, p, q, i, key, flag, tail, edge);
+                return (size, number, 0);
+            }
+            let size = split_inner(t, area, p, q, i, key, tail, edge);
+            return (size, number, 0);
+        }
+        tidy(area[p..p + PAGE], area[DRAFT..DRAFT + PAGE]);
+    }
+    write_cell(area[p..p + PAGE], i, key, flag, tail);
+    return (0, 0, 0);
+}
+
+fn add(t: &mut [u64], area: &mut [u8], key: &[u8], flag: usize, tail: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut edge = INNER;
+    let leaf = t[PATH];
+    if gap(area[leaf..leaf + PAGE]) < 10 + key.len() + tail.len() { edge = edge_of(t, area); }
+    let (first, first_right, full) = place(t, area, 0, key, flag, tail, edge);
+    if full != 0 { return full; }
+    let mut size = first;
+    let mut right = first_right;
+    let mut level = 0;
+    while right > 0 && level < DEEPEST {
+        level = level + 1;
+        if level == t[DEPTH] {
+            if level == DEEPEST { return FULL; }
+            let (r, error) = new_page(t, area, TREE, level);
+            if error != 0 { return error; }
+            area.write_u32_le(r + CHILD, t[ROOT]);
+            area.write_u32_le(r + CHILD + 4, t[ROOT_STAMP]);
+            t[ROOT] = area.read_u32_le(r + NUMBER);
+            t[ROOT_STAMP] = t[NOW];
+            t[DEPTH] = level + 1;
+            t[PATH + 2 * level] = r;
+            t[PATH + 2 * level + 1] = 0;
+        }
+        copy(area[KEY_ROOM..KEY_ROOM + size], area[UP_ROOM..UP_ROOM + size]);
+        area.write_u32_le(HEAD_ROOM, right);
+        area.write_u32_le(HEAD_ROOM + 4, t[NOW]);
+        let (more, more_right, error) = place(t, area, level, area[KEY_ROOM..KEY_ROOM + size], 0, area[HEAD_ROOM..HEAD_ROOM + 8], edge);
+        if error != 0 { return error; }
+        size = more;
+        right = more_right;
+    }
+    return 0;
+}
+
+fn append(t: &mut [u64], area: &mut [u8], key: &[u8], value: &[u8]) -> bool
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, key.len() <= KEY_MOST
+{
+    let p = t[PATH];
+    let need = 10 + key.len() + value.len();
+    if area.read_u32_le(p + STAMP) != t[NOW] || area[p + MARK] != 1 || gap(area[p..p + PAGE]) < need { return false; }
+    let n = area.read_u16_le(p + COUNT);
+    if n == 0 { return false; }
+    let slot = slot_at(area[p..p + PAGE], n - 1);
+    let at = p + key_at(slot);
+    if order(area[at..at + key_size(slot)], key) != Order::Less { return false; }
+    write_cell(area[p..p + PAGE], n, key, 0, value);
+    t[KEYS] = t[KEYS] + 1;
+    return true;
+}
+
+fn insert(t: &mut [u64], area: &mut [u8], key: &[u8], value: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, key.len() <= KEY_MOST, value.len() <= VALUE_MOST
+{
+    let mut flag = 0;
+    let mut size = value.len();
+    let mut first = 0;
+    if key.len() + size > NEAR_MOST {
+        let (number, error) = write_long(t, area, value);
+        if error != 0 { return error; }
+        first = number;
+        flag = FAR;
+        size = 12;
+        let refused = ready_to_edit(t, area);
+        if refused != 0 { return refused; }
+    }
+    if t[TAIL] == 1 && flag == 0 {
+        if append(t, area, key, value) { return 0; }
+    }
+    t[TAIL] = 0;
+    if t[ROOT] == 0 {
+        let (p, error) = new_page(t, area, TREE, 0);
+        if error != 0 { return error; }
+        t[ROOT] = area.read_u32_le(p + NUMBER);
+        t[ROOT_STAMP] = t[NOW];
+        t[DEPTH] = 1;
+    }
+    let (found, lost) = descend(t, area, key);
+    if lost != 0 { return lost; }
+    let mut fault = own_path(t, area);
+    if fault != 0 { return fault; }
+    let p = t[PATH];
+    let i = t[PATH + 1];
+    if found == false && i == area.read_u16_le(p + COUNT) {
+        if edge_of(t, area) == RIGHT_EDGE { t[TAIL] = 1; }
+    }
+    if found {
+        let slot = slot_at(area[p..p + PAGE], i);
+        let at = p + key_at(slot) + key_size(slot);
+        let was = area.read_u16_le(p + cell_of(slot));
+        if slot & FAR == flag && was == size {
+            if flag == 0 {
+                copy(area[at..at + size], value);
+                return 0;
+            }
+        }
+        if slot & FAR != 0 {
+            let number = area.read_u32_le(at + 4);
+            let stamp = area.read_u32_le(at + 8);
+            close_cell(area[p..p + PAGE], i);
+            t[KEYS] = t[KEYS] - 1;
+            fault = drop_long(t, area, number, stamp);
+            if fault != 0 { return fault; }
+            fault = ready_to_edit(t, area);
+            if fault != 0 { return fault; }
+            let (still, gone) = descend(t, area, key);
+            if gone != 0 { return gone; }
+            if still { return DAMAGED; }
+            fault = own_path(t, area);
+            if fault != 0 { return fault; }
+        } else {
+            close_cell(area[p..p + PAGE], i);
+            t[KEYS] = t[KEYS] - 1;
+        }
+    }
+    t[KEYS] = t[KEYS] + 1;
+    if flag != 0 {
+        let h = HEAD_ROOM + 16;
+        area.write_u32_le(h, value.len());
+        area.write_u32_le(h + 4, first);
+        area.write_u32_le(h + 8, t[NOW]);
+        return add(t, area, key, FAR, area[h..h + 12]);
+    }
+    return add(t, area, key, 0, value);
+}
+
+pub fn btree_put(t: &mut [u64], area: &mut [u8], key: &[u8], value: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if key.len() > KEY_MOST || value.len() > VALUE_MOST { return LARGE; }
+    let mut error = ready_to_edit(t, area);
+    if error != 0 { return error; }
+    error = insert(t, area, key, value);
+    if error != 0 { t[BAD] = error; }
+    return error;
+}
+
+fn cut_child(t: &mut [u64], area: &mut [u8], level: usize) -> bool
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, level < DEEPEST
+{
+    let q = t[PATH + 2 * level];
+    let i = t[PATH + 2 * level + 1];
+    if i > 0 {
+        close_cell(area[q..q + PAGE], i - 1);
+        return false;
+    }
+    if area.read_u16_le(q + COUNT) == 0 { return true; }
+    let at = q + tail_at(area[q..q + PAGE], 0);
+    area.write_u64_le(q + CHILD, area.read_u64_le(at));
+    close_cell(area[q..q + PAGE], 0);
+    return false;
+}
+
+fn join(t: &mut [u64], area: &mut [u8], level: usize, j: usize, other_at: usize) -> (bool, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, level + 1 < DEEPEST
+{
+    let q = t[PATH + 2 * level + 2];
+    let p = t[PATH + 2 * level];
+    let ref = q + child_at(area[q..q + PAGE], other_at);
+    let number = area.read_u32_le(ref);
+    let stamp = area.read_u32_le(ref + 4);
+    let (s, lost) = load(t, area, number, tree_want(stamp, level));
+    if lost != 0 { return (false, lost); }
+    let slot = slot_at(area[q..q + PAGE], j);
+    let size = key_size(slot);
+    let mut need = 2 * (PAGE - SLOTS) - room(area[p..p + PAGE]) - room(area[s..s + PAGE]);
+    if level > 0 { need = need + 18 + size; }
+    if need > PAGE - SLOTS { return (false, 0); }
+    copy(area[DRAFT..DRAFT + PAGE], area[p..p + PAGE]);
+    let mut a = DRAFT;
+    let mut b = s;
+    if other_at == j {
+        a = s;
+        b = DRAFT;
+    }
+    let na = area.read_u16_le(a + COUNT);
+    let nb = area.read_u16_le(b + COUNT);
+    let first = area.read_u64_le(a + CHILD);
+    let second = b + CHILD;
+    blank(area[p..p + PAGE], area.read_u32_le(DRAFT + NUMBER), t[NOW], TREE, level);
+    area[p + MARK] = 1;
+    area.write_u64_le(p + CHILD, first);
+    gather(area[p..p + PAGE], area[a..a + PAGE], 0, na);
+    if level > 0 {
+        let at = q + key_at(slot);
+        area.write_u16_le(p + SKIP, 0);
+        write_cell(area[p..p + PAGE], na, area[at..at + size], 0, area[second..second + 8]);
+    }
+    gather(area[p..p + PAGE], area[b..b + PAGE], 0, nb);
+    settle(area[p..p + PAGE]);
+    let left = q + child_at(area[q..q + PAGE], j);
+    area.write_u32_le(left, area.read_u32_le(p + NUMBER));
+    area.write_u32_le(left + 4, t[NOW]);
+    close_cell(area[q..q + PAGE], j);
+    let error = drop_page(t, area, number, stamp);
+    return (true, error);
+}
+
+fn shrink(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut level = 0;
+    let mut empty = false;
+    if area.read_u16_le(t[PATH] + COUNT) == 0 { empty = true; }
+    while level < t[DEPTH] {
+        let p = t[PATH + 2 * level];
+        let number = area.read_u32_le(p + NUMBER);
+        if level + 1 == t[DEPTH] {
+            if empty {
+                t[ROOT] = 0;
+                t[ROOT_STAMP] = 0;
+                t[DEPTH] = 0;
+                return drop_page(t, area, number, t[NOW]);
+            }
+            if level == 0 || area.read_u16_le(p + COUNT) > 0 { return 0; }
+            t[ROOT] = area.read_u32_le(p + CHILD);
+            t[ROOT_STAMP] = area.read_u32_le(p + CHILD + 4);
+            t[DEPTH] = level;
+            let mut error = drop_page(t, area, number, t[NOW]);
+            if error != 0 { return error; }
+            level = level - 1;
+            let (r, lost) = load(t, area, t[ROOT], tree_want(t[ROOT_STAMP], level));
+            if lost != 0 { return lost; }
+            if level == 0 || area.read_u16_le(r + COUNT) > 0 { return 0; }
+            error = own(t, area, r);
+            if error != 0 { return error; }
+            t[ROOT] = area.read_u32_le(r + NUMBER);
+            t[ROOT_STAMP] = t[NOW];
+            t[PATH + 2 * level] = r;
+            t[PATH + 2 * level + 1] = 0;
+            continue;
+        }
+        if empty {
+            let error = drop_page(t, area, number, t[NOW]);
+            if error != 0 { return error; }
+            empty = cut_child(t, area, level + 1);
+            level = level + 1;
+            continue;
+        }
+        if room(area[p..p + PAGE]) < SPARSE { return 0; }
+        let q = t[PATH + 2 * level + 2];
+        let i = t[PATH + 2 * level + 3];
+        let n = area.read_u16_le(q + COUNT);
+        let mut done = false;
+        if i > 0 {
+            let (joined, error) = join(t, area, level, i - 1, i - 1);
+            if error != 0 { return error; }
+            done = joined;
+        }
+        if done == false && i < n {
+            let (joined, error) = join(t, area, level, i, i + 1);
+            if error != 0 { return error; }
+            done = joined;
+        }
+        if done == false { return 0; }
+        level = level + 1;
+    }
+    return 0;
+}
+
+fn remove_key(t: &mut [u64], area: &mut [u8], key: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    t[TAIL] = 0;
+    let (found, lost) = descend(t, area, key);
+    if lost != 0 { return lost; }
+    if found == false { return ABSENT; }
+    let mut error = own_path(t, area);
+    if error != 0 { return error; }
+    let p = t[PATH];
+    let i = t[PATH + 1];
+    let slot = slot_at(area[p..p + PAGE], i);
+    let at = p + key_at(slot) + key_size(slot);
+    let number = area.read_u32_le(at + 4);
+    let stamp = area.read_u32_le(at + 8);
+    close_cell(area[p..p + PAGE], i);
+    t[KEYS] = t[KEYS] - 1;
+    error = shrink(t, area);
+    if error != 0 { return error; }
+    if slot & FAR != 0 { return drop_long(t, area, number, stamp); }
+    return 0;
+}
+
+pub fn btree_delete(t: &mut [u64], area: &mut [u8], key: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if key.len() > KEY_MOST { return ABSENT; }
+    let mut error = ready_to_edit(t, area);
+    if error != 0 { return error; }
+    error = remove_key(t, area, key);
+    if error != 0 && error != ABSENT { t[BAD] = error; }
+    return error;
+}
+
+pub fn btree_commit(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if t[MODE] == LOST { return BROKEN; }
+    if t[ACTIVE] == 0 { return 0; }
+    if t[BAD] != 0 { return BROKEN; }
+    let error = finish(t, area);
+    if error != 0 && t[MODE] != LOST { undo(t, area); }
+    return error;
+}
+
+pub fn btree_undo(t: &mut [u64], area: &mut [u8]) -> usize
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if t[MODE] == LOST { return BROKEN; }
+    return undo(t, area);
+}
+
+fn may_read(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if t[MODE] == 0 { return CLOSED; }
+    if t[MODE] == LOST || t[BAD] != 0 { return BROKEN; }
+    if t[OPEN] > DEEPEST { return 0; }
+    return reserve(t, area, DEEPEST + 1);
+}
+
+fn give_value(t: &mut [u64], area: &mut [u8], p: usize, slot: usize, out: &mut [u8]) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let at = p + key_at(slot) + key_size(slot);
+    if slot & FAR == 0 {
+        let size = area.read_u16_le(p + cell_of(slot));
+        if size > out.len() { return (SMALL, size); }
+        copy(out[0..size], area[at..at + size]);
+        return (0, size);
+    }
+    let size = area.read_u32_le(at);
+    if size > out.len() { return (SMALL, size); }
+    let error = read_long(t, area, area.read_u32_le(at + 4), area.read_u32_le(at + 8), out[0..size]);
+    return (error, size);
+}
+
+pub fn btree_get(t: &mut [u64], area: &mut [u8], key: &[u8], out: &mut [u8]) -> Answer with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let refused = may_read(t, area);
+    if refused != 0 { return Answer { status: refused, size: 0 }; }
+    let mut number = t[ROOT];
+    let mut stamp = t[ROOT_STAMP];
+    let mut level = t[DEPTH];
+    while level > 0 {
+        level = level - 1;
+        let (p, error) = load(t, area, number, tree_want(stamp, level));
+        if error != 0 { return Answer { status: error, size: 0 }; }
+        let (i, same) = find(area[p..p + PAGE], key);
+        if level == 0 {
+            if same == false { return Answer { status: ABSENT, size: 0 }; }
+            let slot = slot_at(area[p..p + PAGE], i);
+            let (status, size) = give_value(t, area, p, slot, out);
+            return Answer { status: status, size: size };
+        }
+        let mut k = i;
+        if same { k = i + 1; }
+        let at = p + child_at(area[p..p + PAGE], k);
+        number = area.read_u32_le(at);
+        stamp = area.read_u32_le(at + 4);
+    }
+    return Answer { status: ABSENT, size: 0 };
+}
+
+pub fn btree_keep(t: &mut [u64], c: &mut [u64]) -> usize
+    requires t.len() >= CELLS, c.len() >= CURSOR
+{
+    if t[MODE] == 0 { return CLOSED; }
+    if t[MODE] == LOST { return BROKEN; }
+    for k in 0..READER_MOST {
+        if t[READERS + k] == 0 {
+            t[READERS + k] = t[TXN] + 1;
+            let mut from = ROOT;
+            if t[ACTIVE] == 1 { from = KEPT + ROOT; }
+            c[C_ROOT] = t[from];
+            c[C_STAMP] = t[from + 1];
+            c[C_DEPTH] = t[from + 2];
+            c[C_KEPT] = k + 1;
+            c[C_STATE] = 0;
+            return 0;
+        }
+    }
+    return CROWDED;
+}
+
+pub fn btree_leave(t: &mut [u64], c: &mut [u64]) -> usize
+    requires t.len() >= CELLS, c.len() >= CURSOR
+{
+    let k = c[C_KEPT];
+    c[C_KEPT] = 0;
+    c[C_STATE] = 0;
+    if k == 0 || k > READER_MOST { return 0; }
+    t[READERS + k - 1] = 0;
+    return 0;
+}
+
+fn face(t: &[u64], c: &mut [u64]) -> usize
+    requires t.len() >= CELLS, c.len() >= CURSOR
+{
+    c[C_STATE] = 0;
+    c[C_FOUND] = 0;
+    if c[C_KEPT] == 0 {
+        c[C_ROOT] = t[ROOT];
+        c[C_STAMP] = t[ROOT_STAMP];
+        c[C_DEPTH] = t[DEPTH];
+        c[C_CHANGE] = t[CHANGES];
+    }
+    return 0;
+}
+
+pub fn btree_seek(t: &mut [u64], area: &mut [u8], c: &mut [u64], key: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= CURSOR
+{
+    let refused = may_read(t, area);
+    if refused != 0 { return refused; }
+    face(t, c);
+    let mut number = c[C_ROOT];
+    let mut stamp = c[C_STAMP];
+    let mut level = c[C_DEPTH];
+    while level > 0 {
+        level = level - 1;
+        let (p, error) = load(t, area, number, tree_want(stamp, level));
+        if error != 0 { return error; }
+        let (i, same) = find(area[p..p + PAGE], key);
+        c[C_PATH + 2 * level] = number << 32 | stamp;
+        let mut k = i;
+        if same { if level == 0 { c[C_FOUND] = 1; } else { k = i + 1; } }
+        c[C_PATH + 2 * level + 1] = k;
+        if level > 0 {
+            let at = p + child_at(area[p..p + PAGE], k);
+            number = area.read_u32_le(at);
+            stamp = area.read_u32_le(at + 4);
+        }
+    }
+    c[C_STATE] = 1;
+    return 0;
+}
+
+fn slide(t: &mut [u64], area: &mut [u8], c: &mut [u64], from: usize, first_number: usize, first_stamp: usize, last: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= CURSOR, from <= DEEPEST
+{
+    let mut level = from;
+    let mut number = first_number;
+    let mut stamp = first_stamp;
+    while level > 0 {
+        level = level - 1;
+        let (p, error) = load(t, area, number, tree_want(stamp, level));
+        if error != 0 { return error; }
+        c[C_PATH + 2 * level] = number << 32 | stamp;
+        let mut k = 0;
+        if last != 0 { k = area.read_u16_le(p + COUNT); }
+        c[C_PATH + 2 * level + 1] = k;
+        if level > 0 {
+            let at = p + child_at(area[p..p + PAGE], k);
+            number = area.read_u32_le(at);
+            stamp = area.read_u32_le(at + 4);
+        }
+    }
+    return 0;
+}
+
+pub fn btree_edge(t: &mut [u64], area: &mut [u8], c: &mut [u64], last: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= CURSOR
+{
+    let refused = may_read(t, area);
+    if refused != 0 { return refused; }
+    face(t, c);
+    let error = slide(t, area, c, c[C_DEPTH], c[C_ROOT], c[C_STAMP], last);
+    if error != 0 { return error; }
+    c[C_STATE] = 1;
+    return 0;
+}
+
+fn show(area: &[u8], c: &mut [u64], p: usize, i: usize) -> usize
+    requires c.len() >= CURSOR
+{
+    let slot = area.read_u64_le(p + SLOTS + 8 * i);
+    let cell = p + cell_of(slot);
+    let size = key_size(slot);
+    c[C_KEY] = cell + 2;
+    c[C_KEY_SIZE] = size;
+    c[C_VALUE] = cell + 2 + size;
+    if slot & FAR == 0 {
+        c[C_LONG] = 0;
+        c[C_VALUE_SIZE] = area.read_u16_le(cell);
+        return 0;
+    }
+    c[C_VALUE_SIZE] = area.read_u32_le(cell + 2 + size);
+    c[C_LONG] = area.read_u32_le(cell + 6 + size);
+    c[C_LONG_STAMP] = area.read_u32_le(cell + 10 + size);
+    return 0;
+}
+
+fn turn(t: &mut [u64], area: &mut [u8], c: &mut [u64], back: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= CURSOR
+{
+    let mut level = 1;
+    while level < c[C_DEPTH] {
+        let x = c[C_PATH + 2 * level];
+        let i = c[C_PATH + 2 * level + 1];
+        let (p, error) = load(t, area, x >> 32, tree_want(x & LOW32, level));
+        if error != 0 { return error; }
+        let mut k = i;
+        if back == 0 {
+            if i < area.read_u16_le(p + COUNT) { k = i + 1; }
+        } else {
+            if i > 0 { k = i - 1; }
+        }
+        if k != i {
+            c[C_PATH + 2 * level + 1] = k;
+            let at = p + child_at(area[p..p + PAGE], k);
+            return slide(t, area, c, level, area.read_u32_le(at), area.read_u32_le(at + 4), back);
+        }
+        level = level + 1;
+    }
+    return ABSENT;
+}
+
+pub fn btree_step(t: &mut [u64], area: &mut [u8], c: &mut [u64], back: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= CURSOR
+{
+    let refused = may_read(t, area);
+    if refused != 0 { return refused; }
+    if c[C_STATE] == 0 || c[C_KEPT] == 0 && c[C_CHANGE] != t[CHANGES] { return STALE; }
+    if c[C_DEPTH] == 0 { return ABSENT; }
+    let mut fuel = 3;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let x = c[C_PATH];
+        let i = c[C_PATH + 1];
+        let (p, error) = load(t, area, x >> 32, tree_want(x & LOW32, 0));
+        if error != 0 { return error; }
+        if back == 0 {
+            if i < area.read_u16_le(p + COUNT) {
+                c[C_PATH + 1] = i + 1;
+                return show(area, c, p, i);
+            }
+        } else {
+            if i > 0 {
+                c[C_PATH + 1] = i - 1;
+                return show(area, c, p, i - 1);
+            }
+        }
+        let end = turn(t, area, c, back);
+        if end != 0 { return end; }
+    }
+    return DAMAGED;
+}
+
+pub fn btree_value(t: &mut [u64], area: &mut [u8], c: &[u64], out: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, c.len() >= CURSOR
+{
+    let size = c[C_VALUE_SIZE];
+    if size > out.len() { return SMALL; }
+    if c[C_LONG] == 0 {
+        copy(out[0..size], area[c[C_VALUE]..c[C_VALUE] + size]);
+        return 0;
+    }
+    return read_long(t, area, c[C_LONG], c[C_LONG_STAMP], out[0..size]);
+}
+
+fn folder_of(path: &[u8], room: &mut [u8]) -> usize
+    requires path.len() < 4000, room.len() == PAGE
+{
+    let mut at = path.len();
+    while at > 0 {
+        if path[at - 1] == b'/' {
+            copy(room, path[0..at]);
+            room[at] = 0;
+            return at + 1;
+        }
+        at = at - 1;
+    }
+    room[0] = b'.';
+    room[1] = 0;
+    return 2;
+}
+
+fn create_file(t: &mut [u64], area: &mut [u8], path: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000, path[path.len() - 1] == 0
+{
+    let n = path.len() + 4;
+    copy(area[KEY_ROOM..KEY_ROOM + path.len()], path);
+    area.write(KEY_ROOM + path.len() - 1, b".new\0");
+    let (_, gone) = remove(area[KEY_ROOM..KEY_ROOM + n]);
+    if gone != 0 && gone != MISSING { return gone; }
+    let (file, made) = create(area[KEY_ROOM..KEY_ROOM + n]);
+    if made != 0 { return made; }
+    t[FILE] = file;
+    t[PAGES] = 2;
+    let (_, held) = lock(file);
+    let mut error = held;
+    if error == 0 { error = put_record(t, area, 0, 1, 0); }
+    if error == 0 { error = put_record(t, area, 1, 1, 0); }
+    if error == 0 { error = sync_file(file); }
+    if error != 0 { return error; }
+    let (_, moved) = rename(area[KEY_ROOM..KEY_ROOM + n], path);
+    if moved != 0 { return moved; }
+    return 0;
+}
+
+fn keep_name(area: &mut [u8], path: &[u8]) -> usize with io
+    requires area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000
+{
+    let size = folder_of(path, area[UP_ROOM..UP_ROOM + PAGE]);
+    return sync_folder(area[UP_ROOM..UP_ROOM + size]);
+}
+
+fn open_file(t: &mut [u64], area: &mut [u8], path: &[u8], mode: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, 0 < path.len(), path.len() < 4000, path[path.len() - 1] == 0
+{
+    if mode == READS {
+        let (file, missing) = open_input(path);
+        if missing != 0 { return missing; }
+        t[FILE] = file;
+        let (_, held) = lock(file);
+        return held;
+    }
+    let (file, missing) = open_both(path);
+    if missing == MISSING {
+        let error = create_file(t, area, path);
+        return error;
+    }
+    if missing != 0 { return missing; }
+    t[FILE] = file;
+    let (_, held) = lock(file);
+    return held;
+}
+
+pub fn btree_open(t: &mut [u64], area: &mut [u8], path: &[u8], mode: usize) -> usize with io
+    stack 8192
+    requires mode == EDITS || mode == READS
+{
+    let mut error = arrange(t, area.len());
+    if error != 0 { return error; }
+    if path.len() == 0 || path.len() >= 4000 { return LARGE; }
+    if path[path.len() - 1] != 0 { return LARGE; }
+    t[FILE] = LOW32;
+    error = open_file(t, area, path, mode);
+    if error == 0 {
+        t[MODE] = mode;
+        error = draw_salt(t, area);
+    }
+    if error == 0 { error = recover(t, area); }
+    if error == 0 && mode == EDITS && t[TXN] == 0 { error = keep_name(area, path); }
+    if error != 0 {
+        t[MODE] = 0;
+        if t[FILE] != LOW32 {
+            let (_, kept) = close(t[FILE]);
+            if kept != 0 { return error; }
+        }
+    }
+    return error;
+}
+
+pub fn btree_close(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if t[MODE] == 0 { return CLOSED; }
+    let mut error = 0;
+    if t[MODE] == EDITS {
+        undo(t, area);
+        if t[UNSURE] == 1 {
+            error = put_record(t, area, 1 - t[RECORD], 1, 0);
+            if error == 0 { error = settle_disk(t); }
+        }
+    }
+    t[MODE] = 0;
+    let (_, kept) = close(t[FILE]);
+    if error != 0 { return error; }
+    return kept;
+}

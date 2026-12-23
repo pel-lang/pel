@@ -1,10 +1,14 @@
 mod build;
+mod bytes;
 pub mod cache;
 mod carry;
 mod data;
 mod emit;
 mod infer;
+mod inline;
+mod lane;
 mod linear;
+mod prefix;
 mod proof;
 pub(crate) mod sample;
 mod scan;
@@ -16,6 +20,7 @@ mod tell;
 use crate::arm::{cell, input};
 use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value, Version};
 use crate::parse::Op;
+pub use inline::Inline;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use build::build;
@@ -67,7 +72,8 @@ pub enum Node {
     Bits(Logic, Term, Term),
     Wrap(Term),
     Pow2(Term),
-    Scan(Term, Region, Term, usize),
+    Scan(Term, Region, Term, usize, Option<scan::Key>),
+    Lane(lane::Act, Size, [Term; 3]),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -122,6 +128,7 @@ enum Item {
     Typed(Term, Fact),
     Learned(Claim, usize, usize, usize),
     Write(Term),
+    Lane(Term),
 }
 
 impl Item {
@@ -130,7 +137,7 @@ impl Item {
             Self::Need(_, _, claim) => claim.is_plain().then_some(claim.goal),
             Self::Typed(_, fact) => Some(*fact),
             Self::Learned(claim, ..) => claim.is_plain().then_some(claim.goal),
-            Self::Write(_) => None,
+            Self::Write(_) | Self::Lane(_) => None,
         }
     }
 
@@ -138,7 +145,7 @@ impl Item {
         match self {
             Self::Need(_, _, claim) | Self::Learned(claim, ..) => Some(claim.clone()),
             Self::Typed(_, fact) => Some((*fact).into()),
-            Self::Write(_) => None,
+            Self::Write(_) | Self::Lane(_) => None,
         }
     }
 }
@@ -193,6 +200,7 @@ struct Block {
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
     endless: bool,
+    level: bool,
     state: Vec<Term>,
     tanks: Vec<(usize, usize)>,
     memory: Option<Term>,
@@ -241,6 +249,7 @@ pub struct Flow {
     order: Vec<usize>,
     params: usize,
     globals: Vec<Fact>,
+    duties: Vec<(usize, Claim)>,
     units: BTreeMap<usize, crate::model::Unit>,
     fixed: BTreeMap<usize, u64>,
     specs: Vec<Definition>,
@@ -252,6 +261,8 @@ pub struct Flow {
     lists: Vec<Vec<Actual>>,
     labels: BTreeMap<usize, String>,
     ensures: Vec<Claim>,
+    asked: Vec<Claim>,
+    found: BTreeMap<usize, Vec<Claim>>,
     answers: usize,
     words: usize,
     rich: bool,
@@ -259,6 +270,9 @@ pub struct Flow {
     glides: BTreeMap<usize, scan::Glide>,
     measure: Option<Term>,
     titles: tell::Titles,
+    wide: BTreeSet<Term>,
+    places: BTreeMap<Term, (Term, u16)>,
+    spots: BTreeMap<Term, (Term, Term, u8)>,
 }
 
 pub struct Unit {
@@ -392,8 +406,14 @@ impl Flow {
                 out
             }
             Node::Param(p) => BTreeSet::from([p]),
-            Node::Load(m, _, index, _) | Node::Scan(m, _, index, _) => {
-                &self.free[m.0] | &self.free[index.0]
+            Node::Lane(_, _, [a, b, c]) => &(&self.free[a.0] | &self.free[b.0]) | &self.free[c.0],
+            Node::Load(m, _, index, _) => &self.free[m.0] | &self.free[index.0],
+            Node::Scan(m, _, index, _, key) => {
+                let mut out = &self.free[m.0] | &self.free[index.0];
+                for x in key.iter().flat_map(|k| [k.byte, k.wide]) {
+                    out.extend(&self.free[x.0]);
+                }
+                out
             }
             Node::Store(m, _, index, x, _) => {
                 &(&self.free[m.0] | &self.free[index.0]) | &self.free[x.0]
@@ -426,9 +446,15 @@ impl Flow {
             | Node::After
             | Node::Link => return x,
             Node::Wrap(a) => Node::Wrap(with(self, a)),
+            Node::Lane(act, size, all) => Node::Lane(act, size, all.map(|a| with(self, a))),
             Node::Pow2(a) => Node::Pow2(with(self, a)),
-            Node::Scan(m, region, index, class) => {
-                Node::Scan(with(self, m), region, with(self, index), class)
+            Node::Scan(m, region, index, class, key) => {
+                let (m, index) = (with(self, m), with(self, index));
+                let key = key.map(|k| scan::Key {
+                    byte: with(self, k.byte),
+                    wide: with(self, k.wide),
+                });
+                Node::Scan(m, region, index, class, key)
             }
             Node::Decide(a, op, b) => Node::Decide(with(self, a), op, with(self, b)),
             Node::Add(a, b) => Node::Add(with(self, a), with(self, b)),
@@ -760,6 +786,26 @@ struct Part {
     spent: bool,
 }
 
+impl Part {
+    fn release(&mut self) {
+        let flow = &mut self.flow;
+        flow.nodes = Vec::new();
+        flow.ids = linear::Quick::default();
+        flow.free = Vec::new();
+        flow.blocks = Vec::new();
+        flow.globals = Vec::new();
+        flow.duties = Vec::new();
+        flow.specs = Vec::new();
+        flow.lemmas = Vec::new();
+        flow.memory = std::cell::RefCell::default();
+        flow.lists = Vec::new();
+        flow.wide = BTreeSet::new();
+        flow.places = BTreeMap::new();
+        flow.spots = BTreeMap::new();
+        self.law.library = crate::model::Library::default();
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goal {
     Image,
@@ -771,25 +817,44 @@ pub enum Goal {
 
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     match arrange(src, goal, false) {
-        Err(e) if e.contains(emit::PRESSURE) => arrange(src, goal, true).map_err(|_| e),
+        Err(e) if e.contains(emit::PRESSURE) => arrange(src, goal, true).map_err(|again| {
+            if again.contains(emit::PRESSURE) {
+                e
+            } else {
+                again
+            }
+        }),
         found => found,
     }
 }
 
 fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
-    let function = crate::parse::parse(src)?;
-    function.bare().signature.exported()?;
+    let mut function = crate::parse::parse(src)?;
+    function.bare().signature.exported(function.effects)?;
+    inline::expand(&mut function)?;
+    prefix::expand(&mut function);
+    if function.helpers.iter().all(|f| f.system.is_none()) && function.signature.words.is_empty() {
+        function.effects = false;
+        function.helpers.iter_mut().for_each(|f| f.effects = false);
+    }
+    let function = function;
     if function.others.len() > 1 {
         return Err("a public function returns at most two values".into());
     }
+    let drafted = matches!(goal, Goal::Image | Goal::Scalar);
     let mut parts = Vec::<Part>::new();
     let all = function.helpers.iter().chain([&function]);
     for (index, part) in all.enumerate() {
-        let law = crate::model::declare(part)?;
+        let private = index < function.helpers.len();
+        let law = if drafted && private {
+            crate::model::outline(part)?
+        } else {
+            crate::model::declare(part)?
+        };
         if law.reduction.is_some() {
             return Err("the control graph does not support folds yet".into());
         }
-        let private = index < function.helpers.len();
+        lane::passes(part)?;
         if !private && !part.tables.is_empty() {
             crate::model::declare(&part.bare())?;
         }
@@ -818,11 +883,15 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
         }
         let known = index + usize::from(recursive);
         let spent = parts.iter().map(|p| p.spent).collect::<Vec<_>>();
-        let mut flow = build(part, &function.helpers[..known], private, &spent)?;
+        let brief = drafted && private;
+        let mut flow = build(part, &function.helpers[..known], private, &spent, brief)?;
+        if !drafted && flow.laned() {
+            return Err(format!("{}: {}", part.name, crate::VECTORS));
+        }
         let used = flow.passes(flow.order[0], None);
         flow.infer();
         let tall = function.signature.stack.is_some();
-        if !tall && !part.effects && flow.accelerate() {
+        if !tall && !part.effects && open(part) && flow.accelerate() {
             flow.infer();
         }
         let calls = flow.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
@@ -855,6 +924,9 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
             system: None,
             spent: used,
         });
+        if let Some(part) = parts.last_mut().filter(|_| drafted && private) {
+            part.release();
+        }
     }
     let needed = parts.last().map_or(0, |p| p.code.depth.base);
     if needed > 0 && function.signature.stack.is_none() {
@@ -866,6 +938,9 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
     let last = parts.len() - 1;
     let mut data = data::Data::new(&function, &parts[last].flow)?;
     data.place(&mut parts)?;
+    if drafted {
+        return Ok(proof::unproven(&parts, &data));
+    }
     let calls = parts.iter().any(|p| p.system.is_some());
     for part in parts.iter_mut().filter(|p| calls && p.system.is_none()) {
         for (&k, segment) in &mut part.code.segments {
@@ -873,10 +948,6 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
             let state = state.map(|(j, &x)| (x, crate::arm::FUEL + j as crate::arm::Reg));
             segment.entry.extend(state);
         }
-    }
-    let drafted = matches!(goal, Goal::Image | Goal::Scalar);
-    if drafted {
-        return Ok(proof::unproven(&parts, &data));
     }
     proof::unit(
         &mut parts,
@@ -887,15 +958,20 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
     )
 }
 
+fn open(function: &crate::parse::Function) -> bool {
+    let mut ends = function.ensures.iter().map(|(_, c)| c);
+    ends.all(|c| !c.searches() || c.sought().is_some())
+}
+
 pub(crate) fn scans(src: &str) -> bool {
     let Ok(function) = crate::parse::parse(src) else {
         return false;
     };
-    if function.signature.stack.is_some() {
+    if function.signature.stack.is_some() || !open(&function) {
         return false;
     }
     let known = function.helpers.len();
-    build(&function, &function.helpers[..known], false, &[]).is_ok_and(|mut flow| {
+    build(&function, &function.helpers[..known], false, &[], false).is_ok_and(|mut flow| {
         flow.infer();
         flow.accelerate()
     })
@@ -931,8 +1007,66 @@ pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model:
     })
 }
 
+pub fn sizes(src: &str) -> Result<Vec<Option<u64>>, String> {
+    use crate::model::Cmp;
+    use crate::parse::{constant, Expr};
+    let function = crate::parse::parse(src)?.bare();
+    let rooms = function.signature.real().skip(1);
+    let size = |name: &str| {
+        function.requires.iter().find_map(|(_, claim)| {
+            let whole = claim.range.is_none() && claim.guards.is_empty();
+            let (count, length) = match (&claim.goal.0, &claim.goal.2) {
+                (Expr::Length(x), n) | (n, Expr::Length(x)) => (n, x),
+                _ => return None,
+            };
+            let fixed = whole && claim.goal.1 == Cmp::Eq && length == name;
+            fixed.then(|| constant::value(count).ok())?
+        })
+    };
+    Ok(rooms.map(|b| size(&b.name)).collect())
+}
+
+pub fn fits(src: &str, rooms: &[u64]) -> Result<(), String> {
+    let function = crate::parse::parse(src)?;
+    let flow = build::contract(&function.bare(), false)?;
+    let given = |r: usize| match r {
+        crate::model::WORDS.. => Some(0),
+        2.. if r % 2 == 1 => rooms.get(r / 2 - 1).copied(),
+        _ => None,
+    };
+    let look = |gap: &sample::Gap| match *gap {
+        sample::Gap::Argument(r) => given(r),
+        sample::Gap::Byte(region, _) => given(region.length()).map(|_| 0),
+        _ => None,
+    };
+    for (line, claim) in flow.duties.clone() {
+        let demand = sample::Demand::new(flow.clone(), vec![claim]);
+        let why = match demand.holds(&look) {
+            Ok(()) => continue,
+            Err(sample::Gap::Invalid) => "does not hold for these rooms",
+            Err(_) => "depends on the arguments, which the start code does not check",
+        };
+        return Err(format!("line {line}: the 'requires' {why}"));
+    }
+    Ok(())
+}
+
 fn exponent(n: u64) -> Option<u8> {
     n.is_power_of_two().then(|| n.trailing_zeros() as u8)
+}
+
+fn wide(mask: u64) -> bool {
+    let (mut rest, mut runs) = (mask, 0);
+    while rest > 0 {
+        rest >>= rest.trailing_zeros();
+        let ones = rest.trailing_ones();
+        if !(4..=63).contains(&ones) {
+            return false;
+        }
+        rest >>= ones;
+        runs += 1;
+    }
+    runs > 1 || runs == 1 && mask.trailing_zeros() > 0
 }
 
 struct Axiom {
@@ -942,6 +1076,40 @@ struct Axiom {
 }
 
 impl Flow {
+    fn fields(&mut self, a: Term, mask: u64, steps: &mut Vec<String>) -> Term {
+        let word = self.show(a, &plain);
+        let low = mask.trailing_zeros();
+        if low > 0 {
+            let (by, rest) = (self.constant(1 << low), mask >> low);
+            let high = self.term(Node::Div(a, by));
+            let inner = self.fields(high, rest, steps);
+            let c = 1u64 << low;
+            let at = steps.len();
+            steps.push(format!("have cut{at} \"BAND {word} ({c} * {rest}) = {c} * BAND (DIV {word} {c}) {rest}\" {{ apply mask_skip \"{word}\" \"{low}\" \"{}\" {{ simp [pow2_num] }} {{ simp }} {{ simp }} {{ simp [pow2_num] }} }}; have sum{at} \"{c} * {rest} = {mask}\" {{ simp }}; unfold_at cut{at} [sum{at}]", 64 - low));
+            return self.term(Node::Mul(inner, by));
+        }
+        let ones = mask.trailing_ones();
+        let b = 1u64 << ones;
+        let size = self.constant(b);
+        let first = self.term(Node::Mod(a, size));
+        let left = mask >> ones;
+        if left == 0 {
+            let at = steps.len();
+            steps.push(format!("have cut{at} \"BAND {word} {mask} = MOD {word} {b}\" {{ apply mask_low \"{word}\" \"{ones}\" {{ simp [pow2_num] }} {{ simp }} {{ simp }} }}"));
+            return first;
+        }
+        let gap = left.trailing_zeros();
+        let (k, g, rest) = (ones + gap, 1u64 << gap, left >> gap);
+        let c = 1u64 << k;
+        let by = self.constant(c);
+        let high = self.term(Node::Div(a, by));
+        let inner = self.fields(high, rest, steps);
+        let at = steps.len();
+        steps.push(format!("have cut{at} \"BAND {word} ({} + {c} * {rest}) = MOD {word} {b} + {c} * BAND (DIV {word} {c}) {rest}\" {{ apply mask_run \"{word}\" \"{ones}\" \"{k}\" \"{}\" \"{b}\" \"{c}\" \"{g}\" >> {{ simp [pow2_num] }} }}; have sum{at} \"{} + {c} * {rest} = {mask}\" {{ simp }}; unfold_at cut{at} [sum{at}]", b - 1, 64 - k, b - 1));
+        let whole = self.term(Node::Mul(inner, by));
+        self.term(Node::Add(first, whole))
+    }
+
     fn axioms(&mut self, x: Term) -> Vec<Axiom> {
         let max = self.constant(u64::MAX);
         let one = self.constant(1);
@@ -951,6 +1119,18 @@ impl Flow {
         let mut add = |guard: Option<Fact>, fact: Fact, proof: String| {
             out.push(Axiom { guard, fact, proof });
         };
+        if let Some((a, b)) = self.upper(x) {
+            let most = self.constant(u64::MAX - 1);
+            add(
+                None,
+                Fact(x, Cmp::Le, most),
+                format!("apply high_most >> {SMALL}"),
+            );
+            for (a, rule) in [(a, "high_left"), (b, "high_right")] {
+                add(None, Fact(x, Cmp::Le, a), format!("apply {rule}; {SMALL}"));
+            }
+            return out;
+        }
         match self.node(x) {
             Node::Div(a, b) => {
                 let guard = self.number(b).is_none().then_some(Fact(zero, Cmp::Lt, b));
@@ -997,9 +1177,45 @@ impl Flow {
                     let most = self.constant(63);
                     let proof = format!("have some \"0 < {inner}\" {POSITIVE}; note bounds zeros_some \"{inner}\"; arith");
                     add(Some(Fact(zero, Cmp::Lt, a)), Fact(x, Cmp::Le, most), proof);
+                } else {
+                    let text = show(self, a);
+                    let small = match self.node(a) {
+                        Node::Bits(Logic::And, l, r) => format!(
+                            "arith | {{ note bounds band_facts \"{}\" \"{}\"; arith }}",
+                            show(self, l),
+                            show(self, r)
+                        ),
+                        _ => "arith".into(),
+                    };
+                    for bits in (8..=64).step_by(8) {
+                        let size = 1u128 << bits;
+                        let count = self.constant(bits);
+                        let low = match u64::try_from(size) {
+                            Ok(size) => {
+                                let size = self.constant(size);
+                                self.term(Node::Mod(a, size))
+                            }
+                            Err(_) => {
+                                let top = self.constant(1 << 56);
+                                self.term(Node::Div(a, top))
+                            }
+                        };
+                        let proof = format!("have none \"MOD {text} {size} = 0\" {{ apply trailing_rest \"{text}\" \"{size}\" \"{bits}\" {{ simp [pow2_num] }} {{ arith }} {{ {small} }} {{ arith }} }}; arith");
+                        add(
+                            Some(Fact(count, Cmp::Le, x)),
+                            Fact(low, Cmp::Eq, zero),
+                            proof,
+                        );
+                    }
                 }
             }
             Node::Bits(op, a, b) => {
+                let mask = self.number(b).filter(|&n| op == Logic::And && wide(n));
+                if let Some(mask) = mask.filter(|_| self.tree(a, &mut None).is_none()) {
+                    let mut steps = Vec::new();
+                    let sum = self.fields(a, mask, &mut steps);
+                    add(None, Fact(x, Cmp::Eq, sum), steps.join("; ") + "; arith");
+                }
                 let (left, right) = (show(self, a), show(self, b));
                 let rule = match op {
                     Logic::And => "band",
@@ -1037,7 +1253,7 @@ impl Flow {
                 add(
                     Some(Fact(a, Cmp::Le, max)),
                     Fact(x, Cmp::Eq, a),
-                    format!("apply arith_mod \"{text}\" \"18446744073709551616\" \"0\" \"{text}\" >> arith"),
+                    format!("apply arith_mod \"{text}\" \"18446744073709551616\" \"0\" \"{text}\" >> {{ arith | {{ diffs; arith }} }}"),
                 );
             }
             Node::Pow2(b) => {
@@ -1058,6 +1274,17 @@ impl Flow {
             _ => {}
         }
         out
+    }
+
+    fn upper(&self, x: Term) -> Option<(Term, Term)> {
+        let half = |x: Term| match self.node(x) {
+            Node::Div(a, b) if self.number(b) == Some(1 << 32) => Some(a),
+            _ => None,
+        };
+        match self.node(half(half(x)?)?) {
+            Node::Mul(a, b) => Some((a, b)),
+            _ => None,
+        }
     }
 
     fn bitwise(&self) -> bool {
@@ -1088,6 +1315,11 @@ impl Flow {
                     node => node,
                 }
             }
+            Op::High => {
+                let whole = self.term(Node::Mul(a, b));
+                let half = self.constant(1 << 32);
+                Node::Div(self.term(Node::Div(whole, half)), half)
+            }
             Op::Shl | Op::Shr => {
                 let power = match self.number(b) {
                     Some(n) if n > 63 => return Err("a shift distance must be below 64".into()),
@@ -1108,4 +1340,5 @@ impl Flow {
     }
 }
 
+const SMALL: &str = "{ assumption | arith | { unfold [WORD_def]; arith } }";
 const POSITIVE: &str = "{ arith | assumption | { apply pow2_pos } }";

@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import command_tree
 
 
-JOBS = {"compiler", "programs", "preview", "linux-installer"}
+JOBS = {"compiler", "programs", "programs-second", "preview", "linux-installer"}
 MATCH = "Confirm the pull request and checkout have the same tree"
 
 
@@ -189,7 +189,7 @@ def main():
         runs = f"{env['GITHUB_SERVER_URL']}/{repo}/actions/runs"
         if prior is not None:
             print(
-                f"Tree `{tree}` passed all four jobs in [run {prior}]({runs}/{prior}). The preview is available there.",
+                f"Tree `{tree}` passed all jobs in [run {prior}]({runs}/{prior}). The preview is available there.",
                 file=summary,
             )
         elif commands is None:

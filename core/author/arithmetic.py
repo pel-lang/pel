@@ -14,6 +14,7 @@ from hol import (
     Trace,
     atom,
     bound,
+    const,
     declarations,
     dest,
     equation,
@@ -124,7 +125,9 @@ def checked_sum(t, machine, result, body, post, simplify):
     last = post[2]
     lhs, rhs = dest(last, "WADD", 2)
     regs = fun(NUM, NUM)
-    accept = lam(regs, atom("<", BOOL, app(bound(0, regs), number(0)), number(256)))
+    first = app(bound(0, regs), number(0))
+    word = atom("<", BOOL, first, const("WORD", NUM))
+    accept = lam(regs, atom("/\\", BOOL, word, atom("<", BOOL, first, number(256))))
     left, right = lam(regs, lhs), lam(regs, rhs)
     shape = simplify(t.spec(t.named("checked_sum"), accept, left, right, body))
 

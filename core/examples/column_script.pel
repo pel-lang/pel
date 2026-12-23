@@ -1,0 +1,623 @@
+use column;
+use column_run;
+use column_load;
+
+const STEPS_MADE: usize = 0;
+const TABLES_MADE: usize = 1;
+const COLUMNS_MADE: usize = 2;
+const DATA_END: usize = 3;
+const PHASE: usize = 4;
+const SHAPES: usize = 5;
+const SHAPES_MADE: usize = 6;
+const MOST_STEPS: usize = 256;
+const MOST_SHAPES: usize = 16;
+const SHAPES_AT: usize = 8;
+
+const TO_REGISTER: usize = 1;
+const A_REGISTER: usize = 2;
+const B_REGISTER: usize = 3;
+const TO_STORE: usize = 4;
+const A_STORE: usize = 5;
+const B_STORE: usize = 6;
+const A_COLUMN: usize = 7;
+const C_NUMBER: usize = 8;
+const D_NUMBER: usize = 9;
+const TO_NUMBER: usize = 10;
+const A_NUMBER: usize = 11;
+const B_NUMBER: usize = 12;
+const VALUES_LIST: usize = 13;
+const KEY_LIST: usize = 14;
+const WORDING: usize = 15;
+const D_MAYBE: usize = 16;
+const CELL_LIST: usize = 17;
+const ORDER_LIST: usize = 18;
+const A_TABLE: usize = 19;
+
+const ROWS_1: usize = A_COLUMN | C_NUMBER << 5 | D_NUMBER << 10;
+const TEXT_1: usize = A_COLUMN | WORDING << 5;
+const LOAD_1: usize = TO_REGISTER | A_COLUMN << 5;
+const THREE: usize = TO_REGISTER | A_REGISTER << 5 | B_REGISTER << 10;
+const TWO: usize = TO_REGISTER | A_REGISTER << 5;
+const WHERE_1: usize = A_REGISTER | C_NUMBER << 5 | D_NUMBER << 10;
+const PROBE_1: usize = A_STORE | KEY_LIST << 5;
+const CELL_1: usize = TO_NUMBER | A_REGISTER << 5;
+const FETCH_1: usize = TO_REGISTER | A_NUMBER << 5;
+
+const W_SCAN: usize = b"scan";
+const W_WALK: usize = b"walk";
+const W_SORTED: usize = b"sorted";
+const W_STORE: usize = b"store";
+const W_SORT: usize = b"sort";
+const W_RANGE: usize = b"range";
+const W_OUTSIDE: usize = b"outside";
+const W_IS: usize = b"is";
+const W_NOT_TEXT: usize = b"differs";
+const W_BEGINS: usize = b"begins";
+const W_BELOW: usize = b"below";
+const W_UPTO: usize = b"upto";
+const W_ABOVE: usize = b"above";
+const W_FROM: usize = b"from";
+const W_LOAD: usize = b"load";
+const W_PACK: usize = b"pack";
+const W_FIXED: usize = b"fixed";
+const W_ADD: usize = b"add";
+const W_SUB: usize = b"sub";
+const W_MUL: usize = b"mul";
+const W_EQ: usize = b"eq";
+const W_NE: usize = b"ne";
+const W_LT: usize = b"lt";
+const W_LE: usize = b"le";
+const W_GT: usize = b"gt";
+const W_GE: usize = b"ge";
+const W_AND: usize = b"and";
+const W_OR: usize = b"or";
+const W_NOT: usize = b"not";
+const W_MISSING: usize = b"missing";
+const W_WHERE: usize = b"where";
+const W_UNLESS: usize = b"unless";
+const W_TAKE: usize = b"take";
+const W_EMIT: usize = b"emit";
+const W_KEEP: usize = b"keep";
+const W_FETCH: usize = b"fetch";
+const W_TOTAL: usize = b"total";
+const W_LOW: usize = b"low";
+const W_HIGH: usize = b"high";
+const W_JOIN: usize = b"join";
+const W_SEMI: usize = b"semi";
+const W_ANTI: usize = b"anti";
+const W_GROUP: usize = b"group";
+const W_SUM: usize = b"sum";
+const W_COUNT: usize = b"count";
+const W_KNOWN: usize = b"known";
+const W_MIN: usize = b"min";
+const W_MAX: usize = b"max";
+const W_INTERN: usize = b"intern";
+const W_TABLE: usize = b"table";
+const W_COLUMN: usize = b"column";
+const W_PRINT: usize = b"print";
+const W_SKIP: usize = b"skip";
+const W_TEXT: usize = b"text";
+const W_DATE: usize = b"date";
+const W_DECIMAL: usize = b"decimal";
+const W_HEADER: usize = b"header";
+const W_WIDE: usize = b"wide";
+const W_LETTERS: usize = b"letters";
+const W_INT: usize = b"int";
+const W_FIRST: usize = b"first";
+const W_ASC: usize = b"asc";
+const W_DESC: usize = b"desc";
+const W_I8: usize = b"i8";
+const W_I16: usize = b"i16";
+const W_I32: usize = b"i32";
+const W_I64: usize = b"i64";
+const W_U8: usize = b"u8";
+const W_U16: usize = b"u16";
+const W_U32: usize = b"u32";
+
+const S_NUMBER: usize = 1;
+const S_DATE: usize = 2;
+const S_TEXT: usize = 3;
+const S_WIDE: usize = 4;
+const S_LETTERS: usize = 5;
+
+fn word_at(s: &[u8], from: usize, end: usize) -> u64 {
+    if end - from > 8 { return 0; }
+    let mut x = 0;
+    let mut i = end;
+    while i > from {
+        i = i - 1;
+        x = x << 8 | s[i];
+    }
+    return x;
+}
+
+inline fn kind(op: usize, mode: usize, field: usize, shape: usize) -> u64 {
+    return op | mode << 5 | field << 9 | shape << 12;
+}
+
+fn pass_word(w: u64) -> u64 {
+    if w == W_RANGE { return kind(RANGE, 0, B, ROWS_1); }
+    if w == W_OUTSIDE { return kind(RANGE, 1, B, ROWS_1); }
+    if w == W_IS { return kind(MATCH, EQUAL, B, TEXT_1); }
+    if w == W_NOT_TEXT { return kind(MATCH, DIFFERENT, B, TEXT_1); }
+    if w == W_BEGINS { return kind(MATCH, PREFIX, B, TEXT_1); }
+    if w == W_BELOW { return kind(MATCH, LESS, B, TEXT_1); }
+    if w == W_UPTO { return kind(MATCH, AT_MOST, B, TEXT_1); }
+    if w == W_ABOVE { return kind(MATCH, GREATER, B, TEXT_1); }
+    if w == W_FROM { return kind(MATCH, AT_LEAST, B, TEXT_1); }
+    if w == W_LOAD { return kind(LOAD, 0, B, LOAD_1); }
+    if w == W_PACK { return kind(PACK, 0, B, LOAD_1); }
+    if w == W_FIXED { return kind(FIXED, 0, B, TO_REGISTER | C_NUMBER << 5); }
+    if w == W_ADD { return kind(MATH, ADD, C, THREE); }
+    if w == W_SUB { return kind(MATH, SUBTRACT, C, THREE); }
+    if w == W_MUL { return kind(MATH, MULTIPLY, C, THREE); }
+    if w == W_EQ { return kind(COMPARE, EQUAL, C, THREE); }
+    if w == W_NE { return kind(COMPARE, DIFFERENT, C, THREE); }
+    if w == W_LT { return kind(COMPARE, LESS, C, THREE); }
+    if w == W_LE { return kind(COMPARE, AT_MOST, C, THREE); }
+    if w == W_GT { return kind(COMPARE, GREATER, C, THREE); }
+    if w == W_GE { return kind(COMPARE, AT_LEAST, C, THREE); }
+    if w == W_AND { return kind(AND, 0, C, THREE); }
+    if w == W_OR { return kind(OR, 0, C, THREE); }
+    if w == W_NOT { return kind(NOT, 0, C, TWO); }
+    if w == W_MISSING { return kind(MISSING, 0, C, TWO); }
+    if w == W_WHERE { return kind(WHERE, 0, B, WHERE_1); }
+    if w == W_UNLESS { return kind(WHERE, 1, B, WHERE_1); }
+    if w == W_TAKE { return kind(TAKE, 0, B, TWO); }
+    return 0;
+}
+
+fn store_word(w: u64) -> u64 {
+    if w == W_SCAN { return kind(SCAN, 0, B, A_TABLE); }
+    if w == W_WALK { return kind(WALK, 0, B, A_STORE); }
+    if w == W_SORTED { return kind(WALK, 1, B, A_STORE); }
+    if w == W_STORE {
+        return kind(STORE, 0, D, TO_STORE | A_NUMBER << 5 | B_NUMBER << 10 | C_NUMBER << 15 | D_MAYBE << 20);
+    }
+    if w == W_SORT { return kind(SORT, 0, TO, A_STORE | CELL_LIST << 5 | ORDER_LIST << 10 | 20 << 15); }
+    if w == W_EMIT { return kind(EMIT, 0, D, VALUES_LIST | D_MAYBE << 5); }
+    if w == W_KEEP { return kind(KEEP, 0, D, TO_STORE | VALUES_LIST << 5 | D_MAYBE << 10); }
+    if w == W_FETCH { return kind(FETCH, 0, B, FETCH_1); }
+    if w == W_TOTAL { return kind(TOTAL, 0, B, FETCH_1); }
+    if w == W_LOW { return kind(TOTAL, 1, B, FETCH_1); }
+    if w == W_HIGH { return kind(TOTAL, 2, B, FETCH_1); }
+    if w == W_JOIN { return kind(PROBE, 0, D, PROBE_1); }
+    if w == W_SEMI { return kind(PROBE, 1, D, PROBE_1); }
+    if w == W_ANTI { return kind(PROBE, 2, D, PROBE_1); }
+    if w == W_GROUP { return kind(GROUP, 0, D, A_STORE | KEY_LIST << 5); }
+    if w == W_SUM { return kind(SUM, 0, D, CELL_1); }
+    if w == W_COUNT { return kind(COUNT, 0, B, TO_NUMBER); }
+    if w == W_KNOWN { return kind(COUNT, 1, B, CELL_1); }
+    if w == W_MIN { return kind(LEAST, 0, B, CELL_1); }
+    if w == W_MAX { return kind(MOST, 0, B, CELL_1); }
+    if w == W_INTERN { return kind(INTERN, 0, C, TWO | B_STORE << 10); }
+    return 0;
+}
+
+fn next_word(s: &[u8], at: usize, end: usize) -> (usize, usize) {
+    let mut i = at;
+    while i < end {
+        if s[i] > 32 { break; }
+        i = i + 1;
+    }
+    let from = i;
+    while i < end {
+        if s[i] <= 32 { break; }
+        i = i + 1;
+    }
+    return (from, i);
+}
+
+fn plain_number(s: &[u8], from: usize, end: usize) -> (u64, bool) {
+    if from == end { return (0, false); }
+    let w = word_at(s, from, end);
+    if w == W_MIN { return (TOP, true); }
+    if w == W_MAX { return (TOP - 1, true); }
+    if end - from == 10 {
+        if s[from + 4] == b'-' {
+            let (d, good) = date_value(s, from, end);
+            return (d, good);
+        }
+    }
+    let mut places = 0;
+    let mut i = from;
+    while i < end {
+        if s[i] == b'.' {
+            places = end - i - 1;
+            break;
+        }
+        i = i + 1;
+    }
+    if places > 18 { return (0, false); }
+    let (x, fine) = number_value(s, from, end, places);
+    return (x, fine);
+}
+
+fn small_number(s: &[u8], from: usize, end: usize, letter: usize, most: usize) -> usize {
+    let mut i = from;
+    if letter != 0 {
+        if from >= end { return ONES; }
+        if s[from] != letter { return ONES; }
+        i = from + 1;
+    }
+    if i >= end || end - i > 3 { return ONES; }
+    let x = digits(s, i, end - i);
+    if x > most { return ONES; }
+    return x;
+}
+
+fn find_name(cells: &[u64], s: &[u8], base: usize, size: usize, count: usize, from: usize, end: usize) -> usize {
+    let mut k = count;
+    while k > 0 {
+        k = k - 1;
+        let at = base + size * k;
+        if cells[at + NAME_SIZE] == end - from {
+            if same_text(s, cells[at + NAME], from, end - from) { return k; }
+        }
+    }
+    return ONES;
+}
+
+fn list_part(s: &[u8], at: usize, end: usize) -> usize {
+    let mut i = at;
+    while i < end {
+        if s[i] == b',' { return i; }
+        i = i + 1;
+    }
+    return end;
+}
+
+fn order_of(s: &[u8], from: usize, end: usize) -> usize {
+    let mut flags = 0;
+    let mut stop = end;
+    if end - from > 6 {
+        if s[end - 6] == b'-' && word_at(s, end - 5, end) == W_FIRST {
+            flags = 2;
+            stop = end - 6;
+        }
+    }
+    let w = word_at(s, from, stop);
+    if w == W_ASC { return flags; }
+    if w == W_DESC { return flags + 1; }
+    return ONES;
+}
+
+fn list_of(s: &[u8], from: usize, end: usize, how: usize) -> (u64, u64, usize) {
+    let mut at = from;
+    let mut low = 0;
+    let mut high = 0;
+    let mut n = 0;
+    let mut most = 16;
+    if how != VALUES_LIST { most = 8; }
+    if how == KEY_LIST && end - from == 1 {
+        if s[from] == b'-' { return (0, 0, 0); }
+    }
+    while at < end {
+        let stop = list_part(s, at, end);
+        let mut x = 0;
+        if how == ORDER_LIST { x = order_of(s, at, stop); } else {
+            if how == CELL_LIST { x = small_number(s, at, stop, 0, 31); } else {
+                x = small_number(s, at, stop, b'r', 31);
+            }
+        }
+        if x == ONES || n == most { return (0, 0, 99); }
+        if n < 8 { low = low | x << 8 * n; } else { high = high | x << 8 * (n - 8); }
+        n = n + 1;
+        at = stop + 1;
+    }
+    if n == 0 { return (0, 0, 99); }
+    return (low, high, n);
+}
+
+fn put_list(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end: usize) -> bool {
+    let (low, high, n) = list_of(s, from, end, how);
+    if n > 16 { return false; }
+    if how == VALUES_LIST {
+        cells[p + A] = low;
+        cells[p + B] = high;
+        cells[p + C] = n;
+        return true;
+    }
+    if how == ORDER_LIST {
+        cells[p + C] = low;
+        return n == cells[p + D];
+    }
+    cells[p + B] = low;
+    if how == CELL_LIST { cells[p + D] = n; } else { cells[p + C] = n; }
+    return true;
+}
+
+fn put_operand(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end: usize) -> bool {
+    if how == VALUES_LIST || how == KEY_LIST || how == CELL_LIST || how == ORDER_LIST {
+        return put_list(cells, s, p, how, from, end);
+    }
+    let mut field = TO;
+    let mut x = ONES;
+    if how <= B_REGISTER {
+        field = how;
+        x = small_number(s, from, end, b'r', 31);
+    } else {
+        if how <= B_STORE {
+            field = how - 3;
+            x = small_number(s, from, end, b's', 5);
+        } else {
+            if how == A_COLUMN {
+                field = A;
+                x = find_name(cells, s, COLUMNS_AT, COLUMN_SIZE, cells[COLUMNS_MADE], from, end);
+            }
+            if how == A_TABLE {
+                field = A;
+                x = find_name(cells, s, TABLES_AT, TABLE_SIZE, cells[TABLES_MADE], from, end);
+                if x != ONES { x = cells[TABLES_AT + TABLE_SIZE * x + COUNTED]; }
+            }
+        }
+    }
+    if how <= A_COLUMN || how == A_TABLE {
+        if x == ONES { return false; }
+        cells[p + field] = x;
+        return true;
+    }
+    if how == C_NUMBER { field = C; }
+    if how == D_NUMBER || how == D_MAYBE { field = D; }
+    if how == A_NUMBER { field = A; }
+    if how == B_NUMBER { field = B; }
+    let (y, good) = plain_number(s, from, end);
+    cells[p + field] = y;
+    return good;
+}
+
+fn quoted_text(s: &[u8], from: usize, end: usize) -> usize {
+    if from >= end { return ONES; }
+    if s[from] != b'\'' { return ONES; }
+    let mut i = from + 1;
+    while i < end {
+        if s[i] == b'\'' { return i; }
+        i = i + 1;
+    }
+    return ONES;
+}
+
+fn step_line(cells: &mut [u64], s: &[u8], w: u64, at: usize, end: usize, line: usize) -> bool {
+    let mut code = pass_word(w);
+    if code == 0 { code = store_word(w); }
+    if code == 0 || cells[STEPS_MADE] >= MOST_STEPS { return false; }
+    let p = PLAN_AT + STEP * cells[STEPS_MADE];
+    let mut k = 0;
+    while k < STEP {
+        cells[p + k] = 0;
+        k = k + 1;
+    }
+    cells[p + OP] = code & 31;
+    cells[p + (code >> 9 & 7)] = code >> 5 & 15;
+    let mut shape = code >> 12;
+    let mut from = at;
+    while shape != 0 {
+        let how = shape & 31;
+        let (a, b) = next_word(s, from, end);
+        let mut stop = b;
+        if how == WORDING {
+            stop = quoted_text(s, a, end);
+            if stop == ONES { return false; }
+            cells[p + C] = a + 1;
+            cells[p + D] = stop - a - 1;
+            stop = stop + 1;
+        } else {
+            if a == b {
+                if how != D_MAYBE && how != 20 { return false; }
+            } else {
+                let mut form = how;
+                if how == 20 { form = TO_NUMBER; }
+                if !put_operand(cells, s, p, form, a, b) { return false; }
+            }
+        }
+        from = stop;
+        shape = shape >> 5;
+    }
+    let (rest, over) = next_word(s, from, end);
+    if rest != over { return false; }
+    cells[LINES_AT + cells[STEPS_MADE]] = line;
+    cells[STEPS_MADE] = cells[STEPS_MADE] + 1;
+    return true;
+}
+
+fn type_of(w: u64) -> usize {
+    if w == W_I8 { return 0; }
+    if w == W_I16 { return 1; }
+    if w == W_I32 || w == W_DATE { return 2; }
+    if w == W_I64 || w == W_DECIMAL { return 3; }
+    if w == W_U8 { return 4; }
+    if w == W_U16 { return 5; }
+    if w == W_U32 { return 6; }
+    if w == W_TEXT { return TEXT; }
+    if w == W_SKIP { return SKIPPED; }
+    return ONES;
+}
+
+fn column_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
+    let count = cells[COLUMNS_MADE];
+    if cells[TABLES_MADE] == 0 || count >= MOST_COLUMNS { return false; }
+    let (a, b) = next_word(s, at, end);
+    let (p, q) = next_word(s, b, end);
+    if a == b || p == q { return false; }
+    if find_name(cells, s, COLUMNS_AT, COLUMN_SIZE, count, a, b) != ONES { return false; }
+    let w = word_at(s, p, q);
+    let form = type_of(w);
+    if form == ONES { return false; }
+    let k = COLUMNS_AT + COLUMN_SIZE * count;
+    cells[k + NAME] = a;
+    cells[k + NAME_SIZE] = b - a;
+    cells[k + TYPE] = form;
+    cells[k + DIGITS] = 0;
+    cells[k + BYTES] = 0;
+    cells[k + GAPS] = 0;
+    if w == W_DATE { cells[k + DIGITS] = DATE; }
+    let mut last = q;
+    if w == W_DECIMAL {
+        let (x, y) = next_word(s, q, end);
+        let places = small_number(s, x, y, 0, 18);
+        if places == ONES { return false; }
+        cells[k + DIGITS] = places;
+        last = y;
+    }
+    let (rest, over) = next_word(s, last, end);
+    if rest != over { return false; }
+    let t = TABLES_AT + TABLE_SIZE * (cells[TABLES_MADE] - 1);
+    cells[t + COUNTED] = cells[t + COUNTED] + 1;
+    cells[COLUMNS_MADE] = count + 1;
+    return true;
+}
+
+fn table_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
+    let count = cells[TABLES_MADE];
+    if count >= MOST_TABLES { return false; }
+    let (a, b) = next_word(s, at, end);
+    let (p, q) = next_word(s, b, end);
+    if a == b || p == q { return false; }
+    if find_name(cells, s, TABLES_AT, TABLE_SIZE, count, a, b) != ONES { return false; }
+    let t = TABLES_AT + TABLE_SIZE * count;
+    cells[t + NAME] = a;
+    cells[t + NAME_SIZE] = b - a;
+    cells[t + PATH] = p;
+    cells[t + PATH_SIZE] = q - p;
+    cells[t + DIVIDER] = b',';
+    cells[t + HEADED] = 0;
+    cells[t + FIRST_COLUMN] = cells[COLUMNS_MADE];
+    cells[t + COUNTED] = 0;
+    let mut from = q;
+    let mut fuel = 3;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let (x, y) = next_word(s, from, end);
+        if x == y {
+            cells[TABLES_MADE] = count + 1;
+            return true;
+        }
+        from = y;
+        if y - x == 1 { cells[t + DIVIDER] = s[x]; } else {
+            if word_at(s, x, y) != W_HEADER { return false; }
+            cells[t + HEADED] = 1;
+        }
+    }
+    return false;
+}
+
+fn print_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
+    let mut from = at;
+    let mut fuel = 40;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let (a, b) = next_word(s, from, end);
+        if a == b { return true; }
+        let w = word_at(s, a, b);
+        from = b;
+        let mut form = 0;
+        if w == W_INT || w == W_DECIMAL { form = S_NUMBER; }
+        if w == W_DATE { form = S_DATE; }
+        if w == W_TEXT { form = S_TEXT; }
+        if w == W_WIDE { form = S_WIDE; }
+        if w == W_LETTERS { form = S_LETTERS; }
+        if form == 0 || cells[SHAPES_MADE] >= MOST_SHAPES { return false; }
+        if w == W_DECIMAL || w == W_WIDE {
+            let (x, y) = next_word(s, from, end);
+            let places = small_number(s, x, y, 0, 18);
+            if places == ONES { return false; }
+            form = form | places << 8;
+            from = y;
+        }
+        cells[SHAPES_AT + cells[SHAPES_MADE]] = form;
+        cells[SHAPES_MADE] = cells[SHAPES_MADE] + 1;
+    }
+    return false;
+}
+
+fn put_digits(out: &mut [u8], at: usize, low: u64, high: u64, places: usize) -> usize {
+    let mut a = low;
+    let mut b = high;
+    let mut o = at;
+    if high >= TOP {
+        a = (low ^ ONES).wrapping_add(1);
+        b = high ^ ONES;
+        if a == 0 { b = b.wrapping_add(1); }
+        out[o] = b'-';
+        o = o + 1;
+    }
+    let mut p0 = a & WORD;
+    let mut p1 = a >> 32;
+    let mut p2 = b & WORD;
+    let mut p3 = b >> 32;
+    let mut n = 0;
+    let end = at + 60;
+    let mut fuel = 60;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let q3 = p3 / 10;
+        let r3 = (p3 - 10 * q3) << 32 | p2;
+        let q2 = r3 / 10;
+        let r2 = (r3 - 10 * q2) << 32 | p1;
+        let q1 = r2 / 10;
+        let r1 = (r2 - 10 * q1) << 32 | p0;
+        let q0 = r1 / 10;
+        if n == places && places > 0 {
+            out[end - n - 1] = b'.';
+            n = n + 1;
+        }
+        out[end - n - 1] = b'0' + (r1 - 10 * q0);
+        n = n + 1;
+        p3 = q3;
+        p2 = q2;
+        p1 = q1;
+        p0 = q0;
+        if p0 | p1 | p2 | p3 == 0 && n > places + 1 { break; }
+        if p0 | p1 | p2 | p3 == 0 && places == 0 { break; }
+    }
+    let mut k = 0;
+    while k < n {
+        out[o + k] = out[end - n + k];
+        k = k + 1;
+    }
+    return o + n;
+}
+
+fn put_date(out: &mut [u8], at: usize, value: u64) -> usize {
+    let z = value.wrapping_add(719468 + 146097 * 5);
+    if z >= 146097 * 40 { return put_digits(out, at, value, (value >> 63).wrapping_mul(ONES), 0); }
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let mut month = mp + 3;
+    let mut year = yoe + era * 400;
+    if mp >= 10 {
+        month = mp - 9;
+        year = year + 1;
+    }
+    if year < 2000 || year > 11999 {
+        return put_digits(out, at, value, (value >> 63).wrapping_mul(ONES), 0);
+    }
+    year = year - 2000;
+    out[at] = b'0' + year / 1000;
+    out[at + 1] = b'0' + year / 100 % 10;
+    out[at + 2] = b'0' + year / 10 % 10;
+    out[at + 3] = b'0' + year % 10;
+    out[at + 4] = b'-';
+    out[at + 5] = b'0' + month / 10;
+    out[at + 6] = b'0' + month % 10;
+    out[at + 7] = b'-';
+    out[at + 8] = b'0' + day / 10;
+    out[at + 9] = b'0' + day % 10;
+    return at + 10;
+}
+
+fn put_letters(out: &mut [u8], at: usize, value: u64) -> usize {
+    let x = value ^ TOP;
+    let mut n = x & 255;
+    if n > 7 { n = 7; }
+    let mut k = 0;
+    while k < n {
+        out[at + k] = x >> 56 - 8 * k & 255;
+        k = k + 1;
+    }
+    return at + n;
+}

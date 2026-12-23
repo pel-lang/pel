@@ -1086,7 +1086,12 @@ fn core(facts: &[Thm]) -> Res<Option<Vec<Thm>>> {
             for (at, &(atom, c)) in row.iter().enumerate() {
                 let Some((rest, from)) = gather(Some(at)) else { continue };
                 let high = c < 0;
-                let limit = if high { rest.div_euclid(-c) } else { -rest.div_euclid(c) };
+                let found = if high {
+                    c.checked_neg().and_then(|c| rest.checked_div_euclid(c))
+                } else {
+                    rest.checked_div_euclid(c).and_then(i128::checked_neg)
+                };
+                let Some(limit) = found else { continue };
                 let better = match ends[atom][usize::from(high)] {
                     Some(e) if high => limit < trail[e].limit,
                     Some(e) => limit > trail[e].limit,

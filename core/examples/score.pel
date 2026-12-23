@@ -1,0 +1,83 @@
+use log;
+use cache;
+use server;
+use double;
+use digits;
+
+const ENDLESS_SCORE: usize = 9218868437227405312;
+const SCORE_SIGN: usize = 9223372036854775808;
+const INF: usize = b"inf";
+const INFINITY: usize = b"infinity";
+
+fn score_whole(n: usize) -> usize
+{
+    if n == 0 { return 0; }
+    let lead = n.leading_zeros();
+    return 1086 - lead << 52 | n << lead >> 11 & 4503599627370495;
+}
+
+fn score_read(s: &[u8]) -> (usize, usize)
+{
+    let mut big: [u64; 192];
+    let mut from = 0;
+    let mut sign = 0;
+    if s.len() == 0 { return (0, 0); }
+    if s[0] == 45 || s[0] == 43 {
+        from = 1;
+        if s[0] == 45 { sign = SCORE_SIGN; }
+    }
+    let name = word(s, from, s.len());
+    if name == INF || name == INFINITY { return (1, sign | ENDLESS_SCORE); }
+    let mut i = from;
+    let mut whole = 0;
+    let mut some = 0;
+    let mut dots = 0;
+    let mut value = 0;
+    while i < s.len() {
+        let c = s[i];
+        if c == 46 {
+            if dots == 1 { return (0, 0); }
+            dots = 1;
+        } else {
+            if c < 48 || c > 57 { break; }
+            whole = whole + 1;
+            if c != 48 { some = 1; }
+            if whole < 16 { value = value * 10 + (c - 48); }
+        }
+        i = i + 1;
+    }
+    if whole == 0 { return (0, 0); }
+    if i == s.len() && dots == 0 && whole < 16 {
+        if value == 0 { return (1, 0); }
+        return (1, sign | score_whole(value));
+    }
+    if i < s.len() {
+        if s[i] | 32 != 101 { return (0, 0); }
+        i = i + 1;
+        if i < s.len() {
+            if s[i] == 45 || s[i] == 43 { i = i + 1; }
+        }
+        if i == s.len() { return (0, 0); }
+        while i < s.len() {
+            if s[i] < 48 || s[i] > 57 { return (0, 0); }
+            i = i + 1;
+        }
+    }
+    let bits = precise(big[0..192], s, from, s.len());
+    if bits == ENDLESS_SCORE || bits == 0 && some == 1 { return (2, sign | bits); }
+    if bits == 0 { return (1, 0); }
+    return (1, sign | bits);
+}
+
+fn score_text(d: &mut [u8], at: usize, bits: usize) -> usize
+{
+    let mut x: [u64; 256];
+    return double_text(d, at, bits, x[0..256]);
+}
+
+fn score_put(d: &mut [u8], at: usize, bits: usize) -> usize
+{
+    let mut v: [u8; 48];
+    let n = score_text(v[0..48], 0, bits);
+    return bulk(d, at, v[0..n]);
+}

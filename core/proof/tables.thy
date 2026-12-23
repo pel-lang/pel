@@ -261,3 +261,76 @@ proof
     { have no "~(j + 1 = w)" { assumption }; have got "h (q + (w * i + j)) = if j + 1 = w then DIV (f i) (pow2 (8 * j)) else table_digit (f i) j" { assumption }; rewrite [got, no, table_else] } }
   { assumption }
 qed
+
+theorem fronted: !n (low:(num -> num) -> num -> num) (bound:(num -> num) -> bool) code front entry effect outer after body.
+  extent front = n ==> size code = n ==>
+  (!p. aligned p ==> aligned (p + n)) ==>
+  (!h p. aligned p /\ loaded front h p ==> installed code (fetch h) p) ==>
+  (!r. low r 30 = r 30) ==>
+  (!f R W r z c p h nf vf P. installed code f p ==> p + n < WORD ==> bound r ==>
+    returns f R W (Mach (low r) z c (p + n) h nf vf) P ==>
+    returns f R W (Mach r z c p h nf vf) P) ==>
+  conforms entry effect body ==>
+  (!R W r h. outer R W r h ==> bound r /\ entry R W (low r) h) ==>
+  (!r h t. effect (low r) h t ==> after r h t) ==>
+  conforms outer after (join front body)
+proof
+  intro; unfold_at h7 [conforms_def]; unfold [conforms_def]; rewrite [grouped_size, h1]; intro
+  have parts "loaded front h p /\ loaded body h (p + extent front)" { apply grouped_load; assumption }
+  unfold_at parts [h1]; apply from_returns { assumption }
+  have both "bound r /\ entry R W (low r) h" { apply h8; assumption }
+  cases both
+  apply h6
+  { apply installed_within { apply h4 >> assumption } { arith } { arith } }
+  { arith }
+  { assumption }
+  have unchanged "untouched W (p + n) (p + n + extent body)"
+  { unfold [untouched_def]; intro; unfold_at h13 [untouched_def]; apply h13 "q" >> { arith | assumption } }
+  have link "low r 30 = r 30" { apply h5 }
+  have outside "low r 30 < p + n \/ p + n + extent body <= low r 30"
+  { rewrite [link]; cases h14 { left; arith } { right; arith } }
+  obtain "?t. reaches (within (p + n) (p + n + extent body) (fetch h)) R W (Mach (low r) z c (p + n) h nf vf) t /\ runs R W (Mach (low r) z c (p + n) h nf vf) t /\ effect (low r) h t"
+  { apply h7 >> { assumption | arith | { apply h3; assumption } } }
+  unfold [returns_def]; exists "t"; split
+  { apply widen_range "p" "p + (n + extent body)" "p + n" "p + n + extent body" >> { assumption | arith } }
+  { apply h9; assumption }
+qed
+
+theorem fronted_data: !n (low:(num -> num) -> num -> num) (bound:(num -> num) -> bool) code front entry effect outer after body.
+  extent front = n ==> size code = n ==>
+  (!p. aligned p ==> aligned (p + n)) ==>
+  (!h p. aligned p /\ loaded front h p ==> installed code (fetch h) p) ==>
+  (!r. low r 30 = r 30) ==>
+  (!f R W r z c p h nf vf P. installed code f p ==> p + n < WORD ==> bound r ==>
+    returns f R W (Mach (low r) z c (p + n) h nf vf) P ==>
+    returns f R W (Mach r z c p h nf vf) P) ==>
+  conforms_data entry effect body ==>
+  (!R W r h. outer R W r h ==> bound r /\ entry R W (low r) h) ==>
+  (!r h t. effect (low r) h t ==> after r h t) ==>
+  conforms_data outer after (join front body)
+proof
+  intro; unfold_at h7 [conforms_data_def]; unfold [conforms_data_def]; rewrite [grouped_size, h1]; intro
+  have parts "loaded front h p /\ loaded body h (p + extent front)" { apply grouped_load; assumption }
+  unfold_at parts [h1]; apply from_returns { assumption }
+  have both "bound r /\ entry R W (low r) h" { apply h8; assumption }
+  cases both
+  apply h6
+  { apply installed_within { apply h4 >> assumption } { arith } { arith } }
+  { arith }
+  { assumption }
+  have unchanged "untouched W (p + n) (p + n + extent body)"
+  { unfold [untouched_def]; intro; unfold_at h13 [untouched_def]; apply h13 "q" >> { arith | assumption } }
+  have open "readable_image R (p + n) body"
+  { unfold [readable_image_def, permits_def]; intro; unfold_at h14 [readable_image_def, permits_def, grouped_size, h1]
+    have spot "R (p + (n + i))" { apply h14; arith }
+    have same "p + n + i = p + (n + i)" { arith }
+    rewrite [same]; assumption }
+  have link "low r 30 = r 30" { apply h5 }
+  have outside "low r 30 < p + n \/ p + n + extent body <= low r 30"
+  { rewrite [link]; cases h15 { left; arith } { right; arith } }
+  obtain "?t. reaches (within (p + n) (p + n + extent body) (fetch h)) R W (Mach (low r) z c (p + n) h nf vf) t /\ runs R W (Mach (low r) z c (p + n) h nf vf) t /\ effect (low r) h t"
+  { apply h7 >> { assumption | arith | { apply h3; assumption } } }
+  unfold [returns_def]; exists "t"; split
+  { apply widen_range "p" "p + (n + extent body)" "p + n" "p + n + extent body" >> { assumption | arith } }
+  { apply h9; assumption }
+qed

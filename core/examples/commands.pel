@@ -1,0 +1,324 @@
+use log;
+use cache;
+use server;
+use digest;
+use strings;
+use match;
+use keys;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use hash;
+use set;
+use list;
+use sorted;
+use mix;
+use stream;
+use group;
+use wait;
+use containers;
+use fields;
+use ordering;
+use hyper;
+use dump;
+use geo;
+use twin;
+
+const NAME: usize = 30;
+const ENDS: usize = 31;
+
+const MOVED: usize = 1;
+const INCRBYFLOAT: usize = 2;
+const RANDOMKEY: usize = 3;
+const EXPIRETIME: usize = 4;
+const PEXPIRETIME: usize = 5;
+
+const GETRANGE: usize = b"getrange";
+const SUBSTR: usize = b"substr";
+const SETRANGE: usize = b"setrange";
+const GETEX: usize = b"getex";
+const MSETNX: usize = b"msetnx";
+const MSETEX: usize = b"msetex";
+const SETBIT: usize = b"setbit";
+const GETBIT: usize = b"getbit";
+const BITCOUNT: usize = b"bitcount";
+const BITPOS: usize = b"bitpos";
+const BITOP: usize = b"bitop";
+const DELEX: usize = b"delex";
+const SCAN_KEYS: usize = b"scan";
+const KEYS_ALL: usize = b"keys";
+const RENAME: usize = b"rename";
+const RENAMENX: usize = b"renamenx";
+const COPY: usize = b"copy";
+const SORT: usize = b"sort";
+const SORT_RO: usize = 31369614154952563;
+const LCS: usize = b"lcs";
+const DIGEST: usize = b"digest";
+const BITFIELD: usize = b"bitfield";
+const BITFIELD_RO: usize = 7;
+const OBJECT: usize = b"object";
+
+const INCRBYFL: usize = b"incrbyfl";
+const RANDOMKE: usize = b"randomke";
+const EXPIRETI: usize = b"expireti";
+const PEXPIRET: usize = b"pexpiret";
+const PEXPIREA: usize = b"pexpirea";
+const OAT: usize = b"oat";
+const Y: usize = b"y";
+const ME: usize = b"me";
+const IME: usize = b"ime";
+const T: usize = b"t";
+
+fn naming(s: &[u8], a: usize, b: usize) -> usize
+{
+    let n = b - a;
+    if n <= 8 {
+        let short = word(s, a, b);
+        if short < 256 { return 0; }
+        return short;
+    }
+    let place = geo_name(s, a, b);
+    if place != 0 { return place; }
+    if n > 16 { return 0; }
+    let w = word(s, a, a + 8);
+    let e = word(s, a + 8, b);
+    if w == INCRBYFL && e == OAT { return INCRBYFLOAT; }
+    if w == RANDOMKE && e == Y { return RANDOMKEY; }
+    if w == EXPIRETI && e == ME { return EXPIRETIME; }
+    if w == PEXPIRET && e == IME { return PEXPIRETIME; }
+    if w == PEXPIREA && e == T { return PEXPIREAT; }
+    if w == BITFIELD && e == RO { return BITFIELD_RO; }
+    return container_name(s, a, b);
+}
+
+fn limits(verb: usize) -> (usize, usize)
+{
+    if verb == RANDOMKEY { return (1, 1); }
+    if verb == EXPIRETIME || verb == PEXPIRETIME || verb == KEYS_ALL || verb == DIGEST { return (2, 2); }
+    if verb == INCRBYFLOAT || verb == GETBIT || verb == RENAME || verb == RENAMENX { return (3, 3); }
+    if verb == GETRANGE || verb == SUBSTR || verb == SETRANGE || verb == SETBIT { return (4, 4); }
+    if verb == SCAN_KEYS || verb == BITCOUNT || verb == GETEX || verb == DELEX || verb == OBJECT { return (2, FAR); }
+    if verb == MSETNX || verb == BITPOS || verb == COPY || verb == PEXPIREAT { return (3, FAR); }
+    if verb == BITOP || verb == MSETEX { return (4, FAR); }
+    if verb == SORT || verb == SORT_RO || verb == BITFIELD || verb == BITFIELD_RO { return (2, FAR); }
+    if verb == LCS { return (3, FAR); }
+    if verb == PFDEBUG { return (3, 3); }
+    if verb == DUMP { return (2, 2); }
+    let (few, many) = geo_limits(verb);
+    if few != 0 { return (few, many); }
+    if verb == RESTORE { return (4, FAR); }
+    if verb == PFADD || verb == PFCOUNT || verb == PFMERGE { return (2, FAR); }
+    return container_limits(verb);
+}
+
+fn named(d: &mut [u8], at: usize, s: &[u8]) -> usize
+{
+    let mut i = 0;
+    while i < s.len() {
+        let mut c = s[i];
+        if c >= 65 && c <= 90 { c = c + 32; }
+        d[at + i] = c;
+        i = i + 1;
+    }
+    d.write(at + i, b"' command\r\n");
+    return at + i + 11;
+}
+
+fn misused(d: &mut [u8], s: &[u8]) -> usize
+{
+    d.write(0, b"-ERR wrong number of arguments for '");
+    return named(d, 36, s);
+}
+
+fn simple(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let verb = t[VERB];
+    if verb == GETRANGE || verb == SUBSTR { return get_range(t, m, s, d); }
+    if verb == SETRANGE { return set_range(t, m, s, d); }
+    if verb == GETEX { return get_until(t, m, s, d); }
+    if verb == INCRBYFLOAT { return add_real(t, m, s, d); }
+    if verb == MSETNX {
+        if t[ARGC] % 2 == 0 { return misused(d, s[t[NAME]..t[ENDS]]); }
+        return set_all_new(t, m, s, d);
+    }
+    if verb == MSETEX { return set_all_until(t, m, s, d); }
+    if verb == SETBIT { return set_bit(t, m, s, d); }
+    if verb == GETBIT { return get_bit(t, m, s, d); }
+    if verb == BITCOUNT { return bit_count(t, m, s, d); }
+    if verb == BITPOS { return bit_find(t, m, s, d); }
+    if verb == BITOP { return bit_mix(t, m, s, d); }
+    if verb == DELEX {
+        if t[ARGC] == 3 || t[ARGC] > 4 { return misused(d, s[t[NAME]..t[ENDS]]); }
+        return drop_if(t, m, s, d);
+    }
+    if verb == SCAN_KEYS { return scan(t, m, s, d); }
+    if verb == KEYS_ALL { return keys(t, m, s[t[FROM]..t[UPTO]], d); }
+    if verb == RANDOMKEY { return any_key(t, m, d); }
+    if verb == COPY { return copy_key(t, m, s, d); }
+    if verb == BITFIELD { return fields(t, m, s, d, false); }
+    if verb == BITFIELD_RO { return fields(t, m, s, d, true); }
+    if verb == LCS { return common(t, m, s, d); }
+    if verb == DIGEST { return tell_digest(t, m, s, d); }
+    if verb == PFADD { return hyper_add(t, m, s, d); }
+    if verb == PFCOUNT { return hyper_count(t, m, s, d); }
+    if verb == PFMERGE { return hyper_merge(t, m, s, d); }
+    if verb == PFDEBUG { return hyper_debug(t, m, s, d); }
+    if verb == EXPIRETIME { return expiry(t, m, s[t[FROM]..t[UPTO]], d, 1000); }
+    if verb == PEXPIRETIME { return expiry(t, m, s[t[FROM]..t[UPTO]], d, 1); }
+    if verb == PEXPIREAT { return expire(t, m, s, d); }
+    return object(t, m, s, d);
+}
+
+fn rename_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], new: bool) -> usize
+{
+    let mut v: [u8; 8];
+    let base = t[POOL];
+    let (_, a, b) = item(s, t[REST]);
+    let room = cache_room(t, m[0..base], span(b - a, 8));
+    if room == false { return full(d, t[CAP], b - a); }
+    let p = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
+    if p == base { return missing(d); }
+    let same = equal(s[a..b], s[t[FROM]..t[UPTO]]);
+    if same == true {
+        if new == true { return number(d, 0); }
+        return okay(d);
+    }
+    let type = typed(m, p);
+    let deadline = m.read_u64_le(p + DEADLINE);
+    let plain = m.read_u32_le(p + VALUE);
+    if plain != 8 { desk_load(m, base, p, type); }
+    let ref = m.read_u64_le(p + NODE + (t[UPTO] - t[FROM]));
+    if new == true {
+        let q = cache_find(t, m[0..base], s[a..b]);
+        if q != base { return number(d, 0); }
+    }
+    v.write_u64_le(0, ref);
+    let (ms, seq) = stream_end(t, m, s[a..b], type);
+    if plain != 8 {
+        m.write_u64_le(base + DESK_FROM, 0);
+        let kept = kind_keep(t, m, s[a..b], DESK + 4);
+        if kept == false { return full(d, t[CAP], b - a); }
+    } else {
+        let done = cache_store(t, m[0..base], s[a..b], v[0..8], deadline, type);
+        if done == false { return full(d, t[CAP], b - a); }
+        root_named(m, base, ref * UNIT + 4, hashed(s[a..b], t[SEED]), ms, seq);
+    }
+    kind_log(t, m, s);
+    cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
+    if new == true { return number(d, 1); }
+    return okay(d);
+}
+
+fn copy_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (said, a, b) = copy_asked(t, m[0..base], s, d);
+    if said != 0 { return said; }
+    let done = container_copy(t, m, s, t[FROM], t[UPTO], a, b);
+    if done == false { return exhausted(t, d); }
+    return number(d, 1);
+}
+
+fn typed_at(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() { return 0; }
+    return typed(m, p);
+}
+
+fn act(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let verb = t[VERB];
+    let base = t[POOL];
+    let (mine, _) = container_limits(verb);
+    if mine != 0 { return container_run(t, m, s, d, verb); }
+    if verb == RENAME || verb == RENAMENX {
+        let mut new = false;
+        if verb == RENAMENX { new = true; }
+        let type = typed_at(t, m[0..base], s[t[FROM]..t[UPTO]]);
+        if type != 0 { return rename_kind(t, m, s, d, new); }
+        return rename(t, m[0..base], s, d, new);
+    }
+    if verb == DUMP { return dump_key(t, m, s, d); }
+    let (few, _) = geo_limits(verb);
+    if few != 0 { return geo(t, m, s, d, verb); }
+    if verb == RESTORE { return restore_key(t, m, s, d); }
+    if verb == SORT { return sort(t, m, s, d, false); }
+    if verb == SORT_RO { return sort(t, m, s, d, true); }
+    if verb == COPY {
+        let type = typed_at(t, m[0..base], s[t[FROM]..t[UPTO]]);
+        if type != 0 { return copy_kind(t, m, s, d); }
+    }
+    if verb == OBJECT && t[ARGC] == 3 {
+        let w = word(s, t[FROM], t[UPTO]);
+        if w == ENCODING {
+            let (_, a, b) = item(s, t[REST]);
+            let (root, _) = twin_find(t, m, s[a..b]);
+            if root != 0 { return container_encoding(m[base..m.len()], root, d); }
+        }
+    }
+    return simple(t, m[0..base], s, d);
+}
+
+fn noted(t: &mut [u64], s: &[u8]) -> usize
+{
+    let (_, end, n, a, b, c, e, p) = parse(s);
+    t[ARGC] = n;
+    t[FROM] = c;
+    t[UPTO] = e;
+    t[REST] = p;
+    t[NAME] = a;
+    t[ENDS] = b;
+    t[TAKEN] = end;
+    return naming(s, a, b);
+}
+
+fn serve_or_wait(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    requires t.len() >= 1056
+{
+    t[VERB] = MOVED;
+    if t[POOL] == 0 { t[POOL] = m.len(); }
+    let base = t[POOL];
+    let (size, used) = cache_serve(t, m[0..base], s, d);
+    let verb = t[VERB];
+    if verb != MOVED {
+        if verb != SET || size != 19 || t[ARGC] < 5 { return (size, used); }
+        if d[0] != 45 { return (size, used); }
+        let again = set_if(t, m[0..base], s, d);
+        if again == 0 { return (0, 0); }
+        return (again, used);
+    }
+    if used == 0 || size == 0 { return (size, used); }
+    let found = noted(t, s);
+    let (least, most) = limits(found);
+    if least == 0 { return (size, used); }
+    if t[ARGC] < least || t[ARGC] > most {
+        let bad = misused(d, s[t[NAME]..t[ENDS]]);
+        return (bad, used);
+    }
+    t[VERB] = found;
+    cache_grow(t, m[0..base]);
+    let made = act(t, m, s, d);
+    if made == 0 { return (0, 0); }
+    return (made, t[TAKEN]);
+}
+
+fn held_up(t: &[u64], size: usize, used: usize) -> bool
+{
+    if size != 0 || used != 0 || t[ROOM] != 0 || t[NEED] != 0 { return false; }
+    return waits(t[VERB]);
+}
+
+pub fn serve_more(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    stack 8192
+    requires t.len() >= 1056
+{
+    let (size, used) = serve_or_wait(t, m, s, d);
+    let stuck = held_up(t, size, used);
+    if stuck == false { return (size, used); }
+    return (wait_late(d, t[VERB]), t[TAKEN]);
+}

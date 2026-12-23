@@ -1,0 +1,461 @@
+use log;
+use cache;
+use server;
+use strings;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+
+const OVERFLOW: usize = b"overflow";
+const WRAP: usize = b"wrap";
+const SAT: usize = b"sat";
+const FAIL: usize = b"fail";
+const READ: usize = 0;
+const PUT: usize = 1;
+const STEP: usize = 2;
+const RULE: usize = 3;
+const SIGNED: usize = 128;
+const NOWHERE: usize = 18446744073709551615;
+const IDX: usize = b"idx";
+const LEN: usize = b"len";
+const MINMATCH: usize = b"minmatch";
+const WITHMATC: usize = b"withmatc";
+const HLEN_END: usize = b"hlen";
+const CELL: usize = 4;
+
+fn field_form(s: &[u8], a: usize, b: usize) -> usize
+{
+    if b - a < 2 { return 0; }
+    let c = s[a];
+    if c != 105 && c != 117 { return 0; }
+    let (good, x) = integer(s[a + 1..b]);
+    if good == false || x <= ZERO { return 0; }
+    let n = x - ZERO;
+    if n > 64 || c == 117 && n > 63 { return 0; }
+    if c == 105 { return n + SIGNED; }
+    return n;
+}
+
+fn field_place(s: &[u8], a: usize, b: usize, bits: usize) -> usize
+{
+    if a == b { return NOWHERE; }
+    let mut from = a;
+    let mut times = 1;
+    if s[a] == 35 {
+        from = a + 1;
+        times = bits;
+    }
+    let (good, x) = integer(s[from..b]);
+    if good == false || x < ZERO { return NOWHERE; }
+    if x - ZERO >= 4294967296 { return NOWHERE; }
+    let place = (x - ZERO) * times;
+    if place / 8 >= LONG { return NOWHERE; }
+    return place;
+}
+
+fn field_next(s: &[u8], at: usize, left: usize) -> (usize, usize, usize, usize, usize, usize, usize)
+{
+    let (next, a, b) = item(s, at);
+    let w = word(s, a, b);
+    let mut kind = 4;
+    let mut need = 2;
+    if w == GET { kind = READ; need = 3; }
+    if w == SET { kind = PUT; need = 4; }
+    if w == INCRBY { kind = STEP; need = 4; }
+    if w == OVERFLOW { kind = RULE; }
+    if kind == 4 || left < need { return (1, 0, 0, 0, 0, 0, 0); }
+    let (after, x, y) = item(s, next);
+    if kind == RULE {
+        let rule = word(s, x, y);
+        if rule != WRAP && rule != SAT && rule != FAIL { return (3, 0, 0, 0, 0, 0, 0); }
+        return (0, after, 2, kind, 0, 0, rule);
+    }
+    let form = field_form(s, x, y);
+    if form == 0 { return (2, 0, 0, 0, 0, 0, 0); }
+    let (later, u, v) = item(s, after);
+    let place = field_place(s, u, v, form & 127);
+    if place == NOWHERE { return (4, 0, 0, 0, 0, 0, 0); }
+    if kind == READ { return (0, later, 3, kind, form, place, 0); }
+    let (end, i, j) = item(s, later);
+    let (good, value) = integer(s[i..j]);
+    if good == false { return (5, 0, 0, 0, 0, 0, 0); }
+    return (0, end, 4, kind, form, place, value);
+}
+
+fn field_refused(d: &mut [u8], state: usize) -> usize
+{
+    if state == 1 { return syntax(d); }
+    if state == 2 {
+        d.write(0, b"-ERR Invalid bitfield type. Use something like i16 u8. Note that u64 is ");
+        d.write(72, b"not supported but i64 is.\r\n");
+        return 99;
+    }
+    if state == 3 {
+        d.write(0, b"-ERR Invalid OVERFLOW type specified\r\n");
+        return 38;
+    }
+    if state == 4 { return misplaced(d); }
+    return unfit(d);
+}
+
+fn field_get(v: &[u8], size: usize, place: usize, bits: usize) -> usize
+{
+    let mut at = place;
+    let mut left = bits;
+    let mut x = 0;
+    while left > 0 {
+        let room = 8 - at % 8;
+        let mut take = room;
+        if left < take { take = left; }
+        let mut part = 0;
+        if at / 8 < size { part = v[at / 8] >> room - take & (1 << take) - 1; }
+        x = x << take | part;
+        at = at + take;
+        left = left - take;
+    }
+    return x;
+}
+
+fn field_put(d: &mut [u8], place: usize, bits: usize, x: usize) -> usize
+{
+    let mut at = place;
+    let mut left = bits;
+    while left > 0 {
+        let room = 8 - at % 8;
+        let mut take = room;
+        if left < take { take = left; }
+        let mask = (1 << take) - 1;
+        let part = x >> left - take & mask;
+        d[at / 8] = d[at / 8] & (255 - (mask << room - take)) | part << room - take;
+        at = at + take;
+        left = left - take;
+    }
+    return 0;
+}
+
+fn field_mask(bits: usize) -> usize
+{
+    if bits == 64 { return NOWHERE; }
+    return (1 << bits) - 1;
+}
+
+fn field_shown(raw: usize, form: usize) -> usize
+{
+    if form < SIGNED { return raw + ZERO; }
+    let bits = form - SIGNED;
+    if bits == 64 { return raw ^ ZERO; }
+    let half = 1 << bits - 1;
+    return (raw + half & field_mask(bits)) + (ZERO - half);
+}
+
+fn field_step(kind: usize, form: usize, had: usize, value: usize, rule: usize) -> (bool, usize)
+{
+    let bits = form & 127;
+    let mut low = ZERO;
+    let mut high = ZERO + field_mask(bits);
+    if form >= SIGNED {
+        low = ZERO - (1 << bits - 1);
+        high = low + field_mask(bits);
+    }
+    let mut over = false;
+    let mut under = false;
+    let mut x = value;
+    if kind == PUT {
+        if value > high || form < SIGNED && value < ZERO { over = true; } else if value < low { under = true; }
+    } else if value >= ZERO {
+        if value - ZERO > high - had { over = true; } else { x = had + (value - ZERO); }
+    } else {
+        if ZERO - value > had - low { under = true; } else { x = had - (ZERO - value); }
+    }
+    if over == false && under == false { return (true, x); }
+    if rule == FAIL { return (false, 0); }
+    if rule == SAT {
+        if over == true { return (true, high); }
+        return (true, low);
+    }
+    let mut raw = value ^ ZERO;
+    if kind == STEP {
+        let a: u64 = raw;
+        let b: u64 = had ^ ZERO;
+        raw = a.wrapping_add(b);
+    }
+    return (true, field_shown(raw & field_mask(bits), form));
+}
+
+fn field_say(d: &mut [u8], at: usize, x: usize) -> usize
+{
+    d[at] = 58;
+    let end = signed(d, at + 1, x);
+    d.write(end, b"\r\n");
+    return end + 2;
+}
+
+fn field_down(d: &mut [u8], from: usize, end: usize) -> usize
+{
+    let mut i = from;
+    while i < end {
+        d[i - from] = d[i];
+        i = i + 1;
+    }
+    return end - from;
+}
+
+fn fields(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], only: bool) -> usize
+{
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut count = 0;
+    let mut most = 0;
+    let mut writes = false;
+    while left > 0 {
+        let (state, next, used, kind, form, place, _) = field_next(s, at, left);
+        if state != 0 { return field_refused(d, state); }
+        at = next;
+        left = left - used;
+        if kind != RULE { count = count + 1; }
+        if kind == PUT || kind == STEP {
+            writes = true;
+            let last = (place + (form & 127) - 1) / 8 + 1;
+            if last > most { most = last; }
+        }
+    }
+    if only == true && writes == true {
+        d.write(0, b"-ERR BITFIELD_RO only supports the GET subcommand\r\n");
+        return 51;
+    }
+    let key = t[UPTO] - t[FROM];
+    let p = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    let mut have = 0;
+    if p != m.len() {
+        let type = typed(m, p);
+        if type != 0 { return mistyped(d); }
+        have = m.read_u32_le(p + VALUE);
+    }
+    let mut size = 0;
+    if writes == true {
+        size = most;
+        if have > size { size = have; }
+        if size + 40 + key > t[CAP] / 64 { return full(d, t[CAP], size + key); }
+    }
+    let need = size + count * 24 + 1024;
+    if d.len() < need { return more(t, d, need); }
+    let deadline = deadline_of(m, p);
+    if writes == true { load(m, d, p, key, size); }
+    let mut out = heading(d, size, count);
+    let mut rule = WRAP;
+    let mut changed = false;
+    if size > have { changed = true; }
+    at = t[REST];
+    left = t[ARGC] - 2;
+    while left > 0 {
+        let (_, next, used, kind, form, place, value) = field_next(s, at, left);
+        at = next;
+        left = left - used;
+        let bits = form & 127;
+        if kind == RULE {
+            rule = value;
+        } else {
+            let mut raw = 0;
+            if writes == true {
+                raw = field_get(d, size, place, bits);
+            } else if p != m.len() {
+                raw = field_get(m[p + NODE + key..p + NODE + key + have], have, place, bits);
+            }
+            let had = field_shown(raw, form);
+            if kind == READ {
+                out = field_say(d, out, had);
+            } else {
+                let (good, x) = field_step(kind, form, had, value, rule);
+                if good == false {
+                    out = nothing(d, out);
+                } else {
+                    if x != had { changed = true; }
+                    field_put(d, place, bits, (x ^ ZERO) & field_mask(bits));
+                    if kind == PUT { out = field_say(d, out, had); } else { out = field_say(d, out, x); }
+                }
+            }
+        }
+    }
+    if writes == true && changed == true {
+        let done = cache_put(t, m, s[t[FROM]..t[UPTO]], d[0..size], deadline);
+        if done == false { return full(d, t[CAP], key + size); }
+    }
+    if size == 0 { return out; }
+    return field_down(d, size, out);
+}
+
+fn common_text(t: &mut [u64], m: &mut [u8], key: &[u8]) -> (bool, usize, usize)
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() { return (true, 0, 0); }
+    let type = typed(m, p);
+    if type != 0 { return (false, 0, 0); }
+    let from = p + NODE + key.len();
+    return (true, from, from + m.read_u32_le(p + VALUE));
+}
+
+fn common_range(d: &mut [u8], at: usize, a: usize, b: usize, n: usize, sized: bool) -> usize
+{
+    let mut k = 2;
+    if sized == true { k = 3; }
+    let mut out = heading(d, at, k);
+    out = heading(d, out, 2);
+    out = field_say(d, out, ZERO + a);
+    out = field_say(d, out, ZERO + a + n - 1);
+    out = heading(d, out, 2);
+    out = field_say(d, out, ZERO + b);
+    out = field_say(d, out, ZERO + b + n - 1);
+    if sized == true { out = field_say(d, out, ZERO + n); }
+    return out;
+}
+
+fn common(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (options, c, e) = item(s, t[REST]);
+    let (one, af, ae) = common_text(t, m, s[t[FROM]..t[UPTO]]);
+    let (two, bf, be) = common_text(t, m, s[c..e]);
+    if one == false || two == false {
+        d.write(0, b"-ERR The specified keys must contain string values\r\n");
+        return 52;
+    }
+    let mut at = options;
+    let mut left = t[ARGC] - 3;
+    let mut ranges = false;
+    let mut only = false;
+    let mut sized = false;
+    let mut least = 0;
+    while left > 0 {
+        let (next, x, y) = item(s, at);
+        at = next;
+        left = left - 1;
+        let w = word(s, x, y);
+        let mut known = false;
+        if w == IDX { ranges = true; known = true; }
+        if w == LEN { only = true; known = true; }
+        if y - x > 8 {
+            let head = word(s, x, x + 8);
+            let tail = word(s, x + 8, y);
+            if head == WITHMATC && tail == HLEN_END { sized = true; known = true; }
+            if head == MINMATCH && tail == LEN && left > 0 {
+                let (after, u, v) = item(s, at);
+                let (good, n) = integer(s[u..v]);
+                if good == false { return unfit(d); }
+                least = 0;
+                if n > ZERO { least = n - ZERO; }
+                at = after;
+                left = left - 1;
+                known = true;
+            }
+        }
+        if known == false { return syntax(d); }
+    }
+    if ranges == true && only == true {
+        d.write(0, b"-ERR If you want both the length and indexes, please just use IDX.\r\n");
+        return 68;
+    }
+    let n = ae - af;
+    let k = be - bf;
+    if (n + 1) * (k + 1) * CELL > LONG {
+        d.write(0, b"-ERR Insufficient memory, transient memory for LCS exceeds proto-max-bulk-len\r\n");
+        return 79;
+    }
+    let mut fewest = n;
+    if k < n { fewest = k; }
+    let line = (k + 1) * CELL;
+    let mut base = line;
+    if only == false { base = line + ((n + 1) * (k + 1) + 7) / 8; }
+    let need = base + fewest * 160 + 1024;
+    if d.len() < need { return more(t, d, need); }
+    let mut j = 0;
+    while j < base {
+        d[j] = 0;
+        j = j + 1;
+    }
+    let mut i = 1;
+    while i <= n {
+        let x = m[af + i - 1];
+        let mut last = 0;
+        let mut slant = 0;
+        j = 1;
+        while j <= k {
+            let y = m[bf + j - 1];
+            let up = d.read_u32_le(j * CELL);
+            if x == y {
+                last = slant + 1;
+            } else if up > last {
+                last = up;
+                if only == false {
+                    let bit = i * (k + 1) + j;
+                    d[line + bit / 8] = d[line + bit / 8] | 1 << (bit & 7);
+                }
+            }
+            slant = up;
+            d.write_u32_le(j * CELL, last);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    let all = d.read_u32_le(k * CELL);
+    if only == true { return integral(d, all); }
+    let mut spot = all;
+    let mut out = base + 64;
+    let mut found = 0;
+    let mut open = false;
+    let mut from = 0;
+    let mut other = 0;
+    let mut long = 0;
+    i = n;
+    j = k;
+    while i > 0 && j > 0 {
+        let mut done = false;
+        if m[af + i - 1] == m[bf + j - 1] {
+            i = i - 1;
+            j = j - 1;
+            if ranges == false {
+                spot = spot - 1;
+                d[base + spot] = m[af + i];
+            } else {
+                if open == false { long = 0; }
+                open = true;
+                from = i;
+                other = j;
+                long = long + 1;
+                if i == 0 || j == 0 { done = true; }
+            }
+        } else {
+            let bit = i * (k + 1) + j;
+            if d[line + bit / 8] >> (bit & 7) & 1 == 1 { i = i - 1; } else { j = j - 1; }
+            done = open;
+        }
+        if done == true && open == true {
+            open = false;
+            if long >= least {
+                out = common_range(d, out, from, other, long, sized);
+                found = found + 1;
+            }
+        }
+    }
+    if ranges == false {
+        let start = heading(d, 0, all);
+        d[0] = 36;
+        let mut q = 0;
+        while q < all {
+            d[start + q] = d[base + q];
+            q = q + 1;
+        }
+        d.write(start + all, b"\r\n");
+        return start + all + 2;
+    }
+    d.write(0, b"*4\r\n$7\r\nmatches\r\n");
+    let mut end = heading(d, 17, found);
+    let mut q = base + 64;
+    while q < out {
+        d[end] = d[q];
+        end = end + 1;
+        q = q + 1;
+    }
+    d.write(end, b"$3\r\nlen\r\n");
+    return field_say(d, end + 9, ZERO + all);
+}

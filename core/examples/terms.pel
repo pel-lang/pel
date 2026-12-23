@@ -14,7 +14,7 @@ spec fn top(x: usize, y: usize) -> usize { if x < y { y } else { x } }
 
 spec fn mix(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize {
     (((x + y) >> 3) + top(top(x, y), z) * 3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
-        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 48) & mask
+        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 32 & mask >> 5) & mask
 }
 
 spec fn home(a: &[u32], i: usize, mask: usize) -> usize {
@@ -142,7 +142,7 @@ fn digest(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize
     let l = peak(x, y);
     let m = peak(l, z);
     return (((x + y) >> 3) + m * 3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
-        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 48) & mask;
+        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 32 & mask >> 5) & mask;
 }
 
 fn equal(a: &[u32], e: usize, k: usize, x: usize, y: usize, z: usize) -> bool

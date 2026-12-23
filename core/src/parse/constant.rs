@@ -1,6 +1,6 @@
 use super::{Expr, Op, Parser};
 
-pub(super) fn value(e: &Expr) -> Result<u64, String> {
+pub(crate) fn value(e: &Expr) -> Result<u64, String> {
     let checked = |x: Option<u64>| x.ok_or_else(|| "a constant must fit in 64 bits".to_string());
     match e {
         Expr::Num(n) => Ok(*n),
@@ -23,6 +23,7 @@ pub(super) fn value(e: &Expr) -> Result<u64, String> {
                 Op::Shr => Ok(a >> b),
                 Op::Add => Ok(a.wrapping_add(b)),
                 Op::Mul => Ok(a.wrapping_mul(b)),
+                Op::High => Ok(((u128::from(a) * u128::from(b)) >> 64) as u64),
                 Op::Leading => Ok(u64::from(a.leading_zeros())),
                 Op::Trailing => Ok(u64::from(a.trailing_zeros())),
             }

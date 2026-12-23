@@ -1,0 +1,734 @@
+use log;
+use cache;
+
+const TOP: usize = 0;
+const HELD: usize = 8;
+const RING: usize = 16;
+const ROOTS: usize = 20;
+const GRAVE: usize = 24;
+const SALT: usize = 28;
+const LUCK: usize = 32;
+const BITS: usize = 40;
+const LISTS: usize = 72;
+const CLASSES: usize = 240;
+const FILLED: usize = 1032;
+const PACE: usize = 1040;
+const WARY: usize = 1048;
+const REPLAY: usize = 1052;
+const SEEN: usize = 1056;
+const DESK: usize = 1072;
+const DESK_LATE: usize = 1104;
+const DESK_FROM: usize = 1112;
+const SPARE: usize = 1120;
+const SPARE_UNITS: usize = 17;
+const START: usize = 1392;
+const UNIT: usize = 16;
+const MOST_UNITS: usize = 268435456;
+const ALL_UNITS: usize = 1073741824;
+const WIDEST: usize = 68719476736;
+const ROOF: usize = 17179869184;
+const FAR_TEXT: usize = 512;
+const NEAR_TEXT: usize = 250;
+
+spec fn units(p: &[u8], b: usize) -> usize { p.read_u32_le(b) / 4 }
+
+spec fn busy(p: &[u8], b: usize) -> bool { p.read_u32_le(b) % 2 == 1 }
+
+spec fn after_busy(p: &[u8], b: usize) -> bool { p.read_u32_le(b) / 2 % 2 == 1 }
+
+spec fn seat(p: &[u8], n: usize) -> usize {
+    if n == 0 { START } else {
+        if seat(p, n - 1) + 4 <= p.len() { seat(p, n - 1) + UNIT * units(p, seat(p, n - 1)) } else { p.len() }
+    }
+}
+
+spec fn whole_block(p: &[u8], b: usize) -> bool {
+    1 <= units(p, b) && b + UNIT * units(p, b) <= p.read_u64_le(TOP)
+}
+
+spec fn free_block(p: &[u8], b: usize) -> bool {
+    p.read_u32_le(b + UNIT * units(p, b) - 4) == units(p, b) && after_busy(p, b) == true
+        && b + UNIT * units(p, b) < p.read_u64_le(TOP)
+}
+
+spec fn next_right(p: &[u8], b: usize) -> bool {
+    if b + UNIT * units(p, b) < p.read_u64_le(TOP) {
+        after_busy(p, b + UNIT * units(p, b)) == busy(p, b)
+    } else { true }
+}
+
+spec fn block_right(p: &[u8], b: usize) -> bool {
+    if busy(p, b) == true { whole_block(p, b) == true && next_right(p, b) == true } else {
+        whole_block(p, b) == true && next_right(p, b) == true && free_block(p, b) == true
+    }
+}
+
+spec fn pool_frame(p: &[u8]) -> bool {
+    START <= p.len() && START <= p.read_u64_le(TOP) && p.read_u64_le(TOP) <= p.len()
+        && p.read_u64_le(TOP) <= ROOF && p.read_u64_le(TOP) % UNIT == 0 && (START == p.read_u64_le(TOP) || after_busy(p, START) == true)
+}
+
+spec fn begins(p: &[u8], b: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if seat(p, n - 1) == b && b < p.read_u64_le(TOP) { true } else { begins(p, b, n - 1) }
+    }
+}
+
+spec fn blocks_right(p: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        blocks_right(p, n - 1) == true
+            && (seat(p, n - 1) >= p.read_u64_le(TOP) || block_right(p, seat(p, n - 1)) == true)
+    }
+}
+
+spec fn held(p: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if seat(p, n - 1) < p.read_u64_le(TOP) && busy(p, seat(p, n - 1)) == true {
+            held(p, n - 1) + UNIT * units(p, seat(p, n - 1))
+        } else { held(p, n - 1) }
+    }
+}
+
+spec fn class_from(u: usize, k: usize, n: usize) -> usize {
+    if n == 0 { if u < 16 { 8 * k + u + 8 } else { 239 } } else {
+        if u < 16 { 8 * k + u + 8 } else { class_from(u / 2, k + 1, n - 1) }
+    }
+}
+
+spec fn class_of(units: usize) -> usize {
+    if units < 32 { units } else { class_from(units, 0, 25) }
+}
+
+spec fn list_next(p: &[u8], x: usize) -> usize { p.read_u32_le(UNIT * x + 4) }
+
+spec fn list_right_at(p: &[u8], c: usize, x: usize) -> bool {
+    begins(p, UNIT * x, p.len() / UNIT) == true && busy(p, UNIT * x) == false && class_of(units(p, UNIT * x)) == c
+        && (list_next(p, x) == 0 || p.read_u32_le(UNIT * list_next(p, x) + 8) == x)
+}
+
+spec fn listed(p: &[u8], c: usize, x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if x != 0 && list_right_at(p, c, x) == true { 1 + listed(p, c, list_next(p, x), n - 1) } else { 0 }
+    }
+}
+
+spec fn lists_total(p: &[u8], n: usize, room: usize) -> usize {
+    if n == 0 { 0 } else {
+        lists_total(p, n - 1, room) + listed(p, n - 1, p.read_u32_le(LISTS + 4 * (n - 1)), room)
+    }
+}
+
+spec fn loose_blocks(p: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if seat(p, n - 1) < p.read_u64_le(TOP) && busy(p, seat(p, n - 1)) == false { loose_blocks(p, n - 1) + 1 } else {
+            loose_blocks(p, n - 1)
+        }
+    }
+}
+
+spec fn list_flag(p: &[u8], c: usize) -> bool {
+    p.read_u64_le(BITS + 8 * (c / 64)) >> c % 64 & 1 == 1
+}
+
+spec fn list_head(p: &[u8], c: usize) -> bool {
+    if p.read_u32_le(LISTS + 4 * c) == 0 { list_flag(p, c) == false } else {
+        list_flag(p, c) == true && p.read_u32_le(UNIT * p.read_u32_le(LISTS + 4 * c) + 8) == 0
+    }
+}
+
+spec fn heads_right(p: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { heads_right(p, n - 1) == true && list_head(p, n - 1) == true }
+}
+
+spec fn pool_whole(p: &[u8]) -> bool {
+    pool_frame(p) == true && blocks_right(p, p.len() / UNIT) == true && held(p, p.len() / UNIT) == p.read_u64_le(HELD)
+        && heads_right(p, CLASSES) == true && lists_total(p, CLASSES, p.len() / UNIT) == loose_blocks(p, p.len() / UNIT)
+}
+
+spec fn only(a: usize, b: usize, v: usize) -> usize { if a == b { v } else { 0 } }
+
+spec fn unless(a: usize, b: usize, v: usize) -> usize { if a == b { 0 } else { v } }
+
+spec fn text_start(p: &[u8], at: usize) -> usize {
+    if p[at] <= NEAR_TEXT { at + 1 } else {
+        if p[at] == 251 { at + 3 } else { UNIT * p.read_u32_le(at + 5) + 4 }
+    }
+}
+
+spec fn text_long(p: &[u8], at: usize) -> usize {
+    if p[at] <= NEAR_TEXT { p[at] } else {
+        if p[at] == 251 { p.read_u16_le(at + 1) } else { p.read_u32_le(at + 1) }
+    }
+}
+
+spec fn text_end(p: &[u8], at: usize) -> usize {
+    if p[at] <= NEAR_TEXT { at + 1 + p[at] } else {
+        if p[at] == 251 { at + 3 + p.read_u16_le(at + 1) } else { at + 9 }
+    }
+}
+
+spec fn text_ref(p: &[u8], at: usize) -> usize {
+    if p[at] == 252 { p.read_u32_le(at + 5) } else { 0 }
+}
+
+spec fn text_fair(p: &[u8], at: usize) -> bool {
+    if p[at] <= NEAR_TEXT { true } else {
+        if p[at] == 251 { NEAR_TEXT < text_long(p, at) && text_long(p, at) <= FAR_TEXT } else {
+            p[at] == 252 && FAR_TEXT < text_long(p, at)
+                && text_long(p, at) + 4 <= UNIT * units(p, UNIT * text_ref(p, at))
+        }
+    }
+}
+
+spec fn text_common(p: &[u8], a: usize, b: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if text_common(p, a, b, n - 1) == n - 1 && n <= text_long(p, a) && n <= text_long(p, b)
+            && p[text_start(p, a) + n - 1] == p[text_start(p, b) + n - 1] { n } else { text_common(p, a, b, n - 1) }
+    }
+}
+
+spec fn text_same(p: &[u8], a: usize, b: usize) -> bool {
+    text_long(p, a) == text_long(p, b) && text_common(p, a, b, text_long(p, a)) == text_long(p, a)
+}
+
+spec fn text_before(p: &[u8], a: usize, b: usize) -> bool {
+    if text_common(p, a, b, text_long(p, a)) == text_long(p, a) { text_long(p, a) < text_long(p, b) } else {
+        text_common(p, a, b, text_long(p, a)) < text_long(p, b)
+            && p[text_start(p, a) + text_common(p, a, b, text_long(p, a))]
+                < p[text_start(p, b) + text_common(p, a, b, text_long(p, a))]
+    }
+}
+
+spec fn apart(x: usize, b: usize, e: usize, n: usize) -> bool {
+    x == 0 || START <= UNIT * x && UNIT * x + 16 <= n && (UNIT * x + 16 <= b || e <= UNIT * x)
+}
+
+lemma apart_opens(x: usize, b: usize, e: usize, n: usize)
+    ensures apart(x, b, e, n) == true && x != 0 ==> START <= UNIT * x && UNIT * x + 16 <= n,
+        apart(x, b, e, n) == true && x != 0 && UNIT * x < e ==> UNIT * x + 16 <= b
+{
+}
+
+lemma kept(m: &[u8], w: &[u8], q: usize, r: usize, a: usize)
+    requires m.len() == w.len(), forall j in 0..m.len(): j < q || q + r <= j ==> w[j] == m[j]
+    ensures a + 4 <= m.len() && (a + 4 <= q || q + r <= a) ==> w.read_u32_le(a) == m.read_u32_le(a)
+{}
+
+lemma kept_inside(m: &[u8], w: &[u8], x: usize, b: usize, e: usize, a: usize)
+    requires m.len() == w.len(), forall j in 0..m.len(): j < UNIT * x + 8 || UNIT * x + 12 <= j ==> w[j] == m[j],
+        apart(x, b, e, m.len()) == true, x != 0, b <= a, a + 4 <= e, e <= m.len()
+    ensures w.read_u32_le(a) == m.read_u32_le(a)
+{
+    apart_opens(x, b, e, m.len());
+    kept(m, w, UNIT * x + 8, 4, a);
+}
+
+lemma kept_sides(m: &[u8], w: &[u8], x: usize, y: usize)
+    requires m.len() == w.len(), forall j in 0..m.len(): j < UNIT * y + 4 || UNIT * y + 8 <= j ==> w[j] == m[j],
+        UNIT * x + 12 <= m.len()
+    ensures x < y ==> w.read_u32_le(UNIT * x + 8) == m.read_u32_le(UNIT * x + 8),
+        y <= x ==> w.read_u32_le(UNIT * x + 8) == m.read_u32_le(UNIT * x + 8)
+{
+}
+
+lemma kept_cross(m: &[u8], w: &[u8], x: usize, y: usize)
+    requires m.len() == w.len(), forall j in 0..m.len(): j < UNIT * y + 4 || UNIT * y + 8 <= j ==> w[j] == m[j],
+        UNIT * x + 12 <= m.len()
+    ensures w.read_u32_le(UNIT * x + 8) == m.read_u32_le(UNIT * x + 8)
+{
+    kept_sides(m, w, x, y);
+}
+
+lemma class_ends(u: usize, k: usize, n: usize)
+    ensures u < 16 ==> class_from(u, k, n) == 8 * k + u + 8
+{
+    induction n;
+}
+
+fn pool_class(units: usize) -> usize
+    requires 1 <= units, units < ALL_UNITS
+    ensures result < CLASSES, result == class_of(units)
+{
+    if units < 32 { return units; }
+    let mut u = units;
+    let mut k = 0;
+    while u >= 16 && k < 25
+        invariant k <= 25, u <= units, class_from(units, 0, 25) == class_from(u, k, 25 - k)
+    {
+        u = u / 2;
+        k = k + 1;
+    }
+    class_ends(u, k, 25 - k);
+    if u >= 16 { return CLASSES - 1; }
+    return 8 * k + u + 8;
+}
+
+fn pool_fit(units: usize) -> usize
+    requires 1 <= units, units <= MOST_UNITS
+    ensures result <= CLASSES
+{
+    if units < 32 { return units; }
+    let e = 63 - units.leading_zeros();
+    return pool_class(units + (1 << (e - 3)) - 1);
+}
+
+fn pool_open(p: &mut [u8], seed: usize) -> usize
+    requires START <= p.len()
+{
+    let mut i = 0;
+    while i < START {
+        p.write_u64_le(i, 0);
+        i = i + 8;
+    }
+    p.write_u64_le(TOP, START);
+    p.write_u64_le(LUCK, seed | 1);
+    p.write_u32_le(SALT, (seed ^ seed >> 32) & 4294967295);
+    p.write_u32_le(SPARE, SPARE_UNITS << 2 | 3);
+    return 0;
+}
+
+fn pool_unlink(p: &mut [u8], b: usize, units: usize) -> usize
+    requires START <= b, b + UNIT <= p.len(), p.len() <= WIDEST, 1 <= units, units < ALL_UNITS,
+        apart(p.read_u32_le(b + 4), b, b + UNIT, p.len()) == true, apart(p.read_u32_le(b + 8), b, b + UNIT, p.len()) == true
+    ensures result < CLASSES, result == class_of(units),
+        old(p.read_u32_le(b + 4)) != 0 ==> p.read_u32_le(UNIT * old(p.read_u32_le(b + 4)) + 8) == old(p.read_u32_le(b + 8)),
+        old(p.read_u32_le(b + 8)) != 0 ==> p.read_u32_le(UNIT * old(p.read_u32_le(b + 8)) + 4) == old(p.read_u32_le(b + 4)),
+        old(p.read_u32_le(b + 8)) == 0 ==> p.read_u32_le(LISTS + 4 * result) == old(p.read_u32_le(b + 4)),
+        forall j in 0..p.len(): (j < BITS || BITS + 32 <= j) && (j < LISTS + 4 * result || LISTS + 4 * result + 4 <= j)
+            && (j < UNIT * old(p.read_u32_le(b + 4)) + 8 || UNIT * old(p.read_u32_le(b + 4)) + 12 <= j)
+            && (j < UNIT * old(p.read_u32_le(b + 8)) + 4 || UNIT * old(p.read_u32_le(b + 8)) + 8 <= j)
+            ==> p[j] == old(p[j])
+{
+    let c = pool_class(units);
+    let next = p.read_u32_le(b + 4);
+    let prev = p.read_u32_le(b + 8);
+    apart_opens(next, b, b + UNIT, p.len());
+    apart_opens(prev, b, b + UNIT, p.len());
+    if next != 0 { p.write_u32_le(next * UNIT + 8, prev); }
+    assert next != 0 ==> p.read_u32_le(UNIT * next + 8) == prev;
+    assert forall j in 0..p.len(): j < UNIT * next + 8 || UNIT * next + 12 <= j ==> p[j] == old(p[j]);
+    if prev != 0 {
+        snapshot before = p;
+        p.write_u32_le(prev * UNIT + 4, next);
+        if next != 0 { kept_cross(before, p, next, prev); }
+        return c;
+    }
+    p.write_u32_le(LISTS + 4 * c, next);
+    if next == 0 {
+        let w = BITS + c / 64 * 8;
+        assert w + 8 <= LISTS;
+        p.write_u64_le(w, p.read_u64_le(w) ^ 1 << c % 64);
+    }
+    return c;
+}
+
+fn pool_link(p: &mut [u8], b: usize, units: usize) -> usize
+    requires START <= b, b % UNIT == 0, 1 <= units, units < ALL_UNITS, b + UNIT * units <= p.len(), p.len() <= WIDEST,
+        forall c in 0..CLASSES: apart(p.read_u32_le(LISTS + 4 * c), b, b + UNIT * units, p.len()) == true
+    ensures result < CLASSES, result == class_of(units), units(p, b) == units, busy(p, b) == false, after_busy(p, b) == true,
+        p.read_u32_le(b + UNIT * units - 4) == units, p.read_u32_le(b + 4) == old(p.read_u32_le(LISTS + 4 * result)),
+        p.read_u32_le(b + 8) == 0, p.read_u32_le(LISTS + 4 * result) == b / UNIT,
+        old(p.read_u32_le(LISTS + 4 * result)) != 0 ==> p.read_u32_le(UNIT * old(p.read_u32_le(LISTS + 4 * result)) + 8) == b / UNIT,
+        forall j in 0..p.len(): (j < BITS || BITS + 32 <= j) && (j < LISTS + 4 * result || LISTS + 4 * result + 4 <= j)
+            && (j < b || b + 12 <= j) && (j < b + UNIT * units - 4 || b + UNIT * units <= j)
+            && (j < UNIT * old(p.read_u32_le(LISTS + 4 * result)) + 8 || UNIT * old(p.read_u32_le(LISTS + 4 * result)) + 12 <= j)
+            ==> p[j] == old(p[j])
+{
+    let c = pool_class(units);
+    let next = p.read_u32_le(LISTS + 4 * c);
+    assert apart(next, b, b + UNIT * units, p.len()) == true;
+    p.write_u32_le(b, units * 4 + 2);
+    p.write_u32_le(b + 4, next);
+    p.write_u32_le(b + 8, 0);
+    p.write_u32_le(b + units * UNIT - 4, units);
+    p.write_u32_le(LISTS + 4 * c, b / UNIT);
+    assert p.read_u32_le(b) == units * 4 + 2;
+    assert p.read_u32_le(b + 4) == next;
+    assert p.read_u32_le(b + 8) == 0;
+    assert p.read_u32_le(b + units * UNIT - 4) == units;
+    assert p.read_u32_le(LISTS + 4 * c) == b / UNIT;
+    if next != 0 {
+        apart_opens(next, b, b + UNIT * units, p.len());
+        assert UNIT * next < b + UNIT * units ==> UNIT * next + 16 <= b;
+        snapshot before = p;
+        p.write_u32_le(next * UNIT + 8, b / UNIT);
+        kept_inside(before, p, next, b, b + UNIT * units, b);
+        kept_inside(before, p, next, b, b + UNIT * units, b + 4);
+        kept_inside(before, p, next, b, b + UNIT * units, b + 8);
+        kept_inside(before, p, next, b, b + UNIT * units, b + units * UNIT - 4);
+        kept(before, p, next * UNIT + 8, 4, LISTS + 4 * c);
+        assert p.read_u32_le(b) == units * 4 + 2;
+        assert p.read_u32_le(b + 4) == next;
+        assert p.read_u32_le(b + 8) == 0;
+        assert p.read_u32_le(b + units * UNIT - 4) == units;
+        assert p.read_u32_le(LISTS + 4 * c) == b / UNIT;
+        return c;
+    }
+    let w = BITS + c / 64 * 8;
+    assert w + 8 <= LISTS;
+    snapshot before = p;
+    p.write_u64_le(w, p.read_u64_le(w) | 1 << c % 64);
+    kept(before, p, w, 8, b);
+    kept(before, p, w, 8, b + 4);
+    kept(before, p, w, 8, b + 8);
+    kept(before, p, w, 8, b + units * UNIT - 4);
+    kept(before, p, w, 8, LISTS + 4 * c);
+    assert p.read_u32_le(b) == units * 4 + 2;
+    assert p.read_u32_le(b + 4) == next;
+    assert p.read_u32_le(b + 8) == 0;
+    assert p.read_u32_le(b + units * UNIT - 4) == units;
+    assert p.read_u32_le(LISTS + 4 * c) == b / UNIT;
+    return c;
+}
+
+fn pool_search(p: &[u8], units: usize) -> usize
+{
+    let c = pool_fit(units);
+    let mut w = c / 64;
+    if w >= 4 { return 0; }
+    let mut bits = p.read_u64_le(BITS + w * 8) >> c % 64 << c % 64;
+    while w < 3 {
+        if bits != 0 { return p.read_u32_le(LISTS + 4 * (w * 64 + bits.trailing_zeros())) * UNIT; }
+        w = w + 1;
+        bits = p.read_u64_le(BITS + w * 8);
+    }
+    if bits == 0 { return 0; }
+    return p.read_u32_le(LISTS + 4 * (w * 64 + bits.trailing_zeros())) * UNIT;
+}
+
+fn pool_scan(p: &[u8], units: usize) -> usize
+{
+    let mut b = p.read_u32_le(LISTS + 4 * pool_class(units)) * UNIT;
+    let mut left = 16;
+    while left > 0 {
+        if b == 0 { return 0; }
+        if p.read_u32_le(b) >> 2 >= units { return b; }
+        b = p.read_u32_le(b + 4) * UNIT;
+        left = left - 1;
+    }
+    return 0;
+}
+
+fn pool_cut(p: &mut [u8], b: usize, have: usize, units: usize) -> usize
+{
+    let end = b + have * UNIT;
+    let flag = p.read_u32_le(b) & 2;
+    if have == units {
+        p.write_u32_le(b, units << 2 | flag | 1);
+        p.write_u32_le(end, p.read_u32_le(end) | 2);
+        return 0;
+    }
+    p.write_u32_le(b, units << 2 | flag | 1);
+    pool_link(p, b + units * UNIT, have - units);
+    return 0;
+}
+
+fn pool_units(n: usize) -> usize
+    requires n <= 4294967200
+    ensures 1 <= result, result <= MOST_UNITS, n + 4 <= result * UNIT
+{
+    if n > 4294967200 { return MOST_UNITS; }
+    return (n + 19) / UNIT;
+}
+
+fn pool_room(p: &[u8]) -> usize
+{
+    let mut end = p.len();
+    if end > ROOF { end = ROOF; }
+    let top = p.read_u64_le(TOP);
+    if top > end { return 0; }
+    return end - top;
+}
+
+fn pool_take(p: &mut [u8], n: usize) -> usize
+{
+    if n > 4294967200 { return 0; }
+    let units = pool_units(n);
+    let mut b = pool_search(p, units);
+    if b == 0 {
+        let top = p.read_u64_le(TOP);
+        if units * UNIT <= pool_room(p) {
+            p.write_u32_le(top, units << 2 | 3);
+            p.write_u64_le(TOP, top + units * UNIT);
+            p.write_u64_le(HELD, p.read_u64_le(HELD) + units * UNIT);
+            return top;
+        }
+        b = pool_scan(p, units);
+        if b == 0 { return 0; }
+    }
+    let have = p.read_u32_le(b) >> 2;
+    pool_unlink(p, b, have);
+    pool_cut(p, b, have, units);
+    p.write_u64_le(HELD, p.read_u64_le(HELD) + units * UNIT);
+    return b;
+}
+
+fn pool_loose(p: &mut [u8], b: usize, have: usize) -> usize
+{
+    let mut at = b;
+    let mut units = have;
+    if p.read_u32_le(at) & 2 == 0 {
+        let before = p.read_u32_le(at - 4);
+        at = at - before * UNIT;
+        units = units + before;
+        pool_unlink(p, at, before);
+    }
+    let end = at + units * UNIT;
+    if end == p.read_u64_le(TOP) {
+        p.write_u64_le(TOP, at);
+        return 0;
+    }
+    let head = p.read_u32_le(end);
+    if head & 1 == 0 {
+        pool_unlink(p, end, head >> 2);
+        units = units + (head >> 2);
+    } else {
+        p.write_u32_le(end, head & 4294967293);
+    }
+    pool_link(p, at, units);
+    return 0;
+}
+
+fn pool_give(p: &mut [u8], b: usize) -> usize
+{
+    if b == SPARE { return 0; }
+    let units = p.read_u32_le(b) >> 2;
+    p.write_u64_le(HELD, p.read_u64_le(HELD) - units * UNIT);
+    pool_loose(p, b, units);
+    return 0;
+}
+
+fn pool_space(p: &[u8], b: usize) -> usize
+{
+    return (p.read_u32_le(b) >> 2) * UNIT - 4;
+}
+
+fn pool_copy(p: &mut [u8], to: usize, from: usize, n: usize) -> usize
+{
+    let mut i = 0;
+    while n - i >= 8 {
+        p.write_u64_le(to + i, p.read_u64_le(from + i));
+        i = i + 8;
+    }
+    while i < n {
+        p[to + i] = p[from + i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn pool_lift(p: &mut [u8], from: usize, end: usize, by: usize) -> usize
+{
+    let mut i = end;
+    while i - from >= 8 {
+        i = i - 8;
+        p.write_u64_le(i + by, p.read_u64_le(i));
+    }
+    while i > from {
+        i = i - 1;
+        p[i + by] = p[i];
+    }
+    return 0;
+}
+
+fn pool_grow(p: &mut [u8], b: usize, have: usize, units: usize) -> bool
+{
+    let end = b + have * UNIT;
+    let top = p.read_u64_le(TOP);
+    if end == top {
+        if (units - have) * UNIT > pool_room(p) { return false; }
+        p.write_u64_le(TOP, b + units * UNIT);
+        p.write_u32_le(b, units << 2 | p.read_u32_le(b) & 3);
+        return true;
+    }
+    let head = p.read_u32_le(end);
+    if head & 1 == 1 || have + (head >> 2) < units { return false; }
+    pool_unlink(p, end, head >> 2);
+    pool_cut(p, b, have + (head >> 2), units);
+    return true;
+}
+
+fn pool_resize(p: &mut [u8], b: usize, n: usize, used: usize) -> usize
+{
+    if n > 4294967200 { return 0; }
+    let have = p.read_u32_le(b) >> 2;
+    let units = pool_units(n);
+    if units == have { return b; }
+    if b == SPARE {
+        if units < have { return b; }
+        let moved = pool_take(p, n);
+        if moved == 0 { return 0; }
+        pool_copy(p, moved + 4, b + 4, used);
+        return moved;
+    }
+    if units < have {
+        p.write_u64_le(HELD, p.read_u64_le(HELD) - (have - units) * UNIT);
+        let rest = b + units * UNIT;
+        p.write_u32_le(b, units << 2 | p.read_u32_le(b) & 3);
+        p.write_u32_le(rest, have - units << 2 | 3);
+        pool_loose(p, rest, have - units);
+        return b;
+    }
+    let grown = pool_grow(p, b, have, units);
+    if grown == true {
+        p.write_u64_le(HELD, p.read_u64_le(HELD) + (units - have) * UNIT);
+        return b;
+    }
+    let to = pool_take(p, n);
+    if to == 0 { return 0; }
+    pool_copy(p, to + 4, b + 4, used);
+    pool_give(p, b);
+    return to;
+}
+
+fn text_size(n: usize) -> usize
+{
+    if n <= NEAR_TEXT { return n + 1; }
+    if n <= FAR_TEXT { return n + 3; }
+    return 9;
+}
+
+fn text_far(p: &mut [u8], v: &[u8]) -> usize
+{
+    let b = pool_take(p, v.len());
+    if b == 0 { return 0; }
+    copy(p[b + 4..b + 4 + v.len()], v);
+    return b / UNIT;
+}
+
+fn text_at(p: &[u8], at: usize) -> (usize, usize, usize)
+{
+    let c = p[at];
+    if c <= NEAR_TEXT { return (at + 1, c, at + 1 + c); }
+    if c == 251 {
+        let n = p.read_u16_le(at + 1);
+        return (at + 3, n, at + 3 + n);
+    }
+    return (p.read_u32_le(at + 5) * UNIT + 4, p.read_u32_le(at + 1), at + 9);
+}
+
+fn text_set(p: &mut [u8], at: usize, v: &[u8], n: usize, far: usize) -> usize
+{
+    if n <= NEAR_TEXT {
+        p[at] = n;
+        copy(p[at + 1..at + 1 + n], v);
+        return at + 1 + n;
+    }
+    if n <= FAR_TEXT {
+        p[at] = 251;
+        p.write_u16_le(at + 1, n);
+        copy(p[at + 3..at + 3 + n], v);
+        return at + 3 + n;
+    }
+    p[at] = 252;
+    p.write_u32_le(at + 1, n);
+    p.write_u32_le(at + 5, far);
+    return at + 9;
+}
+
+fn text_put(p: &mut [u8], at: usize, v: &[u8], far: usize) -> usize
+{
+    return text_set(p, at, v, v.len(), far);
+}
+
+fn text_twin(p: &mut [u8], from: usize, n: usize) -> usize
+{
+    let b = pool_take(p, n);
+    if b == 0 { return 0; }
+    pool_copy(p, b + 4, from, n);
+    return b / UNIT;
+}
+
+fn text_drop(p: &mut [u8], at: usize) -> usize
+{
+    if p[at] == 252 { pool_give(p, p.read_u32_le(at + 5) * UNIT); }
+    return 0;
+}
+
+fn pool_luck(p: &mut [u8]) -> usize
+{
+    let mut x = p.read_u64_le(LUCK);
+    x = x ^ x << 13;
+    x = x ^ x >> 7;
+    x = x ^ x << 17;
+    p.write_u64_le(LUCK, x);
+    return x.wrapping_mul(2685821657736338717) >> 32;
+}
+
+fn block_at(p: &[u8], b: usize) -> bool
+{
+    let top = p.read_u64_le(TOP);
+    let mut at = START;
+    while at < b && at < top { at = at + (p.read_u32_le(at) >> 2) * UNIT; }
+    return at == b && b < top;
+}
+
+fn list_right(p: &[u8], c: usize) -> bool
+{
+    let mut b = p.read_u32_le(LISTS + 4 * c) * UNIT;
+    let bit = p.read_u64_le(BITS + c / 64 * 8) >> c % 64 & 1;
+    if b == 0 { return bit == 0; }
+    if bit == 0 { return false; }
+    let mut prev = 0;
+    while b != 0 {
+        let whole = block_at(p, b);
+        if whole == false { return false; }
+        let head = p.read_u32_le(b);
+        if head & 1 == 1 { return false; }
+        if pool_class(head >> 2) != c || p.read_u32_le(b + 8) != prev { return false; }
+        prev = b / UNIT;
+        b = p.read_u32_le(b + 4) * UNIT;
+    }
+    return true;
+}
+
+pub fn pool_right(p: &[u8]) -> usize
+    requires START <= p.len()
+{
+    let top = p.read_u64_le(TOP);
+    if top > ROOF { return 10; }
+    let mut b = START;
+    let mut before = 2;
+    let mut open = 0;
+    let mut held = 0;
+    while b < top {
+        let head = p.read_u32_le(b);
+        let units = head >> 2;
+        if units == 0 || units * UNIT > top - b { return 1; }
+        if head & 2 != before { return 2; }
+        if head & 1 == 0 {
+            if before == 0 { return 3; }
+            if p.read_u32_le(b + units * UNIT - 4) != units { return 4; }
+            open = open + 1;
+            before = 0;
+        } else {
+            held = held + units * UNIT;
+            before = 2;
+        }
+        b = b + units * UNIT;
+    }
+    if b != top || before != 2 { return 5; }
+    if held != p.read_u64_le(HELD) { return 6; }
+    let mut c = 0;
+    while c < CLASSES {
+        let good = list_right(p, c);
+        if good == false { return 7; }
+        let mut f = p.read_u32_le(LISTS + 4 * c) * UNIT;
+        while f != 0 {
+            if open == 0 { return 8; }
+            open = open - 1;
+            f = p.read_u32_le(f + 4) * UNIT;
+        }
+        c = c + 1;
+    }
+    if open != 0 { return 9; }
+    return 0;
+}
+
+pub fn pool_try(p: &mut [u8], kind: usize, b: usize, n: usize, used: usize) -> usize
+{
+    if kind == 0 { return pool_open(p, n); }
+    if kind == 1 { return pool_take(p, n); }
+    if kind == 2 { return pool_give(p, b); }
+    return pool_resize(p, b, n, used);
+}

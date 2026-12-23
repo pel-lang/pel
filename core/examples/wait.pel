@@ -1,0 +1,147 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use real;
+use stream;
+use group;
+
+const BLPOP: usize = b"blpop";
+const BRPOP: usize = b"brpop";
+const BLMOVE: usize = b"blmove";
+const BLMPOP: usize = b"blmpop";
+const BZPOPMIN: usize = b"bzpopmin";
+const BZPOPMAX: usize = b"bzpopmax";
+const BZMPOP: usize = b"bzmpop";
+const BRPOPLPUSH: usize = 49;
+const THOUSAND: usize = 4652007308841189376;
+const HUGE_WAIT: usize = 9223372036854775807;
+
+fn waits(verb: usize) -> bool
+{
+    if verb == BLPOP || verb == BRPOP || verb == BLMOVE || verb == BLMPOP { return true; }
+    if verb == XREAD || verb == XREADGROUP { return true; }
+    return verb == BZPOPMIN || verb == BZPOPMAX || verb == BZMPOP || verb == BRPOPLPUSH;
+}
+
+fn wait_whole(bits: usize) -> usize
+{
+    let e = bits >> 52;
+    if bits == 0 { return 0; }
+    if e < 1023 { return 1; }
+    if e >= 1086 { return HUGE_WAIT; }
+    let f = bits & 4503599627370495 | 4503599627370496;
+    if e >= 1075 { return f << e - 1075; }
+    let down = 1075 - e;
+    let n = f >> down;
+    if n << down == f { return n; }
+    return n + 1;
+}
+
+fn wait_stream(s: &[u8], n: usize, c: usize, e: usize, at: usize) -> (usize, usize)
+{
+    let mut a = c;
+    let mut b = e;
+    let mut p = at;
+    let mut left = n;
+    while left > 0 {
+        let w = word(s, a, b);
+        if w == X_STREAMS { return (0, 0); }
+        let (next, x, y) = item(s, p);
+        if w == X_BLOCK {
+            let (_, v) = integer(s[x..y]);
+            return (0, v - ZERO);
+        }
+        let mut skip = 1;
+        if w == X_GROUP { skip = 2; }
+        if w == X_NOACK { skip = 0; }
+        while skip > 0 {
+            skip = skip - 1;
+            left = left - 1;
+            let (q, _, _) = item(s, p);
+            p = q;
+        }
+        let (q, i, j) = item(s, p);
+        p = q;
+        a = i;
+        b = j;
+        left = left - 1;
+    }
+    return (0, 0);
+}
+
+fn wait_time(s: &[u8], verb: usize) -> (usize, usize)
+{
+    let (_, _, n, _, _, c, e, p) = parse(s);
+    if verb == XREAD || verb == XREADGROUP { return wait_stream(s, n - 2, c, e, p); }
+    let mut a = c;
+    let mut b = e;
+    if verb != BLMPOP && verb != BZMPOP {
+        let mut at = p;
+        let mut left = n - 2;
+        while left > 0 {
+            left = left - 1;
+            let (next, x, y) = item(s, at);
+            at = next;
+            a = x;
+            b = y;
+        }
+    }
+    let (good, bits) = score_read(s[a..b]);
+    if good != 1 { return (1, 0); }
+    if bits & SCORE_SIGN != 0 && bits != SCORE_SIGN {
+        if bits == 18442240474082181120 { return (2, 0); }
+        return (2, 0);
+    }
+    let time = wait_whole(real_times(bits & HUGE_WAIT, THOUSAND));
+    if time >= HUGE_WAIT { return (3, 0); }
+    return (0, time);
+}
+
+fn wait_bad(t: &[u64], s: &[u8], d: &mut [u8]) -> usize
+{
+    let blocking = waits(t[VERB]);
+    if blocking == false { return 0; }
+    let (why, time) = wait_time(s, t[VERB]);
+    if why == 1 {
+        d.write(0, b"-ERR timeout is not a float or out of range\r\n");
+        return 45;
+    }
+    if why == 2 {
+        d.write(0, b"-ERR timeout is negative\r\n");
+        return 26;
+    }
+    if why == 3 || time > HUGE_WAIT - t[NOW] {
+        d.write(0, b"-ERR timeout is out of range\r\n");
+        return 30;
+    }
+    return 0;
+}
+
+fn wait_or(t: &[u64], size: usize) -> usize
+{
+    let blocking = waits(t[VERB]);
+    if blocking == true { return 0; }
+    return size;
+}
+
+fn wait_shift(t: &mut [u64], s: &[u8]) -> usize
+{
+    let (next, a, b) = item(s, t[REST]);
+    t[FROM] = a;
+    t[UPTO] = b;
+    t[REST] = next;
+    t[ARGC] = t[ARGC] - 1;
+    return 0;
+}
+
+fn wait_late(d: &mut [u8], verb: usize) -> usize
+{
+    if verb == BLMOVE || verb == BRPOPLPUSH { return none(d); }
+    return vacant(d);
+}

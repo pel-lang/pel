@@ -85,6 +85,13 @@ int main(void) {
   broken("*2\r\n$3\r\nGET\r\n$99999999999999999999\r\na\r\n");
   plain("*1\r\n$4\r\nPING\r\n", "+PONG\r\n");
   plain("*1\r\n$4\r\nping\r\n", "+PONG\r\n");
+  broken("*-1\r");
+  broken("*-0\r\n");
+  broken("*-01\r\n");
+  broken("*-1x\n");
+  broken("*-9999999999\r\n");
+  plain("*-1\r\n", "");
+  plain("*-999999999\r\n", "");
   plain("*0\r\n", "-ERR unknown command  \r\n");
   plain("*1\r\n$4\r\nPINK\r\n", "-ERR unknown command  \r\n");
   plain("*1\r\n$3\r\nGET\r\n", "-ERR unknown command  \r\n");

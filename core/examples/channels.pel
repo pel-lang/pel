@@ -1,0 +1,348 @@
+use log;
+use cache;
+use server;
+use strings;
+use match;
+use keys;
+use clients;
+
+const CHANNEL: usize = 1;
+const GLOB: usize = 2;
+const GROUPS: usize = 65536;
+const LINKS: usize = 262144;
+
+
+fn index_of(b: Board) -> usize { return b.parts - INDEX; }
+
+fn move_text(a: &mut [u8], to: usize, from: usize, n: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        a[to + i] = a[from + i];
+        i = i + 1;
+    }
+    return to + n;
+}
+
+fn equal_text(a: &[u8], p: usize, q: usize, n: usize) -> bool {
+    let mut i = 0;
+    while i < n {
+        if a[p + i] != a[q + i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn link_at(b: Board, k: usize) -> usize { return index_of(b) + 4 * GROUPS + 16 * k; }
+
+fn head_of(b: Board, kind: usize, h: usize) -> usize {
+    if kind == GLOB {
+        return HEAD_GLOB;
+    }
+    return index_of(b) + 4 * (h % GROUPS);
+}
+
+fn kept_from(a: &[u8], b: Board, link: usize) -> usize {
+    let p = link_at(b, link);
+    return ears_of(b, a.read_u32_le(p + 4)) + a.read_u32_le(p + 8);
+}
+
+fn subscribed(a: &[u8], b: Board, i: usize, kind: usize, h: usize, from: usize, to: usize) -> usize {
+    let mut link = a.read_u32_le(head_of(b, kind, h));
+    while link != 0 {
+        let p = link_at(b, link);
+        if (i == 0 || a.read_u32_le(p + 4) == i) && a.read_u32_le(p + 12) == h % 4294967296 {
+            let q = kept_from(a, b, link);
+            if a.read_u32_le(q) == to - from {
+                if equal_text(a, q + 8, from, to - from) == true {
+                    return link;
+                }
+            }
+        }
+        link = a.read_u32_le(p);
+    }
+    return 0;
+}
+
+fn count_kind(a: &mut [u8], i: usize, kind: usize, up: bool, other: usize) -> usize {
+    let mut own = F_CHANNELS;
+    let mut all = OPEN_CHANNELS;
+    if kind == GLOB {
+        own = F_GLOBS;
+        all = OPEN_GLOBS;
+    }
+    let n = field(a, i, own);
+    let m = a.read_u64_le(all);
+    let mut one = 0;
+    if other == 0 {
+        one = 1;
+    }
+    if up == true {
+        put_field(a, i, own, n + 1);
+        a.write_u64_le(all, m + one);
+    } else {
+        put_field(a, i, own, n - 1);
+        a.write_u64_le(all, m - one);
+    }
+    return 0;
+}
+
+fn tidy_side(a: &mut [u8], b: Board, i: usize) -> usize {
+    let side = ears_of(b, i);
+    let end = side + field(a, i, F_EARS);
+    let mut at = side;
+    let mut to = side;
+    while at < end {
+        let size = 8 + a.read_u32_le(at);
+        let link = a.read_u32_le(at + 4);
+        if link != 0 {
+            if to != at {
+                slide_down(a, to, at, at + size);
+                a.write_u32_le(link_at(b, link) + 8, to - side);
+            }
+            to = to + size;
+        }
+        at = at + size;
+    }
+    put_field(a, i, F_EARS, to - side);
+    return 0;
+}
+
+fn subscribe(a: &mut [u8], b: Board, i: usize, kind: usize, h: usize, from: usize, to: usize) -> bool {
+    if subscribed(a, b, i, kind, h, from, to) != 0 {
+        return true;
+    }
+    let n = to - from;
+    if field(a, i, F_EARS) + n + 8 > EARS {
+        tidy_side(a, b, i);
+        if field(a, i, F_EARS) + n + 8 > EARS {
+            return false;
+        }
+    }
+    let mut link = a.read_u64_le(FREE_ENTRY);
+    if link != 0 {
+        a.write_u64_le(FREE_ENTRY, a.read_u32_le(link_at(b, link)));
+    } else {
+        link = a.read_u64_le(MADE_ENTRIES) + 1;
+        if link >= LINKS {
+            return false;
+        }
+        a.write_u64_le(MADE_ENTRIES, link);
+    }
+    let other = subscribed(a, b, 0, kind, h, from, to);
+    let place = field(a, i, F_EARS);
+    let q = ears_of(b, i) + place;
+    a.write_u32_le(q, n);
+    a.write_u32_le(q + 4, link);
+    move_text(a, q + 8, from, n);
+    put_field(a, i, F_EARS, place + 8 + n);
+    let p = link_at(b, link);
+    let head = head_of(b, kind, h);
+    a.write_u32_le(p, a.read_u32_le(head));
+    a.write_u32_le(p + 4, i);
+    a.write_u32_le(p + 8, place);
+    a.write_u32_le(p + 12, h % 4294967296);
+    a.write_u32_le(head, link);
+    count_kind(a, i, kind, true, other);
+    return true;
+}
+
+fn release(a: &mut [u8], b: Board, i: usize, kind: usize, h: usize, link: usize) -> usize {
+    let head = head_of(b, kind, h);
+    let p = link_at(b, link);
+    let next = a.read_u32_le(p);
+    let mut at = a.read_u32_le(head);
+    if at == link {
+        a.write_u32_le(head, next);
+    } else {
+        let mut after = a.read_u32_le(link_at(b, at));
+        while after != link {
+            at = after;
+            after = a.read_u32_le(link_at(b, at));
+        }
+        a.write_u32_le(link_at(b, at), next);
+    }
+    let q = kept_from(a, b, link);
+    let other = subscribed(a, b, 0, kind, h, q + 8, q + 8 + a.read_u32_le(q));
+    a.write_u32_le(q + 4, 0);
+    a.write_u32_le(p, a.read_u64_le(FREE_ENTRY));
+    a.write_u64_le(FREE_ENTRY, link);
+    count_kind(a, i, kind, false, other);
+    if field(a, i, F_CHANNELS) + field(a, i, F_GLOBS) == 0 {
+        put_field(a, i, F_EARS, 0);
+    }
+    return 0;
+}
+
+fn is_glob(a: &[u8], b: Board, link: usize) -> bool {
+    let mut at = a.read_u32_le(HEAD_GLOB);
+    while at != 0 {
+        if at == link {
+            return true;
+        }
+        at = a.read_u32_le(link_at(b, at));
+    }
+    return false;
+}
+
+fn next_named(a: &[u8], b: Board, i: usize, kind: usize, from: usize) -> usize {
+    let side = ears_of(b, i);
+    let end = side + field(a, i, F_EARS);
+    let mut at = side + from;
+    while at < end {
+        let link = a.read_u32_le(at + 4);
+        if link != 0 {
+            let glob = is_glob(a, b, link);
+            if glob == true && kind == GLOB || glob == false && kind == CHANNEL {
+                return at;
+            }
+        }
+        at = at + 8 + a.read_u32_le(at);
+    }
+    return 0;
+}
+
+fn release_all(a: &mut [u8], b: Board, i: usize) -> usize {
+    for k in 0..field(a, i, F_GLOBS) {
+        let at = next_named(a, b, i, GLOB, 0);
+        if at == 0 {
+            break;
+        }
+        release(a, b, i, GLOB, 0, a.read_u32_le(at + 4));
+    }
+    for k in 0..field(a, i, F_CHANNELS) {
+        let at = next_named(a, b, i, CHANNEL, 0);
+        if at == 0 {
+            break;
+        }
+        let link = a.read_u32_le(at + 4);
+        release(a, b, i, CHANNEL, a.read_u32_le(link_at(b, link) + 12), link);
+    }
+    return 0;
+}
+
+fn put_part(a: &mut [u8], at: usize, from: usize, n: usize) -> usize {
+    a[at] = 36;
+    let p = digits(a, at + 1, n);
+    a.write(p, b"\r\n");
+    let end = move_text(a, p + 2, from, n);
+    a.write(end, b"\r\n");
+    return end + 2;
+}
+
+fn own_at(b: Board) -> usize {
+    return b.loans + 2 * LOANS * b.big + b.big / 8 * 7;
+}
+
+fn own_room(a: &mut [u8], b: Board, i: usize, n: usize) -> usize {
+    let have = a.read_u64_le(SELF_SIZE);
+    if n > b.big / 8 || have > b.big / 8 - n {
+        doom(a, b, i);
+        return 0;
+    }
+    return own_at(b) + have;
+}
+
+fn flush_own(a: &mut [u8], b: Board, i: usize) -> usize {
+    let n = a.read_u64_le(SELF_SIZE);
+    a.write_u64_le(SELF_SIZE, 0);
+    if n == 0 {
+        return 0;
+    }
+    let to = append_out(a, b, i, n);
+    if to != 0 {
+        move_text(a, to, own_at(b), n);
+        appended(a, i, n);
+    }
+    return n;
+}
+
+fn deliver(a: &mut [u8], b: Board, link: usize, glob: bool, from: usize, to: usize, text: usize, end: usize) -> usize {
+    let i = a.read_u32_le(link_at(b, link) + 4);
+    let q = kept_from(a, b, link);
+    let mut size = 128 + (to - from) + (end - text);
+    if glob == true {
+        size = size + a.read_u32_le(q);
+    }
+    let mut start = 0;
+    let mut own = false;
+    if a.read_u64_le(SELF) == i {
+        own = true;
+        start = own_room(a, b, i, size);
+    } else {
+        start = append_out(a, b, i, size);
+    }
+    if start == 0 {
+        return 0;
+    }
+    let mut at = start;
+    if glob == true {
+        a.write(at, b"*4\r\n$8\r\npmessage\r\n");
+        at = put_part(a, at + 18, q + 8, a.read_u32_le(q));
+    } else {
+        a.write(at, b"*3\r\n$7\r\nmessage\r\n");
+        at = at + 17;
+    }
+    if field(a, i, F_FLAGS) & THIRD != 0 { a[start] = 62; }
+    at = put_part(a, at, from, to - from);
+    at = put_part(a, at, text, end - text);
+    if own == true {
+        a.write_u64_le(SELF_SIZE, a.read_u64_le(SELF_SIZE) + (at - start));
+    } else {
+        appended(a, i, at - start);
+    }
+    return 1;
+}
+
+fn publish(a: &mut [u8], b: Board, h: usize, from: usize, to: usize, text: usize, end: usize) -> usize {
+    let mut heard = 0;
+    let mut link = a.read_u32_le(head_of(b, CHANNEL, h));
+    while link != 0 {
+        let next = a.read_u32_le(link_at(b, link));
+        if a.read_u32_le(link_at(b, link) + 12) == h % 4294967296 {
+            let q = kept_from(a, b, link);
+            if a.read_u32_le(q) == to - from {
+                if equal_text(a, q + 8, from, to - from) == true {
+                    heard = heard + deliver(a, b, link, false, from, to, text, end);
+                }
+            }
+        }
+        link = next;
+    }
+    link = a.read_u32_le(HEAD_GLOB);
+    while link != 0 {
+        let next = a.read_u32_le(link_at(b, link));
+        let q = kept_from(a, b, link);
+        if matches(a[q + 8..q + 8 + a.read_u32_le(q)], a[from..to]) == true {
+            heard = heard + deliver(a, b, link, true, from, to, text, end);
+        }
+        link = next;
+    }
+    return heard;
+}
+
+fn listeners(a: &[u8], b: Board, h: usize, from: usize, to: usize, link: usize) -> (usize, bool) {
+    let mut n = 0;
+    let mut first = true;
+    let mut before = true;
+    let mut at = a.read_u32_le(head_of(b, CHANNEL, h));
+    while at != 0 {
+        if at == link {
+            before = false;
+        }
+        if a.read_u32_le(link_at(b, at) + 12) == h % 4294967296 {
+            let q = kept_from(a, b, at);
+            if a.read_u32_le(q) == to - from {
+                if equal_text(a, q + 8, from, to - from) == true {
+                    n = n + 1;
+                    if before == true && link != 0 {
+                        first = false;
+                    }
+                }
+            }
+        }
+        at = a.read_u32_le(link_at(b, at));
+    }
+    return (n, first);
+}

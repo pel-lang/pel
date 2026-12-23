@@ -1,0 +1,138 @@
+use system;
+use files;
+use log;
+use disk;
+use cache;
+use restore;
+
+const WINDOW: usize = 8388608;
+
+struct Tail { last: usize, error: usize }
+
+fn log_window(file: usize, b: &mut [u8], p: Place, size: usize) -> (usize, usize, usize) with io
+    requires b.len() >= 40, b.len() < 9223372036854775808, p.end <= size
+{
+    let left = size - p.end;
+    let mut n = WINDOW;
+    if n > b.len() {
+        n = b.len();
+    }
+    if n > left {
+        n = left;
+    }
+    let bad = read_from(file, b[0..n], p.end);
+    if bad != 0 {
+        return (0, 0, bad);
+    }
+    let (first, some) = log_scan(b[0..n], 0, p.seq, p.prev);
+    if some > 0 || left < 32 || n < 32 {
+        return (first, some, 0);
+    }
+    let entries = b.read_u64_le(0);
+    if entries > left - 32 {
+        return (0, 0, 0);
+    }
+    let whole = (entries + 7) / 8 * 8 + 32;
+    if whole <= n || whole > left {
+        return (0, 0, 0);
+    }
+    if whole > b.len() {
+        return (0, 0, LARGE);
+    }
+    let lost = read_from(file, b[0..whole], p.end);
+    if lost != 0 {
+        return (0, 0, lost);
+    }
+    let (end, count) = log_scan(b[0..whole], 0, p.seq, p.prev);
+    return (end, count, 0);
+}
+
+fn log_stream(t: &mut [u64], m: &mut [u8], b: &mut [u8], d: &mut [u8], file: usize, size: usize, first: usize) -> (Place, Tail) with io
+    requires t.len() >= 1056, b.len() >= 40, b.len() < 9223372036854775808
+{
+    let mut p = Place { end: LOG_HEAD, seq: 0, prev: first };
+    let mut last = LOG_HEAD;
+    t[NOW] = 0;
+    t[CLOCK] = 0;
+    while p.end < size {
+        let (n, count, bad) = log_window(file, b, p, size);
+        if bad != 0 {
+            return (p, Tail { last: last, error: bad });
+        }
+        if count == 0 {
+            t[NOW] = t[CLOCK];
+            return (p, Tail { last: last, error: 0 });
+        }
+        if log_frames(t, m, b[0..n], d, 0, count) != 0 {
+            return (p, Tail { last: last, error: LARGE });
+        }
+        last = p.end + log_last(b[0..n], 0, count);
+        p = Place { end: p.end + n, seq: p.seq + count, prev: b.read_u64_le(n - 8) };
+    }
+    t[NOW] = t[CLOCK];
+    return (p, Tail { last: last, error: 0 });
+}
+
+fn log_lock(file: usize, r: &mut [u8]) -> usize with io
+    requires 16 <= r.len()
+{
+    for _ in 0..500 {
+        let (_, held) = lock(file);
+        if held != AGAIN {
+            return held;
+        }
+        r.write_u64_le(0, 0);
+        r.write_u64_le(8, 10000000);
+        let (_, broken) = wait(r[0..0], 0, r[0..16], 10);
+        if broken != 0 && broken != INTERRUPTED {
+            return broken;
+        }
+    }
+    return AGAIN;
+}
+
+fn log_open_head(file: usize, b: &mut [u8]) -> (usize, usize, usize, usize) with io
+    requires b.len() >= 40
+{
+    let (size, unknown) = file_size(file);
+    if unknown != 0 {
+        return (0, 0, 0, unknown);
+    }
+    if size < LOG_HEAD {
+        return (0, 0, 0, DAMAGED);
+    }
+    let bad = read_from(file, b[0..LOG_HEAD], 0);
+    if bad != 0 {
+        return (0, 0, 0, bad);
+    }
+    let (base, first) = log_head(b[0..LOG_HEAD]);
+    if base == 0 || base > size {
+        return (0, 0, 0, DAMAGED);
+    }
+    return (size, base, first, 0);
+}
+
+fn log_settle(file: usize, b: &mut [u8], folder: &[u8], p: Place, last: usize, size: usize) -> usize with io
+    requires b.len() < 9223372036854775808
+{
+    let part = p.end - last;
+    let mut error = read_from(file, b[0..part], last);
+    if error != 0 {
+        return error;
+    }
+    error = write_to(file, b[0..part], last);
+    if error != 0 {
+        return error;
+    }
+    if size != p.end {
+        error = cut_file(file, p.end);
+        if error != 0 {
+            return error;
+        }
+    }
+    error = sync_file(file);
+    if error != 0 {
+        return error;
+    }
+    return sync_folder(folder);
+}

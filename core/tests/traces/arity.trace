@@ -1,0 +1,16 @@
+pel-hol-3
+ta bool
+ta bool 0
+ta fun 0 0 1
+ta fun 0 0
+v x 1
+b 0 1
+ta fun 1 1
+l 4 1
+REFL 2
+ta fun 4 0
+ta fun 4 5
+c = 6
+a 3 2
+a 4 2
+theorem arity 0 5

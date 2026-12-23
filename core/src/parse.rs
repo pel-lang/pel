@@ -1,6 +1,6 @@
-mod constant;
+pub(crate) mod constant;
 mod history;
-mod literal;
+pub(crate) mod literal;
 pub mod module;
 mod nest;
 mod record;
@@ -8,12 +8,15 @@ mod search;
 mod spec;
 mod system;
 mod table;
+mod vector;
 use crate::model::{Access, Cmp, Part, Signature, Size, Unit, Width};
 pub use nest::conditional;
 use record::{Form, Record, Shape};
 pub use spec::{Body, Kind, Lemma, Spec, Step};
+use std::sync::Arc;
 pub use system::{Kernel, System, Word};
 pub use table::Table;
+pub use vector::Lane;
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -33,6 +36,7 @@ pub enum Expr {
     Times(Box<Expr>, Box<Expr>),
     Minus(Box<Expr>, Box<Expr>),
     Binary(Op, Box<Expr>, Box<Expr>),
+    Lane(Lane, Vec<Expr>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -46,6 +50,7 @@ pub enum Op {
     Shr,
     Add,
     Mul,
+    High,
     Leading,
     Trailing,
 }
@@ -78,6 +83,8 @@ pub enum Stmt {
     Assert(Condition),
     State(Vec<Claim>),
     Invariant(Vec<(usize, Claim)>),
+    Per(String),
+    Level,
     Apply(usize, Vec<Expr>, Option<(String, Expr, Expr)>),
     For(String, Expr, Expr, Vec<Line>),
     While(Condition, Vec<Line>),
@@ -90,6 +97,7 @@ pub enum Stmt {
     Call(String, Vec<Expr>),
     BindCall(String, String, Vec<Expr>, bool),
     Unpack(Vec<(String, bool)>, String, Vec<Expr>),
+    Inline(Box<crate::flow::Inline>),
 }
 
 #[derive(Clone, Debug)]
@@ -101,15 +109,17 @@ pub struct Enumeration {
     pub variants: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Function {
-    pub enums: Vec<Enumeration>,
-    pub specs: Vec<Spec>,
-    pub lemmas: Vec<Lemma>,
+    pub enums: Vec<Arc<Enumeration>>,
+    pub specs: Vec<Arc<Spec>>,
+    pub lemmas: Vec<Arc<Lemma>>,
     pub result: Width,
     pub others: Vec<Width>,
     pub name: String,
     pub signature: Signature,
     pub effects: bool,
+    pub inline: bool,
     pub system: Option<System>,
     pub decreases: Option<(usize, Expr)>,
     pub locals: Vec<(String, Unit, u64)>,
@@ -171,10 +181,10 @@ impl Guard {
 struct Parser<'a> {
     tokens: Vec<(usize, &'a str)>,
     pos: usize,
-    enums: Vec<Enumeration>,
+    enums: Vec<Arc<Enumeration>>,
     folds: Vec<(Fold, std::ops::Range<usize>)>,
-    specs: Vec<Spec>,
-    lemmas: Vec<Lemma>,
+    specs: Vec<Arc<Spec>>,
+    lemmas: Vec<Arc<Lemma>>,
     constants: Vec<(String, u64)>,
     records: Vec<Record>,
     types: Vec<(String, Shape)>,
@@ -201,9 +211,11 @@ type Clauses = (Vec<(usize, Claim)>, Option<Reduction>);
 
 type Token<'a> = (usize, &'a str, usize);
 
+const SOURCE: usize = 16 << 20;
+
 fn scan(src: &str) -> Result<Vec<Token<'_>>, String> {
-    if src.len() > 1_048_576 {
-        return Err("function source exceeds 1 MiB".into());
+    if src.len() > SOURCE {
+        return Err("the source is larger than 16 MiB".into());
     }
     let mut tokens = Vec::new();
     let mut from = 0;
@@ -249,7 +261,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         let names = module::exports(src)?.join(", ");
         return Err(format!("line {line}: choose a function: {names}"));
     }
-    if let Some((line, ..)) = tokens.get(1_048_576) {
+    if let Some((line, ..)) = tokens.get(SOURCE) {
         return Err(format!("line {line}: function is too large"));
     }
     Ok(Parser {
@@ -439,6 +451,10 @@ impl<'a> Parser<'a> {
     fn atom(&mut self, depth: usize) -> Result<Expr, String> {
         let mut x = self.plain(depth)?;
         for _ in 0..64 {
+            if let Some(op) = self.laned() {
+                x = self.lane(op, x, depth)?;
+                continue;
+            }
             let Some(op) = self.wrapping() else {
                 return Ok(x);
             };
@@ -464,6 +480,7 @@ impl<'a> Parser<'a> {
         match (self.token(), name) {
             (".", "wrapping_add") => Some(Op::Add),
             (".", "wrapping_mul") => Some(Op::Mul),
+            (".", "mul_high") => Some(Op::High),
             (".", "leading_zeros") => Some(Op::Leading),
             (".", "trailing_zeros") => Some(Op::Trailing),
             _ => None,
@@ -531,6 +548,9 @@ impl<'a> Parser<'a> {
                 self.project(value)
             } else if let Some(value) = self.variable(&name) {
                 self.project(value)
+            } else if let Some(size) = vector::vector(&name).filter(|_| self.follows("splat")) {
+                self.expect("::")?;
+                self.spread_of(size, depth)
             } else if self.eat("::") {
                 let label = self.ident()?;
                 let ty = self.enumeration(&name)?;
@@ -561,7 +581,7 @@ impl<'a> Parser<'a> {
                     return self.find(slice, depth);
                 }
                 Ok(slice)
-            } else if self.wrapping().is_none() && self.eat(".") {
+            } else if self.wrapping().is_none() && self.laned().is_none() && self.eat(".") {
                 if self.eat("len") {
                     self.expect("(")?;
                     self.expect(")")?;
@@ -589,17 +609,20 @@ impl<'a> Parser<'a> {
                     self.expect(")")?;
                     return Ok(Expr::Matches(name, Box::new(offset), pattern));
                 }
-                let size = match self.token() {
-                    "read_u16_le" => Size::Half,
-                    "read_u32_le" => Size::Word,
-                    "read_u64_le" => Size::Double,
+                let part = match self.token() {
+                    "read_u16_le" => Part::Wide(Size::Half),
+                    "read_u32_le" => Part::Wide(Size::Word),
+                    "read_u64_le" => Part::Wide(Size::Double),
+                    name if name.starts_with("read") && vector::access(name).is_some() => {
+                        vector::access(name).expect("a vector")
+                    }
                     method => return Err(format!("unknown slice method '{method}'")),
                 };
                 self.pos += 1;
                 self.expect("(")?;
                 let index = Box::new(self.expr(depth + 1)?);
                 self.expect(")")?;
-                Ok(Expr::At(name, index, Part::Wide(size)))
+                Ok(Expr::At(name, index, part))
             } else {
                 Ok(Expr::Name(name))
             }
@@ -735,6 +758,31 @@ impl<'a> Parser<'a> {
             Condition(x, Cmp::Eq, Expr::Variant(Width::Bool, 1))
         };
         Ok(Guard::Test(line, c))
+    }
+    fn chosen(&mut self, line: usize, out: &mut Vec<Line>) -> Result<Option<Expr>, String> {
+        let open = self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "(");
+        let own = record::form(&self.functions, "choose").is_some();
+        if self.token() != "choose" || !open || own {
+            return Ok(None);
+        }
+        let at = self.pos;
+        self.pos += 2;
+        let test = self.test()?;
+        self.expect(",")?;
+        let first = self.expr(0)?;
+        self.expect(",")?;
+        let second = self.expr(0)?;
+        self.expect(")")?;
+        self.flush(out);
+        let [a, b, x] = ["first", "second", "chosen"].map(|n| format!("${n}{at}"));
+        for (name, value) in [(&a, first), (&b, second)] {
+            search::expand(line, Stmt::Let(name.clone(), value, false, None), out)?;
+        }
+        let begin = Stmt::Let(x.clone(), Expr::Name(b), true, None);
+        let take = vec![Line(line, Stmt::Set(x.clone(), Expr::Name(a)))];
+        let pick = Stmt::If(test, take, Vec::new());
+        out.extend([begin, Stmt::Level, pick].map(|stmt| Line(line, stmt)));
+        Ok(Some(Expr::Name(x)))
     }
     fn grouped_condition(&self) -> bool {
         if self.token() != "(" {
@@ -905,6 +953,13 @@ impl<'a> Parser<'a> {
     }
     fn traversal(&mut self, depth: usize, rest: Option<Guard>) -> Result<Vec<Line>, String> {
         let line = self.line();
+        let per = match self.token() == "per" {
+            true => {
+                self.pos += 1;
+                Some(self.ident()?)
+            }
+            false => None,
+        };
         let claims = self.claims("invariant")?;
         let mut body = self.block(depth)?;
         if let Some(mut guard) = rest {
@@ -915,6 +970,9 @@ impl<'a> Parser<'a> {
                 Stmt::If(guard, body, vec![Line(line, Stmt::Break)]),
             ));
             body = tail;
+        }
+        if let Some(name) = per {
+            body.insert(0, Line(line, Stmt::Per(name)));
         }
         if !claims.is_empty() {
             body.insert(0, Line(line, Stmt::Invariant(claims)));
@@ -1077,6 +1135,15 @@ impl<'a> Parser<'a> {
                     false => None,
                 };
                 self.expect("=")?;
+                if let Some(value) = self.chosen(line, &mut out)? {
+                    if shape.is_some() {
+                        return Err("a choice between numbers has no written type".into());
+                    }
+                    self.declare(&n, Shape::Scalar(Width::Word))?;
+                    out.push(Line(line, Stmt::Let(n, value, mutable, None)));
+                    self.expect(";")?;
+                    continue;
+                }
                 let form = record::form(&self.functions, self.token());
                 let wide = form.is_some_and(|f| matches!(f.results[..], [Shape::Record(_)]));
                 let direct = shape.is_none() && !wide && self.whole();
@@ -1195,12 +1262,13 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 let method = match (self.token(), self.tokens.get(self.pos + 1)) {
-                    (".", Some(&(_, "write_u16_le"))) => Some(Size::Half),
-                    (".", Some(&(_, "write_u32_le"))) => Some(Size::Word),
-                    (".", Some(&(_, "write_u64_le"))) => Some(Size::Double),
+                    (".", Some(&(_, "write_u16_le"))) => Some(Part::Wide(Size::Half)),
+                    (".", Some(&(_, "write_u32_le"))) => Some(Part::Wide(Size::Word)),
+                    (".", Some(&(_, "write_u64_le"))) => Some(Part::Wide(Size::Double)),
+                    (".", Some(&(_, name))) if name.starts_with("write") => vector::access(name),
                     _ => None,
                 };
-                if let Some(size) = method {
+                if let Some(part) = method {
                     self.pos += 2;
                     self.expect("(")?;
                     let i = self.expr(0)?;
@@ -1209,7 +1277,7 @@ impl<'a> Parser<'a> {
                     let value = self.expr(0)?;
                     let i = self.held(mark, i)?;
                     self.expect(")")?;
-                    Stmt::Write(n, i, value, Part::Wide(size))
+                    Stmt::Write(n, i, value, part)
                 } else {
                     let plain = self.token() == "=" && self.variable(&n).is_none();
                     let place = if plain {
@@ -1220,7 +1288,10 @@ impl<'a> Parser<'a> {
                     };
                     self.expect("=")?;
                     let mark = self.mark();
-                    let value = self.expr(0)?;
+                    let value = match self.chosen(line, &mut out)? {
+                        Some(value) => value,
+                        None => self.expr(0)?,
+                    };
                     let place = self.rooted(mark, place)?;
                     self.flush(&mut out);
                     self.assign(line, place, value, &mut out)?;
@@ -1270,7 +1341,7 @@ impl<'a> Parser<'a> {
             "u16" => Some(Width::Half),
             "u8" => Some(Width::Byte),
             "bool" => Some(Width::Bool),
-            _ => None,
+            name => vector::vector(name).map(Width::Vector),
         };
         if let Some(width) = known {
             self.pos += 1;
@@ -1366,7 +1437,7 @@ impl<'a> Parser<'a> {
             let from = self.pos;
             let outside = !declaration && self.eat("system");
             self.outside = outside;
-            let mut found = self.single(declaration, outside, start, &skipped)?;
+            let (mut found, end) = self.single(declaration, outside)?;
             if helpers.iter().any(|h| h.name == found.name) {
                 return Err(format!("duplicate function '{}'", found.name));
             }
@@ -1379,6 +1450,7 @@ impl<'a> Parser<'a> {
                 return Err("a system call cannot be selected".into());
             }
             if last {
+                found.interface = self.interface(&found, start..end, &skipped);
                 found.helpers = helpers;
                 self.remember(&mut found)?;
                 return Ok(found);
@@ -1389,6 +1461,30 @@ impl<'a> Parser<'a> {
             skipped.push(from..self.pos);
             helpers.push(found);
         }
+    }
+
+    fn interface(
+        &self,
+        found: &Function,
+        text: std::ops::Range<usize>,
+        skipped: &[std::ops::Range<usize>],
+    ) -> String {
+        let rule = found.reduction.as_ref().map(|r| r.rule.name());
+        let fold = rule.and_then(|name| self.folds.iter().find(|(f, _)| f.name == name));
+        let mut words = Vec::new();
+        let mut keep = |range: std::ops::Range<usize>| {
+            words.extend(self.tokens[range].iter().map(|(_, s)| *s));
+        };
+        if let Some((_, tokens)) = fold {
+            keep(tokens.clone());
+        }
+        let mut at = text.start;
+        for gap in skipped {
+            keep(at..gap.start);
+            at = gap.end;
+        }
+        keep(at..text.end);
+        words.join(" ") + ";"
     }
 
     fn variants(&mut self) -> Result<(), String> {
@@ -1409,7 +1505,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect("}")?;
-        self.enums.push(Enumeration { name, variants });
+        self.enums.push(Arc::new(Enumeration { name, variants }));
         Ok(())
     }
 
@@ -1453,24 +1549,19 @@ impl<'a> Parser<'a> {
                 self.structure()?;
             } else if self.token() == "spec" {
                 let spec = self.spec()?;
-                self.specs.push(spec);
+                self.specs.push(Arc::new(spec));
             } else {
                 let from = self.pos;
                 let lemma = self.lemma()?;
-                self.lemmas.push(lemma);
+                self.lemmas.push(Arc::new(lemma));
                 skipped.push(from..self.pos);
             }
         }
         Ok(())
     }
 
-    fn single(
-        &mut self,
-        declaration: bool,
-        outside: bool,
-        start: usize,
-        skipped: &[std::ops::Range<usize>],
-    ) -> Result<Function, String> {
+    fn single(&mut self, declaration: bool, outside: bool) -> Result<(Function, usize), String> {
+        let inline = !declaration && !outside && self.eat("inline");
         self.expect("fn")?;
         let name = self.ident()?;
         self.expect("(")?;
@@ -1560,23 +1651,7 @@ impl<'a> Parser<'a> {
         };
         let requires = self.claims("requires")?;
         let (ensures, reduction) = self.post()?;
-        let used = reduction
-            .as_ref()
-            .and_then(|r| self.folds.iter().find(|(f, _)| f.name == r.rule.name()))
-            .map_or(0..0, |(_, tokens)| tokens.clone());
-        let interface = self.tokens[used]
-            .iter()
-            .chain(
-                self.tokens[start..self.pos]
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !skipped.iter().any(|r| r.contains(&(start + i))))
-                    .map(|(_, token)| token),
-            )
-            .map(|(_, s)| *s)
-            .collect::<Vec<_>>()
-            .join(" ")
-            + ";";
+        let end = self.pos;
         let mut locals = Vec::new();
         let system = match outside {
             true => Some(self.system(&signature)?),
@@ -1594,10 +1669,10 @@ impl<'a> Parser<'a> {
             }
             self.rest(0)?
         };
-        Ok(Function {
+        let found = Function {
             helpers: Vec::new(),
             tables: Vec::new(),
-            interface,
+            interface: String::new(),
             reduction,
             enums: self.enums.clone(),
             specs: self.specs.clone(),
@@ -1607,12 +1682,14 @@ impl<'a> Parser<'a> {
             name,
             signature,
             effects,
+            inline,
             system,
             decreases,
             locals,
             requires,
             ensures,
             body,
-        })
+        };
+        Ok((found, end))
     }
 }

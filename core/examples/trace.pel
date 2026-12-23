@@ -426,7 +426,7 @@ fn reload(p: usize, r: usize) -> usize
     return p;
 }
 
-fn argument(t: &[u8], w: &mut [u32], at: usize, form: usize) -> (usize, usize)
+fn read_argument(t: &[u8], w: &mut [u32], at: usize, form: usize) -> (usize, usize)
     requires at <= t.len(), w.len() >= LETTERS, w.len() < BAD
     ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1,
         forall j in at..result.1: t[j] > 32,
@@ -646,7 +646,7 @@ pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
             let f = reload(p, r);
             formed(c, m, p, f);
             snapshot b = d;
-            let (v, next) = argument(t, w, at + 1, f % 4);
+            let (v, next) = read_argument(t, w, at + 1, f % 4);
             if v == BAD || next >= t.len() { return (0, k + 2); }
             if t[next] > 32 { return (0, k + 2); }
             spans(t, at + 1, next);
@@ -1041,7 +1041,8 @@ pub fn trace_names(t: &[u8], w: &[u32], d: &[u32], m: usize) -> bool
         forall e in 0..w[0]: result == true ==> stored_name(w, e) == true,
         result == true ==> reads_as(w, 0, 4, 1651470188) == true, result == true ==> reads_as(w, 12, 3, 6909540) == true,
         result == true ==> reads_as(w, 28, 1, 61) == true, result == true ==> reads_as(w, 30, 3, 6714734) == true,
-        result == true ==> reads_as(w, 31, 1, 64) == true
+        result == true ==> reads_as(w, 31, 1, 64) == true, result == true ==> reads_as(w, 32, 2, 9555) == true,
+        result == true ==> reads_as(w, 33, 2, 9562) == true
 {
     let a1 = fixed_name(w, 0, 4, 1651470188);
     if a1 == false { return false; }
@@ -1053,6 +1054,10 @@ pub fn trace_names(t: &[u8], w: &[u32], d: &[u32], m: usize) -> bool
     if a4 == false { return false; }
     let a5 = fixed_name(w, 31, 1, 64);
     if a5 == false { return false; }
+    let a7 = fixed_name(w, 32, 2, 9555);
+    if a7 == false { return false; }
+    let a8 = fixed_name(w, 33, 2, 9562);
+    if a8 == false { return false; }
     let a6 = all_single(w);
     if a6 == false { return false; }
     let mut from = 10;

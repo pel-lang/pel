@@ -6,13 +6,14 @@ pub mod flow;
 pub mod fold;
 pub mod model;
 pub mod module;
+pub mod narrow;
 pub mod parse;
 pub mod prefix;
 mod witness;
 
 pub fn declaration(src: &str) -> Result<model::Declaration, String> {
     let function = parse::declaration(src)?;
-    function.signature.exported()?;
+    function.signature.exported(function.effects)?;
     if !function.others.is_empty() {
         return Err("an interface returns one value".into());
     }
@@ -20,6 +21,9 @@ pub fn declaration(src: &str) -> Result<model::Declaration, String> {
 }
 
 pub use flow::Goal;
+
+pub const VECTORS: &str =
+    "no proof is available yet for vectors, compile this program without a proof";
 
 pub enum Route {
     Tree(Box<model::Model>),
@@ -29,6 +33,13 @@ pub enum Route {
 pub const OPEN: &str = "no proof is available yet for system calls with a stack bound";
 
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
+    match (choose(src, goal)?, narrow::Narrow::of(&parse::parse(src)?)?) {
+        (Route::Graph(unit), Some(narrow)) => Ok(Route::Graph(Box::new(narrow.unit(*unit)?))),
+        (route, _) => Ok(route),
+    }
+}
+
+fn choose(src: &str, goal: Goal) -> Result<Route, String> {
     let tree = reference(src).and_then(|m| {
         m.contract()?;
         arm::compile(&m)?;
@@ -56,6 +67,6 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
 
 pub fn reference(src: &str) -> Result<model::Model, String> {
     let function = parse::parse(src)?;
-    function.bare().signature.exported()?;
+    function.bare().signature.exported(function.effects)?;
     model::elaborate(&function)
 }

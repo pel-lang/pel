@@ -1,0 +1,233 @@
+use lz4;
+use lz4_pack;
+
+const DEPTH: usize = 0;
+const GOOD: usize = 1;
+const NEAR: usize = 3;
+const AHEAD: usize = 1;
+const HEADS: usize = 16;
+const CHAIN: usize = 32784;
+const SIZES: usize = 98320;
+const BACKS: usize = 131088;
+const PRICE: usize = 163856;
+const CELLS: usize = 196625;
+const SPAN: usize = 32768;
+const LONG: usize = 1024;
+const MIX: usize = 2654435761;
+
+fn note(t: &mut [u16], src: &[u8], from: usize, end: usize) -> usize
+    requires t.len() >= CELLS, end + 3 <= src.len()
+{
+    let mut i = from;
+    if end > 65536 && end - 65536 > i { i = end - 65536; }
+    while i < end {
+        let h = (src.read_u32_le(i).wrapping_mul(MIX) & LOW) >> 17;
+        t[CHAIN + (i & 65535)] = t[HEADS + h];
+        t[HEADS + h] = i as u16;
+        i = i + 1;
+    }
+    return 0;
+}
+
+inline fn longest(t: &[u16], src: &[u8], i: usize, end: usize, first: usize, known: usize) -> (usize, usize)
+    requires t.len() >= CELLS, i + 9 <= src.len(), 3 <= known, i + known < end,
+        end + 5 <= src.len(), first < 65536
+    ensures result.0 == 0 || known < result.0 && i + result.0 <= end && 0 < result.1 && result.1 <= i
+{
+    let good = t[GOOD];
+    let mut size = known;
+    let mut back = 0;
+    let mut left = t[DEPTH];
+    let mut e = first;
+    let mut far = 0;
+    while left > 0 {
+        left = left - 1;
+        let next = i + 65536 - e & 65535;
+        if next <= far || next > i { break; }
+        far = next;
+        if src.read_u32_le(i - far + size - 3) == src.read_u32_le(i + size - 3) {
+            let mut k = i;
+            while k + 8 <= src.len() {
+                let d = src.read_u64_le(k) ^ src.read_u64_le(k - far);
+                if d != 0 {
+                    k = k + (d.trailing_zeros() >> 3);
+                    break;
+                }
+                k = k + 8;
+            }
+            if k > end { k = end; }
+            if k - i > size {
+                size = k - i;
+                back = far;
+                if size >= good || k == end { break; }
+            }
+        }
+        e = t[CHAIN + e];
+    }
+    if back == 0 { return (0, 0); }
+    return (size, back);
+}
+
+fn search(t: &mut [u16], src: &[u8], from: usize, end: usize) -> (usize, usize)
+    requires t.len() >= CELLS, from <= end, end <= from + SPAN, end + 5 <= src.len()
+{
+    let good = t[GOOD];
+    let mut i = from;
+    let mut size = 0;
+    let mut back = 0;
+    let mut again = 0;
+    while i < end {
+        let h = (src.read_u32_le(i).wrapping_mul(MIX) & LOW) >> 17;
+        let first = t[HEADS + h];
+        t[HEADS + h] = i as u16;
+        t[CHAIN + (i & 65535)] = first;
+        if size > 0 { size = size - 1; }
+        if (size <= NEAR || again > 0) && i + 16 <= src.len() {
+            let mut known = size;
+            if known < 3 { known = 3; }
+            again = 0;
+            if i + known < end {
+                let (n, far) = longest(t, src, i, end, first, known);
+                if n >= LONG { return (i, far); }
+                if n > 0 {
+                    size = n;
+                    back = far;
+                    again = AHEAD;
+                    let mut j = i;
+                    while j > from && j > far {
+                        if src[j - 1] != src[j - 1 - far] { break; }
+                        j = j - 1;
+                        if t[SIZES + (j - from)] >= n + (i - j) { break; }
+                        t[SIZES + (j - from)] = n + (i - j);
+                        t[BACKS + (j - from)] = far;
+                    }
+                }
+            }
+        }
+        if i + 12 > src.len() { size = 0; }
+        t[SIZES + (i - from)] = size;
+        t[BACKS + (i - from)] = back;
+        i = i + 1;
+    }
+    return (end, 0);
+}
+
+fn choose_sizes(t: &mut [u16], count: usize) -> usize
+    requires t.len() >= CELLS, count <= SPAN
+{
+    let mut k = count;
+    t[PRICE + count] = 0;
+    while k > 0
+        invariant k <= count
+    {
+        k = k - 1;
+        let mut least = t[PRICE + k + 1] + 1;
+        let mut size = 0;
+        let mut most = t[SIZES + k];
+        if most > count - k { most = count - k; }
+        if most >= 4 {
+            let mut n = most;
+            if n > 18 {
+                let p = t[PRICE + k + n] + 4 + (n - 19) / 255;
+                if p <= least { least = p; size = n; }
+                n = 18;
+            }
+            let p = t[PRICE + k + n] + 3;
+            if p < least || p == least && size == 0 { least = p; size = n; }
+        }
+        t[PRICE + k] = least;
+        t[SIZES + k] = size;
+    }
+    return 0;
+}
+
+fn runs(out: &mut [u8], at: usize, n: usize) -> usize
+    requires at + n / 255 < out.len()
+    ensures result == at + n / 255 + 1
+{
+    let mut left = n;
+    let mut o = at;
+    while left >= 255 {
+        out[o] = 255;
+        o = o + 1;
+        left = left - 255;
+    }
+    out[o] = left;
+    return o + 1;
+}
+
+fn sequence_out(out: &mut [u8], at: usize, text: &[u8], back: usize, size: usize) -> usize
+    requires at <= out.len(), text.len() < 4294967296, size < 4294967296, back < 65536
+    ensures result <= out.len()
+{
+    let run = text.len();
+    if out.len() - at < run + run / 255 + size / 255 + 5 { return 0; }
+    let mut o = at + 1;
+    let mut token = run << 4;
+    if run >= 15 {
+        token = 240;
+        o = runs(out, o, run - 15);
+    }
+    copy(out[o..o + run], text);
+    o = o + run;
+    if size >= 4 {
+        out.write_u16_le(o, back);
+        o = o + 2;
+        if size >= 19 {
+            token = token + 15;
+            o = runs(out, o, size - 19);
+        } else { token = token + size - 4; }
+    }
+    out[at] = token;
+    return o;
+}
+
+pub fn lz4_best(t: &mut [u16], out: &mut [u8], src: &[u8], start: usize) -> usize
+    requires t.len() >= CELLS, start <= src.len(), src.len() < 4294967296,
+        out.len() < 281474976710656
+    ensures result <= out.len(), result <= bound(src.len() - start),
+        result > 0 ==> explains(out[0..result], src, start) == true,
+        out.len() >= bound(src.len() - start) ==> result > 0
+{
+    let n = src.len();
+    let mut anchor = start;
+    let mut o = 0;
+    let mut from = start;
+    if n - start >= 17 {
+        while from < n - 5 {
+            let mut end = n - 5;
+            if end - from > SPAN { end = from + SPAN; }
+            let (stop, far) = search(t, src, from, end);
+            end = stop;
+            choose_sizes(t, end - from);
+            let mut k = from;
+            while k < end {
+                let size = t[SIZES + (k - from)];
+                if size == 0 { k = k + 1; continue; }
+                o = sequence_out(out, o, src[anchor..k], t[BACKS + (k - from)], size);
+                if o == 0 { return 0; }
+                k = k + size;
+                anchor = k;
+            }
+            from = end;
+            if far > 0 {
+                k = end + LONG;
+                while k + 8 <= n {
+                    let d = src.read_u64_le(k) ^ src.read_u64_le(k - far);
+                    if d != 0 {
+                        k = k + (d.trailing_zeros() >> 3);
+                        break;
+                    }
+                    k = k + 8;
+                }
+                if k > n - 5 { k = n - 5; }
+                o = sequence_out(out, o, src[anchor..end], far, k - end);
+                if o == 0 { return 0; }
+                note(t, src, end + 1, k);
+                anchor = k;
+                from = k;
+            }
+        }
+    }
+    return sequence_out(out, o, src[anchor..n], 0, 0);
+}

@@ -54,17 +54,16 @@ fn test((op, n): (Cmp, u8), x: &str) -> String {
     }
 }
 
-fn all(tests: &[(Cmp, u8)], x: &str) -> String {
-    let parts = tests.iter().map(|&t| test(t, x)).collect::<Vec<_>>();
-    joined(&parts)
-}
-
 fn lane(state: &str, t: Reg, value: &str) -> String {
     format!("(!j. j < 16 ==> {state} (64 + 16 * {t} + j) = {value})")
 }
 
 pub(super) fn definition(class: &Class) -> String {
-    format!("define {} x = ({});\n", class.name(), all(&class.0, "x"))
+    let key = class.keyed.then(|| "~(x = t)".to_string());
+    let tests = class.tests.iter().map(|&t| test(t, "x"));
+    let parts = key.into_iter().chain(tests).collect::<Vec<_>>();
+    let vars = if class.keyed { "t x" } else { "x" };
+    format!("define {} {vars} = ({});\n", class.name(), joined(&parts))
 }
 
 struct Step {
@@ -102,10 +101,15 @@ fn steps(class: &Class, held: &dyn Fn(u8) -> Reg) -> Vec<Step> {
     let mut facts = String::new();
     let mut split = "simp >> arith".to_string();
     let mut whole = String::new();
-    for (i, &(op, n)) in class.0.iter().enumerate() {
+    let key = class.keyed.then_some(None);
+    let tests = key.into_iter().chain(class.tests.iter().copied().map(Some));
+    for (i, one) in tests.enumerate() {
         let to = if i == 0 { ALL } else { PART };
-        let edge = limit((op, n));
-        let (reg, text) = (held(edge), edge.to_string());
+        let (reg, text) = match one {
+            Some(one) => (held(limit(one)), limit(one).to_string()),
+            None => (PART, "e".to_string()),
+        };
+        let op = one.map_or(Cmp::Ne, |t| t.0);
         let (kind, from, values) = match op {
             Cmp::Ne => ("lane_differ", [BYTES, reg], [x, &text]),
             Cmp::Ge => ("lane_above", [BYTES, reg], [x, &text]),
@@ -114,9 +118,9 @@ fn steps(class: &Class, held: &dyn Fn(u8) -> Reg) -> Vec<Step> {
         push(kind, to, from, values, None, "");
         let own = raw(kind, values[0], values[1]);
         let fails = match op {
-            Cmp::Ne => format!("({x} = {n})"),
-            Cmp::Ge => format!("({x} <= {edge})"),
-            _ => format!("({edge} <= {x})"),
+            Cmp::Ne => format!("({x} = {text})"),
+            Cmp::Ge => format!("({x} <= {text})"),
+            _ => format!("({text} <= {x})"),
         };
         let rule = match op {
             Cmp::Ne => "differ_zero >> { assumption | arith }",
@@ -127,7 +131,7 @@ fn steps(class: &Class, held: &dyn Fn(u8) -> Reg) -> Vec<Step> {
             "have z{i} \"({own} = 0) = {fails}\" {{ apply {rule} }}; "
         )
         .unwrap();
-        let good = test((op, n), x);
+        let good = one.map_or(format!("~({x} = e)"), |one| test(one, x));
         split = format!("cases \"{fails}\" {{ have b{i} \"({good}) = F\" {{ have u \"~({good})\" {{ intro; arith }}; simp >> arith }}; {split} }} {{ have b{i} \"({good}) = T\" {{ have u \"{good}\" {{ assumption | arith }}; simp >> arith }}; {split} }}");
         if i == 0 {
             whole = own;
@@ -144,8 +148,11 @@ fn steps(class: &Class, held: &dyn Fn(u8) -> Reg) -> Vec<Step> {
             whole = now;
         }
     }
-    let last = format!("(if {} ({x}) then 0 else 255)", class.name());
-    let names = (0..class.0.len()).map(|i| format!("z{i}"));
+    let last = format!(
+        "(if {} ({x}) then 0 else 255)",
+        class.applied(key.map(|_| "e"))
+    );
+    let names = (0..class.tests.len() + usize::from(class.keyed)).map(|i| format!("z{i}"));
     let names = names.collect::<Vec<_>>().join(", ");
     let script = format!("have low \"{x} < 256\" {{ apply bytes; assumption }}; {facts}rewrite [least_zero, {names}]; unfold [{}_def]; {split}", class.name());
     push(
@@ -370,7 +377,7 @@ impl Writer<'_> {
         let End::Branch(Fact(found, ..), ..) = self.flow.blocks[k].end else {
             return Err("unexpected lane scan".into());
         };
-        let Node::Scan(memory, region, index, class) = self.flow.node(found) else {
+        let Node::Scan(memory, region, index, class, key) = self.flow.node(found) else {
             return Err("unexpected lane scan".into());
         };
         let class = self.flow.classes[class].clone();
@@ -382,7 +389,9 @@ impl Writer<'_> {
         let steps = steps(&class, &held);
         let code = self.code.segments[&k].code.clone();
         let start = self.code.segments[&k].offset + 4 * i;
-        let base = steps.len() + 1;
+        let skip = usize::from(key.is_some());
+        let base = steps.len() + 1 + 2 * skip;
+        let finish = base - skip;
         let count = base + 5;
         let Some(&Insn::Lanes(Lanes::Quad(_, n, r))) = code.get(i) else {
             return Err("unexpected lane load".into());
@@ -390,10 +399,14 @@ impl Writer<'_> {
         let Some(&Insn::Recall(d, _)) = code.get(i + base + 1) else {
             return Err("unexpected lane count".into());
         };
+        let wide = match code.get(i + 1) {
+            Some(&Insn::Stash(_, b)) if key.is_some() => b,
+            _ => 0,
+        };
         let at = |j: usize| place(start + 4 * j);
         let to = at(count);
         let lits = self.lits("r");
-        let clean = format!("(\\i. {} (g (a + i)))", class.name());
+        let clean = format!("(\\i. {} (g (a + i)))", class.applied(key.map(|_| "e")));
         let mut list = self.carried(m, (d, d), "w");
         let fixed = splats.iter().map(|s| (s.0 - SLOT, s.1.to_string()));
         let fixed = fixed.collect::<Vec<_>>();
@@ -408,6 +421,10 @@ impl Writer<'_> {
             "(!j. j < 16 ==> h (a + j) = g (a + j))".into(),
             "(!j. j < 16 ==> h (a + j) < 256)".into(),
         ]);
+        if key.is_some() {
+            premises.push(format!("r {wide} = e * {SPREAD}"));
+            premises.push("e < 256".into());
+        }
         premises.extend(lits.iter().map(|l| l.1.clone()));
         premises.extend(list.before.clone());
         let mut after = list.after.clone();
@@ -428,6 +445,8 @@ impl Writer<'_> {
         }
         let state = |j: usize| match j {
             0 => "r".to_string(),
+            2 if skip == 1 => "w".to_string(),
+            _ if j > 2 => format!("k{}", "'".repeat(j - 1 - skip)),
             _ => format!("k{}", "'".repeat(j - 1)),
         };
         proof.push_str(
@@ -461,15 +480,26 @@ impl Writer<'_> {
         let first = "g (a + j)".to_string();
         writeln!(proof, "  have l{BYTES}x1 \"{}\" {{ apply lane_form \"{BYTES}\" \"k\" \"\\j. h (a + j)\" \"\\j. {first}\" {{ assumption }} {{ assumption }} }}", lane("k", BYTES, &first)).unwrap();
         lanes.insert(BYTES, first);
+        if key.is_some() {
+            writeln!(proof, "  have wide \"k {wide} = e * {SPREAD}\" {{ have same \"k {wide} = r {wide}\" {{ apply same1; intro; arith }}; rewrite [same]; assumption }}\n  apply lane_prime \"{PART}\" \"{wide}\" \"e\" \"e * {SPREAD}\" \"{}\" \"{}\" {near} {near} {near} {near} {{ arith }} {near} {{ close }} {near}\n  intro", at(2), at(3)).unwrap();
+            carry(&mut proof, &lanes, 2, PART);
+            writeln!(
+                proof,
+                "  have l{PART}x2 \"{}\" {near}",
+                lane(&state(2), PART, "e")
+            )
+            .unwrap();
+            lanes.insert(PART, "e".into());
+        }
         for (j, step) in steps.iter().enumerate() {
-            let turn = j + 2;
+            let turn = j + 2 + skip;
             let ([x, y], [a, b]) = (&step.from, &step.values);
             let (kind, raw) = (step.kind, raw(step.kind, a, b));
             let limits = match kind {
                 "lane_differ" => " { assumption } { intro; arith }",
                 _ => "",
             };
-            writeln!(proof, "  apply {kind} \"{}\" \"{x}\" \"{y}\" \"\\j. {a}\" \"\\j. {b}\" \"{}\" {near} {near} {near} {near}{limits}\n  intro", step.to, at(turn)).unwrap();
+            writeln!(proof, "  apply {kind} \"{}\" \"{x}\" \"{y}\" \"\\j. {a}\" \"\\j. {b}\" \"{}\" {near} {near} {near} {near}{limits}\n  intro", step.to, at(turn + skip)).unwrap();
             carry(&mut proof, &lanes, turn, step.to);
             let (new, t) = (state(turn), step.to);
             let script = match step.script.is_empty() {
@@ -484,7 +514,7 @@ impl Writer<'_> {
             .unwrap();
             lanes.insert(t, step.result.clone());
         }
-        let last = state(base);
+        let last = state(finish);
         writeln!(
             proof,
             "  have flags \"flagged {last} {ALL} {clean}\" {{ apply flags_from; assumption }}"
@@ -504,11 +534,11 @@ impl Writer<'_> {
         let turns = (1..5).map(|j| format!(" {{ rewrite [at{j}]; assumption }}"));
         let turns = turns.collect::<String>();
         writeln!(proof, "  apply count_nibs \"{ALL}\" \"{d}\" \"{clean}\" \"{to}\" {{ assumption }}{turns} {{ assumption }} {{ arith }} {{ arith }} {{ assumption }}\n  intro").unwrap();
-        writeln!(proof, "  have same{} \"!y. ~(448 <= y /\\ y < 496) ==> u y = r y\" {{ apply lanes_kept \"{ALL}\" \"u\" \"{last}\" >> {{ assumption | arith }} }}", base + 1).unwrap();
+        writeln!(proof, "  have same{} \"!y. ~(448 <= y /\\ y < 496) ==> u y = r y\" {{ apply lanes_kept \"{ALL}\" \"u\" \"{last}\" >> {{ assumption | arith }} }}", finish + 1).unwrap();
         for (t, value) in &fixed {
-            writeln!(proof, "  have l{t}x{} \"{}\" {{ apply lane_keep \"{ALL}\" \"{t}\" \"u\" \"{last}\" \"\\j. {value}\" {{ assumption }} {{ arith }} {{ assumption }} }}", base + 1, lane("u", *t, value)).unwrap();
+            writeln!(proof, "  have l{t}x{} \"{}\" {{ apply lane_keep \"{ALL}\" \"{t}\" \"u\" \"{last}\" \"\\j. {value}\" {{ assumption }} {{ arith }} {{ assumption }} }}", finish + 1, lane("u", *t, value)).unwrap();
         }
-        let new = state(base + 1);
+        let new = state(finish + 1);
         let last = "u";
         writeln!(proof, "  have moved \"!y. ~(y = {d}) ==> {new} y = {last} y\" {near}\n  have both \"!y. ~(y = {d}) ==> ~(y = {d}) ==> {new} y = {last} y\" {{ intro; apply moved; assumption }}\n  have near \"near {new} r {d} {d}\" {{ apply near_count \"{new}\" \"{last}\" {near} {near} }}").unwrap();
         let mut done = 0;
@@ -532,7 +562,7 @@ impl Writer<'_> {
         let name = format!("sift{k}");
         let rule = Rule {
             name: name.clone(),
-            lead: " a g".into(),
+            lead: if skip == 1 { " a g e" } else { " a g" }.into(),
             at: start,
             premises,
             proof,
@@ -568,6 +598,13 @@ impl Writer<'_> {
         let read = format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}] }} | arith | simp | {{ simp [UPDATE_def{rules}] }} }}");
         let mut given = " { assumption }".repeat(count + 1) + &read;
         given.push_str(" { arith } { assumption } { assumption } { assumption }");
+        let mut extra = String::new();
+        if let Some(key) = key {
+            let [byte, wide] = [key.byte, key.wide].map(|x| self.flow.show(x, &plain));
+            self.line(format!("have small{i} \"{byte} < 256\" {TRY}\n  have spread{i} \"{byte} * {SPREAD} = {wide}\" {{ {{ have low \"MOD ({byte} * {SPREAD}) 18446744073709551616 = {byte} * {SPREAD}\" {{ apply mod_under; arith }}; rewrite [low]; arith }} | arith }}"));
+            write!(given, " {{ rewrite [spread{i}];{read} }} {near}").unwrap();
+            extra = format!(" \"{byte}\"");
+        }
         for (t, _) in &fixed {
             write!(given, " {}", self.lit(m, *t)).unwrap();
         }
@@ -577,7 +614,7 @@ impl Writer<'_> {
         let values = list.values.iter().map(|v| format!(" \"{v}\""));
         let values = values.collect::<String>();
         self.line(format!(
-            "apply {name} \"r\"{values} \"{place}\" \"{shown}\"{given}"
+            "apply {name} \"r\"{values} \"{place}\" \"{shown}\"{extra}{given}"
         ));
         let all = fixed.iter().map(|f| f.0).collect::<Vec<_>>();
         self.renew(m, &[d], &all);
@@ -631,7 +668,9 @@ impl Writer<'_> {
         let mut facts = self.known(h);
         let texts = facts.texts(self.flow, &plain);
         let admitted = self.admitted();
-        let class = self.flow.classes[glide.class].name();
+        let name = self.flow.classes[glide.class].name();
+        let key = glide.key.map(|k| self.flow.show(k.byte, &plain));
+        let class = self.flow.classes[glide.class].applied(key.as_deref());
         let memory = self.flow.show(glide.memory, &plain);
         let (base, room) = (glide.region.0, self.law.signature.room(glide.region));
         let shifted = |by: String| {
@@ -666,7 +705,7 @@ impl Writer<'_> {
         own_premises.push(format!("{class} ({memory} {})", address(base, &x)));
         self.out.push_str(&std::mem::take(&mut self.lemmas));
         let lines = lines.iter().map(|l| format!("  {l}\n")).collect::<String>();
-        writeln!(self.out, "\ntheorem slide{h}: !R W (r:num -> num) (h:num -> num){vars}. {} ==> ({goal})\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{admitted}_def]\n  have here \"{class} ({memory} {})\" {{ assumption }}\n  unfold_at here [{class}_def]\n{lines}{raised}  conjs >> {TRY}\nqed", own_premises.join(" ==> "), address(base, &x)).unwrap();
+        writeln!(self.out, "\ntheorem slide{h}: !R W (r:num -> num) (h:num -> num){vars}. {} ==> ({goal})\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{admitted}_def]\n  have here \"{class} ({memory} {})\" {{ assumption }}\n  unfold_at here [{name}_def]\n{lines}{raised}  conjs >> {TRY}\nqed", own_premises.join(" ==> "), address(base, &x)).unwrap();
         let many = shifted("n".into());
         let every = |n: &str| {
             format!(
@@ -752,7 +791,8 @@ impl Writer<'_> {
         };
         let vars = self.scope[&h].iter().map(|&p| format!(" \"{}\"", named(p)));
         let vars = vars.collect::<String>();
-        let class = self.flow.classes[glide.class].name();
+        let key = glide.key.map(|k| self.flow.show(k.byte, &plain));
+        let class = self.flow.classes[glide.class].applied(key.as_deref());
         let memory = self.flow.show(glide.memory, &plain);
         let spot = address(glide.region.0, &at);
         Some(format!("have climbed \"({goal})\" {{ apply climb{h} \"{n}\" \"R\" \"W\" \"r\" \"h\"{vars} >> {{ assumption | arith | {{ intro; apply run_each \"16\" \"\\i. {class} ({memory} ({} + i))\"; {{ assumption | arith }} }} }} }}{parts}", bare(&spot)))

@@ -1,0 +1,1779 @@
+use value;
+
+spec fn clean(c: usize) -> bool { c >= 32 && c < 128 && c != 34 && c != 92 }
+
+spec fn writing(mode: usize) -> bool { mode == WORD || mode == NAME }
+
+spec fn typed(out: &[u8], at: usize, s: &[u8], p: usize, n: usize, k: usize) -> bool {
+    if k == 0 { true } else { n <= s.len() && at + k <= out.len() && typed(out, at, s, p, n, k - 1) && out[at + (k - 1)] == letter(s, p, n, k - 1) }
+}
+
+lemma typed_last(out: &[u8], at: usize, s: &[u8], p: usize, n: usize, k: usize)
+    requires typed(out, at, s, p, n, k + 1) == true
+    ensures n <= s.len(), at + k < out.len(), typed(out, at, s, p, n, k) == true, out[at + k] == letter(s, p, n, k)
+{
+}
+
+lemma one_more(out: &[u8], at: usize, s: &[u8], p: usize, n: usize, k: usize)
+    requires n <= s.len(), at + k < out.len(), typed(out, at, s, p, n, k) == true, out[at + k] == letter(s, p, n, k)
+    ensures typed(out, at, s, p, n, k + 1) == true
+{
+}
+
+lemma framed(out: &[u8], w: &[u8], at: usize, s: &[u8], p: usize, n: usize, k: usize)
+    requires out.len() == w.len(), forall j in 0..at + k: out[j] == w[j]
+    ensures typed(w, at, s, p, n, k) == true ==> typed(out, at, s, p, n, k) == true
+{
+    induction k;
+    if k > 0 && typed(w, at, s, p, n, k) {
+        typed_last(w, at, s, p, n, k - 1);
+        one_more(out, at, s, p, n, k - 1);
+    }
+}
+
+lemma earlier(s: &[u8], p: usize, n: usize, j: usize)
+    requires p < n, j < length(s, p, n)
+    ensures letter(s, p, n + 1, j) == letter(s, p, n, j)
+{
+}
+
+lemma longer(s: &[u8], p: usize, n: usize)
+    requires p < n
+    ensures length(s, p, n + 1) == length(s, p, n) + adds(s, n)
+{
+}
+
+lemma passed(out: &[u8], at: usize, s: &[u8], p: usize, n: usize, k: usize)
+    requires n < s.len(), p < n, k <= length(s, p, n)
+    ensures typed(out, at, s, p, n, k) == true ==> typed(out, at, s, p, n + 1, k) == true
+{
+    induction k;
+    if k > 0 && typed(out, at, s, p, n, k) {
+        typed_last(out, at, s, p, n, k - 1);
+        earlier(s, p, n, k - 1);
+        one_more(out, at, s, p, n + 1, k - 1);
+    }
+}
+
+lemma newer(s: &[u8], p: usize, n: usize, j: usize)
+    requires p < n
+    ensures letter(s, p, n + 1, length(s, p, n) + j) == piece(s, n, j)
+{
+}
+
+lemma joined(out: &[u8], at: usize, s: &[u8], p: usize, n: usize, k: usize)
+    requires n < s.len(), k == 0 || at + length(s, p, n) + k <= out.len(), p < n, typed(out, at, s, p, n, length(s, p, n)) == true,
+        forall j in 0..k: out[at + length(s, p, n) + j] == piece(s, n, j)
+    ensures typed(out, at, s, p, n + 1, length(s, p, n) + k) == true
+{
+    induction k;
+    if k == 0 { passed(out, at, s, p, n, length(s, p, n)); } else {
+        newer(s, p, n, k - 1);
+        one_more(out, at, s, p, n + 1, length(s, p, n) + (k - 1));
+    }
+}
+
+lemma nothing(s: &[u8], p: usize, n: usize)
+    ensures n <= p + 1 ==> length(s, p, n) == 0
+{
+    induction n;
+}
+
+lemma run(s: &[u8], i: usize, n: usize)
+    requires writing(mode(s, i)) == true, forall j in i..n: clean(s[j]) == true
+    ensures i <= n ==> state(s, n) == state(s, i)
+{
+    induction n;
+}
+
+spec fn quoting(s: &[u8], q: usize) -> bool { inner(s, q) == PLAIN && s[q] == 34 }
+
+spec fn copying(s: &[u8], q: usize) -> bool { adds(s, q) == 1 && piece(s, q, 0) == s[q] && quoting(s, q) == false }
+
+lemma single(s: &[u8], i: usize, q: usize)
+    requires writing(mode(s, i)) == true, forall j in i..q + 1: clean(s[j]) == true
+    ensures i <= q ==> copying(s, q) == true
+{
+    run(s, i, q);
+}
+
+spec fn copies(s: &[u8], i: usize, n: usize) -> bool {
+    if n == 0 { true } else if copies(s, i, n - 1) { if n - 1 < i { true } else { copying(s, n - 1) } } else { false }
+}
+
+lemma copies_none(s: &[u8], i: usize, n: usize)
+    ensures n <= i ==> copies(s, i, n) == true
+{
+    induction n;
+}
+
+lemma cleared(s: &[u8], i: usize, n: usize)
+    requires writing(mode(s, i)) == true, forall j in i..n: clean(s[j]) == true
+    ensures copies(s, i, n) == true
+{
+    induction n;
+    if i < n { single(s, i, n - 1); } else { copies_none(s, i, n); }
+}
+
+lemma not_copied(s: &[u8], i: usize, n: usize)
+    requires i <= n, copying(s, n) == false
+    ensures copies(s, i, n + 1) == false
+{
+}
+
+lemma not_copied_yet(s: &[u8], i: usize, n: usize)
+    requires copies(s, i, n) == false
+    ensures copies(s, i, n + 1) == false
+{
+}
+
+lemma other_size(s: &[u8], n: usize)
+    requires adds(s, n) != 1
+    ensures copying(s, n) == false
+{
+}
+
+lemma other_byte(s: &[u8], n: usize)
+    requires piece(s, n, 0) != s[n]
+    ensures copying(s, n) == false
+{
+}
+
+lemma other_quote(s: &[u8], n: usize)
+    requires quoting(s, n) == true
+    ensures copying(s, n) == false
+{
+}
+
+lemma copied_byte(s: &[u8], n: usize)
+    requires copying(s, n) == true
+    ensures adds(s, n) == 1, piece(s, n, 0) == s[n], quoting(s, n) == false
+{
+    if quoting(s, n) == true { other_quote(s, n); }
+    if adds(s, n) != 1 { other_size(s, n); }
+    if piece(s, n, 0) != s[n] { other_byte(s, n); }
+}
+
+lemma last_copied(s: &[u8], i: usize, n: usize)
+    requires i <= n, copies(s, i, n + 1) == true
+    ensures copies(s, i, n) == true, copying(s, n) == true
+{
+    if copies(s, i, n) == false { not_copied_yet(s, i, n); }
+    if copying(s, n) == false { not_copied(s, i, n); }
+}
+
+lemma counted(s: &[u8], p: usize, i: usize, n: usize)
+    requires p < i, copies(s, i, n) == true
+    ensures i <= n ==> length(s, p, n) == length(s, p, i) + (n - i)
+{
+    induction n;
+    if i < n { last_copied(s, i, n - 1); copied_byte(s, n - 1); longer(s, p, n - 1); }
+}
+
+lemma follows(out: &[u8], at: usize, s: &[u8], p: usize, i: usize, k: usize)
+    requires i + k <= s.len(), at + length(s, p, i) + k <= out.len(), p < i, copies(s, i, i + k) == true,
+        typed(out, at, s, p, i, length(s, p, i)) == true, forall j in 0..k: out[at + length(s, p, i) + j] == s[i + j]
+    ensures typed(out, at, s, p, i + k, length(s, p, i + k)) == true
+{
+    induction k;
+    if k > 0 {
+        last_copied(s, i, i + (k - 1));
+        copied_byte(s, i + (k - 1));
+        counted(s, p, i, i + (k - 1));
+        longer(s, p, i + (k - 1));
+        passed(out, at, s, p, i + (k - 1), length(s, p, i + (k - 1)));
+        newer(s, p, i + (k - 1), 0);
+        one_more(out, at, s, p, i + k, length(s, p, i + (k - 1)));
+    }
+}
+
+lemma next_state(s: &[u8], q: usize)
+    ensures state(s, q + 1) == step(state(s, q) % 128, state(s, q) / 128, s[q])
+{
+}
+
+lemma parts(x: usize, k: usize, b: usize, m: usize)
+    requires x == k * 128 + b + m, b + m < 128
+    ensures x % 128 == b + m, x / 128 == k
+{
+}
+
+lemma halves(x: usize)
+    ensures x == x / 128 * 128 + x % 128
+{
+}
+
+lemma inside(b: usize, m: usize)
+    requires b == WORD || b == NAME, m < 32
+    ensures (b + m) % 32 == m
+{
+}
+
+lemma step_text(b: usize, k: usize, m: usize, c: usize)
+    requires b == WORD || b == NAME, m < 32
+    ensures step(b + m, k, c) == string(b, k, spell(m, c))
+{
+}
+
+lemma string_on(b: usize, k: usize, n: usize)
+    requires n < 30
+    ensures string(b, k, n) == k * 128 + b + n
+{
+}
+
+lemma which(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true
+    ensures state(s, i) % 128 == WORD || state(s, i) % 128 == NAME
+{
+}
+
+lemma inner_of(s: &[u8], q: usize)
+    ensures inner(s, q) == state(s, q) % 128 % 32
+{
+}
+
+lemma spelt_on(s: &[u8], i: usize, q: usize, m: usize)
+    requires writing(mode(s, i)) == true, state(s, q) == state(s, i) + m, m < 30, spell(m, s[q]) < 30
+    ensures state(s, q + 1) == state(s, i) + spell(m, s[q]), inner(s, q) == m
+{
+    which(s, i);
+    halves(state(s, i));
+    parts(state(s, q), state(s, i) / 128, state(s, i) % 128, m);
+    next_state(s, q);
+    step_text(state(s, i) % 128, state(s, i) / 128, m, s[q]);
+    string_on(state(s, i) % 128, state(s, i) / 128, spell(m, s[q]));
+    inner_of(s, q);
+    inside(state(s, i) % 128, m);
+}
+
+lemma two(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] >= 194, s[i] < 224, tail(s[i + 1]) == true
+    ensures state(s, i + 2) == state(s, i), copying(s, i) == true, copying(s, i + 1) == true
+{
+    spelt_on(s, i, i, PLAIN);
+    spelt_on(s, i, i + 1, C1);
+}
+
+lemma three(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] >= 224, s[i] < 240, tail(s[i + 1]) == true, tail(s[i + 2]) == true,
+        s[i] != 224 || s[i + 1] >= 160, s[i] != 237 || s[i + 1] < 160
+    ensures state(s, i + 3) == state(s, i), copying(s, i) == true, copying(s, i + 1) == true, copying(s, i + 2) == true
+{
+    spelt_on(s, i, i, PLAIN);
+    if s[i] == 224 { spelt_on(s, i, i + 1, E0); } else if s[i] == 237 { spelt_on(s, i, i + 1, ED); } else { spelt_on(s, i, i + 1, C2); }
+    spelt_on(s, i, i + 2, C1);
+}
+
+lemma quad(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] >= 240, s[i] <= 244, tail(s[i + 1]) == true, tail(s[i + 2]) == true, tail(s[i + 3]) == true,
+        s[i] != 240 || s[i + 1] >= 144, s[i] != 244 || s[i + 1] < 144
+    ensures state(s, i + 4) == state(s, i), copying(s, i) == true, copying(s, i + 1) == true, copying(s, i + 2) == true, copying(s, i + 3) == true
+{
+    spelt_on(s, i, i, PLAIN);
+    if s[i] == 240 { spelt_on(s, i, i + 1, F0); } else if s[i] == 244 { spelt_on(s, i, i + 1, F4X); } else { spelt_on(s, i, i + 1, C3); }
+    spelt_on(s, i, i + 2, C2);
+    spelt_on(s, i, i + 3, C1);
+}
+
+lemma slashed(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92
+    ensures state(s, i + 1) == state(s, i) + ESCAPE, inner(s, i + 1) == ESCAPE, adds(s, i) == 0
+{
+}
+
+lemma simple(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, meaning(s[i + 1]) > 0
+    ensures state(s, i + 2) == state(s, i), adds(s, i + 1) == 1, piece(s, i + 1, 0) == meaning(s[i + 1])
+{
+    slashed(s, i);
+}
+
+lemma escaped_one(out: &[u8], at: usize, s: &[u8], p: usize, i: usize)
+    requires i + 2 <= s.len(), at + length(s, p, i) < out.len(), p < i, writing(mode(s, i)) == true, s[i] == 92, meaning(s[i + 1]) > 0,
+        typed(out, at, s, p, i, length(s, p, i)) == true, out[at + length(s, p, i)] == meaning(s[i + 1])
+    ensures state(s, i + 2) == state(s, i), length(s, p, i + 2) == length(s, p, i) + 1,
+        typed(out, at, s, p, i + 2, length(s, p, i + 2)) == true
+{
+    slashed(s, i);
+    simple(s, i);
+    longer(s, p, i);
+    longer(s, p, i + 1);
+    joined(out, at, s, p, i, 0);
+    joined(out, at, s, p, i + 1, 1);
+}
+
+spec fn hexed(s: &[u8], q: usize) -> bool {
+    hex(s[q]) < 16 && hex(s[q + 1]) < 16 && hex(s[q + 2]) < 16 && hex(s[q + 3]) < 16
+}
+
+spec fn value4(s: &[u8], q: usize) -> usize { four(s[q], s[q + 1], s[q + 2], s[q + 3]) }
+
+spec fn paired(s: &[u8], q: usize) -> usize { 65536 + (value4(s, q) - 55296) * 1024 + (value4(s, q + 6) - 56320) }
+
+spec fn lonely(s: &[u8], q: usize) -> bool { hexed(s, q) == true && (value4(s, q) < 55296 || value4(s, q) >= 57344) }
+
+spec fn high(s: &[u8], q: usize) -> bool { hexed(s, q) == true && value4(s, q) >= 55296 && value4(s, q) < 56320 }
+
+spec fn low(s: &[u8], q: usize) -> bool { hexed(s, q) == true && value4(s, q) >= 56320 && value4(s, q) < 57344 }
+
+lemma thirteen(a: usize, b: usize, c: usize, d: usize)
+    requires a < 16, b < 16, c < 16, d < 16, a * 4096 + b * 256 + c * 16 + d >= 55296, a * 4096 + b * 256 + c * 16 + d < 57344
+    ensures a == 13
+{
+    if a < 13 { } else if a > 13 { } else { }
+}
+
+lemma surrogate(b: usize, c: usize, d: usize)
+    requires b < 16, c < 16, d < 16
+    ensures b * 256 + c * 16 + d < 2048 ==> b < 8, b * 256 + c * 16 + d >= 2048 ==> b >= 8,
+        b * 256 + c * 16 + d < 3072 ==> b < 12, b * 256 + c * 16 + d >= 3072 ==> b >= 12
+{
+}
+
+lemma four_is(a: usize, b: usize, c: usize, d: usize)
+    ensures four(a, b, c, d) == hex(a) * 4096 + hex(b) * 256 + hex(c) * 16 + hex(d)
+{
+}
+
+lemma lone_digits(a: usize, b: usize, c: usize, d: usize)
+    requires hex(a) < 16, hex(b) < 16, hex(c) < 16, hex(d) < 16, four(a, b, c, d) < 55296 || four(a, b, c, d) >= 57344
+    ensures hex(a) != 13 || hex(b) < 8
+{
+    four_is(a, b, c, d);
+    surrogate(hex(b), hex(c), hex(d));
+}
+
+lemma high_digits(a: usize, b: usize, c: usize, d: usize)
+    requires hex(a) < 16, hex(b) < 16, hex(c) < 16, hex(d) < 16, four(a, b, c, d) >= 55296, four(a, b, c, d) < 56320
+    ensures hex(a) == 13, hex(b) >= 8, hex(b) < 12
+{
+    four_is(a, b, c, d);
+    thirteen(hex(a), hex(b), hex(c), hex(d));
+    surrogate(hex(b), hex(c), hex(d));
+}
+
+lemma low_digits(a: usize, b: usize, c: usize, d: usize)
+    requires hex(a) < 16, hex(b) < 16, hex(c) < 16, hex(d) < 16, four(a, b, c, d) >= 56320, four(a, b, c, d) < 57344
+    ensures hex(a) == 13, hex(b) >= 12
+{
+    four_is(a, b, c, d);
+    thirteen(hex(a), hex(b), hex(c), hex(d));
+    surrogate(hex(b), hex(c), hex(d));
+}
+
+lemma silent(out: &[u8], at: usize, s: &[u8], p: usize, q: usize)
+    requires q < s.len(), p < q, adds(s, q) == 0, typed(out, at, s, p, q, length(s, p, q)) == true
+    ensures length(s, p, q + 1) == length(s, p, q), typed(out, at, s, p, q + 1, length(s, p, q + 1)) == true
+{
+    longer(s, p, q);
+    joined(out, at, s, p, q, 0);
+}
+
+lemma no_quote(s: &[u8], q: usize)
+    requires inner(s, q) != PLAIN || s[q] != 34
+    ensures quoting(s, q) == false
+{
+}
+
+lemma unquoted(s: &[u8], p: usize, q: usize)
+    requires quoting(s, q) == false, quoted(s, p, q) == 0
+    ensures quoted(s, p, q + 1) == 0
+{
+}
+
+lemma unquoted_run(s: &[u8], p: usize, i: usize, k: usize)
+    requires quoted(s, p, i) == 0, copies(s, i, i + k) == true
+    ensures quoted(s, p, i + k) == 0
+{
+    induction k;
+    if k > 0 {
+        last_copied(s, i, i + (k - 1));
+        copied_byte(s, i + (k - 1));
+        unquoted(s, p, i + (k - 1));
+    }
+}
+
+lemma no_quotes(s: &[u8], p: usize, n: usize)
+    ensures n <= p + 1 ==> quoted(s, p, n) == 0
+{
+    induction n;
+}
+
+lemma found_quote(s: &[u8], p: usize, q: usize)
+    requires p < q, quoted(s, p, q) == 0, inner(s, q) == PLAIN, s[q] == 34
+    ensures quoted(s, p, q + 1) == q
+{
+}
+
+lemma quoted_stays(s: &[u8], p: usize, m: usize, n: usize)
+    requires m <= n, quoted(s, p, m) > 0
+    ensures quoted(s, p, n) == quoted(s, p, m)
+{
+    induction n;
+}
+
+lemma to_code(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117
+    ensures state(s, i + 2) == state(s, i) + U4, inner(s, i) == PLAIN, inner(s, i + 1) == ESCAPE
+{
+    spelt_on(s, i, i, PLAIN);
+    spelt_on(s, i, i + 1, ESCAPE);
+}
+
+lemma no_hex(s: &[u8], q: usize)
+    ensures hex(s[q]) >= 16 ==> hexed(s, q) == false, hex(s[q + 1]) >= 16 ==> hexed(s, q) == false,
+        hex(s[q + 2]) >= 16 ==> hexed(s, q) == false, hex(s[q + 3]) >= 16 ==> hexed(s, q) == false
+{
+}
+
+lemma all_hex(s: &[u8], q: usize)
+    requires hexed(s, q) == true
+    ensures hex(s[q]) < 16, hex(s[q + 1]) < 16, hex(s[q + 2]) < 16, hex(s[q + 3]) < 16
+{
+    no_hex(s, q);
+}
+
+lemma spell_hex(m: usize, c: usize)
+    requires hex(c) < 16
+    ensures m == U4 && hex(c) == 13 ==> spell(m, c) == UD, m == U4 && hex(c) != 13 ==> spell(m, c) == U3, m == U3 ==> spell(m, c) == U2,
+        m == UD && hex(c) < 8 ==> spell(m, c) == U2, m == U2 ==> spell(m, c) == U1, m == U1 ==> spell(m, c) == PLAIN,
+        m == UD && hex(c) >= 8 && hex(c) < 12 ==> spell(m, c) == H2, m == H2 ==> spell(m, c) == H1, m == H1 ==> spell(m, c) == HS,
+        m == L4 && hex(c) == 13 ==> spell(m, c) == L3, m == L3 && hex(c) >= 12 ==> spell(m, c) == L2, m == L2 ==> spell(m, c) == L1,
+        m == L1 ==> spell(m, c) == PLAIN
+{
+}
+
+lemma lonely_hexed(s: &[u8], q: usize)
+    requires hexed(s, q) == false
+    ensures lonely(s, q) == false
+{
+}
+
+lemma lonely_range(s: &[u8], q: usize)
+    requires value4(s, q) >= 55296 && value4(s, q) < 57344
+    ensures lonely(s, q) == false
+{
+}
+
+lemma lonely_is(s: &[u8], q: usize)
+    requires lonely(s, q) == true
+    ensures hexed(s, q) == true, value4(s, q) < 55296 || value4(s, q) >= 57344
+{
+    if hexed(s, q) == false { lonely_hexed(s, q); }
+    if value4(s, q) >= 55296 && value4(s, q) < 57344 { lonely_range(s, q); }
+}
+
+lemma high_hexed(s: &[u8], q: usize)
+    requires hexed(s, q) == false
+    ensures high(s, q) == false
+{
+}
+
+lemma high_range(s: &[u8], q: usize)
+    requires value4(s, q) < 55296 || value4(s, q) >= 56320
+    ensures high(s, q) == false
+{
+}
+
+lemma high_is(s: &[u8], q: usize)
+    requires high(s, q) == true
+    ensures hexed(s, q) == true, value4(s, q) >= 55296, value4(s, q) < 56320
+{
+    if hexed(s, q) == false { high_hexed(s, q); }
+    if value4(s, q) < 55296 || value4(s, q) >= 56320 { high_range(s, q); }
+}
+
+lemma low_hexed(s: &[u8], q: usize)
+    requires hexed(s, q) == false
+    ensures low(s, q) == false
+{
+}
+
+lemma low_range(s: &[u8], q: usize)
+    requires value4(s, q) < 56320 || value4(s, q) >= 57344
+    ensures low(s, q) == false
+{
+}
+
+lemma low_is(s: &[u8], q: usize)
+    requires low(s, q) == true
+    ensures hexed(s, q) == true, value4(s, q) >= 56320, value4(s, q) < 57344
+{
+    if hexed(s, q) == false { low_hexed(s, q); }
+    if value4(s, q) < 56320 || value4(s, q) >= 57344 { low_range(s, q); }
+}
+
+lemma lone(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, lonely(s, i + 2) == true
+    ensures state(s, i + 6) == state(s, i), inner(s, i) == PLAIN, inner(s, i + 1) == ESCAPE, inner(s, i + 2) == U4,
+        inner(s, i + 3) == U3 || inner(s, i + 3) == UD, inner(s, i + 4) == U2, inner(s, i + 5) == U1
+{
+    to_code(s, i);
+    lonely_is(s, i + 2);
+    all_hex(s, i + 2);
+    lone_digits(s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+    spell_hex(U4, s[i + 2]);
+    spelt_on(s, i, i + 2, U4);
+    if hex(s[i + 2]) == 13 { spell_hex(UD, s[i + 3]); spelt_on(s, i, i + 3, UD); } else { spell_hex(U3, s[i + 3]); spelt_on(s, i, i + 3, U3); }
+    spell_hex(U2, s[i + 4]);
+    spelt_on(s, i, i + 4, U2);
+    spell_hex(U1, s[i + 5]);
+    spelt_on(s, i, i + 5, U1);
+}
+
+lemma first_half(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, high(s, i + 2) == true
+    ensures state(s, i + 6) == state(s, i) + HS, inner(s, i + 2) == U4,
+        inner(s, i + 3) == UD, inner(s, i + 4) == H2, inner(s, i + 5) == H1
+{
+    to_code(s, i);
+    high_is(s, i + 2);
+    all_hex(s, i + 2);
+    high_digits(s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+    spell_hex(U4, s[i + 2]);
+    spelt_on(s, i, i + 2, U4);
+    spell_hex(UD, s[i + 3]);
+    spelt_on(s, i, i + 3, UD);
+    spell_hex(H2, s[i + 4]);
+    spelt_on(s, i, i + 4, H2);
+    spell_hex(H1, s[i + 5]);
+    spelt_on(s, i, i + 5, H1);
+}
+
+lemma between(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 6) == state(s, i) + HS, s[i + 6] == 92, s[i + 7] == 117
+    ensures state(s, i + 8) == state(s, i) + L4, inner(s, i + 6) == HS, inner(s, i + 7) == HU
+{
+    spelt_on(s, i, i + 6, HS);
+    spelt_on(s, i, i + 7, HU);
+}
+
+lemma second_half(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 8) == state(s, i) + L4, low(s, i + 8) == true
+    ensures state(s, i + 12) == state(s, i), inner(s, i + 8) == L4, inner(s, i + 9) == L3, inner(s, i + 10) == L2, inner(s, i + 11) == L1
+{
+    low_is(s, i + 8);
+    all_hex(s, i + 8);
+    low_digits(s[i + 8], s[i + 9], s[i + 10], s[i + 11]);
+    spell_hex(L4, s[i + 8]);
+    spelt_on(s, i, i + 8, L4);
+    spell_hex(L3, s[i + 9]);
+    spelt_on(s, i, i + 9, L3);
+    spell_hex(L2, s[i + 10]);
+    spelt_on(s, i, i + 10, L2);
+    spell_hex(L1, s[i + 11]);
+    spelt_on(s, i, i + 11, L1);
+}
+
+lemma still_silent(s: &[u8], q: usize)
+    ensures inner(s, q) == PLAIN && s[q] == 92 ==> adds(s, q) == 0, inner(s, q) == ESCAPE && s[q] == 117 ==> adds(s, q) == 0,
+        inner(s, q) >= U4 && inner(s, q) < L1 && inner(s, q) != U1 ==> adds(s, q) == 0
+{
+}
+
+spec fn coded(out: &[u8], o: usize, x: usize) -> bool {
+    out[o] == encoded(x, 0) && (width(x) < 2 || out[o + 1] == encoded(x, 1)) && (width(x) < 3 || out[o + 2] == encoded(x, 2))
+        && (width(x) < 4 || out[o + 3] == encoded(x, 3))
+}
+
+lemma point_adds(s: &[u8], q: usize)
+    requires inner(s, q) == U1 || inner(s, q) == L1
+    ensures adds(s, q) == width(point(s, q))
+{
+}
+
+lemma point_piece(s: &[u8], q: usize, j: usize)
+    requires inner(s, q) == U1 || inner(s, q) == L1
+    ensures piece(s, q, j) == encoded(point(s, q), j)
+{
+}
+
+lemma coded_at(out: &[u8], o: usize, x: usize)
+    requires coded(out, o, x) == true
+    ensures out[o] == encoded(x, 0), width(x) > 1 ==> out[o + 1] == encoded(x, 1), width(x) > 2 ==> out[o + 2] == encoded(x, 2),
+        width(x) > 3 ==> out[o + 3] == encoded(x, 3)
+{
+}
+
+lemma widths(x: usize)
+    ensures width(x) >= 1, width(x) <= 4
+{
+}
+
+lemma add_point(out: &[u8], at: usize, s: &[u8], p: usize, q: usize, x: usize, j: usize)
+    requires q < s.len(), at + length(s, p, q) + j < out.len(), p < q, inner(s, q) == U1 || inner(s, q) == L1, point(s, q) == x,
+        typed(out, at, s, p, q + 1, length(s, p, q) + j) == true, out[at + length(s, p, q) + j] == encoded(x, j)
+    ensures typed(out, at, s, p, q + 1, length(s, p, q) + j + 1) == true
+{
+    newer(s, p, q, j);
+    point_piece(s, q, j);
+    one_more(out, at, s, p, q + 1, length(s, p, q) + j);
+}
+
+lemma last_one(out: &[u8], at: usize, s: &[u8], p: usize, q: usize, x: usize)
+    requires q < s.len(), at + length(s, p, q) + width(x) <= out.len(), p < q, inner(s, q) == U1 || inner(s, q) == L1, point(s, q) == x, coded(out, at + length(s, p, q), x) == true,
+        typed(out, at, s, p, q, length(s, p, q)) == true
+    ensures length(s, p, q + 1) == length(s, p, q) + width(x), typed(out, at, s, p, q + 1, length(s, p, q + 1)) == true
+{
+    longer(s, p, q);
+    point_adds(s, q);
+    widths(x);
+    coded_at(out, at + length(s, p, q), x);
+    passed(out, at, s, p, q, length(s, p, q));
+    add_point(out, at, s, p, q, x, 0);
+    if width(x) > 1 { add_point(out, at, s, p, q, x, 1); }
+    if width(x) > 2 { add_point(out, at, s, p, q, x, 2); }
+    if width(x) > 3 { add_point(out, at, s, p, q, x, 3); }
+}
+
+lemma lone_done(out: &[u8], at: usize, s: &[u8], p: usize, i: usize)
+    requires i + 6 <= s.len(), at + length(s, p, i) + width(value4(s, i + 2)) <= out.len(), p < i, writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, lonely(s, i + 2) == true,
+        typed(out, at, s, p, i, length(s, p, i)) == true, coded(out, at + length(s, p, i), value4(s, i + 2)) == true
+    ensures state(s, i + 6) == state(s, i), length(s, p, i + 6) == length(s, p, i) + width(value4(s, i + 2)),
+        typed(out, at, s, p, i + 6, length(s, p, i + 6)) == true
+{
+    lone(s, i);
+    still_silent(s, i);
+    silent(out, at, s, p, i);
+    still_silent(s, i + 1);
+    silent(out, at, s, p, i + 1);
+    still_silent(s, i + 2);
+    silent(out, at, s, p, i + 2);
+    still_silent(s, i + 3);
+    silent(out, at, s, p, i + 3);
+    still_silent(s, i + 4);
+    silent(out, at, s, p, i + 4);
+    last_one(out, at, s, p, i + 5, value4(s, i + 2));
+}
+
+lemma silent_six(out: &[u8], at: usize, s: &[u8], p: usize, i: usize)
+    requires i + 6 <= s.len(), p < i, inner(s, i) == PLAIN, s[i] == 92, inner(s, i + 1) == ESCAPE, s[i + 1] == 117,
+        inner(s, i + 2) == U4, inner(s, i + 3) == UD, inner(s, i + 4) == H2, inner(s, i + 5) == H1,
+        typed(out, at, s, p, i, length(s, p, i)) == true
+    ensures length(s, p, i + 6) == length(s, p, i), typed(out, at, s, p, i + 6, length(s, p, i + 6)) == true
+{
+    still_silent(s, i);
+    silent(out, at, s, p, i);
+    still_silent(s, i + 1);
+    silent(out, at, s, p, i + 1);
+    still_silent(s, i + 2);
+    silent(out, at, s, p, i + 2);
+    still_silent(s, i + 3);
+    silent(out, at, s, p, i + 3);
+    still_silent(s, i + 4);
+    silent(out, at, s, p, i + 4);
+    still_silent(s, i + 5);
+    silent(out, at, s, p, i + 5);
+}
+
+lemma silent_five(out: &[u8], at: usize, s: &[u8], p: usize, i: usize)
+    requires i + 11 <= s.len(), p < i, inner(s, i + 6) == HS, inner(s, i + 7) == HU, inner(s, i + 8) == L4, inner(s, i + 9) == L3, inner(s, i + 10) == L2,
+        typed(out, at, s, p, i + 6, length(s, p, i + 6)) == true
+    ensures length(s, p, i + 11) == length(s, p, i + 6), typed(out, at, s, p, i + 11, length(s, p, i + 11)) == true
+{
+    still_silent(s, i + 6);
+    silent(out, at, s, p, i + 6);
+    still_silent(s, i + 7);
+    silent(out, at, s, p, i + 7);
+    still_silent(s, i + 8);
+    silent(out, at, s, p, i + 8);
+    still_silent(s, i + 9);
+    silent(out, at, s, p, i + 9);
+    still_silent(s, i + 10);
+    silent(out, at, s, p, i + 10);
+}
+
+lemma pair_width(s: &[u8], q: usize)
+    requires value4(s, q) >= 55296, value4(s, q + 6) >= 56320
+    ensures width(paired(s, q)) == 4
+{
+}
+
+lemma pair_point(s: &[u8], i: usize)
+    requires inner(s, i + 11) == L1
+    ensures point(s, i + 11) == paired(s, i + 2)
+{
+}
+
+lemma double_done(out: &[u8], at: usize, s: &[u8], p: usize, i: usize)
+    requires i + 12 <= s.len(), at + length(s, p, i) + 4 <= out.len(), p < i, writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, high(s, i + 2) == true,
+        s[i + 6] == 92, s[i + 7] == 117, low(s, i + 8) == true,
+        typed(out, at, s, p, i, length(s, p, i)) == true, coded(out, at + length(s, p, i), paired(s, i + 2)) == true
+    ensures state(s, i + 12) == state(s, i), length(s, p, i + 12) == length(s, p, i) + 4,
+        typed(out, at, s, p, i + 12, length(s, p, i + 12)) == true
+{
+    to_code(s, i);
+    first_half(s, i);
+    between(s, i);
+    second_half(s, i);
+    silent_six(out, at, s, p, i);
+    silent_five(out, at, s, p, i);
+    high_is(s, i + 2);
+    low_is(s, i + 8);
+    pair_width(s, i + 2);
+    pair_point(s, i);
+    last_one(out, at, s, p, i + 11, paired(s, i + 2));
+}
+
+lemma value_is(s: &[u8], q: usize)
+    ensures value4(s, q) == four(s[q], s[q + 1], s[q + 2], s[q + 3])
+{
+}
+
+lemma hexed_built(s: &[u8], q: usize)
+    requires hex(s[q]) < 16, hex(s[q + 1]) < 16, hex(s[q + 2]) < 16, hex(s[q + 3]) < 16
+    ensures hexed(s, q) == true
+{
+}
+
+lemma lonely_built(s: &[u8], q: usize)
+    requires hexed(s, q) == true, value4(s, q) < 55296 || value4(s, q) >= 57344
+    ensures lonely(s, q) == true
+{
+}
+
+lemma pair_built(s: &[u8], q: usize)
+    requires hexed(s, q) == true, value4(s, q) >= 55296, value4(s, q) < 56320,
+        hexed(s, q + 6) == true, value4(s, q + 6) >= 56320, value4(s, q + 6) < 57344
+    ensures high(s, q) == true, low(s, q + 6) == true, paired(s, q) == 65536 + (value4(s, q) - 55296) * 1024 + (value4(s, q + 6) - 56320)
+{
+}
+
+lemma coded_one(out: &[u8], o: usize, x: usize)
+    requires x < 128, out[o] == x
+    ensures coded(out, o, x) == true, width(x) == 1
+{
+}
+
+lemma coded_two(out: &[u8], o: usize, x: usize)
+    requires x >= 128, x < 2048, out[o] == 192 + x / 64, out[o + 1] == 128 + x % 64
+    ensures coded(out, o, x) == true, width(x) == 2
+{
+}
+
+lemma coded_three(out: &[u8], o: usize, x: usize)
+    requires x >= 2048, x < 65536, out[o] == 224 + x / 4096, out[o + 1] == 128 + x / 64 % 64, out[o + 2] == 128 + x % 64
+    ensures coded(out, o, x) == true, width(x) == 3
+{
+}
+
+lemma coded_four(out: &[u8], o: usize, x: usize)
+    requires x >= 65536, out[o] == 240 + x / 262144, out[o + 1] == 128 + x / 4096 % 64, out[o + 2] == 128 + x / 64 % 64, out[o + 3] == 128 + x % 64
+    ensures coded(out, o, x) == true, width(x) == 4
+{
+}
+
+spec fn spotless(k: usize, j: usize, c: usize) -> bool { if k > j { clean(c) } else { true } }
+
+lemma spotted(k: usize, j: usize, c: usize)
+    requires spotless(k, j, c) == true, j < k
+    ensures clean(c) == true
+{
+}
+
+lemma chosen(s: &[u8], i: usize, k: usize, j: usize)
+    requires k <= 8, spotless(k, 0, s[i]) == true, spotless(k, 1, s[i + 1]) == true, spotless(k, 2, s[i + 2]) == true, spotless(k, 3, s[i + 3]) == true, spotless(k, 4, s[i + 4]) == true, spotless(k, 5, s[i + 5]) == true, spotless(k, 6, s[i + 6]) == true, spotless(k, 7, s[i + 7]) == true, i <= j, j < i + k
+    ensures clean(s[j]) == true
+{
+    if j == i + 0 { spotted(k, 0, s[i]); } else if j == i + 1 { spotted(k, 1, s[i + 1]); } else if j == i + 2 { spotted(k, 2, s[i + 2]); } else if j == i + 3 { spotted(k, 3, s[i + 3]); } else if j == i + 4 { spotted(k, 4, s[i + 4]); } else if j == i + 5 { spotted(k, 5, s[i + 5]); } else if j == i + 6 { spotted(k, 6, s[i + 6]); } else if j == i + 7 { spotted(k, 7, s[i + 7]); }
+}
+
+lemma gathered(s: &[u8], i: usize, k: usize)
+    requires k <= 8, spotless(k, 0, s[i]) == true, spotless(k, 1, s[i + 1]) == true, spotless(k, 2, s[i + 2]) == true, spotless(k, 3, s[i + 3]) == true, spotless(k, 4, s[i + 4]) == true, spotless(k, 5, s[i + 5]) == true, spotless(k, 6, s[i + 6]) == true, spotless(k, 7, s[i + 7]) == true
+    ensures forall j in i..i + k: clean(s[j]) == true
+{
+    forall j in i..i + k: chosen(s, i, k, j);
+}
+
+spec fn told(out: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize) -> bool {
+    i <= s.len() && o == at + length(s, p, i) && typed(out, at, s, p, i, length(s, p, i)) && quoted(s, p, i) == 0
+}
+
+lemma told_is(out: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize)
+    ensures i > s.len() ==> told(out, at, s, p, i, o) == false, o != at + length(s, p, i) ==> told(out, at, s, p, i, o) == false,
+        typed(out, at, s, p, i, length(s, p, i)) == false ==> told(out, at, s, p, i, o) == false,
+        quoted(s, p, i) != 0 ==> told(out, at, s, p, i, o) == false
+{
+}
+
+lemma told_opens(out: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize)
+    requires told(out, at, s, p, i, o) == true
+    ensures i <= s.len(), o == at + length(s, p, i), typed(out, at, s, p, i, length(s, p, i)) == true, quoted(s, p, i) == 0
+{
+    told_is(out, at, s, p, i, o);
+}
+
+lemma told_builds(out: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize)
+    requires i <= s.len(), o == at + length(s, p, i), typed(out, at, s, p, i, length(s, p, i)) == true, quoted(s, p, i) == 0
+    ensures told(out, at, s, p, i, o) == true
+{
+}
+
+lemma skipped(s: &[u8], p: usize, q: usize)
+    requires quoted(s, p, q) == 0, inner(s, q) != PLAIN || s[q] != 34
+    ensures quoted(s, p, q + 1) == 0
+{
+    no_quote(s, q);
+    unquoted(s, p, q);
+}
+
+lemma skipped_two(s: &[u8], p: usize, i: usize)
+    requires quoted(s, p, i) == 0, s[i] == 92, inner(s, i + 1) == ESCAPE
+    ensures quoted(s, p, i + 2) == 0
+{
+    skipped(s, p, i);
+    skipped(s, p, i + 1);
+}
+
+lemma skipped_lone(s: &[u8], p: usize, i: usize)
+    requires quoted(s, p, i) == 0, s[i] == 92, inner(s, i + 1) == ESCAPE, inner(s, i + 2) == U4,
+        inner(s, i + 3) == U3 || inner(s, i + 3) == UD, inner(s, i + 4) == U2, inner(s, i + 5) == U1
+    ensures quoted(s, p, i + 6) == 0
+{
+    skipped_two(s, p, i);
+    skipped(s, p, i + 2);
+    skipped(s, p, i + 3);
+    skipped(s, p, i + 4);
+    skipped(s, p, i + 5);
+}
+
+lemma skipped_high(s: &[u8], p: usize, i: usize)
+    requires quoted(s, p, i) == 0, s[i] == 92, inner(s, i + 1) == ESCAPE, inner(s, i + 2) == U4,
+        inner(s, i + 3) == UD, inner(s, i + 4) == H2, inner(s, i + 5) == H1
+    ensures quoted(s, p, i + 6) == 0
+{
+    skipped_two(s, p, i);
+    skipped(s, p, i + 2);
+    skipped(s, p, i + 3);
+    skipped(s, p, i + 4);
+    skipped(s, p, i + 5);
+}
+
+lemma skipped_low(s: &[u8], p: usize, i: usize)
+    requires quoted(s, p, i + 6) == 0, inner(s, i + 6) == HS, inner(s, i + 7) == HU, inner(s, i + 8) == L4,
+        inner(s, i + 9) == L3, inner(s, i + 10) == L2, inner(s, i + 11) == L1
+    ensures quoted(s, p, i + 12) == 0
+{
+    skipped(s, p, i + 6);
+    skipped(s, p, i + 7);
+    skipped(s, p, i + 8);
+    skipped(s, p, i + 9);
+    skipped(s, p, i + 10);
+    skipped(s, p, i + 11);
+}
+
+lemma carried(out: &[u8], w: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize)
+    requires out.len() == w.len(), told(w, at, s, p, i, o) == true, forall j in 0..o: out[j] == w[j]
+    ensures told(out, at, s, p, i, o) == true
+{
+    told_opens(w, at, s, p, i, o);
+    framed(out, w, at, s, p, i, length(s, p, i));
+    told_builds(out, at, s, p, i, o);
+}
+
+lemma prose(out: &[u8], w: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize, k: usize)
+    requires out.len() == w.len(), i + k <= s.len(), o + k <= out.len(), p < i, told(w, at, s, p, i, o) == true, copies(s, i, i + k) == true,
+        forall j in 0..o: out[j] == w[j], forall j in 0..k: out[o + j] == s[i + j]
+    ensures told(out, at, s, p, i + k, o + k) == true
+{
+    carried(out, w, at, s, p, i, o);
+    told_opens(out, at, s, p, i, o);
+    counted(s, p, i, i + k);
+    follows(out, at, s, p, i, k);
+    unquoted_run(s, p, i, k);
+    told_builds(out, at, s, p, i + k, o + k);
+}
+
+lemma cleanly(s: &[u8], i: usize, k: usize)
+    requires writing(mode(s, i)) == true, forall j in i..i + k: clean(s[j]) == true
+    ensures copies(s, i, i + k) == true, state(s, i + k) == state(s, i)
+{
+    cleared(s, i, i + k);
+    run(s, i, i + k);
+}
+
+lemma copies_two(s: &[u8], i: usize)
+    requires copying(s, i) == true, copying(s, i + 1) == true
+    ensures copies(s, i, i + 2) == true
+{
+    copies_none(s, i, i);
+}
+
+lemma copies_three(s: &[u8], i: usize)
+    requires copying(s, i) == true, copying(s, i + 1) == true, copying(s, i + 2) == true
+    ensures copies(s, i, i + 3) == true
+{
+    copies_two(s, i);
+}
+
+lemma copies_four(s: &[u8], i: usize)
+    requires copying(s, i) == true, copying(s, i + 1) == true, copying(s, i + 2) == true, copying(s, i + 3) == true
+    ensures copies(s, i, i + 4) == true
+{
+    copies_three(s, i);
+}
+
+lemma told_simple(out: &[u8], w: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize)
+    requires out.len() == w.len(), i + 2 <= s.len(), o < out.len(), p < i, writing(mode(s, i)) == true, s[i] == 92, meaning(s[i + 1]) > 0,
+        told(w, at, s, p, i, o) == true, forall j in 0..o: out[j] == w[j], out[o] == meaning(s[i + 1])
+    ensures state(s, i + 2) == state(s, i), told(out, at, s, p, i + 2, o + 1) == true
+{
+    carried(out, w, at, s, p, i, o);
+    told_opens(out, at, s, p, i, o);
+    escaped_one(out, at, s, p, i);
+    slashed(s, i);
+    skipped_two(s, p, i);
+    told_builds(out, at, s, p, i + 2, o + 1);
+}
+
+lemma told_lone(out: &[u8], w: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize)
+    requires out.len() == w.len(), i + 6 <= s.len(), o + width(value4(s, i + 2)) <= out.len(), p < i, writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, lonely(s, i + 2) == true,
+        told(w, at, s, p, i, o) == true, forall j in 0..o: out[j] == w[j], coded(out, o, value4(s, i + 2)) == true
+    ensures state(s, i + 6) == state(s, i), told(out, at, s, p, i + 6, o + width(value4(s, i + 2))) == true
+{
+    carried(out, w, at, s, p, i, o);
+    told_opens(out, at, s, p, i, o);
+    lone_done(out, at, s, p, i);
+    lone(s, i);
+    skipped_lone(s, p, i);
+    told_builds(out, at, s, p, i + 6, o + width(value4(s, i + 2)));
+}
+
+lemma told_pair(out: &[u8], w: &[u8], at: usize, s: &[u8], p: usize, i: usize, o: usize)
+    requires out.len() == w.len(), i + 12 <= s.len(), o + 4 <= out.len(), p < i, writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, high(s, i + 2) == true,
+        s[i + 6] == 92, s[i + 7] == 117, low(s, i + 8) == true,
+        told(w, at, s, p, i, o) == true, forall j in 0..o: out[j] == w[j], coded(out, o, paired(s, i + 2)) == true
+    ensures state(s, i + 12) == state(s, i), told(out, at, s, p, i + 12, o + 4) == true
+{
+    carried(out, w, at, s, p, i, o);
+    told_opens(out, at, s, p, i, o);
+    double_done(out, at, s, p, i);
+    to_code(s, i);
+    first_half(s, i);
+    skipped_high(s, p, i);
+    between(s, i);
+    second_half(s, i);
+    skipped_low(s, p, i);
+    told_builds(out, at, s, p, i + 12, o + 4);
+}
+
+lemma told_first(out: &[u8], at: usize, s: &[u8], p: usize)
+    requires p < s.len()
+    ensures told(out, at, s, p, p + 1, at) == true
+{
+    nothing(s, p, p + 1);
+    no_quotes(s, p, p + 1);
+    told_builds(out, at, s, p, p + 1, at);
+}
+
+lemma at_zero(s: &[u8], q: usize)
+    ensures q == 0 ==> state(s, q) == 128
+{
+}
+
+lemma first_quote(s: &[u8], q: usize)
+    requires q == 0, s[q] == 34
+    ensures writing(mode(s, q + 1)) == true
+{
+    at_zero(s, q);
+    next_state(s, q);
+}
+
+lemma respelled(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, k: usize)
+    requires tape[e + 1] + k <= out.len(), e + 1 < tape.len(), tag(tape, e) == 115
+    ensures typed(out, tape[e + 1], s, p, quoted(s, p, s.len()), k) == true ==> spelled(tape, out, s, p, e, k) == true
+{
+    induction k;
+}
+
+lemma entry_is(tape: &[u64], e: usize, k: usize)
+    requires tape[e] == 115 + 256 * k
+    ensures tag(tape, e) == 115, size(tape, e) == k
+{
+}
+
+lemma entered(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, k: usize)
+    requires e + 1 < tape.len(), tape[e] == 115 + 256 * k, told(out, tape[e + 1], s, p, quoted(s, p, s.len()), tape[e + 1] + k) == true,
+        tape[e + 1] + k <= out.len()
+    ensures same_string(tape, out, s, p, e, out.len()) == true
+{
+    entry_is(tape, e, k);
+    told_opens(out, tape[e + 1], s, p, quoted(s, p, s.len()), tape[e + 1] + k);
+    respelled(tape, out, s, p, e, k);
+}
+
+lemma finished(s: &[u8], i: usize, q: usize)
+    requires writing(mode(s, i)) == true, s[q] == 34, state(s, q) == state(s, i)
+    ensures inner(s, q) == PLAIN
+{
+    which(s, i);
+    inner_of(s, q);
+}
+
+lemma spelt_off(s: &[u8], i: usize, q: usize, m: usize)
+    requires writing(mode(s, i)) == true, state(s, q) == state(s, i) + m, m < 30, spell(m, s[q]) == WRONG
+    ensures state(s, q + 1) == BAD
+{
+    which(s, i);
+    halves(state(s, i));
+    parts(state(s, q), state(s, i) / 128, state(s, i) % 128, m);
+    next_state(s, q);
+    step_text(state(s, i) % 128, state(s, i) / 128, m, s[q]);
+}
+
+lemma stays_bad(s: &[u8], q: usize)
+    ensures state(s, q) == BAD ==> state(s, q + 1) == BAD
+{
+}
+
+lemma ends_bad(s: &[u8], q: usize, n: usize)
+    requires state(s, q) == BAD
+    ensures q <= n ==> state(s, n) == BAD
+{
+    induction n;
+    if q < n { stays_bad(s, n - 1); }
+}
+
+lemma no_value(x: usize)
+    requires x == BAD || x % 128 >= WORD
+    ensures x / 128 != 1 || x % 128 != AFTER && x % 128 != ZERO && x % 128 != INT && x % 128 != FRAC && x % 128 != POWER
+{
+}
+
+lemma not_valid(s: &[u8])
+    requires state(s, s.len()) == BAD || state(s, s.len()) % 128 >= WORD
+    ensures valid(s) == false
+{
+    no_value(state(s, s.len()));
+}
+
+lemma dead(s: &[u8], q: usize)
+    requires q <= s.len(), state(s, q) == BAD
+    ensures valid(s) == false
+{
+    ends_bad(s, q, s.len());
+    not_valid(s);
+}
+
+lemma cut(s: &[u8], i: usize, m: usize)
+    requires writing(mode(s, i)) == true, state(s, s.len()) == state(s, i) + m, m < 30
+    ensures valid(s) == false
+{
+    which(s, i);
+    halves(state(s, i));
+    parts(state(s, s.len()), state(s, i) / 128, state(s, i) % 128, m);
+    not_valid(s);
+}
+
+lemma strays(s: &[u8], i: usize, q: usize, m: usize)
+    requires writing(mode(s, i)) == true, state(s, q) == state(s, i) + m, m < 30, spell(m, s[q]) == WRONG, q < s.len()
+    ensures valid(s) == false
+{
+    spelt_off(s, i, q, m);
+    dead(s, q + 1);
+}
+
+lemma low_byte(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, i < s.len(), s[i] < 32 || s[i] >= 128 && s[i] < 194 || s[i] > 244
+    ensures valid(s) == false
+{
+    strays(s, i, i, PLAIN);
+}
+
+lemma half_escape(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, i < s.len(), i + 1 == s.len() || s[i + 1] != 117 && meaning(s[i + 1]) == 0
+    ensures valid(s) == false
+{
+    spelt_on(s, i, i, PLAIN);
+    if i + 1 == s.len() { cut(s, i, ESCAPE); } else { strays(s, i, i + 1, ESCAPE); }
+}
+
+lemma wide_two(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, i < s.len(), s[i] >= 194, s[i] < 224, i + 1 == s.len() || tail(s[i + 1]) == false
+    ensures valid(s) == false
+{
+    spelt_on(s, i, i, PLAIN);
+    if i + 1 == s.len() { cut(s, i, C1); } else { strays(s, i, i + 1, C1); }
+}
+
+spec fn second_mode(c: usize) -> usize {
+    if c == 224 { E0 } else if c == 237 { ED } else if c < 240 { C2 } else if c == 240 { F0 } else if c == 244 { F4X } else { C3 }
+}
+
+lemma lead_mode(c: usize)
+    requires c >= 224, c <= 244
+    ensures spell(PLAIN, c) == second_mode(c), second_mode(c) < 30
+{
+}
+
+lemma second_byte(a: usize, c: usize)
+    requires a >= 224, a <= 244
+    ensures tail(c) == false || a == 224 && c < 160 || a == 237 && c >= 160 || a == 240 && c < 144 || a == 244 && c >= 144
+        ==> spell(second_mode(a), c) == WRONG,
+        spell(second_mode(a), c) != WRONG && a < 240 ==> spell(second_mode(a), c) == C1,
+        spell(second_mode(a), c) != WRONG && a >= 240 ==> spell(second_mode(a), c) == C2
+{
+}
+
+lemma later_byte(m: usize, c: usize)
+    requires m == C1 || m == C2
+    ensures tail(c) == false ==> spell(m, c) == WRONG, tail(c) == true && m == C2 ==> spell(m, c) == C1
+{
+}
+
+lemma wide_three(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, i < s.len(), s[i] >= 224, s[i] < 240,
+        s.len() < i + 3 || tail(s[i + 1]) == false || tail(s[i + 2]) == false || s[i] == 224 && s[i + 1] < 160 || s[i] == 237 && s[i + 1] >= 160
+    ensures valid(s) == false
+{
+    lead_mode(s[i]);
+    spelt_on(s, i, i, PLAIN);
+    if i + 1 == s.len() { cut(s, i, second_mode(s[i])); } else {
+        second_byte(s[i], s[i + 1]);
+        if spell(second_mode(s[i]), s[i + 1]) == WRONG { strays(s, i, i + 1, second_mode(s[i])); } else {
+            spelt_on(s, i, i + 1, second_mode(s[i]));
+            if i + 2 == s.len() { cut(s, i, C1); } else {
+                later_byte(C1, s[i + 2]);
+                strays(s, i, i + 2, C1);
+            }
+        }
+    }
+}
+
+lemma wide_four(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, i < s.len(), s[i] >= 240, s[i] <= 244,
+        s.len() < i + 4 || tail(s[i + 1]) == false || tail(s[i + 2]) == false || tail(s[i + 3]) == false
+            || s[i] == 240 && s[i + 1] < 144 || s[i] == 244 && s[i + 1] >= 144
+    ensures valid(s) == false
+{
+    lead_mode(s[i]);
+    spelt_on(s, i, i, PLAIN);
+    if i + 1 == s.len() { cut(s, i, second_mode(s[i])); } else {
+        second_byte(s[i], s[i + 1]);
+        if spell(second_mode(s[i]), s[i + 1]) == WRONG { strays(s, i, i + 1, second_mode(s[i])); } else {
+            spelt_on(s, i, i + 1, second_mode(s[i]));
+            if i + 2 == s.len() { cut(s, i, C2); } else {
+                later_byte(C2, s[i + 2]);
+                if tail(s[i + 2]) == false { strays(s, i, i + 2, C2); } else {
+                    spelt_on(s, i, i + 2, C2);
+                    if i + 3 == s.len() { cut(s, i, C1); } else {
+                        later_byte(C1, s[i + 3]);
+                        strays(s, i, i + 3, C1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+lemma small_hex(c: usize)
+    ensures hex(c) <= 16
+{
+}
+
+lemma no_digit(m: usize, c: usize)
+    requires hex(c) == 16, m >= U4 && m <= H1 || m >= L4 && m <= L1
+    ensures spell(m, c) == WRONG
+{
+}
+
+lemma wrong_pair(c: usize)
+    requires hex(c) < 16
+    ensures hex(c) >= 12 ==> spell(UD, c) == WRONG, hex(c) != 13 ==> spell(L4, c) == WRONG, hex(c) < 12 ==> spell(L3, c) == WRONG
+{
+}
+
+lemma one_digit(s: &[u8], i: usize, q: usize, m: usize)
+    requires writing(mode(s, i)) == true, state(s, q) == state(s, i) + m, m >= U4 && m <= H1 || m >= L4 && m <= L1,
+        q >= s.len() && q == s.len() || q < s.len() && hex(s[q]) >= 16
+    ensures valid(s) == false
+{
+    if q == s.len() { cut(s, i, m); } else {
+        small_hex(s[q]);
+        no_digit(m, s[q]);
+        strays(s, i, q, m);
+    }
+}
+
+spec fn torn(s: &[u8], q: usize) -> bool { s.len() < q + 4 || hexed(s, q) == false }
+
+lemma torn_not(s: &[u8], q: usize)
+    requires hexed(s, q) == true, q + 4 <= s.len()
+    ensures torn(s, q) == false
+{
+}
+
+lemma torn_short(s: &[u8], q: usize)
+    requires torn(s, q) == true, q + 4 <= s.len()
+    ensures hexed(s, q) == false
+{
+    if hexed(s, q) == true { torn_not(s, q); }
+}
+
+lemma not_hexed(s: &[u8], q: usize)
+    requires hexed(s, q) == false, hex(s[q]) < 16, hex(s[q + 1]) < 16, hex(s[q + 2]) < 16
+    ensures hex(s[q + 3]) >= 16
+{
+    if hex(s[q + 3]) < 16 { hexed_built(s, q); }
+}
+
+spec fn faulty(s: &[u8], q: usize) -> bool { q == s.len() || q < s.len() && hex(s[q]) >= 16 }
+
+lemma third_and_fourth(s: &[u8], i: usize, q: usize, m: usize)
+    requires writing(mode(s, i)) == true, state(s, q) == state(s, i) + m, m == U2 || m == H2 || m == L2,
+        q <= s.len(), q == s.len() || hex(s[q]) >= 16 || q + 1 == s.len() || hex(s[q + 1]) >= 16
+    ensures valid(s) == false
+{
+    if q == s.len() { one_digit(s, i, q, m); } else {
+        if hex(s[q]) >= 16 { one_digit(s, i, q, m); } else {
+            spell_hex(m, s[q]);
+            spelt_on(s, i, q, m);
+            one_digit(s, i, q + 1, m + 1);
+        }
+    }
+}
+
+lemma torn_from(s: &[u8], i: usize, m: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 3) == state(s, i) + m, m == U3 || m == UD, i + 3 <= s.len(),
+        torn(s, i + 2) == true, hex(s[i + 2]) < 16
+    ensures valid(s) == false
+{
+    if i + 3 == s.len() { one_digit(s, i, i + 3, m); } else {
+        if hex(s[i + 3]) >= 16 { one_digit(s, i, i + 3, m); } else {
+            if m == UD && hex(s[i + 3]) >= 12 { wrong_pair(s[i + 3]); strays(s, i, i + 3, UD); } else {
+                spell_hex(m, s[i + 3]);
+                spelt_on(s, i, i + 3, m);
+                if s.len() >= i + 6 && hex(s[i + 4]) < 16 { torn_short(s, i + 2); not_hexed(s, i + 2); }
+                if m == UD && hex(s[i + 3]) >= 8 { third_and_fourth(s, i, i + 4, H2); } else { third_and_fourth(s, i, i + 4, U2); }
+            }
+        }
+    }
+}
+
+lemma torn_unit(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 2) == state(s, i) + U4, i + 2 <= s.len(), torn(s, i + 2) == true
+    ensures valid(s) == false
+{
+    if i + 2 == s.len() { one_digit(s, i, i + 2, U4); } else {
+        if hex(s[i + 2]) >= 16 { one_digit(s, i, i + 2, U4); } else {
+            spell_hex(U4, s[i + 2]);
+            spelt_on(s, i, i + 2, U4);
+            if hex(s[i + 2]) == 13 { torn_from(s, i, UD); } else { torn_from(s, i, U3); }
+        }
+    }
+}
+
+lemma lone_low(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 2) == state(s, i) + U4, i + 6 <= s.len(), low(s, i + 2) == true
+    ensures valid(s) == false
+{
+    low_is(s, i + 2);
+    all_hex(s, i + 2);
+    low_digits(s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+    spell_hex(U4, s[i + 2]);
+    spelt_on(s, i, i + 2, U4);
+    wrong_pair(s[i + 3]);
+    strays(s, i, i + 3, UD);
+}
+
+lemma low_built(s: &[u8], q: usize)
+    requires hexed(s, q) == true, value4(s, q) >= 56320, value4(s, q) < 57344
+    ensures low(s, q) == true
+{
+}
+
+lemma low_numbers(a: usize, b: usize, c: usize, d: usize)
+    requires a < 16, b < 16, c < 16, d < 16, a == 13, b >= 12
+    ensures a * 4096 + b * 256 + c * 16 + d >= 56320, a * 4096 + b * 256 + c * 16 + d < 57344
+{
+}
+
+lemma low_from(s: &[u8], q: usize)
+    requires hexed(s, q) == true, hex(s[q]) == 13, hex(s[q + 1]) >= 12
+    ensures low(s, q) == true
+{
+    all_hex(s, q);
+    value_is(s, q);
+    four_is(s[q], s[q + 1], s[q + 2], s[q + 3]);
+    low_numbers(hex(s[q]), hex(s[q + 1]), hex(s[q + 2]), hex(s[q + 3]));
+    low_built(s, q);
+}
+
+lemma last_two(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 10) == state(s, i) + L2, i + 10 <= s.len(),
+        torn(s, i + 8) == true || low(s, i + 8) == false, hex(s[i + 8]) == 13, hex(s[i + 9]) >= 12, hex(s[i + 9]) < 16
+    ensures valid(s) == false
+{
+    if s.len() >= i + 12 && hex(s[i + 10]) < 16 {
+        if hexed(s, i + 8) == true { low_from(s, i + 8); torn_not(s, i + 8); }
+        not_hexed(s, i + 8);
+    }
+    third_and_fourth(s, i, i + 10, L2);
+}
+
+lemma bad_second(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 8) == state(s, i) + L4, i + 8 <= s.len(),
+        torn(s, i + 8) == true || low(s, i + 8) == false
+    ensures valid(s) == false
+{
+    if i + 8 == s.len() { one_digit(s, i, i + 8, L4); } else {
+        if hex(s[i + 8]) >= 16 { one_digit(s, i, i + 8, L4); } else {
+            if hex(s[i + 8]) != 13 { wrong_pair(s[i + 8]); strays(s, i, i + 8, L4); } else {
+                spell_hex(L4, s[i + 8]);
+                spelt_on(s, i, i + 8, L4);
+                if i + 9 == s.len() { one_digit(s, i, i + 9, L3); } else {
+                    if hex(s[i + 9]) >= 16 { one_digit(s, i, i + 9, L3); } else {
+                        if hex(s[i + 9]) < 12 { wrong_pair(s[i + 9]); strays(s, i, i + 9, L3); } else {
+                            spell_hex(L3, s[i + 9]);
+                            spelt_on(s, i, i + 9, L3);
+                            last_two(s, i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+lemma torn_early(s: &[u8], q: usize)
+    requires s.len() < q + 4
+    ensures torn(s, q) == true
+{
+}
+
+lemma pair_rest(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, state(s, i + 8) == state(s, i) + L4, i + 8 <= s.len(), s.len() < i + 12 || low(s, i + 8) == false
+    ensures valid(s) == false
+{
+    if s.len() < i + 12 { torn_early(s, i + 8); }
+    bad_second(s, i);
+}
+
+lemma no_partner(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, high(s, i + 2) == true, i + 6 <= s.len(),
+        s.len() < i + 12 || s[i + 6] != 92 || s[i + 7] != 117 || low(s, i + 8) == false
+    ensures valid(s) == false
+{
+    first_half(s, i);
+    if i + 6 == s.len() { cut(s, i, HS); } else {
+        if s[i + 6] != 92 { strays(s, i, i + 6, HS); } else {
+            spelt_on(s, i, i + 6, HS);
+            if i + 7 == s.len() { cut(s, i, HU); } else {
+                if s[i + 7] != 117 { strays(s, i, i + 7, HU); } else {
+                    spelt_on(s, i, i + 7, HU);
+                    pair_rest(s, i);
+                }
+            }
+        }
+    }
+}
+
+lemma after_u(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117
+    ensures state(s, i + 2) == state(s, i) + U4
+{
+    spelt_on(s, i, i, PLAIN);
+    spelt_on(s, i, i + 1, ESCAPE);
+}
+
+lemma unit_torn(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, i + 2 <= s.len(), torn(s, i + 2) == true
+    ensures valid(s) == false
+{
+    after_u(s, i);
+    torn_unit(s, i);
+}
+
+lemma unit_low(s: &[u8], i: usize)
+    requires writing(mode(s, i)) == true, s[i] == 92, s[i + 1] == 117, i + 6 <= s.len(), hexed(s, i + 2) == true,
+        value4(s, i + 2) >= 56320, value4(s, i + 2) < 57344
+    ensures valid(s) == false
+{
+    after_u(s, i);
+    low_built(s, i + 2);
+    lone_low(s, i);
+}
+
+lemma high_built(s: &[u8], q: usize)
+    requires hexed(s, q) == true, value4(s, q) >= 55296, value4(s, q) < 56320
+    ensures high(s, q) == true
+{
+}
+
+lemma not_low(s: &[u8], q: usize)
+    requires value4(s, q) < 56320 || value4(s, q) >= 57344
+    ensures low(s, q) == false
+{
+    if low(s, q) == true { low_is(s, q); }
+}
+
+lemma torn_low(s: &[u8], q: usize)
+    requires torn(s, q) == true, q + 4 <= s.len()
+    ensures low(s, q) == false
+{
+    if low(s, q) == true { low_is(s, q); torn_not(s, q); }
+}
+
+lemma torn_hexed(s: &[u8], q: usize)
+    requires hexed(s, q) == false
+    ensures torn(s, q) == true
+{
+}
+
+lemma torn_built(s: &[u8], q: usize)
+    requires s.len() < q + 4 || hex(s[q]) >= 16 || hex(s[q + 1]) >= 16 || hex(s[q + 2]) >= 16 || hex(s[q + 3]) >= 16
+    ensures torn(s, q) == true
+{
+    if s.len() < q + 4 { torn_early(s, q); } else {
+        if hexed(s, q) == true { all_hex(s, q); } else { torn_hexed(s, q); }
+    }
+}
+
+fn plain(c: u8) -> usize
+    ensures result == meaning(c), result < 128
+{
+    if c == b'n' { return 10; }
+    if c == b'"' || c == b'\\' || c == b'/' { return c; }
+    if c == b't' { return 9; }
+    if c == b'r' { return 13; }
+    if c == b'b' { return 8; }
+    if c == b'f' { return 12; }
+    return 0;
+}
+
+fn nibble(c: u8) -> usize
+    ensures result == hex(c), result <= 16
+{
+    if c >= b'0' && c <= b'9' { return c - b'0'; }
+    if c >= b'a' && c <= b'f' { return c - 87; }
+    if c >= b'A' && c <= b'F' { return c - 55; }
+    return 16;
+}
+
+fn rune(s: &[u8], at: usize) -> usize
+    requires at < s.len(), s[at] >= 224, writing(mode(s, at)) == true
+    ensures result == 0 || result == 3 || result == 4, at + result <= s.len(), result == 0 ==> valid(s) == false,
+        result == 3 ==> s[at] >= 224 && s[at] < 240 && tail(s[at + 1]) == true && tail(s[at + 2]) == true,
+        result == 3 ==> s[at] == 224 ==> s[at + 1] >= 160,
+        result == 3 ==> s[at] == 237 ==> s[at + 1] < 160,
+        result == 4 ==> s[at] >= 240 && s[at] <= 244 && tail(s[at + 1]) == true && tail(s[at + 2]) == true && tail(s[at + 3]) == true,
+        result == 4 ==> s[at] == 240 ==> s[at + 1] >= 144,
+        result == 4 ==> s[at] == 244 ==> s[at + 1] < 144
+{
+    let a = s[at];
+    let left = s.len() - at;
+    if a > 244 { low_byte(s, at); return 0; }
+    if a < 240 {
+        if left < 3 { wide_three(s, at); return 0; }
+        let b = s[at + 1];
+        if b >> 6 != 2 || s[at + 2] >> 6 != 2 { wide_three(s, at); return 0; }
+        if a == 224 && b < 160 { wide_three(s, at); return 0; }
+        if a == 237 && b >= 160 { wide_three(s, at); return 0; }
+        return 3;
+    }
+    if left < 4 { wide_four(s, at); return 0; }
+    let b = s[at + 1];
+    if b >> 6 != 2 || s[at + 2] >> 6 != 2 || s[at + 3] >> 6 != 2 { wide_four(s, at); return 0; }
+    if a == 240 && b < 144 { wide_four(s, at); return 0; }
+    if a == 244 && b >= 144 { wide_four(s, at); return 0; }
+    return 4;
+}
+
+fn unit(s: &[u8], at: usize) -> usize
+    requires at <= s.len()
+    ensures result <= 65536, result < 65536 ==> at + 4 <= s.len(),
+        result < 65536 ==> hex(s[at]) < 16 && hex(s[at + 1]) < 16 && hex(s[at + 2]) < 16 && hex(s[at + 3]) < 16,
+        result < 65536 ==> result == four(s[at], s[at + 1], s[at + 2], s[at + 3]), result == 65536 ==> torn(s, at) == true
+{
+    if s.len() - at < 4 { torn_built(s, at); return 65536; }
+    let a = nibble(s[at]);
+    let b = nibble(s[at + 1]);
+    let c = nibble(s[at + 2]);
+    let d = nibble(s[at + 3]);
+    if a > 15 || b > 15 || c > 15 || d > 15 { torn_built(s, at); return 65536; }
+    return a * 4096 + b * 256 + c * 16 + d;
+}
+
+fn escape(out: &mut [u8], to: usize, s: &[u8], at: usize) -> (usize, usize)
+    requires at + 1 < s.len(), to <= out.len(), s.len() - at <= out.len() - to, writing(mode(s, at)) == true, s[at] == 92, s[at + 1] == 117
+    ensures result.0 <= s.len(), result.0 > 0 ==> at < result.0, result.0 == 0 ==> valid(s) == false,
+        result.0 > 0 ==> to < result.1 && result.1 + at <= to + result.0,
+        result.0 > 0 ==> at + 6 <= result.0 && (result.0 == at + 6 || result.0 == at + 12),
+        result.0 == at + 6 ==> lonely(s, at + 2) == true && coded(out, to, value4(s, at + 2)) == true
+            && result.1 == to + width(value4(s, at + 2)),
+        result.0 == at + 12 ==> high(s, at + 2) == true && s[at + 6] == 92 && s[at + 7] == 117 && low(s, at + 8) == true
+            && coded(out, to, paired(s, at + 2)) == true && result.1 == to + 4,
+        forall j in 0..to: out[j] == old(out[j])
+{
+    let x = unit(s, at + 2);
+    if x >= 65536 { unit_torn(s, at); return (0, 0); }
+    value_is(s, at + 2);
+    hexed_built(s, at + 2);
+    if x < 128 {
+        out[to] = x;
+        lonely_built(s, at + 2);
+        coded_one(out, to, x);
+        return (at + 6, to + 1);
+    }
+    if x < 2048 {
+        out[to] = 192 + (x >> 6);
+        out[to + 1] = 128 + (x & 63);
+        lonely_built(s, at + 2);
+        coded_two(out, to, x);
+        return (at + 6, to + 2);
+    }
+    if x < 55296 || x >= 57344 {
+        out[to] = 224 + (x >> 12);
+        out[to + 1] = 128 + (x >> 6 & 63);
+        out[to + 2] = 128 + (x & 63);
+        lonely_built(s, at + 2);
+        coded_three(out, to, x);
+        return (at + 6, to + 3);
+    }
+    if x >= 56320 { unit_low(s, at); return (0, 0); }
+    high_built(s, at + 2);
+    if s.len() - at < 12 { no_partner(s, at); return (0, 0); }
+    if s[at + 6] != b'\\' || s[at + 7] != b'u' { no_partner(s, at); return (0, 0); }
+    let y = unit(s, at + 8);
+    if y >= 65536 { torn_low(s, at + 8); no_partner(s, at); return (0, 0); }
+    if y < 56320 || y >= 57344 { value_is(s, at + 8); not_low(s, at + 8); no_partner(s, at); return (0, 0); }
+    value_is(s, at + 8);
+    hexed_built(s, at + 8);
+    pair_built(s, at + 2);
+    let code = 65536 + (x - 55296) * 1024 + (y - 56320);
+    let third = code >> 6;
+    let second = third >> 6;
+    out[to] = 240 + (second >> 6);
+    out[to + 1] = 128 + (second & 63);
+    out[to + 2] = 128 + (third & 63);
+    out[to + 3] = 128 + (code & 63);
+    coded_four(out, to, code);
+    return (at + 12, to + 4);
+}
+
+fn copy(out: &mut [u8], to: usize, s: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= s.len(), to + (end - from) <= out.len()
+    ensures result == to + (end - from),
+        forall j in 0..end - from: out[to + j] == s[from + j],
+        forall j in 0..to: out[j] == old(out[j])
+{
+    let mut i = from;
+    let mut o = to;
+    while end - i >= 8
+        invariant from <= i, i <= end, end <= s.len(), o + from == to + i,
+            forall j in 0..i - from: out[to + j] == s[from + j],
+            forall j in 0..to: out[j] == old(out[j])
+    {
+        out.write_u64_le(o, s.read_u64_le(i));
+        i = i + 8;
+        o = o + 8;
+    }
+    while i < end
+        invariant from <= i, i <= end, end <= s.len(), o + from == to + i,
+            forall j in 0..i - from: out[to + j] == s[from + j],
+            forall j in 0..to: out[j] == old(out[j])
+    {
+        out[o] = s[i];
+        i = i + 1;
+        o = o + 1;
+    }
+    return o;
+}
+
+fn cleans(s: &[u8], i: usize) -> usize
+    requires i + 8 <= s.len()
+    ensures result <= 8, forall j in i..i + result: clean(s[j]) == true
+{
+    let x = s.read_u64_le(i);
+    let y = x & 9187201950435737471;
+    let quote = (y ^ 2459565876494606882).wrapping_add(9187201950435737471);
+    let slash = (y ^ 6655295901103053916).wrapping_add(9187201950435737471);
+    let good = quote & slash & y.wrapping_add(6944656592455360608);
+    let marks = (good ^ 9259542123273814144 | x) & 9259542123273814144;
+    let k = marks.trailing_zeros() >> 3;
+    assert spotless(k, 0, s[i]) == true;
+    assert spotless(k, 1, s[i + 1]) == true;
+    assert spotless(k, 2, s[i + 2]) == true;
+    assert spotless(k, 3, s[i + 3]) == true;
+    assert spotless(k, 4, s[i + 4]) == true;
+    assert spotless(k, 5, s[i + 5]) == true;
+    assert spotless(k, 6, s[i + 6]) == true;
+    assert spotless(k, 7, s[i + 7]) == true;
+    gathered(s, i, k);
+    return k;
+}
+
+fn decode(out: &mut [u8], s: &[u8], from: usize, first: usize, used: usize) -> (usize, usize)
+    requires 1 <= from, from <= first, first <= s.len(), used <= from, s.len() <= out.len(), s.len() < 1152921504606846976,
+        writing(mode(s, from)) == true, copies(s, from, first) == true, state(s, first) == state(s, from)
+    ensures result.0 <= s.len(), result.0 > 0 ==> first < result.0 && result.1 < result.0 && s[result.0 - 1] == 34,
+        result.0 == 0 ==> valid(s) == false, result.0 > 0 ==> state(s, result.0 - 1) == state(s, from),
+        result.0 > 0 ==> quoted(s, from - 1, s.len()) == result.0 - 1,
+        result.0 > 0 ==> told(out, used, s, from - 1, quoted(s, from - 1, s.len()), result.1) == true,
+        forall j in 0..used: out[j] == old(out[j])
+{
+    let p = from - 1;
+    let mut i = first;
+    snapshot v = out;
+    let mut o = copy(out, used, s, from, first);
+    told_first(v, used, s, p);
+    prose(out, v, used, s, p, from, used, first - from);
+    while i < s.len()
+        invariant first <= i, i <= s.len(), s.len() <= out.len(), used <= o, o <= i,
+            state(s, i) == state(s, from), told(out, used, s, p, i, o) == true,
+            forall j in 0..used: out[j] == old(out[j])
+    {
+        snapshot z = out;
+        let c = s[i];
+        if c == b'\\' {
+            if s.len() - i < 2 { half_escape(s, i); return (0, i + 1); }
+            if s[i + 1] == b'u' {
+                let (next, to) = escape(out, o, s, i);
+                if next == 0 { return (0, i + 1); }
+                if next == i + 6 {
+                    told_lone(out, z, used, s, p, i, o);
+                    i = i + 6;
+                    o = to;
+                    continue;
+                }
+                told_pair(out, z, used, s, p, i, o);
+                i = i + 12;
+                o = o + 4;
+                continue;
+            }
+            let e = s[i + 1];
+            if e == b'"' || e == b'\\' || e == b'/' {
+                out[o] = e;
+                told_simple(out, z, used, s, p, i, o);
+                i = i + 2;
+                o = o + 1;
+                continue;
+            }
+            let f = plain(s[i + 1]);
+            if f == 0 { half_escape(s, i); return (0, i + 1); }
+            out[o] = f;
+            told_simple(out, z, used, s, p, i, o);
+            i = i + 2;
+            o = o + 1;
+            continue;
+        }
+        if c == b'"' {
+            told_opens(out, used, s, p, i, o);
+            finished(s, from, i);
+            found_quote(s, p, i);
+            quoted_stays(s, p, i + 1, s.len());
+            return (i + 1, o);
+        }
+        if c < 32 { low_byte(s, i); return (0, i); }
+        if c < 128 {
+            let start = i;
+            while s.len() - i >= 8
+                invariant start <= i, i <= s.len(), used <= o, o <= i, state(s, i) == state(s, from), told(out, used, s, p, i, o) == true,
+                    forall j in 0..used: out[j] == old(out[j])
+            {
+                snapshot y = out;
+                let more = cleans(s, i);
+                out.write_u64_le(o, s.read_u64_le(i));
+                cleanly(s, i, more);
+                prose(out, y, used, s, p, i, o, more);
+                i = i + more;
+                o = o + more;
+                if more < 8 { break; }
+            }
+            assert start <= i && i <= s.len() && used <= o && o <= i;
+            assert state(s, i) == state(s, from);
+            assert told(out, used, s, p, i, o) == true;
+            assert forall j in 0..used: out[j] == old(out[j]);
+            if i > start { continue; }
+            snapshot g = out;
+            out[o] = c;
+            cleanly(s, i, 1);
+            prose(out, g, used, s, p, i, o, 1);
+            i = i + 1;
+            o = o + 1;
+            continue;
+        }
+        if c < 224 {
+            if c < 194 { low_byte(s, i); return (0, i); }
+            if s.len() - i < 2 { wide_two(s, i); return (0, i); }
+            let d = s[i + 1];
+            if d < 128 || d >= 192 { wide_two(s, i); return (0, i); }
+            out[o] = c;
+            out[o + 1] = d;
+            two(s, i);
+            copies_two(s, i);
+            prose(out, z, used, s, p, i, o, 2);
+            i = i + 2;
+            o = o + 2;
+            continue;
+        }
+        let place = i;
+        while s.len() - i >= 4
+            invariant place <= i, i <= s.len(), used <= o, o <= i, state(s, i) == state(s, from), told(out, used, s, p, i, o) == true,
+                forall j in 0..used: out[j] == old(out[j])
+        {
+            let word = s.read_u32_le(i);
+            if word & 12632304 != 8421600 { break; }
+            let lead = s[i];
+            if lead == 224 && s[i + 1] < 160 { break; }
+            if lead == 237 && s[i + 1] >= 160 { break; }
+            snapshot y = out;
+            out.write_u32_le(o, word);
+            three(s, i);
+            copies_three(s, i);
+            prose(out, y, used, s, p, i, o, 3);
+            i = i + 3;
+            o = o + 3;
+        }
+        if i > place { continue; }
+        snapshot q = out;
+        let n = rune(s, i);
+        if n == 0 { return (0, i); }
+        if n == 3 {
+            out[o] = c;
+            out[o + 1] = s[i + 1];
+            out[o + 2] = s[i + 2];
+            three(s, i);
+            copies_three(s, i);
+            prose(out, q, used, s, p, i, o, 3);
+            i = i + 3;
+            o = o + 3;
+            continue;
+        }
+        out[o] = c;
+        out[o + 1] = s[i + 1];
+        out[o + 2] = s[i + 2];
+        out[o + 3] = s[i + 3];
+        quad(s, i);
+        copies_four(s, i);
+        prose(out, q, used, s, p, i, o, 4);
+        i = i + 4;
+        o = o + 4;
+    }
+    cut(s, i, PLAIN);
+    return (0, i);
+}
+
+pub fn spelling(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> usize
+    requires tape.len() >= 2, s.len() <= out.len(), s.len() < 281474976710656
+    ensures result <= s.len(), result == 0 && s.len() > 0 && s[0] == 34 ==> valid(s) == false,
+        result > 0 ==> s[0] == 34 && quoted(s, 0, s.len()) == result - 1,
+        result > 0 ==> state(s, result - 1) == state(s, 1),
+        result > 0 ==> same_string(tape, out, s, 0, 0, out.len()) == true
+{
+    if s.len() == 0 { return 0; }
+    if s[0] != b'"' { return 0; }
+    first_quote(s, 0);
+    copies_none(s, 1, 1);
+    let (next, end) = decode(out, s, 1, 1, 0);
+    if next == 0 { return 0; }
+    snapshot u = out;
+    tape[0] = 115 + (end << 8);
+    tape[1] = 0;
+    assert tape[0] == 115 + 256 * end;
+    assert tape[1] == 0;
+    assert forall j in 0..end: out[j] == u[j];
+    carried(out, u, 0, s, 0, quoted(s, 0, s.len()), end);
+    entered(tape, out, s, 0, 0, end);
+    return next;
+}

@@ -1,0 +1,273 @@
+use system;
+use files;
+use column;
+use column_run;
+use column_load;
+use column_script;
+
+const FAULT: usize = 1;
+const FAILED: usize = 2;
+const BUFFER: usize = 131072;
+const NEARLY: usize = 65536;
+const PIECE: usize = 1073741824;
+
+const WORDS: [u8; 205] = b"usage: column FILE\ncannot read a file\nline  is wrong\nwrong value in row  of table \nnot enough memory\n no room for more rows\n a number is too large\n a text is damaged\n step is not allowed here\ncannot write\n";
+
+fn tell(from: usize, to: usize, status: usize) -> usize with io
+    requires from <= to, to <= WORDS.len()
+{
+    let lost = write_all(ERRORS, WORDS[from..to]);
+    if lost != 0 { return status; }
+    return status;
+}
+
+fn tell_number(room: &mut [u8], before: usize, from: usize, value: usize, to: usize, end: usize) -> usize with io
+    requires room.len() >= 128, before <= from, from <= WORDS.len(), to <= end, end <= WORDS.len()
+{
+    let n = put_digits(room, 0, value, 0, 0);
+    if tell(before, from, 0) != 0 { return FAULT; }
+    if write_all(ERRORS, room[0..n]) != 0 { return FAULT; }
+    return tell(to, end, FAULT);
+}
+
+fn read_pieces(file: usize, room: &mut [u8]) -> usize with io {
+    let mut at = 0;
+    while at < room.len() {
+        let mut n = room.len() - at;
+        if n > PIECE { n = PIECE; }
+        let error = read_from(file, room[at..at + n], at);
+        if error != 0 { return error; }
+        at = at + n;
+    }
+    return 0;
+}
+
+fn load_one(cells: &mut [u64], area: &mut [u8], t: usize) -> usize with io {
+    let low = cells[DATA_END];
+    let size = cells[t + PATH_SIZE];
+    if low + size + 256 > area.len() { return tell(83, 101, FAILED); }
+    copy_text(area, low, cells[t + PATH], cells[t + PATH] + size, false);
+    area[low + size] = 0;
+    let (file, missing) = open_input(area[low..low + size + 1]);
+    if missing != 0 { return tell(19, 38, FAILED); }
+    let (long, lost) = file_size(file);
+    if lost != 0 { return tell(19, 38, FAILED); }
+    let high = area.len();
+    if long > high - low { return tell(83, 101, FAILED); }
+    let from = high - long;
+    if read_pieces(file, area[from..high]) != 0 { return tell(19, 38, FAILED); }
+    let (_, open) = close(file);
+    if open != 0 { return tell(19, 38, FAILED); }
+    let (state, row, end) = build_table(cells, area, t, low, from, high);
+    if state == Load::Good {
+        cells[DATA_END] = end;
+        return 0;
+    }
+    if state == Load::Memory { return tell(83, 101, FAILED); }
+    if tell_number(area[low..], 53, 72, row + 1, 72, 82) != FAULT { return FAULT; }
+    let name = cells[t + NAME];
+    let mut lost2 = write_all(ERRORS, area[name..name + cells[t + NAME_SIZE]]);
+    lost2 = lost2 | write_all(ERRORS, WORDS[82..83]);
+    if lost2 != 0 { return FAULT; }
+    return FAULT;
+}
+
+fn load_tables(cells: &mut [u64], area: &mut [u8]) -> usize with io {
+    let mut k = 0;
+    while k < cells[TABLES_MADE] {
+        let status = load_one(cells, area, TABLES_AT + TABLE_SIZE * k);
+        if status != 0 { return status; }
+        k = k + 1;
+    }
+    let mut id = 0;
+    while id < cells[COLUMNS_MADE] {
+        cells[LINES_AT + id] = 0;
+        id = id + 1;
+    }
+    cells[STEPS_MADE] = cells[COLUMNS_MADE];
+    cells[PHASE] = 1;
+    return 0;
+}
+
+fn read_script(cells: &mut [u64], area: &mut [u8], size: usize) -> usize with io {
+    let mut at = 0;
+    let mut line = 0;
+    while at < size {
+        line = line + 1;
+        let end = at + field_end(area[at..size], 0, b'\n');
+        let mut stop = end;
+        if end > size { stop = size; }
+        let (a, b) = next_word(area, at, stop);
+        let w = word_at(area, a, b);
+        let mut good = true;
+        let mut quiet = false;
+        if a == b { quiet = true; } else {
+            if area[a] == b'#' { quiet = true; }
+        }
+        if !quiet {
+            if w == W_TABLE || w == W_COLUMN {
+                good = false;
+                if cells[PHASE] == 0 {
+                    if w == W_TABLE { good = table_line(cells, area, b, stop); } else {
+                        good = column_line(cells, area, b, stop);
+                    }
+                }
+            } else {
+                if w == W_PRINT { good = print_line(cells, area, b, stop); } else {
+                    if cells[PHASE] == 0 {
+                        let status = load_tables(cells, area);
+                        if status != 0 { return status; }
+                    }
+                    good = step_line(cells, area, w, b, stop, line);
+                }
+            }
+        }
+        if !good { return tell_number(area[size..], 38, 43, line, 43, 53); }
+        at = stop + 1;
+    }
+    return 0;
+}
+
+fn flushed(area: &[u8], base: usize, o: usize, most: usize) -> usize with io {
+    if o < most { return o; }
+    if write_all(OUTPUT, area[base..base + o]) != 0 { return ONES; }
+    return 0;
+}
+
+fn put_text(area: &mut [u8], base: usize, at: usize, from: usize, size: usize, divider: usize) -> usize with io {
+    let mut quoted = false;
+    let mut k = 0;
+    if size == 0 { quoted = true; }
+    while k < size {
+        let x = area[from + k];
+        if x == b'"' || x == divider || x == b'\n' || x == b'\r' { quoted = true; }
+        k = k + 1;
+    }
+    let mut o = at;
+    if quoted {
+        area[base + o] = b'"';
+        o = o + 1;
+    }
+    let mut i = 0;
+    while i < size {
+        let mut n = size - i;
+        if n > 1024 { n = 1024; }
+        let mut j = 0;
+        while j < n {
+            let x = area[from + i + j];
+            area[base + o] = x;
+            o = o + 1;
+            if x == b'"' {
+                area[base + o] = x;
+                o = o + 1;
+            }
+            j = j + 1;
+        }
+        i = i + n;
+        o = flushed(area, base, o, NEARLY);
+        if o == ONES { return ONES; }
+    }
+    if quoted {
+        area[base + o] = b'"';
+        o = o + 1;
+    }
+    return o;
+}
+
+fn put_value(cells: &[u64], area: &mut [u8], base: usize, o: usize, form: u64, p: usize) -> usize {
+    let x = cells[p];
+    let kind = form & 255;
+    if kind == S_DATE { return put_date(area[base..], o, x); }
+    if kind == S_LETTERS { return put_letters(area[base..], o, x); }
+    let mut high = (x >> 63).wrapping_mul(ONES);
+    if kind == S_WIDE { high = cells[p + 1]; }
+    return put_digits(area[base..], o, x, high, form >> 8);
+}
+
+fn print_rows(cells: &[u64], area: &mut [u8], rows: usize, width: usize) -> usize with io {
+    let base = cells[DATA_END];
+    let mut o = 0;
+    let mut row = 0;
+    while row < rows {
+        let at = RESULT_AT + row * (width + 1);
+        let nulls = cells[at];
+        let mut k = 0;
+        let mut shape = 0;
+        while k < width {
+            let mut form = S_NUMBER;
+            if shape < cells[SHAPES_MADE] { form = cells[SHAPES_AT + shape]; }
+            if form & 255 == S_WIDE && k + 1 >= width { form = S_NUMBER; }
+            if k > 0 {
+                area[base + o] = b',';
+                o = o + 1;
+            }
+            let x = cells[at + 1 + k];
+            if nulls >> k & 1 == 0 {
+                if form & 255 == S_TEXT {
+                    if (x >> 24) + (x & 16777215) > base { return FAILED; }
+                    o = put_text(area, base, o, x >> 24, x & 16777215, b',');
+                    if o == ONES { return FAILED; }
+                } else { o = put_value(cells, area, base, o, form, at + 1 + k); }
+            }
+            if form & 255 == S_WIDE { k = k + 1; }
+            k = k + 1;
+            shape = shape + 1;
+        }
+        area[base + o] = b'\n';
+        o = flushed(area, base, o + 1, NEARLY);
+        if o == ONES { return FAILED; }
+        row = row + 1;
+    }
+    if o == 0 { return 0; }
+    if flushed(area, base, o, 0) != 0 { return FAILED; }
+    return 0;
+}
+
+fn finish(cells: &mut [u64], area: &mut [u8]) -> usize with io {
+    let end = cells[DATA_END];
+    let steps = cells[STEPS_MADE];
+    if end + BUFFER > area.len() { return tell(83, 101, FAILED); }
+    let (answer, value) = column_run(cells[RESULT_AT..], area[end..], area[0..end],
+        cells[PLAN_AT..PLAN_AT + STEP * steps]);
+    if answer == Answer::Ok {
+        let mut width = 0;
+        let mut k = 0;
+        while k < steps {
+            if cells[PLAN_AT + STEP * k] == EMIT { width = cells[PLAN_AT + STEP * k + C]; }
+            k = k + 1;
+        }
+        if width == 0 { return 0; }
+        if print_rows(cells, area, value, width) != 0 { return tell(192, 205, FAILED); }
+        return 0;
+    }
+    if answer == Answer::Space { return tell(83, 101, FAILED); }
+    let mut line = 0;
+    if value < steps { line = cells[LINES_AT + value]; }
+    if answer == Answer::Full { return tell_number(area[end..], 38, 43, line, 101, 124); }
+    if answer == Answer::Overflow { return tell_number(area[end..], 38, 43, line, 124, 147); }
+    if answer == Answer::Damaged { return tell_number(area[end..], 38, 43, line, 147, 166); }
+    return tell_number(area[end..], 38, 43, line, 166, 192);
+}
+
+pub fn column(args: &[u8], cells: &mut [u64], area: &mut [u8]) -> usize with io
+    stack 8192
+    requires cells.len() >= 65536, area.len() >= 1048576, area.len() < 1099511627776
+{
+    let (from, end) = argument(args, 1);
+    if end >= args.len() { return tell(0, 19, FAILED); }
+    let (file, missing) = open_input(args[from..end + 1]);
+    if missing != 0 { return tell(19, 38, FAILED); }
+    let (size, error) = read_all(file, area[0..65536]);
+    if error != 0 { return tell(19, 38, FAILED); }
+    let (_, open) = close(file);
+    if open != 0 { return tell(19, 38, FAILED); }
+    if size == 65536 { return tell(83, 101, FAILED); }
+    cells[DATA_END] = size;
+    let status = read_script(cells, area, size);
+    if status != 0 { return status; }
+    if cells[PHASE] == 0 {
+        let loaded = load_tables(cells, area);
+        if loaded != 0 { return loaded; }
+    }
+    return finish(cells, area);
+}

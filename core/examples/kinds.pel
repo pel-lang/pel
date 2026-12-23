@@ -1,0 +1,1047 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use entries;
+use peers;
+
+const HASH_KIND: usize = 1;
+const LIST_KIND: usize = 2;
+const SET_KIND: usize = 3;
+const SORTED_KIND: usize = 4;
+const STREAM_KIND: usize = 5;
+const ENTRY: usize = 5;
+const SMALL: usize = 128;
+const SMALL_AT: usize = 1 << 62;
+const MAXLEN: usize = b"maxlen";
+
+spec fn root_at(x: usize) -> usize { UNIT * x + 4 }
+
+spec fn mode_of(kind: usize) -> usize {
+    if kind == HASH_KIND { PAIRS } else { if kind == SORTED_KIND { SCORES } else { PLAIN } }
+}
+
+spec fn found(p: &[u8], b: usize, at: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if text_same(p, entry_at(p, b, SCORES, n - 1), at) == true {
+            score_at(p, entry_at(p, b, SCORES, n - 1)) == score_at(p, at)
+        } else { found(p, b, at, n - 1) }
+    }
+}
+
+spec fn beside(p: &[u8], r: usize, side: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        beside(p, r, side, n - 1) == true
+            && slot_ref(p, side, home(p.read_u32_le(side + SIZE), text_code(p, row_nth(p, r, n - 1, SCORES)))) != 0
+            && found(p, UNIT * slot_ref(p, side, home(p.read_u32_le(side + SIZE), text_code(p, row_nth(p, r, n - 1, SCORES)))),
+                row_nth(p, r, n - 1, SCORES),
+                p.read_u16_le(UNIT * slot_ref(p, side, home(p.read_u32_le(side + SIZE), text_code(p, row_nth(p, r, n - 1, SCORES)))) + HERE)) == true
+    }
+}
+
+spec fn root_whole(p: &[u8], r: usize) -> bool {
+    if p[r + KIND] == HASH_KIND || p[r + KIND] == SET_KIND {
+        table_whole(p, r, mode_of(p[r + KIND])) == true
+    } else {
+        if p[r + KIND] == LIST_KIND {
+            row_whole(p, r, PLAIN) == true
+        } else {
+            p[r + KIND] == STREAM_KIND && stream_whole(p, r) == true
+                || p[r + KIND] == SORTED_KIND && row_whole(p, r, SCORES) == true
+                && row_ordered(p, r, p.read_u32_le(r + TOTAL)) == true
+                && (p.read_u32_le(r + TABLE) == 0
+                    || table_whole(p, root_at(p.read_u32_le(r + TABLE)), SCORES) == true
+                        && p.read_u32_le(root_at(p.read_u32_le(r + TABLE)) + TOTAL) == p.read_u32_le(r + TOTAL)
+                        && beside(p, r, root_at(p.read_u32_le(r + TABLE)), p.read_u32_le(r + TOTAL)) == true)
+        }
+    }
+}
+
+spec fn leaf_uses(p: &[u8], b: usize, mode: usize, x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        leaf_uses(p, b, mode, x, n - 1) + only(text_ref(p, entry_at(p, b, mode, n - 1)), x, 1)
+            + only(mode, PAIRS, only(text_ref(p, text_end(p, entry_at(p, b, mode, n - 1))), x, 1))
+    }
+}
+
+spec fn slots_uses(p: &[u8], r: usize, mode: usize, x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        slots_uses(p, r, mode, x, n - 1) + only(slot_ref(p, r, n - 1), x, 1)
+            + unless(slot_ref(p, r, n - 1), 0,
+                leaf_uses(p, UNIT * slot_ref(p, r, n - 1), mode, x, p.read_u16_le(UNIT * slot_ref(p, r, n - 1) + HERE)))
+    }
+}
+
+spec fn table_uses(p: &[u8], r: usize, mode: usize, x: usize) -> usize {
+    if p.read_u32_le(r + SIZE) <= 1 { slots_uses(p, r, mode, x, p.read_u32_le(r + SIZE)) } else {
+        slots_uses(p, r, mode, x, p.read_u32_le(r + SIZE)) + only(p.read_u32_le(r + TABLE), x, 1)
+    }
+}
+
+spec fn node_uses(p: &[u8], b: usize, deep: usize, i: usize, mode: usize, x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if deep == 0 { leaf_uses(p, b, mode, x, p.read_u16_le(b + HERE)) } else {
+            if i == p.read_u32_le(b + SPAN) { 0 } else {
+                only(child(p, b, i), UNIT * x, 1) + node_uses(p, child(p, b, i), deep - 1, 0, mode, x, n - 1)
+                    + node_uses(p, b, deep, i + 1, mode, x, n - 1)
+            }
+        }
+    }
+}
+
+spec fn row_uses(p: &[u8], r: usize, mode: usize, x: usize) -> usize {
+    if p.read_u32_le(r + TREE) == 0 { 0 } else {
+        only(p.read_u32_le(r + TREE), x, 1)
+            + node_uses(p, UNIT * p.read_u32_le(r + TREE), p[r + DEEP], 0, mode, x, steps(p[r + DEEP]))
+    }
+}
+
+spec fn consumers_uses(p: &[u8], g: usize, x: usize, n: usize) -> usize {
+    if n == 0 { row_uses(p, g + MEMBERS, PLAIN, x) } else {
+        consumers_uses(p, g, x, n - 1) + only(peer_ref(p, g + MEMBERS, n - 1), x, 1)
+            + row_uses(p, peer(p, g + MEMBERS, n - 1), SCORES, x)
+    }
+}
+
+spec fn groups_uses(p: &[u8], meta: usize, x: usize, n: usize) -> usize {
+    if n == 0 { row_uses(p, meta, PLAIN, x) } else {
+        groups_uses(p, meta, x, n - 1) + only(peer_ref(p, meta, n - 1), x, 1)
+            + row_uses(p, peer(p, meta, n - 1), SCORES, x)
+            + consumers_uses(p, peer(p, meta, n - 1), x, p.read_u32_le(peer(p, meta, n - 1) + MEMBERS + TOTAL))
+    }
+}
+
+spec fn root_uses(p: &[u8], r: usize, x: usize) -> usize {
+    if p[r + KIND] == SORTED_KIND {
+        row_uses(p, r, SCORES, x) + unless(p.read_u32_le(r + TABLE), 0,
+            only(p.read_u32_le(r + TABLE), x, 1) + table_uses(p, root_at(p.read_u32_le(r + TABLE)), SCORES, x))
+    } else {
+        if p[r + KIND] == LIST_KIND { row_uses(p, r, PLAIN, x) } else {
+            if p[r + KIND] == STREAM_KIND {
+                row_uses(p, r, SCORES, x) + only(p.read_u32_le(r + TABLE), x, 1)
+                    + only(p.read_u32_le(root_at(p.read_u32_le(r + TABLE)) + SHAPES), x, 1)
+                    + groups_uses(p, root_at(p.read_u32_le(r + TABLE)), x, p.read_u32_le(root_at(p.read_u32_le(r + TABLE)) + TOTAL))
+            } else { table_uses(p, r, mode_of(p[r + KIND]), x) }
+        }
+    }
+}
+
+spec fn chain_at(p: &[u8], first: usize, n: usize) -> usize {
+    if n == 0 { first } else {
+        if chain_at(p, first, n - 1) == 0 { 0 } else { p.read_u32_le(root_at(chain_at(p, first, n - 1)) + NEXT) }
+    }
+}
+
+spec fn chain_uses(p: &[u8], first: usize, x: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        chain_uses(p, first, x, n - 1) + unless(chain_at(p, first, n - 1), 0,
+            only(chain_at(p, first, n - 1), x, 1) + root_uses(p, root_at(chain_at(p, first, n - 1)), x))
+    }
+}
+
+spec fn uses(p: &[u8], x: usize) -> usize {
+    chain_uses(p, p.read_u32_le(RING), x, p.read_u32_le(ROOTS)) + chain_uses(p, p.read_u32_le(GRAVE), x, p.len() / UNIT)
+}
+
+spec fn owned(p: &[u8], x: usize) -> bool {
+    if begins(p, UNIT * x, p.len() / UNIT) == true && busy(p, UNIT * x) == true { uses(p, x) == 1 } else { uses(p, x) == 0 }
+}
+
+spec fn owned_below(p: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { owned_below(p, n - 1) == true && (n == 1 || owned(p, n - 1) == true) }
+}
+
+spec fn ring_right(p: &[u8], n: usize) -> bool {
+    if n == 0 { true } else {
+        ring_right(p, n - 1) == true && chain_at(p, p.read_u32_le(RING), n - 1) != 0
+            && root_whole(p, root_at(chain_at(p, p.read_u32_le(RING), n - 1))) == true
+    }
+}
+
+spec fn ring_closed(p: &[u8]) -> bool {
+    if p.read_u32_le(ROOTS) == 0 { p.read_u32_le(RING) == 0 } else {
+        ring_right(p, p.read_u32_le(ROOTS)) == true
+            && chain_at(p, p.read_u32_le(RING), p.read_u32_le(ROOTS)) == p.read_u32_le(RING)
+    }
+}
+
+spec fn kinds_whole(p: &[u8]) -> bool {
+    pool_whole(p) == true && ring_closed(p) == true && owned_below(p, 4294967296) == true
+}
+
+spec fn in_ring(p: &[u8], x: usize, n: usize) -> bool {
+    if n == 0 { false } else { if chain_at(p, p.read_u32_le(RING), n - 1) == x { true } else { in_ring(p, x, n - 1) } }
+}
+
+spec fn record_ref(m: &[u8], s: usize) -> usize { m.read_u64_le(s + NODE + m.read_u32_le(s + KEY)) }
+
+spec fn small_at(m: &[u8], b: usize, n: usize) -> usize {
+    if n == 0 { b + 1 } else { text_end(m, text_end(m, small_at(m, b, n - 1))) }
+}
+
+spec fn small_fair(m: &[u8], b: usize, end: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        small_fair(m, b, end, n - 1) == true && small_at(m, b, n - 1) < end && m[small_at(m, b, n - 1)] <= NEAR_TEXT
+            && text_end(m, small_at(m, b, n - 1)) < end && m[text_end(m, small_at(m, b, n - 1))] <= NEAR_TEXT
+    }
+}
+
+spec fn small_fresh(m: &[u8], b: usize, at: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        text_same(m, small_at(m, b, n - 1), at) == false && small_fresh(m, b, at, n - 1) == true
+    }
+}
+
+spec fn small_named(m: &[u8], b: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        small_named(m, b, n - 1) == true && small_fresh(m, b, small_at(m, b, n - 1), n - 1) == true
+    }
+}
+
+spec fn small_right(m: &[u8], b: usize, size: usize) -> bool {
+    size != 8 && 3 <= size && size <= SMALL + 1 && 1 <= m[b] % 128 && (m[b] < 128 || size == 9)
+        && small_fair(m, b, b + size, m[b] % 128) == true && small_at(m, b, m[b] % 128) + m[b] / 128 == b + size
+        && small_named(m, b, m[b] % 128) == true
+}
+
+spec fn record_right(m: &[u8], p: &[u8], s: usize) -> bool {
+    m[s + STATE + 1] == 0
+        || m[s + STATE + 1] == HASH_KIND && small_right(m, s + NODE + m.read_u32_le(s + KEY), m.read_u32_le(s + VALUE)) == true
+        || m[s + STATE + 1] <= STREAM_KIND && m.read_u32_le(s + VALUE) == 8
+        && in_ring(p, record_ref(m, s), p.read_u32_le(ROOTS)) == true
+        && p[root_at(record_ref(m, s)) + KIND] == m[s + STATE + 1]
+        && p.read_u32_le(root_at(record_ref(m, s)) + OWNER) == m.read_u32_le(s + HASH)
+        && (1 <= p.read_u32_le(root_at(record_ref(m, s)) + TOTAL) || m[s + STATE + 1] == STREAM_KIND)
+}
+
+spec fn records_differ(m: &[u8], s: usize, r: usize) -> bool {
+    m[s + STATE + 1] == 0 || m[r + STATE + 1] == 0 || m.read_u32_le(s + VALUE) != 8 || m.read_u32_le(r + VALUE) != 8
+        || record_ref(m, s) != record_ref(m, r)
+}
+
+fn root_new(p: &mut [u8], kind: usize, owner: usize) -> usize
+{
+    let b = pool_take(p, ROOT);
+    if b == 0 { return 0; }
+    let r = b + 4;
+    root_blank(p, r);
+    p[r + KIND] = kind;
+    p.write_u32_le(r + OWNER, owner);
+    let seen = p.read_u32_le(RING);
+    let me = b / UNIT;
+    if seen == 0 {
+        p.write_u32_le(r + NEXT, me);
+        p.write_u32_le(RING, me);
+    } else {
+        p.write_u32_le(r + NEXT, p.read_u32_le(seen * UNIT + 4 + NEXT));
+        p.write_u32_le(seen * UNIT + 4 + NEXT, me);
+    }
+    p.write_u32_le(ROOTS, p.read_u32_le(ROOTS) + 1);
+    p.write_u32_le(FILLED, p.read_u32_le(FILLED) + 1 & 4294967295);
+    if kind == LIST_KIND && p.read_u64_le(PACE) % 2 == 1 { p.write_u32_le(r + TABLE, p.read_u32_le(FILLED)); }
+    return r;
+}
+
+fn kind_stir(m: &mut [u8], base: usize) -> usize
+{
+    m.write_u32_le(base + FILLED, m.read_u32_le(base + FILLED) + 1 & 4294967295);
+    return 0;
+}
+
+fn root_named(m: &mut [u8], base: usize, r: usize, owner: usize, ms: usize, seq: usize) -> usize
+{
+    m.write_u32_le(base + r + OWNER, owner);
+    if m[base + r + KIND] == STREAM_KIND {
+        let meta = base + m.read_u32_le(base + r + TABLE) * UNIT + 4;
+        m.write_u64_le(meta + ADDED_AT, m.read_u64_le(base + PACE));
+        m.write_u64_le(meta + BEFORE_MS, ms);
+        m.write_u64_le(meta + BEFORE_SEQ, seq);
+    }
+    m.write_u32_le(base + FILLED, m.read_u32_le(base + FILLED) + 1 & 4294967295);
+    return 0;
+}
+
+fn root_ahead(p: &[u8]) -> usize
+{
+    let seen = p.read_u32_le(RING);
+    if seen == 0 { return 0; }
+    return p.read_u32_le(seen * UNIT + 4 + NEXT);
+}
+
+fn root_leave(p: &mut [u8]) -> usize
+{
+    let seen = p.read_u32_le(RING);
+    let ahead = root_ahead(p);
+    p.write_u32_le(ROOTS, p.read_u32_le(ROOTS) - 1);
+    if ahead == seen {
+        p.write_u32_le(RING, 0);
+        return 0;
+    }
+    p.write_u32_le(seen * UNIT + 4 + NEXT, p.read_u32_le(ahead * UNIT + 4 + NEXT));
+    return 0;
+}
+
+fn root_mode(kind: usize) -> usize
+{
+    if kind == HASH_KIND { return PAIRS; }
+    if kind == SORTED_KIND || kind == STREAM_KIND { return SCORES; }
+    return PLAIN;
+}
+
+fn root_side(p: &[u8], r: usize) -> usize
+{
+    let ref = p.read_u32_le(r + TABLE);
+    if ref == 0 { return 0; }
+    return ref * UNIT + 4;
+}
+
+fn root_empty(p: &mut [u8], r: usize, budget: usize) -> bool
+{
+    let mut left = budget;
+    let kind = p[r + KIND];
+    let mode = root_mode(kind);
+    if kind == HASH_KIND || kind == SET_KIND {
+        if p.read_u32_le(r + SIZE) != 0 { left = table_empty(p, r, mode, left); }
+        return left != 0;
+    }
+    if p.read_u32_le(r + TREE) != 0 { left = row_empty(p, r, mode, left); }
+    if left == 0 { return false; }
+    if kind == LIST_KIND { return true; }
+    if kind == STREAM_KIND {
+        let ref = p.read_u32_le(r + TABLE);
+        if ref == 0 { return true; }
+        left = groups_empty(p, ref * UNIT + 4, left);
+        if left == 0 { return false; }
+        let shapes = p.read_u32_le(ref * UNIT + 4 + SHAPES);
+        if shapes != 0 { pool_give(p, shapes * UNIT); }
+        pool_give(p, ref * UNIT);
+        p.write_u32_le(r + TABLE, 0);
+        return true;
+    }
+    let side = root_side(p, r);
+    if side == 0 { return true; }
+    if p.read_u32_le(side + SIZE) != 0 { left = table_empty(p, side, mode, left); }
+    if left == 0 { return false; }
+    pool_give(p, side - 4);
+    p.write_u32_le(r + TABLE, 0);
+    return true;
+}
+
+fn root_drop(p: &mut [u8], r: usize) -> usize
+{
+    let ahead = root_ahead(p);
+    if ahead != r / UNIT { return 0; }
+    root_leave(p);
+    let done = root_empty(p, r, 64);
+    if done == true {
+        pool_give(p, r - 4);
+        return 0;
+    }
+    p.write_u32_le(r + NEXT, p.read_u32_le(GRAVE));
+    p.write_u32_le(GRAVE, r / UNIT);
+    return 0;
+}
+
+fn root_mourn(p: &mut [u8], budget: usize) -> bool
+{
+    let first = p.read_u32_le(GRAVE);
+    if first == 0 { return false; }
+    let r = first * UNIT + 4;
+    let done = root_empty(p, r, budget);
+    if done == true {
+        p.write_u32_le(GRAVE, p.read_u32_le(r + NEXT));
+        pool_give(p, r - 4);
+    }
+    return true;
+}
+
+fn root_record(t: &[u64], m: &[u8], r: usize) -> (usize, usize)
+{
+    let h = m.read_u32_le(t[POOL] + r + OWNER);
+    let mut at = t[bucket(t, h)];
+    let mut prev = 0;
+    while at >= t[TAIL] {
+        let p = place(at, t[BASE], t[CAP]);
+        if m.read_u32_le(p + HASH) == h && m[p + STATE + 1] != 0 && m.read_u32_le(p + VALUE) == 8 {
+            let refers = m.read_u64_le(p + NODE + m.read_u32_le(p + KEY));
+            if refers == r / UNIT { return (at, prev); }
+        }
+        prev = at;
+        at = m.read_u64_le(p);
+    }
+    return (0, 0);
+}
+
+fn roots_sweep(t: &[u64], m: &mut [u8], budget: usize) -> usize
+{
+    let base = t[POOL];
+    let mut left = budget;
+    let mut gone = 0;
+    while left > 0 {
+        left = left - 1;
+        let head = root_ahead(m[base..m.len()]);
+        if head == 0 { return gone; }
+        let r = head * UNIT + 4;
+        let (at, _) = root_record(t, m, r);
+        if at == 0 {
+            root_drop(m[base..m.len()], r);
+            gone = gone + 1;
+        } else {
+            m.write_u32_le(base + RING, head);
+        }
+    }
+    return gone;
+}
+
+fn root_evict(t: &mut [u64], m: &mut [u8]) -> bool
+{
+    let base = t[POOL];
+    let mut left = 2 * m.read_u32_le(base + ROOTS) + 1;
+    while left > 0 {
+        left = left - 1;
+        let head = root_ahead(m[base..m.len()]);
+        if head == 0 { return false; }
+        let r = head * UNIT + 4;
+        let (at, prev) = root_record(t, m, r);
+        if at == 0 {
+            root_drop(m[base..m.len()], r);
+            return true;
+        }
+        let p = place(at, t[BASE], t[CAP]);
+        if m[p + STATE] == 2 {
+            m[p + STATE] = 1;
+            m.write_u32_le(base + RING, head);
+        } else {
+            unlink(t, m[0..base], at, prev);
+            trace(t, m[0..base], 2, p + NODE, m.read_u32_le(p + KEY));
+            t[EVICTED] = t[EVICTED] + 1;
+            root_drop(m[base..m.len()], r);
+            return true;
+        }
+    }
+    return false;
+}
+
+fn pool_loose_space(p: &[u8], need: usize) -> bool
+{
+    let room = pool_room(p);
+    if room >= need { return true; }
+    return (room + p.read_u64_le(TOP) - START - p.read_u64_le(HELD)) / 2 >= need;
+}
+
+fn kinds_ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
+{
+    let base = t[POOL];
+    if base == m.len() { return false; }
+    let need = size * 2 + 4096;
+    if need > m.len() - base { return false; }
+    root_mourn(m[base..m.len()], 8);
+    let enough = pool_loose_space(m[base..m.len()], need);
+    if enough == true { return true; }
+    let mut swept = 0;
+    let mut left = 18446744073709551615;
+    while left > 0 {
+        left = left - 1;
+        let good = pool_loose_space(m[base..m.len()], need);
+        if good == true { return true; }
+        let freed = root_mourn(m[base..m.len()], 256);
+        if freed == false {
+            if swept < m.read_u32_le(base + ROOTS) {
+                roots_sweep(t, m, 1);
+                swept = swept + 1;
+            } else {
+                if t[EVICT] == 0 { return false; }
+                let made = root_evict(t, m);
+                if made == false { return false; }
+            }
+        }
+    }
+    return false;
+}
+
+fn desk_clear(p: &mut [u8], kind: usize, count: usize, used: usize, bytes: usize) -> usize
+{
+    let r = DESK + 4;
+    root_blank(p, r);
+    p.write_u32_le(r + SIZE, 1);
+    p.write_u32_le(r + TABLE, SPARE / UNIT);
+    p.write_u32_le(r + TOTAL, count);
+    p.write_u64_le(r + BYTES, bytes);
+    p[r + KIND] = kind;
+    p.write_u32_le(SPARE + USED, used);
+    p.write_u16_le(SPARE + HERE, count);
+    p.write_u64_le(DESK_LATE, 0);
+    p.write_u64_le(DESK_FROM, 0);
+    return r;
+}
+
+fn desk_load(m: &mut [u8], base: usize, p: usize, kind: usize) -> usize
+{
+    let at = p + NODE + m.read_u32_le(p + KEY);
+    let head = m[at];
+    let count = head & 127;
+    let used = m.read_u32_le(p + VALUE) - 1 - (head >> 7);
+    let mut bytes = used - count;
+    if kind == HASH_KIND { bytes = bytes - count; }
+    let r = desk_clear(m[base..m.len()], kind, count, used, bytes);
+    m.write_u64_le(base + DESK_LATE, m.read_u64_le(p + DEADLINE));
+    m.write_u64_le(base + DESK_FROM, p + 1);
+    pool_copy(m, base + SPARE + BODY, at + 1, used);
+    return r;
+}
+
+fn small_seek(m: &[u8], at: usize, key: &[u8]) -> (usize, usize)
+{
+    let mut x = at + 1;
+    let mut left = m[at] & 127;
+    while left > 0 {
+        left = left - 1;
+        let (from, n, tail) = text_at(m, x);
+        let (second, k, next) = text_at(m, tail);
+        if n == key.len() {
+            let same = alike(m[from..from + n], key);
+            if same == true { return (second, k); }
+        }
+        x = next;
+    }
+    return (0, 0);
+}
+
+fn desk_wipe(p: &mut [u8]) -> usize
+{
+    let r = DESK + 4;
+    table_empty(p, r, root_mode(p[r + KIND]), 18446744073709551615);
+    return 0;
+}
+
+fn kind_open(t: &mut [u64], m: &mut [u8], key: &[u8], kind: usize) -> (usize, usize)
+{
+    let base = t[POOL];
+    let p = cache_find(t, m[0..base], key);
+    if p == base { return (0, 0); }
+    if m[p + STATE + 1] != kind { return (2, 0); }
+    if m.read_u32_le(p + VALUE) != 8 { return (1, desk_load(m, base, p, kind)); }
+    return (1, m.read_u64_le(p + NODE + key.len()) * UNIT + 4);
+}
+
+fn stream_end(t: &mut [u64], m: &mut [u8], key: &[u8], kind: usize) -> (usize, usize)
+{
+    let base = t[POOL];
+    if kind != STREAM_KIND { return (0, 0); }
+    let (state, r) = kind_open(t, m, key, STREAM_KIND);
+    if state != 1 { return (0, 0); }
+    let meta = base + m.read_u32_le(base + r + TABLE) * UNIT + 4;
+    return (m.read_u64_le(meta + LAST_MS), m.read_u64_le(meta + LAST_SEQ));
+}
+
+fn kind_ripe(t: &mut [u64], m: &mut [u8], key: &[u8], kind: usize) -> bool
+{
+    let base = t[POOL];
+    let (state, r) = kind_open(t, m, key, kind);
+    if state != 1 { return false; }
+    if kind != LIST_KIND { return true; }
+    let mark = m.read_u32_le(base + r + TABLE);
+    return mark == 0 || mark + 4294967296 - m.read_u32_le(base + SEEN) - 1 & 4294967295 > 65536;
+}
+
+fn kind_adopt(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize, kind: usize, late: usize) -> bool
+{
+    let mut v: [u8; 8];
+    let base = t[POOL];
+    v.write_u64_le(0, r / UNIT);
+    let good = cache_store(t, m[0..base], key, v[0..8], late, kind);
+    if good == false { root_drop(m[base..m.len()], r); }
+    return good;
+}
+
+fn kind_keep(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> bool
+{
+    let mut v: [u8; 136];
+    let base = t[POOL];
+    if r != DESK + 4 { return true; }
+    let kind = m[base + r + KIND];
+    if m.read_u32_le(base + r + TOTAL) == 0 {
+        cache_drop(t, m[0..base], key);
+        return true;
+    }
+    let late = m.read_u64_le(base + DESK_LATE);
+    let size = m.read_u32_le(base + r + SIZE);
+    let mut b = m.read_u32_le(base + r + TABLE) * UNIT;
+    let mut used = 0;
+    if size == 1 { used = m.read_u32_le(base + b + USED); }
+    let mut plain = root_bytes(m, base + r) + m.read_u32_le(base + r + TOTAL);
+    if kind == HASH_KIND { plain = plain + m.read_u32_le(base + r + TOTAL); }
+    if size == 1 && used <= SMALL && used == plain {
+        let mut n = used + 1;
+        v[0] = m.read_u16_le(base + b + HERE);
+        if n == 8 {
+            v[0] = v[0] | 128;
+            v[8] = 0;
+            n = 9;
+        }
+        copy(v[1..1 + used], m[base + b + BODY..base + b + BODY + used]);
+        if b != SPARE { pool_give(m[base..m.len()], b); }
+        m.write_u32_le(base + r + SIZE, 0);
+        let from = m.read_u64_le(base + DESK_FROM);
+        if from != 0 && span(key.len(), n) == span(key.len(), m.read_u32_le(from - 1 + VALUE)) {
+            m.write_u32_le(from - 1 + VALUE, n);
+            copy(m[from - 1 + NODE + key.len()..from - 1 + NODE + key.len() + n], v[0..n]);
+            t[CHANGES] = t[CHANGES] + 1;
+            return true;
+        }
+        return cache_store(t, m[0..base], key, v[0..n], late, kind);
+    }
+    let first = table_bucket(m[base..m.len()], r, 0);
+    if first == SPARE { used = m.read_u32_le(base + SPARE + USED); }
+    let to = root_new(m[base..m.len()], kind, hashed(key, t[SEED]));
+    if to == 0 {
+        desk_wipe(m[base..m.len()]);
+        return false;
+    }
+    if first == SPARE {
+        b = pool_take(m[base..m.len()], BODY - 4 + used);
+        if b == 0 {
+            root_drop(m[base..m.len()], to);
+            desk_wipe(m[base..m.len()]);
+            return false;
+        }
+        pool_copy(m[base..m.len()], b + 4, SPARE + 4, BODY - 4 + used);
+        table_point(m[base..m.len()], r, 0, b);
+    }
+    m.write_u32_le(base + to + TABLE, m.read_u32_le(base + r + TABLE));
+    m.write_u32_le(base + to + SIZE, size);
+    m.write_u32_le(base + to + TOTAL, m.read_u32_le(base + r + TOTAL));
+    m.write_u64_le(base + to + BYTES, m.read_u64_le(base + r + BYTES));
+    m.write_u32_le(base + r + SIZE, 0);
+    return kind_adopt(t, m, key, to, kind, late);
+}
+
+fn kind_make(t: &mut [u64], m: &mut [u8], key: &[u8], kind: usize) -> usize
+{
+    let base = t[POOL];
+    if kind == HASH_KIND { return desk_clear(m[base..m.len()], kind, 0, 0, 0); }
+    roots_sweep(t, m, 3);
+    let r = root_new(m[base..m.len()], kind, hashed(key, t[SEED]));
+    if r == 0 { return 0; }
+    let good = kind_adopt(t, m, key, r, kind, 0);
+    if good == false { return 0; }
+    return r;
+}
+
+fn kind_log(t: &mut [u64], m: &mut [u8], s: &[u8]) -> usize
+{
+    t[CHANGES] = t[CHANGES] + 1;
+    jot(t, m[0..t[POOL]], ENTRY, s[0..0], s[0..t[TAKEN]], t[NOW]);
+    return 0;
+}
+
+fn kind_end(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> bool
+{
+    let base = t[POOL];
+    if r == DESK + 4 {
+        desk_wipe(m[base..m.len()]);
+        return true;
+    }
+    if m.read_u32_le(base + r + TOTAL) != 0 { return false; }
+    root_drop(m[base..m.len()], r);
+    cache_drop(t, m[0..base], key);
+    return true;
+}
+
+fn exhausted(t: &mut [u64], d: &mut [u8]) -> usize
+{
+    return full(d, 8192, 0);
+}
+
+fn kind_partly(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], n: usize, end: usize) -> usize
+{
+    let mut at = 0;
+    let mut size = 0;
+    if s[0] == 42 {
+        while at + 1 < end {
+            at = at + 1;
+            if s[at - 1] == 10 { break; }
+        }
+        size = heading(d, 0, n);
+    }
+    copy(d[size..size + end - at], s[at..end]);
+    size = size + end - at;
+    if s[0] != 42 {
+        d.write(size, b"\r\n");
+        size = size + 2;
+    }
+    t[CHANGES] = t[CHANGES] + 1;
+    jot(t, m[0..t[POOL]], ENTRY, s[0..0], d[0..size], t[NOW]);
+    return exhausted(t, d);
+}
+
+fn vacant(d: &mut [u8]) -> usize
+{
+    d.write(0, b"*-1\r\n");
+    return 5;
+}
+
+fn nothing(d: &mut [u8], at: usize) -> usize
+{
+    d.write(at, b"$-1\r\n");
+    return at + 5;
+}
+
+fn unkeyed(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR no such key\r\n");
+    return 18;
+}
+
+fn signed(d: &mut [u8], at: usize, x: usize) -> usize
+{
+    if x >= ZERO { return digits(d, at, x - ZERO); }
+    d[at] = 45;
+    return digits(d, at + 1, ZERO - x);
+}
+
+fn summed(a: usize, b: usize) -> (bool, usize)
+{
+    if b >= ZERO {
+        if a > 18446744073709551615 - (b - ZERO) { return (false, 0); }
+        return (true, a + (b - ZERO));
+    }
+    if a < ZERO - b { return (false, 0); }
+    return (true, a - (ZERO - b));
+}
+
+fn overflown(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR increment or decrement would overflow\r\n");
+    return 44;
+}
+
+fn ranged(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR value is out of range\r\n");
+    return 28;
+}
+
+fn claim(x: &mut [u8], b: usize) -> usize
+{
+    if b % UNIT != 0 || b / UNIT >= x.len() { return 1; }
+    if x[b / UNIT] != 1 { return 1; }
+    x[b / UNIT] = 2;
+    return 0;
+}
+
+fn claim_text(p: &[u8], x: &mut [u8], at: usize) -> usize
+{
+    if p[at] != 252 { return 0; }
+    let b = p.read_u32_le(at + 5) * UNIT;
+    let wrong = claim(x, b);
+    if wrong != 0 { return 1; }
+    if p.read_u32_le(at + 1) <= FAR_TEXT || pool_space(p, b) < p.read_u32_le(at + 1) { return 1; }
+    return 0;
+}
+
+fn claim_table(p: &[u8], x: &mut [u8], r: usize, mode: usize) -> usize
+{
+    let n = p.read_u32_le(r + SIZE);
+    let mut wrong = 0;
+    if n > 1 {
+        let dir = p.read_u32_le(r + TABLE) * UNIT;
+        wrong = claim(x, dir);
+        if wrong != 0 || pool_space(p, dir) < 4 * n { return 1; }
+    }
+    let mut i = 0;
+    while i < n {
+        let b = table_bucket(p, r, i);
+        i = i + 1;
+        if b != 0 {
+            wrong = claim(x, b);
+            if wrong != 0 { return 1; }
+            let mut at = b + BODY;
+            let end = at + p.read_u32_le(b + USED);
+            while at < end {
+                let (_, _, tail) = text_at(p, at);
+                wrong = claim_text(p, x, at);
+                if mode == PAIRS { wrong = wrong + claim_text(p, x, tail); }
+                if wrong != 0 { return 1; }
+                at = table_past(p, tail, mode);
+            }
+        }
+    }
+    return 0;
+}
+
+fn claim_node(p: &[u8], x: &mut [u8], b: usize, deep: usize, mode: usize) -> usize
+    decreases deep
+{
+    let taken = claim(x, b);
+    if taken != 0 { return 1; }
+    if deep == 0 {
+        let mut at = b + BODY;
+        let end = at + p.read_u32_le(b + USED);
+        while at < end {
+            let bad = claim_text(p, x, at);
+            if bad != 0 { return 1; }
+            let (_, _, tail) = text_at(p, at);
+            at = table_past(p, tail, mode);
+        }
+        return 0;
+    }
+    let n = p.read_u32_le(b + SPAN);
+    let mut i = 0;
+    while i < n {
+        let bad = claim_node(p, x, p.read_u32_le(row_cell(b, i)) * UNIT, deep - 1, mode);
+        if bad != 0 { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn claim_peers(p: &[u8], x: &mut [u8], list: usize, place: usize) -> usize
+    stack 4608
+{
+    let named = peers_check(p, list, place);
+    if named == false { return 1; }
+    let tree = p.read_u32_le(list + TREE) * UNIT;
+    let mut wrong = 0;
+    if tree != 0 { wrong = claim_node(p, x, tree, p[list + DEEP], PLAIN); }
+    if wrong != 0 { return 1; }
+    let n = p.read_u32_le(list + TOTAL);
+    let mut k = 0;
+    while k < n {
+        let y = peer_at(p, list, k);
+        k = k + 1;
+        wrong = claim(x, y - 4);
+        if wrong != 0 { return 1; }
+        let good = row_right(p, y, SCORES);
+        if good != 0 { return 1; }
+        let own = p.read_u32_le(y + TREE) * UNIT;
+        if own != 0 { wrong = claim_node(p, x, own, p[y + DEEP], SCORES); }
+        if wrong != 0 { return 1; }
+    }
+    return 0;
+}
+
+fn claim_stream(p: &[u8], x: &mut [u8], b: usize) -> usize
+{
+    let wrong = claim(x, b);
+    if wrong != 0 { return 1; }
+    let shapes = p.read_u32_le(b + 4 + SHAPES);
+    let mut bad = 0;
+    if shapes != 0 { bad = claim(x, shapes * UNIT); }
+    if bad != 0 { return 1; }
+    bad = claim_peers(p, x, b + 4, G_NAME);
+    if bad != 0 { return 1; }
+    let n = p.read_u32_le(b + 4 + TOTAL);
+    let mut k = 0;
+    while k < n {
+        bad = claim_peers(p, x, peer_at(p, b + 4, k) + MEMBERS, C_NAME);
+        if bad != 0 { return 1; }
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn claim_root(p: &[u8], x: &mut [u8], r: usize) -> usize
+    stack 5120
+{
+    let kind = p[r + KIND];
+    let mode = root_mode(kind);
+    let mut wrong = 0;
+    if kind == HASH_KIND || kind == SET_KIND { return claim_table(p, x, r, mode); }
+    if p.read_u32_le(r + TREE) != 0 { wrong = claim_node(p, x, p.read_u32_le(r + TREE) * UNIT, p[r + DEEP], mode); }
+    if wrong != 0 { return 1; }
+    if kind == LIST_KIND { return 0; }
+    if kind == STREAM_KIND { return claim_stream(p, x, p.read_u32_le(r + TABLE) * UNIT); }
+    let side = root_side(p, r);
+    if side == 0 { return 0; }
+    wrong = claim(x, side - 4);
+    if wrong != 0 { return 1; }
+    return claim_table(p, x, side, mode);
+}
+
+fn root_beside(p: &[u8], r: usize, side: usize) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if p.read_u32_le(side + TOTAL) != total { return 1; }
+    let mut i = 0;
+    while i < total {
+        let (first, n) = row_get(p, r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            left = left - 1;
+            let (from, k, tail) = text_at(p, at);
+            let (_, hit, score) = table_find(p, side, p[from..from + k], SCORES, hashed(p[from..from + k], table_seed(p)));
+            if hit == 0 { return 1; }
+            if p.read_u64_le(score) != p.read_u64_le(tail) { return 1; }
+            at = tail + 8;
+        }
+        i = i + n;
+    }
+    return 0;
+}
+
+fn root_right(p: &[u8], r: usize) -> usize
+{
+    let kind = p[r + KIND];
+    let mode = root_mode(kind);
+    if kind == 0 || kind > STREAM_KIND { return 54; }
+    if kind == HASH_KIND || kind == SET_KIND {
+        return table_right(p, r, mode);
+    }
+    let wrong = row_right(p, r, mode);
+    if wrong != 0 { return wrong; }
+    if kind == LIST_KIND {
+        return 0;
+    }
+    if kind == STREAM_KIND { return stream_right(p, r); }
+    let ordered = row_sorted(p, r);
+    if ordered == false { return 52; }
+    let side = root_side(p, r);
+    if side == 0 { return 0; }
+    let fine = table_right(p, side, mode);
+    if fine != 0 { return fine; }
+    let beside = root_beside(p, r, side);
+    if beside != 0 { return 53; }
+    return 0;
+}
+
+fn mark_blocks(p: &[u8], x: &mut [u8]) -> usize
+{
+    let top = p.read_u64_le(TOP);
+    let mut i = 0;
+    while i < x.len() {
+        x[i] = 0;
+        i = i + 1;
+    }
+    let mut b = START;
+    while b < top {
+        let head = p.read_u32_le(b);
+        if head & 1 == 1 { x[b / UNIT] = 1; }
+        b = b + (head >> 2) * UNIT;
+    }
+    return 0;
+}
+
+fn small_check(m: &[u8], b: usize, size: usize) -> bool
+{
+    let count = m[b] & 127;
+    let end = b + size;
+    if size < 3 || size > SMALL + 1 || count == 0 || m[b] > 127 && size != 9 { return false; }
+    let mut x = b + 1;
+    let mut k = 0;
+    while k < count {
+        if x >= end { return false; }
+        if m[x] > NEAR_TEXT { return false; }
+        let (from, n, tail) = text_at(m, x);
+        if tail >= end { return false; }
+        if m[tail] > NEAR_TEXT { return false; }
+        let mut y = b + 1;
+        let mut left = k;
+        while left > 0 {
+            left = left - 1;
+            let (other, long, second) = text_at(m, y);
+            let (_, _, after) = text_at(m, second);
+            y = after;
+            if long == n {
+                let same = alike(m[from..from + n], m[other..other + n]);
+                if same == true { return false; }
+            }
+        }
+        let (_, _, next) = text_at(m, tail);
+        x = next;
+        k = k + 1;
+    }
+    return x + (m[b] >> 7) == end;
+}
+
+fn mark_records(t: &[u64], m: &[u8], x: &mut [u8]) -> usize
+{
+    let mut at = 0;
+    let mut left = t[KEYS] + 1;
+    while left > 0 {
+        left = left - 1;
+        let (next, p) = cache_next(t, m[0..t[POOL]], at);
+        if next == 0 { return 0; }
+        at = next;
+        let size = m.read_u32_le(p + VALUE);
+        if m[p + STATE + 1] == HASH_KIND && size != 8 {
+            let good = small_check(m, p + NODE + m.read_u32_le(p + KEY), size);
+            if good == false { return 1; }
+        } else if m[p + STATE + 1] != 0 {
+            let ref = m.read_u64_le(p + NODE + m.read_u32_le(p + KEY));
+            if m.read_u32_le(p + VALUE) != 8 || ref >= x.len() { return 1; }
+            if x[ref] != 3 { return 1; }
+            let r = t[POOL] + ref * UNIT + 4;
+            if m[r + KIND] != m[p + STATE + 1] || m.read_u32_le(r + OWNER) != m.read_u32_le(p + HASH) { return 1; }
+            if m.read_u32_le(r + TOTAL) == 0 && m[r + KIND] != STREAM_KIND { return 1; }
+            x[ref] = 4;
+        }
+    }
+    return 1;
+}
+
+pub fn kinds_right(t: &[u64], m: &[u8], x: &mut [u8]) -> usize
+    stack 16384
+    requires t.len() >= 1056
+{
+    let base = t[POOL];
+    let good = pool_right(m[base..m.len()]);
+    if good != 0 { return good; }
+    if x.len() * UNIT < m.len() - base { return 29; }
+    mark_blocks(m[base..m.len()], x);
+    let head = m.read_u32_le(base + RING);
+    let mut left = m.read_u32_le(base + ROOTS);
+    let mut at = head;
+    let mut wrong = 0;
+    while left > 0 {
+        left = left - 1;
+        if at == 0 { return 30; }
+        let r = at * UNIT + 4;
+        let next = m.read_u32_le(base + r + NEXT);
+        wrong = claim(x, at * UNIT);
+        if wrong != 0 { return 34; }
+        x[at] = 3;
+        wrong = root_right(m[base..m.len()], r);
+        if wrong != 0 { return wrong; }
+        wrong = claim_root(m[base..m.len()], x, r);
+        if wrong != 0 { return 35; }
+        at = next;
+    }
+    if at != head { return 33; }
+    at = m.read_u32_le(base + GRAVE);
+    left = x.len();
+    while left > 0 {
+        left = left - 1;
+        if at == 0 { break; }
+        let r = at * UNIT + 4;
+        wrong = claim(x, at * UNIT);
+        if wrong != 0 { return 36; }
+        wrong = claim_root(m[base..m.len()], x, r);
+        if wrong != 0 { return 37; }
+        at = m.read_u32_le(base + r + NEXT);
+    }
+    wrong = mark_records(t, m, x);
+    if wrong != 0 { return 38; }
+    let mut i = 0;
+    while i < x.len() {
+        if x[i] == 1 { return 39; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn kinds_open(t: &mut [u64], m: &mut [u8], at: usize, seed: usize) -> usize
+    requires t.len() >= 1056
+{
+    t[POOL] = at;
+    if m.len() - at < 65536 {
+        t[POOL] = m.len();
+        return 0;
+    }
+    pool_open(m[at..m.len()], seed);
+    return 1;
+}

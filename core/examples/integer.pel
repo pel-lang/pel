@@ -1,0 +1,1051 @@
+use value;
+
+lemma load(s: &[u8], i: usize)
+    requires i + 8 <= s.len()
+    ensures s.read_u64_le(i) == s[i] + 256 * (s[i + 1] + 256 * (s[i + 2] + 256 * (s[i + 3] + 256 * (s[i + 4] + 256 * (s[i + 5] + 256 * (s[i + 6] + 256 * s[i + 7]))))))
+{
+}
+
+lemma none(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> decimal(s, p, n) == 0
+{
+    induction n;
+}
+
+lemma tenfold(k: usize)
+    ensures power(10, k + 1) == power(10, k) * 10
+{
+}
+
+lemma another(s: &[u8], p: usize, n: usize)
+    requires p <= n
+    ensures decimal(s, p, n + 1) <= decimal(s, p, n) * 10 + 9
+{
+}
+
+lemma small(s: &[u8], p: usize, k: usize)
+    ensures decimal(s, p, p + k) < power(10, k)
+{
+    induction k;
+    if k == 0 { none(s, p, p); } else { another(s, p, p + (k - 1)); tenfold(k - 1); }
+}
+
+lemma grows(m: usize, n: usize)
+    ensures m <= n ==> power(10, m) <= power(10, n)
+{
+    induction n;
+}
+
+lemma six(n: usize)
+    ensures n == 6 ==> power(10, n) == 1000000
+{
+}
+
+lemma twelve(n: usize)
+    ensures n == 12 ==> power(10, n) == 1000000000000
+{
+    six(n - 6);
+}
+
+lemma eighteen(n: usize)
+    ensures n == 18 ==> power(10, n) == 1000000000000000000
+{
+    twelve(n - 6);
+}
+
+lemma most(n: usize)
+    ensures n <= 18 ==> power(10, n) <= 1000000000000000000
+{
+    grows(n, 18);
+    eighteen(18);
+}
+
+lemma room(s: &[u8], p: usize, i: usize)
+    requires p <= i, i < p + 19
+    ensures decimal(s, p, i) < 1000000000000000000
+{
+    small(s, p, i - p);
+    most(i - p);
+}
+
+lemma ten(w: usize)
+    requires w < 1000000000000000000
+    ensures w.wrapping_mul(10) == w * 10
+{
+}
+
+lemma put(w: usize, t: usize, c: u8)
+    requires w < 1000000000000000000, c >= 48, c <= 57, t == w.wrapping_mul(10)
+    ensures t.wrapping_add(c - 48) == w * 10 + (c - 48)
+{
+    ten(w);
+}
+
+lemma digit_more(s: &[u8], p: usize, i: usize)
+    requires p <= i, digit(s[i]) == true
+    ensures decimal(s, p, i + 1) == decimal(s, p, i) * 10 + (s[i] - 48), s[i] >= 48, s[i] <= 57
+{
+}
+
+lemma added(s: &[u8], p: usize, i: usize, w: usize)
+    requires p <= i, digit(s[i]) == true, i < p + 19, w == decimal(s, p, i)
+    ensures w.wrapping_mul(10).wrapping_add(s[i] - 48) == decimal(s, p, i + 1)
+{
+    room(s, p, i);
+    digit_more(s, p, i);
+    put(w, w.wrapping_mul(10), s[i]);
+}
+
+lemma pairs(x: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, d < 10, e < 10, f < 10, g < 10, h < 10,
+        x == a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * h))))))
+    ensures x.wrapping_mul(2561) >> 8 & 71777214294589695 == b + 10 * a + 65536 * (d + 10 * c + 65536 * (f + 10 * e + 65536 * (h + 10 * g)))
+{
+}
+
+lemma quads(x: usize, a: usize, b: usize, c: usize, d: usize)
+    requires a < 100, b < 100, c < 100, d < 100, x == a + 65536 * (b + 65536 * (c + 65536 * d))
+    ensures x.wrapping_mul(6553601) >> 16 & 281470681808895 == b + 100 * a + 4294967296 * (d + 100 * c)
+{
+}
+
+lemma octets(x: usize, a: usize, b: usize)
+    requires a < 10000, b < 10000, x == a + 4294967296 * b
+    ensures x.wrapping_mul(42949672960001) >> 32 == b + 10000 * a
+{
+}
+
+lemma chunk(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, d < 10, e < 10, f < 10, g < 10, h < 10,
+        x == a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * h)))))),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 10000000 * a + 1000000 * b + 100000 * c + 10000 * d + 1000 * e + 100 * f + 10 * g + h
+{
+    pairs(x, a, b, c, d, e, f, g, h);
+    quads(y, b + 10 * a, d + 10 * c, f + 10 * e, h + 10 * g);
+    octets(z, d + 10 * c + 100 * (b + 10 * a), h + 10 * g + 100 * (f + 10 * e));
+}
+
+lemma field0(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u == 0, x == c + 256 * v
+    ensures x % 16 == c % 16
+{
+}
+
+lemma field1(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u < 256, x == u + 256 * (c + 256 * v)
+    ensures x / 256 % 16 == c % 16
+{
+}
+
+lemma field2(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u < 65536, x == u + 65536 * (c + 256 * v)
+    ensures x / 65536 % 16 == c % 16
+{
+}
+
+lemma field3(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u < 16777216, x == u + 16777216 * (c + 256 * v)
+    ensures x / 16777216 % 16 == c % 16
+{
+}
+
+lemma field4(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u < 4294967296, x == u + 4294967296 * (c + 256 * v)
+    ensures x / 4294967296 % 16 == c % 16
+{
+}
+
+lemma field5(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u < 1099511627776, x == u + 1099511627776 * (c + 256 * v)
+    ensures x / 1099511627776 % 16 == c % 16
+{
+}
+
+lemma field6(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u < 281474976710656, x == u + 281474976710656 * (c + 256 * v)
+    ensures x / 281474976710656 % 16 == c % 16
+{
+}
+
+lemma field7(x: usize, u: usize, c: usize, v: usize)
+    requires c < 256, u < 72057594037927936, x == u + 72057594037927936 * (c + 256 * v)
+    ensures x / 72057594037927936 % 16 == c % 16
+{
+}
+
+lemma half_words(x: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 256, b < 256, c < 256, d < 256, e < 256, f < 256, g < 256, h < 256, x == a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * (h)))))))
+    ensures x & 1085102592571150095 == a % 16 + 256 * (b % 16 + 256 * (c % 16 + 256 * (d % 16 + 256 * (e % 16 + 256 * (f % 16 + 256 * (g % 16 + 256 * (h % 16)))))))
+{
+    field0(x, 0, a, b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * (h)))))));
+    field1(x, a, b, c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * (h))))));
+    field2(x, a + 256 * (b), c, d + 256 * (e + 256 * (f + 256 * (g + 256 * (h)))));
+    field3(x, a + 256 * (b + 256 * (c)), d, e + 256 * (f + 256 * (g + 256 * (h))));
+    field4(x, a + 256 * (b + 256 * (c + 256 * (d))), e, f + 256 * (g + 256 * (h)));
+    field5(x, a + 256 * (b + 256 * (c + 256 * (d + 256 * (e)))), f, g + 256 * (h));
+    field6(x, a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f))))), g, h);
+    field7(x, a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))), h, 0);
+}
+
+lemma nibbles(s: &[u8], i: usize, x: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, x == s[i] + 256 * (s[i + 1] + 256 * (s[i + 2] + 256 * (s[i + 3] + 256 * (s[i + 4] + 256 * (s[i + 5] + 256 * (s[i + 6] + 256 * (s[i + 7])))))))
+    ensures x & 1085102592571150095 == s[i] % 16 + 256 * (s[i + 1] % 16 + 256 * (s[i + 2] % 16 + 256 * (s[i + 3] % 16 + 256 * (s[i + 4] % 16 + 256 * (s[i + 5] % 16 + 256 * (s[i + 6] % 16 + 256 * (s[i + 7] % 16)))))))
+{
+    half_words(x, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7]);
+}
+
+lemma once(x: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, x == a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * (h)))))))
+    ensures x << 8 == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+{
+}
+
+lemma moved0(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 56 == 0
+{
+}
+
+lemma moved1(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 48 == 72057594037927936 * (a)
+{
+}
+
+lemma moved2(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 40 == 281474976710656 * (a + 256 * (b))
+{
+}
+
+lemma moved3(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 32 == 1099511627776 * (a + 256 * (b + 256 * (c)))
+{
+}
+
+lemma moved4(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 24 == 4294967296 * (a + 256 * (b + 256 * (c + 256 * (d))))
+{
+}
+
+lemma moved5(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 16 == 16777216 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e)))))
+{
+}
+
+lemma moved6(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 8 == 65536 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f))))))
+{
+}
+
+lemma moved7(t: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 16, b < 16, c < 16, d < 16, e < 16, f < 16, g < 16, h < 16, t == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+    ensures t << 0 == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g)))))))
+{
+}
+
+lemma short0(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires x == 0,
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 0
+{
+    chunk(x, y, z, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+lemma short1(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, x == 72057594037927936 * (a),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 1 * a
+{
+    chunk(x, y, z, 0, 0, 0, 0, 0, 0, 0, a);
+}
+
+lemma short2(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, x == 281474976710656 * (a + 256 * (b)),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 10 * a + 1 * b
+{
+    chunk(x, y, z, 0, 0, 0, 0, 0, 0, a, b);
+}
+
+lemma short3(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, x == 1099511627776 * (a + 256 * (b + 256 * (c))),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 100 * a + 10 * b + 1 * c
+{
+    chunk(x, y, z, 0, 0, 0, 0, 0, a, b, c);
+}
+
+lemma short4(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, d < 10, x == 4294967296 * (a + 256 * (b + 256 * (c + 256 * (d)))),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 1000 * a + 100 * b + 10 * c + 1 * d
+{
+    chunk(x, y, z, 0, 0, 0, 0, a, b, c, d);
+}
+
+lemma short5(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, d < 10, e < 10, x == 16777216 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e))))),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 10000 * a + 1000 * b + 100 * c + 10 * d + 1 * e
+{
+    chunk(x, y, z, 0, 0, 0, a, b, c, d, e);
+}
+
+lemma short6(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, d < 10, e < 10, f < 10, x == 65536 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f)))))),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 100000 * a + 10000 * b + 1000 * c + 100 * d + 10 * e + 1 * f
+{
+    chunk(x, y, z, 0, 0, a, b, c, d, e, f);
+}
+
+lemma short7(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, d < 10, e < 10, f < 10, g < 10, x == 256 * (a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g))))))),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 1000000 * a + 100000 * b + 10000 * c + 1000 * d + 100 * e + 10 * f + 1 * g
+{
+    chunk(x, y, z, 0, a, b, c, d, e, f, g);
+}
+
+lemma nibble_form(c: usize, d: usize)
+    requires c == 48 + d, d < 10
+    ensures c % 16 == d
+{
+}
+
+lemma digit_range(c: usize)
+    requires digit(c) == true
+    ensures c >= 48, c <= 57
+{
+}
+
+lemma nibble_of(c: usize)
+    requires digit(c) == true
+    ensures c % 16 < 10
+{
+    digit_range(c);
+    nibble_form(c, c - 48);
+}
+
+lemma next_digit(s: &[u8], i: usize, k: usize)
+    requires digit(s[i + k]) == true
+    ensures decimal(s, i, i + k + 1) == decimal(s, i, i + k) * 10 + s[i + k] % 16
+{
+}
+
+lemma told0(s: &[u8], i: usize)
+    requires forall j in i..i + 0: digit(s[j]) == true
+    ensures decimal(s, i, i + 0) == 0
+{
+    none(s, i, i);
+}
+
+lemma small0(s: &[u8], i: usize)
+    requires forall j in i..i + 0: digit(s[j]) == true
+    ensures i == i
+{
+}
+
+lemma value0(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 0: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 56,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 0)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved0(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small0(s, i);
+    short0(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told0(s, i);
+}
+
+lemma told1(s: &[u8], i: usize)
+    requires forall j in i..i + 1: digit(s[j]) == true
+    ensures decimal(s, i, i + 1) == 1 * (s[i] % 16)
+{
+    none(s, i, i);
+    next_digit(s, i, 0);
+}
+
+lemma small1(s: &[u8], i: usize)
+    requires forall j in i..i + 1: digit(s[j]) == true
+    ensures s[i] % 16 < 10
+{
+    nibble_of(s[i]);
+}
+
+lemma value1(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 1: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 48,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 1)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved1(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small1(s, i);
+    short1(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told1(s, i);
+}
+
+lemma told2(s: &[u8], i: usize)
+    requires forall j in i..i + 2: digit(s[j]) == true
+    ensures decimal(s, i, i + 2) == 10 * (s[i] % 16) + 1 * (s[i + 1] % 16)
+{
+    none(s, i, i);
+    next_digit(s, i, 0);
+    next_digit(s, i, 1);
+}
+
+lemma small2(s: &[u8], i: usize)
+    requires forall j in i..i + 2: digit(s[j]) == true
+    ensures s[i] % 16 < 10, s[i + 1] % 16 < 10
+{
+    nibble_of(s[i]);
+    nibble_of(s[i + 1]);
+}
+
+lemma value2(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 2: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 40,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 2)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved2(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small2(s, i);
+    short2(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told2(s, i);
+}
+
+lemma told3(s: &[u8], i: usize)
+    requires forall j in i..i + 3: digit(s[j]) == true
+    ensures decimal(s, i, i + 3) == 100 * (s[i] % 16) + 10 * (s[i + 1] % 16) + 1 * (s[i + 2] % 16)
+{
+    none(s, i, i);
+    next_digit(s, i, 0);
+    next_digit(s, i, 1);
+    next_digit(s, i, 2);
+}
+
+lemma small3(s: &[u8], i: usize)
+    requires forall j in i..i + 3: digit(s[j]) == true
+    ensures s[i] % 16 < 10, s[i + 1] % 16 < 10, s[i + 2] % 16 < 10
+{
+    nibble_of(s[i]);
+    nibble_of(s[i + 1]);
+    nibble_of(s[i + 2]);
+}
+
+lemma value3(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 3: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 32,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 3)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved3(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small3(s, i);
+    short3(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told3(s, i);
+}
+
+lemma told4(s: &[u8], i: usize)
+    requires forall j in i..i + 4: digit(s[j]) == true
+    ensures decimal(s, i, i + 4) == 1000 * (s[i] % 16) + 100 * (s[i + 1] % 16) + 10 * (s[i + 2] % 16) + 1 * (s[i + 3] % 16)
+{
+    none(s, i, i);
+    next_digit(s, i, 0);
+    next_digit(s, i, 1);
+    next_digit(s, i, 2);
+    next_digit(s, i, 3);
+}
+
+lemma small4(s: &[u8], i: usize)
+    requires forall j in i..i + 4: digit(s[j]) == true
+    ensures s[i] % 16 < 10, s[i + 1] % 16 < 10, s[i + 2] % 16 < 10, s[i + 3] % 16 < 10
+{
+    nibble_of(s[i]);
+    nibble_of(s[i + 1]);
+    nibble_of(s[i + 2]);
+    nibble_of(s[i + 3]);
+}
+
+lemma value_four(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 4: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 24,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 4)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved4(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small4(s, i);
+    short4(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told4(s, i);
+}
+
+lemma told5(s: &[u8], i: usize)
+    requires forall j in i..i + 5: digit(s[j]) == true
+    ensures decimal(s, i, i + 5) == 10000 * (s[i] % 16) + 1000 * (s[i + 1] % 16) + 100 * (s[i + 2] % 16) + 10 * (s[i + 3] % 16) + 1 * (s[i + 4] % 16)
+{
+    none(s, i, i);
+    next_digit(s, i, 0);
+    next_digit(s, i, 1);
+    next_digit(s, i, 2);
+    next_digit(s, i, 3);
+    next_digit(s, i, 4);
+}
+
+lemma small5(s: &[u8], i: usize)
+    requires forall j in i..i + 5: digit(s[j]) == true
+    ensures s[i] % 16 < 10, s[i + 1] % 16 < 10, s[i + 2] % 16 < 10, s[i + 3] % 16 < 10, s[i + 4] % 16 < 10
+{
+    nibble_of(s[i]);
+    nibble_of(s[i + 1]);
+    nibble_of(s[i + 2]);
+    nibble_of(s[i + 3]);
+    nibble_of(s[i + 4]);
+}
+
+lemma value5(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 5: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 16,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 5)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved5(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small5(s, i);
+    short5(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told5(s, i);
+}
+
+lemma told6(s: &[u8], i: usize)
+    requires forall j in i..i + 6: digit(s[j]) == true
+    ensures decimal(s, i, i + 6) == 100000 * (s[i] % 16) + 10000 * (s[i + 1] % 16) + 1000 * (s[i + 2] % 16) + 100 * (s[i + 3] % 16) + 10 * (s[i + 4] % 16) + 1 * (s[i + 5] % 16)
+{
+    none(s, i, i);
+    next_digit(s, i, 0);
+    next_digit(s, i, 1);
+    next_digit(s, i, 2);
+    next_digit(s, i, 3);
+    next_digit(s, i, 4);
+    next_digit(s, i, 5);
+}
+
+lemma small6(s: &[u8], i: usize)
+    requires forall j in i..i + 6: digit(s[j]) == true
+    ensures s[i] % 16 < 10, s[i + 1] % 16 < 10, s[i + 2] % 16 < 10, s[i + 3] % 16 < 10, s[i + 4] % 16 < 10, s[i + 5] % 16 < 10
+{
+    nibble_of(s[i]);
+    nibble_of(s[i + 1]);
+    nibble_of(s[i + 2]);
+    nibble_of(s[i + 3]);
+    nibble_of(s[i + 4]);
+    nibble_of(s[i + 5]);
+}
+
+lemma value6(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 6: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 8,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 6)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved6(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small6(s, i);
+    short6(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told6(s, i);
+}
+
+lemma told7(s: &[u8], i: usize)
+    requires forall j in i..i + 7: digit(s[j]) == true
+    ensures decimal(s, i, i + 7) == 1000000 * (s[i] % 16) + 100000 * (s[i + 1] % 16) + 10000 * (s[i + 2] % 16) + 1000 * (s[i + 3] % 16) + 100 * (s[i + 4] % 16) + 10 * (s[i + 5] % 16) + 1 * (s[i + 6] % 16)
+{
+    none(s, i, i);
+    next_digit(s, i, 0);
+    next_digit(s, i, 1);
+    next_digit(s, i, 2);
+    next_digit(s, i, 3);
+    next_digit(s, i, 4);
+    next_digit(s, i, 5);
+    next_digit(s, i, 6);
+}
+
+lemma small7(s: &[u8], i: usize)
+    requires forall j in i..i + 7: digit(s[j]) == true
+    ensures s[i] % 16 < 10, s[i + 1] % 16 < 10, s[i + 2] % 16 < 10, s[i + 3] % 16 < 10, s[i + 4] % 16 < 10, s[i + 5] % 16 < 10, s[i + 6] % 16 < 10
+{
+    nibble_of(s[i]);
+    nibble_of(s[i + 1]);
+    nibble_of(s[i + 2]);
+    nibble_of(s[i + 3]);
+    nibble_of(s[i + 4]);
+    nibble_of(s[i + 5]);
+    nibble_of(s[i + 6]);
+}
+
+lemma value7(s: &[u8], i: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + 7: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, q == t << 0,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + 7)
+{
+    load(s, i);
+    nibbles(s, i, x);
+    once(l, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    moved7(t, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    small7(s, i);
+    short7(q, y, z, s[i] % 16, s[i + 1] % 16, s[i + 2] % 16, s[i + 3] % 16, s[i + 4] % 16, s[i + 5] % 16, s[i + 6] % 16, s[i + 7] % 16);
+    told7(s, i);
+}
+
+lemma turned0(a: usize, t: usize, q: usize)
+    requires a == 56, t <= 18446744073709551615, q == t << a
+    ensures q == t << 56
+{
+}
+
+lemma turned1(a: usize, t: usize, q: usize)
+    requires a == 48, t <= 18446744073709551615, q == t << a
+    ensures q == t << 48
+{
+}
+
+lemma turned2(a: usize, t: usize, q: usize)
+    requires a == 40, t <= 18446744073709551615, q == t << a
+    ensures q == t << 40
+{
+}
+
+lemma turned3(a: usize, t: usize, q: usize)
+    requires a == 32, t <= 18446744073709551615, q == t << a
+    ensures q == t << 32
+{
+}
+
+lemma turned4(a: usize, t: usize, q: usize)
+    requires a == 24, t <= 18446744073709551615, q == t << a
+    ensures q == t << 24
+{
+}
+
+lemma turned5(a: usize, t: usize, q: usize)
+    requires a == 16, t <= 18446744073709551615, q == t << a
+    ensures q == t << 16
+{
+}
+
+lemma turned6(a: usize, t: usize, q: usize)
+    requires a == 8, t <= 18446744073709551615, q == t << a
+    ensures q == t << 8
+{
+}
+
+lemma turned7(a: usize, t: usize, q: usize)
+    requires a == 0, t <= 18446744073709551615, q == t << a
+    ensures q == t << 0
+{
+}
+
+spec fn marked(k: usize, j: usize, c: usize) -> bool { if k > j { digit(c) } else { true } }
+
+lemma found(k: usize, j: usize, c: usize)
+    requires marked(k, j, c) == true, j < k
+    ensures digit(c) == true
+{
+}
+
+lemma picked(s: &[u8], i: usize, k: usize, j: usize)
+    requires k <= 8, marked(k, 0, s[i]) == true, marked(k, 1, s[i + 1]) == true, marked(k, 2, s[i + 2]) == true, marked(k, 3, s[i + 3]) == true, marked(k, 4, s[i + 4]) == true, marked(k, 5, s[i + 5]) == true, marked(k, 6, s[i + 6]) == true, marked(k, 7, s[i + 7]) == true, i <= j, j < i + k
+    ensures digit(s[j]) == true
+{
+    if j == i + 0 { found(k, 0, s[i]); } else if j == i + 1 { found(k, 1, s[i + 1]); } else if j == i + 2 { found(k, 2, s[i + 2]); } else if j == i + 3 { found(k, 3, s[i + 3]); } else if j == i + 4 { found(k, 4, s[i + 4]); } else if j == i + 5 { found(k, 5, s[i + 5]); } else if j == i + 6 { found(k, 6, s[i + 6]); } else if j == i + 7 { found(k, 7, s[i + 7]); }
+}
+
+lemma collected(s: &[u8], i: usize, k: usize)
+    requires k <= 8, marked(k, 0, s[i]) == true, marked(k, 1, s[i + 1]) == true, marked(k, 2, s[i + 2]) == true, marked(k, 3, s[i + 3]) == true, marked(k, 4, s[i + 4]) == true, marked(k, 5, s[i + 5]) == true, marked(k, 6, s[i + 6]) == true, marked(k, 7, s[i + 7]) == true
+    ensures forall j in i..i + k: digit(s[j]) == true
+{
+    forall j in i..i + k: picked(s, i, k, j);
+}
+
+lemma value(s: &[u8], i: usize, k: usize, a: usize, x: usize, l: usize, t: usize, q: usize, y: usize, z: usize)
+    requires k < 8, i + 8 <= s.len(), s[i] < 256, s[i + 1] < 256, s[i + 2] < 256, s[i + 3] < 256, s[i + 4] < 256, s[i + 5] < 256, s[i + 6] < 256, s[i + 7] < 256, forall j in i..i + k: digit(s[j]) == true, x == s.read_u64_le(i),
+        l == x & 1085102592571150095, t == l << 8, a + 8 * k == 56, q == t << a,
+        y == q.wrapping_mul(2561) >> 8 & 71777214294589695, z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == decimal(s, i, i + k)
+{
+    if k == 0 { turned0(a, t, q); value0(s, i, x, l, t, q, y, z); }
+    else if k == 1 { turned1(a, t, q); value1(s, i, x, l, t, q, y, z); }
+    else if k == 2 { turned2(a, t, q); value2(s, i, x, l, t, q, y, z); }
+    else if k == 3 { turned3(a, t, q); value3(s, i, x, l, t, q, y, z); }
+    else if k == 4 { turned4(a, t, q); value_four(s, i, x, l, t, q, y, z); }
+    else if k == 5 { turned5(a, t, q); value5(s, i, x, l, t, q, y, z); }
+    else if k == 6 { turned6(a, t, q); value6(s, i, x, l, t, q, y, z); }
+    else if k == 7 { turned7(a, t, q); value7(s, i, x, l, t, q, y, z); }
+}
+
+lemma regroup(b: usize, c: usize)
+    ensures c * (b * 10) == c * b * 10
+{
+    induction c;
+}
+
+lemma carry_digit(a: usize, b: usize, c: usize, d: usize, e: usize)
+    requires a == c * b + d
+    ensures a * 10 + e == c * (b * 10) + (d * 10 + e)
+{
+    regroup(b, c);
+}
+
+lemma digit_after(s: &[u8], p: usize, i: usize, k: usize)
+    requires p <= i, digit(s[i + k]) == true, decimal(s, p, i + k) == decimal(s, p, i) * power(10, k) + decimal(s, i, i + k)
+    ensures decimal(s, p, i + k + 1) == decimal(s, p, i) * power(10, k + 1) + decimal(s, i, i + k + 1)
+{
+    digit_more(s, p, i + k);
+    digit_more(s, i, i + k);
+    tenfold(k);
+    carry_digit(decimal(s, p, i + k), power(10, k), decimal(s, p, i), decimal(s, i, i + k), s[i + k] - 48);
+}
+
+lemma among(s: &[u8], i: usize, k: usize, j: usize)
+    requires forall q in i..i + k: digit(s[q]) == true, i <= j, j < i + k
+    ensures digit(s[j]) == true
+{
+}
+
+lemma begins(s: &[u8], p: usize, i: usize)
+    requires p <= i
+    ensures decimal(s, p, i) == decimal(s, p, i) * power(10, 0) + decimal(s, i, i)
+{
+    none(s, i, i);
+}
+
+lemma digits_joined(s: &[u8], p: usize, i: usize, m: usize, k: usize)
+    requires p <= i, forall j in i..i + m: digit(s[j]) == true
+    ensures k <= m ==> decimal(s, p, i + k) == decimal(s, p, i) * power(10, k) + decimal(s, i, i + k)
+{
+    induction k;
+    if k == 0 { begins(s, p, i); }
+    else if k <= m { among(s, i, m, i + (k - 1)); digit_after(s, p, i, k - 1); }
+}
+
+lemma exact_sum(w: usize, t: usize, d: usize)
+    requires w * t + d <= 18446744073709551615
+    ensures w.wrapping_mul(t).wrapping_add(d) == w * t + d
+{
+}
+
+lemma ten_limit(s: &[u8], p: usize, i: usize)
+    requires p <= i, i <= p + 19
+    ensures decimal(s, p, i) <= 10000000000000000000
+{
+    if i == p + 19 { small(s, p, 18); another(s, p, p + 18); eighteen(18); }
+    else { room(s, p, i); }
+}
+
+lemma digits_low(x: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a < 10, b < 10, c < 10, d < 10, e < 10, f < 10, g < 10, h < 10,
+        x == 48 + a + 256 * (48 + b + 256 * (48 + c + 256 * (48 + d + 256 * (48 + e + 256 * (48 + f + 256 * (48 + g + 256 * (48 + h)))))))
+    ensures x & 1085102592571150095 == a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * h))))))
+{
+}
+
+lemma nibble_split(x: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a >= 48, a < 58, b >= 48, b < 58, c >= 48, c < 58, d >= 48, d < 58, e >= 48, e < 58, f >= 48, f < 58, g >= 48, g < 58, h >= 48, h < 58,
+        x == a + 256 * (b + 256 * (c + 256 * (d + 256 * (e + 256 * (f + 256 * (g + 256 * h))))))
+    ensures x & 1085102592571150095 == a - 48 + 256 * (b - 48 + 256 * (c - 48 + 256 * (d - 48 + 256 * (e - 48 + 256 * (f - 48 + 256 * (g - 48 + 256 * (h - 48)))))))
+{
+    digits_low(x, a - 48, b - 48, c - 48, d - 48, e - 48, f - 48, g - 48, h - 48);
+}
+
+lemma nibble_word(s: &[u8], i: usize)
+    requires i + 8 <= s.len(), forall j in i..i + 8: digit(s[j]) == true
+    ensures s.read_u64_le(i) & 1085102592571150095 == s[i] - 48 + 256 * (s[i + 1] - 48 + 256 * (s[i + 2] - 48 + 256 * (s[i + 3] - 48 + 256 * (s[i + 4] - 48 + 256 * (s[i + 5] - 48 + 256 * (s[i + 6] - 48 + 256 * (s[i + 7] - 48)))))))
+{
+    load(s, i);
+    nibble_split(s.read_u64_le(i), s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7]);
+}
+
+spec fn eight_digits(s: &[u8], i: usize) -> usize {
+    10000000 * (s[i] - 48) + 1000000 * (s[i + 1] - 48) + 100000 * (s[i + 2] - 48) + 10000 * (s[i + 3] - 48) + 1000 * (s[i + 4] - 48) + 100 * (s[i + 5] - 48) + 10 * (s[i + 6] - 48) + 1 * (s[i + 7] - 48)
+}
+
+lemma chunk_of(x: usize, y: usize, z: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires a >= 48, a < 58, b >= 48, b < 58, c >= 48, c < 58, d >= 48, d < 58, e >= 48, e < 58, f >= 48, f < 58, g >= 48, g < 58, h >= 48, h < 58,
+        x == a - 48 + 256 * (b - 48 + 256 * (c - 48 + 256 * (d - 48 + 256 * (e - 48 + 256 * (f - 48 + 256 * (g - 48 + 256 * (h - 48))))))),
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == 10000000 * (a - 48) + 1000000 * (b - 48) + 100000 * (c - 48) + 10000 * (d - 48) + 1000 * (e - 48) + 100 * (f - 48) + 10 * (g - 48) + 1 * (h - 48)
+{
+    chunk(x, y, z, a - 48, b - 48, c - 48, d - 48, e - 48, f - 48, g - 48, h - 48);
+}
+
+lemma ranges(s: &[u8], i: usize)
+    requires forall j in i..i + 8: digit(s[j]) == true
+    ensures s[i] >= 48, s[i] < 58, s[i + 1] >= 48, s[i + 1] < 58, s[i + 2] >= 48, s[i + 2] < 58, s[i + 3] >= 48, s[i + 3] < 58, s[i + 4] >= 48, s[i + 4] < 58, s[i + 5] >= 48, s[i + 5] < 58, s[i + 6] >= 48, s[i + 6] < 58, s[i + 7] >= 48, s[i + 7] < 58
+{
+    among(s, i, 8, i + 0);
+    digit_range(s[i]);
+    among(s, i, 8, i + 1);
+    digit_range(s[i + 1]);
+    among(s, i, 8, i + 2);
+    digit_range(s[i + 2]);
+    among(s, i, 8, i + 3);
+    digit_range(s[i + 3]);
+    among(s, i, 8, i + 4);
+    digit_range(s[i + 4]);
+    among(s, i, 8, i + 5);
+    digit_range(s[i + 5]);
+    among(s, i, 8, i + 6);
+    digit_range(s[i + 6]);
+    among(s, i, 8, i + 7);
+    digit_range(s[i + 7]);
+}
+
+lemma converted(s: &[u8], i: usize, x: usize, y: usize, z: usize)
+    requires i + 8 <= s.len(), forall j in i..i + 8: digit(s[j]) == true,
+        x == s.read_u64_le(i) & 1085102592571150095,
+        y == x.wrapping_mul(2561) >> 8 & 71777214294589695,
+        z == y.wrapping_mul(6553601) >> 16 & 281470681808895
+    ensures z.wrapping_mul(42949672960001) >> 32 == eight_digits(s, i)
+{
+    ranges(s, i);
+    nibble_word(s, i);
+    chunk_of(x, y, z, s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5], s[i + 6], s[i + 7]);
+}
+
+lemma appended(s: &[u8], p: usize, i: usize)
+    requires p <= i, forall j in i..i + 8: digit(s[j]) == true
+    ensures decimal(s, p, i + 8) == decimal(s, p, i) * 100000000 + eight_digits(s, i)
+{
+}
+
+lemma eighth(s: &[u8], i: usize)
+    requires forall j in i..i + 8: digit(s[j]) == true
+    ensures decimal(s, i, i + 8) == eight_digits(s, i)
+{
+    none(s, i, i);
+    ranges(s, i);
+    appended(s, i, i);
+}
+
+spec fn taken_up(s: &[u8], p: usize, i: usize, w: usize) -> bool {
+    if i <= p + 19 { w == decimal(s, p, i) } else { true }
+}
+
+spec fn figures(s: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { true } else if n - 1 >= p { figures(s, p, n - 1) && digit(s[n - 1]) } else { true }
+}
+
+lemma taken_in(s: &[u8], p: usize, i: usize, w: usize)
+    requires taken_up(s, p, i, w) == true, i <= p + 19
+    ensures w == decimal(s, p, i)
+{
+}
+
+lemma taken_out(s: &[u8], p: usize, i: usize, w: usize)
+    requires i <= p + 19, w == decimal(s, p, i)
+    ensures taken_up(s, p, i, w) == true
+{
+}
+
+lemma taken_far(s: &[u8], p: usize, i: usize, w: usize)
+    requires i > p + 19
+    ensures taken_up(s, p, i, w) == true
+{
+}
+
+lemma swapped(w: usize, t: usize, u: usize)
+    requires t == u
+    ensures w * t == w * u
+{
+}
+
+lemma stretched(s: &[u8], p: usize, i: usize, k: usize, w: usize, d: usize, t: usize)
+    requires p <= i, forall j in i..i + k: digit(s[j]) == true, d == decimal(s, i, i + k), t == power(10, k), i + k <= p + 19, w == decimal(s, p, i)
+    ensures w.wrapping_mul(t).wrapping_add(d) == decimal(s, p, i + k)
+{
+    digits_joined(s, p, i, k, k);
+    ten_limit(s, p, i + k);
+    swapped(w, t, power(10, k));
+    swapped(power(10, k), w, decimal(s, p, i));
+    exact_sum(w, t, d);
+}
+
+lemma grown(s: &[u8], p: usize, i: usize, k: usize, w: usize, d: usize, t: usize)
+    requires p <= i, forall j in i..i + k: digit(s[j]) == true, d == decimal(s, i, i + k), t == power(10, k), taken_up(s, p, i, w) == true
+    ensures taken_up(s, p, i + k, w.wrapping_mul(t).wrapping_add(d)) == true
+{
+    if i + k <= p + 19 {
+        taken_in(s, p, i, w);
+        stretched(s, p, i, k, w, d, t);
+        taken_out(s, p, i + k, w.wrapping_mul(t).wrapping_add(d));
+    } else { taken_far(s, p, i + k, w.wrapping_mul(t).wrapping_add(d)); }
+}
+
+lemma grown_one(s: &[u8], p: usize, i: usize, w: usize)
+    requires p <= i, digit(s[i]) == true, taken_up(s, p, i, w) == true
+    ensures taken_up(s, p, i + 1, w.wrapping_mul(10).wrapping_add(s[i] - 48)) == true
+{
+    if i + 1 <= p + 19 {
+        taken_in(s, p, i, w);
+        added(s, p, i, w);
+        taken_out(s, p, i + 1, w.wrapping_mul(10).wrapping_add(s[i] - 48));
+    } else { taken_far(s, p, i + 1, w.wrapping_mul(10).wrapping_add(s[i] - 48)); }
+}
+
+lemma figure_none(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> figures(s, p, n) == true
+{
+    induction n;
+}
+
+lemma figure_more(s: &[u8], p: usize, i: usize)
+    requires p <= i, figures(s, p, i) == true, digit(s[i]) == true
+    ensures figures(s, p, i + 1) == true
+{
+}
+
+lemma figures_more(s: &[u8], p: usize, i: usize, m: usize, k: usize)
+    requires p <= i, figures(s, p, i) == true, forall j in i..i + m: digit(s[j]) == true
+    ensures k <= m ==> figures(s, p, i + k) == true
+{
+    induction k;
+    if k > 0 && k <= m { among(s, i, m, i + (k - 1)); figure_more(s, p, i + (k - 1)); }
+}
+
+lemma hundred(k: usize)
+    ensures k == 8 ==> power(10, k) == 100000000
+{
+}
+
+spec fn tens(k: usize) -> usize {
+    if k == 0 { 1 } else if k == 1 { 10 } else if k == 2 { 100 } else if k == 3 { 1000 } else if k == 4 { 10000 } else if k == 5 { 100000 } else if k == 6 { 1000000 } else { 10000000 }
+}
+
+const TENS: [u64; 8] = [for k in 0..8: tens(k)];
+
+lemma tens_same(k: usize, q: usize)
+    requires k == q, tens(q) == power(10, q)
+    ensures tens(k) == power(10, k)
+{
+}
+
+lemma tens_power(k: usize)
+    ensures k < 8 ==> tens(k) == power(10, k)
+{
+    tenfold(0);
+    tenfold(1);
+    tenfold(2);
+    tenfold(3);
+    tenfold(4);
+    tenfold(5);
+    tenfold(6);
+    if k == 0 { tens_same(k, 0); } else if k == 1 { tens_same(k, 1); } else if k == 2 { tens_same(k, 2); } else if k == 3 { tens_same(k, 3); } else if k == 4 { tens_same(k, 4); } else if k == 5 { tens_same(k, 5); } else if k == 6 { tens_same(k, 6); } else if k == 7 { tens_same(k, 7); }
+}
+
+pub fn integer(s: &[u8], start: usize) -> (usize, u64)
+    requires start < s.len(), s.len() < 1152921504606846976, s[start] >= 48, s[start] <= 57
+    ensures start < result.0, result.0 <= s.len(),
+        figures(s, start, result.0) == true,
+        result.0 < s.len() && s[start] > 48 ==> digit(s[result.0]) == false,
+        taken_up(s, start, result.0, result.1) == true
+{
+    let mut i = start;
+    let mut w = s[i] - b'0';
+    none(s, start, start);
+    digit_more(s, start, start);
+    taken_out(s, start, start + 1, w);
+    figure_none(s, start, start);
+    figure_more(s, start, start);
+    i = i + 1;
+    if w == 0 { return (i, w); }
+    while s.len() - i >= 8 && s[i + 2] >= b'0' && s[i + 2] <= b'9'
+        invariant start < i, i <= s.len(), figures(s, start, i) == true,
+            taken_up(s, start, i, w) == true
+    {
+        let x = s.read_u64_le(i);
+        let y = x ^ 3472328296227680304;
+        let z = ((y & 9187201950435737471).wrapping_add(8536140394893047414) | y) & 9259542123273814144;
+        let k = z.trailing_zeros() >> 3;
+        let low = x & 1085102592571150095;
+        assert marked(k, 0, s[i]) == true;
+        assert marked(k, 1, s[i + 1]) == true;
+        assert marked(k, 2, s[i + 2]) == true;
+        assert marked(k, 3, s[i + 3]) == true;
+        assert marked(k, 4, s[i + 4]) == true;
+        assert marked(k, 5, s[i + 5]) == true;
+        assert marked(k, 6, s[i + 6]) == true;
+        assert marked(k, 7, s[i + 7]) == true;
+        collected(s, i, k);
+        figures_more(s, start, i, k, k);
+        if k == 8 {
+            let two = low.wrapping_mul(2561) >> 8;
+            let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
+            let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+            converted(s, i, low, two & 71777214294589695, four & 281470681808895);
+            eighth(s, i);
+            hundred(8);
+            grown(s, start, i, 8, w, eight, 100000000);
+            w = w.wrapping_mul(100000000).wrapping_add(eight);
+            i = i + 8;
+            continue;
+        }
+        let once = low << 8;
+        let part = once << 56 - 8 * k;
+        let two = part.wrapping_mul(2561) >> 8;
+        let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
+        let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+        value(s, i, k, 56 - 8 * k, x, low, once, part, two & 71777214294589695, four & 281470681808895);
+        let ten = TENS[k];
+        tens_power(k);
+        assert ten == power(10, k);
+        grown(s, start, i, k, w, eight, ten);
+        w = w.wrapping_mul(ten).wrapping_add(eight);
+        i = i + k;
+        break;
+    }
+    assert start < i && i <= s.len();
+    assert figures(s, start, i) == true;
+    assert taken_up(s, start, i, w) == true;
+    while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
+        invariant start < i, i <= s.len(), figures(s, start, i) == true,
+            taken_up(s, start, i, w) == true
+    {
+        grown_one(s, start, i, w);
+        figure_more(s, start, i);
+        w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
+        i = i + 1;
+    }
+    return (i, w);
+}

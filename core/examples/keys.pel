@@ -1,0 +1,399 @@
+use log;
+use cache;
+use server;
+use match;
+
+const DICE: usize = 19;
+const MATCH: usize = b"match";
+const REPLACE: usize = b"replace";
+const DB: usize = b"db";
+const STRING: usize = b"string";
+const HASHES: usize = b"hash";
+const LISTS: usize = b"list";
+const SETS: usize = b"set";
+const SORTED: usize = b"zset";
+const EVERY: usize = 256;
+const ENCODING: usize = b"encoding";
+const REFCOUNT: usize = b"refcount";
+const IDLETIME: usize = b"idletime";
+const FREQ: usize = b"freq";
+const HELP: usize = b"help";
+
+fn sort_of(w: usize) -> usize
+{
+    if w == STRING { return 0; }
+    if w == HASHES { return 1; }
+    if w == LISTS { return 2; }
+    if w == SETS { return 3; }
+    if w == SORTED { return 4; }
+    return EVERY + 1;
+}
+
+fn chosen(g: &[u8], all: bool, sort: usize, type: usize, v: &[u8]) -> bool
+{
+    if sort != EVERY && sort != type { return false; }
+    if all == true { return true; }
+    return matches(g, v);
+}
+
+fn below(t: &[u64], m: &[u8], at: usize) -> (usize, usize)
+{
+    let mut x = at;
+    while x >= t[TAIL] && x != 0 {
+        let p = place(x, t[BASE], t[CAP]);
+        let next = m.read_u64_le(p);
+        let late = passed(m.read_u64_le(p + DEADLINE), t[NOW]);
+        if late == false { return (next, p); }
+        x = next;
+    }
+    return (0, m.len());
+}
+
+fn walk(t: &[u64], m: &[u8], g: &[u8], all: bool, sort: usize, from: usize, want: usize, most: usize) -> (usize, usize, usize)
+{
+    let mut b = from;
+    let mut seen = 0;
+    let mut found = 0;
+    let mut bytes = 0;
+    let mut left = most;
+    while b < t[COUNT] && left > 0 && seen < want {
+        let (first, start) = below(t, m, t[b + BUCKETS]);
+        let mut next = first;
+        let mut p = start;
+        while p < m.len() {
+            seen = seen + 1;
+            let n = m.read_u32_le(p + KEY);
+            let hit = chosen(g, all, sort, m[p + STATE + 1], m[p + NODE..p + NODE + n]);
+            if hit == true {
+                found = found + 1;
+                bytes = bytes + n + 32;
+            }
+            let (after, q) = below(t, m, next);
+            next = after;
+            p = q;
+        }
+        b = b + 1;
+        left = left - 1;
+    }
+    return (b, found, bytes);
+}
+
+fn listed(t: &[u64], m: &[u8], g: &[u8], all: bool, sort: usize, d: &mut [u8], size: usize, from: usize, to: usize) -> usize
+{
+    let mut b = from;
+    let mut at = size;
+    while b < to {
+        let (first, start) = below(t, m, t[b + BUCKETS]);
+        let mut next = first;
+        let mut p = start;
+        while p < m.len() {
+            let n = m.read_u32_le(p + KEY);
+            let hit = chosen(g, all, sort, m[p + STATE + 1], m[p + NODE..p + NODE + n]);
+            if hit == true { at = bulk(d, at, m[p + NODE..p + NODE + n]); }
+            let (after, q) = below(t, m, next);
+            next = after;
+            p = q;
+        }
+        b = b + 1;
+    }
+    return at;
+}
+
+fn scan(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (good, from) = cursor(s[t[FROM]..t[UPTO]]);
+    if good == false {
+        d.write(0, b"-ERR invalid cursor\r\n");
+        return 21;
+    }
+    let mut p = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut want = 10;
+    let mut u = 0;
+    let mut v = 0;
+    let mut all = true;
+    let mut sort = EVERY;
+    while left > 0 {
+        if left == 1 { return syntax(d); }
+        let (next, a, b) = item(s, p);
+        let (after, x, y) = item(s, next);
+        let w = word(s, a, b);
+        if w == COUNTED {
+            let (fine, n) = integer(s[x..y]);
+            if fine == false { return unfit(d); }
+            if n <= ZERO { return syntax(d); }
+            want = n - ZERO;
+        } else if w == MATCH {
+            u = x;
+            v = y;
+            all = false;
+        } else if w == TYPE {
+            let name = word(s, x, y);
+            sort = sort_of(name);
+        } else {
+            return syntax(d);
+        }
+        p = after;
+        left = left - 2;
+    }
+    let mut to = t[COUNT];
+    let mut found = 0;
+    let mut size = 0;
+    if from < t[COUNT] {
+        let mut most = t[COUNT];
+        if want < most / 10 { most = want * 10 + 1024; }
+        let (end, hits, bytes) = walk(t, m, s[u..v], all, sort, from, want, most);
+        to = end;
+        found = hits;
+        size = bytes;
+    }
+    if d.len() < size + 128 { return more(t, d, size + 128); }
+    let mut next = to;
+    if to >= t[COUNT] { next = 0; }
+    d.write(0, b"*2\r\n$");
+    let w = measured(next);
+    let mut at = digits(d, 5, w);
+    d.write(at, b"\r\n");
+    at = digits(d, at + 2, next);
+    d.write(at, b"\r\n");
+    at = heading(d, at + 2, found);
+    if found == 0 { return at; }
+    return listed(t, m, s[u..v], all, sort, d, at, from, to);
+}
+
+fn keys(t: &mut [u64], m: &mut [u8], g: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (end, found, size) = walk(t, m, g, false, EVERY, 0, FAR, FAR);
+    if d.len() < size + 128 { return more(t, d, size + 128); }
+    let at = heading(d, 0, found);
+    return listed(t, m, g, false, EVERY, d, at, 0, end);
+}
+
+fn roll(t: &mut [u64]) -> usize
+{
+    let x = (t[DICE] ^ t[SEED] ^ t[NOW]).wrapping_add(MIX);
+    let y = (x ^ x >> 30).wrapping_mul(STIR);
+    t[DICE] = y ^ y >> 27;
+    return t[DICE];
+}
+
+fn any_key(t: &mut [u64], m: &mut [u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let mut tries = 0;
+    let mut p = m.len();
+    while tries < 256 {
+        if p < m.len() { break; }
+        let r = roll(t);
+        let mut skip = r >> 56 & 7;
+        let (first, start) = below(t, m, t[(r & 4294967295) % t[COUNT] + BUCKETS]);
+        let mut next = first;
+        p = start;
+        while skip > 0 && p < m.len() {
+            let (after, q) = below(t, m, next);
+            next = after;
+            p = q;
+            skip = skip - 1;
+        }
+        tries = tries + 1;
+    }
+    let mut b = 0;
+    while b < t[COUNT] {
+        if p < m.len() { break; }
+        let (_, q) = below(t, m, t[b + BUCKETS]);
+        p = q;
+        b = b + 1;
+    }
+    if p == m.len() { return none(d); }
+    let n = m.read_u32_le(p + KEY);
+    let size = bulk(d, 0, m[p + NODE..p + NODE + n]);
+    if size == 0 { return more(t, d, n + 32); }
+    return size;
+}
+
+fn equal(a: &[u8], b: &[u8]) -> bool
+{
+    if a.len() != b.len() { return false; }
+    return alike(a, b);
+}
+
+fn missing(d: &mut [u8]) -> usize
+    requires d.len() >= 1024
+{
+    d.write(0, b"-ERR no such key\r\n");
+    return 18;
+}
+
+fn duplicate(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], p: usize, a: usize, b: usize) -> usize
+{
+    let type = typed(m, p);
+    if type != 0 { return mistyped(d); }
+    let key = t[UPTO] - t[FROM];
+    let have = m.read_u32_le(p + VALUE);
+    if have + (b - a) + 40 > t[CAP] / 64 { return full(d, t[CAP], have + (b - a)); }
+    if d.len() < have { return more(t, d, have); }
+    let deadline = m.read_u64_le(p + DEADLINE);
+    copy(d[0..have], m[p + NODE + key..p + NODE + key + have]);
+    let done = cache_put(t, m, s[a..b], d[0..have], deadline);
+    if done == false { return full(d, t[CAP], have + (b - a)); }
+    return 1;
+}
+
+fn rename(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], new: bool) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (_, a, b) = item(s, t[REST]);
+    let p = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    if p == m.len() { return missing(d); }
+    let same = equal(s[a..b], s[t[FROM]..t[UPTO]]);
+    if same == true {
+        if new == true { return number(d, 0); }
+        return okay(d);
+    }
+    if new == true {
+        let q = cache_find(t, m, s[a..b]);
+        if q != m.len() { return number(d, 0); }
+    }
+    let done = duplicate(t, m, s, d, p, a, b);
+    if done != 1 { return done; }
+    cache_drop(t, m, s[t[FROM]..t[UPTO]]);
+    if new == true { return number(d, 1); }
+    return okay(d);
+}
+
+fn copy_asked(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize, usize)
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (next, a, b) = item(s, t[REST]);
+    let mut p = next;
+    let mut left = t[ARGC] - 3;
+    let mut over = false;
+    while left > 0 {
+        let (after, x, y) = item(s, p);
+        let w = word(s, x, y);
+        p = after;
+        left = left - 1;
+        if w == REPLACE {
+            over = true;
+        } else if w == DB && left > 0 {
+            let (rest, u, v) = item(s, p);
+            let (good, n) = integer(s[u..v]);
+            if good == false { let bad = unfit(d); return (bad, 0, 0); }
+            if n != ZERO { let bad = select(d, s[u..v]); return (bad, 0, 0); }
+            p = rest;
+            left = left - 1;
+        } else {
+            let bad = syntax(d);
+            return (bad, 0, 0);
+        }
+    }
+    let same = equal(s[a..b], s[t[FROM]..t[UPTO]]);
+    if same == true {
+        d.write(0, b"-ERR source and destination objects are the same\r\n");
+        return (50, 0, 0);
+    }
+    let q = cache_find(t, m, s[a..b]);
+    let from = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    if from == m.len() || q != m.len() && over == false {
+        let no = number(d, 0);
+        return (no, 0, 0);
+    }
+    return (0, a, b);
+}
+
+fn copy_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let (said, a, b) = copy_asked(t, m, s, d);
+    if said != 0 { return said; }
+    let from = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    let done = duplicate(t, m, s, d, from, a, b);
+    if done != 1 { return done; }
+    return number(d, 1);
+}
+
+fn expiry(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], unit: usize) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let p = cache_find(t, m, key);
+    if p == m.len() {
+        d.write(0, b":-2\r\n");
+        return 5;
+    }
+    let deadline = m.read_u64_le(p + DEADLINE);
+    if deadline == 0 {
+        d.write(0, b":-1\r\n");
+        return 5;
+    }
+    if unit == 1 { return number(d, deadline); }
+    return number(d, (deadline + 500) / 1000);
+}
+
+fn canonical(v: &[u8]) -> bool
+{
+    let (good, x) = integer(v);
+    if good == false { return false; }
+    if v.len() == 1 { return true; }
+    if v[0] == 45 && v[1] == 48 || v[0] == 48 || v[0] == 43 { return false; }
+    return true;
+}
+
+fn subject(s: &[u8], d: &mut [u8], n: usize, a: usize, b: usize) -> usize
+{
+    let w = word(s, a, b);
+    if w == HELP && n == 2 { return 0; }
+    if w != ENCODING && w != REFCOUNT && w != IDLETIME && w != FREQ {
+        d.write(0, b"-ERR unknown subcommand '");
+        let mut end = b;
+        if end - a > 128 { end = a + 128; }
+        let at = quoted(d, 25, s[a..end]);
+        d.write(at, b"'. Try OBJECT HELP.\r\n");
+        return at + 21;
+    }
+    if n != 3 {
+        d.write(0, b"-ERR wrong number of arguments for 'object|");
+        return spell(d, 43, w);
+    }
+    return 0;
+}
+
+fn object(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let w = word(s, t[FROM], t[UPTO]);
+    if w == HELP && t[ARGC] == 2 {
+        d.write(0, b"*5\r\n+OBJECT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:\r\n");
+        d.write(70, b"+ENCODING <key>\r\n+FREQ <key>\r\n+IDLETIME <key>\r\n+REFCOUNT <key>\r\n");
+        return 134;
+    }
+    let bad = subject(s, d, t[ARGC], t[FROM], t[UPTO]);
+    if bad != 0 { return bad; }
+    let (_, a, b) = item(s, t[REST]);
+    let p = cache_find(t, m, s[a..b]);
+    if p == m.len() { return none(d); }
+    if w == REFCOUNT { return number(d, 1); }
+    if w == IDLETIME { return number(d, 0); }
+    if w == FREQ {
+        d.write(0, b"-ERR An LFU maxmemory policy is not selected, access frequency not tracked.");
+        d.write(75, b" Please note that when switching between policies at runtime LRU and LFU");
+        d.write(147, b" data will take some time to adjust.\r\n");
+        return 185;
+    }
+    let type = typed(m, p);
+    if type != 0 { return mistyped(d); }
+    let from = p + NODE + (b - a);
+    let n = m.read_u32_le(p + VALUE);
+    let whole = canonical(m[from..from + n]);
+    if whole == true {
+        d.write(0, b"$3\r\nint\r\n");
+        return 9;
+    }
+    if n <= 44 {
+        d.write(0, b"$6\r\nembstr\r\n");
+        return 12;
+    }
+    d.write(0, b"$3\r\nraw\r\n");
+    return 9;
+}

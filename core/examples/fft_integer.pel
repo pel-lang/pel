@@ -1,0 +1,129 @@
+use fft_prime;
+
+const LIFT: usize = 8198552886743558641;
+const SHORT: usize = 96;
+
+spec fn value(a: &[u32], n: usize) -> usize {
+    if n == 0 { 0 } else { value(a, n - 1) + (a[n - 1] << 32 * (n - 1)) }
+}
+
+spec fn length(total: usize) -> usize { 1 << levels(2 * total, 64) }
+
+spec fn prepared_for(total: usize, table: &[u64]) -> bool {
+    table.len() % 2 == 0 && tabled(length(total), table[0..table.len() >> 1], 0)
+        && tabled(length(total), table[table.len() >> 1..], 1)
+}
+
+spec fn short_enough(total: usize, cut: usize) -> bool { cut <= total && 2 * total <= TOP }
+
+fn school(out: &mut [u32], x: &[u32], y: &[u32]) -> usize
+    requires out.len() == x.len() + y.len()
+{
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = 0;
+        i = i + 1;
+    }
+    let mut j = 0;
+    while j < y.len() {
+        let by = y[j];
+        let mut carry = 0;
+        let mut k = 0;
+        while k < x.len() {
+            carry = carry + out[j + k] + x[k] * by;
+            out[j + k] = carry as u32;
+            carry = carry >> 32;
+            k = k + 1;
+        }
+        out[j + k] = carry;
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn copy(out: &mut [u32], src: &[u32]) -> usize
+    requires out.len() == src.len()
+{
+    let mut k = 0;
+    while k < src.len() {
+        out[k] = src[k];
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn halve(out: &mut [u32], src: &[u32]) -> usize
+    requires 2 * src.len() <= out.len()
+{
+    let mut k = 0;
+    while k < src.len() {
+        let v = src[k];
+        out[2 * k] = v & 65535;
+        out[2 * k + 1] = v >> 16;
+        k = k + 1;
+    }
+    k = 2 * k;
+    while k < out.len() {
+        out[k] = 0;
+        k = k + 1;
+    }
+    return 0;
+}
+
+inline fn lifted(r: u64, s: u64) -> u64 {
+    return r + P0 * times(s + 3 * P1 - r, LIFT, P1);
+}
+
+fn gather(out: &mut [u32], a: &[u32], b: &[u32]) -> usize {
+    let mut carry = 0;
+    let mut k = 0;
+    while k < out.len() {
+        carry = carry + lifted(a[2 * k], b[2 * k]);
+        let low = carry & 65535;
+        carry = (carry >> 16) + lifted(a[2 * k + 1], b[2 * k + 1]);
+        out[k] = low | (carry & 65535) << 16;
+        carry = carry >> 16;
+        k = k + 1;
+    }
+    return 0;
+}
+
+pub fn integer_multiply(xy: &mut [u32], cut: usize, room: &mut [u32], table: &[u64]) -> Outcome
+    requires forall i in 0..table.len() >> 1: prepared(table[0..table.len() >> 1], i, 0) == true,
+        forall i in 0..table.len() >> 1: prepared(table[table.len() >> 1..], i, 1) == true
+    ensures short_enough(xy.len(), cut) == false ==> result == Outcome::Size,
+        short_enough(xy.len(), cut) == true && prepared_for(xy.len(), table) == false ==>
+            result == Outcome::Table,
+        short_enough(xy.len(), cut) == true && prepared_for(xy.len(), table) == true
+            && room.len() < 3 * length(xy.len()) ==> result == Outcome::Room,
+        short_enough(xy.len(), cut) == true && prepared_for(xy.len(), table) == true
+            && room.len() >= 3 * length(xy.len()) ==> result == Outcome::Ok,
+        result == Outcome::Ok ==>
+            value(xy, xy.len()) == old(value(xy, cut)) * old(value(xy[cut..], xy.len() - cut)),
+        forall k in 0..xy.len(): result != Outcome::Ok ==> xy[k] == old(xy[k])
+{
+    let total = xy.len();
+    if cut > total || total > TOP >> 1 { return Outcome::Size; }
+    let mut n = 1;
+    while n < 2 * total { n = 2 * n; }
+    let m = table.len() >> 1;
+    if table.len() & 1 == 1 { return Outcome::Table; }
+    let low = ntt_ready(n, table[0..m], 0);
+    if low != Outcome::Ok { return low; }
+    let high = ntt_ready(n, table[m..2 * m], 1);
+    if high != Outcome::Ok { return high; }
+    if room.len() < 3 * n { return Outcome::Room; }
+    if cut < SHORT || total - cut < SHORT {
+        school(room[0..total], xy[0..cut], xy[cut..total]);
+        copy(xy, room[0..total]);
+        return Outcome::Ok;
+    }
+    halve(room[0..n], xy[0..cut]);
+    halve(room[n..2 * n], xy[cut..total]);
+    ntt_convolve(room[0..n], room[n..2 * n], table[0..m], 0);
+    halve(room[2 * n..3 * n], xy[0..cut]);
+    halve(room[n..2 * n], xy[cut..total]);
+    ntt_convolve(room[2 * n..3 * n], room[n..2 * n], table[m..2 * m], 1);
+    gather(xy, room[0..n], room[2 * n..3 * n]);
+    return Outcome::Ok;
+}

@@ -1,0 +1,465 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use set;
+use sorted;
+use real;
+
+const ZUNION: usize = b"zunion";
+const ZINTER: usize = b"zinter";
+const ZDIFF: usize = b"zdiff";
+const ZUNIONSTORE: usize = 80;
+const ZINTERSTORE: usize = 81;
+const ZDIFFSTORE: usize = 82;
+const ZINTERCARD: usize = 83;
+
+const ZUNIONST: usize = b"zunionst";
+const ZINTERST: usize = b"zinterst";
+const ZDIFFSTO: usize = b"zdiffsto";
+const ZINTERCA: usize = b"zinterca";
+const WEIGHTS: usize = b"weights";
+const AGGREGAT: usize = b"aggregat";
+const TOTALLED: usize = b"sum";
+const CAPPED: usize = b"limit";
+const LEAST: usize = b"min";
+const GREATEST: usize = b"max";
+const ONE: usize = 4607182418800017408;
+const CELL: usize = 16;
+const ORDERED: usize = 64;
+
+fn mix_limits(verb: usize) -> (usize, usize)
+{
+    if verb == ZUNION || verb == ZINTER || verb == ZDIFF || verb == ZINTERCARD { return (3, FAR); }
+    if verb == ZUNIONSTORE || verb == ZINTERSTORE || verb == ZDIFFSTORE { return (4, FAR); }
+    return (0, 0);
+}
+
+fn mix_ref(p: &[u8], list: usize, i: usize) -> usize
+{
+    let x = p.read_u32_le(list + 4 + CELL * i);
+    if x == 0 { return 0; }
+    return x * UNIT + 4;
+}
+
+fn mix_count(p: &[u8], list: usize, i: usize) -> usize
+{
+    let r = mix_ref(p, list, i);
+    if r == 0 { return 0; }
+    return p.read_u32_le(r + TOTAL);
+}
+
+fn mix_swap(p: &mut [u8], list: usize, i: usize, j: usize) -> usize
+{
+    let a = list + 4 + CELL * i;
+    let b = list + 4 + CELL * j;
+    let x = p.read_u64_le(a);
+    let y = p.read_u64_le(a + 8);
+    p.write_u64_le(a, p.read_u64_le(b));
+    p.write_u64_le(a + 8, p.read_u64_le(b + 8));
+    p.write_u64_le(b, x);
+    p.write_u64_le(b + 8, y);
+    return 0;
+}
+
+fn mix_sort(p: &mut [u8], list: usize, n: usize) -> usize
+{
+    let mut i = 1;
+    while i < n {
+        let mut j = i;
+        if n > ORDERED {
+            if mix_count(p, list, i) < mix_count(p, list, 0) { mix_swap(p, list, 0, i); }
+            j = 0;
+        }
+        while j > 0 {
+            if mix_count(p, list, j) >= mix_count(p, list, j - 1) { break; }
+            mix_swap(p, list, j, j - 1);
+            j = j - 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn mix_gather(t: &mut [u64], m: &mut [u8], s: &[u8], first: usize, n: usize, list: usize) -> bool
+{
+    let base = t[POOL];
+    let mut at = first;
+    let mut i = 0;
+    while i < n {
+        let (next, a, b) = item(s, at);
+        at = next;
+        let (state, r) = kind_open(t, m, s[a..b], SORTED_KIND);
+        let mut good = state;
+        let mut root = r;
+        if state == 2 {
+            let (again, q) = kind_open(t, m, s[a..b], SET_KIND);
+            good = again;
+            root = q;
+        }
+        if good == 2 { return false; }
+        let mut ref = 0;
+        if good == 1 { ref = root / UNIT; }
+        m.write_u64_le(base + list + 4 + CELL * i, ref);
+        m.write_u64_le(base + list + 12 + CELL * i, ONE);
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mix_part(p: &[u8], r: usize, i: usize) -> (usize, usize, usize)
+{
+    if p[r + KIND] == SORTED_KIND {
+        if i >= p.read_u32_le(r + TOTAL) { return (0, 0, 0); }
+        let (at, n) = row_get(p, r, i, SCORES);
+        return (at, n, i + n);
+    }
+    let size = p.read_u32_le(r + SIZE);
+    let mut k = i;
+    while k < size {
+        let b = table_bucket(p, r, k);
+        k = k + 1;
+        if b != 0 { return (b + BODY, p.read_u16_le(b + HERE), k); }
+    }
+    return (0, 0, 0);
+}
+
+fn mix_find(p: &[u8], r: usize, v: &[u8]) -> (bool, usize)
+{
+    if r == 0 { return (false, 0); }
+    if p[r + KIND] == SORTED_KIND {
+        let (had, score) = sorted_find(p, r, v);
+        return (had, score);
+    }
+    let (_, at, _) = table_find(p, r, v, PLAIN, hashed(v, table_seed(p)));
+    if at == 0 { return (false, 0); }
+    return (true, ONE);
+}
+
+fn mix_weigh(score: usize, weight: usize) -> usize
+{
+    if weight == ONE { return score; }
+    let x = real_times(score, weight);
+    if x == SCORE_SIGN { return 0; }
+    return x;
+}
+
+fn mix_real(x: usize) -> usize
+{
+    let bad = real_nan(x);
+    if bad == true { return 0; }
+    return x;
+}
+
+fn mix_join(a: usize, b: usize, rule: usize) -> usize
+{
+    if rule == TOTALLED {
+        let x = mix_real(real_add(a, b));
+        if x == SCORE_SIGN { return 0; }
+        return x;
+    }
+    let bad = real_nan(b);
+    if bad == true { return a; }
+    if rule == LEAST && row_order(b) < row_order(a) { return b; }
+    if rule == GREATEST && row_order(b) > row_order(a) { return b; }
+    return a;
+}
+
+fn mix_one(p: &[u8], list: usize, n: usize, at: usize, first: usize, how: usize, rule: usize) -> (bool, usize)
+{
+    let (from, k, _) = text_at(p, at);
+    let mut score = first;
+    let mut i = 1;
+    while i < n {
+        let (had, other) = mix_find(p, mix_ref(p, list, i), p[from..from + k]);
+        if had == true && how == LESS || had == false && how == MEET { return (false, 0); }
+        if how == MEET { score = mix_join(score, mix_weigh(other, p.read_u64_le(list + 12 + CELL * i)), rule); }
+        i = i + 1;
+    }
+    return (true, score);
+}
+
+fn mix_build(p: &mut [u8], list: usize, n: usize, how: usize, rule: usize, to: usize) -> bool
+{
+    let mut lead = 0;
+    let mut last = 1;
+    if how == JOIN { last = n; }
+    while lead < last {
+        let r = mix_ref(p, list, lead);
+        let weight = p.read_u64_le(list + 12 + CELL * lead);
+        lead = lead + 1;
+        let mut place = 0;
+        while r != 0 {
+            let (start, count, next) = mix_part(p, r, place);
+            if start == 0 { break; }
+            place = next;
+            let mut at = start;
+            let mut left = count;
+            while left > 0 {
+                left = left - 1;
+                let (from, k, tail) = text_at(p, at);
+                let mut score = ONE;
+                let mut after = tail;
+                if p[r + KIND] == SORTED_KIND {
+                    score = p.read_u64_le(tail);
+                    after = tail + 8;
+                }
+                score = mix_real(mix_weigh(score, weight));
+                let mut keep = true;
+                let mut had = false;
+                let mut was = 0;
+                if how == JOIN {
+                    let (x, y) = sorted_find(p, to, p[from..from + k]);
+                    had = x;
+                    was = y;
+                    if had == true { score = mix_join(was, score, rule); }
+                } else {
+                    let (x, y) = mix_one(p, list, n, at, score, how, rule);
+                    keep = x;
+                    score = y;
+                }
+                if keep == true && (had == false || was != score) {
+                    let done = sorted_bring(p, to, at, score, had, was);
+                    if done == false { return false; }
+                }
+                at = after;
+            }
+        }
+    }
+    return true;
+}
+
+fn mix_meet_count(p: &[u8], list: usize, n: usize, limit: usize) -> usize
+{
+    let r = mix_ref(p, list, 0);
+    if r == 0 { return 0; }
+    let mut place = 0;
+    let mut total = 0;
+    while place < 4294967296 {
+        let (start, count, next) = mix_part(p, r, place);
+        if start == 0 { break; }
+        place = next;
+        let mut at = start;
+        let mut left = count;
+        while left > 0 {
+            left = left - 1;
+            let (keep, _) = mix_one(p, list, n, at, 0, MEET, LEAST);
+            if keep == true {
+                total = total + 1;
+                if total == limit { return total; }
+            }
+            let (_, _, tail) = text_at(p, at);
+            at = tail;
+            if p[r + KIND] == SORTED_KIND { at = tail + 8; }
+        }
+    }
+    return total;
+}
+
+fn mix_weights(p: &mut [u8], s: &[u8], first: usize, n: usize, list: usize) -> (bool, usize)
+{
+    let mut at = first;
+    let mut i = 0;
+    while i < n {
+        let (next, a, b) = item(s, at);
+        at = next;
+        let (good, bits) = score_read(s[a..b]);
+        if good != 1 { return (false, at); }
+        p.write_u64_le(list + 12 + CELL * i, bits);
+        i = i + 1;
+    }
+    return (true, at);
+}
+
+fn mix_options(p: &mut [u8], s: &[u8], first: usize, count: usize, n: usize, list: usize, verb: usize) -> (usize, usize, usize, bool)
+{
+    let mut at = first;
+    let mut left = count;
+    let mut rule = TOTALLED;
+    let mut limit = 0;
+    let mut scored = false;
+    let card = is(verb, ZINTERCARD);
+    let mut plain = card;
+    if verb == ZDIFF || verb == ZDIFFSTORE { plain = true; }
+    while left > 0 {
+        let (next, a, b) = item(s, at);
+        let name = word(s, a, b);
+        at = next;
+        left = left - 1;
+        let long = sorted_scored(s, a, b);
+        if plain == false && name == WEIGHTS && left >= n {
+            let (good, end) = mix_weights(p, s, at, n, list);
+            if good == false { return (2, 0, 0, false); }
+            at = end;
+            left = left - n;
+        } else if plain == false && b - a == 9 && word(s, a, a + 8) == AGGREGAT && s[b - 1] | 32 == 101 && left >= 1 {
+            let (after, c, e) = item(s, at);
+            rule = word(s, c, e);
+            if rule != TOTALLED && rule != LEAST && rule != GREATEST { return (1, 0, 0, false); }
+            at = after;
+            left = left - 1;
+        } else if card == true && name == CAPPED && left >= 1 {
+            let (after, c, e) = item(s, at);
+            let (good, x) = integer(s[c..e]);
+            if good == false || x < ZERO { return (3, 0, 0, false); }
+            limit = x - ZERO;
+            at = after;
+            left = left - 1;
+        } else if long == true && b - a == 10 && (verb == ZUNION || verb == ZINTER || verb == ZDIFF) {
+            scored = true;
+        } else {
+            return (1, 0, 0, false);
+        }
+    }
+    return (0, rule, limit, scored);
+}
+
+fn mix_refused(d: &mut [u8], why: usize) -> usize
+{
+    if why == 2 {
+        d.write(0, b"-ERR weight value is not a float\r\n");
+        return 34;
+    }
+    if why == 3 {
+        d.write(0, b"-ERR LIMIT can't be negative\r\n");
+        return 30;
+    }
+    return syntax(d);
+}
+
+fn mix_reply(t: &mut [u64], m: &mut [u8], d: &mut [u8], r: usize, scored: bool) -> usize
+{
+    let base = t[POOL];
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut out = 0;
+    if total != 0 {
+        let need = sorted_weigh(m[base..m.len()], r, 0, total) + 64;
+        if need > d.len() {
+            root_drop(m[base..m.len()], r);
+            return more(t, d, need);
+        }
+    }
+    let mut how = 0;
+    if scored == true { how = 1; }
+    out = heading(d, 0, total * (1 + how));
+    out = sorted_emit(m, base, d, out, r, 0, total, how);
+    root_drop(m[base..m.len()], r);
+    return out;
+}
+
+fn mix_finish(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], r: usize) -> usize
+{
+    let base = t[POOL];
+    let count = m.read_u32_le(base + r + TOTAL);
+    if count == 0 {
+        root_drop(m[base..m.len()], r);
+        cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
+        return integral(d, 0);
+    }
+    let good = kind_adopt(t, m, s[t[FROM]..t[UPTO]], r, SORTED_KIND, 0);
+    if good == false { return exhausted(t, d); }
+    kind_log(t, m, s);
+    return integral(d, count);
+}
+
+fn mix_make(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], list: usize, n: usize, rule: usize, how: usize) -> usize
+{
+    let base = t[POOL];
+    let r = root_new(m[base..m.len()], SORTED_KIND, hashed(s[t[FROM]..t[UPTO]], t[SEED]));
+    if r == 0 { return 0; }
+    let made = mix_build(m[base..m.len()], list, n, how, rule, r);
+    if made == true { return r; }
+    root_drop(m[base..m.len()], r);
+    return 0;
+}
+
+fn mix_few(d: &mut [u8], verb: usize) -> usize
+{
+    let mut w = verb;
+    if verb == ZUNIONSTORE { w = ZUNIONST; }
+    if verb == ZINTERSTORE { w = ZINTERST; }
+    if verb == ZDIFFSTORE { w = ZDIFFSTO; }
+    if verb == ZINTERCARD { w = ZINTERCA; }
+    d.write(0, b"-ERR at least 1 input key is needed for '");
+    let mut at = spell(d, 41, w) - 11;
+    if verb == ZUNIONSTORE || verb == ZINTERSTORE {
+        d.write(at, b"ore");
+        at = at + 3;
+    }
+    if verb == ZDIFFSTORE || verb == ZINTERCARD {
+        d[at] = 114;
+        d[at + 1] = 101;
+        if verb == ZINTERCARD { d[at + 1] = 100; }
+        at = at + 2;
+    }
+    d.write(at, b"' command\r\n");
+    return at + 11;
+}
+
+fn mix_after(s: &[u8], first: usize, n: usize) -> usize
+{
+    let mut at = first;
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+        let (next, _, _) = item(s, at);
+        at = next;
+    }
+    return at;
+}
+
+fn mix_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let mut store = false;
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut first = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut how = JOIN;
+    if verb == ZINTER || verb == ZINTERSTORE || verb == ZINTERCARD { how = MEET; }
+    if verb == ZDIFF || verb == ZDIFFSTORE { how = LESS; }
+    if verb == ZUNIONSTORE || verb == ZINTERSTORE || verb == ZDIFFSTORE {
+        let (next, x, y) = item(s, first);
+        store = true;
+        first = next;
+        a = x;
+        b = y;
+        left = left - 1;
+    }
+    let (good, x) = integer(s[a..b]);
+    if good == false { return unfit(d); }
+    if x <= ZERO { return mix_few(d, verb); }
+    let n = x - ZERO;
+    if n > left { return syntax(d); }
+    let ready = kinds_ready(t, m, n * CELL + 256);
+    if ready == false { return exhausted(t, d); }
+    let list = pool_take(m[base..m.len()], n * CELL);
+    if list == 0 { return exhausted(t, d); }
+    let whole = mix_gather(t, m, s, first, n, list);
+    if whole == false {
+        pool_give(m[base..m.len()], list);
+        return mistyped(d);
+    }
+    let (why, rule, limit, scored) = mix_options(m[base..m.len()], s, mix_after(s, first, n), left - n, n, list, verb);
+    if why != 0 {
+        pool_give(m[base..m.len()], list);
+        return mix_refused(d, why);
+    }
+    if how != LESS { mix_sort(m[base..m.len()], list, n); }
+    if verb == ZINTERCARD {
+        let count = mix_meet_count(m[base..m.len()], list, n, limit);
+        pool_give(m[base..m.len()], list);
+        return integral(d, count);
+    }
+    let r = mix_make(t, m, s, d, list, n, rule, how);
+    pool_give(m[base..m.len()], list);
+    if r == 0 { return exhausted(t, d); }
+    if store == true { return mix_finish(t, m, s, d, r); }
+    return mix_reply(t, m, d, r, scored);
+}

@@ -299,6 +299,7 @@ impl<E> Graph<E> {
                     tries.push_str("intro; arith");
                     tries.push_str(&" }".repeat(last as usize + 1));
                 }
+                tries.push_str(" | compute [and_byte, or_byte, xor_byte, anded_if, ored_if, xored_if, and_bit_def, or_bit_def, xor_bit_def]");
                 format!(" >> {{ conjs >> {{ assumption | arith | {{ simp{open} >> arith }} | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
             }
         };

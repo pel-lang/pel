@@ -94,14 +94,15 @@ proof intro; simp [UPDATE_def] qed
 define uint32_on (accept:(num -> num) -> bool) (g:(num -> num) -> num) =
   !r. accept r ==> g r < 4294967296;
 
-theorem narrow_arg: !i n. n <= 4294967296 ==> uint32_on (\r. r i < n) (\r. r i)
+theorem narrow_arg: !i n. n <= 4294967296 ==>
+  uint32_on (\r. r i < WORD /\ r i < n) (\r. r i)
 proof intro; unfold [uint32_on_def]; intro; arith qed
 
 theorem narrow_const: !accept n. n < 4294967296 ==> uint32_on accept (\r. n)
 proof intro; unfold [uint32_on_def]; intro; assumption qed
 
-theorem possible_input: !i n. 0 < n ==> ?(r:num -> num). r i < n
-proof intro; exists "\j. 0"; simp qed
+theorem possible_input: !i n. 0 < n ==> ?(r:num -> num). r i < WORD /\ r i < n
+proof intro; exists "\j. 0"; unfold [WORD_def]; conjs >> { simp | arith } qed
 
 theorem implements: !accept result laws image.
   (?r. accept r) ==> computes image result ==>

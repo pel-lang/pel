@@ -1,0 +1,364 @@
+use log;
+use cache;
+use server;
+
+const THIRD_PLAIN: usize = 0;
+const THIRD_MAP: usize = 1;
+const THIRD_SET: usize = 2;
+const THIRD_EACH: usize = 3;
+const THIRD_SECOND: usize = 4;
+const THIRD_LATER: usize = 5;
+const THIRD_PAIRS: usize = 6;
+const THIRD_FIELDS: usize = 7;
+const THIRD_TEXT: usize = 8;
+const THIRD_PUSH: usize = 9;
+const THIRD_KEYED: usize = 10;
+const THIRD_SAME: usize = 11;
+const THIRD_PLACED: usize = 12;
+
+const Y_HGETALL: usize = b"hgetall";
+const Y_LCS: usize = b"lcs";
+const Y_CONFIG: usize = b"config";
+const Y_HELLO: usize = b"hello";
+const Y_SMEMBERS: usize = b"smembers";
+const Y_SINTER: usize = b"sinter";
+const Y_SUNION: usize = b"sunion";
+const Y_SDIFF: usize = b"sdiff";
+const Y_SPOP: usize = b"spop";
+const Y_ZSCORE: usize = b"zscore";
+const Y_ZMSCORE: usize = b"zmscore";
+const Y_ZINCRBY: usize = b"zincrby";
+const Y_ZADD: usize = b"zadd";
+const Y_ZRANK: usize = b"zrank";
+const Y_ZREVRANK: usize = b"zrevrank";
+const Y_GEOPOS: usize = b"geopos";
+const Y_GEORADIU: usize = b"georadiu";
+const Y_GEOSEARC: usize = b"geosearc";
+const Y_ZPOPMIN: usize = b"zpopmin";
+const Y_ZPOPMAX: usize = b"zpopmax";
+const Y_BZPOPMIN: usize = b"bzpopmin";
+const Y_BZPOPMAX: usize = b"bzpopmax";
+const Y_ZMPOP: usize = b"zmpop";
+const Y_BZMPOP: usize = b"bzmpop";
+const Y_ZRANGE: usize = b"zrange";
+const Y_ZINTER: usize = b"zinter";
+const Y_ZUNION: usize = b"zunion";
+const Y_ZDIFF: usize = b"zdiff";
+const Y_ZREVRANG: usize = b"zrevrang";
+const Y_ZRANGEBY: usize = b"zrangeby";
+const Y_ZRANDMEM: usize = b"zrandmem";
+const Y_HRANDFIE: usize = b"hrandfie";
+const Y_WITHSCOR: usize = b"withscor";
+const Y_ES: usize = b"es";
+const Y_INFO: usize = b"info";
+const Y_CLIENT: usize = b"client";
+const Y_LIST: usize = b"list";
+const Y_SUBSCRIB: usize = b"subscrib";
+const Y_PSUBSCRI: usize = b"psubscri";
+const Y_UNSUBSCR: usize = b"unsubscr";
+const Y_PUNSUBSC: usize = b"punsubsc";
+const Y_XREAD: usize = b"xread";
+const Y_XREADGRO: usize = b"xreadgro";
+const Y_COMMAND: usize = b"command";
+const Y_DOCS: usize = b"docs";
+const Y_LRANGE: usize = b"lrange";
+const Y_HKEYS: usize = b"hkeys";
+const Y_HVALS: usize = b"hvals";
+const Y_KEYS: usize = b"keys";
+
+fn third_scored(s: &[u8], n: usize, from: usize, skip: usize) -> usize
+    requires from <= s.len(), 0 < s.len(), s.len() <= FAR
+{
+    let mut p = from;
+    let mut left = n - 2;
+    let mut early = skip;
+    while left > 0 {
+        let (next, a, b) = item(s, p);
+        if early > 0 {
+            early = early - 1;
+        } else if b - a == 10 {
+            let w = word(s, a, a + 8);
+            let e = word(s, a + 8, b);
+            if w == Y_WITHSCOR && e == Y_ES { return THIRD_PAIRS; }
+        }
+        p = next;
+        left = left - 1;
+    }
+    return THIRD_PLAIN;
+}
+
+fn third_shape(s: &[u8], first: usize) -> usize
+    requires 0 < s.len(), s.len() <= FAR
+{
+    let (state, _, n, a, b, c, e, p) = parse(s);
+    if state != 1 || n == 0 { return THIRD_PLAIN; }
+    let mut w = 0;
+    if b - a <= 8 { w = word(s, a, b); } else { w = word(s, a, a + 8); }
+    if b - a > 8 {
+        if w == Y_ZREVRANG || w == Y_ZRANGEBY && n > 3 { return third_scored(s, n, p, 2); }
+        if w == Y_ZRANDMEM && n == 4 { return THIRD_PAIRS; }
+        if w == Y_HRANDFIE && n == 4 { return THIRD_FIELDS; }
+        if w == Y_SUBSCRIB || w == Y_PSUBSCRI || w == Y_UNSUBSCR || w == Y_PUNSUBSC { return THIRD_PUSH; }
+        if w == Y_XREADGRO { return THIRD_KEYED; }
+        if w == Y_GEORADIU || w == Y_GEOSEARC { return THIRD_PLACED; }
+        return THIRD_PLAIN;
+    }
+    if first == 36 {
+        if w == Y_ZSCORE || w == Y_ZINCRBY || w == Y_ZADD { return THIRD_EACH; }
+        if w == Y_INFO { return THIRD_TEXT; }
+        if w == Y_CLIENT && n > 1 {
+            let how = word(s, c, e);
+            if how == Y_INFO || how == Y_LIST { return THIRD_TEXT; }
+        }
+        return THIRD_SAME;
+    }
+    if w == Y_LRANGE || w == Y_HKEYS || w == Y_HVALS || w == Y_KEYS { return THIRD_SAME; }
+    if w == Y_HGETALL || w == Y_LCS || w == Y_CONFIG || w == Y_HELLO { return THIRD_MAP; }
+    if w == Y_COMMAND && n > 1 {
+        let how = word(s, c, e);
+        if how == Y_DOCS { return THIRD_MAP; }
+    }
+    if w == Y_SMEMBERS || w == Y_SINTER || w == Y_SUNION || w == Y_SDIFF || w == Y_SPOP { return THIRD_SET; }
+    if w == Y_ZRANGE { return third_scored(s, n, p, 2); }
+    if w == Y_ZINTER || w == Y_ZUNION || w == Y_ZDIFF {
+        let mut keys = 0;
+        let mut i = c;
+        while i < e && keys < 1048576 {
+            keys = keys * 10 + (s[i] & 15);
+            i = i + 1;
+        }
+        return third_scored(s, n, p, keys);
+    }
+    if w == Y_ZMSCORE || w == Y_ZRANK || w == Y_ZREVRANK || w == Y_GEOPOS { return THIRD_EACH; }
+    if w == Y_ZPOPMIN || w == Y_ZPOPMAX {
+        if n == 2 { return THIRD_SECOND; }
+        return THIRD_PAIRS;
+    }
+    if w == Y_BZPOPMIN || w == Y_BZPOPMAX || w == Y_ZMPOP || w == Y_BZMPOP { return THIRD_LATER; }
+    if w == Y_XREAD { return THIRD_KEYED; }
+    return THIRD_PLAIN;
+}
+
+fn third_line(d: &[u8], at: usize) -> (usize, usize)
+    requires at < d.len()
+{
+    let mut n = 0;
+    let mut i = at + 1;
+    while i < d.len() && d[i] != 13 {
+        n = (n * 10 + (d[i] & 15)) & 1099511627775;
+        i = i + 1;
+    }
+    return (n, i + 2);
+}
+
+fn third_move(d: &mut [u8], to: usize, from: usize, n: usize) -> usize
+    requires to <= from, from <= d.len(), n <= d.len() - from
+{
+    if to == from { return to + n; }
+    let mut i = 0;
+    while n - i >= 8 {
+        let w = d.read_u64_le(from + i);
+        d.write_u64_le(to + i, w);
+        i = i + 8;
+    }
+    while i < n {
+        d[to + i] = d[from + i];
+        i = i + 1;
+    }
+    return to + n;
+}
+
+fn third_right(d: &mut [u8], size: usize, by: usize) -> usize
+    requires size <= d.len(), by <= d.len() - size
+{
+    let mut i = size;
+    while i > 0 {
+        i = i - 1;
+        d[i + by] = d[i];
+    }
+    return size + by;
+}
+
+fn third_head(d: &mut [u8], at: usize, mark: usize, n: usize) -> usize
+    requires at + 24 <= d.len()
+{
+    d[at] = mark;
+    let end = digits(d, at + 1, n);
+    d.write(end, b"\r\n");
+    return end + 2;
+}
+
+fn third_whole(d: &mut [u8], size: usize, mark: usize, unit: usize) -> usize
+    requires size <= d.len(), 64 <= d.len()
+{
+    let (n, body) = third_line(d, 0);
+    d[0] = mark;
+    if unit == 1 { return size; }
+    let end = third_head(d, 0, mark, n / 2);
+    return third_move(d, end, body, size - body);
+}
+
+fn third_text(d: &mut [u8], size: usize) -> usize
+    requires size <= d.len(), 64 <= d.len()
+{
+    let (n, body) = third_line(d, 0);
+    let end = third_right(d, size, 8);
+    let at = third_head(d, 0, 61, n + 4);
+    d.write(at, b"txt:");
+    return third_move(d, at + 4, body + 8, end - body - 8);
+}
+
+fn third_is_score(shape: usize, k: usize) -> bool {
+    if shape == THIRD_EACH { return true; }
+    if shape == THIRD_SECOND || shape == THIRD_PAIRS { return k % 2 == 1; }
+    if shape == THIRD_LATER { return k > 0 && k % 2 == 0; }
+    return false;
+}
+
+fn third_items(d: &mut [u8], size: usize, shape: usize) -> usize
+    requires size <= d.len(), 64 <= d.len()
+{
+    let mut i = 0;
+    let mut end = size;
+    let mut w = 0;
+    let mut k = 0;
+    let mut nest = false;
+    if shape == THIRD_PAIRS || shape == THIRD_FIELDS {
+        let (n, body) = third_line(d, 0);
+        if d[0] == 42 && d[1] != 45 {
+            nest = true;
+            let by = 2 * n + 24;
+            end = third_right(d, size, by);
+            w = third_head(d, 0, 42, n / 2);
+            i = body + by;
+        }
+    }
+    while i < end {
+        let mark = d[i];
+        let (n, body) = third_line(d, i);
+        if (mark == 36 || mark == 42) && d[i + 1] == 45 {
+            if nest == true && k % 2 == 0 {
+                d.write(w, b"*2\r\n");
+                w = w + 4;
+            }
+            d.write(w, b"_\r\n");
+            w = w + 3;
+            i = body;
+            k = k + 1;
+        } else if mark == 36 {
+            if nest == true && k % 2 == 0 {
+                d.write(w, b"*2\r\n");
+                w = w + 4;
+            }
+            let score = third_is_score(shape, k);
+            if score == true {
+                d[w] = 44;
+                w = third_move(d, w + 1, body, n + 2);
+            } else {
+                w = third_move(d, w, i, body - i + n + 2);
+            }
+            i = body + n + 2;
+            k = k + 1;
+        } else {
+            if shape == THIRD_PUSH && mark == 42 { d[i] = 62; }
+            w = third_move(d, w, i, body - i);
+            i = body;
+        }
+    }
+    return w;
+}
+
+fn third_keyed(d: &mut [u8], size: usize) -> usize
+    requires size <= d.len(), 64 <= d.len()
+{
+    let (n, body) = third_line(d, 0);
+    d[0] = 37;
+    let mut i = body;
+    let mut w = body;
+    let mut left = n;
+    while left > 0 {
+        let mut more = 1;
+        let mut top = true;
+        while more > 0 && i < size {
+            let mark = d[i];
+            let (m, after) = third_line(d, i);
+            more = more - 1;
+            if mark == 42 && d[i + 1] != 45 { more = more + m; }
+            if top == true {
+                i = after;
+            } else if mark == 36 && d[i + 1] != 45 {
+                w = third_move(d, w, i, after - i + m + 2);
+                i = after + m + 2;
+            } else if mark == 42 && d[i + 1] == 45 {
+                d.write(w, b"_\r\n");
+                w = w + 3;
+                i = after;
+            } else {
+                w = third_move(d, w, i, after - i);
+                i = after;
+            }
+            top = false;
+        }
+        left = left - 1;
+    }
+    return w;
+}
+
+fn third_placed(d: &mut [u8], size: usize) -> usize
+    requires size <= d.len(), 64 <= d.len()
+{
+    let (_, body) = third_line(d, 0);
+    let mut i = body;
+    let mut w = body;
+    let mut left = 0;
+    let mut places = 0;
+    while i < size {
+        let mark = d[i];
+        let (n, after) = third_line(d, i);
+        if mark == 36 && places > 0 {
+            places = places - 1;
+            d[w] = 44;
+            w = third_move(d, w + 1, after, n + 2);
+            i = after + n + 2;
+        } else if mark == 36 {
+            if left > 0 { left = left - 1; }
+            w = third_move(d, w, i, after - i + n + 2);
+            i = after + n + 2;
+        } else {
+            if mark == 42 && left > 0 {
+                places = n;
+                left = left - 1;
+            } else if mark == 42 {
+                left = n;
+            } else if left > 0 {
+                left = left - 1;
+            }
+            w = third_move(d, w, i, after - i);
+            i = after;
+        }
+    }
+    return w;
+}
+
+fn third_room(size: usize) -> usize {
+    return size - size / 4 - 64;
+}
+
+fn third_form(s: &[u8], d: &mut [u8], size: usize) -> usize
+{
+    if size == 0 || size > d.len() || d.len() < 64 || s.len() == 0 { return size; }
+    let first = d[0];
+    if first != 36 && first != 42 { return size; }
+    if d[1] == 45 {
+        d.write(0, b"_\r\n");
+        return 3;
+    }
+    let shape = third_shape(s, first);
+    if shape == THIRD_SAME { return size; }
+    if shape == THIRD_MAP { return third_whole(d, size, 37, 2); }
+    if shape == THIRD_SET { return third_whole(d, size, 126, 1); }
+    if shape == THIRD_TEXT { return third_text(d, size); }
+    if shape == THIRD_KEYED { return third_keyed(d, size); }
+    if shape == THIRD_PLACED { return third_placed(d, size); }
+    return third_items(d, size, shape);
+}

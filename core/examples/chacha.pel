@@ -1,0 +1,312 @@
+use poly;
+
+enum Seal { Ok, Shape, Space, Long, Forged }
+
+const LOW: usize = 4294967295;
+const HIGH: usize = 18446744069414584320;
+const BOTH: usize = 4294967297;
+const REST: usize = 9223372034707292159;
+const SIGNS: usize = 9223372039002259456;
+const KEEP7: usize = 18446743528248704896;
+const WRAP7: usize = 545460846719;
+const KEEP8: usize = 18446742978492890880;
+const WRAP8: usize = 1095216660735;
+const KEEP12: usize = 18446726485818470400;
+const WRAP12: usize = 17587891081215;
+const KEEP16: usize = 18446462603027742720;
+const WRAP16: usize = 281470681808895;
+const BLOCKS: usize = 4294967296;
+const LONGEST: usize = 274877906880;
+
+spec fn sum(a: usize, b: usize) -> usize { (a + b) % 4294967296 }
+
+spec fn turned(x: usize, n: usize) -> usize { (x << n | x >> 32 - n) % 4294967296 }
+
+spec fn quarter_word(a: usize, b: usize, c: usize, d: usize, row: usize) -> usize {
+    let a1 = sum(a, b);
+    let d1 = turned(d ^ a1, 16);
+    let c1 = sum(c, d1);
+    let b1 = turned(b ^ c1, 12);
+    let a2 = sum(a1, b1);
+    let d2 = turned(d1 ^ a2, 8);
+    let c2 = sum(c1, d2);
+    if row == 0 { a2 } else { if row == 1 { turned(b1 ^ c2, 7) } else { if row == 2 { c2 } else { d2 } } }
+}
+
+spec fn first_word(secret: &[u8], count: usize, i: usize) -> usize {
+    if i == 0 { 1634760805 } else { if i == 1 { 857760878 } else { if i == 2 { 2036477234 } else { if i == 3 { 1797285236 } else {
+    if i < 12 { secret.read_u32_le(4 * (i - 4)) } else { if i == 12 { count } else { secret.read_u32_le(4 * (i - 5)) } } } } } }
+}
+
+spec fn round_word(secret: &[u8], count: usize, i: usize, n: usize) -> usize {
+    if n == 0 { first_word(secret, count, i) } else {
+        let by = (n - 1) % 2;
+        let row = i / 4;
+        let q = (i % 4 + 4 - by * row) % 4;
+        quarter_word(
+            round_word(secret, count, q, n - 1),
+            round_word(secret, count, 4 + (q + by) % 4, n - 1),
+            round_word(secret, count, 8 + (q + 2 * by) % 4, n - 1),
+            round_word(secret, count, 12 + (q + 3 * by) % 4, n - 1),
+            row)
+    }
+}
+
+spec fn stream_word(secret: &[u8], count: usize, i: usize) -> usize {
+    sum(round_word(secret, count, i, 20), first_word(secret, count, i))
+}
+
+spec fn stream_byte(secret: &[u8], count: usize, at: usize) -> usize {
+    stream_word(secret, count + at / 64, at % 64 / 4) >> 8 * (at % 4) & 255
+}
+
+spec fn stream_pair(secret: &[u8], i: usize) -> usize {
+    stream_word(secret, 0, i) + 4294967296 * stream_word(secret, 0, i + 1)
+}
+
+spec fn seal_sum(r: usize, extra: &[u8], text: &[u8], n: usize) -> usize {
+    let h = poly_filled(poly_filled(0, r, extra), r, text[0..n]);
+    (h + extra.len() + BIT * BIT * n + half()) * r % poly_prime()
+}
+
+spec fn seal_tag(tag: &[u8], at: usize, secret: &[u8], extra: &[u8], text: &[u8], n: usize) -> bool {
+    little(tag, at, 16) == (seal_sum(poly_factor(stream_pair(secret, 0), stream_pair(secret, 2)), extra, text, n)
+        + stream_pair(secret, 4) + BIT * BIT * stream_pair(secret, 6)) % half()
+}
+
+fn quarter(p: u64, q: u64, r: u64, s: u64) -> (u64, u64, u64, u64) {
+    let mut a = p;
+    let mut b = q;
+    let mut c = r;
+    let mut d = s;
+    a = (a & REST).wrapping_add(b & REST) ^ (a ^ b) & SIGNS;
+    d = d ^ a;
+    d = d << 16 & KEEP16 | d >> 16 & WRAP16;
+    c = (c & REST).wrapping_add(d & REST) ^ (c ^ d) & SIGNS;
+    b = b ^ c;
+    b = b << 12 & KEEP12 | b >> 20 & WRAP12;
+    a = (a & REST).wrapping_add(b & REST) ^ (a ^ b) & SIGNS;
+    d = d ^ a;
+    d = d << 8 & KEEP8 | d >> 24 & WRAP8;
+    c = (c & REST).wrapping_add(d & REST) ^ (c ^ d) & SIGNS;
+    b = b ^ c;
+    b = b << 7 & KEEP7 | b >> 25 & WRAP7;
+    return (a, b, c, d);
+}
+
+fn settle(w: &mut [u64], s: &[u64], i: usize, x: u64, y: u64) -> usize
+    requires w.len() == 16, s.len() == 16, i < 16, i % 2 == 0
+{
+    let p = s[i];
+    let q = s[i + 1];
+    let a = (x & REST).wrapping_add(p & REST) ^ (x ^ p) & SIGNS;
+    let b = (y & REST).wrapping_add(q & REST) ^ (y ^ q) & SIGNS;
+    let k = i >> 1;
+    w[k] = a & LOW | b << 32;
+    w[k + 8] = a >> 32 | b & HIGH;
+    return 0;
+}
+
+fn stream(w: &mut [u64], s: &[u64]) -> usize
+    requires w.len() == 16, s.len() == 16
+{
+    let mut x0 = s[0];
+    let mut x1 = s[1];
+    let mut x2 = s[2];
+    let mut x3 = s[3];
+    let mut x4 = s[4];
+    let mut x5 = s[5];
+    let mut x6 = s[6];
+    let mut x7 = s[7];
+    let mut x8 = s[8];
+    let mut x9 = s[9];
+    let mut x10 = s[10];
+    let mut x11 = s[11];
+    let mut x12 = s[12];
+    let mut x13 = s[13];
+    let mut x14 = s[14];
+    let mut x15 = s[15];
+    let mut n = 0;
+    while n < 10 {
+        let (a0, b0, c0, d0) = quarter(x0, x4, x8, x12);
+        let (a1, b1, c1, d1) = quarter(x1, x5, x9, x13);
+        let (a2, b2, c2, d2) = quarter(x2, x6, x10, x14);
+        let (a3, b3, c3, d3) = quarter(x3, x7, x11, x15);
+        let (e0, f1, g2, h3) = quarter(a0, b1, c2, d3);
+        let (e1, f2, g3, h0) = quarter(a1, b2, c3, d0);
+        let (e2, f3, g0, h1) = quarter(a2, b3, c0, d1);
+        let (e3, f0, g1, h2) = quarter(a3, b0, c1, d2);
+        x0 = e0;
+        x1 = e1;
+        x2 = e2;
+        x3 = e3;
+        x4 = f0;
+        x5 = f1;
+        x6 = f2;
+        x7 = f3;
+        x8 = g0;
+        x9 = g1;
+        x10 = g2;
+        x11 = g3;
+        x12 = h0;
+        x13 = h1;
+        x14 = h2;
+        x15 = h3;
+        n = n + 1;
+    }
+    settle(w, s, 0, x0, x1);
+    settle(w, s, 2, x2, x3);
+    settle(w, s, 4, x4, x5);
+    settle(w, s, 6, x6, x7);
+    settle(w, s, 8, x8, x9);
+    settle(w, s, 10, x10, x11);
+    settle(w, s, 12, x12, x13);
+    settle(w, s, 14, x14, x15);
+    return 0;
+}
+
+fn prepare(s: &mut [u64], secret: &[u8], count: usize) -> usize
+    requires s.len() == 16, secret.len() == 44, count < BLOCKS
+{
+    s[0] = 7021244195892394085;
+    s[1] = 3684054919656006766;
+    s[2] = 8746603121115016498;
+    s[3] = 7719281312000927092;
+    let mut i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        s[4 + i] = secret.read_u32_le(4 * i) * BOTH;
+        i = i + 1;
+    }
+    s[12] = count | count + 1 << 32;
+    s[13] = secret.read_u32_le(32) * BOTH;
+    s[14] = secret.read_u32_le(36) * BOTH;
+    s[15] = secret.read_u32_le(40) * BOTH;
+    return 0;
+}
+
+fn blend(out: &mut [u8], text: &[u8], at: usize, n: usize, w: &[u64], from: usize) -> usize
+    requires w.len() == 16, from + (n + 7) / 8 <= 16, at + n <= text.len(), at + n <= out.len()
+{
+    let mut i = 0;
+    while n - i >= 8
+        invariant i <= n, i % 8 == 0
+    {
+        out.write_u64_le(at + i, text.read_u64_le(at + i) ^ w[from + (i >> 3)]);
+        i = i + 8;
+    }
+    while i < n
+        invariant i <= n
+    {
+        out[at + i] = text[at + i] ^ w[from + (i >> 3)] >> 8 * (i & 7) & 255;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn cover(out: &mut [u8], text: &[u8], start: usize, w: &mut [u64], s: &mut [u64]) -> usize
+    requires w.len() == 16, s.len() == 16, start <= text.len(), text.len() <= out.len()
+{
+    let mut at = start;
+    while at < text.len()
+        invariant at <= text.len()
+    {
+        let n = text.len() - at;
+        let size = choose(n < 128, n, 128);
+        stream(w, s);
+        blend(out, text, at, size, w, 0);
+        s[12] = s[12].wrapping_add(8589934594);
+        at = at + size;
+    }
+    return 0;
+}
+
+fn mark(extra: &[u8], text: &[u8], w: &[u64]) -> (usize, usize)
+    requires w.len() == 16
+{
+    let mut p: [u64; 9];
+    let mut last: [u8; 16];
+    poly_key(p, w[0], w[1]);
+    let (a, b, c, d, e) = poly_padded(0, 0, 0, 0, 0, p, extra);
+    let (f, g, h, k, m) = poly_padded(a, b, c, d, e, p, text);
+    last.write_u64_le(0, extra.len());
+    last.write_u64_le(8, text.len());
+    let (q, r, s, t, u) = poly_blocks(f, g, h, k, m, TOP, p, last);
+    let (x, y) = poly_finish(q, r, s, t, u, w[2], w[3]);
+    return (x, y);
+}
+
+pub fn chacha20(out: &mut [u8], secret: &[u8], count: usize, text: &[u8]) -> Seal
+    stack 1024
+    ensures result == Seal::Ok ==> secret.len() == 44 && text.len() <= out.len(),
+        forall i in 0..text.len(): result == Seal::Ok ==> out[i] == text[i] ^ stream_byte(secret, count, i)
+{
+    let mut w: [u64; 16];
+    let mut s: [u64; 16];
+    if secret.len() != 44 { return Seal::Shape; }
+    if out.len() < text.len() { return Seal::Space; }
+    if count >= BLOCKS { return Seal::Long; }
+    if text.len() > BLOCKS - count << 6 { return Seal::Long; }
+    prepare(s, secret, count);
+    cover(out, text, 0, w, s);
+    return Seal::Ok;
+}
+
+pub fn chacha_seal(out: &mut [u8], secret: &[u8], extra: &[u8], text: &[u8]) -> Seal
+    stack 1024
+    ensures result == Seal::Ok ==> secret.len() == 44 && text.len() + 16 <= out.len(),
+        forall i in 0..text.len(): result == Seal::Ok ==> out[i] == text[i] ^ stream_byte(secret, 1, i),
+        result == Seal::Ok ==> seal_tag(out, text.len(), secret, extra, out, text.len()) == true
+{
+    let mut w: [u64; 16];
+    let mut s: [u64; 16];
+    let n = text.len();
+    if secret.len() != 44 { return Seal::Shape; }
+    if n > LONGEST { return Seal::Long; }
+    if out.len() < n + 16 { return Seal::Space; }
+    prepare(s, secret, 0);
+    stream(w, s);
+    let size = choose(n < 64, n, 64);
+    blend(out, text, 0, size, w, 8);
+    let k0 = w[0];
+    let k1 = w[1];
+    let k2 = w[2];
+    let k3 = w[3];
+    s[12] = 12884901890;
+    cover(out, text, size, w, s);
+    w[0] = k0;
+    w[1] = k1;
+    w[2] = k2;
+    w[3] = k3;
+    let (x, y) = mark(extra, out[0..n], w);
+    out.write_u64_le(n, x);
+    out.write_u64_le(n + 8, y);
+    return Seal::Ok;
+}
+
+pub fn chacha_open(out: &mut [u8], secret: &[u8], extra: &[u8], text: &[u8]) -> Seal
+    stack 1024
+    ensures result == Seal::Ok ==> secret.len() == 44 && 16 <= text.len() && text.len() - 16 <= out.len(),
+        forall i in 0..text.len() - 16: result == Seal::Ok ==> out[i] == text[i] ^ stream_byte(secret, 1, i),
+        result == Seal::Ok ==> seal_tag(text, text.len() - 16, secret, extra, text, text.len() - 16) == true,
+        forall i in 0..out.len(): result != Seal::Ok ==> out[i] == old(out[i])
+{
+    let mut w: [u64; 16];
+    let mut s: [u64; 16];
+    if secret.len() != 44 { return Seal::Shape; }
+    if text.len() < 16 { return Seal::Shape; }
+    let n = text.len() - 16;
+    if n > LONGEST { return Seal::Long; }
+    if out.len() < n { return Seal::Space; }
+    prepare(s, secret, 0);
+    stream(w, s);
+    let (x, y) = mark(extra, text[0..n], w);
+    let wrong = x ^ text.read_u64_le(n) | y ^ text.read_u64_le(n + 8);
+    if wrong != 0 { return Seal::Forged; }
+    let size = choose(n < 64, n, 64);
+    blend(out, text, 0, size, w, 8);
+    s[12] = 12884901890;
+    cover(out, text[0..n], size, w, s);
+    return Seal::Ok;
+}

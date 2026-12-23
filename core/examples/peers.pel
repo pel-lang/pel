@@ -1,0 +1,474 @@
+use log;
+use cache;
+use match;
+use pool;
+use table;
+use row;
+use entries;
+
+const MEMBERS: usize = 32;
+const G_MS: usize = 64;
+const G_SEQ: usize = 72;
+const G_READ: usize = 80;
+const G_NAME: usize = 88;
+const C_SEEN: usize = 32;
+const C_ACTIVE: usize = 40;
+const C_NAME: usize = 48;
+const P_TIME: usize = 0;
+const P_COUNT: usize = 8;
+const P_PEER: usize = 16;
+const PENDING: usize = 20;
+const UNKNOWN: usize = 18446744073709551615;
+
+spec fn peer_ref(p: &[u8], list: usize, k: usize) -> usize { p.read_u32_le(text_start(p, row_nth(p, list, k, PLAIN))) }
+
+spec fn peer(p: &[u8], list: usize, k: usize) -> usize { UNIT * peer_ref(p, list, k) + 4 }
+
+spec fn name_common(p: &[u8], a: usize, b: usize, place: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if name_common(p, a, b, place, n - 1) == n - 1 && n <= p.read_u32_le(a + place) && n <= p.read_u32_le(b + place)
+            && p[a + place + 3 + n] == p[b + place + 3 + n] { n } else { name_common(p, a, b, place, n - 1) }
+    }
+}
+
+spec fn name_before(p: &[u8], a: usize, b: usize, place: usize) -> bool {
+    if name_common(p, a, b, place, p.read_u32_le(a + place)) == p.read_u32_le(a + place) {
+        p.read_u32_le(a + place) < p.read_u32_le(b + place)
+    } else {
+        name_common(p, a, b, place, p.read_u32_le(a + place)) < p.read_u32_le(b + place)
+            && p[a + place + 4 + name_common(p, a, b, place, p.read_u32_le(a + place))]
+                < p[b + place + 4 + name_common(p, a, b, place, p.read_u32_le(a + place))]
+    }
+}
+
+spec fn peers_right(p: &[u8], list: usize, place: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        peers_right(p, list, place, n - 1) == true && text_long(p, row_nth(p, list, n - 1, PLAIN)) == 4
+            && 4 < peer(p, list, n - 1)
+            && place + 8 + p.read_u32_le(peer(p, list, n - 1) + place) <= UNIT * units(p, peer(p, list, n - 1) - 4)
+            && (n == 1 || name_before(p, peer(p, list, n - 2), peer(p, list, n - 1), place) == true)
+    }
+}
+
+spec fn marks_right(p: &[u8], r: usize, more: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        marks_right(p, r, more, n - 1) == true && mark_fair(p, row_nth(p, r, n - 1, SCORES)) == true
+            && text_long(p, row_nth(p, r, n - 1, SCORES)) == mark_size(p, row_nth(p, r, n - 1, SCORES)) + more
+    }
+}
+
+spec fn same_mark(p: &[u8], a: usize, b: usize) -> bool {
+    entry_ms(p, a) == entry_ms(p, b) && entry_seq(p, a) == entry_seq(p, b)
+}
+
+spec fn pending_with(p: &[u8], g: usize, c: usize, at: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if same_mark(p, row_nth(p, g, n - 1, SCORES), at) == true {
+            UNIT * p.read_u32_le(entry_body(p, row_nth(p, g, n - 1, SCORES)) + P_PEER) + 4 == c
+        } else { pending_with(p, g, c, at, n - 1) }
+    }
+}
+
+spec fn all_pending(p: &[u8], g: usize, c: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        all_pending(p, g, c, n - 1) == true
+            && pending_with(p, g, c, row_nth(p, c, n - 1, SCORES), p.read_u32_le(g + TOTAL)) == true
+    }
+}
+
+spec fn ids_right(p: &[u8], r: usize, more: usize) -> bool {
+    row_whole(p, r, SCORES) == true && marks_right(p, r, more, p.read_u32_le(r + TOTAL)) == true
+        && row_ordered(p, r, p.read_u32_le(r + TOTAL)) == true
+}
+
+spec fn consumers_right(p: &[u8], g: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        consumers_right(p, g, n - 1) == true && ids_right(p, peer(p, g + MEMBERS, n - 1), 0) == true
+            && all_pending(p, g, peer(p, g + MEMBERS, n - 1), p.read_u32_le(peer(p, g + MEMBERS, n - 1) + TOTAL)) == true
+    }
+}
+
+spec fn consumers_total(p: &[u8], g: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { consumers_total(p, g, n - 1) + p.read_u32_le(peer(p, g + MEMBERS, n - 1) + TOTAL) }
+}
+
+spec fn group_right(p: &[u8], g: usize) -> bool {
+    ids_right(p, g, PENDING) == true && row_whole(p, g + MEMBERS, PLAIN) == true
+        && peers_right(p, g + MEMBERS, C_NAME, p.read_u32_le(g + MEMBERS + TOTAL)) == true
+        && consumers_right(p, g, p.read_u32_le(g + MEMBERS + TOTAL)) == true
+        && consumers_total(p, g, p.read_u32_le(g + MEMBERS + TOTAL)) == p.read_u32_le(g + TOTAL)
+}
+
+spec fn groups_right(p: &[u8], meta: usize, n: usize) -> bool {
+    if n == 0 { true } else { groups_right(p, meta, n - 1) == true && group_right(p, peer(p, meta, n - 1)) == true }
+}
+
+spec fn groups_whole(p: &[u8], meta: usize) -> bool {
+    row_whole(p, meta, PLAIN) == true && peers_right(p, meta, G_NAME, p.read_u32_le(meta + TOTAL)) == true
+        && groups_right(p, meta, p.read_u32_le(meta + TOTAL)) == true
+}
+
+spec fn stream_part(p: &[u8], r: usize, meta: usize) -> bool {
+    4 + META <= UNIT * units(p, meta - 4) && shapes_whole(p, meta) == true && groups_whole(p, meta) == true
+        && entries_right(p, r, meta, p.read_u32_le(r + TOTAL)) == true
+        && row_ordered(p, r, p.read_u32_le(r + TOTAL)) == true
+        && p.read_u32_le(r + TOTAL) <= p.read_u64_le(meta + ADDED)
+        && (p.read_u32_le(r + TOTAL) == 0 || reached(p, meta, row_nth(p, r, p.read_u32_le(r + TOTAL) - 1, SCORES)) == true)
+}
+
+spec fn stream_whole(p: &[u8], r: usize) -> bool {
+    row_whole(p, r, SCORES) == true && p.read_u32_le(r + TABLE) != 0
+        && stream_part(p, r, UNIT * p.read_u32_le(r + TABLE) + 4) == true
+}
+
+fn peer_at(p: &[u8], list: usize, k: usize) -> usize
+{
+    let (at, _) = row_get(p, list, k, PLAIN);
+    let (from, _, _) = text_at(p, at);
+    return p.read_u32_le(from) * UNIT + 4;
+}
+
+fn peer_name(p: &[u8], x: usize, place: usize) -> (usize, usize)
+{
+    return (x + place + 4, x + place + 4 + p.read_u32_le(x + place));
+}
+
+fn peer_find(p: &[u8], list: usize, name: &[u8], place: usize) -> (usize, usize)
+{
+    let mut lo = 0;
+    let mut hi = p.read_u32_le(list + TOTAL);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let x = peer_at(p, list, mid);
+        let (a, b) = peer_name(p, x, place);
+        let side = text_order(p[a..b], name);
+        if side == 1 { return (x, mid); }
+        if side == 0 { lo = mid + 1; } else { hi = mid; }
+    }
+    return (0, lo);
+}
+
+fn peer_blank(p: &mut [u8], list: usize, size: usize, place: usize, rank: usize) -> usize
+{
+    let mut v: [u8; 8];
+    let b = pool_take(p, place + 4 + size);
+    if b == 0 { return 0; }
+    let x = b + 4;
+    let mut i = 0;
+    while i < place {
+        p.write_u64_le(x + i, 0);
+        i = i + 8;
+    }
+    p.write_u32_le(x + place, size);
+    v.write_u32_le(0, b / UNIT);
+    let done = row_insert(p, list, rank, v[0..4], 0, PLAIN);
+    if done == true { return x; }
+    pool_give(p, b);
+    return 0;
+}
+
+fn peer_make(p: &mut [u8], list: usize, name: &[u8], place: usize, rank: usize) -> usize
+{
+    let x = peer_blank(p, list, name.len(), place, rank);
+    if x != 0 { copy(p[x + place + 4..x + place + 4 + name.len()], name); }
+    return x;
+}
+
+fn peer_twin(p: &mut [u8], list: usize, from: usize, place: usize, rank: usize) -> usize
+{
+    let (a, b) = peer_name(p, from, place);
+    let x = peer_blank(p, list, b - a, place, rank);
+    if x != 0 { pool_copy(p, x + place + 4, a, b - a); }
+    return x;
+}
+
+fn peer_drop(p: &mut [u8], list: usize, rank: usize, x: usize) -> usize
+{
+    row_delete(p, list, rank, 1, PLAIN);
+    pool_give(p, x - 4);
+    return 0;
+}
+
+fn mark_find(p: &[u8], r: usize, ms: usize, seq: usize) -> (usize, usize)
+{
+    let rank = mark_rank(p, r, ms, seq);
+    if rank >= p.read_u32_le(r + TOTAL) { return (rank, 0); }
+    let (at, _) = row_get(p, r, rank, SCORES);
+    let (x, y, body, _) = mark_at(p, at);
+    if x == ms && y == seq { return (rank, body); }
+    return (rank, 0);
+}
+
+fn mark_add(p: &mut [u8], r: usize, rank: usize, v: &mut [u8], more: usize, ms: usize, seq: usize) -> bool
+{
+    let (n, score) = mark_put(v, ms, seq);
+    let mut i = 0;
+    while i < more {
+        v[n + i] = v[24 + i];
+        i = i + 1;
+    }
+    return row_insert(p, r, rank, v[0..n + more], score, SCORES);
+}
+
+fn mark_drop(p: &mut [u8], r: usize, ms: usize, seq: usize) -> bool
+{
+    let (rank, body) = mark_find(p, r, ms, seq);
+    if body == 0 { return false; }
+    row_delete(p, r, rank, 1, SCORES);
+    return true;
+}
+
+fn pending_add(p: &mut [u8], g: usize, c: usize, ms: usize, seq: usize, time: usize, count: usize) -> bool
+{
+    let mut v: [u8; 48];
+    let mine = mark_add(p, c, mark_rank(p, c, ms, seq), v[0..48], 0, ms, seq);
+    if mine == false { return false; }
+    v.write_u64_le(24 + P_TIME, time);
+    v.write_u64_le(24 + P_COUNT, count);
+    v.write_u32_le(24 + P_PEER, c / UNIT);
+    let done = mark_add(p, g, mark_rank(p, g, ms, seq), v[0..48], PENDING, ms, seq);
+    if done == false { mark_drop(p, c, ms, seq); }
+    return done;
+}
+
+fn pending_drop(p: &mut [u8], g: usize, ms: usize, seq: usize) -> bool
+{
+    let (rank, body) = mark_find(p, g, ms, seq);
+    if body == 0 { return false; }
+    mark_drop(p, p.read_u32_le(body + P_PEER) * UNIT + 4, ms, seq);
+    row_delete(p, g, rank, 1, SCORES);
+    return true;
+}
+
+fn pending_move(p: &mut [u8], body: usize, c: usize, ms: usize, seq: usize) -> bool
+{
+    let mut v: [u8; 48];
+    let from = p.read_u32_le(body + P_PEER) * UNIT + 4;
+    if from == c { return true; }
+    let done = mark_add(p, c, mark_rank(p, c, ms, seq), v[0..48], 0, ms, seq);
+    if done == false { return false; }
+    mark_drop(p, from, ms, seq);
+    p.write_u32_le(body + P_PEER, c / UNIT);
+    return true;
+}
+
+fn group_empty(p: &mut [u8], g: usize, budget: usize) -> usize
+{
+    let list = g + MEMBERS;
+    let mut left = row_empty(p, g, SCORES, budget);
+    while left > 0 && p.read_u32_le(list + TOTAL) != 0 {
+        let c = peer_at(p, list, 0);
+        left = row_empty(p, c, SCORES, left);
+        if left > 0 {
+            peer_drop(p, list, 0, c);
+            left = left - 1;
+        }
+    }
+    return left;
+}
+
+fn groups_empty(p: &mut [u8], meta: usize, budget: usize) -> usize
+{
+    let mut left = budget;
+    while left > 0 && p.read_u32_le(meta + TOTAL) != 0 {
+        let g = peer_at(p, meta, 0);
+        left = group_empty(p, g, left);
+        if left > 0 {
+            peer_drop(p, meta, 0, g);
+            left = left - 1;
+        }
+    }
+    return left;
+}
+
+fn peers_named(p: &[u8], meta: usize, ms: usize, seq: usize) -> bool
+{
+    let n = p.read_u32_le(meta + TOTAL);
+    let mut k = 0;
+    while k < n {
+        let g = peer_at(p, meta, k);
+        k = k + 1;
+        let ahead = mark_less(p.read_u64_le(g + G_MS), p.read_u64_le(g + G_SEQ), ms, seq);
+        if ahead == true { return true; }
+        let (_, body) = mark_find(p, g, ms, seq);
+        if body != 0 { return true; }
+    }
+    return false;
+}
+
+fn unwanted(p: &mut [u8], meta: usize, ms: usize, seq: usize) -> usize
+{
+    let n = p.read_u32_le(meta + TOTAL);
+    let mut k = 0;
+    while k < n {
+        pending_drop(p, peer_at(p, meta, k), ms, seq);
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn twin_pending(p: &mut [u8], from: usize, to: usize) -> bool
+{
+    let list = from + MEMBERS;
+    let n = p.read_u32_le(list + TOTAL);
+    let mut k = 0;
+    while k < n {
+        let c = peer_at(p, list, k);
+        let x = peer_twin(p, to + MEMBERS, c, C_NAME, k);
+        if x == 0 { return false; }
+        p.write_u64_le(x + C_SEEN, p.read_u64_le(c + C_SEEN));
+        p.write_u64_le(x + C_ACTIVE, p.read_u64_le(c + C_ACTIVE));
+        k = k + 1;
+        let many = p.read_u32_le(c + TOTAL);
+        let mut i = 0;
+        while i < many {
+            let (at, _) = row_get(p, c, i, SCORES);
+            let (ms, seq, _, _) = mark_at(p, at);
+            let (_, body) = mark_find(p, from, ms, seq);
+            let done = pending_add(p, to, x, ms, seq, p.read_u64_le(body + P_TIME), p.read_u64_le(body + P_COUNT));
+            if done == false { return false; }
+            i = i + 1;
+        }
+    }
+    return true;
+}
+
+fn twin_groups(p: &mut [u8], from: usize, to: usize) -> bool
+{
+    let n = p.read_u32_le(from + TOTAL);
+    let mut k = 0;
+    while k < n {
+        let g = peer_at(p, from, k);
+        let x = peer_twin(p, to, g, G_NAME, k);
+        if x == 0 { return false; }
+        pool_copy(p, x + G_MS, g + G_MS, G_NAME - G_MS);
+        let done = twin_pending(p, g, x);
+        if done == false { return false; }
+        k = k + 1;
+    }
+    return true;
+}
+
+fn marks_check(p: &[u8], r: usize, more: usize) -> bool
+{
+    let bad = row_right(p, r, SCORES);
+    if bad != 0 { return false; }
+    let ordered = row_sorted(p, r);
+    if ordered == false { return false; }
+    let total = p.read_u32_le(r + TOTAL);
+    let mut i = 0;
+    while i < total {
+        let (at, _) = row_get(p, r, i, SCORES);
+        let size = mark_check(p, at);
+        let (_, n, _) = text_at(p, at);
+        if size == 0 || size + more != n { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn peers_check(p: &[u8], list: usize, place: usize) -> bool
+{
+    let bad = row_right(p, list, PLAIN);
+    if bad != 0 { return false; }
+    let total = p.read_u32_le(list + TOTAL);
+    let mut before = 0;
+    let mut i = 0;
+    while i < total {
+        let (at, _) = row_get(p, list, i, PLAIN);
+        let (_, n, _) = text_at(p, at);
+        if n != 4 { return false; }
+        let x = peer_at(p, list, i);
+        if x == 4 || pool_space(p, x - 4) < place + 4 { return false; }
+        if pool_space(p, x - 4) < place + 4 + p.read_u32_le(x + place) { return false; }
+        if before != 0 {
+            let (a, b) = peer_name(p, before, place);
+            let (c, e) = peer_name(p, x, place);
+            let side = text_order(p[a..b], p[c..e]);
+            if side != 0 { return false; }
+        }
+        before = x;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn group_check(p: &[u8], g: usize) -> bool
+{
+    let fair = marks_check(p, g, PENDING);
+    if fair == false { return false; }
+    let named = peers_check(p, g + MEMBERS, C_NAME);
+    if named == false { return false; }
+    let total = p.read_u32_le(g + MEMBERS + TOTAL);
+    let mut sum = 0;
+    let mut k = 0;
+    while k < total {
+        let c = peer_at(p, g + MEMBERS, k);
+        let mine = marks_check(p, c, 0);
+        if mine == false { return false; }
+        let many = p.read_u32_le(c + TOTAL);
+        let mut i = 0;
+        while i < many {
+            let (at, _) = row_get(p, c, i, SCORES);
+            let (ms, seq, _, _) = mark_at(p, at);
+            let (_, body) = mark_find(p, g, ms, seq);
+            if body == 0 { return false; }
+            if p.read_u32_le(body + P_PEER) * UNIT + 4 != c { return false; }
+            i = i + 1;
+        }
+        sum = sum + many;
+        k = k + 1;
+    }
+    return is(sum, p.read_u32_le(g + TOTAL));
+}
+
+fn groups_check(p: &[u8], meta: usize) -> bool
+{
+    let named = peers_check(p, meta, G_NAME);
+    if named == false { return false; }
+    let total = p.read_u32_le(meta + TOTAL);
+    let mut k = 0;
+    while k < total {
+        let good = group_check(p, peer_at(p, meta, k));
+        if good == false { return false; }
+        k = k + 1;
+    }
+    return true;
+}
+
+fn stream_right(p: &[u8], r: usize) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    let ref = p.read_u32_le(r + TABLE);
+    if ref == 0 || pool_space(p, ref * UNIT) < META { return 55; }
+    let meta = ref * UNIT + 4;
+    let ordered = row_sorted(p, r);
+    if ordered == false { return 57; }
+    let (whole, shapes) = shapes_check(p, meta);
+    if whole == false { return 60; }
+    let grouped = groups_check(p, meta);
+    if grouped == false { return 61; }
+    let mut i = 0;
+    let mut last = 0;
+    while i < total {
+        let (first, n) = row_get(p, r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            left = left - 1;
+            let good = entry_check(p, meta, at, shapes);
+            if good == false { return 56; }
+            last = at;
+            let (_, _, tail) = text_at(p, at);
+            at = tail + 8;
+        }
+        i = i + n;
+    }
+    if total != 0 {
+        let (ms, seq, _, _) = mark_at(p, last);
+        let past = mark_less(p.read_u64_le(meta + LAST_MS), p.read_u64_le(meta + LAST_SEQ), ms, seq);
+        if past == true { return 58; }
+    }
+    if total > p.read_u64_le(meta + ADDED) { return 59; }
+    return 0;
+}

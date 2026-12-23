@@ -1,0 +1,238 @@
+pub fn lanes_8(out: &mut [u8], given: &[u8], sums: &mut [usize], k: u8) -> usize
+    requires out.len() >= 448 && given.len() >= 48 && sums.len() >= 18
+{
+    let x = given.read_u8x16(0);
+    let y = given.read_u8x16(16);
+    let z = given.read_u8x16(32);
+    out.write_u8x16(0, x.wrapping_add(y));
+    out.write_u8x16(16, x.wrapping_sub(y));
+    out.write_u8x16(32, x & y);
+    out.write_u8x16(48, x | y);
+    out.write_u8x16(64, x ^ y);
+    out.write_u8x16(80, x.eq(y));
+    out.write_u8x16(96, x.lt(y));
+    out.write_u8x16(112, x.le(y));
+    out.write_u8x16(128, x.gt(y));
+    out.write_u8x16(144, x.ge(y));
+    out.write_u8x16(160, z.select(x, y));
+    out.write_u8x16(176, x.lt(y).select(y, z));
+    out.write_u8x16(192, u8x16::splat(k));
+    out.write_u8x16(208, x << 1);
+    out.write_u8x16(224, x << 7);
+    out.write_u8x16(240, x >> 1);
+    out.write_u8x16(256, x >> 7);
+    out.write_u8x16(272, x.wrapping_add(k));
+    out.write_u8x16(288, x.wrapping_mul(y));
+    out.write_u8x16(304, x.min(y));
+    out.write_u8x16(320, x.max(y));
+    out.write_u8x16(336, z.wrapping_add(x.wrapping_mul(y)));
+    out.write_u8x16(352, z.wrapping_sub(x.wrapping_mul(y)));
+    out.write_u8x16(368, x.wrapping_mul(k));
+    sums[0] = x[0];
+    sums[1] = x[1];
+    sums[2] = x[2];
+    sums[3] = x[3];
+    sums[4] = x[4];
+    sums[5] = x[5];
+    sums[6] = x[6];
+    sums[7] = x[7];
+    sums[8] = x[8];
+    sums[9] = x[9];
+    sums[10] = x[10];
+    sums[11] = x[11];
+    sums[12] = x[12];
+    sums[13] = x[13];
+    sums[14] = x[14];
+    sums[15] = x[15];
+    sums[16] = x.sum();
+    sums[17] = x.largest();
+    return 0;
+}
+
+pub fn lanes_16(out: &mut [u16], given: &[u16], sums: &mut [usize], k: u16) -> usize
+    requires out.len() >= 224 && given.len() >= 24 && sums.len() >= 18
+{
+    let x = given.read_u16x8(0);
+    let y = given.read_u16x8(8);
+    let z = given.read_u16x8(16);
+    out.write_u16x8(0, x.wrapping_add(y));
+    out.write_u16x8(8, x.wrapping_sub(y));
+    out.write_u16x8(16, x & y);
+    out.write_u16x8(24, x | y);
+    out.write_u16x8(32, x ^ y);
+    out.write_u16x8(40, x.eq(y));
+    out.write_u16x8(48, x.lt(y));
+    out.write_u16x8(56, x.le(y));
+    out.write_u16x8(64, x.gt(y));
+    out.write_u16x8(72, x.ge(y));
+    out.write_u16x8(80, z.select(x, y));
+    out.write_u16x8(88, x.lt(y).select(y, z));
+    out.write_u16x8(96, u16x8::splat(k));
+    out.write_u16x8(104, x << 1);
+    out.write_u16x8(112, x << 15);
+    out.write_u16x8(120, x >> 1);
+    out.write_u16x8(128, x >> 15);
+    out.write_u16x8(136, x.wrapping_add(k));
+    out.write_u16x8(144, x.wrapping_mul(y));
+    out.write_u16x8(152, x.min(y));
+    out.write_u16x8(160, x.max(y));
+    out.write_u16x8(168, z.wrapping_add(x.wrapping_mul(y)));
+    out.write_u16x8(176, z.wrapping_sub(x.wrapping_mul(y)));
+    out.write_u16x8(184, x.wrapping_mul(k));
+    sums[0] = x[0];
+    sums[1] = x[1];
+    sums[2] = x[2];
+    sums[3] = x[3];
+    sums[4] = x[4];
+    sums[5] = x[5];
+    sums[6] = x[6];
+    sums[7] = x[7];
+    sums[16] = x.sum();
+    sums[17] = x.largest();
+    return 0;
+}
+
+pub fn lanes_32(out: &mut [u32], given: &[u32], sums: &mut [usize], k: u32) -> usize
+    requires out.len() >= 112 && given.len() >= 12 && sums.len() >= 18
+{
+    let x = given.read_u32x4(0);
+    let y = given.read_u32x4(4);
+    let z = given.read_u32x4(8);
+    out.write_u32x4(0, x.wrapping_add(y));
+    out.write_u32x4(4, x.wrapping_sub(y));
+    out.write_u32x4(8, x & y);
+    out.write_u32x4(12, x | y);
+    out.write_u32x4(16, x ^ y);
+    out.write_u32x4(20, x.eq(y));
+    out.write_u32x4(24, x.lt(y));
+    out.write_u32x4(28, x.le(y));
+    out.write_u32x4(32, x.gt(y));
+    out.write_u32x4(36, x.ge(y));
+    out.write_u32x4(40, z.select(x, y));
+    out.write_u32x4(44, x.lt(y).select(y, z));
+    out.write_u32x4(48, u32x4::splat(k));
+    out.write_u32x4(52, x << 1);
+    out.write_u32x4(56, x << 31);
+    out.write_u32x4(60, x >> 1);
+    out.write_u32x4(64, x >> 31);
+    out.write_u32x4(68, x.wrapping_add(k));
+    out.write_u32x4(72, x.wrapping_mul(y));
+    out.write_u32x4(76, x.min(y));
+    out.write_u32x4(80, x.max(y));
+    out.write_u32x4(84, z.wrapping_add(x.wrapping_mul(y)));
+    out.write_u32x4(88, z.wrapping_sub(x.wrapping_mul(y)));
+    out.write_u32x4(92, x.wrapping_mul(k));
+    sums[0] = x[0];
+    sums[1] = x[1];
+    sums[2] = x[2];
+    sums[3] = x[3];
+    out.write_u32x4(96, z.wrapping_add(x.wrapping_mul(y[0])).wrapping_sub(y.wrapping_mul(x[0])));
+    out.write_u32x4(100, z.wrapping_add(x.wrapping_mul(y[1])).wrapping_sub(y.wrapping_mul(x[1])));
+    out.write_u32x4(104, z.wrapping_add(x.wrapping_mul(y[2])).wrapping_sub(y.wrapping_mul(x[2])));
+    out.write_u32x4(108, z.wrapping_add(x.wrapping_mul(y[3])).wrapping_sub(y.wrapping_mul(x[3])));
+    sums[16] = x.sum();
+    sums[17] = x.largest();
+    return 0;
+}
+
+pub fn lanes_64(out: &mut [usize], given: &[usize], sums: &mut [usize], k: usize) -> usize
+    requires out.len() >= 56 && given.len() >= 6 && sums.len() >= 18
+{
+    let x = given.read_u64x2(0);
+    let y = given.read_u64x2(2);
+    let z = given.read_u64x2(4);
+    out.write_u64x2(0, x.wrapping_add(y));
+    out.write_u64x2(2, x.wrapping_sub(y));
+    out.write_u64x2(4, x & y);
+    out.write_u64x2(6, x | y);
+    out.write_u64x2(8, x ^ y);
+    out.write_u64x2(10, x.eq(y));
+    out.write_u64x2(12, x.lt(y));
+    out.write_u64x2(14, x.le(y));
+    out.write_u64x2(16, x.gt(y));
+    out.write_u64x2(18, x.ge(y));
+    out.write_u64x2(20, z.select(x, y));
+    out.write_u64x2(22, x.lt(y).select(y, z));
+    out.write_u64x2(24, u64x2::splat(k));
+    out.write_u64x2(26, x << 1);
+    out.write_u64x2(28, x << 63);
+    out.write_u64x2(30, x >> 1);
+    out.write_u64x2(32, x >> 63);
+    out.write_u64x2(34, x.wrapping_add(k));
+    out.write_u64x2(36, x);
+    out.write_u64x2(38, x);
+    out.write_u64x2(40, x);
+    out.write_u64x2(42, x);
+    out.write_u64x2(44, x);
+    out.write_u64x2(46, x);
+    sums[0] = x[0];
+    sums[1] = x[1];
+    sums[16] = 0;
+    sums[17] = 0;
+    return 0;
+}
+
+pub fn swaps(x: &mut [u32], n: usize) -> usize
+    requires x.len() >= 12
+{
+    let mut a = x.read_u32x4(0);
+    let mut b = x.read_u32x4(4);
+    let mut c = x.read_u32x4(8);
+    let mut i = 0;
+    while i < n {
+        let t = a;
+        a = b;
+        b = c;
+        c = t;
+        if i & 1 == 1 { let u = a; a = b; b = u; }
+        i = i + 1;
+    }
+    x.write_u32x4(0, a);
+    x.write_u32x4(4, b);
+    x.write_u32x4(8, c);
+    return 0;
+}
+
+fn inner(x: &[u32], k: u32) -> usize
+    requires x.len() >= 8
+{
+    let a = x.read_u32x4(0).wrapping_mul(k);
+    let b = x.read_u32x4(4).wrapping_add(a);
+    return (a ^ b).sum();
+}
+fn busy(x: &[u32], a: usize, b: usize, c: usize, d: usize) -> usize
+    requires x.len() >= 8
+{
+    let mut s = 0; let mut i = 0;
+    let mut p = a & 255; let mut q = b & 255; let mut r = c & 255; let mut t = d & 255;
+    let mut e = p ^ q; let mut f = q ^ r; let mut g = r ^ t; let mut h = t ^ p; let mut m = p ^ r; let mut n = q ^ t;
+    let mut o = 1; let mut u = 2; let mut v = 3; let mut w = 4;
+    while i < 8 {
+        s = (s + x[i] + p + q + r + t + e + f + g + h + m + n + o + u + v + w) & 65535;
+        p = q ^ i; q = r ^ s; r = t ^ i; t = e ^ i; e = f; f = g ^ i; g = h; h = m ^ i; m = n; n = o ^ i; o = u; u = v ^ i; v = w; w = p;
+        i = i + 1;
+    }
+    return s;
+}
+pub fn over_vector(x: &[u32], k: u32, n: usize) -> usize
+    requires x.len() >= 16
+{
+    let v = x.read_u32x4(8);
+    let w = x.read_u32x4(12);
+    let mut acc = u32x4::splat(0);
+    let mut s = 0;
+    let mut i = 0;
+    while i < n {
+        s = (s + inner(x, k) + busy(x, i, k, s, n)) & 1048575;
+        acc = acc.wrapping_add(v ^ w).wrapping_mul(3);
+        i = i + 1;
+    }
+    return s + acc.sum() + v.sum() + w[2];
+}
+
+pub fn lanes_bytes(out: &mut [u8], x: &[u8], at: usize) -> usize
+    requires at + 16 <= x.len() && at + 16 <= out.len()
+{
+    out.write_u32x4(at, x.read_u32x4(at).wrapping_add(x.read_u32x4(0)));
+    return x.read_u16x8(at).sum();
+}

@@ -1,0 +1,79 @@
+const LOW: usize = 4294967295;
+const P1: usize = 2654435761;
+const P2: usize = 2246822519;
+const P3: usize = 3266489917;
+const P4: usize = 668265263;
+const P5: usize = 374761393;
+const START1: usize = 606290984;
+const START2: usize = 2246822519;
+const START3: usize = 0;
+const START4: usize = 1640531535;
+
+fn stripes(s: &[u8], a: usize, b: usize, c: usize, d: usize) -> (usize, usize, usize, usize) {
+    let mut p = a;
+    let mut q = b;
+    let mut r = c;
+    let mut t = d;
+    let mut k = 0;
+    while s.len() - k >= 16
+        invariant k <= s.len()
+    {
+        p = p.wrapping_add(s.read_u32_le(k).wrapping_mul(P2)) & LOW;
+        q = q.wrapping_add(s.read_u32_le(k + 4).wrapping_mul(P2)) & LOW;
+        r = r.wrapping_add(s.read_u32_le(k + 8).wrapping_mul(P2)) & LOW;
+        t = t.wrapping_add(s.read_u32_le(k + 12).wrapping_mul(P2)) & LOW;
+        p = (p << 13 | p >> 19).wrapping_mul(P1);
+        q = (q << 13 | q >> 19).wrapping_mul(P1);
+        r = (r << 13 | r >> 19).wrapping_mul(P1);
+        t = (t << 13 | t >> 19).wrapping_mul(P1);
+        k = k + 16;
+    }
+    return (p & LOW, q & LOW, r & LOW, t & LOW);
+}
+
+fn rotated(x: usize, n: usize) -> usize
+    requires x < 4294967296, n < 32
+    ensures result < 4294967296
+{
+    return (x << n | x >> 32 - n) & LOW;
+}
+
+fn mixed(a: usize, b: usize, c: usize, d: usize) -> usize
+    requires a < 4294967296, b < 4294967296, c < 4294967296, d < 4294967296
+{
+    return rotated(a, 1) + rotated(b, 7) + rotated(c, 12) + rotated(d, 18);
+}
+
+fn finish(start: usize, tail: &[u8]) -> usize
+    ensures result < 4294967296
+{
+    let mut h = start & LOW;
+    let mut k = 0;
+    while tail.len() - k >= 4
+        invariant k <= tail.len(), h < 4294967296
+    {
+        h = h.wrapping_add(tail.read_u32_le(k).wrapping_mul(P3)) & LOW;
+        h = (h << 17 | h >> 15).wrapping_mul(P4) & LOW;
+        k = k + 4;
+    }
+    while k < tail.len()
+        invariant k <= tail.len(), h < 4294967296
+    {
+        h = (h + tail[k] * P5) & LOW;
+        h = (h << 11 | h >> 21).wrapping_mul(P1) & LOW;
+        k = k + 1;
+    }
+    h = (h ^ h >> 15).wrapping_mul(P2) & LOW;
+    h = (h ^ h >> 13).wrapping_mul(P3) & LOW;
+    return h ^ h >> 16;
+}
+
+pub fn xxh32(s: &[u8]) -> usize
+    ensures result < 4294967296
+{
+    let n = s.len();
+    if n < 16 { return finish(P5 + n, s); }
+    let (a, b, c, d) = stripes(s, START1, START2, START3, START4);
+    let h = mixed(a, b, c, d);
+    return finish(h.wrapping_add(n), s[n - n % 16..n]);
+}

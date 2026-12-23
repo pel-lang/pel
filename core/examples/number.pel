@@ -1,0 +1,494 @@
+use double;
+use real;
+use log;
+use cache;
+use server;
+use digits;
+use score;
+
+const ONE: usize = 4607182418800017408;
+const MOST_WHOLE: usize = 18446744073709551615;
+const NUMBER_BASE: usize = 5119;
+const BILLION: usize = 1000000000;
+
+fn num_add(a: u64, b: u64) -> u64
+{
+    return real_add(a, b);
+}
+
+fn num_less(a: u64, b: u64) -> bool
+{
+    if a & SIZED > ENDLESS || b & SIZED > ENDLESS { return false; }
+    if (a | b) & SIZED == 0 { return false; }
+    if a >> 63 == 1 {
+        if b >> 63 == 0 { return true; }
+        return b < a;
+    }
+    if b >> 63 == 1 { return false; }
+    return a < b;
+}
+
+fn num_same(a: u64, b: u64) -> bool
+{
+    if a & SIZED > ENDLESS { return false; }
+    if (a | b) & SIZED == 0 { return true; }
+    return a == b;
+}
+
+fn num_round(sign: u64, power: u64, top: u64) -> u64
+{
+    let mut high = top;
+    if power <= NUMBER_BASE {
+        let down = NUMBER_BASE - power + 1;
+        if down >= 64 { return sign; }
+        let kept = high >> down;
+        if kept << down != high { high = kept | 1; } else { high = kept; }
+        return real_pack(sign, 1, high >> 11, high & 2047, 1024);
+    }
+    return real_pack(sign, power - NUMBER_BASE, high >> 11, high & 2047, 1024);
+}
+
+fn num_divide(a: u64, b: u64) -> u64
+{
+    let x = a & SIZED;
+    let y = b & SIZED;
+    if x > ENDLESS || y > ENDLESS { return NOT_REAL; }
+    let sign = (a ^ b) & SIGN;
+    if x == ENDLESS {
+        if y == ENDLESS { return NOT_REAL; }
+        return sign | ENDLESS;
+    }
+    if y == ENDLESS { return sign; }
+    if y == 0 {
+        if x == 0 { return NOT_REAL; }
+        return sign | ENDLESS;
+    }
+    if x == 0 { return sign; }
+    let (e, f) = real_parts(a);
+    let (g, h) = real_parts(b);
+    let i = f.leading_zeros() - 11;
+    let j = h.leading_zeros() - 11;
+    let mut up = f << i;
+    let down = h << j;
+    let mut power = NUMBER_BASE + 1023 + e + j - i - g;
+    if up < down {
+        up = up << 1;
+        power = power - 1;
+    }
+    let mut q = up / down;
+    let mut r = up - q * down;
+    let mut k = 0;
+    while k < 5 {
+        let next = (r << 11) / down;
+        r = (r << 11) - next * down;
+        q = q << 11 | next;
+        k = k + 1;
+    }
+    q = q << 8;
+    if r != 0 { q = q | 1; }
+    return num_round(sign, power, q);
+}
+
+fn num_floor(a: u64) -> u64
+{
+    let e = a >> 52 & 2047;
+    if e >= 1075 { return a; }
+    if e < 1023 {
+        if a >> 63 == 1 && a & SIZED != 0 { return ONE | SIGN; }
+        return a & SIGN;
+    }
+    let mask = (1 << 1075 - e) - 1;
+    if a & mask == 0 { return a; }
+    if a >> 63 == 0 { return a ^ a & mask; }
+    let b = a + mask;
+    return b ^ b & mask;
+}
+
+fn num_modulo(a: u64, b: u64) -> u64
+{
+    let q = num_floor(num_divide(a, b));
+    return real_add(a, real_times(q, b) ^ SIGN);
+}
+
+fn num_whole(a: u64) -> (bool, usize)
+{
+    if a == 0 { return (true, 0); }
+    let e = a >> 52;
+    if e < 1023 || e > 1075 { return (false, 0); }
+    let f = a & LEADING - 1 | LEADING;
+    let n = f >> 1075 - e;
+    if n << 1075 - e != f { return (false, 0); }
+    return (true, n);
+}
+
+fn num_of(n: u64, sign: u64) -> u64
+{
+    if n < 2 * LEADING { return sign | score_whole(n); }
+    let lead = n.leading_zeros();
+    let high = n << lead;
+    return real_pack(sign, 1086 - lead, high >> 11, high & 2047, 1024);
+}
+
+fn num_signed(n: u64) -> u64
+{
+    if n >> 63 == 0 { return num_of(n, 0); }
+    return num_of(0 - n, SIGN);
+}
+
+fn num_cast(a: u64) -> u64
+{
+    if a & SIZED > ENDLESS { return 0; }
+    let e = a >> 52 & 2047;
+    if e < 1023 { return 0; }
+    if e >= 1086 {
+        if a >> 63 == 1 { return SIGN; }
+        return SIZED;
+    }
+    let f = a & LEADING - 1 | LEADING;
+    let mut n = 0;
+    if e >= 1075 { n = f << e - 1075; } else { n = f >> 1075 - e; }
+    if a >> 63 == 1 { return 0 - n; }
+    return n;
+}
+
+fn num_root(a: u64) -> u64
+{
+    if a & SIZED == 0 || a == ENDLESS { return a; }
+    if a >= ENDLESS { return NOT_REAL; }
+    let (e, f) = real_parts(a);
+    let i = f.leading_zeros() - 11;
+    let mut m = f << i;
+    let mut power = 4096 + e - i;
+    if power & 1 == 0 {
+        m = m << 1;
+        power = power - 1;
+    }
+    let mut left = m;
+    let mut out = 0;
+    let mut rest = 0;
+    let mut k = 0;
+    while k < 55 {
+        rest = rest << 2;
+        if k < 27 { rest = rest | m >> 52 - 2 * k & 3; }
+        left = out << 2 | 1;
+        out = out << 1;
+        if rest >= left {
+            rest = rest - left;
+            out = out | 1;
+        }
+        k = k + 1;
+    }
+    out = out << 9;
+    if rest != 0 { out = out | 1; }
+    return num_round(0, (power - 1023 - 4096 + 8192) / 2 - 4096 + NUMBER_BASE + 1023, out);
+}
+
+fn num_power(a: u64, b: u64) -> u64
+{
+    let half = 4602678819172646912;
+    if b == half && a >> 63 == 0 { return num_root(a); }
+    let (good, n) = num_whole(b & SIZED);
+    if good == false || n > 1048576 { return NOT_REAL; }
+    let mut left = n;
+    let mut by = a;
+    let mut out = ONE;
+    while left > 0 {
+        if left & 1 == 1 { out = real_times(out, by); }
+        by = real_times(by, by);
+        left = left >> 1;
+    }
+    if b >> 63 == 1 { return num_divide(ONE, out); }
+    return out;
+}
+
+fn num_big(big: &mut [u64], n: usize, by: usize) -> usize
+{
+    let mut carry = 0;
+    let mut i = 0;
+    while i < n {
+        let v = big[i] * by + carry;
+        carry = v / BILLION;
+        big[i] = v - carry * BILLION;
+        i = i + 1;
+    }
+    if carry == 0 { return n; }
+    big[n] = carry;
+    return n + 1;
+}
+
+fn num_digits(d: &mut [u8], a: u64) -> (usize, usize)
+{
+    let mut big: [u64; 128];
+    let (e, f) = real_parts(a & SIZED);
+    let mut m = f;
+    let mut k = 0;
+    let mut up = 0;
+    if e >= 1075 { up = e - 1075; } else {
+        k = 1075 - e;
+        while k > 0 && m & 1 == 0 {
+            m = m >> 1;
+            k = k - 1;
+        }
+    }
+    big[0] = m % BILLION;
+    big[1] = m / BILLION;
+    let mut n = 2;
+    if big[1] == 0 { n = 1; }
+    while up > 0 {
+        let mut by = up;
+        if by > 29 { by = 29; }
+        n = num_big(big[0..128], n, 1 << by);
+        up = up - by;
+    }
+    let mut left = k;
+    while left > 0 {
+        let mut by = 5;
+        if left >= 12 {
+            by = 244140625;
+            left = left - 12;
+        } else {
+            left = left - 1;
+        }
+        n = num_big(big[0..128], n, by);
+    }
+    let mut at = 0;
+    let mut i = n;
+    while i > 0 {
+        i = i - 1;
+        let mut v = big[i];
+        let mut j = 9;
+        while j > 0 {
+            j = j - 1;
+            d[at + j] = 48 + v % 10;
+            v = v / 10;
+        }
+        at = at + 9;
+    }
+    return (at, k);
+}
+
+fn num_text(d: &mut [u8], from: usize, a: u64, places: usize) -> usize
+{
+    let mut raw: [u8; 1200];
+    let mut at = from;
+    if a & SIZED > ENDLESS {
+        d.write(at, b"nan");
+        return at + 3;
+    }
+    if a >> 63 == 1 {
+        d[at] = 45;
+        at = at + 1;
+    }
+    if a & SIZED == ENDLESS {
+        d.write(at, b"inf");
+        return at + 3;
+    }
+    if a & SIZED == 0 {
+        d[at] = 48;
+        return at + 1;
+    }
+    let (good, whole) = num_whole(a & SIZED);
+    if good == true && whole < 100000000000000 { return digits(d, at, whole); }
+    let (size, k) = num_digits(raw[0..1200], a);
+    let mut p = 0;
+    while p < size && raw[p] == 48 { p = p + 1; }
+    let mut order = 65536 + (size - p) - 1 - k;
+    let mut end = p + places;
+    if end < size {
+        let next = raw[end];
+        let mut rest = false;
+        let mut i = end + 1;
+        while i < size && rest == false {
+            if raw[i] != 48 { rest = true; }
+            i = i + 1;
+        }
+        let mut up = false;
+        if next > 53 || next == 53 && (rest == true || raw[end - 1] & 1 == 1) { up = true; }
+        if up == true {
+            i = end;
+            while i > p && raw[i - 1] == 57 {
+                raw[i - 1] = 48;
+                i = i - 1;
+            }
+            if i == p {
+                raw[p] = 49;
+                order = order + 1;
+            } else {
+                raw[i - 1] = raw[i - 1] + 1;
+            }
+        }
+    } else {
+        end = size;
+    }
+    while end > p + 1 && raw[end - 1] == 48 { end = end - 1; }
+    let count = end - p;
+    if order < 65536 - 4 || order >= 65536 + places {
+        d[at] = raw[p];
+        at = at + 1;
+        if count > 1 {
+            d[at] = 46;
+            at = at + 1;
+            let mut i = 1;
+            while i < count {
+                d[at] = raw[p + i];
+                at = at + 1;
+                i = i + 1;
+            }
+        }
+        d[at] = 101;
+        d[at + 1] = 43;
+        let mut e = order;
+        if order < 65536 {
+            d[at + 1] = 45;
+            e = 65536 - order;
+        } else {
+            e = order - 65536;
+        }
+        at = at + 2;
+        if e < 10 {
+            d[at] = 48;
+            at = at + 1;
+        }
+        return digits(d, at, e);
+    }
+    let mut i = 0;
+    if order < 65536 {
+        d[at] = 48;
+        d[at + 1] = 46;
+        at = at + 2;
+        let mut z = 65536 - order - 1;
+        while z > 0 {
+            d[at] = 48;
+            at = at + 1;
+            z = z - 1;
+        }
+    } else {
+        let whole_part = order - 65536 + 1;
+        while i < whole_part {
+            if i < count { d[at] = raw[p + i]; } else { d[at] = 48; }
+            at = at + 1;
+            i = i + 1;
+        }
+        if i < count {
+            d[at] = 46;
+            at = at + 1;
+        }
+    }
+    while i < count {
+        d[at] = raw[p + i];
+        at = at + 1;
+        i = i + 1;
+    }
+    return at;
+}
+
+fn num_blank(c: usize) -> bool
+{
+    return c == 32 || c >= 9 && c <= 13;
+}
+
+fn num_radix(s: &[u8], from: usize, base: usize) -> (bool, u64)
+{
+    let mut n = 0;
+    let mut i = from;
+    if i == s.len() { return (false, 0); }
+    while i < s.len() {
+        let c = s[i];
+        let mut v = 99;
+        if c >= 48 && c <= 57 { v = c - 48; }
+        if c | 32 >= 97 && c | 32 <= 122 { v = (c | 32) - 87; }
+        if v >= base { return (false, 0); }
+        if n > (MOST_WHOLE - v) / base { n = MOST_WHOLE; } else { n = n * base + v; }
+        i = i + 1;
+    }
+    return (true, n);
+}
+
+fn num_hexed(s: &[u8], from: usize, sign: u64) -> (bool, u64)
+{
+    let mut n = 0;
+    let mut p = from;
+    let mut some = false;
+    let mut point = false;
+    let mut scale = 1023;
+    while p < s.len() {
+        let c = s[p];
+        let mut v = 99;
+        if c >= 48 && c <= 57 { v = c - 48; }
+        if c | 32 >= 97 && c | 32 <= 102 { v = (c | 32) - 87; }
+        if c == 46 && point == false {
+            point = true;
+        } else {
+            if v == 99 { break; }
+            some = true;
+            if n < 288230376151711744 {
+                n = n * 16 + v;
+                if point == true { scale = scale - 4; }
+            } else if point == false {
+                scale = scale + 4;
+            }
+        }
+        if scale > 1900 { return (false, 0); }
+        p = p + 1;
+    }
+    if some == false { return (false, 0); }
+    if p < s.len() {
+        if s[p] | 32 != 112 { return (false, 0); }
+        p = p + 1;
+        let mut minus = false;
+        if p < s.len() {
+            if s[p] == 45 { minus = true; }
+            if s[p] == 45 || s[p] == 43 { p = p + 1; }
+        }
+        let (good, e) = num_radix(s, p, 10);
+        if good == false || e > 800 { return (false, 0); }
+        if minus == true { scale = scale - e; } else { scale = scale + e; }
+    }
+    let x = num_of(n, sign);
+    if scale == 1023 || n == 0 { return (true, x); }
+    return (true, real_times(x, scale << 52));
+}
+
+fn num_read(s: &[u8]) -> (bool, u64)
+{
+    let mut from = 0;
+    let mut end = s.len();
+    while from < end && num_blank(s[from]) == true { from = from + 1; }
+    while end > from && num_blank(s[end - 1]) == true { end = end - 1; }
+    if from == end { return (false, 0); }
+    let mut sign = 0;
+    let mut p = from;
+    if s[p] == 45 || s[p] == 43 {
+        if s[p] == 45 { sign = SIGN; }
+        p = p + 1;
+    }
+    if end - p > 2 && s[p] == 48 && s[p + 1] | 32 == 120 {
+        return num_hexed(s[0..end], p + 2, sign);
+    }
+    if end - p == 3 && s[p] | 32 == 110 && s[p + 1] | 32 == 97 && s[p + 2] | 32 == 110 { return (true, NOT_REAL); }
+    let (state, bits) = score_read(s[from..end]);
+    if state == 0 { return (false, 0); }
+    if bits == 0 { return (true, sign); }
+    return (true, bits);
+}
+
+pub fn num_try(kind: usize, a: u64, b: u64, d: &mut [u8]) -> u64
+    stack 16384
+{
+    if kind == 0 { return num_add(a, b); }
+    if kind == 1 { return real_times(a, b); }
+    if kind == 2 { return num_divide(a, b); }
+    if kind == 3 { return num_modulo(a, b); }
+    if kind == 4 { return num_floor(a); }
+    if kind == 5 { if num_less(a, b) == true { return 1; } return 0; }
+    if kind == 6 { return num_signed(a); }
+    if kind == 7 { return num_cast(a); }
+    if kind == 8 { return num_text(d, 0, a, b); }
+    if kind == 9 { return num_root(a); }
+    if kind == 10 {
+        let (good, bits) = num_read(d[0..a]);
+        if good == false { return 1; }
+        return bits;
+    }
+    return num_power(a, b);
+}

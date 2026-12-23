@@ -1,0 +1,117 @@
+use double;
+
+const SIGN: usize = 9223372036854775808;
+const SIZED: usize = 9223372036854775807;
+const ENDLESS: usize = 9218868437227405312;
+const NOT_REAL: usize = 9221120237041090560;
+const LEADING: usize = 4503599627370496;
+
+fn real_nan(a: u64) -> bool
+{
+    return a & SIZED > ENDLESS;
+}
+
+fn real_parts(a: u64) -> (u64, u64)
+{
+    let e = a >> 52 & 2047;
+    let f = a & LEADING - 1;
+    if e == 0 { return (1, f); }
+    return (e, f | LEADING);
+}
+
+fn real_pack(sign: u64, power: u64, m: u64, rest: u64, half: u64) -> u64
+{
+    let mut n = m;
+    let mut e = power;
+    if rest > half || rest == half && n & 1 == 1 { n = n + 1; }
+    if n == 2 * LEADING {
+        n = LEADING;
+        e = e + 1;
+    }
+    if n < LEADING { return sign | n; }
+    if e >= 2047 { return sign | ENDLESS; }
+    return sign | e << 52 | n & LEADING - 1;
+}
+
+fn real_add(x: u64, y: u64) -> u64
+{
+    let mut a = x;
+    let mut b = y;
+    if a & SIZED < b & SIZED {
+        a = y;
+        b = x;
+    }
+    if a & SIZED > ENDLESS { return NOT_REAL; }
+    let sign = a & SIGN;
+    if a & SIZED == ENDLESS {
+        if b & SIZED == ENDLESS && a != b { return NOT_REAL; }
+        return a;
+    }
+    let (e, f) = real_parts(a);
+    let (g, h) = real_parts(b);
+    let mut power = e;
+    let high = f << 3;
+    let mut low = h << 3;
+    let gap = e - g;
+    if gap >= 60 {
+        if low != 0 { low = 1; }
+    } else {
+        let kept = low >> gap;
+        if kept << gap != low { low = kept | 1; } else { low = kept; }
+    }
+    if a >> 63 == b >> 63 {
+        let mut m = high + low;
+        if m >= 16 * LEADING {
+            m = m >> 1 | m & 1;
+            power = power + 1;
+        }
+        return real_pack(sign, power, m >> 3, m & 7, 4);
+    }
+    let mut m = high - low;
+    if m == 0 { return 0; }
+    let mut up = m.leading_zeros() - 8;
+    if up > power - 1 { up = power - 1; }
+    m = m << up;
+    return real_pack(sign, power - up, m >> 3, m & 7, 4);
+}
+
+fn real_times(a: u64, b: u64) -> u64
+{
+    if a & SIZED > ENDLESS || b & SIZED > ENDLESS { return NOT_REAL; }
+    let sign = (a ^ b) & SIGN;
+    if a & SIZED == ENDLESS || b & SIZED == ENDLESS {
+        if a & SIZED == 0 || b & SIZED == 0 { return NOT_REAL; }
+        return sign | ENDLESS;
+    }
+    if a & SIZED == 0 || b & SIZED == 0 { return sign; }
+    let (e, f) = real_parts(a);
+    let (g, h) = real_parts(b);
+    let i = f.leading_zeros();
+    let j = h.leading_zeros();
+    let (upper, lower) = times(f << i, h << j);
+    let mut high = upper;
+    let mut low = lower;
+    let mut power = e + g + 4096 + 22 - i - j;
+    if high >> 63 == 1 {
+        power = power + 1;
+    } else {
+        high = high << 1 | low >> 63;
+        low = low << 1;
+    }
+    if low != 0 { high = high | 1; }
+    let base = 4096 + 1023;
+    if power <= base {
+        let down = base - power + 1;
+        if down >= 64 { return sign; }
+        let kept = high >> down;
+        if kept << down != high { high = kept | 1; } else { high = kept; }
+        return real_pack(sign, 1, high >> 11, high & 2047, 1024);
+    }
+    return real_pack(sign, power - base, high >> 11, high & 2047, 1024);
+}
+
+pub fn real_try(kind: u64, a: u64, b: u64) -> u64
+{
+    if kind == 0 { return real_add(a, b); }
+    return real_times(a, b);
+}

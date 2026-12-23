@@ -1,0 +1,202 @@
+const LOW16: usize = (1 << 16) - 1;
+const LOW32: usize = (1 << 32) - 1;
+const LOW48: usize = (1 << 48) - 1;
+const PAIRS: usize = 16711935;
+
+const NOW: usize = 0;
+const WAKE: usize = 1;
+const LOCAL: usize = 2;
+const MASK: usize = 3;
+const GATE: usize = 4;
+const MAC: usize = 5;
+const MTU: usize = 6;
+const LINK: usize = 7;
+const KEY0: usize = 8;
+const KEY1: usize = 9;
+const CONNS: usize = 10;
+const SIDE: usize = 11;
+const OUT: usize = 12;
+const FLAGS: usize = 13;
+const IDENT: usize = 14;
+const ERROR_AT: usize = 15;
+const GRAM_AT: usize = 16;
+const GRAM_SIZE: usize = 17;
+const GRAM_PEER: usize = 18;
+const GRAM_PORT: usize = 19;
+
+const PORTS: usize = 64;
+const PORTS_END: usize = 96;
+const LISTEN: usize = 96;
+const LISTEN_END: usize = 128;
+
+const TAKEN: usize = 128;
+const GIVEN: usize = 129;
+const BAD_FRAME: usize = 130;
+const BAD_HEADER: usize = 131;
+const BAD_SUM: usize = 132;
+const FRAGMENTS: usize = 133;
+const STRANGE: usize = 134;
+const NO_PORT: usize = 135;
+const NO_ROOM: usize = 136;
+const NO_ROUTE: usize = 137;
+
+const ARP: usize = 256;
+const ARP_END: usize = 512;
+
+const MORE: usize = 1;
+const EVENTS: usize = 2;
+const DATAGRAM: usize = 4;
+
+const FOREVER: usize = (1 << 63) - 1;
+
+const KIND_IP: usize = b"\x08\x00";
+const KIND_ARP: usize = b"\x08\x06";
+
+inline fn swap16(x: usize) -> usize {
+    return x >> 8 & 255 | (x & 255) << 8;
+}
+
+inline fn swap32(x: usize) -> usize {
+    let y = x >> 8 & PAIRS | (x & PAIRS) << 8;
+    return y >> 16 | (y & LOW16) << 16;
+}
+
+inline fn round(a: usize, b: usize, c: usize, d: usize) -> (usize, usize, usize, usize) {
+    let a1 = a.wrapping_add(b);
+    let b1 = (b << 13 | b >> 51) ^ a1;
+    let c1 = c.wrapping_add(d);
+    let d1 = (d << 16 | d >> 48) ^ c1;
+    let a2 = (a1 << 32 | a1 >> 32).wrapping_add(d1);
+    let d2 = (d1 << 21 | d1 >> 43) ^ a2;
+    let c2 = c1.wrapping_add(b1);
+    let b2 = (b1 << 17 | b1 >> 47) ^ c2;
+    return (a2, b2, c2 << 32 | c2 >> 32, d2);
+}
+
+fn siphash(k0: usize, k1: usize, x: usize, y: usize) -> usize {
+    let mut a = k0 ^ 8317987319222330741;
+    let mut b = k1 ^ 7237128888997146477;
+    let mut c = k0 ^ 7816392313619706465;
+    let mut d = k1 ^ 8387220255154660723;
+    let mut i = 0;
+    while i < 3 {
+        let mut w = 1152921504606846976;
+        if i == 0 { w = x; }
+        if i == 1 { w = y; }
+        d = d ^ w;
+        let mut j = 0;
+        while j < 2 {
+            let (e, f, g, h) = round(a, b, c, d);
+            a = e;
+            b = f;
+            c = g;
+            d = h;
+            j = j + 1;
+        }
+        a = a ^ w;
+        i = i + 1;
+    }
+    c = c ^ 255;
+    let mut k = 0;
+    while k < 4 {
+        let (e, f, g, h) = round(a, b, c, d);
+        a = e;
+        b = f;
+        c = g;
+        d = h;
+        k = k + 1;
+    }
+    return a ^ b ^ c ^ d;
+}
+
+inline fn low_halves(whole: usize, high: usize) -> usize {
+    return whole.wrapping_add((high << 32 ^ 18446744073709551615).wrapping_add(1));
+}
+
+fn sum_bytes(s: &[u8], from: usize, end: usize, start: usize) -> usize
+    requires from <= end, end <= s.len()
+{
+    let mut at = from;
+    let mut whole = 0;
+    let mut high = 0;
+    while end - at >= 32 {
+        let x = s.read_u64_le(at);
+        let y = s.read_u64_le(at + 8);
+        let z = s.read_u64_le(at + 16);
+        let w = s.read_u64_le(at + 24);
+        whole = whole.wrapping_add(x.wrapping_add(y).wrapping_add(z.wrapping_add(w)));
+        high = high + ((x >> 32) + (y >> 32) + ((z >> 32) + (w >> 32)));
+        at = at + 32;
+    }
+    let mut a = start + high + low_halves(whole, high);
+    while end - at >= 4 {
+        a = a + s.read_u32_le(at);
+        at = at + 4;
+    }
+    if end - at >= 2 {
+        a = a + s.read_u16_le(at);
+        at = at + 2;
+    }
+    if at < end { a = a + s[at]; }
+    return a;
+}
+
+inline fn fold(sum: usize) -> usize
+    ensures result <= LOW16
+{
+    let mut x = (sum & LOW32) + (sum >> 32);
+    x = (x & LOW16) + (x >> 16);
+    x = (x & LOW16) + (x >> 16);
+    x = (x & LOW16) + (x >> 16);
+    return x;
+}
+
+fn copy_bytes(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
+    requires to + n <= out.len(), from + n <= s.len()
+{
+    let mut i = 0;
+    while n - i >= 32 {
+        out.write_u64_le(to + i, s.read_u64_le(from + i));
+        out.write_u64_le(to + i + 8, s.read_u64_le(from + i + 8));
+        out.write_u64_le(to + i + 16, s.read_u64_le(from + i + 16));
+        out.write_u64_le(to + i + 24, s.read_u64_le(from + i + 24));
+        i = i + 32;
+    }
+    while n - i >= 8 {
+        out.write_u64_le(to + i, s.read_u64_le(from + i));
+        i = i + 8;
+    }
+    while i < n {
+        out[to + i] = s[from + i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn copy_sum(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
+    requires to + n <= out.len(), from + n <= s.len()
+{
+    let mut i = 0;
+    let mut whole = 0;
+    let mut high = 0;
+    while n - i >= 32 {
+        let x = s.read_u64_le(from + i);
+        let y = s.read_u64_le(from + i + 8);
+        let z = s.read_u64_le(from + i + 16);
+        let w = s.read_u64_le(from + i + 24);
+        out.write_u64_le(to + i, x);
+        out.write_u64_le(to + i + 8, y);
+        out.write_u64_le(to + i + 16, z);
+        out.write_u64_le(to + i + 24, w);
+        whole = whole.wrapping_add(x.wrapping_add(y).wrapping_add(z.wrapping_add(w)));
+        high = high + ((x >> 32) + (y >> 32) + ((z >> 32) + (w >> 32)));
+        i = i + 32;
+    }
+    copy_bytes(out, to + i, s, from + i, n - i);
+    return sum_bytes(out, to + i, to + n, high + low_halves(whole, high));
+}
+
+inline fn count(t: &mut [u64], cell: usize) -> usize {
+    t[cell] = t[cell].wrapping_add(1);
+    return 0;
+}

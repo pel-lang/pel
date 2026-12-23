@@ -19,12 +19,13 @@ pub enum Width {
     Long,
     Word,
     Enum(usize),
+    Vector(Size),
 }
 
 impl Width {
     fn tag(self) -> Option<Self> {
         match self {
-            Self::Enum(_) | Self::Bool => Some(self),
+            Self::Enum(_) | Self::Bool | Self::Vector(_) => Some(self),
             _ => None,
         }
     }
@@ -34,17 +35,17 @@ impl Width {
             Self::Half => Some(Size::Half),
             Self::Long => Some(Size::Word),
             Self::Word => Some(Size::Double),
-            Self::Bool | Self::Enum(_) => None,
+            Self::Bool | Self::Enum(_) | Self::Vector(_) => None,
         }
     }
-    pub fn most(self, enums: &[crate::parse::Enumeration]) -> u64 {
+    pub fn most(self, enums: &[std::sync::Arc<crate::parse::Enumeration>]) -> u64 {
         match self {
             Self::Bool => 1,
             Self::Enum(k) => enums[k].variants.len() as u64 - 1,
             Self::Byte => u8::MAX.into(),
             Self::Half => u16::MAX.into(),
             Self::Long => u32::MAX.into(),
-            Self::Word => u64::MAX,
+            Self::Word | Self::Vector(_) => u64::MAX,
         }
     }
     pub fn narrow(self) -> Option<Size> {
@@ -120,6 +121,7 @@ pub enum Size {
     Half,
     Word,
     Double,
+    Quad,
 }
 
 impl Size {
@@ -133,7 +135,9 @@ impl Size {
         }
     }
     pub fn limit(self) -> u128 {
-        1 << (8 * self.bytes())
+        1u128
+            .checked_shl(8 * self.bytes() as u32)
+            .unwrap_or(u128::MAX)
     }
 }
 
@@ -142,6 +146,7 @@ pub enum Part {
     Element,
     Wide(Size),
     Field(u64, Size),
+    Lanes(Size),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -176,6 +181,10 @@ impl Unit {
             )),
             (None, Part::Wide(size)) if self == Self::BYTE => Ok((0, size)),
             (Some(_), Part::Field(offset, size)) => Ok((offset, size)),
+            (None, Part::Lanes(size)) if self == Self::BYTE || self.stride == size.bytes() => {
+                Ok((0, Size::Quad))
+            }
+            (None, Part::Lanes(_)) => Err("the elements have another size than the lanes".into()),
             (Some(_), _) => Err("name a field of this struct".into()),
             _ => Err("a slice of wide elements is read and written by index".into()),
         }
@@ -352,7 +361,7 @@ pub(crate) struct Reduction {
 #[derive(Clone, Debug)]
 pub struct Graph<E> {
     pub name: String,
-    pub enums: Vec<crate::parse::Enumeration>,
+    pub enums: Vec<std::sync::Arc<crate::parse::Enumeration>>,
     pub result: Width,
     pub signature: Signature,
     pub values: Vec<Value>,
@@ -405,7 +414,7 @@ pub type Declaration = Graph<()>;
 impl<E> Graph<E> {
     pub fn limit(&self, width: Width) -> Option<u64> {
         match width {
-            Width::Word => None,
+            Width::Word | Width::Vector(_) => None,
             Width::Byte => Some(1 << 8),
             Width::Half => Some(1 << 16),
             Width::Long => Some(1 << 32),
@@ -691,6 +700,7 @@ impl<'a> Builder<'a> {
             }
             Expr::Slice(..) => return Err("expected a scalar, found a slice".into()),
             Expr::Record(..) => return Err("expected a scalar, found a struct".into()),
+            Expr::Lane(..) => return Err("vectors need a control graph".into()),
             Expr::Find(source, value) => {
                 if mode == Mode::Runtime {
                     return Err(
@@ -913,8 +923,11 @@ impl<'a> Builder<'a> {
                 Stmt::Apply(..)
                 | Stmt::State(_)
                 | Stmt::Invariant(_)
+                | Stmt::Per(_)
+                | Stmt::Level
                 | Stmt::Give(_)
                 | Stmt::Loop(_)
+                | Stmt::Inline(_)
                 | Stmt::Unpack(..) => return Err("this statement needs a control graph".into()),
                 Stmt::For(..) | Stmt::While(..) => return self.enter(s, rest, line),
                 Stmt::Continue => return self.again(&s),
@@ -1003,7 +1016,7 @@ impl<'a> Builder<'a> {
             self.claim(s, c)?;
         }
         let (cmp, limit) = match self.function.result {
-            Width::Word => (Cmp::Le, u64::MAX),
+            Width::Word | Width::Vector(_) => (Cmp::Le, u64::MAX),
             Width::Byte => (Cmp::Lt, 1 << 8),
             Width::Half => (Cmp::Lt, 1 << 16),
             Width::Long => (Cmp::Lt, 1 << 32),
@@ -1130,6 +1143,12 @@ fn builder(f: &Function) -> Builder<'_> {
 }
 
 pub fn declare(f: &Function) -> Result<Declaration, String> {
+    let mut m = outline(f)?;
+    m.library = crate::flow::library(f)?;
+    Ok(m)
+}
+
+pub(crate) fn outline(f: &Function) -> Result<Declaration, String> {
     let mut b = builder(f);
     b.build(|_, _| Ok(()))
         .and_then(|m| {
@@ -1137,10 +1156,6 @@ pub fn declare(f: &Function) -> Result<Declaration, String> {
             Ok(m)
         })
         .map_err(|e| format!("line {}: {e}", b.line))
-        .and_then(|mut m| {
-            m.library = crate::flow::library(f)?;
-            Ok(m)
-        })
 }
 
 pub fn elaborate(f: &Function) -> Result<Model, String> {

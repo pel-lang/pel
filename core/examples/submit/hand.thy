@@ -47,7 +47,7 @@ qed
 theorem applies: policy body
 proof
   have ok "viable asked"
-  { unfold [viable_def]; exists "\i. 0"; exists "\i. 0"; unfold [asked_def]; decide }
+  { unfold [viable_def]; exists "\i. 0"; exists "\i. 0"; unfold [asked_def, WORD_def]; conjs >> arith }
   unfold [policy_def]; split
   { unfold [callable_def, available_def]; unfold_at ok [viable_def]; exists "r"; exists "h"; assumption }
   apply replace_contract "asked" "promises 16 wanted" "wanted"

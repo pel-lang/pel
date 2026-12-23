@@ -1,0 +1,291 @@
+const DIGIT_ROOM: usize = 256;
+const LIMB: usize = 40;
+const BIG_REST: usize = 0;
+const BIG_UNIT: usize = 40;
+const BIG_ABOVE: usize = 80;
+const BIG_BELOW: usize = 120;
+const BIG_TOTAL: usize = 160;
+const SHOWN: usize = 200;
+
+fn limbs_times(x: &mut [u64], a: usize, n: usize, by: usize) -> usize
+    requires n <= LIMB, a <= BIG_TOTAL, x.len() >= DIGIT_ROOM, by < 4294967296
+{
+    let mut more = 0;
+    for i in 0..n {
+        let v = x[a + i].wrapping_mul(by).wrapping_add(more);
+        x[a + i] = v & 4294967295;
+        more = v >> 32;
+    }
+    return more;
+}
+
+fn limbs_power(x: &mut [u64], a: usize, n: usize, tens: usize) -> usize
+    requires n <= LIMB, a <= BIG_TOTAL, x.len() >= DIGIT_ROOM
+{
+    for _ in 0..tens / 9 {
+        limbs_times(x, a, n, 1000000000);
+    }
+    let mut by = 1;
+    for _ in 0..tens % 9 {
+        by = by * 10;
+    }
+    return limbs_times(x, a, n, by);
+}
+
+fn limbs_put(x: &mut [u64], a: usize, n: usize, v: usize, up: usize) -> usize
+    requires n <= LIMB, a <= BIG_TOTAL, x.len() >= DIGIT_ROOM, v < 1 << 60, up / 32 + 3 <= n
+{
+    for i in 0..n {
+        x[a + i] = 0;
+    }
+    let at = a + up / 32;
+    let low = (v & 4294967295) << up % 32;
+    let high = (v >> 32 << up % 32) + (low >> 32);
+    x[at] = low & 4294967295;
+    x[at + 1] = high & 4294967295;
+    x[at + 2] = high >> 32;
+    return 0;
+}
+
+fn limbs_order(x: &[u64], a: usize, b: usize, n: usize) -> usize
+    requires n <= LIMB, a <= BIG_TOTAL, b <= BIG_TOTAL, x.len() >= DIGIT_ROOM
+{
+    let mut i = n;
+    while i > 0 {
+        i = i - 1;
+        if x[a + i] < x[b + i] {
+            return 0;
+        }
+        if x[a + i] > x[b + i] {
+            return 2;
+        }
+    }
+    return 1;
+}
+
+fn limbs_sum(x: &mut [u64], to: usize, a: usize, b: usize, n: usize) -> usize
+    requires n <= LIMB, a <= BIG_TOTAL, b <= BIG_TOTAL, to <= BIG_TOTAL, x.len() >= DIGIT_ROOM
+{
+    let mut more = 0;
+    for i in 0..n {
+        let v = x[a + i].wrapping_add(x[b + i]).wrapping_add(more);
+        x[to + i] = v & 4294967295;
+        more = v >> 32;
+    }
+    return more;
+}
+
+fn limbs_less(x: &mut [u64], a: usize, b: usize, n: usize) -> usize
+    requires n <= LIMB, a <= BIG_TOTAL, b <= BIG_TOTAL, x.len() >= DIGIT_ROOM
+{
+    let mut lack = 0;
+    for i in 0..n {
+        let v = x[a + i] + 4294967296 - x[b + i] - lack;
+        x[a + i] = v & 4294967295;
+        lack = 1 - (v >> 32);
+    }
+    return lack;
+}
+
+fn shortest(x: &mut [u64], bits: u64) -> (usize, usize)
+    requires x.len() >= DIGIT_ROOM
+{
+    let field = bits >> 52 & 2047;
+    let part = bits & 4503599627370495;
+    let mut f = part;
+    let mut e = 1;
+    if field != 0 {
+        f = part + 4503599627370496;
+        e = field;
+    }
+    let even = 1 - (f & 1);
+    let mut wide = 0;
+    if part == 0 && field > 1 {
+        wide = 1;
+    }
+    let mut n = 4;
+    if e >= 1075 {
+        n = (e - 1075) / 32 + 4;
+        limbs_put(x, BIG_REST, n, f, e - 1075 + 1 + wide);
+        limbs_put(x, BIG_UNIT, n, 2, wide);
+        limbs_put(x, BIG_BELOW, n, 1, e - 1075);
+        limbs_put(x, BIG_ABOVE, n, 1, e - 1075 + wide);
+    } else {
+        n = (1075 - e) / 32 + 5;
+        limbs_put(x, BIG_REST, n, f, 1 + wide);
+        limbs_put(x, BIG_UNIT, n, 1, 1075 - e + 1 + wide);
+        limbs_put(x, BIG_BELOW, n, 1, 0);
+        limbs_put(x, BIG_ABOVE, n, 1, wide);
+    }
+    let top = e + 64 - f.leading_zeros();
+    let mut k = (top * 315653 + 339834000 >> 20) + 1;
+    let shift = 648;
+    if k > shift {
+        limbs_power(x, BIG_UNIT, n, k - shift);
+    } else {
+        limbs_power(x, BIG_REST, n, shift - k);
+        limbs_power(x, BIG_ABOVE, n, shift - k);
+        limbs_power(x, BIG_BELOW, n, shift - k);
+    }
+    for _ in 0..2 {
+        limbs_sum(x, BIG_TOTAL, BIG_REST, BIG_ABOVE, n);
+        let order = limbs_order(x, BIG_TOTAL, BIG_UNIT, n);
+        if order + even > 1 && order > 0 {
+            k = k + 1;
+            limbs_times(x, BIG_UNIT, n, 10);
+        }
+    }
+    let mut count = 0;
+    while count < 20 {
+        limbs_times(x, BIG_REST, n, 10);
+        limbs_times(x, BIG_ABOVE, n, 10);
+        limbs_times(x, BIG_BELOW, n, 10);
+        let mut digit = 0;
+        for _ in 0..9 {
+            if limbs_order(x, BIG_REST, BIG_UNIT, n) != 0 {
+                limbs_less(x, BIG_REST, BIG_UNIT, n);
+                digit = digit + 1;
+            }
+        }
+        k = k - 1;
+        x[SHOWN + count] = digit;
+        count = count + 1;
+        let under = limbs_order(x, BIG_REST, BIG_BELOW, n);
+        limbs_sum(x, BIG_TOTAL, BIG_REST, BIG_ABOVE, n);
+        let over = limbs_order(x, BIG_TOTAL, BIG_UNIT, n);
+        let mut low = 0;
+        if under == 0 || under == 1 && even == 1 {
+            low = 1;
+        }
+        let mut up = 0;
+        if over == 2 || over == 1 && even == 1 {
+            up = 1;
+        }
+        if low + up > 0 {
+            if low + up == 2 {
+                limbs_sum(x, BIG_TOTAL, BIG_REST, BIG_REST, n);
+                up = limbs_order(x, BIG_TOTAL, BIG_UNIT, n);
+                if up == 1 && digit & 1 == 0 {
+                    up = 0;
+                }
+            }
+            if up > 0 {
+                x[SHOWN + count - 1] = x[SHOWN + count - 1] + 1;
+            }
+            return (count, k);
+        }
+    }
+    return (count, k);
+}
+
+fn whole_text(w: &mut [u8], at: usize, v: usize) -> usize
+    requires at <= w.len(), w.len() - at >= 20
+{
+    let mut n = 1;
+    let mut top = 10;
+    while n < 19 && v >= top {
+        top = top * 10;
+        n = n + 1;
+    }
+    if v >= 10000000000000000000 {
+        n = 20;
+    }
+    let mut left = v;
+    let mut i = n;
+    while i > 0 {
+        i = i - 1;
+        w[at + i] = b'0' + left % 10;
+        left = left / 10;
+    }
+    return at + n;
+}
+
+pub fn double_text(w: &mut [u8], from: usize, bits: u64, x: &mut [u64]) -> usize
+    requires from <= w.len(), w.len() - from >= 32, x.len() >= DIGIT_ROOM
+{
+    let mut at = from;
+    let size = bits & 9223372036854775807;
+    if size > 9218868437227405312 {
+        w.write(at, b"nan");
+        return at + 3;
+    }
+    if size == 0 {
+        w[at] = b'0';
+        return at + 1;
+    }
+    if bits >> 63 != 0 {
+        w[at] = b'-';
+        at = at + 1;
+    }
+    if size == 9218868437227405312 {
+        w.write(at, b"inf");
+        return at + 3;
+    }
+    let field = size >> 52;
+    if field >= 1075 && field < 1085 {
+        return whole_text(w, at, (size & 4503599627370495) + 4503599627370496 << field - 1075);
+    }
+    if size == 4886405595696988160 {
+        return whole_text(w, at, 4611686018427387904);
+    }
+    if field >= 1023 && field < 1075 {
+        let f = (size & 4503599627370495) + 4503599627370496;
+        let whole = f >> 1075 - field;
+        if whole << 1075 - field == f {
+            return whole_text(w, at, whole);
+        }
+    }
+    let (n, k) = shortest(x, size);
+    let zero = 648;
+    let last = k + n - 1;
+    let mut far = last - zero;
+    if last < zero {
+        far = zero - last;
+    }
+    if k >= zero && far < n + 7 {
+        for i in 0..n {
+            w[at + i] = b'0' + x[SHOWN + i];
+        }
+        for i in n..n + (k - zero) {
+            w[at + i] = b'0';
+        }
+        return at + n + (k - zero);
+    }
+    if k < zero && (zero - k < 7 || far < 4) {
+        let down = zero - k;
+        if n <= down {
+            w[at] = b'0';
+            w[at + 1] = b'.';
+            for i in 0..down - n {
+                w[at + 2 + i] = b'0';
+            }
+            for i in 0..n {
+                w[at + 2 + (down - n) + i] = b'0' + x[SHOWN + i];
+            }
+            return at + 2 + down;
+        }
+        for i in 0..n - down {
+            w[at + i] = b'0' + x[SHOWN + i];
+        }
+        w[at + (n - down)] = b'.';
+        for i in n - down..n {
+            w[at + i + 1] = b'0' + x[SHOWN + i];
+        }
+        return at + n + 1;
+    }
+    w[at] = b'0' + x[SHOWN];
+    at = at + 1;
+    if n > 1 {
+        w[at] = b'.';
+        for i in 1..n {
+            w[at + i] = b'0' + x[SHOWN + i];
+        }
+        at = at + n;
+    }
+    w[at] = b'e';
+    w[at + 1] = b'+';
+    if last < zero {
+        w[at + 1] = b'-';
+    }
+    return whole_text(w, at + 2, far);
+}

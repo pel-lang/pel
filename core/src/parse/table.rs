@@ -5,6 +5,7 @@ use super::{
 };
 use crate::model::{Access, Cmp, Part, Region, Signature, Size, Unit, Width};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct Table {
@@ -40,7 +41,9 @@ fn visit(e: &Expr, out: &mut BTreeSet<String>) {
             visit(x, out);
         }
         Expr::Old(x) => visit(x, out),
-        Expr::Spec(_, all) | Expr::Record(_, all) => all.iter().for_each(|x| visit(x, out)),
+        Expr::Spec(_, all) | Expr::Record(_, all) | Expr::Lane(_, all) => {
+            all.iter().for_each(|x| visit(x, out))
+        }
         Expr::Slice(name, a, b) => {
             out.insert(name.clone());
             visit(a, out);
@@ -145,9 +148,12 @@ fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
                 names(no, forms, out);
             }
             Stmt::Snapshot(..)
+            | Stmt::Inline(_)
             | Stmt::Assert(_)
             | Stmt::State(_)
             | Stmt::Invariant(_)
+            | Stmt::Per(_)
+            | Stmt::Level
             | Stmt::Apply(..)
             | Stmt::Continue
             | Stmt::Break => {}
@@ -156,6 +162,11 @@ fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
 }
 
 impl Function {
+    fn outside(&self) -> Vec<Self> {
+        let calls = self.helpers.iter().filter(|f| f.system.is_some());
+        calls.cloned().collect()
+    }
+
     pub fn bare(&self) -> Self {
         let hidden = |name: &str| self.tables.iter().any(|t| t.name == name);
         let mut signature = self.signature.clone();
@@ -167,6 +178,7 @@ impl Function {
             result: self.result,
             others: self.others.clone(),
             effects: self.effects,
+            inline: self.inline,
             system: None,
             decreases: None,
             locals: Vec::new(),
@@ -175,7 +187,7 @@ impl Function {
             requires: self.requires[2 * self.tables.len()..].to_vec(),
             ensures: self.ensures.clone(),
             body: Vec::new(),
-            helpers: Vec::new(),
+            helpers: self.outside(),
             tables: Vec::new(),
             interface: self.interface.clone(),
             reduction: self.reduction.clone(),
@@ -355,13 +367,13 @@ impl Parser<'_> {
             size,
             count,
         });
-        self.specs.push(Spec {
+        self.specs.push(Arc::new(Spec {
             name,
             params: vec![(index, Kind::Scalar(Width::Word))],
             result: Width::Word,
             body,
             line,
-        });
+        }));
         Ok(())
     }
 

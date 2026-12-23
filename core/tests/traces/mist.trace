@@ -1,0 +1,15 @@
+pel-hol-3
+ta bool
+ta ind
+ta fun 0 0
+b 0 0
+l 2 0
+define id 1
+c id 1
+REFL 2
+ta fun 1 0
+ta fun 1 3
+c = 4
+a 3 2
+a 4 2
+theorem mistyped 0 5
