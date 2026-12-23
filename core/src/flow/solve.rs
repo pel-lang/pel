@@ -112,6 +112,11 @@ impl<'a> Solver<'a> {
         }
     }
 
+    pub fn briefly(mut self, known: &Known, goal: &Claim) -> Option<String> {
+        self.limit = 40;
+        self.prove(known, &[], goal)
+    }
+
     pub fn prove(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
         let mut state = State {
             facts: base.to_vec(),
@@ -797,7 +802,7 @@ impl<'a> Solver<'a> {
         Some(if size == Size::Byte {
             format!("apply live_read \"{mask}\" >> {{ assumption | {{ {outside} }} }}")
         } else {
-            format!("apply live_packed_read \"{}\" \"{mask}\" {{ assumption }} {{ intro; have outside \"~({mask} x)\" {{ {outside} }}; absurd }}", size.bytes())
+            format!("apply live_packed_read \"{}\" \"{mask}\" {{ assumption }} {{ intro; have outside \"~({})\" {{ {outside} }}; absurd }}", size.bytes(), super::proof::touched(mask))
         })
     }
 
@@ -1508,7 +1513,8 @@ impl<'a> Solver<'a> {
                 let names = names.into_iter().map(|n| n.1).collect::<Vec<_>>();
                 let all = format!("rewrite [{}]", names.join(", "));
                 proof.push_str(&match names.len() {
-                    0 | 1 => all,
+                    0 => all,
+                    1 => format!("{{ {{ {all} }} | {{ rewrite [{}, add_zero] }} }}", names[0]),
                     _ => format!("{{ {{ {all} }} | {{ {single} }} }}"),
                 });
                 self.learn(s, fact, &proof);

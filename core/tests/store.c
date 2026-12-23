@@ -8,6 +8,9 @@ extern uint64_t store_get(const uint64_t *, uint64_t, const uint8_t *, uint64_t,
                           const uint8_t *, uint64_t);
 extern uint64_t store_del(uint64_t *, uint64_t, const uint8_t *, uint64_t,
                           const uint8_t *, uint64_t);
+extern uint64_t store_move(uint64_t *, uint64_t, uint8_t *, uint64_t,
+                           const uint64_t *, uint64_t, const uint8_t *,
+                           uint64_t);
 
 enum { SLOTS = 16, BYTES = 512, NAMES = 40, MOST = 12 };
 
@@ -39,9 +42,10 @@ static int agree(const uint64_t *t, uint64_t cap, const uint8_t *m,
 int main(void) {
   srand(13);
   for (int round = 0; round < 1500; round++) {
-    uint64_t t[SLOTS + 1] = {0}, cap = 1ull << (rand() % 5);
+    uint64_t tables[2][SLOTS + 1] = {0}, *t = tables[0];
+    uint64_t cap = 1ull << (rand() % 5);
     uint64_t len = 8 + rand() % (BYTES - 8), count = 0;
-    uint8_t m[BYTES + 8] = {0}, key[8];
+    uint8_t heaps[2][BYTES + 8] = {0}, *m = heaps[0], key[8];
     struct pair all[NAMES] = {0};
     t[cap] = 77;
     memset(m + len, 0x5a, 8);
@@ -70,6 +74,21 @@ int main(void) {
         all[k].used = 1;
         all[k].size = size;
         memcpy(all[k].value, value, size);
+      }
+      if (rand() % 8 == 0) {
+        uint64_t *u = tables[t == tables[0]], live = 0, need = 8;
+        uint8_t *w = heaps[m == heaps[0]];
+        uint64_t slots = 1 + rand() % SLOTS, room = 8 + rand() % (BYTES - 8);
+        memset(u, 0, sizeof tables[0]);
+        memset(w, 0, sizeof heaps[0]);
+        u[slots] = 77;
+        memset(w + room, 0x5a, 8);
+        for (int e = 0; e < NAMES; e++)
+          if (all[e].used) live++, need += 8 + name(e, key) + all[e].size;
+        uint64_t ok = store_move(u, slots, w, room, t, cap, m, len);
+        if (ok != (live <= slots && need <= room)) return 9;
+        if (u[slots] != 77 || w[room] != 0x5a) return 10;
+        if (ok) t = u, m = w, cap = slots, len = room, count = live;
       }
       for (int j = 0; j < 8; j++)
         if (m[len + j] != 0x5a || t[cap] != 77) return 3;

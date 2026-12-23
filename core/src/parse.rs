@@ -1,4 +1,5 @@
 mod literal;
+pub mod module;
 mod search;
 mod spec;
 use crate::model::{Access, Cmp, Signature, Size, Width};
@@ -153,17 +154,20 @@ pub(crate) struct Reduction {
 }
 type Clauses = (Vec<(usize, Claim)>, Option<Reduction>);
 
-fn tokenize(src: &str) -> Result<Parser<'_>, String> {
-    if src.len() > 262144 {
+type Token<'a> = (usize, &'a str, usize);
+
+fn scan(src: &str) -> Result<Vec<Token<'_>>, String> {
+    if src.len() > 262_144 {
         return Err("function source exceeds 256 KiB".into());
     }
     let mut tokens = Vec::new();
-    for (i, line) in src.lines().enumerate() {
+    let mut from = 0;
+    for (i, line) in src.split_inclusive('\n').enumerate() {
         let mut s = line.trim_start();
         while !s.is_empty() && !s.starts_with("//") {
             let first = s.as_bytes()[0];
             let n = if s.starts_with("b'") || s.starts_with("b\"") {
-                literal::length(s).map_err(|e| format!("line {}: {e}", i + 1))?
+                literal::length(s.trim_end()).map_err(|e| format!("line {}: {e}", i + 1))?
             } else if first.is_ascii_alphanumeric() || first == b'_' {
                 s.bytes()
                     .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
@@ -182,16 +186,29 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
             } else {
                 return Err(format!("line {}: unexpected character", i + 1));
             };
-            if tokens.len() >= 8192 || n > 256 {
-                return Err(format!("line {}: function or token is too large", i + 1));
+            if n > 256 {
+                return Err(format!("line {}: token is too large", i + 1));
             }
-            tokens.push((i + 1, &s[..n]));
+            tokens.push((i + 1, &s[..n], from + line.len() - s.len()));
             s = s[n..].trim_start();
         }
+        from += line.len();
     }
-    tokens.push((src.lines().count() + 1, ""));
+    tokens.push((src.lines().count() + 1, "", src.len()));
+    Ok(tokens)
+}
+
+fn tokenize(src: &str) -> Result<Parser<'_>, String> {
+    let tokens = scan(src)?;
+    if let Some((line, ..)) = tokens.iter().find(|t| t.1 == "pub") {
+        let names = module::exports(src)?.join(", ");
+        return Err(format!("line {line}: choose a function: {names}"));
+    }
+    if let Some((line, ..)) = tokens.get(32_768) {
+        return Err(format!("line {line}: function is too large"));
+    }
     Ok(Parser {
-        tokens,
+        tokens: tokens.into_iter().map(|t| (t.0, t.1)).collect(),
         pos: 0,
         enums: Vec::new(),
         folds: Vec::new(),
@@ -294,7 +311,8 @@ impl<'a> Parser<'a> {
         if !t.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
             || matches!(
                 t,
-                "fn" | "enum"
+                "fn" | "pub"
+                    | "enum"
                     | "spec"
                     | "invariant"
                     | "lemma"

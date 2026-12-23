@@ -109,11 +109,14 @@ class Verification(unittest.TestCase):
     def test_examples(self):
         for path in sorted(EXAMPLES.glob("*.pel")):
             with self.subTest(name=path.name):
-                r = self.session.check(path.read_bytes())
+                source = path.read_bytes()
+                if b"\npub fn " in source:
+                    continue
+                r = self.session.check(source)
                 self.assertTrue(r["OK"])
                 self.assertEqual(r["Files"], 10)
                 self.assertGreater(r["Bytes"], 0)
-                self.assertEqual(r["Input"], digest(path.read_bytes()))
+                self.assertEqual(r["Input"], digest(source))
 
     def test_sources_and_images_are_distinct(self):
         source = example("exchange")
@@ -1162,12 +1165,25 @@ class Verification(unittest.TestCase):
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))
 
+    def store(self):
+        names = ("store_set", "store_get", "store_del", "store_move")
+        whole = example("store")
+        return {name: self.session.choose(whole, name) for name in names}
+
     def test_store(self):
-        names = ("store_set", "store_get", "store_del")
-        exe = self.link(CORE / "tests/store.c", "store", dict.fromkeys(names, {}))
+        sources = self.store()
+        self.assertNotIn(b"store_del", sources["store_get"])
+        clients = dict.fromkeys(sources, {})
+        exe = self.link(CORE / "tests/store.c", "store", clients, sources=sources)
         subprocess.run([exe], check=True, timeout=20)
+
+    def test_store_faults(self):
+        sources = self.store()
         for name, old, new in (
             ("store_get", b"if i == t.len() { i = 0; }", b""),
+            ("store_move", b"if at <= 1 {", b"if at <= 2 {"),
+            ("store_move", b"if i == u.len() { return false; }", b""),
+            ("store_move", b"at + 8 + a + b]);", b"at + 8 + a]);"),
             ("store_get", b"== key.len() {\n", b"<= key.len() {\n"),
             ("store_get", b"let h = digest(key);", b"let h = digest(m);"),
             ("store_get", b"if at != 1 {", b"if at != 0 {"),
@@ -1179,10 +1195,37 @@ class Verification(unittest.TestCase):
             ("store_set", b"copy(m[at + 8 + key.len()..next], value)", b"0"),
             ("store_set", b"m.write_u32_le(at, key.len());", b"m.write_u32_le(at, 1);"),
         ):
-            source = example(name)
+            source = sources[name]
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))
+
+    def test_public_functions(self):
+        source = b"""const STEP: usize = 2;
+        spec fn twice(n: usize) -> usize { n + n }
+        lemma even(n: usize) ensures twice(n) == STEP * n {}
+        fn half(n: usize) -> usize ensures result == n / STEP { return n / STEP; }
+        pub fn first(n: usize) -> usize requires n < 9 ensures result == twice(n) { return n + n; }
+        pub fn second(n: usize) -> usize ensures result == n / 2 { let x = half(n); return x; }
+        """
+        first = self.session.choose(source, "first")
+        second = self.session.choose(source, "second")
+        self.assertNotIn(b"half", first)
+        self.assertNotIn(b"twice", second)
+        self.assertNotIn(b"even", first + second)
+        self.assertEqual(first.count(b"\n"), source.count(b"\n"))
+        self.session.check(first)
+        self.session.check(second)
+        for bad, name in (
+            (source, "half"),
+            (source, "third"),
+            (source.replace(b"spec fn", b"pub spec fn"), "first"),
+            (source.replace(b"fn half", b"fn twice"), "first"),
+        ):
+            with self.subTest(name=name), self.assertRaises(Rejected):
+                self.session.choose(bad, name)
+        with self.assertRaises(Rejected):
+            self.session.check(source)
 
     def test_wide_copy_and_compare(self):
         copy = b"""fn copy(d: &mut [u8], s: &[u8]) -> usize
@@ -1671,7 +1714,7 @@ class Verification(unittest.TestCase):
         self.session.check(source, interface=source[: source.index(b"\n{")] + b";")
         for old, new, cause in (
             (b"return i; }", b"return i + 1; }", "postcondition"),
-            (b"s[i] == x", b"s[0] == x", "postcondition"),
+            (b"s[i] == x", b"s[0] == x", "invariant"),
             (b"0..i: s[j] != x\n    {", b"0..i + 1: s[j] != x\n    {", "invariant"),
         ):
             self.assertIn(old, source)

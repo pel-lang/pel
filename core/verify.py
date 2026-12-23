@@ -461,6 +461,9 @@ class Session(contextlib.ExitStack):
         self.callback(child.close)
         return child
 
+    def choose(self, source, name):
+        return self.compiler.render(("chosen.pel",), "select", source, name, OUTPUT)[0]
+
     def generate(self, source, image, destination):
         if image is None:
             image, listing = self.compiler.render(
@@ -914,6 +917,7 @@ def main():
     )
     parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
+    parser.add_argument("--function", help="choose one public function of the source")
     parser.add_argument(
         "--image",
         type=Path,
@@ -947,6 +951,8 @@ def main():
     args = parser.parse_args()
     if not args.source and not args.receive:
         parser.error("supply a source when building a function")
+    if args.function and not args.source:
+        parser.error("--function requires a source")
     if args.linked and not args.receive:
         parser.error("--linked requires --receive")
     if args.receive and (args.proof or args.out or args.compact):
@@ -968,6 +974,8 @@ def main():
         ROOT / "prover/theories",
         ROOT / "hol/check.py" if args.python else None,
     ) as session:
+        if args.function:
+            source = session.choose(source, args.function)
         if args.receive:
             receipt = session.receive(
                 source,

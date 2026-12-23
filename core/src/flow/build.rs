@@ -933,7 +933,7 @@ impl Builder<'_> {
         for Line(line, stmt) in rest {
             let env = self.environment(&joined);
             let claims = match stmt {
-                Stmt::Assert(c) => vec![self.condition(&joined, c)?.into()],
+                Stmt::Assert(c) => vec![self.stated(&joined, c)?.into()],
                 Stmt::State(claims) => claims
                     .iter()
                     .map(|claim| self.flow.claim(&env, claim))
@@ -1019,7 +1019,7 @@ impl Builder<'_> {
                     slot.term = term;
                 }
                 Stmt::Assert(c) => {
-                    let fact = self.condition(&s, c)?;
+                    let fact = self.stated(&s, c)?;
                     self.need(s.block, Reason::Assertion, fact);
                 }
                 Stmt::State(claims) => {
@@ -1182,6 +1182,15 @@ impl Builder<'_> {
             }
         }
         Ok(vec![s])
+    }
+
+    fn stated(&mut self, s: &Cursor, c: &Condition) -> Result<Fact, String> {
+        self.condition(s, c).or_else(|e| {
+            let env = self.environment(s);
+            let fact = self.flow.compare(&env, c).map_err(|_| e)?;
+            self.flow.rich = true;
+            Ok(fact)
+        })
     }
 
     fn enter(
