@@ -1,6 +1,6 @@
 const NONE: usize = 18446744073709551615;
 
-spec fn key(t: &[u8], j: usize) -> usize { t.read_u64_le(j * 16) }
+spec fn key(t: &[u64], j: usize) -> usize { t[j * 2] }
 
 spec fn home(k: usize, mask: usize) -> usize {
     k.wrapping_mul(11400714819323198485) >> 32 & mask
@@ -14,13 +14,13 @@ spec fn gap(cap: usize, from: usize, j: usize) -> usize {
     if from <= j { j - from } else { j + cap - from }
 }
 
-spec fn full(t: &[u8], cap: usize, from: usize, n: usize) -> bool {
+spec fn full(t: &[u64], cap: usize, from: usize, n: usize) -> bool {
     if n == 0 { true } else {
         full(t, cap, from, n - 1) && key(t, spot(cap, from, n - 1)) != 0
     }
 }
 
-lemma held(t: &[u8], cap: usize, from: usize, d: usize, n: usize)
+lemma held(t: &[u64], cap: usize, from: usize, d: usize, n: usize)
     ensures d < n && full(t, cap, from, n) == true ==> key(t, spot(cap, from, d)) != 0
 {
     induction n;
@@ -31,22 +31,22 @@ lemma back(cap: usize, from: usize, j: usize)
     ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
 {}
 
-lemma keep(a: &[u8], b: &[u8], cap: usize, from: usize, n: usize)
+lemma keep(a: &[u64], b: &[u64], cap: usize, from: usize, n: usize)
     requires from < cap, n <= cap, forall j in 0..cap: key(a, j) != 0 ==> key(b, j) != 0
     ensures full(a, cap, from, n) == true ==> full(b, cap, from, n) == true
 {
     induction n;
 }
 
-fn insert(t: &mut [u8], mask: usize, k: usize, v: usize) -> usize
-    requires k != 0, mask < 1000000000, (mask + 1) * 16 == t.len(),
+fn insert(t: &mut [u64], mask: usize, k: usize, v: usize) -> usize
+    requires k != 0, mask < 1000000000, (mask + 1) * 2 == t.len(),
         forall j in 0..mask + 1: key(t, j) != 0 ==>
             full(t, mask + 1, home(key(t, j), mask), gap(mask + 1, home(key(t, j), mask), j)) == true
     ensures result <= mask ==> key(t, result) == k,
-        result <= mask ==> t.read_u64_le(result * 16 + 8) == v,
+        result <= mask ==> t[result * 2 + 1] == v,
         result <= mask ==> old(key(t, result)) == k || old(key(t, result)) == 0,
         forall j in 0..mask + 1: j != result ==> key(t, j) == old(key(t, j)),
-        forall j in 0..mask + 1: j != result ==> t.read_u64_le(j * 16 + 8) == old(t.read_u64_le(j * 16 + 8)),
+        forall j in 0..mask + 1: j != result ==> t[j * 2 + 1] == old(t[j * 2 + 1]),
         forall j in 0..mask + 1: key(t, j) != 0 ==>
             full(t, mask + 1, home(key(t, j), mask), gap(mask + 1, home(key(t, j), mask), j)) == true
 {
@@ -57,18 +57,18 @@ fn insert(t: &mut [u8], mask: usize, k: usize, v: usize) -> usize
         invariant d <= mask + 1, i <= mask, i == spot(mask + 1, from, d) || d == mask + 1,
             full(t, mask + 1, from, d) == true
     {
-        let found = t.read_u64_le(i * 16);
+        let found = t[i * 2];
         if found == k {
             snapshot before = t;
-            t.write_u64_le(i * 16 + 8, v);
+            t[i * 2 + 1] = v;
             assert forall j in 0..mask + 1: key(t, j) == key(before, j);
             forall j in 0..mask + 1: keep(before, t, mask + 1, home(key(before, j), mask), gap(mask + 1, home(key(before, j), mask), j));
             return i;
         }
         if found == 0 {
             snapshot before = t;
-            t.write_u64_le(i * 16, k);
-            t.write_u64_le(i * 16 + 8, v);
+            t[i * 2] = k;
+            t[i * 2 + 1] = v;
             assert forall j in 0..mask + 1: j != i ==> key(t, j) == key(before, j);
             keep(before, t, mask + 1, from, d);
             forall j in 0..mask + 1: keep(before, t, mask + 1, home(key(before, j), mask), gap(mask + 1, home(key(before, j), mask), j));

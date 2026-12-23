@@ -26,6 +26,19 @@ pub(super) struct Env {
     pub scalars: BTreeMap<String, (Term, Tag)>,
     pub slices: BTreeMap<String, View>,
     pub past: BTreeMap<String, Term>,
+    pub units: BTreeMap<String, Size>,
+}
+
+impl Env {
+    fn unit(&self, e: &Expr) -> Size {
+        match e {
+            Expr::Name(name) | Expr::Slice(name, ..) => {
+                self.units.get(name).copied().unwrap_or(Size::Byte)
+            }
+            Expr::Old(inner) => self.unit(inner),
+            _ => Size::Byte,
+        }
+    }
 }
 
 pub(super) type View = (Term, Region, Term, Term);
@@ -49,7 +62,7 @@ pub(super) fn typed(kinds: &[Kind]) -> Vec<String> {
     for kind in kinds {
         let w = out.len();
         match kind {
-            Kind::Slice => out.extend([
+            Kind::Slice(_) => out.extend([
                 format!("(a{w}:num -> num)"),
                 format!("(a{}:num)", w + 1),
                 format!("(a{}:num)", w + 2),
@@ -122,7 +135,7 @@ impl Definition {
         let mut at = 0;
         for kind in &self.kinds {
             match kind {
-                Kind::Slice => {
+                Kind::Slice(_) => {
                     out.push(at);
                     at += 3;
                 }
@@ -230,7 +243,8 @@ impl Flow {
             places.push(words);
             let base = FORMAL + words;
             match kind {
-                Kind::Slice => {
+                Kind::Slice(unit) => {
+                    env.units.insert(name.clone(), *unit);
                     let memory = self.term(Node::Arg(base));
                     let len = self.term(Node::Arg(base + 2));
                     let view = (memory, Region(base + 1), zero, len);
@@ -253,7 +267,7 @@ impl Flow {
         let mut list = Vec::new();
         for kind in kinds {
             match kind {
-                Kind::Slice => {
+                Kind::Slice(_) => {
                     let memory = self.term(Node::Arg(words));
                     let len = self.term(Node::Arg(words + 2));
                     list.push(Actual::Slice(memory, Region(words + 1), zero, len));
@@ -320,7 +334,10 @@ impl Flow {
         let mut list = Vec::new();
         for (kind, arg) in kinds.iter().zip(args) {
             list.push(match kind {
-                Kind::Slice => {
+                Kind::Slice(unit) => {
+                    if env.unit(arg) != *unit {
+                        return Err("a slice argument has another element type".into());
+                    }
                     let (memory, region, start, len) = self.view(env, arg)?;
                     Actual::Slice(memory, region, start, len)
                 }
@@ -940,7 +957,8 @@ impl Flow {
             Expr::Slice(name, lo, hi) => {
                 let (memory, region, start, _) = named(name)?;
                 let (lo, hi) = (self.natural(env, lo)?, self.natural(env, hi)?);
-                let begin = self.term(Node::Add(start, lo));
+                let first = self.scaled(lo, env.unit(e));
+                let begin = self.term(Node::Add(start, first));
                 Ok((memory, region, begin, self.term(Node::Sub(hi, lo))))
             }
             Expr::Old(inner) => {
@@ -948,6 +966,32 @@ impl Flow {
                 self.view(&env, inner)
             }
             _ => Err("expected a byte slice".into()),
+        }
+    }
+
+    pub(super) fn scaled(&mut self, x: Term, unit: Size) -> Term {
+        match unit {
+            Size::Byte => x,
+            _ => {
+                let n = self.constant(unit.bytes());
+                self.term(Node::Mul(x, n))
+            }
+        }
+    }
+
+    pub(super) fn unit(&self, region: Region) -> Size {
+        self.units.get(&region.0).copied().unwrap_or(Size::Byte)
+    }
+
+    pub(super) fn extent(&mut self, region: Region) -> Term {
+        let count = self.term(Node::Arg(region.length()));
+        self.scaled(count, self.unit(region))
+    }
+
+    pub(super) fn room(&self, region: Region) -> String {
+        match self.unit(region) {
+            Size::Byte => format!("r {}", region.length()),
+            unit => format!("r {} * {}", region.length(), unit.bytes()),
         }
     }
 
@@ -982,8 +1026,10 @@ impl Flow {
             Expr::At(name, index, size) => {
                 let (memory, region, start, _) = self.view(env, &Expr::Name(name.clone()))?;
                 let index = self.natural(env, index)?;
+                let unit = env.units.get(name).copied().unwrap_or(Size::Byte);
+                let index = self.scaled(index, unit);
                 let index = self.term(Node::Add(start, index));
-                Node::Load(memory, region, index, *size)
+                Node::Load(memory, region, index, unit.element(*size)?)
             }
             Expr::Plus(a, b) => Node::Add(self.natural(env, a)?, self.natural(env, b)?),
             Expr::Times(a, b) => Node::Mul(self.natural(env, a)?, self.natural(env, b)?),
@@ -1398,7 +1444,7 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
         if let Some((p, lo, hi)) = claim.bound {
             let v = match self.labels.get(&p) {
                 Some(label) => label.clone(),
-                None => super::plain(Slot::Param(p)),
+                None => names(Slot::Param(p)),
             };
             open = format!("!{v}. ");
             parts.push(format!("{} <= {v}", self.show(lo, names)));

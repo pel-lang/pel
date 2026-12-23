@@ -993,8 +993,8 @@ qed"#,
         let mut start = Vec::new();
         if matches!(self.flow.blocks[k].end, End::Call(..)) {
             for b in &self.law.signature.buffers {
-                let (base, len) = (b.region.0, b.region.length());
-                start.push(format!("have room \"r {base} + r {len} < WORD\" {{ apply span_end \"r {base}\" \"r {len}\" \"h\"; assumption }}"));
+                let (base, len) = (b.region.0, self.law.signature.room(b.region));
+                start.push(format!("have room \"r {base} + {len} < WORD\" {{ apply span_end \"r {base}\" \"{len}\" \"h\"; assumption }}"));
             }
         }
         for item in self.flow.blocks[k].items.clone() {
@@ -1038,18 +1038,18 @@ qed"#,
                     let Node::Load(memory, region, index, size) = self.flow.node(x) else {
                         return Err("missing typed read".into());
                     };
-                    let (base, len) = (region.0, region.length());
+                    let (base, len) = (region.0, self.law.signature.room(region));
                     let index = self.flow.show(index, &plain);
                     let limit = size.limit();
                     let memory = self.flow.show(memory, &plain);
                     let mask = self.mask();
                     if memory != "h" {
-                        start.push(format!("have span \"ordinary (r {base}) (r {len}) {memory}\" {{ apply live_span \"{mask}\" \"r {base}\" \"r {len}\" \"h\" >> assumption }}"));
+                        start.push(format!("have span \"ordinary (r {base}) ({len}) {memory}\" {{ apply live_span \"{mask}\" \"r {base}\" \"{len}\" \"h\" >> assumption }}"));
                     }
                     if size == Size::Byte {
-                        start.push(format!("have typed \"{memory} (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {TRY} }}"));
+                        start.push(format!("have typed \"{memory} (r {base} + {index}) < 256\" {{ apply typed_at \"r {base}\" \"{len}\" >> {TRY} }}"));
                     } else {
-                        start.push(format!("have typed \"load {} {memory} (r {base} + {index}) < {limit}\" {{ apply read_bound \"r {base}\" \"r {len}\" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}", size.bytes()));
+                        start.push(format!("have typed \"load {} {memory} (r {base} + {index}) < {limit}\" {{ apply read_bound \"r {base}\" \"{len}\" >> {{ assumption | arith | {{ diffs; arith }} | {{ rewrite [read_limits]; simp }} }} }}", size.bytes()));
                     }
                     if index == "0" {
                         start.push("unfold_at typed [add_zero]".into());
@@ -1284,7 +1284,9 @@ qed"#,
                     (d, product)
                 }
             }
-            Insn::Load(..) | Insn::Store(..) => return self.access(m, i, at, op),
+            Insn::Load(..) | Insn::Store(..) | Insn::Fetch(..) | Insn::Place(..) => {
+                return self.access(m, i, at, op)
+            }
             _ => return Err("unsupported instruction in a control graph".into()),
         };
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
@@ -1334,8 +1336,8 @@ qed"#,
 
     fn access(&mut self, m: &mut Simulation, i: usize, at: usize, op: Insn) -> Result<(), String> {
         let (d, n, r, size, read) = match op {
-            Insn::Load(d, n, r, size) => (d, n, r, size, true),
-            Insn::Store(d, n, r, size) => (d, n, r, size, false),
+            Insn::Load(d, n, r, size) | Insn::Fetch(d, n, r, size) => (d, n, r, size, true),
+            Insn::Store(d, n, r, size) | Insn::Place(d, n, r, size) => (d, n, r, size, false),
             _ => return Err("expected a memory access".into()),
         };
         let permit = if read { "R" } else { "W" };
@@ -1347,8 +1349,13 @@ qed"#,
             .iter()
             .find(|b| from == format!("(r {})", b.region.0))
             .ok_or("expected a slice base for a memory access")?;
-        let (base, len) = (buffer.region.0, buffer.region.length());
-        let k = m.read(r);
+        let (base, len) = (buffer.region.0, self.law.signature.room(buffer.region));
+        let count = m.read(r);
+        let scaled = matches!(op, Insn::Fetch(..) | Insn::Place(..));
+        let k = match scaled {
+            true => format!("({count} * {})", size.bytes()),
+            false => count.clone(),
+        };
         let spot = address(base, &k);
         let width = size.bytes();
         let memory = m.memory.clone();
@@ -1358,11 +1365,11 @@ qed"#,
         let mut extra = String::new();
         let mut current = memory.clone();
         self.line(if size == Size::Byte {
-            format!("have fits{i} \"{k} < r {len}\" {TRY}")
+            format!("have fits{i} \"{k} < {len}\" {TRY}")
         } else {
-            format!("have fits{i} \"{k} + {width} <= r {len}\" {TRY}")
+            format!("have fits{i} \"{k} + {width} <= {len}\" {TRY}")
         });
-        self.line(format!("have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"r {len}\" \"h\" >> {{ assumption | arith }} }}"));
+        self.line(format!("have addr{i} \"WADD (r {base}) {k} = r {base} + {k}\" {{ apply at_offset \"r {base}\" \"{len}\" \"h\" >> {{ assumption | arith }} }}"));
         if read && memory != "h" {
             if fixed {
                 current = "h".into();
@@ -1373,11 +1380,11 @@ qed"#,
                 });
                 extra = format!(", same{i}");
             } else {
-                self.line(format!("have ordinary{i} \"ordinary (r {base}) (r {len}) {memory}\" {{ apply live_span \"{mask}\" \"r {base}\" \"r {len}\" \"h\" >> assumption }}"));
+                self.line(format!("have ordinary{i} \"ordinary (r {base}) ({len}) {memory}\" {{ apply live_span \"{mask}\" \"r {base}\" \"{len}\" \"h\" >> assumption }}"));
             }
         }
         if size == Size::Byte {
-            self.line(format!("have allow{i} \"{permit} (r {base} + {k})\" {{ apply may_access \"{permit}\" \"r {base}\" \"r {len}\" >> {{ assumption | arith }} }}"));
+            self.line(format!("have allow{i} \"{permit} (r {base} + {k})\" {{ apply may_access \"{permit}\" \"r {base}\" \"{len}\" >> {{ assumption | arith }} }}"));
             if k == "0" {
                 self.line(format!("unfold_at allow{i} [add_zero]; have allow{i} \"{permit} (r {base})\" {{ assumption }}"));
             }
@@ -1401,14 +1408,14 @@ qed"#,
             return Ok(());
         }
         let limit = size.limit();
-        self.line(format!("have allow{i} \"permits {permit} (r {base} + {k}) {width}\" {{ apply access_window \"{permit}\" \"r {base}\" \"r {len}\" >> assumption }}\n  have end{i} \"r {base} + r {len} < WORD\" {{ apply span_end \"r {base}\" \"r {len}\" \"h\"; assumption }}\n  have room{i} \"r {base} + {k} + {width} <= WORD\" {{ arith }}\n  have idx{i} \"{k} < WORD\" {{ arith [arith_zero_le] }}"));
+        self.line(format!("have allow{i} \"permits {permit} (r {base} + {k}) {width}\" {{ apply access_window \"{permit}\" \"r {base}\" \"{len}\" >> assumption }}\n  have end{i} \"r {base} + {len} < WORD\" {{ apply span_end \"r {base}\" \"{len}\" \"h\"; assumption }}\n  have room{i} \"r {base} + {k} + {width} <= WORD\" {{ arith }}\n  have idx{i} \"{k} < WORD\" {{ arith [arith_zero_le] }}"));
         if k == "0" {
             self.line(format!(
                 "unfold_at allow{i} [add_zero]; unfold_at room{i} [add_zero]"
             ));
         }
         let value = if read {
-            self.line(format!("have bound{i} \"load {width} {current} (r {base} + {k}) < {limit}\" {{ apply read_bound \"r {base}\" \"r {len}\" >> {{ assumption | {{ rewrite [read_limits]; simp }} }} }}\n  have loaded{i} \"load {width} {current} (r {base} + {k}) < WORD\" {{ unfold [WORD_def]; arith }}"));
+            self.line(format!("have bound{i} \"load {width} {current} (r {base} + {k}) < {limit}\" {{ apply read_bound \"r {base}\" \"{len}\" >> {{ assumption | {{ rewrite [read_limits]; simp }} }} }}\n  have loaded{i} \"load {width} {current} (r {base} + {k}) < WORD\" {{ unfold [WORD_def]; arith }}"));
             if k == "0" {
                 self.line(format!(
                     "unfold_at loaded{i} [add_zero]; unfold_at bound{i} [add_zero]"
@@ -1419,7 +1426,22 @@ qed"#,
             m.read(d)
         };
         let rules = m.rules();
-        self.line(format!("have readable{i} \"!j. j < {width} ==> {permit} ({spot} + j)\" {{ have ok \"permits {permit} {spot} {width}\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}\n  have extent{i} \"{spot} + {width} <= WORD\" {{ assumption }}\n  have index{i} \"MOD {k} WORD = {k}\" {{ apply within_word; assumption }}\n  have value{i} \"MOD {value} WORD = {value}\" {{ apply within_word; {{ assumption | arith | {{ unfold [WORD_def]; arith }} }} }}\n  apply enter \"{}\" {{ assumption }}\n  have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, select_yes, select_no, add_zero, reflexive, wide_access, amem_def, aok_def, aget_def, aldv_def, aput_def, alim_def, UPDATE_def, pc{at}{rules}, addr{i}, readable{i}, extent{i}, index{i}{extra}, value{i}, pow2_1, pow2_2, pow2_three]; simp", op.term(), place(at), place(at + 4)));
+        if scaled && size == Size::Double {
+            self.line(format!("have turn{i} \"8 * {count} = {k}\" {{ arith }}\n  have edge{i} \"{spot} + 8 < WORD\" {{ arith }}\n  have readable{i} \"!j. j < 8 ==> {permit} ({spot} + j)\" {{ have ok \"permits {permit} {spot} 8\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}\n  have open{i} \"({spot} + 8 < WORD /\\ (!j. j < 8 ==> {permit} ({spot} + j))) = T\" {{ apply both_true >> assumption }}\n  apply enter \"{}\" {{ assumption }}\n  have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, select_yes, select_no, reflexive, UPDATE_def, pc{at}{rules}, turn{i}, open{i}{extra}]", op.term(), place(at), place(at + 4)));
+            if read {
+                m.write(d, value);
+            } else {
+                m.memory = format!("(store 8 {memory} {spot} {value})");
+            }
+            return Ok(());
+        }
+        let (rule, narrow, more) = if scaled {
+            let narrow = format!("  have narrow{i} \"MOD {count} WORD = {count}\" {{ apply within_word; arith [arith_zero_le] }}\n");
+            ("scaled_access", narrow, format!(", narrow{i}"))
+        } else {
+            ("wide_access", String::new(), String::new())
+        };
+        self.line(format!("have readable{i} \"!j. j < {width} ==> {permit} ({spot} + j)\" {{ have ok \"permits {permit} {spot} {width}\" {{ assumption }}; unfold_at ok [permits_def]; assumption }}\n  have extent{i} \"{spot} + {width} <= WORD\" {{ assumption }}\n  have index{i} \"MOD {k} WORD = {k}\" {{ apply within_word; assumption }}\n{narrow}  have value{i} \"MOD {value} WORD = {value}\" {{ apply within_word; {{ assumption | arith | {{ unfold [WORD_def]; arith }} }} }}\n  apply enter \"{}\" {{ assumption }}\n  have pc{at} \"WADD {} 4 = {}\" {{ apply wadd_small >> arith }}\n  rewrite [go_def, select_yes, select_no, add_zero, reflexive, {rule}, amem_def, aok_def, aget_def, aldv_def, aput_def, alim_def, UPDATE_def, pc{at}{rules}, addr{i}, readable{i}, extent{i}, index{i}{extra}, value{i}, pow2_1, pow2_2, pow2_three{more}]; simp", op.term(), place(at), place(at + 4)));
         if read {
             m.write(d, value);
         } else {

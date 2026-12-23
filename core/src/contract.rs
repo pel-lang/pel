@@ -368,15 +368,18 @@ impl<E> Graph<E> {
         let mut facts = vec![];
         for (pos, b) in self.signature.buffers.iter().enumerate() {
             let base = b.region.0;
-            let len = b.region.length();
-            facts.push(format!("ordinary (r {base}) (r {len}) h"));
-            facts.push(format!("r {len} < WORD"));
+            let len = self.signature.room(b.region);
+            facts.push(format!("ordinary (r {base}) ({len}) h"));
+            facts.push(format!("r {} < WORD", b.region.length()));
+            if b.unit != Size::Byte {
+                facts.push(format!("{len} < WORD"));
+            }
             for prev in &self.signature.buffers[..pos] {
                 if b.access == Access::Write || prev.access == Access::Write {
                     facts.push(format!(
-                        "separate (r {}) (r {}) (r {base}) (r {len})",
+                        "separate (r {}) ({}) (r {base}) ({len})",
                         prev.region.0,
-                        prev.region.length()
+                        self.signature.room(prev.region)
                     ));
                 }
             }
@@ -398,10 +401,10 @@ impl<E> Graph<E> {
         pre.extend(self.library.needs.iter().cloned());
         for buffer in &self.signature.buffers {
             let base = buffer.region.0;
-            let len = buffer.region.length();
-            pre.push(format!("permits R (r {base}) (r {len})"));
+            let len = self.signature.room(buffer.region);
+            pre.push(format!("permits R (r {base}) ({len})"));
             if buffer.access == Access::Write {
-                pre.push(format!("permits W (r {base}) (r {len})"));
+                pre.push(format!("permits W (r {base}) ({len})"));
             }
         }
         pre.join(" /\\ ")

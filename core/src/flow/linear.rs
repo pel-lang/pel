@@ -257,6 +257,13 @@ impl Flow {
         Some(self.term(Node::Sub(sides[0], sides[1])))
     }
 
+    pub(super) fn multiple(&self, x: Term) -> Option<(Term, i128)> {
+        match self.row(x)?.atoms.as_slice() {
+            &[(a, n)] if n > 1 => Some((a, n)),
+            _ => None,
+        }
+    }
+
     pub(super) fn split(&mut self, x: Term, n: u64) -> Option<(Term, Term)> {
         let row = self.row(x)?;
         if row.constant < 0 || row.atoms.iter().any(|a| a.1 < 0) {

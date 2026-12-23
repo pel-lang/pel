@@ -392,13 +392,13 @@ fn number(s: &[u8], from: usize, stack: usize, c: u8) -> usize
 
 spec fn starts(s: &[u8], at: usize) -> bool { token(state(s, at) % 64, s[at]) == 1 }
 
-fn parse(tape: &mut [u8], s: &[u8]) -> usize
-    requires s.len() < 4294967296, s.len() * 4 <= tape.len()
+fn parse(tape: &mut [u32], s: &[u8]) -> usize
+    requires s.len() < 4294967296, s.len() <= tape.len()
     ensures result == INVALID ==> finished(state(s, s.len())) == false,
         result < DEEP ==> finished(state(s, s.len())) == true && result == count(s, s.len()),
-        forall k in 0..result: result < DEEP ==> tape.read_u32_le(k * 4) < s.len(),
-        forall k in 0..result: result < DEEP ==> starts(s, tape.read_u32_le(k * 4)) == true,
-        forall k in 0..result: result < DEEP ==> count(s, tape.read_u32_le(k * 4)) == k
+        forall k in 0..result: result < DEEP ==> tape[k] < s.len(),
+        forall k in 0..result: result < DEEP ==> starts(s, tape[k]) == true,
+        forall k in 0..result: result < DEEP ==> count(s, tape[k]) == k
 {
     let mut i = 0;
     let mut n = 0;
@@ -407,9 +407,9 @@ fn parse(tape: &mut [u8], s: &[u8]) -> usize
     while i < s.len()
         invariant i <= s.len(), state(s, i) == stack * 64 + mode, mode <= ITEM,
             stack < 4611686018427387904, n <= i, count(s, i) == n,
-            forall k in 0..n: tape.read_u32_le(k * 4) < s.len(),
-            forall k in 0..n: starts(s, tape.read_u32_le(k * 4)) == true,
-            forall k in 0..n: count(s, tape.read_u32_le(k * 4)) == k
+            forall k in 0..n: tape[k] < s.len(),
+            forall k in 0..n: starts(s, tape[k]) == true,
+            forall k in 0..n: count(s, tape[k]) == k
     {
         let at = i;
         let c = s[i];
@@ -425,7 +425,7 @@ fn parse(tape: &mut [u8], s: &[u8]) -> usize
             if stack % 2 == 1 { mode = VALUE; } else { mode = KEY; }
             continue;
         }
-        tape.write_u32_le(n * 4, at);
+        tape[n] = at;
         if mode == AFTER {
             if stack <= 1 { stuck(s, i, s.len()); return INVALID; }
             if stack % 2 == 1 {
@@ -497,7 +497,7 @@ fn parse(tape: &mut [u8], s: &[u8]) -> usize
         if stack % 2 == 1 {
             if e != b']' { stuck(s, i, s.len()); return INVALID; }
         } else if e != b'}' { stuck(s, i, s.len()); return INVALID; }
-        tape.write_u32_le(n * 4, i - 1);
+        tape[n] = i - 1;
         n = n + 1;
         stack = stack / 2;
     }

@@ -20,7 +20,8 @@ impl<R: Copy> Insn<R> {
             | Self::Sub(d, _, _)
             | Self::Subi(d, _, _)
             | Self::Addi(d, _, _)
-            | Self::Load(d, _, _, _) => Some(d),
+            | Self::Load(d, _, _, _)
+            | Self::Fetch(d, _, _, _) => Some(d),
             _ => None,
         }
     }
@@ -42,9 +43,10 @@ impl Insn<usize> {
             | Lslv(_, n, m)
             | Lsrv(_, n, m)
             | Load(_, n, m, _)
+            | Fetch(_, n, m, _)
             | Cmp(n, m) => vec![n, m],
             Cmpi(n, _) => vec![n],
-            Store(t, n, m, _) => vec![t, n, m],
+            Store(t, n, m, _) | Place(t, n, m, _) => vec![t, n, m],
             Call(_) => (0..8).collect(),
             Ret => vec![0],
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
@@ -73,6 +75,8 @@ impl Insn<usize> {
             Addi(d, n, k) => Addi(reg[d], reg[n], k),
             Load(t, n, m, size) => Load(reg[t], reg[n], reg[m], size),
             Store(t, n, m, size) => Store(reg[t], reg[n], reg[m], size),
+            Fetch(t, n, m, size) => Fetch(reg[t], reg[n], reg[m], size),
+            Place(t, n, m, size) => Place(reg[t], reg[n], reg[m], size),
             LoadPair(t, u, b) => LoadPair(reg[t], reg[u], reg[b]),
             StorePair(t, u, b) => StorePair(reg[t], reg[u], reg[b]),
             RepeatHs(k) => RepeatHs(k),

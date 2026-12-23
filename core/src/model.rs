@@ -100,6 +100,13 @@ impl Size {
     pub fn bytes(self) -> u64 {
         1 << self as u8
     }
+    pub fn element(self, size: Size) -> Result<Size, String> {
+        match (self, size) {
+            (Size::Byte, _) => Ok(size),
+            (_, Size::Byte) => Ok(self),
+            _ => Err("a slice of wide elements is read and written by index".into()),
+        }
+    }
     pub fn limit(self) -> u128 {
         1 << (8 * self.bytes())
     }
@@ -449,6 +456,31 @@ impl<'a> Builder<'a> {
         });
         Ok(())
     }
+    fn element(
+        &mut self,
+        s: &State,
+        region: Region,
+        index: Id,
+        size: Size,
+    ) -> Result<(Id, Size), String> {
+        let unit = self.function.signature.unit(region);
+        let size = unit.element(size)?;
+        if unit == Size::Byte {
+            self.access(s, region, index, size)?;
+            return Ok((index, size));
+        }
+        self.number(index)?;
+        let limit = self.term(Value::Argument(region.length()));
+        self.need(s, Reason::Access, Test(index, Cmp::Lt, limit))?;
+        let index = match self.values[index.0] {
+            Value::Num(i) => Value::Num(
+                i.checked_mul(unit.bytes())
+                    .ok_or("an index exceeds the address space")?,
+            ),
+            _ => Value::Times(index, self.term(Value::Num(unit.bytes()))),
+        };
+        Ok((self.term(index), size))
+    }
     fn access(&mut self, s: &State, region: Region, index: Id, size: Size) -> Result<(), String> {
         self.number(index)?;
         let limit = self.term(Value::Argument(region.length()));
@@ -569,8 +601,8 @@ impl<'a> Builder<'a> {
             Expr::At(n, i, size) => {
                 let (region, v) = self.region(s, n, mode)?;
                 let index = self.expr(s, i, mode)?;
-                self.access(s, region, index, *size)?;
-                Value::Read(v, region, index, *size)
+                let (index, size) = self.element(s, region, index, *size)?;
+                Value::Read(v, region, index, size)
             }
             Expr::Length(n) => {
                 let (region, _) = self.region(s, n, mode)?;
@@ -744,12 +776,12 @@ impl<'a> Builder<'a> {
                     };
                     let region = buffer.region;
                     let index = self.expr(&s, index, Mode::Runtime)?;
-                    self.access(&s, region, index, *size)?;
+                    let (index, size) = self.element(&s, region, index, *size)?;
                     let x = self.expr(&s, e, Mode::Runtime)?;
                     self.number(x)?;
                     if let Ok(n) = u64::try_from(size.limit()) {
                         let limit = self.term(Value::Num(n));
-                        let reason = if *size == Size::Byte {
+                        let reason = if size == Size::Byte {
                             Reason::Byte
                         } else {
                             Reason::Narrowing
@@ -761,7 +793,7 @@ impl<'a> Builder<'a> {
                         region,
                         index,
                         value: x,
-                        size: *size,
+                        size,
                     });
                     s.version = Version::Stored(self.stores.len() - 1);
                 }
@@ -999,6 +1031,9 @@ pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Mod
     }
     if f.requires.iter().any(|(_, c)| c.plain().is_none()) {
         return Err("a general precondition needs a control graph".into());
+    }
+    if f.signature.wide() {
+        return Err("slices of wide elements need a control graph".into());
     }
     if !f.helpers.is_empty() {
         return Err("several functions need a control graph".into());

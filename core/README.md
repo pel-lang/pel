@@ -554,6 +554,23 @@ distance below 64, and `<<` drops the bits above 64.
 result. A contract can use the same operators. [space](examples/space.pel) classifies white space
 with a bit mask. `//` starts a comment.
 
+## Slices of wider elements
+
+A slice can hold `u8`, `u16`, `u32` or `u64` elements in little-endian
+order.
+
+```
+fn get(t: &[u64], i: usize) -> usize
+    requires i < t.len()
+    ensures result == t[i]
+```
+
+`t.len()` counts elements, and the second register of the slice holds
+that count. The caller must grant `t.len()` times the element size in
+bytes. A write to a narrower element needs a value that fits. An access
+by index uses one scaled load or store. The pointer needs no alignment.
+Methods such as `read_u32_le` work on byte slices only.
+
 ## Specification functions
 
 A `spec fn` describes a value for contracts and invariants. It has no
@@ -648,16 +665,16 @@ function can name a recursive specification function if some input meets
 it without a recursive step.
 
 [tape](examples/tape.pel) parses a JSON text and writes the positions of
-its tokens as 32-bit numbers. The contract fixes each entry: a token
+its tokens into a `u32` slice. The contract fixes each entry: a token
 starts at entry `k`, and exactly `k` tokens start before it. The four
 helpers read strings, literals, digits and numbers.
 
 [probe](examples/probe.pel) and [insert](examples/insert.pel) work on an
-open-addressing hash table of 64-bit keys and values. Their contracts
-share one table invariant: no empty slot lies between the home slot of a
-key and the slot that holds it. `probe` returns the slot of a key, or
-proves that no slot holds it. `insert` keeps the invariant and every
-other entry. Neither function removes a key.
+open-addressing hash table. A `u64` slice holds the keys and values.
+Both contracts share one table invariant: no empty slot lies between the
+home slot of a key and the slot that holds it. `probe` returns the slot
+of a key, or proves that no slot holds it. `insert` keeps the invariant
+and every other entry. Neither function removes a key.
 
 A caller cannot import a contract with a specification function yet.
 

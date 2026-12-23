@@ -41,6 +41,21 @@ proof
   simp [ago_def, aget_def, alim_def, aext_def, pow2_three, wide, fixed, one, once]
 qed
 
+theorem scaled_access: !sz kind t n m R W r z c p h nf vf.
+  ago (Ldsr sz kind t n m 3 1) R W r z c p h nf vf =
+    amem (pow2 sz) kind t n (WADD (r n) (MOD (MOD (if m = 31 then 0 else r m) WORD * pow2 sz) WORD)) r r R W z c p h nf vf
+proof
+  intro
+  have once "!x. MOD (MOD x WORD) WORD = MOD x WORD"
+  { intro; apply within_word; use div_mod "x" "WORD" { unfold [WORD_def]; arith }; assumption }
+  have wide "pow2 64 = WORD" { rewrite [pow2_64, WORD_def] }
+  have single "1 * sz = sz" { arith }
+  simp [ago_def, aget_def, alim_def, aext_def, pow2_three, wide, single, once]
+qed
+
+theorem both_true: !a b. a ==> b ==> (a /\ b) = T
+proof intro; simp qed
+
 theorem match_last: !h a b (yes:'a) no.
   (if h a = b then yes else no) = (if load 1 h a = b then yes else no)
 proof

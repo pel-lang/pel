@@ -230,8 +230,8 @@ impl Signature {
             .writable()
             .map(|b| {
                 let base = b.region.0;
-                let len = b.region.length();
-                format!("byte_in (r {base}) (r {len})")
+                let len = self.room(b.region);
+                format!("byte_in (r {base}) ({len})")
             })
             .collect::<Vec<_>>();
         match spans.as_slice() {
@@ -267,9 +267,9 @@ impl Signature {
     }
     pub(crate) fn excludes(&self, region: Region) -> String {
         let base = region.0;
-        let len = region.length();
+        let len = self.room(region);
         let proof = format!(
-            r#"apply apart_from "r {base}" "r {len}" >> {{ assumption | {{ apply separate_reverse; assumption }} | {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }} }}"#
+            r#"apply apart_from "r {base}" "{len}" >> {{ assumption | {{ apply separate_reverse; assumption }} | {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }} }}"#
         );
         let left = format!("apply neither {{ {proof} }} ");
         left.repeat(self.writable().count().saturating_sub(1)) + &proof

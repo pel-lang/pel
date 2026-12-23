@@ -1,0 +1,21 @@
+fn fill(out: &mut [u32], x: usize) -> usize
+    requires x < 4294967296
+    ensures result == 0, forall j in 0..out.len(): out[j] == x
+{
+    let mut i = 0;
+    while i < out.len()
+        invariant i <= out.len(), forall j in 0..i: out[j] == x
+    {
+        out[i] = x;
+        i = i + 1;
+    }
+    return 0;
+}
+fn split32(out: &mut [u32], mid: usize) -> usize
+    requires mid <= out.len()
+    ensures result == mid, forall j in 0..mid: out[j] == 1, forall j in mid..out.len(): out[j] == 2
+{
+    let a = fill(out[0..mid], 1);
+    let b = fill(out[mid..out.len()], 2);
+    return mid;
+}

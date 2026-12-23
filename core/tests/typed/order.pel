@@ -1,0 +1,30 @@
+fn low(s: &[u16], from: usize) -> usize
+    requires from < s.len()
+    ensures from <= result, result < s.len(), forall j in from..s.len(): s[result] <= s[j]
+{
+    let mut best = from;
+    let mut i = from + 1;
+    while i < s.len()
+        invariant from < i, i <= s.len(), from <= best, best < i, forall j in from..i: s[best] <= s[j]
+    {
+        if s[i] < s[best] { best = i; }
+        i = i + 1;
+    }
+    return best;
+}
+fn order(s: &mut [u16]) -> usize
+    ensures result == 0, forall j in 1..s.len(): s[j - 1] <= s[j]
+{
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall j in 1..i: s[j - 1] <= s[j],
+            forall j in i..s.len(): i > 0 ==> s[i - 1] <= s[j]
+    {
+        let k = low(s, i);
+        let x = s[k];
+        s[k] = s[i];
+        s[i] = x;
+        i = i + 1;
+    }
+    return 0;
+}
