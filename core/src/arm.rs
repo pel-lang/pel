@@ -7,8 +7,10 @@ pub use mask::mask;
 mod memory;
 mod pattern;
 mod traverse;
+mod vector;
 use crate::model::*;
 use std::collections::{BTreeMap, BTreeSet};
+pub use vector::{Trio, Vector};
 
 pub type Reg = u16;
 
@@ -66,6 +68,8 @@ pub enum Insn<R = Reg> {
     Lower(u16),
     Raise(u16),
     Near(R, u16),
+    Spot(R, R, R),
+    StoreTwo(R, R, R),
     LoadPair(R, R, R),
     StorePair(R, R, R),
     Cmp(R, R),
@@ -88,9 +92,13 @@ pub enum Insn<R = Reg> {
     Orelse(R, u8),
     OrelseSame(R, R),
     Pick(R, R, R),
+    High(R, R, R),
+    Select(R, R, R, u8),
     Fill(R, u64),
     Masked(Gate, R, R, u64),
     Lanes(Lanes),
+    Vector(Vector),
+    Along(R, R, R, u8),
     Trap(u16),
     Cmni(R, u16),
     Choose(R, R, R, bool, bool),
@@ -164,8 +172,11 @@ impl Insn {
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
             Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) | Near(d, _) => Some(d),
             Mirror(d, _) | Reverse(d, _) | Zeros(d, _) | Pick(d, ..) | Choose(d, ..) => Some(d),
-            Fill(d, _) | Masked(_, d, ..) => Some(d),
+            Select(d, ..) | High(d, ..) => Some(d),
+            Fill(d, _) | Masked(_, d, ..) | Spot(d, ..) => Some(d),
             Lanes(op) => Some(op.written()),
+            Vector(op) => op.written(),
+            Along(d, ..) => Some(d),
             _ => None,
         }
     }
@@ -188,6 +199,8 @@ impl Insn {
             Lslv(d, n, m) => 0x9ac02000 | rm(m) | rn(n) | rd(d),
             Lsrv(d, n, m) => 0x9ac02400 | rm(m) | rn(n) | rd(d),
             Field(d, n, r, s) => 0xd3400000 | (r as u32) << 16 | (s as u32) << 10 | rn(n) | rd(d),
+            StoreTwo(t, u, b) => 0xa9000000 | rd(u) << 10 | rn(b) | rd(t),
+            Spot(d, n, m) => 0x8b000000 | rm(m) | rn(n) | rd(d),
             Add(d, n, m) => 0x8b000000 | rm(m) | rn(n) | rd(d),
             Sub(d, n, m) => 0xcb000000 | rm(m) | rn(n) | rd(d),
             Subi(d, n, i) => 0xd1000000 | (i as u32) << 10 | rn(n) | rd(d),
@@ -226,6 +239,8 @@ impl Insn {
             Zeros(d, n) => 0xdac01000 | rn(n) | rd(d),
             Orelse(n, i) => 0xfa401804 | (i as u32) << 16 | rn(n),
             Pick(d, n, m) => 0x9a800000 | rm(m) | rn(n) | rd(d),
+            High(d, n, m) => 0x9bc07c00 | rm(m) | rn(n) | rd(d),
+            Select(d, n, m, c) => 0x9a800000 | u32::from(c) << 12 | rm(m) | rn(n) | rd(d),
             OrelseSame(n, m) => 0xfa401004 | rm(m) | rn(n),
             Fill(d, v) => Masked(Gate::Or, d, 31, v).encode(),
             Masked(op, d, n, v) => {
@@ -235,6 +250,8 @@ impl Insn {
                 0x92000000 | (op as u32) << 29 | shape | rn(n) | rd(d)
             }
             Lanes(op) => op.encode(),
+            Vector(op) => op.encode(),
+            Along(d, n, m, k) => 0x8b000000 | rm(m) | u32::from(k) << 10 | rn(n) | rd(d),
             Trap(n) => 0xd4000001 | (n as u32) << 5,
             Cmni(n, i) => 0xb100001f | (i as u32) << 10 | rn(n),
             Choose(d, n, m, high, minus) => {
@@ -260,7 +277,8 @@ impl Insn {
             Lsrv(d, n, m) => format!("Ext (Dp2 1 9 {d} {n} {m})"),
             Field(d, n, 8, 63) => format!("Lsr8 {d} {n}"),
             Field(d, n, r, s) => format!("Ext (Bfm 1 2 {d} {n} {r} {s})"),
-            Add(d, n, m) => format!("Add {d} {n} {m}"),
+            Add(d, n, m) | Spot(d, n, m) => format!("Add {d} {n} {m}"),
+            StoreTwo(t, u, b) => format!("Ext (Ldp 2 0 {t} {u} {b} 0 0)"),
             Sub(d, n, m) => format!("Sub {d} {n} {m}"),
             Subi(d, n, i) => format!("Subi {d} {n} {i}"),
             Addi(d, n, i) => format!("Addi {d} {n} {i}"),
@@ -302,6 +320,8 @@ impl Insn {
             Zeros(d, n) => format!("Ext (Dp1 1 4 {d} {n})"),
             Orelse(n, i) => format!("Ext (Ccmp 1 1 1 {n} {i} 1 4)"),
             Pick(d, n, m) => format!("Ext (Csel 1 0 0 {d} {n} {m} 0)"),
+            High(d, n, m) => format!("Ext (Dp3 1 6 0 {d} {n} {m} 31)"),
+            Select(d, n, m, c) => format!("Ext (Csel 1 0 0 {d} {n} {m} {c})"),
             OrelseSame(n, m) => format!("Ext (Ccmp 1 1 0 {n} {m} 1 4)"),
             Fill(d, v) => Masked(Gate::Or, d, 31, v).term(),
             Masked(op, d, n, v) => {
@@ -312,6 +332,8 @@ impl Insn {
                 )
             }
             Lanes(op) => op.term(),
+            Vector(op) => op.term(),
+            Along(d, n, m, k) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {k})"),
             Trap(_) => "Undefined".into(),
             Cmni(n, i) => format!("Ext (AddI 1 0 1 31 {n} {i})"),
             Choose(d, n, m, high, minus) => {

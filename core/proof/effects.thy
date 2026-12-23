@@ -116,7 +116,7 @@ define linux_answer (r:num -> num) v e (w:num -> num) (d:bool) =
 
 define macos_answer (r:num -> num) v e (w:num -> num) (d:bool) =
   ((d <=> F) /\ e = 0 /\ v < WORD /\ w 0 = v \/ (d <=> T) /\ 0 < e /\ e < WORD /\ v = 0 /\ w 0 = e) /\
-  (!i. ~(i = 0) ==> ~(i = 1) ==> ~ghost i ==> w i = r i) /\ w 1000 < r 1000;
+  (!i. ~(i = 0) ==> ~(i = 1) ==> ~(i = 18) ==> ~ghost i ==> w i = r i) /\ w 1000 < r 1000;
 
 define handed (w:num -> num) v e (x:num -> num) =
   x 0 = v /\ x 1 = e /\ (!i. ~(i = 0) ==> ~(i = 1) ==> x i = w i);

@@ -1,0 +1,388 @@
+use system;
+use files;
+use log;
+use disk;
+use cache;
+use restore;
+use load;
+use kinds;
+use server;
+
+const IDLE: usize = 0;
+const APPLY: usize = 1;
+const DUMP: usize = 2;
+const COPY: usize = 3;
+const DONE: usize = 4;
+const PIECE: usize = 1048576;
+const SETTLE: usize = 8388608;
+const PLAN: usize = 256;
+
+const PHASE: usize = 32;
+const NEXT: usize = 40;
+const STOP: usize = 48;
+const READ: usize = 56;
+const WRITTEN: usize = 80;
+const FROM: usize = 104;
+const FULL: usize = 112;
+const DIRTY: usize = 120;
+const LOG: usize = 128;
+const EMITTED: usize = 184;
+const POOLED: usize = 192;
+const NOTED: usize = 200;
+
+struct Share { cap: usize, pool: usize }
+
+struct Log { file: usize, end: usize, seq: usize, prev: usize, cap: usize, base: usize, generation: usize }
+
+fn place_at(s: &[u8], p: usize) -> Place
+    requires p <= 232, PLAN <= s.len()
+{
+    return Place { end: s.read_u64_le(p), seq: s.read_u64_le(p + 8), prev: s.read_u64_le(p + 16) };
+}
+
+fn put_place(s: &mut [u8], p: usize, x: Place) -> usize
+    requires p <= 232, PLAN <= s.len()
+{
+    s.write_u64_le(p, x.end);
+    s.write_u64_le(p + 8, x.seq);
+    s.write_u64_le(p + 16, x.prev);
+    return 0;
+}
+
+fn log_at(s: &[u8]) -> Log
+    requires PLAN <= s.len()
+{
+    return Log {
+        file: s.read_u64_le(LOG), end: s.read_u64_le(LOG + 8), seq: s.read_u64_le(LOG + 16), prev: s.read_u64_le(LOG + 24),
+        cap: s.read_u64_le(LOG + 32), base: s.read_u64_le(LOG + 40), generation: s.read_u64_le(LOG + 48)
+    };
+}
+
+fn put_log(s: &mut [u8], l: Log) -> usize
+    requires PLAN <= s.len()
+{
+    s.write_u64_le(LOG, l.file);
+    put_place(s, LOG + 8, Place { end: l.end, seq: l.seq, prev: l.prev });
+    s.write_u64_le(LOG + 32, l.cap);
+    s.write_u64_le(LOG + 40, l.base);
+    s.write_u64_le(LOG + 48, l.generation);
+    return 0;
+}
+
+fn rewrite_stop(names: &[u8], n: Names, s: &mut [u8]) -> usize with io
+    requires PLAN <= s.len()
+{
+    s.write_u64_le(PHASE, IDLE);
+    let (_, open) = close(s.read_u64_le(NEXT));
+    let (_, kept) = remove(names[n.path..n.next]);
+    if open != 0 {
+        return open;
+    }
+    return kept;
+}
+
+fn rewrite_open(names: &[u8], n: Names, t: &mut [u64], r: &mut [u8]) -> usize with io
+    requires t.len() >= 1056, PLAN <= r.len()
+{
+    let l = log_at(r);
+    let whole = l.cap + r.read_u64_le(POOLED);
+    r.write_u64_le(PHASE, IDLE);
+    if r.len() < PLAN + 8192 || whole > r.len() - PLAN - 8192 {
+        return IDLE;
+    }
+    let lost = read_from(l.file, r[0..LOG_HEAD], 0);
+    if lost != 0 {
+        return IDLE;
+    }
+    let (base, before) = log_head(r[0..LOG_HEAD]);
+    if base == 0 {
+        return IDLE;
+    }
+    let (file, none) = log_new(names, n);
+    if none != 0 {
+        return IDLE;
+    }
+    cache_open(t, l.end, l.cap);
+    kinds_open(t, r[PLAN..PLAN + whole], l.cap, l.end);
+    t[MOST] = 1 << 40;
+    let first = log_open(r[0..LOG_HEAD], l.generation + 1, LOG_HEAD);
+    put_place(r, READ, Place { end: LOG_HEAD, seq: 0, prev: before });
+    put_place(r, WRITTEN, Place { end: LOG_HEAD, seq: 0, prev: first });
+    r.write_u64_le(PHASE, APPLY);
+    r.write_u64_le(NEXT, file);
+    r.write_u64_le(STOP, l.end);
+    r.write_u64_le(NOTED, l.end);
+    r.write_u64_le(FROM, 0);
+    r.write_u64_le(EMITTED, 0);
+    r.write_u64_le(FULL, 0);
+    r.write_u64_le(DIRTY, 0);
+    return APPLY;
+}
+
+fn frame_in(source: usize, b: &mut [u8], p: Place) -> (usize, usize) with io
+    requires b.len() >= 40, b.len() < 9223372036854775808
+{
+    let mut error = read_from(source, b[0..24], p.end);
+    if error != 0 {
+        return (0, error);
+    }
+    let size = b.read_u64_le(0);
+    if size > b.len() - 40 {
+        return (0, LARGE);
+    }
+    let n = (size + 7) / 8 * 8 + 32;
+    error = read_from(source, b[24..n], p.end + 24);
+    if error != 0 {
+        return (0, error);
+    }
+    let (end, count) = log_scan(b[0..n], 0, p.seq, p.prev);
+    if count != 1 || end != n {
+        return (0, DAMAGED);
+    }
+    return (n, 0);
+}
+
+fn frame_out(s: &mut [u8], b: &mut [u8], time: usize) -> (usize, usize) with io
+    requires PLAN <= s.len(), b.len() >= 40, b.len() < 9223372036854775808, b.read_u64_le(0) <= b.len() - 40
+{
+    let p = place_at(s, WRITTEN);
+    let file = s.read_u64_le(NEXT);
+    let (next, error) = log_put(file, b, p, time);
+    if error != 0 {
+        return (0, error);
+    }
+    put_place(s, WRITTEN, next);
+    let size = next.end - p.end;
+    let dirty = s.read_u64_le(DIRTY) + size;
+    if dirty < SETTLE {
+        s.write_u64_le(DIRTY, dirty);
+        return (size, 0);
+    }
+    s.write_u64_le(DIRTY, 0);
+    let (_, slow) = write_out(file, next.end - dirty, dirty);
+    if slow == INTERRUPTED {
+        return (size, 0);
+    }
+    return (size, slow);
+}
+
+fn apply_part(source: usize, t: &mut [u64], r: &mut [u8], low: usize) -> (usize, usize) with io
+    requires t.len() >= 1056, PLAN <= low, low + 80 <= r.len(), r.len() < 9223372036854775808
+{
+    let mid = low + (r.len() - low) / 2;
+    let p = place_at(r, READ);
+    let mut full = r.read_u64_le(FULL);
+    if full == 0 {
+        if p.end >= r.read_u64_le(STOP) {
+            r.write_u64_le(PHASE, DUMP);
+            return (1, 0);
+        }
+        let (n, error) = frame_in(source, r[low..mid], p);
+        if error != 0 {
+            return (0, error);
+        }
+        full = n;
+    }
+    let size = r.read_u64_le(low);
+    let done = log_part(t, r[PLAN..low], r[low + 24..low + 24 + size], r[mid..r.len()], r.read_u64_le(FROM), PIECE);
+    if done > size {
+        return (0, LARGE);
+    }
+    if done < size {
+        r.write_u64_le(FULL, full);
+        r.write_u64_le(FROM, done);
+        return (PIECE, 0);
+    }
+    let time = r.read_u64_le(low + 16);
+    if time > t[CLOCK] {
+        t[CLOCK] = time;
+    }
+    r.write_u64_le(FULL, 0);
+    r.write_u64_le(FROM, 0);
+    put_place(r, READ, Place { end: p.end + full, seq: p.seq + 1, prev: r.read_u64_le(low + full - 8) });
+    return (full, 0);
+}
+
+fn dump_part(s: &mut [u8], t: &[u64], m: &[u8], b: &mut [u8]) -> (usize, usize) with io
+    requires PLAN <= s.len(), t.len() >= 1056, b.len() >= 40, b.len() < 9223372036854775808
+{
+    let mut from = s.read_u64_le(FROM);
+    let mut part = s.read_u64_le(EMITTED);
+    let mut room = PIECE;
+    b.write_u64_le(0, 0);
+    while room != 0 {
+        if room > b.len() {
+            room = b.len();
+        }
+        let (next, more) = store_dump(t, m, b[0..room], from, part);
+        from = next;
+        part = more;
+        if b.read_u64_le(0) > 0 || from == 0 {
+            room = 0;
+        } else if room == b.len() {
+            return (0, LARGE);
+        } else {
+            room = room * 2;
+        }
+    }
+    s.write_u64_le(FROM, from);
+    s.write_u64_le(EMITTED, part);
+    if from == 0 {
+        s.write_u64_le(PHASE, COPY);
+    }
+    if b.read_u64_le(0) == 0 && s.read_u64_le(WRITTEN + 8) > 0 {
+        return (1, 0);
+    }
+    return frame_out(s, b, t[CLOCK]);
+}
+
+fn copy_part(source: usize, s: &mut [u8], b: &mut [u8]) -> (usize, usize) with io
+    requires PLAN <= s.len(), b.len() >= 40, b.len() < 9223372036854775808
+{
+    let p = place_at(s, READ);
+    let (n, error) = frame_in(source, b, p);
+    if error != 0 {
+        return (0, error);
+    }
+    put_place(s, READ, Place { end: p.end + n, seq: p.seq + 1, prev: b.read_u64_le(n - 8) });
+    return frame_out(s, b, b.read_u64_le(16));
+}
+
+fn rewrite_end(names: &[u8], n: Names, r: &mut [u8]) -> usize with io
+    requires PLAN <= r.len()
+{
+    let l = log_at(r);
+    let p = place_at(r, WRITTEN);
+    let error = log_swap(names, n, r.read_u64_le(NEXT), r[0..LOG_HEAD], l.generation + 1, p.end);
+    if error != 0 {
+        return error;
+    }
+    r.write_u64_le(PHASE, IDLE);
+    let (_, open) = close(l.file);
+    if open == INTERRUPTED {
+        return 0;
+    }
+    return open;
+}
+
+fn rewrite_step(names: &[u8], n: Names, t: &mut [u64], r: &mut [u8], budget: usize) -> (usize, usize) with io
+    requires t.len() >= 1056, PLAN + 40 <= r.len(), r.len() < 9223372036854775808
+{
+    let l = log_at(r);
+    let low = PLAN + l.cap + r.read_u64_le(POOLED);
+    let mut left = budget;
+    while left > 0 {
+        let mut spent = 0;
+        let mut error = 0;
+        let phase = r.read_u64_le(PHASE);
+        if phase == APPLY {
+            let (size, bad) = apply_part(l.file, t, r, low);
+            spent = size;
+            error = bad;
+        } else if phase == DUMP {
+            let (size, bad) = dump_part(r[0..PLAN], t, r[PLAN..low], r[low..r.len()]);
+            spent = size;
+            error = bad;
+        } else if r.read_u64_le(READ) < l.end {
+            let (size, bad) = copy_part(l.file, r[0..PLAN], r[low..r.len()]);
+            spent = size;
+            error = bad;
+        } else {
+            return (DONE, rewrite_end(names, n, r));
+        }
+        if error != 0 {
+            let lost = rewrite_stop(names, n, r);
+            if error == DAMAGED || lost != 0 {
+                return (IDLE, DAMAGED);
+            }
+            return (IDLE, 0);
+        }
+        if spent > left {
+            left = 0;
+        } else {
+            left = left - spent;
+        }
+    }
+    return (r.read_u64_le(PHASE), 0);
+}
+
+fn commit(m: &mut [u8], l: Log, time: usize) -> (Log, usize) with io
+{
+    if l.end == 0 {
+        return (l, 0);
+    }
+    if m.read_u64_le(l.cap) == 0 {
+        return (l, 0);
+    }
+    let p = Place { end: l.end, seq: l.seq, prev: l.prev };
+    let (next, error) = log_save(l.file, m[l.cap..m.len()], p, time);
+    return (Log { end: next.end, seq: next.seq, prev: next.prev, ..l }, error);
+}
+
+fn log_restore(t: &mut [u64], m: &mut [u8], r: &mut [u8], names: &[u8], n: Names, seed: usize, share: Share) -> (Log, usize) with io
+    requires t.len() >= 1056, 80 <= r.len(), r.len() < 9223372036854775808
+{
+    let cap = share.cap;
+    let none = Log { file: 0, end: 0, seq: 0, prev: 0, cap: cap, base: 0, generation: 0 };
+    cache_open(t, seed, cap);
+    m.write_u64_le(cap, 0);
+    kinds_open(t, m, m.len() - share.pool, seed);
+    t[MOST] = 1 << 40;
+    let (file, missing) = open_both(names[0..n.path]);
+    if missing == MISSING {
+        let (made, bad) = log_create(names, n, r[0..LOG_HEAD]);
+        if bad != 0 {
+            return (none, bad);
+        }
+        let (_, first) = log_head(r[0..LOG_HEAD]);
+        return (Log { file: made, end: LOG_HEAD, seq: 0, prev: first, cap: cap, base: LOG_HEAD, generation: 1 }, 0);
+    }
+    if missing != 0 {
+        return (none, missing);
+    }
+    let held = log_lock(file, r);
+    if held != 0 {
+        return (none, held);
+    }
+    let (size, base, first, error) = log_open_head(file, r);
+    if error != 0 {
+        return (none, error);
+    }
+    let generation = r.read_u64_le(8);
+    let half = r.len() / 2;
+    let (p, tail) = log_stream(t, m, r[0..half], r[half..r.len()], file, size, first);
+    if tail.error != 0 {
+        return (none, tail.error);
+    }
+    if p.end < base {
+        return (none, DAMAGED);
+    }
+    let lost = log_settle(file, r, names[n.next..n.folder], p, tail.last, size);
+    return (Log { file: file, end: p.end, seq: p.seq, prev: p.prev, cap: cap, base: base, generation: generation }, lost);
+}
+
+fn log_shorten(names: &[u8], n: Names, t: &mut [u64], r: &mut [u8], step: usize) -> (Log, usize) with io
+    requires t.len() >= 1056, PLAN + 40 <= r.len(), r.len() < 9223372036854775808
+{
+    let l = log_at(r);
+    if step == IDLE {
+        if rewrite_open(names, n, t, r) == IDLE {
+            return (Log { base: l.end, ..l }, 0);
+        }
+        return (l, 0);
+    }
+    let grown = l.end - r.read_u64_le(NOTED);
+    r.write_u64_le(NOTED, l.end);
+    let (next, error) = rewrite_step(names, n, t, r, PIECE + 4 * grown);
+    if error != 0 {
+        return (l, error);
+    }
+    if next == IDLE {
+        return (Log { base: l.end, ..l }, 0);
+    }
+    if next != DONE {
+        return (l, 0);
+    }
+    let p = place_at(r, WRITTEN);
+    return (Log { file: r.read_u64_le(NEXT), end: p.end, seq: p.seq, prev: p.prev, base: p.end, generation: l.generation + 1, ..l }, 0);
+}

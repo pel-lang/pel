@@ -10,7 +10,7 @@ fn reads(e: &Expr) -> bool {
         Expr::Name(_) | Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) => false,
         Expr::Predicate(c) => reads(&c.0) || reads(&c.2),
         Expr::Old(x) => reads(x),
-        Expr::Spec(_, all) | Expr::Record(_, all) => all.iter().any(reads),
+        Expr::Spec(_, all) | Expr::Record(_, all) | Expr::Lane(_, all) => all.iter().any(reads),
         Expr::Slice(_, a, b)
         | Expr::Plus(a, b)
         | Expr::Times(a, b)

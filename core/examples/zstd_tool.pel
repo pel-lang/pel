@@ -1,0 +1,237 @@
+use system;
+use files;
+use zstd_frame;
+
+const DAMAGED: usize = 1;
+const FAILED: usize = 2;
+const PIECE: usize = 1048576;
+const SPACE: usize = 134217728;
+const NEEDS: usize = 8208;
+const HOLDS: usize = 131200;
+const USUAL: usize = 134217728;
+
+const NOW: usize = 0;
+const FORCE: usize = 8192;
+const NAMES: usize = 8193;
+const SOURCE: usize = 8194;
+const TARGET: usize = 8196;
+const PAGES: usize = 8198;
+const LIMIT: usize = 8200;
+const WANTS: usize = 8201;
+
+const WINDOWED: usize = b"--long=";
+
+const WORDS: [u8; 237] = b"usage: unzstd [-dcf] [--long=10..31] [-D file] [in] [out]\nunzstd: cannot open input\nunzstd: bad dictionary\nunzstd: cannot create output\nunzstd: cannot read or write\nunzstd: damaged input\nunzstd: input is cut off\nunzstd: window too large\n";
+
+fn tell(from: usize, to: usize, status: usize) -> usize with io
+    requires from <= to, to <= WORDS.len()
+{
+    let lost = write_all(ERRORS, WORDS[from..to]);
+    if lost != 0 { return status; }
+    return status;
+}
+
+fn option(t: &mut [u64], word: &[u8]) -> bool
+    requires t.len() >= NEEDS, 1 < word.len()
+{
+    if word[1] == b'-' {
+        if word.len() != 9 { return false; }
+        if word.read_u64_le(0) & 72057594037927935 != WINDOWED { return false; }
+        if word[7] < b'0' || word[7] > b'9' || word[8] < b'0' || word[8] > b'9' { return false; }
+        let log = 10 * (word[7] - b'0') + (word[8] - b'0');
+        if log < 10 || log > 31 { return false; }
+        t[LIMIT] = 1 << log;
+        return true;
+    }
+    let mut k = 1;
+    while k < word.len() {
+        let c = word[k];
+        k = k + 1;
+        if c == b'f' { t[FORCE] = 1; continue; }
+        if c == b'D' { t[WANTS] = 1; continue; }
+        if c != b'd' && c != b'c' && c != b'q' { return false; }
+    }
+    return true;
+}
+
+fn chosen(t: &mut [u64], args: &[u8]) -> bool
+    requires t.len() >= NEEDS
+{
+    let mut k = FORCE;
+    while k <= WANTS {
+        t[k] = 0;
+        k = k + 1;
+    }
+    t[LIMIT] = USUAL;
+    let mut from = string_end(args, 0) + 1;
+    while from < args.len() {
+        let end = string_end(args, from);
+        if end >= args.len() { return false; }
+        if t[WANTS] != 0 {
+            t[WANTS] = 0;
+            t[PAGES] = from;
+            t[PAGES + 1] = end;
+        } else if end - from > 1 && args[from] == b'-' {
+            if !option(t, args[from..end]) { return false; }
+        } else {
+            if t[NAMES] >= 2 { return false; }
+            let slot = SOURCE + 2 * t[NAMES];
+            t[NAMES] = t[NAMES] + 1;
+            if end - from != 1 || args[from] != b'-' {
+                t[slot] = from;
+                t[slot + 1] = end;
+            }
+        }
+        from = end + 1;
+    }
+    return t[WANTS] == 0;
+}
+
+fn unpack(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8], target: usize) -> (usize, usize) with io
+    requires t.len() >= NEEDS, room.len() >= HOLDS, target < 4294967296
+    ensures result.1 <= s.len()
+{
+    let mut i = 0;
+    let mut span = 0;
+    let mut fuel = 4 * s.len() + 4;
+    while fuel > 0
+        invariant i <= s.len()
+    {
+        fuel = fuel - 1;
+        let was = t[NOW];
+        let window = choose(t[WINDOW] < PIECE, PIECE, t[WINDOW]);
+        let wish = t[DICT] + 2 * window + PIECE;
+        let needs = choose(wish < was, was, wish);
+        let old_span = span;
+        span = choose(needs < out.len(), needs, out.len());
+        let (answer, used) = zstd_read(t, room, out[0..span], s[i..]);
+        i = i + used;
+        let now = t[NOW];
+        if now > was {
+            if write_all(target, out[was..now]) != 0 { return (tell(136, 165, FAILED), i); }
+        }
+        if answer == Reply::More { return (0, i); }
+        if answer != Reply::Drain {
+            if answer == Reply::Window { return (tell(212, 237, DAMAGED), i); }
+            if answer == Reply::Book { return (tell(84, 107, DAMAGED), i); }
+            return (tell(165, 187, DAMAGED), i);
+        }
+        if zstd_drop(t, out) >= now && old_span == span && used == 0 { return (FAILED, i); }
+    }
+    return (FAILED, i);
+}
+
+fn shifted(input: &mut [u8], from: usize, have: usize) -> usize
+    requires from <= have, have <= input.len()
+    ensures result == have - from
+{
+    let n = have - from;
+    let mut k = 0;
+    while k < n {
+        input[k] = input[from + k];
+        k = k + 1;
+    }
+    return n;
+}
+
+fn expand(t: &mut [u64], room: &mut [u8], input: &mut [u8], out: &mut [u8], file: usize, target: usize) -> usize with io
+    requires t.len() >= NEEDS, room.len() >= HOLDS, input.len() >= 2 * PIECE, target < 4294967296
+{
+    let mut from = 0;
+    let mut have = 0;
+    let mut fresh = 0;
+    loop
+        invariant from <= have, have <= input.len()
+    {
+        if input.len() - have < PIECE {
+            have = shifted(input, from, have);
+            from = 0;
+        }
+        let (got, error) = read_some(file, input[have..have + PIECE]);
+        if error != 0 { return tell(136, 165, FAILED); }
+        if got == 0 {
+            if have > from || t[PHASE] != 0 || fresh == 0 { return tell(187, 212, DAMAGED); }
+            return 0;
+        }
+        fresh = 1;
+        have = have + got;
+        if have - from >= t[NEED] {
+            let (status, used) = unpack(t, room, out, input[from..have], target);
+            if status != 0 { return status; }
+            from = from + used;
+        }
+    }
+}
+
+fn load(t: &mut [u64], path: &[u8], out: &mut [u8], rest: &mut [u8]) -> usize with io
+    requires t.len() >= NEEDS, 0 < path.len(), path[path.len() - 1] == 0
+{
+    let (file, missing) = open_input(path);
+    if missing != 0 { return missing; }
+    let (size, lost) = file_size(file);
+    if lost != 0 { return lost; }
+    if size > rest.len() { return FAILED; }
+    let error = read_from(file, rest[0..size], 0);
+    let (_, open) = close(file);
+    if error != 0 { return error; }
+    if open != 0 { return open; }
+    if zstd_book(t, out, rest[0..size]) != Reply::Ok { return FAILED; }
+    return 0;
+}
+
+fn started(path: &[u8], force: usize) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+{
+    if force != 0 {
+        let (_, error) = remove(path);
+        if error != 0 && error != MISSING { return (0, error); }
+    }
+    loop {
+        let (file, error) = create(path);
+        if error != INTERRUPTED { return (file, error); }
+    }
+}
+
+pub fn unzstd(args: &[u8], t: &mut [u64], room: &mut [u8], area: &mut [u8]) -> usize with io
+    stack 4096
+    requires t.len() >= NEEDS, room.len() >= HOLDS, area.len() >= SPACE
+{
+    if !chosen(t, args) { return tell(0, 58, FAILED); }
+    let split = 2 * PIECE;
+    let whole = area.len();
+    let middle = split + (whole - split) / 2;
+    zstd_open(t, t[LIMIT]);
+    if t[PAGES + 1] > 0 {
+        let path = t[PAGES];
+        if load(t, args[path..t[PAGES + 1] + 1], area[split..middle], area[middle..whole]) != 0 {
+            return tell(84, 107, FAILED);
+        }
+    }
+    let most = whole - split - t[DICT] - 2 * PIECE;
+    let limit = t[LIMIT];
+    t[BOUND] = choose(limit < most, limit, most);
+    let mut file = INPUT;
+    let mut target = OUTPUT;
+    if t[SOURCE + 1] > 0 {
+        let path = t[SOURCE];
+        let (opened, missing) = open_input(args[path..t[SOURCE + 1] + 1]);
+        if missing != 0 { return tell(58, 84, FAILED); }
+        file = opened;
+    }
+    if t[TARGET + 1] > 0 {
+        let path = t[TARGET];
+        let (made, refused) = started(args[path..t[TARGET + 1] + 1], t[FORCE]);
+        if refused != 0 { return tell(107, 136, FAILED); }
+        target = made;
+    }
+    let mut status = expand(t, room, area[0..split], area[split..whole], file, target);
+    if target != OUTPUT {
+        let (_, lost) = close(target);
+        if lost != 0 && status == 0 { status = tell(136, 165, FAILED); }
+        if status != 0 {
+            let (_, still) = remove(args[t[TARGET]..t[TARGET + 1] + 1]);
+            if still != 0 { return status; }
+        }
+    }
+    return status;
+}

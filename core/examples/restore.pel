@@ -1,40 +1,115 @@
 use log;
 use cache;
+use server;
+use pool;
+use kinds;
+use containers;
+use commands;
+use walk;
 
-pub fn log_apply(t: &mut [u64], m: &mut [u8], e: &[u8]) -> usize
+fn log_repeat(t: &mut [u64], m: &mut [u8], request: &[u8], d: &mut [u8]) -> bool
     requires t.len() >= 1056
-    ensures result <= e.len()
+{
+    if d.len() < 4096 || request.len() == 0 { return false; }
+    let pool = t[POOL];
+    if pool != 0 && pool < m.len() { m.write_u32_le(pool + REPLAY, 1); }
+    let (size, used) = serve_more(t, m, request, d);
+    if pool != 0 && pool < m.len() { m.write_u32_le(pool + REPLAY, 0); }
+    if t[CAP] < t[POOL] {
+        m.write_u64_le(t[CAP], 0);
+        t[LOST] = 0;
+    }
+    if used != request.len() || size == 0 { return false; }
+    return d[0] != b'-';
+}
+
+fn log_one(t: &mut [u64], m: &mut [u8], kind: usize, key: &[u8], value: &[u8], time: usize) -> bool
+    requires t.len() >= 1056
+{
+    if kind == 1 {
+        let put = cache_put(t, m, key, value, time);
+        cache_grow(t, m);
+        return put;
+    }
+    if kind == 2 { cache_drop(t, m, key); return true; }
+    if kind == 3 { cache_expire(t, m, key, time); return true; }
+    if kind == 4 { cache_clear(t, m); return true; }
+    return false;
+}
+
+fn log_entry(e: &[u8], at: usize) -> (usize, usize)
+    requires at <= e.len(), e.len() < 9223372036854775808
+    ensures result.1 != 0 ==> at + 17 <= result.0 && result.0 <= result.1 && result.1 <= e.len()
+{
+    let mut left = e.len() - at;
+    if left < 17 { return (0, 0); }
+    let k = e.read_u32_le(at + 1);
+    let v = e.read_u32_le(at + 5);
+    left = left - 17;
+    if left < k { return (0, 0); }
+    left = left - k;
+    if left < v { return (0, 0); }
+    return (at + 17 + k, at + 17 + k + v);
+}
+
+fn log_part(t: &mut [u64], m: &mut [u8], e: &[u8], d: &mut [u8], from: usize, budget: usize) -> usize
+    requires t.len() >= 1056, from <= e.len(), e.len() < 9223372036854775808
+    ensures result <= e.len() || result == e.len() + 1
+{
+    let mut at = from;
+    while at < e.len() && at - from < budget
+        invariant from <= at, at <= e.len()
+    {
+        let (mid, end) = log_entry(e, at);
+        if end == 0 { return e.len() + 1; }
+        if e[at] == 5 {
+            if log_repeat(t, m, e[mid..end], d) == false { return e.len() + 1; }
+        } else {
+            let good = log_one(t, m[0..t[CAP]], e[at], e[at + 17..mid], e[mid..end], e.read_u64_le(at + 9));
+            if good == false { return e.len() + 1; }
+        }
+        at = end;
+    }
+    return at;
+}
+
+fn log_strings(t: &mut [u64], m: &mut [u8], e: &[u8]) -> bool
+    requires t.len() >= 1056, e.len() < 9223372036854775808
 {
     let mut at = 0;
     while at < e.len()
         invariant at <= e.len()
     {
-        let mut left = e.len() - at;
-        if left < 17 { return at; }
-        let kind = e[at];
-        let k = e.read_u32_le(at + 1);
-        let v = e.read_u32_le(at + 5);
-        let time = e.read_u64_le(at + 9);
-        left = left - 17;
-        if left < k { return at; }
-        left = left - k;
-        if left < v { return at; }
-        let from = at + 17;
-        let mid = from + k;
-        let end = mid + v;
-        if kind == 1 {
-            let put = cache_put(t, m, e[from..mid], e[mid..end], time);
-            if put == false { return at; }
-        } else {
-            if kind == 2 { cache_drop(t, m, e[from..mid]); } else {
-                if kind == 3 { cache_expire(t, m, e[from..mid], time); } else {
-                    if kind == 4 { cache_clear(t, m); } else { return at; }
-                }
-            }
-        }
+        let (mid, end) = log_entry(e, at);
+        if end == 0 { return false; }
+        let good = log_one(t, m, e[at], e[at + 17..mid], e[mid..end], e.read_u64_le(at + 9));
+        if good == false { return false; }
         at = end;
     }
-    return at;
+    return true;
+}
+
+fn log_frames(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], from: usize, frames: usize) -> usize
+    requires t.len() >= 1056, from <= s.len(), s.len() < 9223372036854775808
+{
+    let mut at = from;
+    let mut left = frames;
+    while left > 0
+        invariant at <= s.len()
+    {
+        let room = s.len() - at;
+        if room < 32 { return left; }
+        let size = s.read_u64_le(at);
+        if size > room - 32 { return left; }
+        if s.read_u64_le(at + 16) > t[CLOCK] { t[CLOCK] = s.read_u64_le(at + 16); }
+        let done = log_part(t, m, s[at + 24..at + 24 + size], d, 0, size);
+        if done != size { return left; }
+        let n = (size + 7) / 8 * 8 + 32;
+        if n > room { return left; }
+        at = at + n;
+        left = left - 1;
+    }
+    return 0;
 }
 
 pub fn log_replay(t: &mut [u64], m: &mut [u8], s: &[u8], from: usize, frames: usize) -> usize
@@ -52,8 +127,7 @@ pub fn log_replay(t: &mut [u64], m: &mut [u8], s: &[u8], from: usize, frames: us
         let size = s.read_u64_le(at);
         if size > room - 32 { return left; }
         if s.read_u64_le(at + 16) > t[CLOCK] { t[CLOCK] = s.read_u64_le(at + 16); }
-        let done = log_apply(t, m, s[at + 24..at + 24 + size]);
-        if done != size { return left; }
+        if log_strings(t, m, s[at + 24..at + 24 + size]) == false { return left; }
         let n = (size + 7) / 8 * 8 + 32;
         if n > room { return left; }
         at = at + n;
@@ -78,4 +152,35 @@ pub fn log_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize) -> usize
         at = next;
     }
     return 0;
+}
+
+fn store_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize, start: usize) -> (usize, usize)
+    requires t.len() >= 1056, w.len() >= 40, w.read_u64_le(0) <= w.len() - 40
+{
+    let mut at = from;
+    let mut part = start;
+    if at < t[TAIL] { at = t[TAIL]; }
+    while at != 0 {
+        let (next, p) = cache_next(t, m, at);
+        if next == 0 { return (0, 0); }
+        let mid = p + NODE + m.read_u32_le(p + KEY);
+        let late = m.read_u64_le(p + DEADLINE);
+        let kind = typed(m, p);
+        if kind == 0 {
+            let end = mid + m.read_u32_le(p + VALUE);
+            if log_note(w, 1, m[p + NODE..mid], m[mid..end], late) == false { return (at, 0); }
+            at = next;
+        } else if part != ENDED {
+            let (more, good) = walk_requests(w, m[p + NODE..mid], m[walk_base(t, m, p)..m.len()], walk_root(t, m, p), kind, part);
+            if good == false { return (at, part); }
+            part = more;
+        } else {
+            if late != 0 {
+                if log_note(w, 3, m[p + NODE..mid], m[0..0], late) == false { return (at, ENDED); }
+            }
+            part = 0;
+            at = next;
+        }
+    }
+    return (0, 0);
 }

@@ -1,0 +1,444 @@
+enum Outcome { Ok, Size, Field, Table, Room }
+
+const P0: usize = 998244353;
+const R0: usize = 996491785301655553;
+const G0: usize = 15311432;
+const A0: usize = 66192443;
+const P1: usize = 469762049;
+const R1: usize = 220676381271392257;
+const G1: usize = 2187;
+const A1: usize = 9586897;
+const ONE0: usize = 18479187003;
+const ONE1: usize = 39268272337;
+const TOP: usize = 8388608;
+const TOP1: usize = 67108864;
+
+spec fn power(x: usize, p: usize, n: usize) -> usize {
+    if n == 0 { 1 } else { power(x, p, n - 1) * x % p }
+}
+
+spec fn evaluated(a: &[u32], x: usize, p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { (evaluated(a, x, p, n - 1) + a[n - 1] * power(x, p, n - 1)) % p }
+}
+
+spec fn folded(a: &[u32], b: &[u32], k: usize, p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        (folded(a, b, k, p, n - 1) + a[n - 1] * b[(k + a.len() - (n - 1)) % a.len()]) % p
+    }
+}
+
+spec fn prime(field: usize) -> usize { if field == 0 { P0 } else { P1 } }
+
+spec fn levels(n: usize, k: usize) -> usize {
+    if k == 0 { 0 } else { if n > 1 << k - 1 { k } else { levels(n, k - 1) } }
+}
+
+spec fn reversed(i: usize, k: usize) -> usize {
+    if k == 0 { 0 } else { reversed(i >> 1, k - 1) + ((i & 1) << k - 1) }
+}
+
+spec fn point(i: usize, n: usize, p: usize) -> usize {
+    power(3, (p - 1) / n * reversed(i, levels(n, 64)), p)
+}
+
+spec fn twiddle(i: usize, field: usize) -> usize {
+    if field == 0 { (power(3, (P0 - 1) / TOP * reversed(i, 22), P0) * A0 % P0 * R0) & 18446744073709551615 }
+    else { (power(3, (P1 - 1) / TOP1 * reversed(i, 25), P1) * A1 % P1 * R1) & 18446744073709551615 }
+}
+
+spec fn mark(field: usize) -> usize { if field == 0 { ONE0 } else { ONE1 } }
+
+spec fn prepared(table: &[u64], i: usize, field: usize) -> bool {
+    field > 1 || table[0] != mark(field) || table[i] == twiddle(i, field)
+}
+
+spec fn whole(n: usize) -> bool { 0 < n && 1 << levels(n, 64) == n }
+
+spec fn most(field: usize) -> usize { if field == 0 { TOP } else { TOP1 } }
+
+spec fn sized(n: usize, field: usize) -> bool { whole(n) && n <= most(field) }
+
+spec fn tabled(n: usize, table: &[u64], field: usize) -> bool {
+    0 < table.len() && n >> 1 <= table.len() && table[0] == mark(field)
+}
+
+inline fn times(x: u64, w: u64, p: u64) -> u64 {
+    return ((x.wrapping_mul(w) >> 32) + 1) * p >> 32;
+}
+
+fn raised(x: u64, n: u64, p: u64) -> u64
+    requires 1 < p, p < 4294967296, x < p
+    ensures result < p
+{
+    let mut r = 1;
+    let mut b = x;
+    let mut e = n;
+    while e > 0
+        invariant r < p, b < p
+    {
+        if e & 1 == 1 { r = r * b % p; }
+        b = b * b % p;
+        e = e >> 1;
+    }
+    return r;
+}
+
+fn halves(n: usize) -> usize {
+    return n.trailing_zeros();
+}
+
+pub fn ntt_ready(n: usize, table: &[u64], field: usize) -> Outcome
+    ensures field > 1 ==> result == Outcome::Field,
+        field <= 1 && sized(n, field) == false ==> result == Outcome::Size,
+        field <= 1 && sized(n, field) == true && tabled(n, table, field) == false ==> result == Outcome::Table,
+        field <= 1 && sized(n, field) == true && tabled(n, table, field) == true ==> result == Outcome::Ok
+{
+    if field > 1 { return Outcome::Field; }
+    if n == 0 || n & n - 1 != 0 { return Outcome::Size; }
+    if field == 0 && n > TOP { return Outcome::Size; }
+    if n > TOP1 { return Outcome::Size; }
+    if table.len() == 0 || n >> 1 > table.len() { return Outcome::Table; }
+    if field == 0 && table[0] != ONE0 || field == 1 && table[0] != ONE1 { return Outcome::Table; }
+    return Outcome::Ok;
+}
+
+pub fn ntt_prepare(table: &mut [u64], field: usize) -> Outcome
+    ensures field > 1 ==> result == Outcome::Field,
+        field <= 1 && sized(2 * table.len(), field) == false ==> result == Outcome::Size,
+        field <= 1 && sized(2 * table.len(), field) == true ==> result == Outcome::Ok,
+        forall i in 0..table.len(): result == Outcome::Ok ==> table[i] == twiddle(i, field),
+        forall i in 0..table.len(): result != Outcome::Ok ==> table[i] == old(table[i])
+{
+    let m = table.len();
+    if field > 1 { return Outcome::Field; }
+    if m == 0 || m & m - 1 != 0 || m > TOP1 >> 1 { return Outcome::Size; }
+    let mut p = P0;
+    let mut r = R0;
+    let mut g = G0;
+    let mut a = A0;
+    let mut top = TOP;
+    if field == 1 {
+        p = P1;
+        r = R1;
+        g = G1;
+        a = A1;
+        top = TOP1;
+    }
+    if m > top >> 1 { return Outcome::Size; }
+    table[0] = a.wrapping_mul(r);
+    let mut k = 1;
+    while k < m {
+        let root = raised(g, top / (4 * k), p);
+        let w = (root * a % p).wrapping_mul(r);
+        let mut i = 0;
+        while i < k {
+            let v = table[i].wrapping_mul(p);
+            table[k + i] = times(v, w, p).wrapping_mul(r);
+            i = i + 1;
+        }
+        k = 2 * k;
+    }
+    return Outcome::Ok;
+}
+
+fn pair(low: &mut [u32], high: &mut [u32], one: u64, p: u64) -> usize {
+    let mut j = 0;
+    while j < low.len() {
+        let x = times(low[j], one, p);
+        let y = times(high[j], one, p);
+        low[j] = (x + y);
+        high[j] = (x + p - y);
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn first(a: &mut [u32], b: &mut [u32], c: &mut [u32], d: &mut [u32], one: u64, root: u64, p: u64)
+    -> usize
+{
+    let mut j = 0;
+    while j < a.len() {
+        let x = times(a[j], one, p);
+        let z = times(c[j], one, p);
+        let y = times(b[j], one, p);
+        let t = times(d[j], one, p);
+        let s = times(y + t, one, p);
+        let u = times(y + p - t, root, p);
+        let e = x + z;
+        let f = x + p - z;
+        a[j] = (e + s);
+        b[j] = (e + p - s);
+        c[j] = (f + u);
+        d[j] = (f + p - u);
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn split(a: &mut [u32], b: &mut [u32], c: &mut [u32], d: &mut [u32],
+    w: u64, w2: u64, w3: u64, p: u64) -> usize
+{
+    let mut j = 0;
+    while j < a.len() {
+        let mut x = a[j];
+        let less = choose(x >= 2 * p, 2 * p, 0);
+        x = x - less;
+        let z = times(c[j], w, p);
+        let t = times(d[j], w, p);
+        let y = b[j];
+        let s = times(y + t, w2, p);
+        let u = times(y + p - t, w3, p);
+        let e = x + z;
+        let f = x + p - z;
+        a[j] = (e + s);
+        b[j] = (e + p - s);
+        c[j] = (f + u);
+        d[j] = (f + p - u);
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn split_last(a: &mut [u32], table: &[u64], p: u64) -> usize {
+    let mut i = 0;
+    while 4 * i < a.len() {
+        let mut x = a[4 * i];
+        let less = choose(x >= 2 * p, 2 * p, 0);
+        x = x - less;
+        let w = table[i];
+        let z = times(a[4 * i + 2], w, p);
+        let t = times(a[4 * i + 3], w, p);
+        let y = a[4 * i + 1];
+        let s = times(y + t, table[2 * i], p);
+        let u = times(y + p - t, table[2 * i + 1], p);
+        let e = x + z;
+        let f = x + p - z;
+        a[4 * i] = (e + s);
+        a[4 * i + 1] = (e + p - s);
+        a[4 * i + 2] = (f + u);
+        a[4 * i + 3] = (f + p - u);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn forward(a: &mut [u32], table: &[u64], p: u64) -> usize {
+    let n = a.len();
+    if n < 2 { return 0; }
+    let one = table[0];
+    let mut q = n >> 1;
+    let mut m = 1;
+    if halves(n) & 1 == 1 {
+        pair(a[0..q], a[q..n], one, p);
+        m = 2;
+    } else {
+        q = n >> 2;
+        first(a[0..q], a[q..2 * q], a[2 * q..3 * q], a[3 * q..n], one, table[1], p);
+        m = 4;
+    }
+    while q >= 8 {
+        q = q >> 2;
+        let mut i = 0;
+        while i < m {
+            let at = 4 * q * i;
+            split(a[at..at + q], a[at + q..at + 2 * q], a[at + 2 * q..at + 3 * q],
+                a[at + 3 * q..at + 4 * q], table[i], table[2 * i], table[2 * i + 1], p);
+            i = i + 1;
+        }
+        m = 4 * m;
+    }
+    if q == 4 { split_last(a, table, p); }
+    return 0;
+}
+
+fn join(a: &mut [u32], b: &mut [u32], c: &mut [u32], d: &mut [u32],
+    w: u64, w2: u64, w3: u64, p: u64) -> usize
+{
+    let mut j = 0;
+    while j < a.len() {
+        let x = a[j];
+        let y = b[j];
+        let z = c[j];
+        let t = d[j];
+        let e = x + y;
+        let f = times(x + 2 * p - y, w2, p);
+        let g = z + t;
+        let h = times(z + 2 * p - t, w3, p);
+        let mut s = e + g;
+        let big = choose(s >= 4 * p, 4 * p, 0);
+        s = s - big;
+        let less = choose(s >= 2 * p, 2 * p, 0);
+        a[j] = (s - less);
+        b[j] = (f + h);
+        c[j] = times(e + 4 * p - g, w, p);
+        d[j] = times(f + p - h, w, p);
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn join_first(a: &mut [u32], table: &[u64], p: u64) -> usize {
+    let mut k = 1;
+    while 4 * k < a.len() {
+        let mut i = k;
+        while i < 2 * k {
+            let x = a[4 * i];
+            let y = a[4 * i + 1];
+            let z = a[4 * i + 2];
+            let t = a[4 * i + 3];
+            let e = x + y;
+            let g = z + t;
+            let f = times(y + 2 * p - x, table[6 * k - 1 - 2 * i], p);
+            let h = times(t + 2 * p - z, table[6 * k - 2 - 2 * i], p);
+            let mut s = e + g;
+            let big = choose(s >= 4 * p, 4 * p, 0);
+            s = s - big;
+            let less = choose(s >= 2 * p, 2 * p, 0);
+            a[4 * i] = (s - less);
+            a[4 * i + 1] = (f + h);
+            let w = table[3 * k - 1 - i];
+            a[4 * i + 2] = times(g + 4 * p - e, w, p);
+            a[4 * i + 3] = times(h + p - f, w, p);
+            i = i + 1;
+        }
+        k = 2 * k;
+    }
+    return 0;
+}
+
+fn opposite(w: u64) -> u64 {
+    return (w ^ 18446744073709551615).wrapping_add(2);
+}
+
+fn backward(a: &mut [u32], table: &[u64], p: u64) -> usize {
+    let n = a.len();
+    if n < 2 { return 0; }
+    let one = table[0];
+    let mut q = 1;
+    if n >= 4 {
+        join_first(a, table, p);
+        join(a[0..1], a[1..2], a[2..3], a[3..4], one, one, opposite(table[1]), p);
+        q = 4;
+    }
+    while 4 * q <= n {
+        join(a[0..q], a[q..2 * q], a[2 * q..3 * q], a[3 * q..4 * q], one, one, opposite(table[1]), p);
+        let mut k = 1;
+        while 4 * q * k < n {
+            let mut i = k;
+            while i < 2 * k {
+                let at = 4 * q * i;
+                join(a[at..at + q], a[at + q..at + 2 * q], a[at + 2 * q..at + 3 * q],
+                    a[at + 3 * q..at + 4 * q], opposite(table[3 * k - 1 - i]),
+                    opposite(table[6 * k - 1 - 2 * i]), opposite(table[6 * k - 2 - 2 * i]), p);
+                i = i + 1;
+            }
+            k = 2 * k;
+        }
+        q = 4 * q;
+    }
+    if q < n { pair(a[0..q], a[q..n], one, p); }
+    return 0;
+}
+
+fn scale(a: &mut [u32], w: u64, p: u64) -> usize {
+    let mut j = 0;
+    while j < a.len() {
+        a[j] = times(a[j], w, p);
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn product(a: &mut [u32], b: &[u32], r: u64, p: u64) -> usize {
+    let mut j = 0;
+    while j < a.len() {
+        let mut x = a[j];
+        let less = choose(x >= 2 * p, 2 * p, 0);
+        x = x - less;
+        a[j] = times(x * b[j], r, p);
+        j = j + 1;
+    }
+    return 0;
+}
+
+inline fn prime_of(field: usize) -> u64 {
+    if field == 0 { return P0; }
+    return P1;
+}
+
+inline fn inverse_of(field: usize) -> u64 {
+    if field == 0 { return R0; }
+    return R1;
+}
+
+inline fn factor_of(field: usize) -> u64 {
+    if field == 0 { return A0; }
+    return A1;
+}
+
+pub fn ntt_forward(a: &mut [u32], table: &[u64], field: usize) -> Outcome
+    requires forall i in 0..table.len(): prepared(table, i, field) == true
+    ensures field > 1 ==> result == Outcome::Field,
+        field <= 1 && sized(a.len(), field) == false ==> result == Outcome::Size,
+        field <= 1 && sized(a.len(), field) == true && tabled(a.len(), table, field) == false ==> result == Outcome::Table,
+        field <= 1 && sized(a.len(), field) == true && tabled(a.len(), table, field) == true ==> result == Outcome::Ok,
+        forall i in 0..a.len(): result == Outcome::Ok ==>
+            a[i] == old(evaluated(a, point(i, a.len(), prime(field)), prime(field), a.len())),
+        forall i in 0..a.len(): result != Outcome::Ok ==> a[i] == old(a[i])
+{
+    let state = ntt_ready(a.len(), table, field);
+    if state != Outcome::Ok { return state; }
+    let p = prime_of(field);
+    forward(a, table, p);
+    scale(a, table[0], p);
+    return Outcome::Ok;
+}
+
+pub fn ntt_inverse(a: &mut [u32], table: &[u64], field: usize) -> Outcome
+    requires forall i in 0..table.len(): prepared(table, i, field) == true
+    ensures field > 1 ==> result == Outcome::Field,
+        field <= 1 && sized(a.len(), field) == false ==> result == Outcome::Size,
+        field <= 1 && sized(a.len(), field) == true && tabled(a.len(), table, field) == false ==> result == Outcome::Table,
+        field <= 1 && sized(a.len(), field) == true && tabled(a.len(), table, field) == true ==> result == Outcome::Ok,
+        forall i in 0..a.len(): result == Outcome::Ok ==> a[i] < prime(field)
+            && evaluated(a, point(i, a.len(), prime(field)), prime(field), a.len())
+                == old(a[i]) % prime(field),
+        forall i in 0..a.len(): result != Outcome::Ok ==> a[i] == old(a[i])
+{
+    let state = ntt_ready(a.len(), table, field);
+    if state != Outcome::Ok { return state; }
+    let p = prime_of(field);
+    scale(a, table[0], p);
+    backward(a, table, p);
+    let c = raised((p + 1) >> 1, halves(a.len()), p) * factor_of(field) % p;
+    scale(a, c.wrapping_mul(inverse_of(field)), p);
+    return Outcome::Ok;
+}
+
+pub fn ntt_convolve(a: &mut [u32], b: &mut [u32], table: &[u64], field: usize) -> Outcome
+    requires forall i in 0..table.len(): prepared(table, i, field) == true
+    ensures a.len() != b.len() ==> result == Outcome::Size,
+        a.len() == b.len() && field > 1 ==> result == Outcome::Field,
+        a.len() == b.len() && field <= 1 && sized(a.len(), field) == false ==> result == Outcome::Size,
+        a.len() == b.len() && field <= 1 && sized(a.len(), field) == true && tabled(a.len(), table, field) == false ==> result == Outcome::Table,
+        a.len() == b.len() && field <= 1 && sized(a.len(), field) == true && tabled(a.len(), table, field) == true ==> result == Outcome::Ok,
+        forall k in 0..b.len(): result != Outcome::Ok ==> b[k] == old(b[k]),
+        forall k in 0..a.len(): result == Outcome::Ok ==>
+            a[k] == old(folded(a, b, k, prime(field), a.len())),
+        forall k in 0..a.len(): result != Outcome::Ok ==> a[k] == old(a[k])
+{
+    if a.len() != b.len() { return Outcome::Size; }
+    let state = ntt_ready(a.len(), table, field);
+    if state != Outcome::Ok { return state; }
+    let p = prime_of(field);
+    let r = inverse_of(field);
+    let f = factor_of(field);
+    if a.len() == 1 { scale(a, table[0], p); }
+    forward(a, table, p);
+    forward(b, table, p);
+    product(a, b, r, p);
+    backward(a, table, p);
+    let c = raised((p + 1) >> 1, halves(a.len()), p) * f % p;
+    scale(a, (c * f % p).wrapping_mul(r), p);
+    return Outcome::Ok;
+}

@@ -1,0 +1,177 @@
+use lz4;
+
+const SLOTS: usize = 8192;
+const SHIFT: usize = 51;
+const FIVE: usize = 14923729446438436864;
+const LOW: usize = 4294967295;
+
+spec fn bound(n: usize) -> usize { n + n / 255 + 16 }
+
+spec fn explains(p: &[u8], out: &[u8], start: usize) -> bool {
+    unpacked(out, start, p, last(p, 0, p.len()))
+        && copied(out, place(p, start, last(p, 0, p.len())), p, sequence(p, last(p, 0, p.len())))
+        && place(p, start, last(p, 0, p.len())) + literals(p, sequence(p, last(p, 0, p.len())))
+            == out.len()
+}
+
+fn clear(t: &mut [u16]) -> usize
+    ensures forall k in 0..t.len(): t[k] == 0
+{
+    for k in 0..t.len()
+        invariant forall j in 0..k: t[j] == 0
+    { t[k] = 0; }
+    return 0;
+}
+
+fn learn(t: &mut [u16], src: &[u8], end: usize) -> usize
+    requires t.len() >= SLOTS
+{
+    let mut i = 0;
+    while i < end {
+        if i + 8 > src.len() { return i; }
+        t[src.read_u64_le(i).wrapping_mul(FIVE) >> SHIFT] = i as u16;
+        i = i + 1;
+    }
+    return i;
+}
+
+pub fn lz4_pack(t: &mut [u16], out: &mut [u8], src: &[u8], start: usize) -> usize
+    requires t.len() >= SLOTS, start <= src.len(), src.len() < 4294967296,
+        out.len() < 281474976710656
+    ensures result <= out.len(), result <= bound(src.len() - start),
+        result > 0 ==> explains(out[0..result], src, start) == true,
+        out.len() >= bound(src.len() - start) ==> result > 0
+{
+    let n = src.len();
+    let mut anchor = start;
+    let mut o = 0;
+    let mut i = start;
+    if n - start >= 17 {
+        let last = n - 16;
+        let stop = n - 5;
+        let mut tries = 64;
+        while i <= last
+            invariant start <= anchor, anchor <= i, anchor <= n, o <= out.len()
+        {
+            let x = src.read_u64_le(i);
+            let h = x.wrapping_mul(FIVE) >> SHIFT;
+            let back = i + 65536 - t[h] & 65535;
+            t[h] = i as u16;
+            if back == 0 || back > i {
+                i = i + (tries >> 6);
+                tries = tries + 1;
+                continue;
+            }
+            let mut from = i - back;
+            if src.read_u32_le(from) != x & LOW {
+                i = i + (tries >> 6);
+                tries = tries + 1;
+                continue;
+            }
+            let mut k = i + 4;
+            while i > anchor && from > 0
+                invariant anchor <= i
+            {
+                if src[i - 1] != src[from - 1] { break; }
+                i = i - 1;
+                from = from - 1;
+            }
+            let mut token = o;
+            let run = i - anchor;
+            o = o + 1;
+            if run < 15 {
+                if out.len() - token < 24 { return 0; }
+                out[token] = run << 4;
+            } else {
+                if out.len() - token < run + run / 255 + 24 { return 0; }
+                out[token] = 240;
+                let mut left = run - 15;
+                while left >= 255 {
+                    out[o] = 255;
+                    o = o + 1;
+                    left = left - 255;
+                }
+                out[o] = left;
+                o = o + 1;
+            }
+            out.write_u64_le(o, src.read_u64_le(anchor));
+            out.write_u64_le(o + 8, src.read_u64_le(anchor + 8));
+            let mut j = 16;
+            while j < run {
+                out.write_u64_le(o + j, src.read_u64_le(anchor + j));
+                out.write_u64_le(o + j + 8, src.read_u64_le(anchor + j + 8));
+                j = j + 16;
+            }
+            o = o + run;
+            out.write_u16_le(o, back);
+            o = o + 2;
+            while k + 8 <= n
+                invariant i + 4 <= k, k <= n
+            {
+                let d = src.read_u64_le(k) ^ src.read_u64_le(k - back);
+                if d != 0 {
+                    k = k + (d.trailing_zeros() >> 3);
+                    break;
+                }
+                k = k + 8;
+            }
+            if k > stop { k = stop; }
+            let size = k - i - 4;
+            if size < 15 { out[token] = out[token] + size; } else {
+                if out.len() - o < size / 255 + 1 { return 0; }
+                out[token] = out[token] + 15;
+                let mut left = size - 15;
+                while left >= 255 {
+                    out[o] = 255;
+                    o = o + 1;
+                    left = left - 255;
+                }
+                out[o] = left;
+                o = o + 1;
+            }
+            tries = 64;
+            anchor = k;
+            i = k;
+            if i <= last { t[src.read_u64_le(i - 2).wrapping_mul(FIVE) >> SHIFT] = (i - 2) as u16; }
+        }
+    }
+    let run = n - anchor;
+    if out.len() - o < run + run / 255 + 2 { return 0; }
+    let mut p = o + 1;
+    if run < 15 { out[o] = run << 4; } else {
+        out[o] = 240;
+        let mut left = run - 15;
+        while left >= 255 {
+            out[p] = 255;
+            p = p + 1;
+            left = left - 255;
+        }
+        out[p] = left;
+        p = p + 1;
+    }
+    while n - anchor >= 32
+        invariant anchor <= n
+    {
+        out.write_u64_le(p, src.read_u64_le(anchor));
+        out.write_u64_le(p + 8, src.read_u64_le(anchor + 8));
+        out.write_u64_le(p + 16, src.read_u64_le(anchor + 16));
+        out.write_u64_le(p + 24, src.read_u64_le(anchor + 24));
+        anchor = anchor + 32;
+        p = p + 32;
+    }
+    while n - anchor >= 8
+        invariant anchor <= n
+    {
+        out.write_u64_le(p, src.read_u64_le(anchor));
+        anchor = anchor + 8;
+        p = p + 8;
+    }
+    while anchor < n
+        invariant anchor <= n
+    {
+        out[p] = src[anchor];
+        anchor = anchor + 1;
+        p = p + 1;
+    }
+    return p;
+}

@@ -1,0 +1,355 @@
+use net_wire;
+use net_link;
+use tcp_state;
+
+fn first_window(mss: usize) -> usize {
+    return least(10 * mss, most(2 * mss, 14600));
+}
+
+fn window(t: &mut [u64], c: usize) -> usize
+{
+    let next = t[c + RNXT];
+    let edge = t[c + READ] + t[SIDE];
+    let mut adv = t[c + ADV];
+    if edge >= adv + least(t[SIDE] / 2, t[c + SEEN]) { adv = edge; }
+    let shift = t[c + IN_SHIFT];
+    let field = least(adv - next >> shift, 65535);
+    t[c + ADV] = most(t[c + ADV], next + (field << shift));
+    return field;
+}
+
+fn sack_blocks(t: &[u64], d: &mut [u8], c: usize, at: usize) -> usize
+{
+    let n = t[c + HOLES];
+    let first = t[c + IRS];
+    d.write_u32_le(at, 33882369 + (8 * n << 24));
+    let mut to = at + 4;
+    let mut turn = 0;
+    while turn < 2 {
+        let mut i = 0;
+        while i < n {
+            let lo = t[c + HOLES + 1 + 2 * i];
+            let mut now = 1;
+            if lo == t[c + LAST] { now = 0; }
+            if now == turn {
+                d.write_u32_le(to, wire(first, lo));
+                d.write_u32_le(to + 4, wire(first, t[c + HOLES + 2 + 2 * i]));
+                to = to + 8;
+            }
+            i = i + 1;
+        }
+        turn = turn + 1;
+    }
+    return to;
+}
+
+fn syn_options(t: &[u64], d: &mut [u8], c: usize, at: usize, bits: usize) -> usize
+{
+    d.write_u32_le(at, 1026 | swap16(t[MTU] - 40) << 16);
+    let mut to = at + 4;
+    if bits & B_ACK == 0 || has(t, c, M_SACK) {
+        d.write_u32_le(to, 33816833);
+        to = to + 4;
+    }
+    if bits & B_ACK == 0 || has(t, c, M_SCALED) {
+        d.write_u32_le(to, 197377 | t[SHIFT] << 24);
+        to = to + 4;
+    }
+    return to;
+}
+
+fn write_segment(t: &mut [u64], m: &[u8], d: &mut [u8], c: usize, position: usize, n: usize, bits: usize) -> usize
+{
+    let at = frame_open(t, d, t[c + ROUTE], KIND_IP);
+    let h = at + 20;
+    let mut body = h + 20;
+    let mut field = 0;
+    if bits & B_SYN != 0 {
+        body = syn_options(t, d, c, body, bits);
+        field = t[c + ADV] - BASE - 1;
+    } else {
+        field = window(t, c);
+        if t[c + HOLES] > 0 && n == 0 && has(t, c, M_SACK) { body = sack_blocks(t, d, c, body); }
+    }
+    let size = body - h + n;
+    let peer = t[c + PEER];
+    let target = peer & LOW32;
+    ip_head(t, d, at, size + 20, TCP, target);
+    d.write_u32_le(h, peer >> 48 | (peer >> 32 & LOW16) << 16);
+    d.write_u32_le(h + 4, wire(t[c + ISS], position));
+    if bits & B_ACK != 0 {
+        d.write_u32_le(h + 8, wire(t[c + IRS], t[c + RNXT]));
+        unmark(t, c, M_ACK);
+        t[c + ACK_AT] = 0;
+        t[c + UNACKED] = 0;
+    } else {
+        d.write_u32_le(h + 8, 0);
+    }
+    d.write_u32_le(h + 12, (body - h) / 4 << 4 | bits << 8 | swap16(field) << 16);
+    d.write_u32_le(h + 16, 0);
+    let mut sum = t[LOCAL] + target + (TCP << 8) + swap16(size);
+    if n > 0 { sum = sum + ring_sum(d, body, m, t[c + PLACE], t[SIDE], position, n); }
+    d.write_u16_le(h + 16, fold(sum_bytes(d, h, body, sum)) ^ LOW16);
+    frame_close(t, d, body + n);
+    return 0;
+}
+
+fn write_reset(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, body: usize, end: usize, source: usize) -> usize
+{
+    if !room(t, d, 40) { return 0; }
+    t[RESETS_GIVEN] = t[RESETS_GIVEN] + 1;
+    let at = frame_open(t, d, sender(t, p), KIND_IP);
+    let h = at + 20;
+    ip_head(t, d, at, 40, TCP, source);
+    let ports = p.read_u32_le(from);
+    let bits = p[from + 13];
+    d.write_u32_le(h, ports >> 16 | (ports & LOW16) << 16);
+    if bits & B_ACK != 0 {
+        d.write_u32_le(h + 4, p.read_u32_le(from + 8));
+        d.write_u32_le(h + 8, 0);
+        d.write_u32_le(h + 12, 80 | B_RST << 8);
+    } else {
+        let size = end - body + (bits & 1) + (bits >> 1 & 1);
+        d.write_u32_le(h + 4, 0);
+        d.write_u32_le(h + 8, swap32(swap32(p.read_u32_le(from + 4)) + size & LOW32));
+        d.write_u32_le(h + 12, 80 | (B_RST | B_ACK) << 8);
+    }
+    d.write_u32_le(h + 16, 0);
+    let start = t[LOCAL] + source + (TCP << 8) + swap16(20);
+    d.write_u16_le(h + 16, fold(sum_bytes(d, h, h + 20, start)) ^ LOW16);
+    frame_close(t, d, h + 20);
+    return 0;
+}
+
+fn lost_below(t: &[u64], c: usize) -> usize
+{
+    let at = c + MARKS;
+    let mut i = t[at];
+    let mut above = 0;
+    let mut sum = 0;
+    while i > 0 {
+        i = i - 1;
+        above = above + 1;
+        let lo = t[at + 1 + 2 * i];
+        sum = sum + t[at + 2 + 2 * i] - lo;
+        if above >= 3 || sum > 2 * t[c + MSS] { return lo; }
+    }
+    return 0;
+}
+
+fn in_flight(t: &[u64], c: usize, lost: usize) -> usize
+{
+    let at = c + MARKS;
+    let n = t[at];
+    let redone = t[c + REDONE];
+    let mut pipe = 0;
+    let mut a = t[c + UNA];
+    let mut i = 0;
+    while i <= n {
+        let mut b = t[c + MAX];
+        if i < n { b = t[at + 1 + 2 * i]; }
+        if a < b {
+            if a >= lost { pipe = pipe + (b - a); }
+            if redone > a { pipe = pipe + (least(b, redone) - a); }
+        }
+        if i < n { a = t[at + 2 + 2 * i]; }
+        i = i + 1;
+    }
+    return pipe;
+}
+
+fn gap_from(t: &[u64], c: usize, from: usize) -> (usize, usize)
+{
+    let at = c + MARKS;
+    let n = t[at];
+    let mut a = from;
+    let mut i = 0;
+    while i < n {
+        if a < t[at + 1 + 2 * i] { return (a, t[at + 1 + 2 * i]); }
+        a = most(a, t[at + 2 + 2 * i]);
+        i = i + 1;
+    }
+    return (a, 0);
+}
+
+fn fresh_part(t: &[u64], c: usize, limit: usize) -> (usize, usize, usize)
+{
+    let from = t[c + NXT];
+    let tail = t[c + TAIL];
+    let ending = has(t, c, M_FIN);
+    if from > tail || from == tail && !ending { return (0, 0, 0); }
+    let mss = t[c + MSS];
+    let mut n = 0;
+    if limit > from { n = least(least(tail - from, limit - from), mss); }
+    let last = from + n;
+    if last == tail && ending && last < t[c + EDGE] { return (from, n, B_FIN); }
+    if n == 0 { return (0, 0, 0); }
+    if n == mss || from < t[c + MAX] { return (from, n, 0); }
+    if last == tail && (from == t[c + UNA] || has(t, c, M_NODELAY)) { return (from, n, 0); }
+    if last == t[c + EDGE] && 2 * n >= t[c + WIDEST] { return (from, n, 0); }
+    return (0, 0, 0);
+}
+
+fn next_part(t: &mut [u64], c: usize) -> (usize, usize, usize)
+{
+    let una = t[c + UNA];
+    let mss = t[c + MSS];
+    let tail = t[c + TAIL];
+    if has(t, c, M_REDO) {
+        unmark(t, c, M_REDO);
+        let (_, stop) = gap_from(t, c, una);
+        let mut n = least(mss, least(tail, t[c + MAX]) - least(una, tail));
+        if stop != 0 { n = least(n, stop - una); }
+        t[c + REDONE] = una + n;
+        if una + n == tail && t[c + MAX] > tail { return (una, n, B_FIN); }
+        return (una, n, 0);
+    }
+    let edge = t[c + EDGE];
+    if has(t, c, M_RECOVER) && has(t, c, M_SACK) {
+        let lost = lost_below(t, c);
+        let pipe = in_flight(t, c, lost);
+        if pipe + mss > t[c + CWND] { return (0, 0, 0); }
+        let (from, stop) = gap_from(t, c, most(una, t[c + REDONE]));
+        if stop == 0 || from >= lost {
+            let (a, n, bits) = fresh_part(t, c, edge);
+            if n > 0 || bits != 0 || stop == 0 { return (a, n, bits); }
+        }
+        let size = least(mss, stop - from);
+        t[c + REDONE] = from + size;
+        return (from, size, 0);
+    }
+    let mut allowed = t[c + CWND];
+    if !has(t, c, M_RECOVER) { allowed = allowed + least(t[c + DUPS], 2) * mss; }
+    if t[c + NXT] < t[c + MAX] && t[c + MARKS] > 0 {
+        let (from, _) = gap_from(t, c, t[c + NXT]);
+        t[c + NXT] = from;
+    }
+    return fresh_part(t, c, least(edge, una + allowed));
+}
+
+fn sent(t: &mut [u64], c: usize, from: usize, end: usize) -> usize
+{
+    let now = t[NOW];
+    let top = t[c + MAX];
+    t[SEGMENTS] = t[SEGMENTS] + 1;
+    if end > top {
+        if t[c + SAMPLE] == 0 && from == top {
+            t[c + SAMPLE] = end;
+            t[c + SAMPLED] = now;
+        }
+        t[c + MAX] = end;
+    }
+    if from < top {
+        t[c + SAMPLE] = 0;
+        t[RESENT] = t[RESENT] + 1;
+    }
+    if from == t[c + NXT] { t[c + NXT] = end; }
+    if t[c + TIMER] == 0 || top == t[c + UNA] { arm(t, c + TIMER, now + t[c + RTO]); }
+    t[c + SENT_AT] = now;
+    return 0;
+}
+
+fn fin_sent(t: &mut [u64], c: usize) -> usize {
+    if t[c + STATE] == ESTABLISHED { t[c + STATE] = FIN_WAIT_1; }
+    if t[c + STATE] == CLOSE_WAIT { t[c + STATE] = LAST_ACK; }
+    return 0;
+}
+
+fn patience(t: &[u64], c: usize) -> usize {
+    return least(t[c + RTO] << least(t[c + BACKOFF], 10), LONGEST);
+}
+
+fn probe(t: &mut [u64], m: &[u8], d: &mut [u8], c: usize) -> usize
+{
+    unmark(t, c, M_PROBE);
+    let una = t[c + UNA];
+    let tail = t[c + TAIL];
+    let edge = t[c + EDGE];
+    let mut n = 0;
+    if una < tail {
+        n = 1;
+        if una < edge { n = least(least(edge - una, tail - una), t[c + MSS]); }
+    }
+    let mut bits = B_ACK | B_PSH;
+    let mut end = una + n;
+    if end == tail && has(t, c, M_FIN) {
+        bits = B_ACK | B_FIN;
+        end = end + 1;
+        fin_sent(t, c);
+    }
+    if end == una { return 0; }
+    write_segment(t, m, d, c, una, n, bits);
+    t[c + SAMPLE] = 0;
+    t[c + MAX] = most(t[c + MAX], end);
+    if una < edge { t[c + NXT] = most(t[c + NXT], end); }
+    arm(t, c + TIMER, t[NOW] + patience(t, c));
+    t[c + SENT_AT] = t[NOW];
+    return 0;
+}
+
+fn bare_place(t: &[u64], c: usize) -> usize {
+    return least(t[c + MAX], most(t[c + EDGE], t[c + UNA]));
+}
+
+fn tcp_output(t: &mut [u64], m: &[u8], d: &mut [u8], c: usize) -> bool
+{
+    let state = t[c + STATE];
+    if state == CLOSED { return true; }
+    if !room(t, d, t[MTU] + 48) { return false; }
+    if t[c + ROUTED] < t[NOW] {
+        let (mac, known) = route(t, d, t[c + PEER] & LOW32);
+        if !known {
+            count(t, NO_ROUTE);
+            if state == ABORTING {
+                finish(t, c, BY_RESET);
+                return true;
+            }
+            mark(t, c, M_WAITING);
+            if t[c + TIMER] == 0 { arm(t, c + TIMER, t[NOW] + patience(t, c)); }
+            return true;
+        }
+        t[c + ROUTE] = mac;
+        t[c + ROUTED] = t[NOW] + ASK_AGAIN;
+        if !room(t, d, t[MTU]) { return false; }
+    }
+    if state == ABORTING {
+        t[RESETS_GIVEN] = t[RESETS_GIVEN] + 1;
+        write_segment(t, m, d, c, bare_place(t, c), 0, B_RST | B_ACK);
+        finish(t, c, BY_RESET);
+        return true;
+    }
+    if state == SYN_SENT || state == SYN_RECEIVED {
+        if t[c + NXT] == BASE {
+            let mut bits = B_SYN;
+            if state == SYN_RECEIVED { bits = B_SYN | B_ACK; }
+            write_segment(t, m, d, c, BASE, 0, bits);
+            sent(t, c, BASE, BASE + 1);
+        }
+        if has(t, c, M_ACK) { write_segment(t, m, d, c, BASE + 1, 0, B_ACK); }
+        return true;
+    }
+    if state != TIME_WAIT && state != FIN_WAIT_2 {
+        if has(t, c, M_PROBE) { probe(t, m, d, c); }
+        if t[c + UNA] == t[c + MAX] && t[c + SENT_AT] + t[c + RTO] < t[NOW] {
+            t[c + CWND] = least(t[c + CWND], first_window(t[c + MSS]));
+        }
+        let mut fuel = d.len();
+        while fuel > 0 {
+            fuel = fuel - 1;
+            if !room(t, d, t[MTU]) { return false; }
+            let (from, n, fin) = next_part(t, c);
+            if n == 0 && fin == 0 { break; }
+            let end = from + n;
+            let mut bits = B_ACK | fin;
+            if end == t[c + TAIL] { bits = bits | B_PSH; }
+            write_segment(t, m, d, c, from, n, bits);
+            sent(t, c, from, end + fin);
+            if fin != 0 { fin_sent(t, c); }
+        }
+        if t[c + UNA] == t[c + MAX] && t[c + TIMER] == 0 {
+            if t[c + NXT] < t[c + TAIL] || has(t, c, M_FIN) { arm(t, c + TIMER, t[NOW] + t[c + RTO]); }
+        }
+    }
+    if has(t, c, M_ACK) { write_segment(t, m, d, c, bare_place(t, c), 0, B_ACK); }
+    return true;
+}

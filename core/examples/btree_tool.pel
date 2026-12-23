@@ -1,0 +1,231 @@
+use system;
+use files;
+use btree_page;
+use btree_store;
+use btree;
+use btree_check;
+
+const GONE: usize = 1;
+const FAILED: usize = 2;
+const ROOMY: usize = 67108864;
+const WORDS: [u8; 212] = b"usage: btree FILE get K | put K V | del K | scan [K] | back [K] | load [N] | check\ndamaged file\nno such key\ncannot open, read or write\nthe last commit is not complete, using the one before\ntoo long or not a line\n";
+
+const GET: usize = b"get";
+const PUT: usize = b"put";
+const DEL: usize = b"del";
+const SCAN: usize = b"scan";
+const BACK: usize = b"back";
+const LOAD: usize = b"load";
+const EXAM: usize = b"check";
+
+const BOOK: usize = 64;
+const FILLED: usize = 0;
+
+fn tell(from: usize, to: usize, status: usize) -> usize with io
+    requires from <= to, to <= WORDS.len()
+{
+    let lost = write_all(ERRORS, WORDS[from..to]);
+    if lost != 0 { return FAILED; }
+    return status;
+}
+
+fn verdict(error: usize) -> usize with io {
+    if error == 0 { return 0; }
+    if error == ABSENT { return tell(96, 108, GONE); }
+    if error == DAMAGED { return tell(83, 96, FAILED); }
+    if error == LARGE { return tell(189, 212, FAILED); }
+    return tell(108, 135, FAILED);
+}
+
+fn word_of(args: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= args.len()
+{
+    let mut x = 0;
+    let mut k = end;
+    if end - from > 8 { return 0; }
+    while k > from {
+        k = k - 1;
+        x = x << 8 | args[k];
+    }
+    return x;
+}
+
+fn number_of(args: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= args.len()
+{
+    let mut x = 0;
+    for k in from..end {
+        if args[k] < b'0' || args[k] > b'9' || x > 100000000 { return 0; }
+        x = 10 * x + (args[k] - b'0');
+    }
+    return x;
+}
+
+fn list(t: &mut [u64], area: &mut [u8], out: &mut [u8], key: &[u8], back: usize) -> usize with io
+    requires t.len() >= CELLS + CURSOR, area.len() >= PAGE * FIRST_FRAME, out.len() >= ROOMY
+{
+    let cells = t.len() - CURSOR;
+    let mut error = 0;
+    if back == 1 && key.len() == 0 {
+        error = btree_edge(t[0..cells], area, t[cells..t.len()], 1);
+    } else { error = btree_seek(t[0..cells], area, t[cells..t.len()], key); }
+    let mut used = 0;
+    let mut fuel = t[KEYS] + 1;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if error == 0 { error = btree_step(t[0..cells], area, t[cells..t.len()], back); }
+        let size = t[cells + C_KEY_SIZE];
+        let value = t[cells + C_VALUE_SIZE];
+        if error != 0 || out.len() - used < size + value + 2 {
+            if write_all(OUTPUT, out[0..used]) != 0 { return FAILED; }
+            used = 0;
+        }
+        if error == ABSENT { return 0; }
+        if error != 0 { return verdict(error); }
+        if out.len() < size + value + 2 { return verdict(LARGE); }
+        let at = t[cells + C_KEY];
+        copy(out[used..used + size], area[at..at + size]);
+        out[used + size] = b'\t';
+        used = used + size + 1;
+        error = btree_value(t[0..cells], area, t[cells..t.len()], out[used..used + value]);
+        if error != 0 { continue; }
+        out[used + value] = b'\n';
+        used = used + value + 1;
+    }
+    return verdict(DAMAGED);
+}
+
+fn say_number(out: &mut [u8], number: usize) -> usize with io
+    requires out.len() >= 24
+{
+    let mut at = 24;
+    let mut x = number;
+    out[23] = b'\n';
+    at = 23;
+    while at > 0 {
+        at = at - 1;
+        out[at] = b'0' + x % 10;
+        x = x / 10;
+        if x == 0 { break; }
+    }
+    return write_all(OUTPUT, out[at..24]);
+}
+
+fn take_line(t: &mut [u64], area: &mut [u8], line: &[u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut k = 0;
+    while k < line.len() {
+        if line[k] == b'\t' { return btree_put(t, area, line[0..k], line[k + 1..line.len()]); }
+        k = k + 1;
+    }
+    return LARGE;
+}
+
+fn take_lines(t: &mut [u64], area: &mut [u8], text: &[u8], every: usize, before: usize) -> (usize, usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, every > 0
+{
+    let mut from = 0;
+    let mut k = 0;
+    let mut count = before;
+    while k < text.len() {
+        if text[k] == b'\n' {
+            let error = take_line(t, area, text[from..k]);
+            if error != 0 { return (from, count, error); }
+            from = k + 1;
+            count = count + 1;
+            if count % every == 0 { return (from, count, 0); }
+        }
+        k = k + 1;
+    }
+    return (from, count, 0);
+}
+
+fn fill(t: &mut [u64], area: &mut [u8], room: &mut [u8], every: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, room.len() >= ROOMY, every > 0
+{
+    let half = room.len() - 64;
+    let mut from = 0;
+    let mut have = 0;
+    let mut count = 0;
+    loop {
+        if from > 0 {
+            copy(room[0..have - from], room[from..have]);
+            have = have - from;
+            from = 0;
+        }
+        if have == half { return verdict(LARGE); }
+        let (got, error) = read_some(INPUT, room[have..half]);
+        if error != 0 { return verdict(error); }
+        if got == 0 {
+            if have > 0 { return verdict(LARGE); }
+            let failed = btree_commit(t, area);
+            if failed != 0 { return verdict(failed); }
+            if say_number(room[half..half + 64], count) != 0 { return FAILED; }
+            return 0;
+        }
+        have = have + got;
+        let mut fuel = have + 1;
+        while fuel > 0 {
+            fuel = fuel - 1;
+            let (used, now, wrong) = take_lines(t, area, room[from..have], every, count);
+            if wrong != 0 { return verdict(wrong); }
+            from = from + used;
+            if now == count || now % every != 0 {
+                count = now;
+                break;
+            }
+            count = now;
+            let failed = btree_commit(t, area);
+            if failed != 0 { return verdict(failed); }
+            if say_number(room[half..half + 64], count) != 0 { return FAILED; }
+        }
+    }
+}
+
+pub fn btree(args: &[u8], state: &mut [u64], area: &mut [u8], room: &mut [u8]) -> usize with io
+    stack 16384
+    requires state.len() >= 10000, area.len() >= 2 * PAGE * FIRST_FRAME, room.len() >= ROOMY
+{
+    let (file, file_end) = argument(args, 1);
+    let (verb, verb_end) = argument(args, 2);
+    let (key, key_end) = argument(args, 3);
+    let (value, value_end) = argument(args, 4);
+    if file == file_end || verb_end >= args.len() { return tell(0, 83, FAILED); }
+    let what = word_of(args, verb, verb_end);
+    let mut mode = READS;
+    if what == PUT || what == DEL || what == LOAD { mode = EDITS; } else {
+        if what != GET && what != SCAN && what != BACK && what != EXAM { return tell(0, 83, FAILED); }
+    }
+    if key_end >= args.len() && (what == GET || what == PUT || what == DEL) { return tell(0, 83, FAILED); }
+    if value_end >= args.len() && what == PUT { return tell(0, 83, FAILED); }
+    let cells = state.len() - CURSOR;
+    let mut error = btree_open(state[0..cells], area, args[file..file_end + 1], mode);
+    if error != 0 { return verdict(error); }
+    let mut status = 0;
+    if state[FELL] != 0 { status = tell(135, 189, 0); }
+    if what == GET {
+        let found = btree_get(state[0..cells], area, args[key..key_end], room);
+        if found.status != 0 { return verdict(found.status); }
+        room[found.size] = b'\n';
+        if write_all(OUTPUT, room[0..found.size + 1]) != 0 { return FAILED; }
+    }
+    if what == PUT { error = btree_put(state[0..cells], area, args[key..key_end], args[value..value_end]); }
+    if what == DEL { error = btree_delete(state[0..cells], area, args[key..key_end]); }
+    if error == 0 && (what == PUT || what == DEL) { error = btree_commit(state[0..cells], area); }
+    if error != 0 { return verdict(error); }
+    if what == SCAN { status = list(state, area, room, args[key..key_end], 0); }
+    if what == BACK { status = list(state, area, room, args[key..key_end], 1); }
+    if what == LOAD {
+        let mut every = number_of(args, key, key_end);
+        if every == 0 { every = 100000; }
+        status = fill(state[0..cells], area, room, every);
+    }
+    if what == EXAM {
+        error = btree_check(state[0..cells], area, room);
+        if error != 0 { return verdict(error); }
+    }
+    error = btree_close(state[0..cells], area);
+    if error != 0 { return verdict(error); }
+    return status;
+}

@@ -1,0 +1,67 @@
+use log;
+use cache;
+use pool;
+use table;
+use row;
+
+const AT: usize = 1396;
+
+pub fn blocks_try(p: &mut [u8], what: usize, v: &[u8], x: usize, y: usize) -> usize
+    stack 8192
+    requires START <= p.len()
+{
+    if what == 0 { return pool_open(p, x); }
+    if what == 1 { return pool_take(p, x); }
+    if what == 2 { return pool_give(p, x); }
+    if what == 3 { return pool_resize(p, x, y, v.len()); }
+    if what == 4 {
+        let b = pool_take(p, ROOT);
+        root_blank(p, b + 4);
+        return b;
+    }
+    if what == 10 { return table_put(p, AT, v[0..y], v[y..v.len()], x, hashed(v[0..y], table_seed(p))); }
+    if what == 11 {
+        let gone = table_remove(p, AT, v, x, hashed(v, table_seed(p)));
+        if gone == true { return 1; }
+        return 0;
+    }
+    if what == 12 {
+        let (_, at, tail) = table_find(p, AT, v, x, hashed(v, table_seed(p)));
+        if at == 0 { return 0; }
+        if x != PAIRS { return tail; }
+        let (from, n, _) = text_at(p, tail);
+        return from + n * 1099511627776;
+    }
+    if what == 13 { return table_empty(p, AT, x, 5); }
+    if what == 14 { return table_right(p, AT, x); }
+    if what == 20 {
+        let good = row_insert(p, AT, x, v, 0, PLAIN);
+        if good == true { return 1; }
+        return 0;
+    }
+    if what == 21 { return row_delete(p, AT, x, y, PLAIN); }
+    if what == 22 {
+        let (at, _) = row_get(p, AT, x, PLAIN);
+        let (from, n, _) = text_at(p, at);
+        return from + n * 1099511627776;
+    }
+    if what == 23 {
+        let bad = row_right(p, AT, x);
+        if bad != 0 || x != SCORES { return bad; }
+        let good = row_sorted(p, AT);
+        if good == false { return 60; }
+        return 0;
+    }
+    let (rank, exact) = row_rank(p, AT, row_order(x), v, y);
+    if what == 24 {
+        if exact == true { return 0; }
+        let good = row_insert(p, AT, rank, v, x, SCORES);
+        if good == true { return 1; }
+        return 2;
+    }
+    if what == 25 {
+        if exact == false { return 0; }
+        return row_delete(p, AT, rank, 1, SCORES);
+    }
+    return rank;
+}

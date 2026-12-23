@@ -1,0 +1,1016 @@
+use regex;
+use regex_threads;
+
+const ROWS: usize = 0;
+const STRIDE: usize = 1;
+const FREE: usize = 2;
+const LISTS: usize = 3;
+const END: usize = 4;
+const HASH: usize = 5;
+const MASK: usize = 6;
+const STATES: usize = 7;
+const CLEARS: usize = 8;
+const SKIPS: usize = 9;
+const NEVER: usize = 10;
+const BACK: usize = 11;
+const STARTS: usize = 12;
+const QA: usize = 16;
+const QB: usize = 17;
+const STACK_AT: usize = 18;
+const CODE: usize = 19;
+const INSTS: usize = 20;
+const ENTRY: usize = 21;
+const TRIES: usize = 22;
+const GAINED: usize = 23;
+const ROOTS: usize = 24;
+const SINCE: usize = 25;
+const BAD: usize = 26;
+const STOP: usize = 27;
+const UNTIL: usize = 28;
+const TOP: usize = 32;
+
+const RESTING: usize = 536870912;
+const MATCHED: usize = 1073741824;
+const DEAD: usize = 2147483648;
+const UNKNOWN: usize = 2147483649;
+const TIRED: usize = 2147483650;
+const PLACE_BITS: usize = 536870911;
+const QUIET: usize = 2147483648;
+const LEAF: usize = 2147483648;
+
+const HAS_CHECKS: usize = 67108864;
+const SEARCHING: usize = 268435456;
+const LENGTH: usize = 16777215;
+const PLAIN: usize = 3;
+const NOT_KNOWN: usize = 4;
+
+const AREA: usize = 524288;
+const LEFT: usize = 1;
+const RIGHT: usize = 2;
+const THREADS: usize = 3;
+const COPY: usize = 8;
+const AT_FROM: usize = 5;
+const AT_STOP: usize = 6;
+
+const FACTOR: usize = 11400714819323198485;
+const ONES: usize = 72340172838076673;
+const LESS: usize = 18374403900871474943;
+const ALL: usize = 18446744073709551615;
+const SEVEN: usize = 9187201950435737471;
+const HIGH: usize = 9259542123273814144;
+
+spec fn is_row(d: &[u32], at: usize) -> bool {
+    d[ROWS] <= at && at < d[FREE] && (at - d[ROWS]) % d[STRIDE] == 0
+}
+
+spec fn target_right(d: &[u32], id: usize) -> bool {
+    if id == UNKNOWN || id == DEAD { true } else { id < DEAD && is_row(d, id % RESTING) == true }
+}
+
+spec fn targets_right(d: &[u32], row: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        targets_right(d, row, n - 1) == true && target_right(d, d[row + (n - 1)]) == true
+    }
+}
+
+spec fn list_right(d: &[u32], list: usize) -> bool {
+    d[LISTS] <= list && list + d[list] % 16777216 < d[END]
+}
+
+spec fn rows_right(d: &[u32], n: usize) -> bool {
+    if n == 0 { true } else {
+        rows_right(d, n - 1) == true
+            && targets_right(d, d[ROWS] + (n - 1) * d[STRIDE], d[STRIDE] - 1) == true
+            && list_right(d, d[d[ROWS] + n * d[STRIDE] - 1] % RESTING) == true
+    }
+}
+
+spec fn slots_right(d: &[u32], n: usize) -> bool {
+    if n == 0 { true } else {
+        slots_right(d, n - 1) == true
+            && (d[d[HASH] + (n - 1)] == 0 || is_row(d, d[d[HASH] + (n - 1)]) == true)
+    }
+}
+
+spec fn starts_right(d: &[u32], n: usize) -> bool {
+    if n == 0 { true } else {
+        starts_right(d, n - 1) == true
+            && (d[STARTS + (n - 1)] == NONE || target_right(d, d[STARTS + (n - 1)]) == true)
+    }
+}
+
+spec fn cache(d: &[u32]) -> bool {
+    TOP <= d.len() && d.len() < RESTING && d[END] == d.len() && 3 <= d[STRIDE] && d[STRIDE] <= 258
+        && d[QA] == TOP && d[QB] == d[QA] + 1 + 2 * d[INSTS] && d[STACK_AT] == d[QB] + 1 + 2 * d[INSTS]
+        && d[ROOTS] == d[STACK_AT] + 2 * d[INSTS] + 4 && d[HASH] == d[ROOTS] + d[INSTS] + 4
+        && d[ROWS] == d[HASH] + d[MASK] + 1 && d[STATES] <= d[MASK]
+        && d[FREE] == d[ROWS] + d[STATES] * d[STRIDE] && d[FREE] <= d[LISTS] && d[LISTS] <= d[END]
+        && rows_right(d, d[STATES]) == true && slots_right(d, d[MASK] + 1) == true
+        && starts_right(d, 4) == true
+}
+
+fn kind_of_byte(c: usize) -> usize
+    ensures result < 4
+{
+    if c == 10 { return 1; }
+    if c > 255 { return 0; }
+    if within(2, c) { return 2; }
+    return 3;
+}
+
+fn verdict(kind: usize, before: usize, after: usize) -> usize {
+    if kind == AT_START || kind == AT_LINE_START {
+        if before == NOT_KNOWN { return 2; }
+        if before == 0 || before == 1 && kind == AT_LINE_START { return 1; }
+        return 0;
+    }
+    if kind == AT_END || kind == AT_LINE_END {
+        if after == NOT_KNOWN { return 2; }
+        if after == 0 || after == 1 && kind == AT_LINE_END { return 1; }
+        return 0;
+    }
+    if before == NOT_KNOWN || after == NOT_KNOWN { return 2; }
+    let mut change = 0;
+    if before == 2 { change = 1; }
+    if after == 2 { change = 1 - change; }
+    if kind == AT_WORD { return change; }
+    return 1 - change;
+}
+
+fn judge(d: &[u32], kind: usize, last: usize, next: usize) -> usize
+    requires d.len() >= TOP
+{
+    if d[BACK] == 0 { return verdict(kind, last, next); }
+    return verdict(kind, next, last);
+}
+
+fn expand(prog: &[u32], d: &mut [u32], q: usize, from: usize, last: usize, next: usize) -> bool
+    requires d.len() >= TOP
+{
+    let code = d[CODE];
+    let count = d[INSTS];
+    let stack = d[STACK_AT];
+    let back = d[BACK];
+    let mut size = d[q];
+    let mut top = 1;
+    d[stack] = from;
+    let mut fuel = 2 * count + 2;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if top == 0 { break; }
+        top = top - 1;
+        let pc = d[stack + top];
+        let known = d[q + 1 + count + pc];
+        if known < size { if d[q + 1 + known] & PLACE_BITS == pc { continue; } }
+        d[q + 1 + count + pc] = size;
+        let word = prog[code + 2 * pc];
+        let op = word & 255;
+        let mut leaf = false;
+        if op <= OP_SET { leaf = true; }
+        let mut pass = true;
+        if op == OP_CHECK {
+            let answer = judge(d, word >> 8, last, next);
+            if answer != 1 { pass = false; }
+            if answer == 2 { leaf = true; }
+        }
+        if leaf {
+            d[q + 1 + size] = pc + LEAF;
+            size = size + 1;
+            if op == OP_MATCH && back == 0 {
+                d[q] = size;
+                return true;
+            }
+            continue;
+        }
+        d[q + 1 + size] = pc;
+        size = size + 1;
+        if pass == false { continue; }
+        if op == OP_SPLIT {
+            d[stack + top] = word >> 8;
+            top = top + 1;
+        }
+        d[stack + top] = prog[code + 2 * pc + 1];
+        top = top + 1;
+    }
+    d[q] = size;
+    return false;
+}
+
+fn empty(d: &mut [u32]) -> usize
+    requires d.len() >= TOP
+{
+    let from = d[HASH];
+    let to = from + d[MASK] + 1;
+    for k in from..to { d[k] = 0; }
+    d[FREE] = d[ROWS];
+    d[LISTS] = d[END];
+    d[STATES] = 0;
+    d[CLEARS] = d[CLEARS] + 1 & 65535;
+    for k in 0..4 { d[STARTS + k] = NONE; }
+    return 0;
+}
+
+fn row_for(prog: &[u32], d: &mut [u32], q: usize, last: usize, searching: bool) -> usize
+    requires d.len() >= TOP
+{
+    let code = d[CODE];
+    let size = d[q];
+    let stride = d[STRIDE];
+    let mut most = d[d[ROOTS]];
+    if size > most { most = size; }
+    if d[FREE] + stride + most + 1 > d[LISTS] || 4 * d[STATES] > 3 * d[MASK] { empty(d); }
+    let mut n = 0;
+    let mut head = 0;
+    let mut source = q + 1;
+    for k in 0..size {
+        let pc = d[source + k];
+        if pc >= LEAF {
+            n = n + 1;
+            if prog[code + 2 * (pc - LEAF)] & 255 == OP_CHECK { head = HAS_CHECKS; }
+        }
+    }
+    let mut total = size;
+    if head != 0 {
+        source = d[ROOTS] + 1;
+        n = d[source - 1];
+        total = n;
+    }
+    let mut hash = 0;
+    let list = d[LISTS] - n - 1;
+    let mut j = list + 1;
+    for k in 0..total {
+        let pc = d[source + k];
+        if pc >= LEAF {
+            d[j] = pc - LEAF;
+            j = j + 1;
+            hash = (hash ^ pc).wrapping_mul(FACTOR);
+            hash = hash ^ hash >> 29;
+        }
+    }
+    if head == 0 { head = PLAIN << 24; } else { head = head + (last << 24); }
+    if searching { head = head + SEARCHING; }
+    head = head + n;
+    hash = (hash ^ head).wrapping_mul(FACTOR);
+    let mask = d[MASK];
+    let table = d[HASH];
+    let mut slot = hash >> 32 & mask;
+    let mut fuel = mask + 1;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let row = d[table + slot];
+        if row == 0 { break; }
+        let other = d[row + stride - 1] & PLACE_BITS;
+        if d[other] == head {
+            let mut k = 0;
+            while k < n {
+                if d[other + 1 + k] != d[list + 1 + k] { break; }
+                k = k + 1;
+            }
+            if k == n { return row; }
+        }
+        slot = slot + 1 & mask;
+    }
+    d[list] = head;
+    d[LISTS] = list;
+    let row = d[FREE];
+    for k in 0..stride - 1 { d[row + k] = UNKNOWN; }
+    d[row + stride - 1] = list;
+    d[FREE] = row + stride;
+    d[STATES] = d[STATES] + 1;
+    d[table + slot] = row;
+    return row;
+}
+
+fn over(d: &[u32], row: usize) -> bool {
+    let list = d[row + d[STRIDE] - 1] & PLACE_BITS;
+    return d[list] & (LENGTH | SEARCHING) == 0;
+}
+
+fn root(d: &mut [u32], pc: usize) -> usize
+    requires d.len() >= TOP
+{
+    let at = d[ROOTS];
+    let n = d[at];
+    d[at + 1 + n] = pc + LEAF;
+    d[at] = n + 1;
+    return n;
+}
+
+fn renew(prog: &[u32], d: &mut [u32], row: usize) -> usize
+    requires d.len() >= TOP
+{
+    let list = d[row + d[STRIDE] - 1] & PLACE_BITS;
+    let head = d[list];
+    let n = head & LENGTH;
+    let mut q = d[QB];
+    if head & HAS_CHECKS != 0 { q = d[ROOTS]; }
+    for k in 0..n { d[q + 1 + k] = d[list + 1 + k] + LEAF; }
+    d[q] = n;
+    if head & HAS_CHECKS != 0 {
+        q = d[QB];
+        let last = head >> 24 & 3;
+        d[q] = 0;
+        for k in 0..n { if expand(prog, d, q, d[d[ROOTS] + 1 + k] - LEAF, last, NOT_KNOWN) { break; } }
+    } else { d[d[ROOTS]] = 0; }
+    empty(d);
+    let mut searching = false;
+    if head & SEARCHING != 0 { searching = true; }
+    return row_for(prog, d, q, head >> 24 & 3, searching);
+}
+
+fn tired(d: &mut [u32], at: usize, states: usize) -> bool
+    requires d.len() >= TOP
+{
+    let since = d[SINCE];
+    let mut gone = at - since;
+    if since > at { gone = since - at; }
+    d[SINCE] = at;
+    if gone < 8 * states { d[BAD] = d[BAD] + 1; }
+    return d[BAD] >= 4;
+}
+
+fn first_row(prog: &[u32], d: &mut [u32], last: usize) -> usize
+    requires d.len() >= TOP, last < 4
+{
+    let known = d[STARTS + last];
+    if known != NONE { return known; }
+    let q = d[QB];
+    d[q] = 0;
+    d[d[ROOTS]] = 0;
+    root(d, d[ENTRY]);
+    let cut = expand(prog, d, q, d[ENTRY], last, NOT_KNOWN);
+    let mut searching = false;
+    if cut == false && d[BACK] == 0 && d[NEVER] == 0 { searching = true; }
+    let mut id = row_for(prog, d, q, last, searching);
+    if over(d, id) { id = DEAD; } else if d[SKIPS] != 0 {
+        let at = id + d[STRIDE] - 1;
+        if d[at] < QUIET { d[at] = d[at] + QUIET; }
+        id = id + RESTING;
+    }
+    d[STARTS + last] = id;
+    return id;
+}
+
+fn step(prog: &[u32], d: &mut [u32], row: usize, class: usize) -> usize
+    requires cache(d) == true, is_row(d, row) == true, class + 1 < d[STRIDE]
+    ensures cache(d) == true, target_right(d, result) == true, result != UNKNOWN
+{
+    let code = d[CODE];
+    let stride = d[STRIDE];
+    let list = d[row + stride - 1] & PLACE_BITS;
+    let head = d[list];
+    let back = d[BACK];
+    let mut c = 256;
+    if class + 2 < stride { c = prog[SAMPLE + class]; }
+    let next = kind_of_byte(c);
+    let mut source = list + 1;
+    let mut size = head & LENGTH;
+    if head & HAS_CHECKS != 0 {
+        let q = d[QA];
+        let count = d[INSTS];
+        let last = head >> 24 & 3;
+        d[q] = 0;
+        for k in 0..size {
+            if expand(prog, d, q, d[list + 1 + k], last, next) { break; }
+        }
+        source = q + 1;
+        size = d[q];
+    }
+    let q = d[QB];
+    d[q] = 0;
+    d[d[ROOTS]] = 0;
+    let mut matched = false;
+    let mut searching = false;
+    if head & SEARCHING != 0 { searching = true; }
+    let mut moved = false;
+    for k in 0..size {
+        let pc = d[source + k] & PLACE_BITS;
+        let word = prog[code + 2 * pc];
+        if word & 255 == OP_MATCH {
+            matched = true;
+            if back == 0 { searching = false; break; }
+            continue;
+        }
+        if c < 256 {
+            if takes(prog, word, c) {
+                moved = true;
+                root(d, prog[code + 2 * pc + 1]);
+                if expand(prog, d, q, prog[code + 2 * pc + 1], next, NOT_KNOWN) {
+                    searching = false;
+                    break;
+                }
+            }
+        }
+    }
+    if searching && c < 256 {
+        root(d, d[ENTRY]);
+        if expand(prog, d, q, d[ENTRY], next, NOT_KNOWN) { searching = false; }
+    }
+    let clears = d[CLEARS];
+    let mut id = row_for(prog, d, q, next, searching);
+    if matched == false && over(d, id) {
+        if d[CLEARS] == clears { d[row + class] = DEAD; }
+        return DEAD;
+    }
+    let at = id + stride - 1;
+    if searching && moved == false && d[SKIPS] != 0 && d[at] < QUIET { d[at] = d[at] + QUIET; }
+    if matched { id = id + MATCHED; } else { if d[at] >= QUIET { id = id + RESTING; } }
+    if d[CLEARS] == clears { d[row + class] = id; }
+    return id;
+}
+
+fn next_id(prog: &[u32], d: &mut [u32], row: usize, class: usize, at: usize) -> usize
+    requires d.len() >= TOP
+{
+    let known = d[row + class];
+    if known != UNKNOWN { return known; }
+    let states = d[STATES];
+    let clears = d[CLEARS];
+    let id = step(prog, d, row, class);
+    if d[CLEARS] != clears { if tired(d, at, states) { return TIRED; } }
+    return id;
+}
+
+fn run(d: &[u32], class: &[u32], text: &[u8], from: usize, row: usize, stop: usize) -> (usize, usize, usize, usize)
+    requires class.len() >= 256, from <= text.len()
+    ensures from <= result.2, result.2 <= text.len()
+{
+    let mut i = from;
+    let mut s = row;
+    let mut found = ABSENT;
+    while i < text.len()
+        invariant from <= i, i <= text.len()
+    {
+        let r = d[s + class[text[i]]];
+        if r < RESTING {
+            s = r;
+            i = i + 1;
+            continue;
+        }
+        if r >= stop || r < MATCHED { return (r, s, i, found); }
+        found = i;
+        s = r - MATCHED;
+        i = i + 1;
+    }
+    return (UNKNOWN, s, i, found);
+}
+
+fn run_back(d: &[u32], class: &[u32], text: &[u8], from: usize, row: usize, until: usize) -> (usize, usize, usize, usize)
+    requires class.len() >= 256, until <= from, from <= text.len()
+    ensures until <= result.2, result.2 <= from
+{
+    let mut i = from;
+    let mut s = row;
+    let mut found = ABSENT;
+    while i > until
+        invariant until <= i, i <= from
+    {
+        let r = d[s + class[text[i - 1]]];
+        if r < RESTING {
+            s = r;
+            i = i - 1;
+            continue;
+        }
+        if r >= DEAD || r < MATCHED { return (r, s, i, found); }
+        found = i;
+        s = r - MATCHED;
+        i = i - 1;
+    }
+    return (UNKNOWN, s, i, found);
+}
+
+inline fn spread(c: usize) -> usize { return (c & 255).wrapping_mul(ONES); }
+
+inline fn place_of(hits: usize) -> usize { return (hits & HIGH).trailing_zeros() >> 3; }
+
+fn seek_one(text: &[u8], from: usize, x: usize) -> usize
+    requires from <= text.len(), x < 256
+    ensures from <= result, result <= text.len()
+{
+    let mut i = from;
+    while i < text.len()
+        invariant from <= i, i <= text.len()
+    {
+        if text[i] == x { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn sweep_two(p: &[u8], q: &[u8], from: usize, stop: usize, x: usize, y: usize, less: usize, all: usize) -> usize
+    requires from <= stop, stop <= p.len(), stop <= q.len()
+    ensures from <= result, result <= stop
+{
+    let mut i = from;
+    while i + 16 <= stop
+        invariant from <= i, i <= stop
+    {
+        let j = i + 8;
+        let v = p.read_u64_le(i) ^ x | q.read_u64_le(i) ^ y;
+        let w = p.read_u64_le(j) ^ x | q.read_u64_le(j) ^ y;
+        let hv = v.wrapping_add(less) & (v ^ all);
+        let hw = w.wrapping_add(less) & (w ^ all);
+        if (hv | hw) & HIGH != 0 {
+            if hv & HIGH != 0 { return i + place_of(hv); }
+            return j + place_of(hw);
+        }
+        i = i + 16;
+    }
+    return i;
+}
+
+fn sweep_cases(p: &[u8], q: &[u8], from: usize, stop: usize, x: usize, y: usize, m: usize, k: usize, less: usize, all: usize) -> usize
+    requires from <= stop, stop <= p.len(), stop <= q.len()
+    ensures from <= result, result <= stop
+{
+    let mut i = from;
+    while i + 16 <= stop
+        invariant from <= i, i <= stop
+    {
+        let j = i + 8;
+        let v = (p.read_u64_le(i) | m) ^ x | (q.read_u64_le(i) | k) ^ y;
+        let w = (p.read_u64_le(j) | m) ^ x | (q.read_u64_le(j) | k) ^ y;
+        let hv = v.wrapping_add(less) & (v ^ all);
+        let hw = w.wrapping_add(less) & (w ^ all);
+        if (hv | hw) & HIGH != 0 {
+            if hv & HIGH != 0 { return i + place_of(hv); }
+            return j + place_of(hw);
+        }
+        i = i + 16;
+    }
+    return i;
+}
+
+fn seek_two(text: &[u8], from: usize, a: usize, b: usize, one: usize, two: usize) -> usize
+    requires a < 32, b < 32, from <= text.len()
+    ensures from <= result
+{
+    let n = text.len();
+    let mut i = from;
+    if n >= from + 48 {
+        let stop = n - 32;
+        if one | two < 256 {
+            i = sweep_two(text[a..n], text[b..n], i, stop, spread(one), spread(two), LESS, ALL);
+        } else {
+            i = sweep_cases(text[a..n], text[b..n], i, stop, spread(one), spread(two), spread(one >> 8), spread(two >> 8), LESS, ALL);
+        }
+    }
+    while i < n {
+        if i + a >= n || i + b >= n { return n; }
+        if (text[i + a] | one >> 8) == one & 255 && (text[i + b] | two >> 8) == two & 255 { return i; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn sweep_pairs(text: &[u8], from: usize, stop: usize, pa: usize, pb: usize, qa: usize, qb: usize, ra: usize, rb: usize, low: usize) -> usize
+    requires from <= stop, stop + 1 <= text.len()
+    ensures from <= result, result <= stop
+{
+    let mut i = from;
+    while i + 8 <= stop
+        invariant from <= i, i <= stop
+    {
+        let x = text.read_u64_le(i);
+        let y = text.read_u64_le(i + 1);
+        let u = x ^ pa | y ^ pb;
+        let v = x ^ qa | y ^ qb;
+        let w = x ^ ra | y ^ rb;
+        let some = ((u & SEVEN).wrapping_add(low) | u) & ((v & SEVEN).wrapping_add(low) | v) & ((w & SEVEN).wrapping_add(low) | w) & HIGH;
+        if some != HIGH { return i + ((some ^ HIGH).trailing_zeros() >> 3); }
+        i = i + 8;
+    }
+    return i;
+}
+
+fn sweep_pair_cases(text: &[u8], from: usize, stop: usize, pa: usize, pb: usize, qa: usize, qb: usize, ra: usize, rb: usize, low: usize, m: usize) -> usize
+    requires from <= stop, stop + 1 <= text.len()
+    ensures from <= result, result <= stop
+{
+    let mut i = from;
+    while i + 8 <= stop
+        invariant from <= i, i <= stop
+    {
+        let x = text.read_u64_le(i) | m;
+        let y = text.read_u64_le(i + 1) | m;
+        let u = x ^ pa | y ^ pb;
+        let v = x ^ qa | y ^ qb;
+        let w = x ^ ra | y ^ rb;
+        let some = ((u & SEVEN).wrapping_add(low) | u) & ((v & SEVEN).wrapping_add(low) | v) & ((w & SEVEN).wrapping_add(low) | w) & HIGH;
+        if some != HIGH { return i + ((some ^ HIGH).trailing_zeros() >> 3); }
+        i = i + 8;
+    }
+    return i;
+}
+
+fn seek_pairs(text: &[u8], from: usize, p: usize, q: usize, r: usize) -> usize
+    requires from <= text.len()
+    ensures from <= result
+{
+    let n = text.len();
+    if n < from + 9 { return from; }
+    let m = (p | q | r) >> 8 & 255 | (p | q | r) >> 24;
+    if m == 0 {
+        return sweep_pairs(text, from, n - 1, spread(p), spread(p >> 16), spread(q), spread(q >> 16), spread(r), spread(r >> 16), SEVEN);
+    }
+    return sweep_pair_cases(text, from, n - 1, spread(p | m), spread(p >> 16 | m), spread(q | m), spread(q >> 16 | m), spread(r | m), spread(r >> 16 | m), SEVEN, spread(m));
+}
+
+fn seek_table(first: &[u32], second: &[u32], third: &[u32], fourth: &[u32], text: &[u8], from: usize) -> usize
+    requires first.len() >= 256, second.len() >= 256, third.len() >= 256, fourth.len() >= 256,
+        from <= text.len()
+    ensures from <= result, result <= text.len()
+{
+    let n = text.len();
+    let mut i = from;
+    while i + 12 <= n
+        invariant from <= i, i <= n
+    {
+        let x = text.read_u64_le(i);
+        let y = text.read_u32_le(i + 6);
+        let c = x >> 8 & 255;
+        let d = x >> 16 & 255;
+        let e = x >> 24 & 255;
+        let f = x >> 32 & 255;
+        let g = x >> 40 & 255;
+        let one = first[x & 255] & second[c] & third[d] | first[c] & second[d] & third[e] | first[d] & second[e] & third[f] | first[e] & second[f] & third[g];
+        let h = y & 255;
+        let k = y >> 8 & 255;
+        let m = y >> 16 & 255;
+        let two = first[f] & second[g] & third[h] | first[g] & second[h] & third[k] | first[h] & second[k] & third[m] | first[k] & second[m] & third[y >> 24];
+        if one | two != 0 {
+            let stop = i + 8;
+            while i < stop
+                invariant from <= i, i <= stop, stop + 4 <= n
+            {
+                let early = first[text[i]] & second[text[i + 1]];
+                if early != 0 {
+                    if early & third[text[i + 2]] & fourth[text[i + 3]] != 0 { return i; }
+                }
+                i = i + 1;
+            }
+            continue;
+        }
+        i = i + 8;
+    }
+    while i + 1 < n
+        invariant from <= i, i <= n
+    {
+        if first[text[i]] & second[text[i + 1]] != 0 { return i; }
+        i = i + 1;
+    }
+    if i < n { if first[text[i]] == 0 { return n; } }
+    return i;
+}
+
+inline fn begins(prog: &[u32], x: usize) -> bool
+    requires prog.len() >= PROGRAM_LEAST
+{
+    let early = prog[FIRST_AT + (x & 255)] & prog[SECOND_AT + (x >> 8 & 255)];
+    return early & prog[THIRD_AT + (x >> 16 & 255)] & prog[FOURTH_AT + (x >> 24)] != 0;
+}
+
+fn seek(prog: &[u32], text: &[u8], from: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+{
+    let how = prog[FILTER];
+    if how == BY_LITERAL {
+        let a = prog[OFFSET_A];
+        let b = prog[OFFSET_B];
+        return seek_two(text, from, a, b, prog[LITERAL + a], prog[LITERAL + b]);
+    }
+    let mut i = from;
+    while i < text.len() {
+        if how == BY_PAIRS { i = seek_pairs(text, i, prog[PAIRS], prog[PAIRS + 1], prog[PAIRS + 2]); }
+        if how == BY_TABLE || i + 9 > text.len() {
+            i = seek_table(prog[FIRST_AT..SECOND_AT], prog[SECOND_AT..THIRD_AT], prog[THIRD_AT..FOURTH_AT], prog[FOURTH_AT..INNER], text, i);
+        }
+        if i + 4 > text.len() { return i; }
+        if begins(prog, text.read_u32_le(i)) { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn seen_before(text: &[u8], at: usize) -> usize
+    requires at <= text.len()
+{
+    if at == 0 { return 0; }
+    return kind_of_byte(text[at - 1]);
+}
+
+fn seen_after(text: &[u8], at: usize) -> usize
+    requires at <= text.len()
+{
+    if at == text.len() { return 0; }
+    return kind_of_byte(text[at]);
+}
+
+const GIVEN_UP: usize = 18446744073709551614;
+
+fn wasted(d: &mut [u32], skipped: usize) -> bool
+    requires d.len() >= TOP
+{
+    let tries = d[TRIES] + 1;
+    let gained = d[GAINED] + skipped;
+    d[TRIES] = tries;
+    if gained < 65536 { d[GAINED] = gained; } else { d[GAINED] = 65536; }
+    if tries < 256 { return false; }
+    d[TRIES] = 0;
+    d[GAINED] = 0;
+    return gained < 4096;
+}
+
+fn rest(prog: &[u32], d: &mut [u32], text: &[u8], from: usize, row: usize) -> (usize, usize)
+    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP, from <= text.len()
+{
+    let to = seek(prog, text, from);
+    if to >= text.len() { return (to, DEAD); }
+    let mut s = row;
+    if to > from { s = first_row(prog, d, seen_before(text, to)); }
+    if s == DEAD { return (to, DEAD); }
+    if wasted(d, to - from) {
+        d[SKIPS] = 0;
+        s = renew(prog, d, s & PLACE_BITS);
+    }
+    return (to, s);
+}
+
+fn forward(prog: &[u32], d: &mut [u32], text: &[u8], from: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP, from <= text.len()
+{
+    let n = d[UNTIL];
+    let mut i = from;
+    let mut end = ABSENT;
+    d[SINCE] = from;
+    d[BAD] = 0;
+    let mut s = first_row(prog, d, seen_before(text, i));
+    while i <= n {
+        if s == DEAD { return end; }
+        if s & RESTING != 0 && i < n {
+            let (to, id) = rest(prog, d, text[0..n], i, s & PLACE_BITS);
+            if to >= n || id == DEAD { return end; }
+            i = to;
+            s = id;
+        }
+        let (id, row, at, found) = run(d, prog[CLASS_OF..CLASS_OF + 256], text[0..n], i, s & PLACE_BITS, d[STOP]);
+        if found != ABSENT { end = found; }
+        let mut class = d[STRIDE] - 2;
+        if at < text.len() { class = prog[CLASS_OF + text[at]]; }
+        s = next_id(prog, d, row, class, at);
+        if s == TIRED { return GIVEN_UP; }
+        if s != DEAD && s & MATCHED != 0 {
+            end = at;
+            if d[STOP] == MATCHED { return at; }
+            s = s - MATCHED;
+        }
+        if at >= n { return end; }
+        i = at + 1;
+    }
+    return end;
+}
+
+fn backward(prog: &[u32], d: &mut [u32], text: &[u8], from: usize, end: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP, from <= end, end <= text.len()
+{
+    let mut i = end;
+    let mut start = ABSENT;
+    d[SINCE] = end;
+    d[BAD] = 0;
+    let mut s = first_row(prog, d, seen_after(text, i));
+    let mut fuel = 2 * (end - from) + 4;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if s == DEAD { return start; }
+        let (id, row, at, found) = run_back(d, prog[CLASS_OF..CLASS_OF + 256], text, i, s, from);
+        if found != ABSENT { start = found; }
+        let mut class = d[STRIDE] - 2;
+        if at > 0 { class = prog[CLASS_OF + text[at - 1]]; }
+        s = next_id(prog, d, row, class, at);
+        if s == TIRED { return GIVEN_UP; }
+        if s != DEAD && s & MATCHED != 0 {
+            start = at;
+            s = s - MATCHED;
+        }
+        if at <= from { return start; }
+        i = at - 1;
+    }
+    return start;
+}
+
+fn seek_rare(prog: &[u32], text: &[u8], from: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+{
+    let a = prog[OFFSET_A];
+    if from + a >= text.len() { return text.len(); }
+    let at = seek_one(text, from + a, prog[LITERAL + a] & 255);
+    if at == text.len() { return at; }
+    return at - a;
+}
+
+fn literal_from(prog: &[u32], text: &[u8], from: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+{
+    let size = prog[LITERAL_SIZE];
+    let n = text.len();
+    let mut i = from;
+    while i < n {
+        let mut to = n;
+        if prog[RARE] == 1 { to = seek_rare(prog, text, i); } else { to = seek(prog, text, i); }
+        if to + size > n { return ABSENT; }
+        let mut k = 0;
+        while k < size {
+            let entry = prog[LITERAL + k];
+            if (text[to + k] | entry >> 8) != entry & 255 { break; }
+            k = k + 1;
+        }
+        if k == size { return to; }
+        i = to + 1;
+    }
+    return ABSENT;
+}
+
+fn cache_need(count: usize, stride: usize) -> usize {
+    return TOP + 2 * (1 + 2 * count) + 3 * count + 8 + 64 + 8 * (stride + count + 4);
+}
+
+fn prepare(prog: &[u32], d: &mut [u32], back: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, d.len() >= TOP
+{
+    let mut count = prog[COUNT];
+    d[CODE] = prog[BASE];
+    d[ENTRY] = prog[START];
+    d[SKIPS] = 0;
+    if back != 0 {
+        count = prog[BACK_COUNT];
+        d[CODE] = prog[BACK_BASE];
+        d[ENTRY] = prog[BACK_START];
+    } else if prog[FILTER] != 0 { d[SKIPS] = 1; }
+    d[INSTS] = count;
+    d[BACK] = back;
+    d[NEVER] = 0;
+    d[TRIES] = 0;
+    d[GAINED] = 0;
+    d[CLEARS] = 0;
+    let stride = prog[CLASSES] + 2;
+    d[STRIDE] = stride;
+    let qa = TOP;
+    let qb = qa + 1 + 2 * count;
+    let stack = qb + 1 + 2 * count;
+    let roots = stack + 2 * count + 4;
+    let table = roots + count + 4;
+    d[ROOTS] = roots;
+    let mut slots = 64;
+    while slots < 65536 {
+        if slots * 16 > d.len() { break; }
+        slots = slots * 2;
+    }
+    d[QA] = qa;
+    d[QB] = qb;
+    d[STACK_AT] = stack;
+    d[HASH] = table;
+    d[MASK] = slots - 1;
+    d[ROWS] = table + slots;
+    d[END] = d.len();
+    empty(d);
+    if back == 0 {
+        let mut some = false;
+        for last in 1..4 {
+            d[qb] = 0;
+            expand(prog, d, qb, d[ENTRY], last, NOT_KNOWN);
+            let size = d[qb];
+            for k in 0..size { if d[qb + 1 + k] >= LEAF { some = true; } }
+        }
+        if some == false { d[NEVER] = 1; }
+    }
+    return 0;
+}
+
+pub fn regex_open(prog: &[u32], work: &mut [u32]) -> usize
+    requires program(prog) == true
+{
+    let stride = prog[CLASSES] + 2;
+    let one = cache_need(prog[COUNT], stride);
+    let two = cache_need(prog[BACK_COUNT], stride);
+    let slow = threads_need(prog[COUNT], 1);
+    let size = prog[SIZE];
+    let least = COPY + size + one + two + slow;
+    if work.len() < least { return least; }
+    let mut extra = (work.len() - least) / 2;
+    if extra > AREA { extra = AREA; }
+    let left = COPY + size;
+    let right = left + one + extra;
+    let threads = right + two + extra;
+    work[0] = MAGIC;
+    work[LEFT] = left;
+    work[RIGHT] = right;
+    work[THREADS] = threads;
+    for k in 0..size { work[COPY + k] = prog[k]; }
+    prepare(prog, work[left..right], 0);
+    prepare(prog, work[right..threads], 1);
+    return 0;
+}
+
+fn slowly(prog: &[u32], work: &mut [u32], text: &[u8], from: usize) -> (usize, usize)
+    requires from <= text.len()
+{
+    if simulate(prog, work, text, from, text.len(), 1, false) {
+        return (work[work[BEST]], work[ROOM]);
+    }
+    return (ABSENT, 0);
+}
+
+fn newline(text: &[u8], from: usize) -> usize
+    requires from <= text.len()
+    ensures from <= result, result <= text.len()
+{
+    let n = text.len();
+    let mut i = from;
+    while i < n {
+        if text[i] == 10 { return i; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn after_newline(text: &[u8], from: usize, least: usize) -> usize
+    requires least <= from, from <= text.len()
+    ensures least <= result, result <= from
+{
+    let mut i = from;
+    while i > least {
+        if text[i - 1] == 10 { return i; }
+        i = i - 1;
+    }
+    return least;
+}
+
+fn seek_inner(prog: &[u32], text: &[u8], from: usize) -> usize
+    requires prog.len() >= PROGRAM_LEAST, from <= text.len()
+{
+    let a = prog[INNER_A];
+    let b = prog[INNER_B];
+    return seek_two(text, from, a, b, prog[INNER + a], prog[INNER + b]);
+}
+
+fn ahead(work: &mut [u32], text: &[u8]) -> usize
+    requires work.len() >= COPY + PROGRAM_LEAST
+{
+    if work[COPY + INNER_SIZE] == 0 {
+        work[work[LEFT] + UNTIL] = text.len();
+        return forward(work[COPY..work[LEFT]], work[work[LEFT]..work[RIGHT]], text, work[AT_FROM]);
+    }
+    while work[AT_FROM] <= text.len() {
+        let from = work[AT_FROM];
+        let to = seek_inner(work[COPY..work[LEFT]], text, from);
+        if to + work[COPY + INNER_SIZE] > text.len() { return ABSENT; }
+        work[AT_FROM] = after_newline(text, to, from);
+        work[work[LEFT] + UNTIL] = newline(text, to);
+        let end = forward(work[COPY..work[LEFT]], work[work[LEFT]..work[RIGHT]], text, work[AT_FROM]);
+        if end != ABSENT { return end; }
+        work[AT_FROM] = work[work[LEFT] + UNTIL] + 1;
+    }
+    return ABSENT;
+}
+
+pub fn regex_find(work: &mut [u32], text: &[u8], from: usize) -> (usize, usize)
+    requires text.len() < 4294967295
+    ensures result.0 != ABSENT ==> from <= result.0 && result.0 <= result.1 && result.1 <= text.len()
+{
+    if from > text.len() { return (ABSENT, 0); }
+    if work.len() < COPY + PROGRAM_LEAST { return (ABSENT, 1); }
+    if work[0] != MAGIC { return (ABSENT, 1); }
+    if work[COPY + EXACT] == 1 {
+        let at = literal_from(work[COPY..work[LEFT]], text, from);
+        if at == ABSENT { return (ABSENT, 0); }
+        return (at, at + work[COPY + LITERAL_SIZE]);
+    }
+    work[AT_FROM] = from;
+    work[work[LEFT] + STOP] = DEAD;
+    let end = ahead(work, text);
+    if end == ABSENT { return (ABSENT, 0); }
+    if end != GIVEN_UP {
+        let size = work[COPY + FIXED];
+        if size > 0 { return (end + 1 - size, end); }
+        work[AT_STOP] = end;
+        let start = backward(work[COPY..work[LEFT]], work[work[RIGHT]..work[THREADS]], text, work[AT_FROM], end);
+        if start < GIVEN_UP { return (start, work[AT_STOP]); }
+    }
+    let again = work[AT_FROM];
+    return slowly(work[COPY..work[LEFT]], work[work[THREADS]..work.len()], text, again);
+}
+
+pub fn regex_first(work: &mut [u32], text: &[u8], from: usize) -> (usize, usize)
+    requires text.len() < 4294967295
+{
+    if from > text.len() { return (ABSENT, 0); }
+    if work.len() < COPY + PROGRAM_LEAST { return (ABSENT, 1); }
+    if work[0] != MAGIC { return (ABSENT, 1); }
+    if work[COPY + EXACT] == 1 { return (literal_from(work[COPY..work[LEFT]], text, from), 0); }
+    work[AT_FROM] = from;
+    work[work[LEFT] + STOP] = MATCHED;
+    let end = ahead(work, text);
+    if end != GIVEN_UP { return (end, 0); }
+    let start = work[AT_FROM];
+    return slowly(work[COPY..work[LEFT]], work[work[THREADS]..work.len()], text, start);
+}

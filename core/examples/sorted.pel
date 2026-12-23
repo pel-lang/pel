@@ -1,0 +1,1164 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use hash;
+use list;
+use wait;
+use real;
+
+const ZADD: usize = b"zadd";
+const ZREM: usize = b"zrem";
+const ZSCORE: usize = b"zscore";
+const ZMSCORE: usize = b"zmscore";
+const ZINCRBY: usize = b"zincrby";
+const ZCARD: usize = b"zcard";
+const ZCOUNT: usize = b"zcount";
+const ZRANK: usize = b"zrank";
+const ZREVRANK: usize = b"zrevrank";
+const ZRANGE: usize = b"zrange";
+const ZPOPMIN: usize = b"zpopmin";
+const ZPOPMAX: usize = b"zpopmax";
+const ZMPOP: usize = b"zmpop";
+const ZSCAN: usize = b"zscan";
+const ZLEXCOUNT: usize = 64;
+const ZREVRANGE: usize = 65;
+const ZRANGEBYSCORE: usize = 66;
+const ZREVRANGEBYSCORE: usize = 67;
+const ZRANGEBYLEX: usize = 68;
+const ZREVRANGEBYLEX: usize = 69;
+const ZRANGESTORE: usize = 70;
+const ZREMRANGEBYRANK: usize = 71;
+const ZREMRANGEBYSCORE: usize = 72;
+const ZREMRANGEBYLEX: usize = 73;
+const ZRANDMEMBER: usize = 74;
+
+const NX: usize = b"nx";
+const XX: usize = b"xx";
+const GT: usize = b"gt";
+const LT: usize = b"lt";
+const CH: usize = b"ch";
+const INCR: usize = b"incr";
+const REV: usize = b"rev";
+const LIMIT_WORD: usize = b"limit";
+const BYLEX: usize = b"bylex";
+const BYSCORE: usize = b"byscore";
+const WITHSCOR: usize = b"withscor";
+const ES: usize = b"es";
+const E: usize = b"e";
+const MIN: usize = b"min";
+const MAX: usize = b"max";
+
+const BY_RANK: usize = 0;
+const BY_SCORE: usize = 1;
+const BY_LEX: usize = 2;
+const FEW: usize = 16;
+
+fn sorted_limits(verb: usize) -> (usize, usize)
+{
+    if verb == ZADD || verb == ZRANGE || verb == ZMPOP { return (4, FAR); }
+    if verb == ZREM || verb == ZMSCORE || verb == ZSCAN { return (3, FAR); }
+    if verb == ZSCORE { return (3, 3); }
+    if verb == ZINCRBY || verb == ZCOUNT || verb == ZLEXCOUNT { return (4, 4); }
+    if verb == ZCARD { return (2, 2); }
+    if verb == ZRANK || verb == ZREVRANK { return (3, 4); }
+    if verb == ZPOPMIN || verb == ZPOPMAX { return (2, FAR); }
+    if verb == BZPOPMIN || verb == BZPOPMAX { return (3, FAR); }
+    if verb == BZMPOP { return (5, FAR); }
+    if verb == ZREVRANGE || verb == ZRANGEBYSCORE || verb == ZREVRANGEBYSCORE { return (4, FAR); }
+    if verb == ZRANGEBYLEX || verb == ZREVRANGEBYLEX { return (4, FAR); }
+    if verb == ZRANGESTORE { return (5, FAR); }
+    if verb == ZREMRANGEBYRANK || verb == ZREMRANGEBYSCORE || verb == ZREMRANGEBYLEX { return (4, 4); }
+    if verb == ZRANDMEMBER { return (2, FAR); }
+    return (0, 0);
+}
+
+fn sorted_find(p: &[u8], r: usize, v: &[u8]) -> (bool, usize)
+{
+    let side = root_side(p, r);
+    if side != 0 {
+        let (_, at, tail) = table_find(p, side, v, SCORES, hashed(v, table_seed(p)));
+        if at == 0 { return (false, 0); }
+        return (true, p.read_u64_le(tail));
+    }
+    let total = p.read_u32_le(r + TOTAL);
+    let mut i = 0;
+    while i < total {
+        let (first, n) = row_get(p, r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            left = left - 1;
+            let (from, k, tail) = text_at(p, at);
+            if k == v.len() {
+                let same = alike(p[from..from + k], v);
+                if same == true { return (true, p.read_u64_le(tail)); }
+            }
+            at = tail + 8;
+        }
+        i = i + n;
+    }
+    return (false, 0);
+}
+
+fn sorted_unside(p: &mut [u8], r: usize) -> usize
+{
+    let side = root_side(p, r);
+    if side == 0 { return 0; }
+    let mut left = 0;
+    while p.read_u32_le(side + SIZE) > 0 { left = table_empty(p, side, SCORES, 1000); }
+    pool_give(p, side - 4);
+    p.write_u32_le(r + TABLE, 0);
+    return left;
+}
+
+fn sorted_side(p: &mut [u8], r: usize) -> usize
+{
+    let b = pool_take(p, ROOT);
+    if b == 0 { return 0; }
+    root_blank(p, b + 4);
+    let mut i = 0;
+    p.write_u32_le(r + TABLE, b / UNIT);
+    let total = p.read_u32_le(r + TOTAL);
+    i = 0;
+    while i < total {
+        let (first, n) = row_get(p, r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            left = left - 1;
+            let (_, _, tail) = text_at(p, at);
+            let done = table_carry(p, b + 4, at, p.read_u64_le(tail), SCORES);
+            if done == 0 {
+                sorted_unside(p, r);
+                return 0;
+            }
+            at = tail + 8;
+        }
+        i = i + n;
+    }
+    return 1;
+}
+
+fn sorted_beside(p: &mut [u8], side: usize, v: &[u8], score: usize) -> bool
+{
+    let mut w: [u8; 8];
+    w.write_u64_le(0, score);
+    let done = table_put(p, side, v, w[0..8], SCORES, hashed(v, table_seed(p)));
+    return done != 0;
+}
+
+fn sorted_note(p: &mut [u8], r: usize, v: &[u8], long: usize, far: usize, score: usize) -> bool
+{
+    let mut side = root_side(p, r);
+    if side == 0 {
+        if p[r + DEEP] == 0 { return true; }
+        sorted_side(p, r);
+        side = root_side(p, r);
+        if side == 0 { return true; }
+    }
+    if far == 0 {
+        return sorted_beside(p, side, v, score);
+    }
+    let from = far * UNIT + 4;
+    let h = hashed(p[from..from + long], table_seed(p));
+    let (_, hit, tail) = table_find(p, side, p[from..from + long], SCORES, h);
+    if hit != 0 {
+        p.write_u64_le(tail, score);
+        return true;
+    }
+    let twin = text_twin(p, from, long);
+    if twin == 0 { return false; }
+    let done = table_place(p, side, long, twin, score, SCORES, h);
+    if done == false { pool_give(p, twin * UNIT); }
+    return done;
+}
+
+fn sorted_far(p: &mut [u8], r: usize, long: usize, far: usize, score: usize) -> bool
+{
+    let from = far * UNIT + 4;
+    let (rank, _) = row_rank(p, r, row_order(score), p[from..from + long], 0);
+    return row_put(p, r, rank, p[0..0], long, far, score, SCORES);
+}
+
+fn sorted_near(p: &mut [u8], r: usize, v: &[u8], score: usize) -> bool
+{
+    let (rank, _) = row_rank(p, r, row_order(score), v, 0);
+    return row_put(p, r, rank, v, v.len(), 0, score, SCORES);
+}
+
+fn sorted_undo(p: &mut [u8], r: usize, v: &[u8], long: usize, far: usize, score: usize) -> bool
+{
+    let mut rank = 0;
+    if far == 0 {
+        let (x, good) = row_rank(p, r, row_order(score), v, 0);
+        if good == false { return false; }
+        rank = x;
+    } else {
+        let from = far * UNIT + 4;
+        let (x, good) = row_rank(p, r, row_order(score), p[from..from + long], 0);
+        if good == false { return false; }
+        rank = x;
+    }
+    row_delete(p, r, rank, 1, SCORES);
+    return true;
+}
+
+fn sorted_put(p: &mut [u8], r: usize, v: &[u8], long: usize, from: usize, score: usize, had: bool, was: usize) -> bool
+{
+    let mut far = 0;
+    if long > FAR_TEXT {
+        if from == 0 { far = text_far(p, v); } else { far = text_twin(p, from, long); }
+        if far == 0 { return false; }
+    }
+    let mut done = false;
+    if far == 0 { done = sorted_near(p, r, v, score); } else { done = sorted_far(p, r, long, far, score); }
+    if done == false {
+        if far != 0 { pool_give(p, far * UNIT); }
+        return false;
+    }
+    let noted = sorted_note(p, r, v, long, far, score);
+    if noted == false {
+        sorted_undo(p, r, v, long, far, score);
+        return false;
+    }
+    if had == true { sorted_undo(p, r, v, long, far, was); }
+    return true;
+}
+
+fn sorted_bring(p: &mut [u8], to: usize, at: usize, score: usize, had: bool, was: usize) -> bool
+{
+    let mut v: [u8; 512];
+    let (from, k, _) = text_at(p, at);
+    if k > FAR_TEXT { return sorted_put(p, to, v[0..0], k, from, score, had, was); }
+    copy(v[0..k], p[from..from + k]);
+    return sorted_put(p, to, v[0..k], k, 0, score, had, was);
+}
+
+fn sorted_carry(p: &mut [u8], to: usize, at: usize, score: usize) -> bool
+{
+    let (from, k, _) = text_at(p, at);
+    let (had, was) = sorted_find(p, to, p[from..from + k]);
+    if had == true && was == score { return true; }
+    return sorted_bring(p, to, at, score, had, was);
+}
+
+fn sorted_cut(p: &mut [u8], r: usize, from: usize, n: usize) -> usize
+{
+    let mut left = n;
+    let side = root_side(p, r);
+    while left > 0 {
+        if side == 0 {
+            left = left - row_delete(p, r, from, left, SCORES);
+        } else {
+            let (at, _) = row_get(p, r, from, SCORES);
+            table_forget(p, side, at, SCORES);
+            row_delete(p, r, from, 1, SCORES);
+            left = left - 1;
+        }
+    }
+    if side != 0 && p[r + DEEP] == 0 && p.read_u32_le(r + TOTAL) < FEW { sorted_unside(p, r); }
+    return 0;
+}
+
+fn sorted_unreal(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR value is not a valid float\r\n");
+    return 33;
+}
+
+fn sorted_options(s: &[u8], from: usize, count: usize) -> (usize, usize, usize)
+{
+    let mut at = from;
+    let mut left = count;
+    let mut set = 0;
+    while left > 0 {
+        let (next, a, b) = item(s, at);
+        let name = word(s, a, b);
+        let mut bit = 0;
+        if name == NX { bit = 1; }
+        if name == XX { bit = 2; }
+        if name == GT { bit = 4; }
+        if name == LT { bit = 8; }
+        if name == CH { bit = 16; }
+        if name == INCR { bit = 32; }
+        if bit == 0 { return (set, at, left); }
+        set = set | bit;
+        at = next;
+        left = left - 1;
+    }
+    return (set, at, left);
+}
+
+fn sorted_log(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, key: &[u8], v: &[u8], score: usize) -> usize
+{
+    d.write(from, b"*4\r\n$4\r\nZADD\r\n");
+    let x = bulk(d, from + 14, key);
+    let y = score_put(d, x, score);
+    let z = bulk(d, y, v);
+    t[CHANGES] = t[CHANGES] + 1;
+    jot(t, m[0..t[POOL]], ENTRY, key[0..0], d[from..z], t[NOW]);
+    return 0;
+}
+
+fn sorted_step(set: usize, had: bool, was: usize, score: usize) -> bool
+{
+    if had == true {
+        if set & 1 != 0 { return false; }
+        if set & 4 != 0 && row_order(score) <= row_order(was) { return false; }
+        if set & 8 != 0 && row_order(score) >= row_order(was) { return false; }
+        return true;
+    }
+    return set & 2 == 0;
+}
+
+fn sorted_more(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], set: usize, a: usize, b: usize, c: usize, e: usize) -> usize
+{
+    let base = t[POOL];
+    let (good, by) = score_read(s[a..b]);
+    if good != 1 { return sorted_unreal(d); }
+    let need = t[TAKEN] + 256;
+    if need > d.len() { return more(t, d, need); }
+    let room = kinds_ready(t, m, t[TAKEN]);
+    if room == false { return exhausted(t, d); }
+    let key = t[FROM];
+    let end = t[UPTO];
+    let (state, found) = kind_open(t, m, s[key..end], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut r = found;
+    let mut had = false;
+    let mut was = 0;
+    if state == 1 {
+        let (x, y) = sorted_find(m[base..m.len()], r, s[c..e]);
+        had = x;
+        was = y;
+    }
+    let mut score = by;
+    if had == true { score = real_add(was, by); }
+    let bad = real_nan(score);
+    if bad == true {
+        d.write(0, b"-ERR resulting score is not a number (NaN)\r\n");
+        return 44;
+    }
+    if score == SCORE_SIGN { score = 0; }
+    let go = sorted_step(set, had, was, score);
+    if go == false { return none(d); }
+    if had == false || score != was {
+        if state == 0 {
+            r = kind_make(t, m, s[key..end], SORTED_KIND);
+            if r == 0 { return exhausted(t, d); }
+        }
+        let done = sorted_put(m[base..m.len()], r, s[c..e], e - c, 0, score, had, was);
+        if done == false {
+            kind_end(t, m, s[key..end], r);
+            return exhausted(t, d);
+        }
+        sorted_log(t, m, d, 0, s[key..end], s[c..e], score);
+    }
+    return score_put(d, 0, score);
+}
+
+fn sorted_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    let (set, first, count) = sorted_options(s, t[REST], t[ARGC] - 2);
+    if count == 0 || count % 2 == 1 { return syntax(d); }
+    if set & 3 == 3 {
+        d.write(0, b"-ERR XX and NX options at the same time are not compatible\r\n");
+        return 60;
+    }
+    if set & 5 == 5 || set & 9 == 9 || set & 12 == 12 {
+        d.write(0, b"-ERR GT, LT, and/or NX options at the same time are not compatible\r\n");
+        return 68;
+    }
+    if set & 32 != 0 {
+        if count > 2 {
+            d.write(0, b"-ERR INCR option supports a single increment-element pair\r\n");
+            return 59;
+        }
+        let (x, a, b) = item(s, first);
+        let (_, c, e) = item(s, x);
+        return sorted_more(t, m, s, d, set, a, b, c, e);
+    }
+    let mut at = first;
+    let mut left = count;
+    while left > 0 {
+        left = left - 2;
+        let (x, a, b) = item(s, at);
+        let (y, _, _) = item(s, x);
+        at = y;
+        let (good, _) = score_read(s[a..b]);
+        if good != 1 { return sorted_unreal(d); }
+    }
+    if count > 2 && t[TAKEN] + 64 > d.len() { return more(t, d, t[TAKEN] + 64); }
+    let room = kinds_ready(t, m, t[TAKEN] * 2);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..end], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut r = found;
+    if state == 0 {
+        if set & 2 != 0 { return integral(d, 0); }
+        r = kind_make(t, m, s[key..end], SORTED_KIND);
+        if r == 0 { return exhausted(t, d); }
+    }
+    at = first;
+    left = count;
+    let mut fresh = 0;
+    let mut moved = 0;
+    while left > 0 {
+        let before = at;
+        let (x, a, b) = item(s, at);
+        let (y, c, e) = item(s, x);
+        at = y;
+        let (_, score) = score_read(s[a..b]);
+        let (had, was) = sorted_find(m[base..m.len()], r, s[c..e]);
+        let go = sorted_step(set, had, was, score);
+        if go == true && (had == false || was != score) {
+            let done = sorted_put(m[base..m.len()], r, s[c..e], e - c, 0, score, had, was);
+            if done == false {
+                let ended = kind_end(t, m, s[key..end], r);
+                if ended == true || fresh + moved == 0 { return exhausted(t, d); }
+                return kind_partly(t, m, s, d, t[ARGC] - left, before);
+            }
+            if had == true { moved = moved + 1; } else { fresh = fresh + 1; }
+        }
+        left = left - 2;
+    }
+    if fresh + moved != 0 { kind_log(t, m, s); }
+    if set & 16 != 0 { return integral(d, fresh + moved); }
+    return integral(d, fresh);
+}
+
+fn sorted_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    let base = t[POOL];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut gone = 0;
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, at);
+        at = next;
+        let (had, was) = sorted_find(m[base..m.len()], r, s[a..b]);
+        if had == true {
+            let (rank, _) = row_rank(m[base..m.len()], r, row_order(was), s[a..b], 0);
+            sorted_cut(m[base..m.len()], r, rank, 1);
+            gone = gone + 1;
+        }
+    }
+    if gone != 0 {
+        kind_log(t, m, s);
+        kind_end(t, m, s[t[FROM]..t[UPTO]], r);
+    }
+    return integral(d, gone);
+}
+
+fn sorted_ask(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    let base = t[POOL];
+    let mut left = t[ARGC] - 2;
+    let mut out = 0;
+    if verb == ZMSCORE {
+        if left * 48 + 64 > d.len() { return more(t, d, left * 48 + 64); }
+        out = heading(d, 0, left);
+    }
+    let mut at = t[REST];
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, at);
+        at = next;
+        let mut had = false;
+        let mut score = 0;
+        if state == 1 {
+            let (x, y) = sorted_find(m[base..m.len()], r, s[a..b]);
+            had = x;
+            score = y;
+        }
+        if had == true { out = score_put(d, out, score); } else { out = nothing(d, out); }
+    }
+    return out;
+}
+
+fn sorted_size(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    return integral(d, m.read_u32_le(t[POOL] + r + TOTAL));
+}
+
+fn sorted_scored(s: &[u8], a: usize, b: usize) -> bool
+{
+    if b - a != 9 && b - a != 10 { return false; }
+    let rest = word(s, a + 8, b);
+    return word(s, a, a + 8) == WITHSCOR && (rest == E || rest == ES);
+}
+
+fn sorted_place(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let (x, a, b) = item(s, t[REST]);
+    let mut scored = false;
+    if t[ARGC] == 4 {
+        let (_, c, e) = item(s, x);
+        scored = sorted_scored(s, c, e);
+        if scored == false || e - c != 9 { return syntax(d); }
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut had = false;
+    let mut score = 0;
+    if state == 1 {
+        let (y, z) = sorted_find(m[base..m.len()], r, s[a..b]);
+        had = y;
+        score = z;
+    }
+    if had == false {
+        if scored == true { return vacant(d); }
+        return none(d);
+    }
+    let (place, _) = row_rank(m[base..m.len()], r, row_order(score), s[a..b], 0);
+    let mut rank = place;
+    if verb == ZREVRANK { rank = m.read_u32_le(base + r + TOTAL) - 1 - place; }
+    if scored == false { return integral(d, rank); }
+    d.write(0, b"*2\r\n:");
+    let end = digits(d, 5, rank);
+    d.write(end, b"\r\n");
+    return score_put(d, end + 2, score);
+}
+
+fn sorted_edge(s: &[u8], a: usize, b: usize) -> (bool, usize, bool)
+{
+    let mut from = a;
+    let mut open = false;
+    if a == b { return (true, 0, false); }
+    if s[a] == 40 {
+        from = a + 1;
+        open = true;
+    }
+    if from == b { return (true, 0, open); }
+    let (good, bits) = score_read(s[from..b]);
+    if good == 0 { return (false, 0, false); }
+    return (true, bits, open);
+}
+
+fn sorted_mark(s: &[u8], a: usize, b: usize) -> usize
+{
+    if a == b { return 0; }
+    if s[a] == 45 && b - a == 1 { return 1; }
+    if s[a] == 43 && b - a == 1 { return 2; }
+    if s[a] == 91 { return 3; }
+    if s[a] == 40 { return 4; }
+    return 0;
+}
+
+fn sorted_bound(p: &[u8], r: usize, v: &[u8], mark: usize, upper: bool) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if mark == 1 { return 0; }
+    if mark == 2 { return total; }
+    let low = row_lowest(p, row_first(p, p.read_u32_le(r + TREE) * UNIT, p[r + DEEP]) - BODY);
+    let (rank, exact) = row_rank(p, r, low, v, 0);
+    if exact == true && (mark == 3 && upper == true || mark == 4 && upper == false) { return rank + 1; }
+    return rank;
+}
+
+fn sorted_window(p: &[u8], r: usize, s: &[u8], a: usize, b: usize, c: usize, e: usize, by: usize) -> (usize, usize)
+{
+    if by == BY_SCORE {
+        let (_, low, open) = sorted_edge(s, a, b);
+        let (_, high, shut) = sorted_edge(s, c, e);
+        let mut one = 1;
+        let mut two = 2;
+        if open == true { one = 2; }
+        if shut == true { two = 1; }
+        let (from, _) = row_rank(p, r, row_order(low), s[0..0], one);
+        let (to, _) = row_rank(p, r, row_order(high), s[0..0], two);
+        return (from, to);
+    }
+    let one = sorted_mark(s, a, b);
+    let two = sorted_mark(s, c, e);
+    let mut x = a;
+    let mut y = c;
+    if one > 2 { x = a + 1; }
+    if two > 2 { y = c + 1; }
+    return (sorted_bound(p, r, s[x..b], one, false), sorted_bound(p, r, s[y..e], two, true));
+}
+
+fn sorted_checked(s: &[u8], a: usize, b: usize, c: usize, e: usize, by: usize) -> bool
+{
+    if by == BY_SCORE {
+        let (one, _, _) = sorted_edge(s, a, b);
+        let (two, _, _) = sorted_edge(s, c, e);
+        return one == true && two == true;
+    }
+    return sorted_mark(s, a, b) != 0 && sorted_mark(s, c, e) != 0;
+}
+
+fn sorted_unranged(d: &mut [u8], by: usize) -> usize
+{
+    if by == BY_SCORE {
+        d.write(0, b"-ERR min or max is not a float\r\n");
+        return 32;
+    }
+    d.write(0, b"-ERR min or max not valid string range item\r\n");
+    return 45;
+}
+
+fn sorted_weigh(p: &[u8], r: usize, from: usize, to: usize) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if (to - from) * 4 >= total { return root_bytes(p, r) + (to - from) * 64; }
+    let mut i = from;
+    let mut need = 0;
+    while i < to {
+        let (first, n) = row_get(p, r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        if to - i < n { left = to - i; }
+        i = i + left;
+        while left > 0 {
+            left = left - 1;
+            let (_, k, tail) = text_at(p, at);
+            need = need + k + 64;
+            at = tail + 8;
+        }
+    }
+    return need;
+}
+
+fn sorted_one(m: &[u8], base: usize, d: &mut [u8], out: usize, at: usize, how: usize) -> usize
+{
+    let (x, k, tail) = text_at(m[base..m.len()], at);
+    let mut end = out;
+    if how == 2 { end = heading(d, end, 2); }
+    end = bulk(d, end, m[base + x..base + x + k]);
+    if how != 0 { end = score_put(d, end, m.read_u64_le(base + tail)); }
+    return end;
+}
+
+fn sorted_emit(m: &[u8], base: usize, d: &mut [u8], out: usize, r: usize, from: usize, to: usize, how: usize) -> usize
+{
+    let mut i = from;
+    let mut end = out;
+    while i < to {
+        let (first, n) = row_get(m[base..m.len()], r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        if to - i < n { left = to - i; }
+        i = i + left;
+        while left > 0 {
+            left = left - 1;
+            end = sorted_one(m, base, d, end, at, how);
+            let (_, _, tail) = text_at(m[base..m.len()], at);
+            at = tail + 8;
+        }
+    }
+    return end;
+}
+
+fn sorted_spots(p: &[u8], r: usize, index: usize, most: usize, spots: &mut [u16]) -> (usize, usize)
+{
+    let mut path: [u32; 32];
+    let (b, k) = row_down(p, r, index, path[0..32], false);
+    let mut first = 0;
+    if k >= 128 { first = k - 127; }
+    if k - first >= most { first = k + 1 - most; }
+    let start = row_spot(p, b, first, SCORES);
+    let mut at = start;
+    let mut n = 0;
+    while n <= k - first {
+        spots[n] = at - start & 65535;
+        let (_, _, tail) = text_at(p, at);
+        at = tail + 8;
+        n = n + 1;
+    }
+    return (start, n);
+}
+
+fn sorted_emit_back(m: &[u8], base: usize, d: &mut [u8], out: usize, r: usize, from: usize, to: usize, how: usize) -> usize
+{
+    let mut spots: [u16; 128];
+    let mut i = to;
+    let mut end = out;
+    while i > from {
+        let (start, k) = sorted_spots(m[base..m.len()], r, i - 1, i - from, spots[0..128]);
+        let mut n = k;
+        i = i - n;
+        while n > 0 {
+            n = n - 1;
+            end = sorted_one(m, base, d, end, start + spots[n], how);
+        }
+    }
+    return end;
+}
+
+fn sorted_store(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u8], r: usize, from: usize, to: usize) -> usize
+{
+    let base = t[POOL];
+    if from >= to {
+        cache_drop(t, m[0..base], key);
+        return integral(d, 0);
+    }
+    let q = root_new(m[base..m.len()], SORTED_KIND, hashed(key, t[SEED]));
+    if q == 0 { return exhausted(t, d); }
+    let mut i = from;
+    while i < to {
+        let (at, _) = row_get(m[base..m.len()], r, i, SCORES);
+        let (_, _, tail) = text_at(m[base..m.len()], at);
+        let done = sorted_carry(m[base..m.len()], q, at, m.read_u64_le(base + tail));
+        if done == false {
+            root_drop(m[base..m.len()], q);
+            return exhausted(t, d);
+        }
+        i = i + 1;
+    }
+    let good = kind_adopt(t, m, key, q, SORTED_KIND, 0);
+    if good == false { return exhausted(t, d); }
+    kind_log(t, m, s);
+    return integral(d, to - from);
+}
+
+fn sorted_range(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let mut key = t[FROM];
+    let mut end = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    if verb == ZRANGESTORE {
+        let (x, a, b) = item(s, at);
+        at = x;
+        key = a;
+        end = b;
+        left = left - 1;
+    }
+    let (y, a0, b0) = item(s, at);
+    let (z, c0, e0) = item(s, y);
+    at = z;
+    left = left - 2;
+    let mut by = BY_RANK;
+    let mut fixed = true;
+    let mut back = false;
+    if verb == ZRANGEBYSCORE || verb == ZREVRANGEBYSCORE { by = BY_SCORE; }
+    if verb == ZRANGEBYLEX || verb == ZREVRANGEBYLEX { by = BY_LEX; }
+    if verb == ZREVRANGE || verb == ZREVRANGEBYSCORE || verb == ZREVRANGEBYLEX { back = true; }
+    if verb == ZRANGE || verb == ZRANGESTORE { fixed = false; }
+    let mut chosen = by;
+    let mut scored = false;
+    let mut limited = false;
+    let mut skip = ZERO;
+    let mut most = ZERO - 1;
+    while left > 0 {
+        let (x, a, b) = item(s, at);
+        let name = word(s, a, b);
+        let long = sorted_scored(s, a, b);
+        at = x;
+        left = left - 1;
+        if long == true && b - a == 10 && verb != ZRANGESTORE {
+            scored = true;
+            continue;
+        }
+        if name == LIMIT_WORD && left >= 2 {
+            let (u, f, g) = item(s, at);
+            let (v, h, k) = item(s, u);
+            let (one, off) = integer(s[f..g]);
+            let (two, n) = integer(s[h..k]);
+            if one == false || two == false { return unfit(d); }
+            skip = off;
+            most = n;
+            limited = true;
+            at = v;
+            left = left - 2;
+            continue;
+        }
+        if fixed == false && name == REV && back == false {
+            back = true;
+            continue;
+        }
+        if fixed == false && chosen == BY_RANK && name == BYLEX {
+            chosen = BY_LEX;
+            continue;
+        }
+        if fixed == false && chosen == BY_RANK && name == BYSCORE {
+            chosen = BY_SCORE;
+            continue;
+        }
+        return syntax(d);
+    }
+    by = chosen;
+    if limited == true && most != ZERO - 1 && by == BY_RANK {
+        d.write(0, b"-ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX\r\n");
+        return 88;
+    }
+    if scored == true && by == BY_LEX {
+        d.write(0, b"-ERR syntax error, WITHSCORES not supported in combination with BYLEX\r\n");
+        return 71;
+    }
+    let mut a = a0;
+    let mut b = b0;
+    let mut c = c0;
+    let mut e = e0;
+    if back == true && by != BY_RANK {
+        a = c0;
+        b = e0;
+        c = a0;
+        e = b0;
+    }
+    let mut first = 0;
+    let mut last = 0;
+    if by == BY_RANK {
+        let (one, x) = integer(s[a..b]);
+        let (two, w) = integer(s[c..e]);
+        if one == false || two == false { return unfit(d); }
+        first = x;
+        last = w;
+    } else {
+        let fine = sorted_checked(s, a, b, c, e, by);
+        if fine == false { return sorted_unranged(d, by); }
+    }
+    if verb == ZRANGESTORE {
+        let room = kinds_ready(t, m, t[TAKEN]);
+        if room == false { return exhausted(t, d); }
+    }
+    let (state, r) = kind_open(t, m, s[key..end], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 {
+        if verb == ZRANGESTORE { return sorted_store(t, m, d, s[t[FROM]..t[UPTO]], s, 0, 0, 0); }
+        return heading(d, 0, 0);
+    }
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut from = 0;
+    let mut to = 0;
+    if by == BY_RANK {
+        from = list_start(first, total);
+        to = list_stop(last, total);
+        if back == true && from < to {
+            let x = total - to;
+            to = total - from;
+            from = x;
+        }
+    } else {
+        let (x, w) = sorted_window(m[base..m.len()], r, s, a, b, c, e, by);
+        from = x;
+        to = w;
+        if limited == true && from < to {
+            if skip < ZERO || skip - ZERO >= to - from {
+                to = from;
+            } else {
+                if back == true { to = to - (skip - ZERO); } else { from = from + (skip - ZERO); }
+                if most >= ZERO && most - ZERO < to - from {
+                    if back == true { from = to - (most - ZERO); } else { to = from + (most - ZERO); }
+                }
+            }
+        }
+    }
+    if verb == ZRANGESTORE { return sorted_store(t, m, d, s[t[FROM]..t[UPTO]], s, r, from, to); }
+    if from >= to { return heading(d, 0, 0); }
+    let need = sorted_weigh(m[base..m.len()], r, from, to) + 64;
+    if need > d.len() { return more(t, d, need); }
+    let mut how = 0;
+    let mut each = to - from;
+    if scored == true {
+        how = 1;
+        each = each * 2;
+    }
+    let out = heading(d, 0, each);
+    if back == true { return sorted_emit_back(m, base, d, out, r, from, to, how); }
+    return sorted_emit(m, base, d, out, r, from, to, how);
+}
+
+fn sorted_count(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let (x, a, b) = item(s, t[REST]);
+    let (_, c, e) = item(s, x);
+    let mut by = BY_SCORE;
+    if verb == ZLEXCOUNT || verb == ZREMRANGEBYLEX { by = BY_LEX; }
+    if verb == ZREMRANGEBYRANK { by = BY_RANK; }
+    let mut first = 0;
+    let mut last = 0;
+    if by == BY_RANK {
+        let (one, y) = integer(s[a..b]);
+        let (two, z) = integer(s[c..e]);
+        if one == false || two == false { return unfit(d); }
+        first = y;
+        last = z;
+    } else {
+        let fine = sorted_checked(s, a, b, c, e, by);
+        if fine == false { return sorted_unranged(d, by); }
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut from = 0;
+    let mut to = 0;
+    if by == BY_RANK {
+        from = list_start(first, total);
+        to = list_stop(last, total);
+    } else {
+        let (y, z) = sorted_window(m[base..m.len()], r, s, a, b, c, e, by);
+        from = y;
+        to = z;
+    }
+    if from >= to { return integral(d, 0); }
+    if verb == ZCOUNT || verb == ZLEXCOUNT { return integral(d, to - from); }
+    kind_log(t, m, s);
+    if to - from == total {
+        root_drop(m[base..m.len()], r);
+        cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
+        return integral(d, total);
+    }
+    sorted_cut(m[base..m.len()], r, from, to - from);
+    return integral(d, to - from);
+}
+
+fn sorted_pop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    if t[ARGC] > 3 { return syntax(d); }
+    let base = t[POOL];
+    let mut want = 1;
+    if t[ARGC] == 3 {
+        let (_, a, b) = item(s, t[REST]);
+        let (good, x) = integer(s[a..b]);
+        if good == false || x < ZERO {
+            d.write(0, b"-ERR value is out of range, must be positive\r\n");
+            return 46;
+        }
+        want = x - ZERO;
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 || want == 0 { return heading(d, 0, 0); }
+    let total = m.read_u32_le(base + r + TOTAL);
+    if want > total { want = total; }
+    let mut from = 0;
+    if verb == ZPOPMAX { from = total - want; }
+    let need = sorted_weigh(m[base..m.len()], r, from, from + want) + 64;
+    if need > d.len() { return more(t, d, need); }
+    let mut out = heading(d, 0, want * 2);
+    if verb == ZPOPMAX { out = sorted_emit_back(m, base, d, out, r, from, from + want, 1); } else { out = sorted_emit(m, base, d, out, r, from, from + want, 1); }
+    sorted_cut(m[base..m.len()], r, from, want);
+    kind_log(t, m, s);
+    kind_end(t, m, s[t[FROM]..t[UPTO]], r);
+    return out;
+}
+
+fn sorted_pop_first(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (good, x) = integer(s[t[FROM]..t[UPTO]]);
+    if good == false || x <= ZERO {
+        d.write(0, b"-ERR numkeys should be greater than 0\r\n");
+        return 39;
+    }
+    let n = x - ZERO;
+    if n > t[ARGC] - 3 { return syntax(d); }
+    let mut at = t[REST];
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+        let (next, _, _) = item(s, at);
+        at = next;
+    }
+    let (y, a, b) = item(s, at);
+    let side = word(s, a, b);
+    if side != MIN && side != MAX { return syntax(d); }
+    let rest = t[ARGC] - 3 - n;
+    let mut want = 1;
+    if rest != 0 {
+        let (z, c, e) = item(s, y);
+        if rest == 1 || word(s, c, e) != COUNTED { return syntax(d); }
+        let (_, f, g) = item(s, z);
+        let (whole, k) = integer(s[f..g]);
+        if whole == false || k <= ZERO {
+            d.write(0, b"-ERR count should be greater than 0\r\n");
+            return 37;
+        }
+        if rest != 2 { return syntax(d); }
+        want = k - ZERO;
+    }
+    let bad = wait_bad(t, s, d);
+    if bad != 0 { return bad; }
+    at = t[REST];
+    left = n;
+    while left > 0 {
+        left = left - 1;
+        let (next, c, e) = item(s, at);
+        at = next;
+        let (state, r) = kind_open(t, m, s[c..e], SORTED_KIND);
+        if state == 2 { return mistyped(d); }
+        if state == 1 {
+            let total = m.read_u32_le(base + r + TOTAL);
+            if want > total { want = total; }
+            let mut from = 0;
+            if side == MAX { from = total - want; }
+            let need = sorted_weigh(m[base..m.len()], r, from, from + want) + e - c + 128;
+            if need > d.len() { return more(t, d, need); }
+            let mut out = heading(d, 0, 2);
+            out = bulk(d, out, s[c..e]);
+            out = heading(d, out, want);
+            if side == MAX { out = sorted_emit_back(m, base, d, out, r, from, from + want, 2); } else { out = sorted_emit(m, base, d, out, r, from, from + want, 2); }
+            sorted_cut(m[base..m.len()], r, from, want);
+            kind_log(t, m, s);
+            kind_end(t, m, s[c..e], r);
+            return out;
+        }
+    }
+    return wait_or(t, vacant(d));
+}
+
+fn sorted_wait(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let bad = wait_bad(t, s, d);
+    if bad != 0 { return bad; }
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    while left > 0 {
+        let (state, r) = kind_open(t, m, s[a..b], SORTED_KIND);
+        if state == 2 { return mistyped(d); }
+        if state == 1 {
+            let mut index = 0;
+            if verb == BZPOPMAX { index = m.read_u32_le(base + r + TOTAL) - 1; }
+            let (spot, _) = row_get(m[base..m.len()], r, index, SCORES);
+            let (_, k, _) = text_at(m[base..m.len()], spot);
+            if k + (b - a) + 160 > d.len() { return more(t, d, k + (b - a) + 160); }
+            let head = heading(d, 0, 3);
+            let named = bulk(d, head, s[a..b]);
+            let out = sorted_one(m, base, d, named, spot, 1);
+            sorted_cut(m[base..m.len()], r, index, 1);
+            kind_log(t, m, s);
+            kind_end(t, m, s[a..b], r);
+            return out;
+        }
+        left = left - 1;
+        let (next, x, y) = item(s, at);
+        at = next;
+        a = x;
+        b = y;
+    }
+    return 0;
+}
+
+fn sorted_sample(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut seen: [u32; 64];
+    let base = t[POOL];
+    let n = t[ARGC];
+    let mut x = ZERO + 1;
+    let mut how = 0;
+    if n > 2 {
+        let (next, a, b) = item(s, t[REST]);
+        let (good, v) = integer(s[a..b]);
+        if good == false { return unfit(d); }
+        x = v;
+        if x == 0 {
+            d.write(0, b"-ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807\r\n");
+            return 93;
+        }
+        if n > 4 { return syntax(d); }
+        if n == 4 {
+            let (_, c, e) = item(s, next);
+            let scored = sorted_scored(s, c, e);
+            if scored == false || e - c != 10 { return syntax(d); }
+            how = 1;
+            if x <= ZERO / 2 || x >= ZERO + ZERO / 2 { return ranged(d); }
+        }
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 && n == 2 { return none(d); }
+    if state == 0 || x == ZERO { return heading(d, 0, 0); }
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut want = x - ZERO;
+    if x < ZERO { want = ZERO - x; } else if want > total { want = total; }
+    let widest = root_bytes(m, base + r);
+    let mut need = widest + want * 64 + 64;
+    let luck = m.read_u64_le(base + LUCK);
+    if x < ZERO || n == 2 {
+        need = 64;
+        let mut i = 0;
+        while i < want {
+            let (at, _) = row_get(m[base..m.len()], r, pool_luck(m[base..m.len()]) % total, SCORES);
+            let (_, k, _) = text_at(m[base..m.len()], at);
+            need = need + k + 64;
+            if need > t[MOST] { break; }
+            i = i + 1;
+        }
+        m.write_u64_le(base + LUCK, luck);
+    }
+    if need > d.len() { return more(t, d, need); }
+    let mut out = 0;
+    if n > 2 { out = heading(d, 0, want * (1 + how)); }
+    let mut open = want;
+    if x < ZERO || want <= 64 && want * 4 <= total {
+        while open > 0 {
+            let i = pool_luck(m[base..m.len()]) % total;
+            let mut twice = false;
+            let mut j = 0;
+            if x >= ZERO {
+                while j < want - open {
+                    if seen[j] == i { twice = true; }
+                    j = j + 1;
+                }
+                if twice == false { seen[j] = i; }
+            }
+            if twice == false {
+                let (at, _) = row_get(m[base..m.len()], r, i, SCORES);
+                out = sorted_one(m, base, d, out, at, how);
+                open = open - 1;
+            }
+        }
+        return out;
+    }
+    let mut i = 0;
+    while i < total {
+        let dice = pool_luck(m[base..m.len()]);
+        if dice % (total - i) < open {
+            let (at, _) = row_get(m[base..m.len()], r, i, SCORES);
+            out = sorted_one(m, base, d, out, at, how);
+            open = open - 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn sorted_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    if verb == ZADD { return sorted_add(t, m, s, d); }
+    if verb == ZINCRBY {
+        let (x, a, b) = item(s, t[REST]);
+        let (_, c, e) = item(s, x);
+        return sorted_more(t, m, s, d, 0, a, b, c, e);
+    }
+    if verb == ZREM { return sorted_drop(t, m, s, d); }
+    if verb == ZSCORE || verb == ZMSCORE { return sorted_ask(t, m, s, d, verb); }
+    if verb == ZCARD { return sorted_size(t, m, s, d); }
+    if verb == ZRANK || verb == ZREVRANK { return sorted_place(t, m, s, d, verb); }
+    if verb == ZPOPMIN || verb == ZPOPMAX { return sorted_pop(t, m, s, d, verb); }
+    if verb == BZPOPMIN || verb == BZPOPMAX { return sorted_wait(t, m, s, d, verb); }
+    if verb == BZMPOP { wait_shift(t, s); }
+    if verb == ZMPOP || verb == BZMPOP { return sorted_pop_first(t, m, s, d); }
+    if verb == ZSCAN { return scan_kind(t, m, s, d, SORTED_KIND); }
+    if verb == ZRANDMEMBER { return sorted_sample(t, m, s, d); }
+    if verb == ZCOUNT || verb == ZLEXCOUNT || verb == ZREMRANGEBYRANK { return sorted_count(t, m, s, d, verb); }
+    if verb == ZREMRANGEBYSCORE || verb == ZREMRANGEBYLEX { return sorted_count(t, m, s, d, verb); }
+    return sorted_range(t, m, s, d, verb);
+}

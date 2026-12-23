@@ -1,0 +1,260 @@
+use regex;
+
+const ABSENT: usize = 18446744073709551615;
+const HEAD: usize = 64;
+const RESTORE: usize = 2147483648;
+
+const STACK: usize = 0;
+const NOW: usize = 1;
+const BEST: usize = 2;
+const WIDTH: usize = 3;
+const ROOM: usize = 4;
+
+spec fn word_byte(c: usize) -> bool {
+    b'0' <= c && c <= b'9' || b'A' <= c && c <= b'Z' || b'a' <= c && c <= b'z' || c == b'_'
+}
+
+spec fn word_at(t: &[u8], i: usize) -> bool { if i < t.len() { word_byte(t[i]) } else { false } }
+
+spec fn word_before(t: &[u8], i: usize) -> bool { if i == 0 { false } else { word_byte(t[i - 1]) } }
+
+spec fn stands(t: &[u8], i: usize, which: usize) -> bool {
+    if which == AT_START { i == 0 } else {
+        if which == AT_END { i == t.len() } else {
+            if which == AT_LINE_START { if i == 0 { true } else { t[i - 1] == 10 } } else {
+                if which == AT_LINE_END { if i == t.len() { true } else { t[i] == 10 } } else {
+                    if which == AT_WORD { word_before(t, i) != word_at(t, i) } else {
+                        word_before(t, i) == word_at(t, i)
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn accepts(p: &[u32], word: usize, c: usize) -> bool {
+    if word % 256 == OP_RANGE { word / 256 % 256 <= c && c <= word / 65536 } else {
+        p[SETS_AT + 8 * (word / 256) + c / 32] >> c % 32 & 1 == 1
+    }
+}
+
+spec fn power(n: usize) -> usize { if n == 0 { 1 } else { 2 * power(n - 1) } }
+
+spec fn leads(p: &[u32], t: &[u8], pc: usize, i: usize, seen: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if seen / power(pc) % 2 == 1 { 0 } else {
+            let word = p[p[BASE] + 2 * pc];
+            let next = p[p[BASE] + 2 * pc + 1];
+            let now = seen + power(pc);
+            if word % 256 == OP_MATCH { i + 1 } else {
+                if word % 256 == OP_SPLIT {
+                    if leads(p, t, next, i, now, n - 1) > 0 { leads(p, t, next, i, now, n - 1) } else {
+                        leads(p, t, word / 256, i, now, n - 1)
+                    }
+                } else {
+                    if word % 256 == OP_SAVE { leads(p, t, next, i, now, n - 1) } else {
+                        if word % 256 == OP_CHECK {
+                            if stands(t, i, word / 256) == true { leads(p, t, next, i, now, n - 1) } else { 0 }
+                        } else {
+                            if i < t.len() {
+                                if accepts(p, word, t[i]) == true { leads(p, t, next, i + 1, 0, n - 1) } else { 0 }
+                            } else { 0 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+spec fn best(p: &[u32], t: &[u8], from: usize) -> usize {
+    leads(p, t, p[START], from, 0, (p[COUNT] + 1) * (t.len() + 1))
+}
+
+fn wordy(text: &[u8], at: usize) -> bool {
+    if at >= text.len() { return false; }
+    return within(2, text[at]);
+}
+
+fn holds(text: &[u8], at: usize, which: usize) -> bool
+    requires at <= text.len()
+{
+    if which == AT_START { return at == 0; }
+    if which == AT_END { return at == text.len(); }
+    if which == AT_LINE_START {
+        if at == 0 { return true; }
+        return text[at - 1] == 10;
+    }
+    if which == AT_LINE_END {
+        if at == text.len() { return true; }
+        return text[at] == 10;
+    }
+    let after = wordy(text, at);
+    let mut before = false;
+    if at > 0 { before = wordy(text, at - 1); }
+    if which == AT_WORD { return before != after; }
+    return before == after;
+}
+
+fn follow(prog: &[u32], work: &mut [u32], text: &[u8], from: usize, at: usize, list: usize) -> usize
+    requires at <= text.len()
+{
+    let code = prog[BASE];
+    let count = prog[COUNT];
+    let stack = work[STACK];
+    let now = work[NOW];
+    let width = work[WIDTH];
+    let mut size = work[list];
+    let mut top = 1;
+    work[stack] = from;
+    let mut fuel = 4 * count + 4;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if top == 0 { break; }
+        top = top - 1;
+        let mut pc = work[stack + top];
+        if pc >= RESTORE {
+            top = top - 1;
+            work[now + pc - RESTORE] = work[stack + top];
+            continue;
+        }
+        let mut more = count;
+        while more > 0 {
+            more = more - 1;
+            let known = work[list + 1 + count + pc];
+            if known < size { if work[list + 1 + known] == pc { break; } }
+            work[list + 1 + size] = pc;
+            work[list + 1 + count + pc] = size;
+            let word = prog[code + 2 * pc];
+            let op = word & 255;
+            let mine = list + 1 + 2 * count + size * width;
+            size = size + 1;
+            pc = prog[code + 2 * pc + 1];
+            if op == OP_SPLIT {
+                work[stack + top] = word >> 8;
+                top = top + 1;
+                continue;
+            }
+            if op == OP_SAVE {
+                let slot = word >> 8;
+                if slot < width {
+                    work[stack + top] = work[now + slot];
+                    work[stack + top + 1] = RESTORE + slot;
+                    top = top + 2;
+                    work[now + slot] = at;
+                }
+                continue;
+            }
+            if op == OP_CHECK {
+                if holds(text, at, word >> 8) { continue; }
+                break;
+            }
+            for k in 0..width { work[mine + k] = work[now + k]; }
+            break;
+        }
+    }
+    work[list] = size;
+    return size;
+}
+
+fn threads_need(count: usize, width: usize) -> usize {
+    return HEAD + 2 * (1 + 2 * count + count * width) + 2 * width + 2 * count + 8;
+}
+
+fn advance(prog: &[u32], work: &mut [u32], text: &[u8], list: usize, other: usize, at: usize, until: usize) -> bool
+    requires at <= until, until <= text.len()
+{
+    let width = work[WIDTH];
+    let size = work[list];
+    let caps = list + 1 + 2 * prog[COUNT];
+    let mut c = 256;
+    if at < until { c = text[at]; }
+    for t in 0..size {
+        let code = prog[BASE] + 2 * work[list + 1 + t];
+        let word = prog[code];
+        if word & 255 >= OP_SPLIT { continue; }
+        if word & 255 == OP_MATCH {
+            let best = work[BEST];
+            for k in 0..width { work[best + k] = work[caps + t * width + k]; }
+            work[ROOM] = at;
+            return true;
+        }
+        if c < 256 {
+            if takes(prog, word, c) {
+                let now = work[NOW];
+                for k in 0..width { work[now + k] = work[caps + t * width + k]; }
+                follow(prog, work, text, prog[code + 1], at + 1, other);
+            }
+        }
+    }
+    return false;
+}
+
+fn simulate(prog: &[u32], work: &mut [u32], text: &[u8], from: usize, until: usize, width: usize, fixed: bool) -> bool
+    requires from <= until, until <= text.len(), width >= 1
+{
+    let count = prog[COUNT];
+    let each = 1 + 2 * count + count * width;
+    let now = HEAD + 2 * each;
+    work[STACK] = now + 2 * width;
+    work[NOW] = now;
+    work[BEST] = now + width;
+    work[WIDTH] = width;
+    let mut list = HEAD;
+    let mut other = HEAD + each;
+    work[list] = 0;
+    let mut found = false;
+    let mut i = from;
+    while i <= until {
+        if work[list] == 0 { if found || fixed && i > from { break; } }
+        if found == false && (fixed == false || i == from) {
+            let slots = work[NOW];
+            for k in 0..work[WIDTH] { work[slots + k] = NONE; }
+            work[slots] = i;
+            follow(prog, work, text, prog[START], i, list);
+        }
+        work[other] = 0;
+        if advance(prog, work, text, list, other, i, until) { found = true; }
+        let swap = list;
+        list = other;
+        other = swap;
+        i = i + 1;
+    }
+    return found;
+}
+
+pub fn regex_search(prog: &[u32], work: &mut [u32], text: &[u8], from: usize) -> (usize, usize)
+    requires program(prog) == true, text.len() < 4294967295
+    ensures result.0 != ABSENT ==> from <= result.0 && result.0 <= result.1 && result.1 <= text.len(),
+        result.0 != ABSENT ==> best(prog, text, result.0) == result.1 + 1,
+        forall s in from..text.len() + 1: s < result.0 && (result.0 != ABSENT || result.1 == 0) ==>
+            best(prog, text, s) == 0
+{
+    if from > text.len() { return (ABSENT, 0); }
+    if threads_need(prog[COUNT], 1) > work.len() { return (ABSENT, 1); }
+    if simulate(prog, work, text, from, text.len(), 1, false) {
+        return (work[work[BEST]], work[ROOM]);
+    }
+    return (ABSENT, 0);
+}
+
+pub fn regex_groups(prog: &[u32], work: &mut [u32], text: &[u8], slots: &mut [u64]) -> usize
+    requires program(prog) == true, text.len() < 4294967295
+    ensures result <= 2
+{
+    if slots.len() < 2 { return 2; }
+    let from = slots[0];
+    let until = slots[1];
+    if from > until || until > text.len() { return 0; }
+    let mut width = slots.len() / 2 * 2;
+    if width > 2 * prog[GROUPS] { width = 2 * prog[GROUPS]; }
+    if threads_need(prog[COUNT], width) > work.len() { return 2; }
+    if simulate(prog, work, text, from, until, width, true) == false { return 0; }
+    let best = work[BEST];
+    for k in 0..slots.len() {
+        slots[k] = ABSENT;
+        if k < width { if work[best + k] != NONE { slots[k] = work[best + k]; } }
+    }
+    slots[1] = work[ROOM];
+    return 1;
+}

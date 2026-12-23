@@ -406,6 +406,7 @@ def theory_files(theories, model):
                 "search",
                 "lanes",
                 "masks",
+                "bytes",
                 "effects",
             )
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
@@ -480,6 +481,57 @@ def check_again(checker, proofs, image, sha):
     ).decode()
 
 
+class Disagreement(RuntimeError):
+    pass
+
+
+class Undecided(RuntimeError):
+    pass
+
+
+def build_native(binary):
+    program = HERE / "examples/holcheck.pel"
+    tool = binary / "pel-core"
+    system = "macos" if sys.platform == "darwin" else "linux"
+    parts = [program, *used_files(program, system), HERE / "program.py", tool]
+    key = digest(b"".join(digest(p.read_bytes()).encode() for p in parts))
+    out = (binary / f"holcheck-{key[:16]}").resolve()
+    if not out.exists():
+        with tempfile.TemporaryDirectory(dir=binary) as folder:
+            fresh = Path(folder) / "holcheck"
+            rooms = (f"--room={name}={size}" for name, size in NATIVE_ROOMS.items())
+            invoke(
+                sys.executable,
+                "-IB",
+                HERE / "program.py",
+                program,
+                "holcheck",
+                "--system",
+                system,
+                "--out",
+                fresh,
+                *rooms,
+            )
+            fresh.replace(out)
+    return out
+
+
+def check_native(checker, proofs, image, sha):
+    proofs = expand(proofs)
+    pieces = sum(p.piece for p in proofs)
+    command = [sys.executable, "-IB", HERE / "check/native.py", checker]
+    command += [HERE / "examples/checker/logic.trace", image, sha]
+    command += ["--pieces", str(pieces)] if pieces else []
+    command += [arg for p in proofs for arg in (p.path, p.sha)]
+    run = subprocess.run(command, env=environment(), capture_output=True)
+    why = run.stderr.decode(errors="replace").strip()
+    if run.returncode == 1 and why.startswith("rejected: "):
+        raise Rejected(why)
+    if run.returncode:
+        raise Undecided(why or f"native.py stopped with {run.returncode}")
+
+
+NATIVE_ROOMS = {"m": 6157243392, "text": 1 << 30}
 OUTPUT = object()
 LEAF, CALLER = "16", "18"
 
@@ -601,6 +653,7 @@ class Session(contextlib.ExitStack):
         binaries,
         theories,
         checker=None,
+        native=None,
         *,
         scalar=False,
         apart=False,
@@ -613,6 +666,7 @@ class Session(contextlib.ExitStack):
             self.bin = binaries.resolve()
             self.store = Path(self.enter_context(tempfile.TemporaryDirectory()))
             self.checker = checker
+            self.native = native
             self.scalar = scalar
             self.pool = self.enter_context(ThreadPoolExecutor(max_workers=2))
             prover = ("pel-prover", "--worker", "--preload", str(len(MODEL)))
@@ -845,7 +899,15 @@ class Session(contextlib.ExitStack):
             }
         if replay is None:
             replay = Replay(self.replay, self.receiver)
-        receipt = replay.finish(proofs, request)
+        image = binary, request["Image"]["SHA256"]
+        try:
+            receipt = replay.finish(proofs, request)
+        except Rejected as e:
+            if self.native is not None and linked is None:
+                with contextlib.suppress(Rejected, Undecided):
+                    check_native(self.native, proofs, *image)
+                    raise Disagreement(f"holcheck accepts, Go refuses: {e}") from e
+            raise
         receipt.update(
             Input=None if source is None else digest(source),
             Mode=mode,
@@ -854,8 +916,18 @@ class Session(contextlib.ExitStack):
         )
         if self.checker is not None:
             before = time.perf_counter()
-            check_again(self.checker, proofs, binary, request["Image"]["SHA256"])
+            try:
+                check_again(self.checker, proofs, *image)
+            except Rejected as e:
+                raise Disagreement(f"Go accepts, Python refuses: {e}") from e
             receipt.update(Python=True, PythonMs=measure(before))
+        if self.native is not None:
+            before = time.perf_counter()
+            try:
+                check_native(self.native, proofs, *image)
+            except Rejected as e:
+                raise Disagreement(f"Go accepts, holcheck refuses: {e}") from e
+            receipt.update(Pel=True, PelMs=measure(before))
         if output is not None:
             publish(output, folder, proofs, receipt, request, compact)
         return receipt
@@ -1233,6 +1305,7 @@ def main():
     )
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", action="store_true")
+    parser.add_argument("--pel", action="store_true", help="check with holcheck too")
     parser.add_argument("--compact", action="store_true")
     choose = parser.add_mutually_exclusive_group()
     choose.add_argument("--policy", type=Path)
@@ -1267,6 +1340,7 @@ def main():
         args.bin,
         ROOT / "prover/theories",
         ROOT / "hol/check.py" if args.python else None,
+        native=build_native(args.bin) if args.pel else None,
     ) as session:
         if args.function:
             source = session.choose(source, args.function, imports(args.source))

@@ -1,0 +1,438 @@
+use log;
+use cache;
+use server;
+use strings;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use hash;
+use list;
+use fields;
+
+const DESC: usize = b"desc";
+const ASC: usize = b"asc";
+const ALPHA: usize = b"alpha";
+const BY: usize = b"by";
+const LIMITED: usize = b"limit";
+const STORED: usize = b"store";
+const TAKE: usize = b"get";
+const DOWN: usize = 1;
+const TEXT: usize = 2;
+const BYKEY: usize = 4;
+const AS_IS: usize = 8;
+const INTO: usize = 16;
+const GETS: usize = 32;
+const PLACE: usize = 24;
+const NOTHING: usize = 4294967295;
+
+fn sort_star(s: &[u8], a: usize, b: usize) -> usize
+{
+    let mut i = a;
+    while i < b {
+        if s[i] == 42 { return i; }
+        i = i + 1;
+    }
+    return b;
+}
+
+fn sort_options(s: &[u8], from: usize, count: usize, only: bool) -> (usize, usize, usize, usize, usize, usize, usize, usize)
+{
+    let mut at = from;
+    let mut left = count;
+    let mut set = 0;
+    let mut a = 0;
+    let mut b = 0;
+    let mut skip = 0;
+    let mut most = FAR;
+    let mut c = 0;
+    let mut e = 0;
+    while left > 0 {
+        let (next, x, y) = item(s, at);
+        at = next;
+        left = left - 1;
+        let w = word(s, x, y);
+        let mut known = false;
+        if w == ASC { set = set & 18446744073709551614; known = true; }
+        if w == DESC { set = set | DOWN; known = true; }
+        if w == ALPHA { set = set | TEXT; known = true; }
+        if w == LIMITED && left >= 2 {
+            let (after, u, v) = item(s, at);
+            let (end, i, j) = item(s, after);
+            let (good, first) = integer(s[u..v]);
+            let (fine, many) = integer(s[i..j]);
+            if good == false || fine == false { return (2, 0, 0, 0, 0, 0, 0, 0); }
+            skip = 0;
+            if first > ZERO { skip = first - ZERO; }
+            most = FAR;
+            if many >= ZERO { most = many - ZERO; }
+            at = end;
+            left = left - 2;
+            known = true;
+        }
+        if known == false && left >= 1 {
+            let (after, u, v) = item(s, at);
+            if w == STORED && only == false {
+                set = set | INTO;
+                c = u;
+                e = v;
+                known = true;
+            }
+            if w == BY {
+                set = set | BYKEY;
+                if sort_star(s, u, v) == v { set = set | AS_IS; }
+                a = u;
+                b = v;
+                known = true;
+            }
+            if w == TAKE {
+                set = set + GETS;
+                known = true;
+            }
+            at = after;
+            left = left - 1;
+        }
+        if known == false { return (1, 0, 0, 0, 0, 0, 0, 0); }
+    }
+    return (0, set, a, b, skip, most, c, e);
+}
+
+fn sort_look(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], a: usize, b: usize, from: usize, n: usize) -> (bool, usize, usize)
+{
+    let base = t[POOL];
+    if b - a == 1 && s[a] == 35 { return (true, from, n); }
+    let star = sort_star(s, a, b);
+    if star == b { return (false, 0, 0); }
+    let mut end = b;
+    let mut field = b;
+    let mut i = star + 1;
+    while i + 2 < b {
+        if field == b && s[i] == 45 && s[i + 1] == 62 {
+            end = i;
+            field = i + 2;
+        }
+        i = i + 1;
+    }
+    let first = star - a;
+    copy(d[0..first], s[a..star]);
+    copy(d[first..first + n], m[from..from + n]);
+    let size = first + n + (end - star - 1);
+    copy(d[first + n..size], s[star + 1..end]);
+    let p = cache_find(t, m[0..base], d[0..size]);
+    if p == base { return (false, 0, 0); }
+    let type = typed(m, p);
+    let at = p + NODE + size;
+    if field == b {
+        if type != 0 { return (false, 0, 0); }
+        return (true, at, m.read_u32_le(p + VALUE));
+    }
+    if type != HASH_KIND { return (false, 0, 0); }
+    if m.read_u32_le(p + VALUE) != 8 {
+        let (found, long) = small_seek(m, at, s[field..b]);
+        if found == 0 { return (false, 0, 0); }
+        return (true, found, long);
+    }
+    let r = m.read_u64_le(at) * UNIT + 4;
+    let h = hashed(s[field..b], table_seed(m[base..m.len()]));
+    let (_, spot, tail) = table_find(m[base..m.len()], r, s[field..b], PAIRS, h);
+    if spot == 0 { return (false, 0, 0); }
+    let (x, k, _) = text_at(m[base..m.len()], tail);
+    return (true, base + x, k);
+}
+
+fn sort_note(d: &mut [u8], i: usize, from: usize, n: usize) -> usize
+{
+    d.write_u64_le(i * PLACE, from);
+    d.write_u32_le(i * PLACE + 8, n);
+    d.write_u32_le(i * PLACE + 12, 0);
+    d.write_u64_le(i * PLACE + 16, 0);
+    return i + 1;
+}
+
+fn sort_gather(m: &[u8], base: usize, d: &mut [u8], r: usize, kind: usize) -> usize
+{
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut widest = 0;
+    let mut i = 0;
+    if kind == SET_KIND {
+        let size = m.read_u32_le(base + r + SIZE);
+        let mut slot = 0;
+        while slot < size {
+            let b = table_bucket(m[base..m.len()], r, slot);
+            slot = slot + 1;
+            if b != 0 {
+                let mut at = b + BODY;
+                let end = at + m.read_u32_le(base + b + USED);
+                while at < end {
+                    let (from, n, next) = text_at(m[base..m.len()], at);
+                    i = sort_note(d, i, base + from, n);
+                    if n > widest { widest = n; }
+                    at = next;
+                }
+            }
+        }
+        return widest;
+    }
+    let mut mode = PLAIN;
+    let mut past = 0;
+    if kind == SORTED_KIND { mode = SCORES; past = 8; }
+    while i < total {
+        let (first, n) = row_get(m[base..m.len()], r, i, mode);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            left = left - 1;
+            let (from, k, next) = text_at(m[base..m.len()], at);
+            i = sort_note(d, i, base + from, k);
+            if k > widest { widest = k; }
+            at = next + past;
+        }
+    }
+    return widest;
+}
+
+fn sort_after(m: &[u8], d: &[u8], x: usize, y: usize, set: usize) -> bool
+{
+    let mut order = 1;
+    let a = d.read_u64_le(x);
+    let b = d.read_u64_le(y);
+    let n = d.read_u32_le(x + 8);
+    let k = d.read_u32_le(y + 8);
+    let u = d.read_u64_le(x + 16);
+    let v = d.read_u64_le(y + 16);
+    if set & TEXT == 0 {
+        if u < v { order = 0; }
+        if u > v { order = 2; }
+        if u == v { order = text_order(m[a..a + n], m[b..b + k]); }
+    } else if set & BYKEY == 0 {
+        order = text_order(m[a..a + n], m[b..b + k]);
+    } else {
+        let i = d.read_u32_le(x + 12);
+        let j = d.read_u32_le(y + 12);
+        if i == NOTHING || j == NOTHING {
+            if i != j {
+                order = 0;
+                if j == NOTHING { order = 2; }
+            }
+        } else {
+            order = text_order(m[u..u + i], m[v..v + j]);
+        }
+    }
+    if set & DOWN != 0 { return is(order, 0); }
+    return is(order, 2);
+}
+
+fn sort_move(d: &mut [u8], to: usize, from: usize) -> usize
+{
+    d.write_u64_le(to, d.read_u64_le(from));
+    d.write_u64_le(to + 8, d.read_u64_le(from + 8));
+    d.write_u64_le(to + 16, d.read_u64_le(from + 16));
+    return 0;
+}
+
+fn sort_all(m: &[u8], d: &mut [u8], n: usize, set: usize) -> usize
+{
+    let end = n * PLACE;
+    let mut from = 0;
+    let mut to = end;
+    let mut run = PLACE;
+    while run < end {
+        let mut low = 0;
+        while low < end {
+            let mut middle = low + run;
+            if middle > end { middle = end; }
+            let mut high = middle + run;
+            if high > end { high = end; }
+            let mut x = low;
+            let mut y = middle;
+            let mut out = low;
+            while out < high {
+                let mut right = false;
+                if x == middle {
+                    right = true;
+                } else if y < high {
+                    right = sort_after(m, d, from + x, from + y, set);
+                }
+                if right == true {
+                    sort_move(d, to + out, from + y);
+                    y = y + PLACE;
+                } else {
+                    sort_move(d, to + out, from + x);
+                    x = x + PLACE;
+                }
+                out = out + PLACE;
+            }
+            low = high;
+        }
+        let other = from;
+        from = to;
+        to = other;
+        run = run * 2;
+    }
+    return from;
+}
+
+fn sort_wider(t: &mut [u64], d: &mut [u8], n: usize) -> usize
+{
+    let mut want = d.len() * 2 + n;
+    if want > t[MOST] && d.len() + n < t[MOST] { want = t[MOST]; }
+    return more(t, d, want);
+}
+
+fn sort_unreal(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR One or more scores can't be converted into double\r\n");
+    return 56;
+}
+
+fn sort_store(t: &mut [u64], m: &mut [u8], d: &mut [u8], q: usize) -> usize
+{
+    let room = kinds_ready(t, m, q);
+    if room == false { return exhausted(t, d); }
+    let argc = t[ARGC];
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let rest = t[REST];
+    let taken = t[TAKEN];
+    let (_, _, n, _, _, a, b, p) = parse(d[0..q]);
+    cache_drop(t, m[0..t[POOL]], d[a..b]);
+    t[ARGC] = n;
+    t[FROM] = a;
+    t[UPTO] = b;
+    t[REST] = p;
+    t[TAKEN] = q;
+    let size = list_push(t, m, d[0..q], d[q..d.len()], RPUSH);
+    t[ARGC] = argc;
+    t[FROM] = from;
+    t[UPTO] = upto;
+    t[REST] = rest;
+    t[TAKEN] = taken;
+    return field_down(d, q, q + size);
+}
+
+fn sort(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], only: bool) -> usize
+{
+    let base = t[POOL];
+    let (state, given, a, b, skip, most, c, e) = sort_options(s, t[REST], t[ARGC] - 2, only);
+    if state == 1 { return syntax(d); }
+    if state == 2 { return unfit(d); }
+    let mut set = given;
+    let mut r = 0;
+    let mut n = 0;
+    let mut kind = 0;
+    let p = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
+    if p != base {
+        kind = typed(m, p);
+        if kind != LIST_KIND && kind != SET_KIND && kind != SORTED_KIND { return mistyped(d); }
+        r = m.read_u64_le(p + NODE + (t[UPTO] - t[FROM])) * UNIT + 4;
+        n = m.read_u32_le(base + r + TOTAL);
+    }
+    let names = 2 * n * PLACE;
+    if d.len() < names + 2048 { return more(t, d, names + 2048); }
+    let mut widest = 0;
+    if n > 0 { widest = sort_gather(m, base, d, r, kind); }
+    let start = names + s.len() + widest;
+    if d.len() < start + 2048 { return more(t, d, start + 2048); }
+    if set & AS_IS != 0 && set & INTO != 0 && kind == SET_KIND { set = (set | TEXT) & 18446744073709551603; }
+    let mut order = 0;
+    if set & AS_IS == 0 {
+        let mut i = 0;
+        while i < n {
+            let x = i * PLACE;
+            let mut from = d.read_u64_le(x);
+            let mut size = d.read_u32_le(x + 8);
+            let mut here = true;
+            if set & BYKEY != 0 {
+                let (found, u, k) = sort_look(t, m, s, d[names..start], a, b, from, size);
+                here = found;
+                from = u;
+                size = k;
+            }
+            if set & TEXT != 0 {
+                if here == false { size = NOTHING; }
+                d.write_u32_le(x + 12, size);
+                d.write_u64_le(x + 16, from);
+            } else {
+                let mut bits = 0;
+                let mut until = 0;
+                while until < size && m[from + until] > 0 { until = until + 1; }
+                if here == true && until > 0 {
+                    let (good, got) = score_read(m[from..from + until]);
+                    if good != 1 { return sort_unreal(d); }
+                    bits = got;
+                }
+                d.write_u64_le(x + 16, row_order(bits));
+            }
+            i = i + 1;
+        }
+        order = sort_all(m, d, n, set);
+    }
+    let mut first = skip;
+    let mut last = n;
+    if first > n { first = n; }
+    if most < n - first { last = first + most; }
+    let gets = given / GETS;
+    let mut many = last - first;
+    if gets > 0 { many = many * gets; }
+    if set & INTO != 0 && many == 0 {
+        let gone = cache_drop(t, m[0..base], s[c..e]);
+        return integral(d, 0);
+    }
+    let mut out = start;
+    if set & INTO != 0 {
+        out = heading(d, out, many + 2);
+        d.write(out, b"$5\r\nRPUSH\r\n");
+        out = bulk(d, out + 11, s[c..e]);
+        if out == 0 { return sort_wider(t, d, e - c); }
+    } else {
+        out = heading(d, out, many);
+    }
+    let mut i = first;
+    while i < last {
+        let mut x = order + i * PLACE;
+        if set & AS_IS != 0 && kind != SET_KIND && set & DOWN != 0 { x = (n - 1 - i) * PLACE; }
+        let from = d.read_u64_le(x);
+        let size = d.read_u32_le(x + 8);
+        i = i + 1;
+        let mut left = gets;
+        let mut at = t[REST];
+        if gets == 0 { left = 1; }
+        while left > 0 {
+            left = left - 1;
+            let mut here = true;
+            let mut u = from;
+            let mut k = size;
+            if gets > 0 {
+                let mut steps = s.len();
+                while steps > 0 {
+                    steps = steps - 1;
+                    let (next, g, h) = item(s, at);
+                    let w = word(s, g, h);
+                    let (after, y, z) = item(s, next);
+                    at = next;
+                    if w == TAKE || w == BY || w == STORED { at = after; }
+                    if w == LIMITED {
+                        let (later, _, _) = item(s, after);
+                        at = later;
+                    }
+                    if w == TAKE {
+                        steps = 0;
+                        let (found, v, wide) = sort_look(t, m, s, d[names..start], y, z, from, size);
+                        here = found;
+                        u = v;
+                        k = wide;
+                    }
+                }
+            }
+            if here == false && set & INTO != 0 { u = 0; k = 0; here = true; }
+            if d.len() - out < k + 64 { return sort_wider(t, d, k + 64); }
+            if here == true { out = bulk(d, out, m[u..u + k]); } else { out = nothing(d, out); }
+        }
+    }
+    let end = field_down(d, start, out);
+    if set & INTO == 0 { return end; }
+    if d.len() < 2 * end + 2048 { return more(t, d, 2 * end + 2048); }
+    return sort_store(t, m, d, end);
+}

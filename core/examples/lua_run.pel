@@ -1,0 +1,1256 @@
+use double;
+use real;
+use log;
+use cache;
+use server;
+use digits;
+use score;
+use number;
+use sha1;
+use lua_compile;
+
+const L_NIL: usize = 18444773748872577024;
+const L_FALSE: usize = 18445055223849287680;
+const L_TRUE: usize = 18445055223849287681;
+const L_STRING: usize = 18445336698825998336;
+const L_TABLE: usize = 18445618173802708992;
+const L_FUNCTION: usize = 18445899648779419648;
+const L_SYSTEM: usize = 18446181123756130304;
+const L_BOX: usize = 18446462598732840960;
+const L_EMPTY: usize = 18446744073709551615;
+const T_BOOL: usize = 65530;
+const T_STRING: usize = 65531;
+const T_TABLE: usize = 65532;
+const T_FUNCTION: usize = 65533;
+const T_SYSTEM: usize = 65534;
+const L_AT: usize = 281474976710655;
+const KIND_STRING: usize = 1;
+const KIND_TABLE: usize = 2;
+const KIND_ARRAY: usize = 3;
+const KIND_HASH: usize = 4;
+const KIND_CLOSURE: usize = 5;
+const KIND_BOX: usize = 6;
+const KIND_NAMES: usize = 7;
+const RESERVE: usize = 65536;
+const FRAME: usize = 64;
+const MOST_RESULTS: usize = 8000;
+
+const X_PLAIN: usize = 1;
+const X_VALUE: usize = 2;
+const S_MEMORY_FULL: usize = 1;
+const S_ARITHMETIC: usize = 2;
+const S_INDEX: usize = 3;
+const S_CALL: usize = 4;
+const S_CONCAT: usize = 5;
+const S_LENGTH: usize = 6;
+const S_COMPARE: usize = 7;
+const S_DEPTH: usize = 8;
+const S_NIL_KEY: usize = 9;
+const S_NAN_KEY: usize = 10;
+const S_READONLY: usize = 11;
+const S_UNPACK: usize = 12;
+const S_ARGUMENT: usize = 13;
+const S_FOR: usize = 14;
+const S_NEXT: usize = 15;
+const S_LIBRARY: usize = 16;
+const S_LONG: usize = 17;
+const S_CLOCK: usize = 18;
+const S_ASSERT: usize = 19;
+const S_BASE: usize = 20;
+const S_SPLICE: usize = 21;
+const S_CONTENT: usize = 22;
+
+fn lua_type_name(d: &mut [u8], at: usize, v: usize) -> usize
+{
+    if v < L_NIL {
+        d.write(at, b"number");
+        return at + 6;
+    }
+    let t = v >> 48;
+    if v == L_NIL {
+        d.write(at, b"nil");
+        return at + 3;
+    }
+    if t == T_BOOL {
+        d.write(at, b"boolean");
+        return at + 7;
+    }
+    if t == T_STRING {
+        d.write(at, b"string");
+        return at + 6;
+    }
+    if t == T_TABLE {
+        d.write(at, b"table");
+        return at + 5;
+    }
+    d.write(at, b"function");
+    return at + 8;
+}
+
+fn lua_say(g: &mut [u8], what: usize, v: usize, w: usize) -> usize
+{
+    if g.read_u64_le(H_ERR) != 0 { return L_NIL; }
+    let mut n = 0;
+    let d = MSG;
+    if what == S_MEMORY_FULL {
+        g.write(d, b"not enough memory: the script needs more than script-memory-limit (");
+        n = digits(g, d + 67, g.read_u64_le(H_LIMIT)) - d;
+        g.write(d + n, b" bytes)");
+        n = n + 7;
+        if g.read_u64_le(H_FULL) == 0 {
+            g.write_u64_le(H_FULL, 1);
+            g.write_u64_le(H_END, g.read_u64_le(H_HARD));
+        }
+    } else if what == S_ARITHMETIC {
+        g.write(d, b"attempt to perform arithmetic on a ");
+        n = lua_type_name(g, d + 35, v) - d;
+        g.write(d + n, b" value");
+        n = n + 6;
+    } else if what == S_INDEX {
+        g.write(d, b"attempt to index a ");
+        n = lua_type_name(g, d + 19, v) - d;
+        g.write(d + n, b" value");
+        n = n + 6;
+    } else if what == S_CALL {
+        g.write(d, b"attempt to call a ");
+        n = lua_type_name(g, d + 18, v) - d;
+        g.write(d + n, b" value");
+        n = n + 6;
+    } else if what == S_CONCAT {
+        g.write(d, b"attempt to concatenate a ");
+        n = lua_type_name(g, d + 25, v) - d;
+        g.write(d + n, b" value");
+        n = n + 6;
+    } else if what == S_LENGTH {
+        g.write(d, b"attempt to get length of a ");
+        n = lua_type_name(g, d + 27, v) - d;
+        g.write(d + n, b" value");
+        n = n + 6;
+    } else if what == S_COMPARE {
+        let mut same = false;
+        if v < L_NIL && w < L_NIL || v >= L_NIL && w >= L_NIL && v >> 48 == w >> 48 { same = true; }
+        if same == true {
+            g.write(d, b"attempt to compare two ");
+            n = lua_type_name(g, d + 23, v) - d;
+            g.write(d + n, b" values");
+            n = n + 7;
+        } else {
+            g.write(d, b"attempt to compare ");
+            n = lua_type_name(g, d + 19, v) - d;
+            g.write(d + n, b" with ");
+            n = lua_type_name(g, d + n + 6, w) - d;
+        }
+    } else if what == S_DEPTH {
+        g.write(d, b"stack overflow");
+        n = 14;
+    } else if what == S_NIL_KEY {
+        g.write(d, b"table index is nil");
+        n = 18;
+    } else if what == S_NAN_KEY {
+        g.write(d, b"table index is NaN");
+        n = 18;
+    } else if what == S_READONLY {
+        g.write(d, b"Attempt to modify a readonly table");
+        n = 34;
+    } else if what == S_UNPACK {
+        g.write(d, b"too many results to unpack");
+        n = 26;
+    } else if what == S_ARGUMENT {
+        g.write(d, b"bad argument #");
+        n = digits(g, d + 14, w >> 8) - d;
+        g.write(d + n, b" (");
+        if w & 255 == 1 {
+            g.write(d + n + 2, b"number expected, got ");
+            n = n + 23;
+        } else if w & 255 == 2 {
+            g.write(d + n + 2, b"string expected, got ");
+            n = n + 23;
+        } else {
+            g.write(d + n + 2, b"table expected, got ");
+            n = n + 22;
+        }
+        if w & 255 == 4 {
+            g.write(d + n - 20, b"value expected)");
+            n = n - 5;
+        } else if v == L_EMPTY {
+            g.write(d + n, b"no value)");
+            n = n + 9;
+        } else {
+            n = lua_type_name(g, d + n, v) - d;
+            g.write(d + n, b")");
+            n = n + 1;
+        }
+    } else if what == S_FOR {
+        g.write(d, b"'for' initial value, limit and step must be numbers");
+        n = 51;
+    } else if what == S_NEXT {
+        g.write(d, b"invalid key to 'next'");
+        n = 21;
+    } else if what == S_LIBRARY {
+        g.write(d, b"this function or library is not supported by this server yet");
+        n = 60;
+    } else if what == S_LONG {
+        g.write(d, b"the reply of the command does not fit into script-memory-limit");
+        n = 62;
+    } else if what == S_CLOCK {
+        g.write(d, b"the script ran for too long and was stopped before its first write");
+        n = 66;
+    } else if what == S_ASSERT {
+        g.write(d, b"assertion failed!");
+        n = 17;
+    } else if what == S_BASE {
+        g.write(d, b"bad argument #2 to 'tonumber' (base out of range)");
+        n = 49;
+    } else if what == S_SPLICE {
+        g.write(d, b"invalid value (at index ");
+        n = digits(g, d + 24, w) - d;
+        g.write(d + n, b") in table for 'concat'");
+        n = n + 23;
+    } else {
+        g.write(d, b"wrong number or type of arguments");
+        n = 33;
+    }
+    g.write_u64_le(H_MSG_N, n);
+    g.write_u64_le(H_ERR, X_PLAIN);
+    return L_NIL;
+}
+
+fn lua_alloc(g: &mut [u8], n: usize, kind: usize) -> usize
+{
+    let at = g.read_u64_le(H_HEAP);
+    let size = (n + 7) / 8;
+    if at + size * 8 > g.read_u64_le(H_END) {
+        lua_say(g, S_MEMORY_FULL, 0, 0);
+        return 0;
+    }
+    g.write_u64_le(H_HEAP, at + size * 8);
+    g.write_u64_le(at, size << 8 | kind);
+    return at;
+}
+
+fn lua_names(g: &mut [u8], size: usize) -> bool
+{
+    let at = lua_alloc(g, 8 + 4 * size, KIND_NAMES);
+    if at == 0 { return false; }
+    let mut i = 0;
+    while i < size {
+        g.write_u64_le(at + 8 + 4 * i, 0);
+        i = i + 2;
+    }
+    let old_at = g.read_u64_le(H_NAMES);
+    let old_size = g.read_u64_le(H_NAMES_SIZE);
+    i = 0;
+    while i < old_size {
+        let mut p = g.read_u32_le(old_at + 4 * i);
+        let mut fuel = 1048576;
+        while p > 0 && fuel > 0 {
+            fuel = fuel - 1;
+            let s = p * 8;
+            let next = g.read_u32_le(s + 12);
+            let slot = at + 8 + 4 * (g.read_u32_le(s + 8) & size - 1);
+            g.write_u32_le(s + 12, g.read_u32_le(slot));
+            g.write_u32_le(slot, p);
+            p = next;
+        }
+        i = i + 1;
+    }
+    g.write_u64_le(H_NAMES, at + 8);
+    g.write_u64_le(H_NAMES_SIZE, size);
+    return true;
+}
+
+fn lua_string(g: &mut [u8], from: usize, n: usize) -> usize
+{
+    let h = lua_hash(g, from, n);
+    let size = g.read_u64_le(H_NAMES_SIZE);
+    let mut slot = g.read_u64_le(H_NAMES) + 4 * (h & size - 1);
+    let first = g.read_u32_le(slot);
+    let mut p = first;
+    let mut fuel = 1048576;
+    while p > 0 && fuel > 0 {
+        fuel = fuel - 1;
+        let s = p * 8;
+        if g.read_u32_le(s + 8) == h && g.read_u64_le(s + 16) == n {
+            if lua_equal(g, s + 24, from, n) == true { return L_STRING | s; }
+        }
+        p = g.read_u32_le(s + 12);
+    }
+    let heap = g.read_u64_le(H_HEAP);
+    let at = lua_alloc(g, 24 + n, KIND_STRING);
+    if at == 0 { return L_NIL; }
+    if from != heap + 24 { lua_move(g, at + 24, from, n); }
+    g.write_u32_le(at + 8, h);
+    g.write_u32_le(at + 12, first);
+    g.write_u64_le(at + 16, n);
+    g.write_u32_le(slot, at / 8);
+    let count = g.read_u64_le(H_NAMES_COUNT) + 1;
+    g.write_u64_le(H_NAMES_COUNT, count);
+    if count > size {
+        let done = lua_names(g, size * 4);
+        if done == false { return L_NIL; }
+    }
+    return L_STRING | at;
+}
+
+fn lua_text_of(g: &[u8], v: usize) -> (usize, usize)
+{
+    let s = v & L_AT;
+    return (s + 24, g.read_u64_le(s + 16));
+}
+
+fn lua_table(g: &mut [u8]) -> usize
+{
+    let t = lua_alloc(g, 40, KIND_TABLE);
+    if t == 0 { return L_NIL; }
+    g.write_u64_le(t + 8, 0);
+    g.write_u64_le(t + 16, 0);
+    g.write_u64_le(t + 24, 0);
+    g.write_u64_le(t + 32, 0);
+    return L_TABLE | t;
+}
+
+fn lua_code(g: &[u8], k: usize) -> usize
+{
+    if k >> 48 == T_STRING { return g.read_u32_le((k & L_AT) + 8); }
+    let h = (k ^ k >> 32).wrapping_mul(11400714819323198485);
+    return h >> 32;
+}
+
+fn lua_find(g: &[u8], t: usize, k: usize) -> usize
+{
+    let size = g.read_u32_le(t + 24);
+    if size == 0 { return 0; }
+    let base = g.read_u32_le(t + 20) * 8;
+    let mut i = lua_code(g, k) & size - 1;
+    let mut fuel = size;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let p = base + 16 * i;
+        let key = g.read_u64_le(p);
+        if key == k { return p; }
+        if key == L_EMPTY { return 0; }
+        i = i + 1 & size - 1;
+    }
+    return 0;
+}
+
+fn lua_get(g: &[u8], t: usize, key: usize) -> usize
+{
+    let mut k = key;
+    if k < L_NIL {
+        let (good, n) = num_whole(k);
+        if good == true && n > 0 && n <= g.read_u32_le(t + 12) {
+            return g.read_u64_le(g.read_u32_le(t + 8) * 8 + 8 * (n - 1));
+        }
+        if k == SIGN { k = 0; }
+    }
+    let p = lua_find(g, t, k);
+    if p == 0 { return L_NIL; }
+    return g.read_u64_le(p + 8);
+}
+
+fn lua_rehash(g: &mut [u8], t: usize) -> bool
+{
+    let size = g.read_u32_le(t + 24);
+    let base = g.read_u32_le(t + 20) * 8;
+    let mut live = 1;
+    let mut i = 0;
+    while i < size {
+        if g.read_u64_le(base + 16 * i + 8) != L_NIL { live = live + 1; }
+        i = i + 1;
+    }
+    let mut next = 4;
+    while next * 3 < live * 4 + live { next = next * 2; }
+    let at = lua_alloc(g, 8 + 16 * next, KIND_HASH);
+    if at == 0 { return false; }
+    i = 0;
+    while i < next {
+        g.write_u64_le(at + 8 + 16 * i, L_EMPTY);
+        g.write_u64_le(at + 16 + 16 * i, L_NIL);
+        i = i + 1;
+    }
+    let mut used = 0;
+    i = 0;
+    while i < size {
+        let v = g.read_u64_le(base + 16 * i + 8);
+        if v != L_NIL {
+            let k = g.read_u64_le(base + 16 * i);
+            let mut j = lua_code(g, k) & next - 1;
+            while used < next && g.read_u64_le(at + 8 + 16 * j) != L_EMPTY { j = j + 1 & next - 1; }
+            g.write_u64_le(at + 8 + 16 * j, k);
+            g.write_u64_le(at + 16 + 16 * j, v);
+            used = used + 1;
+        }
+        i = i + 1;
+    }
+    g.write_u32_le(t + 20, (at + 8) / 8);
+    g.write_u32_le(t + 24, next);
+    g.write_u32_le(t + 28, used);
+    return true;
+}
+
+fn lua_reserve(g: &mut [u8], t: usize, want: usize) -> bool
+{
+    let have = g.read_u32_le(t + 16);
+    if want <= have { return true; }
+    let old_at = g.read_u32_le(t + 8) * 8;
+    let heap = g.read_u64_le(H_HEAP);
+    let mut next = have * 2;
+    if next < 4 { next = 4; }
+    if next < want { next = want; }
+    if have > 0 && old_at + 8 * have == heap && heap + 8 * (next - have) <= g.read_u64_le(H_END) {
+        g.write_u64_le(H_HEAP, heap + 8 * (next - have));
+        g.write_u64_le(old_at - 8, next + 1 << 8 | KIND_ARRAY);
+        g.write_u32_le(t + 16, next);
+        return true;
+    }
+    let at = lua_alloc(g, 8 + 8 * next, KIND_ARRAY);
+    if at == 0 { return false; }
+    lua_move(g, at + 8, old_at, 8 * g.read_u32_le(t + 12));
+    g.write_u32_le(t + 8, (at + 8) / 8);
+    g.write_u32_le(t + 16, next);
+    return true;
+}
+
+fn lua_append(g: &mut [u8], t: usize, v: usize) -> bool
+{
+    let n = g.read_u32_le(t + 12);
+    if n >= g.read_u32_le(t + 16) {
+        let done = lua_reserve(g, t, n + 1);
+        if done == false { return false; }
+    }
+    g.write_u64_le(g.read_u32_le(t + 8) * 8 + 8 * n, v);
+    g.write_u32_le(t + 12, n + 1);
+    return true;
+}
+
+fn lua_trim(g: &mut [u8], t: usize) -> usize
+{
+    let base = g.read_u32_le(t + 8) * 8;
+    let mut n = g.read_u32_le(t + 12);
+    while n > 0 && g.read_u64_le(base + 8 * (n - 1)) == L_NIL { n = n - 1; }
+    g.write_u32_le(t + 12, n);
+    return n;
+}
+
+fn lua_set(g: &mut [u8], t: usize, key: usize, v: usize) -> usize
+{
+    let mut k = key;
+    if k < L_NIL {
+        let (good, n) = num_whole(k);
+        if good == true && n > 0 {
+            let count = g.read_u32_le(t + 12);
+            if n <= count {
+                g.write_u64_le(g.read_u32_le(t + 8) * 8 + 8 * (n - 1), v);
+                if v == L_NIL && n == count { lua_trim(g, t); }
+                return 0;
+            }
+            if n == count + 1 && v != L_NIL {
+                let done = lua_append(g, t, v);
+                if done == false || g.read_u32_le(t + 28) == 0 { return 0; }
+                let old_one = lua_find(g, t, k);
+                if old_one != 0 { g.write_u64_le(old_one + 8, L_NIL); }
+                let mut next = n + 1;
+                let mut fuel = g.read_u32_le(t + 28);
+                while fuel > 0 {
+                    fuel = fuel - 1;
+                    let p = lua_find(g, t, num_of(next, 0));
+                    if p == 0 { break; }
+                    let w = g.read_u64_le(p + 8);
+                    if w == L_NIL { break; }
+                    g.write_u64_le(p + 8, L_NIL);
+                    lua_append(g, t, w);
+                    next = next + 1;
+                }
+                return 0;
+            }
+        }
+        if k & SIZED > ENDLESS { return lua_say(g, S_NAN_KEY, 0, 0); }
+        if k == SIGN { k = 0; }
+    }
+    if k == L_NIL { return lua_say(g, S_NIL_KEY, 0, 0); }
+    let p = lua_find(g, t, k);
+    if p != 0 {
+        g.write_u64_le(p + 8, v);
+        return 0;
+    }
+    if v == L_NIL { return 0; }
+    let mut size = g.read_u32_le(t + 24);
+    let used = g.read_u32_le(t + 28);
+    if (used + 1) * 4 > size * 3 {
+        let done = lua_rehash(g, t);
+        if done == false { return 0; }
+        size = g.read_u32_le(t + 24);
+    }
+    let base = g.read_u32_le(t + 20) * 8;
+    let mut i = lua_code(g, k) & size - 1;
+    let mut fuel = size;
+    while fuel > 0 && g.read_u64_le(base + 16 * i) != L_EMPTY {
+        fuel = fuel - 1;
+        i = i + 1 & size - 1;
+    }
+    g.write_u64_le(base + 16 * i, k);
+    g.write_u64_le(base + 16 * i + 8, v);
+    g.write_u32_le(t + 28, g.read_u32_le(t + 28) + 1);
+    return 0;
+}
+
+fn lua_after(g: &mut [u8], t: usize, k: usize) -> (usize, usize)
+{
+    let count = g.read_u32_le(t + 12);
+    let size = g.read_u32_le(t + 24);
+    let array = g.read_u32_le(t + 8) * 8;
+    let base = g.read_u32_le(t + 20) * 8;
+    let mut i = 0;
+    let mut j = 0;
+    if k != L_NIL {
+        let mut n = 0;
+        if k < L_NIL {
+            let (_, w) = num_whole(k);
+            n = w;
+        }
+        if n > 0 && n <= count { i = n; } else {
+            i = count;
+            let p = lua_find(g, t, k);
+            if p != 0 { j = (p - base) / 16 + 1; } else if n == 0 || n > g.read_u32_le(t + 16) {
+                lua_say(g, S_NEXT, 0, 0);
+                return (L_NIL, L_NIL);
+            }
+        }
+    }
+    while i < count {
+        let v = g.read_u64_le(array + 8 * i);
+        i = i + 1;
+        if v != L_NIL { return (num_of(i, 0), v); }
+    }
+    while j < size {
+        let v = g.read_u64_le(base + 16 * j + 8);
+        if v != L_NIL { return (g.read_u64_le(base + 16 * j), v); }
+        j = j + 1;
+    }
+    return (L_NIL, L_NIL);
+}
+
+fn lua_number(g: &mut [u8], v: usize) -> (bool, usize)
+{
+    if v < L_NIL { return (true, v); }
+    if v >> 48 != T_STRING { return (false, 0); }
+    let (a, n) = lua_text_of(g, v);
+    let (good, bits) = num_read(g[a..a + n]);
+    return (good, bits);
+}
+
+fn lua_math(g: &mut [u8], op: usize, v: usize, w: usize) -> usize
+{
+    let (one, x) = lua_number(g, v);
+    let (two, y) = lua_number(g, w);
+    if one == false { return lua_say(g, S_ARITHMETIC, v, 0); }
+    if two == false { return lua_say(g, S_ARITHMETIC, w, 0); }
+    if op == O_ADD { return real_add(x, y); }
+    if op == O_SUB { return real_add(x, y ^ SIGN); }
+    if op == O_MUL { return real_times(x, y); }
+    if op == O_DIV { return num_divide(x, y); }
+    if op == O_MOD { return num_modulo(x, y); }
+    if op == O_POW { return num_power(x, y); }
+    return x ^ SIGN;
+}
+
+fn lua_below(g: &mut [u8], v: usize, w: usize, equal: bool) -> bool
+{
+    if v < L_NIL && w < L_NIL {
+        if num_less(v, w) == true { return true; }
+        if equal == true { return num_same(v, w); }
+        return false;
+    }
+    if v >> 48 == T_STRING && w >> 48 == T_STRING {
+        if v == w { return equal; }
+        let (a, n) = lua_text_of(g, v);
+        let (b, k) = lua_text_of(g, w);
+        let mut i = 0;
+        while i < n && i < k {
+            if g[a + i] != g[b + i] { return g[a + i] < g[b + i]; }
+            i = i + 1;
+        }
+        return n < k;
+    }
+    lua_say(g, S_COMPARE, v, w);
+    return false;
+}
+
+fn lua_same(v: usize, w: usize) -> bool
+{
+    if v < L_NIL && w < L_NIL { return num_same(v, w); }
+    return v == w;
+}
+
+fn lua_spell(g: &mut [u8], at: usize, v: usize) -> usize
+{
+    if v < L_NIL { return num_text(g, at, v, 14); }
+    if v >> 48 == T_STRING {
+        let (a, n) = lua_text_of(g, v);
+        lua_move(g, at, a, n);
+        return at + n;
+    }
+    if v == L_NIL {
+        g.write(at, b"nil");
+        return at + 3;
+    }
+    if v == L_TRUE {
+        g.write(at, b"true");
+        return at + 4;
+    }
+    if v == L_FALSE {
+        g.write(at, b"false");
+        return at + 5;
+    }
+    let mut p = lua_type_name(g, at, v);
+    g.write(p, b": 0x");
+    p = p + 4;
+    let mut i = 12;
+    while i > 0 {
+        i = i - 1;
+        let c = v >> 4 * i & 15;
+        if c < 10 { g[p] = 48 + c; } else { g[p] = 87 + c; }
+        p = p + 1;
+    }
+    return p;
+}
+
+fn lua_length(g: &mut [u8], v: usize) -> usize
+{
+    if v >> 48 == T_TABLE { return num_of(g.read_u32_le((v & L_AT) + 12), 0); }
+    if v >> 48 == T_STRING { return num_of(g.read_u64_le((v & L_AT) + 16), 0); }
+    return lua_say(g, S_LENGTH, v, 0);
+}
+
+fn lua_room(g: &mut [u8], n: usize) -> bool
+{
+    if g.read_u64_le(H_HEAP) + n + 64 <= g.read_u64_le(H_END) { return true; }
+    lua_say(g, S_MEMORY_FULL, 0, 0);
+    return false;
+}
+
+fn lua_join(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    let mut total = 0;
+    let mut i = 0;
+    while i < n {
+        let v = g.read_u64_le(at + 8 * i);
+        if v < L_NIL { total = total + 32; } else if v >> 48 == T_STRING {
+            total = total + g.read_u64_le((v & L_AT) + 16);
+        } else {
+            let mut j = n - 1;
+            while j > 0 {
+                let u = g.read_u64_le(at + 8 * (j - 1));
+                let w = g.read_u64_le(at + 8 * j);
+                if u >= L_NIL && u >> 48 != T_STRING { return lua_say(g, S_CONCAT, u, 0); }
+                if w >= L_NIL && w >> 48 != T_STRING { return lua_say(g, S_CONCAT, w, 0); }
+                j = j - 1;
+            }
+            return lua_say(g, S_CONCAT, v, 0);
+        }
+        i = i + 1;
+    }
+    let good = lua_room(g, total);
+    if good == false { return L_NIL; }
+    let from = g.read_u64_le(H_HEAP) + 24;
+    let mut p = from;
+    i = 0;
+    while i < n {
+        p = lua_spell(g, p, g.read_u64_le(at + 8 * i));
+        i = i + 1;
+    }
+    return lua_string(g, from, p - from);
+}
+
+fn lua_said(g: &mut [u8]) -> usize
+{
+    return lua_string(g, MSG, g.read_u64_le(H_MSG_N));
+}
+
+fn lua_wrap(g: &mut [u8], field: usize, n: usize, v: usize) -> usize
+{
+    let t = lua_table(g);
+    if t == L_NIL { return t; }
+    g.write_u64_le(MSG, field);
+    let k = lua_string(g, MSG, n);
+    if k == L_NIL { return k; }
+    lua_set(g, t & L_AT, k, v);
+    return t;
+}
+
+fn lua_argument(g: &mut [u8], at: usize, n: usize, i: usize) -> usize
+{
+    if i >= n { return L_NIL; }
+    return g.read_u64_le(at + 8 * (i + 1));
+}
+
+fn lua_wanted_number(g: &mut [u8], at: usize, n: usize, i: usize) -> usize
+{
+    let mut v = lua_argument(g, at, n, i);
+    let (good, x) = lua_number(g, v);
+    if good == true { return x; }
+    if i >= n { v = L_EMPTY; }
+    lua_say(g, S_ARGUMENT, v, i + 1 << 8 | 1);
+    return 0;
+}
+
+fn lua_wanted_int(g: &mut [u8], at: usize, n: usize, i: usize, other: usize) -> usize
+{
+    if i >= n { return other; }
+    if lua_argument(g, at, n, i) == L_NIL { return other; }
+    return num_cast(lua_wanted_number(g, at, n, i));
+}
+
+fn lua_wanted_text(g: &mut [u8], at: usize, n: usize, i: usize) -> (usize, usize)
+{
+    let mut v = lua_argument(g, at, n, i);
+    if v < L_NIL {
+        v = lua_join(g, at + 8 * (i + 1), 1);
+        if v == L_NIL { return (0, 0); }
+        g.write_u64_le(at + 8 * (i + 1), v);
+    }
+    if v >> 48 != T_STRING {
+        if i >= n { v = L_EMPTY; }
+        lua_say(g, S_ARGUMENT, v, i + 1 << 8 | 2);
+        return (0, 0);
+    }
+    let (a, k) = lua_text_of(g, v);
+    return (a, k);
+}
+
+fn lua_wanted_table(g: &mut [u8], at: usize, n: usize, i: usize) -> usize
+{
+    let mut v = lua_argument(g, at, n, i);
+    if v >> 48 == T_TABLE { return v & L_AT; }
+    if i >= n { v = L_EMPTY; }
+    lua_say(g, S_ARGUMENT, v, i + 1 << 8 | 3);
+    return 0;
+}
+
+fn lua_minus(n: usize) -> bool
+{
+    return n >> 63 == 1;
+}
+
+fn lua_place(n: usize, size: usize) -> usize
+{
+    if n >> 63 == 0 { return n; }
+    if 0 - n > size { return 0; }
+    return size - (0 - n) + 1;
+}
+
+fn lua_put(g: &mut [u8], at: usize, v: usize) -> usize
+{
+    g.write_u64_le(at, v);
+    return 1;
+}
+
+fn lua_do_string(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let (a, size) = lua_wanted_text(g, at, n, 0);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if id == 98 { return lua_put(g, at, num_of(size, 0)); }
+    if id == 97 || id == 102 {
+        let mut first = 1;
+        if id == 97 || n > 1 { first = lua_wanted_int(g, at, n, 1, 1); }
+        let mut end = size;
+        if id == 102 { end = first; }
+        let last = lua_wanted_int(g, at, n, 2, end);
+        let mut i = lua_place(first, size);
+        let mut j = lua_place(last, size);
+        if i == 0 { i = 1; }
+        if j > size { j = size; }
+        if i > j {
+            if id == 102 { return 0; }
+            return lua_put(g, at, lua_string(g, a, 0));
+        }
+        if id == 97 { return lua_put(g, at, lua_string(g, a + i - 1, j - i + 1)); }
+        if j - i >= MOST_RESULTS {
+            lua_say(g, S_UNPACK, 0, 0);
+            return 0;
+        }
+        let mut k = i;
+        while k <= j {
+            g.write_u64_le(at + 8 * (k - i), num_of(g[a + k - 1], 0));
+            k = k + 1;
+        }
+        return j - i + 1;
+    }
+    let mut times_over = 1;
+    if id == 101 {
+        times_over = lua_wanted_int(g, at, n, 1, 0);
+        if lua_minus(times_over) == true { times_over = 0; }
+        if times_over > 1073741824 || size > 1073741824 {
+            lua_say(g, S_MEMORY_FULL, 0, 0);
+            return 0;
+        }
+    }
+    let good = lua_room(g, size * times_over);
+    if good == false { return 0; }
+    let to = g.read_u64_le(H_HEAP) + 24;
+    let mut i = 0;
+    if id == 101 {
+        while i < times_over {
+            lua_move(g, to + i * size, a, size);
+            i = i + 1;
+        }
+        return lua_put(g, at, lua_string(g, to, size * times_over));
+    }
+    while i < size {
+        let mut c = g[a + i];
+        if id == 99 && c >= 97 && c <= 122 { c = c - 32; }
+        if id == 100 && c >= 65 && c <= 90 { c = c + 32; }
+        if id == 104 { g[to + size - 1 - i] = c; } else { g[to + i] = c; }
+        i = i + 1;
+    }
+    return lua_put(g, at, lua_string(g, to, size));
+}
+
+fn lua_do_table(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let t = lua_wanted_table(g, at, n, 0);
+    if t == 0 { return 0; }
+    let size = g.read_u32_le(t + 12);
+    if id == 129 {
+        if n == 2 {
+            lua_set(g, t, num_of(size + 1, 0), lua_argument(g, at, n, 1));
+            return 0;
+        }
+        if n != 3 {
+            lua_say(g, S_CONTENT, 0, 0);
+            return 0;
+        }
+        let to = lua_wanted_int(g, at, n, 1, 0);
+        let v = lua_argument(g, at, n, 2);
+        if to == 0 || to > size || v == L_NIL {
+            lua_set(g, t, num_signed(to), v);
+            return 0;
+        }
+        let done = lua_append(g, t, L_NIL);
+        if done == false { return 0; }
+        let base = g.read_u32_le(t + 8) * 8;
+        let mut i = size;
+        while i >= to {
+            g.write_u64_le(base + 8 * i, g.read_u64_le(base + 8 * (i - 1)));
+            i = i - 1;
+        }
+        g.write_u64_le(base + 8 * (to - 1), v);
+        return 0;
+    }
+    if id == 130 {
+        let from = lua_wanted_int(g, at, n, 1, size);
+        if size == 0 || from == 0 || from > size { return 0; }
+        let base = g.read_u32_le(t + 8) * 8;
+        let v = g.read_u64_le(base + 8 * (from - 1));
+        let mut i = from;
+        while i < size {
+            g.write_u64_le(base + 8 * (i - 1), g.read_u64_le(base + 8 * i));
+            i = i + 1;
+        }
+        g.write_u64_le(base + 8 * (size - 1), L_NIL);
+        lua_trim(g, t);
+        return lua_put(g, at, v);
+    }
+    if id == 131 {
+        let mut gap = 0;
+        let mut gap_at = 0;
+        if n > 1 && lua_argument(g, at, n, 1) != L_NIL {
+            let (a, k) = lua_wanted_text(g, at, n, 1);
+            gap_at = a;
+            gap = k;
+        }
+        let first = lua_wanted_int(g, at, n, 2, 1);
+        let last = lua_wanted_int(g, at, n, 3, size);
+        if g.read_u64_le(H_ERR) != 0 { return 0; }
+        let mut total = 0;
+        let mut i = first;
+        while i <= last && last < SIGN {
+            let v = lua_get(g, t, num_of(i, 0));
+            if v < L_NIL { total = total + 32; } else if v >> 48 == T_STRING {
+                total = total + g.read_u64_le((v & L_AT) + 16);
+            } else {
+                lua_say(g, S_SPLICE, v, i);
+                return 0;
+            }
+            total = total + gap;
+            i = i + 1;
+        }
+        let good = lua_room(g, total);
+        if good == false { return 0; }
+        let from = g.read_u64_le(H_HEAP) + 24;
+        let mut p = from;
+        i = first;
+        while i <= last && last < SIGN {
+            p = lua_spell(g, p, lua_get(g, t, num_of(i, 0)));
+            if i < last {
+                lua_move(g, p, gap_at, gap);
+                p = p + gap;
+            }
+            i = i + 1;
+        }
+        return lua_put(g, at, lua_string(g, from, p - from));
+    }
+    if id == 132 { return lua_put(g, at, num_of(size, 0)); }
+    let mut most = num_of(size, 0);
+    let hash = g.read_u32_le(t + 24);
+    let base = g.read_u32_le(t + 20) * 8;
+    let mut i = 0;
+    while i < hash {
+        let k = g.read_u64_le(base + 16 * i);
+        if k < L_NIL && g.read_u64_le(base + 16 * i + 8) != L_NIL {
+            if num_less(most, k) == true { most = k; }
+        }
+        i = i + 1;
+    }
+    return lua_put(g, at, most);
+}
+
+fn lua_do_math(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let x = lua_wanted_number(g, at, n, 0);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if id == 65 { return lua_put(g, at, num_floor(x)); }
+    if id == 66 { return lua_put(g, at, num_floor(x ^ SIGN) ^ SIGN); }
+    if id == 69 { return lua_put(g, at, x & SIZED); }
+    if id == 70 { return lua_put(g, at, num_root(x)); }
+    if id == 67 || id == 68 {
+        let mut best = x;
+        let mut i = 1;
+        while i < n {
+            let y = lua_wanted_number(g, at, n, i);
+            if id == 67 && num_less(y, best) == true || id == 68 && num_less(best, y) == true { best = y; }
+            i = i + 1;
+        }
+        return lua_put(g, at, best);
+    }
+    let y = lua_wanted_number(g, at, n, 1);
+    if id == 71 { return lua_put(g, at, num_power(x, y)); }
+    let q = num_divide(x & SIZED, y & SIZED);
+    let r = real_add(x & SIZED, real_times(num_floor(q), y & SIZED) ^ SIGN);
+    return lua_put(g, at, r | x & SIGN);
+}
+
+fn lua_do_base(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let v = lua_argument(g, at, n, 0);
+    if n == 0 && id < 12 && id != 5 && id != 6 && id != 7 {
+        if id < 4 || id == 11 { lua_say(g, S_ARGUMENT, v, 260); } else { lua_wanted_table(g, at, n, 0); }
+        return 0;
+    }
+    if id == 3 {
+        let end = lua_type_name(g, MSG, v);
+        return lua_put(g, at, lua_string(g, MSG, end - MSG));
+    }
+    if id == 2 {
+        if v >> 48 == T_STRING { return lua_put(g, at, v); }
+        let end = lua_spell(g, MSG, v);
+        return lua_put(g, at, lua_string(g, MSG, end - MSG));
+    }
+    if id == 1 {
+        let base = lua_wanted_int(g, at, n, 1, 10);
+        if base == 10 {
+            let (good, x) = lua_number(g, v);
+            if good == false { return lua_put(g, at, L_NIL); }
+            return lua_put(g, at, x);
+        }
+        let (a, k) = lua_wanted_text(g, at, n, 0);
+        if g.read_u64_le(H_ERR) != 0 { return 0; }
+        if base < 2 || base > 36 {
+            lua_say(g, S_BASE, 0, 0);
+            return 0;
+        }
+        let mut p = a;
+        let mut e = a + k;
+        while p < e && num_blank(g[p]) == true { p = p + 1; }
+        while e > p && num_blank(g[e - 1]) == true { e = e - 1; }
+        let mut sign = 0;
+        if p < e && g[p] == 45 {
+            sign = SIGN;
+            p = p + 1;
+        }
+        if base == 16 && e - p > 2 && g[p] == 48 && g[p + 1] | 32 == 120 { p = p + 2; }
+        let (good, x) = num_radix(g[0..e], p, base);
+        if good == false { return lua_put(g, at, L_NIL); }
+        if sign != 0 && x != MOST_WHOLE { return lua_put(g, at, num_of(0 - x, 0)); }
+        return lua_put(g, at, num_of(x, 0));
+    }
+    if id == 5 {
+        let level = lua_wanted_int(g, at, n, 1, 1);
+        g.write_u64_le(H_ERRVAL, v);
+        g.write_u64_le(H_ERR, X_VALUE);
+        if v >> 48 == T_STRING && level > 0 { g.write_u64_le(H_ERR, X_VALUE + level); }
+        return 0;
+    }
+    if id == 11 {
+        if v != L_NIL && v != L_FALSE {
+            lua_move(g, at, at + 8, 8 * n);
+            return n;
+        }
+        if n > 1 {
+            g.write_u64_le(H_ERRVAL, lua_argument(g, at, n, 1));
+            g.write_u64_le(H_ERR, X_VALUE);
+        } else {
+            lua_say(g, S_ASSERT, 0, 0);
+            g.write_u64_le(H_ERRVAL, 0);
+        }
+        return 0;
+    }
+    if id == 7 {
+        if v >> 48 == T_STRING {
+            let (a, _) = lua_text_of(g, v);
+            if g[a] == 35 { return lua_put(g, at, num_of(n - 1, 0)); }
+        }
+        let k = lua_wanted_int(g, at, n, 0, 1);
+        let mut from = k;
+        if lua_minus(k) == true { from = n - (0 - k); }
+        if from == 0 || from > n && lua_minus(from) == true {
+            lua_say(g, S_CONTENT, 0, 0);
+            return 0;
+        }
+        if from >= n { return 0; }
+        lua_move(g, at, at + 8 * (from + 1), 8 * (n - from));
+        return n - from;
+    }
+    if id == 14 {
+        let mut r = L_FALSE;
+        if lua_same(v, lua_argument(g, at, n, 1)) == true { r = L_TRUE; }
+        return lua_put(g, at, r);
+    }
+    if id == 15 {
+        let t = lua_wanted_table(g, at, n, 0);
+        if t == 0 { return 0; }
+        let k = real_add(lua_argument(g, at, n, 1), ONE);
+        let w = lua_get(g, t, k);
+        if w == L_NIL { return lua_put(g, at, w); }
+        g.write_u64_le(at, k);
+        g.write_u64_le(at + 8, w);
+        return 2;
+    }
+    let t = lua_wanted_table(g, at, n, 0);
+    if t == 0 { return 0; }
+    if id == 8 {
+        let (k, w) = lua_after(g, t, lua_argument(g, at, n, 1));
+        g.write_u64_le(at, k);
+        g.write_u64_le(at + 8, w);
+        if k == L_NIL { return 1; }
+        return 2;
+    }
+    if id == 9 {
+        g.write_u64_le(at, L_SYSTEM | 8);
+        g.write_u64_le(at + 8, v);
+        g.write_u64_le(at + 16, L_NIL);
+        return 3;
+    }
+    if id == 10 {
+        g.write_u64_le(at, L_SYSTEM | 15);
+        g.write_u64_le(at + 8, v);
+        g.write_u64_le(at + 16, 0);
+        return 3;
+    }
+    if id == 12 { return lua_put(g, at, lua_get(g, t, lua_argument(g, at, n, 1))); }
+    if id == 13 {
+        lua_set(g, t, lua_argument(g, at, n, 1), lua_argument(g, at, n, 2));
+        return lua_put(g, at, v);
+    }
+    let first = lua_wanted_int(g, at, n, 1, 1);
+    let last = lua_wanted_int(g, at, n, 2, g.read_u32_le(t + 12));
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if (last ^ SIGN) < (first ^ SIGN) { return 0; }
+    let count = last - first + 1;
+    if count >= MOST_RESULTS || at + 8 * count + 4096 > g.read_u64_le(H_STACK_END) {
+        lua_say(g, S_UNPACK, 0, 0);
+        return 0;
+    }
+    let mut i = 0;
+    while i < count {
+        g.write_u64_le(at + 8 * i, lua_get(g, t, num_signed(first + i)));
+        i = i + 1;
+    }
+    return count;
+}
+
+fn lua_do_redis(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let v = lua_argument(g, at, n, 0);
+    if id == 35 || id == 36 {
+        if n != 1 || v >> 48 != T_STRING {
+            lua_say(g, S_CONTENT, 0, 0);
+            return 0;
+        }
+        if id == 36 { return lua_put(g, at, lua_wrap(g, 27503, 2, v)); }
+        let (a, k) = lua_text_of(g, v);
+        let good = lua_room(g, k + 8);
+        if good == false { return 0; }
+        let mut from = a;
+        let mut size = k;
+        if k > 0 && g[a] == 45 {
+            from = a + 1;
+            size = k - 1;
+        }
+        let mut i = 0;
+        while i < size && g[from + i] != 32 { i = i + 1; }
+        let to = g.read_u64_le(H_HEAP) + 24;
+        let mut w = v;
+        if i == size {
+            g.write(to, b"ERR ");
+            lua_move(g, to + 4, from, size);
+            w = lua_string(g, to, size + 4);
+        } else {
+            w = lua_string(g, from, size);
+        }
+        return lua_put(g, at, lua_wrap(g, 7500389, 3, w));
+    }
+    if id == 37 {
+        if n != 1 {
+            lua_say(g, S_CONTENT, 0, 0);
+            return 0;
+        }
+        let (a, k) = lua_wanted_text(g, at, n, 0);
+        sha1(g[a..a + k], g[MSG..MSG + 20]);
+        let mut i = 20;
+        while i > 0 {
+            i = i - 1;
+            let c = g[MSG + i];
+            let mut p = c >> 4;
+            let mut q = c & 15;
+            if p < 10 { p = p + 48; } else { p = p + 87; }
+            if q < 10 { q = q + 48; } else { q = q + 87; }
+            g[MSG + 2 * i + 1] = q;
+            g[MSG + 2 * i] = p;
+        }
+        return lua_put(g, at, lua_string(g, MSG, 40));
+    }
+    if id == 39 { return lua_put(g, at, L_TRUE); }
+    if id == 38 || id == 40 { return 0; }
+    if id == 41 && num_cast(v) == 2 { return 0; }
+    lua_say(g, S_LIBRARY, 0, 0);
+    return 0;
+}
+
+fn lua_builtin(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    if id < 32 { return lua_do_base(g, id, at, n); }
+    if id < 64 { return lua_do_redis(g, id, at, n); }
+    if id < 96 { return lua_do_math(g, id, at, n); }
+    if id == 103 {
+        let good = lua_room(g, n);
+        if good == false { return 0; }
+        let to = g.read_u64_le(H_HEAP) + 24;
+        let mut i = 0;
+        while i < n {
+            g[to + i] = lua_wanted_int(g, at, n, i, 0) & 255;
+            i = i + 1;
+        }
+        return lua_put(g, at, lua_string(g, to, n));
+    }
+    if id < 128 { return lua_do_string(g, id, at, n); }
+    if id < 160 { return lua_do_table(g, id, at, n); }
+    lua_say(g, S_LIBRARY, 0, 0);
+    return 0;
+}
+
+fn lua_give(g: &mut [u8], at: usize, n: usize, c: usize) -> usize
+{
+    if c == 0 {
+        g.write_u64_le(H_TOP, at + 8 * n);
+        return 0;
+    }
+    let mut i = n;
+    while i + 1 < c {
+        g.write_u64_le(at + 8 * i, L_NIL);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn lua_enter_function(g: &mut [u8], at: usize, n: usize, dest: usize, c: usize, kind: usize, pc: usize, fp: usize, cl: usize) -> usize
+{
+    let f = g.read_u64_le(at) & L_AT;
+    let entry = g.read_u64_le(H_ENTRY);
+    let proto = entry + g.read_u32_le(entry + 40) + 32 * g.read_u32_le(f + 8);
+    let names = g.read_u32_le(proto + 4);
+    let size = g.read_u32_le(proto + 8);
+    let mut base = at + 8;
+    let mut extra = 0;
+    let frame = g.read_u64_le(H_FRAME);
+    if frame + FRAME > g.read_u64_le(H_FRAMES_END) || base + 8 * (n + size) + 4096 > g.read_u64_le(H_STACK_END) {
+        lua_say(g, S_DEPTH, 0, 0);
+        return 0;
+    }
+    let mut i = n;
+    if g.read_u32_le(proto + 12) == 1 && n > 0 {
+        base = base + 8 * n;
+        i = 0;
+        while i < names && i < n {
+            g.write_u64_le(base + 8 * i, g.read_u64_le(at + 8 + 8 * i));
+            i = i + 1;
+        }
+        if n > names { extra = n - names; }
+    }
+    while i < names {
+        g.write_u64_le(base + 8 * i, L_NIL);
+        i = i + 1;
+    }
+    g.write_u64_le(frame, pc);
+    g.write_u64_le(frame + 8, fp);
+    g.write_u64_le(frame + 16, cl);
+    g.write_u64_le(frame + 24, dest);
+    g.write_u64_le(frame + 32, c);
+    g.write_u64_le(frame + 40, kind);
+    g.write_u64_le(frame + 48, extra);
+    g.write_u64_le(H_FRAME, frame + FRAME);
+    g.write_u64_le(H_PC, entry + g.read_u32_le(entry + 48) + 8 * g.read_u32_le(proto));
+    g.write_u64_le(H_FP, base);
+    g.write_u64_le(H_CLOSURE, f);
+    return 1;
+}
+
+fn lua_line(g: &[u8], pc: usize) -> usize
+{
+    let entry = g.read_u64_le(H_ENTRY);
+    let k = (pc - 8 - entry - g.read_u32_le(entry + 48)) / 8;
+    return g.read_u32_le(entry + g.read_u32_le(entry + 52) + 4 * k);
+}
+
+fn lua_blame(g: &mut [u8], pc: usize) -> usize
+{
+    let kind = g.read_u64_le(H_ERR);
+    let mut line = 0;
+    if pc != 0 {
+        line = lua_line(g, pc);
+        g.write_u64_le(H_LINE, line);
+    }
+    g.write_u64_le(H_ERR, 0);
+    let mut from = MSG;
+    let mut n = g.read_u64_le(H_MSG_N);
+    let mut row = line;
+    if kind == X_VALUE { return g.read_u64_le(H_ERRVAL); }
+    if kind != X_PLAIN {
+        let (a, k) = lua_text_of(g, g.read_u64_le(H_ERRVAL));
+        from = a;
+        n = k;
+        if kind > X_VALUE + 1 {
+            let frame = g.read_u64_le(H_FRAME) - FRAME;
+            if g.read_u64_le(frame + 40) == 0 { row = lua_line(g, g.read_u64_le(frame)); }
+        }
+    }
+    let good = lua_room(g, n + 64);
+    if good == false {
+        g.write_u64_le(H_ERR, 0);
+        g.write_u64_le(H_HEAP, g.read_u64_le(H_HARD) - 4096);
+        if n > 1024 { n = 1024; }
+    }
+    let to = g.read_u64_le(H_HEAP) + 24;
+    let mut p = to;
+    if pc != 0 {
+        g.write(to, b"user_script:");
+        p = digits(g, to + 12, row);
+        g.write(p, b": ");
+        p = p + 2;
+    }
+    lua_move(g, p, from, n);
+    let v = lua_string(g, to, p + n - to);
+    g.write_u64_le(H_ERR, 0);
+    return v;
+}

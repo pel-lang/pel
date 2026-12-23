@@ -6,6 +6,7 @@ mod search;
 mod told;
 use crate::arm::{cell, input};
 use crate::model::*;
+use crate::narrow::Narrow;
 use relations::Consequences;
 use std::collections::{BTreeSet, HashMap};
 
@@ -767,6 +768,10 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
             abi.preserved()
         )
         .unwrap();
+        let narrow = Narrow::arguments(&self.signature, false);
+        if let Some(narrow) = &narrow {
+            policy = narrow.policy(&policy, abi.preserved());
+        }
         if !prove {
             return Ok((policy, None));
         }
@@ -796,15 +801,30 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
             Some(_) => "exists \"rest\"; ",
             None => "",
         };
+        let known = verified.join(", ");
+        let settle = "assumption | arith | simp";
+        let enter = |k: usize| {
+            format!("unfold_at h{k} [{given}]; unfold [admitted_def]; conjs >> {{ {settle} }}")
+        };
+        let leave = |k: usize| {
+            format!("unfold_at h{k} [{given}]; unfold_at h{} [laws_def]; unfold [wanted_def]; {rest}{expand}conjs >> {{ {settle}{} }}", k + 1, self.exhibit())
+        };
+        if let Some(narrow) = narrow {
+            if !leaf {
+                return Err("a separately proved caller takes its numbers as usize".into());
+            }
+            let proof = narrow.client(&proof, &enter(1), &leave(1), &known);
+            return Ok((policy, Some(proof)));
+        }
         writeln!(proof,r#"theorem instance: !image. guaranteed image ==> policy image
 proof
-  intro; unfold [policy_def]; split {{ simp [{}] }}
+  intro; unfold [policy_def]; split {{ simp [{known}] }}
   apply replace_contract "admitted" "expected" "laws"
   {{ unfold_at h1 [guaranteed_def]; assumption }}
   {{ unfold [viable_def]; note live witness_request; unfold_at live [available_def]; exists "r"; exists "h"; assumption }}
-  {{ intro; unfold_at h2 [{given}]; unfold [admitted_def]; conjs >> {{ assumption | arith | simp }} }}
-  {{ intro; unfold_at h2 [{given}]; unfold_at h3 [laws_def]; unfold [wanted_def]; {rest}{expand}conjs >> {{ assumption | arith | simp{} }} }}
-qed"#,verified.join(", "),self.exhibit()).unwrap();
+  {{ intro; {} }}
+  {{ intro; {} }}
+qed"#, enter(2), leave(2)).unwrap();
         if leaf {
             proof.push_str(
                 "\n\ntheorem applies: policy body\nproof apply instance; apply delivered qed\n",

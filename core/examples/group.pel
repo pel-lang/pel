@@ -1,0 +1,2259 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use entries;
+use peers;
+use kinds;
+use stream;
+
+const XGROUP: usize = b"xgroup";
+const XINFO: usize = b"xinfo";
+const XACK: usize = b"xack";
+const XPENDING: usize = b"xpending";
+const XCLAIM: usize = b"xclaim";
+const XACKDEL: usize = b"xackdel";
+const XDELEX: usize = b"xdelex";
+const XREADGROUP: usize = 97;
+const XAUTOCLAIM: usize = 98;
+
+const X_CREATE: usize = b"create";
+const X_CREATECO: usize = b"createco";
+const X_NSUMER: usize = b"nsumer";
+const X_DELCONSU: usize = b"delconsu";
+const X_MER: usize = b"mer";
+const X_DESTROY: usize = b"destroy";
+const X_SETID: usize = b"setid";
+const X_HELP: usize = b"help";
+const X_MKSTREAM: usize = b"mkstream";
+const X_ENTRIESR: usize = b"entriesr";
+const X_EAD: usize = b"ead";
+const X_GROUPS: usize = b"groups";
+const X_CONSUMER: usize = b"consumer";
+const X_S: usize = b"s";
+const X_FULL: usize = b"full";
+const X_GROUP: usize = b"group";
+const X_NOACK: usize = b"noack";
+const X_CLAIM: usize = b"claim";
+const X_IDLE: usize = b"idle";
+const X_TIME: usize = b"time";
+const X_RETRYCOU: usize = b"retrycou";
+const X_NT: usize = b"nt";
+const X_FORCE: usize = b"force";
+const X_JUSTID: usize = b"justid";
+const X_LASTID: usize = b"lastid";
+const X_IDS: usize = b"ids";
+
+const R_COUNT: usize = 0;
+const R_BLOCK: usize = 8;
+const R_GROUP: usize = 16;
+const R_GROUP_END: usize = 24;
+const R_PEER: usize = 32;
+const R_PEER_END: usize = 40;
+const R_NOACK: usize = 48;
+const R_CLAIM: usize = 56;
+const R_KEYS: usize = 64;
+const R_IDS: usize = 72;
+const R_MANY: usize = 80;
+
+const C_IDLE: usize = 0;
+const C_TIME: usize = 8;
+const C_COUNT: usize = 16;
+const C_FORCE: usize = 24;
+const C_JUST: usize = 32;
+const C_LASTED: usize = 40;
+const C_LAST: usize = 48;
+const C_LAST_SEQ: usize = 56;
+const C_IDS: usize = 64;
+
+fn group_limits(verb: usize) -> (usize, usize)
+{
+    if verb == XGROUP || verb == XINFO { return (2, FAR); }
+    if verb == XPENDING { return (3, FAR); }
+    if verb == XREAD || verb == XACK { return (4, FAR); }
+    if verb == XDELEX { return (5, FAR); }
+    if verb == XCLAIM || verb == XAUTOCLAIM || verb == XACKDEL { return (6, FAR); }
+    if verb == XREADGROUP { return (7, FAR); }
+    return (0, 0);
+}
+
+fn long_word(s: &[u8], a: usize, b: usize) -> (usize, usize)
+{
+    if b - a <= 8 || b - a > 16 { return (word(s, a, b), 0); }
+    return (word(s, a, a + 8), word(s, a + 8, b));
+}
+
+fn tally(d: &mut [u8], at: usize, n: usize) -> usize
+{
+    d[at] = 58;
+    let end = signed(d, at + 1, n);
+    d.write(end, b"\r\n");
+    return end + 2;
+}
+
+fn plain_tally(d: &mut [u8], at: usize, n: usize) -> usize
+{
+    d[at] = 58;
+    let end = digits(d, at + 1, n);
+    d.write(end, b"\r\n");
+    return end + 2;
+}
+
+fn count_word(d: &mut [u8], at: usize, n: usize) -> usize
+{
+    let from = digits(d, at + 8, n);
+    let size = from - at - 8;
+    let end = digits(d, at + 1, size);
+    d[at] = 36;
+    d.write(end, b"\r\n");
+    let mut i = 0;
+    while i < size {
+        d[end + 2 + i] = d[at + 8 + i];
+        i = i + 1;
+    }
+    d.write(end + 2 + size, b"\r\n");
+    return end + 4 + size;
+}
+
+fn say(d: &mut [u8], at: usize, v: &[u8]) -> usize
+{
+    copy(d[at..at + v.len()], v);
+    return at + v.len();
+}
+
+fn put_lag(d: &mut [u8], at: usize, known: bool, lag: usize) -> usize
+{
+    if known == false { return nothing(d, at); }
+    if lag >= ZERO { return tally(d, at, lag - ZERO); }
+    return tally(d, at, lag + ZERO);
+}
+
+fn no_group(d: &mut [u8], key: &[u8], name: &[u8], how: usize) -> usize
+{
+    let mut at = 0;
+    if how == 1 {
+        d.write(0, b"-NOGROUP No such consumer group '");
+        at = say(d, 33, name);
+        d.write(at, b"' for key name '");
+        at = say(d, at + 16, key);
+        d.write(at, b"'\r\n");
+        return at + 3;
+    }
+    d.write(0, b"-NOGROUP No such key '");
+    at = say(d, 22, key);
+    d.write(at, b"' or consumer group '");
+    at = say(d, at + 21, name);
+    if how == 2 {
+        d.write(at, b"' in XREADGROUP with GROUP option\r\n");
+        return at + 35;
+    }
+    d.write(at, b"'\r\n");
+    return at + 3;
+}
+
+fn sub_wrong(d: &mut [u8], main: usize, s: &[u8], a: usize, b: usize, how: usize) -> usize
+{
+    let mut at = 0;
+    let mut e = b;
+    if e - a > 128 { e = a + 128; }
+    if how == 0 {
+        d.write(0, b"-ERR unknown subcommand '");
+        at = say(d, 25, s[a..e]);
+        d.write(at, b"'. Try ");
+        at = at + 7;
+    }
+    if how == 1 {
+        d.write(0, b"-ERR unknown subcommand or wrong number of arguments for '");
+        at = say(d, 58, s[a..e]);
+        d.write(at, b"'. Try ");
+        at = at + 7;
+    }
+    if how == 2 { d.write(0, b"-ERR wrong number of arguments for '"); at = 36; }
+    if how < 2 {
+        if main == XGROUP { d.write(at, b"XGROUP HELP.\r\n"); return at + 14; }
+        d.write(at, b"XINFO HELP.\r\n");
+        return at + 13;
+    }
+    if main == XGROUP { d.write(at, b"xgroup|"); at = at + 7; } else { d.write(at, b"xinfo|"); at = at + 6; }
+    let mut i = a;
+    while i < e {
+        d[at] = s[i];
+        if s[i] >= 65 && s[i] <= 90 { d[at] = s[i] + 32; }
+        at = at + 1;
+        i = i + 1;
+    }
+    d.write(at, b"' command\r\n");
+    return at + 11;
+}
+
+fn group_at(m: &[u8], base: usize, r: usize, name: &[u8]) -> usize
+{
+    let (g, _) = peer_find(m[base..m.len()], stream_meta(m, base, r) - base, name, G_NAME);
+    return g;
+}
+
+fn after_gone(p: &[u8], meta: usize, ms: usize, seq: usize) -> bool
+{
+    if p.read_u64_le(meta + GONE_MS) == 0 && p.read_u64_le(meta + GONE_SEQ) == 0 { return true; }
+    return mark_less(p.read_u64_le(meta + GONE_MS), p.read_u64_le(meta + GONE_SEQ), ms, seq);
+}
+
+fn reckoned(p: &[u8], r: usize, meta: usize, ms: usize, seq: usize) -> usize
+{
+    let added = p.read_u64_le(meta + ADDED);
+    let total = p.read_u32_le(r + TOTAL);
+    if added == 0 { return 0; }
+    if total == 0 {
+        let below = mark_less(ms, seq, p.read_u64_le(meta + LAST_MS), p.read_u64_le(meta + LAST_SEQ));
+        if below == true { return UNKNOWN; }
+    }
+    if ms == p.read_u64_le(meta + LAST_MS) && seq == p.read_u64_le(meta + LAST_SEQ) { return added; }
+    let above = mark_less(p.read_u64_le(meta + LAST_MS), p.read_u64_le(meta + LAST_SEQ), ms, seq);
+    if above == true { return UNKNOWN; }
+    let (at, _) = row_get(p, r, 0, SCORES);
+    let (x, y, _, _) = mark_at(p, at);
+    let clear = after_gone(p, meta, x, y);
+    if clear == true {
+        let before = mark_less(ms, seq, x, y);
+        if before == true { return added - total; }
+        if x == ms && y == seq { return added - total + 1; }
+    }
+    return UNKNOWN;
+}
+
+fn holes(p: &[u8], r: usize, meta: usize, ms: usize, seq: usize) -> bool
+{
+    if p.read_u32_le(r + TOTAL) == 0 { return false; }
+    let x = p.read_u64_le(meta + GONE_MS);
+    let y = p.read_u64_le(meta + GONE_SEQ);
+    if x == 0 && y == 0 { return false; }
+    let before = mark_less(x, y, ms, seq);
+    if before == true { return false; }
+    return true;
+}
+
+fn group_lag(p: &[u8], r: usize, meta: usize, g: usize) -> (bool, usize)
+{
+    let added = p.read_u64_le(meta + ADDED);
+    if added == 0 || p.read_u32_le(r + TOTAL) == 0 { return (true, 0); }
+    let ms = p.read_u64_le(g + G_MS);
+    let seq = p.read_u64_le(g + G_SEQ);
+    let read = p.read_u64_le(g + G_READ);
+    let (at, _) = row_get(p, r, 0, SCORES);
+    let (x, y, _, _) = mark_at(p, at);
+    let fresh = mark_less(ms, seq, x, y);
+    let clear = after_gone(p, meta, x, y);
+    if fresh == true && clear == true { return (true, p.read_u32_le(r + TOTAL)); }
+    if read != UNKNOWN {
+        let gone = holes(p, r, meta, ms, seq);
+        if gone == false { return (true, added - read); }
+    }
+    let done = reckoned(p, r, meta, ms, seq);
+    if done == UNKNOWN { return (false, 0); }
+    return (true, added - done);
+}
+
+fn note_head(d: &mut [u8], at: usize, n: usize, key: &[u8]) -> usize
+{
+    return bulk(d, heading(d, at, n), key);
+}
+
+fn note_group(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], g: usize, make: bool) -> usize
+{
+    let base = t[POOL];
+    if t[CAP] == base { return 0; }
+    let (a, b) = peer_name(m, base + g, G_NAME);
+    let mut at = 0;
+    if make == true {
+        at = heading(d, out, 8);
+        d.write(at, b"$6\r\nXGROUP\r\n$6\r\nCREATE\r\n");
+        at = at + 24;
+    } else {
+        at = heading(d, out, 7);
+        d.write(at, b"$6\r\nXGROUP\r\n$5\r\nSETID\r\n");
+        at = at + 23;
+    }
+    at = bulk(d, at, key);
+    at = bulk(d, at, m[a..b]);
+    at = stream_put_id(d, at, m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ));
+    if make == true { d.write(at, b"$8\r\nMKSTREAM\r\n"); at = at + 14; }
+    d.write(at, b"$11\r\nENTRIESREAD\r\n");
+    at = at + 18;
+    if m.read_u64_le(base + g + G_READ) == UNKNOWN {
+        d.write(at, b"$2\r\n-1\r\n");
+        at = at + 8;
+    } else {
+        at = count_word(d, at, m.read_u64_le(base + g + G_READ));
+    }
+    jot(t, m[0..base], ENTRY, key[0..0], d[out..at], t[NOW]);
+    return 0;
+}
+
+fn note_peer(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], g: usize, name: &[u8]) -> usize
+{
+    let base = t[POOL];
+    if t[CAP] == base { return 0; }
+    let (a, b) = peer_name(m, base + g, G_NAME);
+    d.write(out, b"*5\r\n$6\r\nXGROUP\r\n$14\r\nCREATECONSUMER\r\n");
+    let mut at = bulk(d, out + 37, key);
+    at = bulk(d, at, m[a..b]);
+    at = bulk(d, at, name);
+    jot(t, m[0..base], ENTRY, key[0..0], d[out..at], t[NOW]);
+    return 0;
+}
+
+fn note_claim(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], g: usize, c: usize, ms: usize, seq: usize) -> usize
+{
+    let base = t[POOL];
+    if t[CAP] == base { return 0; }
+    let (a, b) = peer_name(m, base + g, G_NAME);
+    let (e, f) = peer_name(m, base + c, C_NAME);
+    let (_, body) = mark_find(m[base..m.len()], g, ms, seq);
+    if body == 0 { return 0; }
+    d.write(out, b"*14\r\n$6\r\nXCLAIM\r\n");
+    let mut at = bulk(d, out + 17, key);
+    at = bulk(d, at, m[a..b]);
+    at = bulk(d, at, m[e..f]);
+    d.write(at, b"$1\r\n0\r\n");
+    at = stream_put_id(d, at + 7, ms, seq);
+    d.write(at, b"$4\r\nTIME\r\n");
+    at = count_word(d, at + 10, m.read_u64_le(base + body + P_TIME));
+    d.write(at, b"$10\r\nRETRYCOUNT\r\n");
+    at = count_word(d, at + 17, m.read_u64_le(base + body + P_COUNT));
+    d.write(at, b"$5\r\nFORCE\r\n$6\r\nJUSTID\r\n$6\r\nLASTID\r\n");
+    at = stream_put_id(d, at + 35, m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ));
+    jot(t, m[0..base], ENTRY, key[0..0], d[out..at], t[NOW]);
+    return 0;
+}
+
+fn note_drop(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], g: usize, ms: usize, seq: usize) -> usize
+{
+    let base = t[POOL];
+    if t[CAP] == base { return 0; }
+    let (a, b) = peer_name(m, base + g, G_NAME);
+    d.write(out, b"*4\r\n$4\r\nXACK\r\n");
+    let mut at = bulk(d, out + 14, key);
+    at = bulk(d, at, m[a..b]);
+    at = stream_put_id(d, at, ms, seq);
+    jot(t, m[0..base], ENTRY, key[0..0], d[out..at], t[NOW]);
+    return 0;
+}
+
+fn group_options(s: &[u8], d: &mut [u8], at: usize, argc: usize, create: bool, x: &mut [u8]) -> usize
+{
+    let mut p = at;
+    let mut left = argc;
+    x.write_u64_le(0, 0);
+    x.write_u64_le(8, UNKNOWN);
+    while left > 0 {
+        let (next, a, b) = item(s, p);
+        let (w, more) = long_word(s, a, b);
+        if w == X_MKSTREAM && more == 0 && create == true {
+            x.write_u64_le(0, 1);
+            p = next;
+            left = left - 1;
+        } else if w == X_ENTRIESR && more == X_EAD && left >= 2 {
+            let (after, c, e) = item(s, next);
+            let (good, n) = integer(s[c..e]);
+            if good == false { return unfit(d); }
+            if n < ZERO - 1 {
+                d.write(0, b"-ERR value for ENTRIESREAD must be positive or -1\r\n");
+                return 51;
+            }
+            x.write_u64_le(8, UNKNOWN);
+            if n >= ZERO { x.write_u64_le(8, n - ZERO); }
+            p = after;
+            left = left - 2;
+        } else {
+            return sub_wrong(d, XGROUP, s, x.read_u64_le(16), x.read_u64_le(24), 1);
+        }
+    }
+    return 0;
+}
+
+fn group_missing(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-ERR The XGROUP subcommand requires the key to exist. Note that for CREATE you may want to use the MKSTREAM option to create an empty stream automatically.\r\n");
+    return 157;
+}
+
+fn stream_undo(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> usize
+{
+    let base = t[POOL];
+    root_drop(m[base..m.len()], r);
+    cache_drop(t, m[0..base], key);
+    return 0;
+}
+
+fn group_make(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], x: &[u8], key: usize, end: usize, name: usize, stop: usize, at: usize) -> usize
+{
+    let base = t[POOL];
+    let ready = kinds_ready(t, m, t[TAKEN]);
+    if ready == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..end], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 && x.read_u64_le(0) == 0 { return group_missing(d); }
+    let mut r = found;
+    let mut last = 0;
+    let mut mark = 0;
+    let mut added = 0;
+    if state == 1 {
+        let meta = stream_meta(m, base, r);
+        last = m.read_u64_le(meta + LAST_MS);
+        mark = m.read_u64_le(meta + LAST_SEQ);
+        added = m.read_u64_le(meta + ADDED);
+    }
+    let (_, a, b) = item(s, at);
+    let mut dollar = false;
+    if b - a == 1 && s[a] == 36 { dollar = true; }
+    if dollar == false {
+        let (good, ms, seq, auto) = stream_id(s[a..b], 0);
+        if good == false || auto == true { return stream_said(d, E_ID); }
+        last = ms;
+        mark = seq;
+    }
+    if state == 0 {
+        r = stream_make(t, m, s[key..end]);
+        if r == 0 { return exhausted(t, d); }
+    }
+    let meta = stream_meta(m, base, r) - base;
+    let (had, rank) = peer_find(m[base..m.len()], meta, s[name..stop], G_NAME);
+    if had != 0 {
+        d.write(0, b"-BUSYGROUP Consumer Group name already exists\r\n");
+        return 47;
+    }
+    let g = peer_make(m[base..m.len()], meta, s[name..stop], G_NAME, rank);
+    if g == 0 {
+        if state == 0 { stream_undo(t, m, s[key..end], r); }
+        return exhausted(t, d);
+    }
+    let mut read = x.read_u64_le(8);
+    if read != UNKNOWN && read > added { read = added; }
+    m.write_u64_le(base + g + G_MS, last);
+    m.write_u64_le(base + g + G_SEQ, mark);
+    m.write_u64_le(base + g + G_READ, read);
+    t[CHANGES] = t[CHANGES] + 1;
+    note_group(t, m, d, 0, s[key..end], g, true);
+    return okay(d);
+}
+
+fn consumer_make(t: &[u64], m: &mut [u8], g: usize, name: &[u8], rank: usize) -> usize
+{
+    let base = t[POOL];
+    let c = peer_make(m[base..m.len()], g + MEMBERS, name, C_NAME, rank);
+    if c == 0 { return 0; }
+    m.write_u64_le(base + c + C_SEEN, t[NOW]);
+    m.write_u64_le(base + c + C_ACTIVE, UNKNOWN);
+    return c;
+}
+
+fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut x: [u8; 32];
+    let base = t[POOL];
+    let a = t[FROM];
+    let b = t[UPTO];
+    let n = t[ARGC];
+    let (w, more) = long_word(s, a, b);
+    let mut least = 0;
+    let mut most = FAR;
+    if more == 0 {
+        if w == X_CREATE || w == X_SETID { least = 5; }
+        if w == X_DESTROY { least = 4; most = 4; }
+        if w == X_HELP { least = 2; most = 2; }
+    }
+    if w == X_CREATECO && more == X_NSUMER || w == X_DELCONSU && more == X_MER { least = 5; most = 5; }
+    if t[TAKEN] * 2 + 1024 > d.len() { return more(t, d, t[TAKEN] * 2 + 1024); }
+    if least == 0 { return sub_wrong(d, XGROUP, s, a, b, 0); }
+    if n < least || n > most { return sub_wrong(d, XGROUP, s, a, b, 2); }
+    if least == 2 {
+        d.write(0, b"*6\r\n+XGROUP CREATE key group id [MKSTREAM] [ENTRIESREAD n]\r\n+XGROUP SETID key group id [ENTRIESREAD n]\r\n");
+        d.write(106, b"+XGROUP DESTROY key group\r\n+XGROUP CREATECONSUMER key group consumer\r\n+XGROUP DELCONSUMER key group consumer\r\n+XGROUP HELP\r\n");
+        return 106 + 124;
+    }
+    let (one, key, end) = item(s, t[REST]);
+    let (two, name, stop) = item(s, one);
+    x.write_u64_le(16, a);
+    x.write_u64_le(24, b);
+    if w == X_CREATE || w == X_SETID {
+        let (three, _, _) = item(s, two);
+        let mut make = false;
+        if w == X_CREATE { make = true; }
+        let bad = group_options(s, d, three, n - 5, make, x[0..32]);
+        if bad != 0 { return bad; }
+        if make == true { return group_make(t, m, s, d, x[0..32], key, end, name, stop, two); }
+    }
+    let ready = kinds_ready(t, m, t[TAKEN]);
+    if ready == false { return exhausted(t, d); }
+    let (state, r) = kind_open(t, m, s[key..end], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return group_missing(d); }
+    let meta = stream_meta(m, base, r) - base;
+    let (g, rank) = peer_find(m[base..m.len()], meta, s[name..stop], G_NAME);
+    if w == X_DESTROY {
+        if g == 0 { return integral(d, 0); }
+        let mut left = 0;
+        let mut rounds = 4294967296;
+        while rounds > 0 {
+            rounds = rounds - 1;
+            left = group_empty(m[base..m.len()], g, 65536);
+            if left > 0 { break; }
+        }
+        peer_drop(m[base..m.len()], meta, rank, g);
+        kind_stir(m, base);
+        kind_log(t, m, s);
+        return integral(d, 1);
+    }
+    if g == 0 { return no_group(d, s[key..end], s[name..stop], 1); }
+    let (_, c, e) = item(s, two);
+    if w == X_SETID {
+        let mut last = m.read_u64_le(base + meta + LAST_MS);
+        let mut mark = m.read_u64_le(base + meta + LAST_SEQ);
+        if e - c == 1 && (s[c] == 43 || s[c] == 45) {
+            last = 0;
+            if s[c] == 43 { last = UNKNOWN; }
+            mark = last;
+        } else if e - c != 1 || s[c] != 36 {
+            let (good, ms, seq, auto) = stream_id(s[c..e], 0);
+            if good == false || auto == true { return stream_said(d, E_ID); }
+            last = ms;
+            mark = seq;
+        }
+        let mut read = x.read_u64_le(8);
+        let added = m.read_u64_le(base + meta + ADDED);
+        if read != UNKNOWN && read > added { read = added; }
+        m.write_u64_le(base + g + G_MS, last);
+        m.write_u64_le(base + g + G_SEQ, mark);
+        m.write_u64_le(base + g + G_READ, read);
+        t[CHANGES] = t[CHANGES] + 1;
+        note_group(t, m, d, 0, s[key..end], g, false);
+        return okay(d);
+    }
+    let (had, place) = peer_find(m[base..m.len()], g + MEMBERS, s[c..e], C_NAME);
+    if w == X_CREATECO {
+        if had != 0 { return integral(d, 0); }
+        let made = consumer_make(t, m, g, s[c..e], place);
+        if made == 0 { return exhausted(t, d); }
+        kind_log(t, m, s);
+        return integral(d, 1);
+    }
+    if had == 0 { return integral(d, 0); }
+    let pending = m.read_u32_le(base + had + TOTAL);
+    let mut left = pending;
+    while left > 0 {
+        left = left - 1;
+        let (at, _) = row_get(m[base..m.len()], had, 0, SCORES);
+        let (ms, seq, _, _) = mark_at(m[base..m.len()], at);
+        pending_drop(m[base..m.len()], g, ms, seq);
+    }
+    peer_drop(m[base..m.len()], g + MEMBERS, place, had);
+    kind_log(t, m, s);
+    return integral(d, pending);
+}
+
+fn consumer_seen(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], g: usize, name: &[u8]) -> usize
+{
+    let base = t[POOL];
+    let (found, rank) = peer_find(m[base..m.len()], g + MEMBERS, name, C_NAME);
+    if found != 0 {
+        m.write_u64_le(base + found + C_SEEN, t[NOW]);
+        return found;
+    }
+    let c = consumer_make(t, m, g, name, rank);
+    if c == 0 { return 0; }
+    t[CHANGES] = t[CHANGES] + 1;
+    note_peer(t, m, d, out, key, g, name);
+    return c;
+}
+
+fn ids_read(s: &[u8], at: usize, n: usize) -> bool
+{
+    let mut p = at;
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, p);
+        p = next;
+        let (good, _, _, auto) = stream_id(s[a..b], 0);
+        if good == false || auto == true { return false; }
+    }
+    return true;
+}
+
+fn group_ack(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (one, a, b) = item(s, t[REST]);
+    let n = t[ARGC] - 3;
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut g = 0;
+    if state == 1 { g = group_at(m, base, r, s[a..b]); }
+    if g == 0 { return integral(d, 0); }
+    let fine = ids_read(s, one, n);
+    if fine == false { return stream_said(d, E_ID); }
+    let mut p = one;
+    let mut left = n;
+    let mut gone = 0;
+    while left > 0 {
+        left = left - 1;
+        let (next, c, e) = item(s, p);
+        p = next;
+        let (_, ms, seq, _) = stream_id(s[c..e], 0);
+        let dropped = pending_drop(m[base..m.len()], g, ms, seq);
+        if dropped == true { gone = gone + 1; }
+    }
+    if gone != 0 { kind_log(t, m, s); }
+    return integral(d, gone);
+}
+
+fn ids_options(s: &[u8], d: &mut [u8], at: usize, argc: usize) -> (usize, usize, usize, usize)
+{
+    let mut p = at;
+    let mut left = argc;
+    let mut how = 0;
+    let mut ids = 0;
+    let mut many = 0;
+    while left > 0 {
+        let (next, a, b) = item(s, p);
+        let w = word(s, a, b);
+        p = next;
+        left = left - 1;
+        let way = stream_care(w);
+        if way != 0 && how == 0 {
+            how = way;
+        } else if w == X_IDS && ids == 0 && left > 0 {
+            let (after, c, e) = item(s, p);
+            let (good, n) = integer(s[c..e]);
+            left = left - 1;
+            if good == false || n <= ZERO {
+                d.write(0, b"-ERR Number of IDs must be a positive integer\r\n");
+                return (47, 0, 0, 0);
+            }
+            many = n - ZERO;
+            ids = after;
+            p = after;
+            if many > left {
+                d.write(0, b"-ERR The `numids` parameter must match the number of arguments\r\n");
+                return (64, 0, 0, 0);
+            }
+            let fine = ids_read(s, ids, many);
+            if fine == false { return (stream_said(d, E_ID), 0, 0, 0); }
+            let mut i = 0;
+            while i < many {
+                let (q, _, _) = item(s, p);
+                p = q;
+                i = i + 1;
+            }
+            left = left - many;
+        } else {
+            return (syntax(d), 0, 0, 0);
+        }
+    }
+    if ids == 0 { return (syntax(d), 0, 0, 0); }
+    return (0, how, ids, many);
+}
+
+fn stream_remove(p: &mut [u8], r: usize, meta: usize, ms: usize, seq: usize, how: usize) -> usize
+{
+    let (rank, body) = mark_find(p, r, ms, seq);
+    if how == CARE_ACKED {
+        let kept = peers_named(p, meta, ms, seq);
+        if kept == true { return 2; }
+    }
+    if body == 0 {
+        if how == CARE_DROP { unwanted(p, meta, ms, seq); }
+        return 0;
+    }
+    if how == CARE_DROP { unwanted(p, meta, ms, seq); }
+    row_delete(p, r, rank, 1, SCORES);
+    stream_gone(p, meta, ms, seq);
+    return 1;
+}
+
+fn group_erase(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], ack: bool) -> usize
+{
+    let base = t[POOL];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    let (one, a, b) = item(s, at);
+    if ack == true {
+        at = one;
+        left = left - 1;
+    }
+    if d.len() < 1024 { return more(t, d, 1024); }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    let (bad, how, ids, many) = ids_options(s, d, at, left);
+    if bad != 0 { return bad; }
+    if d.len() < 32 + 5 * many { return more(t, d, 1024 + 5 * many); }
+    let mut g = 0;
+    if state == 1 && ack == true { g = group_at(m, base, r, s[a..b]); }
+    let mut out = heading(d, 0, many);
+    let mut p = ids;
+    let mut i = 0;
+    let mut changed = false;
+    while i < many {
+        i = i + 1;
+        let (next, c, e) = item(s, p);
+        p = next;
+        let (_, ms, seq, _) = stream_id(s[c..e], 0);
+        let mut said = 0;
+        if state == 1 && (ack == false || g != 0) {
+            let meta = stream_meta(m, base, r) - base;
+            if ack == true {
+                let dropped = pending_drop(m[base..m.len()], g, ms, seq);
+                if dropped == true {
+                    changed = true;
+                    said = stream_remove(m[base..m.len()], r, meta, ms, seq, how);
+                    if said == 0 { said = 1; }
+                }
+            } else {
+                said = stream_remove(m[base..m.len()], r, meta, ms, seq, how);
+                if said == 1 { changed = true; }
+            }
+        }
+        if said == 0 {
+            d.write(out, b":-1\r\n");
+            out = out + 5;
+        } else {
+            out = plain_tally(d, out, said);
+        }
+    }
+    if changed == true { kind_log(t, m, s); }
+    return out;
+}
+
+fn show_edge(p: &[u8], d: &mut [u8], at: usize, g: usize, k: usize) -> usize
+{
+    let (from, _) = row_get(p, g, k, SCORES);
+    let (ms, seq, _, _) = mark_at(p, from);
+    return stream_put_id(d, at, ms, seq);
+}
+
+fn pending_brief(t: &mut [u64], m: &[u8], d: &mut [u8], g: usize) -> usize
+{
+    let base = t[POOL];
+    let total = m.read_u32_le(base + g + TOTAL);
+    if total == 0 {
+        d.write(0, b"*4\r\n:0\r\n$-1\r\n$-1\r\n*-1\r\n");
+        return 23;
+    }
+    let list = g + MEMBERS;
+    let n = m.read_u32_le(base + list + TOTAL);
+    let mut need = 512;
+    let mut some = 0;
+    let mut k = 0;
+    while k < n {
+        let c = peer_at(m[base..m.len()], list, k);
+        k = k + 1;
+        if m.read_u32_le(base + c + TOTAL) != 0 {
+            some = some + 1;
+            need = need + 96 + m.read_u32_le(base + c + C_NAME);
+        }
+    }
+    if need > d.len() { return more(t, d, need); }
+    d.write(0, b"*4\r\n");
+    let mut at = plain_tally(d, 4, total);
+    at = show_edge(m[base..m.len()], d, at, g, 0);
+    at = show_edge(m[base..m.len()], d, at, g, total - 1);
+    at = heading(d, at, some);
+    k = 0;
+    while k < n {
+        let c = peer_at(m[base..m.len()], list, k);
+        k = k + 1;
+        if m.read_u32_le(base + c + TOTAL) != 0 {
+            let (a, b) = peer_name(m, base + c, C_NAME);
+            d.write(at, b"*2\r\n");
+            at = bulk(d, at + 4, m[a..b]);
+            at = count_word(d, at, m.read_u32_le(base + c + TOTAL));
+        }
+    }
+    return at;
+}
+
+fn past(now: usize, time: usize) -> usize
+{
+    if time > now { return 0; }
+    return now - time;
+}
+
+fn marks_until(p: &[u8], r: usize, ms: usize, seq: usize) -> usize
+{
+    if seq != UNKNOWN { return mark_rank(p, r, ms, seq + 1); }
+    if ms != UNKNOWN { return mark_rank(p, r, ms + 1, 0); }
+    return p.read_u32_le(r + TOTAL);
+}
+
+fn pending_list(t: &mut [u64], m: &[u8], d: &mut [u8], g: usize, list: usize, ms: usize, seq: usize, top: usize, mark: usize, idle: usize, most: usize) -> usize
+{
+    let base = t[POOL];
+    let from = mark_rank(m[base..m.len()], list, ms, seq);
+    let to = marks_until(m[base..m.len()], list, top, mark);
+    let mut out = 0;
+    let mut hits = 0;
+    let mut show = false;
+    let mut need = 64;
+    let mut pass = 0;
+    while pass < 2 {
+        let mut k = from;
+        let mut left = most;
+        while k < to && left > 0 {
+            let (at, _) = row_get(m[base..m.len()], list, k, SCORES);
+            k = k + 1;
+            let (x, y, mine, _) = mark_at(m[base..m.len()], at);
+            let mut body = mine;
+            if list != g {
+                let (_, found) = mark_find(m[base..m.len()], g, x, y);
+                body = found;
+            }
+            let time = m.read_u64_le(base + body + P_TIME);
+            let mut old_enough = false;
+            if past(t[NOW], time) >= idle { old_enough = true; }
+            if old_enough == true {
+                left = left - 1;
+                let (a, b) = peer_name(m, base + m.read_u32_le(base + body + P_PEER) * UNIT + 4, C_NAME);
+                if show == false {
+                    hits = hits + 1;
+                    need = need + 160 + b - a;
+                } else {
+                    d.write(out, b"*4\r\n");
+                    out = stream_put_id(d, out + 4, x, y);
+                    out = bulk(d, out, m[a..b]);
+                    out = plain_tally(d, out, past(t[NOW], time));
+                    out = plain_tally(d, out, m.read_u64_le(base + body + P_COUNT));
+                }
+            }
+        }
+        if show == false {
+            if need > d.len() { return more(t, d, need); }
+            out = heading(d, 0, hits);
+            show = true;
+        }
+        pass = pass + 1;
+    }
+    return out;
+}
+
+fn group_pending(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let n = t[ARGC];
+    if t[TAKEN] + 1024 > d.len() { return more(t, d, t[TAKEN] + 1024); }
+    let (one, a, b) = item(s, t[REST]);
+    let mut p = one;
+    let mut left = n - 3;
+    let mut idle = 0;
+    let mut most = 0;
+    let mut ms = 0;
+    let mut seq = 0;
+    let mut top = 0;
+    let mut mark = 0;
+    let mut who = 0;
+    let mut stop = 0;
+    if left != 0 {
+        if left < 3 || left > 6 { return syntax(d); }
+        let (two, c, e) = item(s, p);
+        let w = word(s, c, e);
+        if w == X_IDLE {
+            let (three, g, h) = item(s, two);
+            let (good, v) = integer(s[g..h]);
+            if good == false { return unfit(d); }
+            if v > ZERO { idle = v - ZERO; }
+            if left < 5 { return syntax(d); }
+            p = three;
+            left = left - 2;
+        }
+        let (x, i, j) = item(s, p);
+        let (y, u, v) = item(s, x);
+        let (z, f, h) = item(s, y);
+        let (good, many) = integer(s[f..h]);
+        if good == false { return unfit(d); }
+        if many > ZERO { most = many - ZERO; }
+        let (bad, low, low_seq) = stream_edge(s[i..j], false);
+        if bad != 0 { return stream_said(d, bad); }
+        ms = low;
+        seq = low_seq;
+        let (worse, k, l) = stream_edge(s[u..v], true);
+        if worse != 0 { return stream_said(d, worse); }
+        top = k;
+        mark = l;
+        if left >= 4 {
+            let (_, name, name_end) = item(s, z);
+            who = name;
+            stop = name_end;
+        }
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut g = 0;
+    if state == 1 { g = group_at(m, base, r, s[a..b]); }
+    if g == 0 { return no_group(d, s[t[FROM]..t[UPTO]], s[a..b], 0); }
+    if n == 3 { return pending_brief(t, m, d, g); }
+    let mut list = g;
+    if left >= 4 {
+        let (c, _) = peer_find(m[base..m.len()], g + MEMBERS, s[who..stop], C_NAME);
+        if c == 0 { return heading(d, 0, 0); }
+        list = c;
+    }
+    return pending_list(t, m, d, g, list, ms, seq, top, mark, idle, most);
+}
+
+fn claim_options(s: &[u8], d: &mut [u8], now: usize, latest: usize, at: usize, argc: usize, x: &mut [u8]) -> usize
+{
+    let mut p = at;
+    let mut left = argc;
+    let mut ids = 0;
+    let mut open = true;
+    x.write_u64_le(C_TIME, now);
+    x.write_u64_le(C_COUNT, UNKNOWN);
+    x.write_u64_le(C_FORCE, 0);
+    x.write_u64_le(C_JUST, 0);
+    x.write_u64_le(C_LASTED, 0);
+    while left > 0 && open == true {
+        let (next, a, b) = item(s, p);
+        let (good, _, _, auto) = stream_id(s[a..b], 0);
+        if good == false || auto == true {
+            open = false;
+        } else {
+            ids = ids + 1;
+            p = next;
+            left = left - 1;
+        }
+    }
+    x.write_u64_le(C_IDS, ids);
+    while left > 0 {
+        let (next, a, b) = item(s, p);
+        let (w, more) = long_word(s, a, b);
+        p = next;
+        left = left - 1;
+        if w == X_FORCE && more == 0 {
+            x.write_u64_le(C_FORCE, 1);
+        } else if w == X_JUSTID && more == 0 {
+            x.write_u64_le(C_JUST, 1);
+        } else {
+            let mut kind = 0;
+            if left > 0 {
+                if w == X_IDLE && more == 0 { kind = 1; }
+                if w == X_TIME && more == 0 { kind = 2; }
+                if w == X_RETRYCOU && more == X_NT { kind = 3; }
+                if w == X_LASTID && more == 0 { kind = 4; }
+            }
+            if kind == 0 {
+                let mut e = b;
+                if e - a > 512 { e = a + 512; }
+                d.write(0, b"-ERR Unrecognized XCLAIM option '");
+                let end = say(d, 33, s[a..e]);
+                d.write(end, b"'\r\n");
+                return end + 3;
+            }
+            let (after, c, e) = item(s, p);
+            p = after;
+            left = left - 1;
+            if kind == 4 {
+                let (good, ms, seq, auto) = stream_id(s[c..e], 0);
+                if good == false || auto == true { return stream_said(d, E_ID); }
+                x.write_u64_le(C_LASTED, 1);
+                x.write_u64_le(C_LAST, ms);
+                x.write_u64_le(C_LAST_SEQ, seq);
+            } else {
+                let (good, v) = integer(s[c..e]);
+                if good == false {
+                    if kind == 1 { d.write(0, b"-ERR Invalid IDLE option argument for XCLAIM\r\n"); return 46; }
+                    if kind == 2 { d.write(0, b"-ERR Invalid TIME option argument for XCLAIM\r\n"); return 46; }
+                    d.write(0, b"-ERR Invalid RETRYCOUNT option argument for XCLAIM\r\n");
+                    return 52;
+                }
+                if kind == 3 {
+                    x.write_u64_le(C_COUNT, 0);
+                    if v > ZERO { x.write_u64_le(C_COUNT, v - ZERO); }
+                    if v < ZERO { x.write_u64_le(C_COUNT, UNKNOWN); }
+                }
+                if kind == 1 {
+                    x.write_u64_le(C_TIME, now);
+                    if v > ZERO && v - ZERO <= now { x.write_u64_le(C_TIME, now - (v - ZERO)); }
+                    if v > ZERO && v - ZERO > now { x.write_u64_le(C_TIME, 0); }
+                }
+                if kind == 2 {
+                    x.write_u64_le(C_TIME, now);
+                    if v < ZERO { x.write_u64_le(C_TIME, 0); }
+                    if v >= ZERO && v - ZERO <= latest { x.write_u64_le(C_TIME, v - ZERO); }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+fn claim_one(t: &mut [u64], m: &mut [u8], g: usize, c: usize, body: usize, ms: usize, seq: usize, time: usize, count: usize) -> bool
+{
+    let base = t[POOL];
+    let done = pending_move(m[base..m.len()], body, c, ms, seq);
+    if done == false { return false; }
+    m.write_u64_le(base + body + P_TIME, time);
+    m.write_u64_le(base + body + P_COUNT, count);
+    m.write_u64_le(base + c + C_ACTIVE, t[NOW]);
+    return true;
+}
+
+fn idle_time(s: &[u8]) -> (bool, usize)
+{
+    let (good, v) = integer(s);
+    if good == false { return (false, 0); }
+    if v < ZERO { return (true, 0); }
+    return (true, v - ZERO);
+}
+
+fn headed(d: &mut [u8], at: usize, end: usize, n: usize) -> usize
+{
+    let from = heading(d, at, n);
+    let mut i = at + 32;
+    while i < end {
+        d[from + (i - at - 32)] = d[i];
+        i = i + 1;
+    }
+    return from + (end - at - 32);
+}
+
+fn group_claim(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut x: [u8; 80];
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    if t[TAKEN] * 2 + 1024 > d.len() { return more(t, d, t[TAKEN] * 2 + 1024); }
+    let (one, a, b) = item(s, t[REST]);
+    let (two, e, f) = item(s, one);
+    let (ids, h, i) = item(s, two);
+    let ready = kinds_ready(t, m, t[TAKEN] * 4 + 512);
+    if ready == false { return exhausted(t, d); }
+    let (state, r) = kind_open(t, m, s[key..end], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut g = 0;
+    if state == 1 { g = group_at(m, base, r, s[a..b]); }
+    if g == 0 { return no_group(d, s[key..end], s[a..b], 0); }
+    let (good, idle) = idle_time(s[h..i]);
+    if good == false {
+        d.write(0, b"-ERR Invalid min-idle-time argument for XCLAIM\r\n");
+        return 48;
+    }
+    let again = m.read_u32_le(base + REPLAY);
+    let mut latest = t[NOW];
+    if again == 1 { latest = UNKNOWN; }
+    let bad = claim_options(s, d, t[NOW], latest, ids, t[ARGC] - 5, x[0..80]);
+    if bad != 0 { return bad; }
+    let many = x.read_u64_le(C_IDS);
+    let just = x.read_u64_le(C_JUST);
+    let meta = stream_meta(m, base, r) - base;
+    let mut need = 2 * t[TAKEN] + 1024 + 64 * many;
+    let mut p = ids;
+    let mut k = 0;
+    while k < many {
+        k = k + 1;
+        let (next, u, v) = item(s, p);
+        p = next;
+        let (_, ms, seq, _) = stream_id(s[u..v], 0);
+        let (rank, body) = mark_find(m[base..m.len()], r, ms, seq);
+        if body != 0 && just == 0 { need = need + stream_weigh(m[base..m.len()], r, rank, rank + 1); }
+    }
+    if need > d.len() { return more(t, d, need); }
+    let mut changed = false;
+    if x.read_u64_le(C_LASTED) == 1 {
+        let ahead = mark_less(m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ), x.read_u64_le(C_LAST), x.read_u64_le(C_LAST_SEQ));
+        if ahead == true {
+            m.write_u64_le(base + g + G_MS, x.read_u64_le(C_LAST));
+            m.write_u64_le(base + g + G_SEQ, x.read_u64_le(C_LAST_SEQ));
+            changed = true;
+        }
+    }
+    let c = consumer_seen(t, m, d, 0, s[key..end], g, s[e..f]);
+    if c == 0 { return exhausted(t, d); }
+    let mut out = 32;
+    let mut hits = 0;
+    p = ids;
+    k = 0;
+    while k < many {
+        k = k + 1;
+        let (next, u, v) = item(s, p);
+        p = next;
+        let (_, ms, seq, _) = stream_id(s[u..v], 0);
+        let (rank, entry) = mark_find(m[base..m.len()], r, ms, seq);
+        let (_, held_at) = mark_find(m[base..m.len()], g, ms, seq);
+        let mut body = held_at;
+        if entry == 0 && again == 0 {
+            if body != 0 {
+                pending_drop(m[base..m.len()], g, ms, seq);
+                note_drop(t, m, d, out, s[key..end], g, ms, seq);
+                changed = true;
+            }
+        } else {
+            let mut take = true;
+            let mut count = 1;
+            if body == 0 {
+                take = false;
+                if x.read_u64_le(C_FORCE) == 1 {
+                    let made = pending_add(m[base..m.len()], g, c, ms, seq, t[NOW], 1);
+                    if made == true {
+                        let (_, fresh) = mark_find(m[base..m.len()], g, ms, seq);
+                        body = fresh;
+                        take = true;
+                        if just == 0 { count = 2; }
+                    }
+                }
+            } else {
+                if idle != 0 && past(t[NOW], m.read_u64_le(base + body + P_TIME)) < idle { take = false; }
+                count = m.read_u64_le(base + body + P_COUNT);
+                if just == 0 { count = count + 1; }
+            }
+            if take == true {
+                if x.read_u64_le(C_COUNT) != UNKNOWN { count = x.read_u64_le(C_COUNT); }
+                let done = claim_one(t, m, g, c, body, ms, seq, x.read_u64_le(C_TIME), count);
+                if done == true {
+                    changed = true;
+                    hits = hits + 1;
+                    if just == 1 { out = stream_put_id(d, out, ms, seq); } else {
+                        let (at, _) = row_get(m[base..m.len()], r, rank, SCORES);
+                        out = stream_show(m[base..m.len()], meta, d, out, at);
+                    }
+                    note_claim(t, m, d, out, s[key..end], g, c, ms, seq);
+                }
+            }
+        }
+    }
+    if changed == true {
+        t[CHANGES] = t[CHANGES] + 1;
+        if x.read_u64_le(C_LASTED) == 1 { note_group(t, m, d, out, s[key..end], g, false); }
+    }
+    return headed(d, 0, out, hits);
+}
+
+fn group_sweep(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    let (one, a, b) = item(s, t[REST]);
+    let (two, e, f) = item(s, one);
+    let (three, h, i) = item(s, two);
+    let (four, u, v) = item(s, three);
+    let mut need = t[TAKEN] * 2 + 1024;
+    if need > d.len() { return more(t, d, need); }
+    let (good, idle) = idle_time(s[h..i]);
+    if good == false {
+        d.write(0, b"-ERR Invalid min-idle-time argument for XAUTOCLAIM\r\n");
+        return 52;
+    }
+    let (bad, ms, seq) = stream_edge(s[u..v], false);
+    if bad != 0 { return stream_said(d, bad); }
+    let mut most = 100;
+    let mut just = false;
+    let mut p = four;
+    let mut left = t[ARGC] - 6;
+    while left > 0 {
+        let (next, o, q) = item(s, p);
+        let w = word(s, o, q);
+        p = next;
+        left = left - 1;
+        if w == X_JUSTID {
+            just = true;
+        } else if w == X_COUNT && left > 0 {
+            let (after, from_count, to_count) = item(s, p);
+            let (fine, n) = integer(s[from_count..to_count]);
+            if fine == false || n <= ZERO || n - ZERO > 576460752303423487 {
+                d.write(0, b"-ERR COUNT must be > 0\r\n");
+                return 24;
+            }
+            most = n - ZERO;
+            p = after;
+            left = left - 1;
+        } else {
+            return syntax(d);
+        }
+    }
+    let (state, r) = kind_open(t, m, s[key..end], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut g = 0;
+    if state == 1 { g = group_at(m, base, r, s[a..b]); }
+    if g == 0 { return no_group(d, s[key..end], s[a..b], 0); }
+    let total = m.read_u32_le(base + g + TOTAL);
+    let first = mark_rank(m[base..m.len()], g, ms, seq);
+    let meta = stream_meta(m, base, r) - base;
+    let mut tries = most * 10;
+    let mut open = most;
+    let mut k = first;
+    let mut claims = 0;
+    while k < total && tries > 0 && open > 0 {
+        let (at, _) = row_get(m[base..m.len()], g, k, SCORES);
+        let (x, y, body, _) = mark_at(m[base..m.len()], at);
+        k = k + 1;
+        tries = tries - 1;
+        let (rank, entry) = mark_find(m[base..m.len()], r, x, y);
+        need = need + 64;
+        if entry == 0 {
+            open = open - 1;
+        } else if idle == 0 || past(t[NOW], m.read_u64_le(base + body + P_TIME)) >= idle {
+            open = open - 1;
+            claims = claims + 1;
+            if just == false { need = need + stream_weigh(m[base..m.len()], r, rank, rank + 1); }
+        }
+    }
+    if need > d.len() { return more(t, d, need); }
+    let ready = kinds_ready(t, m, t[TAKEN] + 64 * claims);
+    if ready == false { return exhausted(t, d); }
+    let c = consumer_seen(t, m, d, 0, s[key..end], g, s[e..f]);
+    if c == 0 { return exhausted(t, d); }
+    let from = 128;
+    let mut out = from + 32;
+    let mut hits = 0;
+    let mut gone = 0;
+    let mut changed = false;
+    tries = most * 10;
+    open = most;
+    k = first;
+    while k < m.read_u32_le(base + g + TOTAL) && tries > 0 && open > 0 {
+        let (at, _) = row_get(m[base..m.len()], g, k, SCORES);
+        let (x, y, body, _) = mark_at(m[base..m.len()], at);
+        tries = tries - 1;
+        let (rank, entry) = mark_find(m[base..m.len()], r, x, y);
+        if entry == 0 {
+            pending_drop(m[base..m.len()], g, x, y);
+            note_drop(t, m, d, out, s[key..end], g, x, y);
+            d.write_u64_le(d.len() - 16 * (gone + 1), x);
+            d.write_u64_le(d.len() - 16 * (gone + 1) + 8, y);
+            gone = gone + 1;
+            open = open - 1;
+            changed = true;
+        } else {
+            k = k + 1;
+            if idle == 0 || past(t[NOW], m.read_u64_le(base + body + P_TIME)) >= idle {
+                let mut count = m.read_u64_le(base + body + P_COUNT);
+                if just == false { count = count + 1; }
+                let done = claim_one(t, m, g, c, body, x, y, t[NOW], count);
+                if done == true {
+                    changed = true;
+                    hits = hits + 1;
+                    if just == true { out = stream_put_id(d, out, x, y); } else {
+                        let (spot, _) = row_get(m[base..m.len()], r, rank, SCORES);
+                        out = stream_show(m[base..m.len()], meta, d, out, spot);
+                    }
+                    note_claim(t, m, d, out, s[key..end], g, c, x, y);
+                }
+                open = open - 1;
+            }
+        }
+    }
+    if changed == true { t[CHANGES] = t[CHANGES] + 1; }
+    let mut next_ms = 0;
+    let mut next_seq = 0;
+    if k < m.read_u32_le(base + g + TOTAL) {
+        let (at, _) = row_get(m[base..m.len()], g, k, SCORES);
+        let (z, z_seq, _, _) = mark_at(m[base..m.len()], at);
+        next_ms = z;
+        next_seq = z_seq;
+    }
+    out = headed(d, from, out, hits);
+    d.write(0, b"*3\r\n");
+    let top = stream_put_id(d, 4, next_ms, next_seq);
+    let mut j = 0;
+    while j < out - from {
+        d[top + j] = d[from + j];
+        j = j + 1;
+    }
+    out = heading(d, top + out - from, gone);
+    j = 0;
+    while j < gone {
+        j = j + 1;
+        out = stream_put_id(d, out, d.read_u64_le(d.len() - 16 * j), d.read_u64_le(d.len() - 16 * j + 8));
+    }
+    return out;
+}
+
+fn note_batch(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], r: usize, g: usize, c: usize, from: usize, to: usize) -> usize
+{
+    let base = t[POOL];
+    if t[CAP] == base { return 0; }
+    let (a, b) = peer_name(m, base + g, G_NAME);
+    let (e, f) = peer_name(m, base + c, C_NAME);
+    let mut at = heading(d, out, 13 + to - from);
+    d.write(at, b"$6\r\nXCLAIM\r\n");
+    at = at + 12;
+    at = bulk(d, at, key);
+    at = bulk(d, at, m[a..b]);
+    at = bulk(d, at, m[e..f]);
+    d.write(at, b"$1\r\n0\r\n");
+    at = at + 7;
+    let mut k = from;
+    while k < to {
+        at = show_edge(m[base..m.len()], d, at, r, k);
+        k = k + 1;
+    }
+    d.write(at, b"$4\r\nTIME\r\n");
+    at = at + 10;
+    at = count_word(d, at, t[NOW]);
+    d.write(at, b"$10\r\nRETRYCOUNT\r\n");
+    at = at + 17;
+    d.write(at, b"$1\r\n1\r\n");
+    at = at + 7;
+    d.write(at, b"$5\r\nFORCE\r\n");
+    at = at + 11;
+    d.write(at, b"$6\r\nJUSTID\r\n");
+    at = at + 12;
+    d.write(at, b"$6\r\nLASTID\r\n");
+    at = at + 12;
+    at = show_edge(m[base..m.len()], d, at, r, to - 1);
+    jot(t, m[0..base], ENTRY, key[0..0], d[out..at], t[NOW]);
+    return 0;
+}
+
+fn read_way(t: &[u64], s: &[u8], d: &mut [u8], x: &mut [u8], group: bool) -> usize
+{
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut p = t[REST];
+    let mut left = t[ARGC] - 2;
+    x.write_u64_le(R_COUNT, UNKNOWN);
+    x.write_u64_le(R_BLOCK, UNKNOWN);
+    x.write_u64_le(R_GROUP, 0);
+    x.write_u64_le(R_NOACK, 0);
+    x.write_u64_le(R_CLAIM, UNKNOWN);
+    x.write_u64_le(R_MANY, 0);
+    while left > 0 {
+        let w = word(s, a, b);
+        let (next, c, e) = item(s, p);
+        let mut used = 1;
+        if w == X_STREAMS {
+            if left % 2 == 1 {
+                if group == true {
+                    d.write(0, b"-ERR Unbalanced 'xreadgroup' list of streams: for each stream key an ID or '>' must be specified.\r\n");
+                    return 99;
+                }
+                return stream_said(d, E_UNBALANCED);
+            }
+            x.write_u64_le(R_MANY, left / 2);
+            x.write_u64_le(R_KEYS, p);
+            let mut ids = p;
+            let mut i = 0;
+            while i < left / 2 {
+                let (q, _, _) = item(s, ids);
+                ids = q;
+                i = i + 1;
+            }
+            x.write_u64_le(R_IDS, ids);
+            break;
+        }
+        if w == X_BLOCK {
+            let (good, n) = integer(s[c..e]);
+            if good == false { return stream_said(d, E_NOTIME); }
+            if n < ZERO { return stream_said(d, E_LATE); }
+            x.write_u64_le(R_BLOCK, n - ZERO);
+        } else if w == X_COUNT {
+            let (good, n) = integer(s[c..e]);
+            if good == false { return unfit(d); }
+            x.write_u64_le(R_COUNT, UNKNOWN);
+            if n > ZERO { x.write_u64_le(R_COUNT, n - ZERO); }
+        } else if w == X_GROUP && left >= 2 {
+            if group == false {
+                d.write(0, b"-ERR The GROUP option is only supported by XREADGROUP. You called XREAD instead.\r\n");
+                return 82;
+            }
+            let (_, g, h) = item(s, next);
+            x.write_u64_le(R_GROUP, c);
+            x.write_u64_le(R_GROUP_END, e);
+            x.write_u64_le(R_PEER, g);
+            x.write_u64_le(R_PEER_END, h);
+            used = 2;
+        } else if w == X_NOACK {
+            if group == false {
+                d.write(0, b"-ERR The NOACK option is only supported by XREADGROUP. You called XREAD instead.\r\n");
+                return 82;
+            }
+            x.write_u64_le(R_NOACK, 1);
+            used = 0;
+        } else if w == X_CLAIM {
+            if group == false {
+                d.write(0, b"-ERR The CLAIM option is only supported by XREADGROUP. You called XREAD instead.\r\n");
+                return 82;
+            }
+            let (good, n) = integer(s[c..e]);
+            if good == false {
+                d.write(0, b"-ERR min-idle-time is not an integer or out of range\r\n");
+                return 54;
+            }
+            if n < ZERO {
+                d.write(0, b"-ERR min-idle-time must be a positive integer\r\n");
+                return 47;
+            }
+            x.write_u64_le(R_CLAIM, n - ZERO);
+        } else {
+            return syntax(d);
+        }
+        while used > 0 {
+            used = used - 1;
+            left = left - 1;
+            let (q, _, _) = item(s, p);
+            p = q;
+        }
+        let (q, i, j) = item(s, p);
+        a = i;
+        b = j;
+        p = q;
+        left = left - 1;
+    }
+    if x.read_u64_le(R_MANY) == 0 { return syntax(d); }
+    if group == true && x.read_u64_le(R_GROUP) == 0 {
+        d.write(0, b"-ERR Missing GROUP option for XREADGROUP\r\n");
+        return 42;
+    }
+    return 0;
+}
+
+fn read_id(s: &[u8], a: usize, b: usize, d: &mut [u8], group: bool) -> usize
+{
+    let mut c = 0;
+    if b - a == 1 { c = s[a]; }
+    if group == true {
+        if c == 62 { return 0; }
+        if c == 36 {
+            d.write(0, b"-ERR The $ ID is meaningless in the context of XREADGROUP: you want to read the history of this consumer by specifying a proper ID, or use the > ID to get new messages. The $ ID would just return an empty result set.\r\n");
+            return 218;
+        }
+        if c == 43 {
+            d.write(0, b"-ERR The + ID is meaningless in the context of XREADGROUP: you want to read the history of this consumer by specifying a proper ID, or use the > ID to get new messages. The + ID would just return an empty result set.\r\n");
+            return 218;
+        }
+    } else {
+        if c == 36 || c == 43 { return 0; }
+        if c == 62 { return stream_said(d, E_ONLYGROUP); }
+    }
+    let (good, _, _, auto) = stream_id(s[a..b], 0);
+    if good == false || auto == true { return stream_said(d, E_ID); }
+    return 0;
+}
+
+fn stream_wants(p: &[u8], r: usize, v: &[u8]) -> (usize, usize)
+{
+    let total = p.read_u32_le(r + TOTAL);
+    let meta = p.read_u32_le(r + TABLE) * UNIT + 4;
+    let mut ms = 0;
+    let mut seq = 0;
+    if v.len() == 1 && v[0] == 36 {
+        let turn = p.read_u64_le(PACE);
+        if turn % 2 == 0 || p.read_u64_le(meta + ADDED_AT) + 1 != turn { return (total, total); }
+        ms = p.read_u64_le(meta + BEFORE_MS);
+        seq = p.read_u64_le(meta + BEFORE_SEQ);
+    } else if v.len() == 1 && v[0] == 43 {
+        if total == 0 { return (0, 0); }
+        return (total - 1, total);
+    } else {
+        let (_, x, y, _) = stream_id(v, 0);
+        ms = x;
+        seq = y;
+    }
+    let newer = mark_less(ms, seq, p.read_u64_le(meta + LAST_MS), p.read_u64_le(meta + LAST_SEQ));
+    if newer == false { return (total, total); }
+    return (marks_until(p, r, ms, seq), total);
+}
+
+fn block_or_nil(t: &mut [u64], d: &mut [u8], x: &[u8]) -> usize
+{
+    if x.read_u64_le(R_BLOCK) == UNKNOWN { return vacant(d); }
+    t[ROOM] = 0;
+    t[NEED] = 0;
+    return 0;
+}
+
+fn read_due(t: &mut [u64], m: &mut [u8], s: &[u8], x: &[u8]) -> bool
+{
+    let base = t[POOL];
+    let turn = m.read_u64_le(base + PACE);
+    if turn % 2 == 0 { return true; }
+    let mut key = x.read_u64_le(R_KEYS);
+    let many = x.read_u64_le(R_MANY);
+    let mut i = 0;
+    while i < many {
+        let (next, a, b) = item(s, key);
+        key = next;
+        i = i + 1;
+        let (state, r) = kind_open(t, m, s[a..b], STREAM_KIND);
+        if state == 1 {
+            let meta = m.read_u32_le(base + r + TABLE) * UNIT + 4;
+            if m.read_u64_le(base + meta + ADDED_AT) + 1 == turn { return true; }
+        }
+    }
+    return false;
+}
+
+fn stream_read(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut x: [u8; 96];
+    let base = t[POOL];
+    let bad = read_way(t, s, d, x[0..96], false);
+    if bad != 0 { return bad; }
+    let due = read_due(t, m, s, x[0..96]);
+    if due == false { return block_or_nil(t, d, x[0..96]); }
+    let many = x.read_u64_le(R_MANY);
+    let most = x.read_u64_le(R_COUNT);
+    let mut need = 64;
+    let mut hits = 0;
+    let mut out = 0;
+    let mut show = false;
+    let mut pass = 0;
+    while pass < 2 {
+        let mut key = x.read_u64_le(R_KEYS);
+        let mut id = x.read_u64_le(R_IDS);
+        let mut i = 0;
+        while i < many {
+            let (next, a, b) = item(s, key);
+            let (after, u, v) = item(s, id);
+            key = next;
+            id = after;
+            i = i + 1;
+            let (state, r) = kind_open(t, m, s[a..b], STREAM_KIND);
+            if state == 2 { return mistyped(d); }
+            if show == false {
+                let wrong = read_id(s, u, v, d, false);
+                if wrong != 0 { return wrong; }
+            }
+            if state == 1 {
+                let (from, all) = stream_wants(m[base..m.len()], r, s[u..v]);
+                let mut to = all;
+                if to - from > most { to = from + most; }
+                if from < to {
+                    if show == false {
+                        hits = hits + 1;
+                        need = need + stream_weigh(m[base..m.len()], r, from, to) + (b - a) + 96;
+                    } else {
+                        d.write(out, b"*2\r\n");
+                        out = bulk(d, out + 4, s[a..b]);
+                        out = heading(d, out, to - from);
+                        out = stream_emit(m[base..m.len()], d, out, r, from, to);
+                    }
+                }
+            }
+        }
+        if show == false {
+            if hits == 0 { return block_or_nil(t, d, x[0..96]); }
+            if need > d.len() { return more(t, d, need); }
+            out = heading(d, 0, hits);
+            show = true;
+        }
+        pass = pass + 1;
+    }
+    return out;
+}
+
+fn mark_of(d: &[u8], at: usize) -> (usize, usize, usize)
+{
+    return (d.read_u64_le(at), d.read_u64_le(at + 8), d.read_u64_le(at + 16));
+}
+
+fn sooner(d: &[u8], a: usize, b: usize) -> bool
+{
+    let (t, x, y) = mark_of(d, a);
+    let (u, z, w) = mark_of(d, b);
+    if t != u { return t < u; }
+    return mark_less(x, y, z, w);
+}
+
+fn swap_marks(d: &mut [u8], a: usize, b: usize) -> usize
+{
+    let mut i = 0;
+    while i < 24 {
+        let v = d.read_u64_le(a + i);
+        d.write_u64_le(a + i, d.read_u64_le(b + i));
+        d.write_u64_le(b + i, v);
+        i = i + 8;
+    }
+    return 0;
+}
+
+fn sift(d: &mut [u8], from: usize, at: usize, n: usize) -> usize
+{
+    let mut k = at;
+    while 2 * k + 1 < n {
+        let mut j = 2 * k + 1;
+        if j + 1 < n {
+            let less = sooner(d, from + 24 * j, from + 24 * j + 24);
+            if less == true { j = j + 1; }
+        }
+        let up = sooner(d, from + 24 * k, from + 24 * j);
+        if up == false { return 0; }
+        swap_marks(d, from + 24 * k, from + 24 * j);
+        k = j;
+    }
+    return 0;
+}
+
+fn sort_marks(d: &mut [u8], from: usize, n: usize) -> usize
+{
+    let mut k = n / 2;
+    while k > 0 {
+        k = k - 1;
+        sift(d, from, k, n);
+    }
+    let mut left = n;
+    while left > 1 {
+        left = left - 1;
+        swap_marks(d, from, from + 24 * left);
+        sift(d, from, 0, left);
+    }
+    return 0;
+}
+
+fn overdue(p: &[u8], d: &mut [u8], at: usize, g: usize, now: usize, idle: usize, write: bool) -> usize
+{
+    let total = p.read_u32_le(g + TOTAL);
+    let mut n = 0;
+    let mut k = 0;
+    while k < total {
+        let (first, some) = row_get(p, g, k, SCORES);
+        k = k + some;
+        let mut from = first;
+        let mut left = some;
+        while left > 0 {
+            left = left - 1;
+            let (ms, seq, body, _) = mark_at(p, from);
+            let time = p.read_u64_le(body + P_TIME);
+            if past(now, time) >= idle {
+                if write == true {
+                    d.write_u64_le(at + 24 * n, time);
+                    d.write_u64_le(at + 24 * n + 8, ms);
+                    d.write_u64_le(at + 24 * n + 16, seq);
+                }
+                n = n + 1;
+            }
+            let (_, _, tail) = text_at(p, from);
+            from = tail + 8;
+        }
+    }
+    return n;
+}
+
+fn group_reads(p: &mut [u8], r: usize, meta: usize, g: usize, ms: usize, seq: usize) -> usize
+{
+    let read = p.read_u64_le(g + G_READ);
+    let gone = holes(p, r, meta, ms, seq);
+    let (at, _) = row_get(p, r, 0, SCORES);
+    let (x, y, _, _) = mark_at(p, at);
+    let first = mark_less(p.read_u64_le(g + G_MS), p.read_u64_le(g + G_SEQ), x, y);
+    if first == false && read != UNKNOWN && gone == false {
+        p.write_u64_le(g + G_READ, read + 1);
+    } else {
+        p.write_u64_le(g + G_READ, reckoned(p, r, meta, ms, seq));
+    }
+    p.write_u64_le(g + G_MS, ms);
+    p.write_u64_le(g + G_SEQ, seq);
+    return 0;
+}
+
+fn show_claimed(p: &[u8], meta: usize, d: &mut [u8], out: usize, spot: usize, idle: usize, count: usize) -> usize
+{
+    let mut end = stream_show(p, meta, d, out, spot);
+    d[out + 1] = 52;
+    end = plain_tally(d, end, idle);
+    return plain_tally(d, end, count);
+}
+
+fn group_delivers(t: &mut [u64], m: &mut [u8], d: &mut [u8], x: &[u8], at: usize, r: usize, g: usize, c: usize, from: usize, to: usize) -> usize
+{
+    let base = t[POOL];
+    let meta = stream_meta(m, base, r) - base;
+    let mut out = at;
+    let mut k = from;
+    while k < to {
+        let (spot, _) = row_get(m[base..m.len()], r, k, SCORES);
+        let (ms, seq, _, _) = mark_at(m[base..m.len()], spot);
+        if x.read_u64_le(R_NOACK) == 0 {
+            let (_, body) = mark_find(m[base..m.len()], g, ms, seq);
+            let mut done = false;
+            if body != 0 {
+                let moved = claim_one(t, m, g, c, body, ms, seq, t[NOW], 1);
+                done = moved;
+            } else {
+                let made = pending_add(m[base..m.len()], g, c, ms, seq, t[NOW], 1);
+                done = made;
+            }
+            if done == false { return out; }
+        }
+        group_reads(m[base..m.len()], r, meta, g, ms, seq);
+        if x.read_u64_le(R_CLAIM) != UNKNOWN {
+            out = show_claimed(m[base..m.len()], meta, d, out, spot, 0, 0);
+        } else {
+            out = stream_show(m[base..m.len()], meta, d, out, spot);
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
+fn show_mine(p: &mut [u8], d: &mut [u8], at: usize, r: usize, g: usize, c: usize, from: usize, to: usize, now: usize) -> usize
+{
+    let meta = p.read_u32_le(r + TABLE) * UNIT + 4;
+    let mut out = at;
+    let mut k = from;
+    while k < to {
+        let (spot, _) = row_get(p, c, k, SCORES);
+        let (ms, seq, _, _) = mark_at(p, spot);
+        let (rank, body) = mark_find(p, r, ms, seq);
+        if body != 0 {
+            let (entry, _) = row_get(p, r, rank, SCORES);
+            out = stream_show(p, meta, d, out, entry);
+            let (_, held_at) = mark_find(p, g, ms, seq);
+            p.write_u64_le(held_at + P_TIME, now);
+            p.write_u64_le(held_at + P_COUNT, p.read_u64_le(held_at + P_COUNT) + 1);
+        } else {
+            d.write(out, b"*2\r\n");
+            out = stream_put_id(d, out + 4, ms, seq);
+            d.write(out, b"*-1\r\n");
+            out = out + 5;
+        }
+        k = k + 1;
+    }
+    return out;
+}
+
+fn weigh_mine(p: &[u8], r: usize, c: usize, from: usize, to: usize) -> usize
+{
+    let mut need = 0;
+    let mut k = from;
+    while k < to {
+        let (spot, _) = row_get(p, c, k, SCORES);
+        let (ms, seq, _, _) = mark_at(p, spot);
+        let (rank, body) = mark_find(p, r, ms, seq);
+        need = need + 80;
+        if body != 0 { need = need + stream_weigh(p, r, rank, rank + 1); }
+        k = k + 1;
+    }
+    return need;
+}
+
+fn group_part(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], at: usize, x: &mut [u8], a: usize, b: usize, u: usize, v: usize) -> usize
+{
+    let base = t[POOL];
+    let (_, r) = kind_open(t, m, s[a..b], STREAM_KIND);
+    let g = group_at(m, base, r, s[x.read_u64_le(R_GROUP)..x.read_u64_le(R_GROUP_END)]);
+    let most = x.read_u64_le(R_COUNT);
+    let mut fresh = false;
+    if v - u == 1 && s[u] == 62 { fresh = true; }
+    let c = consumer_seen(t, m, d, at, s[a..b], g, s[x.read_u64_le(R_PEER)..x.read_u64_le(R_PEER_END)]);
+    if c == 0 { return at; }
+    d.write(at, b"*2\r\n");
+    let mut out = bulk(d, at + 4, s[a..b]);
+    let list = out;
+    if fresh == false {
+        let (_, ms, seq, _) = stream_id(s[u..v], 0);
+        let from = marks_until(m[base..m.len()], c, ms, seq);
+        let mut to = m.read_u32_le(base + c + TOTAL);
+        if to - from > most { to = from + most; }
+        out = heading(d, out, to - from);
+        return show_mine(m[base..m.len()], d, out, r, g, c, from, to, t[NOW]);
+    }
+    let meta = stream_meta(m, base, r) - base;
+    let mut open = most;
+    let mut hits = 0;
+    let mut changed = false;
+    out = list + 32;
+    if x.read_u64_le(R_CLAIM) != UNKNOWN {
+        let n = overdue(m[base..m.len()], d, 0, g, t[NOW], x.read_u64_le(R_CLAIM), false);
+        let store = d.len() - 24 * n;
+        overdue(m[base..m.len()], d, store, g, t[NOW], x.read_u64_le(R_CLAIM), true);
+        sort_marks(d, store, n);
+        let mut k = 0;
+        while k < n && open > 0 {
+            let (time, ms, seq) = mark_of(d, store + 24 * k);
+            k = k + 1;
+            let (rank, entry) = mark_find(m[base..m.len()], r, ms, seq);
+            let (_, body) = mark_find(m[base..m.len()], g, ms, seq);
+            if entry != 0 {
+                let count = m.read_u64_le(base + body + P_COUNT);
+                let done = claim_one(t, m, g, c, body, ms, seq, t[NOW], count + 1);
+                if done == true {
+                    let (spot, _) = row_get(m[base..m.len()], r, rank, SCORES);
+                    out = show_claimed(m[base..m.len()], meta, d, out, spot, past(t[NOW], time), count);
+                    note_claim(t, m, d, out, s[a..b], g, c, ms, seq);
+                    open = open - 1;
+                    hits = hits + 1;
+                    changed = true;
+                }
+            }
+        }
+    }
+    let from = marks_until(m[base..m.len()], r, m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ));
+    let mut to = m.read_u32_le(base + r + TOTAL);
+    if to - from > open { to = from + open; }
+    if to > from {
+        out = group_delivers(t, m, d, x, out, r, g, c, from, to);
+        let now_at = marks_until(m[base..m.len()], r, m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ));
+        if now_at > from {
+            hits = hits + (now_at - from);
+            changed = true;
+            if x.read_u64_le(R_NOACK) == 0 {
+                m.write_u64_le(base + c + C_ACTIVE, t[NOW]);
+                note_batch(t, m, d, out, s[a..b], r, g, c, from, now_at);
+            }
+            note_group(t, m, d, out, s[a..b], g, false);
+        }
+    }
+    if changed == true { t[CHANGES] = t[CHANGES] + 1; }
+    if hits == 0 { return at; }
+    x.write_u64_le(R_MANY, x.read_u64_le(R_MANY) + 1);
+    return headed(d, list, out, hits);
+}
+
+fn group_read(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut x: [u8; 96];
+    let base = t[POOL];
+    if d.len() < 2 * t[TAKEN] + 1024 { return more(t, d, 2 * t[TAKEN] + 1024); }
+    let bad = read_way(t, s, d, x[0..96], true);
+    if bad != 0 { return bad; }
+    let many = x.read_u64_le(R_MANY);
+    let most = x.read_u64_le(R_COUNT);
+    let mut need = 2 * t[TAKEN] + 1024;
+    let mut news = 0;
+    let mut key = x.read_u64_le(R_KEYS);
+    let mut id = x.read_u64_le(R_IDS);
+    let mut old_ones = 0;
+    let mut i = 0;
+    while i < many {
+        let (next, a, b) = item(s, key);
+        let (after, u, v) = item(s, id);
+        key = next;
+        id = after;
+        i = i + 1;
+        let (state, r) = kind_open(t, m, s[a..b], STREAM_KIND);
+        if state == 2 { return mistyped(d); }
+        let name = x.read_u64_le(R_GROUP);
+        let stop = x.read_u64_le(R_GROUP_END);
+        let mut g = 0;
+        if state == 1 { g = group_at(m, base, r, s[name..stop]); }
+        if g == 0 { return no_group(d, s[a..b], s[name..stop], 2); }
+        let wrong = read_id(s, u, v, d, true);
+        if wrong != 0 { return wrong; }
+        if v - u == 1 && s[u] == 62 {
+            let from = marks_until(m[base..m.len()], r, m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ));
+            let mut to = m.read_u32_le(base + r + TOTAL);
+            if to - from > most { to = from + most; }
+            news = news + (to - from);
+            need = need + stream_weigh(m[base..m.len()], r, from, to) + 112 * (to - from);
+            if x.read_u64_le(R_CLAIM) != UNKNOWN {
+                let n = overdue(m[base..m.len()], d, 0, g, t[NOW], x.read_u64_le(R_CLAIM), false);
+                news = news + n;
+                need = need + 24 * n + 112 * n;
+                if n != 0 { need = need + weigh_mine(m[base..m.len()], r, g, 0, m.read_u32_le(base + g + TOTAL)); }
+            }
+        } else {
+            old_ones = old_ones + 1;
+            let (c, _) = peer_find(m[base..m.len()], g + MEMBERS, s[x.read_u64_le(R_PEER)..x.read_u64_le(R_PEER_END)], C_NAME);
+            if c != 0 {
+                let (_, ms, seq, _) = stream_id(s[u..v], 0);
+                let from = marks_until(m[base..m.len()], c, ms, seq);
+                let mut to = m.read_u32_le(base + c + TOTAL);
+                if to - from > most { to = from + most; }
+                need = need + weigh_mine(m[base..m.len()], r, c, from, to);
+            }
+        }
+    }
+    let due = read_due(t, m, s, x[0..96]);
+    if due == false { return block_or_nil(t, d, x[0..96]); }
+    if need > d.len() { return more(t, d, need); }
+    let ready = kinds_ready(t, m, t[TAKEN] + 64 * news);
+    if ready == false { return exhausted(t, d); }
+    x.write_u64_le(R_MANY, 0);
+    let mut out = 32;
+    key = x.read_u64_le(R_KEYS);
+    id = x.read_u64_le(R_IDS);
+    i = 0;
+    while i < many {
+        let (next, a, b) = item(s, key);
+        let (after, u, v) = item(s, id);
+        key = next;
+        id = after;
+        i = i + 1;
+        out = group_part(t, m, s, d, out, x[0..96], a, b, u, v);
+    }
+    let hits = x.read_u64_le(R_MANY) + old_ones;
+    if hits == 0 { return block_or_nil(t, d, x[0..96]); }
+    return headed(d, 0, out, hits);
+}
+
+fn info_time(d: &mut [u8], at: usize, n: usize) -> usize
+{
+    if n == UNKNOWN {
+        d.write(at, b":-1\r\n");
+        return at + 5;
+    }
+    return plain_tally(d, at, n);
+}
+
+fn info_maybe(d: &mut [u8], at: usize, n: usize) -> usize
+{
+    if n == UNKNOWN { return nothing(d, at); }
+    return plain_tally(d, at, n);
+}
+
+fn names_size(p: &[u8], list: usize, place: usize) -> usize
+{
+    let n = p.read_u32_le(list + TOTAL);
+    let mut sum = 0;
+    let mut k = 0;
+    while k < n {
+        sum = sum + p.read_u32_le(peer_at(p, list, k) + place);
+        k = k + 1;
+    }
+    return sum;
+}
+
+fn info_groups(t: &mut [u64], m: &[u8], d: &mut [u8], r: usize) -> usize
+{
+    let base = t[POOL];
+    let meta = stream_meta(m, base, r) - base;
+    let n = m.read_u32_le(base + meta + TOTAL);
+    let need = 64 + 320 * n + 2 * names_size(m[base..m.len()], meta, G_NAME);
+    if need > d.len() { return more(t, d, need); }
+    let mut at = heading(d, 0, n);
+    let mut k = 0;
+    while k < n {
+        let g = peer_at(m[base..m.len()], meta, k);
+        let (a, b) = peer_name(m, base + g, G_NAME);
+        k = k + 1;
+        d.write(at, b"*12\r\n");
+        at = at + 5;
+        d.write(at, b"$4\r\nname\r\n");
+        at = at + 10;
+        at = bulk(d, at, m[a..b]);
+        d.write(at, b"$9\r\nconsumers\r\n");
+        at = at + 15;
+        at = plain_tally(d, at, m.read_u32_le(base + g + MEMBERS + TOTAL));
+        d.write(at, b"$7\r\npending\r\n");
+        at = at + 13;
+        at = plain_tally(d, at, m.read_u32_le(base + g + TOTAL));
+        d.write(at, b"$17\r\nlast-delivered-id\r\n");
+        at = at + 24;
+        at = stream_put_id(d, at, m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ));
+        d.write(at, b"$12\r\nentries-read\r\n");
+        at = at + 19;
+        at = info_maybe(d, at, m.read_u64_le(base + g + G_READ));
+        d.write(at, b"$3\r\nlag\r\n");
+        at = at + 9;
+        let (known, lag) = group_lag(m[base..m.len()], r, meta, g);
+        at = put_lag(d, at, known, lag);
+    }
+    return at;
+}
+
+fn info_consumers(t: &mut [u64], m: &[u8], d: &mut [u8], g: usize) -> usize
+{
+    let base = t[POOL];
+    let list = g + MEMBERS;
+    let n = m.read_u32_le(base + list + TOTAL);
+    let need = 64 + 192 * n + names_size(m[base..m.len()], list, C_NAME);
+    if need > d.len() { return more(t, d, need); }
+    let mut at = heading(d, 0, n);
+    let mut k = 0;
+    while k < n {
+        let c = peer_at(m[base..m.len()], list, k);
+        let (a, b) = peer_name(m, base + c, C_NAME);
+        k = k + 1;
+        d.write(at, b"*8\r\n");
+        at = at + 4;
+        d.write(at, b"$4\r\nname\r\n");
+        at = at + 10;
+        at = bulk(d, at, m[a..b]);
+        d.write(at, b"$7\r\npending\r\n");
+        at = at + 13;
+        at = plain_tally(d, at, m.read_u32_le(base + c + TOTAL));
+        d.write(at, b"$4\r\nidle\r\n");
+        at = at + 10;
+        at = plain_tally(d, at, past(t[NOW], m.read_u64_le(base + c + C_SEEN)));
+        d.write(at, b"$8\r\ninactive\r\n");
+        at = at + 14;
+        let mut quiet = m.read_u64_le(base + c + C_ACTIVE);
+        if quiet != UNKNOWN { quiet = past(t[NOW], quiet); }
+        at = info_time(d, at, quiet);
+    }
+    return at;
+}
+
+fn info_head(p: &[u8], d: &mut [u8], r: usize, meta: usize, fields: usize) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    let mut at = heading(d, 0, fields);
+    d.write(at, b"$6\r\nlength\r\n");
+    at = at + 12;
+    at = plain_tally(d, at, total);
+    let nodes = (total + NODE_ENTRIES - 1) / NODE_ENTRIES;
+    d.write(at, b"$15\r\nradix-tree-keys\r\n");
+    at = at + 22;
+    at = plain_tally(d, at, nodes);
+    d.write(at, b"$16\r\nradix-tree-nodes\r\n");
+    at = at + 23;
+    at = plain_tally(d, at, nodes + 1);
+    d.write(at, b"$17\r\nlast-generated-id\r\n");
+    at = at + 24;
+    at = stream_put_id(d, at, p.read_u64_le(meta + LAST_MS), p.read_u64_le(meta + LAST_SEQ));
+    d.write(at, b"$20\r\nmax-deleted-entry-id\r\n");
+    at = at + 27;
+    at = stream_put_id(d, at, p.read_u64_le(meta + GONE_MS), p.read_u64_le(meta + GONE_SEQ));
+    d.write(at, b"$13\r\nentries-added\r\n");
+    at = at + 20;
+    at = plain_tally(d, at, p.read_u64_le(meta + ADDED));
+    d.write(at, b"$23\r\nrecorded-first-entry-id\r\n");
+    at = at + 30;
+    if total == 0 { at = stream_put_id(d, at, 0, 0); } else { at = show_edge(p, d, at, r, 0); }
+    d.write(at, b"$13\r\nidmp-duration\r\n");
+    at = at + 20;
+    at = plain_tally(d, at, 100);
+    d.write(at, b"$12\r\nidmp-maxsize\r\n");
+    at = at + 19;
+    at = plain_tally(d, at, 100);
+    d.write(at, b"$12\r\npids-tracked\r\n");
+    at = at + 19;
+    at = plain_tally(d, at, 0);
+    d.write(at, b"$12\r\niids-tracked\r\n");
+    at = at + 19;
+    at = plain_tally(d, at, 0);
+    d.write(at, b"$10\r\niids-added\r\n");
+    at = at + 17;
+    at = plain_tally(d, at, 0);
+    d.write(at, b"$15\r\niids-duplicates\r\n");
+    at = at + 22;
+    at = plain_tally(d, at, 0);
+    return at;
+}
+
+fn info_edge(p: &[u8], d: &mut [u8], at: usize, r: usize, meta: usize, last: bool) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if total == 0 { return nothing(d, at); }
+    let mut k = 0;
+    if last == true { k = total - 1; }
+    let (spot, _) = row_get(p, r, k, SCORES);
+    return stream_show(p, meta, d, at, spot);
+}
+
+fn info_stream(t: &mut [u64], m: &[u8], d: &mut [u8], r: usize) -> usize
+{
+    let base = t[POOL];
+    let meta = stream_meta(m, base, r) - base;
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut need = 2048;
+    if total != 0 { need = need + stream_weigh(m[base..m.len()], r, 0, 1) + stream_weigh(m[base..m.len()], r, total - 1, total); }
+    if need > d.len() { return more(t, d, need); }
+    let mut at = info_head(m[base..m.len()], d, r, meta, 32);
+    d.write(at, b"$6\r\ngroups\r\n");
+    at = at + 12;
+    at = plain_tally(d, at, m.read_u32_le(base + meta + TOTAL));
+    d.write(at, b"$11\r\nfirst-entry\r\n");
+    at = at + 18;
+    at = info_edge(m[base..m.len()], d, at, r, meta, false);
+    d.write(at, b"$10\r\nlast-entry\r\n");
+    at = at + 17;
+    return info_edge(m[base..m.len()], d, at, r, meta, true);
+}
+
+fn capped(n: usize, most: usize) -> usize
+{
+    if n > most { return most; }
+    return n;
+}
+
+fn full_consumer(p: &[u8], d: &mut [u8], out: usize, g: usize, c: usize, most: usize) -> usize
+{
+    let (a, b) = peer_name(p, c, C_NAME);
+    d.write(out, b"*10\r\n");
+    let mut at = out + 5;
+    d.write(at, b"$4\r\nname\r\n");
+    at = at + 10;
+    at = bulk(d, at, p[a..b]);
+    d.write(at, b"$9\r\nseen-time\r\n");
+    at = at + 15;
+    at = plain_tally(d, at, p.read_u64_le(c + C_SEEN));
+    d.write(at, b"$11\r\nactive-time\r\n");
+    at = at + 18;
+    at = info_time(d, at, p.read_u64_le(c + C_ACTIVE));
+    d.write(at, b"$9\r\npel-count\r\n");
+    at = at + 15;
+    at = plain_tally(d, at, p.read_u32_le(c + TOTAL));
+    d.write(at, b"$7\r\npending\r\n");
+    at = at + 13;
+    let n = capped(p.read_u32_le(c + TOTAL), most);
+    at = heading(d, at, n);
+    let mut k = 0;
+    while k < n {
+        let (spot, _) = row_get(p, c, k, SCORES);
+        let (ms, seq, _, _) = mark_at(p, spot);
+        let (_, body) = mark_find(p, g, ms, seq);
+        k = k + 1;
+        d.write(at, b"*3\r\n");
+        at = stream_put_id(d, at + 4, ms, seq);
+        at = plain_tally(d, at, p.read_u64_le(body + P_TIME));
+        at = plain_tally(d, at, p.read_u64_le(body + P_COUNT));
+    }
+    return at;
+}
+
+fn full_group(p: &[u8], d: &mut [u8], out: usize, r: usize, meta: usize, g: usize, most: usize) -> usize
+{
+    let (a, b) = peer_name(p, g, G_NAME);
+    d.write(out, b"*14\r\n");
+    let mut at = out + 5;
+    d.write(at, b"$4\r\nname\r\n");
+    at = at + 10;
+    at = bulk(d, at, p[a..b]);
+    d.write(at, b"$17\r\nlast-delivered-id\r\n");
+    at = at + 24;
+    at = stream_put_id(d, at, p.read_u64_le(g + G_MS), p.read_u64_le(g + G_SEQ));
+    d.write(at, b"$12\r\nentries-read\r\n");
+    at = at + 19;
+    at = info_maybe(d, at, p.read_u64_le(g + G_READ));
+    d.write(at, b"$3\r\nlag\r\n");
+    at = at + 9;
+    let (known, lag) = group_lag(p, r, meta, g);
+    at = put_lag(d, at, known, lag);
+    d.write(at, b"$9\r\npel-count\r\n");
+    at = at + 15;
+    at = plain_tally(d, at, p.read_u32_le(g + TOTAL));
+    d.write(at, b"$7\r\npending\r\n");
+    at = at + 13;
+    let n = capped(p.read_u32_le(g + TOTAL), most);
+    at = heading(d, at, n);
+    let mut k = 0;
+    while k < n {
+        let (spot, _) = row_get(p, g, k, SCORES);
+        let (ms, seq, body, _) = mark_at(p, spot);
+        let (e, f) = peer_name(p, p.read_u32_le(body + P_PEER) * UNIT + 4, C_NAME);
+        k = k + 1;
+        d.write(at, b"*4\r\n");
+        at = stream_put_id(d, at + 4, ms, seq);
+        at = bulk(d, at, p[e..f]);
+        at = plain_tally(d, at, p.read_u64_le(body + P_TIME));
+        at = plain_tally(d, at, p.read_u64_le(body + P_COUNT));
+    }
+    d.write(at, b"$9\r\nconsumers\r\n");
+    at = at + 15;
+    let many = p.read_u32_le(g + MEMBERS + TOTAL);
+    at = heading(d, at, many);
+    k = 0;
+    while k < many {
+        at = full_consumer(p, d, at, g, peer_at(p, g + MEMBERS, k), most);
+        k = k + 1;
+    }
+    return at;
+}
+
+fn full_weigh(p: &[u8], g: usize, most: usize) -> usize
+{
+    let names = names_size(p, g + MEMBERS, C_NAME);
+    let many = p.read_u32_le(g + MEMBERS + TOTAL);
+    let mut need = 512 + p.read_u32_le(g + G_NAME) + names + 256 * many;
+    let n = capped(p.read_u32_le(g + TOTAL), most);
+    let mut k = 0;
+    while k < n {
+        let (spot, _) = row_get(p, g, k, SCORES);
+        let (_, _, body, _) = mark_at(p, spot);
+        need = need + 160 + p.read_u32_le(p.read_u32_le(body + P_PEER) * UNIT + 4 + C_NAME);
+        k = k + 1;
+    }
+    k = 0;
+    while k < many {
+        need = need + 128 * capped(p.read_u32_le(peer_at(p, g + MEMBERS, k) + TOTAL), most);
+        k = k + 1;
+    }
+    return need;
+}
+
+fn info_full(t: &mut [u64], m: &[u8], d: &mut [u8], r: usize, most: usize) -> usize
+{
+    let base = t[POOL];
+    let meta = stream_meta(m, base, r) - base;
+    let shown = capped(m.read_u32_le(base + r + TOTAL), most);
+    let groups = m.read_u32_le(base + meta + TOTAL);
+    let mut need = 2048 + stream_weigh(m[base..m.len()], r, 0, shown);
+    let mut k = 0;
+    while k < groups {
+        need = need + full_weigh(m[base..m.len()], peer_at(m[base..m.len()], meta, k), most);
+        k = k + 1;
+    }
+    if need > d.len() { return more(t, d, need); }
+    let mut at = info_head(m[base..m.len()], d, r, meta, 30);
+    d.write(at, b"$7\r\nentries\r\n");
+    at = at + 13;
+    at = heading(d, at, shown);
+    at = stream_emit(m[base..m.len()], d, at, r, 0, shown);
+    d.write(at, b"$6\r\ngroups\r\n");
+    at = at + 12;
+    at = heading(d, at, groups);
+    k = 0;
+    while k < groups {
+        at = full_group(m[base..m.len()], d, at, r, meta, peer_at(m[base..m.len()], meta, k), most);
+        k = k + 1;
+    }
+    return at;
+}
+
+fn stream_info(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let a = t[FROM];
+    let b = t[UPTO];
+    let n = t[ARGC];
+    if t[TAKEN] * 2 + 1024 > d.len() { return more(t, d, t[TAKEN] * 2 + 1024); }
+    let (w, tail) = long_word(s, a, b);
+    let mut least = 0;
+    let mut most = FAR;
+    if w == X_STREAM && tail == 0 { least = 3; }
+    if w == X_GROUPS && tail == 0 { least = 3; most = 3; }
+    if w == X_CONSUMER && tail == X_S { least = 4; most = 4; }
+    if w == X_HELP && tail == 0 { least = 2; most = 2; }
+    if least == 0 { return sub_wrong(d, XINFO, s, a, b, 0); }
+    if n < least || n > most { return sub_wrong(d, XINFO, s, a, b, 2); }
+    if least == 2 {
+        d.write(0, b"*4\r\n+XINFO STREAM key [FULL [COUNT n]]\r\n+XINFO GROUPS key\r\n+XINFO CONSUMERS key group\r\n+XINFO HELP\r\n");
+        return 100;
+    }
+    let (one, key, end) = item(s, t[REST]);
+    let (state, r) = kind_open(t, m, s[key..end], STREAM_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return unkeyed(d); }
+    if w == X_GROUPS { return info_groups(t, m, d, r); }
+    if w == X_CONSUMER {
+        let (_, c, e) = item(s, one);
+        let g = group_at(m, base, r, s[c..e]);
+        if g == 0 { return no_group(d, s[key..end], s[c..e], 1); }
+        return info_consumers(t, m, d, g);
+    }
+    if n == 3 { return info_stream(t, m, d, r); }
+    let (two, c, e) = item(s, one);
+    let full_word = word(s, c, e);
+    if full_word != X_FULL || n != 4 && n != 6 { return sub_wrong(d, XINFO, s, a, b, 1); }
+    let mut shown = 10;
+    if n == 6 {
+        let (three, g, h) = item(s, two);
+        let count_said = word(s, g, h);
+        if count_said != X_COUNT { return sub_wrong(d, XINFO, s, a, b, 1); }
+        let (_, i, j) = item(s, three);
+        let (good, v) = integer(s[i..j]);
+        if good == false { return unfit(d); }
+        if v == ZERO { shown = UNKNOWN; }
+        if v > ZERO { shown = v - ZERO; }
+    }
+    return info_full(t, m, d, r, shown);
+}
+
+fn group_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    if verb == XREAD { return stream_read(t, m, s, d); }
+    if verb == XREADGROUP { return group_read(t, m, s, d); }
+    if verb == XACK { return group_ack(t, m, s, d); }
+    if verb == XPENDING { return group_pending(t, m, s, d); }
+    if verb == XCLAIM { return group_claim(t, m, s, d); }
+    if verb == XAUTOCLAIM { return group_sweep(t, m, s, d); }
+    if verb == XACKDEL { return group_erase(t, m, s, d, true); }
+    if verb == XDELEX { return group_erase(t, m, s, d, false); }
+    if verb == XINFO { return stream_info(t, m, s, d); }
+    return group_command(t, m, s, d);
+}

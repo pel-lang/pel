@@ -1,0 +1,567 @@
+== a cache with expiry
+1> SET page:1 "<html>" EX 100
++OK
+1> GET page:1
+"<html>"
+1> TTL page:1
+:100
+1> SET page:1 new KEEPTTL
++OK
+1> TTL page:1
+:100
+1> SET page:1 other NX
+nil
+1> SET page:1 other XX GET
+"new"
+1> PERSIST page:1
+:0
+1> TTL page:1
+:-1
+1> TTL none
+:-2
+1> SETEX short 0 v
+-ERR invalid expire time in 'setex' command
+1> SET a b EX 10 PX 10
+-ERR syntax error
+1> SET a b EX x
+-ERR value is not an integer or out of range
+1> GETEX page:1 PX 100000
+"other"
+1> TTL page:1
+:100
+1> EXPIRE page:1 50 GT
+:0
+1> EXPIRE page:1 50 LT
+:1
+1> EXPIRE page:1 -1
+:1
+1> EXISTS page:1
+:0
+
+== counters
+1> INCR n
+:1
+1> INCRBY n 41
+:42
+1> DECRBY n 50
+:-8
+1> INCRBYFLOAT n 0.5
+"-7.5"
+1> INCR n
+-ERR value is not an integer or out of range
+1> SET n 9223372036854775807
++OK
+1> INCR n
+-ERR increment or decrement would overflow
+1> INCRBY n x
+-ERR value is not an integer or out of range
+1> SET word abc
++OK
+1> INCR word
+-ERR value is not an integer or out of range
+1> INCRBYFLOAT f 3.0e3
+"3000"
+1> INCRBYFLOAT f -3000
+"0"
+
+== binary values and long values
+1> SET k "a\x00b\r\nc"
++OK
+1> GET k
+"a\u0000b\r\nc"
+1> STRLEN k
+:6
+1> SET long %100000
++OK
+1> STRLEN long
+:100000
+1> GET long
+100000 bytes "xxxxxxxxxxxxxxxxxxxx"
+1> APPEND long yy
+:100002
+1> GETRANGE long 99998 -1
+"xxyy"
+1> SETRANGE k 10 end
+:13
+1> GET k
+"a\u0000b\r\nc\u0000\u0000\u0000\u0000end"
+1> SET "" empty
++OK
+1> GET ""
+"empty"
+
+== bits
+1> SETBIT b 7 1
+:0
+1> SETBIT b 100 1
+:0
+1> GETBIT b 100
+:1
+1> BITCOUNT b
+:2
+1> BITCOUNT b 0 0
+:1
+1> BITPOS b 1
+:7
+1> BITPOS b 0
+:0
+1> SET c "\xf0\x0f"
++OK
+1> SET d "\x3c\xff"
++OK
+1> BITOP AND r c d
+:2
+1> GET r
+"0\u000f"
+1> BITOP DIFF r c d
+:2
+1> GET r
+"\u00c0\u0000"
+1> BITOP ONE r c d
+:2
+1> GET r
+"\u00cc\u00f0"
+1> BITOP NOT r c d
+-ERR BITOP NOT must be called with a single source key.
+1> SETBIT b 0 2
+-ERR bit is not an integer or out of range
+1> SETBIT b -1 1
+-ERR bit offset is not an integer or out of range
+
+== wrong types
+1> RPUSH l a
+:1
+1> SET s v
++OK
+1> GET l
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> INCR l
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> LPUSH s a
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> HSET s f v
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> SADD l m
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> ZADD l 1 m
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> SETBIT l 1 1
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> STRLEN l
+-WRONGTYPE Operation against a key holding the wrong kind of value
+1> TYPE l
++list
+1> TYPE s
++string
+1> TYPE none
++none
+1> SET l v
++OK
+1> GET l
+"v"
+1> MGET l s none
+["v", "v", nil]
+
+== wrong arguments
+1> GET
+-ERR wrong number of arguments for 'get' command
+1> GET a b
+-ERR wrong number of arguments for 'get' command
+1> SET a
+-ERR wrong number of arguments for 'set' command
+1> NOSUCH a b
+-ERR unknown command 'NOSUCH', with args beginning with: 'a' 'b' 
+1> HSET h f
+-ERR wrong number of arguments for 'hset' command
+1> LPUSH l
+-ERR wrong number of arguments for 'lpush' command
+1> ZADD z x m
+-ERR value is not a valid float
+1> ZADD z 1
+-ERR wrong number of arguments for 'zadd' command
+1> ZADD z NX XX 1 m
+-ERR XX and NX options at the same time are not compatible
+1> EXPIRE a x
+-ERR value is not an integer or out of range
+1> LRANGE l x 1
+-ERR value is not an integer or out of range
+1> LINSERT l MIDDLE a b
+-ERR syntax error
+1> SINTERCARD 0 a
+-ERR numkeys should be greater than 0
+1> ZRANGE z 0 1 BYSCORE BYLEX
+-ERR syntax error
+
+== a user as a hash
+1> HSET user:1 name ann age 30
+:2
+1> HSET user:1 age 31 city rome
+:1
+1> HGET user:1 age
+"31"
+1> HMGET user:1 name none city
+["ann", nil, "rome"]
+1: HGETALL user:1
+["age" "31", "city" "rome", "name" "ann"]
+1= HKEYS user:1
+["age", "city", "name"]
+1= HVALS user:1
+["31", "ann", "rome"]
+1> HINCRBY user:1 age 2
+:33
+1> HINCRBY user:1 name 1
+-ERR hash value is not an integer
+1> HINCRBYFLOAT user:1 height 1.75
+"1.75"
+1> HSETNX user:1 name bob
+:0
+1> HEXISTS user:1 name
+:1
+1> HSTRLEN user:1 name
+:3
+1> HLEN user:1
+:4
+1> HDEL user:1 name age height none
+:3
+1> HDEL user:1 city
+:1
+1> EXISTS user:1
+:0
+
+== a queue
+1> RPUSH q a b c
+:3
+1> LPUSH q z
+:4
+1> LLEN q
+:4
+1> LRANGE q 0 -1
+["z", "a", "b", "c"]
+1> LPOP q
+"z"
+1> RPOP q 2
+["c", "b"]
+1> LMOVE q done LEFT RIGHT
+"a"
+1> EXISTS q
+:0
+1> LRANGE done 0 -1
+["a"]
+1> LPOP q
+nil
+1> LPOP q 2
+nil
+1> RPUSHX q a
+:0
+1> RPUSH q 1 2 3 2 1 2
+:6
+1> LREM q 2 2
+:2
+1> LRANGE q 0 -1
+["1", "3", "1", "2"]
+1> LINSERT q BEFORE 3 x
+:5
+1> LSET q 0 first
++OK
+1> LSET q 99 x
+-ERR index out of range
+1> LINDEX q -1
+"2"
+1> LPOS q 2
+:4
+1> LTRIM q 1 2
++OK
+1> LRANGE q 0 -1
+["x", "3"]
+1> RPOPLPUSH q q
+"3"
+1> LRANGE q -100 100
+["3", "x"]
+1> LMPOP 2 none q RIGHT COUNT 5
+["q", ["x", "3"]]
+
+== tags as sets
+1> SADD a 1 2 3 x
+:4
+1> SADD b 2 3 4
+:3
+1= SMEMBERS a
+["1", "2", "3", "x"]
+1= SINTER a b
+["2", "3"]
+1= SUNION a b
+["1", "2", "3", "4", "x"]
+1= SDIFF a b
+["1", "x"]
+1> SINTERCARD 2 a b LIMIT 1
+:1
+1> SINTERSTORE c a b
+:2
+1= SMEMBERS c
+["2", "3"]
+1> SISMEMBER a x
+:1
+1> SMISMEMBER a x y
+[:1, :0]
+1> SMOVE a b x
+:1
+1> SCARD b
+:4
+1> SREM a 1 2 3
+:3
+1> EXISTS a
+:0
+1> SDIFFSTORE c a a
+:0
+1> EXISTS c
+:0
+1> SPOP a
+nil
+
+== a list of high scores
+1> ZADD z 10 ann 20 bob 15.5 cid
+:3
+1> ZADD z XX CH 11 ann 1 dan
+:1
+1> ZADD z GT 5 ann
+:0
+1> ZADD z INCR 1.5 ann
+"12.5"
+1> ZSCORE z ann
+"12.5"
+1> ZMSCORE z ann none
+["12.5", nil]
+1> ZRANGE z 0 -1 WITHSCORES
+["ann", "12.5", "cid", "15.5", "bob", "20"]
+1> ZREVRANGE z 0 0
+["bob"]
+1> ZRANGE z (12.5 +inf BYSCORE
+["cid", "bob"]
+1> ZRANGE z +inf -inf BYSCORE REV LIMIT 1 1 WITHSCORES
+["cid", "15.5"]
+1> ZRANGEBYSCORE z -inf 15.5 WITHSCORES
+["ann", "12.5", "cid", "15.5"]
+1> ZCOUNT z 12 (20
+:2
+1> ZRANK z bob
+:2
+1> ZREVRANK z bob
+:0
+1> ZRANK z bob WITHSCORE
+[:2, "20"]
+1> ZINCRBY z -100 bob
+"-80"
+1> ZPOPMIN z
+["bob", "-80"]
+1> ZPOPMAX z 5
+["cid", "15.5", "ann", "12.5"]
+1> ZCARD z
+:0
+1> ZADD w 0 a 0 b 0 c 0 d
+:4
+1> ZRANGEBYLEX w [b (d
+["b", "c"]
+1> ZLEXCOUNT w - +
+:4
+1> ZREMRANGEBYRANK w 0 0
+:1
+1> ZREMRANGEBYLEX w [d [d
+:1
+1> ZRANGE w 0 -1
+["b", "c"]
+
+== sets of scores
+1> ZADD a 1 x 2 y
+:2
+1> ZADD b 10 y 20 z
+:2
+1> ZUNIONSTORE u 2 a b WEIGHTS 2 1
+:3
+1> ZRANGE u 0 -1 WITHSCORES
+["x", "2", "y", "14", "z", "20"]
+1> ZINTER 2 a b WITHSCORES
+["y", "12"]
+1> ZUNION 2 a b AGGREGATE MAX WITHSCORES
+["x", "1", "y", "10", "z", "20"]
+1> ZDIFF 2 a b WITHSCORES
+["x", "1"]
+1> ZINTERCARD 2 a b
+:1
+1> ZRANGESTORE t u 0 1
+:2
+1> ZRANGE t 0 -1
+["x", "y"]
+
+== keys
+1> MSET {a}1 x {a}2 y {a}3 z
++OK
+1= KEYS *
+["{a}1", "{a}2", "{a}3"]
+1= KEYS {a}[12]
+["{a}1", "{a}2"]
+1> DBSIZE
+:3
+1> RENAME {a}1 {a}4
++OK
+1> RENAME none x
+-ERR no such key
+1> RENAMENX {a}4 {a}2
+:0
+1> COPY {a}2 {a}5
+:1
+1> COPY {a}2 {a}3
+:0
+1> COPY {a}2 {a}3 REPLACE
+:1
+1> GET {a}3
+"y"
+1> DEL {a}2 {a}3 none
+:2
+1> UNLINK {a}5
+:1
+1> EXISTS {a}4 {a}4
+:2
+1> RPUSH l 1 2
+:2
+1> COPY l l2
+:1
+1> RENAME l l3
++OK
+1> LRANGE l3 0 -1
+["1", "2"]
+1> OBJECT ENCODING l2
+"listpack"
+1> MSETNX n1 1 l2 2
+:0
+1> EXISTS n1
+:0
+1> FLUSHDB
++OK
+1> DBSIZE
+:0
+
+== a transaction
+1> MULTI
++OK
+1> SET a 1
++QUEUED
+1> INCR a
++QUEUED
+1> LPUSH a x
++QUEUED
+1> GET a
++QUEUED
+1> EXEC
+[+OK, :2, -WRONGTYPE Operation against a key holding the wrong kind of value, "2"]
+1> MULTI
++OK
+1> SET a
+-ERR wrong number of arguments for 'set' command
+1> EXEC
+-EXECABORT Transaction discarded because of previous errors.
+1> MULTI
++OK
+1> SET a 9
++QUEUED
+1> DISCARD
++OK
+1> GET a
+"2"
+1> EXEC
+-ERR EXEC without MULTI
+1> MULTI
++OK
+1> MULTI
+-ERR MULTI calls can not be nested
+1> EXEC
+[]
+
+== watching a key
+1> SET a 1
++OK
+1> WATCH a
++OK
+1> MULTI
++OK
+1> INCR a
++QUEUED
+2> SET a 5
++OK
+1> EXEC
+nil
+1> GET a
+"5"
+1> WATCH a
++OK
+1> UNWATCH
++OK
+2> SET a 6
++OK
+1> MULTI
++OK
+1> INCR a
++QUEUED
+1> EXEC
+[:7]
+1> WATCH l
++OK
+2> RPUSH l x
+:1
+1> MULTI
++OK
+1> PING
++QUEUED
+1> EXEC
+nil
+
+== several requests in one packet
+1! SET a 1\r\nINCR a\r\n*2\r\n$3\r\nGET\r\n$1\r\na\r\nPING\r\n
++OK
+1<
+:2
+1<
+"2"
+1<
++PONG
+
+== the third protocol
+1> HELLO 4
+-NOPROTO unsupported protocol version
+1> HSET h a 1 b 2
+:2
+1> ZADD z 1.5 x inf y
+:2
+1> SADD s only
+:1
+1> HELLO 3 WRONG
+-ERR Syntax error in HELLO option 'WRONG'
+1? HELLO 3
+%
+1: HGETALL h
+%["a" "1", "b" "2"]
+1> SMEMBERS s
+~["only"]
+1> ZRANGE z 0 -1 WITHSCORES
+[["x", ,1.5], ["y", ,inf]]
+1> ZSCORE z x
+,1.5
+1> ZPOPMIN z
+["x", ,1.5]
+1> GET none
+nil
+1> MGET none h
+[nil, nil]
+1> MULTI
++OK
+1> HGETALL h
++QUEUED
+1> LPOP none
++QUEUED
+1> EXEC
+[%["a", "1", "b", "2"], nil]
+2> HGETALL h
+["a", "1", "b", "2"]
+1? HELLO 2
+[
+1> GET none
+nil

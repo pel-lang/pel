@@ -1,0 +1,82 @@
+const P1: usize = 11400714785074694791;
+const P2: usize = 14029467366897019727;
+const P3: usize = 1609587929392839161;
+const P4: usize = 9650029242287828579;
+const P5: usize = 2870177450012600261;
+const START1: usize = 6983438078262162902;
+const START2: usize = 14029467366897019727;
+const START3: usize = 0;
+const START4: usize = 7046029288634856825;
+
+fn stripes(s: &[u8], a: usize, b: usize, c: usize, d: usize, m: usize, n: usize) -> (usize, usize, usize, usize) {
+    let mut p = a;
+    let mut q = b;
+    let mut r = c;
+    let mut t = d;
+    let mut k = 0;
+    while s.len() - k >= 32
+        invariant k <= s.len()
+    {
+        p = p.wrapping_add(s.read_u64_le(k).wrapping_mul(n));
+        q = q.wrapping_add(s.read_u64_le(k + 8).wrapping_mul(n));
+        r = r.wrapping_add(s.read_u64_le(k + 16).wrapping_mul(n));
+        t = t.wrapping_add(s.read_u64_le(k + 24).wrapping_mul(n));
+        p = (p << 31 | p >> 33).wrapping_mul(m);
+        q = (q << 31 | q >> 33).wrapping_mul(m);
+        r = (r << 31 | r >> 33).wrapping_mul(m);
+        t = (t << 31 | t >> 33).wrapping_mul(m);
+        k = k + 32;
+    }
+    return (p, q, r, t);
+}
+
+fn joined(h: usize, lane: usize) -> usize {
+    let x = lane.wrapping_mul(P2);
+    let y = (x << 31 | x >> 33).wrapping_mul(P1);
+    return (h ^ y).wrapping_mul(P1).wrapping_add(P4);
+}
+
+fn mixed(a: usize, b: usize, c: usize, d: usize) -> usize {
+    let mut h = (a << 1 | a >> 63).wrapping_add(b << 7 | b >> 57);
+    h = h.wrapping_add(c << 12 | c >> 52).wrapping_add(d << 18 | d >> 46);
+    h = joined(h, a);
+    h = joined(h, b);
+    h = joined(h, c);
+    return joined(h, d);
+}
+
+fn finish(start: usize, tail: &[u8]) -> usize {
+    let mut h = start;
+    let mut k = 0;
+    while tail.len() - k >= 8
+        invariant k <= tail.len()
+    {
+        let x = tail.read_u64_le(k).wrapping_mul(P2);
+        h = h ^ (x << 31 | x >> 33).wrapping_mul(P1);
+        h = (h << 27 | h >> 37).wrapping_mul(P1).wrapping_add(P4);
+        k = k + 8;
+    }
+    if tail.len() - k >= 4 {
+        h = h ^ tail.read_u32_le(k).wrapping_mul(P1);
+        h = (h << 23 | h >> 41).wrapping_mul(P2).wrapping_add(P3);
+        k = k + 4;
+    }
+    while k < tail.len()
+        invariant k <= tail.len()
+    {
+        h = h ^ tail[k].wrapping_mul(P5);
+        h = (h << 11 | h >> 53).wrapping_mul(P1);
+        k = k + 1;
+    }
+    h = (h ^ h >> 33).wrapping_mul(P2);
+    h = (h ^ h >> 29).wrapping_mul(P3);
+    return h ^ h >> 32;
+}
+
+pub fn xxh64(s: &[u8]) -> usize {
+    let n = s.len();
+    if n < 32 { return finish(P5.wrapping_add(n), s); }
+    let (a, b, c, d) = stripes(s, START1, START2, START3, START4, P1, P2);
+    let h = mixed(a, b, c, d);
+    return finish(h.wrapping_add(n), s[n - n % 32..n]);
+}

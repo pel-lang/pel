@@ -34,7 +34,7 @@ lemma stops(s: &[u8], i: usize, n: usize)
     induction n;
 }
 
-fn digits(s: &[u8]) -> (usize, usize)
+inline fn digits(s: &[u8]) -> (usize, usize)
     ensures result.0 <= s.len(), result.0 <= 10, result.0 == width(s),
         result.0 <= 9 ==> result.1 == amount(s, result.0), result.1 < 1000000000
 {
@@ -54,7 +54,11 @@ fn digits(s: &[u8]) -> (usize, usize)
             stops(s, i, 10);
             return (i, n);
         }
-        if i == 9 { return (10, 0); }
+        if i == 9 {
+            assert digit(s[i]) == true;
+            assert run(s, 10) == 10;
+            return (10, 0);
+        }
         n = n * 10 + (c - 48);
         top = top * 10;
         i = i + 1;
@@ -62,7 +66,7 @@ fn digits(s: &[u8]) -> (usize, usize)
     return (i, n);
 }
 
-fn header(s: &[u8], p: usize, mark: usize) -> (usize, usize)
+inline fn header(s: &[u8], p: usize, mark: usize) -> (usize, usize)
     requires p <= s.len()
     ensures result.0 <= s.len(), result.1 < 1000000000,
         result.0 != 0 ==> line(s, p, mark) == true,
@@ -157,7 +161,7 @@ fn decimal(d: &mut [u8], n: usize) -> usize
     return 0;
 }
 
-fn string(s: &[u8], p: usize) -> (usize, usize)
+inline fn string(s: &[u8], p: usize) -> (usize, usize)
     requires p <= s.len()
     ensures result.1 < 1000000000,
         result.0 != 0 ==> bulk(s, p) == true,
@@ -237,7 +241,7 @@ spec fn verb(w: &[u8], n: usize) -> usize {
     else { 0 }
 }
 
-fn said(w: &[u8], a: usize, b: usize, c: usize) -> bool
+inline fn said(w: &[u8], a: usize, b: usize, c: usize) -> bool
     ensures result == says(w, a, b, c)
 {
     if w.len() < 3 { return false; }
@@ -246,7 +250,7 @@ fn said(w: &[u8], a: usize, b: usize, c: usize) -> bool
     return w[2] | 32 == c;
 }
 
-fn command(w: &[u8], n: usize) -> usize
+inline fn command(w: &[u8], n: usize) -> usize
     ensures result == verb(w, n), result >= 1 && result <= 4 ==> n >= 2, result == 2 ==> n >= 3
 {
     if w.len() == 3 {
@@ -319,6 +323,8 @@ fn request(s: &[u8]) -> (usize, usize, usize, usize, usize, usize)
     {
         let (x, y) = string(s, p);
         if x == 0 { return (0, 0, 0, 0, 0, 0); }
+        assert x == first(s, k);
+        assert x + y == last(s, k);
         if k == 1 { a = x; b = x + y; }
         if k == 2 { c = x; e = x + y; }
         p = x + y + 2;
@@ -652,42 +658,63 @@ fn tally(d: &mut [u8], ok: bool) -> usize
 
 spec fn asks(s: &[u8]) -> usize { verb(s[first(s, 0)..last(s, 0)], number(s, 1)) }
 
+spec fn void(s: &[u8]) -> bool {
+    2 <= s.len() && s[0] == 42 && s[1] == 45 && width(s[2..s.len()]) >= 1 && width(s[2..s.len()]) <= 9
+        && width(s[2..s.len()]) + 4 <= s.len() && s[width(s[2..s.len()]) + 2] == 13
+        && s[width(s[2..s.len()]) + 3] == 10 && s[2] != 48
+}
+
+fn skipped(s: &[u8]) -> usize
+    ensures result <= s.len(), result != 0 ==> void(s) == true && result == width(s[2..s.len()]) + 4
+{
+    if s.len() < 5 { return 0; }
+    if s[0] != 42 || s[1] != 45 || s[2] == 48 { return 0; }
+    let (w, _) = digits(s[2..s.len()]);
+    if w == 0 || w > 9 { return 0; }
+    if s.len() - 2 - w < 2 { return 0; }
+    if s[w + 2] != 13 || s[w + 3] != 10 { return 0; }
+    return w + 4;
+}
+
 pub fn redis_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
     requires t.len() > 0, t.len() < 4294967296, m.len() >= 8, used(m) <= m.len(), d.len() >= 32,
         forall j in 0..t.len(): sound(t, m, j) == true
-    ensures result.0 <= d.len(), result.1 <= s.len(),
+    ensures result.0 <= d.len(), result.1 <= s.len(), result.0 != 0 ==> result.1 != 0,
+        result.0 == 0 && result.1 != 0 ==> void(s) == true && result.1 == width(s[2..s.len()]) + 4,
         used(m) <= m.len(), forall j in 0..t.len(): sound(t, m, j) == true,
-        result.1 != 0 ==> well(s, number(s, 1)) == true,
-        result.1 != 0 ==> result.1 == place(s, number(s, 1)),
-        result.1 != 0 ==> result.0 >= 4,
-        result.1 != 0 && asks(s) == 1 && d[0] == 36 && result.0 == 5
+        result.0 != 0 ==> well(s, number(s, 1)) == true,
+        result.0 != 0 ==> result.1 == place(s, number(s, 1)),
+        result.0 != 0 ==> result.0 >= 4,
+        result.0 != 0 && asks(s) == 1 && d[0] == 36 && result.0 == 5
             ==> known(t, m, s[first(s, 1)..last(s, 1)], t.len()) == false,
-        result.1 != 0 && asks(s) == 1 && d[0] == 36 && result.0 != 5
+        result.0 != 0 && asks(s) == 1 && d[0] == 36 && result.0 != 5
             ==> shown(t, m, s[first(s, 1)..last(s, 1)], d, t.len()) == true,
-        result.1 != 0 && asks(s) == 1 ==> d[0] == 36 || d[0] == 45,
-        result.1 != 0 && asks(s) == 2 && d[0] == 43
+        result.0 != 0 && asks(s) == 1 ==> d[0] == 36 || d[0] == 45,
+        result.0 != 0 && asks(s) == 2 && d[0] == 43
             ==> stored(t, m, s[first(s, 1)..last(s, 1)], s[first(s, 2)..last(s, 2)], t.len()) == true,
-        result.1 != 0 && asks(s) == 2 ==> d[0] == 43 || d[0] == 45,
-        forall j in 0..t.len(): result.1 != 0 && asks(s) == 2 && d[0] == 45 ==> t[j] == old(t[j]),
-        forall x in 0..m.len(): result.1 != 0 && asks(s) == 2 && d[0] == 45 ==> m[x] == old(m[x]),
-        result.1 != 0 && asks(s) == 3 ==> known(t, m, s[first(s, 1)..last(s, 1)], t.len()) == false,
-        result.1 != 0 && asks(s) == 3 && old(known(t, m, s[first(s, 1)..last(s, 1)], t.len())) == true
+        result.0 != 0 && asks(s) == 2 ==> d[0] == 43 || d[0] == 45,
+        forall j in 0..t.len(): result.0 != 0 && asks(s) == 2 && d[0] == 45 ==> t[j] == old(t[j]),
+        forall x in 0..m.len(): result.0 != 0 && asks(s) == 2 && d[0] == 45 ==> m[x] == old(m[x]),
+        result.0 != 0 && asks(s) == 3 ==> known(t, m, s[first(s, 1)..last(s, 1)], t.len()) == false,
+        result.0 != 0 && asks(s) == 3 && old(known(t, m, s[first(s, 1)..last(s, 1)], t.len())) == true
             ==> plain(d, 58, 49, 13) == true,
-        result.1 != 0 && asks(s) == 3 && old(known(t, m, s[first(s, 1)..last(s, 1)], t.len())) == false
+        result.0 != 0 && asks(s) == 3 && old(known(t, m, s[first(s, 1)..last(s, 1)], t.len())) == false
             ==> plain(d, 58, 48, 13) == true,
-        result.1 != 0 && asks(s) == 4 && known(t, m, s[first(s, 1)..last(s, 1)], t.len()) == true
+        result.0 != 0 && asks(s) == 4 && known(t, m, s[first(s, 1)..last(s, 1)], t.len()) == true
             ==> plain(d, 58, 49, 13) == true,
-        result.1 != 0 && asks(s) == 4 && known(t, m, s[first(s, 1)..last(s, 1)], t.len()) == false
+        result.0 != 0 && asks(s) == 4 && known(t, m, s[first(s, 1)..last(s, 1)], t.len()) == false
             ==> plain(d, 58, 48, 13) == true,
-        result.1 != 0 && asks(s) == 5 ==> plain(d, 43, 80, 79) == true,
-        forall j in 0..t.len(): result.1 == 0 ==> t[j] == old(t[j]),
-        forall x in 0..m.len(): result.1 == 0 ==> m[x] == old(m[x]),
+        result.0 != 0 && asks(s) == 5 ==> plain(d, 43, 80, 79) == true,
+        forall j in 0..t.len(): result.0 == 0 ==> t[j] == old(t[j]),
+        forall x in 0..m.len(): result.0 == 0 ==> m[x] == old(m[x]),
         forall j in 0..t.len(): asks(s) != 2 && asks(s) != 3 ==> t[j] == old(t[j]),
         forall x in 0..m.len(): asks(s) != 2 ==> m[x] == old(m[x]),
         forall x in 8..old(used(m)): m[x] == old(m[x]),
         forall j in 0..t.len(): old(t[j]) > 1 && old(holds(m, t[j], s[first(s, 1)..last(s, 1)])) == false
             ==> t[j] == old(t[j])
 {
+    let over = skipped(s);
+    if over != 0 { return (0, over); }
     let (v, end, a, b, c, e) = request(s);
     if end == 0 { return (0, 0); }
     if v == 1 {

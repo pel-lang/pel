@@ -1,0 +1,1961 @@
+use value;
+use nesting;
+
+spec fn settled_mode(m: usize) -> bool { m == AFTER || m == ZERO || m == INT || m == FRAC || m == POWER }
+
+spec fn pick(n: usize, up: usize, a: usize) -> usize { if n == up + 2 { a } else { VALUE } }
+
+spec fn pick_key(n: usize, up: usize) -> usize { if n == up + 2 { FIRST } else { KEY } }
+
+spec fn expects(close: usize, m: usize, k: usize, n: usize, up: usize) -> bool {
+    if close == 256 { k == 1 && m == VALUE }
+    else if close == 93 { k > 1 && k % 2 == 1 && m == pick(n, up, ITEM) }
+    else if close == 125 { k > 1 && k % 2 == 0 && m == VALUE && n > up + 2 }
+    else if close == 257 { k > 1 && k % 2 == 0 && m == pick_key(n, up) }
+    else { false }
+}
+
+spec fn after(close: usize, m: usize, k: usize, n: usize, up: usize) -> bool {
+    if settled_mode(m) == false { false }
+    else if close == 256 { k == 1 }
+    else if close == 93 { k > 1 && k % 2 == 1 && n > up + 2 }
+    else if close == 125 { k > 1 && k % 2 == 0 && n > up + 2 }
+    else { false }
+}
+
+spec fn track(close: usize, m: usize, k: usize, n: usize, up: usize) -> bool {
+    if close >= 512 { expects(close - 512, m, k, n, up) } else { after(close, m, k, n, up) }
+}
+
+lemma split_state(x: usize, k: usize, m: usize)
+    requires x == k * 128 + m, m < 128
+    ensures x % 128 == m, x / 128 == k
+{
+}
+
+lemma ended_step(m: usize, k: usize, c: usize)
+    requires settled_mode(m) == true, digit(c) == false, c != 46, c != 101, c != 69
+    ensures step(m, k, c) == ended(k, c)
+{
+}
+
+lemma blank_kinds(c: usize)
+    requires blank(c) == true
+    ensures digit(c) == false, c != 46, c != 101, c != 69, c != 44, c != 93, c != 125, c != 91, c != 123, c != 34, c != 58
+{
+}
+
+lemma after_parts(close: usize, m: usize, k: usize, n: usize, up: usize)
+    requires after(close, m, k, n, up) == true
+    ensures settled_mode(m) == true, close == 256 || close == 93 || close == 125,
+        close == 256 ==> k == 1, close == 93 ==> k > 1 && k % 2 == 1, close == 125 ==> k > 1 && k % 2 == 0, close != 256 ==> n > up + 2
+{
+}
+
+lemma after_whole(close: usize, m: usize, k: usize, n: usize, up: usize)
+    requires settled_mode(m) == true, close == 256 && k == 1 || close == 93 && k > 1 && k % 2 == 1 && n > up + 2 || close == 125 && k > 1 && k % 2 == 0 && n > up + 2
+    ensures after(close, m, k, n, up) == true
+{
+}
+
+lemma ended_comma(k: usize)
+    requires k > 1
+    ensures k % 2 == 1 ==> ended(k, 44) == k * 128 + VALUE, k % 2 == 0 ==> ended(k, 44) == k * 128 + KEY
+{
+}
+
+lemma ended_blank(k: usize, c: usize)
+    requires blank(c) == true
+    ensures ended(k, c) == k * 128 + AFTER
+{
+}
+
+lemma expects_array(k: usize, n: usize, up: usize)
+    requires k > 1, k % 2 == 1, n > up + 2
+    ensures expects(93, VALUE, k, n, up) == true
+{
+}
+
+lemma expects_object(k: usize, n: usize, up: usize)
+    requires k > 1, k % 2 == 0, n > up + 2
+    ensures expects(257, KEY, k, n, up) == true
+{
+}
+
+lemma comma_step(close: usize, m: usize, k: usize, x: usize, n: usize, up: usize)
+    requires after(close, m, k, n, up) == true, close < 256, x == step(m, k, 44)
+    ensures close == 93 ==> expects(93, x % 128, x / 128, n, up) == true, close == 125 ==> expects(257, x % 128, x / 128, n, up) == true
+{
+    after_parts(close, m, k, n, up);
+    ended_step(m, k, 44);
+    ended_comma(k);
+    if close == 93 { split_state(x, k, VALUE); expects_array(k, n, up); }
+    else { split_state(x, k, KEY); expects_object(k, n, up); }
+}
+
+lemma expects_mode(close: usize, m: usize, k: usize, n: usize, up: usize)
+    requires expects(close, m, k, n, up) == true
+    ensures waiting(m) == true
+{
+}
+
+lemma waiting_blank(m: usize, k: usize, c: usize)
+    requires waiting(m) == true, blank(c) == true
+    ensures step(m, k, c) == k * 128 + m, m < 128
+{
+}
+
+lemma blank_expects(close: usize, m: usize, k: usize, c: usize, x: usize, n: usize, up: usize)
+    requires expects(close, m, k, n, up) == true, blank(c) == true, x == step(m, k, c)
+    ensures expects(close, x % 128, x / 128, n, up) == true
+{
+    expects_mode(close, m, k, n, up);
+    waiting_blank(m, k, c);
+    split_state(x, k, m);
+}
+
+lemma blank_after(close: usize, m: usize, k: usize, c: usize, x: usize, n: usize, up: usize)
+    requires after(close, m, k, n, up) == true, blank(c) == true, x == step(m, k, c)
+    ensures after(close, x % 128, x / 128, n, up) == true
+{
+    after_parts(close, m, k, n, up);
+    blank_kinds(c);
+    ended_step(m, k, c);
+    ended_blank(k, c);
+    split_state(x, k, AFTER);
+    after_whole(close, AFTER, k, n, up);
+}
+
+lemma close_step(close: usize, m: usize, k: usize, x: usize, n: usize, up: usize)
+    requires after(close, m, k, n, up) == true, close < 256, x == step(m, k, close)
+    ensures x == k / 2 * 128 + AFTER
+{
+}
+
+lemma empty_step(close: usize, m: usize, k: usize, c: usize, x: usize, n: usize, up: usize)
+    requires expects(close, m, k, n, up) == true, n == up + 2, x == step(m, k, c),
+        close == 93 && c == 93 || close == 257 && c == 125
+    ensures x == k / 2 * 128 + AFTER
+{
+}
+
+lemma key_step(m: usize, k: usize, x: usize, n: usize, up: usize)
+    requires expects(257, m, k, n, up) == true, x == step(m, k, 34)
+    ensures x == k * 128 + NAME
+{
+}
+
+lemma colon_step(k: usize, x: usize, n: usize, up: usize)
+    requires x == step(COLON, k, 58), k > 1, k % 2 == 0, n > up + 2
+    ensures expects(125, x % 128, x / 128, n, up) == true
+{
+}
+
+lemma value_mode(close: usize, m: usize, k: usize, n: usize, up: usize)
+    requires expects(close, m, k, n, up) == true, close != 257
+    ensures m == VALUE || m == ITEM
+{
+}
+
+lemma begin_step(close: usize, m: usize, k: usize, c: usize, x: usize, n: usize, up: usize)
+    requires expects(close, m, k, n, up) == true, close != 257, x == step(m, k, c), blank(c) == false, c != 93
+    ensures x == begin(k, c)
+{
+    value_mode(close, m, k, n, up);
+}
+
+spec fn ready(s: &[u8], i: usize, close: usize, n: usize, up: usize) -> bool { expects(close, mode(s, i), state(s, i) / 128, n, up) }
+
+spec fn done(s: &[u8], i: usize, close: usize, n: usize, up: usize) -> bool { after(close, mode(s, i), state(s, i) / 128, n, up) }
+
+lemma seen_close(s: &[u8], i: usize)
+    requires s[i] == 93 || s[i] == 125, mode(s, i) < BAD
+    ensures closes(s, i) == true
+{
+}
+
+lemma waiting_mode(m: usize)
+    requires waiting(m) == true
+    ensures m < BAD, m != BAD
+{
+}
+
+lemma expects_parts(close: usize, m: usize, k: usize, n: usize, up: usize)
+    requires expects(close, m, k, n, up) == true
+    ensures close == 256 || close == 93 || close == 125 || close == 257, close == 256 ==> k == 1, close != 256 ==> k > 1,
+        close == 93 ==> k % 2 == 1, close == 125 || close == 257 ==> k % 2 == 0, close == 125 ==> n > up + 2
+{
+}
+
+lemma bracket(s: &[u8], i: usize)
+    requires waiting(mode(s, i)) == true, s[i] == 91 || s[i] == 123
+    ensures opens(s, i) == true
+{
+}
+
+lemma open_kinds(c: usize)
+    requires c == 91 || c == 123
+    ensures blank(c) == false, c != 93
+{
+}
+
+lemma open_step(k: usize, c: usize, x: usize, n: usize)
+    requires k >= 1, c == 91 || c == 123, x == begin(k, c)
+    ensures c == 91 ==> expects(93, x % 128, x / 128, n + 2, n) == true, c == 123 ==> expects(257, x % 128, x / 128, n + 2, n) == true
+{
+    if c == 91 { split_state(x, k * 2 + 1, ITEM); } else { split_state(x, k * 2, FIRST); }
+}
+
+lemma finish_valid(s: &[u8])
+    requires settled_mode(mode(s, s.len())) == true, state(s, s.len()) / 128 == 1
+    ensures valid(s) == true
+{
+}
+
+lemma advance(s: &[u8], i: usize)
+    ensures state(s, i + 1) == step(mode(s, i), state(s, i) / 128, s[i])
+{
+}
+
+lemma mode_parts(s: &[u8], i: usize)
+    ensures mode(s, i) == state(s, i) % 128, state(s, i) == state(s, i) / 128 * 128 + mode(s, i)
+{
+}
+
+lemma not_bad(s: &[u8], i: usize)
+    requires mode(s, i) != BAD
+    ensures state(s, i) != BAD
+{
+}
+
+lemma finished_mode(m: usize)
+    requires settled_mode(m) == true
+    ensures m < BAD, m != BAD, waiting(m) == false
+{
+}
+
+lemma idle(s: &[u8], i: usize)
+    requires waiting(mode(s, i)) == false
+    ensures starts(s, i) == false, opens(s, i) == false
+{
+}
+
+lemma kinds_least(s: &[u8], i: usize, d: usize)
+    ensures kinds(s, i, d) >= 1
+{
+    induction d;
+}
+
+lemma kinds_two(s: &[u8], i: usize, d: usize)
+    requires d > 0
+    ensures kinds(s, i, d) >= 2
+{
+    kinds_least(s, i, d - 1);
+}
+
+lemma kinds_odd(s: &[u8], i: usize, d: usize)
+    requires d > 0
+    ensures s[holder(s, i, d)] == 91 ==> kinds(s, i, d) % 2 == 1, s[holder(s, i, d)] != 91 ==> kinds(s, i, d) % 2 == 0
+{
+}
+
+lemma stack_none(s: &[u8], i: usize)
+    requires state(s, i) != BAD, depth(s, i) == 0
+    ensures state(s, i) / 128 == 1
+{
+    balanced(s, i);
+    ground(s, i);
+}
+
+lemma stack_some(s: &[u8], i: usize)
+    requires state(s, i) != BAD, depth(s, i) > 0
+    ensures state(s, i) / 128 > 1,
+        s[holder(s, i, depth(s, i))] == 91 ==> state(s, i) / 128 % 2 == 1,
+        s[holder(s, i, depth(s, i))] != 91 ==> state(s, i) / 128 % 2 == 0,
+        s[holder(s, i, depth(s, i))] == 91 || s[holder(s, i, depth(s, i))] == 123
+{
+    balanced(s, i);
+    kinds_two(s, i, depth(s, i));
+    kinds_odd(s, i, depth(s, i));
+    held_open(s, i, depth(s, i));
+    opened_not(s, holder(s, i, depth(s, i)));
+}
+
+lemma nested(s: &[u8], i: usize)
+    requires state(s, i) != BAD, state(s, i) / 128 > 1
+    ensures depth(s, i) > 0
+{
+    if depth(s, i) == 0 { stack_none(s, i); }
+}
+
+lemma done_parts(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires done(s, i, close, n, up) == true
+    ensures settled_mode(mode(s, i)) == true, state(s, i) != BAD, mode(s, i) < BAD, starts(s, i) == false, opens(s, i) == false,
+        close == 256 ==> state(s, i) / 128 == 1, close != 256 ==> state(s, i) / 128 > 1 && depth(s, i) > 0 && n > up + 2,
+        close == 93 ==> state(s, i) / 128 % 2 == 1, close == 125 ==> state(s, i) / 128 % 2 == 0
+{
+    after_parts(close, mode(s, i), state(s, i) / 128, n, up);
+    finished_mode(mode(s, i));
+    not_bad(s, i);
+    idle(s, i);
+    if close != 256 { nested(s, i); }
+}
+
+lemma commas_few(s: &[u8], p: usize, n: usize)
+    ensures commas(s, p, n) <= n
+{
+    induction n;
+}
+
+lemma pending_few(s: &[u8], i: usize, d: usize)
+    ensures pending(s, i, d) <= i
+{
+    commas_few(s, holder(s, i, d), i);
+}
+
+lemma on_comma(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires i < s.len(), standing(t, o, s, i, n, up, count, used) == true, done(s, i, close, n, up) == true, close < 256, s[i] == 44
+    ensures standing(t, o, s, i + 1, n, up, count + 1, used) == true, count <= i,
+        close == 93 ==> ready(s, i + 1, 93, n, up) == true, close == 125 ==> ready(s, i + 1, 257, n, up) == true
+{
+    done_parts(s, i, close, n, up);
+    separator(t, o, s, i, n, up, count, used);
+    stand_parts(t, o, s, i, n, up, count, used);
+    pending_few(s, i, depth(s, i));
+    advance(s, i);
+    comma_step(close, mode(s, i), state(s, i) / 128, state(s, i + 1), n, up);
+}
+
+lemma blank_still(s: &[u8], i: usize)
+    requires blank(s[i]) == true
+    ensures still(s, i) == true
+{
+    blank_kinds(s[i]);
+}
+
+lemma ready_blank(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, blank(s[i]) == true
+    ensures ready(s, i + 1, close, n, up) == true
+{
+    advance(s, i);
+    blank_expects(close, mode(s, i), state(s, i) / 128, s[i], state(s, i + 1), n, up);
+}
+
+lemma done_blank(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires done(s, i, close, n, up) == true, blank(s[i]) == true
+    ensures done(s, i + 1, close, n, up) == true
+{
+    advance(s, i);
+    blank_after(close, mode(s, i), state(s, i) / 128, s[i], state(s, i + 1), n, up);
+}
+
+lemma step_still(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires i < s.len(), still(s, i) == true, standing(t, o, s, i, n, up, count, used) == true
+    ensures standing(t, o, s, i + 1, n, up, count, used) == true
+{
+    standing_quiet(t, o, s, i, i + 1, n, up, count, used);
+}
+
+lemma on_blank(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires i < s.len(), standing(t, o, s, i, n, up, count, used) == true, blank(s[i]) == true
+    ensures standing(t, o, s, i + 1, n, up, count, used) == true,
+        ready(s, i, close, n, up) == true ==> ready(s, i + 1, close, n, up) == true,
+        done(s, i, close, n, up) == true ==> done(s, i + 1, close, n, up) == true
+{
+    blank_still(s, i);
+    step_still(t, o, s, i, n, up, count, used);
+    if ready(s, i, close, n, up) { ready_blank(s, i, close, n, up); }
+    if done(s, i, close, n, up) { done_blank(s, i, close, n, up); }
+}
+
+lemma upper_none(s: &[u8], i: usize)
+    ensures upper(s, i, 0) == 0
+{
+}
+
+lemma upper_some(s: &[u8], i: usize, d: usize)
+    requires d > 0
+    ensures upper(s, i, d) >= 2
+{
+}
+
+lemma chief(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == true, up > 0
+    ensures depth(s, i) > 0, t[up] % 256 == s[holder(s, i, depth(s, i))]
+{
+    stand_parts(t, o, s, i, n, up, count, used);
+    if depth(s, i) == 0 { upper_none(s, i); }
+    else {
+        held_open(s, i, depth(s, i));
+        opened_not(s, holder(s, i, depth(s, i)));
+        chain_part(t, s, i, depth(s, i) - 1);
+        link_read(t, s, i, depth(s, i), up, holder(s, i, depth(s, i)));
+        tag_split(t[up], s[holder(s, i, depth(s, i))], pending(s, i, depth(s, i) - 1));
+    }
+}
+
+lemma done_some(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires settled_mode(mode(s, i)) == true, depth(s, i) > 0, close == s[holder(s, i, depth(s, i))] + 2, n > up + 2
+    ensures done(s, i, close, n, up) == true
+{
+    finished_mode(mode(s, i));
+    not_bad(s, i);
+    stack_some(s, i);
+    after_whole(close, mode(s, i), state(s, i) / 128, n, up);
+}
+
+lemma done_none(s: &[u8], i: usize, n: usize, up: usize)
+    requires settled_mode(mode(s, i)) == true, depth(s, i) == 0
+    ensures done(s, i, 256, n, up) == true
+{
+    finished_mode(mode(s, i));
+    not_bad(s, i);
+    stack_none(s, i);
+    after_whole(256, mode(s, i), state(s, i) / 128, n, up);
+}
+
+lemma reclose(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == true, settled_mode(mode(s, i)) == true, n > up + 2
+    ensures up == 0 ==> done(s, i, 256, n, up) == true, up > 0 ==> done(s, i, t[up] % 256 + 2, n, up) == true
+{
+    stand_parts(t, o, s, i, n, up, count, used);
+    if up == 0 {
+        if depth(s, i) > 0 { upper_some(s, i, depth(s, i)); }
+        else { done_none(s, i, n, up); }
+    } else {
+        chief(t, o, s, i, n, up, count, used);
+        done_some(s, i, t[up] % 256 + 2, n, up);
+    }
+}
+
+lemma many(s: &[u8], h: usize, i: usize, n: usize, up: usize)
+    requires h <= s.len(), i <= s.len(), n == entry(s, i), up == entry(s, h)
+    ensures n > up + 2 ==> members(s, h, i) == commas(s, h, i) + 1, n == up + 2 ==> members(s, h, i) == 0
+{
+}
+
+lemma outer(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == true, depth(s, i) > 0
+    ensures t[up + 1] + 2 <= up, up + 2 <= n
+{
+    stand_parts(t, o, s, i, n, up, count, used);
+    early(s, i, depth(s, i));
+    chain_part(t, s, i, depth(s, i) - 1);
+    link_read(t, s, i, depth(s, i), up, holder(s, i, depth(s, i)));
+    if depth(s, i) == 1 { upper_none(s, i); upper_some(s, i, 1); }
+    else { uppers_rise(s, i, depth(s, i) - 1, depth(s, i)); }
+}
+
+lemma close_mode(x: usize, k: usize)
+    requires x == k * 128 + AFTER
+    ensures settled_mode(x % 128) == true
+{
+    split_state(x, k, AFTER);
+}
+
+lemma on_close(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires t1.len() == t0.len(), standing(t0, o, s, i, n, up, count, used) == true, done(s, i, close, n, up) == true, close < 256, s[i] == close, i < s.len(),
+        forall k in 0..up: t1[k] == t0[k], forall k in up + 2..n: t1[k] == t0[k],
+        t1[up] == close - 2 + 256 * (count + 1), t1[up + 1] == n
+    ensures standing(t1, o, s, i + 1, n, t0[up + 1], t0[up] / 256, used) == true, settled_mode(mode(s, i + 1)) == true, n > t0[up + 1] + 2
+{
+    done_parts(s, i, close, n, up);
+    after_parts(close, mode(s, i), state(s, i) / 128, n, up);
+    seen_close(s, i);
+    stack_some(s, i);
+    stand_parts(t0, o, s, i, n, up, count, used);
+    upper_at(s, i, depth(s, i));
+    pending_at(s, i, depth(s, i));
+    many(s, holder(s, i, depth(s, i)), i, n, up);
+    closing(t0, t1, o, s, i, n, up, count, used, holder(s, i, depth(s, i)));
+    outer(t0, o, s, i, n, up, count, used);
+    advance(s, i);
+    close_step(close, mode(s, i), state(s, i) / 128, state(s, i + 1), n, up);
+    close_mode(state(s, i + 1), state(s, i) / 128 / 2);
+}
+
+lemma ready_parts(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true
+    ensures waiting(mode(s, i)) == true, state(s, i) != BAD, mode(s, i) < BAD,
+        close == 256 || close == 93 || close == 125 || close == 257,
+        close == 256 ==> state(s, i) / 128 == 1, close != 256 ==> state(s, i) / 128 > 1 && depth(s, i) > 0,
+        close == 93 ==> state(s, i) / 128 % 2 == 1, close == 125 || close == 257 ==> state(s, i) / 128 % 2 == 0, close == 125 ==> n > up + 2
+{
+    expects_mode(close, mode(s, i), state(s, i) / 128, n, up);
+    expects_parts(close, mode(s, i), state(s, i) / 128, n, up);
+    waiting_mode(mode(s, i));
+    not_bad(s, i);
+    if close != 256 { nested(s, i); }
+}
+
+lemma on_empty(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires t1.len() == t0.len(), standing(t0, o, s, i, n, up, count, used) == true, ready(s, i, close, n, up) == true, n == up + 2, i < s.len(),
+        close == 93 && s[i] == 93 || close == 257 && s[i] == 125,
+        forall k in 0..up: t1[k] == t0[k], t1[up] == s[i] - 2, t1[up + 1] == n
+    ensures standing(t1, o, s, i + 1, n, t0[up + 1], t0[up] / 256, used) == true, settled_mode(mode(s, i + 1)) == true, n > t0[up + 1] + 2
+{
+    ready_parts(s, i, close, n, up);
+    seen_close(s, i);
+    stack_some(s, i);
+    stand_parts(t0, o, s, i, n, up, count, used);
+    upper_at(s, i, depth(s, i));
+    many(s, holder(s, i, depth(s, i)), i, n, up);
+    closing(t0, t1, o, s, i, n, up, count, used, holder(s, i, depth(s, i)));
+    outer(t0, o, s, i, n, up, count, used);
+    advance(s, i);
+    empty_step(close, mode(s, i), state(s, i) / 128, s[i], state(s, i + 1), n, up);
+    close_mode(state(s, i + 1), state(s, i) / 128 / 2);
+}
+
+lemma on_open(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), i < s.len(), standing(t0, o, s, i, n, up, count, used) == true, ready(s, i, close, n, up) == true, close != 257,
+        s[i] == 91 || s[i] == 123, forall k in 0..n: t1[k] == t0[k], t1[n] == s[i] + 256 * count, t1[n + 1] == up
+    ensures standing(t1, o, s, i + 1, n + 2, n, 0, used) == true, count <= i,
+        s[i] == 91 ==> ready(s, i + 1, 93, n + 2, n) == true, s[i] == 123 ==> ready(s, i + 1, 257, n + 2, n) == true
+{
+    ready_parts(s, i, close, n, up);
+    bracket(s, i);
+    opener(t0, t1, o, s, i, n, up, count, used);
+    stand_parts(t0, o, s, i, n, up, count, used);
+    pending_few(s, i, depth(s, i));
+    advance(s, i);
+    open_kinds(s[i]);
+    begin_step(close, mode(s, i), state(s, i) / 128, s[i], state(s, i + 1), n, up);
+    open_step(state(s, i) / 128, s[i], state(s, i + 1), n);
+}
+
+lemma on_end(t: &[u64], o: &[u8], s: &[u8], n: usize, up: usize, count: usize, used: usize)
+    requires standing(t, o, s, s.len(), n, up, count, used) == true, done(s, s.len(), 256, n, up) == true
+    ensures valid(s) == true, represented(t, o, s, used, s.len()) == true, n == entry(s, s.len())
+{
+    done_parts(s, s.len(), 256, n, up);
+    if depth(s, s.len()) > 0 { stack_some(s, s.len()); }
+    finale(t, o, s, n, up, count, used);
+    finish_valid(s);
+}
+
+lemma value_start(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, blank(s[i]) == false, s[i] != 93, s[i] != 125, s[i] != 91, s[i] != 123
+    ensures starts(s, i) == true, opens(s, i) == false
+{
+    ready_parts(s, i, close, n, up);
+}
+
+lemma value_done(s: &[u8], i: usize, z: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, settled_mode(mode(s, z)) == true, state(s, z) / 128 == state(s, i) / 128, n > up
+    ensures done(s, z, close, n + 2, up) == true
+{
+    ready_parts(s, i, close, n, up);
+    after_whole(close, mode(s, z), state(s, z) / 128, n + 2, up);
+}
+
+lemma on_scalar(t0: &[u64], t1: &[u64], o0: &[u8], o1: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, close: usize, used: usize, more: usize)
+    requires t1.len() == t0.len(), o1.len() == o0.len(), i < s.len(), standing(t0, o0, s, i, n, up, count, used) == true, ready(s, i, close, n, up) == true,
+        blank(s[i]) == false, s[i] != 93, s[i] != 125, s[i] != 91, s[i] != 123, s[i] != 44,
+        forall k in 0..n: t1[k] == t0[k], forall k in 0..used: o1[k] == o0[k], used <= more, same(t1, o1, s, i, more) == true
+    ensures standing(t1, o1, s, i + 1, n + 2, up, count, more) == true
+{
+    value_start(s, i, close, n, up);
+    scalar(t0, t1, o0, o1, s, i, n, up, count, used, more);
+}
+
+lemma still_mode(s: &[u8], k: usize)
+    requires waiting(mode(s, k)) == false, s[k] != 93, s[k] != 125, s[k] != 44
+    ensures still(s, k) == true
+{
+}
+
+lemma still_far(s: &[u8], k: usize)
+    requires mode(s, k) >= BAD
+    ensures still(s, k) == true
+{
+}
+
+lemma begin_word(k: usize, c: usize)
+    ensures c == 116 ==> begin(k, c) == k * 128 + T1, c == 102 ==> begin(k, c) == k * 128 + F1, c == 110 ==> begin(k, c) == k * 128 + N1
+{
+}
+
+lemma word_next(m: usize, k: usize, c: usize, x: usize)
+    requires m >= T1, m < BAD, c == expected(m), x == step(m, k, c)
+    ensures m == T3 || m == F4 || m == N3 ==> x == k * 128 + AFTER, m != T3 && m != F4 && m != N3 ==> x == k * 128 + (m + 1)
+{
+}
+
+lemma small_letters(m: usize)
+    requires m >= T1, m < BAD
+    ensures expected(m) != 93, expected(m) != 125, expected(m) != 44, waiting(m) == false
+{
+}
+
+lemma letter_step(s: &[u8], i: usize, k: usize, m: usize)
+    requires state(s, i) == k * 128 + m, m >= T1, m < BAD, s[i] == expected(m)
+    ensures m == T3 || m == F4 || m == N3 ==> state(s, i + 1) == k * 128 + AFTER, m != T3 && m != F4 && m != N3 ==> state(s, i + 1) == k * 128 + (m + 1),
+        still(s, i) == true
+{
+    advance(s, i);
+    split_state(state(s, i), k, m);
+    word_next(m, k, s[i], state(s, i + 1));
+    small_letters(m);
+    still_mode(s, i);
+}
+
+lemma first_step(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, blank(s[i]) == false, s[i] != 93
+    ensures state(s, i + 1) == begin(state(s, i) / 128, s[i])
+{
+    advance(s, i);
+    begin_step(close, mode(s, i), state(s, i) / 128, s[i], state(s, i + 1), n, up);
+}
+
+lemma word_text(s: &[u8], i: usize, z: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, n > up, state(s, z) == state(s, i) / 128 * 128 + AFTER
+    ensures done(s, z, close, n + 2, up) == true
+{
+    split_state(state(s, z), state(s, i) / 128, AFTER);
+    close_mode(state(s, z), state(s, i) / 128);
+    value_done(s, i, z, close, n, up);
+}
+
+lemma three_still(s: &[u8], i: usize, z: usize, k: usize)
+    requires still(s, i + 1) == true, still(s, i + 2) == true, still(s, i + 3) == true, z == i + 4, i + 1 <= k, k < z
+    ensures still(s, k) == true
+{
+    if k == i + 1 { } else if k == i + 2 { } else { }
+}
+
+lemma four_still(s: &[u8], i: usize, z: usize, k: usize)
+    requires still(s, i + 1) == true, still(s, i + 2) == true, still(s, i + 3) == true, still(s, i + 4) == true, z == i + 5, i + 1 <= k, k < z
+    ensures still(s, k) == true
+{
+    if k == i + 1 { } else if k == i + 2 { } else if k == i + 3 { } else { }
+}
+
+lemma true_text(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, n > up, s[i] == 116, s[i + 1] == 114, s[i + 2] == 117, s[i + 3] == 101
+    ensures done(s, i + 4, close, n + 2, up) == true, forall k in i + 1..i + 4: still(s, k) == true
+{
+    first_step(s, i, close, n, up);
+    begin_word(state(s, i) / 128, s[i]);
+    letter_step(s, i + 1, state(s, i) / 128, T1);
+    letter_step(s, i + 2, state(s, i) / 128, T2);
+    letter_step(s, i + 3, state(s, i) / 128, T3);
+    word_text(s, i, i + 4, close, n, up);
+    forall k in i + 1..i + 4: three_still(s, i, i + 4, k);
+}
+
+lemma null_text(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, n > up, s[i] == 110, s[i + 1] == 117, s[i + 2] == 108, s[i + 3] == 108
+    ensures done(s, i + 4, close, n + 2, up) == true, forall k in i + 1..i + 4: still(s, k) == true
+{
+    first_step(s, i, close, n, up);
+    begin_word(state(s, i) / 128, s[i]);
+    letter_step(s, i + 1, state(s, i) / 128, N1);
+    letter_step(s, i + 2, state(s, i) / 128, N2);
+    letter_step(s, i + 3, state(s, i) / 128, N3);
+    word_text(s, i, i + 4, close, n, up);
+    forall k in i + 1..i + 4: three_still(s, i, i + 4, k);
+}
+
+lemma false_text(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, n > up, s[i] == 102, s[i + 1] == 97, s[i + 2] == 108, s[i + 3] == 115, s[i + 4] == 101
+    ensures done(s, i + 5, close, n + 2, up) == true, forall k in i + 1..i + 5: still(s, k) == true
+{
+    first_step(s, i, close, n, up);
+    begin_word(state(s, i) / 128, s[i]);
+    letter_step(s, i + 1, state(s, i) / 128, F1);
+    letter_step(s, i + 2, state(s, i) / 128, F2);
+    letter_step(s, i + 3, state(s, i) / 128, F3);
+    letter_step(s, i + 4, state(s, i) / 128, F4);
+    word_text(s, i, i + 5, close, n, up);
+    forall k in i + 1..i + 5: four_still(s, i, i + 5, k);
+}
+
+lemma same_word_make(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, used: usize)
+    requires n + 1 < t.len(), i < s.len(), s[i] == 116 || s[i] == 102 || s[i] == 110, n == entry(s, i), t[n] == s[i], t[n + 1] == 0
+    ensures same(t, o, s, i, used) == true
+{
+}
+
+lemma stand_entry(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == true
+    ensures n == entry(s, i)
+{
+}
+
+lemma on_word(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, z: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), standing(t0, o, s, i, n, up, count, used) == true, ready(s, i, close, n, up) == true,
+        s[i] == 116 || s[i] == 102 || s[i] == 110, forall k in 0..n: t1[k] == t0[k], t1[n] == s[i], t1[n + 1] == 0,
+        i < z, forall k in i + 1..z: still(s, k) == true
+    ensures standing(t1, o, s, z, n + 2, up, count, used) == true
+{
+    stand_entry(t0, o, s, i, n, up, count, used);
+    same_word_make(t1, o, s, i, n, used);
+    on_scalar(t0, t1, o, o, s, i, n, up, count, close, used, used);
+    standing_quiet(t1, o, s, i + 1, z, n + 2, up, count, used);
+}
+
+spec fn lettered(m: usize) -> bool { m == WORD || m == NAME }
+
+spec fn common(c: usize) -> bool { c >= 32 && c < 128 && c != 34 && c != 92 }
+
+spec fn passes(s: &[u8], q: usize) -> bool {
+    if mode(s, q) < WORD { false } else if inner(s, q) == PLAIN { s[q] != 92 && s[q] != 34 } else { inner(s, q) >= C1 }
+}
+
+spec fn plainly(s: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { true } else if n - 1 <= p { true } else if passes(s, n - 1) { plainly(s, p, n - 1) } else { false }
+}
+
+lemma plain_none(s: &[u8], p: usize, n: usize)
+    ensures n <= p + 1 ==> plainly(s, p, n) == true
+{
+    induction n;
+}
+
+lemma plain_more(s: &[u8], p: usize, n: usize)
+    requires plainly(s, p, n) == true, passes(s, n) == true
+    ensures plainly(s, p, n + 1) == true
+{
+}
+
+lemma plain_broken(s: &[u8], p: usize, n: usize)
+    requires passes(s, n) == false, n > p
+    ensures plainly(s, p, n + 1) == false
+{
+}
+
+lemma plain_before(s: &[u8], p: usize, n: usize)
+    requires plainly(s, p, n + 1) == true, n > p, passes(s, n) == true
+    ensures plainly(s, p, n) == true
+{
+}
+
+lemma plain_last(s: &[u8], p: usize, n: usize)
+    requires plainly(s, p, n + 1) == true, n > p
+    ensures plainly(s, p, n) == true, passes(s, n) == true
+{
+    if passes(s, n) { plain_before(s, p, n); } else { plain_broken(s, p, n); }
+}
+
+lemma passes_high(s: &[u8], q: usize)
+    requires passes(s, q) == true
+    ensures mode(s, q) >= WORD, inner(s, q) == PLAIN ==> s[q] != 92 && s[q] != 34, inner(s, q) != PLAIN ==> inner(s, q) >= C1
+{
+}
+
+lemma adds_plain(s: &[u8], q: usize)
+    requires inner(s, q) == PLAIN, s[q] != 92
+    ensures adds(s, q) == 1, piece(s, q, 0) == s[q]
+{
+}
+
+lemma adds_tail(s: &[u8], q: usize)
+    requires inner(s, q) >= C1
+    ensures adds(s, q) == 1, piece(s, q, 0) == s[q]
+{
+}
+
+lemma passes_parts(s: &[u8], q: usize)
+    requires passes(s, q) == true
+    ensures mode(s, q) >= BAD, adds(s, q) == 1, piece(s, q, 0) == s[q], inner(s, q) == PLAIN ==> s[q] != 34
+{
+    passes_high(s, q);
+    if inner(s, q) == PLAIN { adds_plain(s, q); } else { adds_tail(s, q); }
+}
+
+lemma common_step(s: &[u8], q: usize)
+    requires lettered(mode(s, q)) == true, common(s[q]) == true
+    ensures state(s, q + 1) == state(s, q), passes(s, q) == true
+{
+}
+
+lemma common_state(s: &[u8], i: usize, n: usize)
+    requires lettered(mode(s, i)) == true, forall j in i..n: common(s[j]) == true
+    ensures i <= n ==> state(s, n) == state(s, i)
+{
+    induction n;
+    if i < n { common_step(s, n - 1); }
+}
+
+lemma common_run(s: &[u8], p: usize, i: usize, n: usize)
+    requires lettered(mode(s, i)) == true, forall j in i..n: common(s[j]) == true, plainly(s, p, i) == true
+    ensures i <= n ==> plainly(s, p, n) == true
+{
+    induction n;
+    if i < n { common_state(s, i, n - 1); common_step(s, n - 1); plain_more(s, p, n - 1); }
+}
+
+lemma lead_step(s: &[u8], q: usize)
+    requires lettered(mode(s, q)) == true, s[q] >= 225, s[q] < 240, s[q] != 237
+    ensures state(s, q + 1) == state(s, q) + C2, passes(s, q) == true
+{
+}
+
+lemma second_step(s: &[u8], q: usize, k: usize, b: usize)
+    requires lettered(b) == true, state(s, q) == k * 128 + (b + C2), tail(s[q]) == true
+    ensures state(s, q + 1) == k * 128 + (b + C1), passes(s, q) == true
+{
+    split_state(state(s, q), k, b + C2);
+}
+
+lemma third_step(s: &[u8], q: usize, k: usize, b: usize)
+    requires lettered(b) == true, state(s, q) == k * 128 + (b + C1), tail(s[q]) == true
+    ensures state(s, q + 1) == k * 128 + b, passes(s, q) == true
+{
+    split_state(state(s, q), k, b + C1);
+}
+
+lemma three_step(s: &[u8], p: usize, i: usize)
+    requires lettered(mode(s, i)) == true, s[i] >= 225, s[i] < 240, s[i] != 237, tail(s[i + 1]) == true, tail(s[i + 2]) == true, plainly(s, p, i) == true
+    ensures state(s, i + 3) == state(s, i), plainly(s, p, i + 3) == true
+{
+    mode_parts(s, i);
+    lead_step(s, i);
+    second_step(s, i + 1, state(s, i) / 128, mode(s, i));
+    third_step(s, i + 2, state(s, i) / 128, mode(s, i));
+    plain_more(s, p, i);
+    plain_more(s, p, i + 1);
+    plain_more(s, p, i + 2);
+}
+
+lemma plain_length(s: &[u8], p: usize, n: usize)
+    requires plainly(s, p, n) == true
+    ensures n > p ==> length(s, p, n) == n - p - 1
+{
+    induction n;
+    if n > p + 1 { plain_last(s, p, n - 1); passes_parts(s, n - 1); }
+}
+
+lemma quoted_next(s: &[u8], p: usize, n: usize)
+    requires quoted(s, p, n) == 0, n <= p || inner(s, n) != PLAIN || s[n] != 34
+    ensures quoted(s, p, n + 1) == 0
+{
+}
+
+lemma plain_open(s: &[u8], p: usize, n: usize)
+    requires plainly(s, p, n) == true
+    ensures quoted(s, p, n) == 0
+{
+    induction n;
+    if n > p + 1 { plain_last(s, p, n - 1); passes_parts(s, n - 1); quoted_next(s, p, n - 1); }
+    else { plain_none(s, p, n - 1); if n > 0 { quoted_next(s, p, n - 1); } }
+}
+
+lemma plain_quiet(s: &[u8], p: usize, n: usize, k: usize)
+    requires plainly(s, p, n) == true
+    ensures p < k && k < n ==> still(s, k) == true
+{
+    induction n;
+    if n > p + 1 {
+        plain_last(s, p, n - 1);
+        if k == n - 1 { passes_parts(s, k); still_far(s, k); }
+    }
+}
+
+lemma plain_letter(s: &[u8], p: usize, n: usize, j: usize)
+    requires plainly(s, p, n) == true
+    ensures j + p + 1 < n ==> letter(s, p, n, j) == s[p + 1 + j]
+{
+    induction n;
+    if j + p + 1 < n {
+        plain_last(s, p, n - 1);
+        passes_parts(s, n - 1);
+        plain_length(s, p, n - 1);
+    }
+}
+
+lemma quote_found(s: &[u8], p: usize, z: usize)
+    requires quoted(s, p, z) == 0, p < z, lettered(mode(s, z)) == true, s[z] == 34
+    ensures quoted(s, p, z + 1) == z
+{
+}
+
+lemma quote_ends(s: &[u8], p: usize, z: usize)
+    requires plainly(s, p, z) == true, p < z, z < s.len(), lettered(mode(s, z)) == true, s[z] == 34
+    ensures quoted(s, p, s.len()) == z
+{
+    plain_open(s, p, z);
+    quote_found(s, p, z);
+    quoted_holds(s, p, z + 1, s.len());
+}
+
+lemma quote_step(s: &[u8], z: usize)
+    requires lettered(mode(s, z)) == true, s[z] == 34
+    ensures mode(s, z) == WORD ==> state(s, z + 1) == state(s, z) / 128 * 128 + AFTER, mode(s, z) == NAME ==> state(s, z + 1) == state(s, z) / 128 * 128 + COLON,
+        still(s, z) == true
+{
+}
+
+lemma text_word(t: &[u64], e: usize, m: usize, x: usize)
+    requires t[e] == 34 + 256 * m, x == m
+    ensures tag(t, e) == 34, size(t, e) == x
+{
+}
+
+lemma text_byte(t: &[u64], o: &[u8], s: &[u8], e: usize, j: usize, a: usize)
+    requires e + 1 < t.len(), a + j < s.len(), tag(t, e) == 34, t[e + 1] == a
+    ensures byte(t, o, s, e, j) == s[a + j]
+{
+}
+
+lemma spelled_plain(t: &[u64], o: &[u8], s: &[u8], p: usize, e: usize, m: usize, z: usize)
+    requires e + 1 < t.len(), z < s.len(), plainly(s, p, z) == true, quoted(s, p, s.len()) == z, tag(t, e) == 34, t[e + 1] == p + 1
+    ensures m + p + 1 <= z ==> spelled(t, o, s, p, e, m) == true
+{
+    induction m;
+    if m > 0 && m + p + 1 <= z {
+        plain_letter(s, p, z, m - 1);
+        text_byte(t, o, s, e, m - 1, p + 1);
+        spelled_next(t, o, s, p, e, m - 1);
+    }
+}
+
+lemma same_text_whole(t: &[u64], o: &[u8], s: &[u8], p: usize, e: usize, used: usize, z: usize)
+    requires e + 1 < t.len(), s[p] == 34, e == entry(s, p), tag(t, e) == 34, z == quoted(s, p, s.len()), size(t, e) == length(s, p, z), size(t, e) == z - p - 1, z < s.len(), p < z,
+        t[e + 1] == p + 1, spelled(t, o, s, p, e, z - p - 1) == true
+    ensures same(t, o, s, p, used) == true
+{
+}
+
+lemma same_text(t: &[u64], o: &[u8], s: &[u8], p: usize, z: usize, e: usize, used: usize)
+    requires e + 1 < t.len(), plainly(s, p, z) == true, p < z, z < s.len(), lettered(mode(s, z)) == true, s[z] == 34, s[p] == 34, e == entry(s, p),
+        t[e] == 34 + 256 * (z - p - 1), t[e + 1] == p + 1
+    ensures same(t, o, s, p, used) == true
+{
+    quote_ends(s, p, z);
+    plain_length(s, p, z);
+    text_word(t, e, z - p - 1, z - p - 1);
+    spelled_plain(t, o, s, p, e, z - p - 1, z);
+    same_text_whole(t, o, s, p, e, used, z);
+}
+
+lemma begin_quote(k: usize)
+    ensures begin(k, 34) == k * 128 + WORD, blank(34) == false
+{
+}
+
+lemma string_start(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, s[i] == 34
+    ensures close != 257 ==> state(s, i + 1) == state(s, i) / 128 * 128 + WORD, close == 257 ==> state(s, i + 1) == state(s, i) / 128 * 128 + NAME,
+        lettered(mode(s, i + 1)) == true, plainly(s, i, i + 1) == true
+{
+    advance(s, i);
+    plain_none(s, i, i + 1);
+    if close == 257 {
+        key_step(mode(s, i), state(s, i) / 128, state(s, i + 1), n, up);
+        split_state(state(s, i + 1), state(s, i) / 128, NAME);
+    } else {
+        begin_quote(state(s, i) / 128);
+        begin_step(close, mode(s, i), state(s, i) / 128, s[i], state(s, i + 1), n, up);
+        split_state(state(s, i + 1), state(s, i) / 128, WORD);
+    }
+}
+
+lemma text_still(s: &[u8], p: usize, z: usize, k: usize)
+    requires plainly(s, p, z) == true, still(s, z) == true, p + 1 <= k, k < z + 1
+    ensures still(s, k) == true
+{
+    if k < z { plain_quiet(s, p, z, k); }
+}
+
+spec fn colon(s: &[u8], i: usize) -> bool { mode(s, i) == COLON && state(s, i) / 128 > 1 && state(s, i) / 128 % 2 == 0 }
+
+lemma text_state(s: &[u8], i: usize, z: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, s[i] == 34, s[z] == 34, n > up, state(s, z) == state(s, i + 1)
+    ensures close != 257 ==> done(s, z + 1, close, n + 2, up) == true, close == 257 ==> colon(s, z + 1) == true
+{
+    string_start(s, i, close, n, up);
+    ready_parts(s, i, close, n, up);
+    quote_step(s, z);
+    if close == 257 {
+        split_state(state(s, z), state(s, i) / 128, NAME);
+        split_state(state(s, z + 1), state(s, i) / 128, COLON);
+    } else {
+        split_state(state(s, z), state(s, i) / 128, WORD);
+        word_text(s, i, z + 1, close, n, up);
+    }
+}
+
+lemma on_text(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, z: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), standing(t0, o, s, i, n, up, count, used) == true, ready(s, i, close, n, up) == true, s[i] == 34, i < z, z < s.len(), s[z] == 34, n > up,
+        plainly(s, i, z) == true, state(s, z) == state(s, i + 1), forall k in 0..n: t1[k] == t0[k], t1[n] == 34 + 256 * (z - i - 1), t1[n + 1] == i + 1
+    ensures standing(t1, o, s, z + 1, n + 2, up, count, used) == true, close != 257 ==> done(s, z + 1, close, n + 2, up) == true,
+        close == 257 ==> colon(s, z + 1) == true
+{
+    stand_entry(t0, o, s, i, n, up, count, used);
+    string_start(s, i, close, n, up);
+    same_text(t1, o, s, i, z, n, used);
+    on_scalar(t0, t1, o, o, s, i, n, up, count, close, used, used);
+    quote_step(s, z);
+    forall k in i + 1..z + 1: text_still(s, i, z, k);
+    standing_quiet(t1, o, s, i + 1, z + 1, n + 2, up, count, used);
+    ready_parts(s, i, close, n, up);
+    text_state(s, i, z, close, n, up);
+}
+
+lemma colon_mode(m: usize)
+    requires m == COLON
+    ensures waiting(m) == false
+{
+}
+
+lemma colon_still(s: &[u8], i: usize)
+    requires mode(s, i) == COLON, s[i] != 93, s[i] != 125, s[i] != 44
+    ensures still(s, i) == true
+{
+    colon_mode(mode(s, i));
+    still_mode(s, i);
+}
+
+lemma on_colon(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires i < s.len(), standing(t, o, s, i, n, up, count, used) == true, colon(s, i) == true, s[i] == 58, n > up + 2
+    ensures standing(t, o, s, i + 1, n, up, count, used) == true, ready(s, i + 1, 125, n, up) == true
+{
+    advance(s, i);
+    colon_step(state(s, i) / 128, state(s, i + 1), n, up);
+    colon_still(s, i);
+    step_still(t, o, s, i, n, up, count, used);
+}
+
+lemma colon_same(m: usize, k: usize, c: usize, x: usize)
+    requires m == COLON, blank(c) == true, x == step(m, k, c)
+    ensures x == k * 128 + COLON
+{
+}
+
+lemma colon_parts(s: &[u8], i: usize)
+    requires colon(s, i) == true
+    ensures mode(s, i) == COLON, state(s, i) / 128 > 1, state(s, i) / 128 % 2 == 0
+{
+}
+
+lemma colon_whole(s: &[u8], i: usize)
+    requires mode(s, i) == COLON, state(s, i) / 128 > 1, state(s, i) / 128 % 2 == 0
+    ensures colon(s, i) == true
+{
+}
+
+lemma colon_blank(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires i < s.len(), standing(t, o, s, i, n, up, count, used) == true, colon(s, i) == true, blank(s[i]) == true
+    ensures standing(t, o, s, i + 1, n, up, count, used) == true, colon(s, i + 1) == true
+{
+    colon_parts(s, i);
+    blank_still(s, i);
+    step_still(t, o, s, i, n, up, count, used);
+    advance(s, i);
+    colon_same(mode(s, i), state(s, i) / 128, s[i], state(s, i + 1));
+    split_state(state(s, i + 1), state(s, i) / 128, COLON);
+    colon_whole(s, i + 1);
+}
+
+spec fn keeps(m: usize) -> bool { m == INT || m == FRAC || m == POWER }
+
+spec fn row(s: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { true } else if n - 1 < p { true } else if digit(s[n - 1]) { row(s, p, n - 1) } else { false }
+}
+
+lemma row_none(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> row(s, p, n) == true
+{
+    induction n;
+}
+
+lemma row_more(s: &[u8], p: usize, n: usize)
+    requires row(s, p, n) == true, digit(s[n]) == true
+    ensures row(s, p, n + 1) == true
+{
+}
+
+lemma row_last(s: &[u8], p: usize, n: usize)
+    requires row(s, p, n + 1) == true, n >= p
+    ensures row(s, p, n) == true, digit(s[n]) == true
+{
+}
+
+lemma row_later(s: &[u8], p: usize, q: usize, n: usize)
+    requires row(s, p, n) == true, p <= q
+    ensures row(s, q, n) == true
+{
+    induction n;
+    if n > q { row_last(s, p, n - 1); row_more(s, q, n - 1); } else { row_none(s, q, n); }
+}
+
+lemma extent_none(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> extent(s, p, n) == p
+{
+    induction n;
+}
+
+lemma extent_grows(s: &[u8], p: usize, n: usize)
+    requires extent(s, p, n) <= n
+    ensures extent(s, p, n + 1) <= n + 1
+{
+}
+
+lemma extent_most(s: &[u8], p: usize, n: usize)
+    ensures p <= n ==> extent(s, p, n) <= n
+{
+    induction n;
+    if n == p { extent_none(s, p, p); }
+    else { if p < n { extent_grows(s, p, n - 1); } }
+}
+
+lemma extent_step(s: &[u8], p: usize, i: usize)
+    requires extent(s, p, i) == i, p <= i, numeral(mode(s, i + 1)) == true
+    ensures extent(s, p, i + 1) == i + 1
+{
+}
+
+lemma extent_lost(s: &[u8], p: usize, i: usize)
+    requires extent(s, p, i) != i || numeral(mode(s, i + 1)) == false
+    ensures extent(s, p, i + 1) == extent(s, p, i)
+{
+}
+
+lemma extent_last(s: &[u8], p: usize, i: usize)
+    requires extent(s, p, i + 1) == i + 1, p <= i
+    ensures extent(s, p, i) == i, numeral(mode(s, i + 1)) == true
+{
+    extent_most(s, p, i);
+    if extent(s, p, i) == i && numeral(mode(s, i + 1)) { } else { extent_lost(s, p, i); }
+}
+
+lemma extent_stop(s: &[u8], p: usize, z: usize)
+    requires extent(s, p, z) == z, numeral(mode(s, z + 1)) == false
+    ensures extent(s, p, z + 1) == z
+{
+}
+
+lemma extent_stays(s: &[u8], p: usize, z: usize, n: usize)
+    requires extent(s, p, z + 1) == z
+    ensures z < n ==> extent(s, p, n) == z
+{
+    induction n;
+}
+
+lemma extent_ends(s: &[u8], p: usize, z: usize, n: usize)
+    requires extent(s, p, z) == z, z == n || z < n && numeral(mode(s, z + 1)) == false
+    ensures extent(s, p, n) == z
+{
+    if z < n { extent_stop(s, p, z); extent_stays(s, p, z, n); }
+}
+
+lemma numeral_parts(m: usize)
+    requires numeral(m) == true
+    ensures m < BAD, waiting(m) == false, m > 5
+{
+}
+
+lemma numeral_stop(m: usize, k: usize, c: usize)
+    requires numeral(m) == true, digit(c) == false, c != 46, c != 101, c != 69, c != 43, c != 45
+    ensures step(m, k, c) == ended(k, c) || step(m, k, c) == BAD
+{
+}
+
+lemma ended_mode(k: usize, c: usize)
+    ensures numeral(ended(k, c) % 128) == false
+{
+}
+
+lemma bad_mode(x: usize)
+    requires x == BAD
+    ensures numeral(x % 128) == false
+{
+}
+
+lemma numeral_over(m: usize, k: usize, c: usize)
+    requires numeral(m) == true, c == 44 || c == 93 || c == 125
+    ensures numeral(step(m, k, c) % 128) == false
+{
+    numeral_stop(m, k, c);
+    ended_mode(k, c);
+    bad_mode(BAD);
+}
+
+lemma numeral_char(m: usize, k: usize, c: usize)
+    requires numeral(m) == true, numeral(step(m, k, c) % 128) == true
+    ensures c != 44, c != 93, c != 125
+{
+    if c == 44 || c == 93 || c == 125 { numeral_over(m, k, c); }
+}
+
+lemma numeral_still(s: &[u8], q: usize)
+    requires numeral(mode(s, q)) == true, numeral(mode(s, q + 1)) == true
+    ensures still(s, q) == true
+{
+    advance(s, q);
+    numeral_parts(mode(s, q));
+    numeral_char(mode(s, q), state(s, q) / 128, s[q]);
+    still_mode(s, q);
+}
+
+lemma number_still(s: &[u8], p: usize, z: usize, k: usize)
+    requires extent(s, p, z) == z
+    ensures p < k && k < z ==> still(s, k) == true
+{
+    induction z;
+    if p < k && k < z {
+        extent_last(s, p, z - 1);
+        if k == z - 1 { extent_last(s, p, z - 2); numeral_still(s, k); }
+    }
+}
+
+lemma keeps_step(m: usize, k: usize, c: usize)
+    requires keeps(m) == true, digit(c) == true
+    ensures step(m, k, c) == k * 128 + m, m < 128, numeral(m) == true
+{
+}
+
+lemma row_step(s: &[u8], q: usize)
+    requires keeps(mode(s, q)) == true, digit(s[q]) == true
+    ensures state(s, q + 1) == state(s, q), numeral(mode(s, q + 1)) == true
+{
+    advance(s, q);
+    keeps_step(mode(s, q), state(s, q) / 128, s[q]);
+    mode_parts(s, q);
+}
+
+lemma row_state(s: &[u8], i: usize, n: usize)
+    requires keeps(mode(s, i)) == true, row(s, i, n) == true
+    ensures i <= n ==> state(s, n) == state(s, i)
+{
+    induction n;
+    if i < n { row_last(s, i, n - 1); row_step(s, n - 1); }
+}
+
+lemma row_extent(s: &[u8], p: usize, i: usize, n: usize)
+    requires keeps(mode(s, i)) == true, row(s, i, n) == true, extent(s, p, i) == i, p <= i
+    ensures i <= n ==> extent(s, p, n) == n
+{
+    induction n;
+    if i < n {
+        row_last(s, i, n - 1);
+        row_state(s, i, n - 1);
+        row_step(s, n - 1);
+        extent_step(s, p, n - 1);
+    }
+}
+
+lemma digit_least(c: usize)
+    requires digit(c) == true
+    ensures c >= 48, c <= 57
+{
+}
+
+lemma whole_next(s: &[u8], p: usize, n: usize)
+    requires whole(s, p, n) == true, n < p || s[n] != 46 && s[n] != 69 && s[n] != 101
+    ensures whole(s, p, n + 1) == true
+{
+}
+
+lemma row_whole(s: &[u8], p: usize, n: usize)
+    requires row(s, p, n) == true
+    ensures whole(s, p, n) == true
+{
+    induction n;
+    if n > p { row_last(s, p, n - 1); digit_least(s[n - 1]); whole_next(s, p, n - 1); }
+    else { row_none(s, p, n - 1); if n > 0 { whole_next(s, p, n - 1); } }
+}
+
+lemma sign_whole(s: &[u8], p: usize, n: usize)
+    requires whole(s, p + 1, n) == true, s[p] == 45
+    ensures whole(s, p, n) == true
+{
+    induction n;
+}
+
+lemma sign_low(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> decimal(s, p, n) == 0
+{
+    induction n;
+}
+
+lemma decimal_next(s: &[u8], p: usize, n: usize)
+    requires p <= n
+    ensures digit(s[n]) == true ==> decimal(s, p, n + 1) == decimal(s, p, n) * 10 + (s[n] - 48), digit(s[n]) == false ==> decimal(s, p, n + 1) == decimal(s, p, n)
+{
+}
+
+lemma sign_digit(c: usize)
+    requires c == 45
+    ensures digit(c) == false
+{
+}
+
+lemma sign_first(s: &[u8], p: usize)
+    requires s[p] == 45
+    ensures decimal(s, p, p + 1) == 0
+{
+    sign_low(s, p, p);
+    sign_digit(s[p]);
+    decimal_next(s, p, p);
+}
+
+lemma sign_next(s: &[u8], p: usize, n: usize)
+    requires decimal(s, p, n) == decimal(s, p + 1, n), p < n
+    ensures decimal(s, p, n + 1) == decimal(s, p + 1, n + 1)
+{
+    decimal_next(s, p, n);
+    decimal_next(s, p + 1, n);
+    if digit(s[n]) { } else { }
+}
+
+lemma sign_decimal(s: &[u8], p: usize, n: usize)
+    requires s[p] == 45
+    ensures decimal(s, p, n) == decimal(s, p + 1, n)
+{
+    induction n;
+    if n <= p { sign_low(s, p, n); sign_low(s, p + 1, n); }
+    else {
+        if n == p + 1 { sign_first(s, p); sign_low(s, p + 1, p + 1); }
+        else { sign_next(s, p, n - 1); }
+    }
+}
+
+lemma begin_number(k: usize, c: usize)
+    ensures c == 45 ==> begin(k, c) == k * 128 + MINUS, c == 48 ==> begin(k, c) == k * 128 + ZERO,
+        c >= 49 && c <= 57 ==> begin(k, c) == k * 128 + INT
+{
+}
+
+lemma minus_step(k: usize, c: usize)
+    ensures c == 48 ==> step(MINUS, k, c) == k * 128 + ZERO, c >= 49 && c <= 57 ==> step(MINUS, k, c) == k * 128 + INT
+{
+}
+
+lemma digit_kinds(c: usize)
+    requires digit(c) == true || c == 45
+    ensures blank(c) == false, c != 93, c != 125, c != 91, c != 123, c != 34, c != 44, c != 116, c != 102, c != 110, c >= 45, c <= 57
+{
+}
+
+spec fn launched(s: &[u8], p: usize) -> bool { state(s, p + 1) == begin(state(s, p) / 128, s[p]) }
+
+lemma launched_parts(s: &[u8], p: usize)
+    requires launched(s, p) == true
+    ensures state(s, p + 1) == begin(state(s, p) / 128, s[p])
+{
+}
+
+lemma launched_make(s: &[u8], p: usize)
+    requires state(s, p + 1) == begin(state(s, p) / 128, s[p])
+    ensures launched(s, p) == true
+{
+}
+
+lemma ready_launched(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, digit(s[i]) == true || s[i] == 45
+    ensures launched(s, i) == true
+{
+    digit_kinds(s[i]);
+    first_step(s, i, close, n, up);
+    launched_make(s, i);
+}
+
+lemma number_first(s: &[u8], i: usize)
+    requires launched(s, i) == true, digit(s[i]) == true || s[i] == 45
+    ensures s[i] == 45 ==> state(s, i + 1) == state(s, i) / 128 * 128 + MINUS, s[i] == 48 ==> state(s, i + 1) == state(s, i) / 128 * 128 + ZERO,
+        s[i] >= 49 && s[i] <= 57 ==> state(s, i + 1) == state(s, i) / 128 * 128 + INT
+{
+    digit_kinds(s[i]);
+    launched_parts(s, i);
+    begin_number(state(s, i) / 128, s[i]);
+}
+
+lemma number_state(s: &[u8], p: usize, i: usize, k: usize, m: usize)
+    requires extent(s, p, i) == i, p <= i, state(s, i + 1) == k * 128 + m, numeral(m) == true
+    ensures extent(s, p, i + 1) == i + 1, mode(s, i + 1) == m
+{
+    numeral_parts(m);
+    split_state(state(s, i + 1), k, m);
+    extent_step(s, p, i);
+}
+
+spec fn head(s: &[u8], p: usize, i: usize, k: usize) -> bool {
+    extent(s, p, i) == i && p < i && (state(s, i) == k * 128 + ZERO || state(s, i) == k * 128 + INT)
+}
+
+lemma head_make(s: &[u8], p: usize, i: usize, k: usize)
+    requires extent(s, p, i) == i, p < i, state(s, i) == k * 128 + ZERO || state(s, i) == k * 128 + INT
+    ensures head(s, p, i, k) == true
+{
+}
+
+lemma head_plain(s: &[u8], p: usize)
+    requires launched(s, p) == true, digit(s[p]) == true
+    ensures head(s, p, p + 1, state(s, p) / 128) == true, s[p] == 48 ==> state(s, p + 1) == state(s, p) / 128 * 128 + ZERO, s[p] != 48 ==> state(s, p + 1) == state(s, p) / 128 * 128 + INT
+{
+    number_first(s, p);
+    digit_least(s[p]);
+    extent_none(s, p, p);
+    if s[p] == 48 { number_state(s, p, p, state(s, p) / 128, ZERO); } else { number_state(s, p, p, state(s, p) / 128, INT); }
+    head_make(s, p, p + 1, state(s, p) / 128);
+}
+
+lemma head_minus(s: &[u8], p: usize)
+    requires launched(s, p) == true, s[p] == 45, digit(s[p + 1]) == true
+    ensures head(s, p, p + 2, state(s, p) / 128) == true, s[p + 1] == 48 ==> state(s, p + 2) == state(s, p) / 128 * 128 + ZERO, s[p + 1] != 48 ==> state(s, p + 2) == state(s, p) / 128 * 128 + INT
+{
+    number_first(s, p);
+    extent_none(s, p, p);
+    number_state(s, p, p, state(s, p) / 128, MINUS);
+    split_state(state(s, p + 1), state(s, p) / 128, MINUS);
+    digit_least(s[p + 1]);
+    advance(s, p + 1);
+    minus_step(state(s, p) / 128, s[p + 1]);
+    if s[p + 1] == 48 { number_state(s, p, p + 1, state(s, p) / 128, ZERO); } else { number_state(s, p, p + 1, state(s, p) / 128, INT); }
+    head_make(s, p, p + 2, state(s, p) / 128);
+}
+
+lemma head_parts(s: &[u8], p: usize, i: usize, k: usize)
+    requires head(s, p, i, k) == true
+    ensures extent(s, p, i) == i, p < i, mode(s, i) == ZERO || mode(s, i) == INT, state(s, i) / 128 == k
+{
+    if state(s, i) == k * 128 + ZERO { split_state(state(s, i), k, ZERO); } else { split_state(state(s, i), k, INT); }
+}
+
+lemma head_row(s: &[u8], p: usize, i: usize, n: usize, k: usize)
+    requires head(s, p, i, k) == true, state(s, i) == k * 128 + INT, row(s, i, n) == true, i <= n
+    ensures head(s, p, n, k) == true, state(s, n) == k * 128 + INT
+{
+    split_state(state(s, i), k, INT);
+    row_state(s, i, n);
+    head_parts(s, p, i, k);
+    row_extent(s, p, i, n);
+    head_make(s, p, n, k);
+}
+
+spec fn stops(s: &[u8], z: usize) -> bool { z == s.len() || z < s.len() && numeral(mode(s, z + 1)) == false }
+
+lemma stops_make(s: &[u8], z: usize)
+    requires z == s.len() || z < s.len() && numeral(mode(s, z + 1)) == false
+    ensures stops(s, z) == true
+{
+}
+
+lemma stops_parts(s: &[u8], z: usize)
+    requires stops(s, z) == true
+    ensures z == s.len() || z < s.len() && numeral(mode(s, z + 1)) == false
+{
+}
+
+lemma zero_over(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT, c != 46, c != 101, c != 69, m == INT ==> digit(c) == false
+    ensures step(m, k, c) == ended(k, c) || step(m, k, c) == BAD
+{
+}
+
+lemma head_int(s: &[u8], z: usize, k: usize)
+    requires mode(s, z) == INT, state(s, z) / 128 == k
+    ensures state(s, z) == k * 128 + INT
+{
+    mode_parts(s, z);
+}
+
+lemma head_stops(s: &[u8], p: usize, z: usize, k: usize)
+    requires head(s, p, z, k) == true, z <= s.len(), z < s.len() ==> s[z] != 46 && s[z] != 101 && s[z] != 69,
+        state(s, z) == k * 128 + INT && z < s.len() ==> digit(s[z]) == false
+    ensures stops(s, z) == true
+{
+    head_parts(s, p, z, k);
+    if z < s.len() {
+        advance(s, z);
+        if mode(s, z) == INT { head_int(s, z, k); }
+        zero_over(mode(s, z), k, s[z]);
+        ended_mode(k, s[z]);
+        bad_mode(BAD);
+    }
+    stops_make(s, z);
+}
+
+lemma numbered(t: &[u64], o: &[u8], s: &[u8], p: usize, e: usize, used: usize)
+    requires digit(s[p]) == true || s[p] == 45, e == entry(s, p), same_number(t, s, p, e) == true
+    ensures same(t, o, s, p, used) == true
+{
+    digit_kinds(s[p]);
+}
+
+lemma number_quiet(s: &[u8], p: usize, z: usize, k: usize)
+    requires extent(s, p, z) == z, p + 1 <= k, k < z
+    ensures still(s, k) == true
+{
+    number_still(s, p, z, k);
+}
+
+lemma on_number(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, z: usize, n: usize, up: usize, count: usize, close: usize, used: usize)
+    requires t1.len() == t0.len(), z <= s.len(), standing(t0, o, s, i, n, up, count, used) == true, ready(s, i, close, n, up) == true, close != 257, digit(s[i]) == true || s[i] == 45,
+        extent(s, i, z) == z, i < z, forall k in 0..n: t1[k] == t0[k], same_number(t1, s, i, n) == true
+    ensures standing(t1, o, s, z, n + 2, up, count, used) == true
+{
+    stand_entry(t0, o, s, i, n, up, count, used);
+    digit_kinds(s[i]);
+    numbered(t1, o, s, i, n, used);
+    on_scalar(t0, t1, o, o, s, i, n, up, count, close, used, used);
+    forall k in i + 1..z: number_quiet(s, i, z, k);
+    standing_quiet(t1, o, s, i + 1, z, n + 2, up, count, used);
+}
+
+lemma finished_kinds(m: usize)
+    requires m == ZERO || m == INT || m == FRAC || m == POWER
+    ensures settled_mode(m) == true, m < 128
+{
+}
+
+lemma number_done(s: &[u8], i: usize, z: usize, k: usize, m: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, close != 257, n > up, state(s, z) == k * 128 + m, k == state(s, i) / 128, m == ZERO || m == INT || m == FRAC || m == POWER
+    ensures done(s, z, close, n + 2, up) == true
+{
+    split_state(state(s, z), k, m);
+    finished_kinds(m);
+    value_done(s, i, z, close, n, up);
+}
+
+lemma whole_natural(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    requires e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == true, s[p] != 45, w == decimal(s, p, z), w <= 18446744073709551615, t[e] == 117, t[e + 1] == w
+    ensures same_number(t, s, p, e) == true
+{
+}
+
+lemma whole_nothing(t: &[u64], s: &[u8], p: usize, z: usize, e: usize)
+    requires e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == true, s[p] == 45, decimal(s, p, z) == 0, t[e] == 117, t[e + 1] == 0
+    ensures same_number(t, s, p, e) == true
+{
+}
+
+lemma whole_negative(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    requires e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == true, s[p] == 45, w == decimal(s, p, z), w > 0, w <= 9223372036854775808, t[e] == 105, t[e + 1] == 18446744073709551615 - (w - 1)
+    ensures same_number(t, s, p, e) == true
+{
+}
+
+lemma whole_large(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    requires e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == true, w == decimal(s, p, z), t[e] == 68, w > 18446744073709551615 || s[p] == 45 && w > 9223372036854775808
+    ensures same_number(t, s, p, e) == true
+{
+}
+
+lemma broken_double(t: &[u64], s: &[u8], p: usize, z: usize, e: usize)
+    requires e + 1 < t.len(), p < s.len(), z <= s.len(), extent(s, p, s.len()) == z, whole(s, p, z) == false, t[e] == 100
+    ensures same_number(t, s, p, e) == true
+{
+}
+
+lemma row_first(s: &[u8], a: usize, z: usize)
+    requires row(s, a, z) == true
+    ensures a < z ==> digit(s[a]) == true
+{
+    induction z;
+    if a < z { row_last(s, a, z - 1); }
+}
+
+lemma integer_head(s: &[u8], p: usize, a: usize, z: usize)
+    requires launched(s, p) == true, a == p && s[p] != 45 || a == p + 1 && s[p] == 45, a < z, digit(s[a]) == true, row(s, a, z) == true, s[a] == 48 ==> z == a + 1
+    ensures head(s, p, z, state(s, p) / 128) == true, s[a] == 48 ==> state(s, z) == state(s, p) / 128 * 128 + ZERO, s[a] != 48 ==> state(s, z) == state(s, p) / 128 * 128 + INT
+{
+    if a == p { head_plain(s, p); } else { head_minus(s, p); }
+    row_later(s, a, a + 1, z);
+    if s[a] != 48 { head_row(s, p, a + 1, z, state(s, p) / 128); }
+}
+
+lemma integer_stops(s: &[u8], p: usize, a: usize, z: usize, close: usize, n: usize, up: usize)
+    requires head(s, p, z, state(s, p) / 128) == true, z <= s.len(), s[a] == 48 ==> state(s, z) == state(s, p) / 128 * 128 + ZERO,
+        z < s.len() ==> s[z] != 46 && s[z] != 101 && s[z] != 69, z < s.len() && s[a] != 48 ==> digit(s[z]) == false
+    ensures stops(s, z) == true
+{
+    head_stops(s, p, z, state(s, p) / 128);
+}
+
+lemma integer_text(s: &[u8], p: usize, a: usize, z: usize, w: usize, close: usize, n: usize, up: usize)
+    requires ready(s, p, close, n, up) == true, close != 257, n > up, a == p && s[p] != 45 || a == p + 1 && s[p] == 45, a < z, z <= s.len(),
+        row(s, a, z) == true, w == decimal(s, a, z), s[a] == 48 ==> z == a + 1,
+        z < s.len() ==> s[z] != 46 && s[z] != 101 && s[z] != 69, z < s.len() && s[a] != 48 ==> digit(s[z]) == false
+    ensures extent(s, p, z) == z, extent(s, p, s.len()) == z, whole(s, p, z) == true, w == decimal(s, p, z), done(s, z, close, n + 2, up) == true
+{
+    row_first(s, a, z);
+    ready_launched(s, p, close, n, up);
+    integer_head(s, p, a, z);
+    head_parts(s, p, z, state(s, p) / 128);
+    integer_stops(s, p, a, z, close, n, up);
+    stops_parts(s, z);
+    extent_ends(s, p, z, s.len());
+    row_whole(s, a, z);
+    if a == p + 1 { sign_whole(s, p, z); sign_decimal(s, p, z); }
+    if s[a] == 48 { number_done(s, p, z, state(s, p) / 128, ZERO, close, n, up); } else { number_done(s, p, z, state(s, p) / 128, INT, close, n, up); }
+}
+
+spec fn reach(s: &[u8], p: usize, i: usize, k: usize, m: usize) -> bool {
+    extent(s, p, i) == i && p < i && state(s, i) == k * 128 + m
+}
+
+lemma reach_make(s: &[u8], p: usize, i: usize, k: usize, m: usize)
+    requires extent(s, p, i) == i, p < i, state(s, i) == k * 128 + m
+    ensures reach(s, p, i, k, m) == true
+{
+}
+
+lemma reach_near(s: &[u8], p: usize, i: usize, k: usize, m: usize)
+    requires reach(s, p, i, k, m) == true
+    ensures extent(s, p, i) == i, p < i
+{
+}
+
+lemma reach_off(s: &[u8], p: usize, i: usize, k: usize, m: usize)
+    requires state(s, i) != k * 128 + m
+    ensures reach(s, p, i, k, m) == false
+{
+}
+
+lemma reach_open(s: &[u8], p: usize, i: usize, k: usize, m: usize)
+    requires reach(s, p, i, k, m) == true
+    ensures extent(s, p, i) == i, p < i, state(s, i) == k * 128 + m
+{
+    reach_near(s, p, i, k, m);
+    if state(s, i) == k * 128 + m { } else { reach_off(s, p, i, k, m); }
+}
+
+lemma reach_parts(s: &[u8], p: usize, i: usize, k: usize, m: usize)
+    requires reach(s, p, i, k, m) == true, m < 128
+    ensures extent(s, p, i) == i, p < i, state(s, i) == k * 128 + m, mode(s, i) == m, state(s, i) / 128 == k
+{
+    reach_open(s, p, i, k, m);
+    split_state(state(s, i), k, m);
+}
+
+lemma reach_step(s: &[u8], p: usize, i: usize, k: usize, m: usize, a: usize)
+    requires reach(s, p, i, k, m) == true, m < 128, step(m, k, s[i]) == k * 128 + a, numeral(a) == true
+    ensures reach(s, p, i + 1, k, a) == true
+{
+    reach_parts(s, p, i, k, m);
+    advance(s, i);
+    number_state(s, p, i, k, a);
+    reach_make(s, p, i + 1, k, a);
+}
+
+lemma keeps_small(m: usize)
+    requires keeps(m) == true
+    ensures m < 128
+{
+}
+
+lemma reach_row(s: &[u8], p: usize, i: usize, z: usize, k: usize, m: usize)
+    requires reach(s, p, i, k, m) == true, keeps(m) == true, row(s, i, z) == true, i <= z
+    ensures reach(s, p, z, k, m) == true
+{
+    keeps_small(m);
+    reach_parts(s, p, i, k, m);
+    row_state(s, i, z);
+    row_extent(s, p, i, z);
+    reach_make(s, p, z, k, m);
+}
+
+lemma dot_step(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT, c == 46
+    ensures step(m, k, c) == k * 128 + DOT, m < 128
+{
+}
+
+lemma dot_digit(k: usize, c: usize)
+    requires digit(c) == true
+    ensures step(DOT, k, c) == k * 128 + FRAC
+{
+}
+
+lemma tenth_step(m: usize, k: usize, c: usize)
+    requires m == ZERO || m == INT || m == FRAC, c == 101 || c == 69
+    ensures step(m, k, c) == k * 128 + EXP, m < 128
+{
+}
+
+lemma sign_step(k: usize, c: usize)
+    requires c == 43 || c == 45
+    ensures step(EXP, k, c) == k * 128 + SIGN
+{
+}
+
+lemma power_step(m: usize, k: usize, c: usize)
+    requires m == EXP || m == SIGN, digit(c) == true
+    ensures step(m, k, c) == k * 128 + POWER, m < 128
+{
+}
+
+lemma dot_text(s: &[u8], p: usize, i: usize, z: usize, k: usize, m: usize)
+    requires reach(s, p, i, k, m) == true, m == ZERO || m == INT, s[i] == 46, i + 1 < z, row(s, i + 1, z) == true
+    ensures reach(s, p, z, k, FRAC) == true
+{
+    dot_step(m, k, s[i]);
+    reach_step(s, p, i, k, m, DOT);
+    row_first(s, i + 1, z);
+    dot_digit(k, s[i + 1]);
+    reach_step(s, p, i + 1, k, DOT, FRAC);
+    row_later(s, i + 1, i + 2, z);
+    reach_row(s, p, i + 2, z, k, FRAC);
+}
+
+lemma power_text(s: &[u8], p: usize, q: usize, z: usize, k: usize, m: usize)
+    requires reach(s, p, q, k, m) == true, m == EXP || m == SIGN, q < z, row(s, q, z) == true
+    ensures reach(s, p, z, k, POWER) == true
+{
+    row_first(s, q, z);
+    power_step(m, k, s[q]);
+    reach_step(s, p, q, k, m, POWER);
+    row_later(s, q, q + 1, z);
+    reach_row(s, p, q + 1, z, k, POWER);
+}
+
+lemma tenth_text(s: &[u8], p: usize, i: usize, q: usize, z: usize, k: usize, m: usize)
+    requires reach(s, p, i, k, m) == true, m == ZERO || m == INT || m == FRAC, s[i] == 101 || s[i] == 69,
+        q == i + 1 || q == i + 2 && (s[i + 1] == 43 || s[i + 1] == 45), q < z, row(s, q, z) == true
+    ensures reach(s, p, z, k, POWER) == true
+{
+    tenth_step(m, k, s[i]);
+    reach_step(s, p, i, k, m, EXP);
+    if q == i + 1 { power_text(s, p, q, z, k, EXP); }
+    else {
+        sign_step(k, s[i + 1]);
+        reach_step(s, p, i + 1, k, EXP, SIGN);
+        power_text(s, p, q, z, k, SIGN);
+    }
+}
+
+lemma frac_over(m: usize, k: usize, c: usize)
+    requires m == FRAC && c != 101 && c != 69 || m == POWER, digit(c) == false
+    ensures step(m, k, c) == ended(k, c) || step(m, k, c) == BAD, m < 128
+{
+}
+
+lemma frac_stops(s: &[u8], p: usize, z: usize, k: usize, m: usize)
+    requires reach(s, p, z, k, m) == true, m == FRAC || m == POWER, z <= s.len(), z < s.len() ==> digit(s[z]) == false,
+        m == FRAC && z < s.len() ==> s[z] != 101 && s[z] != 69
+    ensures stops(s, z) == true
+{
+    if z < s.len() {
+        frac_over(m, k, s[z]);
+        reach_parts(s, p, z, k, m);
+        advance(s, z);
+        ended_mode(k, s[z]);
+        bad_mode(BAD);
+    }
+    stops_make(s, z);
+}
+
+lemma whole_lost(s: &[u8], p: usize, n: usize)
+    requires whole(s, p, n) == false
+    ensures whole(s, p, n + 1) == false
+{
+}
+
+lemma whole_break(s: &[u8], p: usize, q: usize)
+    requires p <= q, s[q] == 46 || s[q] == 101 || s[q] == 69
+    ensures whole(s, p, q + 1) == false
+{
+}
+
+lemma whole_broken(s: &[u8], p: usize, q: usize, n: usize)
+    requires p <= q, s[q] == 46 || s[q] == 101 || s[q] == 69
+    ensures q < n ==> whole(s, p, n) == false
+{
+    induction n;
+    if q < n { if q == n - 1 { whole_break(s, p, q); } else { whole_lost(s, p, n - 1); } }
+}
+
+lemma reach_head(s: &[u8], p: usize, a: usize, z: usize)
+    requires launched(s, p) == true, a == p && s[p] != 45 || a == p + 1 && s[p] == 45, a < z, row(s, a, z) == true, s[a] == 48 ==> z == a + 1
+    ensures s[a] == 48 ==> reach(s, p, z, state(s, p) / 128, ZERO) == true, s[a] != 48 ==> reach(s, p, z, state(s, p) / 128, INT) == true
+{
+    row_first(s, a, z);
+    integer_head(s, p, a, z);
+    head_parts(s, p, z, state(s, p) / 128);
+    if s[a] == 48 { reach_make(s, p, z, state(s, p) / 128, ZERO); } else { reach_make(s, p, z, state(s, p) / 128, INT); }
+}
+
+lemma double_text(s: &[u8], p: usize, q: usize, z: usize, m: usize, close: usize, n: usize, up: usize)
+    requires ready(s, p, close, n, up) == true, close != 257, n > up, reach(s, p, z, state(s, p) / 128, m) == true, m == FRAC || m == POWER, z <= s.len(),
+        p <= q, q < z, s[q] == 46 || s[q] == 101 || s[q] == 69, z < s.len() ==> digit(s[z]) == false,
+        m == FRAC && z < s.len() ==> s[z] != 101 && s[z] != 69
+    ensures extent(s, p, z) == z, p < z, extent(s, p, s.len()) == z, whole(s, p, z) == false, done(s, z, close, n + 2, up) == true
+{
+    finished_kinds(m);
+    reach_parts(s, p, z, state(s, p) / 128, m);
+    frac_stops(s, p, z, state(s, p) / 128, m);
+    stops_parts(s, z);
+    extent_ends(s, p, z, s.len());
+    whole_broken(s, p, q, z);
+    number_done(s, p, z, state(s, p) / 128, m, close, n, up);
+}
+
+lemma moves_a(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if s.len() > 0 && standing(t, s, s, 0, 0, 0, 0, 0) && done(s, 0, 93, 0, 0) && s[0] == 44 { on_comma(t, s, s, 0, 0, 0, 0, 93, 0); }
+}
+
+lemma moves_b(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if s.len() > 0 && standing(t, s, s, 0, 0, 0, 0, 0) && blank(s[0]) { on_blank(t, s, s, 0, 0, 0, 0, 93, 0); }
+}
+
+lemma moves_c(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if standing(t, s, s, 0, 3, 0, 0, 0) && settled_mode(mode(s, 0)) { reclose(t, s, s, 0, 3, 0, 0, 0); }
+}
+
+lemma moves_d(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if standing(t, s, s, 0, 0, 0, 0, 0) && done(s, 0, 93, 0, 0) && s[0] == 93 && s.len() > 0 && t[0] == 347 && t[1] == 0 { on_close(t, t, s, s, 0, 0, 0, 0, 93, 0); }
+}
+
+lemma moves_e(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if standing(t, s, s, 0, 2, 0, 0, 0) && ready(s, 0, 93, 2, 0) && s[0] == 93 && s.len() > 0 && t[0] == 91 && t[1] == 2 { on_empty(t, t, s, s, 0, 2, 0, 0, 93, 0); }
+}
+
+lemma moves_f(t: &[u64], s: &[u8], i: usize, n: usize, up: usize, count: usize)
+    ensures 0 == 0
+{
+    if i < s.len() && n + 1 < t.len() && standing(t, s, s, i, n, up, count, 0) && ready(s, i, 93, n, up) && s[i] == 91 && t[n] == s[i] + 256 * count && t[n + 1] == up { on_open(t, t, s, s, i, n, up, count, 93, 0); }
+}
+
+lemma moves_g(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if standing(t, s, s, s.len(), 0, 0, 0, 0) && done(s, s.len(), 256, 0, 0) { on_end(t, s, s, 0, 0, 0, 0); }
+}
+
+lemma words_a(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if ready(s, 0, 93, 3, 0) && s[0] == 116 && s[1] == 114 && s[2] == 117 && s[3] == 101 { true_text(s, 0, 93, 3, 0); }
+    if ready(s, 0, 93, 3, 0) && s[0] == 110 && s[1] == 117 && s[2] == 108 && s[3] == 108 { null_text(s, 0, 93, 3, 0); }
+}
+
+lemma words_b(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if ready(s, 0, 93, 3, 0) && s[0] == 102 && s[1] == 97 && s[2] == 108 && s[3] == 115 && s[4] == 101 { false_text(s, 0, 93, 3, 0); }
+}
+
+lemma words_c(t: &[u64], s: &[u8])
+    ensures 0 == 0
+{
+    if s.len() > 0 && t.len() > 1 && standing(t, s, s, 0, 0, 0, 0, 0) && ready(s, 0, 93, 0, 0) && s[0] == 116 && t[0] == s[0] && t[1] == 0 { on_word(t, t, s, s, 0, 1, 0, 0, 0, 93, 0); }
+}
+
+lemma texts_a(t: &[u64], s: &[u8], i: usize, z: usize, n: usize, up: usize, count: usize, close: usize)
+    ensures 0 == 0
+{
+    if n + 1 < t.len() && standing(t, s, s, i, n, up, count, 0) && ready(s, i, close, n, up) && s[i] == 34 && i < z && z < s.len() && s[z] == 34 && n > up {
+        if plainly(s, i, z) && state(s, z) == state(s, i + 1) && t[n] == 34 + 256 * (z - i - 1) && t[n + 1] == i + 1 { on_text(t, t, s, s, i, z, n, up, count, close, 0); }
+    }
+}
+
+lemma texts_b(t: &[u64], s: &[u8], i: usize, n: usize, up: usize, count: usize)
+    ensures 0 == 0
+{
+    if i < s.len() && standing(t, s, s, i, n, up, count, 0) && colon(s, i) && s[i] == 58 && n > up + 2 { on_colon(t, s, s, i, n, up, count, 0); }
+    if i < s.len() && standing(t, s, s, i, n, up, count, 0) && colon(s, i) && blank(s[i]) { colon_blank(t, s, s, i, n, up, count, 0); }
+}
+
+lemma texts_c(s: &[u8], p: usize, i: usize)
+    ensures 0 == 0
+{
+    if lettered(mode(s, i)) && plainly(s, p, i) && common(s[i]) { common_run(s, p, i, i); }
+    if lettered(mode(s, i)) && s[i] >= 225 && s[i] < 240 && s[i] != 237 && tail(s[i + 1]) && tail(s[i + 2]) && plainly(s, p, i) { three_step(s, p, i); }
+}
+
+lemma numbers_a(t: &[u64], s: &[u8], i: usize, z: usize, n: usize, up: usize, count: usize, close: usize)
+    ensures 0 == 0
+{
+    if z <= s.len() && standing(t, s, s, i, n, up, count, 0) && ready(s, i, close, n, up) && close != 257 && s[i] == 45 && extent(s, i, z) == z && i < z && same_number(t, s, i, n) {
+        on_number(t, t, s, s, i, z, n, up, count, close, 0);
+    }
+}
+
+lemma numbers_b0(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    ensures 0 == 0
+{
+    if e + 1 < t.len() && p < s.len() && z <= s.len() && extent(s, p, s.len()) == z && whole(s, p, z) && s[p] == 45 && w == decimal(s, p, z) && w > 0 && w <= 9223372036854775808 && t[e] == 105 && t[e + 1] == 18446744073709551615 - (w - 1) { whole_negative(t, s, p, z, e, w); }
+}
+
+lemma numbers_b1(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    ensures 0 == 0
+{
+    if e + 1 < t.len() && p < s.len() && z <= s.len() && extent(s, p, s.len()) == z && whole(s, p, z) && s[p] != 45 && w == decimal(s, p, z) && w <= 9223372036854775808 && t[e] == 117 && t[e + 1] == w { whole_natural(t, s, p, z, e, w); }
+}
+
+lemma numbers_b2(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    ensures 0 == 0
+{
+    if e + 1 < t.len() && p < s.len() && z <= s.len() && extent(s, p, s.len()) == z && whole(s, p, z) && s[p] == 45 && 0 == decimal(s, p, z) && t[e] == 117 && t[e + 1] == 0 { whole_nothing(t, s, p, z, e); }
+}
+
+lemma numbers_b3(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    ensures 0 == 0
+{
+    if e + 1 < t.len() && p < s.len() && z <= s.len() && extent(s, p, s.len()) == z && whole(s, p, z) && w == decimal(s, p, z) && w > 18446744073709551615 && t[e] == 68 { whole_large(t, s, p, z, e, w); }
+}
+
+lemma numbers_b4(t: &[u64], s: &[u8], p: usize, z: usize, e: usize, w: usize)
+    ensures 0 == 0
+{
+    if e + 1 < t.len() && p < s.len() && z <= s.len() && extent(s, p, s.len()) == z && whole(s, p, z) == false && t[e] == 100 { broken_double(t, s, p, z, e); }
+}
+
+lemma numbers_c(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: usize)
+    ensures 0 == 0
+{
+    if ready(s, p, close, n, up) && close != 257 && n > up && s[p] == 49 && p < z && z == s.len() && row(s, p, z) { integer_text(s, p, p, z, decimal(s, p, z), close, n, up); }
+}
+
+lemma doubles_a(s: &[u8], p: usize, i: usize, z: usize, k: usize)
+    ensures 0 == 0
+{
+    if reach(s, p, i, k, INT) && s[i] == 46 && i + 1 < z && row(s, i + 1, z) { dot_text(s, p, i, z, k, INT); }
+    if reach(s, p, i, k, INT) && s[i] == 101 && i + 1 < z && row(s, i + 1, z) { tenth_text(s, p, i, i + 1, z, k, INT); }
+}
+
+lemma doubles_b(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: usize)
+    ensures 0 == 0
+{
+    if launched(s, p) && s[p] == 49 && p < z && row(s, p, z) { reach_head(s, p, p, z); }
+}
+
+lemma doubles_c(s: &[u8], p: usize, q: usize, z: usize, close: usize, n: usize, up: usize)
+    ensures 0 == 0
+{
+    if ready(s, p, close, n, up) && close != 257 && n > up && reach(s, p, z, state(s, p) / 128, POWER) && z == s.len() && p <= q && q < z && s[q] == 46 { double_text(s, p, q, z, POWER, close, n, up); }
+}
+
+pub fn events(t: &[u64], s: &[u8]) -> usize
+    requires s.len() < 1152921504606846976
+    ensures result == s.len()
+{
+    moves_a(t, s);
+    moves_b(t, s);
+    moves_c(t, s);
+    moves_d(t, s);
+    moves_e(t, s);
+    moves_f(t, s, 0, 0, 0, 0);
+    moves_g(t, s);
+    words_a(t, s);
+    words_b(t, s);
+    words_c(t, s);
+    texts_a(t, s, 0, 0, 0, 0, 0, 0);
+    texts_b(t, s, 0, 0, 0, 0);
+    texts_c(s, 0, 0);
+    numbers_a(t, s, 0, 0, 0, 0, 0, 0);
+    numbers_b0(t, s, 0, 0, 0, 0);
+    numbers_b1(t, s, 0, 0, 0, 0);
+    numbers_b2(t, s, 0, 0, 0, 0);
+    numbers_b3(t, s, 0, 0, 0, 0);
+    numbers_b4(t, s, 0, 0, 0, 0);
+    numbers_c(s, 0, 0, 0, 0, 0);
+    doubles_a(s, 0, 0, 0, 0);
+    doubles_b(s, 0, 0, 0, 0, 0);
+    doubles_c(s, 0, 0, 0, 0, 0, 0);
+    return s.len();
+}

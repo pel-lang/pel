@@ -13,17 +13,22 @@ struct pair {
   uint64_t next, at;
 };
 
-extern struct answer cache_serve(uint64_t *, uint64_t, uint8_t *, uint64_t,
-                                 const uint8_t *, uint64_t, uint8_t *,
-                                 uint64_t);
+extern struct answer session_serve(uint64_t *, uint64_t, uint8_t *, uint64_t,
+                                   const uint8_t *, uint64_t, uint8_t *,
+                                   uint64_t);
 extern uint64_t cache_open(uint64_t *, uint64_t, uint64_t, uint64_t);
 extern uint64_t cache_sweep(uint64_t *, uint64_t, uint8_t *, uint64_t,
                             uint64_t);
+extern uint64_t kinds_open(uint64_t *, uint64_t, uint8_t *, uint64_t, uint64_t,
+                           uint64_t);
+extern uint64_t kinds_right(uint64_t *, uint64_t, uint8_t *, uint64_t,
+                            uint8_t *, uint64_t);
 extern struct pair cache_next(uint64_t *, uint64_t, uint8_t *, uint64_t,
                               uint64_t);
 
 enum { NOW, BASE, HEAD, TAIL, EDGE, COUNT, HALF, KEYS, LIVE, CHANGES, TIMED };
 enum { EVICT = 12, NEED = 14, ROOM = 15, MOST = 16, EXPIRED, EVICTED, CAP = 25 };
+enum { PLACE = 65600, STAGE = 1 << 18, POOL = 1 << 18, WHOLE = STAGE + POOL };
 enum { NAMES = 6000, LONGEST = 900, REQUEST = 1 << 16, REPLY = 1 << 16 };
 
 struct entry {
@@ -33,7 +38,7 @@ struct entry {
 };
 
 static struct entry *model;
-static uint64_t *table, slots, bytes, now, state;
+static uint64_t *session, *table, slots, bytes, now, state;
 static uint8_t *memory, *input, *output;
 static uint64_t full, wraps, gone, dropped;
 
@@ -87,7 +92,7 @@ static struct answer give(uint32_t n, uint64_t room) {
   uint8_t *s = input + REQUEST - n, *d = output + REPLY - room;
   memcpy(s, text, n);
   table[NOW] = now;
-  struct answer a = cache_serve(table, slots, memory, bytes, s, n, d, room);
+  struct answer a = session_serve(session, PLACE + slots, memory, bytes, s, n, d, room);
   check(!memcmp(s, text, n));
   check(a.size <= room && a.used <= n);
   if (a.size) memmove(output, d, a.size);
@@ -245,6 +250,28 @@ static void sound(void) {
   uint64_t want = 0;
   for (uint32_t k = 0; k < NAMES; k++) want += (uint64_t)alive(k);
   check(want <= keys);
+  char cursor[24] = "0";
+  uint64_t found = 0, spins = 0;
+  static uint8_t seen[NAMES];
+  memset(seen, 0, sizeof seen);
+  do {
+    start(4), word("SCAN"), word(cursor), word("COUNT"), word(roll(2) ? "7" : "200");
+    struct answer a = give(length, REPLY);
+    check(a.used == length && !memcmp(output, "*2\r\n$", 5) && spins++ < 100000);
+    output[a.size < REPLY ? a.size : REPLY - 1] = 0;
+    char *p = strchr((char *)output + 5, '\n') + 1;
+    uint32_t n = 0;
+    while (*p != '\r') cursor[n++] = *p++;
+    cursor[n] = 0;
+    for (uint64_t left = strtoull(p + 3, &p, 10); left; left--) {
+      uint32_t size = (uint32_t)strtoul(p + 3, &p, 10), id = (uint32_t)strtoul(p + 3, NULL, 10);
+      check(id < NAMES && alive(id) && !seen[id]);
+      seen[id] = 1;
+      found++;
+      p += 2 + size;
+    }
+  } while (strcmp(cursor, "0"));
+  check(found == want);
 }
 
 static void turn(uint32_t names) {
@@ -252,7 +279,7 @@ static void turn(uint32_t names) {
   char number[32];
   uint32_t k = roll(names), most = LONGEST < bytes / 64 - 80 ? LONGEST : (uint32_t)(bytes / 64 - 80), n;
   uint64_t size;
-  switch (roll(12)) {
+  switch (roll(16)) {
     case 0:
     case 1:
     case 2:
@@ -348,6 +375,71 @@ static void turn(uint32_t names) {
         check(output[0] == '-');
       }
       break;
+    case 11: {
+      uint32_t to = roll(names), move = roll(2);
+      start(move ? 3 : 4), word(move ? "RENAME" : "COPY"), key(k), key(to);
+      if (!move) word("REPLACE");
+      size = ask();
+      struct entry *e = &model[k];
+      if (says(size, "+OK\r\n") || says(size, ":1\r\n")) {
+        check(alive(k));
+        struct entry kept = *e;
+        if (move) e->here = 0;
+        model[to] = kept;
+      } else if (says(size, move ? "-ERR no such key\r\n" : ":0\r\n")) {
+        check(!alive(k) || table[EVICT]);
+        e->here = 0;
+      } else if (!move && k == to) {
+        check(!memcmp(output, "-ERR source", 11));
+      } else {
+        check(!memcmp(output, "-OOM ", 5) && !table[EVICT]);
+        full++;
+      }
+      break;
+    }
+    case 12: {
+      uint32_t at = roll(80);
+      n = 1 + draw(v, 30);
+      if (n > 30) n = 30;
+      struct entry *e = &model[k];
+      if (alive(k) && at + n > most) break;
+      start(4), word("SETRANGE"), key(k), sprintf(number, "%u", at), word(number), add(v, n);
+      size = ask();
+      if (output[0] == ':') {
+        uint32_t total = (uint32_t)strtoul((char *)output + 1, NULL, 10);
+        if (table[EVICT] && alive(k) && total < e->size) e->here = 0;
+        if (table[EVICT] && alive(k) && total == at + n && e->size <= total) {
+          start(2), word("GET"), key(k), size = ask();
+          uint64_t head = (uint64_t)(strchr((char *)output, '\n') + 1 - (char *)output);
+          uint64_t same = 0;
+          while (same < e->size && same < at && output[head + same] == e->value[same]) same++;
+          if (same < e->size && same < at) e->here = 0;
+          start(2), word("PEXPIRETIME"), key(k), size = ask();
+          sprintf(number, ":%" PRIu64 "\r\n", e->deadline);
+          if (e->deadline && !says(size, number)) e->here = 0;
+        }
+        if (!alive(k)) e->size = 0, e->deadline = 0;
+        e->here = 1;
+        while (e->size < at + n) e->value[e->size++] = 0;
+        memcpy(e->value + at, v, n);
+        check(total == e->size);
+      } else {
+        check(output[0] == '-');
+      }
+      break;
+    }
+    case 13: {
+      uint32_t from = roll(100), to = from + roll(100);
+      start(4), word("GETRANGE"), key(k);
+      sprintf(number, "%u", from), word(number), sprintf(number, "%u", to), word(number);
+      size = ask();
+      if (table[EVICT] && says(size, "$0\r\n\r\n")) break;
+      struct entry *e = &model[k];
+      n = alive(k) && from < e->size ? (to < e->size ? to + 1 : e->size) - from : 0;
+      uint32_t head = (uint32_t)sprintf(number, "$%u\r\n", n);
+      check(size == head + n + 2 && !memcmp(output, number, head) && !memcmp(output + head, e->value + from, n));
+      break;
+    }
     default:
       now += roll(20);
       table[NOW] = now;
@@ -364,7 +456,8 @@ static void turn(uint32_t names) {
 static void run(uint64_t space, uint64_t room, uint32_t names, int evict, uint32_t turns) {
   slots = room;
   bytes = space;
-  table = (uint64_t *)guarded(slots * 8);
+  session = (uint64_t *)guarded((PLACE + slots) * 8);
+  table = session + PLACE;
   memory = guarded(bytes);
   memset(memory, 0xa5, bytes);
   memset(table, 0xa5, slots * 8);
@@ -404,7 +497,8 @@ static void line(const char *s, const char *want) {
 static void edges(void) {
   slots = 1056;
   bytes = 1 << 16;
-  table = (uint64_t *)guarded(slots * 8);
+  session = (uint64_t *)guarded((PLACE + slots) * 8);
+  table = session + PLACE;
   memory = guarded(bytes);
   now = 1000;
   cache_open(table, slots, 1, bytes);
@@ -439,13 +533,186 @@ static void edges(void) {
   check(a.used == length && says(a.size, "-ERR the reply is too large\r\n"));
 }
 
+static uint8_t *folded(uint64_t size, uint64_t fold) {
+  char name[] = "/tmp/pel-cache-XXXXXX";
+  int file = mkstemp(name);
+  check(file >= 0 && !unlink(name) && !ftruncate(file, (off_t)fold));
+  uint8_t *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+  check(p != MAP_FAILED);
+  for (uint64_t i = 0; i < size; i += fold)
+    check(mmap(p + i, fold, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file,
+               0) != MAP_FAILED);
+  close(file);
+  return p;
+}
+
+static void own(uint8_t *s, uint64_t at) {
+  uint64_t page = (uint64_t)getpagesize();
+  check(mmap(s + at / page * page, 2 * page, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED);
+}
+
+static void vast(void) {
+  static const char start[] = "*10\r\n$3\r\nDEL";
+  uint64_t one = 1 << 29, at = sizeof start - 1, cap = 1 << 16, cells = 1056;
+  uint8_t *s = folded(((uint64_t)1 << 32) + ((uint64_t)1 << 30), 1 << 26);
+  own(s, 0);
+  memcpy(s, start, at);
+  for (int i = 0; i < 9; i++) {
+    if (i) own(s, at);
+    at += (uint64_t)sprintf((char *)s + at, "\r\n$%llu\r\n",
+                            (unsigned long long)one);
+    at += one;
+  }
+  own(s, at);
+  memcpy(s + at, "\r\n", 2);
+  session = (uint64_t *)guarded((PLACE + cells) * 8), memory = guarded(cap);
+  table = session + PLACE;
+  cache_open(table, cells, 1, cap);
+  table[MOST] = (uint64_t)1 << 40;
+  static const char large[] = "-ERR Protocol error: request too large\r\n";
+  for (uint64_t cut = 0; cut <= 2; cut += 2) {
+    struct answer a =
+        session_serve(session, PLACE + cells, memory, cap, s, at + 2 - cut, output,
+                      REPLY);
+    check(a.used == 0 && a.size == sizeof large - 1);
+    check(!memcmp(output, large, a.size));
+    check(table[KEYS] == 0 && table[CHANGES] == 0 && table[NEED] == 0);
+  }
+}
+
+static uint64_t queue_size;
+static uint8_t queue[1 << 20];
+
+static struct answer pass(uint64_t n, const uint8_t *data, uint64_t room) {
+  uint8_t *s = input + REQUEST - n, *d = output + REPLY - room;
+  memcpy(s, data, n);
+  table[NOW] = now;
+  memset(memory + bytes, 0, 8);
+  struct answer a = session_serve(session, PLACE + slots, memory, bytes + WHOLE, s, n, d, room);
+  check(!memcmp(s, data, n) && a.size <= room && a.used <= n);
+  if (session[3] == 1 || session[3] == 4) {
+    uint64_t more = session[3] == 1 ? a.used : session[4];
+    check(session[3] == 1 || a.size + more <= room);
+    check(queue_size + more <= sizeof queue);
+    memcpy(queue + queue_size, session[3] == 1 ? data : d + a.size, more);
+    queue_size += more;
+  }
+  if (session[3] == 2) queue_size = 0;
+  return a;
+}
+
+static void wild(uint32_t turns, int evict) {
+  static const char *verbs[] = {
+      "GET", "SET", "SETNX", "SETEX", "GETDEL", "GETSET", "MGET", "MSET", "MSETNX", "MSETEX", "INCR", "DECRBY",
+      "INCRBYFLOAT", "APPEND", "STRLEN", "GETRANGE", "SUBSTR", "SETRANGE", "GETEX", "SETBIT", "GETBIT", "BITCOUNT",
+      "BITPOS", "BITOP", "DELEX", "DEL", "EXISTS", "TYPE", "EXPIRE", "PEXPIREAT", "TTL", "EXPIRETIME", "PEXPIRETIME",
+      "PERSIST", "SCAN", "KEYS", "RANDOMKEY", "RENAME", "RENAMENX", "COPY", "OBJECT", "DBSIZE", "MULTI", "EXEC",
+      "DISCARD", "WATCH", "UNWATCH", "PING", "ECHO", "SELECT", "CLIENT", "CONFIG", "COMMAND", "NOPE", "FLUSHALL",
+      "HSET", "HSET", "HGET", "HMGET", "HDEL", "HGETALL", "HINCRBY", "HSCAN", "HRANDFIELD", "HLEN",
+      "SADD", "SADD", "SREM", "SPOP", "SMOVE", "SMEMBERS", "SISMEMBER", "SMISMEMBER", "SRANDMEMBER", "SINTER",
+      "SUNIONSTORE", "SDIFFSTORE", "SINTERSTORE", "SINTERCARD", "SSCAN", "RPUSH", "RPUSH", "LPUSH", "LPOP",
+      "RPOP", "LRANGE", "LINDEX", "LSET", "LINSERT", "LREM", "LTRIM", "LPOS", "LMOVE", "RPOPLPUSH", "LMPOP",
+      "ZADD", "ZADD", "ZINCRBY", "ZREM", "ZSCORE", "ZRANK", "ZRANGE", "ZPOPMIN", "ZCOUNT", "ZSCAN", "ZMPOP",
+      "ZRANGESTORE", "ZREMRANGEBYRANK", "ZRANGEBYSCORE", "ZRANGEBYLEX", "ZRANDMEMBER",
+      "ZUNIONSTORE", "ZINTER", "ZDIFFSTORE", "ZINTERCARD", "HINCRBYFLOAT",
+      "SORT", "SORT", "SORT", "SORT_RO", "BITFIELD", "BITFIELD", "BITFIELD_RO", "LCS", "LCS", "DIGEST",
+     "PFADD", "PFCOUNT", "PFMERGE", "PFDEBUG",
+     "DUMP", "RESTORE",
+     "GEOADD", "GEOPOS", "GEOHASH", "GEODIST", "GEORADIUS", "GEORADIUSBYMEMBER", "GEOSEARCH", "GEOSEARCHSTORE"};
+  static const char *words[] = {
+      "", "a", "b", "key:1", "a key of more than eight", "0", "1", "-1", "7", "8", "63", "64", "65", "900", "2147483647",
+      "4294967295", "-4294967296", "9223372036854775807", "-9223372036854775808", "1e308", "-1.5e-30", "0.1", "99.99",
+      ".", "1e", "inf", "nan", "00000000000000000000000000000000000000001", "*", "k*", "[a-", "[^", "\\", "?*?", "[b-a]*",
+      "EX", "PX", "EXAT", "PXAT", "NX", "XX", "GT", "KEEPTTL", "PERSIST", "GET", "IFEQ", "IFNE", "MATCH", "COUNT",
+      "TYPE", "string", "REPLACE", "DB", "AND", "OR", "XOR", "NOT", "BIT", "BYTE", "ENCODING", "FREQ", "HELP",
+      "BY", "BY", "GET", "ALPHA", "ALPHA", "STORE", "LIMIT", "DESC", "nosort", "k*->a", "#", "*->", "SET", "INCRBY",
+      "OVERFLOW", "SAT", "FAIL", "i8", "u63", "i64", "#1", "#99", "IDX", "LEN", "MINMATCHLEN", "WITHMATCHLEN",
+      "IFDEQ", "IFDNE", "0123456789abcdef",
+      "GETREG", "DECODE", "TODENSE", "ENCODING", "HYLL\1",
+      "REPLACE", "ABSTTL",
+      "FROMMEMBER", "FROMLONLAT", "BYRADIUS", "BYBOX", "km", "WITHCOORD", "WITHDIST", "STOREDIST", "ANY"};
+  enum { EXEC_AT = 43 };
+  check(!strcmp(verbs[EXEC_AT], "EXEC"));
+  enum { VERBS = sizeof verbs / sizeof *verbs, WORDS = sizeof words / sizeof *words };
+  slots = 1056;
+  bytes = 1 << 16;
+  session = (uint64_t *)guarded((PLACE + slots) * 8);
+  table = session + PLACE;
+  memory = guarded(bytes + WHOLE);
+  now = 5000;
+  cache_open(table, slots, state, bytes);
+  memset(memory + bytes, 0, 24);
+  kinds_open(table, slots, memory, bytes + WHOLE, bytes + STAGE, 7);
+  static uint8_t marks[POOL / 16 + 1];
+  table[EVICT] = (uint64_t)evict;
+  table[MOST] = 1 << 15;
+  static uint8_t v[1100];
+  uint64_t done = 0, runs = 0;
+  queue_size = 0;
+  for (uint32_t i = 0; i < turns; i++) {
+    uint32_t verb = roll(VERBS), many = roll(6);
+    if (!strcmp(verbs[verb], "FLUSHALL") && roll(100)) continue;
+    int alone = !strcmp(verbs[verb], "MULTI") || !strcmp(verbs[verb], "EXEC");
+    if (session[0] == 2 && roll(2)) verb = EXEC_AT, alone = 1;
+    if (alone && roll(20)) many = 0;
+    if (!strcmp(verbs[verb], "NOPE") && roll(20)) continue;
+    const char *name = verbs[verb];
+    if (verb >= VERBS - 24 && roll(2)) many += 2 + roll(5);
+    if (session[0] == 1 && !alone && roll(10)) {
+      static const char *plain[] = {"UNWATCH", "GET", "SET", "INCR", "RENAME", "KEYS", "APPEND", "DEL", "INCRBYFLOAT", "HSET", "SADD", "LPOP"};
+      static const uint8_t fits[] = {0, 1, 2, 1, 2, 1, 2, 3, 2, 3, 3, 1};
+      uint32_t pick = roll(12);
+      name = plain[pick], many = fits[pick];
+    }
+    start((int)many + 1), word(name);
+    for (uint32_t k = 0; k < many; k++) {
+      if (roll(8)) word(words[roll(roll(2) ? 8 : WORDS)]);
+      else add(v, draw(v, 1000));
+    }
+    uint64_t room = roll(4) ? 1024 + roll(3000) : roll(1100);
+    struct answer a = pass(length, text, room);
+    while (!a.used && !a.size && table[ROOM] && session[3] != 3) {
+      check(table[ROOM] > room && table[ROOM] <= REPLY);
+      room = table[ROOM];
+      a = pass(length, text, room);
+    }
+    if (session[3] == 3) {
+      check(session[4] == length && !a.size && !a.used);
+      uint64_t at = 0, calls = 0;
+      while (session[3] != 2) {
+        check(calls++ < sizeof queue);
+        uint64_t left = queue_size - at;
+        a = pass(left < REQUEST ? left : REQUEST, queue + at, REPLY);
+        check(a.used || (a.size && !at));
+        at += a.used;
+      }
+      runs++;
+    } else {
+      check(a.used == length && a.size);
+    }
+    done++;
+    if (!roll(4)) now += roll(50);
+    if (!roll(50)) cache_sweep(table, slots, memory, bytes, 40);
+    if (i % 101 == 0) {
+      invariant();
+      check(!kinds_right(table, slots, memory, bytes + WHOLE, marks, sizeof marks));
+    }
+  }
+  invariant();
+  printf("%8" PRIu64 " wild requests, %" PRIu64 " transactions\n", done, runs);
+}
+
 int main(int argc, char **argv) {
   uint32_t turns = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 10) : 200000;
   state = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
   model = calloc(NAMES, sizeof *model);
   input = guarded(REQUEST);
   output = guarded(REPLY);
+  vast();
   edges();
+  wild(turns, 0);
+  wild(turns, 1);
   run(1 << 16, 1056, 300, 0, turns);
   run(1 << 16, 1056, 3000, 0, turns);
   run(1 << 18, 5000, 3000, 0, turns);

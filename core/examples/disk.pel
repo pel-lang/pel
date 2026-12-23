@@ -67,15 +67,8 @@ fn log_new(names: &[u8], n: Names) -> (usize, usize) with io {
     return (file, held);
 }
 
-fn log_swap(names: &[u8], n: Names, file: usize, head: &mut [u8], generation: usize, base: usize) -> usize with io
-    requires head.len() == LOG_HEAD
-{
-    log_open(head, generation, base);
-    let mut error = write_to(file, head, 0);
-    if error != 0 {
-        return error;
-    }
-    error = sync_file(file);
+fn file_swap(names: &[u8], n: Names, file: usize) -> usize with io {
+    let error = sync_file(file);
     if error != 0 {
         return error;
     }
@@ -84,6 +77,17 @@ fn log_swap(names: &[u8], n: Names, file: usize, head: &mut [u8], generation: us
         return moved;
     }
     return sync_folder(names[n.next..n.folder]);
+}
+
+fn log_swap(names: &[u8], n: Names, file: usize, head: &mut [u8], generation: usize, base: usize) -> usize with io
+    requires head.len() == LOG_HEAD
+{
+    log_open(head, generation, base);
+    let error = write_to(file, head, 0);
+    if error != 0 {
+        return error;
+    }
+    return file_swap(names, n, file);
 }
 
 fn log_create(names: &[u8], n: Names, head: &mut [u8]) -> (usize, usize) with io

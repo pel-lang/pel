@@ -52,6 +52,11 @@ impl Writer<'_> {
         }
         let mut out = Vec::new();
         for (i, (from, to)) in found.into_iter().enumerate() {
+            if let Some(proof) = self.hopped(from, to, &near, names, spots) {
+                let text = self.flow.state(Fact(from, Cmp::Eq, to), names);
+                out.push(format!("have swap{i} \"{text}\" {{ {proof} }};"));
+                continue;
+            }
             let mut before = self.recalled(held, &mut near, Fact(to, Cmp::Eq, to), names);
             if let (Node::Spec(k, a), Node::Spec(_, b)) = (self.flow.node(from), self.flow.node(to))
             {
@@ -90,6 +95,47 @@ impl Writer<'_> {
         Ok(out)
     }
 
+    fn hopped(
+        &mut self,
+        from: Term,
+        to: Term,
+        near: &[Fact],
+        names: Names,
+        spots: &[String],
+    ) -> Option<String> {
+        let (Node::Spec(k, a), Node::Spec(_, b)) = (self.flow.node(from), self.flow.node(to))
+        else {
+            return None;
+        };
+        if self.flow.framed_here(k, a, near) {
+            return None;
+        }
+        let hops = self.flow.hops(k, a, b)?;
+        let mut out = String::new();
+        let mut now = self.flow.words(a, names);
+        let def = self.flow.specs[k].clone();
+        for (i, &(word, list)) in hops.iter().enumerate() {
+            let next = self.flow.words(list, names);
+            let order = def.order().into_iter().map(|w| &now[w]);
+            let moved = (word..word + 3).filter(|w| !def.lens.contains(w));
+            let args = order.chain(moved.map(|w| &next[w]));
+            let given = args.map(|a| format!(" \"{a}\"")).collect::<String>();
+            let [left, right] = [&now, &next].map(|w| self.flow.applied(k, w));
+            let near = spots
+                .iter()
+                .map(|name| {
+                    format!("{{ intro; {{ {{ apply {name} >> {TRY} }} | simp | arith }} }}")
+                })
+                .collect::<Vec<_>>()
+                .join(" | ");
+            write!(out, "have hop{i} \"{left} = {right}\" {{ apply {}_move{word}{given} >> {{ {near} }} }}; ", def.name).unwrap();
+            now = next;
+        }
+        let rules = (0..hops.len()).map(|i| format!("hop{i}"));
+        let rules = rules.collect::<Vec<_>>().join(", ");
+        Some(format!("{out}rewrite [{rules}]"))
+    }
+
     fn recalled(
         &mut self,
         held: &[Claim],
@@ -105,7 +151,7 @@ impl Writer<'_> {
             near.push(fact);
             let whole = self.flow.announce(&held[k], names);
             let (part, x) = (self.flow.state(fact, names), self.flow.show(x, names));
-            write!(out, "have known \"{part}\" {{ have every \"{whole}\" {{ assumption }}; apply every \"{x}\" >> {TRY} }}; ").unwrap();
+            write!(out, "have known \"{part}\" {{ have every \"{whole}\" {{ assumption }}; {{ {{ apply every \"{x}\" >> {TRY} }} | {{ note own every \"{x}\"; simp_at own; {{ assumption | arith | {{ apply own >> {TRY} }} }} }} }} }}; ").unwrap();
         }
         out
     }

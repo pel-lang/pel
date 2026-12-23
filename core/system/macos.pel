@@ -17,9 +17,11 @@ spec fn failures(before: usize, error: usize) -> usize {
     if error == 0 || error == INTERRUPTED { before } else { before + 1 }
 }
 
+spec fn clean(error: usize) -> bool { error == 0 || error == INTERRUPTED || error == AGAIN }
+
 system fn read(file: usize, buf: &mut [u8]) -> (usize, usize) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
-        forall j in result.0..buf.len(): buf[j] == old(buf[j]),
+        forall j in result.0..buf.len(): clean(result.1) == true ==> buf[j] == old(buf[j]),
         io.got == old(io.got) + result.0,
         result.0 > 0 ==> io.got <= io.input.len(),
         forall j in 0..result.0: buf[j] == io.input[old(io.got) + j],
@@ -30,10 +32,13 @@ system fn read(file: usize, buf: &mut [u8]) -> (usize, usize) with io
     = macos 3(file, buf, buf.len());
 
 system fn write(file: usize, buf: &[u8]) -> (usize, usize) with io
+    requires file < 4294967296
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
-        file == OUTPUT ==> io.sent == old(io.sent) + result.0,
-        file == OUTPUT && result.0 > 0 ==> io.sent <= io.output.len(),
-        forall j in 0..result.0: file == OUTPUT ==> io.output[old(io.sent) + j] == buf[j],
+        file == OUTPUT && clean(result.1) == true ==> io.sent == old(io.sent) + result.0,
+        old(io.sent) <= io.sent, io.sent <= old(io.sent) + buf.len(),
+        old(io.sent) < io.sent ==> io.sent <= io.output.len(),
+        forall j in 0..buf.len(): old(io.sent) + j < io.sent ==>
+            io.output[old(io.sent) + j] == buf[j],
         file != OUTPUT ==> io.sent == old(io.sent),
         result.1 != 0 || result.0 > 0 || buf.len() == 0 ==>
             io.faults == failures(old(io.faults), result.1),
@@ -42,11 +47,12 @@ system fn write(file: usize, buf: &[u8]) -> (usize, usize) with io
 
 system fn read_at(file: usize, buf: &mut [u8], at: usize) -> (usize, usize) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
-        forall j in result.0..buf.len(): buf[j] == old(buf[j]),
+        forall j in result.0..buf.len(): clean(result.1) == true ==> buf[j] == old(buf[j]),
         io.faults == failures(old(io.faults), result.1)
     = macos 153(file, buf, buf.len(), at);
 
 system fn write_at(file: usize, buf: &[u8], at: usize) -> (usize, usize) with io
+    requires file < 4294967296
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
         file != OUTPUT ==> io.sent == old(io.sent),
         io.faults == failures(old(io.faults), result.1)
@@ -54,19 +60,19 @@ system fn write_at(file: usize, buf: &[u8], at: usize) -> (usize, usize) with io
 
 system fn open_read(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0,
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
         io.faults == failures(old(io.faults), result.1)
     = macos 5(path, 16777216, 0);
 
 system fn open_write(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0,
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
         io.faults == failures(old(io.faults), result.1)
     = macos 5(path, 16777218, 0);
 
 system fn create(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
-    ensures result.1 != 0 ==> result.0 == 0,
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
         io.faults == failures(old(io.faults), result.1)
     = macos 5(path, 16779778, 384);
 
@@ -107,13 +113,18 @@ system fn sync_data(file: usize) -> (usize, usize) with io
         io.faults == failures(old(io.faults), result.1)
     = macos 92(file, 51, 0);
 
+system fn write_out(file: usize, from: usize, size: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
+    = macos 95(file);
+
 system fn close(file: usize) -> (usize, usize) with io
     ensures result.1 != 0 ==> result.0 == 0,
         io.faults == failures(old(io.faults), result.1)
     = macos 6(file);
 
 system fn socket() -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0,
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
         io.faults == failures(old(io.faults), result.1)
     = macos 97(2, 1, 0);
 
@@ -145,17 +156,18 @@ system fn never_wait(file: usize) -> (usize, usize) with io
     = macos 92(file, 4, 4);
 
 system fn accept(file: usize) -> (usize, usize) with io
-    ensures result.1 != 0 ==> result.0 == 0,
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
         io.faults == failures(old(io.faults), result.1)
     = macos 30(file, 0, 0);
 
 system fn receive(file: usize, buf: &mut [u8]) -> (usize, usize) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
-        forall j in result.0..buf.len(): buf[j] == old(buf[j]),
+        forall j in result.0..buf.len(): clean(result.1) == true ==> buf[j] == old(buf[j]),
         io.faults == failures(old(io.faults), result.1)
     = macos 29(file, buf, buf.len(), 128, 0, 0);
 
 system fn send(file: usize, buf: &[u8]) -> (usize, usize) with io
+    requires file < 4294967296
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
         file != OUTPUT ==> io.sent == old(io.sent),
         io.faults == failures(old(io.faults), result.1)
@@ -178,3 +190,97 @@ system fn random(out: &mut [u8]) -> (usize, usize) with io
     ensures result.1 != 0 ==> result.0 == 0,
         io.faults == failures(old(io.faults), result.1)
     = macos 500(out, out.len());
+
+const EVENT: usize = 32;
+
+system fn steady_part(name: &[u8], out: &mut [u8], size: &mut [u8]) -> (usize, usize) with io
+    requires 16 <= out.len(), 8 <= size.len(), size.read_u64_le(0) <= out.len()
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
+    = macos 274(name, name.len(), out, size, 0, 0);
+
+system fn events() -> (usize, usize) with io
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
+    = macos 362();
+
+system fn change_events(queue: usize, changes: &[u8], count: usize) -> (usize, usize) with io
+    requires count < 1024, 32 * count <= changes.len()
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
+    = macos 363(queue, changes, count, 0, 0, 0);
+
+system fn take_events(queue: usize, found: &mut [u8], count: usize, limit: &[u8]) -> (usize, usize) with io
+    requires 0 < count, count < 65536, 32 * count <= found.len(), 16 <= limit.len()
+    ensures result.0 <= count, result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
+    = macos 363(queue, 0, 0, found, count, limit);
+
+fn steady_time(room: &mut [u8]) -> usize with io
+    requires 64 <= room.len()
+{
+    room.write(0, b"kern.monotonicclock_usecs");
+    room.write_u64_le(32, 16);
+    let (_, error) = steady_part(room[0..25], room[40..56], room[32..40]);
+    if error != 0 {
+        return 0;
+    }
+    return room.read_u64_le(40) / 1000;
+}
+
+fn put_event(room: &mut [u8], file: usize, id: usize, filter: usize, flags: usize) -> usize
+    requires 32 <= room.len(), filter < 65536, flags < 65536
+{
+    room.write_u64_le(0, file);
+    room.write_u64_le(8, filter + 65536 * flags);
+    room.write_u64_le(16, 0);
+    room.write_u64_le(24, id);
+    return 0;
+}
+
+const NOTHING: usize = 0;
+const COMES: usize = 1;
+const LEAVES: usize = 2;
+
+fn watch_file(queue: usize, file: usize, id: usize, what: usize, room: &mut [u8]) -> usize with io
+    requires 64 <= room.len()
+{
+    let mut reads = 9;
+    let mut writes = 9;
+    if what == COMES {
+        reads = 5;
+    }
+    if what == LEAVES {
+        writes = 5;
+    }
+    put_event(room[0..32], file, id, 65535, reads);
+    put_event(room[32..64], file, id, 65534, writes);
+    let (_, error) = change_events(queue, room, 2);
+    return error;
+}
+
+fn find_events(queue: usize, found: &mut [u8], count: usize, pause: usize, room: &mut [u8]) -> (usize, usize) with io
+    requires 0 < count, count < 65536, EVENT * count <= found.len(), 16 <= room.len(), pause < 1000000
+    ensures result.0 <= count
+{
+    room.write_u64_le(0, pause / 1000);
+    room.write_u64_le(8, pause % 1000 * 1000000);
+    let (n, error) = take_events(queue, found, count, room);
+    return (n, error);
+}
+
+fn event_of(found: &[u8], i: usize) -> (usize, bool)
+    requires i < 65536, EVENT * (i + 1) <= found.len()
+{
+    let id = found.read_u64_le(EVENT * i + 24);
+    if found.read_u16_le(EVENT * i + 8) == 65535 {
+        return (id, true);
+    }
+    return (id, false);
+}
+
+system fn accept_from(file: usize, address: &mut [u8], size: &mut [u8]) -> (usize, usize) with io
+    requires 16 <= address.len(), 4 <= size.len(), size.read_u32_le(0) <= address.len()
+    ensures result.0 < 4294967296, result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
+    = macos 30(file, address, size);

@@ -1,0 +1,1325 @@
+use log;
+use cache;
+use server;
+use digits;
+use double;
+use real;
+use score;
+use number;
+use sha1;
+use strings;
+use match;
+use keys;
+use pool;
+use table;
+use row;
+use kinds;
+use hash;
+use set;
+use list;
+use sorted;
+use mix;
+use stream;
+use wait;
+use containers;
+use twin;
+use commands;
+use session;
+use limit;
+use lua_compile;
+use lua_run;
+
+const SLOTS_AT: usize = 4096;
+const SLOTS: usize = 8192;
+const CODE_AT: usize = 65536;
+const LEAST_AREA: usize = 16777216;
+const S_DONE: usize = 0;
+const S_FAILED: usize = 1;
+const S_PAUSED: usize = 2;
+const S_ASKS: usize = 3;
+const ASKED: usize = 4294967296;
+const STEPS: usize = 4194304;
+const PUBLISH_WORD: usize = b"publish";
+const PUBSUB_WORD: usize = b"pubsub";
+const INFO_WORD: usize = b"info";
+const TIME_WORD: usize = b"time";
+const ROLE_WORD: usize = b"role";
+const EVAL: usize = b"eval";
+const EVALSHA: usize = b"evalsha";
+const SCRIPT: usize = b"script";
+const Z_LOAD: usize = b"load";
+const Z_EXISTS: usize = b"exists";
+const Z_FLUSH: usize = b"flush";
+const Z_KILL: usize = b"kill";
+const Z_ASYNC: usize = b"async";
+const Z_SYNC: usize = b"sync";
+const Z_AUTH: usize = b"auth";
+const Z_RESET: usize = b"reset";
+const Z_SHUTDOWN: usize = b"shutdown";
+const Z_MONITOR: usize = b"monitor";
+const Z_SAVE: usize = b"save";
+const Z_BGSAVE: usize = b"bgsave";
+const Z_SLOWLOG: usize = b"slowlog";
+const Z_DEBUG: usize = b"debug";
+const Z_FUNCTION: usize = b"function";
+const Z_MULTI: usize = b"multi";
+const Z_EXEC: usize = b"exec";
+const Z_DISCARD: usize = b"discard";
+const Z_WATCH: usize = b"watch";
+const Z_UNWATCH: usize = b"unwatch";
+const Z_SUBSCRIB: usize = b"subscrib";
+const Z_PSUBSCRI: usize = b"psubscri";
+const Z_UNSUBSCR: usize = b"unsubscr";
+const Z_PUNSUBSC: usize = b"punsubsc";
+const Z_BGREWRIT: usize = b"bgrewrit";
+const Z_EVALSHA_: usize = 9178732360506635877;
+const Z_EVAL_RO: usize = 31369614019622501;
+const L_ERR_FIELD: usize = 7500389;
+const L_OK_FIELD: usize = 27503;
+const E_FORBIDDEN: usize = 1;
+const E_ABSENT: usize = 2;
+const E_ARITY: usize = 3;
+const E_ARGUMENTS: usize = 4;
+const E_ONE: usize = 5;
+const E_FULLNESS: usize = 6;
+const E_LOG: usize = 7;
+
+fn script_park(g: &[u8]) -> usize
+{
+    return g.len() / 64 * 8;
+}
+
+fn script_limit(g: &mut [u8], limit: usize) -> usize
+{
+    let base = g.read_u64_le(H_BASE);
+    let most = (g.len() - script_park(g) - base - RESERVE - 8192) / 8 * 8;
+    let mut size = limit / 8 * 8;
+    if size > most || size == 0 { size = most; }
+    g.write_u64_le(H_LIMIT, size);
+    return size;
+}
+
+fn script_open(g: &mut [u8], limit: usize) -> bool
+{
+    if g.len() < LEAST_AREA { return false; }
+    let mut i = 0;
+    while i < CODE_AT {
+        g.write_u64_le(i, 0);
+        i = i + 8;
+    }
+    let mut code = g.len() / 8;
+    if code > 33554432 { code = 33554432; }
+    code = code / 8 * 8;
+    g.write_u64_le(H_CODE, CODE_AT);
+    g.write_u64_le(H_CODE_NEXT, CODE_AT);
+    g.write_u64_le(H_CODE_END, CODE_AT + code);
+    let stack = CODE_AT + code;
+    g.write_u64_le(H_STACK, stack);
+    g.write_u64_le(H_STACK_END, stack + 1048576);
+    g.write_u64_le(H_FRAMES, stack + 1048576);
+    g.write_u64_le(H_FRAMES_END, stack + 2097152);
+    g.write_u64_le(H_BASE, stack + 2097152);
+    script_limit(g, limit);
+    return true;
+}
+
+fn script_find(g: &[u8], sha: usize) -> usize
+{
+    let mut i = g.read_u32_le(sha) & SLOTS - 1;
+    let mut fuel = SLOTS;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let p = g.read_u32_le(SLOTS_AT + 4 * i);
+        if p == 0 { return 0; }
+        if lua_equal(g, p * 8 + 8, sha, 20) == true { return p * 8; }
+        i = i + 1 & SLOTS - 1;
+    }
+    return 0;
+}
+
+fn script_note(g: &mut [u8], entry: usize) -> usize
+{
+    let mut i = g.read_u32_le(entry + 8) & SLOTS - 1;
+    let mut fuel = SLOTS;
+    while fuel > 0 && g.read_u32_le(SLOTS_AT + 4 * i) != 0 {
+        fuel = fuel - 1;
+        i = i + 1 & SLOTS - 1;
+    }
+    g.write_u32_le(SLOTS_AT + 4 * i, entry / 8);
+    g.write_u64_le(H_SCRIPTS, g.read_u64_le(H_SCRIPTS) + 1);
+    return 0;
+}
+
+fn script_sweep(g: &mut [u8], all: bool) -> usize
+{
+    let mut i = 0;
+    while i < SLOTS {
+        g.write_u64_le(SLOTS_AT + 4 * i, 0);
+        i = i + 2;
+    }
+    g.write_u64_le(H_SCRIPTS, 0);
+    let end = g.read_u64_le(H_CODE_NEXT);
+    let mut from = g.read_u64_le(H_CODE);
+    let mut to = from;
+    while from < end {
+        let size = g.read_u32_le(from);
+        if all == false && g.read_u32_le(from + 4) == 1 {
+            if to != from { lua_move(g, to, from, size); }
+            script_note(g, to);
+            to = to + size;
+        }
+        from = from + size;
+    }
+    g.write_u64_le(H_CODE_NEXT, to);
+    return 0;
+}
+
+fn script_compile(g: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    let base = g.read_u64_le(H_BASE);
+    let hard = base + g.read_u64_le(H_LIMIT) + RESERVE;
+    let mut n = s.len();
+    if n > 1048576 || base + 3 * n + 5242880 > hard {
+        d.write(0, b"-ERR the script is too long for script-memory-limit\r\n");
+        return (0, 53);
+    }
+    copy(g[base..base + n], s);
+    if n > 1 && g[base] == 35 && g[base + 1] == 33 {
+        let mut i = 0;
+        while i < n && g[base + i] != 10 {
+            g[base + i] = 32;
+            i = i + 1;
+        }
+    }
+    lua_plan(g, base, n);
+    lua_begin(g, 1, base, base + n);
+    if g.read_u64_le(C_ERR) == 0 { lua_begin(g, 2, base, base + n); }
+    if g.read_u64_le(C_ERR) != 0 { return (0, lua_complaint(g, d)); }
+    if g.read_u64_le(H_SCRIPTS) > 6000 { script_sweep(g, false); }
+    let mut to = g.read_u64_le(H_CODE_NEXT);
+    let mut size = lua_keep(g, to, g.read_u64_le(H_CODE_END) - to);
+    if size == 0 {
+        script_sweep(g, false);
+        to = g.read_u64_le(H_CODE_NEXT);
+        size = lua_keep(g, to, g.read_u64_le(H_CODE_END) - to);
+    }
+    if size == 0 || g.read_u64_le(H_SCRIPTS) > 6000 {
+        d.write(0, b"-ERR no room for more scripts, use SCRIPT FLUSH\r\n");
+        return (0, 49);
+    }
+    g.write_u64_le(H_CODE_NEXT, to + size);
+    script_note(g, to);
+    return (to, 0);
+}
+
+fn script_import(g: &mut [u8], s: &[u8]) -> usize
+{
+    let good = lua_room(g, s.len());
+    if good == false { return L_NIL; }
+    let to = g.read_u64_le(H_HEAP) + 24;
+    copy(g[to..to + s.len()], s);
+    return lua_string(g, to, s.len());
+}
+
+fn script_ready(g: &mut [u8], entry: usize, s: &[u8], at: usize, keys: usize, args: usize) -> usize
+{
+    let base = g.read_u64_le(H_BASE);
+    let end = base + g.read_u64_le(H_LIMIT);
+    g.write_u64_le(H_HEAP, base);
+    g.write_u64_le(H_END, end);
+    g.write_u64_le(H_HARD, end + RESERVE);
+    g.write_u64_le(H_FULL, 0);
+    g.write_u64_le(H_ERR, 0);
+    g.write_u64_le(H_WROTE, 0);
+    g.write_u64_le(H_STARTED, 0);
+    g.write_u64_le(H_ENTRY, entry);
+    g.write_u64_le(H_NAMES_SIZE, 0);
+    g.write_u64_le(H_NAMES_COUNT, 0);
+    lua_names(g, 256);
+    let keys_table = lua_table(g);
+    let argv_table = lua_table(g);
+    let consts = g.read_u32_le(entry + 32);
+    let k = lua_alloc(g, 8 * consts + 8, KIND_ARRAY) + 8;
+    g.write_u64_le(H_K, k);
+    let mut i = 0;
+    while i < consts {
+        let p = entry + g.read_u32_le(entry + 36) + 16 * i;
+        let kind = g.read_u32_le(p);
+        let mut v = g.read_u64_le(p + 8);
+        if kind == Q_STRING { v = lua_string(g, entry + v, g.read_u32_le(p + 4)); }
+        if kind == Q_NIL { v = L_NIL; }
+        if kind == Q_TRUE { v = L_TRUE; }
+        if kind == Q_FALSE { v = L_FALSE; }
+        if kind == Q_KEYS { v = keys_table; }
+        if kind == Q_ARGV { v = argv_table; }
+        if kind == Q_SYSTEM { v = L_SYSTEM | v; }
+        g.write_u64_le(k + 8 * i, v);
+        i = i + 1;
+    }
+    let mut p = at;
+    i = 0;
+    while i < keys + args {
+        let (next, a, b) = item(s, p);
+        p = next;
+        let v = script_import(g, s[a..b]);
+        if i < keys { lua_append(g, keys_table & L_AT, v); } else { lua_append(g, argv_table & L_AT, v); }
+        i = i + 1;
+    }
+    let f = lua_alloc(g, 16, KIND_CLOSURE);
+    if f == 0 || g.read_u64_le(H_ERR) != 0 { return 0; }
+    g.write_u64_le(f + 8, 0);
+    let stack = g.read_u64_le(H_STACK);
+    g.write_u64_le(H_FRAME, g.read_u64_le(H_FRAMES));
+    g.write_u64_le(stack, L_FUNCTION | f);
+    return lua_enter_function(g, stack, 0, stack, 2, 2, 0, 0, 0);
+}
+
+fn script_error(g: &mut [u8], what: usize) -> usize
+{
+    let mut n = 0;
+    let d = MSG + 64;
+    if what == E_FORBIDDEN {
+        g.write(d, b"ERR This Redis command is not allowed from script");
+        n = 49;
+    } else if what == E_ABSENT {
+        g.write(d, b"ERR Unknown Redis command called from script");
+        n = 44;
+    } else if what == E_ARITY {
+        g.write(d, b"ERR Wrong number of args calling Redis command from script");
+        n = 58;
+    } else if what == E_ARGUMENTS {
+        g.write(d, b"ERR Lua redis lib command arguments must be strings or integers");
+        n = 63;
+    } else if what == E_ONE {
+        g.write(d, b"ERR Please specify at least one argument for this redis lib call");
+        n = 64;
+    } else if what == E_FULLNESS {
+        g.write(d, b"OOM command not allowed when used memory > 'maxmemory'.");
+        n = 55;
+    } else {
+        g.write(d, b"OOM the log has no room for more writes of this script");
+        n = 54;
+    }
+    return lua_wrap(g, L_ERR_FIELD, 3, lua_string(g, d, n));
+}
+
+fn script_request(g: &mut [u8], at: usize, n: usize) -> (usize, usize, usize)
+{
+    if n == 0 { return (0, 0, E_ONE); }
+    let mut total = 128;
+    let mut i = 1;
+    while i <= n {
+        let v = g.read_u64_le(at + 8 * i);
+        if v < L_NIL { total = total + 96; } else if v >> 48 == T_STRING {
+            total = total + 64 + g.read_u64_le((v & L_AT) + 16);
+        } else {
+            return (0, 0, E_ARGUMENTS);
+        }
+        i = i + 1;
+    }
+    let good = lua_room(g, total + 4096);
+    if good == false { return (0, 0, 0); }
+    let from = g.read_u64_le(H_HEAP) + 64;
+    let mut p = heading(g, from, n);
+    i = 1;
+    while i <= n {
+        let v = g.read_u64_le(at + 8 * i);
+        if v < L_NIL {
+            let whole = num_cast(v);
+            let mut end = MSG;
+            if num_signed(whole) == v || v == SIGN {
+                if whole >> 63 == 1 {
+                    g[end] = 45;
+                    end = digits(g, end + 1, 0 - whole);
+                } else {
+                    end = digits(g, end, whole);
+                }
+            } else {
+                end = score_text(g, end, v);
+            }
+            g[p] = 36;
+            p = digits(g, p + 1, end - MSG);
+            g.write(p, b"\r\n");
+            lua_move(g, p + 2, MSG, end - MSG);
+            p = p + 2 + (end - MSG);
+        } else {
+            let (a, k) = lua_text_of(g, v);
+            g[p] = 36;
+            p = digits(g, p + 1, k);
+            g.write(p, b"\r\n");
+            lua_move(g, p + 2, a, k);
+            p = p + 2 + k;
+        }
+        g.write(p, b"\r\n");
+        p = p + 2;
+        i = i + 1;
+    }
+    return (from, p, 0);
+}
+
+fn script_line(g: &[u8], p: usize, end: usize) -> usize
+{
+    let mut q = p;
+    while q < end && g[q] != 13 { q = q + 1; }
+    return q;
+}
+
+fn script_count(g: &[u8], from: usize, end: usize) -> usize
+{
+    let mut n = 0;
+    let mut p = from;
+    let mut minus = false;
+    if g[p] == 45 {
+        minus = true;
+        p = p + 1;
+    }
+    while p < end {
+        n = n.wrapping_mul(10).wrapping_add(g[p] - 48);
+        p = p + 1;
+    }
+    if minus == true { return 0 - n; }
+    return n;
+}
+
+fn script_value(g: &mut [u8], at: usize, end: usize) -> usize
+{
+    let mut open: [u64; 64];
+    let mut deep = 0;
+    let mut p = at;
+    let mut fuel = 18446744073709551615;
+    while p < end && fuel > 0 {
+        fuel = fuel - 1;
+        let c = g[p];
+        let q = script_line(g, p, end);
+        let mut v = L_FALSE;
+        let n = script_count(g, p + 1, q);
+        let mut entered = false;
+        if c == 36 {
+            p = q + 2;
+            if n >> 63 == 0 {
+                v = lua_string(g, p, n);
+                p = p + n + 2;
+            }
+        } else if c == 58 {
+            v = num_signed(n);
+            p = q + 2;
+        } else if c == 42 {
+            p = q + 2;
+            if n >> 63 == 0 {
+                v = lua_table(g);
+                if v == L_NIL { return v; }
+                if n > 0 {
+                    lua_reserve(g, v & L_AT, n);
+                    if deep == 32 { return lua_say(g, S_DEPTH, 0, 0); }
+                    open[2 * deep] = v & L_AT;
+                    open[2 * deep + 1] = n;
+                    deep = deep + 1;
+                    entered = true;
+                }
+            }
+        } else {
+            let mut from = p + 1;
+            if g[from] == 45 { from = from + 1; }
+            let w = lua_string(g, p + 1, q - p - 1);
+            if c == 43 { v = lua_wrap(g, L_OK_FIELD, 2, w); } else { v = lua_wrap(g, L_ERR_FIELD, 3, w); }
+            p = q + 2;
+        }
+        if g.read_u64_le(H_ERR) != 0 { return L_NIL; }
+        if entered == true {
+            if deep > 1 { lua_append(g, open[2 * deep - 4], v); }
+        } else {
+            if deep == 0 { return v; }
+            lua_append(g, open[2 * deep - 2], v);
+        }
+        while deep > 0 && entered == false {
+            let left = open[2 * deep - 1] - 1;
+            open[2 * deep - 1] = left;
+            if left > 0 { break; }
+            deep = deep - 1;
+            if deep == 0 { return L_TABLE | open[0]; }
+        }
+    }
+    return L_NIL;
+}
+
+fn script_take(g: &mut [u8], from: usize, size: usize) -> usize
+{
+    let c = g[from];
+    if c == 45 {
+        let end = from + size - 2;
+        let a = g.read_u64_le(from + 1);
+        let b = g.read_u64_le(from + 9);
+        if a == 7956574616012608069 && b == 7885080994132162415 { return script_error(g, E_ABSENT); }
+        if a == 7957704922555896389 && b == 8243102915232669799 { return script_error(g, E_ARITY); }
+        let w = lua_string(g, from + 1, end - from - 1);
+        return lua_wrap(g, L_ERR_FIELD, 3, w);
+    }
+    if c != 42 { return script_value(g, from, from + size); }
+    let hard = g.read_u64_le(H_END);
+    let mut to = (hard - size) / 8 * 8;
+    if to < from + size {
+        lua_say(g, S_LONG, 0, 0);
+        return L_NIL;
+    }
+    lua_move(g, to, from, size);
+    g.write_u64_le(H_END, to);
+    let v = script_value(g, to, to + size);
+    if g.read_u64_le(H_FULL) == 0 { g.write_u64_le(H_END, hard); }
+    return v;
+}
+
+fn script_verb(g: &[u8], at: usize) -> usize
+{
+    let v = g.read_u64_le(at + 8);
+    if v >> 48 != T_STRING { return 0; }
+    let (a, n) = lua_text_of(g, v);
+    if n > 8 { return word(g, a, a + 8); }
+    return word(g, a, a + n);
+}
+
+fn script_moved(g: &mut [u8], w: usize) -> usize
+{
+    if w == PUBLISH_WORD || w == PUBSUB_WORD || w == INFO_WORD || w == ROLE_WORD { return 0; }
+    if w == EVAL || w == EVALSHA || w == SCRIPT || w == Z_AUTH || w == Z_RESET || w == Z_SHUTDOWN || w == Z_MONITOR || w == Z_SAVE || w == Z_BGSAVE || w == Z_SLOWLOG || w == Z_DEBUG || w == Z_FUNCTION { return script_error(g, E_FORBIDDEN); }
+    if w == Z_MULTI || w == Z_EXEC || w == Z_DISCARD || w == Z_WATCH || w == Z_UNWATCH || w == Z_SUBSCRIB || w == Z_PSUBSCRI || w == Z_UNSUBSCR || w == Z_PUNSUBSC || w == Z_BGREWRIT || w == Z_EVALSHA_ || w == Z_EVAL_RO { return script_error(g, E_FORBIDDEN); }
+    return script_error(g, E_ABSENT);
+}
+
+fn script_time(g: &mut [u8], now: usize) -> usize
+{
+    let t = lua_table(g);
+    if t == L_NIL { return t; }
+    let end = digits(g, MSG, now / 1000);
+    lua_append(g, t & L_AT, lua_string(g, MSG, end - MSG));
+    let last = digits(g, MSG, now % 1000 * 1000);
+    lua_append(g, t & L_AT, lua_string(g, MSG, last - MSG));
+    return t;
+}
+
+fn script_roomy(x: &[u64], m: &[u8], g: &mut [u8], verb: usize, size: usize) -> usize
+{
+    let cap = x[PLACE + CAP];
+    let mut base = x[PLACE + POOL];
+    if base == 0 { base = m.len(); }
+    if base > cap {
+        let used = m.read_u64_le(cap);
+        if used + 40 != base - cap && used + size + cap / 64 + 65536 > base - cap { return script_error(g, E_LOG); }
+    }
+    if g.read_u64_le(H_WROTE) == 0 {
+        let mut tight = false;
+        if g.read_u64_le(H_WANT) == 1 { tight = true; }
+        if x[PLACE + EVICT] == 0 && x[PLACE + LIVE] + size + cap / 1024 > cap - cap / 8 { tight = true; }
+        if tight == true {
+            if enlarges(verb) == true { return script_error(g, E_FULLNESS); }
+        }
+    }
+    return 0;
+}
+
+fn script_outcome(g: &mut [u8], at: usize, v: usize, id: usize) -> usize
+{
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if id == 33 && v >> 48 == T_TABLE {
+        g.write_u64_le(MSG, L_ERR_FIELD);
+        let k = lua_string(g, MSG, 3);
+        if lua_get(g, v & L_AT, k) != L_NIL {
+            g.write_u64_le(H_ERRVAL, v);
+            g.write_u64_le(H_ERR, X_VALUE);
+            return 0;
+        }
+    }
+    g.write_u64_le(at, v);
+    return 1;
+}
+
+fn script_call(x: &mut [u64], m: &mut [u8], g: &mut [u8], at: usize, n: usize, id: usize) -> usize
+{
+    let (from, end, bad) = script_request(g, at, n);
+    let mut v = 0;
+    if bad != 0 { v = script_error(g, bad); }
+    if from != 0 {
+        let first = script_verb(g, at);
+        if first == TIME_WORD && n == 1 {
+            v = script_time(g, x[PLACE + NOW]);
+        } else {
+            let (state, _, _, a, b, _, _, _) = parse(g[from..end]);
+            let verb = naming(g[from..end], a, b);
+            if state == 1 { v = script_roomy(x, m, g, verb, end - from); }
+        }
+        if v == 0 {
+            let to = g.read_u64_le(H_END);
+            let before = x[PLACE + CHANGES];
+            let (made, used) = carry_out(x, m, g[from..end], g[end..to]);
+            let mut size = made;
+            let stuck = held_up(x[PLACE..x.len()], made, used);
+            if stuck == true { size = wait_late(g[end..to], x[PLACE + VERB]); }
+            if x[PLACE + CHANGES] != before { g.write_u64_le(H_WROTE, 1); }
+            let verb = x[PLACE + VERB];
+            if size == 0 {
+                lua_say(g, S_LONG, 0, 0);
+                return 0;
+            }
+            if verb == MOVED {
+                v = script_moved(g, first);
+                if v == 0 {
+                    g.write_u64_le(H_ASK, from);
+                    g.write_u64_le(H_ASK_END, end);
+                    return ASKED;
+                }
+            } else if verb == CLIENT || verb == CONFIG || verb == HELLO || verb == QUIT {
+                v = script_error(g, E_FORBIDDEN);
+            } else {
+                v = script_take(g, end, size);
+            }
+        }
+    }
+    return script_outcome(g, at, v, id);
+}
+
+fn script_caught(g: &mut [u8], v: usize) -> usize
+{
+    if v >> 48 != T_TABLE { return v; }
+    g.write_u64_le(MSG, L_ERR_FIELD);
+    let k = lua_string(g, MSG, 3);
+    let w = lua_get(g, v & L_AT, k);
+    if w >> 48 == T_STRING { return w; }
+    return v;
+}
+
+fn script_unwind(g: &mut [u8], pc: usize) -> bool
+{
+    let frames = g.read_u64_le(H_FRAMES);
+    let v = lua_blame(g, pc);
+    let mut at = g.read_u64_le(H_FRAME);
+    while at > frames {
+        at = at - FRAME;
+        let kind = g.read_u64_le(at + 40);
+        if kind == 1 {
+            let dest = g.read_u64_le(at + 24);
+            g.write_u64_le(dest, L_FALSE);
+            g.write_u64_le(dest + 8, script_caught(g, v));
+            lua_give(g, dest, 2, g.read_u64_le(at + 32));
+            g.write_u64_le(H_FRAME, at);
+            g.write_u64_le(H_PC, g.read_u64_le(at));
+            g.write_u64_le(H_FP, g.read_u64_le(at + 8));
+            g.write_u64_le(H_CLOSURE, g.read_u64_le(at + 16));
+            return true;
+        }
+    }
+    g.write_u64_le(H_RESULT, v);
+    return false;
+}
+
+fn script_invoke(x: &mut [u64], m: &mut [u8], g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    if id == 33 || id == 34 { return script_call(x, m, g, at, n, id); }
+    return lua_builtin(g, id, at, n);
+}
+
+fn script_finish(g: &mut [u8], at: usize, n: usize, c: usize, inside: usize, pc: usize) -> usize
+{
+    if inside == 0 { return lua_give(g, at, n, c); }
+    if g.read_u64_le(H_ERR) != 0 {
+        let v = script_caught(g, lua_blame(g, 0));
+        g.write_u64_le(at, L_FALSE);
+        g.write_u64_le(at + 8, v);
+        return lua_give(g, at, 2, c);
+    }
+    g.write_u64_le(at, L_TRUE);
+    return lua_give(g, at, n + 1, c);
+}
+
+inline fn lua_of(g: &[u8], fp: usize, k: usize, v: usize) -> usize {
+    if v < 256 { return g.read_u64_le(fp + 8 * v); }
+    return g.read_u64_le(k + 8 * v - 2048);
+}
+
+fn lua_method(g: &[u8], key: usize) -> usize
+{
+    if key >> 48 != T_STRING { return L_NIL; }
+    let (p, n) = lua_text_of(g, key);
+    let id = lua_known(3, lua_word(g, p, n), 0);
+    if id == 0 { return L_NIL; }
+    return L_SYSTEM | id;
+}
+
+fn script_go(x: &mut [u64], m: &mut [u8], g: &mut [u8], steps: usize) -> usize
+{
+    let k = g.read_u64_le(H_K);
+    let entry = g.read_u64_le(H_ENTRY);
+    let code = entry + g.read_u32_le(entry + 48);
+    let mut pc = g.read_u64_le(H_PC);
+    let mut fp = g.read_u64_le(H_FP);
+    let mut cl = g.read_u64_le(H_CLOSURE);
+    let mut left = steps;
+    while left > 0 {
+        left = left - 1;
+        let i = g.read_u64_le(pc);
+        pc = pc + 8;
+        let op = i & 255;
+        let a = fp + (i >> 5 & 2040);
+        let bi = i >> 16 & 65535;
+        let ci = i >> 32 & 65535;
+        if op < 30 {
+            if op == O_MOVE {
+                g.write_u64_le(a, lua_of(g, fp, k, bi));
+                continue;
+            }
+            if op == O_GET {
+                let t = lua_of(g, fp, k, bi);
+                if t >> 48 == T_TABLE {
+                    g.write_u64_le(a, lua_get(g, t & L_AT, lua_of(g, fp, k, ci)));
+                    continue;
+                }
+                if t >> 48 == T_STRING {
+                    g.write_u64_le(a, lua_method(g, lua_of(g, fp, k, ci)));
+                    continue;
+                }
+                lua_say(g, S_INDEX, t, 0);
+            } else if op <= O_POW {
+                let v = lua_of(g, fp, k, bi);
+                let w = lua_of(g, fp, k, ci);
+                if v < L_NIL && w < L_NIL {
+                    if op == O_ADD {
+                        g.write_u64_le(a, real_add(v, w));
+                        continue;
+                    }
+                    if op == O_SUB {
+                        g.write_u64_le(a, real_add(v, w ^ SIGN));
+                        continue;
+                    }
+                }
+                g.write_u64_le(a, lua_math(g, op, v, w));
+            } else if op == O_GETUP {
+                g.write_u64_le(a, g.read_u64_le((g.read_u64_le(cl + 16 + 8 * bi) & L_AT) + 8));
+                continue;
+            } else if op == O_GETBOX {
+                g.write_u64_le(a, g.read_u64_le((g.read_u64_le(fp + 8 * bi) & L_AT) + 8));
+                continue;
+            } else if op == O_NOT {
+                let v = lua_of(g, fp, k, bi);
+                if v == L_NIL || v == L_FALSE { g.write_u64_le(a, L_TRUE); } else { g.write_u64_le(a, L_FALSE); }
+                continue;
+            } else if op == O_NEG {
+                let v = lua_of(g, fp, k, bi);
+                g.write_u64_le(a, lua_math(g, op, v, v));
+            } else if op == O_LEN {
+                g.write_u64_le(a, lua_length(g, lua_of(g, fp, k, bi)));
+            } else if op <= O_LE {
+                let v = lua_of(g, fp, k, bi);
+                let w = lua_of(g, fp, k, ci);
+                let mut r = L_FALSE;
+                if op == O_EQ && lua_same(v, w) == true { r = L_TRUE; }
+                if op == O_NE && lua_same(v, w) == false { r = L_TRUE; }
+                if op == O_LT && lua_below(g, v, w, false) == true { r = L_TRUE; }
+                if op == O_LE && lua_below(g, v, w, true) == true { r = L_TRUE; }
+                g.write_u64_le(a, r);
+            } else if op == O_NEWTAB {
+                g.write_u64_le(a, lua_table(g));
+            } else {
+                g.write_u64_le(a, lua_join(g, fp + 8 * bi, ci));
+            }
+        } else if op <= O_JNLE {
+            let to = code + 8 * (i >> 48);
+            if op == O_JMP {
+                pc = to;
+                continue;
+            }
+            let v = lua_of(g, fp, k, bi);
+            if op <= O_JT {
+                let mut yes = true;
+                if v == L_NIL || v == L_FALSE { yes = false; }
+                if op == O_JT && yes == true || op == O_JF && yes == false { pc = to; }
+                continue;
+            }
+            let w = lua_of(g, fp, k, ci);
+            if op <= O_JNE {
+                let same = lua_same(v, w);
+                if op == O_JEQ && same == true || op == O_JNE && same == false { pc = to; }
+                continue;
+            }
+            let mut equal = false;
+            if op >= O_JLE { equal = true; }
+            let below = lua_below(g, v, w, equal);
+            if op == O_JLT || op == O_JLE {
+                if below == true { pc = to; }
+            } else if below == false && g.read_u64_le(H_ERR) == 0 { pc = to; }
+        } else if op == O_SET {
+            let t = g.read_u64_le(a);
+            if t >> 48 == T_TABLE {
+                lua_set(g, t & L_AT, lua_of(g, fp, k, bi), lua_of(g, fp, k, ci));
+            } else {
+                lua_say(g, S_INDEX, t, 0);
+            }
+        } else if op == O_CALL {
+            let mut n = bi - 1;
+            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8 - 1; }
+            let f = g.read_u64_le(a);
+            if f >> 48 == T_FUNCTION {
+                let good = lua_enter_function(g, a, n, a, ci, 0, pc, fp, cl);
+                if good == 1 {
+                    pc = g.read_u64_le(H_PC);
+                    fp = g.read_u64_le(H_FP);
+                    cl = g.read_u64_le(H_CLOSURE);
+                    continue;
+                }
+            } else if f >> 48 == T_SYSTEM {
+                let mut id = f & 255;
+                let mut at = a;
+                let mut inside = 0;
+                if id == 4 {
+                    inside = 1;
+                    at = a + 8;
+                    if n == 0 {
+                        lua_say(g, S_CONTENT, 0, 0);
+                        id = 0;
+                    } else {
+                        n = n - 1;
+                        let h = g.read_u64_le(at);
+                        id = h & 255;
+                        if h >> 48 == T_FUNCTION {
+                            let good = lua_enter_function(g, at, n, a, ci, 1, pc, fp, cl);
+                            if good == 1 {
+                                pc = g.read_u64_le(H_PC);
+                                fp = g.read_u64_le(H_FP);
+                                cl = g.read_u64_le(H_CLOSURE);
+                                continue;
+                            }
+                            id = 0;
+                        } else if h >> 48 != T_SYSTEM {
+                            lua_say(g, S_CALL, h, 0);
+                            id = 0;
+                        }
+                    }
+                }
+                let mut count = 0;
+                if id != 0 { count = script_invoke(x, m, g, id, at, n); }
+                if left > 64 { left = left - 64; }
+                if count == ASKED {
+                    g.write_u64_le(H_AT, at);
+                    g.write_u64_le(H_RAISE, id | inside << 8 | ci << 16);
+                    g.write_u64_le(H_PC, pc);
+                    g.write_u64_le(H_FP, fp);
+                    g.write_u64_le(H_CLOSURE, cl);
+                    return S_ASKS;
+                }
+                script_finish(g, a, count, ci, inside, pc);
+            } else {
+                lua_say(g, S_CALL, f, 0);
+            }
+        } else if op == O_RETURN {
+            let mut n = bi - 1;
+            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8; }
+            let frame = g.read_u64_le(H_FRAME) - FRAME;
+            g.write_u64_le(H_FRAME, frame);
+            let kind = g.read_u64_le(frame + 40);
+            if kind == 2 {
+                if n == 0 { g.write_u64_le(H_RESULT, L_NIL); } else { g.write_u64_le(H_RESULT, g.read_u64_le(a)); }
+                return S_DONE;
+            }
+            let dest = g.read_u64_le(frame + 24);
+            let c = g.read_u64_le(frame + 32);
+            if n == 1 && kind == 0 && c == 2 {
+                g.write_u64_le(dest, g.read_u64_le(a));
+            } else {
+                lua_move(g, dest + 8 * kind, a, 8 * n);
+                if kind == 1 { g.write_u64_le(dest, L_TRUE); }
+                lua_give(g, dest, n + kind, c);
+            }
+            pc = g.read_u64_le(frame);
+            fp = g.read_u64_le(frame + 8);
+            cl = g.read_u64_le(frame + 16);
+            continue;
+        } else if op == O_FORLOOP {
+            let step = g.read_u64_le(a + 16);
+            let v = real_add(g.read_u64_le(a), step);
+            let end = g.read_u64_le(a + 8);
+            let mut more_left = false;
+            if num_less(0, step) == true {
+                if num_less(end, v) == false && v & SIZED <= ENDLESS && end & SIZED <= ENDLESS { more_left = true; }
+            } else if num_less(v, end) == false && v & SIZED <= ENDLESS && end & SIZED <= ENDLESS { more_left = true; }
+            if more_left == true {
+                g.write_u64_le(a, v);
+                g.write_u64_le(a + 24, v);
+                pc = code + 8 * (i >> 48);
+            }
+            continue;
+        } else if op == O_FORPREP {
+            let (one, v) = lua_number(g, g.read_u64_le(a));
+            let (two, end) = lua_number(g, g.read_u64_le(a + 8));
+            let (three, step) = lua_number(g, g.read_u64_le(a + 16));
+            if one == true && two == true && three == true {
+                g.write_u64_le(a, v);
+                g.write_u64_le(a + 8, end);
+                g.write_u64_le(a + 16, step);
+                g.write_u64_le(a + 24, v);
+                let mut runs = false;
+                if num_less(0, step) == true {
+                    if num_less(end, v) == false { runs = true; }
+                } else if num_less(v, end) == false { runs = true; }
+                if v & SIZED > ENDLESS || end & SIZED > ENDLESS { runs = false; }
+                if runs == false { pc = code + 8 * (i >> 48); }
+                continue;
+            }
+            lua_say(g, S_FOR, 0, 0);
+        } else if op == O_TTEST {
+            let v = g.read_u64_le(a + 24);
+            if v != L_NIL {
+                g.write_u64_le(a + 16, v);
+                pc = code + 8 * (i >> 48);
+            }
+            continue;
+        } else if op == O_TCALL {
+            let f = g.read_u64_le(a);
+            g.write_u64_le(a + 32, g.read_u64_le(a + 8));
+            g.write_u64_le(a + 40, g.read_u64_le(a + 16));
+            g.write_u64_le(a + 24, f);
+            if f >> 48 == T_FUNCTION {
+                let good = lua_enter_function(g, a + 24, 2, a + 24, ci, 0, pc, fp, cl);
+                if good == 1 {
+                    pc = g.read_u64_le(H_PC);
+                    fp = g.read_u64_le(H_FP);
+                    cl = g.read_u64_le(H_CLOSURE);
+                    continue;
+                }
+            } else if f >> 48 == T_SYSTEM && f & 255 != 4 && f & 255 != 33 && f & 255 != 34 {
+                let count = lua_builtin(g, f & 255, a + 24, 2);
+                lua_give(g, a + 24, count, ci);
+            } else {
+                lua_say(g, S_CALL, f, 0);
+            }
+        } else if op == O_SELF {
+            let v = lua_of(g, fp, k, bi);
+            let key = lua_of(g, fp, k, ci);
+            g.write_u64_le(a + 8, v);
+            if v >> 48 == T_TABLE {
+                g.write_u64_le(a, lua_get(g, v & L_AT, key));
+                continue;
+            }
+            if v >> 48 == T_STRING {
+                g.write_u64_le(a, lua_method(g, key));
+                continue;
+            }
+            lua_say(g, S_INDEX, v, 0);
+        } else if op == O_NILS {
+            let mut j = 0;
+            while j < bi {
+                g.write_u64_le(a + 8 * j, L_NIL);
+                j = j + 1;
+            }
+            continue;
+        } else if op == O_BOX {
+            let v = g.read_u64_le(a);
+            let b = lua_alloc(g, 16, KIND_BOX);
+            if b != 0 {
+                g.write_u64_le(b + 8, v);
+                g.write_u64_le(a, L_BOX | b);
+            }
+        } else if op == O_SETBOX {
+            g.write_u64_le((g.read_u64_le(a) & L_AT) + 8, lua_of(g, fp, k, bi));
+            continue;
+        } else if op == O_SETUP {
+            g.write_u64_le((g.read_u64_le(cl + 16 + (i >> 5 & 2040)) & L_AT) + 8, lua_of(g, fp, k, bi));
+            continue;
+        } else if op == O_CLOSURE {
+            let proto = entry + g.read_u32_le(entry + 40) + 32 * bi;
+            let n = g.read_u32_le(proto + 16);
+            let ups = entry + g.read_u32_le(entry + 44) + 4 * g.read_u32_le(proto + 20);
+            let f = lua_alloc(g, 16 + 8 * n, KIND_CLOSURE);
+            if f != 0 {
+                g.write_u32_le(f + 8, bi);
+                g.write_u32_le(f + 12, n);
+                let mut j = 0;
+                while j < n {
+                    let u = g.read_u32_le(ups + 4 * j);
+                    if u >> 16 == 1 {
+                        g.write_u64_le(f + 16 + 8 * j, g.read_u64_le(fp + 8 * (u & 65535)));
+                    } else {
+                        g.write_u64_le(f + 16 + 8 * j, g.read_u64_le(cl + 16 + 8 * (u & 65535)));
+                    }
+                    j = j + 1;
+                }
+                g.write_u64_le(a, L_FUNCTION | f);
+                pc = code + 8 * (i >> 48);
+            }
+        } else if op == O_SETLIST {
+            let t = g.read_u64_le(a) & L_AT;
+            let mut n = bi - 1;
+            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8 - 1; }
+            let mut j = 0;
+            if g.read_u32_le(t + 12) == ci - 1 && g.read_u32_le(t + 24) == 0 {
+                let good = lua_reserve(g, t, ci - 1 + n);
+                if good == true {
+                    lua_move(g, g.read_u32_le(t + 8) * 8 + 8 * (ci - 1), a + 8, 8 * n);
+                    g.write_u32_le(t + 12, ci - 1 + n);
+                    lua_trim(g, t);
+                }
+            } else {
+                while j < n {
+                    lua_set(g, t, num_of(ci + j, 0), g.read_u64_le(a + 8 + 8 * j));
+                    j = j + 1;
+                }
+            }
+        } else if op == O_VARARG {
+            let mut n = g.read_u64_le(g.read_u64_le(H_FRAME) - FRAME + 48);
+            let from = fp - 8 * n;
+            if ci != 0 && n > ci - 1 { n = ci - 1; }
+            if a + 8 * n + 4096 > g.read_u64_le(H_STACK_END) { lua_say(g, S_DEPTH, 0, 0); } else {
+                lua_move(g, a, from, 8 * n);
+                lua_give(g, a, n, ci);
+            }
+        } else if op == O_FAIL {
+            let (p, n) = lua_text_of(g, lua_of(g, fp, k, bi));
+            g.write(MSG, b"Script attempted to access nonexistent global variable '");
+            let mut size = n;
+            if size > 512 { size = 512; }
+            lua_move(g, MSG + 56, p, size);
+            g[MSG + 56 + size] = 39;
+            g.write_u64_le(H_MSG_N, 57 + size);
+            g.write_u64_le(H_ERR, X_PLAIN);
+        } else if op == O_FAILSET {
+            lua_say(g, S_READONLY, 0, 0);
+        } else {
+            lua_say(g, S_LIBRARY, 0, 0);
+        }
+        if g.read_u64_le(H_ERR) == 0 { continue; }
+        let saved = script_unwind(g, pc);
+        if saved == false { return S_FAILED; }
+        pc = g.read_u64_le(H_PC);
+        fp = g.read_u64_le(H_FP);
+        cl = g.read_u64_le(H_CLOSURE);
+    }
+    g.write_u64_le(H_PC, pc);
+    g.write_u64_le(H_FP, fp);
+    g.write_u64_le(H_CLOSURE, cl);
+    return S_PAUSED;
+}
+
+fn script_stop(g: &mut [u8]) -> usize
+{
+    lua_say(g, S_CLOCK, 0, 0);
+    g.write_u64_le(H_RESULT, lua_blame(g, g.read_u64_le(H_PC) + 8));
+    return 0;
+}
+
+fn script_told(g: &mut [u8], size: usize) -> usize
+{
+    let at = g.read_u64_le(H_AT);
+    let how = g.read_u64_le(H_RAISE);
+    let v = script_take(g, g.read_u64_le(H_ASK_END), size);
+    let count = script_outcome(g, at, v, how & 255);
+    let inside = how >> 8 & 255;
+    let pc = g.read_u64_le(H_PC);
+    script_finish(g, at - 8 * inside, count, how >> 16, inside, pc);
+    if g.read_u64_le(H_ERR) == 0 { return S_PAUSED; }
+    let saved = script_unwind(g, pc);
+    if saved == true { return S_PAUSED; }
+    return S_FAILED;
+}
+
+fn script_field(g: &mut [u8], t: usize, field: usize, n: usize) -> usize
+{
+    g.write_u64_le(MSG, field);
+    let k = lua_string(g, MSG, n);
+    if k == L_NIL { return k; }
+    return lua_get(g, t, k);
+}
+
+fn script_plain(g: &mut [u8], at: usize, mark: usize, v: usize) -> usize
+{
+    let (a, n) = lua_text_of(g, v);
+    g[at] = mark;
+    let mut i = 0;
+    while i < n {
+        let c = g[a + i];
+        if c == 13 || c == 10 { g[at + 1 + i] = 32; } else { g[at + 1 + i] = c; }
+        i = i + 1;
+    }
+    return at + 1 + n;
+}
+
+fn script_render(g: &mut [u8], value: usize) -> (usize, usize)
+{
+    let mut open: [u64; 256];
+    let mut deep = 0;
+    let mut v = value;
+    let from = g.read_u64_le(H_HEAP) + 4096;
+    let end = g.len() - script_park(g) - 8192;
+    let mut p = from;
+    let mut fuel = 18446744073709551615;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if p + 256 > end { return (0, 0); }
+        let mut entered = false;
+        if v < L_NIL {
+            let n = num_cast(v);
+            g[p] = 58;
+            p = p + 1;
+            if n >> 63 == 1 {
+                g[p] = 45;
+                p = digits(g, p + 1, 0 - n);
+            } else {
+                p = digits(g, p, n);
+            }
+        } else if v >> 48 == T_STRING {
+            let (a, n) = lua_text_of(g, v);
+            if p + n + 256 > end { return (0, 0); }
+            g[p] = 36;
+            p = digits(g, p + 1, n);
+            g.write(p, b"\r\n");
+            lua_move(g, p + 2, a, n);
+            p = p + 2 + n;
+        } else if v == L_TRUE {
+            g.write(p, b":1");
+            p = p + 2;
+        } else if v >> 48 == T_TABLE {
+            let t = v & L_AT;
+            let mut done = false;
+            if g.read_u32_le(t + 28) != 0 {
+                let bad = script_field(g, t, L_ERR_FIELD, 3);
+                let good = script_field(g, t, L_OK_FIELD, 2);
+                if bad >> 48 == T_STRING {
+                    if p + g.read_u64_le((bad & L_AT) + 16) + 256 > end { return (0, 0); }
+                    p = script_plain(g, p, 45, bad);
+                    done = true;
+                } else if good >> 48 == T_STRING {
+                    if p + g.read_u64_le((good & L_AT) + 16) + 256 > end { return (0, 0); }
+                    p = script_plain(g, p, 43, good);
+                    done = true;
+                }
+            }
+            if done == false {
+                let mut n = 0;
+                while n < 4294967295 && lua_get(g, t, num_of(n + 1, 0)) != L_NIL { n = n + 1; }
+                g[p] = 42;
+                p = digits(g, p + 1, n);
+                if n > 0 {
+                    if deep == 100 { return (1, 0); }
+                    open[2 * deep] = t;
+                    open[2 * deep + 1] = n << 32;
+                    deep = deep + 1;
+                    entered = true;
+                }
+            }
+        } else {
+            g.write(p, b"$-1");
+            p = p + 3;
+        }
+        g.write(p, b"\r\n");
+        p = p + 2;
+        let mut more_left = entered;
+        while deep > 0 && more_left == false {
+            let w = open[2 * deep - 1];
+            if w & 4294967295 == w >> 32 { deep = deep - 1; } else { more_left = true; }
+        }
+        if more_left == false { return (from, p - from); }
+        let w = open[2 * deep - 1] + 1;
+        open[2 * deep - 1] = w;
+        v = lua_get(g, open[2 * deep - 2], num_of(w & 4294967295, 0));
+    }
+    return (0, 0);
+}
+
+fn script_hex(g: &mut [u8], at: usize, from: usize) -> usize
+{
+    let mut i = 0;
+    while i < 20 {
+        let c = g[from + i];
+        let mut p = c >> 4;
+        let mut q = c & 15;
+        if p < 10 { p = p + 48; } else { p = p + 87; }
+        if q < 10 { q = q + 48; } else { q = q + 87; }
+        g[at + 2 * i] = p;
+        g[at + 2 * i + 1] = q;
+        i = i + 1;
+    }
+    return at + 40;
+}
+
+fn script_sorry(g: &mut [u8]) -> (usize, usize)
+{
+    let v = g.read_u64_le(H_RESULT);
+    let mut w = v;
+    let mut coded = false;
+    if v >> 48 == T_TABLE {
+        w = script_field(g, v & L_AT, L_ERR_FIELD, 3);
+        coded = true;
+    }
+    let from = g.read_u64_le(H_HEAP) + 4096;
+    let mut p = from;
+    let mut n = 0;
+    if w >> 48 == T_STRING { n = g.read_u64_le((w & L_AT) + 16); }
+    if p + n + 512 > g.read_u64_le(H_HARD) {
+        g.write(p, b"-ERR not enough memory in the script");
+        p = p + 36;
+    } else if w >> 48 == T_STRING {
+        if coded == false {
+            g.write(p, b"-ERR ");
+            let keep = g[p + 4];
+            p = script_plain(g, p + 4, keep, w);
+        } else {
+            p = script_plain(g, p, 45, w);
+        }
+    } else if coded == true {
+        g.write(p, b"-ERR unknown error");
+        p = p + 18;
+    } else {
+        g.write(p, b"-ERR ");
+        p = lua_spell(g, p + 5, v);
+    }
+    g.write(p, b" script: ");
+    p = script_hex(g, p + 9, g.read_u64_le(H_ENTRY) + 8);
+    g.write(p, b", on @user_script:");
+    p = digits(g, p + 18, g.read_u64_le(H_LINE));
+    g.write(p, b".\r\n");
+    return (from, p + 3 - from);
+}
+
+fn script_close(g: &mut [u8], state: usize) -> usize
+{
+    let used = g.read_u64_le(H_HEAP) - g.read_u64_le(H_BASE);
+    if used > g.read_u64_le(H_PEAK) { g.write_u64_le(H_PEAK, used); }
+    let mut from = 0;
+    let mut n = 0;
+    if state == S_DONE {
+        let (a, b) = script_render(g, g.read_u64_le(H_RESULT));
+        from = a;
+        n = b;
+        if n == 0 {
+            from = g.read_u64_le(H_HARD) - 256;
+            if a == 1 {
+                g.write(from, b"-ERR reached lua stack limit\r\n");
+                n = 30;
+            } else {
+                g.write(from, b"-ERR the reply of the script does not fit into script-memory-limit\r\n");
+                n = 68;
+            }
+        }
+    } else {
+        let (a, b) = script_sorry(g);
+        from = a;
+        n = b;
+    }
+    g.write_u64_le(H_OUT, from);
+    g.write_u64_le(H_OUT_N, n);
+    return n;
+}
+
+fn script_sha(g: &mut [u8], s: &[u8]) -> bool
+{
+    if s.len() != 40 { return false; }
+    let mut i = 0;
+    while i < 40 {
+        let c = s[i];
+        let mut v = 16;
+        if c >= 48 && c <= 57 { v = c - 48; }
+        if c | 32 >= 97 && c | 32 <= 102 { v = (c | 32) - 87; }
+        if v == 16 { return false; }
+        if i & 1 == 0 { g[C_SHA + i / 2] = v << 4; } else { g[C_SHA + i / 2] = g[C_SHA + i / 2] | v; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn script_begin(g: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> (usize, usize)
+{
+    let (_, _, n, _, _, a, b, p) = parse(s);
+    let mut entry = 0;
+    if n < 3 {
+        d.write(0, b"-ERR wrong number of arguments for 'eval' command\r\n");
+        if verb == EVAL { return (S_FAILED, 51); }
+        d.write(0, b"-ERR wrong number of arguments for 'evalsha' command\r\n");
+        return (S_FAILED, 54);
+    }
+    let (next, c, e) = item(s, p);
+    let (good, k) = integer(s[c..e]);
+    if good == false { return (S_FAILED, unfit(d)); }
+    if k < ZERO {
+        d.write(0, b"-ERR Number of keys can't be negative\r\n");
+        return (S_FAILED, 39);
+    }
+    let keys = k - ZERO;
+    if keys > n - 3 {
+        d.write(0, b"-ERR Number of keys can't be greater than number of args\r\n");
+        return (S_FAILED, 58);
+    }
+    if verb == EVAL {
+        sha1(s[a..b], g[C_SHA..C_SHA + 20]);
+        entry = script_find(g, C_SHA);
+    } else {
+        let known = script_sha(g, s[a..b]);
+        if known == true { entry = script_find(g, C_SHA); }
+        if entry == 0 {
+            d.write(0, b"-NOSCRIPT No matching script. Please use EVAL.\r\n");
+            return (S_FAILED, 48);
+        }
+    }
+    if entry == 0 {
+        let (made, size) = script_compile(g, s[a..b], d);
+        if made == 0 { return (S_FAILED, size); }
+        entry = made;
+    }
+    g.write_u64_le(H_CALLS, g.read_u64_le(H_CALLS) + 1);
+    let ready = script_ready(g, entry, s, next, keys, n - 3 - keys);
+    if ready == 0 {
+        d.write(0, b"-ERR not enough memory: the arguments need more than script-memory-limit\r\n");
+        return (S_FAILED, 74);
+    }
+    return (S_PAUSED, 0);
+}
+
+fn script_admin(g: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (_, _, n, _, _, a, b, p) = parse(s);
+    let mut w = 0;
+    if n > 1 { w = word(s, a, b); }
+    if w == Z_LOAD && n == 3 {
+        let (_, c, e) = item(s, p);
+        sha1(s[c..e], g[C_SHA..C_SHA + 20]);
+        let mut entry = script_find(g, C_SHA);
+        if entry == 0 {
+            let (made, size) = script_compile(g, s[c..e], d);
+            if made == 0 { return size; }
+            entry = made;
+        }
+        g.write_u32_le(entry + 4, 1);
+        script_hex(g, MSG, C_SHA);
+        return bulk(d, 0, g[MSG..MSG + 40]);
+    }
+    if w == Z_EXISTS && n >= 3 {
+        if d.len() < 4 * n + 1024 { return 0; }
+        let mut at = heading(d, 0, n - 2);
+        let mut q = p;
+        let mut i = 2;
+        while i < n {
+            let (next, c, e) = item(s, q);
+            q = next;
+            let good = script_sha(g, s[c..e]);
+            d.write(at, b":0\r\n");
+            if good == true {
+                if script_find(g, C_SHA) != 0 { d[at + 1] = 49; }
+            }
+            at = at + 4;
+            i = i + 1;
+        }
+        return at;
+    }
+    if w == Z_FLUSH && n <= 3 {
+        if n == 3 {
+            let (_, c, e) = item(s, p);
+            let how = word(s, c, e);
+            if how != Z_ASYNC && how != Z_SYNC {
+                d.write(0, b"-ERR SCRIPT FLUSH only support SYNC|ASYNC option\r\n");
+                return 50;
+            }
+        }
+        script_sweep(g, true);
+        return okay(d);
+    }
+    if w == Z_KILL && n == 2 {
+        d.write(0, b"-NOTBUSY No scripts in execution right now.\r\n");
+        return 45;
+    }
+    d.write(0, b"-ERR unknown subcommand or wrong number of arguments. Try SCRIPT HELP.\r\n");
+    return 72;
+}

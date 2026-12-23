@@ -1,0 +1,462 @@
+enum Curve { Ok, Shape, Space, Zero }
+
+const ROOM: usize = 85;
+const M25: usize = 33554431;
+const M26: usize = 67108863;
+const M51: usize = 2251799813685247;
+const DOWN: usize = 18444492273895866368;
+const BIT: usize = 4294967296;
+const FULL: usize = 18446744073709551615;
+const TWICE: usize = 4503599627370494;
+const SCALAR: usize = 80;
+
+spec fn prime() -> usize { BIT * BIT * BIT * BIT * BIT * BIT * BIT * 2147483648 - 19 }
+
+spec fn value(w: &[u64], x: usize) -> usize {
+    let r = M51 + 1;
+    w[x] + r * (w[x + 1] + r * (w[x + 2] + r * (w[x + 3] + r * w[x + 4])))
+}
+
+spec fn within(w: &[u64], x: usize, most: usize) -> bool {
+    w[x] <= most && w[x + 1] <= most && w[x + 2] <= most && w[x + 3] <= most && w[x + 4] <= most
+}
+
+spec fn tame(w: &[u64], x: usize) -> bool { within(w, x, 9007199254740991) }
+
+spec fn brief(w: &[u64], x: usize) -> bool { within(w, x, 2251799830462463) }
+
+spec fn word(s: &[u8]) -> usize {
+    s.read_u64_le(0) + BIT * BIT * (s.read_u64_le(8) + BIT * BIT * (s.read_u64_le(16) + BIT * BIT * s.read_u64_le(24)))
+}
+
+spec fn clamp(k: usize) -> usize {
+    let top = (prime() + 19) / 2;
+    k / 8 * 8 % top + top
+}
+
+spec fn minus_mod(a: usize, b: usize) -> usize { (a + prime() - b) % prime() }
+
+spec fn either(c: usize, a: usize, b: usize) -> usize {
+    if c == 0 { a } else { b }
+}
+
+spec fn rung(a: usize, b: usize, c: usize, d: usize, u: usize, which: usize) -> usize {
+    let p = prime();
+    let aa = (a + b) * (a + b) % p;
+    let bb = minus_mod(a, b) * minus_mod(a, b) % p;
+    let da = minus_mod(c, d) * (a + b) % p;
+    let cb = (c + d) * minus_mod(a, b) % p;
+    let e = minus_mod(aa, bb);
+    if which == 0 { aa * bb % p } else { if which == 1 { e * (aa + 121665 * e) % p } else {
+        if which == 2 { (da + cb) * (da + cb) % p } else { u * (minus_mod(da, cb) * minus_mod(da, cb) % p) % p } } }
+}
+
+spec fn two(n: usize) -> usize {
+    if n == 0 { 1 } else { 2 * two(n - 1) }
+}
+
+spec fn ladder(k: usize, u: usize, which: usize, n: usize) -> usize {
+    if n == 0 { if which == 1 { 0 } else { if which == 2 { u } else { 1 } } } else {
+        let bit = k / two(255 - n) % 2;
+        let base = 2 * bit;
+        rung(ladder(k, u, base, n - 1), ladder(k, u, base + 1, n - 1),
+            ladder(k, u, 2 - base, n - 1), ladder(k, u, 3 - base, n - 1), u, either(bit, which, (which + 2) % 4))
+    }
+}
+
+spec fn curve_right(out: &[u8], secret: &[u8], point: &[u8]) -> bool {
+    let k = clamp(word(secret));
+    let u = word(point) % (prime() + 19) % prime();
+    let x = ladder(k, u, 0, 255);
+    let z = ladder(k, u, 1, 255);
+    word(out) < prime() && word(out) * z % prime() == either(z, 0, x) && (z != 0 || word(out) == 0)
+}
+
+fn plus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
+    requires w.len() == ROOM, o <= 65, x <= 65, y <= 65, brief(w, x) == true, brief(w, y) == true
+    ensures tame(w, o) == true, value(w, o) == old(value(w, x) + value(w, y))
+{
+    let a0 = w[x + 0] + w[y + 0];
+    let a1 = w[x + 1] + w[y + 1];
+    let a2 = w[x + 2] + w[y + 2];
+    let a3 = w[x + 3] + w[y + 3];
+    let a4 = w[x + 4] + w[y + 4];
+    w[o] = a0;
+    w[o + 1] = a1;
+    w[o + 2] = a2;
+    w[o + 3] = a3;
+    w[o + 4] = a4;
+    return 0;
+}
+
+fn minus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
+    requires w.len() == ROOM, o <= 65, x <= 65, y <= 65, brief(w, x) == true, brief(w, y) == true
+    ensures tame(w, o) == true, value(w, o) + old(value(w, y)) == old(value(w, x)) + 2 * prime()
+{
+    let a0 = w[x + 0] + 4503599627370458 - w[y + 0];
+    let a1 = w[x + 1] + TWICE - w[y + 1];
+    let a2 = w[x + 2] + TWICE - w[y + 2];
+    let a3 = w[x + 3] + TWICE - w[y + 3];
+    let a4 = w[x + 4] + TWICE - w[y + 4];
+    w[o] = a0;
+    w[o + 1] = a1;
+    w[o + 2] = a2;
+    w[o + 3] = a3;
+    w[o + 4] = a4;
+    return 0;
+}
+
+fn scaled(w: &mut [u64], o: usize, x: usize) -> usize
+    requires w.len() == ROOM, o <= 65, x <= 65, tame(w, x) == true
+    ensures brief(w, o) == true, value(w, o) % prime() == old(value(w, x)) * 121665 % prime()
+{
+    let a0 = w[x + 0];
+    let h0 = 121665 * (a0 >> 26);
+    let a1 = w[x + 1];
+    let h1 = 121665 * (a1 >> 26);
+    let a2 = w[x + 2];
+    let h2 = 121665 * (a2 >> 26);
+    let a3 = w[x + 3];
+    let h3 = 121665 * (a3 >> 26);
+    let a4 = w[x + 4];
+    let h4 = 121665 * (a4 >> 26);
+    let t0 = 121665 * (a0 & M26) + ((h0 & M25) << 26);
+    let t1 = 121665 * (a1 & M26) + ((h1 & M25) << 26);
+    let t2 = 121665 * (a2 & M26) + ((h2 & M25) << 26);
+    let t3 = 121665 * (a3 & M26) + ((h3 & M25) << 26);
+    let t4 = 121665 * (a4 & M26) + ((h4 & M25) << 26);
+    let r0 = (t0 & M51) + 19 * ((h4 >> 25) + (t4 >> 51));
+    let r1 = (t1 & M51) + (h0 >> 25) + (t0 >> 51);
+    let r2 = (t2 & M51) + (h1 >> 25) + (t1 >> 51);
+    let r3 = (t3 & M51) + (h2 >> 25) + (t2 >> 51);
+    let r4 = (t4 & M51) + (h3 >> 25) + (t3 >> 51);
+    w[o] = r0;
+    w[o + 1] = r1;
+    w[o + 2] = r2;
+    w[o + 3] = r3;
+    w[o + 4] = r4;
+    return 0;
+}
+
+fn exchange(w: &mut [u64], x: usize, y: usize, mask: u64) -> usize
+    requires w.len() == ROOM, x + 5 <= y, y <= 65, mask == 0 || mask == FULL
+    ensures value(w, x) == either(mask, old(value(w, x)), old(value(w, y))),
+        value(w, y) == either(mask, old(value(w, y)), old(value(w, x)))
+{
+    let mut i = 0;
+    while i < 5
+        invariant i <= 5
+    {
+        let a = w[x + i];
+        let b = w[y + i];
+        let t = (a ^ b) & mask;
+        w[x + i] = a ^ t;
+        w[y + i] = b ^ t;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn times_low(w: &[u64], x: usize, y: usize) -> (usize, usize, usize, usize, usize)
+    requires w.len() == ROOM, x <= 65, y <= 65, tame(w, x) == true, tame(w, y) == true
+{
+    let a0 = w[x + 0];
+    let a1 = w[x + 1];
+    let a2 = w[x + 2];
+    let a3 = w[x + 3];
+    let a4 = w[x + 4];
+    let b0 = w[y + 0];
+    let b1 = w[y + 1];
+    let b2 = w[y + 2];
+    let b3 = w[y + 3];
+    let b4 = w[y + 4];
+    let c1 = 19 * b1;
+    let c2 = 19 * b2;
+    let c3 = 19 * b3;
+    let c4 = 19 * b4;
+    let r0 = a0.wrapping_mul(b0).wrapping_add(a1.wrapping_mul(c4)).wrapping_add(a2.wrapping_mul(c3)).wrapping_add(a3.wrapping_mul(c2)).wrapping_add(a4.wrapping_mul(c1));
+    let r1 = a0.wrapping_mul(b1).wrapping_add(a1.wrapping_mul(b0)).wrapping_add(a2.wrapping_mul(c4)).wrapping_add(a3.wrapping_mul(c3)).wrapping_add(a4.wrapping_mul(c2));
+    let r2 = a0.wrapping_mul(b2).wrapping_add(a1.wrapping_mul(b1)).wrapping_add(a2.wrapping_mul(b0)).wrapping_add(a3.wrapping_mul(c4)).wrapping_add(a4.wrapping_mul(c3));
+    let r3 = a0.wrapping_mul(b3).wrapping_add(a1.wrapping_mul(b2)).wrapping_add(a2.wrapping_mul(b1)).wrapping_add(a3.wrapping_mul(b0)).wrapping_add(a4.wrapping_mul(c4));
+    let r4 = a0.wrapping_mul(b4).wrapping_add(a1.wrapping_mul(b3)).wrapping_add(a2.wrapping_mul(b2)).wrapping_add(a3.wrapping_mul(b1)).wrapping_add(a4.wrapping_mul(b0));
+    return (r0, r1, r2, r3, r4);
+}
+
+fn times_high(w: &[u64], x: usize, y: usize) -> (usize, usize, usize, usize, usize)
+    requires w.len() == ROOM, x <= 65, y <= 65, tame(w, x) == true, tame(w, y) == true
+{
+    let a0 = w[x + 0] << 9;
+    let a1 = w[x + 1] << 9;
+    let a2 = w[x + 2] << 9;
+    let a3 = w[x + 3] << 9;
+    let a4 = w[x + 4] << 9;
+    let b0 = w[y + 0] << 4;
+    let b1 = w[y + 1] << 4;
+    let b2 = w[y + 2] << 4;
+    let b3 = w[y + 3] << 4;
+    let b4 = w[y + 4] << 4;
+    let c1 = 19 * b1;
+    let c2 = 19 * b2;
+    let c3 = 19 * b3;
+    let c4 = 19 * b4;
+    let r0 = a0.mul_high(b0) + a1.mul_high(c4) + a2.mul_high(c3) + a3.mul_high(c2) + a4.mul_high(c1);
+    let r1 = a0.mul_high(b1) + a1.mul_high(b0) + a2.mul_high(c4) + a3.mul_high(c3) + a4.mul_high(c2);
+    let r2 = a0.mul_high(b2) + a1.mul_high(b1) + a2.mul_high(b0) + a3.mul_high(c4) + a4.mul_high(c3);
+    let r3 = a0.mul_high(b3) + a1.mul_high(b2) + a2.mul_high(b1) + a3.mul_high(b0) + a4.mul_high(c4);
+    let r4 = a0.mul_high(b4) + a1.mul_high(b3) + a2.mul_high(b2) + a3.mul_high(b1) + a4.mul_high(b0);
+    return (r0, r1, r2, r3, r4);
+}
+
+fn multiply(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
+    requires w.len() == ROOM, o <= 65, x <= 65, y <= 65, tame(w, x) == true, tame(w, y) == true
+    ensures brief(w, o) == true, value(w, o) % prime() == old(value(w, x) * value(w, y)) % prime(),
+        forall i in 0..w.len(): i < o || o + 5 <= i ==> w[i] == old(w[i])
+{
+    let (l0, l1, l2, l3, l4) = times_low(w, x, y);
+    let (h0, h1, h2, h3, h4) = times_high(w, x, y);
+    let v0 = l0.wrapping_add(h0.wrapping_mul(DOWN)) + 19 * h4;
+    let v1 = l1.wrapping_add(h1.wrapping_mul(DOWN)) + h0;
+    let v2 = l2.wrapping_add(h2.wrapping_mul(DOWN)) + h1;
+    let v3 = l3.wrapping_add(h3.wrapping_mul(DOWN)) + h2;
+    let v4 = l4.wrapping_add(h4.wrapping_mul(DOWN)) + h3;
+    w[o] = (v0 & M51) + 19 * (v4 >> 51);
+    w[o + 1] = (v1 & M51) + (v0 >> 51);
+    w[o + 2] = (v2 & M51) + (v1 >> 51);
+    w[o + 3] = (v3 & M51) + (v2 >> 51);
+    w[o + 4] = (v4 & M51) + (v3 >> 51);
+    return 0;
+}
+
+fn square_low(w: &[u64], x: usize) -> (usize, usize, usize, usize, usize)
+    requires w.len() == ROOM, x <= 65, tame(w, x) == true
+{
+    let a0 = w[x + 0];
+    let a1 = w[x + 1];
+    let a2 = w[x + 2];
+    let a3 = w[x + 3];
+    let a4 = w[x + 4];
+    let d0 = 2 * a0;
+    let d1 = 2 * a1;
+    let c3 = 19 * a3;
+    let c4 = 19 * a4;
+    let e2 = 2 * a2;
+    let e4 = 2 * c4;
+    let r0 = a0.wrapping_mul(a0).wrapping_add(a1.wrapping_mul(e4)).wrapping_add(e2.wrapping_mul(c3));
+    let r1 = d0.wrapping_mul(a1).wrapping_add(a2.wrapping_mul(e4)).wrapping_add(a3.wrapping_mul(c3));
+    let r2 = d0.wrapping_mul(a2).wrapping_add(a1.wrapping_mul(a1)).wrapping_add(a3.wrapping_mul(e4));
+    let r3 = d0.wrapping_mul(a3).wrapping_add(d1.wrapping_mul(a2)).wrapping_add(a4.wrapping_mul(c4));
+    let r4 = d0.wrapping_mul(a4).wrapping_add(d1.wrapping_mul(a3)).wrapping_add(a2.wrapping_mul(a2));
+    return (r0, r1, r2, r3, r4);
+}
+
+fn square_high(w: &[u64], x: usize) -> (usize, usize, usize, usize, usize)
+    requires w.len() == ROOM, x <= 65, tame(w, x) == true
+{
+    let a0 = w[x + 0] << 9;
+    let a1 = w[x + 1] << 9;
+    let a2 = w[x + 2] << 9;
+    let a3 = w[x + 3] << 9;
+    let a4 = w[x + 4] << 9;
+    let b0 = a0 >> 5;
+    let b1 = a1 >> 5;
+    let b2 = a2 >> 5;
+    let b3 = a3 >> 5;
+    let b4 = a4 >> 5;
+    let d0 = 2 * a0;
+    let d1 = 2 * a1;
+    let c3 = 19 * b3;
+    let c4 = 19 * b4;
+    let e2 = 2 * a2;
+    let e4 = 2 * c4;
+    let r0 = a0.mul_high(b0) + a1.mul_high(e4) + e2.mul_high(c3);
+    let r1 = d0.mul_high(b1) + a2.mul_high(e4) + a3.mul_high(c3);
+    let r2 = d0.mul_high(b2) + a1.mul_high(b1) + a3.mul_high(e4);
+    let r3 = d0.mul_high(b3) + d1.mul_high(b2) + a4.mul_high(c4);
+    let r4 = d0.mul_high(b4) + d1.mul_high(b3) + a2.mul_high(b2);
+    return (r0, r1, r2, r3, r4);
+}
+
+fn square(w: &mut [u64], o: usize, x: usize) -> usize
+    requires w.len() == ROOM, o <= 65, x <= 65, tame(w, x) == true
+    ensures brief(w, o) == true, value(w, o) % prime() == old(value(w, x) * value(w, x)) % prime(),
+        forall i in 0..w.len(): i < o || o + 5 <= i ==> w[i] == old(w[i])
+{
+    let (l0, l1, l2, l3, l4) = square_low(w, x);
+    let (h0, h1, h2, h3, h4) = square_high(w, x);
+    let v0 = l0.wrapping_add(h0.wrapping_mul(DOWN)) + 19 * h4;
+    let v1 = l1.wrapping_add(h1.wrapping_mul(DOWN)) + h0;
+    let v2 = l2.wrapping_add(h2.wrapping_mul(DOWN)) + h1;
+    let v3 = l3.wrapping_add(h3.wrapping_mul(DOWN)) + h2;
+    let v4 = l4.wrapping_add(h4.wrapping_mul(DOWN)) + h3;
+    w[o] = (v0 & M51) + 19 * (v4 >> 51);
+    w[o + 1] = (v1 & M51) + (v0 >> 51);
+    w[o + 2] = (v2 & M51) + (v1 >> 51);
+    w[o + 3] = (v3 & M51) + (v2 >> 51);
+    w[o + 4] = (v4 & M51) + (v3 >> 51);
+    return 0;
+}
+
+fn squares(w: &mut [u64], o: usize, x: usize, n: usize) -> usize
+    requires w.len() == ROOM, o <= 65, x <= 65, tame(w, x) == true, 0 < n
+    ensures brief(w, o) == true
+{
+    square(w, o, x);
+    let mut i = 1;
+    while i < n
+        invariant 1 <= i, i <= n, brief(w, o) == true
+    {
+        square(w, o, o);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn invert(w: &mut [u64], o: usize, z: usize) -> usize
+    requires w.len() == ROOM, o <= 20, z <= 20, tame(w, z) == true
+    ensures brief(w, o) == true, value(w, o) * old(value(w, z)) % prime() == either(old(value(w, z)) % prime(), 0, 1)
+{
+    square(w, 25, z);
+    squares(w, 30, 25, 2);
+    multiply(w, 30, 30, z);
+    multiply(w, 25, 25, 30);
+    square(w, 35, 25);
+    multiply(w, 30, 35, 30);
+    squares(w, 35, 30, 5);
+    multiply(w, 30, 35, 30);
+    squares(w, 35, 30, 10);
+    multiply(w, 35, 35, 30);
+    squares(w, 40, 35, 20);
+    multiply(w, 35, 40, 35);
+    squares(w, 35, 35, 10);
+    multiply(w, 30, 35, 30);
+    squares(w, 35, 30, 50);
+    multiply(w, 35, 35, 30);
+    squares(w, 40, 35, 100);
+    multiply(w, 35, 40, 35);
+    squares(w, 35, 35, 50);
+    multiply(w, 30, 35, 30);
+    squares(w, 30, 30, 5);
+    multiply(w, o, 30, 25);
+    return 0;
+}
+
+fn rise(w: &mut [u64], mask: u64) -> usize
+    requires w.len() == ROOM, mask == 0 || mask == FULL
+{
+    exchange(w, 5, 15, mask);
+    exchange(w, 10, 20, mask);
+    plus(w, 25, 5, 10);
+    minus(w, 30, 5, 10);
+    plus(w, 35, 15, 20);
+    minus(w, 40, 15, 20);
+    multiply(w, 40, 40, 25);
+    multiply(w, 35, 35, 30);
+    square(w, 45, 25);
+    square(w, 50, 30);
+    plus(w, 15, 40, 35);
+    square(w, 15, 15);
+    minus(w, 20, 40, 35);
+    square(w, 20, 20);
+    multiply(w, 20, 20, 0);
+    multiply(w, 5, 45, 50);
+    minus(w, 55, 45, 50);
+    scaled(w, 10, 55);
+    plus(w, 10, 10, 45);
+    multiply(w, 10, 10, 55);
+    return 0;
+}
+
+fn begin(w: &mut [u64], secret: &[u8], point: &[u8]) -> usize
+    requires w.len() == ROOM, secret.len() == 32, point.len() == 32
+    ensures value(w, 0) == word(point) % (prime() + 19), value(w, 5) == 1, value(w, 10) == 0,
+        value(w, 15) == value(w, 0), value(w, 20) == 1
+{
+    let mut i = 5;
+    while i < 25
+        invariant 5 <= i, i <= 25
+    {
+        w[i] = 0;
+        i = i + 1;
+    }
+    w[0] = point.read_u64_le(0) & M51;
+    w[1] = point.read_u64_le(6) >> 3 & M51;
+    w[2] = point.read_u64_le(12) >> 6 & M51;
+    w[3] = point.read_u64_le(19) >> 1 & M51;
+    w[4] = point.read_u64_le(24) >> 12 & M51;
+    w[5] = 1;
+    w[20] = 1;
+    i = 0;
+    while i < 5
+        invariant i <= 5
+    {
+        w[15 + i] = w[i];
+        i = i + 1;
+    }
+    w[SCALAR] = secret.read_u64_le(0) & 18446744073709551608;
+    w[SCALAR + 1] = secret.read_u64_le(8);
+    w[SCALAR + 2] = secret.read_u64_le(16);
+    w[SCALAR + 3] = secret.read_u64_le(24) & 9223372036854775807 | 4611686018427387904;
+    return 0;
+}
+
+fn finish(out: &mut [u8], w: &[u64], x: usize) -> u64
+    requires out.len() >= 32, w.len() == ROOM, x <= 65, brief(w, x) == true
+    ensures word(out) == value(w, x) % prime(), result == 0 ==> word(out) == 0, word(out) == 0 ==> result == 0
+{
+    let a0 = w[x];
+    let a1 = w[x + 1] + (a0 >> 51);
+    let a2 = w[x + 2] + (a1 >> 51);
+    let a3 = w[x + 3] + (a2 >> 51);
+    let a4 = w[x + 4] + (a3 >> 51);
+    let b0 = (a0 & M51) + 19 * (a4 >> 51);
+    let b1 = (a1 & M51) + (b0 >> 51);
+    let b2 = (a2 & M51) + (b1 >> 51);
+    let b3 = (a3 & M51) + (b2 >> 51);
+    let b4 = (a4 & M51) + (b3 >> 51);
+    let q0 = (b0 & M51) + 19 >> 51;
+    let q1 = (b1 & M51) + q0 >> 51;
+    let q2 = (b2 & M51) + q1 >> 51;
+    let q3 = (b3 & M51) + q2 >> 51;
+    let q4 = b4 + q3 >> 51;
+    let c0 = (b0 & M51) + 19 * q4;
+    let c1 = (b1 & M51) + (c0 >> 51);
+    let c2 = (b2 & M51) + (c1 >> 51);
+    let c3 = (b3 & M51) + (c2 >> 51);
+    let c4 = b4 + (c3 >> 51);
+    let r0 = c0 & M51 | c1 << 51;
+    let r1 = (c1 & M51) >> 13 | c2 << 38;
+    let r2 = (c2 & M51) >> 26 | c3 << 25;
+    let r3 = (c3 & M51) >> 39 | (c4 & M51) << 12;
+    out.write_u64_le(0, r0);
+    out.write_u64_le(8, r1);
+    out.write_u64_le(16, r2);
+    out.write_u64_le(24, r3);
+    return r0 | r1 | r2 | r3;
+}
+
+pub fn x25519(out: &mut [u8], secret: &[u8], point: &[u8]) -> Curve
+    stack 2048
+    ensures result == Curve::Ok || result == Curve::Zero ==> out.len() >= 32 && curve_right(out, secret, point) == true,
+        result == Curve::Zero ==> word(out) == 0,
+        forall i in 0..out.len(): result == Curve::Shape || result == Curve::Space || i >= 32 ==> out[i] == old(out[i])
+{
+    let mut w: [u64; 85];
+    if secret.len() != 32 || point.len() != 32 { return Curve::Shape; }
+    if out.len() < 32 { return Curve::Space; }
+    begin(w, secret, point);
+    let mut last = 0;
+    let mut n = 255;
+    while n > 0
+        invariant n <= 255, last <= 1
+    {
+        n = n - 1;
+        let bit = w[SCALAR + (n >> 6)] >> (n & 63) & 1;
+        rise(w, (last ^ bit ^ 1).wrapping_add(FULL));
+        last = bit;
+    }
+    invert(w, 10, 10);
+    multiply(w, 5, 5, 10);
+    let any = finish(out, w, 5);
+    if any == 0 { return Curve::Zero; }
+    return Curve::Ok;
+}

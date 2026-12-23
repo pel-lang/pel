@@ -1,0 +1,289 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use entries;
+use peers;
+use kinds;
+use sorted;
+use stream;
+
+const SHORT_TEXT: usize = 64;
+
+fn twin_text(p: &mut [u8], at: usize) -> bool
+{
+    if p[at] != 252 { return true; }
+    let far = text_twin(p, p.read_u32_le(at + 5) * UNIT + 4, p.read_u32_le(at + 1));
+    if far == 0 { return false; }
+    p.write_u32_le(at + 5, far);
+    return true;
+}
+
+fn twin_bucket(p: &mut [u8], b: usize, mode: usize) -> usize
+{
+    let used = p.read_u32_le(b + USED);
+    let c = pool_take(p, BODY - 4 + used);
+    if c == 0 { return 0; }
+    pool_copy(p, c + 4, b + 4, BODY - 4 + used);
+    let mut at = c + BODY;
+    let end = at + used;
+    let mut n = 0;
+    while at < end {
+        let mut good = twin_text(p, at);
+        let (_, _, tail) = text_at(p, at);
+        if good == true && mode == PAIRS {
+            good = twin_text(p, tail);
+            if good == false { text_drop(p, at); }
+        }
+        if good == false {
+            p.write_u32_le(c + USED, at - c - BODY);
+            p.write_u16_le(c + HERE, n);
+            return c + 1;
+        }
+        n = n + 1;
+        at = table_past(p, tail, mode);
+    }
+    return c;
+}
+
+fn twin_table(p: &mut [u8], from: usize, to: usize, mode: usize) -> bool
+{
+    let n = p.read_u32_le(from + SIZE);
+    if n == 0 { return true; }
+    if n > 1 {
+        let dir = pool_take(p, 4 * n);
+        if dir == 0 { return false; }
+        let mut k = 0;
+        while k < n {
+            p.write_u32_le(dir + 4 + 4 * k, 0);
+            k = k + 1;
+        }
+        p.write_u32_le(to + TABLE, dir / UNIT);
+    }
+    p.write_u32_le(to + SIZE, n);
+    p.write_u32_le(to + TOTAL, p.read_u32_le(from + TOTAL));
+    p.write_u64_le(to + BYTES, p.read_u64_le(to + BYTES) + root_bytes(p, from));
+    let mut i = 0;
+    while i < n {
+        let b = table_bucket(p, from, i);
+        if b != 0 {
+            let c = twin_bucket(p, b, mode);
+            if c == 0 { return false; }
+            table_point(p, to, i, c / UNIT * UNIT);
+            if c % UNIT != 0 { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn twin_element(p: &mut [u8], to: usize, index: usize, at: usize, mode: usize) -> bool
+{
+    let mut v: [u8; 512];
+    let (from, k, tail) = text_at(p, at);
+    let mut score = 0;
+    if mode == SCORES { score = p.read_u64_le(tail); }
+    if k <= FAR_TEXT {
+        copy(v[0..k], p[from..from + k]);
+        return row_put(p, to, index, v[0..k], k, 0, score, mode);
+    }
+    let far = text_twin(p, from, k);
+    if far == 0 { return false; }
+    let done = row_put(p, to, index, v[0..0], k, far, score, mode);
+    if done == false { pool_give(p, far * UNIT); }
+    return done;
+}
+
+fn twin_row(p: &mut [u8], from: usize, to: usize, mode: usize) -> bool
+{
+    let total = p.read_u32_le(from + TOTAL);
+    let mut i = 0;
+    while i < total {
+        let (first, n) = row_get(p, from, i, mode);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            left = left - 1;
+            let done = twin_element(p, to, i, at, mode);
+            if done == false { return false; }
+            i = i + 1;
+            let (_, _, tail) = text_at(p, at);
+            at = table_past(p, tail, mode);
+        }
+    }
+    return true;
+}
+
+fn twin_meta(p: &mut [u8], from: usize, to: usize) -> bool
+{
+    let b = pool_take(p, META);
+    if b == 0 { return false; }
+    let meta = p.read_u32_le(from + TABLE) * UNIT + 4;
+    pool_copy(p, b + 4, meta, META);
+    p.write_u32_le(b + 4 + SHAPES, 0);
+    p.write_u64_le(b + 4 + ADDED_AT, p.read_u64_le(PACE));
+    p.write_u64_le(b + 4 + BEFORE_MS, 0);
+    p.write_u64_le(b + 4 + BEFORE_SEQ, 0);
+    root_blank(p, b + 4);
+    p.write_u32_le(to + TABLE, b / UNIT);
+    let shapes = p.read_u32_le(meta + SHAPES);
+    if shapes != 0 {
+        let used = SHAPE_BODY + p.read_u32_le(shapes * UNIT + 4);
+        let c = pool_take(p, used);
+        if c == 0 { return false; }
+        pool_copy(p, c + 4, shapes * UNIT + 4, used);
+        p.write_u32_le(b + 4 + SHAPES, c / UNIT);
+    }
+    return twin_groups(p, meta, b + 4);
+}
+
+fn twin_root(p: &mut [u8], from: usize, owner: usize) -> usize
+{
+    let kind = p[from + KIND];
+    let to = root_new(p, kind, owner);
+    if to == 0 { return 0; }
+    let mut good = false;
+    if kind == HASH_KIND || kind == SET_KIND { good = twin_table(p, from, to, root_mode(kind)); } else { good = twin_row(p, from, to, root_mode(kind)); }
+    if good == true && kind == STREAM_KIND { good = twin_meta(p, from, to); }
+    if good == true {
+        if kind == SORTED_KIND && p[to + DEEP] != 0 { sorted_side(p, to); }
+        return to;
+    }
+    root_drop(p, to);
+    return 0;
+}
+
+fn twin_find(t: &mut [u64], m: &mut [u8], key: &[u8]) -> (usize, usize)
+{
+    let base = t[POOL];
+    let p = cache_find(t, m[0..base], key);
+    if p == base { return (0, 0); }
+    if m[p + STATE + 1] == 0 { return (0, 0); }
+    if m.read_u32_le(p + VALUE) != 8 { return (desk_load(m, base, p, m[p + STATE + 1]), m.read_u64_le(p + DEADLINE)); }
+    return (m.read_u64_le(p + NODE + key.len()) * UNIT + 4, m.read_u64_le(p + DEADLINE));
+}
+
+fn container_copy(t: &mut [u64], m: &mut [u8], s: &[u8], a: usize, b: usize, c: usize, e: usize) -> bool
+{
+    let mut v: [u8; 8];
+    let base = t[POOL];
+    let (r, _) = twin_find(t, m, s[a..b]);
+    if r == 0 { return false; }
+    let size = root_bytes(m, base + r) + m.read_u32_le(base + r + TOTAL) * 32;
+    let ready = kinds_ready(t, m, size);
+    if ready == false { return false; }
+    let (from, deadline) = twin_find(t, m, s[a..b]);
+    if from == 0 { return false; }
+    let kind = m[base + from + KIND];
+    if from == DESK + 4 {
+        m.write_u64_le(base + DESK_FROM, 0);
+        let kept = kind_keep(t, m, s[c..e], from);
+        if kept == false { return false; }
+        kind_log(t, m, s);
+        return true;
+    }
+    let to = twin_root(m[base..m.len()], from, hashed(s[c..e], t[SEED]));
+    if to == 0 { return false; }
+    v.write_u64_le(0, to / UNIT);
+    let (ms, seq) = stream_end(t, m, s[c..e], kind);
+    if kind == STREAM_KIND {
+        let meta = base + m.read_u32_le(base + to + TABLE) * UNIT + 4;
+        m.write_u64_le(meta + BEFORE_MS, ms);
+        m.write_u64_le(meta + BEFORE_SEQ, seq);
+    }
+    let good = cache_store(t, m[0..base], s[c..e], v[0..8], deadline, kind);
+    if good == false {
+        root_drop(m[base..m.len()], to);
+        return false;
+    }
+    kind_log(t, m, s);
+    return true;
+}
+
+fn twin_short(p: &[u8], r: usize, mode: usize) -> (bool, bool)
+{
+    let size = p.read_u32_le(r + SIZE);
+    let mut whole = true;
+    let mut i = 0;
+    while i < size {
+        let b = table_bucket(p, r, i);
+        i = i + 1;
+        if b != 0 {
+            let mut at = b + BODY;
+            let end = at + p.read_u32_le(b + USED);
+            while at < end {
+                let (from, k, tail) = text_at(p, at);
+                if k > SHORT_TEXT { return (false, false); }
+                if whole == true {
+                    let (good, _) = integer(p[from..from + k]);
+                    whole = good;
+                }
+                at = tail;
+                if mode == PAIRS {
+                    let (_, n, next) = text_at(p, tail);
+                    if n > SHORT_TEXT { return (false, false); }
+                    at = next;
+                }
+            }
+        }
+    }
+    return (true, whole);
+}
+
+fn twin_brief(p: &[u8], r: usize) -> bool
+{
+    let total = p.read_u32_le(r + TOTAL);
+    let mut i = 0;
+    while i < total {
+        let (first, n) = row_get(p, r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        i = i + n;
+        while left > 0 {
+            left = left - 1;
+            let (_, k, tail) = text_at(p, at);
+            if k > SHORT_TEXT { return false; }
+            at = tail + 8;
+        }
+    }
+    return true;
+}
+
+fn container_encoding(p: &[u8], r: usize, d: &mut [u8]) -> usize
+{
+    let kind = p[r + KIND];
+    if kind == STREAM_KIND {
+        d.write(0, b"$6\r\nstream\r\n");
+        return 12;
+    }
+    let total = p.read_u32_le(r + TOTAL);
+    let mut small = false;
+    if kind == LIST_KIND {
+        if root_bytes(p, r) + 2 * total + 7 <= 8192 { small = true; }
+    } else if kind == SORTED_KIND {
+        if total <= 128 { small = twin_brief(p, r); }
+    } else if total <= 512 {
+        let (brief, whole) = twin_short(p, r, root_mode(kind));
+        if kind == HASH_KIND {
+            small = brief;
+        } else if whole == true {
+            d.write(0, b"$6\r\nintset\r\n");
+            return 12;
+        } else if total <= 128 {
+            small = brief;
+        }
+    }
+    if small == true {
+        d.write(0, b"$8\r\nlistpack\r\n");
+        return 14;
+    }
+    if kind == LIST_KIND || kind == SORTED_KIND {
+        if kind == LIST_KIND { d.write(0, b"$9\r\nquicklist\r\n"); } else { d.write(0, b"$8\r\nskiplist\r\n"); return 14; }
+        return 15;
+    }
+    d.write(0, b"$9\r\nhashtable\r\n");
+    return 15;
+}

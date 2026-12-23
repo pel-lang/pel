@@ -21,15 +21,20 @@ struct answer {
   uint64_t size, used;
 };
 
-extern struct answer cache_serve(uint64_t *, uint64_t, uint8_t *, uint64_t,
-                                 const uint8_t *, uint64_t, uint8_t *,
-                                 uint64_t);
+extern struct answer session_serve(uint64_t *, uint64_t, uint8_t *, uint64_t,
+                                   const uint8_t *, uint64_t, uint8_t *,
+                                   uint64_t);
 extern uint64_t cache_open(uint64_t *, uint64_t, uint64_t, uint64_t);
+extern uint64_t kinds_open(uint64_t *, uint64_t, uint8_t *, uint64_t, uint64_t,
+                           uint64_t);
 extern uint64_t cache_sweep(uint64_t *, uint64_t, uint8_t *, uint64_t,
                             uint64_t);
 
 
 enum { NOW = 0, EVICT = 12, NEED = 14, ROOM = 15, MOST = 16, LOST = 26 };
+enum { OWN = 3, ANSWER = 3, LENGTH = 4, PLACE = 65600 };
+enum { ADD_QUEUE = 1, DROP_QUEUE = 2, READ_QUEUE = 3, ADD_WATCH = 4, HOLD = 5 };
+enum { LATE = 6, FILLED = 1032 };
 enum { CLIENTS = 4096, SMALL = 1 << 16, TICK = 100, SCAN = 20000 };
 
 struct buffer {
@@ -38,18 +43,18 @@ struct buffer {
 };
 
 struct client {
-  struct buffer in, out;
-  uint64_t need;
-  int last, late;
+  struct buffer in, out, queue;
+  uint64_t need, held, until, own[OWN];
+  int last, late, again;
 };
 
 static struct pollfd polls[CLIENTS + 1];
 static struct client clients[CLIENTS + 1];
-static uint64_t *table, slots, bytes, room, seed;
+static uint64_t *session, *table, slots, bytes, room, pool, seed;
 static uint8_t *memory;
 static struct durable disk;
 static struct log_store store;
-static int logging;
+static int logging, count = 1;
 
 static void *map(uint64_t n) {
   int flags = MAP_PRIVATE | MAP_ANON | MAP_NORESERVE;
@@ -117,17 +122,20 @@ static uint64_t effective(void) {
 
 static int reset(struct log_store *s, int more) {
   if (more) {
-    munmap(table, slots * 8);
-    munmap(memory, bytes + room);
+    munmap(session, (PLACE + slots) * 8);
+    munmap(memory, bytes + room + pool);
     bytes *= 2;
   }
   if (more || !table) {
     slots = bytes / 40 + 2048;
     room = logging ? bytes * 2 + 4096 : 0;
-    table = map(slots * 8);
-    memory = map(bytes + room);
+    session = map((PLACE + slots) * 8);
+    table = session + PLACE;
+    pool = logging ? 0 : bytes;
+    memory = map(bytes + room + pool);
   }
   cache_open(table, slots, seed, bytes);
+  kinds_open(table, slots, memory, bytes + room + pool, bytes + room, seed);
   *s = (struct log_store){table, memory, slots, bytes, room};
   return 1;
 }
@@ -137,18 +145,127 @@ static void keep(void) {
   if (durable_waiting(&disk) > bytes / 4) durable_commit(&disk, table[NOW]);
 }
 
-static int serve(int fd, struct client *c) {
+static struct answer call(const uint8_t *data, uint64_t n, struct buffer *out) {
+  return session_serve(session, PLACE + slots, memory, bytes + room + pool, data, n,
+                       out->data + out->to, out->room - out->to);
+}
+
+static int obey(struct client *c, const uint8_t *data, struct answer a) {
+  struct buffer *q = &c->queue;
+  uint64_t n = a.used;
+  if (session[ANSWER] == DROP_QUEUE) {
+    q->to = 0;
+    trim(q);
+  }
+  if (session[ANSWER] == ADD_WATCH) {
+    data = c->out.data + c->out.to + a.size;
+    n = session[LENGTH];
+  } else if (session[ANSWER] != ADD_QUEUE) {
+    return 1;
+  }
+  if (q->room - q->to < n && !grow(q, q->to + n)) return 0;
+  memcpy(q->data + q->to, data, n);
+  q->to += n;
+  return 1;
+}
+
+static int transact(struct client *c) {
+  struct buffer *q = &c->queue, *out = &c->out;
+  uint64_t at = 0, length = session[LENGTH];
+  while (session[ANSWER] != DROP_QUEUE) {
+    struct answer a = call(q->data + at, q->to - at, out);
+    out->to += a.size;
+    at += a.used;
+    if (a.used || a.size) continue;
+    if (!grow(out, out->to + table[ROOM])) return 0;
+  }
+  obey(c, NULL, (struct answer){0, 0});
+  c->in.from += length;
+  return 1;
+}
+
+static uint32_t filled(void) {
+  uint32_t n = 0;
+  if (pool) memcpy(&n, memory + bytes + room + FILLED, sizeof n);
+  return n;
+}
+
+static uint32_t seen;
+
+static void resume(int i, int late) {
+  struct client *c = &clients[i];
+  uint64_t kept[OWN];
+  memcpy(kept, session, sizeof kept);
+  memcpy(session, c->own, sizeof c->own);
+  if (late) session[0] = LATE;
+  session[LENGTH] = seen;
+  for (;;) {
+    struct answer a = call(c->in.data + c->in.from, c->in.to - c->in.from, &c->out);
+    if (a.size || a.used) {
+      c->out.to += a.size;
+      c->in.from += a.used;
+      c->held = 0;
+      c->again = 1;
+      break;
+    }
+    if (session[ANSWER] == HOLD) break;
+    if (grow(&c->out, c->out.to + table[ROOM])) continue;
+    c->last = 1;
+    break;
+  }
+  memcpy(c->own, session, sizeof c->own);
+  memcpy(session, kept, sizeof kept);
+  if (logging) {
+    keep();
+    c->late = 1;
+  } else if (!flush(polls[i].fd, &c->out)) {
+    c->last = 1;
+  }
+  polls[i].events = c->out.to ? POLLOUT : POLLIN;
+}
+
+static void wake(void) {
+  while (filled() != seen) {
+    uint64_t past = 0;
+    seen = filled();
+    for (;;) {
+      int first = 0;
+      for (int i = 1; i < count; i++)
+        if (clients[i].held > past && (!first || clients[i].held < clients[first].held)) first = i;
+      if (!first) break;
+      past = clients[first].held;
+      resume(first, 0);
+    }
+  }
+}
+
+static int answer(int fd, struct client *c) {
+  static uint64_t turns;
   struct buffer *in = &c->in, *out = &c->out;
-  while (!c->last && in->from < in->to && in->to - in->from >= c->need) {
+  while (!c->last && !c->held && in->from < in->to && in->to - in->from >= c->need) {
     if (out->room == out->to && !grow(out, out->room + SMALL)) return 0;
-    struct answer a = cache_serve(table, slots, memory, bytes + room,
-                                  in->data + in->from, in->to - in->from,
-                                  out->data + out->to, out->room - out->to);
+    const uint8_t *data = in->data + in->from;
+    struct answer a = call(data, in->to - in->from, out);
+    if (session[ANSWER] == READ_QUEUE) {
+      if (!transact(c)) return 0;
+      if (logging) keep();
+      wake();
+      continue;
+    }
     if (logging) keep();
+    if (!obey(c, data, a)) return 0;
     out->to += a.size;
     in->from += a.used;
     c->need = 0;
-    if (a.used) continue;
+    if (session[ANSWER] == HOLD) {
+      c->held = ++turns;
+      c->until = session[LENGTH] ? table[NOW] + session[LENGTH] : 0;
+      break;
+    }
+    if (a.used) {
+      wake();
+      continue;
+    }
     if (a.size) {
       c->last = 1;
     } else if (table[NEED]) {
@@ -167,6 +284,13 @@ static int serve(int fd, struct client *c) {
   return flush(fd, out);
 }
 
+static int serve(int fd, struct client *c) {
+  memcpy(session, c->own, sizeof c->own);
+  int fine = answer(fd, c);
+  memcpy(c->own, session, sizeof c->own);
+  return fine;
+}
+
 static int turn(int fd, struct client *c, int ready) {
   if (!flush(fd, &c->out)) return 0;
   if (c->out.to) return !(ready & (POLLHUP | POLLERR));
@@ -179,18 +303,18 @@ static int turn(int fd, struct client *c, int ready) {
     if (n > 0) c->in.to += (uint64_t)n;
     else if (n == 0 || (errno != EAGAIN && errno != EINTR)) return 0;
   }
+  if (c->held) return 1;
   if (!serve(fd, c)) return 0;
   trim(&c->in);
   return !(c->last && !c->out.to);
 }
-
-static int count = 1;
 
 static void closed(int i) {
   struct client *c = &clients[i];
   close(polls[i].fd);
   free(c->in.data);
   free(c->out.data);
+  free(c->queue.data);
   count--;
   *c = clients[count];
   polls[i] = polls[count];
@@ -199,6 +323,18 @@ static void closed(int i) {
 
 static void leave_sockets(void) {
   for (int i = 0; i < count; i++) close(polls[i].fd);
+}
+
+static int patience(void) {
+  uint64_t least = TICK;
+  for (int i = 1; i < count; i++) {
+    struct client *c = &clients[i];
+    if (c->again) return 0;
+    if (!c->held || !c->until) continue;
+    uint64_t left = c->until > table[NOW] ? c->until - table[NOW] : 0;
+    if (left < least) least = left;
+  }
+  return (int)least;
 }
 
 int main(int argc, char **argv) {
@@ -226,7 +362,7 @@ int main(int argc, char **argv) {
     reset(&store, 0);
   }
   table[EVICT] = (uint64_t)evict;
-  table[MOST] = bytes / 4;
+  table[MOST] = bytes / 4 < UINT32_MAX ? bytes / 4 : UINT32_MAX;
   int door = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port)};
   at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -241,11 +377,16 @@ int main(int argc, char **argv) {
   polls[0] = (struct pollfd){.fd = door, .events = POLLIN};
   next = clock_ms(CLOCK_MONOTONIC) + TICK;
   for (;;) {
-    int ready = poll(polls, (nfds_t)count, passed ? 0 : durable_rewriting(&disk) ? 5 : TICK);
+    int ready = poll(polls, (nfds_t)count, passed ? 0 : durable_rewriting(&disk) ? 5 : patience());
     table[NOW] = effective();
+    for (int i = 1; i < count; i++) {
+      struct client *c = &clients[i];
+      if (c->held && c->until && c->until <= table[NOW]) resume(i, 1);
+      if (c->again) ready = 1;
+    }
     uint64_t now = clock_ms(CLOCK_MONOTONIC);
     if (now >= next || passed) {
-      passed = cache_sweep(table, slots, memory, bytes + room, SCAN) > SCAN / 4;
+      passed = !session[7] && cache_sweep(table, slots, memory, bytes + room, SCAN) > SCAN / 4;
       next = now + TICK;
     }
     if (logging) {
@@ -259,7 +400,8 @@ int main(int argc, char **argv) {
     if (ready <= 0) continue;
     for (int i = count - 1; i > 0; i--) {
       struct client *c = &clients[i];
-      if (!polls[i].revents) continue;
+      if (!polls[i].revents && !c->again) continue;
+      c->again = 0;
       if (turn(polls[i].fd, c, polls[i].revents)) {
         polls[i].events = c->out.to ? POLLOUT : POLLIN;
         continue;

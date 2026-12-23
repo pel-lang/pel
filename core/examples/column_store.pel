@@ -1,0 +1,864 @@
+use column;
+
+const LINK: usize = (1 << 40) - 1;
+const MIX: usize = 11400714819323198485;
+
+spec fn rank(keys: &[u8], i: usize) -> usize { keys.read_u64_le(8 * i) }
+
+spec fn entry(index: &[u8], i: usize, row: usize) -> usize { if index.read_u32_le(4 * i) == row { 1 } else { 0 } }
+
+spec fn entries(index: &[u8], n: usize, row: usize) -> usize {
+    if n == 0 { 0 } else { entries(index, n - 1, row) + entry(index, n - 1, row) }
+}
+
+spec fn digit(keys: &[u8], i: usize, shift: usize) -> usize { rank(keys, i) >> shift & 255 }
+
+spec fn reached(store: &[u8], from: usize, p: usize, fuel: usize) -> bool {
+    if fuel == 0 { false } else {
+        if from == p { true } else { reached(store, store.read_u64_le(from) % 1099511627776, p, fuel - 1) }
+    }
+}
+
+spec fn led(store: &[u8], bucket: usize, p: usize, fuel: usize) -> bool {
+    if fuel == 0 { false } else {
+        reached(store, store.read_u64_le(bucket) % 1099511627776, p, fuel)
+    }
+}
+
+fn mixed(x: u64) -> u64 {
+    return (x ^ x >> 32).wrapping_mul(MIX);
+}
+
+fn hash_first(hash: &mut [u8], key: &[u8], n: usize, mix: u64) -> usize {
+    let mut i = 0;
+    while i < n {
+        let x = key.read_u64_le(8 * i);
+        hash.write_u64_le(8 * i, (x ^ x >> 32).wrapping_mul(mix));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn hash_next(hash: &mut [u8], key: &[u8], n: usize, mix: u64) -> usize {
+    let mut i = 0;
+    while i < n {
+        let h = hash.read_u64_le(8 * i);
+        let x = key.read_u64_le(8 * i) ^ h ^ h >> 29;
+        hash.write_u64_le(8 * i, (x ^ x >> 32).wrapping_mul(mix));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn group_one(store: &mut [u8], slots: &mut [u8], key: &[u8], n: usize, shift: usize, first: usize, stride: usize)
+    -> usize
+{
+    let mut i = 0;
+    let mut next = first;
+    while i < n {
+        let x = key.read_u64_le(8 * i);
+        let h = (x ^ x >> 32).wrapping_mul(MIX) >> shift;
+        let head = store.read_u64_le(8 * (h >> 4));
+        let mut p = head & LINK;
+        while p != 0 {
+            if store.read_u64_le(p + 8) == x { break; }
+            p = store.read_u64_le(p) & LINK;
+        }
+        if p == 0 {
+            p = next;
+            next = next + stride;
+            store.write_u64_le(p + 8, x);
+            store.write_u64_le(p, store.read_u64_le(p) | head & LINK);
+            store.write_u64_le(8 * (h >> 4), head >> 40 << 40 | p | 1 << 40 + (h & 15));
+        }
+        slots.write_u64_le(8 * i, p);
+        i = i + 1;
+    }
+    return next;
+}
+
+fn group_two(store: &mut [u8], slots: &mut [u8], key: &[u8], also: &[u8], n: usize, shift: usize, first: usize,
+    stride: usize) -> usize
+{
+    let mut i = 0;
+    let mut next = first;
+    while i < n {
+        let x = key.read_u64_le(8 * i);
+        let y = also.read_u64_le(8 * i);
+        let g = (x ^ x >> 32).wrapping_mul(MIX);
+        let z = y ^ g ^ g >> 29;
+        let h = (z ^ z >> 32).wrapping_mul(MIX) >> shift;
+        let head = store.read_u64_le(8 * (h >> 4));
+        let mut p = head & LINK;
+        while p != 0 {
+            if store.read_u64_le(p + 8) == x && store.read_u64_le(p + 16) == y { break; }
+            p = store.read_u64_le(p) & LINK;
+        }
+        if p == 0 {
+            p = next;
+            next = next + stride;
+            store.write_u64_le(p + 8, x);
+            store.write_u64_le(p + 16, y);
+            store.write_u64_le(p, store.read_u64_le(p) | head & LINK);
+            store.write_u64_le(8 * (h >> 4), head >> 40 << 40 | p | 1 << 40 + (h & 15));
+        }
+        slots.write_u64_le(8 * i, p);
+        i = i + 1;
+    }
+    return next;
+}
+
+fn link_row(store: &mut [u8], p: usize, h: usize) -> usize
+    ensures led(store, 8 * (h >> 4), p, 1) == true
+{
+    let at = 8 * (h >> 4);
+    let head = store.read_u64_le(at);
+    store.write_u64_le(p, store.read_u64_le(p) | head & LINK);
+    store.write_u64_le(at, head >> 40 << 40 | p | 1 << 40 + (h & 15));
+    return 0;
+}
+
+fn link_rows(store: &mut [u8], hash: &[u8], first: usize, stride: usize, n: usize, shift: usize) -> usize {
+    let mut i = 0;
+    let mut p = first;
+    while i < n {
+        let h = hash.read_u64_le(8 * i) >> shift;
+        let at = 8 * (h >> 4);
+        let head = store.read_u64_le(at);
+        store.write_u64_le(p, store.read_u64_le(p) | head & LINK);
+        store.write_u64_le(at, head >> 40 << 40 | p | 1 << 40 + (h & 15));
+        p = p + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn link_known(store: &mut [u8], hash: &[u8], mask: &[u8], first: usize, stride: usize, n: usize, shift: usize)
+    -> usize
+{
+    let mut i = 0;
+    let mut p = first;
+    while i < n {
+        if mask.read_u64_le(8 * i) != 0 { link_row(store, p, hash.read_u64_le(8 * i) >> shift); }
+        p = p + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn fill_cells(store: &mut [u8], first: usize, stride: usize, n: usize, value: u64) -> usize {
+    let mut i = 0;
+    let mut p = first;
+    while i < n {
+        store.write_u64_le(p, value);
+        p = p + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn put_cells(store: &mut [u8], reg: &[u8], first: usize, stride: usize, n: usize) -> usize {
+    let mut i = 0;
+    let mut p = first;
+    while i < n {
+        store.write_u64_le(p, reg.read_u64_le(8 * i));
+        p = p + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn put_nulls(store: &mut [u8], mask: &[u8], first: usize, stride: usize, n: usize, bit: u64) -> usize {
+    let mut i = 0;
+    let mut p = first;
+    while i < n {
+        store.write_u64_le(p, store.read_u64_le(p) | (mask.read_u64_le(8 * i) ^ ONES) & bit);
+        p = p + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn take_cells(to: &mut [u8], store: &[u8], hits: &[u8], n: usize, cell: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        to.write_u64_le(8 * i, store.read_u64_le(hits.read_u64_le(8 * i) + cell));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn take_nulls(mask: &mut [u8], to: &mut [u8], store: &[u8], hits: &[u8], n: usize, bit: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        let m = (store.read_u64_le(hits.read_u64_le(8 * i)) >> bit & 1).wrapping_add(ONES);
+        mask.write_u64_le(8 * i, m);
+        to.write_u64_le(8 * i, to.read_u64_le(8 * i) & m);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn full_sum(low: u64, high: u64) -> (u64, u64) {
+    let part = high.wrapping_mul(1 << 32);
+    let sum = part.wrapping_add(low);
+    let mut top = (high >> 32 ^ 2147483648).wrapping_add(ONES - 2147483647);
+    if sum < part { top = top.wrapping_add(1); }
+    if low >= TOP { top = top.wrapping_add(ONES); }
+    return (sum, top);
+}
+
+fn take_sums(to: &mut [u8], store: &[u8], hits: &[u8], n: usize, cell: usize, part: u64) -> usize {
+    let mut i = 0;
+    let mut bad = 0;
+    while i < n {
+        let p = hits.read_u64_le(8 * i) + cell;
+        let (low, high) = full_sum(store.read_u64_le(p), store.read_u64_le(p + 8));
+        if part == 2 { to.write_u64_le(8 * i, high); } else { to.write_u64_le(8 * i, low); }
+        if part == 0 && high != (low >> 63).wrapping_mul(ONES) { bad = 1; }
+        i = i + 1;
+    }
+    return bad;
+}
+
+fn sum_slots(store: &mut [u8], slots: &[u8], reg: &[u8], n: usize, cell: usize, flip: u64, small: u64) -> u64 {
+    let mut i = 0;
+    let mut bad = 0;
+    while i < n {
+        let p = slots.read_u64_le(8 * i) + cell;
+        let x = reg.read_u64_le(8 * i);
+        store.write_u64_le(p, store.read_u64_le(p).wrapping_add((x ^ flip).wrapping_add(flip & 1)));
+        bad = bad | x.wrapping_add(small);
+        i = i + 1;
+    }
+    return bad;
+}
+
+const LANE: usize = 2048;
+
+fn sum_lanes(lanes: &mut [u8], slots: &[u8], reg: &[u8], n: usize, delta: u64, small: u64) -> u64 {
+    let mut i = 0;
+    let mut bad = 0;
+    while i + 3 < n {
+        let p = slots.read_u64_le(8 * i).wrapping_add(delta);
+        let x = reg.read_u64_le(8 * i);
+        lanes.write_u64_le(p, lanes.read_u64_le(p).wrapping_add(x));
+        let j = i + 1;
+        let q = slots.read_u64_le(8 * j).wrapping_add(delta) + LANE;
+        let y = reg.read_u64_le(8 * j);
+        lanes.write_u64_le(q, lanes.read_u64_le(q).wrapping_add(y));
+        let k = i + 2;
+        let r = slots.read_u64_le(8 * k).wrapping_add(delta) + 2 * LANE;
+        let z = reg.read_u64_le(8 * k);
+        lanes.write_u64_le(r, lanes.read_u64_le(r).wrapping_add(z));
+        let l = i + 3;
+        let s = slots.read_u64_le(8 * l).wrapping_add(delta) + 3 * LANE;
+        let u = reg.read_u64_le(8 * l);
+        lanes.write_u64_le(s, lanes.read_u64_le(s).wrapping_add(u));
+        bad = bad | (x.wrapping_add(small) | y.wrapping_add(small) | (z.wrapping_add(small) | u.wrapping_add(small)));
+        i = i + 4;
+    }
+    while i < n {
+        let p = slots.read_u64_le(8 * i).wrapping_add(delta);
+        let x = reg.read_u64_le(8 * i);
+        lanes.write_u64_le(p, lanes.read_u64_le(p).wrapping_add(x));
+        bad = bad | x.wrapping_add(small);
+        i = i + 1;
+    }
+    return bad;
+}
+
+fn count_lanes(lanes: &mut [u8], slots: &[u8], n: usize, delta: u64) -> usize {
+    let mut i = 0;
+    while i + 3 < n {
+        let p = slots.read_u64_le(8 * i).wrapping_add(delta);
+        lanes.write_u64_le(p, lanes.read_u64_le(p) + 1);
+        let j = i + 1;
+        let q = slots.read_u64_le(8 * j).wrapping_add(delta) + LANE;
+        lanes.write_u64_le(q, lanes.read_u64_le(q) + 1);
+        let k = i + 2;
+        let r = slots.read_u64_le(8 * k).wrapping_add(delta) + 2 * LANE;
+        lanes.write_u64_le(r, lanes.read_u64_le(r) + 1);
+        let l = i + 3;
+        let s = slots.read_u64_le(8 * l).wrapping_add(delta) + 3 * LANE;
+        lanes.write_u64_le(s, lanes.read_u64_le(s) + 1);
+        i = i + 4;
+    }
+    while i < n {
+        let p = slots.read_u64_le(8 * i).wrapping_add(delta);
+        lanes.write_u64_le(p, lanes.read_u64_le(p) + 1);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn join_lanes(store: &mut [u8], lanes: &mut [u8], first: usize, stride: usize, rows: usize, cell: usize,
+    live: u64) -> usize
+{
+    let mut i = 0;
+    let mut p = first + cell;
+    let mut q = cell;
+    while i < rows {
+        let a = lanes.read_u64_le(q).wrapping_add(lanes.read_u64_le(q + LANE));
+        let b = lanes.read_u64_le(q + 2 * LANE).wrapping_add(lanes.read_u64_le(q + 3 * LANE));
+        store.write_u64_le(p, store.read_u64_le(p).wrapping_add(a.wrapping_add(b) & live));
+        lanes.write_u64_le(q, 0);
+        lanes.write_u64_le(q + LANE, 0);
+        lanes.write_u64_le(q + 2 * LANE, 0);
+        lanes.write_u64_le(q + 3 * LANE, 0);
+        p = p + stride;
+        q = q + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn sum_slots_wide(store: &mut [u8], slots: &[u8], reg: &[u8], n: usize, cell: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        let p = slots.read_u64_le(8 * i) + cell;
+        let x = reg.read_u64_le(8 * i);
+        store.write_u64_le(p, store.read_u64_le(p).wrapping_add(x & WORD));
+        store.write_u64_le(p + 8, store.read_u64_le(p + 8)
+            .wrapping_add((x >> 32 ^ 2147483648).wrapping_add(ONES - 2147483647)));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn carry(store: &mut [u8], first: usize, stride: usize, rows: usize, cell: usize) -> usize {
+    let mut i = 0;
+    let mut p = first + cell;
+    while i < rows {
+        let low = store.read_u64_le(p);
+        store.write_u64_le(p, low & WORD);
+        store.write_u64_le(p + 8, store.read_u64_le(p + 8)
+            .wrapping_add((low >> 32 ^ 2147483648).wrapping_add(ONES - 2147483647)));
+        p = p + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn count_slots(store: &mut [u8], slots: &[u8], n: usize, cell: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        let p = slots.read_u64_le(8 * i) + cell;
+        store.write_u64_le(p, store.read_u64_le(p).wrapping_add(1));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn count_slots_known(store: &mut [u8], slots: &[u8], mask: &[u8], n: usize, cell: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        let p = slots.read_u64_le(8 * i) + cell;
+        store.write_u64_le(p, store.read_u64_le(p).wrapping_add(mask.read_u64_le(8 * i) & 1));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn least_slots(store: &mut [u8], slots: &[u8], reg: &[u8], n: usize, cell: usize, flip: u64) -> usize {
+    let mut i = 0;
+    while i < n {
+        let p = slots.read_u64_le(8 * i) + cell;
+        let x = reg.read_u64_le(8 * i) ^ flip;
+        let y = store.read_u64_le(p) ^ flip;
+        let z = choose(x < y, x, y);
+        store.write_u64_le(p, z ^ flip);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn least_slots_known(store: &mut [u8], slots: &[u8], reg: &[u8], mask: &[u8], n: usize, cell: usize, flip: u64)
+    -> usize
+{
+    let mut i = 0;
+    while i < n {
+        if mask.read_u64_le(8 * i) != 0 {
+            let p = slots.read_u64_le(8 * i) + cell;
+            let x = reg.read_u64_le(8 * i);
+            if x ^ flip < store.read_u64_le(p) ^ flip { store.write_u64_le(p, x); }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn clear_nulls(store: &mut [u8], slots: &[u8], mask: &[u8], n: usize, bit: u64) -> usize {
+    let mut i = 0;
+    while i < n {
+        let p = slots.read_u64_le(8 * i);
+        store.write_u64_le(p, store.read_u64_le(p) & (mask.read_u64_le(8 * i) & bit ^ ONES));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn probe_heads(store: &[u8], cands: &mut [u8], heads: &mut [u8], n: usize, shift: usize, link: u64, one: u64)
+    -> usize
+{
+    let mut i = 0;
+    let mut j = 0;
+    while i < n {
+        let h = heads.read_u64_le(8 * i) >> shift;
+        let b = store.read_u64_le(8 * (h >> 4));
+        cands.write_u16_le(2 * j, i);
+        heads.write_u64_le(8 * j, b & link);
+        j = j + (b >> 40 >> (h & 15) & one);
+        i = i + 1;
+    }
+    return j;
+}
+
+const HITS_AT: usize = 2048;
+
+fn probe_chains(store: &[u8], key: &[u8], cands: &[u8], heads: &[u8], pairs: &mut [u8], from: usize, n: usize)
+    -> (usize, usize)
+{
+    let mut i = from;
+    let mut j = 0;
+    while i < n {
+        let r = cands.read_u16_le(2 * i);
+        let x = key.read_u64_le(8 * r);
+        let mut p = heads.read_u64_le(8 * i);
+        let was = j;
+        while p != 0 {
+            if store.read_u64_le(p + 8) == x {
+                if j == BATCH {
+                    if was > 0 { return (was, i); }
+                    return (ONES, i);
+                }
+                pairs.write_u16_le(2 * j, r);
+                pairs.write_u64_le(HITS_AT + 8 * j, p);
+                j = j + 1;
+            }
+            p = store.read_u64_le(p) & LINK;
+        }
+        i = i + 1;
+    }
+    return (j, n);
+}
+
+fn probe_long(store: &[u8], x: u64, r: usize, pairs: &mut [u8], from: usize) -> (usize, usize) {
+    let mut j = 0;
+    let mut p = from;
+    while p != 0 {
+        if store.read_u64_le(p + 8) == x {
+            if j == BATCH { return (j, p); }
+            pairs.write_u16_le(2 * j, r);
+            pairs.write_u64_le(HITS_AT + 8 * j, p);
+            j = j + 1;
+        }
+        p = store.read_u64_le(p) & LINK;
+    }
+    return (j, 0);
+}
+
+fn verify(pairs: &mut [u8], store: &[u8], key: &[u8], n: usize, cell: usize) -> usize {
+    let mut i = 0;
+    let mut j = 0;
+    while i < n {
+        let r = pairs.read_u16_le(2 * i);
+        let p = pairs.read_u64_le(HITS_AT + 8 * i);
+        pairs.write_u16_le(2 * j, r);
+        pairs.write_u64_le(HITS_AT + 8 * j, p);
+        if store.read_u64_le(p + cell) == key.read_u64_le(8 * r) { j = j + 1; }
+        i = i + 1;
+    }
+    return j;
+}
+
+fn verify_known(pairs: &mut [u8], mask: &[u8], n: usize) -> usize {
+    let mut i = 0;
+    let mut j = 0;
+    while i < n {
+        let r = pairs.read_u16_le(2 * i);
+        pairs.write_u16_le(2 * j, r);
+        pairs.write_u64_le(HITS_AT + 8 * j, pairs.read_u64_le(HITS_AT + 8 * i));
+        j = j + (mask.read_u64_le(8 * r) & 1);
+        i = i + 1;
+    }
+    return j;
+}
+
+fn mark(seen: &mut [u8], pairs: &[u8], n: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        seen[pairs.read_u16_le(2 * i)] = 1;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn choose_marked(list: &mut [u8], seen: &[u8], n: usize, flip: u64) -> usize {
+    let mut i = 0;
+    let mut j = 0;
+    while i < n {
+        list.write_u16_le(2 * j, i);
+        j = j + (seen[i] ^ flip);
+        i = i + 1;
+    }
+    return j;
+}
+
+fn probe_seen(store: &[u8], key: &[u8], cands: &[u8], heads: &[u8], seen: &mut [u8], n: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        let r = cands.read_u16_le(2 * i);
+        let x = key.read_u64_le(8 * r);
+        let mut p = heads.read_u64_le(8 * i);
+        while p != 0 {
+            if store.read_u64_le(p + 8) == x {
+                seen[r] = 1;
+                break;
+            }
+            p = store.read_u64_le(p) & LINK;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn clear_unknown(seen: &mut [u8], mask: &[u8], n: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        seen[i] = seen[i] & (mask.read_u64_le(8 * i) & 1);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn text_hash(data: &[u8], at: usize, len: usize) -> u64
+    requires at + len <= data.len()
+{
+    let mut h = len.wrapping_mul(MIX);
+    let mut k = 0;
+    while k + 8 <= len {
+        h = mixed(h ^ h >> 29 ^ data.read_u64_le(at + k));
+        k = k + 8;
+    }
+    let mut x = 0;
+    while k < len {
+        x = x << 8 | data[at + k];
+        k = k + 1;
+    }
+    return mixed(h ^ h >> 29 ^ x);
+}
+
+fn intern(to: &mut [u8], store: &mut [u8], data: &[u8], reg: &[u8], n: usize, first: usize, rows: usize,
+    most: usize) -> usize
+{
+    let mut i = 0;
+    let mut count = rows;
+    let shift = 63 - first.trailing_zeros();
+    while i < n {
+        let t = reg.read_u64_le(8 * i);
+        let at = t >> 24;
+        let len = t & 16777215;
+        let h = text_hash(data, at, len) >> shift;
+        let mut p = store.read_u64_le(8 * (h >> 4)) & LINK;
+        while p != 0 {
+            let u = store.read_u64_le(p + 8);
+            if u & 16777215 == len {
+                if same_text(data, u >> 24, at, len) { break; }
+            }
+            p = store.read_u64_le(p) & LINK;
+        }
+        if p == 0 {
+            if count == most { return ONES; }
+            p = first + 16 * count;
+            store.write_u64_le(p, 0);
+            store.write_u64_le(p + 8, t);
+            link_row(store, p, h);
+            count = count + 1;
+        }
+        to.write_u64_le(8 * i, store.read_u64_le(p + 8));
+        i = i + 1;
+    }
+    return count;
+}
+
+fn number_rows(index: &mut [u8], n: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        index.write_u32_le(4 * i, i);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn sort_keys(keys: &mut [u8], index: &[u8], store: &[u8], n: usize, first: usize, stride: usize, flip: u64)
+    -> usize
+{
+    let mut i = 0;
+    while i < n {
+        keys.write_u64_le(8 * i, store.read_u64_le(first + index.read_u32_le(4 * i) * stride) ^ flip);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn histogram(counts: &mut [u8], keys: &[u8], n: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        let x = keys.read_u64_le(8 * i);
+        let a = 4 * (x & 255);
+        counts.write_u32_le(a, counts.read_u32_le(a) + 1);
+        let b = 1024 + 4 * (x >> 8 & 255);
+        counts.write_u32_le(b, counts.read_u32_le(b) + 1);
+        let c = 2048 + 4 * (x >> 16 & 255);
+        counts.write_u32_le(c, counts.read_u32_le(c) + 1);
+        let d = 3072 + 4 * (x >> 24 & 255);
+        counts.write_u32_le(d, counts.read_u32_le(d) + 1);
+        let e = 4096 + 4 * (x >> 32 & 255);
+        counts.write_u32_le(e, counts.read_u32_le(e) + 1);
+        let f = 5120 + 4 * (x >> 40 & 255);
+        counts.write_u32_le(f, counts.read_u32_le(f) + 1);
+        let g = 6144 + 4 * (x >> 48 & 255);
+        counts.write_u32_le(g, counts.read_u32_le(g) + 1);
+        let h = 7168 + 4 * (x >> 56);
+        counts.write_u32_le(h, counts.read_u32_le(h) + 1);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn starts(counts: &mut [u8]) -> usize {
+    let mut i = 0;
+    let mut sum = 0;
+    while i < 256 {
+        let n = counts.read_u32_le(4 * i);
+        counts.write_u32_le(4 * i, sum);
+        sum = sum + n;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn scatter(to: &mut [u8], places: &mut [u8], keys: &[u8], index: &[u8], counts: &mut [u8], n: usize, shift: usize)
+    -> usize
+    ensures forall j in 1..n: digit(to, j - 1, shift) <= digit(to, j, shift),
+        forall v in 0..n: entries(places, n, v) == entries(index, n, v)
+{
+    let mut i = 0;
+    while i < n {
+        let x = keys.read_u64_le(8 * i);
+        let d = 4 * (x >> shift & 255);
+        let p = counts.read_u32_le(d);
+        counts.write_u32_le(d, p + 1);
+        to.write_u64_le(8 * p, x);
+        places.write_u32_le(4 * p, index.read_u32_le(4 * i));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn part_nulls(to: &mut [u8], index: &[u8], store: &[u8], n: usize, first: usize, stride: usize, bit: usize,
+    last: u64) -> usize
+{
+    let mut j = 0;
+    let mut side = last;
+    let mut round = 0;
+    while round < 2 {
+        let mut i = 0;
+        while i < n {
+            let r = index.read_u32_le(4 * i);
+            if (store.read_u64_le(first + r * stride) >> bit & 1 ^ 1) == side {
+                to.write_u32_le(4 * j, r);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        side = side ^ 1;
+        round = round + 1;
+    }
+    return 0;
+}
+
+fn text_after(data: &[u8], x: u64, y: u64, wrong: usize) -> bool {
+    return text_order(data, x >> 24, x & 16777215, y >> 24, y & 16777215) == wrong;
+}
+
+fn merge_texts(to: &mut [u8], from: &[u8], data: &[u8], n: usize, width: usize, keys: usize, wrong: usize)
+    -> usize
+{
+    let mut low = 0;
+    let mut o = 0;
+    while low < n {
+        let mut middle = low + width;
+        if middle > n { middle = n; }
+        let mut end = middle + width;
+        if end > n { end = n; }
+        let mut i = low;
+        let mut j = middle;
+        while o < end {
+            let mut right = false;
+            if i == middle { right = true; } else {
+                if j < end {
+                    right = text_after(data, from.read_u64_le(8 * i), from.read_u64_le(8 * j), wrong);
+                }
+            }
+            let mut p = i;
+            if right { p = j; j = j + 1; } else { i = i + 1; }
+            to.write_u64_le(8 * o, from.read_u64_le(8 * p));
+            to.write_u32_le(keys + 4 * o, from.read_u32_le(keys + 4 * p));
+            o = o + 1;
+        }
+        low = end;
+    }
+    return 0;
+}
+
+fn copy32(to: &mut [u8], from: &[u8], n: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        to.write_u32_le(4 * i, from.read_u32_le(4 * i));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn order_hits(hits: &mut [u8], index: &[u8], n: usize, first: usize, stride: usize) -> usize {
+    let mut i = 0;
+    while i < n {
+        hits.write_u64_le(8 * i, first + index.read_u32_le(4 * i) * stride);
+        i = i + 1;
+    }
+    return 0;
+}
+
+const DESCENDING: usize = 1;
+const NULLS_FIRST: usize = 2;
+
+fn cut_keys(index: &mut [u8], keys: &[u8], counts: &mut [u8], n: usize, want: usize) -> usize {
+    let mut least = ONES;
+    let mut most = 0;
+    let mut i = 0;
+    while i < n {
+        let x = keys.read_u64_le(8 * i);
+        least = choose(x < least, x, least);
+        most = choose(x > most, x, most);
+        i = i + 1;
+    }
+    let mut shift = 54 - (most - least).leading_zeros();
+    if most - least < 1024 { shift = 0; }
+    fill64(counts, 1024, 0);
+    i = 0;
+    while i < n {
+        let d = 4 * (keys.read_u64_le(8 * i) - least >> shift);
+        counts.write_u32_le(d, counts.read_u32_le(d) + 1);
+        i = i + 1;
+    }
+    let mut last = 0;
+    let mut sum = counts.read_u32_le(0);
+    while sum < want && last < 1023 {
+        last = last + 1;
+        sum = sum + counts.read_u32_le(4 * last);
+    }
+    let mut j = 0;
+    i = 0;
+    while i < n {
+        index.write_u32_le(4 * j, index.read_u32_le(4 * i));
+        let step = choose(keys.read_u64_le(8 * i) - least >> shift <= last, 1, 0);
+        j = j + step;
+        i = i + 1;
+    }
+    return j;
+}
+
+fn sort_part(area: &mut [u8], counts: &mut [u8], n: usize, half: usize, side: usize) -> usize {
+    let mut from = side;
+    let keys = half / 12 * 8;
+    fill64(counts, 1024, 0);
+    if side == 0 { histogram(counts, area[0..keys], n); } else { histogram(counts, area[half..half + keys], n); }
+    let mut d = 0;
+    while d < 8 {
+        let mut x = 0;
+        if from == 0 { x = area.read_u64_le(0); } else { x = area.read_u64_le(half); }
+        let part = 1024 * d;
+        if counts.read_u32_le(part + 4 * (x >> 8 * d & 255)) != n {
+            starts(counts[part..part + 1024]);
+            if from == 0 {
+                scatter(area[half..half + keys], area[half + keys..2 * half], area[0..keys], area[keys..half],
+                    counts[part..part + 1024], n, 8 * d);
+            } else {
+                scatter(area[0..keys], area[keys..half], area[half..half + keys], area[half + keys..2 * half],
+                    counts[part..part + 1024], n, 8 * d);
+            }
+            from = 1 - from;
+        }
+        d = d + 1;
+    }
+    return from;
+}
+
+fn sort_texts(area: &mut [u8], data: &[u8], n: usize, half: usize, side: usize, wrong: usize) -> usize {
+    let mut from = side;
+    let keys = half / 12 * 8;
+    let mut width = 1;
+    while width < n {
+        if from == 0 {
+            merge_texts(area[half..2 * half], area[0..half], data, n, width, keys, wrong);
+        } else {
+            merge_texts(area[0..half], area[half..2 * half], data, n, width, keys, wrong);
+        }
+        from = 1 - from;
+        width = 2 * width;
+    }
+    return from;
+}
+
+fn flip_of(cell: u64) -> u64 {
+    if cell >> 16 & 1 == 1 { return 0; }
+    if cell >> 8 & DESCENDING != 0 { return TOP - 1; }
+    return TOP;
+}
+
+fn cut_rows(area: &mut [u8], counts: &mut [u8], store: &[u8], n: usize, first: usize, stride: usize, cell: u64,
+    want: usize) -> usize
+{
+    if want == 0 || want >= n / 4 || cell >> 16 & 3 != 0 { return n; }
+    let half = area.len() / 2;
+    let keys = half / 12 * 8;
+    sort_keys(area[0..keys], area[keys..half], store, n, first + 8 + 8 * (cell & 255), stride, flip_of(cell));
+    return cut_keys(area[keys..half], area[0..keys], counts, n, want);
+}
+
+fn sort_rows(area: &mut [u8], counts: &mut [u8], store: &[u8], data: &[u8], n: usize, first: usize,
+    stride: usize, cell: u64) -> usize
+{
+    let half = area.len() / 2;
+    let keys = half / 12 * 8;
+    let mut side = cell >> 32;
+    let at = first + 8 + 8 * (cell & 255);
+    let flags = cell >> 8 & 3;
+    if n < 2 { return side; }
+    let flip = flip_of(cell);
+    if side == 0 {
+        sort_keys(area[0..keys], area[keys..half], store, n, at, stride, flip);
+    } else {
+        sort_keys(area[half..half + keys], area[half + keys..2 * half], store, n, at, stride, flip);
+    }
+    if cell >> 16 & 1 == 1 {
+        let mut wrong = 2;
+        if flags & DESCENDING != 0 { wrong = 0; }
+        side = sort_texts(area, data, n, half, side, wrong);
+    } else {
+        side = sort_part(area, counts, n, half, side);
+    }
+    if cell >> 17 & 1 == 1 {
+        let mut last = 1;
+        if flags & NULLS_FIRST != 0 { last = 0; }
+        if side == 0 {
+            part_nulls(area[half + keys..2 * half], area[keys..half], store, n, first, stride, 40 + (cell & 255), last);
+        } else {
+            part_nulls(area[keys..half], area[half + keys..2 * half], store, n, first, stride, 40 + (cell & 255), last);
+        }
+        side = 1 - side;
+    }
+    return side;
+}

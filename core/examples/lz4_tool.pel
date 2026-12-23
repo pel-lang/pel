@@ -1,0 +1,389 @@
+use system;
+use files;
+use lz4_frame;
+use lz4_pack;
+use lz4_write;
+
+const DAMAGED: usize = 1;
+const FAILED: usize = 2;
+const PIECE: usize = 1048576;
+const SPACE: usize = 8519712;
+const SLOTS_USED: usize = 64;
+
+const POS: usize = 32;
+const HAVE: usize = 33;
+const MADE: usize = 34;
+const WANT: usize = 35;
+const MODE: usize = 36;
+const SHAPE: usize = 38;
+const CHOSEN: usize = 39;
+const FORCE: usize = 40;
+const NAMES: usize = 41;
+const SOURCE: usize = 42;
+const TARGET: usize = 44;
+const BOOK: usize = 46;
+
+const NO_FRAME: usize = b"--no-fra";
+const FRAME_CRC: usize = b"rame-crc";
+const CONTENTS: usize = b"--conten";
+const ENT_SIZE: usize = b"ent-size";
+const FAST: usize = b"fast";
+const BEST: usize = b"best";
+const ENDING: usize = b".lz4";
+
+const DECODE: usize = 1;
+const ENCODE: usize = 2;
+
+const WORDS: [u8; 224] = b"usage: lz4 [-dzf] [-1..12] [-B4..7] [-BD] [-BX] [-D file] [in] [out]\nlz4: cannot open input\nlz4: bad dictionary\nlz4: cannot create output\nlz4: cannot read or write\nlz4: damaged input\nlz4: input is cut off\nlz4: input changed\n";
+
+fn tell(from: usize, to: usize, status: usize) -> usize with io
+    requires from <= to, to <= WORDS.len()
+{
+    let lost = write_all(ERRORS, WORDS[from..to]);
+    if lost != 0 { return status; }
+    return status;
+}
+
+fn long(t: &mut [u64], word: &[u8]) -> bool
+    requires t.len() >= SLOTS_USED
+{
+    let n = word.len();
+    if n == 14 && word.read_u64_le(0) == NO_FRAME && word.read_u64_le(6) == FRAME_CRC {
+        t[CHOSEN] = t[CHOSEN] & 59;
+        return true;
+    }
+    if n == 14 && word.read_u64_le(0) == CONTENTS && word.read_u64_le(6) == ENT_SIZE {
+        t[CHOSEN] = t[CHOSEN] | SIZED;
+        return true;
+    }
+    if n == 6 && word.read_u32_le(2) == FAST {
+        t[LEVEL] = 1;
+        return true;
+    }
+    if n == 6 && word.read_u32_le(2) == BEST {
+        t[LEVEL] = 12;
+        return true;
+    }
+    return false;
+}
+
+fn letters(t: &mut [u64], word: &[u8]) -> bool
+    requires t.len() >= SLOTS_USED
+{
+    let mut k = 1;
+    let mut blocks = false;
+    while k < word.len()
+        invariant k <= word.len()
+    {
+        let c = word[k];
+        k = k + 1;
+        if blocks && c >= b'4' && c <= b'7' { t[SHAPE] = c - b'0'; continue; }
+        if blocks && c == b'D' { t[CHOSEN] = t[CHOSEN] & 31; continue; }
+        if blocks && c == b'I' { t[CHOSEN] = t[CHOSEN] | ALONE; continue; }
+        if blocks && c == b'X' { t[CHOSEN] = t[CHOSEN] | SUMMED; continue; }
+        blocks = false;
+        if c == b'B' { blocks = true; continue; }
+        if c >= b'0' && c <= b'9' {
+            let mut level = c - b'0';
+            while k < word.len() && level < 100
+                invariant k <= word.len()
+            {
+                if word[k] < b'0' || word[k] > b'9' { break; }
+                level = 10 * level + (word[k] - b'0');
+                k = k + 1;
+            }
+            t[LEVEL] = level;
+            continue;
+        }
+        if c == b'd' { t[MODE] = DECODE; continue; }
+        if c == b'z' { t[MODE] = ENCODE; continue; }
+        if c == b'f' { t[FORCE] = 1; continue; }
+        if c == b'D' { t[WANT] = 1; continue; }
+        if c == b'c' || c == b'k' || c == b'q' { continue; }
+        return false;
+    }
+    return true;
+}
+
+fn choose(t: &mut [u64], args: &[u8]) -> bool
+    requires t.len() >= SLOTS_USED
+{
+    t[SHAPE] = 7;
+    t[CHOSEN] = HASHES | ALONE;
+    t[LEVEL] = 1;
+    t[SOURCE] = 0;
+    t[SOURCE + 1] = 0;
+    t[TARGET] = 0;
+    t[TARGET + 1] = 0;
+    t[BOOK] = 0;
+    t[BOOK + 1] = 0;
+    t[WANT] = 0;
+    t[NAMES] = 0;
+    let mut from = string_end(args, 0) + 1;
+    while from < args.len() {
+        let end = string_end(args, from);
+        if end >= args.len() { return false; }
+        if t[WANT] != 0 {
+            t[WANT] = 0;
+            t[BOOK] = from;
+            t[BOOK + 1] = end;
+        } else if end - from > 1 && args[from] == b'-' {
+            let mut known = false;
+            if args[from + 1] == b'-' { known = long(t, args[from..end]); } else {
+                known = letters(t, args[from..end]);
+            }
+            if known == false { return false; }
+        } else {
+            if t[NAMES] >= 2 { return false; }
+            let mut slot = SOURCE;
+            if t[NAMES] == 1 { slot = TARGET; }
+            t[NAMES] = t[NAMES] + 1;
+            if end - from != 1 || args[from] != b'-' {
+                t[slot] = from;
+                t[slot + 1] = end;
+            }
+        }
+        from = end + 1;
+    }
+    if t[WANT] != 0 { return false; }
+    if t[MODE] == 0 {
+        t[MODE] = ENCODE;
+        let end = t[SOURCE + 1];
+        if end >= 4 {
+            if args.read_u32_le(end - 4) == ENDING { t[MODE] = DECODE; }
+        }
+    }
+    return true;
+}
+
+fn unpack(state: &mut [u64], out: &mut [u8], s: &[u8], target: usize) -> (usize, usize) with io
+    requires fits(state, out.len()) == true, out.len() >= SPACE, out.len() < 281474976710656
+    ensures result.1 <= s.len()
+{
+    let mut i = 0;
+    let mut fuel = 2 * s.len() + 2;
+    while fuel > 0
+        invariant i <= s.len(), fits(state, out.len()) == true
+    {
+        fuel = fuel - 1;
+        let was = state[AT];
+        let (step, used) = lz4_read(state, out, s[i..s.len()]);
+        i = i + used;
+        let at = state[AT];
+        if at > was {
+            if write_all(target, out[was..at]) != 0 { return (tell(138, 164, FAILED), i); }
+        }
+        if step == Step::Drain || at >= PIECE { lz4_drop(state, out); }
+        if step == Step::More { return (0, i); }
+        if step != Step::Drain { return (tell(164, 183, DAMAGED), i); }
+    }
+    return (FAILED, i);
+}
+
+fn expand(state: &mut [u64], input: &mut [u8], out: &mut [u8], file: usize, target: usize) -> usize with io
+    requires state.len() >= STATE, input.len() >= SPACE, out.len() >= SPACE,
+        input.len() < 281474976710656, out.len() < 281474976710656
+{
+    let mut from = 0;
+    let mut have = 0;
+    loop
+        invariant from <= have, have <= input.len(), fits(state, out.len()) == true
+    {
+        if have - from <= WINDOW || input.len() - from < state[NEED] || input.len() == have {
+            have = moved(input, 0, from, have);
+            from = 0;
+        }
+        let mut end = input.len();
+        if end - have > PIECE { end = have + PIECE; }
+        let (got, error) = read_some(file, input[have..end]);
+        if error != 0 { return tell(138, 164, FAILED); }
+        if got == 0 {
+            if have > from || state[PHASE] == BLOCKS || state[PHASE] == SKIP {
+                return tell(183, 205, DAMAGED);
+            }
+            return 0;
+        }
+        have = have + got;
+        if have - from >= state[NEED] {
+            let (status, used) = unpack(state, out, input[from..have], target);
+            if status != 0 { return status; }
+            from = from + used;
+        }
+    }
+}
+
+fn put_blocks(t: &mut [u64], table: &mut [u16], input: &[u8], out: &mut [u8], target: usize, least: usize) -> usize with io
+    requires t.len() >= SLOTS_USED, table.len() >= ROOM, out.len() >= SPACE, least > 0,
+        t[POS] <= t[HAVE], t[HAVE] <= input.len(), input.len() < 4294967296
+{
+    let most = t[MOST];
+    let mut left = t[HAVE] - t[POS];
+    while left >= least {
+        let pos = t[POS];
+        let mut size = left;
+        if size > most { size = most; }
+        if out.len() - t[MADE] < size + size / 255 + 24 {
+            if write_all(target, out[0..t[MADE]]) != 0 { return 1; }
+            t[MADE] = 0;
+        }
+        let mut low = pos;
+        if t[FLAGS] & ALONE == 0 {
+            low = 0;
+            if pos > WINDOW { low = pos - WINDOW >> 16 << 16; }
+        } else { if t[DICT] > 0 { low = 0; } }
+        t[AT] = pos - low;
+        t[MADE] = t[MADE] + lz4_put(t, table, out[t[MADE]..out.len()], input[low..pos + size]);
+        t[POS] = pos + size;
+        left = left - size;
+    }
+    return 0;
+}
+
+fn make_room(t: &mut [u64], input: &mut [u8]) -> usize
+    requires t.len() >= SLOTS_USED, t[DICT] <= t[POS], t[POS] <= t[HAVE], t[HAVE] <= input.len()
+{
+    let pos = t[POS];
+    let mut from = pos;
+    let mut to = t[DICT];
+    if t[FLAGS] & ALONE == 0 {
+        if pos <= 2 * WINDOW { return 0; }
+        from = pos - WINDOW >> 16 << 16;
+        to = 0;
+    }
+    if from == to { return 0; }
+    t[HAVE] = moved(input, to, from, t[HAVE]);
+    t[POS] = to + (pos - from);
+    return 0;
+}
+
+fn shrink(t: &mut [u64], table: &mut [u16], input: &mut [u8], out: &mut [u8], file: usize, target: usize) -> usize with io
+    requires t.len() >= SLOTS_USED, table.len() >= ROOM, input.len() >= SPACE, out.len() >= SPACE,
+        input.len() < 4294967296
+{
+    t[AT] = t[DICT];
+    t[POS] = t[DICT];
+    t[HAVE] = t[DICT];
+    t[MADE] = lz4_head(t, out, t[CHOSEN], t[SHAPE], t[CONTENT]);
+    let most = t[MOST];
+    let mut chunk = most;
+    if chunk < PIECE { chunk = PIECE; }
+    let mut single = false;
+    if t[DICT] > 0 && t[FLAGS] & ALONE != 0 {
+        single = true;
+        chunk = most;
+    }
+    loop {
+        if input.len() - t[HAVE] < chunk || t[POS] == t[HAVE] && t[FLAGS] & ALONE != 0 {
+            make_room(t, input);
+        }
+        let have = t[HAVE];
+        let mut end = have + chunk;
+        if single { end = t[POS] + most; }
+        let (got, error) = read_some(file, input[have..end]);
+        if error != 0 { return tell(138, 164, FAILED); }
+        t[HAVE] = have + got;
+        let mut least = most;
+        if got == 0 { least = 1; }
+        if put_blocks(t, table, input, out, target, least) != 0 { return tell(138, 164, FAILED); }
+        if got == 0 {
+            if t[FLAGS] & SIZED != 0 && t[CONTENT] != t[TOTAL] { return tell(205, 224, FAILED); }
+            let made = t[MADE];
+            let done = t[HAVE];
+            let size = lz4_end(t, out[made..out.len()], input[done - t[TOTAL] % 16..done]);
+            if write_all(target, out[0..made + size]) != 0 { return tell(138, 164, FAILED); }
+            return 0;
+        }
+    }
+}
+
+fn measured(t: &mut [u64], path: &[u8]) -> usize with io
+    requires t.len() >= SLOTS_USED, 0 < path.len(), path[path.len() - 1] == 0
+{
+    let (file, missing) = open_input(path);
+    if missing != 0 { return missing; }
+    let (size, lost) = file_size(file);
+    let (_, open) = close(file);
+    if lost != 0 { return lost; }
+    if open != 0 { return open; }
+    t[CONTENT] = size;
+    return 0;
+}
+
+fn load_book(t: &mut [u64], path: &[u8], room: &mut [u8]) -> usize with io
+    requires t.len() >= SLOTS_USED, room.len() >= WINDOW, 0 < path.len(), path[path.len() - 1] == 0
+{
+    let (file, missing) = open_input(path);
+    if missing != 0 { return missing; }
+    let (size, lost) = file_size(file);
+    if lost != 0 { return lost; }
+    let mut n = size;
+    if n > WINDOW { n = WINDOW; }
+    let error = read_from(file, room[0..n], size - n);
+    let (_, open) = close(file);
+    if error != 0 { return error; }
+    t[DICT] = n;
+    return open;
+}
+
+fn fresh(path: &[u8], force: usize) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+{
+    if force != 0 {
+        let (_, error) = remove(path);
+        if error != 0 && error != MISSING { return (0, error); }
+    }
+    loop {
+        let (file, error) = create(path);
+        if error != INTERRUPTED { return (file, error); }
+    }
+}
+
+pub fn lz4(args: &[u8], state: &mut [u64], table: &mut [u16], area: &mut [u8]) -> usize with io
+    stack 1024
+    requires state.len() >= SLOTS_USED, table.len() >= ROOM, area.len() >= 2 * SPACE,
+        area.len() < 4294967296
+{
+    if choose(state, args) == false { return tell(0, 69, FAILED); }
+    let half = area.len() / 2;
+    let mut first = 0;
+    if state[MODE] == DECODE { first = half + 16; }
+    state[DICT] = 0;
+    if state[BOOK + 1] > 0 {
+        if load_book(state, args[state[BOOK]..state[BOOK + 1] + 1], area[first..first + WINDOW]) != 0 {
+            return tell(92, 112, FAILED);
+        }
+    }
+    let mut file = INPUT;
+    let mut target = OUTPUT;
+    if state[SOURCE + 1] > 0 {
+        let path = state[SOURCE];
+        let (opened, missing) = open_input(args[path..state[SOURCE + 1] + 1]);
+        if missing != 0 { return tell(69, 92, FAILED); }
+        file = opened;
+        if state[CHOSEN] & SIZED != 0 && state[MODE] == ENCODE {
+            if measured(state, args[path..state[SOURCE + 1] + 1]) != 0 { return tell(69, 92, FAILED); }
+        }
+    } else { state[CHOSEN] = state[CHOSEN] & 55; }
+    if state[TARGET + 1] > 0 {
+        let path = state[TARGET];
+        let (made, refused) = fresh(args[path..state[TARGET + 1] + 1], state[FORCE]);
+        if refused != 0 { return tell(112, 138, FAILED); }
+        target = made;
+    }
+    let mut status = 0;
+    if state[MODE] == DECODE {
+        lz4_open(state, state[DICT]);
+        status = expand(state, area[0..half], area[half..area.len()], file, target);
+    } else {
+        status = shrink(state, table, area[0..half], area[half..area.len()], file, target);
+    }
+    if target != OUTPUT {
+        let (_, lost) = close(target);
+        if lost != 0 && status == 0 { status = tell(138, 164, FAILED); }
+        if status != 0 {
+            let (_, kept) = remove(args[state[TARGET]..state[TARGET + 1] + 1]);
+            if kept != 0 { return status; }
+        }
+    }
+    return status;
+}

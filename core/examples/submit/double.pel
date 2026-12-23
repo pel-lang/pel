@@ -1,4 +1,5 @@
-fn twice(x: u8) -> usize
+fn twice(x: usize) -> usize
+    requires x < 256
     ensures result == x + x
 {
     return x + x;

@@ -1,6 +1,7 @@
 use pel_core::arm::Insn;
 use pel_core::flow::Unit;
 use pel_core::model::Model;
+use pel_core::narrow::Narrow;
 use pel_core::Goal;
 use std::{env, fs, io::Write, path::Path, process::ExitCode};
 
@@ -35,8 +36,13 @@ fn outline(unit: &Unit, out: &Path) -> Result<(), String> {
     save(out, &files)
 }
 
-fn contract(model: &Model, out: &Path) -> Result<(), String> {
-    let p = model.contract()?;
+fn contract(model: &Model, source: &str, out: &Path) -> Result<(), String> {
+    let mut p = model.contract()?;
+    if let Some(narrow) = Narrow::of(&pel_core::parse::parse(source)?)? {
+        p.reference = narrow.reference(&p.reference);
+        p.demands = narrow.demands(&p.demands);
+        p.proof = narrow.source(&p.proof)?;
+    }
     let files = [
         ("reference.thy", p.reference.as_bytes()),
         ("demands.thy", p.demands.as_bytes()),
@@ -47,10 +53,18 @@ fn contract(model: &Model, out: &Path) -> Result<(), String> {
 }
 
 fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
+    let function = pel_core::parse::parse(source)?;
+    let sig = &function.signature;
+    sig.exported(function.effects)?;
+    let narrow = Narrow::of(&function)?;
+    let front = narrow.as_ref().map_or_else(Vec::new, Narrow::code);
+    let image = image.strip_prefix(&pel_core::arm::bytes(&front)[..]);
+    let image = image.ok_or("the image does not reduce its narrow arguments first")?;
     let code = pel_core::arm::inspect(image)?;
-    let sig = pel_core::parse::parse(source)?.signature;
-    sig.exported()?;
-    let proof = pel_core::evidence::evidence(&code, &sig)?;
+    let mut proof = pel_core::evidence::evidence(&code, sig)?;
+    if let Some(narrow) = narrow {
+        proof = narrow.candidate(&proof);
+    }
     let empty = ["search.txt", "reasons.txt", "pieces.txt", "pieces.thy"];
     save(out, &empty.map(|name| (name, &[][..])))?;
     if !out.join("origins.tsv").exists() {
@@ -165,7 +179,11 @@ fn run() -> Result<(), String> {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
             let out = Path::new(out);
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
-            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, goal) {
+            let route = pel_core::route(&source, goal);
+            if let (Err(e), true) = (&route, pel_core::reference(&source).is_err()) {
+                return Err(e.clone());
+            }
+            if let Ok(pel_core::Route::Graph(unit)) = route {
                 if unit.image == bytes {
                     outline(&unit, out)?;
                     return certificate(&unit, out);
@@ -174,7 +192,7 @@ fn run() -> Result<(), String> {
                     return Err("the image differs from the compiled control graph".into());
                 }
             }
-            contract(&pel_core::reference(&source)?, out)?;
+            contract(&pel_core::reference(&source)?, &source, out)?;
             return evidence(&bytes, &source, out);
         }
     }
@@ -201,7 +219,7 @@ fn run() -> Result<(), String> {
                     let code = pel_core::module::Program::parse(&source, &[])?.compile()?;
                     let bytes = instructions(&code, out)?;
                     evidence(&bytes, &source, out)?;
-                    contract(&model, out)
+                    contract(&model, &source, out)
                 }
             };
         }
@@ -215,6 +233,24 @@ fn run() -> Result<(), String> {
             let chosen = pel_core::parse::module::select(&source, name, &used)?;
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
             return fs::write(Path::new(out).join("chosen.pel"), chosen).map_err(|e| e.to_string());
+        }
+    }
+    if let [_, action, source] = argv.as_slice() {
+        if action == "sizes" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            for size in pel_core::flow::sizes(&source)? {
+                println!("{}", size.map_or("-".into(), |n| n.to_string()));
+            }
+            return Ok(());
+        }
+    }
+    if let [_, action, source, rooms @ ..] = argv.as_slice() {
+        if action == "rooms" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let rooms = rooms.iter().map(|n| n.parse::<u64>());
+            let rooms = rooms.collect::<Result<Vec<_>, _>>();
+            let rooms = rooms.map_err(|_| "expected the size of each room")?;
+            return pel_core::flow::fits(&source, &rooms);
         }
     }
     let [_, action, input, out, callers @ ..] = argv.as_slice() else {
@@ -271,7 +307,7 @@ fn run() -> Result<(), String> {
     let m = pel_core::reference(&src)?;
     match action.as_str() {
         "reference" => {
-            contract(&m, out)?;
+            contract(&m, &src, out)?;
         }
         _ => return Err(format!("unknown command {action}")),
     }

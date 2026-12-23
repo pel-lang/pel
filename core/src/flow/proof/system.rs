@@ -82,7 +82,7 @@ pub(super) fn ended(flow: &Flow) -> Ended {
     let formals = all(&|k| format!("({}:num) ", plain(Slot::Answer(k)))).concat();
     let given = all(&|k| format!("exists \"{}\"; ", answer(k))).concat();
     let cells = all(&|k| format!("u {k} = {} /\\ ", answer(k))).concat();
-    let expected = format!("?v {names} m. settles t (\\u. u 0 = v /\\ {cells}(!i. 18 <= i ==> ~passing i ==> u i = r i)) m (r 30) /\\ agreed r h v {names} m");
+    let expected = format!("?v {names} m. settles t (\\u. u 0 = v /\\ {cells}(!i. 19 <= i ==> ~passing i ==> u i = r i)) m (r 30) /\\ agreed r h v {names} m");
     let bound = match names.is_empty() {
         true => String::new(),
         false => format!("?{names}. "),
@@ -504,13 +504,13 @@ proof
         };
         let steady = match system.kernel {
             Kernel::Linux => "~(i = 0) ==> ",
-            Kernel::Macos => "~(i = 0) ==> ~(i = 1) ==> ",
+            Kernel::Macos => "~(i = 0) ==> ~(i = 1) ==> ~(i = 18) ==> ",
         };
         let shifted = moves.iter().fold("u i".to_string(), |rest, (r, x)| {
             format!("(if i = {r} then {x} else {rest})")
         });
         let mut moved = m.order.clone();
-        moved.extend([0, 1]);
+        moved.extend([0, 1, 18]);
         moved.sort_unstable();
         moved.dedup();
         let apart = moved.iter().map(|r| format!("~(i = {r}) ==> "));
@@ -811,7 +811,7 @@ qed"#).unwrap();
         let (ring, law) = (kernel.ring(), kernel.answer());
         let then = self.data.given();
         let passing = |ends: Vec<String>| {
-            let ends = ends.join(" /\\ ").replace("16 <= j", "18 <= j");
+            let ends = ends.join(" /\\ ").replace("16 <= j", "19 <= j");
             ends.replace("~scratch", "~passing")
         };
         let ends = passing(self.ended("u", &then));
@@ -839,7 +839,7 @@ qed"#).unwrap();
             false => String::new(),
         };
         let calm = match tabled {
-            true => "{ assumption | simp | { intro; have near \"!j. 18 <= j ==> ~passing j ==> u j = THEN j\" { assumption }; have far \"u i = THEN i\" { apply near >> assumption }; rewrite [far]; simp [UPDATE_def] >> { ifs >> { arith | simp } } } }".replace("THEN", &then),
+            true => "{ assumption | simp | { intro; have near \"!j. 19 <= j ==> ~passing j ==> u j = THEN j\" { assumption }; have far \"u i = THEN i\" { apply near >> assumption }; rewrite [far]; simp [UPDATE_def] >> { ifs >> { arith | simp } } } }".replace("THEN", &then),
             false => "{ assumption | simp }".into(),
         };
         let ran = match tabled {
@@ -876,8 +876,8 @@ pub(super) fn acted(text: &str, kernel: Kernel) -> String {
     text.replace("!f R W", "!Y f R W")
         .replace("\"f\" \"R\" \"W\"", "\"Y\" \"f\" \"R\" \"W\"")
         .replace("returns f R W", &runs)
-        .replace("16 <= j", "18 <= j")
-        .replace("16 <= i", "18 <= i")
+        .replace("16 <= j", "19 <= j")
+        .replace("16 <= i", "19 <= i")
         .replace("~scratch ", "~passing ")
         .replace("scratch_def", "passing_def, scratch_def, ghost_def")
         .replace("returns  f", "returns f")

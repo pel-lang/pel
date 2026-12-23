@@ -55,7 +55,7 @@ def plain(value):
     return None if wide else out
 
 
-def rebuilt(text, tape, decoded):
+def rebuilt(text, tape, decoded, packed=True):
     out = []
     ends = [len(tape)]
     at = 2
@@ -75,7 +75,7 @@ def rebuilt(text, tape, decoded):
             source = text if kind == '"' else decoded
             assert data + size <= len(source)
             if kind == "s":
-                assert data == used
+                assert data == used or not packed
                 used += size
             out.append(("text", source[data : data + size]))
             continue
@@ -92,11 +92,11 @@ def rebuilt(text, tape, decoded):
             out.append({"t": ("bool", True), "f": ("bool", False), "n": ("NoneType", None)}[kind])
     while ends and ends[-1] == at:
         ends.pop()
-    assert not ends and used == len(decoded)
+    assert not ends and (used == len(decoded) or not packed)
     return out
 
 
-def answers(exe, texts, timeout=60):
+def tapes(exe, texts, timeout=60):
     data = b"".join(struct.pack("=I", len(t)) + t for t in texts)
     raw = subprocess.run(
         [exe], input=data, capture_output=True, check=True, timeout=timeout
@@ -107,14 +107,19 @@ def answers(exe, texts, timeout=60):
         pos += 16
         if code:
             assert at <= len(text), (text, at)
-            yield code, at, None
+            yield code, at, None, None
             continue
         tape = struct.unpack_from(f"={at}Q", raw, pos)
         pos += 8 * at
         decoded = raw[pos : pos + tape[1]]
         pos += tape[1]
-        yield code, at, rebuilt(text, tape, decoded)
+        yield code, at, tape, decoded
     assert pos == len(raw)
+
+
+def answers(exe, texts, timeout=60):
+    for text, (code, at, tape, out) in zip(texts, tapes(exe, texts, timeout)):
+        yield code, at, None if code else rebuilt(text, tape, out)
 
 
 def compare(exe, texts):

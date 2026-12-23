@@ -21,12 +21,14 @@ SYSTEMS = {
     },
     "macos": {
         "name": "_main",
-        "entry": "stp x29, x30, [sp, #-64]!\n    stp x19, x20, [sp, #16]\n"
-        "    stp x21, x22, [sp, #32]\n    str x23, [sp, #48]\n"
+        "entry": "stp x29, x30, [sp, #-80]!\n    stp x19, x20, [sp, #16]\n"
+        "    stp x21, x22, [sp, #32]\n    stp x23, x24, [sp, #48]\n"
+        "    str x25, [sp, #64]\n"
         "    mov x19, x0\n    mov x20, x1",
         "map": "mov x3, #0x1042\n    mov x16, #197\n    svc #0x80\n    b.hs 9f",
-        "leave": "ldr x23, [sp, #48]\n    ldp x21, x22, [sp, #32]\n"
-        "    ldp x19, x20, [sp, #16]\n    ldp x29, x30, [sp], #64\n    ret",
+        "leave": "ldr x25, [sp, #64]\n    ldp x23, x24, [sp, #48]\n"
+        "    ldp x21, x22, [sp, #32]\n    ldp x19, x20, [sp, #16]\n"
+        "    ldp x29, x30, [sp], #80\n    ret",
     },
 }
 
@@ -149,13 +151,26 @@ def build(source, function, system, out, rooms):
     unknown = set(rooms) - {name for name, _ in names}
     if unknown:
         raise ValueError(f"unknown room '{min(unknown)}'")
-    sizes = [(rooms.get(name, 1 << 24), width) for name, width in names]
-    if len(sizes) > 3 or any(not 0 < n <= 1 << 40 for n, _ in sizes):
-        raise ValueError("a program has up to three rooms of 1 to 2^40 bytes")
+    if len(names) > 5:
+        raise ValueError("a program has up to five rooms")
     used = used_files(Path(source), system)
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
         subprocess.run([TOOL, "select", source, function, folder, *used], check=True)
+        given = [TOOL, "sizes", folder / "chosen.pel"]
+        given = subprocess.run(given, check=True, capture_output=True, text=True)
+        given = given.stdout.split()
+        sizes = [
+            (rooms.get(name, 1 << 24 if n == "-" else int(n) * width), width)
+            for (name, width), n in zip(names, given, strict=True)
+        ]
+        if any(not 0 < n <= 1 << 40 for n, _ in sizes):
+            raise ValueError("a room has 1 to 2^40 bytes")
+        counts = [str(size // width) for size, width in sizes]
+        met = [TOOL, "rooms", folder / "chosen.pel", *counts]
+        met = subprocess.run(met, capture_output=True, text=True)
+        if met.returncode:
+            raise ValueError(met.stderr.strip())
         subprocess.run([TOOL, "compile", folder / "chosen.pel", folder], check=True)
         body = (folder / "body.bin").read_bytes()
         if system == "macos":

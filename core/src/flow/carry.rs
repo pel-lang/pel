@@ -22,6 +22,7 @@ pub(super) struct Carry {
     pub open: String,
     pub near: Option<String>,
     pub ranges: Vec<Range>,
+    pub moves: Vec<(usize, String)>,
 }
 
 pub(super) type Range = (usize, Term, Term);
@@ -58,6 +59,8 @@ impl Flow {
             self.specs[this] = def.clone();
             self.framed(this, def);
         }
+        self.specs[this] = def.clone();
+        self.parted(this, def);
         self.specs[this] = def.clone();
         self.ranged(this, def);
         self.specs.pop();
@@ -209,6 +212,20 @@ impl Flow {
     }
 
     fn adapted(&mut self, w: &mut Walk, facts: &[(Fact, Fact)], list: usize, rule: &str) -> String {
+        self.adapted_by(&mut w.count, facts, list, rule)
+    }
+
+    fn adapted_by(
+        &mut self,
+        count: &mut usize,
+        facts: &[(Fact, Fact)],
+        list: usize,
+        rule: &str,
+    ) -> String {
+        let mut fresh = || {
+            *count += 1;
+            *count - 1
+        };
         let words = self.words(list, &plain);
         let names = |slot: Slot| match slot {
             Slot::Arg(k) if k >= FORMAL => match words[k - FORMAL].as_str() {
@@ -219,7 +236,7 @@ impl Flow {
         };
         let raws = facts.iter().map(|f| self.state(f.0, &names));
         let raws = raws.collect::<Vec<_>>();
-        let n = w.fresh();
+        let n = fresh();
         let cases = match facts.len() {
             1 => String::new(),
             _ => format!("cases fact{n}; "),
@@ -249,7 +266,7 @@ impl Flow {
                 true => String::new(),
                 false => format!(" | {{ {evens}have part \"{text}\" {{ assumption }}; unfold_at part [{rules}]; {NEAR} }}"),
             };
-            let n = w.fresh();
+            let n = fresh();
             write!(out, "have fact{n} \"{shown}\" {{ {NEAR} | {{ simp [add_assoc] >> {NEAR} }}{direct} }}; ").unwrap();
         }
         out
@@ -455,6 +472,70 @@ impl Flow {
         def.carry.when = facts;
     }
 
+    fn parted(&mut self, this: usize, def: &mut Definition) {
+        let bases = def.bases();
+        if bases.len() < 2 || def.reach.is_some() && def.carry.needs.is_empty() {
+            return;
+        }
+        for &word in &bases {
+            let mut lone = def.clone();
+            let rest = bases.iter().filter(|b| **b != word);
+            lone.still = rest.flat_map(|&b| b..b + 3).collect();
+            let mut walk = Walk {
+                this,
+                def: &lone,
+                needs: Vec::new(),
+                calls: Vec::new(),
+                ranges: Vec::new(),
+                goal: Vec::new(),
+                count: 0,
+            };
+            let zero = match &lone.base {
+                Some(base) => self.turn(&mut walk, base, Vec::new()),
+                None => Some(String::new()),
+            };
+            let step = self.turn(&mut walk, &lone.step, Vec::new());
+            let (Some(zero), Some(step)) = (zero, step) else {
+                continue;
+            };
+            if !walk.needs.is_empty() {
+                continue;
+            }
+            let end = self.whole(&walk, word);
+            let end = self.show(end, &plain);
+            let p = word + 1;
+            let text = format!("(!j. j < {end} ==> a{word} (a{p} + j) = b{word} (b{p} + j))");
+            let near = vec![vec![(word, text)]; 3];
+            let kind = format!("move{word}");
+            let text = self.kept(&lone, &kind, &near, &[], &zero, &step);
+            def.carry.moves.push((word, text));
+        }
+    }
+
+    pub(super) fn hops(&mut self, k: usize, from: usize, to: usize) -> Option<Vec<(usize, usize)>> {
+        let (mut now, far) = (self.lists[from].clone(), self.lists[to].clone());
+        let mut out = Vec::new();
+        let mut word = 0;
+        for i in 0..now.len() {
+            match (now[i], far[i]) {
+                (Actual::Slice(m, p, a, l), Actual::Slice(n, q, b, r)) => {
+                    if l != r {
+                        return None;
+                    }
+                    if (m, p, a) != (n, q, b) {
+                        self.specs[k].carry.moves.iter().find(|m| m.0 == word)?;
+                        now[i] = far[i];
+                        out.push((word, self.list(now.clone())));
+                    }
+                    word += 3;
+                }
+                (x, y) if x == y => word += 1,
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
     fn framed(&mut self, this: usize, def: &mut Definition) {
         let bases = def.bases();
         let lens = bases.iter().map(|w| w + 2).collect::<BTreeSet<_>>();
@@ -641,7 +722,18 @@ impl Flow {
             true => format!("; {zero}"),
             false => String::new(),
         };
-        format!("theorem {name}_{kind}: !a{d}. {now}\nproof\n  have zero \"{first}\" {{ intro; rewrite [{name}_unfold]{zero} }}\n  have step \"!a{d}. {now} ==> {next}\"\n  {{ intro1; intro1; have before \"{now}\" {{ assumption }}; intro; {body}rewrite [{name}_unfold]; {step} }}\n  apply count_up >> assumption\nqed\n")
+        let mut open = String::new();
+        if zero.contains("apply near") {
+            for (w, text) in &near[0] {
+                write!(open, "have near{w} \"{text}\" {{ assumption }}; ").unwrap();
+            }
+        }
+        if zero.contains("apply need") {
+            for (i, text) in texts(Some("0")).iter().enumerate() {
+                write!(open, "have need{i} \"{text}\" {{ assumption }}; ").unwrap();
+            }
+        }
+        format!("theorem {name}_{kind}: !a{d}. {now}\nproof\n  have zero \"{first}\" {{ intro; {open}rewrite [{name}_unfold]{zero} }}\n  have step \"!a{d}. {now} ==> {next}\"\n  {{ intro1; intro1; have before \"{now}\" {{ assumption }}; intro; {body}rewrite [{name}_unfold]; {step} }}\n  apply count_up >> assumption\nqed\n")
     }
 
     fn turn(&mut self, w: &mut Walk, tree: &Tree, path: Vec<Fact>) -> Option<String> {
@@ -670,23 +762,34 @@ impl Flow {
         else {
             return String::new();
         };
-        let facts = self.specs[k].carry.when.clone();
-        if facts.is_empty() {
+        let pairs = self.promised(k, list);
+        if pairs.is_empty() {
             return String::new();
         }
-        let mut pairs = Vec::new();
-        for f in facts {
-            let real = Fact(
-                self.rebase(f.0, list, None),
-                f.1,
-                self.rebase(f.2, list, None),
-            );
-            pairs.push((f, real));
-            path.push(real);
-        }
+        path.extend(pairs.iter().map(|p| p.1));
+        self.promise(&mut w.count, k, list, &pairs, None)
+    }
+
+    pub(super) fn promised(&mut self, k: usize, list: usize) -> Vec<(Fact, Fact)> {
+        let facts = self.specs[k].carry.when.clone().into_iter();
+        let real = |f: Fact| {
+            let [a, b] = [f.0, f.2].map(|x| self.rebase(x, list, None));
+            (f, Fact(a, f.1, b))
+        };
+        facts.map(real).collect()
+    }
+
+    pub(super) fn promise(
+        &mut self,
+        count: &mut usize,
+        k: usize,
+        list: usize,
+        pairs: &[(Fact, Fact)],
+        rule: Option<String>,
+    ) -> String {
         let (name, given) = (self.specs[k].name.clone(), self.given(k, list));
-        let rule = format!("apply {name}_when{given}; assumption");
-        self.adapted(w, &pairs, list, &rule)
+        let rule = rule.unwrap_or_else(|| format!("apply {name}_when{given}; assumption"));
+        self.adapted_by(count, pairs, list, &rule)
     }
 
     fn sides(&mut self, w: &mut Walk, all: &[Term], path: &[Fact]) -> Option<(String, String)> {
@@ -777,6 +880,9 @@ impl Flow {
         match self.node(x) {
             Node::Load(memory, _, index, size) => {
                 let (word, heap, at) = self.far(w, memory, index)?;
+                if w.def.still.contains(&word) {
+                    return Some(None);
+                }
                 let width = self.constant(size.bytes());
                 let end = self.term(Node::Add(index, width));
                 let inside = self.inside(w, word, [index, end], path, base)?;
@@ -803,13 +909,16 @@ impl Flow {
                             let (word, heap, place) = self.far(w, memory, start)?;
                             words[at] = heap;
                             words[at + 1] = place;
-                            words[at + 2] = self.other(w, len);
+                            words[at + 2] = match self.specs[k].lens.contains(&(at + 2)) {
+                                true => self.show(len, &plain),
+                                false => self.other(w, len),
+                            };
                             views.push((at, word, start, len));
                             at += 3;
                         }
                     }
                 }
-                if views.is_empty() {
+                if views.iter().all(|v| w.def.still.contains(&v.1)) {
                     return Some(None);
                 }
                 let text = self.applied(k, &words);
@@ -829,6 +938,11 @@ impl Flow {
                     return Some(Some((text, proof)));
                 }
                 let def = self.specs[k].clone();
+                let whole = def.reach.is_some() && def.carry.needs.is_empty();
+                if !w.def.still.is_empty() && !whole {
+                    let proof = self.relay(w, (k, list), &words, &views, path, base)?;
+                    return Some(Some((text, proof)));
+                }
                 let (mut lines, mut close) = (String::new(), String::new());
                 let near = def.carry.near.is_some() && !w.ranges.is_empty();
                 let reach = match near {
@@ -840,6 +954,10 @@ impl Flow {
                 };
                 for (word, low, high) in reach {
                     let &(_, own, start, _) = views.iter().find(|v| v.0 == word)?;
+                    if w.def.still.contains(&own) {
+                        close.push_str(" { intro; rewrite [reflexive] }");
+                        continue;
+                    }
                     let span = [low, high].map(|x| {
                         let x = self.rebase(x, list, None);
                         self.term(Node::Add(start, x))
@@ -863,6 +981,47 @@ impl Flow {
             }
             _ => Some(None),
         }
+    }
+
+    fn relay(
+        &mut self,
+        w: &mut Walk,
+        (k, list): (usize, usize),
+        words: &[String],
+        views: &[(usize, usize, Term, Term)],
+        path: &mut Vec<Fact>,
+        base: usize,
+    ) -> Option<String> {
+        let def = self.specs[k].clone();
+        let slices = def.kinds.iter().filter_map(|k| match k {
+            Kind::Slice(unit) => Some(*unit),
+            Kind::Scalar(_) => None,
+        });
+        let units = def.bases().into_iter().zip(slices).collect::<Vec<_>>();
+        let mut now = self.words(list, &plain);
+        let (mut lines, mut rules) = (String::new(), Vec::new());
+        for &(at, own, start, len) in views {
+            if w.def.still.contains(&own) {
+                continue;
+            }
+            def.carry.moves.iter().find(|m| m.0 == at)?;
+            let unit = units.iter().find(|u| u.0 == at)?.1;
+            let len = self.scaled(len, unit);
+            let end = self.term(Node::Add(start, len));
+            lines.push_str(&self.inside(w, own, [start, end], path, base)?);
+            let before = self.applied(k, &now);
+            now[at..at + 3].clone_from_slice(&words[at..at + 3]);
+            let (after, n) = (self.applied(k, &now), w.fresh());
+            let near = self.near(own, start);
+            write!(
+                lines,
+                "have hop{n} \"{before} = {after}\" {{ apply {}_move{at} {{ intro; {near} }} }}; ",
+                def.name
+            )
+            .unwrap();
+            rules.push(format!("hop{n}"));
+        }
+        Some(format!("{lines}rewrite [{}]", rules.join(", ")))
     }
 
     fn oblige(

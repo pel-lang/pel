@@ -1,0 +1,694 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use wait;
+
+const LPUSH: usize = b"lpush";
+const RPUSH: usize = b"rpush";
+const LPUSHX: usize = b"lpushx";
+const RPUSHX: usize = b"rpushx";
+const LPOP: usize = b"lpop";
+const RPOP: usize = b"rpop";
+const LRANGE: usize = b"lrange";
+const LINDEX: usize = b"lindex";
+const LLEN: usize = b"llen";
+const LTRIM: usize = b"ltrim";
+const LSET: usize = b"lset";
+const LINSERT: usize = b"linsert";
+const LREM: usize = b"lrem";
+const LPOS: usize = b"lpos";
+const LMOVE: usize = b"lmove";
+const LMPOP: usize = b"lmpop";
+const RPOPLPUSH: usize = 48;
+const LEFT: usize = b"left";
+const RIGHT: usize = b"right";
+const BEFORE: usize = b"before";
+const AFTER: usize = b"after";
+const RANK: usize = b"rank";
+
+fn list_limits(verb: usize) -> (usize, usize)
+{
+    if verb == LPUSH || verb == RPUSH || verb == LPUSHX || verb == RPUSHX || verb == LPOS { return (3, FAR); }
+    if verb == LPOP || verb == RPOP { return (2, 3); }
+    if verb == LRANGE || verb == LTRIM || verb == LSET || verb == LREM { return (4, 4); }
+    if verb == LINDEX || verb == RPOPLPUSH { return (3, 3); }
+    if verb == LLEN { return (2, 2); }
+    if verb == LINSERT || verb == LMOVE { return (5, 5); }
+    if verb == LMPOP { return (4, FAR); }
+    if verb == BLPOP || verb == BRPOP { return (3, FAR); }
+    if verb == BRPOPLPUSH { return (4, 4); }
+    if verb == BLMOVE { return (6, 6); }
+    if verb == BLMPOP { return (5, FAR); }
+    return (0, 0);
+}
+
+fn list_start(x: usize, n: usize) -> usize
+{
+    if x >= ZERO { return x - ZERO; }
+    if ZERO - x > n { return 0; }
+    return n - (ZERO - x);
+}
+
+fn list_stop(x: usize, n: usize) -> usize
+{
+    if x >= ZERO {
+        if x - ZERO >= n { return n; }
+        return x - ZERO + 1;
+    }
+    if ZERO - x > n { return 0; }
+    return n - (ZERO - x) + 1;
+}
+
+fn list_index(x: usize, n: usize) -> usize
+{
+    if x >= ZERO {
+        if x - ZERO >= n { return n; }
+        return x - ZERO;
+    }
+    if ZERO - x > n { return n; }
+    return n - (ZERO - x);
+}
+
+fn list_push(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    if t[ARGC] > 3 && t[TAKEN] + 64 > d.len() { return more(t, d, t[TAKEN] + 64); }
+    let room = kinds_ready(t, m, t[TAKEN]);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..end], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    let mut r = found;
+    if state == 0 {
+        if verb == LPUSHX || verb == RPUSHX { return integral(d, 0); }
+        r = kind_make(t, m, s[key..end], LIST_KIND);
+        if r == 0 { return exhausted(t, d); }
+    }
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    while left > 0 {
+        left = left - 1;
+        let before = at;
+        let (next, a, b) = item(s, at);
+        at = next;
+        let mut index = 0;
+        if verb == RPUSH || verb == RPUSHX { index = m.read_u32_le(base + r + TOTAL); }
+        let done = row_insert(m[base..m.len()], r, index, s[a..b], 0, PLAIN);
+        if done == false {
+            let ended = kind_end(t, m, s[key..end], r);
+            if ended == true || before == t[REST] { return exhausted(t, d); }
+            return kind_partly(t, m, s, d, t[ARGC] - left - 1, before);
+        }
+    }
+    kind_log(t, m, s);
+    return integral(d, m.read_u32_le(base + r + TOTAL));
+}
+
+fn list_text(m: &[u8], base: usize, r: usize, index: usize) -> (usize, usize)
+{
+    let (at, _) = row_get(m[base..m.len()], r, index, PLAIN);
+    let (from, n, _) = text_at(m[base..m.len()], at);
+    return (base + from, n);
+}
+
+fn list_weigh(p: &[u8], r: usize, from: usize, to: usize) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if (to - from) * 4 >= total { return root_bytes(p, r) + (to - from) * 15; }
+    let mut i = from;
+    let mut need = 0;
+    while i < to {
+        let (first, n) = row_get(p, r, i, PLAIN);
+        let mut at = first;
+        let mut left = n;
+        if to - i < n { left = to - i; }
+        i = i + left;
+        while left > 0 {
+            left = left - 1;
+            let (_, k, next) = text_at(p, at);
+            need = need + k + 15;
+            at = next;
+        }
+    }
+    return need;
+}
+
+fn list_emit(m: &[u8], base: usize, d: &mut [u8], out: usize, r: usize, from: usize, to: usize) -> usize
+{
+    let mut i = from;
+    let mut end = out;
+    while i < to {
+        let (first, n) = row_get(m[base..m.len()], r, i, PLAIN);
+        let mut at = first;
+        let mut left = n;
+        if to - i < n { left = to - i; }
+        i = i + left;
+        while left > 0 {
+            left = left - 1;
+            let (x, k, next) = text_at(m[base..m.len()], at);
+            end = bulk(d, end, m[base + x..base + x + k]);
+            at = next;
+        }
+    }
+    return end;
+}
+
+fn list_cut(p: &mut [u8], r: usize, from: usize, n: usize) -> usize
+{
+    let mut left = n;
+    while left > 0 { left = left - row_delete(p, r, from, left, PLAIN); }
+    return 0;
+}
+
+fn list_take(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, r: usize, n: usize, right: bool) -> usize
+{
+    let base = t[POOL];
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut end = heading(d, out, n);
+    if right == false {
+        end = list_emit(m, base, d, end, r, 0, n);
+        list_cut(m[base..m.len()], r, 0, n);
+        return end;
+    }
+    let mut i = total;
+    while i > total - n {
+        i = i - 1;
+        let (from, k) = list_text(m, base, r, i);
+        end = bulk(d, end, m[from..from + k]);
+    }
+    list_cut(m[base..m.len()], r, total - n, n);
+    return end;
+}
+
+fn list_span(p: &[u8], r: usize, n: usize, right: bool) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if right == true { return list_weigh(p, r, total - n, total); }
+    return list_weigh(p, r, 0, n);
+}
+
+fn list_pop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let n = t[ARGC];
+    let mut want = 1;
+    if n == 3 {
+        let (_, a, b) = item(s, t[REST]);
+        let (good, x) = integer(s[a..b]);
+        if good == false || x < ZERO {
+            d.write(0, b"-ERR value is out of range, must be positive\r\n");
+            return 46;
+        }
+        want = x - ZERO;
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 {
+        if n == 3 { return vacant(d); }
+        return none(d);
+    }
+    if want == 0 { return heading(d, 0, 0); }
+    let total = m.read_u32_le(base + r + TOTAL);
+    if want > total { want = total; }
+    let right = is(verb, RPOP);
+    let need = list_span(m[base..m.len()], r, want, right) + 64;
+    if need > d.len() { return more(t, d, need); }
+    let mut out = 0;
+    if n == 3 {
+        out = list_take(t, m, d, 0, r, want, right);
+    } else {
+        let mut index = 0;
+        if right == true { index = total - 1; }
+        let (from, k) = list_text(m, base, r, index);
+        out = bulk(d, 0, m[from..from + k]);
+        row_delete(m[base..m.len()], r, index, 1, PLAIN);
+    }
+    kind_log(t, m, s);
+    kind_end(t, m, s[t[FROM]..t[UPTO]], r);
+    return out;
+}
+
+fn list_range(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], trim: bool) -> usize
+{
+    let base = t[POOL];
+    let (x, a, b) = item(s, t[REST]);
+    let (_, c, e) = item(s, x);
+    let (one, first) = integer(s[a..b]);
+    let (two, last) = integer(s[c..e]);
+    if one == false || two == false { return unfit(d); }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 {
+        if trim == true { return okay(d); }
+        return heading(d, 0, 0);
+    }
+    let total = m.read_u32_le(base + r + TOTAL);
+    let from = list_start(first, total);
+    let to = list_stop(last, total);
+    if trim == true {
+        let mut keep = to;
+        if from >= to { keep = 0; }
+        list_cut(m[base..m.len()], r, keep, total - keep);
+        if keep != 0 { list_cut(m[base..m.len()], r, 0, from); }
+        kind_log(t, m, s);
+        kind_end(t, m, s[t[FROM]..t[UPTO]], r);
+        return okay(d);
+    }
+    if from >= to { return heading(d, 0, 0); }
+    let need = list_weigh(m[base..m.len()], r, from, to) + 64;
+    if need > d.len() { return more(t, d, need); }
+    let out = heading(d, 0, to - from);
+    return list_emit(m, base, d, out, r, from, to);
+}
+
+fn list_at(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return none(d); }
+    let (_, a, b) = item(s, t[REST]);
+    let (good, x) = integer(s[a..b]);
+    if good == false { return unfit(d); }
+    let total = m.read_u32_le(base + r + TOTAL);
+    let index = list_index(x, total);
+    if index == total { return none(d); }
+    let (from, n) = list_text(m, base, r, index);
+    if n + 32 > d.len() { return more(t, d, n + 32); }
+    return bulk(d, 0, m[from..from + n]);
+}
+
+fn list_size(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    return integral(d, m.read_u32_le(t[POOL] + r + TOTAL));
+}
+
+fn list_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let room = kinds_ready(t, m, t[TAKEN]);
+    if room == false { return exhausted(t, d); }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return unkeyed(d); }
+    let (x, a, b) = item(s, t[REST]);
+    let (_, c, e) = item(s, x);
+    let (good, v) = integer(s[a..b]);
+    if good == false { return unfit(d); }
+    let total = m.read_u32_le(base + r + TOTAL);
+    let index = list_index(v, total);
+    if index == total {
+        d.write(0, b"-ERR index out of range\r\n");
+        return 25;
+    }
+    let done = row_insert(m[base..m.len()], r, index, s[c..e], 0, PLAIN);
+    if done == false { return exhausted(t, d); }
+    row_delete(m[base..m.len()], r, index + 1, 1, PLAIN);
+    kind_log(t, m, s);
+    return okay(d);
+}
+
+fn list_seek(p: &[u8], r: usize, from: usize, to: usize, v: &[u8]) -> usize
+{
+    let mut i = from;
+    while i < to {
+        let (first, n) = row_get(p, r, i, PLAIN);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            let (x, k, next) = text_at(p, at);
+            if k == v.len() {
+                let same = alike(p[x..x + k], v);
+                if same == true {
+                    if i < to { return i; }
+                    return to;
+                }
+            }
+            at = next;
+            i = i + 1;
+            left = left - 1;
+        }
+    }
+    return to;
+}
+
+fn list_back(p: &[u8], r: usize, below: usize, v: &[u8]) -> usize
+{
+    let mut path: [u32; 32];
+    let mut end = below;
+    while end > 0 {
+        let (b, k) = row_down(p, r, end - 1, path[0..32], false);
+        let mut at = b + BODY;
+        let mut i = end - 1 - k;
+        let mut hit = 0;
+        while i < end {
+            let (x, n, next) = text_at(p, at);
+            if n == v.len() {
+                let same = alike(p[x..x + n], v);
+                if same == true { hit = i + 1; }
+            }
+            at = next;
+            i = i + 1;
+        }
+        if hit != 0 { return hit; }
+        end = end - 1 - k;
+    }
+    return 0;
+}
+
+fn list_insert(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (x, a, b) = item(s, t[REST]);
+    let (y, c, e) = item(s, x);
+    let (_, f, g) = item(s, y);
+    let side = word(s, a, b);
+    if side != BEFORE && side != AFTER { return syntax(d); }
+    let room = kinds_ready(t, m, t[TAKEN]);
+    if room == false { return exhausted(t, d); }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    let total = m.read_u32_le(base + r + TOTAL);
+    let mut index = list_seek(m[base..m.len()], r, 0, total, s[c..e]);
+    if index == total {
+        d.write(0, b":-1\r\n");
+        return 5;
+    }
+    if side == AFTER { index = index + 1; }
+    let done = row_insert(m[base..m.len()], r, index, s[f..g], 0, PLAIN);
+    if done == false { return exhausted(t, d); }
+    kind_log(t, m, s);
+    return integral(d, total + 1);
+}
+
+fn list_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (x, a, b) = item(s, t[REST]);
+    let (_, c, e) = item(s, x);
+    let (good, v) = integer(s[a..b]);
+    if good == false { return unfit(d); }
+    if v == 0 {
+        d.write(0, b"-ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807\r\n");
+        return 93;
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return integral(d, 0); }
+    let mut left = 18446744073709551615;
+    if v > ZERO { left = v - ZERO; }
+    if v < ZERO { left = ZERO - v; }
+    let mut gone = 0;
+    let mut at = 0;
+    let mut end = m.read_u32_le(base + r + TOTAL);
+    while left > 0 {
+        left = left - 1;
+        if v >= ZERO {
+            end = m.read_u32_le(base + r + TOTAL);
+            at = list_seek(m[base..m.len()], r, at, end, s[c..e]);
+            if at == end { break; }
+        } else {
+            at = list_back(m[base..m.len()], r, end, s[c..e]);
+            if at == 0 { break; }
+            at = at - 1;
+            end = at;
+        }
+        row_delete(m[base..m.len()], r, at, 1, PLAIN);
+        gone = gone + 1;
+    }
+    if gone != 0 {
+        kind_log(t, m, s);
+        kind_end(t, m, s[t[FROM]..t[UPTO]], r);
+    }
+    return integral(d, gone);
+}
+
+fn list_find(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (first, a, b) = item(s, t[REST]);
+    let mut at = first;
+    let mut left = t[ARGC] - 3;
+    let mut rank = ZERO + 1;
+    let mut want = 0;
+    let mut counted = false;
+    let mut most = 0;
+    while left > 0 {
+        let (x, c, e) = item(s, at);
+        let name = word(s, c, e);
+        if left == 1 || name != RANK && name != COUNTED && name != MAXLEN { return syntax(d); }
+        let (y, f, g) = item(s, x);
+        at = y;
+        left = left - 2;
+        let (good, v) = integer(s[f..g]);
+        if name == RANK {
+            if good == false { return unfit(d); }
+            if v == 0 {
+                d.write(0, b"-ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807\r\n");
+                return 93;
+            }
+            if v == ZERO {
+                d.write(0, b"-ERR RANK can't be zero: use 1 to start from the first match, 2 from the second ... or use negative to start from the end of the list\r\n");
+                return 135;
+            }
+            rank = v;
+        }
+        if name == COUNTED {
+            if good == false || v < ZERO {
+                d.write(0, b"-ERR COUNT can't be negative\r\n");
+                return 30;
+            }
+            want = v - ZERO;
+            counted = true;
+        }
+        if name == MAXLEN {
+            if good == false || v < ZERO {
+                d.write(0, b"-ERR MAXLEN can't be negative\r\n");
+                return 31;
+            }
+            most = v - ZERO;
+        }
+    }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 {
+        if counted == true { return heading(d, 0, 0); }
+        return none(d);
+    }
+    let total = m.read_u32_le(base + r + TOTAL);
+    if most == 0 || most > total { most = total; }
+    if counted == false { want = 1; }
+    if want == 0 { want = total; }
+    let mut skip = 0;
+    if rank > ZERO { skip = rank - ZERO - 1; } else { skip = ZERO - rank - 1; }
+    let mut room = 32;
+    let mut out = 32;
+    let mut hits = 0;
+    let mut low = 0;
+    let mut high = most;
+    if rank < ZERO {
+        low = total - most;
+        high = total;
+    }
+    while hits < want {
+        let mut hit = 0;
+        if rank > ZERO {
+            hit = list_seek(m[base..m.len()], r, low, high, s[a..b]);
+            if hit == high { break; }
+            low = hit + 1;
+        } else {
+            hit = list_back(m[base..m.len()], r, high, s[a..b]);
+            if hit <= low { break; }
+            hit = hit - 1;
+            high = hit;
+        }
+        if skip != 0 {
+            skip = skip - 1;
+            continue;
+        }
+        if counted == false { return integral(d, hit); }
+        hits = hits + 1;
+        if out + 32 > d.len() { return more(t, d, d.len() * 2 + total); }
+        d[out] = 58;
+        out = digits(d, out + 1, hit);
+        d.write(out, b"\r\n");
+        out = out + 2;
+    }
+    if counted == false { return none(d); }
+    room = heading(d, 0, hits);
+    pool_copy(d, room, 32, out - 32);
+    return room + out - 32;
+}
+
+fn list_move(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let (x, a, b) = item(s, t[REST]);
+    let mut from = RIGHT;
+    let mut to = LEFT;
+    if verb == LMOVE || verb == BLMOVE {
+        let (y, c, e) = item(s, x);
+        let (_, f, g) = item(s, y);
+        from = word(s, c, e);
+        to = word(s, f, g);
+        if from != LEFT && from != RIGHT || to != LEFT && to != RIGHT { return syntax(d); }
+    }
+    let bad = wait_bad(t, s, d);
+    if bad != 0 { return bad; }
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if state == 2 { return mistyped(d); }
+    if state == 0 { return wait_or(t, none(d)); }
+    let mut index = 0;
+    if from == RIGHT { index = m.read_u32_le(base + r + TOTAL) - 1; }
+    let (_, size) = list_text(m, base, r, index);
+    if size + 32 > d.len() { return more(t, d, size + 32); }
+    let room = kinds_ready(t, m, size + t[TAKEN]);
+    if room == false { return exhausted(t, d); }
+    let (here, source) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
+    if here != 1 { return exhausted(t, d); }
+    let (other, found) = kind_open(t, m, s[a..b], LIST_KIND);
+    if other == 2 { return mistyped(d); }
+    let (at, n) = list_text(m, base, source, index);
+    let end = bulk(d, 0, m[at..at + n]);
+    let mut q = found;
+    if other == 0 {
+        q = kind_make(t, m, s[a..b], LIST_KIND);
+        if q == 0 { return exhausted(t, d); }
+    }
+    let mut spot = 0;
+    if to == RIGHT { spot = m.read_u32_le(base + q + TOTAL); }
+    let done = row_insert(m[base..m.len()], q, spot, d[end - 2 - n..end - 2], 0, PLAIN);
+    if done == false {
+        kind_end(t, m, s[a..b], q);
+        return exhausted(t, d);
+    }
+    if q == source && to == LEFT { index = index + 1; }
+    row_delete(m[base..m.len()], source, index, 1, PLAIN);
+    kind_log(t, m, s);
+    kind_end(t, m, s[t[FROM]..t[UPTO]], source);
+    return end;
+}
+
+fn list_first(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let (good, x) = integer(s[t[FROM]..t[UPTO]]);
+    if good == false || x <= ZERO {
+        d.write(0, b"-ERR numkeys should be greater than 0\r\n");
+        return 39;
+    }
+    let n = x - ZERO;
+    if n > t[ARGC] - 3 { return syntax(d); }
+    let mut at = t[REST];
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+        let (next, _, _) = item(s, at);
+        at = next;
+    }
+    let (y, a, b) = item(s, at);
+    let side = word(s, a, b);
+    if side != LEFT && side != RIGHT { return syntax(d); }
+    let last = is(side, RIGHT);
+    let rest = t[ARGC] - 3 - n;
+    let mut want = 1;
+    if rest != 0 {
+        let (z, c, e) = item(s, y);
+        if rest == 1 || word(s, c, e) != COUNTED { return syntax(d); }
+        let (_, f, g) = item(s, z);
+        let (whole, k) = integer(s[f..g]);
+        if whole == false || k <= ZERO {
+            d.write(0, b"-ERR count should be greater than 0\r\n");
+            return 37;
+        }
+        if rest != 2 { return syntax(d); }
+        want = k - ZERO;
+    }
+    let bad = wait_bad(t, s, d);
+    if bad != 0 { return bad; }
+    at = t[REST];
+    left = n;
+    while left > 0 {
+        left = left - 1;
+        let (next, c, e) = item(s, at);
+        at = next;
+        let (state, r) = kind_open(t, m, s[c..e], LIST_KIND);
+        if state == 2 { return mistyped(d); }
+        if state == 1 {
+            let total = m.read_u32_le(base + r + TOTAL);
+            if want > total { want = total; }
+            let need = list_span(m[base..m.len()], r, want, last) + e - c + 128;
+            if need > d.len() { return more(t, d, need); }
+            let head = heading(d, 0, 2);
+            let named = bulk(d, head, s[c..e]);
+            let out = list_take(t, m, d, named, r, want, last);
+            kind_log(t, m, s);
+            kind_end(t, m, s[c..e], r);
+            return out;
+        }
+    }
+    return wait_or(t, vacant(d));
+}
+
+fn list_wait(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let bad = wait_bad(t, s, d);
+    if bad != 0 { return bad; }
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    while left > 0 {
+        let (state, r) = kind_open(t, m, s[a..b], LIST_KIND);
+        if state == 2 { return mistyped(d); }
+        if state == 1 {
+            let mut index = 0;
+            if verb == BRPOP { index = m.read_u32_le(base + r + TOTAL) - 1; }
+            let (from, k) = list_text(m, base, r, index);
+            if k + (b - a) + 96 > d.len() { return more(t, d, k + (b - a) + 96); }
+            let head = heading(d, 0, 2);
+            let named = bulk(d, head, s[a..b]);
+            let out = bulk(d, named, m[from..from + k]);
+            row_delete(m[base..m.len()], r, index, 1, PLAIN);
+            kind_log(t, m, s);
+            kind_end(t, m, s[a..b], r);
+            return out;
+        }
+        left = left - 1;
+        let (next, x, y) = item(s, at);
+        at = next;
+        a = x;
+        b = y;
+    }
+    return 0;
+}
+
+fn list_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    if verb == LPUSH || verb == RPUSH || verb == LPUSHX || verb == RPUSHX { return list_push(t, m, s, d, verb); }
+    if verb == LPOP || verb == RPOP { return list_pop(t, m, s, d, verb); }
+    if verb == LRANGE { return list_range(t, m, s, d, false); }
+    if verb == LTRIM { return list_range(t, m, s, d, true); }
+    if verb == LINDEX { return list_at(t, m, s, d); }
+    if verb == LLEN { return list_size(t, m, s, d); }
+    if verb == LSET { return list_set(t, m, s, d); }
+    if verb == LINSERT { return list_insert(t, m, s, d); }
+    if verb == LREM { return list_drop(t, m, s, d); }
+    if verb == LPOS { return list_find(t, m, s, d); }
+    if verb == LMOVE || verb == RPOPLPUSH || verb == BLMOVE || verb == BRPOPLPUSH { return list_move(t, m, s, d, verb); }
+    if verb == BLPOP || verb == BRPOP { return list_wait(t, m, s, d, verb); }
+    if verb == BLMPOP { wait_shift(t, s); }
+    return list_first(t, m, s, d);
+}

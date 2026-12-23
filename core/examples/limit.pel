@@ -1,0 +1,120 @@
+use cache;
+use server;
+use strings;
+use match;
+use keys;
+use pool;
+use table;
+use row;
+use kinds;
+use hash;
+use set;
+use list;
+use sorted;
+use mix;
+use stream;
+use group;
+use containers;
+use fields;
+use hyper;
+use dump;
+use geo;
+use commands;
+use session;
+
+const INCR: usize = b"incr";
+const PORTION: usize = 16384;
+const ROUNDS: usize = 256;
+
+fn enlarges(verb: usize) -> bool {
+    let form = shape(verb);
+    if form == 2 || form == 4 || form == 8 || verb == INCR || verb == DECR || verb == SET {
+        return true;
+    }
+    if verb == INCRBYFLOAT || verb == SETRANGE || verb == SETBIT || verb == MSETNX || verb == MSETEX || verb == BITOP || verb == COPY || verb == SORT || verb == BITFIELD || verb == GEOADD || verb == GEOSEARCHSTORE || verb == GEORADIUS || verb == GEORADIUSBYMEMBER || verb == PFADD || verb == RESTORE || verb == PFMERGE {
+        return true;
+    }
+    if verb == HSET || verb == HSETNX || verb == HMSET || verb == HINCRBY || verb == HINCRBYFLOAT || verb == SADD || verb == LSET || verb == LINSERT || verb == LMOVE {
+        return true;
+    }
+    if verb == LPUSH || verb == RPUSH || verb == LPUSHX || verb == RPUSHX || verb == RPOPLPUSH || verb == ZADD || verb == ZINCRBY {
+        return true;
+    }
+    if verb == SINTERSTORE || verb == SUNIONSTORE || verb == SDIFFSTORE || verb == ZRANGESTORE || verb == XADD || verb == XGROUP || verb == XREADGROUP || verb == XCLAIM || verb == XAUTOCLAIM {
+        return true;
+    }
+    return verb == ZUNIONSTORE || verb == ZINTERSTORE || verb == ZDIFFSTORE;
+}
+
+fn pool_used(t: &[u64], m: &[u8]) -> usize {
+    let base = t[POOL];
+    if base >= m.len() {
+        return 0;
+    }
+    return m.read_u64_le(base + HELD);
+}
+
+fn shrink(t: &mut [u64], m: &mut [u8], limit: usize) -> bool {
+    let base = t[POOL];
+    let mut left = ROUNDS;
+    while left > 0 {
+        left = left - 1;
+        let held = pool_used(t, m);
+        let live = t[LIVE];
+        if live + held <= limit {
+            return true;
+        }
+        if t[EVICT] == 0 {
+            return false;
+        }
+        let mut moved = false;
+        if held > 0 {
+            moved = root_mourn(m[base..m.len()], 256);
+            if moved == false && held > live / 4 {
+                moved = root_evict(t, m);
+            }
+        }
+        if moved == false {
+            let most = t[CAP] - t[CAP] / 8;
+            let mut goal = 0;
+            if live > PORTION {
+                goal = live - PORTION;
+            }
+            if live + held - limit < PORTION && limit > held {
+                goal = limit - held;
+            }
+            if goal > most {
+                goal = most;
+            }
+            moved = evict(t, m[0..base], most - goal);
+            if moved == false && live == 0 {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn too_large(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], limit: usize) -> (usize, usize) {
+    if x[MODE] >= CHECK || x[PLACE + LIVE] + pool_used(x[PLACE..x.len()], m) <= limit {
+        return (0, 0);
+    }
+    if shrink(x[PLACE..x.len()], m, limit) == true || d.len() < 1024 {
+        return (0, 0);
+    }
+    let (state, end, n, a, b, _, _, _) = parse(s);
+    if state != 1 || n == 0 {
+        return (0, 0);
+    }
+    let verb = naming(s, a, b);
+    let (least, most) = bounds(verb);
+    if n < least || n > most || enlarges(verb) == false {
+        return (0, 0);
+    }
+    if x[MODE] == GATHER {
+        x[MODE] = SPOILT;
+    }
+    x[ANSWER] = 0;
+    return (full(d, 8192, 0), end);
+}
+

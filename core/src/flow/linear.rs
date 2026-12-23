@@ -399,30 +399,91 @@ impl Flow {
         }
     }
 
-    pub(super) fn split(&mut self, x: Term, n: u64) -> Option<(Term, Term)> {
-        let row = self.row(x)?;
+    fn opened(&self, row: &Row, facts: &[Fact]) -> Option<Row> {
+        let divided = |y: Term| matches!(self.node(y), Node::Div(..) | Node::Mod(..));
+        for &(y, c) in row.atoms.iter().filter(|a| !divided(a.0)) {
+            let equal = facts.iter().filter(|f| f.1 == Cmp::Eq);
+            let mut sides = equal.flat_map(|f| [(f.0, f.2), (f.2, f.0)]);
+            let found = sides.find_map(|(from, to)| {
+                let to = self.row(to).filter(|_| from == y)?;
+                let plain = to.constant >= 0 && to.atoms.iter().all(|a| a.1 > 0);
+                let fresh = !to.keys().any(|k| k == y || divided(k));
+                (plain && fresh && to.atoms.len() > 1).then_some(to)
+            });
+            if let Some(to) = found {
+                let mut next = row.clone();
+                next.add(&Row::atom(y), c.checked_neg()?)?;
+                next.add(&to, c)?;
+                return Some(next);
+            }
+        }
+        None
+    }
+
+    pub(super) fn residues(&mut self, x: Term, n: i128, facts: &[Fact]) -> Vec<(Term, Term)> {
+        let mut out = Vec::new();
+        let mut next = self.row(x);
+        while let Some(row) = next.filter(|_| out.len() < 8) {
+            out.extend(self.divided(&row, |c| (c / n, c % n), n));
+            next = self.opened(&row, facts);
+        }
+        out
+    }
+
+    pub(super) fn split(&mut self, x: Term, n: u64) -> Vec<(Term, Term)> {
+        let Some(row) = self.row(x) else {
+            return Vec::new();
+        };
+        let n = i128::from(n);
+        let mut out = Vec::new();
+        out.extend(self.divided(&row, |c| if c % n == 0 { (c / n, 0) } else { (0, c) }, n));
+        if row.atoms.iter().any(|a| a.1 > n && a.1 % n != 0) {
+            out.extend(self.divided(&row, |c| (c / n, c % n), n));
+        }
+        out
+    }
+
+    fn divided(
+        &mut self,
+        row: &Row,
+        part: impl Fn(i128) -> (i128, i128),
+        n: i128,
+    ) -> Option<(Term, Term)> {
         if row.constant < 0 || row.atoms.iter().any(|a| a.1 < 0) {
             return None;
         }
         let zero = self.constant(0);
-        let (mut whole, mut rest) = (zero, zero);
+        let mut sums = [zero, zero];
         for &(x, c) in &row.atoms {
-            let c = u64::try_from(c).ok()?;
-            let (slot, times) = if c % n == 0 {
-                (&mut whole, c / n)
-            } else {
-                (&mut rest, c)
-            };
-            let times = self.constant(times);
-            let part = self.term(Node::Mul(x, times));
-            *slot = self.term(Node::Add(*slot, part));
+            let (high, low) = part(c);
+            for (sum, times) in sums.iter_mut().zip([high, low]) {
+                if times > 0 {
+                    let times = self.constant(u64::try_from(times).ok()?);
+                    let part = self.term(Node::Mul(x, times));
+                    *sum = self.term(Node::Add(*sum, part));
+                }
+            }
         }
-        let c = u64::try_from(row.constant).ok()?;
-        let (high, low) = (self.constant(c / n), self.constant(c % n));
+        let high = self.constant(u64::try_from(row.constant / n).ok()?);
+        let low = self.constant(u64::try_from(row.constant % n).ok()?);
         Some((
-            self.term(Node::Add(whole, high)),
-            self.term(Node::Add(rest, low)),
+            self.term(Node::Add(sums[0], high)),
+            self.term(Node::Add(sums[1], low)),
         ))
+    }
+
+    pub(super) fn steps(&self, fact: Fact) -> BTreeSet<u64> {
+        let mut keys = BTreeSet::new();
+        self.keys(fact.0, &mut keys);
+        self.keys(fact.2, &mut keys);
+        let index = |x: Term| match self.node(x) {
+            Node::Load(_, _, i, _) => match self.node(i) {
+                Node::Add(_, n) => self.number(n).filter(|&n| n > 0),
+                _ => None,
+            },
+            _ => None,
+        };
+        keys.into_iter().filter_map(index).collect()
     }
 
     pub(super) fn keys(&self, x: Term, out: &mut BTreeSet<Term>) {

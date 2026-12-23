@@ -33,6 +33,7 @@ impl Flow {
                 _ => (0, MAX),
             },
             Node::Pow2(_) => (1, 1 << 63),
+            Node::Lane(act, size, _) => (0, act.most(size)),
             Node::Scan(..) => (0, u128::from(super::scan::LANES)),
             Node::Arg(_) | Node::Answer(_) | Node::Spec(..) => (0, MAX),
             Node::Load(.., size) => (0, size.limit() - 1),

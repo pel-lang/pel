@@ -138,7 +138,7 @@ impl Flow {
             Node::Arg(_) | Node::Param(_) | Node::Answer(_) => {
                 out.names.insert(x);
             }
-            Node::Load(memory, region, index, _) | Node::Scan(memory, region, index, _) => {
+            Node::Load(memory, region, index, _) | Node::Scan(memory, region, index, ..) => {
                 out.states.insert(memory);
                 out.cells.insert(region.0);
                 self.look(index, out);
@@ -168,6 +168,7 @@ impl Flow {
                 self.look(b, out);
             }
             Node::Wrap(a) | Node::Pow2(a) => self.look(a, out),
+            Node::Lane(_, _, all) => all.iter().for_each(|&a| self.look(a, out)),
             _ => {}
         }
     }
@@ -346,8 +347,9 @@ impl Voice<'_> {
             }
             Node::Pow2(a) => format!("(1 << {})", self.term(a, true)),
             Node::Wrap(a) => format!("({} modulo 2^64)", self.term(a, false)),
+            Node::Lane(act, _, [a, ..]) => format!("{}({}, ..)", act.name(), self.term(a, false)),
             Node::Memory | Node::After | Node::Link | Node::Store(..) => "memory".into(),
-            Node::Scan(_, region, index, _) => {
+            Node::Scan(_, region, index, ..) => {
                 let name = titles.args.get(&region.0).cloned().unwrap_or_default();
                 format!("scan({name}, {})", self.term(index, false))
             }

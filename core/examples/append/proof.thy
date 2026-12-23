@@ -29,22 +29,36 @@ define after_event before trimmed clean (r:num -> num) (h:num -> num) val (m:num
     (clean \/ (trimmed /\ r 0 = 2 /\ r 1 = 1))
     (clean /\ r 0 = 4 /\ r 1 = 1 /\ before = r 4);
 
+theorem steady: !r. append_input r ==> lowered r = r
+proof
+  intro; unfold_at h1 [append_input_def]
+  have first "MOD (r 0) 256 = r 0" { apply mod_small; arith }
+  have second "MOD (r 1) 256 = r 1" { apply mod_small; arith }
+  have kept0 "UPDATE r 0 (MOD (r 0) 256) = r" { apply keep_same; assumption }
+  have kept1 "UPDATE r 1 (MOD (r 1) 256) = r" { apply keep_same; assumption }
+  rewrite [lowered_def, kept0, kept1, reflexive]
+qed
+
 theorem step_order: !R W r h t before trimmed clean durable.
-  admitted R W r h ==>
+  append_input r ==> admitted R W r h ==>
   state_ok (r 0) before (r 4) trimmed clean durable ==>
   (r 2 = 0 ==> clean) ==>
   entails (expected r h t) (promises 16 (after_event before trimmed clean) r h t)
 proof
-  intro; unfold_at h1 [admitted_def]; unfold_at h2 [state_ok_def]
-  unfold [expected_def]
+  intro; have calm "lowered r = r" { apply steady; assumption }
+  unfold_at h1 [append_input_def]
+  unfold_at h2 [admitted_def, calm, admitted_low_def]; unfold_at h3 [state_ok_def]
+  unfold [expected_def]; rewrite [calm]; unfold [expected_low_def]
   repeat { apply on_branch >> intro }
-  apply on_return; simp [after_event_def, state_ok_def] >> conjs >> { { apply h3; apply affirmative; assumption } | arith | { have zero "r 3 = 0" { apply affirmative; assumption }; arith } | taut }
+  apply on_return; simp [after_event_def, state_ok_def] >> conjs >> { { apply h4; apply affirmative; assumption } | arith | { have zero "r 3 = 0" { apply affirmative; assumption }; arith } | taut }
 qed
 
 theorem all_inputs: !R W r h.
   append_input r ==> admitted R W r h
 proof
-  intro; unfold_at h1 [append_input_def]; unfold [admitted_def]; conjs >> arith
+  intro; have calm "lowered r = r" { apply steady; assumption }
+  unfold_at h1 [append_input_def]; unfold [admitted_def, bounded_def]; rewrite [calm]
+  unfold [admitted_low_def]; conjs >> { arith | { unfold [WORD_def]; arith } }
 qed
 
 theorem callable: conforms (\R W r h. append_input r) (\r h t. ?v m. observed t 16 r v m) body

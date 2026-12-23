@@ -235,9 +235,10 @@ impl Proof<'_> {
                 Call(off) => return self.invoke(i, off, s, depth),
                 Adr(..) | Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..)
                 | Field(..) | Fetch(..) | Place(..) | Stash(..) | Recall(..) | Cmpi(..)
-                | Mirror(..) | Reverse(..) | Zeros(..) | Lanes(_) | Lower(_) | Raise(_)
-                | Near(..) | Again(_) | Trap(_) | Cmni(..) | Choose(..) | Fill(..) | Empty(..)
-                | Filled(..) | Masked(..) | Pick(..) | Orelse(..) | OrelseSame(..) => {
+                | Mirror(..) | Reverse(..) | Zeros(..) | Lanes(_) | Vector(_) | Along(..)
+                | Lower(_) | Raise(_) | Near(..) | Spot(..) | StoreTwo(..) | Again(_) | Trap(_)
+                | Cmni(..) | Choose(..) | Fill(..) | Empty(..) | Filled(..) | Masked(..)
+                | Pick(..) | Select(..) | High(..) | Orelse(..) | OrelseSame(..) => {
                     return Err("unsupported instruction".into())
                 }
                 Load(..) | Store(..) => {

@@ -191,3 +191,96 @@ proof
   rewrite [far]; have raw "store n h (p + i) v ((p + i) + d) = MOD (DIV v (octet_limit d)) 256" { apply store_byte; assumption }
   unfold_at raw [h3]; assumption
 qed
+
+theorem two_stores: !t u b. t < 31 ==> u < 31 ==> b < 31 ==>
+  !R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 0 t u b 0 0) R W r z c p h nf vf =
+  (if WADD (r b) 0 + 16 <= WORD /\ (!j. j < 16 ==> W (WADD (r b) 0 + j))
+   then Mach r z c (WADD p 4) (store 8 (store 8 h (WADD (r b) 0) (MOD (r t) WORD)) (WADD (r b) 0 + 8) (MOD (r u) WORD)) nf vf
+   else Mach r z c p h nf vf)
+proof
+  intro
+  have tn "~(t = 31)" { arith }
+  have un "~(u = 31)" { arith }
+  have bn "~(b = 31)" { arith }
+  rewrite [ago_def]
+  simp [apair_def, aaddr_def, awb_def, aok_def, aget_def, alim_def, tn, un, bn]
+qed
+
+theorem chosen_first: !d n m c R W (r:num -> num) z k p h nf vf.
+  aholds c z k nf vf ==> ~(d = 31) ==> ~(n = 31) ==>
+  ago (Csel 1 0 0 d n m c) R W r z k p h nf vf = Mach (UPDATE r d (MOD (r n) WORD)) z k (WADD p 4) h nf vf
+proof
+  intro
+  have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
+  simp [ago_def, aget_def, aput_def, alim_def, WORD_def, twice]
+qed
+
+theorem chosen_second: !d n m c R W (r:num -> num) z k p h nf vf.
+  ~(aholds c z k nf vf) ==> ~(d = 31) ==> ~(m = 31) ==>
+  ago (Csel 1 0 0 d n m c) R W r z k p h nf vf = Mach (UPDATE r d (MOD (r m) WORD)) z k (WADD p 4) h nf vf
+proof
+  intro
+  have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
+  simp [ago_def, aget_def, aput_def, acs_def, alim_def, WORD_def, twice]
+qed
+
+theorem high_fits: !x y. y < WORD ==> DIV (x * y) WORD * WORD <= x * WORD
+proof
+  intro
+  have over "0 < WORD" { unfold [WORD_def]; arith }
+  have near "DIV (x * y) WORD * WORD <= x * y" { apply div_mul_le; assumption }
+  have far "x * y <= x * WORD" { apply arith_le_mul; arith }
+  arith
+qed
+
+theorem high_halves: !v. DIV (DIV v 4294967296) 4294967296 = DIV v WORD
+proof
+  intro
+  have square "4294967296 * 4294967296 = 18446744073709551616" { simp }
+  note t table_divide "v" "4294967296" "4294967296"
+  have twice "DIV (DIV v 4294967296) 4294967296 = DIV v (4294967296 * 4294967296)" { apply t { simp } { simp } }
+  rewrite [twice, square, WORD_def]
+qed
+
+theorem high_left: !x y. y < WORD ==> DIV (DIV (x * y) 4294967296) 4294967296 <= x
+proof
+  intro
+  have fits "DIV (x * y) WORD * WORD <= x * WORD" { apply high_fits; assumption }
+  rewrite [high_halves]
+  unfold_at fits [WORD_def]; unfold [WORD_def]; arith
+qed
+
+theorem high_right: !x y. x < WORD ==> DIV (DIV (x * y) 4294967296) 4294967296 <= y
+proof
+  intro
+  have turn "x * y = y * x" { apply arith_mult_comm }
+  rewrite [turn]; apply high_left; assumption
+qed
+
+theorem high_most: !x y. x < WORD ==> y < WORD ==> DIV (DIV (x * y) 4294967296) 4294967296 <= 18446744073709551614
+proof
+  intro
+  have below "DIV (DIV (x * y) 4294967296) 4294967296 <= x" { apply high_left; assumption }
+  unfold_at h1 [WORD_def]; unfold_at h2 [WORD_def]
+  have near "DIV (x * y) 18446744073709551616 * 18446744073709551616 <= x * y" { apply div_mul_le; arith }
+  note split arith_mult_add "x" "y" "1"
+  have wide "x * (y + 1) <= x * 18446744073709551616" { apply arith_le_mul; arith }
+  have far "x * y + x <= x * 18446744073709551616" { arith }
+  note half high_halves "x * y"
+  have whole "DIV (DIV (x * y) 4294967296) 4294967296 = DIV (x * y) 18446744073709551616" { rewrite [half, WORD_def] }
+  have less "DIV (x * y) 18446744073709551616 < x \/ x <= 0" { arith }
+  cases less
+  { arith }
+  { arith }
+qed
+
+theorem high_word: !x y. x < WORD ==> y < WORD ==>
+  MOD (adp3 1 6 0 (MOD 0 WORD) (MOD x WORD) (MOD y WORD)) WORD = DIV (DIV (x * y) 4294967296) 4294967296
+proof
+  intro
+  have first "MOD x WORD = x" { apply within_word; assumption }
+  have second "MOD y WORD = y" { apply within_word; assumption }
+  have below "DIV (DIV (x * y) 4294967296) 4294967296 <= x" { apply high_left; assumption }
+  have whole "adp3 1 6 0 (MOD 0 WORD) (MOD x WORD) (MOD y WORD) = DIV (DIV (x * y) 4294967296) 4294967296" { rewrite [first, second, high_halves]; simp [adp3_def] }
+  rewrite [whole]; apply within_word; arith
+qed

@@ -1,3 +1,4 @@
+import fcntl
 import os
 import random
 import signal
@@ -13,6 +14,7 @@ RUNNING = []
 KEYS = 40
 CLIENTS = 8
 DEPTH = 24
+TYPES = "types" in sys.argv[3:]
 
 
 def packed(*words):
@@ -26,16 +28,25 @@ def start(*command):
     return run
 
 
+def unused():
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        return free.getsockname()[1]
+
+
 def connect(port, tries=3000):
     for _ in range(tries):
         try:
             s = socket.create_connection(("127.0.0.1", port), timeout=20)
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            return s
+            s.sendall(packed(b"PING"))
+            if s.recv(7, socket.MSG_WAITALL) == b"+PONG\r\n":
+                return s
+            s.close()
         except OSError:
-            if RUNNING[0].poll() is not None:
-                break
-            time.sleep(0.02)
+            pass
+        if RUNNING[0].poll() is not None:
+            break
+        time.sleep(0.02)
     raise SystemExit(f"the server does not answer: {RUNNING[0].poll()}")
 
 
@@ -73,26 +84,61 @@ class Client(threading.Thread):
         return b"%d.%d" % (self.name_, i % KEYS)
 
     def call(self, i):
+        if TYPES and i % 3 == 0:
+            return packed(*contained(b"%d" % self.name_, i))
         if i % 11 == 0:
             return packed(b"DEL", self.key(i))
         return packed(b"SET", self.key(i), value(i))
 
 
-def expected(count, slot):
-    last = count - (count - slot) % KEYS
-    return None if last <= 0 or last % 11 == 0 else value(last)
+def contained(name, i):
+    hash_, list_, set_ = name + b".h", name + b".l", name + b".s"
+    pick, field, item = i // 3 % 8, b"%d" % (i * 7 % 300), b"%d" % i
+    if pick < 3:
+        return b"RPUSH", list_, item, b"x" * (i % 40)
+    if pick == 3:
+        return b"LTRIM", list_, b"%d" % (i % 5), b"%d" % (-1 - i % 3)
+    if pick < 6:
+        return b"HSET", hash_, field, item, b"last", item * (i % 200)
+    if pick == 6:
+        return b"HDEL", hash_, field, b"%d" % (i % 300)
+    return b"SADD" if i % 2 else b"SREM", set_, b"%d" % (i % 90), field
+
+
+class State:
+    def __init__(self, name):
+        self.name, self.count = b"%d" % name, 0
+        self.texts, self.hash, self.list, self.set = {}, {}, [], set()
+
+    def step(self):
+        self.count += 1
+        i = self.count
+        if TYPES and i % 3 == 0:
+            verb, _, *more = contained(self.name, i)
+            if verb == b"RPUSH":
+                self.list += more
+            elif verb == b"LTRIM":
+                self.list = self.list[int(more[0]) : len(self.list) + int(more[1]) + 1]
+            elif verb == b"HSET":
+                self.hash.update(zip(more[::2], more[1::2], strict=True))
+            elif verb == b"HDEL":
+                for field in more:
+                    self.hash.pop(field, None)
+            elif verb == b"SADD":
+                self.set.update(more)
+            else:
+                self.set.difference_update(more)
+        elif i % 11 == 0:
+            self.texts.pop(i % KEYS, None)
+        else:
+            self.texts[i % KEYS] = value(i)
+
+    def seen(self):
+        texts = [self.texts.get(k) for k in range(KEYS)]
+        return (texts, dict(self.hash), list(self.list), set(self.set)) if TYPES else texts
 
 
 def read_all(port, name):
-    while True:
-        try:
-            return read_once(port, name)
-        except ConnectionResetError:
-            if RUNNING[0].poll() is not None:
-                raise
-
-
-def read_once(port, name):
     s = connect(port)
     s.sendall(b"".join(packed(b"GET", b"%d.%d" % (name, k)) for k in range(KEYS)))
     f = s.makefile("rb")
@@ -100,6 +146,12 @@ def read_once(port, name):
     for _ in range(KEYS):
         n = int(f.readline()[1:])
         out.append(None if n < 0 else f.read(n + 2)[:-2])
+    if TYPES:
+        name = b"%d" % name
+        fields = ask(s, f, b"HGETALL", name + b".h")
+        items = ask(s, f, b"LRANGE", name + b".l", b"0", b"-1")
+        members = set(ask(s, f, b"SMEMBERS", name + b".s"))
+        out = out, dict(zip(fields[::2], fields[1::2], strict=True)), items, members
     s.close()
     return out
 
@@ -127,6 +179,12 @@ def request(rng, names):
     text = bytes(rng.randrange(256) for _ in range(rng.randrange(40)))
     far = b"%d" % rng.randrange(1000, 5000)
     unix = b"%d" % (int(time.time()) + rng.randrange(1000, 5000))
+    if TYPES and rng.random() < 0.3:
+        return grouped(rng, number)
+    if TYPES and rng.random() < 0.02:
+        return (b"BGREWRITEAOF",)
+    if TYPES and rng.random() < 0.5:
+        return container(rng, key, number, text)
     return rng.choice(
         (
             (b"SET", key, text),
@@ -158,15 +216,126 @@ def request(rng, names):
             (b"PERSIST", key),
             (b"GET", key),
             (b"MGET", key, other),
+            (b"INCRBYFLOAT", key, b"0.25"),
+            (b"SETRANGE", key, b"%d" % rng.randrange(60), text),
+            (b"SETBIT", key, b"%d" % rng.randrange(400), b"%d" % rng.randrange(2)),
+            (b"BITOP", rng.choice((b"AND", b"OR", b"XOR")), key, other, third),
+            (b"GETEX", key, b"PERSIST"),
+            (b"GETEX", key, b"EX", far),
+            (b"MSETNX", key, text, other, number),
+            (b"MSETEX", b"2", key, text, other, number, b"EX", far),
+            (b"DELEX", key, b"IFEQ", number),
+            (b"RENAME", key, other),
+            (b"RENAMENX", key, other),
+            (b"COPY", key, other, b"REPLACE"),
+            (b"PEXPIREAT", key, unix + b"000", b"GT"),
             (b"FLUSHALL",) if rng.random() < 0.1 else (b"EXISTS", key),
         )
     )
 
 
+def container(rng, key, number, text):
+    many = [b"%d" % rng.randrange(400) for _ in range(rng.choice((1, 3, 200)))]
+    fields = [x for m in many for x in (m, text + m)]
+    scores = [x for m in many for x in (repr(rng.uniform(-9, 9)).encode(), m)]
+    to = rng.choice((b"h", b"l", b"s", b"z", b"x", key))
+    return rng.choice(
+        (
+            (b"HSET", b"h", *fields),
+            (b"HDEL", b"h", *many),
+            (b"HINCRBY", b"h", b"count", number),
+            (b"HSETNX", b"h", many[0], text),
+            (b"RPUSH", b"l", *many, text * 9),
+            (b"LPUSH", b"l", number, text),
+            (b"LPOP", b"l", b"%d" % len(many)),
+            (b"RPOP", b"l"),
+            (b"LTRIM", b"l", b"1", b"-2"),
+            (b"LSET", b"l", b"0", text),
+            (b"LREM", b"l", b"0", many[0]),
+            (b"LMOVE", b"l", b"l", b"LEFT", b"RIGHT"),
+            (b"LINSERT", b"l", b"BEFORE", many[0], text),
+            (b"BLPOP", b"none", b"l", b"0.01"),
+            (b"BLMOVE", b"l", b"l", b"RIGHT", b"LEFT", b"0.01"),
+            (b"BZPOPMAX", b"z", b"0.01"),
+            (b"SADD", b"s", *many),
+            (b"SREM", b"s", *many),
+            (b"SPOP", b"s", b"%d" % len(many)),
+            (b"SMOVE", b"s", b"t", many[0]),
+            (b"SUNIONSTORE", b"u", b"s", b"t"),
+            (b"SDIFFSTORE", b"s", b"u", b"t"),
+            (b"ZADD", b"z", *scores),
+            (b"ZADD", b"z", number, many[0], b"inf", text),
+            (b"ZINCRBY", b"z", b"0.1", many[0]),
+            (b"ZREM", b"z", *many),
+            (b"ZPOPMIN", b"z", b"%d" % len(many)),
+            (b"ZREMRANGEBYRANK", b"z", b"1", b"3"),
+            (b"XADD", b"x", b"*", *fields),
+            (b"XADD", b"x", b"MAXLEN", b"%d" % rng.randrange(9), b"*", b"f", text),
+            (b"XDEL", b"x", b"%d-0" % (rng.randrange(1 << 40)), b"0-1"),
+            (b"XTRIM", b"x", b"MAXLEN", b"%d" % rng.randrange(20)),
+            (b"XTRIM", b"x", b"MAXLEN", b"2", rng.choice((b"ACKED", b"DELREF"))),
+            (b"XADD", b"x", b"MAXLEN", b"3", rng.choice((b"ACKED", b"DELREF")), b"*", b"f", text),
+            (b"RENAME", to, b"t"),
+            (b"EXPIRE", to, b"3000"),
+            (b"DEL", to),
+            (b"SET", to, text),
+        )
+    )
+
+
+def grouped(rng, number):
+    group, peer = rng.choice(((b"g", b"c"), (b"g", b"d"), (b"other", b"c"), (b"", b"")))
+    ids = [b"%d" % rng.randrange(5) for _ in range(2)]
+    return rng.choice(
+        (
+            (b"XGROUP", b"CREATE", b"y", group, rng.choice((b"0", b"$")), b"MKSTREAM"),
+            (b"XGROUP", b"CREATE", b"y", b"g", b"0", b"MKSTREAM"),
+            (b"XGROUP", b"SETID", b"y", group, rng.choice((b"0", b"$")), b"ENTRIESREAD", b"3"),
+            (b"XGROUP", b"CREATECONSUMER", b"y", group, b"e" + number),
+            (b"XGROUP", b"DELCONSUMER", b"y", group, peer),
+            (b"XGROUP", b"DESTROY", b"y", b"other"),
+            (b"XADD", b"y", b"*", b"f", number),
+            (b"XADD", b"y", b"*", b"f", number, b"other", number),
+            (b"XREADGROUP", b"GROUP", group, peer, b"COUNT", b"3", b"STREAMS", b"y", b">"),
+            (b"XREADGROUP", b"GROUP", group, peer, b"COUNT", b"3", b"STREAMS", b"y", b">"),
+            (b"XREADGROUP", b"GROUP", group, peer, b"NOACK", b"STREAMS", b"y", b">"),
+            (b"XREADGROUP", b"GROUP", group, peer, b"CLAIM", b"0", b"STREAMS", b"y", b">"),
+            (b"XACK", b"y", group, *ids),
+            (b"XACKDEL", b"y", group, b"DELREF", b"IDS", b"2", *ids),
+            (b"XCLAIM", b"y", group, peer, b"0", *ids, b"FORCE", b"LASTID", b"3"),
+            (b"XCLAIM", b"y", group, peer, b"0", *ids, b"TIME", b"1000", b"RETRYCOUNT", b"9"),
+            (b"XAUTOCLAIM", b"y", group, peer, b"0", b"0"),
+            (b"XDEL", b"y", *ids),
+        )
+    )
+
+
+def timeless(items):
+    if not isinstance(items, list):
+        return items
+    return [None if i and items[i - 1] in (b"seen-time", b"active-time") else timeless(x) for i, x in enumerate(items)]
+
+
+def content(s, f, name):
+    kind = ask(s, f, b"TYPE", name)
+    if kind == b"+hash":
+        fields = ask(s, f, b"HGETALL", name)
+        return dict(zip(fields[::2], fields[1::2], strict=True))
+    if kind == b"+list":
+        return ask(s, f, b"LRANGE", name, b"0", b"-1")
+    if kind == b"+set":
+        return set(ask(s, f, b"SMEMBERS", name))
+    if kind == b"+zset":
+        return ask(s, f, b"ZRANGE", name, b"0", b"-1", b"WITHSCORES")
+    if kind == b"+stream":
+        return timeless(ask(s, f, b"XINFO", b"STREAM", name, b"FULL", b"COUNT", b"0"))
+    return ask(s, f, b"GET", name)
+
+
 def everything(s, f, names):
     out = {}
     for name in names:
-        value, left = ask(s, f, b"GET", name), int(ask(s, f, b"PTTL", name)[1:])
+        value, left = content(s, f, name), int(ask(s, f, b"PTTL", name)[1:])
         out[name] = value, time.time() * 1000 + left if left >= 0 else left
     return out, ask(s, f, b"DBSIZE")
 
@@ -190,9 +359,59 @@ def extremes(s, f):
     ask(s, f, b"DEL", *(b"",) * 200000)
 
 
+def patience(server, port):
+    with tempfile.TemporaryDirectory() as d:
+        log = Path(d) / "log"
+        command = [server, "--port", str(port), "--log", log]
+        for _ in range(2):
+            run = start(*command)
+            connect(port).close()
+            run.send_signal(signal.SIGKILL)
+            run.wait()
+        with open(log) as file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            run = start(*command)
+            time.sleep(1)
+            if run.poll() is not None:
+                raise SystemExit("the server did not wait for the lock")
+        connect(port).close()
+        run.send_signal(signal.SIGKILL)
+        run.wait()
+
+
+def waiting(server, port):
+    with tempfile.TemporaryDirectory() as d:
+        command = [server, "--port", str(port), "--log", Path(d) / "log"]
+        run = start(*command)
+        s, late = connect(port), connect(port)
+        f, g = s.makefile("rb"), late.makefile("rb")
+        for i in range(50):
+            late.sendall(packed(b"BLMOVE", b"q", b"done", b"LEFT", b"RIGHT", b"0"))
+            time.sleep(0.01)
+            if ask(s, f, b"RPUSH", b"q", b"%d" % i, b"rest") != b":2":
+                raise SystemExit("the push failed")
+            if answer(g) != b"%d" % i:
+                raise SystemExit("the waiting client got something else")
+            ask(s, f, b"DEL", b"q")
+        ask(s, f, b"RPUSH", b"q", b"last")
+        run.send_signal(signal.SIGKILL)
+        run.wait()
+        run = start(*command)
+        s = connect(port)
+        f = s.makefile("rb")
+        done = ask(s, f, b"LRANGE", b"done", b"0", b"-1")
+        left = ask(s, f, b"LRANGE", b"q", b"0", b"-1")
+        run.send_signal(signal.SIGKILL)
+        run.wait()
+        if done != [b"%d" % i for i in range(50)] or left != [b"last"]:
+            raise SystemExit("a command that waited was lost")
+
+
 def commands(server, port, rounds):
     rng = random.Random(11)
     names = [b"", b"a", b"b", b"key:1", b"a longer key", b"\x00\r\n\xff", b"n1", b"n2"]
+    if TYPES:
+        names += [b"h", b"l", b"s", b"t", b"u", b"x", b"z", b"y"]
     with tempfile.TemporaryDirectory() as d:
         command = [server, "--port", str(port), "--log", Path(d) / "log"]
         before = None
@@ -204,7 +423,10 @@ def commands(server, port, rounds):
             if before and not same(before, state):
                 raise SystemExit(f"the state changed: {before} {state}")
             for _ in range(rng.randrange(1, 60)):
-                ask(s, f, *request(rng, names))
+                call = request(rng, names[:-1] if TYPES else names)
+                said = ask(s, f, *call)
+                if TYPES and str(said).startswith("b'-ERR unknown"):
+                    raise SystemExit(f"{call[0]}: {said}")
             if _ % 10 == 0:
                 extremes(s, f)
             before = everything(s, f, names)
@@ -214,9 +436,72 @@ def commands(server, port, rounds):
     print(f"{rounds} kills with all commands, the state stayed the same")
 
 
+def transactions(server, port, rounds):
+    words = [
+        (b"MULTI",),
+        (b"INCR", b"one"),
+        (b"RENAME", b"here", b"there"),
+        (b"INCR", b"two"),
+        (b"RENAME", b"there", b"here"),
+        (b"EXEC",),
+    ]
+    if TYPES:
+        words[3:3] = [
+            (b"HINCRBY", b"hash", b"n", b"1"),
+            (b"RPUSH", b"list", b"x" * 300),
+            (b"ZINCRBY", b"sorted", b"1", b"m"),
+            (b"RENAME", b"hash", b"other"),
+            (b"SADD", b"set", b"a", b"b"),
+            (b"LMOVE", b"list", b"moved", b"LEFT", b"RIGHT"),
+            (b"SPOP", b"set"),
+            (b"RENAME", b"other", b"hash"),
+            (b"SREM", b"set", b"a", b"b"),
+        ]
+    call = b"".join(packed(*w) for w in words)
+    total = 0
+    with tempfile.TemporaryDirectory() as d:
+        command = [server, "--port", str(port), "--log", Path(d) / "log"]
+        for i in range(rounds):
+            run = start(*command, "--memory", "64", "--rewrite", "1")
+            s = connect(port)
+            f = s.makefile("rb")
+            if not i:
+                ask(s, f, b"SET", b"here", b"x" * 5000)
+            found = ask(s, f, b"MGET", b"one", b"two", b"here", b"there")
+            count = int(found[0] or 0)
+            if found[0] != found[1] or found[2:] != [b"x" * 5000, None] or count < total:
+                raise SystemExit(f"half a transaction: {found} after {total}")
+            total = count
+            if TYPES and count:
+                found = [
+                    int(ask(s, f, b"HGET", b"hash", b"n")),
+                    int(ask(s, f, b"ZSCORE", b"sorted", b"m")),
+                    int(ask(s, f, b"LLEN", b"moved")[1:]),
+                    int(ask(s, f, b"EXISTS", b"list", b"set", b"other")[1:]) + count,
+                ]
+                if found != [count] * 4:
+                    raise SystemExit(f"half a transaction: {found} after {count}")
+            killer = threading.Timer(0.05 + i % 7 * 0.03, run.kill)
+            killer.start()
+            try:
+                while True:
+                    s.sendall(call * 20)
+                    for _ in range(20):
+                        for _ in words[1:]:
+                            answer(f)
+                        total = int(answer(f)[0][1:])
+            except (OSError, SystemExit):
+                pass
+            killer.join()
+            run.wait()
+            s.close()
+    print(f"{rounds} kills during {total} transactions, none was half done")
+
+
 class Watch(threading.Thread):
-    def __init__(self, pid):
+    def __init__(self, pid, delay=0):
         super().__init__(daemon=True)
+        self.delay = delay
         self.command = ["pgrep", "-P", str(pid)]
         self.child, self.done = None, False
 
@@ -224,6 +509,7 @@ class Watch(threading.Thread):
         while not self.done and self.child is None:
             found = subprocess.run(self.command, capture_output=True).stdout.split()
             if found:
+                time.sleep(self.delay)
                 os.kill(int(found[0]), signal.SIGSTOP)
                 self.child = int(found[0])
 
@@ -262,13 +548,63 @@ def orphans(server, port):
         s.close()
 
 
+def answers(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as s:
+            s.sendall(packed(b"PING"))
+            return s.recv(7, socket.MSG_WAITALL) == b"+PONG\r\n"
+    except OSError:
+        return False
+
+
+def successor(server, port):
+    body = random.Random(4).randbytes(65536)
+    with tempfile.TemporaryDirectory() as d:
+        command = [server, "--port", str(port), "--log", Path(d) / "log"]
+        run = start(*command, "--memory", "64", "--rewrite", "1")
+        s = connect(port)
+        f = s.makefile("rb")
+        watch = Watch(run.pid, 0.5)
+        watch.start()
+        for i in range(40):
+            if ask(s, f, b"SET", b"%d" % i, body) != b"+OK":
+                raise SystemExit("error reply")
+        watch.join(10)
+        if watch.child is None:
+            raise SystemExit("the log was never rewritten")
+        run.send_signal(signal.SIGKILL)
+        run.wait()
+        s.close()
+        try:
+            run = start(*command, "--memory", "64")
+            for _ in range(5):
+                if run.poll() is not None:
+                    raise SystemExit("the new server gave up")
+                if answers(port):
+                    raise SystemExit("a new server runs beside an old child")
+                time.sleep(0.3)
+        finally:
+            os.kill(watch.child, signal.SIGCONT)
+        s = connect(port)
+        f = s.makefile("rb")
+        if any(ask(s, f, b"GET", b"%d" % i) != body for i in range(40)):
+            raise SystemExit("a value was lost")
+        s.close()
+    print("a new server waits for the old child")
+
+
 def main():
     server, rounds = sys.argv[1], int(sys.argv[2])
-    with socket.create_server(("127.0.0.1", 0)) as free:
-        port = free.getsockname()[1]
-    commands(server, port, rounds)
-    if "blocking" not in sys.argv[3:]:
-        orphans(server, port)
+    if "paused" in sys.argv[3:]:
+        return successor(server, unused())
+    commands(server, unused(), rounds)
+    if TYPES:
+        patience(server, unused())
+        waiting(server, unused())
+    else:
+        orphans(server, unused())
+    transactions(server, unused(), rounds)
+    port = unused()
     rng = random.Random(5)
     with tempfile.TemporaryDirectory() as d:
         log = Path(d) / "log"
@@ -276,21 +612,27 @@ def main():
         beyond = swaps = total = 0
         kept = 1
         spans = [(0, 0)] * CLIENTS
+        models = [State(i) for i in range(CLIENTS)]
         for _ in range(rounds + 1):
             command = [server, "--port", str(port), "--log", log]
             run = start(*command, "--memory", "64", "--rewrite", "1")
             clients = [Client(port, i, counts[i]) for i in range(CLIENTS)]
             states = [read_all(port, i) for i in range(CLIENTS)]
             for i, (low, high) in enumerate(spans):
-                fits = [
-                    n
-                    for n in range(low, high + 1)
-                    if [expected(n, k) for k in range(KEYS)] == states[i]
-                ]
-                if not fits:
+                model, found = models[i], None
+                while model.count < low:
+                    model.step()
+                while found is None and model.count <= high:
+                    if model.seen() == states[i]:
+                        found = model.count
+                    elif model.count == high:
+                        break
+                    else:
+                        model.step()
+                if found is None:
                     raise SystemExit(f"client {i}: no prefix fits {low}..{high}")
-                beyond += fits[-1] - low
-                counts[i] = clients[i].acked = clients[i].sent = fits[-1]
+                beyond += found - low
+                counts[i] = clients[i].acked = clients[i].sent = found
             generation = int.from_bytes(log.read_bytes()[8:16], "little")
             swaps += generation - kept
             kept = generation

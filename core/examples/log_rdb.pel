@@ -1,0 +1,226 @@
+use system;
+use files;
+use log;
+use disk;
+use cache;
+use restore;
+use kinds;
+use pool;
+use table;
+use walk;
+use load;
+use server;
+use digits;
+use rdb;
+use rdb_value;
+
+const FAILED: usize = 2;
+const STRANGE: usize = 1001;
+const NAMING: usize = 16384;
+const PIECE: usize = 1048576;
+const STARTED: usize = 1 << 62;
+
+struct Out { at: usize, check: u64 }
+
+fn rdb_open(w: &mut [u8], keys: usize, timed: usize) -> usize
+    requires w.len() >= 64
+{
+    w.write(0, b"REDIS0009");
+    w[9] = 254;
+    w[10] = 0;
+    w[11] = 251;
+    return put_length(w, put_length(w, 12, keys), timed);
+}
+
+fn put_head(w: &mut [u8], start: usize, late: usize, kind: usize, key: &[u8]) -> usize {
+    let mut at = start;
+    if late != 0 {
+        w[at] = 252;
+        w.write_u64_le(at + 1, late);
+        at = at + 9;
+    }
+    w[at] = kind;
+    return put_text(w, at + 1, key);
+}
+
+fn rdb_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize, start: usize, some: usize) -> (usize, usize, usize)
+    requires t.len() >= 1056
+{
+    let mut at = some;
+    let mut here = from;
+    let mut part = start;
+    if here < t[TAIL] {
+        here = t[TAIL];
+    }
+    while here != 0 {
+        let (next, p) = cache_next(t, m, here);
+        if next == 0 {
+            return (0, 0, at);
+        }
+        let mid = p + NODE + m.read_u32_le(p + KEY);
+        let kind = typed(m, p);
+        let late = m.read_u64_le(p + DEADLINE);
+        if part == 0 {
+            let mut need = 48 + (mid - p);
+            if kind == 0 {
+                need = need + m.read_u32_le(p + VALUE);
+            }
+            if w.len() - at < need {
+                return (here, 0, at);
+            }
+            if kind == 0 {
+                at = put_head(w, at, late, 0, m[p + NODE..mid]);
+                at = put_text(w, at, m[mid..mid + m.read_u32_le(p + VALUE)]);
+                here = next;
+            } else {
+                at = put_head(w, at, late, type_number(kind), m[p + NODE..mid]);
+                at = put_length(w, at, walk_count(m[walk_base(t, m, p)..m.len()], walk_root(t, m, p)));
+                part = STARTED;
+            }
+        } else {
+            let (size, more) = put_elements(w, at, m[walk_base(t, m, p)..m.len()], walk_root(t, m, p), kind, part & STARTED - 1);
+            at = size;
+            if more != ENDED {
+                return (here, STARTED | more, at);
+            }
+            part = 0;
+            here = next;
+        }
+    }
+    return (0, 0, at);
+}
+
+fn has_stream(t: &[u64], m: &[u8]) -> bool
+    requires t.len() >= 1056
+{
+    let mut at = t[TAIL];
+    while at != 0 {
+        let (next, p) = cache_next(t, m, at);
+        if next == 0 {
+            return false;
+        }
+        if typed(m, p) == STREAM_KIND {
+            return true;
+        }
+        at = next;
+    }
+    return false;
+}
+
+fn emit(file: usize, w: &[u8], o: Out) -> (Out, usize) with io
+    requires w.len() < 9223372036854775808
+{
+    let error = write_to(file, w, o.at);
+    return (Out { at: o.at + w.len(), check: rdb_check(w, o.check) }, error);
+}
+
+fn write_store(t: &[u64], m: &[u8], w: &mut [u8], file: usize) -> usize with io
+    requires t.len() >= 1056, w.len() >= 64, w.len() < 9223372036854775808
+{
+    let mut size = rdb_open(w, t[KEYS], t[TIMED]);
+    let mut o = Out { at: 0, check: 0 };
+    let mut from = 1;
+    let mut part = 0;
+    while from != 0 {
+        let mut room = PIECE;
+        if room > w.len() {
+            room = w.len();
+        }
+        let (first, rest, some) = rdb_dump(t, m, w[0..room], from, part, size);
+        let mut next = first;
+        let mut end = some;
+        part = rest;
+        if end == 0 && next != 0 {
+            let (later, other, all) = rdb_dump(t, m, w, from, part, 0);
+            next = later;
+            part = other;
+            end = all;
+        }
+        if end == 0 && next != 0 {
+            return LARGE;
+        }
+        let (more, error) = emit(file, w[0..end], o);
+        if error != 0 {
+            return error;
+        }
+        o = more;
+        from = next;
+        size = 0;
+    }
+    w[0] = 255;
+    let (last, error) = emit(file, w[0..1], o);
+    if error != 0 {
+        return error;
+    }
+    w.write_u64_le(0, last.check);
+    return write_to(file, w[0..8], last.at);
+}
+
+fn say(a: &mut [u8], error: usize) -> usize with io
+    requires 256 <= a.len()
+{
+    a.write(0, b"log: error ");
+    let n = whole_text(a, 11, error);
+    a[n] = 10;
+    if write_all(ERRORS, a[0..n + 1]) != 0 {
+        return FAILED + 1;
+    }
+    return FAILED;
+}
+
+pub fn log_rdb(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8]) -> usize with io
+    stack 32768
+    requires 2048 <= table.len(), 1048576 <= memory.len(), 4194304 <= area.len(), area.len() < 9223372036854775808
+{
+    let (from, end) = argument(args, 1);
+    let (start, stop) = argument(args, 2);
+    if from >= end || start >= stop || stop >= args.len() || stop - start > 4096 {
+        return say(area, 0);
+    }
+    let n = set_names(area[0..NAMING], args[start..stop]);
+    let (_, absent) = open_both(area[0..n.path]);
+    if absent != MISSING {
+        return say(area, 17);
+    }
+    let (input, missing) = open_input(args[from..end + 1]);
+    if missing != 0 {
+        return say(area, missing);
+    }
+    let low = NAMING;
+    let mid = low + (area.len() - low) / 2;
+    let (size, base, first, bad) = log_open_head(input, area[low..area.len()]);
+    if bad != 0 {
+        return say(area, bad);
+    }
+    let cap = memory.len() / 2;
+    cache_open(table, 1, cap);
+    kinds_open(table, memory, cap, 1);
+    table[MOST] = 1 << 40;
+    let (p, tail) = log_stream(table, memory, area[low..mid], area[mid..area.len()], input, size, first);
+    if tail.error != 0 {
+        return say(area, tail.error);
+    }
+    if p.end < base {
+        return say(area, DAMAGED);
+    }
+    if has_stream(table, memory) == true {
+        return say(area, STRANGE);
+    }
+    let (file, none) = log_new(area[0..NAMING], n);
+    if none != 0 {
+        return say(area, none);
+    }
+    let error = write_store(table, memory, area[low..area.len()], file);
+    if error != 0 {
+        let (_, kept) = remove(area[n.path..n.next]);
+        if kept != 0 {
+            return say(area, kept);
+        }
+        return say(area, error);
+    }
+    let lost = file_swap(area[0..NAMING], n, file);
+    if lost != 0 {
+        return say(area, lost);
+    }
+    return 0;
+}

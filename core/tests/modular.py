@@ -22,6 +22,7 @@ CELLS = 405275648
 
 
 def items(source):
+    source = re.sub(r"^((?:pub )?fn [^\n{]*\S) \{$", r"\1\n{", source, flags=re.M)
     parts = re.split(
         r"\n(?=(?:pub )?(?:fn|const|spec fn|lemma|struct) )", "\n" + source
     )
@@ -37,7 +38,7 @@ def result_of(item):
 
 
 def functions(source):
-    whole = re.compile(r"\b(b|d|g|w): &")
+    whole = re.compile(r"\b(b|d|g): &")
     found = [x for x in items(source) if x.startswith("fn ")]
     return [name_of(x) for x in found if not whole.search(x.split("\n", 1)[0])]
 
@@ -57,9 +58,12 @@ def renamed(text, names, cell):
 def wrapper(item):
     name, top = name_of(item), item.split("\n{", 1)[0]
     parameters = PARAMETER.findall(top.split("->")[0])
-    slices = [f"{p}: {t}" for p, t in parameters if t != "usize" and p != "input"]
+    shared = any(p == "s" for p, _ in parameters)
+    inner = ("input", "w") if shared else ("input",)
+    slices = [
+        f"{p}: {t}" for p, t in parameters if t != "usize" and p not in inner
+    ]
     scalars = [p for p, t in parameters if t == "usize"]
-    shared = any(x.startswith("s:") for x in slices)
     if not shared and "input: " in top:
         slices.append("input: &[u32]")
     cell = ("s", CELLS) if shared else ("v", 0)
@@ -75,6 +79,7 @@ def wrapper(item):
         needs = needs.replace(ages[0], aged)
         lead += f"    calming(q, {ages[1]}, q.len());\n"
     if shared:
+        needs = needs.replace("w.len() == 8388608, ", "")
         needs = needs.replace("input.len()", "(s.len() - TABLE)")
         if "input: " in top:
             needs = "s.len() > TABLE, " + needs
@@ -83,7 +88,7 @@ def wrapper(item):
         slices.append("v: &[u32]")
         clauses.append(f"v.len() >= {len(scalars)}")
     if scalars and shared:
-        clauses.append("s.len() > 510133248")
+        clauses.append("s.len() > 864027648")
     reads = "".join(
         f"    let {p} = {cell[0]}[{cell[1] + i}];\n" for i, p in enumerate(scalars)
     )
@@ -96,6 +101,9 @@ def wrapper(item):
     given = ", ".join(p for p, _ in parameters)
     if shared and "input: " in top:
         given = given.replace("s, input", "s[0..TABLE], s[TABLE..]")
+    if shared and "w: " in top:
+        given = given.replace("s, w", "s[0..WORDS], s[WORDS..TABLE]")
+        given = given.replace("s[0..TABLE], s[TABLE..], w", "s[0..WORDS], s[TABLE..], s[WORDS..TABLE]")
     return (
         f"\npub fn probe({', '.join(slices)}) -> {back}\n    stack 2048\n{needs}{{\n"
         f"{renamed(lead, scalars, cell)}{reads}"

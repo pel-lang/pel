@@ -7,7 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { FILES = 64, OPS = 4096, NAMES = 2, MOST = 1 << 18 };
+#ifndef DISK_MOST
+#define DISK_MOST (1 << 18)
+#endif
+
+enum { FILES = 64, OPS = 4096, NAMES = 2, MOST = DISK_MOST };
 
 struct op {
   uint8_t *data;
@@ -43,7 +47,9 @@ static uint64_t dice(uint64_t n) {
   return (seed >> 11) % n;
 }
 
-static int name_of(const char *path) { return strstr(path, ".next") != NULL; }
+static int name_of(const char *path) {
+  return strstr(path, ".ne") != NULL;
+}
 
 static void burn(void) {
   if (in_child && dice(40) == 0) longjmp(child, 2);
@@ -114,7 +120,7 @@ static void wreck(struct node *f) {
       if (o->size < f->held && dice(2)) memset(f->kept + o->size, 0, f->held - o->size);
       continue;
     }
-    uint64_t grain = (uint64_t[]){1, 8, 64, 512, 1 << 20}[dice(5)];
+    uint64_t grain = (uint64_t[]){1, 8, 64, 512, 4096, 1 << 20}[dice(6)];
     uint64_t odds = 1 + dice(9);
     for (uint64_t at = 0; at < o->size; at += grain) {
       uint64_t n = o->size - at < grain ? o->size - at : grain;
@@ -194,7 +200,7 @@ static int disk_create(const char *path) {
   return used++;
 }
 
-static int disk_lock(int fd) {
+static inline int disk_lock(int fd) {
   (void)fd;
   return 0;
 }
@@ -213,7 +219,7 @@ static int disk_read(int fd, uint8_t *data, uint64_t size, uint64_t at) {
   return 0;
 }
 
-static int64_t disk_size(int fd) { return (int64_t)nodes[fd].size; }
+static inline int64_t disk_size(int fd) { return (int64_t)nodes[fd].size; }
 
 static inline int disk_cut(int fd, uint64_t size) {
   int last = spent();

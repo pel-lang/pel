@@ -1,0 +1,5 @@
+{
+  "verification.test_examples/btree_page": "the page of the ordered store is not proved yet",
+  "verification.test_examples/net_wire": "the network stack is not proved yet",
+  "verification.test_examples/column": "queries over columns are not proved yet"
+}

@@ -31,7 +31,9 @@ fn found(e: &Expr, out: &mut BTreeSet<String>) {
             found(x, out);
         }
         Expr::Old(x) => found(x, out),
-        Expr::Spec(_, all) | Expr::Record(_, all) => all.iter().for_each(|x| found(x, out)),
+        Expr::Spec(_, all) | Expr::Record(_, all) | Expr::Lane(_, all) => {
+            all.iter().for_each(|x| found(x, out))
+        }
         Expr::Slice(name, a, b) => {
             out.insert(name.clone());
             found(a, out);

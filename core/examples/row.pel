@@ -1,0 +1,709 @@
+use log;
+use cache;
+use pool;
+use table;
+
+const SPAN: usize = 4;
+const CELLS: usize = 8;
+const CELL: usize = 16;
+const BELOW: usize = 4;
+const LOWEST: usize = 8;
+const WIDE: usize = 32;
+const LEAF: usize = 1024;
+const INNER: usize = 516;
+const LEVELS: usize = 16;
+const TOPBIT: usize = 9223372036854775808;
+
+spec fn order(bits: usize) -> usize {
+    if bits < TOPBIT { TOPBIT + bits } else { if bits == TOPBIT { TOPBIT } else { 18446744073709551615 - bits } }
+}
+
+spec fn score_at(p: &[u8], at: usize) -> usize { p.read_u64_le(text_end(p, at)) }
+
+spec fn child(p: &[u8], b: usize, i: usize) -> usize { UNIT * p.read_u32_le(b + CELLS + CELL * i) }
+
+spec fn below(p: &[u8], b: usize, i: usize) -> usize { p.read_u32_le(b + CELLS + CELL * i + BELOW) }
+
+spec fn below_all(p: &[u8], b: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { below_all(p, b, n - 1) + below(p, b, n - 1) }
+}
+
+spec fn under(p: &[u8], b: usize, deep: usize) -> usize {
+    if deep == 0 { p.read_u16_le(b + HERE) } else { below_all(p, b, p.read_u32_le(b + SPAN)) }
+}
+
+spec fn nth(p: &[u8], b: usize, deep: usize, i: usize, k: usize, mode: usize, n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if deep == 0 { entry_at(p, b, mode, k) } else {
+            if k < below(p, b, i) { nth(p, child(p, b, i), deep - 1, 0, k, mode, n - 1) } else {
+                nth(p, b, deep, i + 1, k - below(p, b, i), mode, n - 1)
+            }
+        }
+    }
+}
+
+spec fn node_right(p: &[u8], b: usize, deep: usize, i: usize, mode: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if deep == 0 { packed(p, b, mode) } else {
+            busy(p, b) == true && 1 <= p.read_u32_le(b + SPAN) && p.read_u32_le(b + SPAN) <= WIDE
+                && CELLS + CELL * WIDE <= UNIT * units(p, b)
+                && (i == p.read_u32_le(b + SPAN)
+                    || 1 <= below(p, b, i) && below(p, b, i) == under(p, child(p, b, i), deep - 1)
+                        && (mode != SCORES || p.read_u64_le(b + CELLS + CELL * i + LOWEST)
+                            == order(score_at(p, nth(p, child(p, b, i), deep - 1, 0, 0, mode, n - 1))))
+                        && node_right(p, child(p, b, i), deep - 1, 0, mode, n - 1) == true
+                        && node_right(p, b, deep, i + 1, mode, n - 1) == true)
+        }
+    }
+}
+
+spec fn steps(deep: usize) -> usize { (deep + 1) * (WIDE + 2) }
+
+spec fn row_nth(p: &[u8], r: usize, k: usize, mode: usize) -> usize {
+    nth(p, UNIT * p.read_u32_le(r + TREE), p[r + DEEP], 0, k, mode, steps(p[r + DEEP]))
+}
+
+spec fn row_bytes(p: &[u8], r: usize, mode: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { row_bytes(p, r, mode, n - 1) + text_long(p, row_nth(p, r, n - 1, mode)) }
+}
+
+spec fn row_whole(p: &[u8], r: usize, mode: usize) -> bool {
+    if p.read_u32_le(r + TREE) == 0 {
+        p.read_u32_le(r + TOTAL) == 0 && p[r + DEEP] == 0 && p.read_u64_le(r + BYTES) % BELOW_KIND == 0
+    } else {
+        p[r + DEEP] < LEVELS
+            && node_right(p, UNIT * p.read_u32_le(r + TREE), p[r + DEEP], 0, mode, steps(p[r + DEEP])) == true
+            && under(p, UNIT * p.read_u32_le(r + TREE), p[r + DEEP]) == p.read_u32_le(r + TOTAL)
+            && row_bytes(p, r, mode, p.read_u32_le(r + TOTAL)) == p.read_u64_le(r + BYTES) % BELOW_KIND
+    }
+}
+
+spec fn score_fair(bits: usize) -> bool {
+    bits != TOPBIT && (bits <= 9218868437227405312 || TOPBIT < bits && bits <= 18442240474082181120)
+}
+
+spec fn before(p: &[u8], a: usize, b: usize) -> bool {
+    if order(score_at(p, a)) == order(score_at(p, b)) { text_before(p, a, b) } else {
+        order(score_at(p, a)) < order(score_at(p, b))
+    }
+}
+
+spec fn row_ordered(p: &[u8], r: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        row_ordered(p, r, n - 1) == true && score_fair(score_at(p, row_nth(p, r, n - 1, SCORES))) == true
+            && (n == 1 || before(p, row_nth(p, r, n - 2, SCORES), row_nth(p, r, n - 1, SCORES)) == true)
+    }
+}
+
+fn row_order(bits: usize) -> usize
+{
+    if bits == TOPBIT { return TOPBIT; }
+    if bits > TOPBIT { return 18446744073709551615 - bits; }
+    return bits | TOPBIT;
+}
+
+fn row_cell(b: usize, i: usize) -> usize
+{
+    return b + CELLS + i * CELL;
+}
+
+fn row_down(p: &[u8], r: usize, index: usize, path: &mut [u32], after: bool) -> (usize, usize)
+{
+    let mut b = p.read_u32_le(r + TREE) * UNIT;
+    let mut k = index;
+    let mut level = 0;
+    let deep = p[r + DEEP];
+    let mut last = false;
+    if after == true && index == p.read_u32_le(r + TOTAL) { last = true; }
+    while level < deep {
+        let n = p.read_u32_le(b + SPAN);
+        let mut i = 0;
+        let mut below = p.read_u32_le(row_cell(b, 0) + BELOW);
+        if last == true {
+            i = n - 1;
+            below = 0;
+        }
+        while i + 1 < n {
+            if k < below || after == true && k == below { break; }
+            k = k - below;
+            i = i + 1;
+            below = p.read_u32_le(row_cell(b, i) + BELOW);
+        }
+        path[level * 2] = b / UNIT;
+        path[level * 2 + 1] = i;
+        b = p.read_u32_le(row_cell(b, i)) * UNIT;
+        level = level + 1;
+    }
+    if last == true { return (b, p.read_u16_le(b + HERE)); }
+    return (b, k);
+}
+
+fn row_spot(p: &[u8], b: usize, k: usize, mode: usize) -> usize
+{
+    if k == p.read_u16_le(b + HERE) { return b + BODY + p.read_u32_le(b + USED); }
+    let mut at = b + BODY;
+    let mut left = k;
+    while left > 0 {
+        left = left - 1;
+        let (_, _, tail) = text_at(p, at);
+        at = table_past(p, tail, mode);
+    }
+    return at;
+}
+
+fn row_link(p: &mut [u8], r: usize, path: &[u32], level: usize, b: usize) -> usize
+{
+    if level == 0 {
+        p.write_u32_le(r + TREE, b / UNIT);
+        return 0;
+    }
+    p.write_u32_le(row_cell(path[level * 2 - 2] * UNIT, path[level * 2 - 1]), b / UNIT);
+    return 0;
+}
+
+fn row_add(p: &mut [u8], path: &[u32], deep: usize, more: usize, less: usize) -> usize
+{
+    let mut i = 0;
+    while i < deep {
+        let at = row_cell(path[i * 2] * UNIT, path[i * 2 + 1]) + BELOW;
+        p.write_u32_le(at, p.read_u32_le(at) + more - less);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn row_lowest(p: &[u8], b: usize) -> usize
+{
+    let (_, _, tail) = text_at(p, b + BODY);
+    return row_order(p.read_u64_le(tail));
+}
+
+fn row_lower(p: &mut [u8], path: &[u32], deep: usize, low: usize) -> usize
+{
+    let mut i = deep;
+    while i > 0 {
+        i = i - 1;
+        p.write_u64_le(row_cell(path[i * 2] * UNIT, path[i * 2 + 1]) + LOWEST, low);
+        if path[i * 2 + 1] != 0 { return 0; }
+    }
+    return 0;
+}
+
+fn row_open(p: &mut [u8], b: usize, i: usize, ref: usize, count: usize, low: usize) -> usize
+{
+    let n = p.read_u32_le(b + SPAN);
+    pool_lift(p, row_cell(b, i), row_cell(b, n), CELL);
+    let at = row_cell(b, i);
+    p.write_u32_le(at, ref);
+    p.write_u32_le(at + BELOW, count);
+    p.write_u64_le(at + LOWEST, low);
+    p.write_u32_le(b + SPAN, n + 1);
+    return 0;
+}
+
+fn row_sum(p: &[u8], b: usize) -> usize
+{
+    let n = p.read_u32_le(b + SPAN);
+    let mut i = 0;
+    let mut sum = 0;
+    while i < n {
+        sum = sum + p.read_u32_le(row_cell(b, i) + BELOW);
+        i = i + 1;
+    }
+    return sum;
+}
+
+fn row_adopt(p: &mut [u8], r: usize, path: &[u32], spare: &[u32], ref: usize, count: usize, low: usize, first: usize) -> usize
+{
+    let mut level = p[r + DEEP];
+    let mut child = ref;
+    let mut below = count;
+    let mut least = low;
+    let mut used = 0;
+    while level > 0 {
+        level = level - 1;
+        let b = path[level * 2] * UNIT;
+        let i = path[level * 2 + 1];
+        let at = row_cell(b, i) + BELOW;
+        p.write_u32_le(at, p.read_u32_le(at) - below);
+        let n = p.read_u32_le(b + SPAN);
+        if n < WIDE {
+            row_open(p, b, i + 1, child, below, least);
+            return 0;
+        }
+        let to = spare[used] * UNIT;
+        used = used + 1;
+        let mut half = WIDE / 2;
+        if i == 0 { half = 1; }
+        if i == WIDE - 1 { half = WIDE - 1; }
+        pool_copy(p, row_cell(to, 0), row_cell(b, half), (WIDE - half) * CELL);
+        p.write_u32_le(b + SPAN, half);
+        p.write_u32_le(to + SPAN, WIDE - half);
+        if i < half {
+            row_open(p, b, i + 1, child, below, least);
+        } else {
+            row_open(p, to, i + 1 - half, child, below, least);
+        }
+        child = to / UNIT;
+        below = row_sum(p, to);
+        least = p.read_u64_le(row_cell(to, 0) + LOWEST);
+    }
+    let under = p.read_u32_le(r + TREE);
+    let mut lead = first;
+    if p[r + DEEP] != 0 { lead = p.read_u64_le(row_cell(under * UNIT, 0) + LOWEST); }
+    let top = spare[used] * UNIT;
+    p.write_u32_le(top + SPAN, 0);
+    row_open(p, top, 0, under, p.read_u32_le(r + TOTAL) - below, lead);
+    row_open(p, top, 1, child, below, least);
+    p.write_u32_le(r + TREE, top / UNIT);
+    p[r + DEEP] = p[r + DEEP] + 1;
+    return 0;
+}
+
+fn row_spare(p: &mut [u8], r: usize, path: &[u32], spare: &mut [u32]) -> bool
+{
+    let mut level = p[r + DEEP];
+    let mut want = 1;
+    let mut going = 1;
+    while level > 0 {
+        level = level - 1;
+        if p.read_u32_le(path[level * 2] * UNIT + SPAN) < WIDE { going = 0; }
+        if going == 1 { want = want + 1; }
+    }
+    if going == 0 { want = want - 1; }
+    if p[r + DEEP] == LEVELS - 1 && going == 1 { return false; }
+    let mut i = 0;
+    while i < want {
+        let b = pool_take(p, INNER);
+        if b == 0 {
+            while i > 0 {
+                i = i - 1;
+                pool_give(p, spare[i] * UNIT);
+            }
+            return false;
+        }
+        spare[i] = b / UNIT;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn row_middle(p: &[u8], b: usize, k: usize, mode: usize) -> (usize, usize)
+{
+    let used = p.read_u32_le(b + USED);
+    let here = p.read_u16_le(b + HERE);
+    let mut at = b + BODY;
+    let mut i = 0;
+    while i + 1 < here {
+        let (_, _, tail) = text_at(p, at);
+        at = table_past(p, tail, mode);
+        i = i + 1;
+        if k == 0 { return (i, at); }
+        if k + 1 != here && (at - b - BODY) * 2 >= used { return (i, at); }
+    }
+    return (i, at);
+}
+
+fn row_split(p: &mut [u8], r: usize, path: &[u32], b: usize, k: usize, mode: usize) -> bool
+{
+    let mut spare: [u32; 16];
+    let (i, at) = row_middle(p, b, k, mode);
+    let used = p.read_u32_le(b + USED);
+    let size = b + BODY + used - at;
+    let to = pool_take(p, BODY - 4 + size + size / 8);
+    if to == 0 { return false; }
+    let good = row_spare(p, r, path, spare[0..16]);
+    if good == false {
+        pool_give(p, to);
+        return false;
+    }
+    let here = p.read_u16_le(b + HERE);
+    pool_copy(p, to + BODY, at, size);
+    p.write_u32_le(to + USED, size);
+    p.write_u16_le(to + HERE, here - i);
+    p.write_u32_le(b + USED, used - size);
+    p.write_u16_le(b + HERE, i);
+    let mut low = 0;
+    let mut first = 0;
+    if mode == SCORES {
+        low = row_lowest(p, to);
+        first = row_lowest(p, b);
+    }
+    let mut kept = 0;
+    if k + 1 == here { kept = pool_resize(p, b, BODY - 4 + used - size, BODY - 4 + used - size); } else { kept = table_trim(p, b); }
+    if kept != 0 && kept != b { row_link(p, r, path, p[r + DEEP], kept); }
+    row_adopt(p, r, path, spare[0..16], to / UNIT, here - i, low, first);
+    return true;
+}
+
+fn row_put(p: &mut [u8], r: usize, index: usize, v: &[u8], long: usize, far: usize, score: usize, mode: usize) -> bool
+{
+    let mut path: [u32; 32];
+    if p.read_u32_le(r + TOTAL) == 4294967295 { return false; }
+    let mut size = text_size(long);
+    if mode == SCORES { size = size + 8; }
+    let deep = p[r + DEEP];
+    let mut b = 0;
+    let mut k = 0;
+    let mut used = 0;
+    if p.read_u32_le(r + TREE) != 0 {
+        let (x, y) = row_down(p, r, index, path[0..32], true);
+        b = x;
+        k = y;
+        used = p.read_u32_le(b + USED);
+    }
+    let to = table_widen(p, b, used, size);
+    if to == 0 { return false; }
+    if to != b { row_link(p, r, path[0..32], deep, to); }
+    let at = row_spot(p, to, k, mode);
+    let end = to + BODY + used;
+    if at != end { pool_lift(p, at, end, size); }
+    let tail = text_set(p, at, v, long, far);
+    if mode == SCORES { p.write_u64_le(tail, score); }
+    let here = p.read_u16_le(to + HERE) + 1;
+    p.write_u32_le(to + USED, used + size);
+    p.write_u16_le(to + HERE, here);
+    p.write_u32_le(r + TOTAL, p.read_u32_le(r + TOTAL) + 1);
+    p.write_u64_le(r + BYTES, p.read_u64_le(r + BYTES) + long);
+    row_add(p, path[0..32], deep, 1, 0);
+    if mode == SCORES && k == 0 { row_lower(p, path[0..32], deep, row_order(score)); }
+    if used + size > LEAF && here > 1 { row_split(p, r, path[0..32], to, k, mode); }
+    return true;
+}
+
+fn row_insert(p: &mut [u8], r: usize, index: usize, v: &[u8], score: usize, mode: usize) -> bool
+{
+    let mut far = 0;
+    if v.len() > FAR_TEXT {
+        far = text_far(p, v);
+        if far == 0 { return false; }
+    }
+    let done = row_put(p, r, index, v, v.len(), far, score, mode);
+    if done == false && far != 0 { pool_give(p, far * UNIT); }
+    return done;
+}
+
+fn row_close(p: &mut [u8], b: usize, i: usize) -> usize
+{
+    let n = p.read_u32_le(b + SPAN) - 1;
+    pool_copy(p, row_cell(b, i), row_cell(b, i + 1), (n - i) * CELL);
+    p.write_u32_le(b + SPAN, n);
+    return n;
+}
+
+fn row_sink(p: &mut [u8], r: usize) -> usize
+{
+    while p[r + DEEP] > 0 {
+        let b = p.read_u32_le(r + TREE) * UNIT;
+        if p.read_u32_le(b + SPAN) != 1 { return 0; }
+        p.write_u32_le(r + TREE, p.read_u32_le(row_cell(b, 0)));
+        p[r + DEEP] = p[r + DEEP] - 1;
+        pool_give(p, b);
+    }
+    return 0;
+}
+
+fn row_meld(p: &mut [u8], path: &[u32], from: usize) -> usize
+{
+    let mut level = from;
+    while level > 0 {
+        let b = path[level * 2] * UNIT;
+        if p.read_u32_le(b + SPAN) >= WIDE / 4 { return 0; }
+        level = level - 1;
+        let up = path[level * 2] * UNIT;
+        let n = p.read_u32_le(up + SPAN);
+        let mut left = path[level * 2 + 1];
+        if n == 1 { return 0; }
+        if left + 1 == n { left = left - 1; }
+        let x = p.read_u32_le(row_cell(up, left)) * UNIT;
+        let y = p.read_u32_le(row_cell(up, left + 1)) * UNIT;
+        let a = p.read_u32_le(x + SPAN);
+        let c = p.read_u32_le(y + SPAN);
+        if a + c > WIDE { return 0; }
+        pool_copy(p, row_cell(x, a), row_cell(y, 0), c * CELL);
+        p.write_u32_le(x + SPAN, a + c);
+        pool_give(p, y);
+        let at = row_cell(up, left) + BELOW;
+        p.write_u32_le(at, p.read_u32_le(at) + p.read_u32_le(at + CELL));
+        row_close(p, up, left + 1);
+    }
+    return 0;
+}
+
+fn row_prune(p: &mut [u8], r: usize, path: &mut [u32], mode: usize) -> usize
+{
+    let mut level = p[r + DEEP];
+    if level == 0 {
+        p.write_u32_le(r + TREE, 0);
+        return 0;
+    }
+    while level > 0 {
+        level = level - 1;
+        let b = path[level * 2] * UNIT;
+        let i = path[level * 2 + 1];
+        let n = row_close(p, b, i);
+        if n != 0 {
+            if i == 0 { row_lower(p, path, level, p.read_u64_le(row_cell(b, 0) + LOWEST)); }
+            row_meld(p, path, level);
+            return 0;
+        }
+        pool_give(p, b);
+    }
+    p.write_u32_le(r + TREE, 0);
+    p[r + DEEP] = 0;
+    return 0;
+}
+
+fn row_unite(p: &mut [u8], path: &[u32], deep: usize, b: usize) -> usize
+{
+    let up = path[deep * 2 - 2] * UNIT;
+    let i = path[deep * 2 - 1];
+    let n = p.read_u32_le(up + SPAN);
+    let used = p.read_u32_le(b + USED);
+    let mut left = i;
+    if i + 1 == n {
+        if i == 0 { return 0; }
+        left = i - 1;
+    }
+    let x = p.read_u32_le(row_cell(up, left)) * UNIT;
+    let y = p.read_u32_le(row_cell(up, left + 1)) * UNIT;
+    let a = p.read_u32_le(x + USED);
+    let c = p.read_u32_le(y + USED);
+    if a + c > LEAF / 4 * 3 || used > LEAF / 4 { return 0; }
+    let to = table_widen(p, x, a, c);
+    if to == 0 { return 0; }
+    pool_copy(p, to + BODY + a, y + BODY, c);
+    p.write_u32_le(to + USED, a + c);
+    p.write_u16_le(to + HERE, p.read_u16_le(to + HERE) + p.read_u16_le(y + HERE));
+    pool_give(p, y);
+    let at = row_cell(up, left);
+    p.write_u32_le(at, to / UNIT);
+    p.write_u32_le(at + BELOW, p.read_u32_le(at + BELOW) + p.read_u32_le(at + CELL + BELOW));
+    row_close(p, up, left + 1);
+    return 1;
+}
+
+fn row_delete(p: &mut [u8], r: usize, index: usize, most: usize, mode: usize) -> usize
+{
+    let mut path: [u32; 32];
+    let (b, k) = row_down(p, r, index, path[0..32], false);
+    let deep = p[r + DEEP];
+    let here = p.read_u16_le(b + HERE);
+    let mut n = here - k;
+    if n > most { n = most; }
+    let from = row_spot(p, b, k, mode);
+    let mut at = from;
+    let mut left = n;
+    let mut bytes = 0;
+    while left > 0 {
+        left = left - 1;
+        let (_, size, tail) = text_at(p, at);
+        bytes = bytes + size;
+        text_drop(p, at);
+        at = table_past(p, tail, mode);
+    }
+    p.write_u32_le(r + TOTAL, p.read_u32_le(r + TOTAL) - n);
+    p.write_u64_le(r + BYTES, p.read_u64_le(r + BYTES) - bytes);
+    row_add(p, path[0..32], deep, 0, n);
+    if n == here {
+        pool_give(p, b);
+        row_prune(p, r, path[0..32], mode);
+        row_sink(p, r);
+        return n;
+    }
+    let used = p.read_u32_le(b + USED);
+    pool_copy(p, from, at, b + BODY + used - at);
+    p.write_u32_le(b + USED, used - (at - from));
+    p.write_u16_le(b + HERE, here - n);
+    let mut kept = table_trim(p, b);
+    if kept == 0 { kept = b; }
+    if kept != b { row_link(p, r, path[0..32], deep, kept); }
+    if mode == SCORES && k == 0 { row_lower(p, path[0..32], deep, row_lowest(p, kept)); }
+    if deep != 0 && used - (at - from) <= LEAF / 4 {
+        let joined = row_unite(p, path[0..32], deep, kept);
+        if joined == 1 {
+            row_meld(p, path[0..32], deep - 1);
+            row_sink(p, r);
+        }
+    }
+    return n;
+}
+
+fn row_empty(p: &mut [u8], r: usize, mode: usize, budget: usize) -> usize
+{
+    let mut left = budget;
+    while left > 0 {
+        left = left - 1;
+        if p.read_u32_le(r + TREE) == 0 { return left; }
+        row_delete(p, r, 0, 65535, mode);
+    }
+    return 0;
+}
+
+fn row_get(p: &[u8], r: usize, index: usize, mode: usize) -> (usize, usize)
+{
+    let mut path: [u32; 32];
+    let (b, k) = row_down(p, r, index, path[0..32], false);
+    return (row_spot(p, b, k, mode), p.read_u16_le(b + HERE) - k);
+}
+
+fn text_order(a: &[u8], b: &[u8]) -> usize
+{
+    let mut n = a.len();
+    if b.len() < n { n = b.len(); }
+    let mut i = 0;
+    while i < n {
+        if a[i] < b[i] { return 0; }
+        if a[i] > b[i] { return 2; }
+        i = i + 1;
+    }
+    if a.len() < b.len() { return 0; }
+    if a.len() > b.len() { return 2; }
+    return 1;
+}
+
+fn row_first(p: &[u8], b: usize, deep: usize) -> usize
+{
+    let mut at = b;
+    let mut left = deep;
+    while left > 0 {
+        left = left - 1;
+        at = p.read_u32_le(row_cell(at, 0)) * UNIT;
+    }
+    return at + BODY;
+}
+
+fn row_against(p: &[u8], at: usize, low: usize, v: &[u8], edge: usize) -> usize
+{
+    let (from, n, tail) = text_at(p, at);
+    let order = row_order(p.read_u64_le(tail));
+    if order < low { return 0; }
+    if order > low { return 2; }
+    if edge == 1 { return 2; }
+    if edge == 2 { return 0; }
+    return text_order(p[from..from + n], v);
+}
+
+fn row_rank(p: &[u8], r: usize, low: usize, v: &[u8], edge: usize) -> (usize, bool)
+{
+    let mut b = p.read_u32_le(r + TREE) * UNIT;
+    if b == 0 { return (0, false); }
+    let mut deep = p[r + DEEP];
+    let mut rank = 0;
+    while deep > 0 {
+        deep = deep - 1;
+        let n = p.read_u32_le(b + SPAN);
+        let mut i = 1;
+        while i < n {
+            let c = row_cell(b, i);
+            let least = p.read_u64_le(c + LOWEST);
+            if least > low { break; }
+            if least == low {
+                let side = row_against(p, row_first(p, p.read_u32_le(c) * UNIT, deep), low, v, edge);
+                if side == 2 { break; }
+            }
+            i = i + 1;
+        }
+        let mut j = 0;
+        while j + 1 < i {
+            rank = rank + p.read_u32_le(row_cell(b, j) + BELOW);
+            j = j + 1;
+        }
+        b = p.read_u32_le(row_cell(b, i - 1)) * UNIT;
+    }
+    let mut at = b + BODY;
+    let end = at + p.read_u32_le(b + USED);
+    while at < end {
+        let side = row_against(p, at, low, v, edge);
+        if side == 1 { return (rank, true); }
+        if side == 2 { return (rank, false); }
+        let (_, _, tail) = text_at(p, at);
+        at = tail + 8;
+        rank = rank + 1;
+    }
+    return (rank, false);
+}
+
+fn row_sorted(p: &[u8], r: usize) -> bool
+{
+    let total = p.read_u32_le(r + TOTAL);
+    let mut i = 0;
+    let mut before = 0;
+    while i < total {
+        let (first, n) = row_get(p, r, i, SCORES);
+        let mut at = first;
+        let mut left = n;
+        while left > 0 {
+            left = left - 1;
+            let (from, k, tail) = text_at(p, at);
+            let bits = p.read_u64_le(tail);
+            if bits == TOPBIT || bits & TOPBIT - 1 > 9218868437227405312 { return false; }
+            if before != 0 {
+                let side = row_against(p, before, row_order(bits), p[from..from + k], 0);
+                if side != 0 { return false; }
+            }
+            before = at;
+            at = tail + 8;
+        }
+        i = i + n;
+    }
+    return true;
+}
+
+fn row_node(p: &[u8], b: usize, deep: usize, mode: usize) -> (usize, usize, usize)
+    decreases deep
+{
+    if deep == 0 {
+        let used = p.read_u32_le(b + USED);
+        let mut at = b + BODY;
+        let end = at + used;
+        let mut n = 0;
+        let mut bytes = 0;
+        while at < end {
+            let (_, size, tail) = text_at(p, at);
+            at = table_past(p, tail, mode);
+            n = n + 1;
+            bytes = bytes + size;
+        }
+        if at != end || n != p.read_u16_le(b + HERE) || n == 0 { return (40, 0, 0); }
+        if BODY - 4 + used > pool_space(p, b) { return (41, 0, 0); }
+        return (0, n, bytes);
+    }
+    let n = p.read_u32_le(b + SPAN);
+    if n == 0 || n > WIDE || pool_space(p, b) < INNER { return (42, 0, 0); }
+    let mut i = 0;
+    let mut sum = 0;
+    let mut bytes = 0;
+    while i < n {
+        let c = row_cell(b, i);
+        let child = p.read_u32_le(c) * UNIT;
+        if p.read_u32_le(child) & 1 == 0 { return (43, 0, 0); }
+        let (bad, count, more) = row_node(p, child, deep - 1, mode);
+        if bad != 0 { return (bad, 0, 0); }
+        if count != p.read_u32_le(c + BELOW) { return (44, 0, 0); }
+        if mode == SCORES {
+            let mut low = p.read_u64_le(row_cell(child, 0) + LOWEST);
+            if deep == 1 { low = row_lowest(p, child); }
+            if low != p.read_u64_le(c + LOWEST) { return (45, 0, 0); }
+        }
+        sum = sum + count;
+        bytes = bytes + more;
+        i = i + 1;
+    }
+    return (0, sum, bytes);
+}
+
+fn row_right(p: &[u8], r: usize, mode: usize) -> usize
+    stack 4096
+{
+    let top = p.read_u32_le(r + TREE) * UNIT;
+    if top == 0 {
+        if p.read_u32_le(r + TOTAL) != 0 || p[r + DEEP] != 0 || root_bytes(p, r) != 0 { return 46; }
+        return 0;
+    }
+    let (bad, count, bytes) = row_node(p, top, p[r + DEEP], mode);
+    if bad != 0 { return bad; }
+    if count != p.read_u32_le(r + TOTAL) { return 47; }
+    if bytes != root_bytes(p, r) { return 48; }
+    return 0;
+}

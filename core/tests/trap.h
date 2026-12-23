@@ -22,7 +22,7 @@
 enum {
     READ = 3, WRITE = 4, READ_AT = 153, WRITE_AT = 154, OPEN = 5, REMOVE = 10,
     RENAME = 128, SIZE = 199, CUT = 201, LOCK = 131, SYNC = 92, SYNC_DATA = 92,
-    CLOSE = 6, NUMBER = 16, NAMED = 0
+    CLOSE = 6, WRITE_OUT = 95, WAIT = 230, NUMBER = 16, NAMED = 0
 };
 #else
 #define REG(c, k) ((c)->uc_mcontext.regs[k])
@@ -30,7 +30,7 @@ enum {
 enum {
     READ = 63, WRITE = 64, READ_AT = 67, WRITE_AT = 68, OPEN = 56, REMOVE = 35,
     RENAME = 38, SIZE = 62, CUT = 46, LOCK = 32, SYNC = 82, SYNC_DATA = 83,
-    CLOSE = 57, NUMBER = 8, NAMED = 1
+    CLOSE = 57, WRITE_OUT = 84, WAIT = 73, NUMBER = 8, NAMED = 1
 };
 #endif
 

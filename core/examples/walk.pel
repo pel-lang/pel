@@ -1,0 +1,330 @@
+use log;
+use cache;
+use pool;
+use table;
+use row;
+use kinds;
+use digits;
+use batch;
+use entries;
+use peers;
+
+const ENDED: usize = 1 << 61;
+
+struct Found { next: usize, from: usize, size: usize, second: usize, extent: usize }
+
+fn walk_table(p: &[u8], r: usize, mode: usize, cursor: usize) -> Found {
+    let n = p.read_u32_le(r + SIZE);
+    let mut i = cursor >> 32;
+    let mut off = cursor & 4294967295;
+    while i < n {
+        let b = table_bucket(p, r, i);
+        if b != 0 && off < p.read_u32_le(b + USED) {
+            let (from, size, tail) = text_at(p, b + BODY + off);
+            if mode == PLAIN {
+                return Found { next: i << 32 | tail - (b + BODY), from: from, size: size, second: 0, extent: 0 };
+            }
+            let (second, extent, last) = text_at(p, tail);
+            return Found { next: i << 32 | last - (b + BODY), from: from, size: size, second: second, extent: extent };
+        }
+        i = i + 1;
+        off = 0;
+    }
+    return Found { next: 0, from: 0, size: 0, second: 0, extent: 0 };
+}
+
+fn walk_tree(p: &[u8], r: usize, mode: usize, cursor: usize) -> Found {
+    if cursor >= p.read_u32_le(r + TOTAL) {
+        return Found { next: 0, from: 0, size: 0, second: 0, extent: 0 };
+    }
+    let (at, _) = row_get(p, r, cursor, mode);
+    let (from, size, tail) = text_at(p, at);
+    let mut bits = 0;
+    if mode == SCORES {
+        bits = p.read_u64_le(tail);
+    }
+    return Found { next: cursor + 1, from: from, size: size, second: bits, extent: 0 };
+}
+
+fn walk_small(p: &[u8], at: usize, cursor: usize) -> Found {
+    let mut x = cursor;
+    let mut left = p[at] & 127;
+    if x == 0 {
+        x = 1;
+    } else {
+        left = x >> 32;
+        x = x & 4294967295;
+    }
+    if left == 0 {
+        return Found { next: 0, from: 0, size: 0, second: 0, extent: 0 };
+    }
+    let (from, size, tail) = text_at(p, at + x);
+    let (second, extent, last) = text_at(p, tail);
+    let next = left - 1 << 32 | last - at;
+    return Found { next: next, from: from, size: size, second: second, extent: extent };
+}
+
+fn walk_next(p: &[u8], r: usize, kind: usize, cursor: usize) -> Found {
+    if r >= SMALL_AT {
+        return walk_small(p, r - SMALL_AT, cursor);
+    }
+    let mode = root_mode(kind);
+    if kind == LIST_KIND || kind == SORTED_KIND {
+        return walk_tree(p, r, mode, cursor);
+    }
+    return walk_table(p, r, mode, cursor);
+}
+
+fn walk_base(t: &[u64], m: &[u8], p: usize) -> usize {
+    if m.read_u32_le(p + VALUE) != 8 {
+        return 0;
+    }
+    return t[POOL];
+}
+
+fn walk_count(p: &[u8], r: usize) -> usize {
+    if r >= SMALL_AT {
+        return p[r - SMALL_AT] & 127;
+    }
+    return p.read_u32_le(r + TOTAL);
+}
+
+fn walk_root(t: &[u64], m: &[u8], p: usize) -> usize {
+    if m.read_u32_le(p + VALUE) != 8 {
+        return SMALL_AT + p + NODE + m.read_u32_le(p + KEY);
+    }
+    return m.read_u64_le(p + NODE + m.read_u32_le(p + KEY)) * UNIT + 4;
+}
+
+fn walk_entry(w: &mut [u8], key: &[u8], p: &[u8], r: usize, k: usize) -> bool
+    requires w.len() >= 40
+{
+    let (at, _) = row_get(p, r, k, SCORES);
+    let (ms, seq, body, _) = mark_at(p, at);
+    let (pairs, start, name, _) = entry_pairs(p, p.read_u32_le(r + TABLE) * UNIT + 4, body);
+    let mut b = batch_open(w, key);
+    b = batch_id(w, b, ms, seq);
+    let mut left = pairs;
+    let mut x = start;
+    let mut y = name;
+    while left > 0 {
+        left = left - 1;
+        if name != 0 {
+            let (from, n) = field_at(p, y);
+            b = batch_add(w, b, p[from..from + n]);
+            y = from + n;
+        } else {
+            let (from, n) = field_at(p, x);
+            b = batch_add(w, b, p[from..from + n]);
+            x = from + n;
+        }
+        let (from, n) = field_at(p, x);
+        b = batch_add(w, b, p[from..from + n]);
+        x = from + n;
+    }
+    return batch_close(w, b, XADDS, key) != 0;
+}
+
+fn walk_blank(w: &mut [u8], key: &[u8]) -> bool
+    requires w.len() >= 40
+{
+    let mut b = batch_open(w, key);
+    if b.at == 0 || w.len() - b.at < 384 {
+        return false;
+    }
+    w.write(b.at + 24, b"MAXLEN");
+    b = batch_ready(w, b, b.at + 24, b.at + 30);
+    b = batch_whole(w, b, 0, 0);
+    b = batch_id(w, b, 0, 1);
+    b = batch_whole(w, b, 0, 0);
+    b = batch_whole(w, b, 0, 0);
+    return batch_close(w, b, XADDS, key) != 0;
+}
+
+fn walk_state(w: &mut [u8], key: &[u8], p: &[u8], meta: usize) -> bool
+    requires w.len() >= 40
+{
+    let mut b = batch_open(w, key);
+    if b.at == 0 || w.len() - b.at < 512 {
+        return false;
+    }
+    b = batch_id(w, b, p.read_u64_le(meta + LAST_MS), p.read_u64_le(meta + LAST_SEQ));
+    w.write(b.at + 24, b"ENTRIESADDED");
+    b = batch_ready(w, b, b.at + 24, b.at + 36);
+    b = batch_whole(w, b, 0, p.read_u64_le(meta + ADDED));
+    w.write(b.at + 24, b"MAXDELETEDID");
+    b = batch_ready(w, b, b.at + 24, b.at + 36);
+    b = batch_id(w, b, p.read_u64_le(meta + GONE_MS), p.read_u64_le(meta + GONE_SEQ));
+    return batch_close(w, b, XSETIDS, key) != 0;
+}
+
+fn walk_group(w: &mut [u8], key: &[u8], p: &[u8], g: usize) -> bool
+    requires w.len() >= 40
+{
+    let (a, e) = peer_name(p, g, G_NAME);
+    let mut b = batch_add(w, batch_open(w, key), p[a..e]);
+    b = batch_id(w, b, p.read_u64_le(g + G_MS), p.read_u64_le(g + G_SEQ));
+    if b.at == 0 || w.len() - b.at < 192 {
+        return false;
+    }
+    w.write(b.at + 24, b"ENTRIESREAD");
+    b = batch_ready(w, b, b.at + 24, b.at + 35);
+    let read = p.read_u64_le(g + G_READ);
+    if read == UNKNOWN {
+        b = batch_whole(w, b, 1, 1);
+    } else {
+        b = batch_whole(w, b, 0, read);
+    }
+    return batch_close(w, b, XGROUPS, key) != 0;
+}
+
+fn walk_peer(w: &mut [u8], key: &[u8], p: &[u8], g: usize, k: usize) -> bool
+    requires w.len() >= 40
+{
+    let (a, e) = peer_name(p, g, G_NAME);
+    let (c, f) = peer_name(p, peer_at(p, g + MEMBERS, k), C_NAME);
+    let mut b = batch_add(w, batch_open(w, key), p[a..e]);
+    b = batch_add(w, b, p[c..f]);
+    return batch_close(w, b, XPEERS, key) != 0;
+}
+
+fn walk_pending(w: &mut [u8], key: &[u8], p: &[u8], g: usize, k: usize) -> bool
+    requires w.len() >= 40
+{
+    let (at, _) = row_get(p, g, k, SCORES);
+    let (ms, seq, body, _) = mark_at(p, at);
+    let (a, e) = peer_name(p, g, G_NAME);
+    let (c, f) = peer_name(p, p.read_u32_le(body + P_PEER) * UNIT + 4, C_NAME);
+    let mut b = batch_add(w, batch_open(w, key), p[a..e]);
+    b = batch_add(w, b, p[c..f]);
+    b = batch_whole(w, b, 0, 0);
+    b = batch_id(w, b, ms, seq);
+    if b.at == 0 || w.len() - b.at < 512 {
+        return false;
+    }
+    w.write(b.at + 24, b"TIME");
+    b = batch_ready(w, b, b.at + 24, b.at + 28);
+    b = batch_whole(w, b, 0, p.read_u64_le(body + P_TIME));
+    w.write(b.at + 24, b"RETRYCOUNT");
+    b = batch_ready(w, b, b.at + 24, b.at + 34);
+    b = batch_whole(w, b, 0, p.read_u64_le(body + P_COUNT));
+    w.write(b.at + 24, b"FORCE");
+    b = batch_ready(w, b, b.at + 24, b.at + 29);
+    w.write(b.at + 24, b"JUSTID");
+    b = batch_ready(w, b, b.at + 24, b.at + 30);
+    return batch_close(w, b, XCLAIMS, key) != 0;
+}
+
+fn walk_groups(w: &mut [u8], key: &[u8], p: &[u8], meta: usize, from: usize) -> (usize, bool)
+    requires w.len() >= 40
+{
+    let n = p.read_u32_le(meta + TOTAL);
+    let mut left = from;
+    for k in 0..n {
+        let g = peer_at(p, meta, k);
+        let peers = p.read_u32_le(g + MEMBERS + TOTAL);
+        let size = 1 + peers + p.read_u32_le(g + TOTAL);
+        if left < size {
+            let mut good = false;
+            if left == 0 {
+                good = walk_group(w, key, p, g);
+            } else if left <= peers {
+                good = walk_peer(w, key, p, g, left - 1);
+            } else {
+                good = walk_pending(w, key, p, g, left - 1 - peers);
+            }
+            return (from + 1, good);
+        }
+        left = left - size;
+    }
+    return (0, true);
+}
+
+fn walk_stream(w: &mut [u8], key: &[u8], p: &[u8], r: usize, from: usize) -> (usize, bool)
+    requires w.len() >= 40
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if from < total {
+        if walk_entry(w, key, p, r, from) == false {
+            return (from, false);
+        }
+        return (from + 1, true);
+    }
+    let meta = p.read_u32_le(r + TABLE) * UNIT + 4;
+    if from > total {
+        let (next, good) = walk_groups(w, key, p, meta, from - total - 1);
+        if good == false {
+            return (from, false);
+        }
+        if next == 0 {
+            return (ENDED, true);
+        }
+        return (total + 1 + next, true);
+    }
+    let held = w.read_u64_le(0);
+    if total == 0 {
+        if walk_blank(w, key) == false {
+            return (from, false);
+        }
+    }
+    if walk_state(w, key, p, meta) == false {
+        w.write_u64_le(0, held);
+        return (from, false);
+    }
+    return (total + 1, true);
+}
+
+fn walk_elements(w: &mut [u8], key: &[u8], p: &[u8], r: usize, kind: usize, from: usize) -> (usize, bool)
+    requires w.len() >= 40
+{
+    let mut y: [u64; 256];
+    let mut b = batch_open(w, key);
+    let mut at = from;
+    let mut more = true;
+    if b.at == 0 {
+        return (from, false);
+    }
+    for _ in 0..MOST_ITEMS {
+        if more == true && batch_full(b) == false {
+            let one = walk_next(p, r, kind, at);
+            let mut c = b;
+            if one.next == 0 {
+                more = false;
+                at = ENDED;
+            } else {
+                if kind == SORTED_KIND {
+                    c = batch_double(w, b, one.second, y[0..256]);
+                }
+                c = batch_add(w, c, p[one.from..one.from + one.size]);
+                if kind == HASH_KIND {
+                    c = batch_add(w, c, p[one.second..one.second + one.extent]);
+                }
+                if c.at == 0 {
+                    more = false;
+                } else {
+                    b = c;
+                    at = one.next;
+                }
+            }
+        }
+    }
+    if b.count == 0 {
+        if at == ENDED {
+            return (at, true);
+        }
+        return (at, false);
+    }
+    if batch_close(w, b, kind, key) == 0 {
+        return (from, false);
+    }
+    return (at, true);
+}
+
+fn walk_requests(w: &mut [u8], key: &[u8], p: &[u8], r: usize, kind: usize, from: usize) -> (usize, bool)
+    requires w.len() >= 40
+{
+    if kind == STREAM_KIND {
+        return walk_stream(w, key, p, r, from);
+    }
+    return walk_elements(w, key, p, r, kind, from);
+}

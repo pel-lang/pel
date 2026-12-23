@@ -1,0 +1,12 @@
+pel-hol-3
+ta bool
+v y 0
+define open 0
+DEF open
+ta fun 0 0
+ta fun 0 1
+c = 2
+c open 0
+a 1 2
+a 3 0
+theorem bad 0 4

@@ -300,7 +300,7 @@ impl Writer<'_> {
     pub(super) fn unveil(
         &mut self,
         m: &Simulation,
-        i: usize,
+        i: impl std::fmt::Display,
         base: usize,
         len: &str,
         k: &str,

@@ -1,0 +1,327 @@
+use net_wire;
+
+const FRESH: usize = 60000000;
+const RENEW: usize = 10000000;
+const ASK_AGAIN: usize = 1000000;
+const UNHEARD: usize = 5;
+const ONE_ASK: usize = 1 << 48;
+const ERROR_GAP: usize = 1000;
+
+const A_IP: usize = 0;
+const A_MAC: usize = 1;
+const A_UNTIL: usize = 2;
+const A_ASKED: usize = 3;
+
+const ICMP: usize = 1;
+const TCP: usize = 6;
+const UDP: usize = 17;
+
+const DONT_SPLIT: usize = 64;
+const PIECE: usize = 65343;
+
+fn room(t: &[u64], d: &[u8], n: usize) -> bool {
+    return t[OUT] + t[LINK] + n + 8 <= d.len();
+}
+
+fn frame_open(t: &[u64], d: &mut [u8], mac: usize, kind: usize) -> usize
+{
+    let at = t[OUT] + 4;
+    if t[LINK] == 0 { return at; }
+    let own = t[MAC];
+    d.write_u64_le(at, mac & LOW48 | own << 48);
+    d.write_u32_le(at + 8, own >> 16 & LOW32);
+    d.write_u16_le(at + 12, kind);
+    return at + 14;
+}
+
+fn frame_close(t: &mut [u64], d: &mut [u8], end: usize) -> usize
+{
+    let from = t[OUT];
+    d.write_u32_le(from, end - from - 4);
+    t[OUT] = (end + 3) / 4 * 4;
+    t[GIVEN] = t[GIVEN].wrapping_add(1);
+    return 0;
+}
+
+fn sender(t: &[u64], p: &[u8]) -> usize {
+    if t[LINK] == 0 { return 0; }
+    return p.read_u64_le(6) & LOW48;
+}
+
+fn ip_head(t: &mut [u64], d: &mut [u8], at: usize, size: usize, protocol: usize, target: usize) -> usize
+{
+    let ident = t[IDENT];
+    t[IDENT] = ident + 1 & LOW16;
+    let own = t[LOCAL];
+    let first = 69 | swap16(size) << 16;
+    let second = ident | DONT_SPLIT << 16;
+    let third = 64 | protocol << 8;
+    let sum = fold(first + second + third + own + target) ^ LOW16;
+    d.write_u32_le(at, first);
+    d.write_u32_le(at + 4, second);
+    d.write_u32_le(at + 8, third | sum << 16);
+    d.write_u32_le(at + 12, own);
+    d.write_u32_le(at + 16, target);
+    return 0;
+}
+
+fn arp_find(t: &[u64], ip: usize) -> usize
+{
+    let from = ARP + ((ip >> 24 ^ ip >> 16) & 15) * 16;
+    let mut e = from;
+    while e < from + 16 {
+        if t[e + A_IP] == ip { return e; }
+        e = e + 4;
+    }
+    return 0;
+}
+
+fn arp_make(t: &mut [u64], ip: usize) -> usize
+{
+    let from = ARP + ((ip >> 24 ^ ip >> 16) & 15) * 16;
+    let mut best = from;
+    let mut e = from;
+    while e < from + 16 {
+        if t[e + A_IP] == 0 {
+            best = e;
+            break;
+        }
+        if t[e + A_UNTIL] < t[best + A_UNTIL] { best = e; }
+        e = e + 4;
+    }
+    t[best + A_IP] = ip;
+    t[best + A_MAC] = 0;
+    t[best + A_UNTIL] = 0;
+    t[best + A_ASKED] = 0;
+    return best;
+}
+
+fn arp_write(t: &mut [u64], d: &mut [u8], to: usize, kind: usize, mac: usize, ip: usize) -> usize
+{
+    let at = frame_open(t, d, to, KIND_ARP);
+    let own = t[MAC];
+    d.write(at, b"\0\x01\x08\0\x06\x04\0");
+    d[at + 7] = kind as u8;
+    d.write_u32_le(at + 8, own & LOW32);
+    d.write_u16_le(at + 12, own >> 32);
+    d.write_u32_le(at + 14, t[LOCAL]);
+    d.write_u32_le(at + 18, mac & LOW32);
+    d.write_u16_le(at + 22, mac >> 32);
+    d.write_u32_le(at + 24, ip);
+    frame_close(t, d, at + 28);
+    return 0;
+}
+
+fn next_hop(t: &[u64], ip: usize) -> usize {
+    if (ip ^ t[LOCAL]) & t[MASK] == 0 || t[GATE] == 0 { return ip; }
+    return t[GATE];
+}
+
+fn is_wide(t: &[u64], ip: usize) -> bool {
+    if ip == LOW32 { return true; }
+    if t[MASK] == LOW32 { return false; }
+    return ip == (t[LOCAL] & t[MASK] | t[MASK] ^ LOW32);
+}
+
+fn route(t: &mut [u64], d: &mut [u8], ip: usize) -> (usize, bool)
+{
+    if t[LINK] == 0 { return (0, true); }
+    if is_wide(t, ip) { return (LOW48, true); }
+    let hop = next_hop(t, ip);
+    let now = t[NOW];
+    let mut e = arp_find(t, hop);
+    if e == 0 { e = arp_make(t, hop); }
+    let until = t[e + A_UNTIL];
+    if until < now + RENEW && t[e + A_ASKED] <= now && room(t, d, 28) {
+        arp_write(t, d, LOW48, 1, 0, hop);
+        t[e + A_ASKED] = now + ASK_AGAIN;
+        if until <= now && t[e + A_MAC] < UNHEARD * ONE_ASK { t[e + A_MAC] = t[e + A_MAC] + ONE_ASK; }
+    }
+    let known = t[e + A_MAC];
+    if until == 0 || known >= UNHEARD * ONE_ASK { return (0, false); }
+    return (known & LOW48, true);
+}
+
+fn arp_take(t: &mut [u64], p: &[u8], d: &mut [u8]) -> bool
+{
+    let at = t[LINK];
+    if p.len() < at + 28 {
+        count(t, BAD_FRAME);
+        return false;
+    }
+    if p.read_u32_le(at) != 524544 || p.read_u16_le(at + 4) != 1030 {
+        count(t, STRANGE);
+        return false;
+    }
+    let kind = p.read_u16_le(at + 6);
+    let mac = p.read_u64_le(at + 6) >> 16;
+    let ip = p.read_u32_le(at + 14);
+    let target = p.read_u32_le(at + 24);
+    if mac & 1 == 1 || mac == 0 || ip == t[LOCAL] {
+        count(t, STRANGE);
+        return false;
+    }
+    let mut woke = false;
+    if ip != 0 && (ip ^ t[LOCAL]) & t[MASK] == 0 {
+        let mut e = arp_find(t, ip);
+        if e == 0 && target == t[LOCAL] && kind == 256 { e = arp_make(t, ip); }
+        if e != 0 {
+            t[e + A_MAC] = mac;
+            t[e + A_UNTIL] = t[NOW] + FRESH;
+            woke = true;
+        }
+    }
+    if kind == 256 && target == t[LOCAL] {
+        if room(t, d, 28) { arp_write(t, d, mac, 2, mac, ip); } else { count(t, NO_ROOM); }
+    }
+    return woke;
+}
+
+fn for_us(t: &[u64], target: usize, protocol: usize) -> bool {
+    return target == t[LOCAL] || protocol == UDP && is_wide(t, target);
+}
+
+fn is_host(t: &[u64], ip: usize) -> bool {
+    if ip == 0 || ip == t[LOCAL] || ip & 255 == 127 || ip & 255 >= 224 { return false; }
+    return !is_wide(t, ip);
+}
+
+fn ip_take(t: &mut [u64], p: &[u8], at: usize) -> (usize, usize, usize, usize)
+{
+    if p.len() < at + 20 {
+        count(t, BAD_FRAME);
+        return (0, 0, 0, 0);
+    }
+    let first = p[at];
+    let from = at + (first & 15) * 4;
+    let end = at + swap16(p.read_u16_le(at + 2));
+    if first >> 4 != 4 || from < at + 20 || end < from || p.len() < end {
+        count(t, BAD_HEADER);
+        return (0, 0, 0, 0);
+    }
+    if fold(sum_bytes(p, at, from, 0)) != LOW16 {
+        count(t, BAD_SUM);
+        return (0, 0, 0, 0);
+    }
+    if p.read_u16_le(at + 6) & PIECE != 0 {
+        count(t, FRAGMENTS);
+        return (0, 0, 0, 0);
+    }
+    let protocol = p[at + 9];
+    let source = p.read_u32_le(at + 12);
+    let target = p.read_u32_le(at + 16);
+    if !for_us(t, target, protocol) || !is_host(t, source) {
+        count(t, STRANGE);
+        return (0, 0, 0, 0);
+    }
+    return (protocol, source, from, end);
+}
+
+fn echo(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, source: usize) -> usize
+{
+    let n = end - from;
+    if n + 20 > t[MTU] || !room(t, d, n + 20) {
+        count(t, NO_ROOM);
+        return 0;
+    }
+    let at = frame_open(t, d, sender(t, p), KIND_IP);
+    ip_head(t, d, at, n + 20, ICMP, source);
+    copy_bytes(d, at + 20, p, from, n);
+    d.write_u32_le(at + 20, fold(p.read_u16_le(from + 2) + 8) << 16);
+    frame_close(t, d, at + 20 + n);
+    return 0;
+}
+
+fn icmp_take(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, source: usize) -> usize
+{
+    if end < from + 8 {
+        count(t, BAD_HEADER);
+        return 0;
+    }
+    if fold(sum_bytes(p, from, end, 0)) != LOW16 {
+        count(t, BAD_SUM);
+        return 0;
+    }
+    if p.read_u16_le(from) == 8 {
+        echo(t, p, d, from, end, source);
+        return 0;
+    }
+    if p[from] == 3 { return 1; }
+    count(t, STRANGE);
+    return 0;
+}
+
+fn unreachable(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, source: usize) -> usize
+{
+    let head = t[LINK];
+    let n = from + 8 - head;
+    if t[NOW] < t[ERROR_AT] || !room(t, d, n + 28) { return 0; }
+    t[ERROR_AT] = t[NOW] + ERROR_GAP;
+    let at = frame_open(t, d, sender(t, p), KIND_IP);
+    ip_head(t, d, at, n + 28, ICMP, source);
+    d.write_u64_le(at + 20, 771);
+    copy_bytes(d, at + 28, p, head, n);
+    d.write_u16_le(at + 22, fold(sum_bytes(d, at + 20, at + 28 + n, 0)) ^ LOW16);
+    frame_close(t, d, at + 28 + n);
+    return 0;
+}
+
+fn port_find(t: &[u64], from: usize, end: usize, port: usize) -> usize {
+    let mut i = from;
+    while i < end {
+        if t[i] == port { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn udp_take(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, source: usize) -> usize
+{
+    if end < from + 8 {
+        count(t, BAD_HEADER);
+        return 0;
+    }
+    let field = p.read_u16_le(from + 4);
+    let n = swap16(field);
+    if n < 8 || end < from + n {
+        count(t, BAD_HEADER);
+        return 0;
+    }
+    if p.read_u16_le(from + 6) != 0 {
+        let start = source + p.read_u32_le(t[LINK] + 16) + (UDP << 8) + field;
+        if fold(sum_bytes(p, from, from + n, start)) != LOW16 {
+            count(t, BAD_SUM);
+            return 0;
+        }
+    }
+    let port = swap16(p.read_u16_le(from + 2));
+    if port == 0 || port_find(t, PORTS, PORTS_END, port) == 0 {
+        count(t, NO_PORT);
+        if p.read_u32_le(t[LINK] + 16) == t[LOCAL] { unreachable(t, p, d, from, source); }
+        return 0;
+    }
+    t[GRAM_AT] = from + 8;
+    t[GRAM_SIZE] = n - 8;
+    t[GRAM_PEER] = source | swap16(p.read_u16_le(from)) << 32;
+    t[GRAM_PORT] = port;
+    t[FLAGS] = t[FLAGS] | DATAGRAM;
+    return 0;
+}
+
+fn udp_write(t: &mut [u64], d: &mut [u8], s: &[u8], mac: usize, peer: usize, port: usize) -> usize
+{
+    let n = s.len();
+    let at = frame_open(t, d, mac, KIND_IP);
+    let target = peer & LOW32;
+    ip_head(t, d, at, n + 28, UDP, target);
+    let u = at + 20;
+    let size = swap16(n + 8);
+    d.write_u32_le(u, swap16(port) | swap16(peer >> 32) << 16);
+    d.write_u32_le(u + 4, size);
+    copy_bytes(d, u + 8, s, 0, n);
+    let mut sum = fold(sum_bytes(d, u, u + 8 + n, t[LOCAL] + target + (UDP << 8) + size)) ^ LOW16;
+    if sum == 0 { sum = LOW16; }
+    d.write_u16_le(u + 6, sum);
+    frame_close(t, d, u + 8 + n);
+    return 0;
+}

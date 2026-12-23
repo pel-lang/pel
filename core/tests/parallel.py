@@ -11,6 +11,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from paused import checked
 import submission
 import verification
 
@@ -19,6 +20,10 @@ SUITES = {
     "submission": (submission, submission.Submission),
 }
 LONG = (
+    "pieces",
+    "parts",
+    "checker",
+    "history",
     "terms",
     "contracts",
     "redis",
@@ -96,15 +101,25 @@ def rank(test):
     return next((i for i, word in enumerate(LONG) if word in test[1]), len(LONG))
 
 
+def half(text):
+    part, count = map(int, text.split("/"))
+    if not 1 <= part <= count:
+        raise ValueError(text)
+    return part - 1, count
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run the core suites in parallel.")
     parser.add_argument("suites", nargs="*", default=list(SUITES))
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--bin", type=Path, default=verification.BIN)
+    parser.add_argument("--resume", action="store_true", help="run only paused tests")
+    parser.add_argument("--part", type=half, default=(0, 1), help="such as 1/2")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    for module, _ in SUITES.values():
+    for module, case in SUITES.values():
         module.BIN = args.bin.resolve()
+        case.resume = args.resume
     if args.worker:
         serve()
         return
@@ -113,11 +128,20 @@ def main():
         for suite in args.suites
         for name in unittest.defaultTestLoader.getTestCaseNames(SUITES[suite][1])
     ]
+    waiting = checked(
+        (suite, name)
+        for suite, (_, case) in SUITES.items()
+        for name in unittest.defaultTestLoader.getTestCaseNames(case)
+    )
+    held = {name.split("/")[0] if args.resume else name for name in waiting}
+    names = [test for test in names if (".".join(test) in held) == args.resume]
+    names = sorted(names, key=rank)[args.part[0] :: args.part[1]]
     tests = queue.Queue()
-    for test in sorted(names, key=rank):
+    for test in names:
         tests.put(test)
     command = [sys.executable, "-IB", __file__, "--worker"]
     command += ["--bin", str(args.bin.resolve())]
+    command += ["--resume"] * args.resume
     failed, skipped, start = [], 0, time.perf_counter()
 
     def report(suite, name, reply):
@@ -136,9 +160,12 @@ def main():
             lane.result()
     total = time.perf_counter() - start
     print(f"{len(names)} tests, {len(failed)} failed, {skipped} skipped, {total:.0f} s")
+    print(f"{len(waiting)} paused")
+    for name, reason in waiting.items():
+        print("paused", name, "-", reason)
     for name in failed:
         print("FAILED", name)
-    sys.exit(bool(failed) or not names)
+    sys.exit(bool(failed) or not names and not args.resume)
 
 
 if __name__ == "__main__":

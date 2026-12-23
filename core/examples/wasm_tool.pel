@@ -1,0 +1,261 @@
+use system;
+use files;
+use wasm;
+use wasm_run;
+
+const TRAPPED: usize = 1;
+const FAILED: usize = 2;
+const WORDS_LEAST: usize = 32768;
+const DEFAULT_DEPTH: usize = 1048576;
+const FOREVER: usize = 4611686018427387904;
+
+const MAX_STEPS: usize = b"--steps";
+const MAX_PAGES: usize = b"--pages";
+const MAX_DEPTH: usize = b"--depth";
+const ENVIRONMENT: usize = b"env";
+const WRITE: usize = b"write";
+
+const UNREADABLE: usize = 2;
+const NOT_VALID: usize = 3;
+const NOT_KNOWN: usize = 4;
+const TOO_LARGE: usize = 5;
+const MISPLACED: usize = 6;
+const FOREIGN: usize = 7;
+const NOT_FOUND: usize = 8;
+const MISTAKEN: usize = 9;
+const UNWRITTEN: usize = 10;
+const WEARY: usize = 11;
+const FRACTIONS: usize = 12;
+
+fn message(out: &mut [u8], n: usize) -> usize
+    requires out.len() >= 96
+    ensures result <= 96
+{
+    if n == UNREADABLE { out.write(0, b"wasm: cannot read the file\n"); return 27; }
+    if n == NOT_VALID { out.write(0, b"wasm: invalid module\n"); return 21; }
+    if n == NOT_KNOWN { out.write(0, b"wasm: unsupported module\n"); return 25; }
+    if n == TOO_LARGE { out.write(0, b"wasm: not enough room\n"); return 22; }
+    if n == MISPLACED { out.write(0, b"wasm: a segment lies outside\n"); return 29; }
+    if n == FOREIGN { out.write(0, b"wasm: unknown import\n"); return 21; }
+    if n == NOT_FOUND { out.write(0, b"wasm: no such function\n"); return 23; }
+    if n == MISTAKEN { out.write(0, b"wasm: wrong arguments\n"); return 22; }
+    if n == UNWRITTEN { out.write(0, b"wasm: cannot write\n"); return 19; }
+    if n == WEARY { out.write(0, b"wasm: out of steps\n"); return 19; }
+    if n == FRACTIONS { out.write(0, b"wasm: floating point\n"); return 21; }
+    if n == FRACTIONS + REACHED { out.write(0, b"wasm: unreachable\n"); return 18; }
+    if n == FRACTIONS + BY_ZERO { out.write(0, b"wasm: division by zero\n"); return 23; }
+    if n == FRACTIONS + OVERFLOW { out.write(0, b"wasm: integer overflow\n"); return 23; }
+    if n == FRACTIONS + OUTSIDE { out.write(0, b"wasm: outside memory\n"); return 21; }
+    if n == FRACTIONS + UNDEFINED { out.write(0, b"wasm: undefined element\n"); return 24; }
+    if n == FRACTIONS + UNINITIALIZED { out.write(0, b"wasm: uninitialized element\n"); return 28; }
+    if n == FRACTIONS + MISMATCH { out.write(0, b"wasm: wrong type of function\n"); return 29; }
+    if n == FRACTIONS + EXHAUSTED { out.write(0, b"wasm: stack exhausted\n"); return 22; }
+    out.write(0, b"usage: wasm [--steps N] [--pages N] [--depth N] file function [integer ..]\n");
+    return 75;
+}
+
+fn tell(out: &mut [u8], n: usize) -> usize with io
+    requires out.len() >= 96
+{
+    let size = message(out, n);
+    if write_all(ERRORS, out[0..size]) != 0 { return FAILED; }
+    if n <= UNWRITTEN { return FAILED; }
+    return TRAPPED;
+}
+
+fn integer(s: &[u8], bits: usize) -> (usize, bool)
+    requires bits == I32 || bits == I64
+{
+    let mut i = 0;
+    let mut minus = false;
+    if s.len() > 1 { if s[0] == b'-' { minus = true; i = 1; } }
+    if i == s.len() { return (0, false); }
+    let mut most = 18446744073709551615;
+    if bits == I32 { most = LOW; }
+    let mut value = 0;
+    while i < s.len() {
+        let c = s[i];
+        i = i + 1;
+        if c < b'0' || c > b'9' { return (0, false); }
+        let digit = c - b'0';
+        if value > most / 10 { return (0, false); }
+        if value * 10 > most - digit { return (0, false); }
+        value = value * 10 + digit;
+    }
+    if minus {
+        if value > most / 2 + 1 { return (0, false); }
+        return ((value ^ 18446744073709551615).wrapping_add(1) & most, true);
+    }
+    return (value, true);
+}
+
+fn decimal(out: &mut [u8], value: usize, kind: usize) -> usize
+    requires out.len() >= 32
+    ensures result <= 32
+{
+    let mut half = 9223372036854775808;
+    if kind == I32 { half = 2147483648; }
+    let mut x = value;
+    let mut n = 0;
+    if value >= half {
+        out[0] = b'-';
+        n = 1;
+        x = half - (value - half);
+    }
+    let mut size = 1;
+    let mut rest = x / 10;
+    while rest > 0 {
+        rest = rest / 10;
+        size = size + 1;
+    }
+    let mut k = size;
+    while k > 0 {
+        k = k - 1;
+        out[n + k] = b'0' + x % 10;
+        x = x / 10;
+    }
+    out[n + size] = b'\n';
+    return n + size + 1;
+}
+
+fn known_imports(m: &[u64], s: &[u8]) -> bool
+    requires m.len() >= HEAD
+{
+    if m[IMPORTS_POS] == 0 { return true; }
+    let (n, start) = leb(s, m[IMPORTS_POS], s.len());
+    let mut at = start;
+    for k in 0..n {
+        let (long, first) = leb(s, at, s.len());
+        let (size, name_at) = leb(s, first + long, s.len());
+        if long != 3 || size != 5 { return false; }
+        if s.read_u16_le(first) + (s[first + 2] << 16) != ENVIRONMENT { return false; }
+        if s.read_u32_le(name_at) + (s[name_at + 4] << 32) != WRITE { return false; }
+        if s[name_at + 5] != 0 { return false; }
+        let (t, after) = leb(s, name_at + 6, s.len());
+        if m[m[TYPES] + 2 * t] & LOW != 2 { return false; }
+        let params = m[m[TYPES] + 2 * t + 1];
+        if s[params] != 127 || s[params + 1] != 127 { return false; }
+        at = after;
+    }
+    return true;
+}
+
+fn settings(state: &mut [u64], args: &[u8]) -> usize
+    requires state.len() >= 8
+{
+    state[0] = FOREVER;
+    state[1] = 65536;
+    state[2] = DEFAULT_DEPTH;
+    let mut from = string_end(args, 0) + 1;
+    while from + 9 <= args.len() {
+        if args.read_u16_le(from) != 11565 || args[from + 7] != 0 { return from; }
+        let word = args.read_u64_le(from);
+        let mut slot = 3;
+        if word == MAX_STEPS { slot = 0; }
+        if word == MAX_PAGES { slot = 1; }
+        if word == MAX_DEPTH { slot = 2; }
+        if slot == 3 { return args.len(); }
+        let end = string_end(args, from + 8);
+        let (value, good) = integer(args[from + 8..end], I64);
+        if good == false || value >= FOREVER { return args.len(); }
+        state[slot] = value;
+        from = end + 1;
+    }
+    return from;
+}
+
+fn arguments(m: &[u64], stack: &mut [u64], s: &[u8], args: &[u8], from: usize, f: usize) -> bool
+    requires m.len() >= HEAD, from <= args.len()
+{
+    let t = m[m[FUNCS] + 2 * f];
+    let params = m[m[TYPES] + 2 * t] & 65535;
+    let first = m[m[TYPES] + 2 * t + 1];
+    if params > stack.len() { return false; }
+    let mut at = from;
+    for k in 0..params {
+        if at >= args.len() { return false; }
+        let kind = value_type(s[first + k]);
+        if kind > I64 { return false; }
+        let end = string_end(args, at);
+        let (value, good) = integer(args[at..end], kind);
+        if good == false { return false; }
+        stack[k] = value;
+        at = end + 1;
+    }
+    return at >= args.len();
+}
+
+fn work_off(m: &mut [u64], stack: &mut [u64], mem: &mut [u8]) -> usize with io
+    requires m.len() >= HEAD
+{
+    let mut left = m[LEFT];
+    while left > 0 {
+        let (end, number) = wasm_run(m, stack, mem, left);
+        if end == End::Done { return 0; }
+        if end == End::Trap { return FRACTIONS + number; }
+        if end == End::Float { return FRACTIONS; }
+        if end == End::More || m[LEFT] >= left { return WEARY; }
+        left = m[LEFT];
+        let base = m[FRAME];
+        let at = stack[base];
+        let size = stack[base + 1];
+        if at + size > m[SIZE_NOW] { return FRACTIONS + OUTSIDE; }
+        if write_all(OUTPUT, mem[at..at + size]) != 0 { return UNWRITTEN; }
+    }
+    return WEARY;
+}
+
+fn perform(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], s: &[u8], args: &[u8], from: usize, end: usize) -> (usize, usize) with io
+    requires m.len() >= HEAD, from <= end, end < args.len()
+{
+    let (reply, ready) = wasm_open(m, mem, s);
+    if reply == Reply::Full { return (TOO_LARGE, 0); }
+    if reply != Reply::Ok { return (MISPLACED, 0); }
+    let (kind, f) = wasm_find(m, s, args[from..end]);
+    if kind != 0 { return (NOT_FOUND, 0); }
+    if ready == 1 {
+        let failure = work_off(m, stack, mem);
+        if failure != 0 { return (failure, 0); }
+    }
+    if arguments(m, stack, s, args, end + 1, f) == false { return (MISTAKEN, 0); }
+    let (_, gives) = wasm_call(m, f);
+    return (work_off(m, stack, mem), gives);
+}
+
+pub fn wasm(args: &[u8], words: &mut [u64], memory: &mut [u8], text: &mut [u8]) -> usize with io
+    stack 2048
+    requires words.len() >= WORDS_LEAST, words.len() < 4294967296, text.len() >= 4096, text.len() < 4294967296
+{
+    let from = settings(words, args);
+    if from >= args.len() { return tell(text, 1); }
+    let file_end = string_end(args, from);
+    if file_end + 1 >= args.len() { return tell(text, 1); }
+    let name_end = string_end(args, file_end + 1);
+    if name_end >= args.len() { return tell(text, 1); }
+    let steps = words[0];
+    let pages = words[1];
+    let depth = words[2];
+    let (file, missing) = open_input(args[from..file_end + 1]);
+    if missing != 0 { return tell(text, UNREADABLE); }
+    let (size, error) = read_all(file, text);
+    if error != 0 || size + 32 > text.len() { return tell(text, UNREADABLE); }
+    let half = words.len() / 2;
+    let (reply, _) = wasm_load(words[0..half], words[half..words.len()], text[0..size]);
+    if reply == Reply::Invalid { return tell(text, NOT_VALID); }
+    if reply == Reply::Unsupported { return tell(text, NOT_KNOWN); }
+    if reply == Reply::Full { return tell(text, TOO_LARGE); }
+    if known_imports(words[0..half], text[0..size]) == false { return tell(text, FOREIGN); }
+    words[LEFT] = steps;
+    let mut top = words.len();
+    if depth < top - half { top = half + depth; }
+    let mut long = memory.len();
+    if pages < long / 65536 { long = pages * 65536; }
+    let (stop, gives) = perform(words[0..half], words[half..top], memory[0..long], text[0..size], args, file_end + 1, name_end);
+    if stop != 0 { return tell(text, stop); }
+    if gives == 0 { return 0; }
+    if gives > I64 { return tell(text, FRACTIONS); }
+    let end = text.len();
+    let n = decimal(text[end - 32..end], words[half], gives);
+    if write_all(OUTPUT, text[end - 32..end - 32 + n]) != 0 { return tell(text, UNWRITTEN); }
+    return 0;
+}

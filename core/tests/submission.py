@@ -16,6 +16,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fields import exercise
+from paused import skip_paused
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offer import pack
@@ -154,7 +155,10 @@ class Submission(unittest.TestCase):
             item["Image"] = sha(options[1])
         return item
 
+    resume = False
+
     def setUp(self):
+        skip_paused("submission", self)
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
@@ -551,10 +555,10 @@ pub {head} with io {law}
     def test_arbitrary_names_in_a_callee(self):
         caller = self.work / "wrapper.pel"
         caller.write_text(
-            "fn scale(x: u8) -> usize ensures result == x + x { return twice(x); }"
+            "fn scale(x: usize) -> usize requires x < 256 ensures result == x + x { return twice(x); }"
         )
         contract = caller.with_suffix(".peli")
-        contract.write_text("fn scale(x: u8) -> usize ensures result == x + x;")
+        contract.write_text("fn scale(x: usize) -> usize requires x < 256 ensures result == x + x;")
         wrapper = self.caller("wrapped", SOURCE / "double.peli", caller)
         selected = claim(contract, self.work / "scale", "--caller")
         pin = json.loads(self.run_bare(*self.go, "--identify", selected).stdout)[

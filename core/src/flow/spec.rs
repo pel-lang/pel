@@ -11,7 +11,7 @@ pub(super) const FORMAL: usize = 100;
 
 pub(super) fn tag(width: Width) -> Tag {
     match width {
-        Width::Bool | Width::Enum(_) => Some(width),
+        Width::Bool | Width::Enum(_) | Width::Vector(_) => Some(width),
         _ => None,
     }
 }
@@ -157,6 +157,7 @@ pub struct Definition {
     pub descent: Option<usize>,
     pub(super) reach: Option<Vec<(usize, Term)>>,
     pub(super) lens: BTreeSet<usize>,
+    pub(super) still: BTreeSet<usize>,
     pub(super) base: Option<Tree>,
     pub(super) step: Tree,
     pub(super) carry: Carry,
@@ -181,7 +182,9 @@ impl Definition {
 
     pub(super) fn moved(&self) -> BTreeSet<usize> {
         let words = self.bases().into_iter().flat_map(|w| w..w + 3);
-        words.filter(|w| !self.lens.contains(w)).collect()
+        words
+            .filter(|w| !self.lens.contains(w) && !self.still.contains(w))
+            .collect()
     }
 
     pub(super) fn order(&self) -> Vec<usize> {
@@ -258,7 +261,7 @@ fn calls(e: &Expr, name: usize) -> bool {
     match e {
         Expr::Spec(k, args) => *k == name || args.iter().any(|a| calls(a, name)),
         Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_) => false,
-        Expr::Record(_, all) => all.iter().any(|a| calls(a, name)),
+        Expr::Record(_, all) | Expr::Lane(_, all) => all.iter().any(|a| calls(a, name)),
         Expr::Predicate(c) => calls(&c.0, name) || calls(&c.2, name),
         Expr::At(_, a, _) | Expr::Matches(_, a, _) | Expr::Old(a) => calls(a, name),
         Expr::Find(a, b)
@@ -333,7 +336,7 @@ impl Flow {
         self.list(list)
     }
 
-    pub(super) fn prove(&mut self, lemma: &parse::Lemma) -> Result<(), String> {
+    pub(super) fn prove(&mut self, lemma: &parse::Lemma, brief: bool) -> Result<(), String> {
         let (env, words, places) = self.formals(&lemma.params);
         let mut requires = Vec::new();
         for (word, (_, kind)) in places.iter().zip(&lemma.params) {
@@ -373,7 +376,9 @@ impl Flow {
             line: lemma.line,
             titles,
         });
-        self.lemmas[own].steps = self.reasoning(&env, &lemma.steps)?;
+        if !brief {
+            self.lemmas[own].steps = self.reasoning(&env, &lemma.steps)?;
+        }
         Ok(())
     }
 
@@ -508,6 +513,7 @@ impl Flow {
             descent: None,
             reach: None,
             lens: BTreeSet::new(),
+            still: BTreeSet::new(),
             base: None,
             step: Tree::Leaf(zero),
             carry: Carry::default(),
@@ -632,6 +638,7 @@ impl Flow {
                 self.measures(this, b, out);
             }
             Node::Wrap(a) | Node::Pow2(a) => self.measures(this, a, out),
+            Node::Lane(_, _, all) => all.iter().for_each(|&a| self.measures(this, a, out)),
             _ => {}
         }
     }
@@ -729,6 +736,7 @@ impl Flow {
             | Node::Bits(_, a, b)
             | Node::Decide(a, _, b) => self.reading(a) || self.reading(b),
             Node::Wrap(a) | Node::Pow2(a) => self.reading(a),
+            Node::Lane(_, _, all) => all.iter().any(|&a| self.reading(a)),
             _ => false,
         }
     }
@@ -754,6 +762,7 @@ impl Flow {
                 self.cells(b, out);
             }
             Node::Wrap(a) | Node::Pow2(a) => self.cells(a, out),
+            Node::Lane(_, _, all) => all.iter().for_each(|&a| self.cells(a, out)),
             _ => {}
         }
         let own = match self.node(x) {
@@ -1096,7 +1105,7 @@ impl Flow {
                 | Expr::Times(a, b)
                 | Expr::Minus(a, b)
                 | Expr::Binary(_, a, b) => stack.extend([a.as_ref(), b.as_ref()]),
-                Expr::Record(_, all) => stack.extend(all),
+                Expr::Record(_, all) | Expr::Lane(_, all) => stack.extend(all),
                 Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_) => {}
             }
         }
@@ -1247,6 +1256,9 @@ impl Flow {
                 return Ok((x, Some(Width::Bool)));
             }
             Expr::Record(..) => return Err("expected a scalar, found a struct".into()),
+            Expr::Lane(..) => {
+                return Err("a specification speaks about elements, not about vectors".into())
+            }
             Expr::Slice(..) | Expr::Find(..) | Expr::Matches(..) => {
                 return Err("the control graph does not support slice searches yet".into())
             }
@@ -1463,6 +1475,9 @@ impl Flow {
             let most = carry.most.map(|x| self.show(x, &super::plain));
             let texts = (&carry.same, &carry.limit, &carry.open);
             write!(out, "\n{most:?} {texts:?}").unwrap();
+            for (word, text) in &carry.moves {
+                write!(out, "\nmoves {word} {text}").unwrap();
+            }
             out
         };
         let all = self.specs.iter();
@@ -1629,6 +1644,9 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             }
             spare(&mut out, &format!("{name}_same"), &same.unwrap_or_default());
             spare(&mut out, &format!("{name}_near"), &near);
+            for (word, text) in &carry.moves {
+                spare(&mut out, &format!("{name}_move{word}"), text);
+            }
             out.push_str(&self.bit(k).unwrap_or_default());
         }
         out
@@ -1713,10 +1731,15 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             }
             Node::Wrap(a) => format!("(MOD {} 18446744073709551616)", self.show(a, names)),
             Node::Pow2(a) => format!("(pow2 {})", self.show(a, names)),
-            Node::Scan(memory, region, index, class) => {
+            Node::Lane(act, size, all) => {
+                let all = all.map(|a| self.show(a, names)).join(" ");
+                format!("({} {} {all})", act.name(), size as u8)
+            }
+            Node::Scan(memory, region, index, class, key) => {
                 let at = self.place(region, index, names);
                 let memory = self.show(memory, names);
-                let clean = self.classes[class].name();
+                let key = key.map(|k| self.show(k.byte, names));
+                let clean = self.classes[class].applied(key.as_deref());
                 format!("(run 16 (\\i. {clean} ({memory} ({at} + i))))")
             }
         }

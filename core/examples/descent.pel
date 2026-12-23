@@ -22,7 +22,7 @@ fn skip(s: &[u8], at: usize) -> usize
     return i;
 }
 
-fn hex(c: usize) -> bool {
+inline fn hex(c: usize) -> bool {
     if c >= b'0' && c <= b'9' { return true; }
     let low = c | 32;
     return low >= b'a' && low <= b'f';
@@ -34,7 +34,7 @@ fn text(s: &[u8], at: usize) -> usize
 {
     let mut i = at;
     let mut mode = 0;
-    while i < s.len()
+    while i < s.len() per mode
         invariant at <= i, i <= s.len(), mode <= 5
     {
         let c = s[i];

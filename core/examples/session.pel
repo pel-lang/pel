@@ -1,0 +1,547 @@
+use log;
+use cache;
+use server;
+use digest;
+use strings;
+use match;
+use keys;
+use pool;
+use table;
+use row;
+use kinds;
+use score;
+use hash;
+use set;
+use list;
+use sorted;
+use mix;
+use stream;
+use group;
+use wait;
+use containers;
+use fields;
+use ordering;
+use hyper;
+use dump;
+use geo;
+use twin;
+use commands;
+
+const MODE: usize = 0;
+const QUEUED: usize = 1;
+const WATCHED: usize = 2;
+const ANSWER: usize = 3;
+const LENGTH: usize = 4;
+const WATCHING: usize = 5;
+const WRITES: usize = 6;
+const RESTING: usize = 7;
+const STAMPS: usize = 64;
+const PLACE: usize = 65600;
+
+const GATHER: usize = 1;
+const SPOILT: usize = 2;
+const CHECK: usize = 3;
+const RUNS: usize = 4;
+
+const ADD_QUEUE: usize = 1;
+const DROP_QUEUE: usize = 2;
+const READ_QUEUE: usize = 3;
+const ADD_WATCH: usize = 4;
+const HOLD: usize = 5;
+
+const WAITING: usize = 5;
+const LATE: usize = 6;
+
+const SINCE: usize = 0;
+const THERE: usize = 8;
+const SIZE: usize = 16;
+const ENTRY: usize = 24;
+
+const ALL: usize = 0;
+const FIRST_KEY: usize = 1;
+const SECOND_KEY: usize = 2;
+const PRESENT_KEYS: usize = 1048577;
+const ODD_KEYS: usize = 1048578;
+const EVEN_KEYS: usize = 1048579;
+
+const MULTI: usize = b"multi";
+const EXEC: usize = b"exec";
+const DISCARD: usize = b"discard";
+const WATCH: usize = b"watch";
+const UNWATCH: usize = b"unwatch";
+const PUBLISHES: usize = b"publish";
+const ASK_PUBSUB: usize = b"pubsub";
+const ASK_INFO: usize = b"info";
+const ASK_TIME: usize = b"time";
+const ASK_ROLE: usize = b"role";
+const DEBUG: usize = b"debug";
+const SET_ACTI: usize = b"set-acti";
+const VE_EXPIR: usize = b"ve-expir";
+const E: usize = b"e";
+const RUN_TEXT: usize = b"eval";
+const RUN_KNOWN: usize = b"evalsha";
+const RUN_ADMIN: usize = b"script";
+
+fn bounds(verb: usize) -> (usize, usize)
+{
+    if verb == GET || verb == SELECT || verb == ECHO { return (2, 2); }
+    if verb == SET || verb == MSET { return (3, FAR); }
+    if verb == DBSIZE || verb == UNWATCH { return (1, 1); }
+    if verb == CLIENT || verb == CONFIG || verb == MGET { return (2, FAR); }
+    if verb == DEL || verb == UNLINK || verb == EXISTS || verb == TOUCH { return (2, FAR); }
+    if verb == EXPIRE || verb == PEXPIRE || verb == EXPIREAT { return (3, FAR); }
+    if verb == PING || verb == COMMAND || verb == HELLO || verb == FLUSHDB || verb == FLUSHALL { return (1, FAR); }
+    if verb == PUBLISHES { return (3, 3); }
+    if verb == ASK_PUBSUB { return (2, FAR); }
+    if verb == ASK_INFO { return (1, FAR); }
+    if verb == ASK_TIME || verb == ASK_ROLE { return (1, 1); }
+    if verb == RUN_TEXT || verb == RUN_KNOWN { return (3, FAR); }
+    if verb == RUN_ADMIN { return (2, FAR); }
+    let form = shape(verb);
+    if form == 1 { return (2, 2); }
+    if form == 2 { return (3, 3); }
+    if form == 4 { return (4, 4); }
+    return limits(verb);
+}
+
+fn group(t: &[u64], key: &[u8]) -> usize
+{
+    let h = hashed(key, t[SEED]);
+    return STAMPS + (h & 65535);
+}
+
+fn written(verb: usize) -> usize
+{
+    let form = shape(verb);
+    if form != 0 && form <= 4 || verb == SET || verb == SETRANGE || verb == SETBIT { return FIRST_KEY; }
+    if verb == INCRBYFLOAT || verb == GETEX || verb == DELEX || verb == PEXPIREAT { return FIRST_KEY; }
+    if verb == HSET || verb == HMSET || verb == HSETNX || verb == HINCRBY || verb == HDEL { return FIRST_KEY; }
+    if verb == SADD || verb == SREM || verb == SPOP { return FIRST_KEY; }
+    if verb == ZADD || verb == ZREM || verb == ZINCRBY || verb == ZPOPMIN || verb == ZPOPMAX { return FIRST_KEY; }
+    if verb == HINCRBYFLOAT || verb == ZUNIONSTORE || verb == ZINTERSTORE || verb == ZDIFFSTORE { return FIRST_KEY; }
+    if verb == ZRANGESTORE || verb == ZREMRANGEBYRANK || verb == ZREMRANGEBYSCORE || verb == ZREMRANGEBYLEX { return FIRST_KEY; }
+    if verb == SINTERSTORE || verb == SUNIONSTORE || verb == SDIFFSTORE { return FIRST_KEY; }
+    if verb == LPUSH || verb == RPUSH || verb == LPUSHX || verb == RPUSHX || verb == LPOP { return FIRST_KEY; }
+    if verb == RPOP || verb == LTRIM || verb == LSET || verb == LINSERT || verb == LREM { return FIRST_KEY; }
+    if verb == XADD || verb == XDEL || verb == XTRIM || verb == XSETID || verb == XACK || verb == XACKDEL || verb == XDELEX || verb == XCLAIM || verb == XAUTOCLAIM { return FIRST_KEY; }
+    if verb == BITFIELD || verb == GEOADD || verb == GEOSEARCHSTORE || verb == PFADD || verb == RESTORE || verb == PFCOUNT || verb == PFMERGE { return FIRST_KEY; }
+    if verb == COPY || verb == BITOP || verb == PFDEBUG { return SECOND_KEY; }
+    if verb == DEL || verb == UNLINK { return PRESENT_KEYS; }
+    if verb == MSET || verb == MSETNX { return ODD_KEYS; }
+    if verb == MSETEX { return EVEN_KEYS; }
+    return ALL;
+}
+
+fn below_pool(x: &[u64], m: &[u8]) -> usize
+{
+    if x[PLACE + POOL] == 0 { return m.len(); }
+    return x[PLACE + POOL];
+}
+
+fn stamp(x: &mut [u64], m: &mut [u8], s: &[u8], before: bool) -> usize
+{
+    let (state, _, n, h, i, c, e, p) = parse(s);
+    if state != 1 || n == 0 { return 0; }
+    let verb = naming(s, h, i);
+    let which = written(verb);
+    if before == true && which != PRESENT_KEYS || before == false && which == PRESENT_KEYS { return 0; }
+    let base = below_pool(x, m);
+    x[WRITES] = x[WRITES] + 1;
+    let mut a = c;
+    let mut b = e;
+    let mut at = p;
+    let mut k = 1;
+    while k < n {
+        let g = group(x[PLACE..x.len()], s[a..b]);
+        let mut hit = false;
+        if which == ALL || which == k { hit = true; }
+        if which == ODD_KEYS && k % 2 == 1 || which == EVEN_KEYS && k % 2 == 0 { hit = true; }
+        if which == PRESENT_KEYS {
+            let q = cache_find(x[PLACE..x.len()], m[0..base], s[a..b]);
+            if q != base { hit = true; }
+        }
+        if hit == true { x[g] = x[WRITES]; }
+        k = k + 1;
+        if k < n {
+            let (next, u, v) = item(s, at);
+            at = next;
+            a = u;
+            b = v;
+        }
+    }
+    return 0;
+}
+
+fn carry_out(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    if x[WATCHING] == 0 {
+        let (made, end) = serve_or_wait(x[PLACE..x.len()], m, s, d);
+        return (made, end);
+    }
+    stamp(x, m, s, true);
+    let before = x[PLACE + CHANGES];
+    let (size, used) = serve_or_wait(x[PLACE..x.len()], m, s, d);
+    if x[PLACE + CHANGES] != before { stamp(x, m, s, false); }
+    return (size, used);
+}
+
+fn leave(x: &mut [u64]) -> usize
+{
+    x[MODE] = 0;
+    x[QUEUED] = 0;
+    x[WATCHED] = 0;
+    x[ANSWER] = DROP_QUEUE;
+    return 0;
+}
+
+fn keep_watch(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let (_, end, n, _, _, c, e, p) = parse(s);
+    let need = 5 + n * ENTRY + end;
+    if d.len() < need { return more(x[PLACE..x.len()], d, need); }
+    let base = below_pool(x, m);
+    x[WATCHING] = 1;
+    x[WATCHED] = x[WATCHED] + n - 1;
+    let mut a = c;
+    let mut b = e;
+    let mut at = p;
+    let mut left = n - 1;
+    let mut to = 5;
+    while left > 0 {
+        let q = cache_find(x[PLACE..x.len()], m[0..base], s[a..b]);
+        d.write_u64_le(to + SINCE, x[WRITES]);
+        d.write_u64_le(to + THERE, 1);
+        if q == base { d.write_u64_le(to + THERE, 0); }
+        d.write_u64_le(to + SIZE, b - a);
+        copy(d[to + ENTRY..to + ENTRY + (b - a)], s[a..b]);
+        to = to + ENTRY + (b - a);
+        left = left - 1;
+        if left > 0 {
+            let (next, u, v) = item(s, at);
+            at = next;
+            a = u;
+            b = v;
+        }
+    }
+    x[LENGTH] = to - 5;
+    x[ANSWER] = ADD_WATCH;
+    return okay(d);
+}
+
+fn unchanged(x: &mut [u64], m: &mut [u8], s: &[u8]) -> (bool, usize)
+{
+    let base = below_pool(x, m);
+    let mut left = x[WATCHED];
+    let mut at = 0;
+    let mut same = true;
+    while left > 0 {
+        let from = at + ENTRY;
+        let to = from + s.read_u64_le(at + SIZE);
+        let g = group(x[PLACE..x.len()], s[from..to]);
+        if x[g] > s.read_u64_le(at + SINCE) { same = false; }
+        let q = cache_find(x[PLACE..x.len()], m[0..base], s[from..to]);
+        if q == base && s.read_u64_le(at + THERE) == 1 { same = false; }
+        at = to;
+        left = left - 1;
+    }
+    return (same, at);
+}
+
+fn exec(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    if d.len() < 1024 {
+        x[PLACE + ROOM] = 1024;
+        return (0, 0);
+    }
+    if x[MODE] == CHECK {
+        let (same, from) = unchanged(x, m, s);
+        let mut size = 5;
+        if same == true {
+            let end = heading(d, 0, x[QUEUED]);
+            size = end;
+        } else {
+            d.write(0, b"*-1\r\n");
+            x[QUEUED] = 0;
+        }
+        x[MODE] = RUNS;
+        if x[QUEUED] == 0 { leave(x); }
+        return (size, from);
+    }
+    let (made, end) = carry_out(x, m, s, d);
+    let mut size = made;
+    let mut used = end;
+    let stuck = held_up(x[PLACE..x.len()], made, end);
+    if stuck == true {
+        size = wait_late(d, x[PLACE + VERB]);
+        used = x[PLACE + TAKEN];
+    }
+    if x[PLACE + VERB] == MOVED {
+        let (_, all, n, a, b, _, _, _) = parse(s);
+        let verb = naming(s, a, b);
+        if verb == UNWATCH && n == 1 { size = okay(d); }
+        used = all;
+    }
+    if used == 0 { return (size, used); }
+    x[QUEUED] = x[QUEUED] - 1;
+    if x[QUEUED] == 0 { leave(x); }
+    return (size, used);
+}
+
+fn control(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize, n: usize) -> usize
+{
+    let inside = x[MODE];
+    if verb == EXEC {
+        if n != 1 {
+            leave(x);
+            d.write(0, b"-EXECABORT Transaction discarded because of: wrong number of arguments for 'exec' command\r\n");
+            return 91;
+        }
+        if inside == 0 {
+            d.write(0, b"-ERR EXEC without MULTI\r\n");
+            return 25;
+        }
+        if inside == SPOILT {
+            leave(x);
+            d.write(0, b"-EXECABORT Transaction discarded because of previous errors.\r\n");
+            return 62;
+        }
+        x[MODE] = CHECK;
+        x[ANSWER] = READ_QUEUE;
+        return 0;
+    }
+    if verb == MULTI {
+        if inside != 0 {
+            d.write(0, b"-ERR MULTI calls can not be nested\r\n");
+            return 36;
+        }
+        x[MODE] = GATHER;
+        x[QUEUED] = 0;
+        return okay(d);
+    }
+    if verb == DISCARD {
+        if inside == 0 {
+            d.write(0, b"-ERR DISCARD without MULTI\r\n");
+            return 28;
+        }
+        leave(x);
+        return okay(d);
+    }
+    if verb == WATCH {
+        if inside != 0 {
+            d.write(0, b"-ERR WATCH inside MULTI is not allowed\r\n");
+            return 40;
+        }
+        return keep_watch(x, m, s, d);
+    }
+    leave(x);
+    return okay(d);
+}
+
+fn misfit(x: &mut [u64], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let (_, _, n, a, b, c, e, p) = parse(s);
+    let mut least = 1;
+    let mut most = 1;
+    if verb == WATCH {
+        least = 2;
+        most = FAR;
+    } else if verb != MULTI && verb != DISCARD {
+        let (lo, hi) = bounds(verb);
+        least = lo;
+        most = hi;
+    }
+    if least != 0 && least <= n && n <= most {
+        if verb != OBJECT { return 0; }
+        let bad = subject(s, d, n, c, e);
+        if bad != 0 && x[MODE] == GATHER { x[MODE] = SPOILT; }
+        return bad;
+    }
+    if x[MODE] == GATHER { x[MODE] = SPOILT; }
+    if least != 0 { return misused(d, s[a..b]); }
+    let mut from = b;
+    if s[0] == 42 { from = b + 2; } else if s[b] == 34 || s[b] == 39 { from = b + 1; }
+    return unknown(d, s, n, a, b, from);
+}
+
+fn queue(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    x[PLACE + NEED] = 0;
+    x[PLACE + ROOM] = 0;
+    if s.len() == 0 { return (0, 0); }
+    if d.len() < 1024 {
+        x[PLACE + ROOM] = 1024;
+        return (0, 0);
+    }
+    let (state, end, n, a, b, _, _, _) = parse(s);
+    if state != 1 || n == 0 { return serve_or_wait(x[PLACE..x.len()], m, s, d); }
+    let verb = naming(s, a, b);
+    if verb == QUIT {
+        okay(d);
+        return (5, 0);
+    }
+    if verb != EXEC {
+        let bad = misfit(x, s, d, verb);
+        if bad != 0 { return (bad, end); }
+    }
+    if verb == EXEC || verb == MULTI || verb == DISCARD || verb == WATCH {
+        let size = control(x, m, s, d, verb, n);
+        if size == 0 {
+            x[LENGTH] = end;
+            return (0, 0);
+        }
+        return (size, end);
+    }
+    x[QUEUED] = x[QUEUED] + 1;
+    x[ANSWER] = ADD_QUEUE;
+    d.write(0, b"+QUEUED\r\n");
+    return (9, end);
+}
+
+fn within_reach(t: &mut [u64], m: &mut [u8], s: &[u8], verb: usize) -> bool
+{
+    let base = t[POOL];
+    let (_, _, n, _, _, c, e, p) = parse(s);
+    let mut kind = LIST_KIND;
+    if verb == XREAD || verb == XREADGROUP { return true; }
+    if verb == BZPOPMIN || verb == BZPOPMAX || verb == BZMPOP { kind = SORTED_KIND; }
+    let mut a = c;
+    let mut b = e;
+    let mut at = p;
+    let mut first = 1;
+    let mut last = n - 2;
+    if verb == BLMOVE || verb == BRPOPLPUSH { last = 1; }
+    let mut k = 1;
+    while k <= last {
+        if k >= first && (k != 1 || verb != BLMPOP && verb != BZMPOP) {
+            let ripe = kind_ripe(t, m, s[a..b], kind);
+            if ripe == true { return true; }
+        }
+        if k == 2 && (verb == BLMPOP || verb == BZMPOP) {
+            let (good, x) = integer(s[a..b]);
+            if good == true && x > ZERO && x - ZERO < last - 2 { last = 2 + (x - ZERO); }
+        }
+        if k == 1 && (verb == BLMPOP || verb == BZMPOP) { first = 3; }
+        k = k + 1;
+        let (next, x, y) = item(s, at);
+        at = next;
+        a = x;
+        b = y;
+    }
+    return false;
+}
+
+fn wait_again(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    if d.len() < 1024 {
+        x[PLACE + NEED] = 0;
+        x[PLACE + ROOM] = 1024;
+        return (0, 0);
+    }
+    let pool = x[PLACE + POOL];
+    if pool != 0 && pool < m.len() {
+        m.write_u64_le(pool + PACE, m.read_u64_le(pool + PACE) | 1);
+        m.write_u32_le(pool + SEEN, x[LENGTH] & 4294967295);
+    }
+    if x[MODE] == LATE {
+        let (_, end, _, _, _, _, _, _) = parse(s);
+        x[MODE] = 0;
+        return (vacant(d), end);
+    }
+    let verb = noted(x[PLACE..x.len()], s);
+    let near = within_reach(x[PLACE..x.len()], m, s, verb);
+    if near == false {
+        x[ANSWER] = HOLD;
+        return (0, 0);
+    }
+    let (size, used) = carry_out(x, m, s, d);
+    let stuck = held_up(x[PLACE..x.len()], size, used);
+    if size != 0 { x[MODE] = 0; }
+    if stuck == false { return (size, used); }
+    if verb == XREADGROUP { m.write_u32_le(pool + WARY, 1); }
+    x[ANSWER] = HOLD;
+    return (0, 0);
+}
+
+fn debug(x: &mut [u64], s: &[u8], d: &mut [u8], n: usize) -> usize
+{
+    let (_, _, _, a, b, c, e, p) = parse(s);
+    if n < 2 { return misused(d, s[a..b]); }
+    if n == 3 && e - c == 17 {
+        let first = word(s, c, c + 8);
+        let middle = word(s, c + 8, c + 16);
+        let last = word(s, c + 16, e);
+        if first == SET_ACTI && middle == VE_EXPIR && last == E {
+            let (_, u, v) = item(s, p);
+            let (good, on) = integer(s[u..v]);
+            x[RESTING] = 1;
+            if good == true && on != ZERO { x[RESTING] = 0; }
+            x[PLACE + VERB] = DEBUG;
+            return okay(d);
+        }
+    }
+    let mut end = e;
+    if end - c > 128 { end = c + 128; }
+    d.write(0, b"-ERR unknown subcommand or wrong number of arguments for '");
+    let at = quoted(d, 58, s[c..end]);
+    d.write(at, b"'. Try DEBUG HELP.\r\n");
+    return at + 20;
+}
+
+fn serve_one(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    let mode = x[MODE];
+    if mode >= WAITING { return wait_again(x, m, s, d); }
+    let pool = x[PLACE + POOL];
+    if mode <= CHECK && pool != 0 && pool < m.len() { m.write_u64_le(pool + PACE, (m.read_u64_le(pool + PACE) | 1) + 1); }
+    if mode >= CHECK { return exec(x, m, s, d); }
+    if mode != 0 { return queue(x, m, s, d); }
+    let (size, used) = carry_out(x, m, s, d);
+    let stuck = held_up(x[PLACE..x.len()], size, used);
+    if stuck == true {
+        let (_, time) = wait_time(s, x[PLACE + VERB]);
+        x[MODE] = WAITING;
+        x[ANSWER] = HOLD;
+        x[LENGTH] = time;
+        if x[PLACE + VERB] == XREADGROUP { m.write_u32_le(pool + WARY, 1); }
+        return (0, 0);
+    }
+    if size == 0 || used == 0 || x[PLACE + VERB] != MOVED { return (size, used); }
+    let (_, end, n, a, b, _, _, _) = parse(s);
+    let verb = naming(s, a, b);
+    if verb == DEBUG {
+        let told = debug(x, s, d, n);
+        return (told, end);
+    }
+    if verb != EXEC && verb != MULTI && verb != DISCARD && verb != WATCH && verb != UNWATCH { return (size, used); }
+    if verb != EXEC {
+        let bad = misfit(x, s, d, verb);
+        if bad != 0 { return (bad, end); }
+    }
+    let made = control(x, m, s, d, verb, n);
+    if made == 0 { return (0, 0); }
+    return (made, end);
+}
+
+fn session_stir(x: &[u64], m: &mut [u8], before: usize) -> usize
+{
+    let pool = x[PLACE + POOL];
+    if x[PLACE + CHANGES] == before || pool == 0 || pool >= m.len() { return 0; }
+    if m.read_u32_le(pool + WARY) != 0 {
+        m.write_u32_le(pool + WARY, 0);
+        kind_stir(m, pool);
+    }
+    return 0;
+}
+
+pub fn session_serve(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    stack 12288
+    requires x.len() >= 66656
+{
+    x[ANSWER] = 0;
+    let before = x[PLACE + CHANGES];
+    let mut waiting = false;
+    if x[MODE] >= WAITING { waiting = true; }
+    let (size, used) = serve_one(x, m, s, d);
+    if waiting == false { session_stir(x, m, before); }
+    return (size, used);
+}

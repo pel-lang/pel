@@ -1,0 +1,344 @@
+enum Status { Ok, Size, Table, Range }
+
+struct Complex { re: u32, im: u32 }
+
+struct Turn { re: u64, im: u64 }
+
+const HALF: usize = 2147483648;
+const SIGN: usize = 18446744071562067968;
+const ONE: usize = 9223372036854775808;
+const UP: usize = 9223372037928517632;
+const DOWN: usize = 4611686018427387904;
+const SUM: usize = 4611686019501129728;
+const THREE: usize = 8589934594;
+const LEVELS: usize = 26;
+
+const COSINE: [u64; 26] = [
+    6521908912666391106, 8521284645587064995, 9046147529429926059, 9178958979493303928,
+    9212262081300395919, 9220594129639322349, 9222677533903514974, 9223198409482717494,
+    9223328629909620555, 9223361185112103195, 9223369323918708667, 9223371358620734086,
+    9223371867296263819, 9223371994465147713, 9223372026257368778, 9223372034205424050,
+    9223372036192437869, 9223372036689191323, 9223372036813379687, 9223372036844426778,
+    9223372036852188550, 9223372036854128994, 9223372036854614104, 9223372036854735382,
+    9223372036854765702, 9223372036854773281,
+];
+
+const SINE: [u64; 26] = [
+    6521908912666391106, 3529631669043774883, 1799390620744551094, 904048551248139761,
+    452569415305004282, 226352880908292031, 113184963073701958, 56593546894377865,
+    28296906617819881, 14148469955268187, 7074237058429792, 3537118789314387, 1768559427169631,
+    884279717648870, 442139859332442, 221069929729722, 110534964872799, 55267482437391,
+    27633741218820, 13816870609425, 6908435304715, 3454217652358, 1727108826179, 863554413089,
+    431777206545, 215888603272,
+];
+
+spec fn small(x: usize) -> bool { x <= 1073741824 || x >= 3221225472 }
+
+spec fn within(a: &[Complex], k: usize) -> bool { small(a[k].re) && small(a[k].im) }
+
+spec fn bits(n: usize, k: usize) -> usize {
+    if k == 0 { 0 } else { if n > 1 << k - 1 { k } else { bits(n, k - 1) } }
+}
+
+spec fn sized(n: usize) -> bool { 0 < n && n <= 1 << LEVELS && 1 << bits(n, 64) == n }
+
+spec fn tabled(n: usize, table: &[Turn]) -> bool {
+    table.len() % 3 == 0 && sized(4 * (table.len() / 3)) && n <= 4 * (table.len() / 3) && table[0].re == HALF
+}
+
+spec fn inner(a: &[Complex], n: usize) -> bool {
+    if n == 0 { true } else { inner(a, n - 1) && within(a, n - 1) }
+}
+
+fn scaled(a: u64, b: u64) -> u64
+    requires a <= ONE, b <= ONE
+    ensures result == a * b / ONE
+{
+    let x = a >> 32;
+    let y = a & 4294967295;
+    let u = b >> 32;
+    let v = b & 4294967295;
+    let low = y * v;
+    let mid = x * v + (low >> 32);
+    let rest = y * u + (mid & 4294967295);
+    let high = x * u + (mid >> 32) + (rest >> 32);
+    return high << 1 | rest >> 31 & 1;
+}
+
+fn turn(c: u64, s: u64, d: u64, t: u64) -> (u64, u64, u64) {
+    let a = scaled(c, d);
+    let b = scaled(s, t);
+    let sine = scaled(s, d) + scaled(c, t);
+    if a >= b { return (a - b, sine, 0); }
+    return (b - a, sine, 1);
+}
+
+inline fn short(x: u64) -> u64 {
+    return x + HALF >> 32;
+}
+
+inline fn negative(x: u64) -> u64 {
+    return (x ^ 18446744073709551615).wrapping_add(1);
+}
+
+pub fn fft_prepare(table: &mut [Turn]) -> Status
+    ensures table.len() % 3 == 0 && sized(4 * (table.len() / 3)) == true ==> result == Status::Ok,
+        table.len() % 3 != 0 || sized(4 * (table.len() / 3)) == false ==> result == Status::Size,
+        result == Status::Ok ==> table[0].re == HALF && table[0].im == 0,
+        forall i in 0..table.len(): result != Status::Ok ==> table[i] == old(table[i])
+{
+    let h = table.len() / 3;
+    if h == 0 || 3 * h != table.len() || h & h - 1 != 0 || h > 1 << LEVELS - 2 { return Status::Size; }
+    table[0].re = ONE;
+    table[0].im = 0;
+    let mut k = 1;
+    let mut e = 0;
+    while k < h {
+        let c = COSINE[e];
+        let s = SINE[e];
+        let mut i = 0;
+        while i < k {
+            let (x, y, _) = turn(table[i].re, table[i].im, c, s);
+            table[k + i].re = x;
+            table[k + i].im = y;
+            i = i + 1;
+        }
+        k = 2 * k;
+        e = e + 1;
+    }
+    let mut i = 0;
+    while i < h {
+        let (x, y, minus) = turn(table[i].re, table[i].im, table[i >> 1].re, table[i >> 1].im);
+        let mut c = short(x);
+        if minus == 1 { c = negative(c); }
+        let s = negative(short(y));
+        if i & 1 == 0 {
+            table[2 * h + i].re = c;
+            table[2 * h + i].im = s;
+        } else {
+            table[2 * h + i].re = s;
+            table[2 * h + i].im = negative(c);
+        }
+        i = i + 1;
+    }
+    let mut j = h;
+    while j > 0 {
+        j = j - 1;
+        let c = short(table[j].re);
+        let s = short(table[j].im);
+        table[2 * j].re = c;
+        table[2 * j].im = negative(s);
+        table[2 * j + 1].re = negative(s);
+        table[2 * j + 1].im = negative(c);
+    }
+    return Status::Ok;
+}
+
+inline fn real(r: u64, i: u64, c: u64, s: u64) -> u64 {
+    return r.wrapping_mul(c).wrapping_add(UP) - i.wrapping_mul(s).wrapping_add(DOWN) >> 31;
+}
+
+inline fn imaginary(r: u64, i: u64, c: u64, s: u64) -> u64 {
+    return r.wrapping_mul(s).wrapping_add(i.wrapping_mul(c)).wrapping_add(SUM) >> 31;
+}
+
+fn pair(a: &mut [Complex], b: &mut [Complex]) -> usize {
+    let mut j = 0;
+    while j < a.len() {
+        let x = a[j].re + 1;
+        let y = b[j].re;
+        a[j].re = x + y >> 1;
+        b[j].re = x + 2 * HALF - y >> 1;
+        let z = a[j].im + 1;
+        let t = b[j].im;
+        a[j].im = z + t >> 1;
+        b[j].im = z + 2 * HALF - t >> 1;
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn turned(a: &mut [Complex], c: u64, s: u64) -> usize {
+    let mut j = 0;
+    while j < a.len() {
+        let r = a[j].re.wrapping_add(SIGN);
+        let i = a[j].im.wrapping_add(SIGN);
+        a[j].re = real(r, i, c, s);
+        a[j].im = imaginary(r, i, c, s);
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn mixed(a: &mut [Complex], b: &mut [Complex], c: &mut [Complex], d: &mut [Complex]) -> usize {
+    let mut j = 0;
+    while j < a.len() {
+        let xr = a[j].re;
+        let zr = c[j].re;
+        let yr = b[j].re;
+        let tr = d[j].re;
+        let er = xr + zr;
+        let sr = yr + tr;
+        a[j].re = er + sr + 2 >> 2;
+        b[j].re = er + THREE - sr >> 2;
+        let yi = b[j].im;
+        let ti = d[j].im;
+        let fr = xr + THREE - zr;
+        c[j].re = fr + yi - ti >> 2;
+        d[j].re = fr + ti - yi >> 2;
+        let xi = a[j].im;
+        let zi = c[j].im;
+        let ei = xi + zi;
+        let si = yi + ti;
+        a[j].im = ei + si + 2 >> 2;
+        b[j].im = ei + THREE - si >> 2;
+        let fi = xi + THREE - zi;
+        c[j].im = fi + tr - yr >> 2;
+        d[j].im = fi + yr - tr >> 2;
+        j = j + 1;
+    }
+    return 0;
+}
+
+inline fn turned_at(a: &mut [Complex], k: usize, c: u64, s: u64) -> usize {
+    let r = a[k].re.wrapping_add(SIGN);
+    let i = a[k].im.wrapping_add(SIGN);
+    a[k].re = real(r, i, c, s);
+    a[k].im = imaginary(r, i, c, s);
+    return 0;
+}
+
+fn last(a: &mut [Complex], table: &[Turn], h: usize) -> usize {
+    let mut k = 0;
+    while k < a.len() {
+        let i = k >> 2;
+        turned_at(a, k + 1, table[2 * i].re, table[2 * i].im);
+        turned_at(a, k + 2, table[i].re, table[i].im);
+        turned_at(a, k + 3, table[2 * h + i].re, table[2 * h + i].im);
+        let xr = a[k].re;
+        let zr = a[k + 2].re;
+        let yr = a[k + 1].re;
+        let tr = a[k + 3].re;
+        let er = xr + zr;
+        let sr = yr + tr;
+        a[k].re = er + sr + 2 >> 2;
+        a[k + 1].re = er + THREE - sr >> 2;
+        let yi = a[k + 1].im;
+        let ti = a[k + 3].im;
+        let fr = xr + THREE - zr;
+        a[k + 2].re = fr + yi - ti >> 2;
+        a[k + 3].re = fr + ti - yi >> 2;
+        let xi = a[k].im;
+        let zi = a[k + 2].im;
+        let ei = xi + zi;
+        let si = yi + ti;
+        a[k].im = ei + si + 2 >> 2;
+        a[k + 1].im = ei + THREE - si >> 2;
+        let fi = xi + THREE - zi;
+        a[k + 2].im = fi + tr - yr >> 2;
+        a[k + 3].im = fi + yr - tr >> 2;
+        k = k + 4;
+    }
+    return 0;
+}
+
+fn passes(a: &mut [Complex], table: &[Turn]) -> usize {
+    let n = a.len();
+    let h = table.len() / 3;
+    let mut q = n;
+    let mut m = 1;
+    if n.trailing_zeros() & 1 == 1 {
+        q = n >> 1;
+        m = 2;
+        pair(a[0..q], a[q..n]);
+    }
+    while q >= 16 {
+        q = q >> 2;
+        let mut i = 0;
+        while i < m {
+            let at = 4 * q * i;
+            if i > 0 {
+                turned(a[at + q..at + 2 * q], table[2 * i].re, table[2 * i].im);
+                turned(a[at + 2 * q..at + 3 * q], table[i].re, table[i].im);
+                turned(a[at + 3 * q..at + 4 * q], table[2 * h + i].re, table[2 * h + i].im);
+            }
+            mixed(a[at..at + q], a[at + q..at + 2 * q], a[at + 2 * q..at + 3 * q],
+                a[at + 3 * q..at + 4 * q]);
+            i = i + 1;
+        }
+        m = 4 * m;
+    }
+    if q == 4 { last(a, table, h); }
+    return 0;
+}
+
+fn inside(a: &[Complex]) -> bool {
+    let mut j = 0;
+    while j < a.len() {
+        let x = a[j].re ^ HALF;
+        if x < 1073741824 || x > 3221225472 { return false; }
+        let y = a[j].im ^ HALF;
+        if y < 1073741824 || y > 3221225472 { return false; }
+        j = j + 1;
+    }
+    return true;
+}
+
+fn shifted(a: &mut [Complex], back: bool) -> usize {
+    let mut j = 0;
+    while j < a.len() {
+        let x = a[j].re ^ HALF;
+        let y = a[j].im ^ HALF;
+        if back {
+            a[j].re = y;
+            a[j].im = x;
+        } else {
+            a[j].re = x;
+            a[j].im = y;
+        }
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn arranged(a: &mut [Complex]) -> usize {
+    let n = a.len();
+    let mut i = 0;
+    let mut r = 0;
+    while i < n {
+        if i < r {
+            let x = a[i];
+            let y = a[r];
+            a[i] = y;
+            a[r] = x;
+        }
+        i = i + 1;
+        r = r ^ (n - (n >> i.trailing_zeros() + 1));
+    }
+    return 0;
+}
+
+pub fn fft_transform(a: &mut [Complex], table: &[Turn], back: bool) -> Status
+    ensures sized(a.len()) == false ==> result == Status::Size,
+        sized(a.len()) == true && tabled(a.len(), table) == false ==> result == Status::Table,
+        sized(a.len()) == true && tabled(a.len(), table) == true ==>
+            result == Status::Ok || result == Status::Range,
+        result == Status::Range ==> old(inner(a, a.len())) == false,
+        result == Status::Ok ==> old(inner(a, a.len())) == true,
+        forall k in 0..a.len(): result != Status::Ok ==> a[k] == old(a[k])
+{
+    let n = a.len();
+    if n == 0 || n & n - 1 != 0 || n > 1 << LEVELS { return Status::Size; }
+    let h = table.len() / 3;
+    if h == 0 || h > 1 << LEVELS - 2 || h & h - 1 != 0 || 3 * h != table.len() || n > 4 * h
+        || table[0].re != HALF
+    {
+        return Status::Table;
+    }
+    if !inside(a) { return Status::Range; }
+    shifted(a, back);
+    passes(a, table);
+    arranged(a);
+    shifted(a, back);
+    return Status::Ok;
+}

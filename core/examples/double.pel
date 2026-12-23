@@ -335,15 +335,7 @@ const POWERS: [u64; 1302] = [
 ];
 
 fn times(a: u64, b: u64) -> (u64, u64) {
-    let x = a >> 32;
-    let y = a & 4294967295;
-    let u = b >> 32;
-    let v = b & 4294967295;
-    let low = y.wrapping_mul(v);
-    let mid = x.wrapping_mul(v).wrapping_add(low >> 32);
-    let rest = y.wrapping_mul(u).wrapping_add(mid & 4294967295);
-    let high = x.wrapping_mul(u).wrapping_add(mid >> 32).wrapping_add(rest >> 32);
-    return (high, rest << 32 | low & 4294967295);
+    return (a.mul_high(b), a.wrapping_mul(b));
 }
 
 fn nearest(w: u64, power: usize) -> u64
@@ -520,7 +512,7 @@ fn past(a: usize, b: usize) -> usize
     return 0;
 }
 
-fn above(big: &mut [u64], s: &[u8], from: usize, end: usize, power: usize, bits: u64) -> usize
+fn exceeds(big: &mut [u64], s: &[u8], from: usize, end: usize, power: usize, bits: u64) -> usize
     requires from <= end, end <= s.len(), SCRATCH <= big.len(), power <= BIAS + 400,
         BIAS <= power + 400
     ensures result <= 2
@@ -596,7 +588,7 @@ fn precise(big: &mut [u64], s: &[u8], from: usize, end: usize) -> u64
     if sticky == 0 { return low; }
     let high = scaled(w.wrapping_add(1), power, BIAS);
     if low == high || w == 0 || power > BIAS + 400 || power + 400 < BIAS { return low; }
-    let order = above(big, s, from, end, power, low);
+    let order = exceeds(big, s, from, end, power, low);
     if order == 0 || order == 1 && low & 1 == 0 { return low; }
     return high;
 }

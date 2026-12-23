@@ -1,0 +1,425 @@
+const VALUE: usize = 0;
+const AFTER: usize = 1;
+const FIRST: usize = 2;
+const KEY: usize = 3;
+const COLON: usize = 4;
+const ITEM: usize = 5;
+const MINUS: usize = 6;
+const ZERO: usize = 7;
+const INT: usize = 8;
+const DOT: usize = 9;
+const FRAC: usize = 10;
+const EXP: usize = 11;
+const SIGN: usize = 12;
+const POWER: usize = 13;
+const T1: usize = 14;
+const T2: usize = 15;
+const T3: usize = 16;
+const F1: usize = 17;
+const F2: usize = 18;
+const F3: usize = 19;
+const F4: usize = 20;
+const N1: usize = 21;
+const N2: usize = 22;
+const N3: usize = 23;
+const BAD: usize = 24;
+const WORD: usize = 32;
+const NAME: usize = 64;
+
+const PLAIN: usize = 0;
+const ESCAPE: usize = 1;
+const U4: usize = 2;
+const U3: usize = 3;
+const U2: usize = 4;
+const U1: usize = 5;
+const UD: usize = 6;
+const H2: usize = 7;
+const H1: usize = 8;
+const HS: usize = 9;
+const HU: usize = 10;
+const L4: usize = 11;
+const L3: usize = 12;
+const L2: usize = 13;
+const L1: usize = 14;
+const C1: usize = 15;
+const C2: usize = 16;
+const C3: usize = 17;
+const E0: usize = 18;
+const ED: usize = 19;
+const F0: usize = 20;
+const F4X: usize = 21;
+const QUOTED: usize = 30;
+const WRONG: usize = 31;
+
+spec fn blank(c: usize) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+spec fn digit(c: usize) -> bool { c >= 48 && c <= 57 }
+
+spec fn tail(c: usize) -> bool { c >= 128 && c < 192 }
+
+spec fn hex(c: usize) -> usize {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { 16 }
+}
+
+spec fn four(a: usize, b: usize, c: usize, d: usize) -> usize {
+    hex(a) * 4096 + hex(b) * 256 + hex(c) * 16 + hex(d)
+}
+
+spec fn meaning(c: usize) -> usize {
+    if c == 34 { 34 } else if c == 92 { 92 } else if c == 47 { 47 } else if c == 98 { 8 } else if c == 102 { 12 } else if c == 110 { 10 } else if c == 114 { 13 } else if c == 116 { 9 } else { 0 }
+}
+
+spec fn begin_character(c: usize) -> usize {
+    if c < 32 { WRONG }
+    else if c == 34 { QUOTED }
+    else if c == 92 { ESCAPE }
+    else if c < 128 { PLAIN }
+    else if c < 194 { WRONG }
+    else if c < 224 { C1 }
+    else if c == 224 { E0 }
+    else if c == 237 { ED }
+    else if c < 240 { C2 }
+    else if c == 240 { F0 }
+    else if c < 244 { C3 }
+    else if c == 244 { F4X }
+    else { WRONG }
+}
+
+spec fn continued(mode: usize, c: usize) -> usize {
+    if tail(c) == false { WRONG }
+    else if mode == C1 { PLAIN }
+    else if mode == C2 { C1 }
+    else if mode == C3 { C2 }
+    else if mode == E0 { if c >= 160 { C1 } else { WRONG } }
+    else if mode == ED { if c < 160 { C1 } else { WRONG } }
+    else if mode == F0 { if c >= 144 { C2 } else { WRONG } }
+    else { if c < 144 { C2 } else { WRONG } }
+}
+
+spec fn escaped(mode: usize, c: usize) -> usize {
+    if mode == ESCAPE { if c == 117 { U4 } else if meaning(c) > 0 { PLAIN } else { WRONG } }
+    else if mode == HS { if c == 92 { HU } else { WRONG } }
+    else if mode == HU { if c == 117 { L4 } else { WRONG } }
+    else if hex(c) == 16 { WRONG }
+    else if mode == U4 { if hex(c) == 13 { UD } else { U3 } }
+    else if mode == UD { if hex(c) < 8 { U2 } else if hex(c) < 12 { H2 } else { WRONG } }
+    else if mode == L4 { if hex(c) == 13 { L3 } else { WRONG } }
+    else if mode == L3 { if hex(c) >= 12 { L2 } else { WRONG } }
+    else if mode == U1 { PLAIN }
+    else if mode == L1 { PLAIN }
+    else { mode + 1 }
+}
+
+spec fn spell(mode: usize, c: usize) -> usize {
+    if mode == PLAIN { begin_character(c) } else if mode >= C1 { continued(mode, c) } else { escaped(mode, c) }
+}
+
+spec fn begin(stack: usize, c: usize) -> usize {
+    if c == 34 { stack * 128 + WORD }
+    else if c == 123 { stack * 256 + FIRST }
+    else if c == 91 { stack * 256 + 128 + ITEM }
+    else if c == 45 { stack * 128 + MINUS }
+    else if c == 48 { stack * 128 + ZERO }
+    else if digit(c) { stack * 128 + INT }
+    else if c == 116 { stack * 128 + T1 }
+    else if c == 102 { stack * 128 + F1 }
+    else if c == 110 { stack * 128 + N1 }
+    else { BAD }
+}
+
+spec fn ended(stack: usize, c: usize) -> usize {
+    if blank(c) { stack * 128 + AFTER }
+    else if stack <= 1 { BAD }
+    else if stack % 2 == 1 {
+        if c == 44 { stack * 128 + VALUE } else if c == 93 { stack / 2 * 128 + AFTER } else { BAD }
+    } else {
+        if c == 44 { stack * 128 + KEY } else if c == 125 { stack / 2 * 128 + AFTER } else { BAD }
+    }
+}
+
+spec fn numeric(mode: usize, stack: usize, c: usize) -> usize {
+    if mode == MINUS { if c == 48 { stack * 128 + ZERO } else if digit(c) { stack * 128 + INT } else { BAD } }
+    else if mode == DOT { if digit(c) { stack * 128 + FRAC } else { BAD } }
+    else if mode == SIGN { if digit(c) { stack * 128 + POWER } else { BAD } }
+    else if mode == EXP {
+        if c == 43 || c == 45 { stack * 128 + SIGN } else if digit(c) { stack * 128 + POWER } else { BAD }
+    }
+    else if digit(c) { if mode == ZERO { BAD } else { stack * 128 + mode } }
+    else if c == 46 { if mode == ZERO || mode == INT { stack * 128 + DOT } else { BAD } }
+    else if c == 101 || c == 69 { if mode == POWER { BAD } else { stack * 128 + EXP } }
+    else { ended(stack, c) }
+}
+
+spec fn expected(mode: usize) -> usize {
+    if mode == T1 { 114 } else if mode == T2 { 117 } else if mode == T3 { 101 }
+    else if mode == F1 { 97 } else if mode == F2 { 108 } else if mode == F3 { 115 } else if mode == F4 { 101 }
+    else if mode == N1 { 117 } else { 108 }
+}
+
+spec fn literal(mode: usize, stack: usize, c: usize) -> usize {
+    if c != expected(mode) { BAD }
+    else if mode == T3 || mode == F4 || mode == N3 { stack * 128 + AFTER }
+    else { stack * 128 + mode + 1 }
+}
+
+spec fn gap(mode: usize, stack: usize, c: usize) -> usize {
+    if blank(c) { stack * 128 + mode }
+    else if mode == VALUE { begin(stack, c) }
+    else if mode == AFTER { ended(stack, c) }
+    else if mode == ITEM { if c == 93 { stack / 2 * 128 + AFTER } else { begin(stack, c) } }
+    else if mode == COLON { if c == 58 { stack * 128 + VALUE } else { BAD } }
+    else if c == 34 { stack * 128 + NAME }
+    else if c == 125 && mode == FIRST { stack / 2 * 128 + AFTER }
+    else { BAD }
+}
+
+spec fn string(base: usize, stack: usize, next: usize) -> usize {
+    if next == WRONG { BAD }
+    else if next == QUOTED { if base == WORD { stack * 128 + AFTER } else { stack * 128 + COLON } }
+    else { stack * 128 + base + next }
+}
+
+spec fn step(mode: usize, stack: usize, c: usize) -> usize {
+    if mode <= ITEM { gap(mode, stack, c) }
+    else if mode <= POWER { numeric(mode, stack, c) }
+    else if mode < BAD { literal(mode, stack, c) }
+    else if mode < WORD { BAD }
+    else if mode < NAME { string(WORD, stack, spell(mode - WORD, c)) }
+    else { string(NAME, stack, spell(mode - NAME, c)) }
+}
+
+spec fn state(s: &[u8], n: usize) -> usize {
+    if n == 0 { 128 + VALUE } else {
+        let before = state(s, n - 1);
+        step(before % 128, before / 128, s[n - 1])
+    }
+}
+
+spec fn mode(s: &[u8], n: usize) -> usize { state(s, n) % 128 }
+
+spec fn valid(s: &[u8]) -> bool {
+    let end = state(s, s.len());
+    end / 128 == 1 && (end % 128 == AFTER || end % 128 == ZERO || end % 128 == INT || end % 128 == FRAC || end % 128 == POWER)
+}
+
+spec fn waiting(mode: usize) -> bool { mode == VALUE || mode == FIRST || mode == KEY || mode == ITEM }
+
+spec fn starts(s: &[u8], p: usize) -> bool {
+    waiting(mode(s, p)) && blank(s[p]) == false && s[p] != 93 && s[p] != 125
+}
+
+spec fn opens(s: &[u8], p: usize) -> bool { starts(s, p) && (s[p] == 91 || s[p] == 123) }
+
+spec fn closes(s: &[u8], p: usize) -> bool { mode(s, p) < BAD && (s[p] == 93 || s[p] == 125) }
+
+spec fn count(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if starts(s, n - 1) { count(s, n - 1) + 1 } else { count(s, n - 1) }
+}
+
+spec fn less(n: usize) -> usize { if n == 0 { 0 } else { n - 1 } }
+
+spec fn depth(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if opens(s, n - 1) { depth(s, n - 1) + 1 } else if closes(s, n - 1) { less(depth(s, n - 1)) } else { depth(s, n - 1) }
+}
+
+spec fn shut(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if shut(s, p, n - 1) > 0 { shut(s, p, n - 1) } else if n - 1 > p && n <= s.len() && closes(s, n - 1) && depth(s, n) == depth(s, p) { n } else { 0 }
+}
+
+spec fn comma(s: &[u8], p: usize, q: usize) -> bool {
+    q > p && s[q] == 44 && mode(s, q) < BAD && depth(s, q) == depth(s, p) + 1
+}
+
+spec fn commas(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if n - 1 > p && n <= s.len() && comma(s, p, n - 1) { commas(s, p, n - 1) + 1 } else { commas(s, p, n - 1) }
+}
+
+spec fn members(s: &[u8], p: usize, n: usize) -> usize {
+    if p > s.len() || n > s.len() { 0 } else if count(s, n) == count(s, p) + 1 { 0 } else { commas(s, p, n) + 1 }
+}
+
+spec fn numeral(mode: usize) -> bool { mode >= MINUS && mode <= POWER }
+
+spec fn extent(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { p } else if n - 1 >= p && extent(s, p, n - 1) == n - 1 && numeral(mode(s, n)) { n } else { extent(s, p, n - 1) }
+}
+
+spec fn whole(s: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { true } else { whole(s, p, n - 1) && (n - 1 < p || s[n - 1] != 46 && s[n - 1] != 69 && s[n - 1] != 101) }
+}
+
+spec fn decimal(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if n - 1 >= p && digit(s[n - 1]) { decimal(s, p, n - 1) * 10 + (s[n - 1] - 48) } else { decimal(s, p, n - 1) }
+}
+
+spec fn inner(s: &[u8], n: usize) -> usize { mode(s, n) % 32 }
+
+spec fn quoted(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if quoted(s, p, n - 1) > 0 { quoted(s, p, n - 1) } else if n - 1 > p && inner(s, n - 1) == PLAIN && s[n - 1] == 34 { n - 1 } else { 0 }
+}
+
+spec fn point(s: &[u8], q: usize) -> usize {
+    if inner(s, q) == L1 {
+        65536 + (four(s[q - 9], s[q - 8], s[q - 7], s[q - 6]) - 55296) * 1024 + (four(s[q - 3], s[q - 2], s[q - 1], s[q]) - 56320)
+    } else { four(s[q - 3], s[q - 2], s[q - 1], s[q]) }
+}
+
+spec fn width(point: usize) -> usize {
+    if point < 128 { 1 } else if point < 2048 { 2 } else if point < 65536 { 3 } else { 4 }
+}
+
+spec fn encoded(point: usize, j: usize) -> usize {
+    if point < 128 { point }
+    else if point < 2048 { if j == 0 { 192 + point / 64 } else { 128 + point % 64 } }
+    else if point < 65536 { if j == 0 { 224 + point / 4096 } else if j == 1 { 128 + point / 64 % 64 } else { 128 + point % 64 } }
+    else { if j == 0 { 240 + point / 262144 } else if j == 1 { 128 + point / 4096 % 64 } else if j == 2 { 128 + point / 64 % 64 } else { 128 + point % 64 } }
+}
+
+spec fn adds(s: &[u8], q: usize) -> usize {
+    if inner(s, q) == PLAIN { if s[q] == 92 { 0 } else { 1 } }
+    else if inner(s, q) >= C1 { 1 }
+    else if inner(s, q) == ESCAPE { if s[q] == 117 { 0 } else { 1 } }
+    else if inner(s, q) == U1 || inner(s, q) == L1 { width(point(s, q)) }
+    else { 0 }
+}
+
+spec fn piece(s: &[u8], q: usize, j: usize) -> usize {
+    if inner(s, q) == ESCAPE { meaning(s[q]) } else if inner(s, q) == U1 || inner(s, q) == L1 { encoded(point(s, q), j) } else { s[q] }
+}
+
+spec fn length(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if n - 1 > p { length(s, p, n - 1) + adds(s, n - 1) } else { 0 }
+}
+
+spec fn letter(s: &[u8], p: usize, n: usize, j: usize) -> usize {
+    if n == 0 { 0 } else if n - 1 > p && j >= length(s, p, n - 1) { piece(s, n - 1, j - length(s, p, n - 1)) } else { letter(s, p, n - 1, j) }
+}
+
+spec fn tag(tape: &[u64], e: usize) -> usize { tape[e] % 256 }
+
+spec fn size(tape: &[u64], e: usize) -> usize { tape[e] / 256 }
+
+spec fn entry(s: &[u8], p: usize) -> usize { 2 + 2 * count(s, p) }
+
+spec fn byte(tape: &[u64], out: &[u8], s: &[u8], e: usize, j: usize) -> usize {
+    if e + 1 >= tape.len() { 256 } else if tag(tape, e) == 34 { if tape[e + 1] + j < s.len() { s[tape[e + 1] + j] } else { 256 } } else if tape[e + 1] + j < out.len() { out[tape[e + 1] + j] } else { 256 }
+}
+
+spec fn spelled(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        spelled(tape, out, s, p, e, n - 1) && byte(tape, out, s, e, n - 1) == letter(s, p, quoted(s, p, s.len()), n - 1)
+    }
+}
+
+spec fn within(tape: &[u64], s: &[u8], e: usize, used: usize) -> bool {
+    if tag(tape, e) == 34 { tape[e + 1] + size(tape, e) <= s.len() } else { tape[e + 1] + size(tape, e) <= used }
+}
+
+spec fn textual(tape: &[u64], e: usize) -> bool { tag(tape, e) == 34 || tag(tape, e) == 115 }
+
+spec fn same_string(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, used: usize) -> bool {
+    e + 1 < tape.len() && textual(tape, e) && size(tape, e) == length(s, p, quoted(s, p, s.len()))
+        && within(tape, s, e, used) && spelled(tape, out, s, p, e, size(tape, e))
+}
+
+spec fn same_container(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool {
+    e + 1 < tape.len() && p < s.len() && shut(s, p, s.len()) > 0 && tag(tape, e) == s[p] && size(tape, e) == members(s, p, shut(s, p, s.len()) - 1) && tape[e + 1] == entry(s, shut(s, p, s.len()))
+}
+
+spec fn same_word(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool { tape[e] == s[p] && tape[e + 1] == 0 }
+
+spec fn power(b: usize, n: usize) -> usize { if n == 0 { 1 } else { power(b, n - 1) * b } }
+
+spec fn mark(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { p } else if n - 1 >= p && mark(s, p, n - 1) == n - 1 && s[n - 1] != 69 && s[n - 1] != 101 { n } else { mark(s, p, n - 1) }
+}
+
+spec fn places(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if n - 1 >= p && s[n - 1] == 46 { 1 } else if n - 1 >= p && places(s, p, n - 1) > 0 { places(s, p, n - 1) + 1 } else { places(s, p, n - 1) }
+}
+
+spec fn above(s: &[u8], p: usize, z: usize) -> usize {
+    let m = mark(s, p, z);
+    if m < z && s[m + 1] != 45 { decimal(s, m, z) } else { 0 }
+}
+
+spec fn below(s: &[u8], p: usize, z: usize) -> usize {
+    let m = mark(s, p, z);
+    let shift = places(s, p, m);
+    if m < z && s[m + 1] == 45 { decimal(s, m, z) + less(shift) } else { less(shift) }
+}
+
+spec fn grid(bits: usize) -> usize { if bits / 4503599627370496 == 0 { 1 } else { bits / 4503599627370496 } }
+
+spec fn fraction(bits: usize) -> usize {
+    if bits / 4503599627370496 == 0 { bits } else { bits % 4503599627370496 + 4503599627370496 }
+}
+
+spec fn before(n: usize, d: usize, bits: usize) -> bool {
+    if bits % 2 == 0 {
+        n * 2 * power(2, 1075) <= (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
+    } else {
+        n * 2 * power(2, 1075) < (2 * fraction(bits) + 1) * power(2, grid(bits)) * d
+    }
+}
+
+spec fn behind(n: usize, d: usize, bits: usize) -> bool {
+    if bits == 0 { true } else if bits % 2 == 0 { before(n, d, bits - 1) == false || n * 2 * power(2, 1075) == (2 * fraction(bits - 1) + 1) * power(2, grid(bits - 1)) * d } else { before(n, d, bits - 1) == false }
+}
+
+spec fn nearest_double(s: &[u8], p: usize, z: usize, bits: usize) -> bool {
+    let n = decimal(s, p, mark(s, p, z)) * power(10, above(s, p, z));
+    let d = power(10, below(s, p, z));
+    bits < 9218868437227405312 && before(n, d, bits) && behind(n, d, bits)
+}
+
+spec fn integral(tape: &[u64], e: usize, first: usize, m: usize) -> bool {
+    if first != 45 && m <= 18446744073709551615 { tape[e] == 117 && tape[e + 1] == m }
+    else if first == 45 && m == 0 { tape[e] == 117 && tape[e + 1] == 0 }
+    else if first == 45 && m <= 9223372036854775808 { tape[e] == 105 && tape[e + 1] == 18446744073709551615 - (m - 1) }
+    else { tape[e] == 68 }
+}
+
+spec fn same_number(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool {
+    let z = extent(s, p, s.len());
+    if e + 1 >= tape.len() || p >= s.len() || z > s.len() { false }
+    else if whole(s, p, z) { integral(tape, e, s[p], decimal(s, p, z)) } else { tape[e] == 100 }
+}
+
+spec fn same_double(tape: &[u64], s: &[u8], p: usize, e: usize) -> bool {
+    if tape[e] == 68 || tape[e] == 100 {
+        if s[p] == 45 { tape[e + 1] >= 9223372036854775808 && nearest_double(s, p, extent(s, p, s.len()), tape[e + 1] - 9223372036854775808) }
+        else { nearest_double(s, p, extent(s, p, s.len()), tape[e + 1]) }
+    } else { true }
+}
+
+spec fn same(tape: &[u64], out: &[u8], s: &[u8], p: usize, used: usize) -> bool {
+    let e = entry(s, p);
+    if e + 1 >= tape.len() || p >= s.len() { false } else if s[p] == 34 { same_string(tape, out, s, p, e, used) }
+    else if s[p] == 91 || s[p] == 123 { same_container(tape, s, p, e) }
+    else if s[p] == 116 || s[p] == 102 || s[p] == 110 { same_word(tape, s, p, e) }
+    else { same_number(tape, s, p, e) }
+}
+
+spec fn huge(s: &[u8], p: usize) -> bool {
+    let z = extent(s, p, s.len());
+    before(decimal(s, p, mark(s, p, z)) * power(10, above(s, p, z)), power(10, below(s, p, z)), 9218868437227405311) == false
+}
+
+spec fn represented(tape: &[u64], out: &[u8], s: &[u8], used: usize, n: usize) -> bool {
+    if n == 0 { true } else if starts(s, n - 1) { represented(tape, out, s, used, n - 1) && same(tape, out, s, n - 1, used) } else { represented(tape, out, s, used, n - 1) }
+}
+
+spec fn rounded(tape: &[u64], s: &[u8], n: usize) -> bool {
+    if n == 0 { true } else if starts(s, n - 1) { rounded(tape, s, n - 1) && same_double(tape, s, n - 1, entry(s, n - 1)) } else { rounded(tape, s, n - 1) }
+}
+
+spec fn represents(tape: &[u64], out: &[u8], s: &[u8], length: usize) -> bool {
+    tape.len() >= 2 && valid(s) && length == entry(s, s.len()) && tape[0] == length && tape[1] <= out.len() && represented(tape, out, s, tape[1], s.len())
+}
+
+spec fn too_large(s: &[u8], p: usize) -> bool {
+    p < s.len() && starts(s, p) && (s[p] == 45 || digit(s[p])) && huge(s, p)
+}
+
+spec fn too_short(tape: &[u64], s: &[u8]) -> bool { valid(s) == false || tape.len() < s.len() + 200 }

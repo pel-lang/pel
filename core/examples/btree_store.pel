@@ -1,0 +1,941 @@
+use system;
+use files;
+use xxhash;
+use btree_page;
+
+const DAMAGED: usize = 1000;
+const ABSENT: usize = 1001;
+const SMALL: usize = 1002;
+const STALE: usize = 1003;
+const FULL: usize = 1004;
+const READ_ONLY: usize = 1005;
+const LARGE: usize = 1006;
+const BROKEN: usize = 1007;
+const CLOSED: usize = 1008;
+const CROWDED: usize = 1009;
+
+const FILE: usize = 0;
+const MODE: usize = 1;
+const BAD: usize = 2;
+const ACTIVE: usize = 3;
+const TXN: usize = 4;
+const ROOT: usize = 5;
+const ROOT_STAMP: usize = 6;
+const DEPTH: usize = 7;
+const PAGES: usize = 8;
+const KEYS: usize = 9;
+const READY: usize = 10;
+const READY_STAMP: usize = 11;
+const READY_USED: usize = 12;
+const HELD: usize = 13;
+const HELD_STAMP: usize = 14;
+const FREES: usize = 15;
+const KEPT: usize = 16;
+const NOW: usize = 32;
+const BEGINS: usize = 33;
+const SALT: usize = 34;
+const RECORD: usize = 35;
+const SPILLED: usize = 36;
+const WROTE: usize = 37;
+const CHANGES: usize = 38;
+const SPARES: usize = 39;
+const LOOSE: usize = 40;
+const HAND: usize = 41;
+const OPEN: usize = 42;
+const FRAMES: usize = 43;
+const SHIFT: usize = 44;
+const MASK: usize = 45;
+const LIST: usize = 46;
+const STACK: usize = 47;
+const HELD_TXN: usize = 48;
+const LOADS: usize = 49;
+const WRITES: usize = 50;
+const SYNCS: usize = 51;
+const FELL: usize = 52;
+const UNSURE: usize = 53;
+const DIRTY: usize = 54;
+const TAIL: usize = 55;
+const PATH: usize = 64;
+const SPARE: usize = 96;
+const LOOSE_AT: usize = 128;
+const READERS: usize = 144;
+const TALLY: usize = 176;
+const CELLS: usize = 512;
+
+const DEEPEST: usize = 16;
+const READER_MOST: usize = 32;
+const NUMBERS: usize = 1000;
+const BRIEF: usize = 256;
+
+const EDITS: usize = 1;
+const READS: usize = 2;
+const LOST: usize = 3;
+
+const DRAFT: usize = 0;
+const KEY_ROOM: usize = 4096;
+const UP_ROOM: usize = 8192;
+const HEAD_ROOM: usize = 12288;
+const STAGE: usize = 16384;
+const STAGE_PAGES: usize = 64;
+const FIRST_FRAME: usize = 68;
+
+const USED: usize = 1;
+const SOILED: usize = 2;
+const PLACE: usize = 4294967280;
+const MARK: usize = 22;
+const GOLD: usize = 11400714819323198485;
+const MAGIC: usize = b"PELTREE1";
+
+inline fn hash_of(t: &[u64], number: usize) -> usize
+    requires t.len() >= CELLS
+{
+    return number.wrapping_mul(GOLD) >> t[SHIFT];
+}
+
+fn bucket_of(t: &[u64], number: usize) -> usize
+    requires t.len() >= CELLS
+{
+    let mask = t[MASK];
+    let mut b = hash_of(t, number);
+    let mut fuel = mask + 1;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let cell = t[CELLS + b];
+        if cell == 0 { return 0; }
+        if cell >> 32 == number { return CELLS + b; }
+        b = b + 1 & mask;
+    }
+    return 0;
+}
+
+fn enter(t: &mut [u64], number: usize, frame: usize, flags: usize) -> usize
+    requires t.len() >= CELLS
+{
+    let mask = t[MASK];
+    let mut b = hash_of(t, number);
+    let mut fuel = mask + 1;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if t[CELLS + b] == 0 {
+            t[CELLS + b] = number << 32 | frame << 4 | flags;
+            return CELLS + b;
+        }
+        b = b + 1 & mask;
+    }
+    return 0;
+}
+
+fn leave(t: &mut [u64], bucket: usize) -> usize
+    requires t.len() >= CELLS, bucket >= CELLS
+{
+    let mask = t[MASK];
+    let mut hole = bucket - CELLS;
+    let mut b = hole;
+    let mut fuel = mask + 1;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        b = b + 1 & mask;
+        let cell = t[CELLS + b];
+        if cell == 0 { break; }
+        let home = hash_of(t, cell >> 32);
+        if (b + mask + 1 - home & mask) >= (b + mask + 1 - hole & mask) {
+            t[CELLS + hole] = cell;
+            hole = b;
+        }
+    }
+    t[CELLS + hole] = 0;
+    return 0;
+}
+
+fn forget(t: &mut [u64], bucket: usize) -> usize
+    requires t.len() >= CELLS, bucket >= CELLS
+{
+    t[t[STACK] + t[OPEN]] = (t[bucket] & PLACE) >> 4;
+    t[TAIL] = 0;
+    t[OPEN] = t[OPEN] + 1;
+    return leave(t, bucket);
+}
+
+fn sort(t: &mut [u64], n: usize) -> usize
+    requires t.len() >= CELLS
+{
+    let from = t[LIST];
+    if n <= 32 {
+        let mut i = 1;
+        while i < n {
+            let x = t[from + i];
+            let mut k = i;
+            while k > 0 {
+                if t[from + k - 1] <= x { break; }
+                t[from + k] = t[from + k - 1];
+                k = k - 1;
+            }
+            t[from + k] = x;
+            i = i + 1;
+        }
+        return 0;
+    }
+    let other = from + t[FRAMES];
+    let mut all = 0;
+    let mut i = 0;
+    while i < n {
+        all = all | t[from + i];
+        i = i + 1;
+    }
+    let mut a = from;
+    let mut b = other;
+    let mut shift = 0;
+    while shift < 32 {
+        if all >> shift == 0 { break; }
+        for k in 0..256 { t[TALLY + k] = 0; }
+        for k in 0..n {
+            let d = TALLY + (t[a + k] >> shift & 255);
+            t[d] = t[d] + 1;
+        }
+        let mut sum = 0;
+        for k in 0..256 {
+            let c = t[TALLY + k];
+            t[TALLY + k] = sum;
+            sum = sum + c;
+        }
+        for k in 0..n {
+            let x = t[a + k];
+            let d = TALLY + (x >> shift & 255);
+            t[b + t[d]] = x;
+            t[d] = t[d] + 1;
+        }
+        let c = a;
+        a = b;
+        b = c;
+        shift = shift + 8;
+    }
+    if a != from {
+        for k in 0..n { t[from + k] = t[a + k]; }
+    }
+    return 0;
+}
+
+fn write_batch(t: &mut [u64], area: &mut [u8], n: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    sort(t, n);
+    let list = t[LIST];
+    let mut start = 0;
+    let mut count = 0;
+    let mut i = 0;
+    while i < n {
+        let number = t[list + i];
+        i = i + 1;
+        let b = bucket_of(t, number);
+        if b == 0 { continue; }
+        let cell = t[b];
+        if cell & SOILED == 0 { continue; }
+        if count > 0 && (number != start + count || count == STAGE_PAGES) {
+            let error = write_to(t[FILE], area[STAGE..STAGE + PAGE * count], PAGE * start);
+            if error != 0 { return error; }
+            count = 0;
+        }
+        if count == 0 { start = number; }
+        let p = (cell & PLACE) << 8;
+        area[p + MARK] = 0;
+        let sum = xxh32(area[p + 4..p + PAGE]);
+        area.write_u32_le(p, sum);
+        let to = STAGE + PAGE * count;
+        copy(area[to..to + PAGE], area[p..p + PAGE]);
+        t[b] = cell - SOILED;
+        t[WROTE] = t[WROTE] + 1;
+        t[WRITES] = t[WRITES] + 1;
+        count = count + 1;
+    }
+    if count > 0 {
+        let error = write_to(t[FILE], area[STAGE..STAGE + PAGE * count], PAGE * start);
+        if error != 0 { return error; }
+    }
+    let left = t[DIRTY] - n;
+    let mut k = 0;
+    while k < left {
+        t[list + k] = t[list + n + k];
+        k = k + 1;
+    }
+    t[DIRTY] = left;
+    return 0;
+}
+
+fn spill(t: &mut [u64], area: &mut [u8], n: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    t[SPILLED] = 1;
+    let error = write_batch(t, area, n);
+    if error != 0 { t[BAD] = error; }
+    return error;
+}
+
+fn soil(t: &mut [u64], area: &mut [u8], bucket: usize) -> usize
+    requires t.len() >= CELLS, bucket >= CELLS
+{
+    let cell = t[bucket];
+    if cell & SOILED != 0 { return 0; }
+    area[((cell & PLACE) << 8) + MARK] = 1;
+    t[bucket] = cell | SOILED;
+    t[t[LIST] + t[DIRTY]] = cell >> 32;
+    t[DIRTY] = t[DIRTY] + 1;
+    return 0;
+}
+
+fn reserve(t: &mut [u64], area: &mut [u8], want: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    if t[OPEN] >= want && t[DIRTY] + want <= t[FRAMES] { return 0; }
+    if t[DIRTY] + want > t[FRAMES] {
+        let error = spill(t, area, t[DIRTY]);
+        if error != 0 { return error; }
+    }
+    let mask = t[MASK];
+    let mut fuel = 6 * mask + 6;
+    while fuel > 0 && t[OPEN] < want {
+        fuel = fuel - 1;
+        let b = t[HAND];
+        let cell = t[CELLS + b];
+        if cell == 0 {
+            t[HAND] = b + 1 & mask;
+            continue;
+        }
+        if cell & USED != 0 {
+            t[CELLS + b] = cell - USED;
+            t[HAND] = b + 1 & mask;
+            continue;
+        }
+        if cell & SOILED != 0 {
+            let mut n = t[DIRTY];
+            if n > 256 { n = 128 + n / 4; }
+            let error = spill(t, area, n);
+            if error != 0 { return error; }
+            if t[CELLS + b] & SOILED != 0 {
+                t[HAND] = b + 1 & mask;
+                continue;
+            }
+        }
+        forget(t, CELLS + b);
+    }
+    if t[OPEN] < want { return CROWDED; }
+    return 0;
+}
+
+fn page_fits(p: &[u8]) -> bool
+    requires p.len() == PAGE
+{
+    if p[KIND] == TREE { return cells_fit(p); }
+    let n = p.read_u16_le(COUNT);
+    if p[KIND] == LONG { return n <= PAGE - BODY; }
+    return n <= NUMBERS;
+}
+
+fn fetch(t: &mut [u64], area: &mut [u8], number: usize, want: usize) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, want < 281474976710656
+{
+    if number < 2 || number >= t[PAGES] || number > LOW32 { return (0, DAMAGED); }
+    if t[OPEN] == 0 { return (0, CROWDED); }
+    let frame = t[t[STACK] + t[OPEN] - 1];
+    let p = frame * PAGE;
+    let error = read_from(t[FILE], area[p..p + PAGE], number * PAGE);
+    if error == STUCK { return (0, DAMAGED); }
+    if error != 0 { return (0, error); }
+    t[LOADS] = t[LOADS] + 1;
+    if area.read_u32_le(p) != xxh32(area[p + 4..p + PAGE]) || area.read_u32_le(p + NUMBER) != number { return (0, DAMAGED); }
+    if area.read_u64_le(p + STAMP) & 281474976710655 != want { return (0, DAMAGED); }
+    if page_fits(area[p..p + PAGE]) == false { return (0, DAMAGED); }
+    if area[p + KIND] == TREE {
+        if cells_apart(area[p..p + PAGE], t[TALLY..TALLY + 65]) == false { return (0, DAMAGED); }
+    }
+    t[OPEN] = t[OPEN] - 1;
+    enter(t, number, frame, USED);
+    return (p, 0);
+}
+
+fn load(t: &mut [u64], area: &mut [u8], number: usize, want: usize) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, want < 281474976710656
+{
+    let b = bucket_of(t, number);
+    if b == 0 {
+        let (p, error) = fetch(t, area, number, want);
+        return (p, error);
+    }
+    let cell = t[b];
+    if cell & USED == 0 { t[b] = cell | USED; }
+    let p = (cell & PLACE) << 8;
+    if area.read_u64_le(p + STAMP) & 281474976710655 != want { return (0, DAMAGED); }
+    return (p, 0);
+}
+
+inline fn tree_want(stamp: usize, level: usize) -> usize
+    requires stamp <= LOW32, level < 256
+{
+    return stamp + 4294967296 + (level << 40);
+}
+
+const LONG_WANT: usize = 8589934592;
+const SPACE_WANT: usize = 12884901888;
+
+fn next_number(t: &mut [u64], area: &mut [u8]) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let spares = t[SPARES];
+    if spares > 0 {
+        t[SPARES] = spares - 1;
+        return (t[SPARE + spares - 1], 0);
+    }
+    let ready = t[READY];
+    if ready == 0 || t[LOOSE] > 14 {
+        let number = t[PAGES];
+        if number >= LOW32 { return (0, FULL); }
+        t[PAGES] = number + 1;
+        return (number, 0);
+    }
+    let (p, error) = load(t, area, ready, SPACE_WANT + t[READY_STAMP]);
+    if error != 0 { return (0, error); }
+    let n = area.read_u16_le(p + COUNT);
+    let used = t[READY_USED];
+    if used >= n { return (0, DAMAGED); }
+    let number = area.read_u32_le(p + BODY + 4 * used);
+    if number < 2 || number >= t[PAGES] { return (0, DAMAGED); }
+    t[READY_USED] = used + 1;
+    t[FREES] = t[FREES] - 1;
+    if used + 1 == n {
+        t[LOOSE_AT + t[LOOSE]] = ready;
+        t[LOOSE] = t[LOOSE] + 1;
+        t[READY] = area.read_u32_le(p + LINK);
+        t[READY_STAMP] = area.read_u32_le(p + LINK_STAMP);
+        t[READY_USED] = 0;
+    }
+    return (number, 0);
+}
+
+fn vacate(t: &mut [u64], number: usize, kept: usize) -> usize
+    requires t.len() >= CELLS
+{
+    let b = bucket_of(t, number);
+    if b == 0 { return 0; }
+    let p = (t[b] & PLACE) << 8;
+    if p == kept || t[DEPTH] > DEEPEST { return DAMAGED; }
+    for level in 0..t[DEPTH] {
+        if t[PATH + 2 * level] == p { return DAMAGED; }
+    }
+    forget(t, b);
+    return 0;
+}
+
+fn new_page(t: &mut [u64], area: &mut [u8], kind: usize, level: usize) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, kind < 256, level < 256
+{
+    let (number, error) = next_number(t, area);
+    if error != 0 { return (0, error); }
+    let taken = vacate(t, number, 0);
+    if taken != 0 { return (0, taken); }
+    if t[OPEN] == 0 { return (0, CROWDED); }
+    t[OPEN] = t[OPEN] - 1;
+    let frame = t[t[STACK] + t[OPEN]];
+    let p = frame * PAGE;
+    blank(area[p..p + PAGE], number, t[NOW], kind, level);
+    soil(t, area, enter(t, number, frame, USED));
+    return (p, 0);
+}
+
+fn renumber(t: &mut [u64], area: &mut [u8], p: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let past = area.read_u32_le(p + NUMBER);
+    let (number, error) = next_number(t, area);
+    if error != 0 { return error; }
+    let taken = vacate(t, number, p);
+    if taken != 0 { return taken; }
+    leave(t, bucket_of(t, past));
+    area.write_u32_le(p + NUMBER, number);
+    area.write_u32_le(p + STAMP, t[NOW]);
+    soil(t, area, enter(t, number, p / PAGE, USED));
+    return 0;
+}
+
+fn give(t: &mut [u64], area: &mut [u8], number: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, number <= LOW32
+{
+    let mut p = 0;
+    let mut n = NUMBERS;
+    if t[HELD] != 0 {
+        let (at, error) = load(t, area, t[HELD], SPACE_WANT + t[HELD_STAMP]);
+        if error != 0 { return error; }
+        p = at;
+        n = area.read_u16_le(p + COUNT);
+        if n < NUMBERS {
+            if t[HELD_STAMP] != t[NOW] {
+                t[LOOSE_AT + t[LOOSE]] = t[HELD];
+                t[LOOSE] = t[LOOSE] + 1;
+                let moved = renumber(t, area, p);
+                if moved != 0 { return moved; }
+            } else { soil(t, area, bucket_of(t, t[HELD])); }
+        }
+    }
+    if n >= NUMBERS {
+        let (at, error) = new_page(t, area, SPACE, 0);
+        if error != 0 { return error; }
+        p = at;
+        n = 0;
+        area.write_u32_le(p + LINK, t[HELD]);
+        area.write_u32_le(p + LINK_STAMP, t[HELD_STAMP]);
+    }
+    t[HELD] = area.read_u32_le(p + NUMBER);
+    t[HELD_STAMP] = t[NOW];
+    area.write_u32_le(p + BODY + 4 * n, number);
+    n = n + 1;
+    t[FREES] = t[FREES] + 1;
+    while n < NUMBERS && t[LOOSE] > 0 {
+        t[LOOSE] = t[LOOSE] - 1;
+        area.write_u32_le(p + BODY + 4 * n, t[LOOSE_AT + t[LOOSE]]);
+        n = n + 1;
+        t[FREES] = t[FREES] + 1;
+    }
+    area.write_u16_le(p + COUNT, n);
+    return 0;
+}
+
+fn drop_page(t: &mut [u64], area: &mut [u8], number: usize, stamp: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, number <= LOW32
+{
+    if stamp == t[NOW] {
+        let b = bucket_of(t, number);
+        if b != 0 { forget(t, b); }
+        if t[SPARES] < 32 {
+            t[SPARE + t[SPARES]] = number;
+            t[SPARES] = t[SPARES] + 1;
+            return 0;
+        }
+    }
+    return give(t, area, number);
+}
+
+fn own(t: &mut [u64], area: &mut [u8], p: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let past = area.read_u32_le(p + NUMBER);
+    if area.read_u32_le(p + STAMP) == t[NOW] {
+        if area[p + MARK] == 1 { return 0; }
+        soil(t, area, bucket_of(t, past));
+        return 0;
+    }
+    let error = renumber(t, area, p);
+    if error != 0 { return error; }
+    return give(t, area, past);
+}
+
+fn oldest_reader(t: &[u64]) -> usize
+    requires t.len() >= CELLS
+{
+    let mut least = t[TXN];
+    for k in 0..READER_MOST {
+        let x = t[READERS + k];
+        if x > 0 && x - 1 < least { least = x - 1; }
+    }
+    return least;
+}
+
+fn begin(t: &mut [u64]) -> usize
+    requires t.len() >= CELLS
+{
+    if t[MODE] != EDITS {
+        if t[MODE] == READS { return READ_ONLY; }
+        if t[MODE] == LOST { return BROKEN; }
+        return CLOSED;
+    }
+    if t[BAD] != 0 { return BROKEN; }
+    t[CHANGES] = t[CHANGES] + 1;
+    if t[ACTIVE] == 1 { return 0; }
+    for k in ROOT..KEPT { t[KEPT + k] = t[k]; }
+    t[ACTIVE] = 1;
+    t[TAIL] = 0;
+    t[BEGINS] = t[BEGINS] + 1;
+    t[NOW] = t[BEGINS].wrapping_mul(2654435761).wrapping_add(t[SALT]) & LOW32;
+    t[SPILLED] = 0;
+    t[WROTE] = 0;
+    t[SPARES] = 0;
+    t[LOOSE] = 0;
+    if t[READY] == 0 && t[HELD] != 0 && oldest_reader(t) >= t[HELD_TXN] {
+        t[READY] = t[HELD];
+        t[READY_STAMP] = t[HELD_STAMP];
+        t[READY_USED] = 0;
+        t[HELD] = 0;
+        t[HELD_STAMP] = 0;
+    }
+    return 0;
+}
+
+fn sort_numbers(p: &mut [u8]) -> usize
+    requires p.len() == PAGE, p.read_u16_le(COUNT) <= NUMBERS
+{
+    let n = p.read_u16_le(COUNT);
+    let mut i = 1;
+    while i < n {
+        let x = p.read_u32_le(BODY + 4 * i);
+        let mut k = i;
+        while k > 0 {
+            let y = p.read_u32_le(BODY + 4 * k - 4);
+            if y <= x { break; }
+            p.write_u32_le(BODY + 4 * k, y);
+            k = k - 1;
+        }
+        p.write_u32_le(BODY + 4 * k, x);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn drop_path(t: &mut [u64]) -> usize
+    requires t.len() >= CELLS
+{
+    for level in 0..DEEPEST { t[PATH + 2 * level] = 0; }
+    return 0;
+}
+
+fn settle_free(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    drop_path(t);
+    let mut fuel = 200;
+    while fuel > 0 && t[SPARES] + t[LOOSE] > 0 {
+        fuel = fuel - 1;
+        let mut error = reserve(t, area, 8);
+        if error != 0 { return error; }
+        let mut number = 0;
+        if t[SPARES] > 0 {
+            t[SPARES] = t[SPARES] - 1;
+            number = t[SPARE + t[SPARES]];
+        } else {
+            t[LOOSE] = t[LOOSE] - 1;
+            number = t[LOOSE_AT + t[LOOSE]];
+        }
+        error = give(t, area, number);
+        if error != 0 { return error; }
+    }
+    if t[HELD] != 0 && t[HELD_STAMP] == t[NOW] {
+        let mut error = reserve(t, area, 8);
+        if error != 0 { return error; }
+        let (p, lost) = load(t, area, t[HELD], SPACE_WANT + t[HELD_STAMP]);
+        if lost != 0 { return lost; }
+        sort_numbers(area[p..p + PAGE]);
+        soil(t, area, bucket_of(t, t[HELD]));
+    }
+    return 0;
+}
+
+fn put_record(t: &mut [u64], area: &mut [u8], at: usize, sure: usize, fresh: usize) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, at < 2
+{
+    let h = HEAD_ROOM;
+    let mut i = 0;
+    while i < PAGE {
+        area.write_u64_le(h + i, 0);
+        i = i + 8;
+    }
+    area.write_u64_le(h, MAGIC);
+    area.write_u64_le(h + 8, PAGE + (at << 32));
+    area.write_u64_le(h + 16, t[TXN]);
+    area.write_u64_le(h + 24, t[NOW]);
+    for k in ROOT..KEPT { area.write_u64_le(h + 32 + 8 * (k - ROOT), t[k]); }
+    area.write_u64_le(h + 120, sure);
+    area.write_u64_le(h + 128, fresh);
+    area.write_u32_le(h + 136, xxh32(area[h..h + 136]));
+    t[WRITES] = t[WRITES] + 1;
+    return write_to(t[FILE], area[h..h + PAGE], PAGE * at);
+}
+
+fn settle_disk(t: &mut [u64]) -> usize with io
+    requires t.len() >= CELLS
+{
+    t[SYNCS] = t[SYNCS] + 1;
+    return sync_bytes(t[FILE]);
+}
+
+fn undo(t: &mut [u64], area: &[u8]) -> usize
+    requires t.len() >= CELLS
+{
+    if t[ACTIVE] == 0 { return 0; }
+    for k in ROOT..KEPT { t[k] = t[KEPT + k]; }
+    let mask = t[MASK];
+    let mut b = 0;
+    while b <= mask {
+        let cell = t[CELLS + b];
+        if cell != 0 && area.read_u32_le(((cell & PLACE) << 8) + STAMP) == t[NOW] { forget(t, CELLS + b); } else {
+            b = b + 1;
+        }
+    }
+    t[DIRTY] = 0;
+    t[ACTIVE] = 0;
+    t[BAD] = 0;
+    t[CHANGES] = t[CHANGES] + 1;
+    return 0;
+}
+
+fn finish(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut error = settle_free(t, area);
+    if error == 0 { error = write_batch(t, area, t[DIRTY]); }
+    if error != 0 { return error; }
+    let mut sure = 0;
+    if t[SPILLED] != 0 || t[WROTE] > BRIEF {
+        sure = 1;
+        error = settle_disk(t);
+        if error != 0 {
+            t[MODE] = LOST;
+            return error;
+        }
+    }
+    let next = 1 - t[RECORD];
+    t[TXN] = t[TXN] + 1;
+    error = put_record(t, area, next, sure, t[WROTE]);
+    if error == 0 { error = settle_disk(t); }
+    if error != 0 {
+        t[MODE] = LOST;
+        return error;
+    }
+    t[RECORD] = next;
+    t[UNSURE] = 1 - sure;
+    if t[HELD_STAMP] == t[NOW] { t[HELD_TXN] = t[TXN]; }
+    t[ACTIVE] = 0;
+    return 0;
+}
+
+fn arrange(t: &mut [u64], size: usize) -> usize {
+    if t.len() < CELLS || size < 2 * PAGE * FIRST_FRAME || size > 281474976710656 { return SMALL; }
+    let mut frames = size / PAGE - FIRST_FRAME;
+    if frames > (t.len() - CELLS) / 7 { frames = (t.len() - CELLS) / 7; }
+    if frames < 128 { return SMALL; }
+    if frames > 268435000 { frames = 268435000; }
+    let bits = 65 - frames.leading_zeros();
+    for k in 0..CELLS { t[k] = 0; }
+    t[SHIFT] = 64 - bits;
+    t[MASK] = (1 << bits) - 1;
+    for k in 0..t[MASK] + 1 { t[CELLS + k] = 0; }
+    t[STACK] = CELLS + (1 << bits);
+    t[LIST] = t[STACK] + frames;
+    t[FRAMES] = frames;
+    t[OPEN] = frames;
+    let from = t[STACK];
+    for k in 0..frames { t[from + k] = FIRST_FRAME + frames - 1 - k; }
+    return 0;
+}
+
+fn empty_cache(t: &mut [u64]) -> usize
+    requires t.len() >= CELLS
+{
+    let from = t[STACK];
+    let frames = t[FRAMES];
+    for k in 0..t[MASK] + 1 { t[CELLS + k] = 0; }
+    for k in 0..frames { t[from + k] = FIRST_FRAME + frames - 1 - k; }
+    t[OPEN] = frames;
+    t[DIRTY] = 0;
+    return 0;
+}
+
+fn record_right(r: &[u8], at: usize) -> bool
+    requires r.len() == PAGE, at < 2
+{
+    if r.read_u64_le(0) != MAGIC || r.read_u64_le(8) != PAGE + (at << 32) { return false; }
+    if r.read_u32_le(136) != xxh32(r[0..136]) { return false; }
+    if r.read_u64_le(24) > LOW32 || r.read_u64_le(48) > DEEPEST || r.read_u64_le(56) < 2 || r.read_u64_le(56) > LOW32 { return false; }
+    for k in 4..15 {
+        if k != 8 && k != 14 && r.read_u64_le(8 * k) > LOW32 { return false; }
+    }
+    return true;
+}
+
+fn take_record(t: &mut [u64], r: &[u8]) -> usize
+    requires t.len() >= CELLS, r.len() == PAGE
+{
+    t[TXN] = r.read_u64_le(16);
+    t[NOW] = r.read_u64_le(24);
+    for k in ROOT..KEPT { t[k] = r.read_u64_le(32 + 8 * (k - ROOT)); }
+    return 0;
+}
+
+fn visit_long(t: &mut [u64], area: &mut [u8], first: usize, left: usize) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut number = first;
+    let mut count = 0;
+    while number != 0 && count < left {
+        let error = reserve(t, area, 4);
+        if error != 0 { return (count, error); }
+        let (p, lost) = load(t, area, number, LONG_WANT + t[NOW]);
+        if lost != 0 { return (count, lost); }
+        if t[MODE] == EDITS { soil(t, area, bucket_of(t, number)); }
+        count = count + 1;
+        number = area.read_u32_le(p + LINK);
+    }
+    if number != 0 { return (count, DAMAGED); }
+    return (count, 0);
+}
+
+fn visit(t: &mut [u64], area: &mut [u8], number: usize, level: usize, left: usize) -> (usize, usize) with io
+    decreases level
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, level < 256
+{
+    if left == 0 { return (0, DAMAGED); }
+    let mut count = 1;
+    let mut i = 0;
+    let mut fuel = 510;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let error = reserve(t, area, 4);
+        if error != 0 { return (count, error); }
+        let (p, lost) = load(t, area, number, tree_want(t[NOW], level));
+        if lost != 0 { return (count, lost); }
+        if i == 0 && t[MODE] == EDITS { soil(t, area, bucket_of(t, number)); }
+        let n = area.read_u16_le(p + COUNT);
+        if level == 0 {
+            if i >= n { return (count, 0); }
+            let slot = area.read_u64_le(p + SLOTS + 8 * i);
+            i = i + 1;
+            if slot & FAR == 0 { continue; }
+            let at = p + tail_at(area[p..p + PAGE], i - 1);
+            if area.read_u32_le(at + 8) != t[NOW] { continue; }
+            let (more, torn) = visit_long(t, area, area.read_u32_le(at + 4), left - count);
+            count = count + more;
+            if torn != 0 { return (count, torn); }
+            continue;
+        }
+        if i > n { return (count, 0); }
+        let at = p + child_at(area[p..p + PAGE], i);
+        i = i + 1;
+        if area.read_u32_le(at + 4) != t[NOW] { continue; }
+        let (more, torn) = visit(t, area, area.read_u32_le(at), level - 1, left - count);
+        count = count + more;
+        if torn != 0 { return (count, torn); }
+    }
+    return (count, DAMAGED);
+}
+
+fn visit_free(t: &mut [u64], area: &mut [u8], left: usize) -> (usize, usize) with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut number = t[HELD];
+    let mut stamp = t[HELD_STAMP];
+    let mut count = 0;
+    while number != 0 && stamp == t[NOW] && count < left {
+        let error = reserve(t, area, 4);
+        if error != 0 { return (count, error); }
+        let (p, lost) = load(t, area, number, SPACE_WANT + stamp);
+        if lost != 0 { return (count, lost); }
+        if t[MODE] == EDITS { soil(t, area, bucket_of(t, number)); }
+        count = count + 1;
+        number = area.read_u32_le(p + LINK);
+        stamp = area.read_u32_le(p + LINK_STAMP);
+    }
+    if number != 0 && stamp == t[NOW] { return (count, DAMAGED); }
+    return (count, 0);
+}
+
+fn verify(t: &mut [u64], area: &mut [u8], r: usize) -> usize with io
+    stack 4096
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME, r == HEAD_ROOM || r == UP_ROOM
+{
+    empty_cache(t);
+    take_record(t, area[r..r + PAGE]);
+    if area.read_u64_le(r + 120) != 0 { return 0; }
+    let fresh = area.read_u64_le(r + 128);
+    if fresh > BRIEF { return DAMAGED; }
+    let mut count = 0;
+    if t[ROOT] != 0 && t[ROOT_STAMP] == t[NOW] {
+        if t[DEPTH] == 0 { return DAMAGED; }
+        let (some, torn) = visit(t, area, t[ROOT], t[DEPTH] - 1, fresh);
+        if torn != 0 { return torn; }
+        count = some;
+    }
+    let (more, error) = visit_free(t, area, fresh - count);
+    if error != 0 { return error; }
+    if count + more != fresh { return DAMAGED; }
+    return 0;
+}
+
+fn recover(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut a = HEAD_ROOM;
+    let mut b = UP_ROOM;
+    let first = read_from(t[FILE], area[a..a + PAGE], 0);
+    let second = read_from(t[FILE], area[b..b + PAGE], PAGE);
+    if first != 0 && first != STUCK { return first; }
+    if second != 0 && second != STUCK { return second; }
+    let mut good = true;
+    let mut other = true;
+    if first != 0 { good = false; }
+    if second != 0 { other = false; }
+    if good { good = record_right(area[a..a + PAGE], 0); }
+    if other { other = record_right(area[b..b + PAGE], 1); }
+    if good == false && other == false { return DAMAGED; }
+    if good == false || other == false { t[FELL] = 1; }
+    let mut swap = false;
+    if good == false { swap = true; }
+    if good && other {
+        if area.read_u64_le(a + 16) < area.read_u64_le(b + 16) { swap = true; }
+        if area.read_u64_le(a + 16) == area.read_u64_le(b + 16) && area.read_u64_le(b + 120) != 0 { swap = true; }
+    }
+    t[RECORD] = 0;
+    if swap {
+        a = UP_ROOM;
+        b = HEAD_ROOM;
+        t[RECORD] = 1;
+    }
+    let mut error = verify(t, area, a);
+    let mut sure = area.read_u64_le(a + 120);
+    let mut fresh = area.read_u64_le(a + 128);
+    if error == DAMAGED && good && other && sure == 0 {
+        error = verify(t, area, b);
+        sure = area.read_u64_le(b + 120);
+        fresh = area.read_u64_le(b + 128);
+        t[RECORD] = 1 - t[RECORD];
+        t[FELL] = 1;
+    }
+    if error != 0 { return error; }
+    t[UNSURE] = 1;
+    if sure == 1 { t[UNSURE] = 0; }
+    if t[MODE] == READS {
+        return 0;
+    }
+    error = write_batch(t, area, t[DIRTY]);
+    if error != 0 { return error; }
+    error = put_record(t, area, t[RECORD], sure, fresh);
+    if error != 0 { return error; }
+    return settle_disk(t);
+}
+
+fn draw_salt(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    loop {
+        let (_, error) = random(area[HEAD_ROOM..HEAD_ROOM + 8]);
+        if error == 0 {
+            t[SALT] = area.read_u32_le(HEAD_ROOM);
+            return 0;
+        }
+        if error != INTERRUPTED { return error; }
+    }
+}
+
+fn ready_to_edit(t: &mut [u64], area: &mut [u8]) -> usize with io
+    requires t.len() >= CELLS, area.len() >= PAGE * FIRST_FRAME
+{
+    let mut error = begin(t);
+    if error != 0 { return error; }
+    if t[TAIL] == 0 { drop_path(t); }
+    error = reserve(t, area, 5 * t[DEPTH] + 12);
+    if error != 0 { return error; }
+    if t[LOOSE] > 4 {
+        t[LOOSE] = t[LOOSE] - 1;
+        error = give(t, area, t[LOOSE_AT + t[LOOSE]]);
+        if error != 0 {
+            t[BAD] = error;
+            return error;
+        }
+        return reserve(t, area, 5 * t[DEPTH] + 12);
+    }
+    return 0;
+}

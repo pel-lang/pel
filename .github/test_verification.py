@@ -39,7 +39,14 @@ def evidence(number=8, tree=TREE):
             conclusion="success",
             steps=[],
         )
-        for name in ["tree", "compiler", "programs", "preview", "linux-installer"]
+        for name in [
+            "tree",
+            "compiler",
+            "programs",
+            "preview",
+            "linux-installer",
+            "programs-second",
+        ]
     ]
     jobs[0]["steps"].append(dict(name=ci.MATCH, conclusion="success"))
     jobs[3]["steps"] = [
@@ -84,7 +91,7 @@ def selection(*records, data=None):
             return dict(workflow_runs=[run for run, _ in records])
         for run, jobs in records:
             if f"/runs/{run['id']}/jobs?" in endpoint:
-                return dict(total_count=5, jobs=jobs)
+                return dict(total_count=6, jobs=jobs)
         if f"/git/trees/{OTHER}?recursive=1" in endpoint:
             return snapshot() if data is None else data
         raise AssertionError(endpoint)
@@ -204,7 +211,14 @@ class Verification(unittest.TestCase):
             dict(head_sha=TREE),
         ):
             self.assertEqual(selection((run | change, jobs)), (None, None))
-        for name in ("tree", "preview", "programs", "compiler", "linux-installer"):
+        for name in (
+            "tree",
+            "preview",
+            "programs",
+            "programs-second",
+            "compiler",
+            "linux-installer",
+        ):
             with patch.dict(
                 next(j for j in jobs if j["name"] == name), conclusion="failure"
             ):

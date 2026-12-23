@@ -1,0 +1,293 @@
+enum Answer { Ok, Shape, Space }
+
+struct View { rows: u64, columns: u64, stride: u64 }
+
+spec fn dot(a: &[u32], b: &[u32], at: usize, from: usize, stride: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { dot(a, b, at, from, stride, n - 1) + a[at + n - 1] * b[from + (n - 1) * stride] }
+}
+
+spec fn covers(n: usize, w: View) -> bool {
+    w.rows == 0 || w.columns == 0 || (w.rows - 1) * w.stride + w.columns <= n
+}
+
+spec fn product(out: &[u32], a: &[u32], b: &[u32], v: &[View], i: usize, j: usize) -> bool {
+    out[i * v[0].stride + j] == dot(a, b, i * v[1].stride, j, v[2].stride, v[1].columns) & 4294967295
+}
+
+spec fn row(out: &[u32], a: &[u32], b: &[u32], v: &[View], i: usize, n: usize) -> bool {
+    if n == 0 { true } else { row(out, a, b, v, i, n - 1) && product(out, a, b, v, i, n - 1) }
+}
+
+spec fn shaped(v: &[View]) -> bool {
+    v.len() == 3 && v[0].rows == v[1].rows && v[0].columns == v[2].columns && v[1].columns == v[2].rows
+        && v[0].columns <= v[0].stride && v[1].columns <= v[1].stride && v[2].columns <= v[2].stride
+}
+
+spec fn roomy(out: usize, a: usize, b: usize, v: &[View]) -> bool {
+    covers(out, v[0]) && covers(a, v[1]) && covers(b, v[2])
+}
+
+spec fn between(k: usize, w: View) -> bool {
+    w.columns == 0 || k % w.stride >= w.columns || k / w.stride >= w.rows
+}
+
+fn fits(n: usize, rows: usize, columns: usize, stride: usize) -> bool
+    requires columns <= stride
+    ensures rows == 0 || columns == 0 ==> result == true,
+        rows > 0 && columns > 0 && (rows - 1) * stride + columns <= n ==> result == true,
+        rows > 0 && columns > 0 && (rows - 1) * stride + columns > n ==> result == false
+{
+    if rows == 0 || columns == 0 { return true; }
+    if columns > n { return false; }
+    return rows - 1 <= (n - columns) / stride;
+}
+
+fn check(out: usize, a: usize, b: usize, v: &[View]) -> Answer
+    ensures shaped(v) == false ==> result == Answer::Shape,
+        shaped(v) == true && roomy(out, a, b, v) == false ==> result == Answer::Space,
+        shaped(v) == true && roomy(out, a, b, v) == true ==> result == Answer::Ok
+{
+    if v.len() != 3 { return Answer::Shape; }
+    if v[0].rows != v[1].rows || v[0].columns != v[2].columns || v[1].columns != v[2].rows { return Answer::Shape; }
+    if v[0].columns > v[0].stride || v[1].columns > v[1].stride || v[2].columns > v[2].stride { return Answer::Shape; }
+    if !fits(out, v[0].rows, v[0].columns, v[0].stride) { return Answer::Space; }
+    if !fits(a, v[1].rows, v[1].columns, v[1].stride) { return Answer::Space; }
+    if !fits(b, v[2].rows, v[2].columns, v[2].stride) { return Answer::Space; }
+    return Answer::Ok;
+}
+
+pub fn matrix_plain(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
+    ensures shaped(v) == false ==> result == Answer::Shape,
+        shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == false ==> result == Answer::Space,
+        shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == true ==> result == Answer::Ok,
+        forall i in 0..v[0].rows: result == Answer::Ok ==> row(out, a, b, v, i, v[0].columns),
+        forall k in 0..out.len(): result != Answer::Ok || between(k, v[0]) ==> out[k] == old(out[k])
+{
+    let answer = check(out.len(), a.len(), b.len(), v);
+    if answer != Answer::Ok { return answer; }
+    if v[0].rows == 0 || v[0].columns == 0 { return Answer::Ok; }
+    let columns = v[0].columns;
+    let inner = v[1].columns;
+    let stride = v[2].stride;
+    let mut i = 0;
+    while i < v[0].rows {
+        let mut j = 0;
+        while j < columns {
+            let mut sum = 0;
+            let mut k = 0;
+            while k < inner {
+                sum = sum.wrapping_add(a[i * v[1].stride + k].wrapping_mul(b[k * stride + j]));
+                k = k + 1;
+            }
+            out[i * v[0].stride + j] = sum as u32;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return Answer::Ok;
+}
+
+const DEPTH: usize = 56;
+const SUMS: usize = 896;
+const HEIGHT: usize = 128;
+const WIDTH: usize = 16;
+
+struct Row { w0: u32x4, w1: u32x4, w2: u32x4, w3: u32x4 }
+
+inline fn row_at(p: &[u32], at: usize) -> Row {
+    return Row { w0: p.read_u32x4(at), w1: p.read_u32x4(at + 4), w2: p.read_u32x4(at + 8), w3: p.read_u32x4(at + 12) };
+}
+
+inline fn more(s: Row, b: Row, x: u32) -> Row {
+    return Row {
+        w0: s.w0.wrapping_add(b.w0.wrapping_mul(x)),
+        w1: s.w1.wrapping_add(b.w1.wrapping_mul(x)),
+        w2: s.w2.wrapping_add(b.w2.wrapping_mul(x)),
+        w3: s.w3.wrapping_add(b.w3.wrapping_mul(x))
+    };
+}
+
+inline fn add_row(out: &mut [u32], at: usize, r: Row, keep: u32x4) -> usize {
+    out.write_u32x4(at, (out.read_u32x4(at) & keep).wrapping_add(r.w0));
+    out.write_u32x4(at + 4, (out.read_u32x4(at + 4) & keep).wrapping_add(r.w1));
+    out.write_u32x4(at + 8, (out.read_u32x4(at + 8) & keep).wrapping_add(r.w2));
+    out.write_u32x4(at + 12, (out.read_u32x4(at + 12) & keep).wrapping_add(r.w3));
+    return 0;
+}
+
+fn clear(out: &mut [u32], rows: usize, columns: usize, stride: usize) -> usize {
+    let mut i = 0;
+    let mut at = 0;
+    while i < rows {
+        let mut j = 0;
+        while j < columns {
+            out[at + j] = 0;
+            j = j + 1;
+        }
+        at = at + stride;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize, keep: u32) -> usize {
+    let zero = u32x4::splat(0);
+    let mut r0 = Row { w0: zero, w1: zero, w2: zero, w3: zero };
+    let mut r1 = r0;
+    let mut r2 = r0;
+    let mut r3 = r0;
+    let mut k = 0;
+    while n - k >= 4 {
+        let x0 = a.read_u32x4(k);
+        let x1 = a.read_u32x4(sa + k);
+        let x2 = a.read_u32x4(2 * sa + k);
+        let x3 = a.read_u32x4(3 * sa + k);
+        let b = row_at(p, WIDTH * k);
+        r0 = more(r0, b, x0[0]);
+        r1 = more(r1, b, x1[0]);
+        r2 = more(r2, b, x2[0]);
+        r3 = more(r3, b, x3[0]);
+        let c = row_at(p, WIDTH * k + WIDTH);
+        r0 = more(r0, c, x0[1]);
+        r1 = more(r1, c, x1[1]);
+        r2 = more(r2, c, x2[1]);
+        r3 = more(r3, c, x3[1]);
+        let d = row_at(p, WIDTH * k + 2 * WIDTH);
+        r0 = more(r0, d, x0[2]);
+        r1 = more(r1, d, x1[2]);
+        r2 = more(r2, d, x2[2]);
+        r3 = more(r3, d, x3[2]);
+        let e = row_at(p, WIDTH * k + 3 * WIDTH);
+        r0 = more(r0, e, x0[3]);
+        r1 = more(r1, e, x1[3]);
+        r2 = more(r2, e, x2[3]);
+        r3 = more(r3, e, x3[3]);
+        k = k + 4;
+    }
+    while k < n {
+        let b = row_at(p, WIDTH * k);
+        r0 = more(r0, b, a[k]);
+        r1 = more(r1, b, a[sa + k]);
+        r2 = more(r2, b, a[2 * sa + k]);
+        r3 = more(r3, b, a[3 * sa + k]);
+        k = k + 1;
+    }
+    let mask = u32x4::splat(keep);
+    add_row(out, 0, r0, mask);
+    add_row(out, so, r1, mask);
+    add_row(out, 2 * so, r2, mask);
+    add_row(out, 3 * so, r3, mask);
+    return 0;
+}
+
+fn pack(panel: &mut [u32], b: &[u32], stride: usize, n: usize, w: usize) -> usize {
+    let mut k = 0;
+    let mut at = 0;
+    if w == WIDTH {
+        while k < n {
+            let to = WIDTH * k;
+            panel.write_u32x4(to, b.read_u32x4(at));
+            panel.write_u32x4(to + 4, b.read_u32x4(at + 4));
+            panel.write_u32x4(to + 8, b.read_u32x4(at + 8));
+            panel.write_u32x4(to + 12, b.read_u32x4(at + 12));
+            at = at + stride;
+            k = k + 1;
+        }
+        return 0;
+    }
+    while k < n {
+        let to = WIDTH * k;
+        let mut j = 0;
+        while j < WIDTH {
+            if j < w { panel[to + j] = b[at + j]; } else { panel[to + j] = 0; }
+            j = j + 1;
+        }
+        at = at + stride;
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn put(row: &mut [u32], sums: &[u32], w: usize, keep: u32) -> usize {
+    let mut j = 0;
+    while j < w {
+        row[j] = (row[j] & keep).wrapping_add(sums[j]) as u32;
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn strip(out: &mut [u32], so: usize, a: &[u32], sa: usize, room: &mut [u32],
+    rows: usize, n: usize, w: usize, keep: u32) -> usize
+{
+    let mut i = 0;
+    if w == WIDTH {
+        while rows - i >= 4 {
+            kernel(out[i * so..], so, a[i * sa..], sa, room, n, keep);
+            i = i + 4;
+        }
+    }
+    while i < rows {
+        if rows - i >= 4 {
+            kernel(room[SUMS..], WIDTH, a[i * sa..], sa, room[0..SUMS], n, 0);
+            put(out[i * so..], room[SUMS..], w, keep);
+            put(out[(i + 1) * so..], room[SUMS + 16..], w, keep);
+            put(out[(i + 2) * so..], room[SUMS + 32..], w, keep);
+            put(out[(i + 3) * so..], room[SUMS + 48..], w, keep);
+            i = i + 4;
+        } else {
+            kernel(room[SUMS..], WIDTH, a[i * sa..], 0, room[0..SUMS], n, 0);
+            put(out[i * so..], room[SUMS..], w, keep);
+            i = i + 1;
+        }
+    }
+    return 0;
+}
+
+fn layer(out: &mut [u32], a: &[u32], b: &[u32], v: &[View], p: usize, n: usize) -> usize {
+    let mut room: [u32; 960];
+    let mut keep = 4294967295;
+    if p == 0 { keep = 0; }
+    let mut i = 0;
+    while i < v[0].rows {
+        let mut rows = v[0].rows - i;
+        if rows > HEIGHT { rows = HEIGHT; }
+        let mut j = 0;
+        while j < v[0].columns {
+            let mut w = v[0].columns - j;
+            if w > WIDTH { w = WIDTH; }
+            pack(room, b[p * v[2].stride + j..], v[2].stride, n, w);
+            strip(out[i * v[0].stride + j..], v[0].stride, a[i * v[1].stride + p..], v[1].stride,
+                room, rows, n, w, keep);
+            j = j + WIDTH;
+        }
+        i = i + HEIGHT;
+    }
+    return 0;
+}
+
+pub fn matrix_multiply(out: &mut [u32], a: &[u32], b: &[u32], v: &[View]) -> Answer
+    stack 8192
+    ensures shaped(v) == false ==> result == Answer::Shape,
+        shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == false ==> result == Answer::Space,
+        shaped(v) == true && roomy(out.len(), a.len(), b.len(), v) == true ==> result == Answer::Ok,
+        forall i in 0..v[0].rows: result == Answer::Ok ==> row(out, a, b, v, i, v[0].columns),
+        forall k in 0..out.len(): result != Answer::Ok || between(k, v[0]) ==> out[k] == old(out[k])
+{
+    let answer = check(out.len(), a.len(), b.len(), v);
+    if answer != Answer::Ok { return answer; }
+    if v[0].rows == 0 || v[0].columns == 0 { return Answer::Ok; }
+    let inner = v[1].columns;
+    if inner == 0 {
+        clear(out, v[0].rows, v[0].columns, v[0].stride);
+        return Answer::Ok;
+    }
+    let mut p = 0;
+    while p < inner {
+        let mut n = inner - p;
+        if n > DEPTH { n = DEPTH; }
+        layer(out, a, b, v, p, n);
+        p = p + n;
+    }
+    return Answer::Ok;
+}

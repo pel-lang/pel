@@ -1,0 +1,731 @@
+use log;
+use cache;
+use server;
+use strings;
+use keys;
+use match;
+use score;
+use real;
+use kinds;
+use fields;
+
+const HYPER_MAGIC: usize = 1280072008;
+const REGISTERS: usize = 16384;
+const HEAD: usize = 16;
+const DENSE_SIZE: usize = 12304;
+const SPARSE_MOST: usize = 3000;
+const RUNS_MOST: usize = 32;
+const HASH_START: usize = 2915580697;
+const HASH_MIX: usize = 14313749767032793493;
+const ESTIMATE: usize = 4730773329960207102;
+const REAL_ONE: usize = 4607182418800017408;
+const REAL_THREE: usize = 4613937818241073152;
+const REAL_STEP: usize = 4503599627370496;
+const REAL_REST: usize = 4503599627370495;
+const PFADD: usize = b"pfadd";
+const PFCOUNT: usize = b"pfcount";
+const PFMERGE: usize = b"pfmerge";
+const PFDEBUG: usize = b"pfdebug";
+const GETREG: usize = b"getreg";
+const DECODE: usize = b"decode";
+const TODENSE: usize = b"todense";
+const SIMD: usize = b"simd";
+
+fn real_near(n: usize, e: usize) -> usize
+{
+    if n == 0 { return 0; }
+    let lead = n.leading_zeros();
+    let x = n << lead;
+    let whole = x >> 11;
+    let rest = x & 2047;
+    let mut up = 0;
+    if rest > 1024 || rest == 1024 && whole & 1 == 1 { up = 1; }
+    return (e - 114 - lead << 52) + (whole & REAL_REST) + up;
+}
+
+fn real_plus(x: usize, y: usize) -> usize
+{
+    let mut a = x;
+    let mut b = y;
+    if y > x { a = y; b = x; }
+    if b == 0 { return a; }
+    let e = a >> 52;
+    let far = e - (b >> 52);
+    let one = (a & REAL_REST | REAL_STEP) << 10;
+    let two = (b & REAL_REST | REAL_STEP) << 10;
+    let mut small = 1;
+    if far < 63 {
+        small = two >> far;
+        if small << far != two { small = small | 1; }
+    }
+    return real_near(one + small, e + 115);
+}
+
+fn real_minus(a: usize, b: usize) -> usize
+{
+    if b == 0 || a <= b { return a - b; }
+    let e = a >> 52;
+    let far = e - (b >> 52);
+    let one = (a & REAL_REST | REAL_STEP) << 10;
+    let two = (b & REAL_REST | REAL_STEP) << 10;
+    let mut small = 1;
+    if far < 63 {
+        small = two >> far;
+        if small << far != two { small = small | 1; }
+    }
+    return real_near(one - small, e + 115);
+}
+
+fn real_over(x: usize, y: usize) -> usize
+{
+    let b = y & REAL_REST | REAL_STEP;
+    let mut left = x & REAL_REST | REAL_STEP;
+    let mut q = 0;
+    let mut k = 0;
+    while k <= 60 {
+        q = q * 2;
+        if left >= b {
+            left = left - b;
+            q = q + 1;
+        }
+        left = left * 2;
+        k = k + 1;
+    }
+    if left != 0 { q = q | 1; }
+    return real_near(q, (x >> 52) + 1140 - (y >> 52));
+}
+
+fn real_root(x: usize) -> usize
+{
+    let e = x >> 52;
+    let mut from = x & REAL_REST | REAL_STEP;
+    if e & 1 == 0 { from = from * 2; }
+    let mut root = 0;
+    let mut left = 0;
+    let mut k = 0;
+    while k < 56 {
+        let mut pair = 0;
+        if k < 27 { pair = from >> 52 - 2 * k & 3; }
+        left = left * 4 + pair;
+        root = root * 2;
+        if left > 2 * root {
+            left = left - (2 * root + 1);
+            root = root + 1;
+        }
+        k = k + 1;
+    }
+    if left != 0 { root = root | 1; }
+    return real_near(root, e / 2 + 633 + (e & 1));
+}
+
+fn hyper_low(x: usize) -> usize
+{
+    let mut z = x;
+    if x == REAL_ONE { return ENDLESS_SCORE; }
+    let mut a = x;
+    let mut k = 0;
+    while k < 64 {
+        a = real_times(a, a);
+        if a == 0 { return z; }
+        let next = real_plus(z, a + (k << 52));
+        if next == z { return z; }
+        z = next;
+        k = k + 1;
+    }
+    return z;
+}
+
+fn hyper_high(x: usize) -> usize
+{
+    if x == 0 || x == REAL_ONE { return 0; }
+    let mut a = x;
+    let mut z = real_minus(REAL_ONE, x);
+    let mut k = 1;
+    while k < 64 {
+        a = real_root(a);
+        let gap = real_minus(REAL_ONE, a);
+        let square = real_times(gap, gap);
+        if square == 0 { return real_over(z, REAL_THREE); }
+        let next = real_minus(z, square - (k << 52));
+        if next == z { return real_over(z, REAL_THREE); }
+        z = next;
+        k = k + 1;
+    }
+    return real_over(z, REAL_THREE);
+}
+
+fn hyper_share(n: usize) -> usize
+{
+    if n == 0 { return 0; }
+    return score_whole(n) - (14 << 52);
+}
+
+fn hyper_estimate(h: &[u64]) -> usize
+    requires h.len() >= 64
+{
+    if h[0] == REGISTERS { return 0; }
+    let mut z = hyper_high(hyper_share(REGISTERS - h[51]));
+    if z != 0 { z = z + (14 << 52); }
+    let mut j = 50;
+    while j > 0 {
+        z = real_plus(z, score_whole(h[j]));
+        if z != 0 { z = z - REAL_STEP; }
+        j = j - 1;
+    }
+    if h[0] != 0 { z = real_plus(z, hyper_low(hyper_share(h[0])) + (14 << 52)); }
+    if z == 0 { return ZERO; }
+    let e = real_over(ESTIMATE, z);
+    let power = e >> 52;
+    if power < 1022 { return 0; }
+    if power >= 1086 { return ZERO; }
+    if power == 1022 { return 1; }
+    let whole = e & REAL_REST | REAL_STEP;
+    if power >= 1075 { return whole << power - 1075; }
+    return (whole >> 1074 - power) + 1 >> 1;
+}
+
+fn hyper_hash(v: &[u8]) -> usize
+{
+    let mut h = HASH_START ^ v.len().wrapping_mul(HASH_MIX);
+    let mut i = 0;
+    while i + 8 <= v.len() {
+        let mut k = v.read_u64_le(i).wrapping_mul(HASH_MIX);
+        k = (k ^ k >> 47).wrapping_mul(HASH_MIX);
+        h = (h ^ k).wrapping_mul(HASH_MIX);
+        i = i + 8;
+    }
+    if i < v.len() {
+        let mut k = 0;
+        let mut by = 0;
+        while i < v.len() {
+            k = k | (v[i] as usize) << by;
+            by = by + 8;
+            i = i + 1;
+        }
+        h = (h ^ k).wrapping_mul(HASH_MIX);
+    }
+    h = (h ^ h >> 47).wrapping_mul(HASH_MIX);
+    return h ^ h >> 47;
+}
+
+fn hyper_run(h: usize) -> usize
+{
+    let mut x = h >> 14 | 1125899906842624;
+    let mut n = 1;
+    while n < 51 && x & 1 < 1 {
+        x = x >> 1;
+        n = n + 1;
+    }
+    return n;
+}
+
+fn hyper_step(v: &[u8], at: usize) -> (usize, usize, usize)
+    requires at < v.len()
+{
+    let x = v[at] as usize;
+    if x >= 128 { return (1, (x & 3) + 1, (x >> 2 & 31) + 1); }
+    if x < 64 { return (1, x + 1, 0); }
+    let mut low = 0;
+    if at + 1 < v.len() { low = v[at + 1] as usize; }
+    return (2, ((x & 63) << 8 | low) + 1, 0);
+}
+
+fn dense_get(v: &[u8], from: usize, k: usize) -> usize
+{
+    let at = from + k * 6 / 8;
+    let by = k * 6 & 7;
+    let mut x = v[at] as usize;
+    if by > 2 { x = x | (v[at + 1] as usize) << 8; }
+    return x >> by & 63;
+}
+
+fn dense_set(d: &mut [u8], from: usize, k: usize, x: usize) -> bool
+{
+    if dense_get(d, from, k) >= x { return false; }
+    let at = from + k * 6 / 8;
+    let by = k * 6 & 7;
+    let mut w = d[at] as usize;
+    if by > 2 { w = w | (d[at + 1] as usize) << 8; }
+    w = w & (65535 ^ 63 << by) | x << by;
+    d[at] = (w & 255) as u8;
+    if by > 2 { d[at + 1] = (w >> 8) as u8; }
+    return true;
+}
+
+fn hyper_new(d: &mut [u8]) -> usize
+{
+    d.write_u64_le(0, HYPER_MAGIC | 1 << 32);
+    d.write_u64_le(8, 0);
+    d[16] = 127;
+    d[17] = 255;
+    return 18;
+}
+
+fn hyper_stale(d: &mut [u8]) -> usize
+{
+    d[15] = d[15] | 128;
+    return 0;
+}
+
+fn hyper_dense(d: &mut [u8], n: usize) -> bool
+{
+    let mut i = 0;
+    while i < DENSE_SIZE {
+        d[n + i] = 0;
+        i = i + 1;
+    }
+    let mut at = HEAD;
+    let mut k = 0;
+    while at < n {
+        let (wide, size, x) = hyper_step(d[0..n], at);
+        if k + size > REGISTERS { return false; }
+        if x == 0 {
+            k = k + size;
+        } else {
+            let end = k + size;
+            while k < end {
+                dense_set(d, n + HEAD, k, x);
+                k = k + 1;
+            }
+        }
+        at = at + wide;
+    }
+    if k != REGISTERS { return false; }
+    d[4] = 0;
+    i = HEAD;
+    while i < DENSE_SIZE {
+        d[i] = d[n + i];
+        i = i + 1;
+    }
+    return true;
+}
+
+fn sparse_span(d: &mut [u8], at: usize, x: usize, size: usize) -> usize
+{
+    if size == 0 { return at; }
+    if x != 0 {
+        d[at] = (128 | x - 1 << 2 | size - 1) as u8;
+        return at + 1;
+    }
+    if size <= 64 {
+        d[at] = (size - 1) as u8;
+        return at + 1;
+    }
+    d[at] = (64 | size - 1 >> 8) as u8;
+    d[at + 1] = (size - 1 & 255) as u8;
+    return at + 2;
+}
+
+fn sparse_join(d: &mut [u8], from: usize, end: usize) -> usize
+{
+    let mut n = end;
+    let mut at = from;
+    let mut left = 5;
+    while at < n && left > 0 {
+        left = left - 1;
+        let (wide, size, x) = hyper_step(d[0..n], at);
+        let mut joined = false;
+        if x != 0 && at + 1 < n {
+            let (_, more_size, y) = hyper_step(d[0..n], at + 1);
+            if x == y && size + more_size <= 4 {
+                sparse_span(d, at + 1, x, size + more_size);
+                let mut i = at + 1;
+                while i < n {
+                    d[i - 1] = d[i];
+                    i = i + 1;
+                }
+                n = n - 1;
+                joined = true;
+            }
+        }
+        if joined == false { at = at + wide; }
+    }
+    return n;
+}
+
+fn hyper_set(d: &mut [u8], n: usize, k: usize, x: usize) -> (usize, usize)
+{
+    if d[4] == 0 {
+        let raised = dense_set(d, HEAD, k, x);
+        if raised == true { return (1, n); }
+        return (0, n);
+    }
+    let mut before = HEAD;
+    let mut at = HEAD;
+    let mut first = 0;
+    let mut wide = 0;
+    let mut size = 0;
+    let mut had = 0;
+    let mut found = false;
+    if x <= RUNS_MOST {
+        while at < n && found == false {
+            let (w, z, y) = hyper_step(d[0..n], at);
+            if k < first + z {
+                wide = w;
+                size = z;
+                had = y;
+                found = true;
+            } else {
+                before = at;
+                at = at + w;
+                first = first + z;
+            }
+        }
+        if found == false { return (2, n); }
+        if had >= x { return (0, n); }
+        let mut grown_by = 1;
+        let left = k - first;
+        let right = size - 1 - left;
+        if left > 0 { grown_by = grown_by + 1; }
+        if right > 0 { grown_by = grown_by + 1; }
+        if had == 0 && left > 64 { grown_by = grown_by + 1; }
+        if had == 0 && right > 64 { grown_by = grown_by + 1; }
+        if grown_by <= wide || n + grown_by - wide <= SPARSE_MOST {
+            let rest = at + wide;
+            let mut end = n;
+            if grown_by > wide {
+                let by = grown_by - wide;
+                let mut i = n;
+                while i > rest {
+                    i = i - 1;
+                    d[i + by] = d[i];
+                }
+                end = n + by;
+            } else if grown_by < wide {
+                let mut i = rest;
+                while i < n {
+                    d[i - 1] = d[i];
+                    i = i + 1;
+                }
+                end = n - 1;
+            }
+            let one = sparse_span(d, at, had, left);
+            let two = sparse_span(d, one, x, 1);
+            sparse_span(d, two, had, right);
+            end = sparse_join(d, before, end);
+            hyper_stale(d);
+            return (1, end);
+        }
+    }
+    let good = hyper_dense(d, n);
+    if good == false { return (2, n); }
+    dense_set(d, HEAD, k, x);
+    return (1, DENSE_SIZE);
+}
+
+fn hyper_fits(v: &[u8]) -> bool
+{
+    if v.len() < HEAD { return false; }
+    if v.read_u32_le(0) != HYPER_MAGIC || v[4] > 1 { return false; }
+    return v[4] == 1 || v.len() == DENSE_SIZE;
+}
+
+fn hyper_wrong(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-WRONGTYPE Key is not a valid HyperLogLog string value.\r\n");
+    return 57;
+}
+
+fn hyper_broken(d: &mut [u8]) -> usize
+{
+    d.write(0, b"-INVALIDOBJ Corrupted HLL object detected\r\n");
+    return 43;
+}
+
+fn hyper_most(d: &mut [u8], v: &[u8]) -> bool
+{
+    let mut k = 0;
+    if v[4] == 0 {
+        while k < REGISTERS {
+            let x = dense_get(v, HEAD, k);
+            if x > d[k] as usize { d[k] = x as u8; }
+            k = k + 1;
+        }
+        return true;
+    }
+    let mut at = HEAD;
+    while at < v.len() {
+        let (wide, size, x) = hyper_step(v, at);
+        if k + size > REGISTERS { return false; }
+        let end = k + size;
+        if x == 0 { k = end; }
+        while k < end {
+            if x > d[k] as usize { d[k] = x as u8; }
+            k = k + 1;
+        }
+        at = at + wide;
+    }
+    return k == REGISTERS;
+}
+
+fn hyper_union(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, bool)
+{
+    let mut dense = false;
+    let mut i = 0;
+    while i < REGISTERS {
+        d.write_u64_le(i, 0);
+        i = i + 8;
+    }
+    let mut a = t[FROM];
+    let mut b = t[UPTO];
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 1;
+    while left > 0 {
+        let p = cache_find(t, m, s[a..b]);
+        if p != m.len() {
+            let type = typed(m, p);
+            if type != 0 { return (mistyped(d), false); }
+            let from = p + NODE + (b - a);
+            let have = m.read_u32_le(p + VALUE);
+            let fit = hyper_fits(m[from..from + have]);
+            if fit == false { return (hyper_wrong(d), false); }
+            if m[from + 4] == 0 { dense = true; }
+            let good = hyper_most(d, m[from..from + have]);
+            if good == false { return (hyper_broken(d), false); }
+        }
+        left = left - 1;
+        if left > 0 {
+            let (next, u, v) = item(s, at);
+            at = next;
+            a = u;
+            b = v;
+        }
+    }
+    return (0, dense);
+}
+
+fn hyper_tally(d: &[u8]) -> usize
+{
+    let mut h: [u64; 64];
+    let mut i = 0;
+    while i < 64 {
+        h[i] = 0;
+        i = i + 1;
+    }
+    i = 0;
+    while i < REGISTERS {
+        let x = (d[i] & 63) as usize;
+        h[x] = h[x] + 1;
+        i = i + 1;
+    }
+    return hyper_estimate(h);
+}
+
+fn hyper_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let key = t[UPTO] - t[FROM];
+    let p = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    let mut have = 0;
+    if p != m.len() {
+        let type = typed(m, p);
+        if type != 0 { return mistyped(d); }
+        have = m.read_u32_le(p + VALUE);
+        let fit = hyper_fits(m[p + NODE + key..p + NODE + key + have]);
+        if fit == false { return hyper_wrong(d); }
+    }
+    let need = have + 2 * DENSE_SIZE + 1024;
+    if d.len() < need { return more(t, d, need); }
+    let deadline = deadline_of(m, p);
+    let mut n = have;
+    let mut changed = false;
+    if p == m.len() {
+        n = hyper_new(d);
+        changed = true;
+    } else {
+        load(m, d, p, key, have);
+    }
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut broken = false;
+    while left > 0 && broken == false {
+        let (next, a, b) = item(s, at);
+        at = next;
+        left = left - 1;
+        let h = hyper_hash(s[a..b]);
+        let (state, size) = hyper_set(d, n, h & 16383, hyper_run(h));
+        n = size;
+        if state == 1 { changed = true; }
+        if state == 2 { broken = true; }
+    }
+    if changed == true {
+        if broken == false { hyper_stale(d); }
+        let done = cache_put(t, m, s[t[FROM]..t[UPTO]], d[0..n], deadline);
+        if done == false { return full(d, t[CAP], key + n); }
+    }
+    if broken == true { return hyper_broken(d); }
+    if changed == true { return number(d, 1); }
+    return number(d, 0);
+}
+
+fn hyper_number(d: &mut [u8], n: usize) -> usize
+{
+    if n < ZERO { return number(d, n); }
+    return field_say(d, 0, 0);
+}
+
+fn hyper_count(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if t[ARGC] > 2 {
+        if d.len() < REGISTERS + 1024 { return more(t, d, REGISTERS + 1024); }
+        let (wrong, _) = hyper_union(t, m, s, d);
+        if wrong != 0 { return wrong; }
+        return hyper_number(d, hyper_tally(d));
+    }
+    let key = t[UPTO] - t[FROM];
+    let p = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    if p == m.len() { return number(d, 0); }
+    let type = typed(m, p);
+    if type != 0 { return mistyped(d); }
+    let have = m.read_u32_le(p + VALUE);
+    let from = p + NODE + key;
+    let fit = hyper_fits(m[from..from + have]);
+    if fit == false { return hyper_wrong(d); }
+    let known = m.read_u64_le(from + 8);
+    if known <= FAR { return number(d, known); }
+    let mut need = have + 1024;
+    if need < REGISTERS + 1024 { need = REGISTERS + 1024; }
+    if d.len() < need { return more(t, d, need); }
+    let (wrong, _) = hyper_union(t, m, s, d);
+    if wrong != 0 { return wrong; }
+    let n = hyper_tally(d);
+    let deadline = deadline_of(m, p);
+    load(m, d, p, key, have);
+    d.write_u64_le(8, n);
+    cache_put(t, m, s[t[FROM]..t[UPTO]], d[0..have], deadline);
+    return hyper_number(d, n);
+}
+
+fn hyper_merge(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let key = t[UPTO] - t[FROM];
+    let q = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    let mut size = 0;
+    if q != m.len() { size = m.read_u32_le(q + VALUE); }
+    let need = REGISTERS + size + 2 * DENSE_SIZE + 1024;
+    if d.len() < need { return more(t, d, need); }
+    let (wrong, dense) = hyper_union(t, m, s, d);
+    if wrong != 0 { return wrong; }
+    let p = cache_find(t, m, s[t[FROM]..t[UPTO]]);
+    let deadline = deadline_of(m, p);
+    let end = d.len();
+    let mut n = size;
+    if p == m.len() { n = hyper_new(d[REGISTERS..end]); } else { load(m, d[REGISTERS..end], p, key, size); }
+    if dense == true && d[REGISTERS + 4] == 1 {
+        let good = hyper_dense(d[REGISTERS..end], n);
+        if good == false { return hyper_broken(d); }
+        n = DENSE_SIZE;
+    }
+    let mut k = 0;
+    while k < REGISTERS {
+        let x = d[k] as usize;
+        if x != 0 {
+            let (_, now) = hyper_set(d[REGISTERS..end], n, k, x);
+            n = now;
+        }
+        k = k + 1;
+    }
+    hyper_stale(d[REGISTERS..end]);
+    let done = cache_put(t, m, s[t[FROM]..t[UPTO]], d[REGISTERS..REGISTERS + n], deadline);
+    if done == false { return full(d, t[CAP], key + n); }
+    return okay(d);
+}
+
+fn hyper_show(d: &mut [u8], n: usize) -> usize
+{
+    let from = n + 32;
+    let mut out = from;
+    let mut at = HEAD;
+    while at < n {
+        let (wide, size, x) = hyper_step(d[0..n], at);
+        if x != 0 {
+            d.write(out, b"v:");
+            out = digits(d, out + 2, x);
+            d[out] = 44;
+            out = digits(d, out + 1, size);
+        } else {
+            d.write(out, b"z:");
+            if wide == 2 { d[out] = 90; }
+            out = digits(d, out + 2, size);
+        }
+        d[out] = 32;
+        out = out + 1;
+        at = at + wide;
+    }
+    if out > from { out = out - 1; }
+    let size = out - from;
+    d[0] = 36;
+    let to = digits(d, 1, size);
+    d.write(to, b"\r\n");
+    let mut i = 0;
+    while i < size {
+        d[to + 2 + i] = d[from + i];
+        i = i + 1;
+    }
+    d.write(to + 2 + size, b"\r\n");
+    return to + size + 4;
+}
+
+fn hyper_debug(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let what = word(s, t[FROM], t[UPTO]);
+    let mut shown = t[UPTO];
+    if shown - t[FROM] > 128 { shown = t[FROM] + 128; }
+    let (_, a, b) = item(s, t[REST]);
+    if what == SIMD {
+        d.write(0, b"+disabled\r\n");
+        return 11;
+    }
+    let p = cache_find(t, m, s[a..b]);
+    if p == m.len() {
+        d.write(0, b"-ERR The specified key does not exist\r\n");
+        return 39;
+    }
+    let type = typed(m, p);
+    if type != 0 { return mistyped(d); }
+    let have = m.read_u32_le(p + VALUE);
+    let from = p + NODE + (b - a);
+    let fit = hyper_fits(m[from..from + have]);
+    if fit == false { return hyper_wrong(d); }
+    if what != GETREG && what != DECODE && what != ENCODING && what != TODENSE {
+        d.write(0, b"-ERR Unknown PFDEBUG subcommand '");
+        let at = quoted(d, 33, s[t[FROM]..shown]);
+        d.write(at, b"'\r\n");
+        return at + 3;
+    }
+    let mut sparse = false;
+    if m[from + 4] == 1 { sparse = true; }
+    if what == ENCODING {
+        if sparse == true { d.write(0, b"+sparse\r\n"); return 9; }
+        d.write(0, b"+dense\r\n");
+        return 8;
+    }
+    if what == DECODE && sparse == false {
+        d.write(0, b"-ERR HLL encoding is not sparse\r\n");
+        return 33;
+    }
+    if what == TODENSE && sparse == false { return number(d, 0); }
+    let need = 9 * have + 120000;
+    if d.len() < need { return more(t, d, need); }
+    let deadline = deadline_of(m, p);
+    load(m, d, p, b - a, have);
+    if what == DECODE { return hyper_show(d, have); }
+    if sparse == true {
+        let good = hyper_dense(d, have);
+        if good == false { return hyper_broken(d); }
+        let done = cache_put(t, m, s[a..b], d[0..DENSE_SIZE], deadline);
+        if done == false { return full(d, t[CAP], DENSE_SIZE + (b - a)); }
+        if what == TODENSE { return number(d, 1); }
+    }
+    let mut out = heading(d, DENSE_SIZE, REGISTERS);
+    let mut k = 0;
+    while k < REGISTERS {
+        let x = dense_get(d, HEAD, k);
+        out = field_say(d, out, x | ZERO);
+        k = k + 1;
+    }
+    return field_down(d, DENSE_SIZE, out);
+}

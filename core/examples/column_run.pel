@@ -1,0 +1,1704 @@
+use column;
+use column_store;
+
+enum Answer { Ok, Plan, Space, Full, Overflow, Damaged }
+
+const STEP: usize = 6;
+const OP: usize = 0;
+const TO: usize = 1;
+const A: usize = 2;
+const B: usize = 3;
+const C: usize = 4;
+const D: usize = 5;
+
+const COLUMN: usize = 0;
+const STORE: usize = 1;
+const SCAN: usize = 2;
+const WALK: usize = 3;
+const SORT: usize = 4;
+const RANGE: usize = 5;
+const MATCH: usize = 6;
+const LOAD: usize = 7;
+const PACK: usize = 8;
+const FIXED: usize = 9;
+const MATH: usize = 10;
+const COMPARE: usize = 11;
+const AND: usize = 12;
+const OR: usize = 13;
+const NOT: usize = 14;
+const MISSING: usize = 15;
+const WHERE: usize = 16;
+const TAKE: usize = 17;
+const EMIT: usize = 18;
+const KEEP: usize = 19;
+const FETCH: usize = 20;
+const TOTAL: usize = 21;
+const PROBE: usize = 22;
+const GROUP: usize = 23;
+const SUM: usize = 24;
+const COUNT: usize = 25;
+const LEAST: usize = 26;
+const MOST: usize = 27;
+const INTERN: usize = 28;
+
+const TEXT: usize = 7;
+
+const REGISTERS: usize = 32;
+const STORES: usize = 6;
+const CELLS: usize = 24;
+const LEVELS: usize = 6;
+
+const META: usize = 32;
+const META_SIZE: usize = 48;
+const WIDTH: usize = 0;
+const ROOM: usize = 1;
+const INDEX: usize = 2;
+const KEYS: usize = 3;
+const BASE: usize = 4;
+const FIRST: usize = 5;
+const HAVE: usize = 6;
+const KIND: usize = 7;
+const WRITER: usize = 8;
+const CLOSED: usize = 9;
+const SORTED: usize = 10;
+const SIDE: usize = 11;
+const BLANK: usize = 12;
+const LOADS: usize = 13;
+const STRIDE: usize = 14;
+const END: usize = 15;
+const READY: usize = 16;
+const PLACE: usize = 17;
+const ROWS: usize = 18;
+const KINDS: usize = 20;
+
+const DEPTH: usize = 320;
+const BACK: usize = 0;
+const NEXT: usize = 1;
+const LONG: usize = 2;
+const CANDS: usize = 3;
+const BEFORE: usize = 4;
+
+const NOW: usize = 368;
+const START: usize = 369;
+const LEVEL: usize = 370;
+const TABLE: usize = 371;
+const HELD: usize = 372;
+const HELD_AT: usize = 373;
+const GROUPED: usize = 374;
+const GROUPED_AT: usize = 375;
+const USED: usize = 376;
+const MADE: usize = 377;
+const LINE: usize = 378;
+const N: usize = 379;
+const FROM: usize = 380;
+const PIPE: usize = 381;
+const LISTED: usize = 382;
+const DIRTY: usize = 384;
+const DONE: usize = 385;
+const WHOLE: usize = 386;
+const CONTROL: usize = 388;
+
+const LISTS: usize = 73728;
+const HITS: usize = 75776;
+const SLOTS: usize = 83968;
+const HASHES: usize = 92160;
+const SCRATCH: usize = 100352;
+const LANES: usize = 108544;
+const VALUES: usize = 116736;
+const LEVEL_SIZE: usize = 12288;
+const CANDS_AT: usize = 2048;
+const HEADS_AT: usize = 4096;
+const REG: usize = 8192;
+
+const NUMBER: usize = 0;
+const TRUTH: usize = 1;
+const LETTERS: usize = 2;
+const NAMED: usize = 3;
+
+const KEEPER: usize = 1;
+const GROUPER: usize = 2;
+const DICTIONARY: usize = 3;
+
+const PLAIN: usize = 1;
+const LOW: usize = 2;
+const HIGH: usize = 3;
+const TALLY: usize = 4;
+const MINIMUM: usize = 5;
+const MAXIMUM: usize = 6;
+
+const LIMIT: usize = 1 << 40;
+
+fn width_of(kind: usize) -> usize {
+    if kind == 0 || kind == 4 { return 1; }
+    if kind == 1 || kind == 5 { return 2; }
+    if kind == 3 { return 8; }
+    return 4;
+}
+
+fn readable(c: &[u64], r: usize) -> u64
+    requires c.len() >= CONTROL
+{
+    if r >= REGISTERS { return 0; }
+    if c[r] >> 16 != c[NOW] { return 0; }
+    return c[r];
+}
+
+fn number(c: &[u64], r: usize) -> u64
+    requires c.len() >= CONTROL
+{
+    let s = readable(c, r);
+    if (s >> 8 & 255) > TRUTH { return 0; }
+    return s;
+}
+
+fn claim(c: &mut [u64], r: usize, form: usize, nulls: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    if r >= REGISTERS { return Answer::Plan; }
+    let s = c[r];
+    if s != 0 && s >> 16 >= c[START] && s >> 1 & 127 != c[LEVEL] { return Answer::Plan; }
+    c[r] = c[NOW] << 16 | form << 8 | c[LEVEL] << 1 | nulls & 1;
+    if r >= c[USED] { c[USED] = r + 1; }
+    return Answer::Ok;
+}
+
+fn table_column(c: &[u64], plan: &[u64], i: usize, id: usize) -> bool
+    requires c.len() >= CONTROL
+{
+    if id >= i || c[TABLE] == 0 { return false; }
+    if plan[STEP * id + OP] != COLUMN { return false; }
+    return plan[STEP * id + D] >= c[TABLE] - 1;
+}
+
+fn moved_on(c: &mut [u64], listed: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    c[LISTED] = 0;
+    if listed != 0 { c[LISTED] = c[NOW]; }
+    c[NOW] = c[NOW] + 1;
+    return Answer::Ok;
+}
+
+fn meta_of(c: &[u64], s: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    if s >= STORES { return 0; }
+    let m = META + s * META_SIZE;
+    if c[m + ROOM] == 0 { return 0; }
+    return m;
+}
+
+fn check_column(plan: &[u64], i: usize, size: usize) -> Answer {
+    let kind = plan[STEP * i + TO];
+    let rows = plan[STEP * i + D];
+    let at = plan[STEP * i + A];
+    if kind > TEXT || rows >= LIMIT || at > size { return Answer::Plan; }
+    let mut need = rows * width_of(kind);
+    if kind == TEXT {
+        need = need + 4;
+        if plan[STEP * i + C] > size { return Answer::Plan; }
+    }
+    if need > size - at { return Answer::Plan; }
+    let valid = plan[STEP * i + B];
+    if valid != 0 {
+        if valid > size + 1 { return Answer::Plan; }
+        if rows + 7 >> 3 > size - (valid - 1) { return Answer::Plan; }
+    }
+    return Answer::Ok;
+}
+
+fn check_store(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let s = plan[STEP * i + TO];
+    let cells = plan[STEP * i + B];
+    if s >= STORES || cells == 0 || cells > CELLS { return Answer::Plan; }
+    let m = META + s * META_SIZE;
+    if c[m + ROOM] != 0 { return Answer::Plan; }
+    if plan[STEP * i + A] == 0 || plan[STEP * i + A] > 1 << 31 { return Answer::Plan; }
+    if plan[STEP * i + C] > 30 || plan[STEP * i + D] > 1 { return Answer::Plan; }
+    c[m + WIDTH] = cells;
+    c[m + ROOM] = plan[STEP * i + A];
+    c[m + INDEX] = plan[STEP * i + C];
+    c[m + SORTED] = plan[STEP * i + D];
+    c[m + STRIDE] = 8 * cells + 8;
+    c[m + FIRST] = 8 << plan[STEP * i + C];
+    return Answer::Ok;
+}
+
+fn begin(c: &mut [u64]) -> usize
+    requires c.len() >= CONTROL
+{
+    c[NOW] = c[NOW] + 1;
+    c[START] = c[NOW];
+    c[LISTED] = 0;
+    c[LEVEL] = 0;
+    c[TABLE] = 0;
+    c[HELD_AT] = 0;
+    c[GROUPED_AT] = 0;
+    c[PIPE] = c[PIPE] + 1;
+    return 0;
+}
+
+fn closed(c: &mut [u64], m: usize) -> bool
+    requires c.len() >= CONTROL
+{
+    if m == 0 { return false; }
+    if c[m + KIND] != KEEPER && c[m + KIND] != GROUPER { return false; }
+    if c[m + WRITER] == c[PIPE] { return false; }
+    c[m + CLOSED] = 1;
+    return true;
+}
+
+fn check_walk(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    begin(c);
+    if plan[STEP * i + OP] == SCAN {
+        if plan[STEP * i + A] >= LIMIT { return Answer::Plan; }
+        c[TABLE] = plan[STEP * i + A] + 1;
+        return Answer::Ok;
+    }
+    let m = meta_of(c, plan[STEP * i + A]);
+    if !closed(c, m) { return Answer::Plan; }
+    if plan[STEP * i + B] > 1 { return Answer::Plan; }
+    if plan[STEP * i + B] == 1 && c[m + SIDE] == 0 { return Answer::Plan; }
+    c[HELD] = m;
+    c[HELD_AT] = c[NOW];
+    return Answer::Ok;
+}
+
+fn check_sort(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    begin(c);
+    let m = meta_of(c, plan[STEP * i + A]);
+    if !closed(c, m) { return Answer::Plan; }
+    if c[m + SORTED] != 1 || plan[STEP * i + D] == 0 || plan[STEP * i + D] > 8 { return Answer::Plan; }
+    c[m + SIDE] = 1;
+    let mut k = 0;
+    while k < plan[STEP * i + D] {
+        let cell = plan[STEP * i + B] >> 8 * k & 255;
+        let flags = plan[STEP * i + C] >> 8 * k & 255;
+        if cell >= c[m + WIDTH] || flags > 3 { return Answer::Plan; }
+        let kind = c[m + KINDS + cell] & 15;
+        if kind == 0 || kind == LOW || kind == HIGH { return Answer::Plan; }
+        k = k + 1;
+    }
+    return Answer::Ok;
+}
+
+fn check_two(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let op = plan[STEP * i + OP];
+    let to = plan[STEP * i + TO];
+    let a = plan[STEP * i + A];
+    let b = plan[STEP * i + B];
+    let s = number(c, a);
+    let t = number(c, b);
+    if s == 0 || t == 0 || to == a || to == b { return Answer::Plan; }
+    let mut form = TRUTH;
+    if op == MATH {
+        if plan[STEP * i + C] > MULTIPLY { return Answer::Plan; }
+        form = NUMBER;
+    } else {
+        if op == COMPARE {
+            if plan[STEP * i + C] > AT_LEAST || plan[STEP * i + C] == PREFIX { return Answer::Plan; }
+        } else {
+            if s >> 8 & 255 != TRUTH || t >> 8 & 255 != TRUTH { return Answer::Plan; }
+        }
+    }
+    return claim(c, to, form, s | t);
+}
+
+fn check_keys(c: &[u64], m: usize, keys: u64, count: usize, prior: u64) -> bool
+    requires c.len() >= CONTROL
+{
+    let mut k = 0;
+    while k < count {
+        let s = readable(c, keys >> 8 * k & 255);
+        if s == 0 { return false; }
+        let form = s >> 8 & 255;
+        if form == LETTERS { return false; }
+        if prior != 0 {
+            let was = c[m + KINDS + k] >> 4 & 255;
+            if was != form && (was >= LETTERS || form >= LETTERS) { return false; }
+        }
+        k = k + 1;
+    }
+    return true;
+}
+
+fn check_keep(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = meta_of(c, plan[STEP * i + TO]);
+    let count = plan[STEP * i + C];
+    let keys = plan[STEP * i + D];
+    if m == 0 || count == 0 || count > 16 || keys > count || keys > 8 { return Answer::Plan; }
+    if count != c[m + WIDTH] || c[m + CLOSED] != 0 { return Answer::Plan; }
+    if keys == 0 && c[m + INDEX] != 0 || keys > 0 && c[m + INDEX] == 0 { return Answer::Plan; }
+    let kind = c[m + KIND];
+    if kind != 0 && (kind != KEEPER || c[m + KEYS] != keys) { return Answer::Plan; }
+    if !check_keys(c, m, plan[STEP * i + A], keys, kind) { return Answer::Plan; }
+    let mut k = 0;
+    while k < count {
+        let mut r = plan[STEP * i + A] >> 8 * (k & 7) & 255;
+        if k >= 8 { r = plan[STEP * i + B] >> 8 * (k & 7) & 255; }
+        let s = readable(c, r);
+        if s == 0 { return Answer::Plan; }
+        let mut form = s >> 8 & 255;
+        let prior = c[m + KINDS + k];
+        let mut nulls = s & 1;
+        if kind != 0 {
+            let was = prior >> 4 & 255;
+            if was != form {
+                if was > TRUTH || form > TRUTH { return Answer::Plan; }
+                form = NUMBER;
+            }
+            nulls = nulls | prior >> 12 & 1;
+        }
+        c[m + KINDS + k] = nulls << 12 | form << 4 | PLAIN;
+        k = k + 1;
+    }
+    c[m + KIND] = KEEPER;
+    c[m + KEYS] = keys;
+    c[m + WRITER] = c[PIPE];
+    return Answer::Ok;
+}
+
+fn check_group(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = meta_of(c, plan[STEP * i + A]);
+    let keys = plan[STEP * i + C];
+    if m == 0 || keys > 8 { return Answer::Plan; }
+    if keys > c[m + WIDTH] || c[m + KIND] != 0 { return Answer::Plan; }
+    if keys == 0 && c[m + INDEX] != 0 || keys > 0 && c[m + INDEX] == 0 { return Answer::Plan; }
+    if !check_keys(c, m, plan[STEP * i + B], keys, 0) { return Answer::Plan; }
+    let mut k = 0;
+    while k < keys {
+        let s = c[plan[STEP * i + B] >> 8 * k & 31];
+        c[m + KINDS + k] = (s & 1) << 12 | (s >> 8 & 255) << 4 | PLAIN;
+        k = k + 1;
+    }
+    c[m + KIND] = GROUPER;
+    c[m + KEYS] = keys;
+    c[m + WRITER] = c[PIPE];
+    c[GROUPED] = m;
+    c[GROUPED_AT] = c[NOW];
+    return Answer::Ok;
+}
+
+fn check_total(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let op = plan[STEP * i + OP];
+    let m = c[GROUPED];
+    let cell = plan[STEP * i + TO];
+    if c[GROUPED_AT] != c[NOW] || cell >= c[m + WIDTH] { return Answer::Plan; }
+    if c[m + KINDS + cell] != 0 { return Answer::Plan; }
+    if op == COUNT {
+        if plan[STEP * i + B] > 1 { return Answer::Plan; }
+        if plan[STEP * i + B] == 1 && readable(c, plan[STEP * i + A]) == 0 { return Answer::Plan; }
+        c[m + KINDS + cell] = TALLY;
+        return Answer::Ok;
+    }
+    let s = number(c, plan[STEP * i + A]);
+    if s == 0 { return Answer::Plan; }
+    let mut nulls = s & 1;
+    if c[m + KEYS] == 0 { nulls = 1; }
+    if nulls == 1 { c[m + BLANK] = c[m + BLANK] | 1 << 40 + cell; }
+    if op == SUM {
+        if cell + 1 >= c[m + WIDTH] { return Answer::Plan; }
+        if c[m + KINDS + cell + 1] != 0 { return Answer::Plan; }
+        c[m + KINDS + cell] = nulls << 12 | LOW;
+        c[m + KINDS + cell + 1] = nulls << 12 | HIGH;
+        return Answer::Ok;
+    }
+    let mut kind = MINIMUM;
+    if op == MOST { kind = MAXIMUM; }
+    c[m + KINDS + cell] = nulls << 12 | kind;
+    return Answer::Ok;
+}
+
+fn check_fetch(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = c[HELD];
+    let cell = plan[STEP * i + A];
+    if c[HELD_AT] != c[NOW] || cell >= c[m + WIDTH] { return Answer::Plan; }
+    let kind = c[m + KINDS + cell];
+    if kind == 0 { return Answer::Plan; }
+    if plan[STEP * i + OP] == TOTAL {
+        if kind & 15 != LOW || plan[STEP * i + B] > 2 { return Answer::Plan; }
+        return claim(c, plan[STEP * i + TO], NUMBER, kind >> 12);
+    }
+    if kind & 15 == LOW || kind & 15 == HIGH { return Answer::Plan; }
+    return claim(c, plan[STEP * i + TO], kind >> 4 & 255, kind >> 12);
+}
+
+fn check_probe(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = meta_of(c, plan[STEP * i + A]);
+    if !closed(c, m) { return Answer::Plan; }
+    let keys = plan[STEP * i + C];
+    if keys == 0 || keys != c[m + KEYS] || plan[STEP * i + D] > 2 { return Answer::Plan; }
+    if !check_keys(c, m, plan[STEP * i + B], keys, 1) { return Answer::Plan; }
+    moved_on(c, 1);
+    if plan[STEP * i + D] != 0 { return Answer::Ok; }
+    if c[LEVEL] + 1 >= LEVELS { return Answer::Plan; }
+    c[LEVEL] = c[LEVEL] + 1;
+    c[HELD] = m;
+    c[HELD_AT] = c[NOW];
+    return Answer::Ok;
+}
+
+fn check_emit(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let count = plan[STEP * i + C];
+    if count == 0 || count > 16 { return Answer::Plan; }
+    if c[LINE] != 0 && c[LINE] != count + 1 { return Answer::Plan; }
+    c[LINE] = count + 1;
+    let mut k = 0;
+    while k < count {
+        let mut r = plan[STEP * i + A] >> 8 * (k & 7) & 255;
+        if k >= 8 { r = plan[STEP * i + B] >> 8 * (k & 7) & 255; }
+        if readable(c, r) == 0 { return Answer::Plan; }
+        k = k + 1;
+    }
+    return Answer::Ok;
+}
+
+fn check_intern(c: &mut [u64], plan: &[u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = meta_of(c, plan[STEP * i + B]);
+    let s = readable(c, plan[STEP * i + A]);
+    if m == 0 || s == 0 || plan[STEP * i + TO] == plan[STEP * i + A] { return Answer::Plan; }
+    if s >> 8 & 255 < LETTERS || c[m + WIDTH] != 1 || c[m + INDEX] == 0 { return Answer::Plan; }
+    if c[m + KIND] != 0 && c[m + KIND] != DICTIONARY { return Answer::Plan; }
+    c[m + KIND] = DICTIONARY;
+    return claim(c, plan[STEP * i + TO], NAMED + plan[STEP * i + B], s);
+}
+
+fn check_work(c: &mut [u64], plan: &[u64], i: usize, size: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let op = plan[STEP * i + OP];
+    if op == RANGE || op == MATCH || op == LOAD || op == PACK {
+        if !table_column(c, plan, i, plan[STEP * i + A]) { return Answer::Plan; }
+        let id = plan[STEP * i + A];
+        if op == LOAD || op == PACK {
+            let mut nulls = 0;
+            if plan[STEP * id + B] != 0 { nulls = 1; }
+            if op == PACK {
+                if plan[STEP * id + TO] != TEXT { return Answer::Plan; }
+                return claim(c, plan[STEP * i + TO], NUMBER, nulls);
+            }
+            if plan[STEP * id + TO] == TEXT { return claim(c, plan[STEP * i + TO], LETTERS, nulls); }
+            return claim(c, plan[STEP * i + TO], NUMBER, nulls);
+        }
+        if op == RANGE {
+            if plan[STEP * id + TO] == TEXT || plan[STEP * i + B] > 1 { return Answer::Plan; }
+            return moved_on(c, 0);
+        }
+        if plan[STEP * id + TO] != TEXT || plan[STEP * i + B] > AT_LEAST { return Answer::Plan; }
+        if plan[STEP * i + C] > size { return Answer::Plan; }
+        if plan[STEP * i + D] > size - plan[STEP * i + C] || plan[STEP * i + D] > 16777215 { return Answer::Plan; }
+        return moved_on(c, 0);
+    }
+    if op == FIXED { return claim(c, plan[STEP * i + TO], NUMBER, 0); }
+    if op >= MATH && op <= OR { return check_two(c, plan, i); }
+    if op == NOT || op == MISSING || op == TAKE {
+        let a = plan[STEP * i + A];
+        if a >= REGISTERS || a == plan[STEP * i + TO] { return Answer::Plan; }
+        if op == TAKE {
+            if c[LISTED] == 0 || c[a] >> 16 != c[LISTED] || c[LISTED] + 1 != c[NOW] { return Answer::Plan; }
+            return claim(c, plan[STEP * i + TO], c[a] >> 8 & 255, c[a]);
+        }
+        let s = readable(c, a);
+        if s == 0 { return Answer::Plan; }
+        if op == MISSING { return claim(c, plan[STEP * i + TO], TRUTH, 0); }
+        if s >> 8 & 255 != TRUTH { return Answer::Plan; }
+        return claim(c, plan[STEP * i + TO], TRUTH, s);
+    }
+    if op == WHERE {
+        if number(c, plan[STEP * i + A]) == 0 || plan[STEP * i + B] > 1 { return Answer::Plan; }
+        let mut held = 0;
+        if c[HELD_AT] == c[NOW] { held = 1; }
+        moved_on(c, 1);
+        if held == 1 { c[HELD_AT] = c[NOW]; }
+        return Answer::Ok;
+    }
+    if op == EMIT { return check_emit(c, plan, i); }
+    if op == KEEP { return check_keep(c, plan, i); }
+    if op == FETCH || op == TOTAL { return check_fetch(c, plan, i); }
+    if op == PROBE { return check_probe(c, plan, i); }
+    if op == GROUP { return check_group(c, plan, i); }
+    if op >= SUM && op <= MOST { return check_total(c, plan, i); }
+    if op == INTERN { return check_intern(c, plan, i); }
+    return Answer::Plan;
+}
+
+fn check(c: &mut [u64], plan: &[u64], size: usize) -> (Answer, usize)
+    requires c.len() >= CONTROL
+{
+    let mut i = 0;
+    let mut open = 0;
+    while i < plan.len() / STEP {
+        let op = plan[STEP * i + OP];
+        let mut answer = Answer::Plan;
+        if op <= STORE {
+            if open == 0 {
+                if op == COLUMN { answer = check_column(plan, i, size); } else { answer = check_store(c, plan, i); }
+            }
+        } else {
+            if op == SCAN || op == WALK {
+                open = 1;
+                answer = check_walk(c, plan, i);
+            } else {
+                if op == SORT {
+                    open = 2;
+                    answer = check_sort(c, plan, i);
+                } else {
+                    if open == 1 { answer = check_work(c, plan, i, size); }
+                }
+            }
+        }
+        if answer != Answer::Ok { return (answer, i); }
+        i = i + 1;
+    }
+    return (Answer::Ok, 0);
+}
+
+fn lay_out(c: &mut [u64], work: &mut [u8]) -> Answer
+    requires c.len() >= CONTROL
+{
+    let mut at = VALUES + 2 * REG * c[USED];
+    let mut s = 0;
+    while s < STORES {
+        let m = META + s * META_SIZE;
+        if c[m + ROOM] != 0 {
+            c[m + BASE] = at;
+            let mut rows = c[m + ROOM];
+            if c[m + KIND] == GROUPER { rows = rows + BATCH; }
+            at = at + c[m + FIRST] + rows * c[m + STRIDE];
+            c[m + END] = at;
+            c[m + SIDE] = 0;
+            if c[m + SORTED] != 0 { at = at + (c[m + ROOM] + 1 >> 1 << 1) * 24; }
+        }
+        s = s + 1;
+    }
+    if at > work.len() { return Answer::Space; }
+    s = 0;
+    while s < STORES {
+        let m = META + s * META_SIZE;
+        if c[m + ROOM] != 0 { fill64(work[c[m + BASE]..], c[m + FIRST] / 8, 0); }
+        s = s + 1;
+    }
+    let mut r = 0;
+    while r < REGISTERS {
+        c[r] = 0;
+        r = r + 1;
+    }
+    return Answer::Ok;
+}
+
+inline fn value_at(r: usize) -> usize { return VALUES + REG * r; }
+
+inline fn mask_at(c: &[u64], r: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    return VALUES + REG * (c[USED] + r);
+}
+
+fn bounds(kind: usize, low: u64, high: u64, outside: u64) -> (usize, u64, u64) {
+    let bits = 8 * width_of(kind);
+    let mut least = 0;
+    if kind < 4 { least = ONES << bits - 1; }
+    let mut most = (1 << bits - 1) - 1;
+    if kind >= 4 { most = (1 << bits) - 1; }
+    let mut a = low;
+    let mut b = high;
+    let mut empty = false;
+    if (a ^ TOP) < (least ^ TOP) { a = least; }
+    if (b ^ TOP) > (most ^ TOP) { b = most; }
+    if (a ^ TOP) > (b ^ TOP) { empty = true; }
+    let mut mask = ONES;
+    if bits < 64 { mask = (1 << bits) - 1; }
+    let mut from = a & mask;
+    let mut to = b & mask;
+    let mut full = false;
+    if a == least && b == most { full = true; }
+    if outside == 1 {
+        if empty { return (2, 0, 0); }
+        if full { return (0, 0, 0); }
+        let was = from;
+        from = to.wrapping_add(1) & mask;
+        to = was.wrapping_add(ONES) & mask;
+    } else {
+        if empty { return (0, 0, 0); }
+        if full { return (2, 0, 0); }
+    }
+    let back = (from ^ ONES).wrapping_add(1);
+    return (1, back, to.wrapping_add(back) & mask);
+}
+
+fn narrow(rows: &mut [u8], col: &[u8], n: usize, width: usize, low: u64, span: u64, dense: bool) -> usize {
+    if width == 8 {
+        if dense { return first64(rows, col, n, low, span, 1, 0); }
+        return next64(rows, col, n, low, span, 1, 0);
+    }
+    let bias = span + (1 << 32);
+    if width == 4 {
+        if dense { return first32(rows, col, n, low, bias); }
+        return next32(rows, col, n, low, bias);
+    }
+    if width == 2 {
+        if dense { return first16(rows, col, n, low, bias); }
+        return next16(rows, col, n, low, bias);
+    }
+    if dense { return first8(rows, col, n, low, bias); }
+    return next8(rows, col, n, low, bias);
+}
+
+fn settle(work: &mut [u8], c: &mut [u64]) -> usize
+    requires c.len() >= CONTROL
+{
+    if c[WHOLE] == 1 && c[DIRTY] == 1 {
+        c[DIRTY] = 0;
+        identity(work[0..2048], BATCH);
+    }
+    return 0;
+}
+
+fn changed(c: &mut [u64]) -> usize
+    requires c.len() >= CONTROL
+{
+    c[WHOLE] = 0;
+    c[DIRTY] = 1;
+    return 0;
+}
+
+fn run_range(work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let id = plan[STEP * i + A];
+    let list = LEVEL_SIZE * c[LEVEL];
+    let mut n = c[N];
+    let (some, low, span) = bounds(plan[STEP * id + TO], plan[STEP * i + C], plan[STEP * i + D], plan[STEP * i + B]);
+    if some == 0 {
+        c[N] = 0;
+        return Answer::Ok;
+    }
+    let mut dense = false;
+    if some == 1 && c[WHOLE] == 1 { dense = true; } else { settle(work, c); }
+    changed(c);
+    if some == 1 {
+        let width = width_of(plan[STEP * id + TO]);
+        n = narrow(work[list..list + 2048], data[plan[STEP * id + A] + width * c[FROM]..], n, width, low, span, dense);
+    }
+    if plan[STEP * id + B] != 0 {
+        n = next_known(work[list..list + 2048], data[plan[STEP * id + B] - 1..], c[FROM], n);
+    }
+    c[N] = n;
+    return Answer::Ok;
+}
+
+fn run_match(work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let id = plan[STEP * i + A];
+    let list = LEVEL_SIZE * c[LEVEL];
+    let mut n = c[N];
+    settle(work, c);
+    changed(c);
+    if plan[STEP * id + B] != 0 {
+        n = next_known(work[list..list + 2048], data[plan[STEP * id + B] - 1..], c[FROM], n);
+    }
+    n = next_text(work[list..list + 2048], data[plan[STEP * id + A] + 4 * c[FROM]..], data, n,
+        plan[STEP * id + C], plan[STEP * i + C],
+        plan[STEP * i + D], plan[STEP * i + B]);
+    if n > BATCH { return Answer::Damaged; }
+    c[N] = n;
+    return Answer::Ok;
+}
+
+fn run_load(work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let id = plan[STEP * i + A];
+    let n = c[N];
+    let list = LEVEL_SIZE * c[LEVEL];
+    let to = value_at(plan[STEP * i + TO]);
+    let kind = plan[STEP * id + TO];
+    let width = width_of(kind);
+    let at = plan[STEP * id + A] + width * c[FROM];
+    let start = plan[STEP * id + C];
+    c[plan[STEP * i + TO]] = 0;
+    settle(work, c);
+    if plan[STEP * id + B] != 0 { c[plan[STEP * i + TO]] = 1; } else {
+        if plan[STEP * i + OP] == PACK {
+            if pack_letters(work[to..to + REG], data[at..], work[list..list + 2048], data, n, start,
+                data.len() - start) == n { return Answer::Ok; }
+        }
+    }
+    if kind == TEXT {
+        if load_text(work[to..to + REG], data[at..], work[list..list + 2048], n, start, data.len() - start) != 0 {
+            return Answer::Damaged;
+        }
+    } else {
+        let mut flip = 0;
+        if kind < 3 { flip = 1 << 8 * width - 1; }
+        let back = (flip ^ ONES).wrapping_add(1);
+        if width == 8 { load64(work[to..to + REG], data[at..], work[list..list + 2048], n); }
+        if width == 4 { load32(work[to..to + REG], data[at..], work[list..list + 2048], n, flip, back); }
+        if width == 2 { load16(work[to..to + REG], data[at..], work[list..list + 2048], n, flip, back); }
+        if width == 1 { load8(work[to..to + REG], data[at..], work[list..list + 2048], n, flip, back); }
+    }
+    if plan[STEP * id + B] != 0 {
+        let mask = mask_at(c, plan[STEP * i + TO]);
+        load_mask(work[mask..mask + REG], work[to..to + REG], data[plan[STEP * id + B] - 1..], work[list..list + 2048],
+            c[FROM], n);
+    }
+    if plan[STEP * i + OP] == PACK {
+        if pack(work[to..to + REG], data, n) != 0 { return Answer::Overflow; }
+        if plan[STEP * id + B] != 0 {
+            let mask = mask_at(c, plan[STEP * i + TO]);
+            both(work[mask..mask + REG], work[to..to + REG], work[mask..mask + REG], work[mask..mask + REG], n);
+        }
+    }
+    return Answer::Ok;
+}
+
+fn join_masks(work: &mut [u8], c: &mut [u64], to: usize, a: usize, b: usize, n: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    c[to] = 0;
+    if c[a] == 0 && c[b] == 0 { return 0; }
+    c[to] = 1;
+    let mut p = mask_at(c, a);
+    let mut q = mask_at(c, b);
+    if c[a] == 0 { p = q; }
+    if c[b] == 0 { q = p; }
+    let v = value_at(to);
+    let m = mask_at(c, to);
+    both(work[m..m + REG], work[v..v + REG], work[p..p + REG], work[q..q + REG], n);
+    return 0;
+}
+
+fn computed(work: &mut [u8], op: u64, t: usize, x: usize, y: usize, n: usize) -> u64 {
+    if op == ADD { return add(work[t..t + REG], work[x..x + REG], work[y..y + REG], n); }
+    if op == SUBTRACT { return subtract(work[t..t + REG], work[x..x + REG], work[y..y + REG], n, ONES); }
+    return multiply(work[t..t + REG], work[x..x + REG], work[y..y + REG], n, 1 << 31);
+}
+
+fn close_product(work: &[u8], x: usize, y: usize, n: usize) -> bool {
+    let p = widest(work[x..x + REG], n);
+    let q = widest(work[y..y + REG], n);
+    return p + q <= 62;
+}
+
+fn run_math(work: &mut [u8], c: &mut [u64], op: u64, to: usize, a: usize, b: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let bad = computed(work, op, value_at(to), value_at(a), value_at(b), c[N]);
+    join_masks(work, c, to, a, b, c[N]);
+    if bad == 0 { return Answer::Ok; }
+    if op == MULTIPLY {
+        if close_product(work, value_at(a), value_at(b), c[N]) { return Answer::Ok; }
+    }
+    let x = value_at(a);
+    let y = value_at(b);
+    let m = mask_at(c, to);
+    if overflowed(work[x..x + REG], work[y..y + REG], work[m..m + REG], c[N], op, c[to]) { return Answer::Overflow; }
+    return Answer::Ok;
+}
+
+fn run_compare(work: &mut [u8], c: &mut [u64], op: u64, to: usize, a: usize, b: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let n = c[N];
+    let t = value_at(to);
+    let mut x = value_at(a);
+    let mut y = value_at(b);
+    if op <= DIFFERENT { equal(work[t..t + REG], work[x..x + REG], work[y..y + REG], n, op ^ 1, op); } else {
+        let mut yes = 1;
+        if op == AT_MOST || op == AT_LEAST { yes = 0; }
+        if op == GREATER || op == AT_MOST {
+            x = y;
+            y = value_at(a);
+        }
+        less(work[t..t + REG], work[x..x + REG], work[y..y + REG], n, TOP, yes, 1 - yes);
+    }
+    join_masks(work, c, to, a, b, n);
+    return Answer::Ok;
+}
+
+fn full_mask(work: &mut [u8], c: &[u64], r: usize, n: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    if c[r] == 0 {
+        let m = mask_at(c, r);
+        fill64(work[m..m + REG], n, ONES);
+    }
+    return 0;
+}
+
+fn run_logic(work: &mut [u8], c: &mut [u64], op: u64, to: usize, a: usize, b: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let n = c[N];
+    let t = value_at(to);
+    let x = value_at(a);
+    let y = value_at(b);
+    if op == AND { conjunction(work[t..t + REG], work[x..x + REG], work[y..y + REG], n); } else {
+        disjunction(work[t..t + REG], work[x..x + REG], work[y..y + REG], n);
+    }
+    let nulls = c[a] | c[b];
+    if nulls != 0 {
+        full_mask(work, c, a, n);
+        full_mask(work, c, b, n);
+        let m = mask_at(c, to);
+        let p = mask_at(c, a);
+        let q = mask_at(c, b);
+        let mut flip = 0;
+        if op == AND { flip = 1; }
+        decided(work[m..m + REG], work[x..x + REG], work[y..y + REG], work[p..p + REG], work[q..q + REG], n, flip);
+        both(work[SCRATCH..SCRATCH + REG], work[t..t + REG], work[m..m + REG], work[m..m + REG], n);
+    }
+    c[to] = nulls;
+    return Answer::Ok;
+}
+
+fn run_one(work: &mut [u8], c: &mut [u64], op: u64, to: usize, a: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let n = c[N];
+    let t = value_at(to);
+    let x = value_at(a);
+    let m = mask_at(c, to);
+    let p = mask_at(c, a);
+    if op == TAKE {
+        copy64(work[t..t + REG], work[x..x + REG], work[LISTS..LISTS + 2048], n);
+        if c[a] != 0 { copy64(work[m..m + REG], work[p..p + REG], work[LISTS..LISTS + 2048], n); }
+        c[to] = c[a];
+        return Answer::Ok;
+    }
+    if op == MISSING {
+        if c[a] == 0 { fill64(work[t..t + REG], n, 0); } else {
+            opposite(work[t..t + REG], work[p..p + REG], n, 1);
+        }
+        c[to] = 0;
+        return Answer::Ok;
+    }
+    opposite(work[t..t + REG], work[x..x + REG], n, 1);
+    join_masks(work, c, to, a, a, n);
+    return Answer::Ok;
+}
+
+fn listed(work: &mut [u8], c: &mut [u64], n: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let list = LEVEL_SIZE * c[LEVEL];
+    settle(work, c);
+    pick16(work[list..list + 2048], work[LISTS..LISTS + 2048], n);
+    changed(c);
+    if c[HELD] != 0 { pick64(work[HITS..HITS + REG], work[LISTS..LISTS + 2048], n); }
+    c[N] = n;
+    return Answer::Ok;
+}
+
+fn run_where(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let a = plan[STEP * i + A];
+    let x = value_at(a);
+    let mut n = c[N];
+    let (some, low, span) = bounds(3, plan[STEP * i + C], plan[STEP * i + D], plan[STEP * i + B]);
+    if some == 0 {
+        c[N] = 0;
+        return Answer::Ok;
+    }
+    if some == 2 { identity(work[LISTS..LISTS + 2048], n); } else {
+        n = first64(work[LISTS..LISTS + 2048], work[x..x + REG], n, low, span, 1, 0);
+    }
+    if c[a] != 0 {
+        let m = mask_at(c, a);
+        n = next_masked(work[LISTS..LISTS + 2048], work[m..m + REG], n);
+    }
+    return listed(work, c, n);
+}
+
+fn emit_cells(out: &mut [u64], reg: &[u8], at: usize, step: usize, n: usize) -> usize {
+    let mut i = 0;
+    let mut p = at;
+    while i < n {
+        out[p] = reg.read_u64_le(8 * i);
+        p = p + step;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn emit_nulls(out: &mut [u64], mask: &[u8], at: usize, step: usize, n: usize, bit: u64) -> usize {
+    let mut i = 0;
+    let mut p = at;
+    while i < n {
+        out[p] = out[p] | (mask.read_u64_le(8 * i) ^ ONES) & bit;
+        p = p + step;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn run_emit(out: &mut [u64], work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let mut n = c[N];
+    let count = plan[STEP * i + C];
+    let step = count + 1;
+    let limit = plan[STEP * i + D];
+    let made = c[MADE];
+    if limit != 0 {
+        if made >= limit { n = 0; } else { if n > limit - made { n = limit - made; } }
+        if made + n >= limit { c[DONE] = 1; }
+    }
+    if n > out.len() / step - made { return Answer::Full; }
+    let at = made * step;
+    let mut k = 0;
+    while k < n {
+        out[at + k * step] = 0;
+        k = k + 1;
+    }
+    k = 0;
+    while k < count {
+        let mut r = plan[STEP * i + A] >> 8 * (k & 7) & 255;
+        if k >= 8 { r = plan[STEP * i + B] >> 8 * (k & 7) & 255; }
+        let v = value_at(r);
+        emit_cells(out, work[v..v + REG], at + 1 + k, step, n);
+        if c[r] != 0 {
+            let m = mask_at(c, r);
+            emit_nulls(out, work[m..m + REG], at, step, n, 1 << k);
+        }
+        k = k + 1;
+    }
+    c[MADE] = made + n;
+    return Answer::Ok;
+}
+
+fn hash_keys(work: &mut [u8], keys: u64, count: usize, n: usize, at: usize) -> usize {
+    let first = value_at(keys & 255);
+    hash_first(work[at..at + REG], work[first..first + REG], n, MIX);
+    let mut k = 1;
+    while k < count {
+        let v = value_at(keys >> 8 * k & 255);
+        hash_next(work[at..at + REG], work[v..v + REG], n, MIX);
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn run_keep(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * plan[STEP * i + TO];
+    let n = c[N];
+    let have = c[m + HAVE];
+    if n > c[m + ROOM] - have { return Answer::Full; }
+    let base = c[m + BASE];
+    let end = c[m + END];
+    let stride = c[m + STRIDE];
+    let first = c[m + FIRST] + have * stride;
+    let count = plan[STEP * i + C];
+    let keys = plan[STEP * i + D];
+    let mut k = 0;
+    while k < n {
+        work.write_u64_le(base + first + k * stride, 0);
+        k = k + 1;
+    }
+    k = 0;
+    let mut nulls = 0;
+    while k < count {
+        let mut r = plan[STEP * i + A] >> 8 * (k & 7) & 255;
+        if k >= 8 { r = plan[STEP * i + B] >> 8 * (k & 7) & 255; }
+        let v = value_at(r);
+        put_cells(work[base..end], work[v..v + REG], first + 8 + 8 * k, stride, n);
+        if c[r] != 0 {
+            let p = mask_at(c, r);
+            put_nulls(work[base..end], work[p..p + REG], first, stride, n, 1 << 40 + k);
+            if k < keys {
+                if nulls == 0 { fill64(work[SCRATCH..SCRATCH + REG], n, ONES); }
+                both(work[HASHES..HASHES + REG], work[SCRATCH..SCRATCH + REG], work[p..p + REG],
+                    work[p..p + REG], n);
+                nulls = 1;
+            }
+        }
+        k = k + 1;
+    }
+    if keys > 0 {
+        hash_keys(work, plan[STEP * i + A], keys, n, HASHES);
+        let shift = 60 - c[m + INDEX];
+        if nulls == 0 { link_rows(work[base..end], work[HASHES..HASHES + REG], first, stride, n, shift); } else {
+            link_known(work[base..end], work[HASHES..HASHES + REG], work[SCRATCH..SCRATCH + REG], first, stride,
+                n, shift);
+        }
+    }
+    c[m + HAVE] = have + n;
+    return Answer::Ok;
+}
+
+fn run_fetch(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = c[HELD];
+    let n = c[N];
+    let to = plan[STEP * i + TO];
+    let t = value_at(to);
+    let cell = plan[STEP * i + A];
+    let base = c[m + BASE];
+    let end = c[m + END];
+    if plan[STEP * i + OP] == TOTAL {
+        let part = plan[STEP * i + B];
+        if take_sums(work[t..t + REG], work[base..end], work[HITS..HITS + REG], n, 8 + 8 * cell, part) != 0 {
+            return Answer::Overflow;
+        }
+    } else {
+        take_cells(work[t..t + REG], work[base..end], work[HITS..HITS + REG], n, 8 + 8 * cell);
+    }
+    c[to] = c[m + KINDS + cell] >> 12 & 1;
+    if c[to] != 0 {
+        let p = mask_at(c, to);
+        take_nulls(work[p..p + REG], work[t..t + REG], work[base..end], work[HITS..HITS + REG], n, 40 + cell);
+    }
+    return Answer::Ok;
+}
+
+fn blank_group(work: &mut [u8], c: &mut [u64], m: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let have = c[m + HAVE];
+    if have >= c[m + ROOM] { return 0; }
+    let p = c[m + FIRST] + have * c[m + STRIDE];
+    let at = c[m + BASE] + p;
+    work.write_u64_le(at, c[m + BLANK]);
+    let mut k = 0;
+    while k < c[m + WIDTH] {
+        let kind = c[m + KINDS + k] & 15;
+        let mut x = 0;
+        if kind == MINIMUM { x = TOP - 1; }
+        if kind == MAXIMUM { x = TOP; }
+        work.write_u64_le(at + 8 + 8 * k, x);
+        k = k + 1;
+    }
+    c[m + HAVE] = have + 1;
+    return p;
+}
+
+fn new_group(work: &mut [u8], c: &mut [u64], m: usize, keys: u64, i: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let p = blank_group(work, c, m);
+    if p == 0 { return 0; }
+    let at = c[m + BASE] + p;
+    let mut k = 0;
+    let mut nulls = 0;
+    while k < c[m + KEYS] {
+        let r = keys >> 8 * k & 255;
+        work.write_u64_le(at + 8 + 8 * k, work.read_u64_le(value_at(r) + 8 * i));
+        if c[r] != 0 {
+            if work.read_u64_le(mask_at(c, r) + 8 * i) == 0 { nulls = nulls | 1 << 40 + k; }
+        }
+        k = k + 1;
+    }
+    work.write_u64_le(at, work.read_u64_le(at) | nulls);
+    let h = work.read_u64_le(HASHES + 8 * i) >> 60 - c[m + INDEX];
+    link_row(work[c[m + BASE]..c[m + END]], p, h);
+    return p;
+}
+
+fn same_group(work: &[u8], c: &[u64], m: usize, keys: u64, i: usize, p: usize) -> bool
+    requires c.len() >= CONTROL
+{
+    let at = c[m + BASE] + p;
+    let head = work.read_u64_le(at);
+    let mut k = 0;
+    while k < c[m + KEYS] {
+        let r = keys >> 8 * k & 255;
+        if work.read_u64_le(at + 8 + 8 * k) != work.read_u64_le(value_at(r) + 8 * i) { return false; }
+        if c[r] != 0 {
+            if work.read_u64_le(mask_at(c, r) + 8 * i) & 1 == head >> 40 + k & 1 { return false; }
+        }
+        k = k + 1;
+    }
+    return true;
+}
+
+fn find_any(work: &mut [u8], c: &[u64], m: usize, keys: u64, from: usize, n: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let base = c[m + BASE];
+    let shift = 60 - c[m + INDEX];
+    let mut i = from;
+    while i < n {
+        let h = work.read_u64_le(HASHES + 8 * i) >> shift;
+        let mut p = work.read_u64_le(base + 8 * (h >> 4)) & LINK;
+        while p != 0 {
+            if same_group(work, c, m, keys, i, p) { break; }
+            p = work.read_u64_le(base + p) & LINK;
+        }
+        if p == 0 { return i; }
+        work.write_u64_le(SLOTS + 8 * i, p);
+        i = i + 1;
+    }
+    return n;
+}
+
+fn carry_all(work: &mut [u8], c: &mut [u64], m: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let mut k = 0;
+    while k < c[m + WIDTH] {
+        if c[m + KINDS + k] & 15 == LOW {
+            carry(work[c[m + BASE]..c[m + END]], c[m + FIRST], c[m + STRIDE], c[m + HAVE], 8 + 8 * k);
+        }
+        k = k + 1;
+    }
+    c[m + LOADS] = 0;
+    return 0;
+}
+
+fn blank_rows(work: &mut [u8], c: &mut [u64], m: usize, n: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let ready = c[m + READY];
+    if ready >= c[m + HAVE] + n { return 0; }
+    let more = c[m + HAVE] + BATCH;
+    let base = c[m + BASE];
+    let end = c[m + END];
+    let stride = c[m + STRIDE];
+    let first = c[m + FIRST] + ready * stride;
+    fill_cells(work[base..end], first, stride, more - ready, c[m + BLANK]);
+    let mut k = c[m + KEYS];
+    while k < c[m + WIDTH] {
+        let kind = c[m + KINDS + k] & 15;
+        let mut x = 0;
+        if kind == MINIMUM { x = TOP - 1; }
+        if kind == MAXIMUM { x = TOP; }
+        fill_cells(work[base..end], first + 8 + 8 * k, stride, more - ready, x);
+        k = k + 1;
+    }
+    c[m + READY] = more;
+    return 0;
+}
+
+fn group_fast(work: &mut [u8], c: &mut [u64], m: usize, keys: u64, n: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    blank_rows(work, c, m, n);
+    let base = c[m + BASE];
+    let end = c[m + END];
+    let shift = 60 - c[m + INDEX];
+    let stride = c[m + STRIDE];
+    let from = c[m + FIRST] + c[m + HAVE] * stride;
+    let x = value_at(keys & 255);
+    let mut next = from;
+    if c[m + KEYS] == 1 {
+        next = group_one(work[base..end], work[SLOTS..SLOTS + REG], work[x..x + REG], n, shift, from, stride);
+    } else {
+        let y = value_at(keys >> 8 & 255);
+        next = group_two(work[base..end], work[SLOTS..SLOTS + REG], work[x..x + REG], work[y..y + REG], n, shift,
+            from, stride);
+    }
+    if next > from { c[m + HAVE] = c[m + HAVE] + (next - from) / stride; }
+    return 0;
+}
+
+fn run_group(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * plan[STEP * i + A];
+    c[GROUPED] = m;
+    let count = plan[STEP * i + C];
+    let n = c[N];
+    c[m + LOADS] = c[m + LOADS] + 1;
+    if c[m + LOADS] >= 1000 { carry_all(work, c, m); }
+    if count == 0 { return Answer::Ok; }
+    let keys = plan[STEP * i + B];
+    let mut nulls = 0;
+    let mut k = 0;
+    while k < count {
+        nulls = nulls | c[keys >> 8 * k & 31];
+        k = k + 1;
+    }
+    if nulls == 0 && count < 3 {
+        group_fast(work, c, m, keys, n);
+        if c[m + HAVE] > c[m + ROOM] { return Answer::Full; }
+    } else {
+        hash_keys(work, keys, count, n, HASHES);
+        let mut at = 0;
+        while at < n {
+            at = find_any(work, c, m, keys, at, n);
+            if at < n {
+                let p = new_group(work, c, m, keys, at);
+                if p == 0 { return Answer::Full; }
+                work.write_u64_le(SLOTS + 8 * at, p);
+                at = at + 1;
+            }
+        }
+    }
+    c[m + PLACE] = 0;
+    if n >= 128 && c[m + HAVE] * c[m + STRIDE] <= LANE { c[m + PLACE] = 1; }
+    return Answer::Ok;
+}
+
+fn run_sum(work: &mut [u8], c: &mut [u64], m: usize, r: usize, cell: usize, n: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let v = value_at(r);
+    let base = c[m + BASE];
+    let end = c[m + END];
+    if c[m + KEYS] == 0 {
+        let p = base + c[m + FIRST] + cell;
+        let (sum, bad) = sum_all(work[v..v + REG], n);
+        if bad < 2 * SMALL {
+            work.write_u64_le(p, work.read_u64_le(p).wrapping_add(sum));
+            return 0;
+        }
+        let (low, high) = sum_wide(work[v..v + REG], n);
+        work.write_u64_le(p, work.read_u64_le(p).wrapping_add(low));
+        work.write_u64_le(p + 8, work.read_u64_le(p + 8).wrapping_add(high));
+        return 0;
+    }
+    if c[m + PLACE] == 1 {
+        let first = c[m + FIRST];
+        let bad = sum_lanes(work[LANES..LANES + 4 * LANE], work[SLOTS..SLOTS + REG], work[v..v + REG], n,
+            cell.wrapping_add((first ^ ONES).wrapping_add(1)), SMALL);
+        let mut live = ONES;
+        if bad >= 2 * SMALL { live = 0; }
+        join_lanes(work[base..end], work[LANES..LANES + 4 * LANE], first, c[m + STRIDE], c[m + HAVE], cell, live);
+        if live == 0 { sum_slots_wide(work[base..end], work[SLOTS..SLOTS + REG], work[v..v + REG], n, cell); }
+        return 0;
+    }
+    let bad = sum_slots(work[base..end], work[SLOTS..SLOTS + REG], work[v..v + REG], n, cell, 0, SMALL);
+    if bad >= 2 * SMALL {
+        sum_slots(work[base..end], work[SLOTS..SLOTS + REG], work[v..v + REG], n, cell, ONES, SMALL);
+        sum_slots_wide(work[base..end], work[SLOTS..SLOTS + REG], work[v..v + REG], n, cell);
+    }
+    return 0;
+}
+
+fn run_single(work: &mut [u8], c: &mut [u64], m: usize, r: usize, k: usize, op: u64) -> usize
+    requires c.len() >= CONTROL
+{
+    let n = c[N];
+    let at = c[m + BASE] + c[m + FIRST];
+    let p = at + 8 + 8 * k;
+    let mut some = n;
+    if c[r] != 0 {
+        let q = mask_at(c, r);
+        some = count_known(work[q..q + REG], n);
+    }
+    if op == COUNT {
+        work.write_u64_le(p, work.read_u64_le(p) + some);
+        return 0;
+    }
+    if some > 0 { work.write_u64_le(at, work.read_u64_le(at) & (1 << 40 + k ^ ONES)); }
+    if op == SUM { return run_sum(work, c, m, r, 8 + 8 * k, n); }
+    let mut flip = TOP;
+    if op == MOST { flip = TOP - 1; }
+    let v = value_at(r);
+    let was = work.read_u64_le(p);
+    let mut now = 0;
+    if c[r] == 0 { now = least_all(work[v..v + REG], n, was, flip); } else {
+        let q = mask_at(c, r);
+        now = least_known(work[v..v + REG], work[q..q + REG], n, was, flip);
+    }
+    work.write_u64_le(p, now);
+    return 0;
+}
+
+fn run_count(work: &mut [u8], c: &mut [u64], m: usize, r: usize, cell: usize, nulls: u64) -> usize
+    requires c.len() >= CONTROL
+{
+    let n = c[N];
+    let base = c[m + BASE];
+    let end = c[m + END];
+    if nulls != 0 {
+        let q = mask_at(c, r);
+        return count_slots_known(work[base..end], work[SLOTS..SLOTS + REG], work[q..q + REG], n, cell);
+    }
+    if c[m + PLACE] == 1 {
+        let first = c[m + FIRST];
+        count_lanes(work[LANES..LANES + 4 * LANE], work[SLOTS..SLOTS + REG], n,
+            cell.wrapping_add((first ^ ONES).wrapping_add(1)));
+        return join_lanes(work[base..end], work[LANES..LANES + 4 * LANE], first, c[m + STRIDE], c[m + HAVE], cell,
+            ONES);
+    }
+    return count_slots(work[base..end], work[SLOTS..SLOTS + REG], n, cell);
+}
+
+fn run_total(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let op = plan[STEP * i + OP];
+    let m = c[GROUPED];
+    let n = c[N];
+    let r = plan[STEP * i + A];
+    let k = plan[STEP * i + TO];
+    let cell = 8 + 8 * k;
+    let base = c[m + BASE];
+    let end = c[m + END];
+    let mut nulls = 0;
+    if op != COUNT || plan[STEP * i + B] == 1 { nulls = c[r]; }
+    if c[m + KEYS] == 0 {
+        if op == COUNT && nulls == 0 {
+            let p = base + c[m + FIRST] + cell;
+            work.write_u64_le(p, work.read_u64_le(p) + n);
+            return Answer::Ok;
+        }
+        run_single(work, c, m, r, k, op);
+        return Answer::Ok;
+    }
+    if op == COUNT {
+        run_count(work, c, m, r, cell, nulls);
+        return Answer::Ok;
+    }
+    let v = value_at(r);
+    if op == SUM { run_sum(work, c, m, r, cell, n); } else {
+        let mut flip = TOP;
+        if op == MOST { flip = TOP - 1; }
+        if nulls == 0 {
+            least_slots(work[base..end], work[SLOTS..SLOTS + REG], work[v..v + REG], n, cell, flip);
+        } else {
+            let q = mask_at(c, r);
+            least_slots_known(work[base..end], work[SLOTS..SLOTS + REG], work[v..v + REG], work[q..q + REG], n,
+                cell, flip);
+        }
+    }
+    if nulls != 0 {
+        let q = mask_at(c, r);
+        clear_nulls(work[base..end], work[SLOTS..SLOTS + REG], work[q..q + REG], n, 1 << 40 + k);
+    }
+    return Answer::Ok;
+}
+
+fn run_intern(work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * plan[STEP * i + B];
+    let n = c[N];
+    let to = plan[STEP * i + TO];
+    let a = plan[STEP * i + A];
+    let t = value_at(to);
+    let v = value_at(a);
+    let have = intern(work[t..t + REG], work[c[m + BASE]..c[m + END]], data, work[v..v + REG], n, c[m + FIRST],
+        c[m + HAVE], c[m + ROOM]);
+    if have > c[m + ROOM] { return Answer::Full; }
+    c[m + HAVE] = have;
+    join_masks(work, c, to, a, a, n);
+    return Answer::Ok;
+}
+
+fn verified(work: &mut [u8], c: &[u64], m: usize, keys: u64, found: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let mut n = found;
+    let mut k = 0;
+    while k < c[m + KEYS] && n > 0 {
+        let r = keys >> 8 * k & 255;
+        let v = value_at(r);
+        if k > 0 {
+            n = verify(work[LISTS..LISTS + 10240], work[c[m + BASE]..c[m + END]], work[v..v + REG], n, 8 + 8 * k);
+        }
+        if c[r] != 0 {
+            let q = mask_at(c, r);
+            n = verify_known(work[LISTS..LISTS + 10240], work[q..q + REG], n);
+        }
+        k = k + 1;
+    }
+    return n;
+}
+
+fn next_pairs(work: &mut [u8], c: &mut [u64], m: usize, keys: u64, level: usize) -> (usize, usize)
+    requires c.len() >= CONTROL
+{
+    let d = DEPTH + 8 * level;
+    let area = LEVEL_SIZE * level;
+    let v = value_at(keys & 255);
+    let base = c[m + BASE];
+    let end = c[m + END];
+    let mut found = 0;
+    if c[d + LONG] == 0 {
+        let (some, next) = probe_chains(work[base..end], work[v..v + REG],
+            work[area + CANDS_AT..area + HEADS_AT], work[area + HEADS_AT..area + LEVEL_SIZE],
+            work[LISTS..LISTS + 10240], c[d + NEXT], c[d + CANDS]);
+        c[d + NEXT] = next;
+        if some <= BATCH { found = some; } else {
+            c[d + LONG] = work.read_u64_le(area + HEADS_AT + 8 * next);
+        }
+    }
+    if c[d + LONG] != 0 {
+        let k = c[d + NEXT];
+        let r = work.read_u16_le(area + CANDS_AT + 2 * k);
+        let x = work.read_u64_le(v + 8 * r);
+        let (some, p) = probe_long(work[base..end], x, r, work[LISTS..LISTS + 10240], c[d + LONG]);
+        found = some;
+        c[d + LONG] = p;
+        if p == 0 { c[d + NEXT] = k + 1; }
+    }
+    let mut more = 0;
+    if c[d + NEXT] < c[d + CANDS] { more = 1; }
+    return (verified(work, c, m, keys, found), more);
+}
+
+fn run_marks(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * plan[STEP * i + A];
+    let level = c[LEVEL];
+    let d = DEPTH + 8 * level;
+    let area = LEVEL_SIZE * level;
+    let n = c[N];
+    let keys = plan[STEP * i + B];
+    fill64(work[SCRATCH..SCRATCH + REG], 128, 0);
+    if plan[STEP * i + C] == 1 {
+        let r = keys & 255;
+        let v = value_at(r);
+        probe_seen(work[c[m + BASE]..c[m + END]], work[v..v + REG], work[area + CANDS_AT..area + HEADS_AT],
+            work[area + HEADS_AT..area + LEVEL_SIZE], work[SCRATCH..SCRATCH + REG], c[d + CANDS]);
+        if c[r] != 0 {
+            let q = mask_at(c, r);
+            clear_unknown(work[SCRATCH..SCRATCH + REG], work[q..q + REG], n);
+        }
+    } else {
+        let mut more = 1;
+        while more != 0 {
+            let (found, again) = next_pairs(work, c, m, keys, level);
+            mark(work[SCRATCH..SCRATCH + REG], work[LISTS..LISTS + 10240], found);
+            more = again;
+        }
+    }
+    let count = choose_marked(work[LISTS..LISTS + 2048], work[SCRATCH..SCRATCH + REG], n, plan[STEP * i + D] - 1);
+    c[HELD] = 0;
+    return listed(work, c, count);
+}
+
+fn run_probe(work: &mut [u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * plan[STEP * i + A];
+    let level = c[LEVEL];
+    let d = DEPTH + 8 * level;
+    let area = LEVEL_SIZE * level;
+    let n = c[N];
+    hash_keys(work, plan[STEP * i + B], plan[STEP * i + C], n, area + HEADS_AT);
+    c[d + BACK] = i;
+    c[d + BEFORE] = n;
+    c[d + NEXT] = 0;
+    c[d + LONG] = 0;
+    c[d + CANDS] = probe_heads(work[c[m + BASE]..c[m + END]], work[area + CANDS_AT..area + HEADS_AT],
+        work[area + HEADS_AT..area + LEVEL_SIZE], n, 60 - c[m + INDEX], LINK, 1);
+    if plan[STEP * i + D] != 0 { return run_marks(work, plan, c, i); }
+    settle(work, c);
+    c[WHOLE] = 0;
+    c[LEVEL] = level + 1;
+    c[N] = 0;
+    return Answer::Ok;
+}
+
+fn run_step(out: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let op = plan[STEP * i + OP];
+    if op < AND {
+        if op == RANGE { return run_range(work, data, plan, c, i); }
+        if op == MATCH { return run_match(work, data, plan, c, i); }
+        if op == LOAD || op == PACK { return run_load(work, data, plan, c, i); }
+        if op == MATH {
+            return run_math(work, c, plan[STEP * i + C], plan[STEP * i + TO], plan[STEP * i + A], plan[STEP * i + B]);
+        }
+        if op == COMPARE {
+            return run_compare(work, c, plan[STEP * i + C], plan[STEP * i + TO], plan[STEP * i + A], plan[STEP * i + B]);
+        }
+        let v = value_at(plan[STEP * i + TO]);
+        fill64(work[v..v + REG], c[N], plan[STEP * i + C]);
+        c[plan[STEP * i + TO]] = 0;
+        return Answer::Ok;
+    }
+    if op <= OR { return run_logic(work, c, op, plan[STEP * i + TO], plan[STEP * i + A], plan[STEP * i + B]); }
+    if op < WHERE || op == TAKE { return run_one(work, c, op, plan[STEP * i + TO], plan[STEP * i + A]); }
+    if op == WHERE { return run_where(work, plan, c, i); }
+    if op == EMIT { return run_emit(out, work, plan, c, i); }
+    if op == KEEP { return run_keep(work, plan, c, i); }
+    if op == PROBE { return run_probe(work, plan, c, i); }
+    if op == GROUP { return run_group(work, plan, c, i); }
+    if op == INTERN { return run_intern(work, data, plan, c, i); }
+    if op <= TOTAL { return run_fetch(work, plan, c, i); }
+    return run_total(work, plan, c, i);
+}
+
+fn resume(work: &mut [u8], plan: &[u64], c: &mut [u64]) -> usize
+    requires c.len() >= CONTROL
+{
+    while c[LEVEL] > 0 {
+        let level = c[LEVEL] - 1;
+        let d = DEPTH + 8 * level;
+        if c[d + NEXT] < c[d + CANDS] {
+            let i = c[d + BACK];
+            let m = META + META_SIZE * plan[STEP * i + A];
+            let (found, more) = next_pairs(work, c, m, plan[STEP * i + B], level);
+            if found > 0 {
+                let from = LEVEL_SIZE * level;
+                let to = from + LEVEL_SIZE;
+                copy16(work[to..to + 2048], work[from..from + 2048], work[LISTS..LISTS + 2048], found);
+                c[N] = found;
+                c[HELD] = m;
+                return i + 1;
+            }
+        } else { c[LEVEL] = level; }
+    }
+    return 0;
+}
+
+fn run_batch(out: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], first: usize)
+    -> (Answer, usize)
+    requires c.len() >= CONTROL
+{
+    let mut i = first;
+    let mut fuel = ONES;
+    while fuel > 0 {
+        fuel = fuel - 1;
+        let mut over = false;
+        if i >= plan.len() / STEP || c[N] == 0 { over = true; } else {
+            if plan[STEP * i + OP] <= SORT { over = true; }
+        }
+        if over {
+            i = resume(work, plan, c);
+            if i == 0 { return (Answer::Ok, 0); }
+        } else {
+            let answer = run_step(out, work, data, plan, c, i);
+            if answer != Answer::Ok { return (answer, i); }
+            if c[DONE] != 0 { return (Answer::Ok, 0); }
+            i = i + 1;
+        }
+    }
+    return (Answer::Space, 0);
+}
+
+fn run_pipe(out: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], first: usize)
+    -> (Answer, usize)
+    requires c.len() >= CONTROL
+{
+    let mut rows = plan[STEP * first + A];
+    let mut m = 0;
+    if plan[STEP * first + OP] == WALK {
+        m = META + META_SIZE * plan[STEP * first + A];
+        rows = c[m + HAVE];
+        if plan[STEP * first + B] == 1 { rows = c[m + ROWS]; }
+    }
+    let mut from = 0;
+    while from < rows {
+        let mut n = rows - from;
+        if n > BATCH { n = BATCH; }
+        c[N] = n;
+        c[FROM] = from;
+        c[LEVEL] = 0;
+        c[HELD] = m;
+        c[WHOLE] = 1;
+        if m != 0 {
+            let base = c[m + FIRST];
+            let stride = c[m + STRIDE];
+            if plan[STEP * first + B] == 0 {
+                fill_steps(work[HITS..HITS + REG], n, base + from * stride, stride);
+            } else {
+                let half = 12 * (c[m + ROOM] + 1 >> 1 << 1);
+                let at = c[m + END] + half * c[m + SIDE] + half / 12 * 8 + 4 * from;
+                order_hits(work[HITS..HITS + REG], work[at..at + 4 * n], n, base, stride);
+            }
+        }
+        let (answer, i) = run_batch(out, work, data, plan, c, first + 1);
+        if answer != Answer::Ok { return (answer, i); }
+        if c[DONE] != 0 { return (Answer::Ok, 0); }
+        from = from + n;
+    }
+    return (Answer::Ok, 0);
+}
+
+fn sort_cell(plan: &[u64], c: &[u64], m: usize, i: usize, k: usize) -> u64
+    requires c.len() >= CONTROL
+{
+    let cell = plan[STEP * i + B] >> 8 * k & 255;
+    let kind = c[m + KINDS + cell];
+    let how = (kind >> 12 & 1) << 17 | (plan[STEP * i + C] >> 8 * k & 255) << 8 | cell;
+    if kind >> 4 & 255 >= LETTERS { return how | 1 << 16; }
+    return how;
+}
+
+fn run_sort(work: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * plan[STEP * i + A];
+    let half = 12 * (c[m + ROOM] + 1 >> 1 << 1);
+    let area = c[m + END];
+    let mut n = c[m + HAVE];
+    let index = area + half / 12 * 8;
+    number_rows(work[index..area + half], n);
+    let want = plan[STEP * i + TO];
+    if want != 0 {
+        n = cut_rows(work[area..area + 2 * half], work[SCRATCH..SCRATCH + REG], work[c[m + BASE]..area], n,
+            c[m + FIRST], c[m + STRIDE], sort_cell(plan, c, m, i, 0), want);
+    }
+    let mut side = 0;
+    let mut k = plan[STEP * i + D];
+    while k > 0 {
+        k = k - 1;
+        let how = side << 32 | sort_cell(plan, c, m, i, k);
+        side = sort_rows(work[area..area + 2 * half], work[SCRATCH..SCRATCH + REG], work[c[m + BASE]..area], data,
+            n, c[m + FIRST], c[m + STRIDE], how);
+    }
+    c[m + SIDE] = side;
+    if want != 0 && want < n { n = want; }
+    c[m + ROWS] = n;
+    return 0;
+}
+
+pub fn column_run(out: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64]) -> (Answer, usize)
+    stack 4096
+{
+    let mut c: [u64; 392];
+    let mut k = 0;
+    while k < c.len() {
+        c[k] = 0;
+        k = k + 1;
+    }
+    if plan.len() % STEP != 0 { return (Answer::Plan, plan.len() / STEP); }
+    if data.len() >= LIMIT || work.len() >= LIMIT { return (Answer::Space, 0); }
+    let (answer, at) = check(c, plan, data.len());
+    if answer != Answer::Ok { return (answer, at); }
+    if lay_out(c, work) != Answer::Ok { return (Answer::Space, 0); }
+    let mut s = 0;
+    while s < STORES {
+        let m = META + META_SIZE * s;
+        if c[m + KIND] == GROUPER && c[m + KEYS] == 0 { blank_group(work, c, m); }
+        s = s + 1;
+    }
+    fill64(work[LANES..LANES + 4 * LANE], LANE / 2, 0);
+    c[DIRTY] = 1;
+    let mut i = 0;
+    while i < plan.len() / STEP {
+        let op = plan[STEP * i + OP];
+        if op == SCAN || op == WALK {
+            let (state, where_at) = run_pipe(out, work, data, plan, c, i);
+            if state != Answer::Ok { return (state, where_at); }
+            if c[DONE] != 0 { return (Answer::Ok, c[MADE]); }
+        }
+        if op == SORT { run_sort(work, data, plan, c, i); }
+        i = i + 1;
+    }
+    return (Answer::Ok, c[MADE]);
+}

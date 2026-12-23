@@ -1,0 +1,14 @@
+pel-hol-3
+ta bool
+ta ind
+ta fun 1 1
+c %S 2
+v x 1
+a 0 1
+REFL 2
+ta fun 1 0
+ta fun 1 3
+c = 4
+a 3 2
+a 4 2
+theorem loose 0 5

@@ -1,0 +1,18 @@
+pel-hol-3
+ta bool
+v y 0
+define open 0
+b 0 0
+ta fun 0 0
+l 1 1
+ta fun 1 0
+ta fun 1 2
+c = 3
+a 3 2
+a 4 2
+REFL 5
+ta fun 0 1
+c = 4
+a 6 5
+a 7 5
+theorem t 0 8

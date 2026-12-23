@@ -1,0 +1,325 @@
+use lz4;
+use xxhash;
+
+enum Step { More, Drain, Header, Block, Sum, Size }
+
+const STATE: usize = 24;
+const AT: usize = 0;
+const NEED: usize = 1;
+const PHASE: usize = 2;
+const FLAGS: usize = 3;
+const MOST: usize = 4;
+const FLOOR: usize = 5;
+const HASHED: usize = 6;
+const TOTAL: usize = 7;
+const CONTENT: usize = 8;
+const LEFT: usize = 9;
+const LANES: usize = 10;
+const NAME: usize = 14;
+const REST: usize = 15;
+const DICT: usize = 16;
+const LEVEL: usize = 17;
+
+const START: usize = 0;
+const BLOCKS: usize = 1;
+const SKIP: usize = 2;
+const LEGACY: usize = 3;
+
+const FRAME: usize = 407708164;
+const OLD: usize = 407642370;
+const PASS: usize = 25481893;
+const WINDOW: usize = 65536;
+const CHUNK: usize = 8388608;
+const PACKED: usize = 8421520;
+
+const ALONE: usize = 32;
+const SUMMED: usize = 16;
+const SIZED: usize = 8;
+const HASHES: usize = 4;
+const NAMED: usize = 1;
+
+spec fn fits(t: &[u64], size: usize) -> bool {
+    t.len() >= STATE && t[AT] <= size && t[FLOOR] <= t[AT]
+        && t[HASHED] <= t[AT] && t[FLOOR] <= t[HASHED] && t[PHASE] <= LEGACY
+        && t[MOST] <= CHUNK && t[REST] < 16 && t[DICT] <= WINDOW
+        && (t[DICT] == 0 || 16 + t[DICT] <= t[AT])
+}
+
+spec fn origin(t: &[u64]) -> usize { if t[DICT] == 0 { 0 } else { t[DICT] + 16 } }
+
+fn home(t: &[u64]) -> usize
+    requires t.len() >= STATE
+    ensures result == origin(t)
+{
+    if t[DICT] == 0 { return 0; }
+    return t[DICT] + 16;
+}
+
+fn wait_for(t: &mut [u64], n: usize) -> Step
+    requires t.len() >= STATE
+{
+    t[NEED] = n;
+    return Step::More;
+}
+
+fn hash(t: &mut [u64], out: &mut [u8]) -> usize
+    requires fits(t, out.len()) == true
+{
+    let mut from = t[HASHED];
+    let mut rest = t[REST];
+    if rest > 0 {
+        while from < t[AT] && rest < 16 {
+            out[rest] = out[from];
+            from = from + 1;
+            rest = rest + 1;
+        }
+        if rest == 16 {
+            let (a, b, c, d) = stripes(out[0..16], t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]);
+            t[LANES] = a;
+            t[LANES + 1] = b;
+            t[LANES + 2] = c;
+            t[LANES + 3] = d;
+            rest = 0;
+        }
+        t[REST] = rest;
+    }
+    let n = t[AT] - from;
+    let end = from + (n - n % 16);
+    let (a, b, c, d) = stripes(out[from..end], t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]);
+    t[LANES] = a;
+    t[LANES + 1] = b;
+    t[LANES + 2] = c;
+    t[LANES + 3] = d;
+    t[HASHED] = end;
+    return 0;
+}
+
+fn total(t: &[u64], out: &[u8]) -> usize
+    requires fits(t, out.len()) == true
+{
+    let mut h = P5;
+    if t[TOTAL] >= 16 {
+        h = mixed(t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]);
+    }
+    h = h.wrapping_add(t[TOTAL]);
+    if t[REST] > 0 { return finish(h, out[0..t[REST]]); }
+    return finish(h, out[t[HASHED]..t[AT]]);
+}
+
+fn opening(t: &mut [u64], flags: usize, most: usize, content: usize) -> usize
+    requires t.len() >= STATE
+{
+    t[PHASE] = BLOCKS;
+    t[FLAGS] = flags;
+    t[MOST] = most;
+    t[FLOOR] = t[AT] - t[DICT];
+    t[HASHED] = t[AT];
+    t[REST] = 0;
+    t[TOTAL] = 0;
+    t[CONTENT] = content;
+    t[LANES] = START1;
+    t[LANES + 1] = START2;
+    t[LANES + 2] = START3;
+    t[LANES + 3] = START4;
+    return 0;
+}
+
+fn begin(t: &mut [u64], s: &[u8]) -> (Step, usize)
+    requires t.len() >= STATE, s.len() >= 4
+    ensures result.1 <= s.len()
+{
+    let magic = s.read_u32_le(0);
+    if magic >> 4 == PASS {
+        if s.len() < 8 { return (wait_for(t, 8), 0); }
+        t[LEFT] = s.read_u32_le(4);
+        if t[LEFT] > 0 { t[PHASE] = SKIP; }
+        return (Step::More, 8);
+    }
+    if magic == OLD {
+        opening(t, ALONE, CHUNK, 0);
+        t[PHASE] = LEGACY;
+        return (Step::More, 4);
+    }
+    if magic != FRAME { return (Step::Header, 0); }
+    if s.len() < 7 { return (wait_for(t, 7), 0); }
+    let flags = s[4];
+    let shape = s[5];
+    if flags >> 6 != 1 || flags & 2 != 0 || shape & 143 != 0 || shape < 64 {
+        return (Step::Header, 0);
+    }
+    let mut size = 6;
+    if flags & SIZED != 0 { size = size + 8; }
+    if flags & NAMED != 0 { size = size + 4; }
+    if s.len() <= size { return (wait_for(t, size + 1), 0); }
+    if xxh32(s[4..size]) >> 8 & 255 != s[size] { return (Step::Header, 0); }
+    let mut content = 0;
+    if flags & SIZED != 0 { content = s.read_u64_le(6); }
+    opening(t, flags, 1 << 8 + 2 * (shape >> 4), content);
+    return (Step::More, size + 1);
+}
+
+fn closing(t: &mut [u64], out: &[u8], s: &[u8]) -> (Step, usize)
+    requires fits(t, out.len()) == true, s.len() >= 4
+    ensures result.1 <= s.len()
+{
+    let flags = t[FLAGS];
+    if flags & SIZED != 0 && t[CONTENT] != t[TOTAL] { return (Step::Size, 0); }
+    if flags & HASHES == 0 {
+        t[PHASE] = START;
+        return (Step::More, 4);
+    }
+    if s.len() < 8 { return (wait_for(t, 8), 0); }
+    if total(t, out) != s.read_u32_le(4) { return (Step::Sum, 0); }
+    t[PHASE] = START;
+    return (Step::More, 8);
+}
+
+fn block(t: &mut [u64], out: &mut [u8], s: &[u8]) -> (Step, usize)
+    requires fits(t, out.len()) == true, s.len() >= 4, out.len() < 281474976710656
+    ensures result.1 <= s.len()
+{
+    let head = s.read_u32_le(0);
+    let mut size = head;
+    let mut plain = false;
+    let mut most = PACKED;
+    let flags = t[FLAGS];
+    if t[PHASE] == BLOCKS {
+        size = head & 2147483647;
+        if head != size { plain = true; }
+        most = t[MOST];
+    }
+    if size > most { return (Step::Block, 0); }
+    let mut end = 4 + size;
+    if flags & SUMMED != 0 { end = end + 4; }
+    if s.len() < end { return (wait_for(t, end), 0); }
+    if flags & SUMMED != 0 && xxh32(s[4..4 + size]) != s.read_u32_le(4 + size) {
+        return (Step::Sum, 0);
+    }
+    let at = t[AT];
+    let room = out.len() - at;
+    let mut made = size;
+    if plain {
+        if room < size { return (Step::Drain, 0); }
+        copy(out[at..at + size], s[4..4 + size]);
+    } else {
+        let mut low = t[FLOOR];
+        if flags & ALONE != 0 { low = at; }
+        if flags & ALONE != 0 && t[DICT] > 0 && t[PHASE] == BLOCKS {
+            low = 16;
+            if at != home(t) { return (Step::Drain, 0); }
+        }
+        let (answer, stop) = lz4_block(out[low..out.len()], at - low, s[4..4 + size]);
+        if answer == Answer::Full && room < t[MOST] { return (Step::Drain, 0); }
+        if answer != Answer::Ok { return (Step::Block, 0); }
+        made = low + stop - at;
+        if made > t[MOST] { return (Step::Block, 0); }
+    }
+    t[AT] = at + made;
+    t[TOTAL] = t[TOTAL].wrapping_add(made);
+    if flags & HASHES != 0 { hash(t, out); } else { t[HASHED] = t[AT]; }
+    return (Step::More, end);
+}
+
+fn advance(t: &mut [u64], out: &mut [u8], s: &[u8]) -> (Step, usize)
+    requires fits(t, out.len()) == true, 0 < s.len(), out.len() < 281474976710656
+    ensures result.1 <= s.len()
+{
+    let phase = t[PHASE];
+    if phase == SKIP {
+        let left = t[LEFT];
+        if s.len() < left {
+            t[LEFT] = left - s.len();
+            return (Step::More, s.len());
+        }
+        t[PHASE] = START;
+        return (Step::More, left);
+    }
+    if s.len() < 4 { return (wait_for(t, 4), 0); }
+    if phase == START {
+        if t[DICT] > 0 && t[AT] != home(t) { return (Step::Drain, 0); }
+        return begin(t, s);
+    }
+    let head = s.read_u32_le(0);
+    if phase == BLOCKS && head == 0 { return closing(t, out, s); }
+    if phase == LEGACY && head > PACKED {
+        t[PHASE] = START;
+        if t[DICT] > 0 && t[AT] != home(t) { return (Step::Drain, 0); }
+        return begin(t, s);
+    }
+    return block(t, out, s);
+}
+
+pub fn lz4_open(t: &mut [u64], dictionary: usize) -> usize
+    requires t.len() >= STATE, dictionary <= WINDOW
+{
+    for k in 0..STATE { t[k] = 0; }
+    t[DICT] = dictionary;
+    t[AT] = home(t);
+    t[HASHED] = t[AT];
+    return t[AT];
+}
+
+pub fn lz4_read(t: &mut [u64], out: &mut [u8], src: &[u8]) -> (Step, usize)
+    requires fits(t, out.len()) == true, out.len() < 281474976710656
+    ensures result.1 <= src.len()
+{
+    let mut i = 0;
+    t[NEED] = 1;
+    while i < src.len()
+        invariant i <= src.len(), fits(t, out.len()) == true
+    {
+        let (step, used) = advance(t, out, src[i..src.len()]);
+        i = i + used;
+        if step != Step::More || used == 0 { return (step, i); }
+    }
+    return (Step::More, i);
+}
+
+fn moved(out: &mut [u8], to: usize, from: usize, end: usize) -> usize
+    requires to <= from, from <= end, end <= out.len()
+    ensures result == to + (end - from), forall j in 0..end - from: out[to + j] == old(out[from + j]),
+        forall j in 0..to: out[j] == old(out[j])
+{
+    let n = end - from;
+    let mut k = 0;
+    while n - k >= 8
+        invariant k <= n, forall j in 0..k: out[to + j] == old(out[from + j]),
+            forall j in k..n: out[from + j] == old(out[from + j]),
+            forall j in 0..to: out[j] == old(out[j])
+    {
+        out.write_u64_le(to + k, out.read_u64_le(from + k));
+        k = k + 8;
+    }
+    while k < n
+        invariant k <= n, forall j in 0..k: out[to + j] == old(out[from + j]),
+            forall j in k..n: out[from + j] == old(out[from + j]),
+            forall j in 0..to: out[j] == old(out[j])
+    {
+        out[to + k] = out[from + k];
+        k = k + 1;
+    }
+    return to + n;
+}
+
+pub fn lz4_drop(t: &mut [u64], out: &mut [u8]) -> usize
+    requires fits(t, out.len()) == true
+    ensures result == t[AT], origin(t) <= result, result <= origin(t) + WINDOW || result == old(t[AT])
+{
+    let at = t[AT];
+    let first = home(t);
+    if t[PHASE] != START && (t[FLAGS] & ALONE == 0 || t[DICT] == 0) {
+        if at <= first + WINDOW { return at; }
+        let from = at - WINDOW;
+        t[AT] = moved(out, first, from, at);
+        let shift = from - first;
+        if t[FLOOR] > shift { t[FLOOR] = t[FLOOR] - shift; } else { t[FLOOR] = 0; }
+        if t[FLOOR] < first { t[FLOOR] = first; }
+        t[HASHED] = t[HASHED] - shift;
+        return t[AT];
+    }
+    if t[HASHED] < at { t[REST] = moved(out, 0, t[HASHED], at); }
+    t[AT] = first;
+    t[HASHED] = first;
+    t[FLOOR] = first;
+    return first;
+}

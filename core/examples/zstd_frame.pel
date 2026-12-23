@@ -1,0 +1,388 @@
+use lz4;
+use xxh64;
+use zstd;
+
+enum Reply { Ok, More, Drain, Header, Window, Block, Sum, Size, Book, Full }
+
+const NEED: usize = 1;
+const PHASE: usize = 2;
+const FLAGS: usize = 3;
+const HASHED: usize = 6;
+const TOTAL: usize = 7;
+const CONTENT: usize = 8;
+const REST: usize = 9;
+const LANES: usize = 10;
+const WINDOW: usize = 14;
+const DICT: usize = 15;
+const BOUND: usize = 31;
+const WHOLE: usize = 32;
+const NAME: usize = 33;
+const BOOKED: usize = 34;
+
+const START: usize = 0;
+const BLOCKS: usize = 1;
+const SKIP: usize = 2;
+const LAST: usize = 3;
+
+const MAGIC: usize = 4247762216;
+const PASS: usize = 25481893;
+const BOOK: usize = 3962610743;
+const HASHES: usize = 1;
+const SIZED: usize = 2;
+const WIDEST: usize = 2147483648;
+
+spec fn sound(t: &[u64], size: usize) -> bool {
+    t.len() >= CELLS && t[AT] <= size && t[FLOOR] <= t[AT] && t[HASHED] <= t[AT]
+        && t[FLOOR] <= t[HASHED] && t[MOST] <= BLOCK && t[PHASE] <= LAST && t[DICT] <= t[AT]
+}
+
+fn wait_for(t: &mut [u64], n: usize) -> (Reply, usize)
+    requires t.len() >= CELLS
+{
+    t[NEED] = n;
+    return (Reply::More, 0);
+}
+
+fn hash(t: &mut [u64], out: &[u8]) -> usize
+    requires sound(t, out.len()) == true
+{
+    let from = t[HASHED];
+    let n = t[AT] - from;
+    let end = t[AT] - n % 32;
+    let (a, b, c, d) = stripes(out[from..end], t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3], P1, P2);
+    t[LANES] = a;
+    t[LANES + 1] = b;
+    t[LANES + 2] = c;
+    t[LANES + 3] = d;
+    t[HASHED] = end;
+    return 0;
+}
+
+fn total(t: &[u64], out: &[u8]) -> usize
+    requires sound(t, out.len()) == true
+{
+    let mut h = P5;
+    if t[TOTAL] >= 32 { h = mixed(t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]); }
+    return finish(h.wrapping_add(t[TOTAL]), out[t[HASHED]..t[AT]]);
+}
+
+fn number(s: &[u8], at: usize, n: usize) -> usize
+    requires at <= s.len(), n <= s.len() - at, n <= 8
+{
+    let mut x = 0;
+    let mut k = n;
+    while k > 0 {
+        k = k - 1;
+        x = x << 8 | s[at + k];
+    }
+    return x;
+}
+
+fn recall(t: &mut [u64]) -> usize
+    requires t.len() >= CELLS
+{
+    t[TREE] = BOOK_TREE;
+    t[LITS] = BOOK_LITS;
+    t[OFFS] = BOOK_OFFS;
+    t[SIZES] = BOOK_SIZES;
+    t[LITS_LOG] = t[BOOKED + 1];
+    t[OFFS_LOG] = t[BOOKED + 2];
+    t[SIZES_LOG] = t[BOOKED + 3];
+    t[REP] = t[BOOKED + 4];
+    t[REP + 1] = t[BOOKED + 5];
+    t[REP + 2] = t[BOOKED + 6];
+    return 0;
+}
+
+fn begin(t: &mut [u64], s: &[u8]) -> (Reply, usize)
+    requires t.len() >= CELLS, s.len() >= 4
+    ensures result.1 <= s.len()
+{
+    let magic = s.read_u32_le(0);
+    if magic >> 4 == PASS {
+        if s.len() < 8 { return wait_for(t, 8); }
+        t[REST] = s.read_u32_le(4);
+        t[PHASE] = SKIP;
+        return (Reply::More, 8);
+    }
+    if magic != MAGIC { return (Reply::Header, 0); }
+    if s.len() < 6 { return wait_for(t, 6); }
+    let shape = s[4];
+    let single = shape >> 5 & 1;
+    let mut names = shape & 3;
+    if names == 3 { names = 4; }
+    let mut sizes = 1 << (shape >> 6);
+    if shape >> 6 == 0 { sizes = single; }
+    let used = 6 - single + names + sizes;
+    if s.len() < used { return wait_for(t, used); }
+    if shape & 8 != 0 { return (Reply::Header, 0); }
+    let name = number(s, 6 - single, names);
+    let mut content = number(s, 6 - single + names, sizes);
+    if sizes == 2 { content = content + 256; }
+    let mut window = content;
+    if single == 0 {
+        let base = 1 << 10 + (s[5] >> 3);
+        window = base + (base >> 3) * (s[5] & 7);
+    }
+    let mut needs = window;
+    if sizes > 0 && content < window { needs = content; }
+    if needs > t[BOUND] && t[WHOLE] == 0 || window >> 32 != 0 && single == 0 {
+        return (Reply::Window, 0);
+    }
+    if name != 0 && name != t[NAME] { return (Reply::Book, 0); }
+    fresh(t);
+    if t[BOOKED] != 0 { recall(t); }
+    t[FLOOR] = t[AT] - t[DICT];
+    t[HASHED] = t[AT];
+    t[TOTAL] = 0;
+    t[CONTENT] = content;
+    t[WINDOW] = window;
+    t[MOST] = window;
+    if window > BLOCK { t[MOST] = BLOCK; }
+    t[FLAGS] = shape >> 2 & 1;
+    if sizes > 0 { t[FLAGS] = t[FLAGS] | SIZED; }
+    t[LANES] = START1;
+    t[LANES + 1] = START2;
+    t[LANES + 2] = START3;
+    t[LANES + 3] = START4;
+    t[PHASE] = BLOCKS;
+    return (Reply::More, used);
+}
+
+fn closing(t: &mut [u64], out: &[u8], s: &[u8]) -> (Reply, usize)
+    requires sound(t, out.len()) == true
+    ensures result.1 <= s.len()
+{
+    if t[FLAGS] & SIZED != 0 && t[CONTENT] != t[TOTAL] { return (Reply::Size, 0); }
+    t[PHASE] = START;
+    if t[FLAGS] & HASHES == 0 { return (Reply::More, 0); }
+    if s.len() < 4 {
+        t[PHASE] = LAST;
+        return wait_for(t, 4);
+    }
+    if total(t, out) & 4294967295 != s.read_u32_le(0) { return (Reply::Sum, 0); }
+    return (Reply::More, 4);
+}
+
+fn part(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8]) -> (Reply, usize)
+    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < 281474976710656
+    ensures result.1 <= s.len()
+{
+    if s.len() < 3 { return wait_for(t, 3); }
+    let head = s.read_u16_le(0) | s[2] << 16;
+    let kind = head >> 1 & 3;
+    let size = head >> 3;
+    if kind == 3 || size > t[MOST] { return (Reply::Block, 0); }
+    let mut used = 3 + size;
+    if kind == 1 { used = 4; }
+    if s.len() < used { return wait_for(t, used); }
+    let at = t[AT];
+    let space = out.len() - at;
+    if t[WHOLE] == 0 && space < t[MOST] { return (Reply::Drain, 0); }
+    if kind == 2 {
+        let answer = block(t, room, out, s[3..used]);
+        if answer == Answer::Full { return (Reply::Full, 0); }
+        if answer != Answer::Ok { return (Reply::Block, 0); }
+    } else {
+        if size > space { return (Reply::Full, 0); }
+        if kind == 0 { copy(out[at..at + size], s[3..3 + size]); } else { paint(out[at..at + size], s[3]); }
+        t[AT] = at + size;
+    }
+    t[TOTAL] = t[TOTAL].wrapping_add(t[AT] - at);
+    if t[FLAGS] & HASHES != 0 { hash(t, out); } else { t[HASHED] = t[AT]; }
+    if head & 1 != 0 { t[PHASE] = LAST; }
+    return (Reply::More, used);
+}
+
+fn moved(out: &mut [u8], to: usize, from: usize, end: usize) -> usize
+    requires to <= from, from <= end, end <= out.len()
+    ensures result == to + (end - from), forall j in 0..end - from: out[to + j] == old(out[from + j]),
+        forall j in 0..to: out[j] == old(out[j])
+{
+    let n = end - from;
+    let mut k = 0;
+    while n - k >= 32 {
+        let a = out.read_u64_le(from + k);
+        let b = out.read_u64_le(from + k + 8);
+        let c = out.read_u64_le(from + k + 16);
+        let d = out.read_u64_le(from + k + 24);
+        out.write_u64_le(to + k, a);
+        out.write_u64_le(to + k + 8, b);
+        out.write_u64_le(to + k + 16, c);
+        out.write_u64_le(to + k + 24, d);
+        k = k + 32;
+    }
+    while k < n {
+        out[to + k] = out[from + k];
+        k = k + 1;
+    }
+    return to + n;
+}
+
+fn reset(t: &mut [u64], bound: usize) -> usize
+    requires t.len() >= CELLS
+{
+    let mut k = 0;
+    while k < 64 {
+        t[k] = 0;
+        k = k + 1;
+    }
+    t[BOUND] = bound;
+    return 0;
+}
+
+pub fn zstd_open(t: &mut [u64], bound: usize) -> usize
+    requires t.len() >= CELLS
+{
+    prepare(t);
+    return reset(t, bound);
+}
+
+fn kept(t: &mut [u64], s: &[u8]) -> usize
+    requires t.len() >= CELLS, s.len() >= 8
+    ensures result <= s.len()
+{
+    let used = tree(t, s[8..], BLOCK);
+    if used == 0 { return 0; }
+    let mut k = 0;
+    while k < 2048 {
+        t[BOOK_TREE + k] = t[TREE_OWN + k];
+        k = k + 1;
+    }
+    let mut at = 8 + used;
+    let (far, m, a) = counts(t, s[at..], 32, 8);
+    if far == 0 { return 0; }
+    spread_codes(t, BOOK_OFFS, far, m, OF_OFFS);
+    at = at + a;
+    let (long, n, b) = counts(t, s[at..], 53, 9);
+    if long == 0 { return 0; }
+    spread_codes(t, BOOK_SIZES, long, n, OF_SIZES);
+    at = at + b;
+    let (wide, r, c) = counts(t, s[at..], 36, 9);
+    if wide == 0 { return 0; }
+    spread_codes(t, BOOK_LITS, wide, r, OF_LITS);
+    at = at + c;
+    if s.len() - at < 12 { return 0; }
+    let rest = s.len() - at - 12;
+    t[BOOKED + 1] = wide;
+    t[BOOKED + 2] = far;
+    t[BOOKED + 3] = long;
+    k = 0;
+    while k < 3 {
+        let back = s.read_u32_le(at + 4 * k);
+        if back == 0 || back > rest { return 0; }
+        t[BOOKED + 4 + k] = back;
+        k = k + 1;
+    }
+    t[NAME] = s.read_u32_le(4);
+    t[BOOKED] = 1;
+    return at + 12;
+}
+
+pub fn zstd_book(t: &mut [u64], out: &mut [u8], book: &[u8]) -> Reply
+    stack 1024
+    requires t.len() >= CELLS, t[AT] == 0, t[PHASE] == START
+{
+    let mut from = 0;
+    if book.len() >= 8 {
+        if book.read_u32_le(0) == BOOK {
+            from = kept(t, book);
+            if from == 0 { return Reply::Book; }
+        }
+    }
+    let n = book.len() - from;
+    if n > out.len() { return Reply::Full; }
+    copy(out[0..n], book[from..]);
+    t[DICT] = n;
+    t[AT] = n;
+    t[HASHED] = n;
+    return Reply::Ok;
+}
+
+pub fn zstd_read(t: &mut [u64], room: &mut [u8], out: &mut [u8], src: &[u8]) -> (Reply, usize)
+    stack 1024
+    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < 281474976710656
+    ensures result.1 <= src.len()
+{
+    let mut i = 0;
+    let mut fuel = 2 * src.len() + 2;
+    t[NEED] = 1;
+    while fuel > 0
+        invariant i <= src.len(), sound(t, out.len()) == true
+    {
+        fuel = fuel - 1;
+        let phase = t[PHASE];
+        let rest = src.len() - i;
+        let mut answer = Reply::More;
+        let mut used = 0;
+        if phase == LAST {
+            let (third, c) = closing(t, out, src[i..]);
+            if third != Reply::More || t[PHASE] == LAST { return (third, i); }
+            i = i + c;
+            continue;
+        }
+        if rest == 0 { return (Reply::More, i); }
+        if phase == SKIP {
+            let skip = t[REST];
+            if rest < skip {
+                t[REST] = skip - rest;
+                return (Reply::More, src.len());
+            }
+            i = i + skip;
+            t[PHASE] = START;
+            continue;
+        }
+        if phase == START {
+            if rest < 4 {
+                t[NEED] = 4;
+                return (Reply::More, i);
+            }
+            if t[DICT] > 0 && t[AT] != t[DICT] { return (Reply::Drain, i); }
+            let (first, a) = begin(t, src[i..]);
+            answer = first;
+            used = a;
+        } else {
+            let (second, b) = part(t, room, out, src[i..]);
+            answer = second;
+            used = b;
+        }
+        if answer != Reply::More || used == 0 { return (answer, i); }
+        i = i + used;
+    }
+    return (Reply::More, i);
+}
+
+pub fn zstd_drop(t: &mut [u64], out: &mut [u8]) -> usize
+    requires sound(t, out.len()) == true
+    ensures result == t[AT]
+{
+    let at = t[AT];
+    let first = t[DICT];
+    let mut from = at;
+    if t[PHASE] == BLOCKS || t[PHASE] == LAST {
+        if at - first <= t[WINDOW] { return at; }
+        from = at - t[WINDOW];
+        if t[HASHED] < from { from = t[HASHED]; }
+        if from <= first { return at; }
+    }
+    moved(out, first, from, at);
+    let shift = from - first;
+    t[AT] = at - shift;
+    if t[HASHED] > shift { t[HASHED] = t[HASHED] - shift; }
+    if t[HASHED] < first || t[PHASE] == START { t[HASHED] = first; }
+    if t[FLOOR] > first + shift { t[FLOOR] = t[FLOOR] - shift; } else { t[FLOOR] = first; }
+    return t[AT];
+}
+
+pub fn zstd_decompress(t: &mut [u64], room: &mut [u8], out: &mut [u8], src: &[u8]) -> (Reply, usize)
+    stack 2048
+    requires t.len() >= CELLS, room.len() >= LITERALS, out.len() < 281474976710656
+    ensures result.0 == Reply::Ok ==> result.1 <= out.len()
+{
+    reset(t, WIDEST);
+    t[WHOLE] = 1;
+    let (answer, used) = zstd_read(t, room, out, src);
+    if answer != Reply::More { return (answer, used); }
+    if t[PHASE] != START || used != src.len() { return (Reply::More, used); }
+    return (Reply::Ok, t[AT]);
+}

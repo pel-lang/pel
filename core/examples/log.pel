@@ -1,5 +1,6 @@
 const LOG_STEP: usize = 11400714819323198485;
-const LOG_MAGIC: usize = 734446620146156880;
+const LOG_MAGIC: usize = 734728095122867536;
+const LOG_FIRST: usize = 734446620146156880;
 
 spec fn log_mixed(h: usize, w: usize) -> usize {
     (h ^ w).wrapping_mul(LOG_STEP) ^ (h ^ w).wrapping_mul(LOG_STEP) >> 32
@@ -395,13 +396,14 @@ pub fn log_open(d: &mut [u8], generation: usize, base: usize) -> usize
 
 pub fn log_head(s: &[u8]) -> (usize, usize)
     ensures result.0 != 0 ==> s.len() >= 32,
-        result.0 != 0 ==> s.read_u64_le(0) == LOG_MAGIC,
+        result.0 != 0 ==> s.read_u64_le(0) == LOG_MAGIC || s.read_u64_le(0) == LOG_FIRST,
         result.0 != 0 ==> s.read_u64_le(16) == result.0,
         result.0 != 0 ==> s.read_u64_le(24) == log_sum(s, 0, 0, 3),
         result.0 != 0 ==> result.1 == log_sum(s, 0, 0, 2)
 {
     if s.len() < 32 { return (0, 0); }
-    if s.read_u64_le(0) != LOG_MAGIC { return (0, 0); }
+    let kind = s.read_u64_le(0);
+    if kind != LOG_MAGIC && kind != LOG_FIRST { return (0, 0); }
     let y = log_blend(s, 0, 3);
     if s.read_u64_le(24) != y { return (0, 0); }
     let x = log_blend(s, 0, 2);

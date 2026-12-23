@@ -50,7 +50,9 @@ fn mentions(e: &Expr, names: &[String]) -> bool {
         Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) => false,
         Expr::Predicate(c) => mentions(&c.0, names) || mentions(&c.2, names),
         Expr::At(_, a, _) | Expr::Matches(_, a, _) | Expr::Old(a) => mentions(a, names),
-        Expr::Spec(_, all) | Expr::Record(_, all) => all.iter().any(|a| mentions(a, names)),
+        Expr::Spec(_, all) | Expr::Record(_, all) | Expr::Lane(_, all) => {
+            all.iter().any(|a| mentions(a, names))
+        }
         Expr::Find(a, b)
         | Expr::Slice(_, a, b)
         | Expr::Plus(a, b)
