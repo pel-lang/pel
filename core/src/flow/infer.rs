@@ -32,7 +32,7 @@ impl Flow {
                 _ => (0, MAX),
             },
             Node::Pow2(_) => (1, 1 << 63),
-            Node::Arg(_) | Node::Answer | Node::Spec(..) => (0, MAX),
+            Node::Arg(_) | Node::Answer(_) | Node::Spec(..) => (0, MAX),
             Node::Load(.., size) => (0, size.limit() - 1),
             Node::Store(..) | Node::Memory | Node::After | Node::Link => return None,
             Node::Add(a, b) => {

@@ -238,7 +238,7 @@ impl Parser<'_> {
 impl Expr {
     fn answers(&self) -> bool {
         match self {
-            Self::Name(name) => name == "result",
+            Self::Name(name) => name.starts_with("result"),
             Self::Num(_) | Self::Variant(..) | Self::Length(_) => false,
             Self::Spec(_, args) => args.iter().any(Self::answers),
             Self::Predicate(c) => c.0.answers() || c.2.answers(),
@@ -255,7 +255,8 @@ impl Expr {
     pub(crate) fn specified(&self) -> bool {
         match self {
             Self::Spec(..) | Self::Binary(..) => true,
-            Self::Num(_) | Self::Variant(..) | Self::Name(_) | Self::Length(_) => false,
+            Self::Name(name) => name.starts_with("result."),
+            Self::Num(_) | Self::Variant(..) | Self::Length(_) => false,
             Self::Predicate(c) => c.0.specified() || c.2.specified(),
             Self::Old(a) => a.specified() || a.answers(),
             Self::At(_, a, _) | Self::Matches(_, a, _) => a.specified(),

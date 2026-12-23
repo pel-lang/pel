@@ -801,9 +801,11 @@ impl<'a> Builder<'a> {
                     let test = self.test(&s, c, Mode::Ghost)?;
                     self.need(&s, Reason::Assertion, test)?;
                 }
-                Stmt::Apply(..) | Stmt::State(_) | Stmt::Invariant(_) => {
-                    return Err("this statement needs a control graph".into())
-                }
+                Stmt::Apply(..)
+                | Stmt::State(_)
+                | Stmt::Invariant(_)
+                | Stmt::Give(_)
+                | Stmt::Unpack(..) => return Err("this statement needs a control graph".into()),
                 Stmt::For(..) | Stmt::While(..) => return self.enter(s, rest, line),
                 Stmt::Continue => return self.again(&s),
                 Stmt::Break => {
@@ -1034,6 +1036,9 @@ pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Mod
     }
     if f.signature.wide() {
         return Err("slices of wide elements need a control graph".into());
+    }
+    if !f.others.is_empty() {
+        return Err("several results need a control graph".into());
     }
     if !f.helpers.is_empty() {
         return Err("several functions need a control graph".into());

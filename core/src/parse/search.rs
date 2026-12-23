@@ -107,7 +107,10 @@ pub(super) fn guard(line: usize, cond: &mut Guard, out: &mut Vec<Line>) -> Resul
 pub(super) fn expand(line: usize, mut stmt: Stmt, out: &mut Vec<Line>) -> Result<(), String> {
     match &mut stmt {
         Stmt::Let(_, x, _) | Stmt::Set(_, x) | Stmt::Return(x) => lower(x, line, out)?,
-        Stmt::Call(_, args) | Stmt::BindCall(_, _, args, _) => {
+        Stmt::Call(_, args)
+        | Stmt::BindCall(_, _, args, _)
+        | Stmt::Unpack(_, _, args)
+        | Stmt::Give(args) => {
             for arg in args {
                 lower(arg, line, out)?;
             }

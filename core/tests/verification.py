@@ -1200,6 +1200,102 @@ class Verification(unittest.TestCase):
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))
 
+    def redis(self):
+        used = (example("store"),)
+        return self.session.choose(example("redis"), "redis_serve", used)
+
+    def test_redis(self):
+        name = "redis_serve"
+        exe = self.link(
+            CORE / "tests/redis.c", "redis", {name: {}}, sources={name: self.redis()}
+        )
+        subprocess.run([exe], check=True, timeout=60)
+
+    def test_redis_faults(self):
+        source = self.redis()
+        for old, new in (
+            (
+                b"let gone = remove(t, m, s[a..b]);",
+                b"let gone = exists(t, m, s[a..b]);",
+            ),
+            (b"set(t, m, s[a..b], s[c..e])", b"set(t, m, s[a..b], s[a..b])"),
+            (b"let x = tell(d, ok);", b"let x = tell(d, true);"),
+            (b"let w = tally(d, here);", b"let w = tally(d, false);"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_several_results(self):
+        source = b"""fn split(n: usize, d: usize) -> (usize, usize)
+            requires d > 0
+            ensures result.0 == n / d, result.1 == n % d
+        { return (n / d, n % d); }
+        pub fn swap(a: usize, b: usize) -> (usize, usize)
+            ensures result.0 == b, result.1 == a
+        { return (b, a); }
+        pub fn put(s: &mut [u8], v: u8) -> (bool, u8)
+            ensures result.0 == true ==> s[0] == v && result.1 == old(s[0])
+        {
+            if s.len() == 0 { return (false, 0); }
+            let x = s[0];
+            s[0] = v;
+            return (true, x);
+        }
+        pub fn parts(n: usize, d: usize) -> (usize, usize)
+            requires d > 0
+            ensures result.0 == n % d, result.1 == n / d
+        {
+            let (q, r) = split(n, d);
+            return (r, q);
+        }
+        """
+        for name, old, new in (
+            ("swap", b"return (b, a);", b"return (a, b);"),
+            ("put", b"return (true, x);", b"return (true, v);"),
+            ("parts", b"return (r, q);", b"return (q, r);"),
+        ):
+            chosen = self.session.choose(source, name)
+            self.session.check(chosen)
+            self.assertIn(old, chosen)
+            with self.subTest(name=name), self.assertRaises(Rejected):
+                self.session.check(chosen.replace(old, new, 1))
+
+    def test_used_files(self):
+        used = b"""const STEP: usize = 2;
+        fn half(n: usize) -> usize ensures result == n / STEP { return n / STEP; }
+        fn spare(n: usize) -> usize ensures result == n { return n; }
+        """
+        source = b"""use base;
+        pub fn first(n: usize) -> usize ensures result == n / 2 { let x = half(n); return x; }
+        """
+        chosen = self.session.choose(source, "first", (used,))
+        self.assertNotIn(b"spare", chosen)
+        self.session.check(chosen)
+        with self.assertRaises(Rejected):
+            self.session.choose(source, "first")
+        with self.assertRaises(Rejected):
+            self.session.choose(source, "first", (b"use other;\n" + used,))
+
+    def test_ranged_lemma_result(self):
+        source = b"""spec fn low(s: &[u8], i: usize) -> bool { s[i] < 9 }
+        lemma each(s: &[u8], n: usize, i: usize)
+            requires i < n, forall k in 0..n: s[k] < 9
+            ensures low(s, i) == true, n > 0
+        {}
+        fn all(s: &[u8]) -> usize
+            requires forall k in 0..s.len(): s[k] < 9
+            ensures result == 0, forall k in 0..s.len(): low(s, k) == true
+        {
+            forall i in 0..s.len(): each(s, s.len(), i);
+            return 0;
+        }
+        """
+        self.session.check(source)
+        wrong = source.replace(b"result == 0,", b"result == 0, s.len() > 0,")
+        with self.assertRaises(Rejected):
+            self.session.check(wrong)
+
     def test_public_functions(self):
         source = b"""const STEP: usize = 2;
         spec fn twice(n: usize) -> usize { n + n }

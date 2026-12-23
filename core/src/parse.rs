@@ -71,8 +71,10 @@ pub enum Stmt {
     Break,
     If(Guard, Vec<Line>, Vec<Line>),
     Return(Expr),
+    Give(Vec<Expr>),
     Call(String, Vec<Expr>),
     BindCall(String, String, Vec<Expr>, bool),
+    Unpack(Vec<(String, bool)>, String, Vec<Expr>),
 }
 
 #[derive(Debug)]
@@ -89,6 +91,7 @@ pub struct Function {
     pub specs: Vec<Spec>,
     pub lemmas: Vec<Lemma>,
     pub result: Width,
+    pub others: Vec<Width>,
     pub name: String,
     pub signature: Signature,
     pub requires: Vec<(usize, Claim)>,
@@ -97,6 +100,14 @@ pub struct Function {
     pub helpers: Vec<Self>,
     pub(crate) interface: String,
     pub(crate) reduction: Option<Reduction>,
+}
+
+impl Function {
+    pub(crate) fn results(&self) -> Vec<Width> {
+        std::iter::once(self.result)
+            .chain(self.others.iter().copied())
+            .collect()
+    }
 }
 
 fn join(a: &[Vec<Condition>], b: &[Vec<Condition>]) -> Result<Vec<Vec<Condition>>, String> {
@@ -144,6 +155,7 @@ struct Parser<'a> {
     specs: Vec<Spec>,
     lemmas: Vec<Lemma>,
     constants: Vec<(String, u64)>,
+    results: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -200,7 +212,7 @@ fn scan(src: &str) -> Result<Vec<Token<'_>>, String> {
 
 fn tokenize(src: &str) -> Result<Parser<'_>, String> {
     let tokens = scan(src)?;
-    if let Some((line, ..)) = tokens.iter().find(|t| t.1 == "pub") {
+    if let Some((line, ..)) = tokens.iter().find(|t| matches!(t.1, "pub" | "use")) {
         let names = module::exports(src)?.join(", ");
         return Err(format!("line {line}: choose a function: {names}"));
     }
@@ -215,6 +227,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         specs: Vec::new(),
         lemmas: Vec::new(),
         constants: Vec::new(),
+        results: 1,
     })
 }
 
@@ -278,7 +291,9 @@ fn leading(guard: Guard) -> Result<(Condition, Option<Guard>), String> {
 
 fn exits(lines: &[Line]) -> bool {
     match lines.last().map(|line| &line.1) {
-        Some(Stmt::Return(_) | Stmt::Continue | Stmt::Break | Stmt::Call(..)) => true,
+        Some(Stmt::Return(_) | Stmt::Give(_) | Stmt::Continue | Stmt::Break | Stmt::Call(..)) => {
+            true
+        }
         Some(Stmt::If(_, a, b)) => exits(a) && exits(b),
         _ => false,
     }
@@ -290,6 +305,9 @@ impl<'a> Parser<'a> {
     }
     fn line(&self) -> usize {
         self.tokens[self.pos].0
+    }
+    fn follows(&self, t: &str) -> bool {
+        self.tokens.get(self.pos + 1).is_some_and(|x| x.1 == t)
     }
     fn eat(&mut self, t: &str) -> bool {
         if self.token() == t {
@@ -312,6 +330,7 @@ impl<'a> Parser<'a> {
             || matches!(
                 t,
                 "fn" | "pub"
+                    | "use"
                     | "enum"
                     | "spec"
                     | "invariant"
@@ -412,6 +431,9 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Num(*n))
             } else if let Some(index) = self.known(&name).filter(|_| self.token() == "(") {
                 self.apply(index, depth)
+            } else if name == "result" && self.token() == "." {
+                self.pos += 1;
+                Ok(Expr::Name(format!("result.{}", self.number()?)))
             } else if self.eat("::") {
                 let label = self.ident()?;
                 let ty = self.enumeration(&name)?;
@@ -850,6 +872,22 @@ impl<'a> Parser<'a> {
             } else if self.eat("if") {
                 self.branch(line, depth, &mut out)?;
                 continue;
+            } else if self.token() == "let" && self.follows("(") {
+                self.pos += 2;
+                let mut names = Vec::new();
+                loop {
+                    let mutable = self.eat("mut");
+                    names.push((self.ident()?, mutable));
+                    if !self.eat(",") {
+                        break;
+                    }
+                }
+                self.expect(")")?;
+                self.expect("=")?;
+                let Some((name, args)) = self.call()? else {
+                    return Err("expected a function call".into());
+                };
+                Stmt::Unpack(names, name, args)
             } else if self.eat("let") {
                 let mutable = self.eat("mut");
                 let n = self.ident()?;
@@ -872,6 +910,14 @@ impl<'a> Parser<'a> {
             } else if self.eat("return") {
                 if let Some((name, args)) = self.call()? {
                     Stmt::Call(name, args)
+                } else if self.results > 1 {
+                    self.expect("(")?;
+                    let mut values = vec![self.expr(0)?];
+                    while self.eat(",") {
+                        values.push(self.expr(0)?);
+                    }
+                    self.expect(")")?;
+                    Stmt::Give(values)
                 } else {
                     let start = self.pos;
                     let value = self.expr(0);
@@ -1141,7 +1187,21 @@ impl<'a> Parser<'a> {
         }
         self.expect(")")?;
         self.expect("->")?;
-        let result = self.scalar()?;
+        let mut others = Vec::new();
+        let result = if self.eat("(") {
+            let first = self.scalar()?;
+            while self.eat(",") {
+                others.push(self.scalar()?);
+            }
+            self.expect(")")?;
+            if others.is_empty() || others.len() > 7 {
+                return Err("a function returns one to eight values".into());
+            }
+            first
+        } else {
+            self.scalar()?
+        };
+        self.results = 1 + others.len();
         let requires = self.claims("requires")?;
         let (ensures, reduction) = self.post()?;
         let used = reduction
@@ -1175,6 +1235,7 @@ impl<'a> Parser<'a> {
             specs: self.specs.clone(),
             lemmas: self.lemmas.clone(),
             result,
+            others,
             name,
             signature,
             requires,

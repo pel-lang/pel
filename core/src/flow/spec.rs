@@ -1159,6 +1159,16 @@ impl Flow {
         Ok(claim)
     }
 
+    pub(super) fn spread_result(
+        &self,
+        claim: Claim,
+        bound: Option<(usize, Term, Term)>,
+    ) -> Result<Claim, String> {
+        let mut claim = self.spread_claim(claim, bound)?;
+        claim.bound = claim.bound.or(bound);
+        Ok(claim)
+    }
+
     pub(super) fn claim(&mut self, env: &Env, c: &parse::Claim) -> Result<Claim, String> {
         let mut env = env.clone();
         let bound = match &c.range {
@@ -1449,7 +1459,7 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
     pub(super) fn show(&self, x: Term, names: Names) -> String {
         match self.node(x) {
             Node::Num(n) => n.to_string(),
-            Node::Answer => names(Slot::Answer),
+            Node::Answer(k) => names(Slot::Answer(k)),
             Node::Link => "(r 30)".into(),
             Node::Arg(k) => names(Slot::Arg(k)),
             Node::Param(p) => match self.labels.get(&p) {

@@ -1,4 +1,4 @@
-use super::{cell, same};
+use super::{answer, cell, same};
 use super::{place, Simulation, Writer, TRY};
 use crate::flow::solve::Known;
 use crate::flow::spec::Actual;
@@ -127,6 +127,7 @@ impl Writer<'_> {
             regs.insert(j as u8, word.clone());
         }
         let result = self.flow.blocks[next].params.clone();
+        let value = |p: usize| result.iter().position(|&q| q == p).map(answer);
         let own = |x: Term| matches!(self.flow.node(x), Node::Param(p) if result.contains(&p));
         let landing = self.code.segments[&next].entry.clone();
         for (&x, &r) in landing.iter().filter(|e| !own(*e.0)) {
@@ -291,7 +292,13 @@ impl Writer<'_> {
             "have over \"done{tag} q {before} t\" {{ assumption }}"
         ));
         line(format!("unfold_at over [done{tag}_def]"));
-        let mut ends = vec!["u 0 = v".to_string()];
+        let names = (0..result.len()).map(answer).collect::<Vec<_>>();
+        let mut ends = names
+            .iter()
+            .enumerate()
+            .map(|(k, v)| format!("u {k} = {v}"))
+            .collect::<Vec<_>>();
+        let names = names.join(" ");
         ends.extend(callee.kept().map(|r| same("u", "q", r)));
         ends.push("(!j. 16 <= j ==> ~scratch j ==> u j = q j)".into());
         let ends = ends.join(" /\\ ");
@@ -307,7 +314,7 @@ impl Writer<'_> {
             format!(", {rules}")
         };
         line(format!(
-            "have gave \"give{tag} q {before} v m\" {{ assumption }}"
+            "have gave \"give{tag} q {before} {names} m\" {{ assumption }}"
         ));
         line(format!("unfold_at gave [give{tag}_def{rules}]"));
         let writes = callee.law.signature.has_writes();
@@ -320,13 +327,13 @@ impl Writer<'_> {
             Slot::Arg(j) if j < words.len() => words[j].clone(),
             Slot::Memory => before.clone(),
             Slot::After => ended.clone(),
-            Slot::Answer => "v".into(),
+            Slot::Answer(k) => answer(k),
             Slot::Param(p) => format!("w{p}"),
             slot => plain(slot),
         };
         let fresh = self.flow.blocks[next].fresh;
         let here = |slot: Slot| match slot {
-            Slot::Param(p) if result.contains(&p) => "v".into(),
+            Slot::Param(p) if result.contains(&p) => value(p).unwrap_or_default(),
             Slot::Param(p) if fresh == Some(p) => "m".into(),
             slot => plain(slot),
         };
