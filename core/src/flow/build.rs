@@ -118,6 +118,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
                 .collect(),
             specs: Vec::new(),
             lemmas: Vec::new(),
+            carry: std::collections::BTreeSet::new(),
             memory: Default::default(),
             work: Default::default(),
             lists: Vec::new(),
@@ -328,7 +329,11 @@ impl Builder<'_> {
             let claim = self.flow.claim(&env, c)?;
             let given = self.flow.claim(&raw, c)?;
             let given = self.rebound(given, &claim);
-            self.flow.blocks[s.block].needs.push((given, claim.clone()));
+            let block = &mut self.flow.blocks[s.block];
+            if c.plain().is_none() {
+                block.posed.push(block.needs.len());
+            }
+            block.needs.push((given, claim.clone()));
             self.require(s.block, *line, Reason::Precondition, claim);
         }
         self.flow.rich = true;

@@ -98,7 +98,7 @@ pub(super) struct Solver<'a> {
 }
 
 const ARITH: &str =
-    "{ assumption | arith | { apply word_top >> assumption } | { diffs; arith } | close | simp }";
+    "{ assumption | arith | { apply word_top >> assumption } | { diffs; arith } | close | absurd | simp }";
 
 impl<'a> Solver<'a> {
     pub fn new(flow: &'a mut Flow) -> Self {
@@ -125,25 +125,37 @@ impl<'a> Solver<'a> {
     }
 
     pub fn directly(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
-        let mut own = Vec::new();
-        for x in [goal.goal.0, goal.goal.2] {
-            if let Node::Spec(k, _) = self.flow.node(x) {
-                own.push((k, x));
+        let own = |s: &Self, facts: &[Fact]| {
+            let sides = facts.iter().flat_map(|f| [f.0, f.2]);
+            let found = sides.filter_map(|x| match s.flow.node(x) {
+                Node::Spec(k, _) => Some((k, x)),
+                _ => None,
+            });
+            found.collect::<BTreeSet<_>>()
+        };
+        let first = own(&self, &[goal.goal]);
+        let given = own(&self, &goal.guards);
+        let mut wide = given.clone();
+        wide.extend(&first);
+        let mut tries = vec![(&first, 1000)];
+        if wide.len() > first.len() {
+            tries.insert(0, (&given, 60));
+            tries.push((&wide, 1000));
+        }
+        for (terms, limit) in tries {
+            let near = Solver::new(&mut *self.flow);
+            let near = Solver {
+                focus: Some(Focus::Terms(terms.iter().map(|x| x.1).collect())),
+                limit,
+                ..near
+            };
+            if let Some(found) = near.prove(known, base, goal) {
+                return Some(found);
             }
         }
-        let terms = own.iter().map(|x| x.1).collect();
-        self.focus = Some(Focus::Terms(terms));
+        self.focus = Some(Focus::Names(first.iter().map(|x| x.0).collect()));
         self.limit = 160;
-        let near = Solver::new(&mut *self.flow);
-        let near = Solver {
-            focus: self.focus.take(),
-            limit: 1000,
-            ..near
-        };
-        near.prove(known, base, goal).or_else(|| {
-            self.focus = Some(Focus::Names(own.iter().map(|x| x.0).collect()));
-            self.prove(known, base, goal)
-        })
+        self.prove(known, base, goal)
     }
 
     pub fn prove(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -324,7 +336,12 @@ impl<'a> Solver<'a> {
                 let (name, paths) = s.cases.remove(k);
                 return self.divide(&s, &name, &paths, goal, splits);
             }
-            if let Some(&aim) = self.direct.first().filter(|_| splits > 0) {
+            let near = matches!(self.focus, Some(Focus::Terms(_)));
+            if near && pending.is_empty() {
+                pending.extend(self.later.first());
+            }
+            let own = near && !pending.is_empty();
+            if let Some(&aim) = self.direct.first().filter(|_| splits > 0 && !own) {
                 let mut deeper = Vec::new();
                 for x in self.atoms(&[], aim) {
                     progress |= self.unfold(&mut s, x, &mut deeper);
@@ -348,6 +365,9 @@ impl<'a> Solver<'a> {
                 continue;
             }
             pending.sort_by_key(|&f| self.fact_keys(f).len());
+            if own {
+                choices.clear();
+            }
             for &guard in &pending {
                 let mut deeper = Vec::new();
                 for x in self.atoms(&[], guard) {

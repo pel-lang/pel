@@ -6,9 +6,13 @@ spec fn node(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize) -> boo
     field(a, i, 0) == k && field(a, i, 1) == x && field(a, i, 2) == y && field(a, i, 3) == z
 }
 
+spec fn back_by(a: &[u32], i: usize, u: usize, v: usize, w: usize) -> bool {
+    field(a, i, 5) == u && field(a, i, 6) == v && field(a, i, 7) == w
+}
+
 spec fn mix(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize {
     (x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
-        ^ (k + z * 8).wrapping_mul(10723151780598845931)) >> 32 & mask
+        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 32 & mask
 }
 
 spec fn home(a: &[u32], i: usize, mask: usize) -> usize {
@@ -46,7 +50,7 @@ lemma held(h: &[u32], from: usize, d: usize, n: usize)
     induction n;
 }
 
-lemma back(cap: usize, from: usize, j: usize)
+lemma seat_of(cap: usize, from: usize, j: usize)
     requires from < cap, j < cap
     ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
 {}
@@ -109,7 +113,7 @@ lemma absent(h: &[u32], a: &[u32], d: usize, i: usize, k: usize, x: usize, y: us
         forall e in 0..d: other(h, a, spot(h.len(), mix(k, x, y, z, h.len() - 1), e), k, x, y, z) == true
     ensures node(a, i, k, x, y, z) == false
 {
-    back(h.len(), mix(k, x, y, z, h.len() - 1), field(a, i, 4));
+    seat_of(h.len(), mix(k, x, y, z, h.len() - 1), field(a, i, 4));
     held(h, mix(k, x, y, z, h.len() - 1), d, gap(h.len(), mix(k, x, y, z, h.len() - 1), field(a, i, 4)));
 }
 
@@ -123,11 +127,11 @@ lemma small(k: usize, x: usize, y: usize, z: usize, mask: usize)
 {}
 
 fn digest(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize
-    requires k < 8, x <= NONE, y <= NONE, z <= NONE
+    requires k < 32, x <= NONE, y <= NONE, z <= NONE
     ensures result == mix(k, x, y, z, mask), result <= mask
 {
     return (x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
-        ^ (k + z * 8).wrapping_mul(10723151780598845931)) >> 32 & mask;
+        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 32 & mask;
 }
 
 fn equal(a: &[u32], e: usize, k: usize, x: usize, y: usize, z: usize) -> bool
@@ -138,9 +142,10 @@ fn equal(a: &[u32], e: usize, k: usize, x: usize, y: usize, z: usize) -> bool
     return false;
 }
 
-fn write(a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, at: usize) -> usize
-    requires (n + 1) * 8 <= a.len(), n < NONE, k < 8, x <= NONE, y <= NONE, z <= NONE, at <= NONE
-    ensures result == n, node(a, n, k, x, y, z) == true, field(a, n, 4) == at,
+fn write(a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, at: usize, u: usize, v: usize, w: usize) -> usize
+    requires (n + 1) * 8 <= a.len(), n < NONE, k < 32, x <= NONE, y <= NONE, z <= NONE, at <= NONE,
+        u <= NONE, v <= NONE, w <= NONE
+    ensures result == n, node(a, n, k, x, y, z) == true, field(a, n, 4) == at, back_by(a, n, u, v, w) == true,
         forall i in 0..n * 8: a[i] == old(a[i])
 {
     a[n * 8] = k;
@@ -148,6 +153,9 @@ fn write(a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, at: us
     a[n * 8 + 2] = y;
     a[n * 8 + 3] = z;
     a[n * 8 + 4] = at;
+    a[n * 8 + 5] = u;
+    a[n * 8 + 6] = v;
+    a[n * 8 + 7] = w;
     return n;
 }
 
@@ -176,11 +184,13 @@ lemma differs(a: &[u32], b: &[u32], n: usize, j: usize, k: usize, x: usize, y: u
     even(a, b, n, j, 3);
 }
 
-fn intern(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize) -> (usize, usize)
-    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 8, x <= NONE, y <= NONE, z <= NONE,
+fn intern(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 32, x <= NONE, y <= NONE, z <= NONE,
+        u <= NONE, v <= NONE, w <= NONE,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.1 != n ==> result.1 == n + 1, result.1 != n ==> result.0 == n,
+        result.1 != n ==> back_by(a, n, u, v, w) == true,
         result.0 != NONE ==> result.0 < result.1,
         result.0 != NONE ==> node(a, result.0, k, x, y, z) == true,
         forall i in 0..n * 8: a[i] == old(a[i]),
@@ -211,7 +221,7 @@ fn intern(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, 
     forall i in 0..n: absent(h, a, d, i, k, x, y, z);
     snapshot g = h;
     snapshot b = a;
-    let e = write(a, n, k, x, y, z, at);
+    let e = write(a, n, k, x, y, z, at, u, v, w);
     h[at] = n + 1;
     assert forall j in 0..h.len(): j != at ==> h[j] == g[j];
     assert forall i in 0..n * 8: a[i] == b[i];
@@ -223,27 +233,74 @@ fn intern(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, 
     return (n, n + 1);
 }
 
+const TVAR: usize = 0;
+const TAPP: usize = 1;
+const FUN: usize = 2;
 const VAR: usize = 3;
 const CONST: usize = 4;
 const BOUND: usize = 5;
 const APP: usize = 6;
 const LAM: usize = 7;
+const NIL: usize = 8;
+const LIST: usize = 9;
+const THM: usize = 10;
+const DONE: usize = 11;
+const CLEAR: usize = 15;
+const ENV: usize = 16;
+const TARG: usize = 17;
+const TYDEF: usize = 18;
+const RECAST: usize = 19;
+const MAPPED: usize = 20;
+const COVER: usize = 22;
+const OCCURS: usize = 23;
 
-spec fn tidy(a: &[u32], i: usize) -> bool {
-    if field(a, i, 0) == APP { field(a, i, 1) < i && field(a, i, 2) < i }
-    else if field(a, i, 0) == LAM { field(a, i, 2) < i }
-    else { true }
+const REFL: usize = 0;
+const ASSUME: usize = 1;
+const TRANS: usize = 2;
+const COMB: usize = 3;
+const ABS: usize = 4;
+const BETA: usize = 5;
+const EQMP: usize = 6;
+const DEDUCT: usize = 7;
+const INST: usize = 8;
+const CAST: usize = 9;
+const DEFN: usize = 10;
+const ABSREP: usize = 11;
+const REPABS: usize = 12;
+const ETA: usize = 13;
+const SELECT: usize = 14;
+const INJECT: usize = 15;
+const ABSURD: usize = 16;
+
+spec fn sort(a: &[u32], i: usize) -> bool { field(a, i, 0) <= FUN }
+
+spec fn term(a: &[u32], i: usize) -> bool { field(a, i, 0) >= VAR && field(a, i, 0) <= LAM }
+
+spec fn arrow(a: &[u32], f: usize, x: usize, y: usize) -> bool {
+    field(a, f, 0) == FUN && field(a, f, 1) == x && field(a, f, 2) == y
 }
 
-lemma child(a: &[u32], i: usize)
-    ensures tidy(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 1) < i,
-        tidy(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 2) < i,
-        tidy(a, i) == true && field(a, i, 0) == LAM ==> field(a, i, 2) < i
-{}
+spec fn top(x: usize, y: usize) -> usize { if x < y { y } else { x } }
+
+spec fn less(x: usize) -> usize { if x == 0 { 0 } else { x - 1 } }
+
+spec fn chained(a: &[u32], i: usize, l: usize, k: usize) -> bool {
+    l < i && (field(a, l, 0) == k || field(a, l, 0) == NIL)
+}
+
+spec fn image(a: &[u32], e: usize, t: usize, n: usize) -> usize {
+    if n == 0 { t } else {
+        if field(a, e, 0) != ENV { t }
+        else if field(a, e, 1) == t { field(a, e, 2) }
+        else { image(a, field(a, e, 3), t, n - 1) }
+    }
+}
 
 spec fn leaf(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize) -> bool {
-    if m == 0 && t == p { node(a, r, BOUND, d, 0, field(a, p, 3)) == true }
-    else if m == 1 && field(a, t, 0) == BOUND && field(a, t, 1) == d { r == p }
+    if m == 0 && t == p { node(a, r, BOUND, d, 0, field(a, t, 3)) == true }
+    else if m == 1 && field(a, t, 0) == BOUND && field(a, t, 1) == d { r == p && field(a, t, 3) == field(a, p, 3) }
+    else if m == 2 && field(a, t, 0) == BOUND && field(a, t, 1) == d { r == t && field(a, t, 3) == p }
+    else if m == 3 && field(a, t, 0) == VAR { r == image(a, p, t, p + 1) }
     else { r == t }
 }
 
@@ -260,8 +317,389 @@ spec fn built(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: us
     }
 }
 
+spec fn done(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize) -> bool {
+    built(a, m, p, t, d, r, t + 1) == true
+}
+
+spec fn applies(a: &[u32], i: usize, x: usize, y: usize, z: usize, u: usize, v: usize) -> bool {
+    x < i && y < i && z < i && term(a, x) == true && term(a, y) == true && sort(a, z) == true
+        && arrow(a, field(a, x, 3), field(a, y, 3), z) == true && u == top(field(a, x, 5), field(a, y, 5))
+        && v == top(field(a, x, 6), field(a, y, 6))
+}
+
+spec fn binds(a: &[u32], i: usize, x: usize, y: usize, z: usize, u: usize, v: usize) -> bool {
+    x < i && y < i && z < i && term(a, y) == true && sort(a, z) == true
+        && arrow(a, z, x, field(a, y, 3)) == true && u == less(field(a, y, 5)) && v == field(a, y, 6) && done(a, 2, x, y, 0, y) == true
+}
+
+spec fn basic(a: &[u32], z: usize, x: usize) -> bool {
+    field(a, z, 0) == TAPP && field(a, z, 1) == x && field(a, z, 3) == 0 && field(a, field(a, z, 2), 0) == NIL
+}
+
+spec fn isbool(a: &[u32], z: usize) -> bool { basic(a, z, 0) == true }
+
+spec fn equality(a: &[u32], z: usize) -> bool {
+    field(a, z, 0) == FUN && field(a, field(a, z, 2), 0) == FUN && field(a, field(a, z, 2), 1) == field(a, z, 1)
+        && isbool(a, field(a, field(a, z, 2), 2)) == true
+}
+
+spec fn link(a: &[u32], i: usize, l: usize) -> bool {
+    l < i && field(a, l, 0) >= NIL && field(a, l, 0) <= LIST
+}
+
+spec fn eq(a: &[u32], c: usize) -> bool {
+    field(a, c, 0) == APP && field(a, field(a, c, 1), 0) == APP
+        && field(a, field(a, field(a, c, 1), 1), 0) == CONST && field(a, field(a, field(a, c, 1), 1), 1) == 0
+}
+
+spec fn lhs(a: &[u32], c: usize) -> usize { field(a, field(a, c, 1), 2) }
+
+spec fn rhs(a: &[u32], c: usize) -> usize { field(a, c, 2) }
+
+spec fn holds(a: &[u32], x: usize, l: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        field(a, l, 0) == LIST && (field(a, l, 1) == x || holds(a, x, field(a, l, 2), n - 1) == true)
+    }
+}
+
+spec fn has(a: &[u32], x: usize, l: usize) -> bool { holds(a, x, l, l + 1) == true }
+
+spec fn span(a: &[u32], l: usize, e: usize, but: usize, m: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        l == e || field(a, l, 0) == NIL
+            || (field(a, l, 1) == but || has(a, field(a, l, 1), m) == true)
+                && span(a, field(a, l, 2), e, but, m, n - 1) == true
+    }
+}
+
+spec fn within(a: &[u32], l: usize, but: usize, m: usize) -> bool { span(a, l, NONE, but, m, l + 1) == true }
+
+spec fn avoid(a: &[u32], x: usize, l: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        field(a, l, 0) == NIL || done(a, 0, x, field(a, l, 1), 0, field(a, l, 1)) == true
+            && avoid(a, x, field(a, l, 2), n - 1) == true
+    }
+}
+
+spec fn thm(a: &[u32], i: usize, j: usize) -> bool { j < i && field(a, j, 0) == THM }
+
+spec fn both(a: &[u32], i: usize, h: usize, v: usize, w: usize, x: usize, y: usize) -> bool {
+    thm(a, i, v) == true && thm(a, i, w) == true
+        && within(a, field(a, v, 1), x, h) == true && within(a, field(a, w, 1), y, h) == true
+}
+
+spec fn trans(a: &[u32], c: usize, x: usize, y: usize) -> bool {
+    eq(a, c) == true && eq(a, x) == true && eq(a, y) == true
+        && lhs(a, c) == lhs(a, x) && rhs(a, x) == lhs(a, y) && rhs(a, c) == rhs(a, y)
+}
+
+spec fn pairs(a: &[u32], t: usize, f: usize, x: usize) -> bool {
+    field(a, t, 0) == APP && field(a, t, 1) == f && field(a, t, 2) == x
+}
+
+spec fn comb(a: &[u32], c: usize, x: usize, y: usize) -> bool {
+    eq(a, c) == true && eq(a, x) == true && eq(a, y) == true
+        && pairs(a, lhs(a, c), lhs(a, x), lhs(a, y)) == true && pairs(a, rhs(a, c), rhs(a, x), rhs(a, y)) == true
+}
+
+spec fn closes(a: &[u32], t: usize, x: usize, b: usize) -> bool {
+    field(a, t, 0) == LAM && field(a, t, 1) == field(a, x, 3) && done(a, 0, x, b, 0, field(a, t, 2)) == true
+}
+
+spec fn abs(a: &[u32], c: usize, x: usize, y: usize) -> bool {
+    field(a, x, 0) == VAR && eq(a, c) == true && eq(a, y) == true
+        && closes(a, lhs(a, c), x, lhs(a, y)) == true && closes(a, rhs(a, c), x, rhs(a, y)) == true
+}
+
+spec fn beta(a: &[u32], c: usize) -> bool {
+    eq(a, c) == true && field(a, lhs(a, c), 0) == APP && field(a, field(a, lhs(a, c), 1), 0) == LAM
+        && done(a, 1, field(a, lhs(a, c), 2), field(a, field(a, lhs(a, c), 1), 2), 0, rhs(a, c)) == true
+}
+
+spec fn forks(a: &[u32], t: usize) -> bool { field(a, t, 0) == TARG || field(a, t, 0) == FUN || field(a, t, 0) == APP }
+
+spec fn recast(a: &[u32], e: usize, t: usize, r: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if field(a, t, 0) == TVAR { r == image(a, e, t, e + 1) }
+        else if field(a, t, 0) == NIL { r == t }
+        else if field(a, t, 0) == TAPP {
+            field(a, r, 0) == TAPP && field(a, r, 1) == field(a, t, 1) && field(a, r, 3) == field(a, t, 3)
+                && recast(a, e, field(a, t, 2), field(a, r, 2), n - 1) == true
+        } else if forks(a, t) == true {
+            field(a, r, 0) == field(a, t, 0) && recast(a, e, field(a, t, 1), field(a, r, 1), n - 1) == true
+                && recast(a, e, field(a, t, 2), field(a, r, 2), n - 1) == true
+        } else if field(a, t, 0) == LAM {
+            field(a, r, 0) == LAM && recast(a, e, field(a, t, 3), field(a, r, 3), n - 1) == true
+                && recast(a, e, field(a, t, 2), field(a, r, 2), n - 1) == true
+        } else {
+            field(a, t, 0) >= VAR && field(a, t, 0) <= BOUND && field(a, r, 0) == field(a, t, 0) && field(a, r, 1) == field(a, t, 1)
+                && field(a, r, 2) == field(a, t, 2) && recast(a, e, field(a, t, 3), field(a, r, 3), n - 1) == true
+        }
+    }
+}
+
+spec fn moves(a: &[u32], m: usize, e: usize, t: usize, r: usize) -> bool {
+    if m == 3 { done(a, 3, e, t, 0, r) == true } else { recast(a, e, t, r, t + 1) == true }
+}
+
+spec fn finds(a: &[u32], m: usize, e: usize, t: usize, h: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        field(a, h, 0) == LIST && (moves(a, m, e, t, field(a, h, 1)) == true || finds(a, m, e, t, field(a, h, 2), n - 1) == true)
+    }
+}
+
+spec fn images(a: &[u32], m: usize, e: usize, l: usize, h: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if field(a, l, 0) == NIL { true } else {
+            finds(a, m, e, field(a, l, 1), h, h + 1) == true && images(a, m, e, field(a, l, 2), h, n - 1) == true
+        }
+    }
+}
+
+spec fn occurs(a: &[u32], t: usize, g: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if t == g { true }
+        else if field(a, g, 0) == TAPP { occurs(a, t, field(a, g, 2), n - 1) == true }
+        else if field(a, g, 0) == TARG || field(a, g, 0) == FUN {
+            occurs(a, t, field(a, g, 1), n - 1) == true || occurs(a, t, field(a, g, 2), n - 1) == true
+        } else { false }
+    }
+}
+
+spec fn covered(a: &[u32], t: usize, g: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if field(a, t, 0) == NIL { true }
+        else if field(a, t, 0) == TVAR { occurs(a, t, g, g + 1) == true }
+        else if field(a, t, 0) == TAPP { covered(a, field(a, t, 2), g, n - 1) == true }
+        else if forks(a, t) == true {
+            covered(a, field(a, t, 1), g, n - 1) == true && covered(a, field(a, t, 2), g, n - 1) == true
+        } else if field(a, t, 0) == LAM {
+            covered(a, field(a, t, 3), g, n - 1) == true && covered(a, field(a, t, 2), g, n - 1) == true
+        } else { field(a, t, 0) >= CONST && field(a, t, 0) <= BOUND && covered(a, field(a, t, 3), g, n - 1) == true }
+    }
+}
+
+spec fn params(a: &[u32], l: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        field(a, l, 0) == NIL || field(a, field(a, l, 1), 0) == TVAR && params(a, field(a, l, 2), n - 1) == true
+    }
+}
+
+spec fn founds(a: &[u32], i: usize, x: usize, y: usize) -> bool {
+    thm(a, i, x) == true && field(a, field(a, x, 1), 0) == NIL && field(a, field(a, x, 2), 0) == APP
+        && chained(a, i, y, TARG) == true && params(a, y, y + 1) == true
+        && covered(a, field(a, field(a, x, 2), 1), y, field(a, field(a, x, 2), 1) + 1) == true
+}
+
+spec fn constant(a: &[u32], c: usize, x: usize, y: usize) -> bool {
+    field(a, c, 0) == CONST && field(a, c, 1) == x && field(a, c, 2) == y
+}
+
+spec fn newtype(a: &[u32], z: usize, x: usize) -> bool {
+    field(a, z, 0) == TAPP && field(a, z, 1) == x && field(a, z, 2) == field(a, x, 2) && field(a, z, 3) == 1
+}
+
+spec fn basis(a: &[u32], x: usize) -> usize { field(a, field(a, x, 1), 2) }
+
+spec fn there(a: &[u32], u: usize, x: usize, t: usize) -> bool {
+    field(a, u, 0) == APP && constant(a, field(a, u, 1), x, 3) == true && field(a, u, 2) == t
+        && newtype(a, field(a, t, 3), x) == true && field(a, u, 3) == field(a, field(a, basis(a, x), 2), 3)
+}
+
+spec fn back(a: &[u32], u: usize, x: usize, t: usize) -> bool {
+    field(a, u, 0) == APP && constant(a, field(a, u, 1), x, 2) == true && field(a, u, 2) == t
+        && newtype(a, field(a, u, 3), x) == true && field(a, t, 3) == field(a, field(a, basis(a, x), 2), 3)
+}
+
+spec fn by_defn(a: &[u32], c: usize) -> bool {
+    eq(a, c) == true && constant(a, lhs(a, c), rhs(a, c), 1) == true
+        && covered(a, rhs(a, c), field(a, rhs(a, c), 3), rhs(a, c) + 1) == true
+}
+
+spec fn by_absrep(a: &[u32], c: usize) -> bool {
+    eq(a, c) == true && back(a, lhs(a, c), field(a, field(a, lhs(a, c), 1), 1), field(a, lhs(a, c), 2)) == true
+        && there(a, field(a, lhs(a, c), 2), field(a, field(a, lhs(a, c), 1), 1), rhs(a, c)) == true
+}
+
+spec fn returns(a: &[u32], q: usize, x: usize, r: usize) -> bool {
+    eq(a, q) == true && rhs(a, q) == r && there(a, lhs(a, q), x, field(a, lhs(a, q), 2)) == true
+        && back(a, field(a, lhs(a, q), 2), x, r) == true
+}
+
+spec fn owner(a: &[u32], q: usize) -> usize { field(a, field(a, lhs(a, q), 1), 1) }
+
+spec fn restores(a: &[u32], l: usize, q: usize, x: usize) -> bool {
+    field(a, l, 0) == APP && field(a, l, 1) == field(a, basis(a, x), 1) && returns(a, q, x, field(a, l, 2)) == true
+}
+
+spec fn by_repabs(a: &[u32], c: usize) -> bool {
+    eq(a, c) == true && restores(a, lhs(a, c), rhs(a, c), owner(a, rhs(a, c))) == true
+}
+
+spec fn by_eta(a: &[u32], c: usize) -> bool {
+    eq(a, c) == true && field(a, lhs(a, c), 0) == LAM && field(a, field(a, lhs(a, c), 2), 0) == APP
+        && field(a, field(a, lhs(a, c), 2), 1) == rhs(a, c)
+        && field(a, field(a, field(a, lhs(a, c), 2), 2), 0) == BOUND && field(a, field(a, field(a, lhs(a, c), 2), 2), 1) == 0
+}
+
+spec fn chosen(a: &[u32], s: usize, p: usize) -> bool {
+    field(a, s, 0) == APP && constant(a, field(a, s, 1), 1, 0) == true && field(a, s, 2) == p
+}
+
+spec fn by_select(a: &[u32], i: usize, h: usize, c: usize, v: usize) -> bool {
+    thm(a, i, v) == true && within(a, field(a, v, 1), NONE, h) == true && field(a, c, 0) == APP
+        && field(a, field(a, v, 2), 0) == APP && field(a, field(a, v, 2), 1) == field(a, c, 1)
+        && chosen(a, field(a, c, 2), field(a, c, 1)) == true
+}
+
+spec fn endless(a: &[u32], z: usize) -> bool {
+    field(a, z, 0) == FUN && basic(a, field(a, z, 1), 1) == true && basic(a, field(a, z, 2), 1) == true
+}
+
+spec fn next(a: &[u32], t: usize, x: usize) -> bool {
+    field(a, t, 0) == APP && constant(a, field(a, t, 1), 2, 0) == true && field(a, t, 2) == x
+        && endless(a, field(a, field(a, t, 1), 3)) == true
+}
+
+spec fn by_inject(a: &[u32], i: usize, h: usize, c: usize, v: usize) -> bool {
+    thm(a, i, v) == true && within(a, field(a, v, 1), NONE, h) == true && eq(a, c) == true && eq(a, field(a, v, 2)) == true
+        && next(a, lhs(a, field(a, v, 2)), lhs(a, c)) == true && next(a, rhs(a, field(a, v, 2)), rhs(a, c)) == true
+}
+
+spec fn by_absurd(a: &[u32], i: usize, h: usize, v: usize) -> bool {
+    thm(a, i, v) == true && within(a, field(a, v, 1), NONE, h) == true && eq(a, field(a, v, 2)) == true
+        && next(a, lhs(a, field(a, v, 2)), field(a, lhs(a, field(a, v, 2)), 2)) == true
+        && constant(a, rhs(a, field(a, v, 2)), 3, 0) == true
+}
+
+spec fn by_move(a: &[u32], i: usize, m: usize, h: usize, c: usize, v: usize, w: usize) -> bool {
+    thm(a, i, v) == true && chained(a, i, w, ENV) == true && moves(a, m, w, field(a, v, 2), c) == true
+        && images(a, m, w, field(a, v, 1), h, field(a, v, 1) + 1) == true
+}
+
+spec fn by_refl(a: &[u32], c: usize) -> bool { eq(a, c) == true && lhs(a, c) == rhs(a, c) }
+
+spec fn by_trans(a: &[u32], i: usize, h: usize, c: usize, v: usize, w: usize) -> bool {
+    both(a, i, h, v, w, NONE, NONE) == true && trans(a, c, field(a, v, 2), field(a, w, 2)) == true
+}
+
+spec fn by_comb(a: &[u32], i: usize, h: usize, c: usize, v: usize, w: usize) -> bool {
+    both(a, i, h, v, w, NONE, NONE) == true && comb(a, c, field(a, v, 2), field(a, w, 2)) == true
+}
+
+spec fn by_abs(a: &[u32], i: usize, h: usize, c: usize, v: usize, w: usize) -> bool {
+    v < i && thm(a, i, w) == true && within(a, field(a, w, 1), NONE, h) == true
+        && avoid(a, v, field(a, w, 1), field(a, w, 1) + 1) == true && abs(a, c, v, field(a, w, 2)) == true
+}
+
+spec fn by_eqmp(a: &[u32], i: usize, h: usize, c: usize, v: usize, w: usize) -> bool {
+    both(a, i, h, v, w, NONE, NONE) == true && eq(a, field(a, v, 2)) == true
+        && lhs(a, field(a, v, 2)) == field(a, w, 2) && rhs(a, field(a, v, 2)) == c
+}
+
+spec fn by_deduct(a: &[u32], i: usize, h: usize, c: usize, v: usize, w: usize) -> bool {
+    both(a, i, h, v, w, field(a, w, 2), field(a, v, 2)) == true && eq(a, c) == true
+        && lhs(a, c) == field(a, v, 2) && rhs(a, c) == field(a, w, 2)
+}
+
+spec fn rule(a: &[u32], i: usize, h: usize, c: usize, u: usize, v: usize, w: usize) -> bool {
+    if u == REFL { by_refl(a, c) == true }
+    else if u == ASSUME { has(a, c, h) == true }
+    else if u == TRANS { by_trans(a, i, h, c, v, w) == true }
+    else if u == COMB { by_comb(a, i, h, c, v, w) == true }
+    else if u == ABS { by_abs(a, i, h, c, v, w) == true }
+    else if u == BETA { beta(a, c) == true }
+    else if u == EQMP { by_eqmp(a, i, h, c, v, w) == true }
+    else if u == DEDUCT { by_deduct(a, i, h, c, v, w) == true }
+    else if u == INST { by_move(a, i, 3, h, c, v, w) == true }
+    else if u == CAST { by_move(a, i, 4, h, c, v, w) == true }
+    else if u == DEFN { by_defn(a, c) == true }
+    else if u == ABSREP { by_absrep(a, c) == true }
+    else if u == REPABS { by_repabs(a, c) == true }
+    else if u == ETA { by_eta(a, c) == true }
+    else if u == SELECT { by_select(a, i, h, c, v) == true }
+    else if u == INJECT { by_inject(a, i, h, c, v) == true }
+    else if u == ABSURD { by_absurd(a, i, h, v) == true }
+    else { false }
+}
+
+spec fn proves(a: &[u32], i: usize, h: usize, c: usize, u: usize, v: usize, w: usize) -> bool {
+    link(a, i, h) == true && c < i && term(a, c) == true && field(a, c, 5) == 0 && isbool(a, field(a, c, 3)) == true
+        && rule(a, i, h, c, u, v, w) == true
+}
+
+spec fn clear(a: &[u32], i: usize, x: usize, y: usize) -> bool {
+    x < i && link(a, i, y) == true && avoid(a, x, y, y + 1) == true
+}
+
+spec fn shown(a: &[u32], i: usize, m: usize, p: usize, t: usize, r: usize) -> bool {
+    p < i && t < i && r < i && done(a, m, p, t, 0, r) == true
+}
+
+spec fn maps(a: &[u32], x: usize, y: usize) -> bool {
+    if field(a, x, 0) == VAR { term(a, y) == true && field(a, y, 5) == 0 && field(a, y, 3) == field(a, x, 3) }
+    else { field(a, x, 0) == TVAR && sort(a, y) == true }
+}
+
+spec fn below(a: &[u32], u: usize, z: usize) -> bool {
+    if field(a, z, 0) == NIL { true } else { u <= field(a, z, 5) }
+}
+
+spec fn hook(a: &[u32], i: usize, x: usize, y: usize, z: usize, u: usize) -> bool {
+    x < i && y < i && chained(a, i, z, ENV) == true && u <= x && below(a, u, z) == true && maps(a, x, y) == true
+}
+
+spec fn fixed(a: &[u32], i: usize, x: usize, y: usize, z: usize) -> bool {
+    z < i && sort(a, z) == true && y <= 3 && (y == 0 && (x != 0 || equality(a, z) == true)
+        || y == 1 && x < i || y >= 2 && x < i && field(a, x, 0) == TYDEF)
+}
+
+spec fn family(a: &[u32], i: usize, x: usize, y: usize, z: usize) -> bool {
+    chained(a, i, y, TARG) == true && (z == 0 || z == 1 && x < i && field(a, x, 0) == TYDEF)
+}
+
+spec fn mapping(a: &[u32], i: usize, m: usize, e: usize, l: usize, h: usize) -> bool {
+    chained(a, i, e, ENV) == true && link(a, i, l) == true && link(a, i, h) == true && images(a, m, e, l, h, l + 1) == true
+}
+
+spec fn shape(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize) -> bool {
+    if k == APP { applies(a, i, x, y, z, u, v) == true }
+    else if k == LAM { binds(a, i, x, y, z, u, v) == true }
+    else if k == FUN { x < i && y < i && z == 0 && sort(a, x) == true && sort(a, y) == true }
+    else if k == TAPP { family(a, i, x, y, z) == true }
+    else if k == TVAR { y == 0 && z == 0 }
+    else if k == TARG { x < i && sort(a, x) == true && chained(a, i, y, TARG) == true && z == 0 }
+    else if k == ENV { hook(a, i, x, y, z, u) == true }
+    else if k == BOUND { y == 0 && z < i && sort(a, z) == true && u == x + 1 && v == 0 }
+    else if k == VAR { y == 0 && z < i && sort(a, z) == true && u == 0 && v == i + 1 }
+    else if k == CONST { fixed(a, i, x, y, z) == true && u == 0 && v == 0 }
+    else if k == NIL { y == 0 && z == 0 }
+    else if k == LIST { x < i && link(a, i, y) == true && z == 0 && term(a, x) == true }
+    else if k == THM { z == 0 && proves(a, i, x, y, u, v, w) == true }
+    else if k == CLEAR { z == 0 && clear(a, i, x, y) == true }
+    else if k >= DONE && k < CLEAR { shown(a, i, k - DONE, x, y, z) == true }
+    else if k == TYDEF { z == 0 && founds(a, i, x, y) == true }
+    else if k == RECAST { chained(a, i, x, ENV) == true && y < i && z < i && recast(a, x, y, z, y + 1) == true }
+    else if k == MAPPED { mapping(a, i, 3, x, y, z) == true }
+    else if k == MAPPED + 1 { mapping(a, i, 4, x, y, z) == true }
+    else if k == COVER { z == 0 && x < i && y < i && covered(a, x, y, x + 1) == true }
+    else if k == OCCURS { z == 0 && x < i && y < i && occurs(a, x, y, y + 1) == true }
+    else { false }
+}
+
+spec fn fine(a: &[u32], i: usize) -> bool {
+    shape(a, i, field(a, i, 0), field(a, i, 1), field(a, i, 2), field(a, i, 3),
+        field(a, i, 5), field(a, i, 6), field(a, i, 7)) == true
+}
+
+lemma child(a: &[u32], i: usize)
+    ensures fine(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 1) < i,
+        fine(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 2) < i,
+        fine(a, i) == true && field(a, i, 0) == LAM ==> field(a, i, 2) < i
+{}
+
 lemma stable(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usize, k: usize, c: usize)
-    requires forall i in 0..c: tidy(a, i) == true
+    requires forall i in 0..c: fine(a, i) == true
     ensures t < c && t < n && n <= k ==> built(a, m, p, t, d, r, k) == built(a, m, p, t, d, r, n)
 {
     induction n;
@@ -279,15 +717,67 @@ lemma alike(a: &[u32], b: &[u32], c: usize, i: usize)
         i < c ==> field(b, i, 3) == field(a, i, 3)
 {}
 
-lemma leafy(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, c: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c
-    ensures t < c && r < c ==> leaf(b, m, p, t, d, r) == leaf(a, m, p, t, d, r)
+lemma deeper(a: &[u32], b: &[u32], c: usize, i: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
+    ensures i < c ==> field(b, i, 5) == field(a, i, 5),
+        i < c ==> field(b, i, 6) == field(a, i, 6),
+        i < c ==> field(b, i, 7) == field(a, i, 7)
 {}
 
+lemma nodes(a: &[u32], b: &[u32], c: usize, i: usize, k: usize, x: usize, y: usize, z: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
+    ensures i < c ==> node(b, i, k, x, y, z) == node(a, i, k, x, y, z)
+{
+    alike(a, b, c, i);
+}
+
+lemma kinds(a: &[u32], b: &[u32], c: usize, i: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
+    ensures i < c ==> term(b, i) == term(a, i), i < c ==> sort(b, i) == sort(a, i)
+{
+    alike(a, b, c, i);
+}
+
+lemma arrows(a: &[u32], b: &[u32], c: usize, f: usize, x: usize, y: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
+    ensures f < c ==> arrow(b, f, x, y) == arrow(a, f, x, y)
+{
+    alike(a, b, c, f);
+}
+
+lemma hooked(a: &[u32], i: usize)
+    ensures fine(a, i) == true && field(a, i, 0) == ENV ==> field(a, i, 1) < i,
+        fine(a, i) == true && field(a, i, 0) == ENV ==> field(a, i, 2) < i,
+        fine(a, i) == true && field(a, i, 0) == ENV ==> field(a, i, 3) < i,
+        fine(a, i) == true && field(a, i, 0) == ENV ==> chained(a, i, field(a, i, 3), ENV) == true
+{}
+
+lemma image_on(a: &[u32], b: &[u32], c: usize, e: usize, t: usize, n: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+        forall i in 0..c: fine(a, i) == true
+    ensures e < c ==> image(b, e, t, n) == image(a, e, t, n)
+{
+    induction n;
+    hooked(a, e);
+    alike(a, b, c, e);
+    image_on(a, b, c, field(a, e, 3), t, n - 1);
+}
+
+lemma leafy(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, c: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+        forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && r < c ==> leaf(b, m, p, t, d, r) == leaf(a, m, p, t, d, r)
+{
+    alike(a, b, c, p);
+    alike(a, b, c, t);
+    nodes(a, b, c, r, BOUND, d, 0, field(a, t, 3));
+    image_on(a, b, c, p, t, p + 1);
+}
+
 lemma grown(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usize, c: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c,
-        forall i in 0..c: tidy(a, i) == true
-    ensures t < c && r < c ==> built(b, m, p, t, d, r, n) == built(a, m, p, t, d, r, n)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+        forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && r < c ==> built(b, m, p, t, d, r, n) == built(a, m, p, t, d, r, n)
 {
     induction n;
     child(a, t);
@@ -300,8 +790,1509 @@ lemma grown(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usi
     grown(a, b, m, p, field(a, t, 2), d + 1, field(a, r, 2), n - 1, c);
 }
 
-spec fn done(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize) -> bool {
-    built(a, m, p, t, d, r, t + 1) == true
+lemma follows(a: &[u32], b: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+        forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && r < c ==> done(b, m, p, t, d, r) == done(a, m, p, t, d, r)
+{
+    grown(a, b, m, p, t, d, r, t + 1, c);
+}
+
+lemma typed(a: &[u32], i: usize)
+    ensures fine(a, i) == true && term(a, i) == true ==> field(a, i, 3) < i
+{}
+
+lemma applied(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures applies(a, n, x, y, z, u, v) == true ==> applies(b, n, x, y, z, u, v) == true
+{
+    alike(a, b, n, x);
+    alike(a, b, n, y);
+    kinds(a, b, n, x);
+    kinds(a, b, n, y);
+    kinds(a, b, n, z);
+    deeper(a, b, n, x);
+    deeper(a, b, n, y);
+    typed(a, x);
+    arrows(a, b, n, field(a, x, 3), field(a, y, 3), z);
+}
+
+lemma bound_by(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures binds(a, n, x, y, z, u, v) == true ==> binds(b, n, x, y, z, u, v) == true
+{
+    alike(a, b, n, y);
+    kinds(a, b, n, y);
+    kinds(a, b, n, z);
+    deeper(a, b, n, y);
+    arrows(a, b, n, z, x, field(a, y, 3));
+    follows(a, b, n, 2, x, y, 0, y);
+}
+
+lemma cell(a: &[u32], l: usize)
+    ensures fine(a, l) == true && field(a, l, 0) == LIST ==> field(a, l, 1) < l,
+        fine(a, l) == true && field(a, l, 0) == LIST ==> link(a, l, field(a, l, 2)) == true
+{}
+
+lemma linked(a: &[u32], i: usize, n: usize, l: usize)
+    ensures link(a, i, l) == true ==> l < i, link(a, i, l) == true && field(a, l, 0) != NIL ==> field(a, l, 0) == LIST,
+        link(a, i, l) == true && i <= n ==> link(a, n, l) == true
+{}
+
+lemma chain(a: &[u32], n: usize, l: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true ==> l < n,
+        link(a, n, l) == true && field(a, l, 0) != NIL ==> field(a, l, 0) == LIST,
+        link(a, n, l) == true && field(a, l, 0) == LIST ==> field(a, l, 1) < l,
+        link(a, n, l) == true && field(a, l, 0) == LIST ==> field(a, l, 2) < l,
+        link(a, n, l) == true && field(a, l, 0) == LIST ==> link(a, n, field(a, l, 2)) == true
+{
+    cell(a, l);
+    linked(a, n, n, l);
+    linked(a, l, n, field(a, l, 2));
+}
+
+lemma link_on(a: &[u32], b: &[u32], n: usize, i: usize, l: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j], i <= n
+    ensures link(a, i, l) == true ==> link(b, i, l) == true
+{
+    alike(a, b, n, l);
+}
+
+lemma holds_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true && holds(a, x, l, k) == true ==> holds(b, x, l, k) == true
+{
+    induction k;
+    chain(a, n, l);
+    alike(a, b, n, l);
+    holds_on(a, b, n, x, field(a, l, 2), k - 1);
+}
+
+lemma span_on(a: &[u32], b: &[u32], n: usize, l: usize, e: usize, but: usize, m: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, m) == true && link(a, n, l) == true && span(a, l, e, but, m, k) == true ==> span(b, l, e, but, m, k) == true
+{
+    induction k;
+    chain(a, n, l);
+    alike(a, b, n, l);
+    holds_on(a, b, n, field(a, l, 1), m, m + 1);
+    span_on(a, b, n, field(a, l, 2), e, but, m, k - 1);
+}
+
+lemma avoid_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures x < n && link(a, n, l) == true && avoid(a, x, l, k) == true ==> avoid(b, x, l, k) == true
+{
+    induction k;
+    chain(a, n, l);
+    alike(a, b, n, l);
+    follows(a, b, n, 0, x, field(a, l, 1), 0, field(a, l, 1));
+    avoid_on(a, b, n, x, field(a, l, 2), k - 1);
+}
+
+lemma parted(a: &[u32], n: usize, c: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures c < n && field(a, c, 0) == APP ==> field(a, c, 1) < c, c < n && field(a, c, 0) == APP ==> field(a, c, 2) < c
+{
+    child(a, c);
+}
+
+lemma chain_on(a: &[u32], b: &[u32], n: usize, i: usize, l: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    ensures i <= n && chained(a, i, l, k) == true ==> chained(b, i, l, k) == true
+{
+    alike(a, b, n, l);
+}
+
+lemma descends(a: &[u32], n: usize, c: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures c < n && field(a, c, 0) == APP ==> field(a, c, 1) < n,
+        c < n && field(a, c, 0) == APP ==> field(a, c, 2) < n,
+        c < n && field(a, c, 0) == LAM ==> field(a, c, 2) < n
+{
+    child(a, c);
+}
+
+lemma eq_in(a: &[u32], n: usize, c: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures c < n && eq(a, c) == true ==> lhs(a, c) < n, c < n && eq(a, c) == true ==> rhs(a, c) < n,
+        c < n && eq(a, c) == true ==> field(a, c, 1) < n,
+        c < n && eq(a, c) == true ==> field(a, field(a, c, 1), 1) < n
+{
+    descends(a, n, c);
+    descends(a, n, field(a, c, 1));
+}
+
+lemma eq_on(a: &[u32], b: &[u32], n: usize, c: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && eq(a, c) == true ==> eq(b, c) == true,
+        c < n && eq(a, c) == true ==> lhs(b, c) == lhs(a, c),
+        c < n && eq(a, c) == true ==> rhs(b, c) == rhs(a, c)
+{
+    eq_in(a, n, c);
+    alike(a, b, n, c);
+    alike(a, b, n, field(a, c, 1));
+    alike(a, b, n, field(a, field(a, c, 1), 1));
+}
+
+lemma spans_on(a: &[u32], b: &[u32], n: usize, l: usize, but: usize, m: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, m) == true && link(a, n, l) == true && span(a, l, NONE, but, m, l + 1) == true
+        ==> span(b, l, NONE, but, m, l + 1) == true
+{
+    span_on(a, b, n, l, NONE, but, m, l + 1);
+}
+
+lemma stated(a: &[u32], v: usize)
+    ensures fine(a, v) == true && field(a, v, 0) == THM ==> field(a, v, 2) < v,
+        fine(a, v) == true && field(a, v, 0) == THM ==> link(a, v, field(a, v, 1)) == true
+{}
+
+lemma within_on(a: &[u32], b: &[u32], n: usize, l: usize, but: usize, m: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true && link(a, n, m) == true && within(a, l, but, m) == true ==> within(b, l, but, m) == true
+{
+    spans_on(a, b, n, l, but, m);
+}
+
+lemma thm_in(a: &[u32], n: usize, i: usize, v: usize)
+    requires forall j in 0..n: fine(a, j) == true
+    ensures i <= n && thm(a, i, v) == true ==> v < n, i <= n && thm(a, i, v) == true ==> field(a, v, 2) < n,
+        i <= n && thm(a, i, v) == true ==> link(a, n, field(a, v, 1)) == true
+{
+    stated(a, v);
+    linked(a, v, n, field(a, v, 1));
+}
+
+lemma both_on(a: &[u32], b: &[u32], n: usize, h: usize, v: usize, w: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && both(a, n, h, v, w, x, y) == true ==> both(b, n, h, v, w, x, y) == true
+{
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    alike(a, b, n, v);
+    alike(a, b, n, w);
+    within_on(a, b, n, field(a, v, 1), x, h);
+    within_on(a, b, n, field(a, w, 1), y, h);
+}
+
+lemma trans_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && x < n && y < n && trans(a, c, x, y) == true ==> trans(b, c, x, y) == true
+{
+    eq_on(a, b, n, c);
+    eq_on(a, b, n, x);
+    eq_on(a, b, n, y);
+}
+
+lemma refl_on(a: &[u32], b: &[u32], n: usize, c: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && by_refl(a, c) == true ==> by_refl(b, c) == true
+{
+    eq_on(a, b, n, c);
+}
+
+lemma pairs_on(a: &[u32], b: &[u32], n: usize, t: usize, f: usize, x: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures t < n && pairs(a, t, f, x) == true ==> pairs(b, t, f, x) == true
+{
+    alike(a, b, n, t);
+}
+
+lemma comb_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && x < n && y < n && comb(a, c, x, y) == true ==> comb(b, c, x, y) == true
+{
+    eq_in(a, n, c);
+    eq_on(a, b, n, c);
+    eq_on(a, b, n, x);
+    eq_on(a, b, n, y);
+    pairs_on(a, b, n, lhs(a, c), lhs(a, x), lhs(a, y));
+    pairs_on(a, b, n, rhs(a, c), rhs(a, x), rhs(a, y));
+}
+
+lemma closes_on(a: &[u32], b: &[u32], n: usize, t: usize, x: usize, l: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures t < n && x < n && l < n && closes(a, t, x, l) == true ==> closes(b, t, x, l) == true
+{
+    descends(a, n, t);
+    alike(a, b, n, t);
+    alike(a, b, n, x);
+    follows(a, b, n, 0, x, l, 0, field(a, t, 2));
+}
+
+lemma abs_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && x < n && y < n && abs(a, c, x, y) == true ==> abs(b, c, x, y) == true
+{
+    eq_in(a, n, c);
+    eq_in(a, n, y);
+    eq_on(a, b, n, c);
+    eq_on(a, b, n, y);
+    alike(a, b, n, x);
+    closes_on(a, b, n, lhs(a, c), x, lhs(a, y));
+    closes_on(a, b, n, rhs(a, c), x, rhs(a, y));
+}
+
+lemma beta_on(a: &[u32], b: &[u32], n: usize, c: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && beta(a, c) == true ==> beta(b, c) == true
+{
+    eq_in(a, n, c);
+    eq_on(a, b, n, c);
+    descends(a, n, lhs(a, c));
+    descends(a, n, field(a, lhs(a, c), 1));
+    alike(a, b, n, lhs(a, c));
+    alike(a, b, n, field(a, lhs(a, c), 1));
+    follows(a, b, n, 1, field(a, lhs(a, c), 2), field(a, field(a, lhs(a, c), 1), 2), 0, rhs(a, c));
+}
+
+lemma inner_of(a: &[u32], i: usize)
+    ensures fine(a, i) == true && field(a, i, 0) == TAPP ==> field(a, i, 2) < i
+{}
+
+lemma basic_on(a: &[u32], b: &[u32], n: usize, z: usize, x: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures z < n && basic(a, z, x) == true ==> basic(b, z, x) == true
+{
+    inner_of(a, z);
+    alike(a, b, n, z);
+    alike(a, b, n, field(a, z, 2));
+}
+
+lemma isbool_on(a: &[u32], b: &[u32], n: usize, z: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures z < n && isbool(a, z) == true ==> isbool(b, z) == true
+{
+    basic_on(a, b, n, z, 0);
+}
+
+lemma arms(a: &[u32], z: usize)
+    ensures fine(a, z) == true && field(a, z, 0) == FUN ==> field(a, z, 1) < z,
+        fine(a, z) == true && field(a, z, 0) == FUN ==> field(a, z, 2) < z
+{}
+
+lemma equality_on(a: &[u32], b: &[u32], n: usize, z: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures z < n && equality(a, z) == true ==> equality(b, z) == true
+{
+    arms(a, z);
+    arms(a, field(a, z, 2));
+    alike(a, b, n, z);
+    alike(a, b, n, field(a, z, 2));
+    isbool_on(a, b, n, field(a, field(a, z, 2), 2));
+}
+
+lemma has_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true && has(a, x, l) == true ==> has(b, x, l) == true
+{
+    holds_on(a, b, n, x, l, l + 1);
+}
+
+lemma thm_on(a: &[u32], b: &[u32], n: usize, v: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    ensures thm(a, n, v) == true ==> thm(b, n, v) == true
+{
+    alike(a, b, n, v);
+}
+
+lemma both_in(a: &[u32], i: usize, h: usize, v: usize, w: usize, x: usize, y: usize)
+    ensures both(a, i, h, v, w, x, y) == true ==> thm(a, i, v) == true, both(a, i, h, v, w, x, y) == true ==> thm(a, i, w) == true
+{}
+
+lemma by_trans_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_trans(a, n, h, c, v, w) == true ==> by_trans(b, n, h, c, v, w) == true
+{
+    both_in(a, n, h, v, w, NONE, NONE);
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    alike(a, b, n, v);
+    alike(a, b, n, w);
+    both_on(a, b, n, h, v, w, NONE, NONE);
+    trans_on(a, b, n, c, field(a, v, 2), field(a, w, 2));
+}
+
+lemma by_comb_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_comb(a, n, h, c, v, w) == true ==> by_comb(b, n, h, c, v, w) == true
+{
+    both_in(a, n, h, v, w, NONE, NONE);
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    alike(a, b, n, v);
+    alike(a, b, n, w);
+    both_on(a, b, n, h, v, w, NONE, NONE);
+    comb_on(a, b, n, c, field(a, v, 2), field(a, w, 2));
+}
+
+lemma by_eqmp_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_eqmp(a, n, h, c, v, w) == true ==> by_eqmp(b, n, h, c, v, w) == true
+{
+    both_in(a, n, h, v, w, NONE, NONE);
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    alike(a, b, n, v);
+    alike(a, b, n, w);
+    both_on(a, b, n, h, v, w, NONE, NONE);
+    eq_on(a, b, n, field(a, v, 2));
+}
+
+lemma by_deduct_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_deduct(a, n, h, c, v, w) == true ==> by_deduct(b, n, h, c, v, w) == true
+{
+    both_in(a, n, h, v, w, field(a, w, 2), field(a, v, 2));
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    alike(a, b, n, v);
+    alike(a, b, n, w);
+    both_on(a, b, n, h, v, w, field(a, w, 2), field(a, v, 2));
+    eq_on(a, b, n, c);
+}
+
+lemma by_abs_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_abs(a, n, h, c, v, w) == true ==> by_abs(b, n, h, c, v, w) == true
+{
+    thm_in(a, n, n, w);
+    thm_on(a, b, n, w);
+    alike(a, b, n, w);
+    within_on(a, b, n, field(a, w, 1), NONE, h);
+    avoid_on(a, b, n, v, field(a, w, 1), field(a, w, 1) + 1);
+    abs_on(a, b, n, c, v, field(a, w, 2));
+}
+
+lemma kids(a: &[u32], t: usize)
+    ensures fine(a, t) == true && field(a, t, 0) == TAPP ==> field(a, t, 2) < t,
+        fine(a, t) == true && forks(a, t) == true ==> field(a, t, 1) < t,
+        fine(a, t) == true && forks(a, t) == true ==> field(a, t, 2) < t,
+        fine(a, t) == true && field(a, t, 0) == LAM ==> field(a, t, 2) < t,
+        fine(a, t) == true && field(a, t, 0) >= VAR && field(a, t, 0) <= LAM ==> field(a, t, 3) < t
+{}
+
+lemma forked(a: &[u32], b: &[u32], n: usize, t: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    ensures t < n ==> forks(b, t) == forks(a, t)
+{
+    alike(a, b, n, t);
+}
+
+lemma cast_open(a: &[u32], e: usize, t: usize, r: usize, k: usize)
+    ensures recast(a, e, t, r, k + 1) == true && forks(a, t) == true ==> field(a, r, 0) == field(a, t, 0),
+        recast(a, e, t, r, k + 1) == true && forks(a, t) == true ==> forks(a, r) == true,
+        recast(a, e, t, r, k + 1) == true && forks(a, t) == true ==> recast(a, e, field(a, t, 1), field(a, r, 1), k) == true,
+        recast(a, e, t, r, k + 1) == true && forks(a, t) == true ==> recast(a, e, field(a, t, 2), field(a, r, 2), k) == true
+{}
+
+lemma recast_on(a: &[u32], b: &[u32], n: usize, e: usize, t: usize, r: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures e < n && t < n && r < n && recast(a, e, t, r, k) == true ==> recast(b, e, t, r, k) == true
+{
+    induction k;
+    kids(a, t);
+    kids(a, r);
+    alike(a, b, n, t);
+    alike(a, b, n, r);
+    forked(a, b, n, t);
+    cast_open(a, e, t, r, k - 1);
+    if field(a, t, 0) == TVAR { image_on(a, b, n, e, t, e + 1); }
+    else if field(a, t, 0) == NIL {}
+    else if field(a, t, 0) == TAPP { recast_on(a, b, n, e, field(a, t, 2), field(a, r, 2), k - 1); }
+    else if forks(a, t) == true { recast_on(a, b, n, e, field(a, t, 1), field(a, r, 1), k - 1); recast_on(a, b, n, e, field(a, t, 2), field(a, r, 2), k - 1); }
+    else if field(a, t, 0) == LAM { recast_on(a, b, n, e, field(a, t, 3), field(a, r, 3), k - 1); recast_on(a, b, n, e, field(a, t, 2), field(a, r, 2), k - 1); }
+    else { recast_on(a, b, n, e, field(a, t, 3), field(a, r, 3), k - 1); }
+}
+
+lemma moves_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, t: usize, r: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures e < n && t < n && r < n && moves(a, m, e, t, r) == true ==> moves(b, m, e, t, r) == true
+{
+    follows(a, b, n, 3, e, t, 0, r);
+    recast_on(a, b, n, e, t, r, t + 1);
+}
+
+lemma finds_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, t: usize, h: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures e < n && t < n && link(a, n, h) == true && finds(a, m, e, t, h, k) == true ==> finds(b, m, e, t, h, k) == true
+{
+    induction k;
+    chain(a, n, h);
+    alike(a, b, n, h);
+    moves_on(a, b, n, m, e, t, field(a, h, 1));
+    finds_on(a, b, n, m, e, t, field(a, h, 2), k - 1);
+}
+
+lemma images_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, l: usize, h: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures e < n && link(a, n, l) == true && link(a, n, h) == true && images(a, m, e, l, h, k) == true ==> images(b, m, e, l, h, k) == true
+{
+    induction k;
+    chain(a, n, l);
+    alike(a, b, n, l);
+    finds_on(a, b, n, m, e, field(a, l, 1), h, h + 1);
+    images_on(a, b, n, m, e, field(a, l, 2), h, k - 1);
+}
+
+lemma occurs_on(a: &[u32], b: &[u32], n: usize, t: usize, g: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures g < n && occurs(a, t, g, k) == true ==> occurs(b, t, g, k) == true
+{
+    induction k;
+    kids(a, g);
+    alike(a, b, n, g);
+    occurs_on(a, b, n, t, field(a, g, 1), k - 1);
+    occurs_on(a, b, n, t, field(a, g, 2), k - 1);
+}
+
+lemma covered_on(a: &[u32], b: &[u32], n: usize, t: usize, g: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures t < n && g < n && covered(a, t, g, k) == true ==> covered(b, t, g, k) == true
+{
+    induction k;
+    kids(a, t);
+    alike(a, b, n, t);
+    forked(a, b, n, t);
+    if field(a, t, 0) == TVAR { occurs_on(a, b, n, t, g, g + 1); }
+    else if field(a, t, 0) == NIL {}
+    else if field(a, t, 0) == TAPP { covered_on(a, b, n, field(a, t, 2), g, k - 1); }
+    else if forks(a, t) == true { covered_on(a, b, n, field(a, t, 1), g, k - 1); covered_on(a, b, n, field(a, t, 2), g, k - 1); }
+    else if field(a, t, 0) == LAM { covered_on(a, b, n, field(a, t, 3), g, k - 1); covered_on(a, b, n, field(a, t, 2), g, k - 1); }
+    else { covered_on(a, b, n, field(a, t, 3), g, k - 1); }
+}
+
+lemma argued(a: &[u32], l: usize)
+    ensures fine(a, l) == true && field(a, l, 0) == TARG ==> field(a, l, 1) < l,
+        fine(a, l) == true && field(a, l, 0) == TARG ==> chained(a, l, field(a, l, 2), TARG) == true
+{}
+
+lemma longer(a: &[u32], i: usize, n: usize, l: usize, k: usize)
+    ensures chained(a, i, l, k) == true && i <= n ==> chained(a, n, l, k) == true
+{}
+
+lemma ringed(a: &[u32], n: usize, l: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures chained(a, n, l, TARG) == true ==> l < n,
+        chained(a, n, l, TARG) == true && field(a, l, 0) != NIL ==> field(a, l, 0) == TARG,
+        chained(a, n, l, TARG) == true && field(a, l, 0) == TARG ==> field(a, l, 1) < n,
+        chained(a, n, l, TARG) == true && field(a, l, 0) == TARG ==> chained(a, n, field(a, l, 2), TARG) == true
+{
+    argued(a, l);
+    longer(a, l, n, field(a, l, 2), TARG);
+}
+
+lemma params_on(a: &[u32], b: &[u32], n: usize, l: usize, k: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures chained(a, n, l, TARG) == true && params(a, l, k) == true ==> params(b, l, k) == true
+{
+    induction k;
+    ringed(a, n, l);
+    alike(a, b, n, l);
+    alike(a, b, n, field(a, l, 1));
+    params_on(a, b, n, field(a, l, 2), k - 1);
+}
+
+lemma founds_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures founds(a, n, x, y) == true ==> founds(b, n, x, y) == true
+{
+    thm_in(a, n, n, x);
+    thm_on(a, b, n, x);
+    alike(a, b, n, x);
+    chain(a, n, field(a, x, 1));
+    alike(a, b, n, field(a, x, 1));
+    alike(a, b, n, field(a, x, 2));
+    parted(a, n, field(a, x, 2));
+    chain_on(a, b, n, n, y, TARG);
+    params_on(a, b, n, y, y + 1);
+    ringed(a, n, y);
+    covered_on(a, b, n, field(a, field(a, x, 2), 1), y, field(a, field(a, x, 2), 1) + 1);
+}
+
+lemma settled(a: &[u32], i: usize, x: usize, y: usize, z: usize)
+    ensures fine(a, i) == true && field(a, i, 0) == CONST ==> fixed(a, i, field(a, i, 1), field(a, i, 2), field(a, i, 3)) == true,
+        fixed(a, i, x, y, z) == true && y >= 2 ==> x < i, fixed(a, i, x, y, z) == true && y >= 2 ==> field(a, x, 0) == TYDEF
+{}
+
+lemma pegged(a: &[u32], c: usize)
+    ensures fine(a, c) == true && field(a, c, 0) == CONST && field(a, c, 2) >= 2 ==> field(a, c, 1) < c,
+        fine(a, c) == true && field(a, c, 0) == CONST && field(a, c, 2) >= 2 ==> field(a, field(a, c, 1), 0) == TYDEF
+{
+    settled(a, c, field(a, c, 1), field(a, c, 2), field(a, c, 3));
+}
+
+lemma rooted(a: &[u32], x: usize)
+    ensures fine(a, x) == true && field(a, x, 0) == TYDEF ==> founds(a, x, field(a, x, 1), field(a, x, 2)) == true
+{}
+
+lemma founded(a: &[u32], i: usize, x: usize, y: usize)
+    ensures founds(a, i, x, y) == true ==> thm(a, i, x) == true, founds(a, i, x, y) == true ==> chained(a, i, y, TARG) == true,
+        founds(a, i, x, y) == true ==> field(a, field(a, x, 2), 0) == APP
+{}
+
+lemma based(a: &[u32], n: usize, x: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures x < n && field(a, x, 0) == TYDEF ==> field(a, x, 1) < n,
+        x < n && field(a, x, 0) == TYDEF ==> basis(a, x) < n,
+        x < n && field(a, x, 0) == TYDEF ==> field(a, basis(a, x), 0) == APP,
+        x < n && field(a, x, 0) == TYDEF ==> field(a, basis(a, x), 1) < n,
+        x < n && field(a, x, 0) == TYDEF ==> field(a, basis(a, x), 2) < n
+{
+    rooted(a, x);
+    founded(a, x, field(a, x, 1), field(a, x, 2));
+    thm_in(a, n, x, field(a, x, 1));
+    parted(a, n, basis(a, x));
+}
+
+lemma basis_on(a: &[u32], b: &[u32], n: usize, x: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures x < n && field(a, x, 0) == TYDEF ==> basis(b, x) == basis(a, x),
+        x < n && field(a, x, 0) == TYDEF ==> field(b, basis(a, x), 1) == field(a, basis(a, x), 1),
+        x < n && field(a, x, 0) == TYDEF ==> field(b, basis(a, x), 2) == field(a, basis(a, x), 2),
+        x < n && field(a, x, 0) == TYDEF ==> field(b, field(a, basis(a, x), 2), 3) == field(a, field(a, basis(a, x), 2), 3)
+{
+    based(a, n, x);
+    alike(a, b, n, x);
+    alike(a, b, n, field(a, x, 1));
+    alike(a, b, n, basis(a, x));
+    alike(a, b, n, field(a, basis(a, x), 2));
+}
+
+lemma constant_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && constant(a, c, x, y) == true ==> constant(b, c, x, y) == true
+{
+    alike(a, b, n, c);
+}
+
+lemma newtype_on(a: &[u32], b: &[u32], n: usize, z: usize, x: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures z < n && x < n && newtype(a, z, x) == true ==> newtype(b, z, x) == true
+{
+    alike(a, b, n, z);
+    alike(a, b, n, x);
+}
+
+lemma typed_any(a: &[u32], n: usize, t: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures t < n && field(a, t, 0) >= VAR && field(a, t, 0) <= LAM ==> field(a, t, 3) < n
+{
+    kids(a, t);
+}
+
+lemma sided(a: &[u32], n: usize, c: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures c < n && eq(a, c) == true ==> lhs(a, c) < n, c < n && eq(a, c) == true ==> rhs(a, c) < n
+{
+    parted(a, n, c);
+    parted(a, n, field(a, c, 1));
+}
+
+lemma there_on(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures u < n && x < n && field(a, x, 0) == TYDEF && field(a, t, 3) < n && there(a, u, x, t) == true ==> there(b, u, x, t) == true
+{
+    parted(a, n, u);
+    alike(a, b, n, u);
+    alike(a, b, n, t);
+    constant_on(a, b, n, field(a, u, 1), x, 3);
+    newtype_on(a, b, n, field(a, t, 3), x);
+    basis_on(a, b, n, x);
+}
+
+lemma back_on(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures u < n && x < n && field(a, x, 0) == TYDEF && field(a, u, 3) < n && back(a, u, x, t) == true ==> back(b, u, x, t) == true
+{
+    parted(a, n, u);
+    alike(a, b, n, u);
+    alike(a, b, n, t);
+    constant_on(a, b, n, field(a, u, 1), x, 2);
+    newtype_on(a, b, n, field(a, u, 3), x);
+    basis_on(a, b, n, x);
+}
+
+lemma argued_term(a: &[u32], c: usize)
+    ensures fine(a, c) == true && field(a, c, 0) == APP ==> term(a, field(a, c, 1)) == true,
+        fine(a, c) == true && field(a, c, 0) == APP ==> term(a, field(a, c, 2)) == true
+{}
+
+lemma ranked(a: &[u32], t: usize)
+    ensures term(a, t) == true ==> field(a, t, 0) >= VAR, term(a, t) == true ==> field(a, t, 0) <= LAM
+{}
+
+lemma typed_arg(a: &[u32], n: usize, c: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures c < n && field(a, c, 0) == APP ==> field(a, field(a, c, 1), 3) < n, c < n && field(a, c, 0) == APP ==> field(a, field(a, c, 2), 3) < n
+{
+    argued_term(a, c);
+    parted(a, n, c);
+    ranked(a, field(a, c, 1));
+    ranked(a, field(a, c, 2));
+    typed_any(a, n, field(a, c, 1));
+    typed_any(a, n, field(a, c, 2));
+}
+
+lemma typed_eq(a: &[u32], n: usize, c: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures c < n && eq(a, c) == true ==> field(a, lhs(a, c), 3) < n, c < n && eq(a, c) == true ==> field(a, rhs(a, c), 3) < n
+{
+    parted(a, n, c);
+    typed_arg(a, n, c);
+    typed_arg(a, n, field(a, c, 1));
+}
+
+lemma by_defn_on(a: &[u32], b: &[u32], n: usize, c: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && by_defn(a, c) == true ==> by_defn(b, c) == true
+{
+    eq_on(a, b, n, c);
+    sided(a, n, c);
+    typed_eq(a, n, c);
+    alike(a, b, n, rhs(a, c));
+    constant_on(a, b, n, lhs(a, c), rhs(a, c), 1);
+    covered_on(a, b, n, rhs(a, c), field(a, rhs(a, c), 3), rhs(a, c) + 1);
+}
+
+lemma chain_low(a: &[u32], n: usize, l: usize, k: usize)
+    ensures chained(a, n, l, k) == true ==> l < n
+{}
+
+lemma there_open(a: &[u32], u: usize, x: usize, t: usize)
+    ensures there(a, u, x, t) == true ==> field(a, u, 0) == APP, there(a, u, x, t) == true ==> field(a, u, 2) == t,
+        there(a, u, x, t) == true ==> field(a, field(a, u, 1), 0) == CONST, there(a, u, x, t) == true ==> field(a, field(a, u, 1), 1) == x,
+        there(a, u, x, t) == true ==> field(a, field(a, u, 1), 2) == 3
+{}
+
+lemma there_in(a: &[u32], n: usize, u: usize, x: usize, t: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures u < n && there(a, u, x, t) == true ==> x < n, u < n && there(a, u, x, t) == true ==> field(a, x, 0) == TYDEF,
+        u < n && there(a, u, x, t) == true ==> t < n, u < n && there(a, u, x, t) == true ==> field(a, t, 3) < n
+{
+    there_open(a, u, x, t);
+    parted(a, n, u);
+    typed_arg(a, n, u);
+    pegged(a, field(a, u, 1));
+}
+
+lemma there_keep(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures u < n && field(a, u, 3) < n && there(a, u, x, t) == true ==> there(b, u, x, t) == true
+{
+    there_in(a, n, u, x, t);
+    there_on(a, b, n, u, x, t);
+}
+
+lemma back_open(a: &[u32], u: usize, x: usize, t: usize)
+    ensures back(a, u, x, t) == true ==> field(a, u, 0) == APP, back(a, u, x, t) == true ==> field(a, u, 2) == t,
+        back(a, u, x, t) == true ==> field(a, field(a, u, 1), 0) == CONST, back(a, u, x, t) == true ==> field(a, field(a, u, 1), 1) == x,
+        back(a, u, x, t) == true ==> field(a, field(a, u, 1), 2) == 2
+{}
+
+lemma back_in(a: &[u32], n: usize, u: usize, x: usize, t: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures u < n && back(a, u, x, t) == true ==> x < n, u < n && back(a, u, x, t) == true ==> field(a, x, 0) == TYDEF,
+        u < n && back(a, u, x, t) == true ==> t < n, u < n && back(a, u, x, t) == true ==> field(a, t, 3) < n
+{
+    back_open(a, u, x, t);
+    parted(a, n, u);
+    typed_arg(a, n, u);
+    pegged(a, field(a, u, 1));
+}
+
+lemma back_keep(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures u < n && field(a, u, 3) < n && back(a, u, x, t) == true ==> back(b, u, x, t) == true
+{
+    back_in(a, n, u, x, t);
+    back_on(a, b, n, u, x, t);
+}
+
+lemma by_absrep_on(a: &[u32], b: &[u32], n: usize, c: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && by_absrep(a, c) == true ==> by_absrep(b, c) == true
+{
+    eq_on(a, b, n, c);
+    sided(a, n, c);
+    typed_eq(a, n, c);
+    alike(a, b, n, lhs(a, c));
+    parted(a, n, lhs(a, c));
+    typed_arg(a, n, lhs(a, c));
+    alike(a, b, n, field(a, lhs(a, c), 1));
+    back_open(a, lhs(a, c), field(a, field(a, lhs(a, c), 1), 1), field(a, lhs(a, c), 2));
+    back_keep(a, b, n, lhs(a, c), field(a, field(a, lhs(a, c), 1), 1), field(a, lhs(a, c), 2));
+    there_keep(a, b, n, field(a, lhs(a, c), 2), field(a, field(a, lhs(a, c), 1), 1), rhs(a, c));
+}
+
+lemma returns_on(a: &[u32], b: &[u32], n: usize, q: usize, x: usize, r: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures q < n && returns(a, q, x, r) == true ==> returns(b, q, x, r) == true
+{
+    eq_on(a, b, n, q);
+    sided(a, n, q);
+    typed_eq(a, n, q);
+    there_open(a, lhs(a, q), x, field(a, lhs(a, q), 2));
+    alike(a, b, n, lhs(a, q));
+    parted(a, n, lhs(a, q));
+    typed_arg(a, n, lhs(a, q));
+    there_keep(a, b, n, lhs(a, q), x, field(a, lhs(a, q), 2));
+    back_keep(a, b, n, field(a, lhs(a, q), 2), x, r);
+}
+
+lemma returns_open(a: &[u32], q: usize, x: usize, r: usize)
+    ensures returns(a, q, x, r) == true ==> eq(a, q) == true,
+        returns(a, q, x, r) == true ==> there(a, lhs(a, q), x, field(a, lhs(a, q), 2)) == true
+{}
+
+lemma owned(a: &[u32], b: &[u32], n: usize, q: usize, r: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures q < n && returns(a, q, owner(a, q), r) == true ==> owner(a, q) < n,
+        q < n && returns(a, q, owner(a, q), r) == true ==> field(a, owner(a, q), 0) == TYDEF,
+        q < n && returns(a, q, owner(a, q), r) == true ==> owner(b, q) == owner(a, q),
+        q < n && returns(a, q, owner(a, q), r) == true ==> lhs(b, q) == lhs(a, q),
+        q < n && returns(a, q, owner(a, q), r) == true ==> field(b, field(a, lhs(a, q), 1), 0) == field(a, field(a, lhs(a, q), 1), 0),
+        q < n && returns(a, q, owner(a, q), r) == true ==> field(b, lhs(a, q), 1) == field(a, lhs(a, q), 1),
+        q < n && returns(a, q, owner(a, q), r) == true ==> field(b, field(a, lhs(a, q), 1), 2) == field(a, field(a, lhs(a, q), 1), 2)
+{
+    returns_open(a, q, owner(a, q), r);
+    sided(a, n, q);
+    eq_on(a, b, n, q);
+    there_open(a, lhs(a, q), owner(a, q), field(a, lhs(a, q), 2));
+    there_in(a, n, lhs(a, q), owner(a, q), field(a, lhs(a, q), 2));
+    parted(a, n, lhs(a, q));
+    alike(a, b, n, lhs(a, q));
+    alike(a, b, n, field(a, lhs(a, q), 1));
+}
+
+lemma restores_on(a: &[u32], b: &[u32], n: usize, l: usize, q: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures l < n && q < n && restores(a, l, q, owner(a, q)) == true ==> restores(b, l, q, owner(a, q)) == true
+{
+    alike(a, b, n, l);
+    owned(a, b, n, q, field(a, l, 2));
+    basis_on(a, b, n, owner(a, q));
+    returns_on(a, b, n, q, owner(a, q), field(a, l, 2));
+}
+
+lemma restores_open(a: &[u32], l: usize, q: usize, x: usize)
+    ensures restores(a, l, q, x) == true ==> returns(a, q, x, field(a, l, 2)) == true
+{}
+
+lemma by_repabs_on(a: &[u32], b: &[u32], n: usize, c: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && by_repabs(a, c) == true ==> by_repabs(b, c) == true
+{
+    eq_on(a, b, n, c);
+    sided(a, n, c);
+    typed_eq(a, n, c);
+    restores_open(a, lhs(a, c), rhs(a, c), owner(a, rhs(a, c)));
+    owned(a, b, n, rhs(a, c), field(a, lhs(a, c), 2));
+    restores_on(a, b, n, lhs(a, c), rhs(a, c));
+}
+
+lemma by_eta_on(a: &[u32], b: &[u32], n: usize, c: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures c < n && by_eta(a, c) == true ==> by_eta(b, c) == true
+{
+    eq_on(a, b, n, c);
+    sided(a, n, c);
+    typed_eq(a, n, c);
+    child(a, lhs(a, c));
+    alike(a, b, n, lhs(a, c));
+    alike(a, b, n, field(a, lhs(a, c), 2));
+    parted(a, n, field(a, lhs(a, c), 2));
+    alike(a, b, n, field(a, field(a, lhs(a, c), 2), 2));
+}
+
+lemma chosen_on(a: &[u32], b: &[u32], n: usize, s: usize, p: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures s < n && chosen(a, s, p) == true ==> chosen(b, s, p) == true
+{
+    parted(a, n, s);
+    alike(a, b, n, s);
+    constant_on(a, b, n, field(a, s, 1), 1, 0);
+}
+
+lemma by_select_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_select(a, n, h, c, v) == true ==> by_select(b, n, h, c, v) == true
+{
+    thm_in(a, n, n, v);
+    thm_on(a, b, n, v);
+    alike(a, b, n, v);
+    within_on(a, b, n, field(a, v, 1), NONE, h);
+    alike(a, b, n, c);
+    parted(a, n, c);
+    alike(a, b, n, field(a, v, 2));
+    chosen_on(a, b, n, field(a, c, 2), field(a, c, 1));
+}
+
+lemma endless_on(a: &[u32], b: &[u32], n: usize, z: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures z < n && endless(a, z) == true ==> endless(b, z) == true
+{
+    arms(a, z);
+    alike(a, b, n, z);
+    basic_on(a, b, n, field(a, z, 1), 1);
+    basic_on(a, b, n, field(a, z, 2), 1);
+}
+
+lemma next_on(a: &[u32], b: &[u32], n: usize, t: usize, x: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures t < n && next(a, t, x) == true ==> next(b, t, x) == true
+{
+    parted(a, n, t);
+    typed_arg(a, n, t);
+    alike(a, b, n, t);
+    alike(a, b, n, field(a, t, 1));
+    constant_on(a, b, n, field(a, t, 1), 2, 0);
+    endless_on(a, b, n, field(a, field(a, t, 1), 3));
+}
+
+lemma by_inject_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_inject(a, n, h, c, v) == true ==> by_inject(b, n, h, c, v) == true
+{
+    thm_in(a, n, n, v);
+    thm_on(a, b, n, v);
+    alike(a, b, n, v);
+    within_on(a, b, n, field(a, v, 1), NONE, h);
+    eq_on(a, b, n, field(a, v, 2));
+    sided(a, n, field(a, v, 2));
+    eq_on(a, b, n, c);
+    next_on(a, b, n, lhs(a, field(a, v, 2)), lhs(a, c));
+    next_on(a, b, n, rhs(a, field(a, v, 2)), rhs(a, c));
+}
+
+lemma by_absurd_on(a: &[u32], b: &[u32], n: usize, h: usize, v: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && by_absurd(a, n, h, v) == true ==> by_absurd(b, n, h, v) == true
+{
+    thm_in(a, n, n, v);
+    thm_on(a, b, n, v);
+    alike(a, b, n, v);
+    within_on(a, b, n, field(a, v, 1), NONE, h);
+    eq_on(a, b, n, field(a, v, 2));
+    sided(a, n, field(a, v, 2));
+    alike(a, b, n, lhs(a, field(a, v, 2)));
+    next_on(a, b, n, lhs(a, field(a, v, 2)), field(a, lhs(a, field(a, v, 2)), 2));
+    constant_on(a, b, n, rhs(a, field(a, v, 2)), 3, 0);
+}
+
+lemma by_move_on(a: &[u32], b: &[u32], n: usize, m: usize, h: usize, c: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && by_move(a, n, m, h, c, v, w) == true ==> by_move(b, n, m, h, c, v, w) == true
+{
+    thm_in(a, n, n, v);
+    thm_on(a, b, n, v);
+    alike(a, b, n, v);
+    chain_on(a, b, n, n, w, ENV);
+    chain_low(a, n, w, ENV);
+    moves_on(a, b, n, m, w, field(a, v, 2), c);
+    images_on(a, b, n, m, w, field(a, v, 1), h, field(a, v, 1) + 1);
+}
+
+lemma rule_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, h) == true && c < n && rule(a, n, h, c, u, v, w) == true ==> rule(b, n, h, c, u, v, w) == true
+{
+    refl_on(a, b, n, c);
+    has_on(a, b, n, c, h);
+    by_trans_on(a, b, n, h, c, v, w);
+    by_comb_on(a, b, n, h, c, v, w);
+    by_abs_on(a, b, n, h, c, v, w);
+    beta_on(a, b, n, c);
+    by_eqmp_on(a, b, n, h, c, v, w);
+    by_deduct_on(a, b, n, h, c, v, w);
+    by_move_on(a, b, n, 3, h, c, v, w);
+    by_move_on(a, b, n, 4, h, c, v, w);
+    by_defn_on(a, b, n, c);
+    by_absrep_on(a, b, n, c);
+    by_repabs_on(a, b, n, c);
+    by_eta_on(a, b, n, c);
+    by_select_on(a, b, n, h, c, v);
+    by_inject_on(a, b, n, h, c, v);
+    by_absurd_on(a, b, n, h, v);
+}
+
+lemma proves_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures proves(a, n, h, c, u, v, w) == true ==> proves(b, n, h, c, u, v, w) == true
+{
+    link_on(a, b, n, n, h);
+    kinds(a, b, n, c);
+    deeper(a, b, n, c);
+    alike(a, b, n, c);
+    typed(a, c);
+    isbool_on(a, b, n, field(a, c, 3));
+    rule_on(a, b, n, h, c, u, v, w);
+}
+
+lemma shown_on(a: &[u32], b: &[u32], n: usize, m: usize, p: usize, t: usize, r: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures shown(a, n, m, p, t, r) == true ==> shown(b, n, m, p, t, r) == true
+{
+    follows(a, b, n, m, p, t, 0, r);
+}
+
+lemma clear_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures clear(a, n, x, y) == true ==> clear(b, n, x, y) == true
+{
+    link_on(a, b, n, n, y);
+    avoid_on(a, b, n, x, y, y + 1);
+}
+
+lemma maps_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    ensures x < n && y < n && maps(a, x, y) == true ==> maps(b, x, y) == true
+{
+    alike(a, b, n, x);
+    alike(a, b, n, y);
+    kinds(a, b, n, y);
+    deeper(a, b, n, y);
+}
+
+lemma below_on(a: &[u32], b: &[u32], n: usize, u: usize, z: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    ensures z < n && below(a, u, z) == true ==> below(b, u, z) == true
+{
+    alike(a, b, n, z);
+    deeper(a, b, n, z);
+}
+
+lemma hook_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    ensures hook(a, n, x, y, z, u) == true ==> hook(b, n, x, y, z, u) == true
+{
+    maps_on(a, b, n, x, y);
+    below_on(a, b, n, u, z);
+    chain_on(a, b, n, n, z, ENV);
+}
+
+lemma fixed_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures fixed(a, n, x, y, z) == true ==> fixed(b, n, x, y, z) == true
+{
+    alike(a, b, n, x);
+    kinds(a, b, n, z);
+    equality_on(a, b, n, z);
+}
+
+lemma family_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures family(a, n, x, y, z) == true ==> family(b, n, x, y, z) == true
+{
+    alike(a, b, n, x);
+    chain_on(a, b, n, n, y, TARG);
+}
+
+lemma mapping_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, l: usize, h: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures mapping(a, n, m, e, l, h) == true ==> mapping(b, n, m, e, l, h) == true
+{
+    chain_low(a, n, e, ENV);
+    chain_on(a, b, n, n, e, ENV);
+    link_on(a, b, n, n, l);
+    link_on(a, b, n, n, h);
+    images_on(a, b, n, m, e, l, h, l + 1);
+}
+
+lemma shaped(a: &[u32], b: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures shape(a, n, k, x, y, z, u, v, w) == true ==> shape(b, n, k, x, y, z, u, v, w) == true
+{
+    if k == APP { applied(a, b, n, x, y, z, u, v); }
+    else if k == LAM { bound_by(a, b, n, x, y, z, u, v); }
+    else if k == FUN { kinds(a, b, n, x); kinds(a, b, n, y); }
+    else if k == TAPP { family_on(a, b, n, x, y, z); }
+    else if k == TARG { kinds(a, b, n, x); chain_on(a, b, n, n, y, TARG); }
+    else if k == ENV { hook_on(a, b, n, x, y, z, u); }
+    else if k == CONST { fixed_on(a, b, n, x, y, z); }
+    else if k == LIST { kinds(a, b, n, x); link_on(a, b, n, n, y); }
+    else if k == THM { proves_on(a, b, n, x, y, u, v, w); }
+    else if k == CLEAR { clear_on(a, b, n, x, y); }
+    else if k >= DONE && k < CLEAR { shown_on(a, b, n, k - DONE, x, y, z); }
+    else if k == TYDEF { founds_on(a, b, n, x, y); }
+    else if k == RECAST { chain_low(a, n, x, ENV); chain_on(a, b, n, n, x, ENV); recast_on(a, b, n, x, y, z, y + 1); }
+    else if k == MAPPED { mapping_on(a, b, n, 3, x, y, z); }
+    else if k == MAPPED + 1 { mapping_on(a, b, n, 4, x, y, z); }
+    else if k == COVER { covered_on(a, b, n, x, y, x + 1); }
+    else if k == OCCURS { occurs_on(a, b, n, x, y, y + 1); }
+    else { kinds(a, b, n, z); }
+}
+
+lemma kept_shape(a: &[u32], b: &[u32], n: usize, c: usize, i: usize)
+    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j],
+        forall j in 0..c: fine(a, j) == true, i < c
+    ensures fine(b, i) == true
+{
+    alike(a, b, c, i);
+    deeper(a, b, c, i);
+    shaped(a, b, i, field(a, i, 0), field(a, i, 1), field(a, i, 2), field(a, i, 3),
+        field(a, i, 5), field(a, i, 6), field(a, i, 7));
+}
+
+lemma parts(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize)
+    requires node(a, i, k, x, y, z) == true
+    ensures field(a, i, 0) == k, field(a, i, 1) == x, field(a, i, 2) == y, field(a, i, 3) == z
+{}
+
+lemma extras(a: &[u32], i: usize, u: usize, v: usize, w: usize)
+    requires back_by(a, i, u, v, w) == true
+    ensures field(a, i, 5) == u, field(a, i, 6) == v, field(a, i, 7) == w
+{}
+
+lemma fresh(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize)
+    requires node(a, i, k, x, y, z) == true, back_by(a, i, u, v, w) == true,
+        shape(a, i, k, x, y, z, u, v, w) == true
+    ensures fine(a, i) == true
+{
+    parts(a, i, k, x, y, z);
+    extras(a, i, u, v, w);
+}
+
+lemma tagged(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize)
+    ensures node(a, i, k, x, y, z) == true ==> field(a, i, 0) == k,
+        node(a, i, k, x, y, z) == true ==> field(a, i, 1) == x,
+        node(a, i, k, x, y, z) == true ==> field(a, i, 3) == z
+{}
+
+lemma level(a: &[u32], i: usize)
+    ensures fine(a, i) == true && field(a, i, 0) == VAR ==> field(a, i, 5) == 0,
+        fine(a, i) == true && field(a, i, 0) == VAR ==> field(a, i, 6) == i + 1
+{}
+
+lemma mapped(a: &[u32], e: usize)
+    ensures fine(a, e) == true && field(a, e, 0) == ENV ==> maps(a, field(a, e, 1), field(a, e, 2)) == true,
+        fine(a, e) == true && field(a, e, 0) == ENV ==> below(a, field(a, e, 5), field(a, e, 3)) == true,
+        fine(a, e) == true && field(a, e, 0) == ENV ==> field(a, e, 5) <= field(a, e, 1)
+{}
+
+lemma valued(a: &[u32], x: usize, y: usize)
+    ensures maps(a, x, y) == true && field(a, x, 0) == VAR ==> field(a, y, 3) == field(a, x, 3),
+        maps(a, x, y) == true && field(a, x, 0) == VAR ==> field(a, y, 5) == 0,
+        maps(a, x, y) == true && field(a, x, 0) == VAR ==> term(a, y) == true
+{}
+
+lemma lands(a: &[u32], e: usize, t: usize, n: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures e < c && t < c && field(a, t, 0) == VAR ==> image(a, e, t, n) < c,
+        e < c && t < c && field(a, t, 0) == VAR ==> field(a, image(a, e, t, n), 3) == field(a, t, 3),
+        e < c && t < c && field(a, t, 0) == VAR ==> field(a, image(a, e, t, n), 5) == 0,
+        e < c && t < c && field(a, t, 0) == VAR ==> term(a, image(a, e, t, n)) == true
+{
+    induction n;
+    hooked(a, e);
+    mapped(a, e);
+    valued(a, field(a, e, 1), field(a, e, 2));
+    level(a, t);
+    lands(a, field(a, e, 3), t, n - 1, c);
+}
+
+lemma lower(a: &[u32], u: usize, v: usize, z: usize)
+    ensures v <= u && below(a, u, z) == true ==> below(a, v, z) == true
+{}
+
+lemma under_all(a: &[u32], e: usize, t: usize)
+    ensures below(a, t + 1, e) == true && field(a, e, 0) == ENV ==> t + 1 <= field(a, e, 5)
+{}
+
+lemma misses(a: &[u32], e: usize, t: usize, n: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures e < c && below(a, t + 1, e) == true ==> image(a, e, t, n) == t
+{
+    induction n;
+    hooked(a, e);
+    mapped(a, e);
+    under_all(a, e, t);
+    lower(a, field(a, e, 5), t + 1, field(a, e, 3));
+    misses(a, field(a, e, 3), t, n - 1, c);
+}
+
+lemma kin_leaf(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && leaf(a, m, p, t, d, r) == true ==> field(a, r, 3) == field(a, t, 3),
+        p < c && t < c && leaf(a, m, p, t, d, r) == true && term(a, t) == true && term(a, p) == true ==> term(a, r) == true,
+        p < c && t < c && leaf(a, m, p, t, d, r) == true && term(a, t) == true && m != 1 ==> term(a, r) == true
+{
+    tagged(a, r, BOUND, d, 0, field(a, t, 3));
+    lands(a, p, t, p + 1, c);
+}
+
+lemma kin(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && built(a, m, p, t, d, r, n) == true ==> field(a, r, 3) == field(a, t, 3),
+        p < c && t < c && built(a, m, p, t, d, r, n) == true && term(a, t) == true && term(a, p) == true ==> term(a, r) == true,
+        p < c && t < c && built(a, m, p, t, d, r, n) == true && term(a, t) == true && m != 1 ==> term(a, r) == true
+{
+    induction n;
+    kin_leaf(a, m, p, t, d, r, c);
+}
+
+lemma opens(a: &[u32], i: usize)
+    ensures fine(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 5) == top(field(a, field(a, i, 1), 5), field(a, field(a, i, 2), 5)),
+        fine(a, i) == true && field(a, i, 0) == LAM ==> field(a, i, 5) == less(field(a, field(a, i, 2), 5)),
+        fine(a, i) == true && field(a, i, 0) == BOUND ==> field(a, i, 5) == field(a, i, 1) + 1,
+        fine(a, i) == true && field(a, i, 0) == APP ==> field(a, i, 6) == top(field(a, field(a, i, 1), 6), field(a, field(a, i, 2), 6)),
+        fine(a, i) == true && field(a, i, 0) == LAM ==> field(a, i, 6) == field(a, field(a, i, 2), 6)
+{}
+
+spec fn idle(a: &[u32], m: usize, p: usize, t: usize, d: usize) -> bool {
+    if m == 0 { field(a, t, 6) <= p }
+    else if m == 3 { below(a, field(a, t, 6), p) == true }
+    else { field(a, t, 5) <= d }
+}
+
+spec fn role(a: &[u32], m: usize, p: usize) -> bool {
+    if m == 0 { field(a, p, 0) == VAR }
+    else if m == 1 { term(a, p) == true && field(a, p, 5) == 0 }
+    else if m == 2 { sort(a, p) == true }
+    else { m == 3 && (field(a, p, 0) == ENV || field(a, p, 0) == NIL) }
+}
+
+lemma playing(a: &[u32], m: usize, p: usize)
+    ensures role(a, m, p) == true && m == 0 ==> field(a, p, 0) == VAR, role(a, m, p) == true ==> m <= 3
+{}
+
+lemma lazy(a: &[u32], m: usize, p: usize, t: usize, d: usize)
+    ensures fine(a, t) == true && field(a, t, 0) == APP && idle(a, m, p, t, d) == true ==> idle(a, m, p, field(a, t, 1), d) == true,
+        fine(a, t) == true && field(a, t, 0) == APP && idle(a, m, p, t, d) == true ==> idle(a, m, p, field(a, t, 2), d) == true,
+        fine(a, t) == true && field(a, t, 0) == LAM && idle(a, m, p, t, d) == true ==> idle(a, m, p, field(a, t, 2), d + 1) == true
+{
+    opens(a, t);
+    lower(a, field(a, t, 6), field(a, field(a, t, 1), 6), p);
+    lower(a, field(a, t, 6), field(a, field(a, t, 2), 6), p);
+}
+
+lemma idle_leaf(a: &[u32], m: usize, p: usize, t: usize, d: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && role(a, m, p) == true && idle(a, m, p, t, d) == true ==> leaf(a, m, p, t, d, t) == true
+{
+    playing(a, m, p);
+    opens(a, t);
+    level(a, t);
+    misses(a, p, t, p + 1, c);
+    if m == 0 {} else if m == 1 {} else if m == 2 {}
+}
+
+lemma still(a: &[u32], m: usize, p: usize, t: usize, d: usize, n: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && t < n && role(a, m, p) == true && idle(a, m, p, t, d) == true ==> built(a, m, p, t, d, t, n) == true
+{
+    induction n;
+    child(a, t);
+    lazy(a, m, p, t, d);
+    idle_leaf(a, m, p, t, d, c);
+    still(a, m, p, field(a, t, 1), d, n - 1, c);
+    still(a, m, p, field(a, t, 2), d, n - 1, c);
+    still(a, m, p, field(a, t, 2), d + 1, n - 1, c);
+}
+
+lemma snug(a: &[u32], ty: usize, t: usize, e: usize, n: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures t < c && t < n && field(a, t, 5) <= e ==> built(a, 2, ty, t, e, t, n) == true
+{
+    induction n;
+    child(a, t);
+    opens(a, t);
+    snug(a, ty, field(a, t, 1), e, n - 1, c);
+    snug(a, ty, field(a, t, 2), e, n - 1, c);
+    snug(a, ty, field(a, t, 2), e + 1, n - 1, c);
+}
+
+lemma carry_leaf(a: &[u32], m: usize, p: usize, ty: usize, t: usize, e: usize, d: usize, r: usize)
+    ensures leaf(a, m, p, t, d, r) == true && m == 0 && r != t ==> field(a, r, 0) == BOUND,
+        leaf(a, m, p, t, d, r) == true && leaf(a, 2, ty, t, e, t) == true && e < d && r != t && m == 0
+            ==> leaf(a, 2, ty, r, e, r) == true,
+        leaf(a, m, p, t, d, r) == true && m == 1 && r != t ==> r == p,
+        leaf(a, m, p, t, d, r) == true && m == 2 ==> r == t
+{
+    tagged(a, r, BOUND, d, 0, field(a, t, 3));
+}
+
+lemma swap_leaf(a: &[u32], p: usize, t: usize, d: usize, r: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures p < c && t < c && leaf(a, 3, p, t, d, r) == true && r != t ==> field(a, r, 5) == 0
+{
+    lands(a, p, t, p + 1, c);
+}
+
+lemma splits(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, k: usize)
+    ensures built(a, m, p, t, d, r, k + 1) == true && field(a, t, 0) == APP ==> field(a, r, 0) == APP,
+        built(a, m, p, t, d, r, k + 1) == true && field(a, t, 0) == APP
+            ==> built(a, m, p, field(a, t, 1), d, field(a, r, 1), k) == true,
+        built(a, m, p, t, d, r, k + 1) == true && field(a, t, 0) == APP
+            ==> built(a, m, p, field(a, t, 2), d, field(a, r, 2), k) == true,
+        built(a, m, p, t, d, r, k + 1) == true && field(a, t, 0) == LAM ==> field(a, r, 0) == LAM,
+        built(a, m, p, t, d, r, k + 1) == true && field(a, t, 0) == LAM
+            ==> built(a, m, p, field(a, t, 2), d + 1, field(a, r, 2), k) == true,
+        built(a, m, p, t, d, r, k + 1) == true && field(a, t, 0) != APP && field(a, t, 0) != LAM
+            ==> leaf(a, m, p, t, d, r) == true
+{}
+
+lemma carry(a: &[u32], m: usize, p: usize, ty: usize, t: usize, e: usize, d: usize, r: usize, k: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true, p < c, m <= 3, m == 1 ==> field(a, p, 5) == 0
+    ensures t < c && r < c && r < k && t < k && e < d && built(a, 2, ty, t, e, t, k) == true && built(a, m, p, t, d, r, k) == true
+        ==> built(a, 2, ty, r, e, r, k) == true
+{
+    induction k;
+    child(a, t);
+    child(a, r);
+    splits(a, 2, ty, t, e, t, k - 1);
+    splits(a, m, p, t, d, r, k - 1);
+    carry_leaf(a, m, p, ty, t, e, d, r);
+    swap_leaf(a, p, t, d, r, c);
+    snug(a, ty, r, e, k, c);
+    carry(a, m, p, ty, field(a, t, 1), e, d, field(a, r, 1), k - 1, c);
+    carry(a, m, p, ty, field(a, t, 2), e, d, field(a, r, 2), k - 1, c);
+    carry(a, m, p, ty, field(a, t, 2), e + 1, d + 1, field(a, r, 2), k - 1, c);
+}
+
+fn add(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: fine(a, i) == true, k < 32, x <= NONE, y <= NONE, z <= NONE, u <= NONE, v <= NONE, w <= NONE,
+        shape(a, n, k, x, y, z, u, v, w) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: fine(a, i) == true,
+        result.0 != NONE ==> node(a, result.0, k, x, y, z) == true
+{
+    snapshot b = a;
+    let (r, c) = intern(h, a, n, k, x, y, z, u, v, w);
+    forall i in 0..n: kept_shape(b, a, n, n, i);
+    if c == n { return (r, n); }
+    shaped(b, a, n, k, x, y, z, u, v, w);
+    fresh(a, n, k, x, y, z, u, v, w);
+    return (n, n + 1);
+}
+
+lemma typing(a: &[u32], t: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
+    ensures applies(a, t, x, y, z, u, v) == true ==> z < t, applies(a, t, x, y, z, u, v) == true ==> sort(a, z) == true,
+        applies(a, t, x, y, z, u, v) == true ==> arrow(a, field(a, x, 3), field(a, y, 3), z) == true
+{}
+
+lemma applying(a: &[u32], t: usize)
+    ensures fine(a, t) == true && field(a, t, 0) == APP
+        ==> applies(a, t, field(a, t, 1), field(a, t, 2), field(a, t, 3), field(a, t, 5), field(a, t, 6)) == true
+{}
+
+lemma joins(a: &[u32], n: usize, t: usize, x: usize, y: usize)
+    requires t < n, x < n, y < n, fine(a, t) == true, field(a, t, 0) == APP,
+        term(a, x) == true, term(a, y) == true,
+        field(a, x, 3) == field(a, field(a, t, 1), 3), field(a, y, 3) == field(a, field(a, t, 2), 3)
+    ensures shape(a, n, APP, x, y, field(a, t, 3), top(field(a, x, 5), field(a, y, 5)),
+        top(field(a, x, 6), field(a, y, 6)), 0) == true
+{
+    applying(a, t);
+    typing(a, t, field(a, t, 1), field(a, t, 2), field(a, t, 3), field(a, t, 5), field(a, t, 6));
+}
+
+lemma binding(a: &[u32], t: usize)
+    requires fine(a, t) == true, field(a, t, 0) == LAM
+    ensures binds(a, t, field(a, t, 1), field(a, t, 2), field(a, t, 3), field(a, t, 5), field(a, t, 6)) == true
+{}
+
+lemma lambda(a: &[u32], t: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
+    requires binds(a, t, x, y, z, u, v) == true
+    ensures x < t, y < t, z < t, sort(a, z) == true, arrow(a, z, x, field(a, y, 3)) == true
+{}
+
+lemma rebinds(a: &[u32], n: usize, t: usize, x: usize, y: usize, z: usize)
+    requires y < n, x < t, z < t, t < n, sort(a, z) == true, arrow(a, z, x, field(a, y, 3)) == true,
+        term(a, y) == true, done(a, 2, x, y, 0, y) == true
+    ensures binds(a, n, x, y, z, less(field(a, y, 5)), field(a, y, 6)) == true
+{}
+
+lemma covers(a: &[u32], n: usize, t: usize, y: usize)
+    requires t < n, y < n, fine(a, t) == true, field(a, t, 0) == LAM, term(a, y) == true,
+        field(a, y, 3) == field(a, field(a, t, 2), 3), done(a, 2, field(a, t, 1), y, 0, y) == true
+    ensures shape(a, n, LAM, field(a, t, 1), y, field(a, t, 3), less(field(a, y, 5)), field(a, y, 6), 0) == true
+{
+    binding(a, t);
+    lambda(a, t, field(a, t, 1), field(a, t, 2), field(a, t, 3), field(a, t, 5), field(a, t, 6));
+    rebinds(a, n, t, field(a, t, 1), y, field(a, t, 3));
+}
+
+fn peak(x: usize, y: usize) -> usize
+    ensures result == top(x, y), result <= x || result <= y
+{
+    if x < y { return y; }
+    return x;
+}
+
+fn under(x: usize) -> usize
+    ensures result == less(x), result <= x
+{
+    if x == 0 { return 0; }
+    return x - 1;
+}
+
+fn join(h: &mut [u32], a: &mut [u32], n: usize, t: usize, x: usize, y: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: fine(a, i) == true, t < n, x < n, y < n, field(a, t, 0) == APP, term(a, x) == true, term(a, y) == true,
+        field(a, x, 3) == field(a, field(a, t, 1), 3), field(a, y, 3) == field(a, field(a, t, 2), 3)
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: fine(a, i) == true,
+        result.0 != NONE ==> node(a, result.0, APP, x, y, old(field(a, t, 3))) == true
+{
+    let i = a[x * 8 + 5];
+    let j = a[y * 8 + 5];
+    let u = peak(i, j);
+    let v = peak(a[x * 8 + 6], a[y * 8 + 6]);
+    let z = a[t * 8 + 3];
+    joins(a, n, t, x, y);
+    assert u == top(field(a, x, 5), field(a, y, 5));
+    assert v == top(field(a, x, 6), field(a, y, 6));
+    let (r, c) = add(h, a, n, APP, x, y, z, u, v, 0);
+    return (r, c);
+}
+
+fn cover(h: &mut [u32], a: &mut [u32], n: usize, t: usize, y: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: fine(a, i) == true, t < n, y < n, field(a, t, 0) == LAM, term(a, y) == true,
+        field(a, y, 3) == field(a, field(a, t, 2), 3), done(a, 2, field(a, t, 1), y, 0, y) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: fine(a, i) == true,
+        result.0 != NONE ==> node(a, result.0, LAM, old(field(a, t, 1)), y, old(field(a, t, 3))) == true
+{
+    let i = a[y * 8 + 5];
+    let u = under(i);
+    let v = a[y * 8 + 6];
+    let x = a[t * 8 + 1];
+    let z = a[t * 8 + 3];
+    covers(a, n, t, y);
+    assert u == less(field(a, y, 5));
+    let (r, c) = add(h, a, n, LAM, x, y, z, u, v, 0);
+    return (r, c);
+}
+
+spec fn aged(q: &[u32], g: usize, e: usize) -> bool {
+    if e * 4 + 4 > q.len() { true } else { q[e * 4 + 3] < g }
+}
+
+lemma kept(b: &[u32], a: &[u32], n: usize, x: usize)
+    requires a.len() == b.len(), n * 8 <= b.len(), forall i in 0..n * 8: a[i] == b[i]
+    ensures x < n * 8 ==> a[x] == b[x]
+{}
+
+lemma rests(h: &[u32], g: &[u32], a: &[u32], b: &[u32], n: usize, i: usize)
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), i < n, n * 8 <= a.len(),
+        forall j in 0..h.len(): g[j] == h[j], forall x in 0..n * 8: b[x] == a[x], placed(h, a, i) == true
+    ensures placed(g, b, i) == true
+{
+    keep(h, g, home(a, i, h.len() - 1), gap(h.len(), home(a, i, h.len() - 1), field(a, i, 4)));
+    even(a, b, n, i, 4);
+    houses(a, b, n, i, h.len() - 1);
+}
+
+lemma older(q: &[u32], w: &[u32], g: usize, e: usize)
+    requires w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j], aged(q, g, e) == true
+    ensures aged(w, g, e) == true
+{}
+
+lemma image_more(a: &[u32], e: usize, t: usize, n: usize, m: usize, c: usize)
+    requires forall i in 0..c: fine(a, i) == true
+    ensures e < c && e < n && n <= m ==> image(a, e, t, m) == image(a, e, t, n)
+{
+    induction n;
+    hooked(a, e);
+    image_more(a, field(a, e, 3), t, n - 1, m - 1, c);
+}
+
+fn look(a: &[u32], n: usize, e: usize, t: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, e < n, t < NONE
+    ensures result != NONE ==> result == image(a, e, t, e + 1)
+{
+    let mut k = e;
+    let mut fuel = n;
+    while fuel > 0
+        invariant k < n, image(a, k, t, k + 1) == image(a, e, t, e + 1)
+    {
+        fuel = fuel - 1;
+        hooked(a, k);
+        image_more(a, field(a, k, 3), t, field(a, k, 3) + 1, k, n);
+        if a[k * 8] != ENV { return t; }
+        if a[k * 8 + 1] == t { return a[k * 8 + 2]; }
+        k = a[k * 8 + 3];
+    }
+    return NONE;
 }
 
 spec fn sound(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize) -> bool {
@@ -310,24 +2301,16 @@ spec fn sound(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, e: u
     else { q[e * 4] < n && q[e * 4 + 2] < n && done(a, m, p, q[e * 4], q[e * 4 + 1], q[e * 4 + 2]) == true }
 }
 
-lemma follows(a: &[u32], b: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c,
-        forall i in 0..c: tidy(a, i) == true
-    ensures t < c && r < c ==> done(b, m, p, t, d, r) == done(a, m, p, t, d, r)
-{
-    grown(a, b, m, p, t, d, r, t + 1, c);
-}
-
 lemma lasts(a: &[u32], b: &[u32], c: usize, n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize)
     requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c, c <= n,
-        forall i in 0..c: tidy(a, i) == true
+        forall i in 0..c: fine(a, i) == true
     ensures sound(a, c, q, g, m, p, e) == true ==> sound(b, n, q, g, m, p, e) == true
 {
     follows(a, b, c, m, p, q[e * 4], q[e * 4 + 1], q[e * 4 + 2]);
 }
 
 lemma pair(a: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
-    requires t < c, forall i in 0..c: tidy(a, i) == true, field(a, t, 0) == APP, field(a, r, 0) == APP,
+    requires t < c, forall i in 0..c: fine(a, i) == true, field(a, t, 0) == APP, field(a, r, 0) == APP,
         field(a, r, 3) == field(a, t, 3), done(a, m, p, field(a, t, 1), d, field(a, r, 1)) == true,
         done(a, m, p, field(a, t, 2), d, field(a, r, 2)) == true
     ensures done(a, m, p, t, d, r) == true
@@ -337,8 +2320,8 @@ lemma pair(a: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize
     stable(a, m, p, field(a, t, 2), d, field(a, r, 2), field(a, t, 2) + 1, t, c);
 }
 
-lemma under(a: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
-    requires t < c, forall i in 0..c: tidy(a, i) == true, field(a, t, 0) == LAM, field(a, r, 0) == LAM,
+lemma wrap(a: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
+    requires t < c, forall i in 0..c: fine(a, i) == true, field(a, t, 0) == LAM, field(a, r, 0) == LAM,
         field(a, r, 1) == field(a, t, 1), field(a, r, 3) == field(a, t, 3),
         done(a, m, p, field(a, t, 2), d + 1, field(a, r, 2)) == true
     ensures done(a, m, p, t, d, r) == true
@@ -352,11 +2335,56 @@ lemma tip(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize)
     ensures done(a, m, p, t, d, r) == true
 {}
 
-lemma neat(a: &[u32], b: &[u32], c: usize, i: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
-    ensures i < c ==> tidy(b, i) == tidy(a, i)
+lemma plays(a: &[u32], m: usize, p: usize)
+    requires role(a, m, p) == true
+    ensures m == 1 ==> field(a, p, 5) == 0, m == 1 ==> term(a, p) == true, m == 0 ==> field(a, p, 0) == VAR, m <= 3,
+        m == 3 && field(a, p, 0) != NIL ==> field(a, p, 0) == ENV
+{}
+
+lemma cast(a: &[u32], b: &[u32], n: usize, m: usize, p: usize)
+    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j], p < n
+    ensures role(b, m, p) == role(a, m, p)
 {
-    alike(a, b, c, i);
+    alike(a, b, n, p);
+    deeper(a, b, n, p);
+    kinds(a, b, n, p);
+}
+
+lemma part(a: &[u32], t: usize)
+    requires fine(a, t) == true
+    ensures field(a, t, 0) == APP ==> term(a, field(a, t, 1)) == true,
+        field(a, t, 0) == APP ==> term(a, field(a, t, 2)) == true,
+        field(a, t, 0) == LAM ==> term(a, field(a, t, 2)) == true,
+        field(a, t, 0) >= VAR && field(a, t, 0) <= BOUND ==> sort(a, field(a, t, 3)) == true,
+        field(a, t, 0) >= VAR && field(a, t, 0) <= BOUND ==> field(a, t, 3) < t
+{}
+
+lemma moved(a: &[u32], n: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
+    requires forall i in 0..n: fine(a, i) == true, p < n, t < n, done(a, m, p, t, d, r) == true, role(a, m, p) == true
+    ensures field(a, r, 3) == field(a, t, 3), term(a, t) == true ==> term(a, r) == true
+{
+    plays(a, m, p);
+    kin(a, m, p, t, d, r, t + 1, n);
+}
+
+lemma bodily(a: &[u32], t: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
+    requires binds(a, t, x, y, z, u, v) == true
+    ensures done(a, 2, x, y, 0, y) == true
+{}
+
+lemma scoped(a: &[u32], n: usize, m: usize, p: usize, t: usize, d: usize, v: usize)
+    requires forall i in 0..n: fine(a, i) == true, t < n, v < n, p < n, field(a, t, 0) == LAM, role(a, m, p) == true,
+        done(a, m, p, field(a, t, 2), d + 1, v) == true
+    ensures done(a, 2, field(a, t, 1), v, 0, v) == true
+{
+    plays(a, m, p);
+    child(a, t);
+    binding(a, t);
+    bodily(a, t, field(a, t, 1), field(a, t, 2), field(a, t, 3), field(a, t, 5), field(a, t, 6));
+    stable(a, 2, field(a, t, 1), field(a, t, 2), 0, field(a, t, 2), field(a, t, 2) + 1, field(a, t, 2) + v + 1, n);
+    stable(a, m, p, field(a, t, 2), d + 1, v, field(a, t, 2) + 1, field(a, t, 2) + v + 1, n);
+    carry(a, m, p, field(a, t, 1), field(a, t, 2), 0, d + 1, v, field(a, t, 2) + v + 1, n);
+    stable(a, 2, field(a, t, 1), v, 0, v, v + 1, field(a, t, 2) + v + 1, n);
 }
 
 fn find(q: &[u32], g: usize, t: usize, d: usize) -> (usize, usize)
@@ -381,49 +2409,57 @@ fn find(q: &[u32], g: usize, t: usize, d: usize) -> (usize, usize)
     return (NONE, NONE);
 }
 
-lemma fresh(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize)
-    requires k == APP ==> x < i, k == APP ==> y < i, k == LAM ==> y < i, node(a, i, k, x, y, z) == true
-    ensures tidy(a, i) == true
-{}
-
-fn make(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize) -> (usize, usize)
-    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 8, x <= NONE, y <= NONE, z <= NONE,
-        k == APP ==> x < n, k == APP ==> y < n, k == LAM ==> y < n,
-        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
-        forall i in 0..n: tidy(a, i) == true
-    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
-        result.0 != NONE ==> result.0 < result.1,
-        result.0 != NONE ==> node(a, result.0, k, x, y, z) == true,
-        forall i in 0..n * 8: a[i] == old(a[i]),
-        forall i in 0..result.1: placed(h, a, i) == true,
-        forall i in 0..result.1: new(a, i, i) == true,
-        forall i in 0..result.1: tidy(a, i) == true
+fn is_idle(a: &[u32], n: usize, m: usize, p: usize, t: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, p < n, t < n, d < NONE, role(a, m, p) == true
+    ensures result == true ==> done(a, m, p, t, d, t) == true
 {
-    snapshot b = a;
-    let (r, c) = intern(h, a, n, k, x, y, z);
-    forall i in 0..n: neat(b, a, n, i);
-    if c == n { return (r, n); }
-    fresh(a, n, k, x, y, z);
-    return (n, n + 1);
+    still(a, m, p, t, d, t + 1, n);
+    if m == 0 {
+        if a[t * 8 + 6] <= p { return true; }
+        return false;
+    }
+    if m == 3 {
+        if a[p * 8] == NIL { return true; }
+        if a[t * 8 + 6] <= a[p * 8 + 5] { return true; }
+        return false;
+    }
+    if a[t * 8 + 5] <= d { return true; }
+    return false;
 }
 
 fn leaves(h: &mut [u32], a: &mut [u32], n: usize, m: usize, p: usize, t: usize, d: usize) -> (usize, usize)
-    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, m <= 1, p < n, t < n, d <= NONE,
-        field(a, t, 0) != APP, field(a, t, 0) != LAM,
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
-        forall i in 0..n: tidy(a, i) == true
+        forall i in 0..n: fine(a, i) == true, p < n, t < n, d < NONE - 1, role(a, m, p) == true,
+        field(a, t, 0) != APP, field(a, t, 0) != LAM
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
-        result.0 != NONE ==> done(a, m, p, t, d, result.0) == true,
         forall i in 0..n * 8: a[i] == old(a[i]),
-        forall i in 0..result.1: placed(h, a, i) == true,
-        forall i in 0..result.1: new(a, i, i) == true,
-        forall i in 0..result.1: tidy(a, i) == true
+        forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: fine(a, i) == true,
+        result.0 != NONE ==> done(a, m, p, t, d, result.0) == true
 {
+    plays(a, m, p);
+    if m == 3 {
+        if a[t * 8] != VAR {
+            assert leaf(a, m, p, t, d, t) == true;
+            tip(a, m, p, t, d, t);
+            return (t, n);
+        }
+        lands(a, p, t, p + 1, n);
+        let r = look(a, n, p, t);
+        if r == NONE { return (NONE, n); }
+        assert leaf(a, m, p, t, d, r) == true;
+        tip(a, m, p, t, d, r);
+        return (r, n);
+    }
     if m == 0 {
         if t == p {
             snapshot b = a;
-            let (r, c) = make(h, a, n, BOUND, d, 0, a[p * 8 + 3]);
+            let z = a[p * 8 + 3];
+            part(a, p);
+            assert shape(a, n, BOUND, d, 0, z, d + 1, 0, 0) == true;
+            let (r, c) = add(h, a, n, BOUND, d, 0, z, d + 1, 0, 0);
             if r == NONE { return (NONE, c); }
             alike(b, a, n, t);
             assert leaf(a, m, p, t, d, r) == true;
@@ -435,9 +2471,16 @@ fn leaves(h: &mut [u32], a: &mut [u32], n: usize, m: usize, p: usize, t: usize, 
         return (t, n);
     }
     if a[t * 8] == BOUND && a[t * 8 + 1] == d {
-        assert leaf(a, m, p, t, d, p) == true;
-        tip(a, m, p, t, d, p);
-        return (p, n);
+        if m == 1 {
+            if a[t * 8 + 3] != a[p * 8 + 3] { return (NONE, n); }
+            assert leaf(a, m, p, t, d, p) == true;
+            tip(a, m, p, t, d, p);
+            return (p, n);
+        }
+        if a[t * 8 + 3] != p { return (NONE, n); }
+        assert leaf(a, m, p, t, d, t) == true;
+        tip(a, m, p, t, d, t);
+        return (t, n);
     }
     assert leaf(a, m, p, t, d, t) == true;
     tip(a, m, p, t, d, t);
@@ -461,14 +2504,21 @@ fn recall(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, t: usize
     return r;
 }
 
-lemma parts(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize)
-    requires node(a, i, k, x, y, z) == true
-    ensures field(a, i, 0) == k, field(a, i, 1) == x, field(a, i, 2) == y, field(a, i, 3) == z
-{}
+fn resolve(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, t: usize, d: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, p < n, t < n, d < NONE, role(a, m, p) == true,
+        q.len() >= 4, q.len() < 4294967296,
+        forall e in 0..q.len(): sound(a, n, q, g, m, p, e) == true
+    ensures result != NONE ==> result < n, result != NONE ==> done(a, m, p, t, d, result) == true
+{
+    let f = is_idle(a, n, m, p, t, d);
+    if f == true { return t; }
+    let r = recall(a, n, q, g, m, p, t, d);
+    return r;
+}
 
 lemma mated(b: &[u32], a: &[u32], n: usize, c: usize, m: usize, p: usize, t: usize, d: usize, u: usize, v: usize, r: usize)
     requires a.len() == b.len(), n * 8 <= b.len(), forall i in 0..n * 8: a[i] == b[i], n <= c, p < n, t < n, u < n, v < n,
-        forall i in 0..n: tidy(b, i) == true, forall i in 0..c: tidy(a, i) == true, field(b, t, 0) == APP,
+        forall i in 0..n: fine(b, i) == true, forall i in 0..c: fine(a, i) == true, field(b, t, 0) == APP,
         done(b, m, p, field(b, t, 1), d, u) == true, done(b, m, p, field(b, t, 2), d, v) == true,
         node(a, r, APP, u, v, field(b, t, 3)) == true
     ensures done(a, m, p, t, d, r) == true
@@ -483,7 +2533,7 @@ lemma mated(b: &[u32], a: &[u32], n: usize, c: usize, m: usize, p: usize, t: usi
 
 lemma bodied(b: &[u32], a: &[u32], n: usize, c: usize, m: usize, p: usize, t: usize, d: usize, v: usize, r: usize)
     requires a.len() == b.len(), n * 8 <= b.len(), forall i in 0..n * 8: a[i] == b[i], n <= c, p < n, t < n, v < n,
-        forall i in 0..n: tidy(b, i) == true, forall i in 0..c: tidy(a, i) == true, field(b, t, 0) == LAM,
+        forall i in 0..n: fine(b, i) == true, forall i in 0..c: fine(a, i) == true, field(b, t, 0) == LAM,
         done(b, m, p, field(b, t, 2), d + 1, v) == true,
         node(a, r, LAM, field(b, t, 1), v, field(b, t, 3)) == true
     ensures done(a, m, p, t, d, r) == true
@@ -492,48 +2542,50 @@ lemma bodied(b: &[u32], a: &[u32], n: usize, c: usize, m: usize, p: usize, t: us
     child(b, t);
     parts(a, r, LAM, field(b, t, 1), v, field(b, t, 3));
     follows(b, a, n, m, p, field(b, t, 2), d + 1, v);
-    under(a, c, m, p, t, d, r);
+    wrap(a, c, m, p, t, d, r);
 }
 
 fn step(h: &mut [u32], a: &mut [u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, t: usize, d: usize) -> (usize, usize, usize, usize)
-    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, m <= 1, p < n, t < n, d < NONE,
-        q.len() >= 4, q.len() < 4294967296,
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
-        forall i in 0..n: tidy(a, i) == true,
+        forall i in 0..n: fine(a, i) == true, p < n, t < n, d < NONE - 1, role(a, m, p) == true,
+        q.len() >= 4, q.len() < 4294967296,
         forall e in 0..q.len(): sound(a, n, q, g, m, p, e) == true
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
-        result.0 != NONE ==> done(a, m, p, t, d, result.0) == true,
-        result.2 != NONE ==> result.2 < n, result.2 != NONE ==> result.3 < NONE,
         forall i in 0..n * 8: a[i] == old(a[i]),
-        forall i in 0..result.1: placed(h, a, i) == true,
-        forall i in 0..result.1: new(a, i, i) == true,
-        forall i in 0..result.1: tidy(a, i) == true,
+        forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: fine(a, i) == true,
+        result.0 != NONE ==> done(a, m, p, t, d, result.0) == true,
+        result.2 != NONE ==> result.2 < n, result.2 != NONE ==> result.3 < NONE - 1,
         forall e in 0..q.len(): sound(a, result.1, q, g, m, p, e) == true
 {
     child(a, t);
+    part(a, t);
     let k = a[t * 8];
     let y = a[t * 8 + 2];
-    let z = a[t * 8 + 3];
     snapshot b = a;
     if k == APP {
         let x = a[t * 8 + 1];
-        let u = recall(a, n, q, g, m, p, x, d);
+        let u = resolve(a, n, q, g, m, p, x, d);
         if u == NONE { return (NONE, n, x, d); }
-        let v = recall(a, n, q, g, m, p, y, d);
+        let v = resolve(a, n, q, g, m, p, y, d);
         if v == NONE { return (NONE, n, y, d); }
-        let (r, c) = make(h, a, n, APP, u, v, z);
+        moved(a, n, m, p, x, d, u);
+        moved(a, n, m, p, y, d, v);
+        let (r, c) = join(h, a, n, t, u, v);
         forall e in 0..q.len(): lasts(b, a, n, c, q, g, m, p, e);
         if r == NONE { return (NONE, c, NONE, 0); }
         mated(b, a, n, c, m, p, t, d, u, v, r);
         return (r, c, NONE, 0);
     }
     if k == LAM {
-        let x = a[t * 8 + 1];
-        if d + 1 >= NONE { return (NONE, n, NONE, 0); }
-        let v = recall(a, n, q, g, m, p, y, d + 1);
+        if d + 1 >= NONE - 1 { return (NONE, n, NONE, 0); }
+        let v = resolve(a, n, q, g, m, p, y, d + 1);
         if v == NONE { return (NONE, n, y, d + 1); }
-        let (r, c) = make(h, a, n, LAM, x, v, z);
+        moved(a, n, m, p, y, d + 1, v);
+        scoped(a, n, m, p, t, d, v);
+        let (r, c) = cover(h, a, n, t, v);
         forall e in 0..q.len(): lasts(b, a, n, c, q, g, m, p, e);
         if r == NONE { return (NONE, c, NONE, 0); }
         bodied(b, a, n, c, m, p, t, d, v, r);
@@ -542,10 +2594,6 @@ fn step(h: &mut [u32], a: &mut [u32], n: usize, q: &[u32], g: usize, m: usize, p
     let (r, c) = leaves(h, a, n, m, p, t, d);
     forall e in 0..q.len(): lasts(b, a, n, c, q, g, m, p, e);
     return (r, c, NONE, 0);
-}
-
-spec fn aged(q: &[u32], g: usize, e: usize) -> bool {
-    if e * 4 + 4 > q.len() { true } else { q[e * 4 + 3] < g }
 }
 
 lemma vacant(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize)
@@ -581,7 +2629,7 @@ fn save(a: &[u32], n: usize, q: &mut [u32], g: usize, m: usize, p: usize, t: usi
 }
 
 spec fn todo(s: &[u32], n: usize, i: usize) -> bool {
-    if i * 2 + 2 > s.len() { true } else { s[i * 2] < n && s[i * 2 + 1] < NONE }
+    if i * 2 + 2 > s.len() { true } else { s[i * 2] < n && s[i * 2 + 1] < NONE - 1 }
 }
 
 lemma wider(s: &[u32], n: usize, c: usize, i: usize)
@@ -590,73 +2638,56 @@ lemma wider(s: &[u32], n: usize, c: usize, i: usize)
 {}
 
 lemma pushed(s: &[u32], o: &[u32], n: usize, k: usize, w: usize, d: usize, i: usize)
-    requires s.len() == o.len(), k * 2 + 2 <= s.len(), w < n, d < NONE, s[k * 2] == w, s[k * 2 + 1] == d,
+    requires s.len() == o.len(), k * 2 + 2 <= s.len(), w < n, d < NONE - 1, s[k * 2] == w, s[k * 2 + 1] == d,
         forall j in 0..s.len(): j < k * 2 ==> s[j] == o[j], i < k ==> todo(o, n, i) == true, i <= k
     ensures todo(s, n, i) == true
 {}
 
-lemma kept(b: &[u32], a: &[u32], n: usize, x: usize)
-    requires a.len() == b.len(), n * 8 <= b.len(), forall i in 0..n * 8: a[i] == b[i]
-    ensures x < n * 8 ==> a[x] == b[x]
-{}
-
-lemma rests(h: &[u32], g: &[u32], a: &[u32], b: &[u32], n: usize, i: usize)
-    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), i < n, n * 8 <= a.len(),
-        forall j in 0..h.len(): g[j] == h[j], forall x in 0..n * 8: b[x] == a[x], placed(h, a, i) == true
-    ensures placed(g, b, i) == true
-{
-    keep(h, g, home(a, i, h.len() - 1), gap(h.len(), home(a, i, h.len() - 1), field(a, i, 4)));
-    even(a, b, n, i, 4);
-    houses(a, b, n, i, h.len() - 1);
-}
-
 lemma firm(a: &[u32], b: &[u32], n: usize, q: &[u32], w: &[u32], g: usize, m: usize, p: usize, e: usize)
     requires b.len() == a.len(), n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x], p < n,
         w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j],
-        forall i in 0..n: tidy(a, i) == true, sound(a, n, q, g, m, p, e) == true
+        forall i in 0..n: fine(a, i) == true, sound(a, n, q, g, m, p, e) == true
     ensures sound(b, n, w, g, m, p, e) == true
 {
     lasts(a, b, n, n, q, g, m, p, e);
 }
-
-lemma older(q: &[u32], w: &[u32], g: usize, e: usize)
-    requires w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j], aged(q, g, e) == true
-    ensures aged(w, g, e) == true
-{}
 
 lemma same(s: &[u32], v: &[u32], n: usize, i: usize)
     requires v.len() == s.len(), forall j in 0..s.len(): v[j] == s[j], todo(s, n, i) == true
     ensures todo(v, n, i) == true
 {}
 
-fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32], g: usize, m: usize, p: usize) -> (usize, usize)
-    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, m <= 1, p < n, g < NONE,
-        q.len() >= 4, q.len() < 4294967296, s.len() >= 2, s[0] < n,
+fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32], g: usize, m: usize, p: usize, root: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, p < n, g < NONE, role(a, m, p) == true,
+        q.len() >= 4, q.len() < 4294967296, s.len() >= 2, root < n,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
-        forall i in 0..n: tidy(a, i) == true,
-        forall e in 0..q.len(): aged(q, g, e) == true
+        forall i in 0..n: fine(a, i) == true,
+        forall e in 0..q.len(): sound(a, n, q, g, m, p, e) == true,
+        forall e in 0..q.len(): aged(q, g + 1, e) == true
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
-        result.0 != NONE ==> done(a, m, p, old(s[0]), 0, result.0) == true,
+        result.0 != NONE ==> done(a, m, p, root, 0, result.0) == true,
         forall i in 0..n * 8: a[i] == old(a[i]),
         forall i in 0..result.1: placed(h, a, i) == true,
         forall i in 0..result.1: new(a, i, i) == true,
-        forall i in 0..result.1: tidy(a, i) == true,
+        forall i in 0..result.1: fine(a, i) == true,
+        forall e in 0..q.len(): sound(a, result.1, q, g, m, p, e) == true,
         forall e in 0..q.len(): aged(q, g + 1, e) == true
 {
-    let root = s[0];
     snapshot b = a;
     snapshot y = h;
     snapshot u = q;
+    s[0] = root;
     s[1] = 0;
     assert forall j in 0..h.len(): h[j] == y[j];
     assert forall j in 0..n * 8: a[j] == b[j];
     assert forall j in 0..q.len(): q[j] == u[j];
     forall i in 0..n: rests(y, h, b, a, n, i);
     forall i in 0..n: solo(b, a, i, i, n);
-    forall i in 0..n: neat(b, a, n, i);
-    forall i in 0..q.len(): older(u, q, g, i);
-    forall e in 0..q.len(): vacant(a, n, q, g, m, p, e);
+    forall i in 0..n: kept_shape(b, a, n, n, i);
+    cast(b, a, n, m, p);
+    forall i in 0..q.len(): older(u, q, g + 1, i);
+    forall i in 0..q.len(): firm(b, a, n, u, q, g, m, p, i);
     let mut k = 1;
     let mut c = n;
     let mut fuel = q.len() * 2;
@@ -666,7 +2697,7 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
             forall i in 0..n * 8: a[i] == b[i],
             forall i in 0..c: placed(h, a, i) == true,
             forall i in 0..c: new(a, i, i) == true,
-            forall i in 0..c: tidy(a, i) == true,
+            forall i in 0..c: fine(a, i) == true, role(a, m, p) == true,
             forall e in 0..q.len(): sound(a, c, q, g, m, p, e) == true,
             forall e in 0..q.len(): aged(q, g + 1, e) == true
     {
@@ -681,6 +2712,7 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
         forall i in 0..q.len(): firm(a, a, e, l, q, g, m, p, i);
         forall i in 0..q.len(): older(l, q, g + 1, i);
         forall i in 0..k: wider(s, c, e, i);
+        cast(o, a, c, m, p);
         forall i in 0..n * 8: kept(o, a, c, i);
         if r == NONE {
             if w == NONE || k * 2 + 2 > s.len() { return (NONE, e); }
@@ -695,7 +2727,8 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
             assert forall i in 0..q.len(): q[i] == qq[i];
             forall i in 0..e: rests(x, h, z, a, e, i);
             forall i in 0..e: solo(z, a, i, i, e);
-            forall i in 0..e: neat(z, a, e, i);
+            forall i in 0..e: kept_shape(z, a, e, e, i);
+            cast(z, a, e, m, p);
             forall i in 0..q.len(): firm(z, a, e, qq, q, g, m, p, i);
             forall i in 0..q.len(): older(qq, q, g + 1, i);
             forall i in 0..k + 1: pushed(s, v, e, k, w, f, i);
@@ -712,7 +2745,8 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
         assert forall j in 0..s.len(): s[j] == v[j];
         forall i in 0..e: rests(x, h, z, a, e, i);
         forall i in 0..e: solo(z, a, i, i, e);
-        forall i in 0..e: neat(z, a, e, i);
+        forall i in 0..e: kept_shape(z, a, e, e, i);
+        cast(z, a, e, m, p);
         forall i in 0..k: same(v, s, e, i);
         forall i in 0..q.len(): firm(z, a, e, q, q, g, m, p, i);
         k = k - 1;
@@ -721,59 +2755,1704 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
     let r = recall(a, c, q, g, m, p, root, 0);
     return (r, c);
 }
-
-fn fits(n: usize, k: usize, x: usize, y: usize) -> bool
-    ensures result == true ==> k < 8, result == true && k == APP ==> x < n,
-        result == true && k == APP ==> y < n, result == true && k == LAM ==> y < n
+lemma avoids(a: &[u32], x: usize, l: usize, k: usize, m: usize)
+    ensures k <= m && avoid(a, x, l, k) == true ==> avoid(a, x, l, m) == true
 {
-    if k < APP { return true; }
-    if k > LAM || y >= n { return false; }
-    if k == LAM { return true; }
-    return x < n;
+    induction k;
+    avoids(a, x, field(a, l, 2), k - 1, m - 1);
 }
 
-pub fn term_add(h: &mut [u32], a: &mut [u32], n: usize, c: &[u32]) -> (usize, usize)
-    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, c.len() >= 4,
-        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
-        forall i in 0..n: tidy(a, i) == true
-    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
-        result.0 != NONE ==> result.0 < result.1,
-        result.0 != NONE ==> node(a, result.0, c[0], c[1], c[2], c[3]) == true,
-        forall i in 0..n * 8: a[i] == old(a[i]),
-        forall i in 0..result.1: placed(h, a, i) == true,
-        forall i in 0..result.1: new(a, i, i) == true,
-        forall i in 0..result.1: tidy(a, i) == true
+lemma passes(a: &[u32], n: usize, x: usize, l: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true && field(a, l, 0) == LIST && done(a, 0, x, field(a, l, 1), 0, field(a, l, 1)) == true
+            && avoid(a, x, field(a, l, 2), field(a, l, 2) + 1) == true ==> avoid(a, x, l, l + 1) == true,
+        link(a, n, l) == true && field(a, l, 0) == NIL ==> avoid(a, x, l, l + 1) == true
 {
-    let k = c[0];
-    let x = c[1];
-    let y = c[2];
-    let z = c[3];
-    let good = fits(n, k, x, y);
-    if good == false { return (NONE, n); }
-    let (r, e) = make(h, a, n, k, x, y, z);
-    return (r, e);
+    chain(a, n, l);
+    avoids(a, x, field(a, l, 2), field(a, l, 2) + 1, l);
 }
 
-pub fn term_build(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> (usize, usize)
-    requires h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296, s.len() >= 5,
-        s[1] < NONE, s[1] * 8 <= a.len(),
-        forall i in 0..s[1]: placed(h, a, i) == true, forall i in 0..s[1]: new(a, i, i) == true,
-        forall i in 0..s[1]: tidy(a, i) == true,
-        forall e in 0..q.len(): aged(q, s[2] + 1, e) == true
-    ensures result.1 < NONE, result.1 * 8 <= a.len(), old(s[1]) <= result.1,
-        result.0 != NONE ==> result.0 < result.1,
-        result.0 != NONE ==> done(a, old(s[3]), old(s[4]), old(s[0]), 0, result.0) == true,
-        forall i in 0..old(s[1]) * 8: a[i] == old(a[i]),
-        forall i in 0..result.1: placed(h, a, i) == true,
-        forall i in 0..result.1: new(a, i, i) == true,
-        forall i in 0..result.1: tidy(a, i) == true,
-        forall e in 0..q.len(): aged(q, old(s[2]) + 2, e) == true
+lemma holds_more(a: &[u32], x: usize, l: usize, k: usize, m: usize)
+    ensures k <= m && holds(a, x, l, k) == true ==> holds(a, x, l, m) == true
 {
-    let n = s[1];
-    let g = s[2] + 1;
-    let m = s[3];
-    let p = s[4];
-    if s[0] >= n || p >= n || m > 1 || g >= NONE { return (NONE, n); }
-    let (r, e) = rebuild(h, a, n, q, s, g, m, p);
-    return (r, e);
+    induction k;
+    holds_more(a, x, field(a, l, 2), k - 1, m - 1);
+}
+
+lemma inner(a: &[u32], n: usize, x: usize, l: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true && field(a, l, 0) == LIST && has(a, x, field(a, l, 2)) == true ==> has(a, x, l) == true,
+        link(a, n, l) == true && field(a, l, 0) == LIST && field(a, l, 1) == x ==> has(a, x, l) == true
+{
+    chain(a, n, l);
+    holds_more(a, x, field(a, l, 2), field(a, l, 2) + 1, l);
+}
+
+lemma span_more(a: &[u32], l: usize, e: usize, but: usize, m: usize, k: usize, j: usize)
+    ensures k <= j && span(a, l, e, but, m, k) == true ==> span(a, l, e, but, m, j) == true
+{
+    induction k;
+    span_more(a, field(a, l, 2), e, but, m, k - 1, j - 1);
+}
+
+spec fn counts(a: &[u32], x: usize, but: usize, m: usize) -> bool { x == but || has(a, x, m) == true }
+
+lemma onward(a: &[u32], n: usize, l: usize, but: usize, m: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true && field(a, l, 0) == LIST && counts(a, field(a, l, 1), but, m) == true
+            && within(a, field(a, l, 2), but, m) == true ==> within(a, l, but, m) == true,
+        link(a, n, l) == true && field(a, l, 0) == NIL ==> within(a, l, but, m) == true
+{
+    chain(a, n, l);
+    span_more(a, field(a, l, 2), NONE, but, m, field(a, l, 2) + 1, l);
+}
+
+lemma among(a: &[u32], n: usize, l: usize, but: usize, m: usize, k: usize)
+    requires forall i in 0..n: fine(a, i) == true, forall x in 0..n: has(a, x, l) == true ==> has(a, x, m) == true
+    ensures link(a, n, l) == true && l < k ==> span(a, l, NONE, but, m, k) == true
+{
+    induction k;
+    chain(a, n, l);
+    inner(a, n, field(a, l, 1), l);
+    if field(a, l, 0) == LIST {
+        forall x in 0..n: inner(a, n, x, l);
+        among(a, n, field(a, l, 2), but, m, k - 1);
+    }
+}
+
+lemma itself(a: &[u32], n: usize, m: usize, but: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, m) == true ==> within(a, m, but, m) == true
+{
+    among(a, n, m, but, m, m + 1);
+}
+
+fn seek(a: &[u32], n: usize, x: usize, l: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, l) == true
+    ensures result == true ==> has(a, x, l) == true
+{
+    let mut c = l;
+    let mut fuel = n;
+    while fuel > 0
+        invariant link(a, n, c) == true, has(a, x, c) == true ==> has(a, x, l) == true
+    {
+        fuel = fuel - 1;
+        chain(a, n, c);
+        if a[c * 8] == NIL { return false; }
+        inner(a, n, x, c);
+        if a[c * 8 + 1] == x { return true; }
+        c = a[c * 8 + 2];
+    }
+    return false;
+}
+
+fn counted(a: &[u32], n: usize, x: usize, but: usize, m: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, m) == true
+    ensures result == true ==> counts(a, x, but, m) == true
+{
+    if x == but { return true; }
+    let f = seek(a, n, x, m);
+    return f;
+}
+
+fn subset(a: &[u32], n: usize, l: usize, but: usize, m: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, l) == true, link(a, n, m) == true
+    ensures result == true ==> within(a, l, but, m) == true
+{
+    let mut c = l;
+    let mut fuel = n;
+    while fuel > 0
+        invariant link(a, n, c) == true, within(a, c, but, m) == true ==> within(a, l, but, m) == true
+    {
+        fuel = fuel - 1;
+        chain(a, n, c);
+        onward(a, n, c, but, m);
+        itself(a, n, m, but);
+        if c == m { return true; }
+        if a[c * 8] == NIL { return true; }
+        let f = counted(a, n, a[c * 8 + 1], but, m);
+        if f == false { return false; }
+        c = a[c * 8 + 2];
+    }
+    return false;
+}
+
+fn iseq(a: &[u32], n: usize, c: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result == true ==> eq(a, c) == true, result == true ==> lhs(a, c) < n, result == true ==> rhs(a, c) < n
+{
+    parted(a, n, c);
+    if a[c * 8] != APP { return false; }
+    let f = a[c * 8 + 1];
+    parted(a, n, f);
+    if a[f * 8] != APP { return false; }
+    let e = a[f * 8 + 1];
+    if a[e * 8] != CONST { return false; }
+    if a[e * 8 + 1] != 0 { return false; }
+    return true;
+}
+
+fn sides(a: &[u32], n: usize, c: usize) -> (usize, usize)
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result.0 != NONE ==> eq(a, c) == true, result.0 != NONE ==> lhs(a, c) == result.0,
+        result.0 != NONE ==> rhs(a, c) == result.1, result.0 != NONE ==> result.0 < n, result.0 != NONE ==> result.1 < n
+{
+    let g = iseq(a, n, c);
+    if g == false { return (NONE, 0); }
+    parted(a, n, c);
+    parted(a, n, field(a, c, 1));
+    let f = a[c * 8 + 1];
+    return (a[f * 8 + 2], a[c * 8 + 2]);
+}
+
+fn pair_ok(a: &[u32], n: usize, h: usize, v: usize, w: usize, x: usize, y: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, h) == true, thm(a, n, v) == true, thm(a, n, w) == true
+    ensures result == true ==> both(a, n, h, v, w, x, y) == true
+{
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    let f = subset(a, n, a[v * 8 + 1], x, h);
+    if f == false { return false; }
+    let g = subset(a, n, a[w * 8 + 1], y, h);
+    return g;
+}
+
+fn is_thm(a: &[u32], n: usize, v: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE
+    ensures result == true ==> thm(a, n, v) == true
+{
+    if v >= n { return false; }
+    if a[v * 8] != THM { return false; }
+    return true;
+}
+
+fn is_pair(a: &[u32], n: usize, t: usize, f: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, t < n
+    ensures result == true ==> pairs(a, t, f, x) == true
+{
+    if a[t * 8] == APP && a[t * 8 + 1] == f && a[t * 8 + 2] == x { return true; }
+    return false;
+}
+
+fn try_refl(a: &[u32], n: usize, c: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result == true ==> by_refl(a, c) == true
+{
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    if l != r { return false; }
+    return true;
+}
+
+fn try_trans(a: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true, thm(a, n, v) == true, thm(a, n, w) == true
+    ensures result == true ==> by_trans(a, n, h, c, v, w) == true
+{
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    let (p, q) = sides(a, n, a[v * 8 + 2]);
+    if p == NONE { return false; }
+    let (e, f) = sides(a, n, a[w * 8 + 2]);
+    if e == NONE { return false; }
+    if l != p || q != e || r != f { return false; }
+    let g = pair_ok(a, n, h, v, w, NONE, NONE);
+    return g;
+}
+
+lemma combine(a: &[u32], c: usize, x: usize, y: usize, l: usize, r: usize, p: usize, q: usize, e: usize, f: usize)
+    requires eq(a, c) == true, lhs(a, c) == l, rhs(a, c) == r, eq(a, x) == true, lhs(a, x) == p, rhs(a, x) == q,
+        eq(a, y) == true, lhs(a, y) == e, rhs(a, y) == f, pairs(a, l, p, e) == true, pairs(a, r, q, f) == true
+    ensures comb(a, c, x, y) == true
+{}
+
+fn try_comb(a: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true, thm(a, n, v) == true, thm(a, n, w) == true
+    ensures result == true ==> by_comb(a, n, h, c, v, w) == true
+{
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    let (p, q) = sides(a, n, a[v * 8 + 2]);
+    if p == NONE { return false; }
+    let (e, f) = sides(a, n, a[w * 8 + 2]);
+    if e == NONE { return false; }
+    let j = is_pair(a, n, l, p, e);
+    if j == false { return false; }
+    let k = is_pair(a, n, r, q, f);
+    if k == false { return false; }
+    combine(a, c, field(a, v, 2), field(a, w, 2), l, r, p, q, e, f);
+    let g = pair_ok(a, n, h, v, w, NONE, NONE);
+    return g;
+}
+
+fn try_eqmp(a: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, h) == true, thm(a, n, v) == true, thm(a, n, w) == true
+    ensures result == true ==> by_eqmp(a, n, h, c, v, w) == true
+{
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    let (p, q) = sides(a, n, a[v * 8 + 2]);
+    if p == NONE { return false; }
+    if p != a[w * 8 + 2] || q != c { return false; }
+    let g = pair_ok(a, n, h, v, w, NONE, NONE);
+    return g;
+}
+
+fn try_deduct(a: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true, thm(a, n, v) == true, thm(a, n, w) == true
+    ensures result == true ==> by_deduct(a, n, h, c, v, w) == true
+{
+    thm_in(a, n, n, v);
+    thm_in(a, n, n, w);
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    let x = a[v * 8 + 2];
+    let y = a[w * 8 + 2];
+    if l != x || r != y { return false; }
+    let g = pair_ok(a, n, h, v, w, y, x);
+    return g;
+}
+
+fn judge(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+{
+    if u == REFL {
+        let f = try_refl(a, n, c);
+        return f;
+    }
+    if u == ASSUME {
+        let f = seek(a, n, c, h);
+        return f;
+    }
+    let i = is_thm(a, n, v);
+    if i == false { return false; }
+    let j = is_thm(a, n, w);
+    if j == false { return false; }
+    if u == TRANS {
+        let f = try_trans(a, n, h, c, v, w);
+        return f;
+    }
+    if u == COMB {
+        let f = try_comb(a, n, h, c, v, w);
+        return f;
+    }
+    if u == EQMP {
+        let f = try_eqmp(a, n, h, c, v, w);
+        return f;
+    }
+    if u == DEDUCT {
+        let f = try_deduct(a, n, h, c, v, w);
+        return f;
+    }
+    return false;
+}
+
+lemma proof_of(a: &[u32], e: usize, m: usize)
+    ensures fine(a, e) == true && m <= 3 && field(a, e, 0) == DONE + m
+        ==> shown(a, e, m, field(a, e, 1), field(a, e, 2), field(a, e, 3)) == true
+{
+    if m == 0 {} else if m == 1 {} else if m == 2 {} else if m == 3 {}
+}
+
+lemma witness(a: &[u32], n: usize, e: usize, m: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures e < n && m <= 3 && field(a, e, 0) == DONE + m
+        ==> done(a, m, field(a, e, 1), field(a, e, 2), 0, field(a, e, 3)) == true
+{
+    proof_of(a, e, m);
+}
+
+lemma clear_of(a: &[u32], e: usize)
+    ensures fine(a, e) == true && field(a, e, 0) == CLEAR ==> clear(a, e, field(a, e, 1), field(a, e, 2)) == true
+{}
+
+lemma cleared(a: &[u32], n: usize, e: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures e < n && field(a, e, 0) == CLEAR
+        ==> avoid(a, field(a, e, 1), field(a, e, 2), field(a, e, 2) + 1) == true
+{
+    clear_of(a, e);
+}
+
+fn evident(a: &[u32], n: usize, e: usize, m: usize, p: usize, t: usize, r: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, m <= 3, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> done(a, m, p, t, 0, r) == true
+{
+    if e >= n { return false; }
+    witness(a, n, e, m);
+    if a[e * 8] == DONE + m && a[e * 8 + 1] == p && a[e * 8 + 2] == t && a[e * 8 + 3] == r { return true; }
+    return false;
+}
+
+fn is_clear(a: &[u32], n: usize, e: usize, x: usize, l: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> avoid(a, x, l, l + 1) == true
+{
+    if e >= n { return false; }
+    cleared(a, n, e);
+    if a[e * 8] == CLEAR && a[e * 8 + 1] == x && a[e * 8 + 2] == l { return true; }
+    return false;
+}
+
+fn is_link(a: &[u32], n: usize, l: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE
+    ensures result == true ==> link(a, n, l) == true
+{
+    if l >= n { return false; }
+    if a[l * 8] < NIL || a[l * 8] > LIST { return false; }
+    return true;
+}
+
+fn is_term(a: &[u32], n: usize, t: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE
+    ensures result == true ==> term(a, t) == true, result == true ==> t < n
+{
+    if t >= n { return false; }
+    if a[t * 8] < VAR || a[t * 8] > LAM { return false; }
+    return true;
+}
+
+fn is_sort(a: &[u32], n: usize, t: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE
+    ensures result == true ==> sort(a, t) == true, result == true ==> t < n
+{
+    if t >= n { return false; }
+    if a[t * 8] > FUN { return false; }
+    return true;
+}
+
+lemma recast_more(a: &[u32], e: usize, t: usize, r: usize, k: usize, m: usize)
+    ensures k <= m && recast(a, e, t, r, k) == true ==> recast(a, e, t, r, m) == true
+{
+    induction k;
+    if field(a, t, 0) == TVAR {} else if field(a, t, 0) == NIL {}
+    else if field(a, t, 0) == TAPP { recast_more(a, e, field(a, t, 2), field(a, r, 2), k - 1, m - 1); }
+    else if forks(a, t) == true {
+        recast_more(a, e, field(a, t, 1), field(a, r, 1), k - 1, m - 1);
+        recast_more(a, e, field(a, t, 2), field(a, r, 2), k - 1, m - 1);
+    } else {
+        recast_more(a, e, field(a, t, 3), field(a, r, 3), k - 1, m - 1);
+        recast_more(a, e, field(a, t, 2), field(a, r, 2), k - 1, m - 1);
+    }
+}
+
+lemma covered_more(a: &[u32], t: usize, g: usize, k: usize, m: usize)
+    ensures k <= m && covered(a, t, g, k) == true ==> covered(a, t, g, m) == true
+{
+    induction k;
+    if field(a, t, 0) == TVAR {} else if field(a, t, 0) == NIL {}
+    else if field(a, t, 0) == TAPP { covered_more(a, field(a, t, 2), g, k - 1, m - 1); }
+    else if forks(a, t) == true {
+        covered_more(a, field(a, t, 1), g, k - 1, m - 1);
+        covered_more(a, field(a, t, 2), g, k - 1, m - 1);
+    } else {
+        covered_more(a, field(a, t, 3), g, k - 1, m - 1);
+        covered_more(a, field(a, t, 2), g, k - 1, m - 1);
+    }
+}
+
+lemma occurs_more(a: &[u32], t: usize, g: usize, k: usize, m: usize)
+    ensures k <= m && occurs(a, t, g, k) == true ==> occurs(a, t, g, m) == true
+{
+    induction k;
+    occurs_more(a, t, field(a, g, 1), k - 1, m - 1);
+    occurs_more(a, t, field(a, g, 2), k - 1, m - 1);
+}
+
+lemma images_more(a: &[u32], m: usize, e: usize, l: usize, h: usize, k: usize, j: usize)
+    ensures k <= j && images(a, m, e, l, h, k) == true ==> images(a, m, e, l, h, j) == true
+{
+    induction k;
+    images_more(a, m, e, field(a, l, 2), h, k - 1, j - 1);
+}
+
+lemma params_more(a: &[u32], l: usize, k: usize, m: usize)
+    ensures k <= m && params(a, l, k) == true ==> params(a, l, m) == true
+{
+    induction k;
+    params_more(a, field(a, l, 2), k - 1, m - 1);
+}
+
+lemma found_by(a: &[u32], m: usize, e: usize, t: usize, r: usize, h: usize, k: usize)
+    ensures moves(a, m, e, t, r) == true && holds(a, r, h, k) == true ==> finds(a, m, e, t, h, k) == true
+{
+    induction k;
+    found_by(a, m, e, t, r, field(a, h, 2), k - 1);
+}
+
+lemma recast_of(a: &[u32], e: usize)
+    ensures fine(a, e) == true && field(a, e, 0) == RECAST
+        ==> recast(a, field(a, e, 1), field(a, e, 2), field(a, e, 3), field(a, e, 2) + 1) == true
+{}
+
+lemma unveil(a: &[u32], i: usize)
+    ensures fine(a, i) == true ==> shape(a, i, field(a, i, 0), field(a, i, 1), field(a, i, 2), field(a, i, 3),
+        field(a, i, 5), field(a, i, 6), field(a, i, 7)) == true
+{}
+
+lemma mapping_shape(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize)
+    ensures k == MAPPED && shape(a, i, k, x, y, z, u, v, w) == true ==> mapping(a, i, 3, x, y, z) == true,
+        k == MAPPED + 1 && shape(a, i, k, x, y, z, u, v, w) == true ==> mapping(a, i, 4, x, y, z) == true
+{}
+
+lemma mapping_at(a: &[u32], e: usize)
+    ensures fine(a, e) == true && field(a, e, 0) == MAPPED ==> mapping(a, e, 3, field(a, e, 1), field(a, e, 2), field(a, e, 3)) == true,
+        fine(a, e) == true && field(a, e, 0) == MAPPED + 1 ==> mapping(a, e, 4, field(a, e, 1), field(a, e, 2), field(a, e, 3)) == true
+{
+    unveil(a, e);
+    mapping_shape(a, e, field(a, e, 0), field(a, e, 1), field(a, e, 2), field(a, e, 3),
+        field(a, e, 5), field(a, e, 6), field(a, e, 7));
+}
+
+lemma mapping_in(a: &[u32], i: usize, m: usize, e: usize, l: usize, h: usize)
+    ensures mapping(a, i, m, e, l, h) == true ==> images(a, m, e, l, h, l + 1) == true
+{}
+
+lemma mapping_of(a: &[u32], e: usize, m: usize)
+    ensures fine(a, e) == true && m >= 3 && m <= 4 && field(a, e, 0) == MAPPED + m - 3
+        ==> images(a, m, field(a, e, 1), field(a, e, 2), field(a, e, 3), field(a, e, 2) + 1) == true
+{
+    mapping_at(a, e);
+    mapping_in(a, e, m, field(a, e, 1), field(a, e, 2), field(a, e, 3));
+    if m == 3 {} else if m == 4 {}
+}
+
+lemma cover_of(a: &[u32], e: usize)
+    ensures fine(a, e) == true && field(a, e, 0) == COVER ==> covered(a, field(a, e, 1), field(a, e, 2), field(a, e, 1) + 1) == true
+{}
+
+lemma occurs_of(a: &[u32], e: usize)
+    ensures fine(a, e) == true && field(a, e, 0) == OCCURS ==> occurs(a, field(a, e, 1), field(a, e, 2), field(a, e, 2) + 1) == true
+{}
+
+fn is_node(a: &[u32], n: usize, e: usize, k: usize, x: usize, y: usize, z: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE
+    ensures result == true ==> e < n, result == true ==> field(a, e, 0) == k, result == true ==> field(a, e, 1) == x,
+        result == true ==> field(a, e, 2) == y, result == true ==> field(a, e, 3) == z
+{
+    if e >= n { return false; }
+    if a[e * 8] == k && a[e * 8 + 1] == x && a[e * 8 + 2] == y && a[e * 8 + 3] == z { return true; }
+    return false;
+}
+
+fn casts(a: &[u32], n: usize, e: usize, t: usize, r: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> recast(a, e, t, r, t + 1) == true
+{
+    let f = is_node(a, n, d, RECAST, e, t, r);
+    recast_of(a, d);
+    return f;
+}
+
+fn covers_up(a: &[u32], n: usize, t: usize, g: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> covered(a, t, g, t + 1) == true
+{
+    let f = is_node(a, n, d, COVER, t, g, 0);
+    cover_of(a, d);
+    return f;
+}
+
+fn occurs_in(a: &[u32], n: usize, t: usize, g: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> occurs(a, t, g, g + 1) == true
+{
+    let f = is_node(a, n, d, OCCURS, t, g, 0);
+    occurs_of(a, d);
+    return f;
+}
+
+fn moves_to(a: &[u32], n: usize, m: usize, e: usize, t: usize, r: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, m >= 3, m <= 4
+    ensures result == true ==> moves(a, m, e, t, r) == true
+{
+    if m == 3 {
+        let f = evident(a, n, d, 3, e, t, r);
+        return f;
+    }
+    let f = casts(a, n, e, t, r, d);
+    return f;
+}
+
+lemma nothing(a: &[u32], m: usize, e: usize, l: usize, h: usize)
+    ensures field(a, l, 0) == NIL ==> images(a, m, e, l, h, l + 1) == true
+{}
+
+fn maps_to(a: &[u32], n: usize, m: usize, e: usize, l: usize, h: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, m >= 3, m <= 4, l < n
+    ensures result == true ==> images(a, m, e, l, h, l + 1) == true
+{
+    nothing(a, m, e, l, h);
+    if a[l * 8] == NIL { return true; }
+    let f = is_node(a, n, d, MAPPED + m - 3, e, l, h);
+    mapping_of(a, d, m);
+    return f;
+}
+
+fn is_chain(a: &[u32], n: usize, l: usize, k: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE
+    ensures result == true ==> chained(a, n, l, k) == true
+{
+    if l >= n { return false; }
+    if a[l * 8] == k { return true; }
+    if a[l * 8] == NIL { return true; }
+    return false;
+}
+
+lemma mapping_step(a: &[u32], n: usize, m: usize, e: usize, l: usize, h: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures link(a, n, l) == true && field(a, l, 0) == LIST && finds(a, m, e, field(a, l, 1), h, h + 1) == true
+            && images(a, m, e, field(a, l, 2), h, field(a, l, 2) + 1) == true ==> images(a, m, e, l, h, l + 1) == true
+{
+    chain(a, n, l);
+    images_more(a, m, e, field(a, l, 2), h, field(a, l, 2) + 1, l);
+}
+
+fn try_mapping(a: &[u32], n: usize, m: usize, e: usize, l: usize, h: usize, d: usize, f: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, m >= 3, m <= 4
+    ensures result == true ==> mapping(a, n, m, e, l, h) == true
+{
+    let i = is_chain(a, n, e, ENV);
+    if i == false { return false; }
+    let j = is_link(a, n, l);
+    if j == false { return false; }
+    let k = is_link(a, n, h);
+    if k == false { return false; }
+    nothing(a, m, e, l, h);
+    chain(a, n, l);
+    if a[l * 8] == NIL { return true; }
+    let t = a[l * 8 + 1];
+    if d >= n { return false; }
+    let r = a[d * 8 + 3];
+    let o = moves_to(a, n, m, e, t, r, d);
+    if o == false { return false; }
+    let p = seek(a, n, r, h);
+    if p == false { return false; }
+    found_by(a, m, e, t, r, h, h + 1);
+    let q = maps_to(a, n, m, e, a[l * 8 + 2], h, f);
+    if q == false { return false; }
+    mapping_step(a, n, m, e, l, h);
+    return true;
+}
+
+lemma recast_fork(a: &[u32], e: usize, t: usize, r: usize, k: usize)
+    ensures forks(a, t) == true && field(a, r, 0) == field(a, t, 0) && recast(a, e, field(a, t, 1), field(a, r, 1), k) == true
+            && recast(a, e, field(a, t, 2), field(a, r, 2), k) == true ==> recast(a, e, t, r, k + 1) == true,
+        field(a, t, 0) == LAM && field(a, r, 0) == LAM && recast(a, e, field(a, t, 3), field(a, r, 3), k) == true
+            && recast(a, e, field(a, t, 2), field(a, r, 2), k) == true ==> recast(a, e, t, r, k + 1) == true
+{}
+
+lemma recast_leaf(a: &[u32], e: usize, t: usize, r: usize, k: usize)
+    ensures field(a, t, 0) == TVAR && r == image(a, e, t, e + 1) ==> recast(a, e, t, r, k + 1) == true,
+        field(a, t, 0) == NIL && r == t ==> recast(a, e, t, r, k + 1) == true,
+        field(a, t, 0) == TAPP && field(a, r, 0) == TAPP && field(a, r, 1) == field(a, t, 1) && field(a, r, 3) == field(a, t, 3)
+            && recast(a, e, field(a, t, 2), field(a, r, 2), k) == true ==> recast(a, e, t, r, k + 1) == true,
+        field(a, t, 0) >= VAR && field(a, t, 0) <= BOUND && field(a, r, 0) == field(a, t, 0) && field(a, r, 1) == field(a, t, 1)
+            && field(a, r, 2) == field(a, t, 2) && recast(a, e, field(a, t, 3), field(a, r, 3), k) == true
+            ==> recast(a, e, t, r, k + 1) == true
+{}
+
+fn recasts(a: &[u32], n: usize, e: usize, t: usize, r: usize, d: usize, f: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, e < n, t < n, r < n
+    ensures result == true ==> recast(a, e, t, r, t + 1) == true
+{
+    recast_fork(a, e, t, r, t);
+    recast_leaf(a, e, t, r, t);
+    kids(a, t);
+    recast_more(a, e, field(a, t, 1), field(a, r, 1), field(a, t, 1) + 1, t);
+    recast_more(a, e, field(a, t, 2), field(a, r, 2), field(a, t, 2) + 1, t);
+    recast_more(a, e, field(a, t, 3), field(a, r, 3), field(a, t, 3) + 1, t);
+    let k = a[t * 8];
+    if k == TVAR {
+        let i = look(a, n, e, t);
+        if i == NONE { return false; }
+        if i != r { return false; }
+        return true;
+    }
+    if k == NIL {
+        if r != t { return false; }
+        return true;
+    }
+    if a[r * 8] != k { return false; }
+    if k == TAPP {
+        if a[r * 8 + 1] != a[t * 8 + 1] || a[r * 8 + 3] != a[t * 8 + 3] { return false; }
+        let g = casts(a, n, e, a[t * 8 + 2], a[r * 8 + 2], d);
+        return g;
+    }
+    if k == LAM {
+        let g = casts(a, n, e, a[t * 8 + 3], a[r * 8 + 3], d);
+        if g == false { return false; }
+        let o = casts(a, n, e, a[t * 8 + 2], a[r * 8 + 2], f);
+        return o;
+    }
+    if k == TARG || k == FUN || k == APP {
+        let g = casts(a, n, e, a[t * 8 + 1], a[r * 8 + 1], d);
+        if g == false { return false; }
+        let o = casts(a, n, e, a[t * 8 + 2], a[r * 8 + 2], f);
+        return o;
+    }
+    if k < VAR || k > BOUND { return false; }
+    if a[r * 8 + 1] != a[t * 8 + 1] || a[r * 8 + 2] != a[t * 8 + 2] { return false; }
+    let g = casts(a, n, e, a[t * 8 + 3], a[r * 8 + 3], d);
+    return g;
+}
+
+lemma covered_fork(a: &[u32], t: usize, g: usize, k: usize)
+    ensures forks(a, t) == true && covered(a, field(a, t, 1), g, k) == true && covered(a, field(a, t, 2), g, k) == true
+            ==> covered(a, t, g, k + 1) == true,
+        field(a, t, 0) == LAM && covered(a, field(a, t, 3), g, k) == true && covered(a, field(a, t, 2), g, k) == true
+            ==> covered(a, t, g, k + 1) == true,
+        field(a, t, 0) == NIL ==> covered(a, t, g, k + 1) == true,
+        field(a, t, 0) == TVAR && occurs(a, t, g, g + 1) == true ==> covered(a, t, g, k + 1) == true,
+        field(a, t, 0) == TAPP && covered(a, field(a, t, 2), g, k) == true ==> covered(a, t, g, k + 1) == true,
+        field(a, t, 0) >= CONST && field(a, t, 0) <= BOUND && covered(a, field(a, t, 3), g, k) == true ==> covered(a, t, g, k + 1) == true
+{}
+
+fn covering(a: &[u32], n: usize, t: usize, g: usize, d: usize, f: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, t < n, g < n
+    ensures result == true ==> covered(a, t, g, t + 1) == true
+{
+    covered_fork(a, t, g, t);
+    kids(a, t);
+    covered_more(a, field(a, t, 1), g, field(a, t, 1) + 1, t);
+    covered_more(a, field(a, t, 2), g, field(a, t, 2) + 1, t);
+    covered_more(a, field(a, t, 3), g, field(a, t, 3) + 1, t);
+    let k = a[t * 8];
+    if k == NIL { return true; }
+    if k == TVAR {
+        let i = occurs_in(a, n, t, g, d);
+        return i;
+    }
+    if k == TAPP {
+        let i = covers_up(a, n, a[t * 8 + 2], g, d);
+        return i;
+    }
+    if k == LAM {
+        let i = covers_up(a, n, a[t * 8 + 3], g, d);
+        if i == false { return false; }
+        let j = covers_up(a, n, a[t * 8 + 2], g, f);
+        return j;
+    }
+    if k == TARG || k == FUN || k == APP {
+        let i = covers_up(a, n, a[t * 8 + 1], g, d);
+        if i == false { return false; }
+        let j = covers_up(a, n, a[t * 8 + 2], g, f);
+        return j;
+    }
+    if k < CONST || k > BOUND { return false; }
+    let i = covers_up(a, n, a[t * 8 + 3], g, d);
+    return i;
+}
+
+lemma occurs_step(a: &[u32], t: usize, g: usize, k: usize)
+    ensures t == g ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) == TAPP && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) == TARG && occurs(a, t, field(a, g, 1), k) == true ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) == TARG && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) == FUN && occurs(a, t, field(a, g, 1), k) == true ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) == FUN && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true
+{}
+
+fn occurring(a: &[u32], n: usize, t: usize, g: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, t < n, g < n
+    ensures result == true ==> occurs(a, t, g, g + 1) == true
+{
+    occurs_step(a, t, g, g);
+    kids(a, g);
+    occurs_more(a, t, field(a, g, 1), field(a, g, 1) + 1, g);
+    occurs_more(a, t, field(a, g, 2), field(a, g, 2) + 1, g);
+    if t == g { return true; }
+    let k = a[g * 8];
+    if k == TAPP {
+        let i = occurs_in(a, n, t, a[g * 8 + 2], d);
+        return i;
+    }
+    if k == TARG || k == FUN {
+        let i = occurs_in(a, n, t, a[g * 8 + 1], d);
+        if i == true { return true; }
+        let j = occurs_in(a, n, t, a[g * 8 + 2], d);
+        return j;
+    }
+    return false;
+}
+
+lemma params_step(a: &[u32], n: usize, l: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures chained(a, n, l, TARG) == true && field(a, l, 0) == NIL ==> params(a, l, l + 1) == true,
+        chained(a, n, l, TARG) == true && field(a, l, 0) == TARG && field(a, field(a, l, 1), 0) == TVAR
+            && params(a, field(a, l, 2), field(a, l, 2) + 1) == true ==> params(a, l, l + 1) == true
+{
+    argued(a, l);
+    chain_low(a, l, field(a, l, 2), TARG);
+    params_more(a, field(a, l, 2), field(a, l, 2) + 1, l);
+}
+
+fn is_params(a: &[u32], n: usize, l: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, chained(a, n, l, TARG) == true
+    ensures result == true ==> params(a, l, l + 1) == true
+{
+    let mut k = l;
+    let mut fuel = n;
+    while fuel > 0
+        invariant chained(a, n, k, TARG) == true, params(a, k, k + 1) == true ==> params(a, l, l + 1) == true
+    {
+        fuel = fuel - 1;
+        ringed(a, n, k);
+        params_step(a, n, k);
+        if a[k * 8] == NIL { return true; }
+        let t = a[k * 8 + 1];
+        if a[t * 8] != TVAR { return false; }
+        k = a[k * 8 + 2];
+    }
+    return false;
+}
+
+fn try_tydef(a: &[u32], n: usize, x: usize, y: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> founds(a, n, x, y) == true
+{
+    let i = is_thm(a, n, x);
+    if i == false { return false; }
+    thm_in(a, n, n, x);
+    chain(a, n, field(a, x, 1));
+    let l = a[x * 8 + 1];
+    if a[l * 8] != NIL { return false; }
+    let c = a[x * 8 + 2];
+    parted(a, n, c);
+    if a[c * 8] != APP { return false; }
+    let j = is_chain(a, n, y, TARG);
+    if j == false { return false; }
+    let k = is_params(a, n, y);
+    if k == false { return false; }
+    let f = covers_up(a, n, a[c * 8 + 1], y, d);
+    return f;
+}
+
+fn is_const(a: &[u32], n: usize, c: usize, x: usize, y: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, c < n
+    ensures result == true ==> constant(a, c, x, y) == true
+{
+    if a[c * 8] == CONST && a[c * 8 + 1] == x && a[c * 8 + 2] == y { return true; }
+    return false;
+}
+
+fn is_basic(a: &[u32], n: usize, z: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, z < n
+    ensures result == true ==> basic(a, z, x) == true
+{
+    inner_of(a, z);
+    if a[z * 8] != TAPP { return false; }
+    if a[z * 8 + 1] != x || a[z * 8 + 3] != 0 { return false; }
+    let y = a[z * 8 + 2];
+    if a[y * 8] != NIL { return false; }
+    return true;
+}
+
+fn is_newtype(a: &[u32], n: usize, z: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, z < n, x < n
+    ensures result == true ==> newtype(a, z, x) == true
+{
+    if a[z * 8] == TAPP && a[z * 8 + 1] == x && a[z * 8 + 2] == a[x * 8 + 2] && a[z * 8 + 3] == 1 { return true; }
+    return false;
+}
+
+fn old_type(a: &[u32], n: usize, x: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, x < n, field(a, x, 0) == TYDEF
+    ensures result == field(a, field(a, basis(a, x), 2), 3)
+{
+    based(a, n, x);
+    let j = a[x * 8 + 1];
+    let c = a[j * 8 + 2];
+    let w = a[c * 8 + 2];
+    return a[w * 8 + 3];
+}
+
+lemma there_by(a: &[u32], u: usize, x: usize, t: usize, z: usize, o: usize)
+    ensures field(a, u, 0) == APP && constant(a, field(a, u, 1), x, 3) == true && field(a, u, 2) == t && field(a, t, 3) == z
+        && newtype(a, z, x) == true && field(a, u, 3) == o && o == field(a, field(a, basis(a, x), 2), 3) ==> there(a, u, x, t) == true
+{}
+
+lemma back_by_type(a: &[u32], u: usize, x: usize, t: usize, z: usize, o: usize)
+    ensures field(a, u, 0) == APP && constant(a, field(a, u, 1), x, 2) == true && field(a, u, 2) == t && field(a, u, 3) == z
+        && newtype(a, z, x) == true && field(a, t, 3) == o && o == field(a, field(a, basis(a, x), 2), 3) ==> back(a, u, x, t) == true
+{}
+
+fn is_there(a: &[u32], n: usize, u: usize, x: usize, t: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, u < n, x < n, field(a, x, 0) == TYDEF
+    ensures result == true ==> there(a, u, x, t) == true
+{
+    parted(a, n, u);
+    typed_arg(a, n, u);
+    if a[u * 8] != APP { return false; }
+    let i = is_const(a, n, a[u * 8 + 1], x, 3);
+    if i == false { return false; }
+    if a[u * 8 + 2] != t { return false; }
+    let z = a[t * 8 + 3];
+    let j = is_newtype(a, n, z, x);
+    if j == false { return false; }
+    let o = old_type(a, n, x);
+    if a[u * 8 + 3] != o { return false; }
+    there_by(a, u, x, t, z, o);
+    return true;
+}
+
+lemma typed_at(a: &[u32], n: usize, t: usize)
+    requires forall i in 0..n: fine(a, i) == true
+    ensures t < n && field(a, t, 0) == APP ==> field(a, t, 3) < n
+{
+    typed_any(a, n, t);
+}
+
+fn is_back(a: &[u32], n: usize, u: usize, x: usize, t: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, u < n, x < n, field(a, x, 0) == TYDEF
+    ensures result == true ==> back(a, u, x, t) == true
+{
+    parted(a, n, u);
+    typed_arg(a, n, u);
+    typed_at(a, n, u);
+    if a[u * 8] != APP { return false; }
+    let i = is_const(a, n, a[u * 8 + 1], x, 2);
+    if i == false { return false; }
+    if a[u * 8 + 2] != t { return false; }
+    let z = a[u * 8 + 3];
+    let j = is_newtype(a, n, z, x);
+    if j == false { return false; }
+    let o = old_type(a, n, x);
+    if a[t * 8 + 3] != o { return false; }
+    back_by_type(a, u, x, t, z, o);
+    return true;
+}
+
+fn holder(a: &[u32], n: usize, u: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, u < n
+    ensures result != NONE ==> result < n, result != NONE ==> field(a, result, 0) == TYDEF,
+        result != NONE ==> result == field(a, field(a, u, 1), 1), result != NONE ==> field(a, u, 0) == APP
+{
+    parted(a, n, u);
+    if a[u * 8] != APP { return NONE; }
+    let c = a[u * 8 + 1];
+    pegged(a, c);
+    if a[c * 8] != CONST { return NONE; }
+    if a[c * 8 + 2] < 2 { return NONE; }
+    return a[c * 8 + 1];
+}
+
+fn try_defn(a: &[u32], n: usize, c: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result == true ==> by_defn(a, c) == true
+{
+    typed_eq(a, n, c);
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    let i = is_const(a, n, l, r, 1);
+    if i == false { return false; }
+    let j = covers_up(a, n, r, a[r * 8 + 3], d);
+    return j;
+}
+
+lemma absrep_by(a: &[u32], c: usize, l: usize, r: usize, u: usize, x: usize)
+    ensures eq(a, c) == true && lhs(a, c) == l && rhs(a, c) == r && field(a, l, 2) == u && field(a, field(a, l, 1), 1) == x
+        && back(a, l, x, u) == true && there(a, u, x, r) == true ==> by_absrep(a, c) == true
+{}
+
+fn try_absrep(a: &[u32], n: usize, c: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result == true ==> by_absrep(a, c) == true
+{
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    let x = holder(a, n, l);
+    if x == NONE { return false; }
+    parted(a, n, l);
+    let u = a[l * 8 + 2];
+    let i = is_back(a, n, l, x, u);
+    if i == false { return false; }
+    let j = is_there(a, n, u, x, r);
+    if j == false { return false; }
+    absrep_by(a, c, l, r, u, x);
+    return true;
+}
+
+lemma returns_by(a: &[u32], q: usize, x: usize, r: usize, l: usize, u: usize)
+    ensures eq(a, q) == true && lhs(a, q) == l && rhs(a, q) == r && field(a, l, 2) == u && there(a, l, x, u) == true
+        && back(a, u, x, r) == true ==> returns(a, q, x, r) == true
+{}
+
+lemma repabs_by(a: &[u32], c: usize, l: usize, q: usize, r: usize, x: usize)
+    ensures eq(a, c) == true && lhs(a, c) == l && rhs(a, c) == q && owner(a, q) == x && field(a, l, 0) == APP
+        && field(a, l, 1) == field(a, basis(a, x), 1) && field(a, l, 2) == r && returns(a, q, x, r) == true ==> by_repabs(a, c) == true
+{}
+
+fn predicate(a: &[u32], n: usize, x: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, x < n, field(a, x, 0) == TYDEF
+    ensures result == field(a, basis(a, x), 1)
+{
+    based(a, n, x);
+    let j = a[x * 8 + 1];
+    let c = a[j * 8 + 2];
+    return a[c * 8 + 1];
+}
+
+fn try_repabs(a: &[u32], n: usize, c: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result == true ==> by_repabs(a, c) == true
+{
+    let (l, q) = sides(a, n, c);
+    if l == NONE { return false; }
+    parted(a, n, l);
+    if a[l * 8] != APP { return false; }
+    let r = a[l * 8 + 2];
+    let (s, e) = sides(a, n, q);
+    if s == NONE { return false; }
+    if e != r { return false; }
+    let x = holder(a, n, s);
+    if x == NONE { return false; }
+    let p = predicate(a, n, x);
+    if a[l * 8 + 1] != p { return false; }
+    parted(a, n, s);
+    let u = a[s * 8 + 2];
+    let i = is_there(a, n, s, x, u);
+    if i == false { return false; }
+    let j = is_back(a, n, u, x, r);
+    if j == false { return false; }
+    returns_by(a, q, x, r, s, u);
+    repabs_by(a, c, l, q, r, x);
+    return true;
+}
+
+fn try_eta(a: &[u32], n: usize, c: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result == true ==> by_eta(a, c) == true
+{
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    child(a, l);
+    if a[l * 8] != LAM { return false; }
+    let b = a[l * 8 + 2];
+    parted(a, n, b);
+    if a[b * 8] != APP { return false; }
+    if a[b * 8 + 1] != r { return false; }
+    let v = a[b * 8 + 2];
+    if a[v * 8] != BOUND { return false; }
+    if a[v * 8 + 1] != 0 { return false; }
+    return true;
+}
+
+fn is_chosen(a: &[u32], n: usize, s: usize, p: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, s < n
+    ensures result == true ==> chosen(a, s, p) == true
+{
+    parted(a, n, s);
+    if a[s * 8] != APP { return false; }
+    if a[s * 8 + 2] != p { return false; }
+    let i = is_const(a, n, a[s * 8 + 1], 1, 0);
+    return i;
+}
+
+fn try_select(a: &[u32], n: usize, h: usize, c: usize, v: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true, thm(a, n, v) == true
+    ensures result == true ==> by_select(a, n, h, c, v) == true
+{
+    thm_in(a, n, n, v);
+    let t = a[v * 8 + 2];
+    parted(a, n, c);
+    if a[c * 8] != APP { return false; }
+    if a[t * 8] != APP { return false; }
+    let p = a[c * 8 + 1];
+    if a[t * 8 + 1] != p { return false; }
+    let i = is_chosen(a, n, a[c * 8 + 2], p);
+    if i == false { return false; }
+    let j = subset(a, n, a[v * 8 + 1], NONE, h);
+    return j;
+}
+
+fn is_next(a: &[u32], n: usize, t: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, t < n
+    ensures result == true ==> next(a, t, x) == true
+{
+    parted(a, n, t);
+    typed_arg(a, n, t);
+    if a[t * 8] != APP { return false; }
+    if a[t * 8 + 2] != x { return false; }
+    let f = a[t * 8 + 1];
+    let i = is_const(a, n, f, 2, 0);
+    if i == false { return false; }
+    let z = a[f * 8 + 3];
+    arms(a, z);
+    if a[z * 8] != FUN { return false; }
+    let j = is_basic(a, n, a[z * 8 + 1], 1);
+    if j == false { return false; }
+    let k = is_basic(a, n, a[z * 8 + 2], 1);
+    return k;
+}
+
+lemma inject_by(a: &[u32], n: usize, h: usize, c: usize, v: usize, t: usize, l: usize, r: usize, p: usize, q: usize)
+    ensures thm(a, n, v) == true && within(a, field(a, v, 1), NONE, h) == true && field(a, v, 2) == t && eq(a, c) == true
+        && eq(a, t) == true && lhs(a, c) == l && rhs(a, c) == r && lhs(a, t) == p && rhs(a, t) == q
+        && next(a, p, l) == true && next(a, q, r) == true ==> by_inject(a, n, h, c, v) == true
+{}
+
+fn try_inject(a: &[u32], n: usize, h: usize, c: usize, v: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true, thm(a, n, v) == true
+    ensures result == true ==> by_inject(a, n, h, c, v) == true
+{
+    thm_in(a, n, n, v);
+    let t = a[v * 8 + 2];
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    let (p, q) = sides(a, n, t);
+    if p == NONE { return false; }
+    let i = is_next(a, n, p, l);
+    if i == false { return false; }
+    let j = is_next(a, n, q, r);
+    if j == false { return false; }
+    let k = subset(a, n, a[v * 8 + 1], NONE, h);
+    if k == false { return false; }
+    inject_by(a, n, h, c, v, t, l, r, p, q);
+    return true;
+}
+
+lemma absurd_by(a: &[u32], n: usize, h: usize, v: usize, t: usize, p: usize, q: usize, x: usize)
+    ensures thm(a, n, v) == true && within(a, field(a, v, 1), NONE, h) == true && field(a, v, 2) == t
+        && eq(a, t) == true && lhs(a, t) == p && rhs(a, t) == q && field(a, p, 2) == x
+        && next(a, p, x) == true && constant(a, q, 3, 0) == true ==> by_absurd(a, n, h, v) == true
+{}
+
+fn try_absurd(a: &[u32], n: usize, h: usize, v: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, h) == true, thm(a, n, v) == true
+    ensures result == true ==> by_absurd(a, n, h, v) == true
+{
+    thm_in(a, n, n, v);
+    let t = a[v * 8 + 2];
+    let (p, q) = sides(a, n, t);
+    if p == NONE { return false; }
+    let x = a[p * 8 + 2];
+    let i = is_next(a, n, p, x);
+    if i == false { return false; }
+    let j = is_const(a, n, q, 3, 0);
+    if j == false { return false; }
+    let k = subset(a, n, a[v * 8 + 1], NONE, h);
+    if k == false { return false; }
+    absurd_by(a, n, h, v, t, p, q, x);
+    return true;
+}
+
+fn try_move(a: &[u32], n: usize, m: usize, h: usize, c: usize, v: usize, w: usize, d: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, m >= 3, m <= 4, thm(a, n, v) == true
+    ensures result == true ==> by_move(a, n, m, h, c, v, w) == true
+{
+    thm_in(a, n, n, v);
+    chain_low(a, n, field(a, v, 1), LIST);
+    chain(a, n, field(a, v, 1));
+    let i = is_chain(a, n, w, ENV);
+    if i == false { return false; }
+    let j = moves_to(a, n, m, w, a[v * 8 + 2], c, d);
+    if j == false { return false; }
+    let k = maps_to(a, n, m, w, a[v * 8 + 1], h, e);
+    return k;
+}
+
+fn is_closed(a: &[u32], n: usize, t: usize, x: usize, b: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, t < n, x < n
+    ensures result == true ==> closes(a, t, x, b) == true
+{
+    if a[t * 8] != LAM { return false; }
+    if a[t * 8 + 1] != a[x * 8 + 3] { return false; }
+    let f = evident(a, n, e, 0, x, b, a[t * 8 + 2]);
+    return f;
+}
+
+lemma folds(a: &[u32], c: usize, x: usize, y: usize, l: usize, r: usize, p: usize, q: usize)
+    requires field(a, x, 0) == VAR, eq(a, c) == true, lhs(a, c) == l, rhs(a, c) == r, eq(a, y) == true, lhs(a, y) == p, rhs(a, y) == q,
+        closes(a, l, x, p) == true, closes(a, r, x, q) == true
+    ensures abs(a, c, x, y) == true
+{}
+
+fn try_abs(a: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
+    ensures result == true ==> by_abs(a, n, h, c, v, w) == true
+{
+    if v >= n { return false; }
+    if a[v * 8] != VAR { return false; }
+    let i = is_thm(a, n, w);
+    if i == false { return false; }
+    thm_in(a, n, n, w);
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    let (p, q) = sides(a, n, a[w * 8 + 2]);
+    if p == NONE { return false; }
+    let j = is_closed(a, n, l, v, p, d);
+    if j == false { return false; }
+    let k = is_closed(a, n, r, v, q, e);
+    if k == false { return false; }
+    folds(a, c, v, field(a, w, 2), l, r, p, q);
+    let o = is_clear(a, n, f, v, a[w * 8 + 1]);
+    if o == false { return false; }
+    let g = subset(a, n, a[w * 8 + 1], NONE, h);
+    return g;
+}
+
+lemma reduces(a: &[u32], c: usize, l: usize, r: usize, f: usize)
+    requires eq(a, c) == true, lhs(a, c) == l, rhs(a, c) == r, field(a, l, 0) == APP, field(a, l, 1) == f, field(a, f, 0) == LAM,
+        done(a, 1, field(a, l, 2), field(a, f, 2), 0, r) == true
+    ensures beta(a, c) == true
+{}
+
+fn try_beta(a: &[u32], n: usize, c: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n
+    ensures result == true ==> beta(a, c) == true
+{
+    let (l, r) = sides(a, n, c);
+    if l == NONE { return false; }
+    parted(a, n, l);
+    if a[l * 8] != APP { return false; }
+    let f = a[l * 8 + 1];
+    if a[f * 8] != LAM { return false; }
+    let g = evident(a, n, e, 1, a[l * 8 + 2], a[f * 8 + 2], r);
+    if g == false { return false; }
+    reduces(a, c, l, r, f);
+    return true;
+}
+
+fn axioms(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+{
+    if u == DEFN {
+        let g = try_defn(a, n, c, d);
+        return g;
+    }
+    if u == ABSREP {
+        let g = try_absrep(a, n, c);
+        return g;
+    }
+    if u == REPABS {
+        let g = try_repabs(a, n, c);
+        return g;
+    }
+    if u == ETA {
+        let g = try_eta(a, n, c);
+        return g;
+    }
+    let i = is_thm(a, n, v);
+    if i == false { return false; }
+    if u == SELECT {
+        let g = try_select(a, n, h, c, v);
+        return g;
+    }
+    if u == INJECT {
+        let g = try_inject(a, n, h, c, v);
+        return g;
+    }
+    if u == ABSURD {
+        let g = try_absurd(a, n, h, v);
+        return g;
+    }
+    return false;
+}
+
+fn shifts(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+{
+    let i = is_thm(a, n, v);
+    if i == false { return false; }
+    if u == INST {
+        let g = try_move(a, n, 3, h, c, v, w, d, e);
+        return g;
+    }
+    if u == CAST {
+        let g = try_move(a, n, 4, h, c, v, w, d, e);
+        return g;
+    }
+    return false;
+}
+
+fn rules(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+{
+    if u == ABS {
+        let g = try_abs(a, n, h, c, v, w, d, e, f);
+        return g;
+    }
+    if u == BETA {
+        let g = try_beta(a, n, c, d);
+        return g;
+    }
+    if u >= DEFN {
+        let g = axioms(a, n, h, c, u, v, w, d);
+        return g;
+    }
+    if u >= INST {
+        let g = shifts(a, n, h, c, u, v, w, d, e);
+        return g;
+    }
+    let g = judge(a, n, h, c, u, v, w);
+    return g;
+}
+
+fn try_thm(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> proves(a, n, h, c, u, v, w) == true
+{
+    let i = is_link(a, n, h);
+    if i == false { return false; }
+    let j = is_term(a, n, c);
+    if j == false { return false; }
+    typed(a, c);
+    if a[c * 8 + 5] != 0 { return false; }
+    let o = is_basic(a, n, a[c * 8 + 3], 0);
+    if o == false { return false; }
+    let g = rules(a, n, h, c, u, v, w, d, e, f);
+    return g;
+}
+
+fn try_clear(a: &[u32], n: usize, x: usize, l: usize, d: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> clear(a, n, x, l) == true
+{
+    if x >= n { return false; }
+    let i = is_link(a, n, l);
+    if i == false { return false; }
+    chain(a, n, l);
+    passes(a, n, x, l);
+    if a[l * 8] == NIL { return true; }
+    let t = a[l * 8 + 1];
+    let j = evident(a, n, d, 0, x, t, t);
+    if j == false { return false; }
+    let k = is_clear(a, n, e, x, a[l * 8 + 2]);
+    return k;
+}
+
+fn is_arrow(a: &[u32], n: usize, f: usize, x: usize, y: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, f < n
+    ensures result == true ==> arrow(a, f, x, y) == true
+{
+    if a[f * 8] == FUN && a[f * 8 + 1] == x && a[f * 8 + 2] == y { return true; }
+    return false;
+}
+
+fn try_app(a: &[u32], n: usize, x: usize, y: usize, z: usize) -> (usize, usize)
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result.0 <= NONE, result.1 <= NONE, result.0 != NONE ==> applies(a, n, x, y, z, result.0, result.1) == true
+{
+    let i = is_term(a, n, x);
+    if i == false { return (NONE, 0); }
+    let j = is_term(a, n, y);
+    if j == false { return (NONE, 0); }
+    let k = is_sort(a, n, z);
+    if k == false { return (NONE, 0); }
+    typed(a, x);
+    let m = is_arrow(a, n, a[x * 8 + 3], a[y * 8 + 3], z);
+    if m == false { return (NONE, 0); }
+    let u = peak(a[x * 8 + 5], a[y * 8 + 5]);
+    let v = peak(a[x * 8 + 6], a[y * 8 + 6]);
+    return (u, v);
+}
+
+fn try_lam(a: &[u32], n: usize, x: usize, y: usize, z: usize, e: usize) -> (usize, usize)
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result.0 <= NONE, result.1 <= NONE, result.0 != NONE ==> binds(a, n, x, y, z, result.0, result.1) == true
+{
+    if x >= n { return (NONE, 0); }
+    let i = is_term(a, n, y);
+    if i == false { return (NONE, 0); }
+    let j = is_sort(a, n, z);
+    if j == false { return (NONE, 0); }
+    let k = is_arrow(a, n, z, x, a[y * 8 + 3]);
+    if k == false { return (NONE, 0); }
+    let f = evident(a, n, e, 2, x, y, y);
+    if f == false { return (NONE, 0); }
+    let u = under(a[y * 8 + 5]);
+    return (u, a[y * 8 + 6]);
+}
+
+fn is_equality(a: &[u32], n: usize, z: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, z < n
+    ensures result == true ==> equality(a, z) == true
+{
+    arms(a, z);
+    if a[z * 8] != FUN { return false; }
+    let f = a[z * 8 + 2];
+    arms(a, f);
+    if a[f * 8] != FUN { return false; }
+    if a[f * 8 + 1] != a[z * 8 + 1] { return false; }
+    let g = is_basic(a, n, a[f * 8 + 2], 0);
+    return g;
+}
+
+fn is_tydef(a: &[u32], n: usize, x: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE
+    ensures result == true ==> x < n, result == true ==> field(a, x, 0) == TYDEF
+{
+    if x >= n { return false; }
+    if a[x * 8] == TYDEF { return true; }
+    return false;
+}
+
+fn try_const(a: &[u32], n: usize, x: usize, y: usize, z: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> fixed(a, n, x, y, z) == true
+{
+    let j = is_sort(a, n, z);
+    if j == false { return false; }
+    if y == 0 {
+        if x != 0 { return true; }
+        let q = is_equality(a, n, z);
+        return q;
+    }
+    if y == 1 {
+        if x < n { return true; }
+        return false;
+    }
+    if y > 3 { return false; }
+    let q = is_tydef(a, n, x);
+    return q;
+}
+
+fn try_family(a: &[u32], n: usize, x: usize, y: usize, z: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> family(a, n, x, y, z) == true
+{
+    let j = is_chain(a, n, y, TARG);
+    if j == false { return false; }
+    if z == 0 { return true; }
+    if z != 1 { return false; }
+    let q = is_tydef(a, n, x);
+    return q;
+}
+
+lemma closed_map(a: &[u32], x: usize, y: usize)
+    ensures field(a, x, 0) == VAR && term(a, y) == true && field(a, y, 5) == 0 && field(a, y, 3) == field(a, x, 3) ==> maps(a, x, y) == true,
+        field(a, x, 0) == TVAR && sort(a, y) == true ==> maps(a, x, y) == true
+{}
+
+fn is_map(a: &[u32], n: usize, x: usize, y: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, x < n
+    ensures result == true ==> maps(a, x, y) == true, result == true ==> y < n
+{
+    closed_map(a, x, y);
+    if a[x * 8] == VAR {
+        let i = is_term(a, n, y);
+        if i == false { return false; }
+        if a[y * 8 + 5] != 0 { return false; }
+        if a[y * 8 + 3] != a[x * 8 + 3] { return false; }
+        return true;
+    }
+    if a[x * 8] != TVAR { return false; }
+    let i = is_sort(a, n, y);
+    return i;
+}
+
+lemma below_by(a: &[u32], u: usize, z: usize)
+    ensures field(a, z, 0) == NIL ==> below(a, u, z) == true, u <= field(a, z, 5) ==> below(a, u, z) == true
+{}
+
+fn lowest(a: &[u32], n: usize, x: usize, z: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, z < n
+    ensures result <= x, below(a, result, z) == true
+{
+    below_by(a, x, z);
+    below_by(a, field(a, z, 5), z);
+    if a[z * 8] == NIL { return x; }
+    let u = a[z * 8 + 5];
+    if x <= u { return x; }
+    return u;
+}
+
+fn try_env(a: &[u32], n: usize, x: usize, y: usize, z: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result <= NONE, result != NONE ==> hook(a, n, x, y, z, result) == true
+{
+    if x >= n { return NONE; }
+    let i = is_chain(a, n, z, ENV);
+    if i == false { return NONE; }
+    let j = is_map(a, n, x, y);
+    if j == false { return NONE; }
+    let u = lowest(a, n, x, z);
+    return u;
+}
+
+fn try_type(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> k <= LIST || k == TARG, result == true ==> k != VAR && k != CONST && k != BOUND && k != APP && k != LAM,
+        result == true ==> shape(a, n, k, x, y, z, 0, 0, 0) == true
+{
+    if k == TAPP {
+        let i = try_family(a, n, x, y, z);
+        return i;
+    }
+    if z != 0 { return false; }
+    if k == TVAR || k == NIL {
+        if y == 0 { return true; }
+        return false;
+    }
+    if k == FUN {
+        let i = is_sort(a, n, x);
+        if i == false { return false; }
+        let j = is_sort(a, n, y);
+        return j;
+    }
+    if k == TARG {
+        let i = is_sort(a, n, x);
+        if i == false { return false; }
+        let j = is_chain(a, n, y, TARG);
+        return j;
+    }
+    if k == LIST {
+        let i = is_term(a, n, x);
+        if i == false { return false; }
+        let j = is_link(a, n, y);
+        return j;
+    }
+    return false;
+}
+
+fn try_leaf(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize) -> (usize, usize)
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, x <= NONE
+    ensures result.0 <= NONE, result.1 <= NONE, result.0 != NONE ==> shape(a, n, k, x, y, z, result.0, result.1, 0) == true
+{
+    if k == CONST {
+        let j = try_const(a, n, x, y, z);
+        if j == false { return (NONE, 0); }
+        return (0, 0);
+    }
+    if y != 0 { return (NONE, 0); }
+    let j = is_sort(a, n, z);
+    if j == false { return (NONE, 0); }
+    if k == VAR { return (0, n + 1); }
+    if k != BOUND { return (NONE, 0); }
+    if x >= NONE - 1 { return (NONE, 0); }
+    return (x + 1, 0);
+}
+
+fn try_cast(a: &[u32], n: usize, x: usize, y: usize, z: usize, d: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> shape(a, n, RECAST, x, y, z, 0, 0, 0) == true
+{
+    let i = is_chain(a, n, x, ENV);
+    if i == false { return false; }
+    if y >= n || z >= n { return false; }
+    let g = recasts(a, n, x, y, z, d, e);
+    return g;
+}
+
+fn try_fact(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, d: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> shape(a, n, k, x, y, z, 0, 0, 0) == true
+{
+    if k == RECAST {
+        let g = try_cast(a, n, x, y, z, d, e);
+        return g;
+    }
+    if k == MAPPED {
+        let g = try_mapping(a, n, 3, x, y, z, d, e);
+        return g;
+    }
+    if k == MAPPED + 1 {
+        let g = try_mapping(a, n, 4, x, y, z, d, e);
+        return g;
+    }
+    if z != 0 { return false; }
+    if k == CLEAR {
+        let g = try_clear(a, n, x, y, d, e);
+        return g;
+    }
+    if k == TYDEF {
+        let g = try_tydef(a, n, x, y, d);
+        return g;
+    }
+    if x >= n || y >= n { return false; }
+    if k == COVER {
+        let g = covering(a, n, x, y, d, e);
+        return g;
+    }
+    if k == OCCURS {
+        let g = occurring(a, n, x, y, d);
+        return g;
+    }
+    return false;
+}
+
+fn admit(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> (usize, usize)
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, x <= NONE, u <= NONE, v <= NONE
+    ensures result.0 <= NONE, result.1 <= NONE, result.0 != NONE ==> shape(a, n, k, x, y, z, result.0, result.1, w) == true
+{
+    if k == THM {
+        if z != 0 { return (NONE, 0); }
+        let g = try_thm(a, n, x, y, u, v, w, d, e, f);
+        if g == false { return (NONE, 0); }
+        return (u, v);
+    }
+    if w != 0 { return (NONE, 0); }
+    if k == APP {
+        let (r, o) = try_app(a, n, x, y, z);
+        return (r, o);
+    }
+    if k == LAM {
+        let (r, o) = try_lam(a, n, x, y, z, d);
+        return (r, o);
+    }
+    if k >= VAR && k <= BOUND {
+        let (r, o) = try_leaf(a, n, k, x, y, z);
+        return (r, o);
+    }
+    if k == ENV {
+        let r = try_env(a, n, x, y, z);
+        return (r, 0);
+    }
+    if k <= LIST || k == TARG {
+        let g = try_type(a, n, k, x, y, z);
+        if g == false { return (NONE, 0); }
+        return (0, 0);
+    }
+    let g = try_fact(a, n, k, x, y, z, d, e);
+    if g == false { return (NONE, 0); }
+    return (0, 0);
+}
+
+lemma plays_as(a: &[u32], m: usize, p: usize)
+    ensures m == 0 && field(a, p, 0) == VAR ==> role(a, m, p) == true,
+        m == 1 && term(a, p) == true && field(a, p, 5) == 0 ==> role(a, m, p) == true,
+        m == 2 && sort(a, p) == true ==> role(a, m, p) == true,
+        m == 3 && chained(a, p + 1, p, ENV) == true ==> role(a, m, p) == true
+{}
+
+fn fits(a: &[u32], n: usize, m: usize, p: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, p < n
+    ensures result == true ==> role(a, m, p) == true
+{
+    plays_as(a, m, p);
+    if m == 0 {
+        if a[p * 8] == VAR { return true; }
+        return false;
+    }
+    if m == 1 {
+        let g = is_term(a, n, p);
+        if g == false { return false; }
+        if a[p * 8 + 5] == 0 { return true; }
+        return false;
+    }
+    if m == 2 {
+        let g = is_sort(a, n, p);
+        return g;
+    }
+    if m == 3 {
+        if a[p * 8] == ENV || a[p * 8] == NIL { return true; }
+        return false;
+    }
+    return false;
+}
+
+lemma exhibits(a: &[u32], e: usize, k: usize, p: usize, t: usize, r: usize)
+    ensures k >= DONE && k < CLEAR && p < e && t < e && r < e && done(a, k - DONE, p, t, 0, r) == true
+        ==> shape(a, e, k, p, t, r, 0, 0, 0) == true
+{}
+
+fn seal(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, g: usize) -> usize
+    requires h.len() > 0, h.len() < 4294967296, s.len() >= 2, c < NONE, c * 8 <= a.len(), g < NONE,
+        forall i in 0..c: placed(h, a, i) == true, forall i in 0..c: new(a, i, i) == true,
+        forall i in 0..c: fine(a, i) == true,
+        forall e in 0..q.len(): aged(q, g + 1, e) == true
+    ensures s[0] == c, s[1] == g, forall j in 0..c * 8: a[j] == old(a[j]),
+        forall i in 0..c: placed(h, a, i) == true, forall i in 0..c: new(a, i, i) == true,
+        forall i in 0..c: fine(a, i) == true,
+        forall e in 0..q.len(): aged(q, g + 1, e) == true
+{
+    snapshot x = h;
+    snapshot y = a;
+    snapshot l = q;
+    s[0] = c;
+    s[1] = g;
+    assert forall j in 0..h.len(): h[j] == x[j];
+    assert forall j in 0..c * 8: a[j] == y[j];
+    assert forall j in 0..q.len(): q[j] == l[j];
+    forall i in 0..c: rests(x, h, y, a, c, i);
+    forall i in 0..c: solo(y, a, i, i, c);
+    forall i in 0..c: kept_shape(y, a, c, c, i);
+    forall j in 0..q.len(): older(l, q, g + 1, j);
+    return 0;
+}
+
+pub fn term_derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
+    requires h.len() > 0, h.len() < 4294967296, s.len() >= 12, s[0] < NONE, s[0] * 8 <= a.len(),
+        forall i in 0..s[0]: placed(h, a, i) == true, forall i in 0..s[0]: new(a, i, i) == true,
+        forall i in 0..s[0]: fine(a, i) == true,
+        q.len() >= 4, q.len() < 4294967296, s[1] < NONE - 1, forall e in 0..q.len(): aged(q, s[1] + 1, e) == true
+    ensures s[0] < NONE, s[0] * 8 <= a.len(), old(s[0]) <= s[0], s[1] < NONE,
+        forall i in 0..old(s[0]) * 8: a[i] == old(a[i]),
+        forall i in 0..s[0]: placed(h, a, i) == true, forall i in 0..s[0]: new(a, i, i) == true,
+        forall i in 0..s[0]: fine(a, i) == true,
+        forall e in 0..q.len(): aged(q, s[1] + 1, e) == true,
+        result != NONE ==> result < s[0],
+        result != NONE ==> node(a, result, DONE + old(s[2]), old(s[3]), old(s[4]), field(a, result, 3)) == true
+{
+    let n = s[0];
+    let g = s[1] + 1;
+    let m = s[2];
+    let p = s[3];
+    let t = s[4];
+    if m > 3 || p >= n || t >= n { return NONE; }
+    let f = fits(a, n, m, p);
+    if f == false { return NONE; }
+    forall e in 0..q.len(): vacant(a, n, q, g, m, p, e);
+    let (r, e) = rebuild(h, a, n, q, s, g, m, p, t);
+    if r == NONE {
+        snapshot d = a;
+        let z = seal(h, a, q, s, e, g);
+        forall j in 0..n * 8: kept(d, a, e, j);
+        return NONE;
+    }
+    exhibits(a, e, DONE + m, p, t, r);
+    snapshot o = a;
+    snapshot l = q;
+    let (i, c) = add(h, a, e, DONE + m, p, t, r, 0, 0, 0);
+    forall j in 0..n * 8: kept(o, a, e, j);
+    assert forall j in 0..q.len(): q[j] == l[j];
+    forall j in 0..q.len(): older(l, q, g + 1, j);
+    snapshot d = a;
+    let z = seal(h, a, q, s, c, g);
+    forall j in 0..n * 8: kept(d, a, c, j);
+    nodes(d, a, c, i, DONE + m, p, t, field(d, i, 3));
+    alike(d, a, c, i);
+    return i;
+}
+
+pub fn term_admit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
+    requires h.len() > 0, h.len() < 4294967296, s.len() >= 12, s[0] < NONE, s[0] * 8 <= a.len(),
+        forall i in 0..s[0]: placed(h, a, i) == true, forall i in 0..s[0]: new(a, i, i) == true,
+        forall i in 0..s[0]: fine(a, i) == true,
+        q.len() >= 4, q.len() < 4294967296, s[1] < NONE - 1, forall e in 0..q.len(): aged(q, s[1] + 1, e) == true
+    ensures s[0] < NONE, s[0] * 8 <= a.len(), old(s[0]) <= s[0], s[1] < NONE,
+        forall i in 0..old(s[0]) * 8: a[i] == old(a[i]),
+        forall i in 0..s[0]: placed(h, a, i) == true, forall i in 0..s[0]: new(a, i, i) == true,
+        forall i in 0..s[0]: fine(a, i) == true,
+        forall e in 0..q.len(): aged(q, s[1] + 1, e) == true,
+        result != NONE ==> result < s[0],
+        result != NONE ==> node(a, result, old(s[2]), old(s[3]), old(s[4]), old(s[5])) == true
+{
+    let n = s[0];
+    let k = s[2];
+    let x = s[3];
+    let y = s[4];
+    let z = s[5];
+    let v = s[7];
+    let w = s[8];
+    let (u, r) = admit(a, n, k, x, y, z, s[6], v, w, s[9], s[10], s[11]);
+    if u == NONE || k >= 32 { return NONE; }
+    let g = s[1];
+    snapshot l = q;
+    let (i, c) = add(h, a, n, k, x, y, z, u, r, w);
+    assert forall j in 0..q.len(): q[j] == l[j];
+    forall j in 0..q.len(): older(l, q, g + 1, j);
+    snapshot d = a;
+    let o = seal(h, a, q, s, c, g);
+    forall j in 0..n * 8: kept(d, a, c, j);
+    nodes(d, a, c, i, k, x, y, z);
+    return i;
 }

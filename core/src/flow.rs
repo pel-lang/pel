@@ -7,6 +7,7 @@ pub(crate) mod sample;
 mod solve;
 mod spec;
 
+use crate::arm::{cell, input};
 use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value, Version};
 use crate::parse::Op;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -27,7 +28,7 @@ type Names<'a> = &'a dyn Fn(Slot) -> String;
 fn plain(slot: Slot) -> String {
     match slot {
         Slot::Param(p) => format!("v{p}"),
-        Slot::Arg(k) if k < spec::FORMAL => format!("(r {k})"),
+        Slot::Arg(k) if k < spec::FORMAL => format!("({})", cell("r", input(k))),
         Slot::Arg(k) => format!("a{}", k - spec::FORMAL),
         Slot::Memory => "h".into(),
         Slot::After => "after".into(),
@@ -174,6 +175,7 @@ struct Block {
     left: Option<Term>,
     fresh: Option<usize>,
     needs: Vec<(Claim, Claim)>,
+    posed: Vec<usize>,
     raised: Vec<Claim>,
     end: End,
 }
@@ -204,6 +206,7 @@ pub struct Flow {
     units: BTreeMap<usize, Size>,
     specs: Vec<Definition>,
     lemmas: Vec<Proved>,
+    carry: BTreeSet<Term>,
     memory: std::cell::RefCell<linear::Memory>,
     work: std::cell::Cell<usize>,
     lists: Vec<Vec<Actual>>,
@@ -609,8 +612,9 @@ pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
         let private = index < function.helpers.len();
         let mut flow = build(part, &function.helpers[..index], private)?;
         flow.infer();
-        let touched = parts.iter().map(|p| &p.code.touched).collect::<Vec<_>>();
-        let code = flow.emit(&touched, private)?;
+        let codes = parts.iter().map(|p| &p.code).collect::<Vec<_>>();
+        let found = flow.emit(&codes, private);
+        let code = found.map_err(|e| format!("{}: {e}", part.name))?;
         parts.push(Part { flow, law, code });
     }
     emit::layout(&mut parts)?;

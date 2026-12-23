@@ -760,26 +760,41 @@ number of bytes it used.
 host itself is not verified. It has no expiry, no persistence and a fixed
 memory size.
 
-[terms](examples/terms.pel) stores the terms of a logic. A node is one of
-variable, constant, bound index, application and abstraction. Equal nodes
-get the same number, so comparing two terms compares two numbers.
+[terms](examples/terms.pel) is the kernel of a proof checker for higher-order
+logic. Types, terms, hypothesis lists, theorems and the evidence for each
+step are nodes in one store. Equal nodes get the same number, so comparing
+two terms compares two numbers. Old nodes never change.
 
-- `term_add` returns the number of a node and adds it if it is new. The
-  contract says that no two stored nodes are equal and that a child comes
-  before its parent. Old nodes never change.
-- `term_build` replaces a variable by a bound index, or a bound index by a
-  term, at the right depth below abstractions. The contract relates the
-  whole new term to the old one. A shared part is rebuilt once per depth.
-- The answer `4294967295` means that a table was full. The contract does not
-  promise that a larger table is enough.
-- When a bound index is replaced, the inserted term must have no open
-  indices of its own. The function does not check that.
+- `term_admit` adds one node after checking it. For a theorem, the contract
+  says that it follows from earlier theorems by one of 17 rules.
+- `term_derive` abstracts a variable, replaces a bound index, checks the type
+  of a bound index or substitutes several variables at once. It stores the
+  result as evidence for `term_admit`.
+- Both contracts keep the whole store well formed. A definition is a constant
+  that contains its own body, so no rule depends on a name.
+- The answer `4294967295` means that the step was refused or a table was
+  full. The contract does not promise that every valid step is accepted.
 
-`term_build` keeps its open work and its finished parts in memory of the
-caller. The proof needs only that each finished part is right, so the order
-of the work does not matter.
+The rules are stated in the source as specification functions. They are the
+part to review: the proof shows that the machine code follows them, not that
+the logic is consistent.
+
+[checker](examples/checker/main.c) reads a proof trace and gives each step to
+the kernel. It also expands arithmetic into kernel steps. The host is not
+verified. It cannot make the kernel accept a wrong step, but it connects
+names to nodes, so a wrong host could report a theorem under a wrong name.
+[logic.trace](examples/checker/logic.trace) derives choice and infinity from
+the kernel rules and comes first:
+
+```sh
+checker examples/checker/logic.trace base.holproof arm.holproof
+```
 
 A caller cannot import a contract with a specification function yet.
+
+The body of a lemma can use `if` and `else` to call other lemmas in separate
+cases. A private function can take up to 20 argument words. Slices must be
+within the first 12.
 
 General alias reasoning between dynamic offsets is outside this subset.
 The compiler can reject valid programs outside its instruction, register

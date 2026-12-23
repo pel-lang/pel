@@ -3,6 +3,7 @@ mod laws;
 mod memory;
 mod relations;
 mod search;
+use crate::arm::{cell, input};
 use crate::model::*;
 use relations::Consequences;
 use std::collections::{BTreeSet, HashMap};
@@ -153,7 +154,7 @@ impl<'a, E> Terms<'a, E> {
     fn register(&self, i: usize) -> String {
         match self.arguments {
             Some(values) => values[i].clone(),
-            None => format!("(r {i})"),
+            None => format!("({})", cell("r", input(i))),
         }
     }
     fn memory(&self, version: Version) -> String {
@@ -388,7 +389,7 @@ impl<E> Graph<E> {
             let limit = self
                 .limit(arg.width)
                 .map_or_else(|| "WORD".to_string(), |n| n.to_string());
-            facts.push(format!("r {} < {limit}", arg.slot));
+            facts.push(format!("{} < {limit}", cell("r", input(arg.slot))));
         }
         if facts.is_empty() {
             facts.push("T".to_string());
