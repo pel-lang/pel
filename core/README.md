@@ -176,12 +176,29 @@ two, four or eight bytes. The [proof](proof/reads.thy) relates each
 load to the individual byte comparisons. Use `compile-scalar` to keep
 them separate.
 
-`compile-vector` also turns a loop that skips common bytes into 16-byte
-steps. It recognizes a path that reads one byte, compares it with constants
-and advances an index by one, when at least a quarter of all byte values stay on
+The compiler turns a loop that skips common bytes into 16-byte steps. It
+recognizes a path that reads one byte, compares it with constants and
+advances an index by one, when at least a quarter of all byte values stay on
 that path. The [JSON validator](examples/json.pel) and a
-[line search](examples/line_end.pel) both use it. This mode emits machine
-code without a proof. `verify.py` and `prove` reject its images.
+[line search](examples/line_end.pel) both use it. The loop invariants are
+proved once for one byte. An [induction](proof/lanes.thy) carries them over
+the bytes that one step skips. Scans in one function share at most four byte
+constants. A function with a stack bound keeps its byte loops, and
+`compile-scalar` keeps those of a function without a loop state.
+
+Speed of these loops on an M4 Pro in GB/s, best of 400 runs on a shared
+machine. The match is the last byte. The C code is compiled with `clang -O3`.
+
+| Code | 16 bytes | 64 bytes | 1 KiB | 64 KiB |
+| --- | ---: | ---: | ---: | ---: |
+| `line_end` in Pel | 10.6 | 16.9 | 16.3 | 19.5 |
+| C, one byte at a time | 3.0 | 3.6 | 3.8 | 3.9 |
+| C, `memchr` for each of the two bytes | 5.2 | 13.8 | 27.3 | 30.9 |
+| C, NEON, 64 bytes at a time | 12.7 | 23.1 | 48.6 | 51.7 |
+| `find_byte` in Pel | 2.7 | 2.8 | 3.7 | 3.9 |
+| C, `memchr` | 7.8 | 22.6 | 53.7 | 60.8 |
+
+`find_byte` stays a byte loop, because its byte is known only at run time.
 
 `read_u16_le(at)`, `read_u32_le(at)` and `read_u64_le(at)` read an
 unsigned little-endian integer at a byte offset. The result fits in a
@@ -272,23 +289,31 @@ its facts, its claim and the definitions it uses, whatever its place in the
 file. An entry belongs to one version of the compiler's proof sources. Failed
 searches are remembered too. `ReusedGoals` and `Goals` count this work.
 
-An entry only suggests a script. The prover still runs it, and the receiver
-still replays the whole proof. If the prover rejects a script that came from
-the cache, the session searches the goal again before it reports an error.
-The two files stay below about 128 MB together, and the least recently used
-entries leave first.
+The finished proofs of the theorems about the machine code are kept in the
+same directory. A theorem is found again by its text, where the name of an
+earlier theorem counts as what it states. Its entry lists the statements and
+definitions that the proof read, and it only counts while they are the same.
+`ReusedUnits` and `Units` count these theorems.
 
-The proof workers prepare the common imports for the next task while they
-work on the current one. A prepared import must match its path and contents.
-The receiver can replay completed proofs while the producer works on later
-ones. Preparation never authorizes an image. Every final request checks the
-proof dependencies, the selected claim and the submitted bytes. The standalone
-[submission checkers](check/README.md) need no session or preparation protocol.
+No entry is trusted. The prover still runs a remembered script. A remembered
+proof goes into the candidate with all its steps, and the receiver replays
+them with the rest. If the prover rejects a remembered script, the session
+searches the goal again before it reports an error. If the receiver refuses a
+candidate with remembered proofs, the session proves all of it again.
 
-`Replayed` includes steps checked early in this request. Only work retained
-from earlier requests counts toward `Hits`. `ReplayMs` sums early and final
-replay time, which can overlap with proof production. See the
-[edit benchmark](../benchmarks/feedback) for a comparison across builds.
+A large machine-code proof is divided into files. The first holds the
+specifications, the contracts of the private functions and the placed
+instructions. Then follow files with one or more private functions. Each uses
+the contracts of the functions it calls, and passes on only the theorem that
+its functions meet their own contracts. They are proved in separate processes,
+three at a time. The last file, `candidate`, decodes the image and joins these
+theorems into the claim about its exact bytes. That claim and its checks are
+the same with and without a division. The request and the receipt list the
+other files under `Pieces`, and a bundle holds them as `piece00.holproof` and
+so on. There are at most 48.
+
+The scripts take up to about 128 MB and the proofs up to about 2 GB. The
+entries that nobody used for the longest time leave first.
 
 ## Policies
 
@@ -709,8 +734,9 @@ keep the old claim.
 
 Each table takes two of the twelve words that can describe slices. A public
 function with eight argument words can therefore use two tables. An interface
-file cannot offer a function that uses a table yet. A function with both a
-table and a `stack` bound compiles without a proof.
+file cannot offer a function that uses a table yet. With a `stack` bound the
+image needs one more instruction per table, and a table has at most 65535
+entries.
 
 ## Specification functions
 
@@ -851,8 +877,14 @@ helpers read strings, literals, digits and numbers.
 
 [document](examples/document.pel) reads a JSON text into a tape that a program
 can use without reading the text again. `json_read(tape, out, text)` returns a
-code and a number. **It has no proof yet.** It is tested against the
+code and a number. **`json_read` has no proof yet**, and neither has
+`plain_values`, which reads the common values. Both are tested against the
 JSONTestSuite and against Python on random and changed documents.
+
+The helpers for the less common values have proofs. `decode` and `number` stay
+inside their slices. `natural` and `digits` return the exact integer. `escape`
+writes the UTF-8 form of the code point, and `rune` accepts only well-formed
+characters. `decode` does not state yet that its output is the whole string.
 
 - `tape` holds two 64-bit words for each value, in document order. The first
   value starts at word 2. A key stands before its value. Word 0 is the length
@@ -880,7 +912,8 @@ JSONTestSuite and against Python on random and changed documents.
 
 [double](examples/double.pel) rounds a decimal to the nearest double, ties to
 even. It multiplies by a table of powers of five. If more than 19 digits leave
-two candidates, it compares the exact numbers.
+two candidates, it compares the exact numbers. The proof covers memory accesses
+and overflow. The rounding is tested, not proved.
 
 [probe](examples/probe.pel) and [insert](examples/insert.pel) work on an
 open-addressing hash table. A `u64` slice holds the keys and values.
@@ -1161,12 +1194,22 @@ definitions, sealed and named theorems, every rule, evidence for
 substitutions and the expansion of arithmetic. Its [host](examples/replay.c)
 only maps files and memory and prints the counts.
 
-- `trace_check` has no proof. The kernel functions check each step, but
-  nothing proves that their preconditions hold here or that the program stays
-  inside its tables.
-- It uses 1840 bytes of stack for any input. Deep terms and long lists use a
-  fixed area in the caller's memory. When that or a table is full, it refuses
-  the step.
+- `trace_check` is proved as one linked image, together with every function it
+  calls and its stack bound. The proof has 43 pieces and needs up to 2.7 GB of
+  memory. The Go receiver checked it. No test repeats this whole proof yet.
+- `test_checker_helpers_*` checks each function alone, in six parts, with stubs
+  in place of the functions that change memory. A caller's proof uses only the
+  contract of a stub, not its body. This is faster after an edit, but the code
+  of a caller differs from the code in the image.
+- `trace_check` says: if it accepts, it visited every record
+  of the table, the store is well formed, and each reported number is a theorem
+  node without hypotheses. In every file but the first its statement has no free
+  variables.
+- The contracts do not say that a statement belongs to the name it is reported
+  under, nor that the program accepts every valid trace.
+- It uses less than 2048 bytes of stack for any input. Deep terms and long
+  lists use a fixed area in the caller's memory. When that or a table is full,
+  it refuses the step.
 - A constant that only `logic.trace` defines is unknown in a later file until
   that file defines it in the same way. A later file cannot define a constant
   twice, end inside a block, or define only part of the standard logic.
@@ -1284,8 +1327,23 @@ fn load(file: usize, room: &mut [u8]) -> (usize, usize) with io
 A function without `with io` cannot call one that has it. So pure functions
 stay pure, and a reader sees the difference in the signature.
 
-**Such programs have no proof yet.** `verify.py` refuses them. They compile
-and are tested. Pure functions that they call keep their own proofs.
+`verify.py` proves such programs on Linux and on macOS. The proof covers the
+bytes of the program, with the call instructions in them. It says, for every
+sequence of answers that the contracts of the calls allow:
+
+- The program makes only calls that the system file lists, with arguments that
+  satisfy their `requires`.
+- It always reaches its next call or its end. It never faults or runs forever
+  between two calls.
+- When it returns, its own `ensures` holds.
+
+It does not say that the program ends if the kernel answers forever, for
+example with interruptions. It also does not say what was written: a contract
+cannot name the calls that were made or their data yet. So the proof of
+`json_check` does not say that it prints the right word.
+
+A program with a `stack` bound that makes system calls has no proof yet.
+`verify.py` refuses it.
 
 A system call is a function with a contract and no body:
 
@@ -1308,8 +1366,9 @@ reads, short writes and interrupted calls. [json_check](examples/json_check.pel)
 shows such loops.
 
 `loop { ... }` repeats until `break` or `return`. It has no measure, so every
-round must call an `io` function. The compiler refuses a round that calls none.
-It fits calls that can be interrupted without end, and servers.
+round must make a system call. The compiler refuses a round that can make none.
+It fits calls that can be interrupted without end, and servers. A `while` loop
+whose every round makes a system call needs no other progress either.
 
 [system/linux.pel](system/linux.pel) and [system/macos.pel](system/macos.pel)
 declare the same functions for both kernels. A program says `use system;`.
@@ -1329,10 +1388,17 @@ them with `mmap`, so unused pages cost nothing. The result is the exit status.
 
 These points are assumed, not proven:
 
-- The kernel follows the contracts in the system file.
+- The kernel follows the contracts in the system file. A contract that no
+  kernel can meet would make the claim about a program empty.
 - A call changes only its result registers, the flags and the slices that its
   contract names as `&mut`.
-- A failed call leaves its slices unchanged.
+- The call instruction itself behaves as `core/proof/effects.thy` states: the
+  processor model has no such instruction. Linux returns the value or a negated
+  error below 4096 in `x0` and keeps all other registers. macOS sets the carry
+  flag for an error and can also change `x1`.
+- A failed call leaves its slices unchanged. The contracts of `read` and
+  `receive` say so.
+- The kernel does not change the program code.
 - No signal handler, thread or shared mapping changes the memory.
 - The kernel does not change a slice after the call that named it returned.
 - The start code passes the arguments and rooms as described. It relies on the

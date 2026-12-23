@@ -2,6 +2,8 @@ mod allocate;
 mod blocks;
 pub(crate) use blocks::Transfer;
 mod facts;
+mod mask;
+pub use mask::mask;
 mod memory;
 mod pattern;
 mod traverse;
@@ -13,8 +15,13 @@ pub type Reg = u16;
 pub const SLOT: Reg = 32;
 pub const HIGH: Reg = 64;
 pub const FRAME: Reg = 96;
+pub const CELLS: Reg = 510;
+pub const FUEL: Reg = FRAME + CELLS;
 
 pub fn input(slot: usize) -> Reg {
+    if slot == GHOST {
+        return FUEL;
+    }
     match slot.checked_sub(DIRECT) {
         Some(k) => SLOT + k as Reg,
         None => slot as Reg,
@@ -23,6 +30,7 @@ pub fn input(slot: usize) -> Reg {
 
 pub fn cell(state: &str, r: Reg) -> String {
     match r {
+        FUEL => format!("{state} 1000"),
         HIGH.. => format!("hget {state} {}", r - HIGH),
         SLOT.. => format!("dget {state} {}", r - SLOT),
         _ => format!("{state} {r}"),
@@ -69,6 +77,8 @@ pub enum Insn<R = Reg> {
     Repeat(u32),
     RepeatHs(u32),
     Beq(u32),
+    Empty(R, u32),
+    Filled(R, u32),
     Back(u32),
     Reverse(R, R),
     Mirror(R, R),
@@ -76,11 +86,20 @@ pub enum Insn<R = Reg> {
     Orelse(R, u8),
     OrelseSame(R, R),
     Pick(R, R, R),
+    Fill(R, u64),
+    Masked(Gate, R, R, u64),
     Lanes(Lanes),
     Trap(u16),
     Cmni(R, u16),
     Choose(R, R, R, bool, bool),
     Ret,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    And,
+    Or,
+    Xor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +148,7 @@ impl Insn {
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
             Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) | Near(d, _) => Some(d),
             Mirror(d, _) | Reverse(d, _) | Zeros(d, _) | Pick(d, ..) | Choose(d, ..) => Some(d),
+            Fill(d, _) | Masked(_, d, ..) => Some(d),
             Lanes(op) => Some(op.written()),
             _ => None,
         }
@@ -180,6 +200,8 @@ impl Insn {
             Again(off) => 0x94000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
             Jump(off) => 0x14000000 | (off / 4),
             Beq(off) => 0x54000000 | (off / 4) << 5,
+            Empty(n, off) => 0xb4000000 | (off / 4) << 5 | rd(n),
+            Filled(n, off) => 0xb5000000 | (off / 4) << 5 | rd(n),
             RepeatHs(off) => 0x54000002 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Repeat(off) => 0x54000003 | ((0u32.wrapping_sub(off / 4) & 0x7ffff) << 5),
             Back(off) => 0x14000000 | (0u32.wrapping_sub(off / 4) & 0x03ffffff),
@@ -189,6 +211,13 @@ impl Insn {
             Orelse(n, i) => 0xfa401804 | (i as u32) << 16 | rn(n),
             Pick(d, n, m) => 0x9a800000 | rm(m) | rn(n) | rd(d),
             OrelseSame(n, m) => 0xfa401004 | rm(m) | rn(n),
+            Fill(d, v) => Masked(Gate::Or, d, 31, v).encode(),
+            Masked(op, d, n, v) => {
+                let m = mask(v).expect("a mask");
+                let shape = u32::from(m.wide) << 22 | u32::from(m.turn) << 16;
+                let shape = shape | u32::from(m.ones) << 10;
+                0x92000000 | (op as u32) << 29 | shape | rn(n) | rd(d)
+            }
             Lanes(op) => op.encode(),
             Trap(n) => 0xd4000001 | (n as u32) << 5,
             Cmni(n, i) => 0xb100001f | (i as u32) << 10 | rn(n),
@@ -247,6 +276,8 @@ impl Insn {
             Again(off) => format!("Ext (Bl {})", 0u64.wrapping_sub(u64::from(off))),
             Jump(off) => format!("Branch {off}"),
             Beq(off) => format!("Ext (Bcond 0 {off})"),
+            Empty(n, off) => format!("Cbz {n} {off}"),
+            Filled(n, off) => format!("Ext (Cbr 1 1 {n} {off})"),
             RepeatHs(off) => format!("Bhs {}", 0u64.wrapping_sub(u64::from(off))),
             Repeat(off) => format!("Blo {}", 0u64.wrapping_sub(u64::from(off))),
             Back(off) => format!("Branch {}", 0u64.wrapping_sub(u64::from(off))),
@@ -256,6 +287,14 @@ impl Insn {
             Orelse(n, i) => format!("Ext (Ccmp 1 1 1 {n} {i} 1 4)"),
             Pick(d, n, m) => format!("Ext (Csel 1 0 0 {d} {n} {m} 0)"),
             OrelseSame(n, m) => format!("Ext (Ccmp 1 1 0 {n} {m} 1 4)"),
+            Fill(d, v) => Masked(Gate::Or, d, 31, v).term(),
+            Masked(op, d, n, v) => {
+                let m = mask(v).expect("a mask");
+                format!(
+                    "Ext (LogI 1 {} {d} {n} {} {} {})",
+                    op as u8, m.wide, m.turn, m.ones
+                )
+            }
             Lanes(op) => op.term(),
             Trap(_) => "Undefined".into(),
             Cmni(n, i) => format!("Ext (AddI 1 0 1 31 {n} {i})"),

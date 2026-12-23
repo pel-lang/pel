@@ -73,23 +73,32 @@ def inspect(k, i, theorems, data):
     return data
 
 
-def context(prior):
-    n = len(prior)
-    if n == 8:
-        return prior[:6]
+def context(prior, pieces):
+    if 8 <= len(prior) <= 8 + pieces:
+        return prior[:6] + prior[8:]
+    if len(prior) < 8:
+        return prior
+    logical = prior[:8] + prior[8 + pieces :]
+    n = len(logical)
     if n == 10 or (n >= 12 and n % 3 == 0):
         return prior[:5]
     if n >= 13 and n % 3 == 1:
-        policies = [prior[10], *prior[12::3]]
+        policies = [logical[10], *logical[12::3]]
         return prior[:5] + policies[-2:]
     return prior
 
 
 def replay(k, binary, sha, *arguments):
+    pieces = 0
+    if arguments[0] == "--pieces":
+        pieces = int(arguments[1])
+        arguments = arguments[2:]
+        k.need(0 < pieces <= 48, "invalid piece count")
     paths = arguments[::2]
+    count = len(paths) - pieces
     k.need(
         len(paths) * 2 == len(arguments)
-        and (len(paths) == 10 or 12 <= len(paths) <= 36 and len(paths) % 3 == 0),
+        and (count == 10 or 12 <= count <= 36 and count % 3 == 0),
         "invalid proof count",
     )
     expected = Path(binary).read_bytes()
@@ -102,7 +111,7 @@ def replay(k, binary, sha, *arguments):
     parts = []
     data = b""
     for i, (path, identity) in enumerate(zip(paths, arguments[1::2], strict=True)):
-        k.enter(context(parts))
+        k.enter(context(parts, pieces))
         k.Stream.cur = k.Delta()
         theorems, info = [], {}
         k.read(path, theorems, set(), info)
@@ -113,7 +122,10 @@ def replay(k, binary, sha, *arguments):
         k.Stream.cur.named.update(info["fresh"])
         k.clear_terms()
         k.check_logic()
-        data = inspect(k, i, theorems, data)
+        if i >= 8 + pieces:
+            data = inspect(k, i - pieces, theorems, data)
+        elif i < 8:
+            data = inspect(k, i, theorems, data)
         parts.append(k.Stream.cur)
         k.Stream.cur = None
     k.need(data == expected, "the proof establishes a different image")

@@ -1,6 +1,9 @@
 use super::{Fact, Flow, Node, Term};
 use crate::model::Cmp;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Row {
@@ -78,10 +81,18 @@ type Model = HashMap<Term, i128>;
 
 const MODELS: usize = 24;
 
+enum Search {
+    Found(Model),
+    Clash,
+    Open,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Memory {
     gaps: HashMap<(Term, Term), Option<Row>>,
-    models: Vec<Model>,
+    models: Vec<Arc<Model>>,
+    fitting: HashMap<u64, Vec<Arc<Model>>>,
+    asked: HashMap<u64, bool>,
 }
 
 impl Row {
@@ -124,71 +135,89 @@ impl Flow {
         }
     }
 
-    fn escapes(&self, facts: &[Fact], goal: Fact) -> bool {
+    fn escapes(&self, place: u64, facts: &[Fact], goal: Fact) -> bool {
         let goal = goal.invert();
         self.gap(goal.0, goal.2);
-        for f in facts {
-            self.gap(f.0, f.2);
+        if !self.memory.borrow().fitting.contains_key(&place) {
+            for f in facts {
+                self.gap(f.0, f.2);
+            }
+            let models = self.memory.borrow().models.clone();
+            let fits = |m: &Arc<Model>| facts.iter().all(|&f| self.holds(m, f));
+            let found = models.into_iter().filter(fits).collect();
+            self.memory.borrow_mut().fitting.insert(place, found);
         }
-        let models = std::mem::take(&mut self.memory.borrow_mut().models);
-        let found = models
-            .iter()
-            .rposition(|m| self.holds(m, goal) && facts.iter().all(|&f| self.holds(m, f)));
-        let mut models = models;
-        if let Some(at) = found {
-            let model = models.remove(at);
-            models.push(model);
-        }
-        self.memory.borrow_mut().models = models;
-        found.is_some()
+        let memory = self.memory.borrow();
+        let mut near = memory.fitting[&place].iter().rev();
+        near.any(|m| self.holds(m, goal))
     }
 
-    fn remember(&self, facts: &[Fact], goal: Fact) {
+    fn clashes(&self, place: u64, facts: &[Fact], goal: Fact) -> bool {
         let mut all = facts.to_vec();
         all.push(goal.invert());
         let mut rows = Vec::new();
         for &f in &all {
             if self.rows(f, &mut rows).is_none() {
-                return;
+                return false;
             }
         }
+        let mut model = match self.model(rows.clone()) {
+            Search::Found(model) => model,
+            Search::Clash => return true,
+            Search::Open => return false,
+        };
         for _ in 0..12 {
-            let Some(model) = self.model(rows.clone()) else {
-                return;
-            };
             let Some(&bad) = all.iter().find(|&&f| !self.holds(&model, f)) else {
                 let mut memory = self.memory.borrow_mut();
                 if memory.models.len() >= MODELS {
                     memory.models.remove(0);
                 }
-                memory.models.push(model);
-                return;
+                let model = Arc::new(model);
+                memory.models.push(model.clone());
+                memory.fitting.entry(place).or_default().push(model);
+                return false;
             };
             if bad.1 != Cmp::Ne {
-                return;
+                return false;
             }
             let mark = rows.len();
-            let sides = [Fact(bad.0, Cmp::Lt, bad.2), Fact(bad.2, Cmp::Lt, bad.0)];
-            let open = sides.into_iter().any(|side| {
+            let sides = [Fact(bad.2, Cmp::Lt, bad.0), Fact(bad.0, Cmp::Lt, bad.2)];
+            let next = sides.into_iter().find_map(|side| {
                 rows.truncate(mark);
-                self.rows(side, &mut rows).is_some() && !self.contradiction(rows.clone())
+                self.rows(side, &mut rows)?;
+                match self.model(rows.clone()) {
+                    Search::Found(model) => Some(model),
+                    _ => None,
+                }
             });
-            if !open {
-                return;
-            }
+            let Some(next) = next else {
+                return false;
+            };
+            model = next;
         }
+        false
     }
 
-    fn model(&self, mut rows: Vec<Row>) -> Option<Model> {
+    fn model(&self, mut rows: Vec<Row>) -> Search {
         let atoms = rows.iter().flat_map(Row::keys).collect::<BTreeSet<_>>();
         rows.extend(atoms.into_iter().map(Row::atom));
         let mut trail = Vec::new();
-        self.reduce_rows(rows, None, Some(&mut trail))?;
+        let Some(left) = self.reduce_rows(rows, None, Some(&mut trail)) else {
+            return Search::Open;
+        };
+        if left.iter().any(|r| r.atoms.is_empty() && r.constant < 0) {
+            return Search::Clash;
+        }
+        let model = Self::valued(&trail, true).or_else(|| Self::valued(&trail, false));
+        model.map_or(Search::Open, Search::Found)
+    }
+
+    fn valued(trail: &[(Term, Vec<Row>)], spread: bool) -> Option<Model> {
         let mut model = Model::new();
-        for (x, with) in trail.into_iter().rev() {
+        for (x, with) in trail.iter().rev() {
             let (mut low, mut high) = (0, i128::MAX);
-            for row in &with {
-                let (c, rest) = row.limit(x, &model);
+            for row in with {
+                let (c, rest) = row.limit(*x, &model);
                 if c > 0 {
                     low = low.max(rest.div_euclid(c).checked_neg()?);
                 } else {
@@ -198,7 +227,9 @@ impl Flow {
             if low > high {
                 return None;
             }
-            model.insert(x, low);
+            let step = (x.0 as i128 * 7919) % 1009;
+            let room = (high - low).saturating_add(1);
+            model.insert(*x, if spread { low + step % room } else { low });
         }
         Some(model)
     }
@@ -394,38 +425,56 @@ impl Flow {
             Cmp::Eq => {
                 self.entails(facts, Fact(a, Cmp::Le, b)) && self.entails(facts, Fact(b, Cmp::Le, a))
             }
-            _ if self.escapes(facts, goal) => false,
             _ => {
-                let mut scope = self.scope(goal);
-                for _ in 0..3 {
-                    let near = facts
-                        .iter()
-                        .copied()
-                        .filter(|&f| self.within(f, &scope))
-                        .collect::<Vec<_>>();
-                    if self.refuted(&near, goal.invert()) {
-                        return true;
-                    }
-                    if near.len() == facts.len() {
-                        break;
-                    }
-                    let mut wider = scope.clone();
-                    for &f in facts.iter().filter(|&&f| self.touches(f, &scope)) {
-                        self.mentions(f.0, &mut wider);
-                        self.mentions(f.2, &mut wider);
-                    }
-                    if wider == scope {
-                        if self.refuted(facts, goal.invert()) {
-                            return true;
-                        }
-                        break;
-                    }
-                    scope = wider;
+                let plain = self.number(a).zip(self.number(b));
+                if plain.is_some_and(|(a, b)| op.test(a, b)) {
+                    return true;
                 }
-                self.remember(facts, goal);
-                false
+                let mut key = DefaultHasher::new();
+                facts.hash(&mut key);
+                let place = key.finish();
+                if plain.is_none() {
+                    goal.hash(&mut key);
+                }
+                let key = key.finish();
+                if let Some(&found) = self.memory.borrow().asked.get(&key) {
+                    return found;
+                }
+                let found = !self.escapes(place, facts, goal) && self.derives(place, facts, goal);
+                self.memory.borrow_mut().asked.insert(key, found);
+                found
             }
         }
+    }
+
+    fn derives(&self, place: u64, facts: &[Fact], goal: Fact) -> bool {
+        let mut scope = self.scope(goal);
+        for _ in 0..3 {
+            let near = facts
+                .iter()
+                .copied()
+                .filter(|&f| self.within(f, &scope))
+                .collect::<Vec<_>>();
+            if self.refuted(&near, goal.invert()) {
+                return true;
+            }
+            if near.len() == facts.len() {
+                break;
+            }
+            let mut wider = scope.clone();
+            for &f in facts.iter().filter(|&&f| self.touches(f, &scope)) {
+                self.mentions(f.0, &mut wider);
+                self.mentions(f.2, &mut wider);
+            }
+            if wider == scope {
+                if self.refuted(facts, goal.invert()) {
+                    return true;
+                }
+                break;
+            }
+            scope = wider;
+        }
+        self.clashes(place, facts, goal)
     }
 
     fn refuted(&self, facts: &[Fact], goal: Fact) -> bool {

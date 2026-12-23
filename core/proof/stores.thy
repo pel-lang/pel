@@ -168,6 +168,22 @@ proof
   conjs >> assumption
 qed
 
+theorem or_fits: !k a b c. pow2 k = c ==> a < c ==> b < c ==> BOR a b < c
+proof
+  intro
+  have rule "(!x y. x < 2 /\ y < 2 ==> or_bit x y < 2) /\ or_bit 0 0 = 0" { split { intro; apply or_bit2 >> assumption } { simp [or_bit_def] } }
+  have fits "bitw or_bit 64 a b < pow2 k" { apply bitw_below >> { assumption | { rewrite [h1]; assumption } | { intro; apply or_bit2 >> assumption } | simp [or_bit_def] } }
+  unfold_at fits [h1]; unfold [BOR_def]; assumption
+qed
+
+theorem xor_fits: !k a b c. pow2 k = c ==> a < c ==> b < c ==> BXOR a b < c
+proof
+  intro
+  have rule "(!x y. x < 2 /\ y < 2 ==> xor_bit x y < 2) /\ xor_bit 0 0 = 0" { split { intro; apply xor_bit2 >> assumption } { simp [xor_bit_def] } }
+  have fits "bitw xor_bit 64 a b < pow2 k" { apply bitw_below >> { assumption | { rewrite [h1]; assumption } | { intro; apply xor_bit2 >> assumption } | simp [xor_bit_def] } }
+  unfold_at fits [h1]; unfold [BXOR_def]; assumption
+qed
+
 theorem store_part: !p h i j v n d q. i + d = j ==> d < n ==> octet_limit d = q ==>
   store n h (p + i) v (p + j) = MOD (DIV v q) 256
 proof

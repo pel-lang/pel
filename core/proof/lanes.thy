@@ -591,3 +591,185 @@ proof
   have b "r y = s y" { apply h4; assumption }
   rewrite [a, b]
 qed
+
+theorem spread_byte: !n j. n < 256 ==> j < 8 ==> MOD (DIV (n * 72340172838076673) (pow2 (8 * j))) 256 = n
+proof
+  intro
+  have each "j = 0 \/ j = 1 \/ j = 2 \/ j = 3 \/ j = 4 \/ j = 5 \/ j = 6 \/ j = 7" { arith }
+  cases each
+  { rewrite [h3]
+    have size "pow2 0 = 1" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 1 = n * 72340172838076673" { apply arith_div "n * 72340172838076673" "1" "n * 72340172838076673" "n * 0" >> arith }
+    have low "MOD (n * 72340172838076673) 256 = n" { apply arith_mod "n * 72340172838076673" "256" "n * 282578800148737" "n" >> arith }
+    rewrite [size, cut, low] }
+  { rewrite [h3]
+    have size "pow2 8 = 256" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 256 = n * 282578800148737" { apply arith_div "n * 72340172838076673" "256" "n * 282578800148737" "n * 1" >> arith }
+    have low "MOD (n * 282578800148737) 256 = n" { apply arith_mod "n * 282578800148737" "256" "n * 1103823438081" "n" >> arith }
+    rewrite [size, cut, low] }
+  { rewrite [h3]
+    have size "pow2 16 = 65536" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 65536 = n * 1103823438081" { apply arith_div "n * 72340172838076673" "65536" "n * 1103823438081" "n * 257" >> arith }
+    have low "MOD (n * 1103823438081) 256 = n" { apply arith_mod "n * 1103823438081" "256" "n * 4311810305" "n" >> arith }
+    rewrite [size, cut, low] }
+  { rewrite [h3]
+    have size "pow2 24 = 16777216" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 16777216 = n * 4311810305" { apply arith_div "n * 72340172838076673" "16777216" "n * 4311810305" "n * 65793" >> arith }
+    have low "MOD (n * 4311810305) 256 = n" { apply arith_mod "n * 4311810305" "256" "n * 16843009" "n" >> arith }
+    rewrite [size, cut, low] }
+  { rewrite [h3]
+    have size "pow2 32 = 4294967296" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 4294967296 = n * 16843009" { apply arith_div "n * 72340172838076673" "4294967296" "n * 16843009" "n * 16843009" >> arith }
+    have low "MOD (n * 16843009) 256 = n" { apply arith_mod "n * 16843009" "256" "n * 65793" "n" >> arith }
+    rewrite [size, cut, low] }
+  { rewrite [h3]
+    have size "pow2 40 = 1099511627776" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 1099511627776 = n * 65793" { apply arith_div "n * 72340172838076673" "1099511627776" "n * 65793" "n * 4311810305" >> arith }
+    have low "MOD (n * 65793) 256 = n" { apply arith_mod "n * 65793" "256" "n * 257" "n" >> arith }
+    rewrite [size, cut, low] }
+  { rewrite [h3]
+    have size "pow2 48 = 281474976710656" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 281474976710656 = n * 257" { apply arith_div "n * 72340172838076673" "281474976710656" "n * 257" "n * 1103823438081" >> arith }
+    have low "MOD (n * 257) 256 = n" { apply arith_mod "n * 257" "256" "n * 1" "n" >> arith }
+    rewrite [size, cut, low] }
+  { rewrite [h3]
+    have size "pow2 56 = 72057594037927936" { simp [pow2_num, pow2_zero] }
+    have cut "DIV (n * 72340172838076673) 72057594037927936 = n * 1" { apply arith_div "n * 72340172838076673" "72057594037927936" "n * 1" "n * 282578800148737" >> arith }
+    have low "MOD (n * 1) 256 = n" { apply arith_mod "n * 1" "256" "n * 0" "n" >> arith }
+    rewrite [size, cut, low] }
+qed
+
+theorem lane_prime: !t b n v m q f R W r z c p h nf vf P.
+  f p = Vector (Vfmovd t b) ==> f m = Vector (Vinsh t b) ==> WADD p 4 = m ==> WADD m 4 = q ==>
+  b < 32 ==> r b = v ==> v = n * 72340172838076673 ==> n < 256 ==>
+  (!w. (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> w y = r y) ==>
+    (!j. j < 16 ==> w (64 + 16 * t + j) = n) ==> returns f R W (Mach w z c q h nf vf) P) ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have pc1 "WADD p 4 = m" { assumption }
+  have pc2 "WADD m 4 = q" { assumption }
+  have value "r b = v" { assumption }
+  have still "setv r t (dput v) b = v" { have away "setv r t (dput v) b = r b" { apply setv_other; left; arith }; rewrite [away, value] }
+  apply write_form "Vector (Vfmovd t b)" "setv r t (dput v)" "z" "c" "nf" "vf" "m" { assumption } { rewrite [go_def, vgo_def, pc1, value] }
+  apply write_form "Vector (Vinsh t b)" "hput (setv r t (dput v)) t v" "z" "c" "nf" "vf" "q" { assumption } { rewrite [go_def, vgo_hput, pc2, still] }
+  apply h9
+  { intro; have out "y < 64 + 16 * t \/ 64 + 16 * t + 16 <= y" { cases "y < 64 + 16 * t" { left; assumption } { right; cases "64 + 16 * t + 16 <= y" { assumption } { have in "64 + 16 * t <= y /\ y < 64 + 16 * t + 16" { split >> arith }; absurd } } }
+    have a "hput (setv r t (dput v)) t v y = setv r t (dput v) y" { unfold [hput_def]; apply setv_other; assumption }
+    have b "setv r t (dput v) y = r y" { apply setv_other; assumption }
+    rewrite [a, b] }
+  { intro
+    have up "lanes (hput (setv r t (dput v)) t v) t j = n"
+    { unfold [hput_def]
+      have at "lanes (setv (setv r t (dput v)) t (\i. if i < 8 then lanes (setv r t (dput v)) t i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256)) t j = (if j < 8 then lanes (setv r t (dput v)) t j else MOD (DIV v (pow2 (8 * DIFF j 8))) 256)" { note g setv_lane "setv r t (dput v)" "t" "\i. if i < 8 then lanes (setv r t (dput v)) t i else MOD (DIV v (pow2 (8 * DIFF i 8))) 256" "j"; apply g; assumption }
+      rewrite [at]
+      cases "j < 8"
+      { have low "lanes (setv r t (dput v)) t j = dput v j" { apply setv_lane; assumption }
+        have yes "(j < 8) = T" { simp }
+        rewrite [yes, select_yes, low]; rewrite [dput_def, yes, select_yes]; rewrite [h7]; apply spread_byte >> assumption }
+      { have no "(j < 8) = F" { simp }
+        have back "DIFF j 8 < 8" { diffs; arith }
+        rewrite [no, select_no]; rewrite [h7]; apply spread_byte >> assumption } }
+    unfold_at up [lanes_at]; assumption }
+qed
+
+theorem named_state: !f R W r z c p h nf vf P.
+  (!w. (!y. w y = r y) ==> returns f R W (Mach w z c p h nf vf) P) ==> returns f R W (Mach r z c p h nf vf) P
+proof intro; apply h1; intro; close qed
+
+define near (w:num -> num) r d b = !y. ~(y = d) ==> ~(y = b) ==> ~(448 <= y /\ y < 576) ==> w y = r y;
+
+theorem near_low: !w r d b n v. near w r d b ==> d < 16 \/ d = 448 ==> b < 16 \/ b = 448 ==> n < 24 ==> dget r n = v ==> dget w n = v
+proof
+  intro; unfold_at h1 [near_def]; unfold_at h5 [dget_def, lanes_at, add_zero]; unfold [dget_def, lanes_at]
+  have each "!j. j < 16 ==> w (64 + 16 * n + j) = r (64 + 16 * n + j)" { intro; apply h1 { intro; cases h2 >> arith } { intro; cases h3 >> arith } { intro; arith } }
+  have l1 "w (64 + 16 * n + 1) = r (64 + 16 * n + 1)" { apply each; arith }
+  have l2 "w (64 + 16 * n + 2) = r (64 + 16 * n + 2)" { apply each; arith }
+  have l3 "w (64 + 16 * n + 3) = r (64 + 16 * n + 3)" { apply each; arith }
+  have l4 "w (64 + 16 * n + 4) = r (64 + 16 * n + 4)" { apply each; arith }
+  have l5 "w (64 + 16 * n + 5) = r (64 + 16 * n + 5)" { apply each; arith }
+  have l6 "w (64 + 16 * n + 6) = r (64 + 16 * n + 6)" { apply each; arith }
+  have l7 "w (64 + 16 * n + 7) = r (64 + 16 * n + 7)" { apply each; arith }
+  have z "64 + 16 * n + 0 = 64 + 16 * n" { arith }
+  have base "w (64 + 16 * n) = r (64 + 16 * n)" { apply h1 { intro; cases h2 >> arith } { intro; cases h3 >> arith } { intro; arith } }
+  rewrite [z, base, l1, l2, l3, l4, l5, l6, l7]; assumption
+qed
+
+theorem near_high: !w r d b n v. near w r d b ==> d < 16 \/ d = 448 ==> b < 16 \/ b = 448 ==> n < 24 ==> hget r n = v ==> hget w n = v
+proof
+  intro; unfold_at h1 [near_def]; unfold_at h5 [hget_def, lanes_at]; unfold [hget_def, lanes_at]
+  have each "!j. j < 16 ==> w (64 + 16 * n + j) = r (64 + 16 * n + j)" { intro; apply h1 { intro; cases h2 >> arith } { intro; cases h3 >> arith } { intro; arith } }
+  have l0 "w (64 + 16 * n + 8) = r (64 + 16 * n + 8)" { apply each; arith }
+  have l1 "w (64 + 16 * n + 9) = r (64 + 16 * n + 9)" { apply each; arith }
+  have l2 "w (64 + 16 * n + 10) = r (64 + 16 * n + 10)" { apply each; arith }
+  have l3 "w (64 + 16 * n + 11) = r (64 + 16 * n + 11)" { apply each; arith }
+  have l4 "w (64 + 16 * n + 12) = r (64 + 16 * n + 12)" { apply each; arith }
+  have l5 "w (64 + 16 * n + 13) = r (64 + 16 * n + 13)" { apply each; arith }
+  have l6 "w (64 + 16 * n + 14) = r (64 + 16 * n + 14)" { apply each; arith }
+  have l7 "w (64 + 16 * n + 15) = r (64 + 16 * n + 15)" { apply each; arith }
+  rewrite [l0, l1, l2, l3, l4, l5, l6, l7]; assumption
+qed
+
+theorem near_reg: !w r d b n v. near w r d b ==> ~(n = d) ==> ~(n = b) ==> n < 32 ==> r n = v ==> w n = v
+proof
+  intro; unfold_at h1 [near_def]
+  have same "w n = r n" { apply h1 { assumption } { assumption } { intro; arith } }
+  rewrite [same]; assumption
+qed
+
+theorem near_saved: !w r d b s. near w r d b ==> d < 16 \/ d = 448 ==> b < 16 \/ b = 448 ==>
+  (!j. 16 <= j ==> ~scratch j ==> r j = s j) ==> !j. 16 <= j ==> ~scratch j ==> w j = s j
+proof
+  intro; unfold_at h1 [near_def]
+  have out "~(448 <= j /\ j < 576)" { intro; have in "scratch j" { unfold [scratch_def]; split { arith } { right; split >> arith } }; absurd }
+  have nd "~(j = d)" { intro; cases h2 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have nb "~(j = b)" { intro; cases h3 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have now "w j = r j" { apply h1 >> assumption }
+  rewrite [now]; apply h4 >> assumption
+qed
+
+theorem near_linked: !w r d b s. near w r d b ==> d < 16 \/ d = 448 ==> b < 16 \/ b = 448 ==>
+  (!j. 16 <= j ==> ~scratch j ==> ~(j = 30) ==> r j = s j) ==> !j. 16 <= j ==> ~scratch j ==> ~(j = 30) ==> w j = s j
+proof
+  intro; unfold_at h1 [near_def]
+  have out "~(448 <= j /\ j < 576)" { intro; have in "scratch j" { unfold [scratch_def]; split { arith } { right; split >> arith } }; absurd }
+  have nd "~(j = d)" { intro; cases h2 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have nb "~(j = b)" { intro; cases h3 { arith } { have low "448 <= j /\ j < 576" { split >> arith }; absurd } }
+  have now "w j = r j" { apply h1 >> assumption }
+  rewrite [now]; apply h4 >> assumption
+qed
+
+theorem near_lane: !t (w:num -> num) r. 24 <= t ==> t < 32 ==>
+  (!y. ~(64 + 16 * t <= y /\ y < 64 + 16 * t + 16) ==> w y = r y) ==> near w r 448 448
+proof
+  intro; unfold [near_def]; intro; apply h3; intro
+  have in "448 <= y /\ y < 576" { split >> arith }; absurd
+qed
+
+theorem near_count: !(w:num -> num) k r d b. (!y. ~(448 <= y /\ y < 496) ==> k y = r y) ==>
+  (!y. ~(y = d) ==> ~(y = b) ==> w y = k y) ==> near w r d b
+proof
+  intro; unfold [near_def]; intro
+  have one "w y = k y" { apply h2 >> assumption }
+  have two "k y = r y" { apply h1; intro; have in "448 <= y /\ y < 576" { split >> arith }; absurd }
+  rewrite [one, two]
+qed
+
+theorem lane_hold: !t (w:num -> num) k d b X. (!y. ~(y = d) ==> ~(y = b) ==> w y = k y) ==> d < 64 ==> b < 64 ==>
+  (!j. j < 16 ==> k (64 + 16 * t + j) = X j) ==> !j. j < 16 ==> w (64 + 16 * t + j) = X j
+proof
+  intro
+  have same "w (64 + 16 * t + j) = k (64 + 16 * t + j)" { apply h1 >> arith }
+  rewrite [same]; apply h4; assumption
+qed
+
+define laned (u:num -> num) t n = !j. j < 16 ==> u (64 + 16 * t + j) = n;
+
+theorem laned_open: !u t n. laned u t n ==> !j. j < 16 ==> u (64 + 16 * t + j) = n
+proof intro; unfold_at h1 [laned_def]; apply h1; assumption qed
+
+theorem laned_close: !u t n. (!j. j < 16 ==> u (64 + 16 * t + j) = n) ==> laned u t n
+proof intro; unfold [laned_def]; assumption qed
+
+theorem laned_spot: !u t n b. laned u t n ==> b = 64 + 16 * t ==> !j. j < 16 ==> u (b + j) = n
+proof intro; rewrite [h2]; unfold_at h1 [laned_def]; apply h1; assumption qed

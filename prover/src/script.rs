@@ -1,6 +1,7 @@
 use crate::derive::*;
 use crate::syntax::{lex, show, show_type, Parser, Tok};
 use crate::tactic::{parse_cmds, Context, Goal};
+use crate::units::Units;
 use crate::Res;
 use pel_hol::term::{Kind, Term, Type};
 use pel_hol::thm::{define, define_type, infinity_axiom, logic, select_axiom, Thm};
@@ -44,11 +45,12 @@ pub struct Script {
     pub statements: Vec<(String, Thm, bool)>,
     pub verbose: bool,
     unproved: bool,
+    pub units: Option<Units>,
 }
 
 impl Script {
     pub fn new() -> Res<Script> {
-        let mut s = Script { ctx: Context::new()?, statements: vec![], verbose: false, unproved: false };
+        let mut s = Script { ctx: Context::new()?, statements: vec![], verbose: false, unproved: false, units: None };
         for (name, op) in [("ONE_ONE_def", "ONE_ONE"), ("ONTO_def", "ONTO")] {
             s.ctx.thms.insert(name.into(), logic(op)?);
         }
@@ -60,6 +62,9 @@ impl Script {
     pub fn save(&mut self, name: &str, th: &Thm, simp: bool) -> Res<()> {
         let th = &seal(th)?;
         self.admit(name, th, simp)?;
+        if let Some(units) = &mut self.units {
+            units.note(name, th);
+        }
         if self.verbose {
             println!("{name}: {}", show(th.concl()));
         }
@@ -113,6 +118,7 @@ impl Script {
         match word.as_str() {
             "theorem" => {
                 let name = p.id()?;
+                let start = p.pos;
                 let simp = p.eat("[");
                 if simp {
                     p.need("simp")?;
@@ -129,9 +135,22 @@ impl Script {
                 p.need("proof")?;
                 let cmds = parse_cmds(p, "qed")?;
                 let began = crate::stats::on().then(std::time::Instant::now);
+                let mut unit = None;
+                if let Some(units) = &mut self.units {
+                    let key = units.key(&p.toks[start..p.pos]);
+                    if let Some(th) = units.find(&key, &t, &self.ctx.thms)? {
+                        units.note(&name, &th);
+                        self.admit(&name, &th, simp)?;
+                        self.statements.push((name, th, simp));
+                        return Ok(());
+                    }
+                    unit = Some(key);
+                }
                 let (th, open) = self.ctx.prove_open(&t, &cmds).map_err(|e| format!("{name}: {e}")).inspect_err(|_| self.unproved = true)?;
                 let result = self.save(&name, &th, simp);
-                if let (Ok(()), Some((steps, inner, concl))) = (&result, open) {
+                if let (Ok(()), Some(units), Some(key)) = (&result, &mut self.units, unit) {
+                    units.learn(key, &self.ctx.thms[&name], &self.ctx.thms)?;
+                } else if let (Ok(()), Some((steps, inner, concl))) = (&result, open) {
                     self.ctx.remember(&name, &self.ctx.thms[&name], &steps, inner, concl);
                 }
                 if let Some(start) = began {

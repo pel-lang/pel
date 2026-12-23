@@ -14,6 +14,7 @@ struct Point(BTreeMap<Slot, u64>);
 
 enum Probe {
     Missing(Slot),
+    Unread(Region, u64, u64),
     Invalid,
 }
 
@@ -25,7 +26,7 @@ impl Point {
         let slot = match *gap {
             Gap::Argument(r) => Slot::Register(r),
             Gap::Byte(region, i) => Slot::Memory(region, i),
-            Gap::Invalid => return None,
+            Gap::Cell(..) | Gap::Invalid => return None,
         };
         self.0.get(&slot).copied()
     }
@@ -40,6 +41,10 @@ impl Point {
                 let length = count.checked_mul(unit).ok_or(Probe::Invalid)?;
                 if i > length || size.bytes() > length - i {
                     return Err(Probe::Invalid);
+                }
+                let known = |k| self.0.contains_key(&Slot::Memory(region, i + k));
+                if !(0..size.bytes()).any(known) {
+                    return Err(Probe::Unread(region, i, size.bytes()));
                 }
                 let mut value = 0;
                 for k in 0..size.bytes() {
@@ -73,9 +78,12 @@ impl Point {
                 }
                 (left, right) => {
                     for result in [left, right] {
-                        if let Err(Probe::Missing(slot)) = result {
-                            missing = Some(slot.min(missing.unwrap_or(slot)));
-                        }
+                        let found = match result {
+                            Err(Probe::Missing(slot)) => (slot, 1),
+                            Err(Probe::Unread(region, i, size)) => (Slot::Memory(region, i), size),
+                            _ => continue,
+                        };
+                        missing = Some(found.min(missing.unwrap_or(found)));
                     }
                 }
             }
@@ -86,12 +94,15 @@ impl Point {
                 .map_err(|gap| match gap {
                     Gap::Argument(r) => Probe::Missing(Slot::Register(r)),
                     Gap::Byte(region, i) => Probe::Missing(Slot::Memory(region, i)),
+                    Gap::Cell(region, i, size) => Probe::Unread(region, i, size),
                     Gap::Invalid => Probe::Invalid,
                 });
         }
         match missing {
             None => Ok(()),
-            Some(slot) => Err(Probe::Missing(slot)),
+            Some((slot, 1)) => Err(Probe::Missing(slot)),
+            Some((Slot::Memory(region, i), size)) => Err(Probe::Unread(region, i, size)),
+            Some((slot, _)) => Err(Probe::Missing(slot)),
         }
     }
     fn explore<E>(&mut self, m: &Graph<E>, choices: &BTreeSet<u64>, fuel: &mut usize) -> bool {
@@ -99,20 +110,32 @@ impl Point {
             return false;
         }
         *fuel -= 1;
-        let slot = match self.next(m) {
+        let (slot, size) = match self.next(m) {
             Ok(()) => return self.allocate(m),
             Err(Probe::Invalid) => return false,
-            Err(Probe::Missing(slot)) => slot,
+            Err(Probe::Missing(slot)) => (slot, 1),
+            Err(Probe::Unread(region, i, size)) => (Slot::Memory(region, i), size),
         };
-        let width = match slot {
-            Slot::Register(i) => m.signature.scalar(i).unwrap_or(Width::Word),
-            Slot::Memory(..) => Width::Byte,
+        let slots = match slot {
+            Slot::Register(_) => vec![slot],
+            Slot::Memory(region, i) => (i..i + size).map(|i| Slot::Memory(region, i)).collect(),
+        };
+        let bound = match slot {
+            Slot::Register(i) => m.limit(m.signature.scalar(i).unwrap_or(Width::Word)),
+            Slot::Memory(..) => 1u64.checked_shl(8 * size as u32),
         };
         for &x in choices {
-            if m.limit(width).is_some_and(|bound| x >= bound) {
+            if bound.is_some_and(|bound| x >= bound) {
                 break;
             }
-            self.0.insert(slot, x);
+            match slots[..] {
+                [slot] => _ = self.0.insert(slot, x),
+                _ => {
+                    for (k, &slot) in slots.iter().enumerate() {
+                        self.0.insert(slot, x >> (8 * k) & 255);
+                    }
+                }
+            }
             if self.explore(m, choices, fuel) {
                 return true;
             }
@@ -120,7 +143,9 @@ impl Point {
                 break;
             }
         }
-        self.0.remove(&slot);
+        for slot in slots {
+            self.0.remove(&slot);
+        }
         false
     }
     fn allocate<E>(&mut self, m: &Graph<E>) -> bool {

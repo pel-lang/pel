@@ -1,4 +1,5 @@
-use super::{emit, sample, Flow, Part};
+use super::spec::Tree;
+use super::{emit, sample, Fact, Flow, Part};
 use crate::arm::{input, Insn};
 use crate::model::Size;
 use crate::parse::Function;
@@ -18,11 +19,15 @@ pub(super) struct Data {
     pub stub: Vec<Insn>,
     pub code: usize,
     pub bytes: Vec<u8>,
+    pub full: bool,
 }
 
 impl Data {
     pub fn new(function: &Function, flow: &Flow) -> Result<Self, String> {
-        let mut out = Self::default();
+        let mut out = Self {
+            full: function.signature.stack.is_some(),
+            ..Self::default()
+        };
         for table in &function.tables {
             let buffer = function.signature.buffer(&table.name);
             let slot = buffer.ok_or("missing table")?.region.0;
@@ -51,7 +56,8 @@ impl Data {
     }
 
     pub fn place(&mut self, parts: &mut [Part]) -> Result<(), String> {
-        let lead = self.blocks.len();
+        let each = self.each();
+        let lead = each * self.blocks.len();
         emit::layout(parts, 4 * lead)?;
         self.code = parts[0].code.size;
         if lead == 0 {
@@ -66,8 +72,13 @@ impl Data {
                 let bytes = value.to_le_bytes();
                 self.bytes.extend(&bytes[..block.size.bytes() as usize]);
             }
-            let distance = (block.offset - 4 * k) as u32;
+            let distance = (block.offset - 4 * each * k) as u32;
             self.stub.push(Insn::Adr(input(block.slot), distance));
+            if self.full {
+                let count = u16::try_from(block.values.len());
+                let count = count.map_err(|_| "a table has more than 65535 entries")?;
+                self.stub.push(Insn::Movz(input(block.slot + 1), count));
+            }
         }
         while !(self.code + self.bytes.len()).is_multiple_of(4) {
             self.bytes.push(0);
@@ -82,6 +93,10 @@ impl Data {
         Ok(())
     }
 
+    pub fn each(&self) -> usize {
+        1 + usize::from(self.full)
+    }
+
     pub fn list(&self, parts: &[Part]) -> Vec<Insn> {
         let code = parts.iter().rev().flat_map(Part::list);
         self.stub.iter().copied().chain(code).collect()
@@ -94,7 +109,7 @@ impl Data {
     }
 }
 
-fn literal(bytes: &[u8]) -> String {
+pub(super) fn literal(bytes: &[u8]) -> String {
     let mut out = bytes
         .iter()
         .map(|b| format!("Byte {b} ("))
@@ -102,6 +117,56 @@ fn literal(bytes: &[u8]) -> String {
     out.push_str("End");
     out.push_str(&")".repeat(bytes.len()));
     out
+}
+
+struct Walk<'a> {
+    flow: &'a Flow,
+    spec: &'a str,
+    out: &'a mut String,
+    leaves: &'a mut Vec<String>,
+    count: usize,
+}
+
+impl Walk<'_> {
+    fn visit(
+        &mut self,
+        tree: &Tree,
+        guards: &mut Vec<(Fact, bool)>,
+        from: Option<(String, &Tree)>,
+    ) {
+        let (spec, plain) = (self.spec, &super::plain);
+        let name = format!("{spec}_part_{}", self.count);
+        self.count += 1;
+        if let (Some((above, whole)), Some((_, side))) = (&from, guards.last()) {
+            let premises = guards
+                .iter()
+                .map(|(f, side)| self.flow.side(*f, *side, plain) + " ==> ")
+                .collect::<String>();
+            let whole = self.flow.formula(whole, plain);
+            let open = match above.is_empty() {
+                true => format!("unfold [{spec}_def]"),
+                false => format!("have up \"({spec} a0) = {whole}\" {{ apply {above} >> assumption }}; rewrite [up]"),
+            };
+            let rule = if *side { "take_yes" } else { "take_no" };
+            writeln!(
+                self.out,
+                "theorem {name}: !a0. {premises}({spec} a0) = {}\nproof intro; {open}; apply {rule} {{ assumption }}; rewrite [reflexive] qed",
+                self.flow.formula(tree, plain)
+            )
+            .unwrap();
+        }
+        match tree {
+            Tree::Leaf(_) => self.leaves.push(name),
+            Tree::Test(fact, yes, no) => {
+                let above = if from.is_some() { name } else { String::new() };
+                for (side, next) in [(true, yes), (false, no)] {
+                    guards.push((*fact, side));
+                    self.visit(next, guards, Some((above.clone(), tree)));
+                    guards.pop();
+                }
+            }
+        }
+    }
 }
 
 impl Block {
@@ -116,6 +181,49 @@ impl Block {
             format!("{slot} {first}"),
             format!("{} {}", slot + 1, self.values.len()),
         ]
+    }
+
+    fn rows(&self, k: usize, flow: &Flow) -> String {
+        let (name, w, whole) = (&self.name, self.size.bytes() as usize, self.formula());
+        let spec = format!("spec_{name}");
+        let mut out = String::new();
+        let mut leaves = Vec::new();
+        if let Some(def) = flow.specs.iter().find(|d| d.name == spec) {
+            let mut walk = Walk {
+                flow,
+                spec: &spec,
+                out: &mut out,
+                leaves: &mut leaves,
+                count: 0,
+            };
+            walk.visit(&def.step, &mut Vec::new(), None);
+        }
+        let mut steps = String::new();
+        for (i, v) in self.values.iter().enumerate() {
+            let bytes = v.to_le_bytes()[..w]
+                .iter()
+                .map(|b| format!("Byte {b} ("))
+                .collect::<String>();
+            let close = ")".repeat(w);
+            let find = match leaves.get(i) {
+                Some(leaf) if leaves.len() == self.values.len() => format!("apply {leaf} >> arith"),
+                _ => format!("simp [{spec}_def]"),
+            };
+            writeln!(
+                out,
+                "theorem row{k}_{i}: !t. every t {whole} {} ==> every ({bytes}t{close}) {whole} {}\nproof\n  intro\n  have v \"{spec} {i} = {v}\" {{ {find} }}\n  simp [every_def, stored_def, table_digit_def, pow2_num, v]\nqed",
+                (i + 1) * w,
+                i * w,
+            )
+            .unwrap();
+            writeln!(steps, "  apply row{k}_{i}").unwrap();
+        }
+        writeln!(
+            out,
+            "theorem fixed{k}: every data{k} {whole} 0\nproof\n  unfold [data{k}_def]\n{steps}  simp [every_def]\nqed\n"
+        )
+        .unwrap();
+        out
     }
 
     fn formula(&self) -> String {
@@ -141,14 +249,25 @@ impl Data {
             .collect()
     }
 
-    pub fn header(&self) -> String {
+    pub fn header(&self, tails: &str) -> String {
+        let code = self.name();
+        let lead = format!("compute {code} = assemble code_image [{tails}, split_word_def];\n");
+        lead + &self.tail()
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self.blocks.is_empty() {
+            true => "body",
+            false => "code_bytes",
+        }
+    }
+
+    pub fn tail(&self) -> String {
         if self.blocks.is_empty() {
-            return "compute body = assemble code_image [code_image_def, split_word_def];\n".into();
+            return String::new();
         }
         let pieces = self.pieces();
-        let mut out =
-            "compute code_bytes = assemble code_image [code_image_def, split_word_def];\n"
-                .to_string();
+        let mut out = String::new();
         for (name, _, bytes) in &pieces {
             writeln!(out, "define {name} = {};", literal(bytes)).unwrap();
         }
@@ -188,6 +307,10 @@ impl Data {
         let defs = defs.map(|d| format!("{}_def", d.name)).collect::<Vec<_>>();
         let mut out = String::new();
         for (k, block) in self.blocks.iter().enumerate() {
+            if block.size != Size::Byte && block.values.len() > 64 {
+                out.push_str(&block.rows(k, flow));
+                continue;
+            }
             writeln!(
                 out,
                 "theorem fixed{k}: every data{k} {} 0\nproof simp [data{k}_def, every_def, stored_def, table_digit_def, pow2_num, {}] qed\n",
@@ -199,20 +322,44 @@ impl Data {
         out
     }
 
-    pub fn entry(&self, first: usize, known: usize, live: usize, n: usize) -> String {
+    pub fn given(&self) -> String {
+        self.blocks.iter().fold("r".to_string(), |rest, block| {
+            let [base, size] = block.assigned();
+            format!("(UPDATE (UPDATE {rest} {base}) {size})")
+        })
+    }
+
+    pub fn walk(&self) -> (String, String) {
+        let each = 4 * self.each();
         let mut now = "r".to_string();
-        let mut then = "r".to_string();
         let mut steps = String::new();
         for (k, block) in self.blocks.iter().enumerate() {
             let [base, size] = block.assigned();
             now = format!("(UPDATE {now} {base})");
-            then = format!("(UPDATE (UPDATE {then} {base}) {size})");
-            let (here, next) = (place(4 * k), place(4 * k + 4));
-            let distance = block.offset - 4 * k;
+            let (here, next) = (place(each * k), place(each * k + 4));
+            let distance = block.offset - each * k;
             writeln!(steps, "  have pc{k} \"WADD {here} 4 = {next}\" {{ apply wadd_small >> arith }}\n  have spot{k} \"WADD {here} {distance} = {}\" {{ apply wadd_small >> arith }}\n  apply enter \"Adr {} {distance}\" {{ assumption }}\n  rewrite [go_def, pc{k}, spot{k}]", place(block.offset), block.slot).unwrap();
+            if self.full {
+                now = format!("(UPDATE {now} {size})");
+                let after = place(each * k + 8);
+                writeln!(steps, "  have next{k} \"WADD {next} 4 = {after}\" {{ apply wadd_small >> arith }}\n  apply enter \"Movz {size}\" {{ assumption }}\n  rewrite [go_def, next{k}]").unwrap();
+            }
         }
+        (now, steps)
+    }
+
+    pub fn entry(&self, first: usize, known: usize, live: usize, n: usize) -> String {
+        let each = 4 * self.each();
+        let (now, steps) = self.walk();
+        let then = self.given();
         let ends = " { simp [UPDATE_def] }".repeat(live);
         let close = "{ assumption | arith | simp | { simp [UPDATE_def] } }";
+        let last = if self.full {
+            "  apply settled >> assumption".to_string()
+        } else {
+            let known = format!(" {close}").repeat(known);
+            format!("  have allowed \"granted R W {then} h\" {{ assumption }}\n  unfold_at allowed [granted_def]\n  apply go{first} \"f\" \"R\" \"W\" \"{then}\" \"h\" \"p\" {{ assumption }} {{ assumption }} {{ assumption }}{known} {{ apply arrive{first}{ends} {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}")
+        };
         format!(
             r#"
 theorem same_view: !r h t p. promises 16 agreed {then} h t ==> promises 16 agreed r h t
@@ -232,13 +379,10 @@ proof
   unfold_at lead [stub_def]
 {steps}  apply returns_weaken "f" "R" "W" "Mach {now} z c {start} h nf vf" "expected {then} h"
   {{ intro; have got "expected {then} h t" {{ assumption }}; unfold_at got [expected_def]; unfold [expected_def]; apply same_view "r" "h" "t" "p"; assumption }}
-  have allowed "granted R W {then} h" {{ assumption }}
-  unfold_at allowed [granted_def]
-  apply go{first} "f" "R" "W" "{then}" "h" "p" {{ assumption }} {{ assumption }} {{ assumption }}{known} {{ apply arrive{first}{ends} {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}
+{last}
 qed
 "#,
-            known = format!(" {close}").repeat(known),
-            start = place(4 * self.blocks.len()),
+            start = place(each * self.blocks.len()),
         )
     }
 }
@@ -251,17 +395,18 @@ fn place(at: usize) -> String {
 }
 
 impl Data {
-    pub fn finish(&self, law: &crate::model::Declaration, n: usize) -> String {
+    pub fn views(&self, law: &crate::model::Declaration, n: usize) -> String {
         let mut steps = String::new();
-        let mut then = "r".to_string();
         for (k, block) in self.blocks.iter().enumerate() {
-            let [base, size] = block.assigned();
-            then = format!("(UPDATE (UPDATE {then} {base}) {size})");
             let (at, bytes, own) = (place(block.offset), block.bytes(), block.formula());
             writeln!(steps, "  have size{k} \"extent data{k} = {bytes}\" {{ simp [data{k}_def, extent_def] }}\n  have here{k} \"loaded data{k} h {at}\" {{ assumption }}\n  note every{k} every_byte \"data{k}\" \"{own}\" \"0\" \"h\" \"{at}\"\n  have value{k} \"!i. i < {bytes} ==> h ({at} + i) = {own} (0 + i) /\\ h ({at} + i) < 256\" {{ intro; apply every{k} >> {{ apply fixed{k} | assumption | {{ rewrite [size{k}]; assumption }} }} }}\n  have span{k} \"ordinary {at} {bytes} h\" {{ have whole \"ordinary {at} (extent data{k}) h\" {{ apply table_ordinary \"data{k}\" \"{own}\" >> {{ apply fixed{k} | assumption | {{ rewrite [size{k}]; arith }} }} }}; unfold_at whole [size{k}]; assumption }}\n  have view{k} \"permits R {at} {bytes}\" {{ apply table_permits \"R\" \"p\" \"{n}\" >> {{ assumption | arith }} }}").unwrap();
             if block.size != Size::Byte {
                 let (w, count, spec) = (block.size.bytes(), block.values.len(), &block.name);
                 writeln!(steps, "  have word{k} \"!i. i < {count} ==> load {w} h ({at} + i * {w}) = spec_{spec} i\" {{ intro; note turn arith_mult_comm \"i\" \"{w}\"; rewrite [turn]; apply table_word \"spec_{spec}\" \"{w}\" \"{count}\" {{ arith }} {{ have total \"{w} * {count} = {bytes}\" {{ arith }}; rewrite [total]; assumption }} {{ assumption }} }}").unwrap();
+            }
+            if let Some(bound) = law.signature.stack {
+                let area = format!("(DIFF (r 31) {bound})");
+                writeln!(steps, "  have under{k} \"separate {at} {bytes} {area} {bound} /\\ separate {area} {bound} {at} {bytes}\" {{ apply table_apart \"W\" \"p\" \"p + {n}\" >> {{ assumption | arith }} }}").unwrap();
             }
             for b in &law.signature.buffers {
                 if b.access != crate::model::Access::Write {
@@ -271,24 +416,31 @@ impl Data {
                 writeln!(steps, "  have apart{k}_{r} \"separate {at} {bytes} (r {r}) ({room}) /\\ separate (r {r}) ({room}) {at} {bytes}\" {{ apply table_apart \"W\" \"p\" \"p + {n}\" >> {{ assumption | arith }} }}").unwrap();
             }
         }
+        let placed = self.facts().join(" /\\ ");
+        format!(
+            r#"  have placed "{placed}" {{ apply body_loaded; assumption }}
+  cases placed
+  have open "readable_image R p body" {{ assumption }}
+  unfold_at open [readable_image_def, len]
+  have given "admitted R W r h" {{ assumption }}
+  unfold_at given [admitted_def]
+{steps}"#
+        )
+    }
+
+    pub fn finish(&self, law: &crate::model::Declaration, n: usize) -> String {
+        let steps = self.views(law, n);
         format!(
             r#"
 theorem exact_image: request body
 proof
   have len "extent body = {n}" {{ simp [body_def, extent_def] }}
   unfold [request_def, conforms_data_def]; rewrite [len]; intro
-  have placed "{}" {{ apply body_loaded; assumption }}
-  cases placed
-  have open "readable_image R p body" {{ assumption }}
-  unfold_at open [readable_image_def, len]
-  have given "admitted R W r h" {{ assumption }}
-  unfold_at given [admitted_def]
 {steps}  apply from_returns {{ assumption }}
   apply implements {{ apply install_image >> assumption }} {{ assumption }}
   unfold [granted_def, UPDATE_def]; simp; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}
 qed
-"#,
-            self.facts().join(" /\\ ")
+"#
         )
     }
 

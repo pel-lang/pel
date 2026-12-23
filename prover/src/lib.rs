@@ -22,6 +22,7 @@ pub mod simplex;
 pub mod stats;
 pub mod syntax;
 pub mod tactic;
+pub mod units;
 pub mod vectors;
 
 pub use pel_hol::Res;

@@ -1560,7 +1560,8 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                 } else {
                     format!("unfold [{name}_def]")
                 };
-                for (i, (guards, leaf)) in tree.paths().iter().enumerate() {
+                let paths = tree.paths();
+                for (i, (guards, leaf)) in paths.iter().enumerate() {
                     let premises = guards
                         .iter()
                         .map(|(f, side)| self.side(*f, *side, &super::plain) + " ==> ")
@@ -1577,13 +1578,16 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                     } else {
                         "; rewrite [reflexive]"
                     };
-                    writeln!(
-                        out,
-                        "theorem {name}_{kind}_{i}: {}{premises}{call} = {}\nproof intro; {open}{choose}{close} qed",
+                    let text = format!(
+                        "theorem {name}_{kind}_{i}: {}{premises}{call} = {}\nproof intro; {open}{choose}{close} qed\n",
                         every(&vars),
                         self.show(*leaf, &super::plain)
-                    )
-                    .unwrap();
+                    );
+                    if paths.len() > 64 {
+                        spare(&mut out, &format!("{name}_{kind}_{i}"), &text);
+                    } else {
+                        out.push_str(&text);
+                    }
                 }
             }
             let carry = &def.carry;
@@ -1662,13 +1666,17 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
             Node::Spec(k, list) => self.applied(k, &self.words(list, names)),
             Node::Div(a, b) => format!("(DIV {} {})", self.show(a, names), self.show(b, names)),
             Node::Mod(a, b) => format!("(MOD {} {})", self.show(a, names), self.show(b, names)),
+            Node::Bits(Logic::Leading, a, _) => format!("(aone 1 4 {})", self.show(a, names)),
+            Node::Bits(Logic::Trailing, a, _) => format!(
+                "(aone 1 4 (MOD (aone 1 0 {}) 18446744073709551616))",
+                self.show(a, names)
+            ),
             Node::Bits(op, a, b) => {
                 let rule = match op {
                     Logic::And => "BAND",
                     Logic::Or => "BOR",
                     Logic::Xor => "BXOR",
-                    Logic::Leading => "leading",
-                    Logic::Trailing => "trailing",
+                    _ => unreachable!(),
                 };
                 format!("({rule} {} {})", self.show(a, names), self.show(b, names))
             }
@@ -1677,7 +1685,8 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
             Node::Scan(memory, region, index, class) => {
                 let at = self.place(region, index, names);
                 let memory = self.show(memory, names);
-                format!("(run 16 (\\i. clean{class} ({memory} ({at} + i))))")
+                let clean = self.classes[class].name();
+                format!("(run 16 (\\i. {clean} ({memory} ({at} + i))))")
             }
         }
     }

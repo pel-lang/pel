@@ -1,5 +1,5 @@
 use pel_hol::term::{Kind, Term};
-use pel_prover::{eprintln, library, println};
+use pel_prover::{eprintln, library, println, units};
 mod protocol;
 mod service;
 use pel_prover::script::Script;
@@ -148,6 +148,9 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
     if compact {
         pel_prover::request::open();
     }
+    if let [folder] = after("--units").as_slice() {
+        s.units = Some(units::Units::open(folder.as_ref(), args.iter().any(|a| a == "--again")));
+    }
     let saved = after("--save").first().map(|p| p.to_string());
     let (began, mut wrote, made) = (std::time::Instant::now(), 0, pel_hol::thm::made());
     let mut extraction = std::collections::BTreeSet::new();
@@ -212,11 +215,11 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
             println!("wrote {} bytes of {name} to {out}", bytes.len());
             continue;
         }
-        if matches!(path.as_str(), "--use" | "--save" | "--scope" | "--vocab") {
+        if matches!(path.as_str(), "--use" | "--save" | "--scope" | "--vocab" | "--units") {
             args.next();
             continue;
         }
-        if path == "--compact" {
+        if path == "--compact" || path == "--again" {
             continue;
         }
         if path == "-v" {
@@ -225,12 +228,19 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
         }
         let text = read(path)?;
         let (start, before) = (std::time::Instant::now(), s.statements.len());
-        s.load(&text).map_err(|e| format!("{path}: {e}"))?;
+        let loaded = s.load(&text);
+        if let Some(units) = &s.units {
+            units.save();
+        }
+        loaded.map_err(|e| format!("{path}: {e}"))?;
         pel_prover::stats::add("script proof", start.elapsed());
         println!("{path}: {} theorems in {:.1?}", s.statements.len() - before, start.elapsed());
     }
     if ways {
         pel_prover::tactic::ways_close();
+    }
+    if let Some(units) = &s.units {
+        println!("units: {} of {}", units.found, units.asked);
     }
     let files: Vec<&str> = after("--save").iter().map(|s| s.as_str()).collect();
     pel_prover::stats::dump(&files.join(","), began.elapsed().as_secs_f64(), wrote, made);

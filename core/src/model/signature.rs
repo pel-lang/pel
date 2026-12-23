@@ -1,6 +1,7 @@
 use super::{Access, Unit, Width};
 
 pub const INPUTS: usize = 20;
+pub const GHOST: usize = INPUTS;
 pub const DIRECT: usize = 12;
 pub const STACK: u64 = 1 << 20;
 

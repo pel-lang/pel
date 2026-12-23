@@ -17,6 +17,7 @@ import (
 type object struct {
 	Path   string
 	SHA256 string
+	Piece  bool `json:",omitempty"`
 }
 
 type linked struct {
@@ -43,6 +44,7 @@ type request struct {
 	Reference object
 	Demands   object
 	Source    object
+	Pieces     []object `json:",omitempty"`
 	Candidate object
 	Delivery  object
 	Policy    *object `json:",omitempty"`
@@ -61,6 +63,7 @@ type receipt struct {
 	Demands   string
 	Source    string
 	Reused    []int
+	Pieces     []string `json:",omitempty"`
 	Candidate string
 	Delivery  string
 	Policy    string        `json:",omitempty"`
@@ -83,6 +86,13 @@ type checked struct {
 	steps   int
 	image   []byte
 }
+
+const (
+	modelFiles = 5
+	pieceRole   = 8
+	mostPieces  = 48
+	noRole     = -1
+)
 
 type session struct {
 	model   []*checked
@@ -186,12 +196,12 @@ func (s *session) find(i int, key [32]byte) *checked {
 }
 
 func (s *session) remember(i int, n *checked) {
-	if i < 5 {
+	if i < modelFiles {
 		s.model = append(s.model[:i], n)
 		return
 	}
-	if len(s.recent) >= 24 {
-		s.recent = s.recent[:23]
+	if len(s.recent) >= 24+2*mostPieces {
+		s.recent = s.recent[:23+2*mostPieces]
 	}
 	s.recent = append(s.recent, nil)
 	copy(s.recent[1:], s.recent)
@@ -273,11 +283,19 @@ func approved(d *delta, st *state, role int) []byte {
 	return nil
 }
 
-func dependencies[T any](nodes []T) []T {
+func dependencies[T any](nodes []T, pieces int) []T {
 	n := len(nodes)
+	if n >= pieceRole && n <= pieceRole+pieces {
+		return append(nodes[:6:6], nodes[pieceRole:]...)
+	}
+	n -= pieces
+	at := func(i int) T {
+		if i >= pieceRole {
+			i += pieces
+		}
+		return nodes[i]
+	}
 	switch {
-	case n == 8:
-		return nodes[:6]
 	case n == 10 || (n >= 12 && n%3 == 0):
 		return nodes[:5]
 	case n >= 12 && n%3 == 1:
@@ -285,7 +303,7 @@ func dependencies[T any](nodes []T) []T {
 		if n == 13 {
 			previous = 10
 		}
-		return append(nodes[:5:5], nodes[previous], nodes[n-1])
+		return append(nodes[:5:5], at(previous), at(n-1))
 	default:
 		return nodes
 	}
@@ -295,12 +313,19 @@ func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 	var parts []*delta
 	var keys [][32]byte
 	defer s.scratch.release()
+	pieces := 0
 	for i, file := range files {
-		parents := dependencies(parts)
+		if file.Piece {
+			need(i == pieceRole+pieces && pieces < mostPieces, "misplaced proof piece")
+			pieces++
+		}
+	}
+	for i, file := range files {
+		parents := dependencies(parts, pieces)
 		h, err := hex.DecodeString(file.SHA256)
 		need(err == nil && len(h) == 32 && hex.EncodeToString(h) == file.SHA256, "invalid proof digest")
 		payload := append([]byte("pel-arm64-reference-1"), byte(i))
-		for _, prev := range dependencies(keys) {
+		for _, prev := range dependencies(keys, pieces) {
 			payload = append(payload, prev[:]...)
 		}
 		key := sha256.Sum256(append(payload, h...))
@@ -313,10 +338,16 @@ func (s *session) replay(files []object, r *receipt) (nodes []*checked) {
 			r.Hits++
 			r.Reused = append(r.Reused, i)
 		} else {
+			role := i
+			if file.Piece {
+				role = noRole
+			} else if i >= pieceRole {
+				role -= pieces
+			}
 			st := &state{axioms: map[string]bool{}, tables: s.scratch}
 			exports, steps, _, hash := readDelta(file.Path, parents, st)
 			need(hash == file.SHA256, "wrong proof digest for "+file.Path)
-			n = &checked{key: key, exports: exports, steps: steps, image: approved(exports, st, i)}
+			n = &checked{key: key, exports: exports, steps: steps, image: approved(exports, st, role)}
 			s.scratch = st.tables
 			s.remember(i, n)
 			r.Replayed += steps
@@ -346,11 +377,21 @@ func failure(r *receipt) {
 	}
 }
 
+func marked(files []object) (n int) {
+	for _, file := range files {
+		if file.Piece {
+			n++
+		}
+	}
+	return
+}
+
 func (s *session) prepare(line []byte) (r receipt) {
 	defer failure(&r)
 	var files []object
 	decode(line, &files)
-	need(len(files) >= 5 && len(files) <= 9, "expected a proof prefix through the model, source or candidate")
+	count := len(files) - marked(files)
+	need(count >= 5 && count <= 9, "expected a proof prefix through the model, source or candidate")
 	s.replay(files, &r)
 	r.Prepared = true
 	return
@@ -368,7 +409,13 @@ func (s *session) verify(line []byte) (r receipt) {
 	r.Reference, r.Candidate = q.Reference.SHA256, q.Candidate.SHA256
 	r.Demands, r.Source = q.Demands.SHA256, q.Source.SHA256
 	r.Delivery = q.Delivery.SHA256
-	files := append(q.Model, q.Reference, q.Demands, q.Source, q.Candidate, q.Delivery)
+	files := append(q.Model, q.Reference, q.Demands, q.Source)
+	for _, x := range q.Pieces {
+		x.Piece = true
+		files = append(files, x)
+		r.Pieces = append(r.Pieces, x.SHA256)
+	}
+	files = append(files, q.Candidate, q.Delivery)
 	need((q.Policy == nil) == (q.Client == nil), "a policy and its proof must be supplied together")
 	if q.Policy != nil {
 		files = append(files, *q.Policy, *q.Client)
@@ -379,8 +426,12 @@ func (s *session) verify(line []byte) (r receipt) {
 		files = append(files, x.Policy, x.Caller, x.Assembly)
 		r.Layers = append(r.Layers, composition{x.Policy.SHA256, x.Caller.SHA256, x.Assembly.SHA256, 0})
 	}
+	need(marked(files) == len(q.Pieces), "misplaced proof piece")
 	var image []byte
 	for i, n := range s.replay(files, &r) {
+		if i >= pieceRole {
+			i -= len(q.Pieces)
+		}
 		if i == 8 {
 			image = n.image
 		} else if i >= 12 && i%3 == 1 {
