@@ -617,6 +617,20 @@ lemma can call the lemmas before it, also over a range with
 `forall j in a..b: name(...)`. Lemmas are left out of the selected
 contract.
 
+A lemma with an induction can also call itself. The induction argument of
+such a call must be smaller. The other arguments are free, so one lemma can
+follow both branches of a tree.
+
+```
+lemma stable(a: &[u32], t: usize, n: usize, m: usize)
+    ensures t < n && n <= m ==> size(a, t, m) == size(a, t, n)
+{
+    induction n;
+    stable(a, left(a, t), n - 1, m - 1);
+    stable(a, right(a, t), n - 1, m - 1);
+}
+```
+
 [json](examples/json.pel) checks a complete JSON text. The specification
 is a state machine over bytes with a stack of open arrays and objects.
 The result `Valid` or `Invalid` agrees with it. The function answers
@@ -665,7 +679,8 @@ fn split(n: usize, d: usize) -> (usize, usize)
 let (q, r) = split(n, 10);
 ```
 
-A private function returns up to eight values. A `pub fn` returns at most
+A private function takes up to twelve argument words, where a slice counts
+as two, and returns up to eight values. A `pub fn` returns at most
 two, in `x0` and `x1`, like a C struct of two words. An interface file
 cannot declare several results yet.
 
@@ -744,6 +759,25 @@ number of bytes it used.
 [redis.c](examples/redis.c) is a small socket host for `redis_serve`. The
 host itself is not verified. It has no expiry, no persistence and a fixed
 memory size.
+
+[terms](examples/terms.pel) stores the terms of a logic. A node is one of
+variable, constant, bound index, application and abstraction. Equal nodes
+get the same number, so comparing two terms compares two numbers.
+
+- `term_add` returns the number of a node and adds it if it is new. The
+  contract says that no two stored nodes are equal and that a child comes
+  before its parent. Old nodes never change.
+- `term_build` replaces a variable by a bound index, or a bound index by a
+  term, at the right depth below abstractions. The contract relates the
+  whole new term to the old one. A shared part is rebuilt once per depth.
+- The answer `4294967295` means that a table was full. The contract does not
+  promise that a larger table is enough.
+- When a bound index is replaced, the inserted term must have no open
+  indices of its own. The function does not check that.
+
+`term_build` keeps its open work and its finished parts in memory of the
+caller. The proof needs only that each finished part is right, so the order
+of the work does not matter.
 
 A caller cannot import a contract with a specification function yet.
 

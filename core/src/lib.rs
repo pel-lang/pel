@@ -12,6 +12,7 @@ mod witness;
 
 pub fn declaration(src: &str) -> Result<model::Declaration, String> {
     let function = parse::declaration(src)?;
+    function.signature.exported()?;
     if !function.others.is_empty() {
         return Err("an interface returns one value".into());
     }
@@ -44,5 +45,7 @@ pub fn route(src: &str, solve: bool) -> Result<Route, String> {
 }
 
 pub fn reference(src: &str) -> Result<model::Model, String> {
-    model::elaborate(&parse::parse(src)?)
+    let function = parse::parse(src)?;
+    function.signature.exported()?;
+    model::elaborate(&function)
 }

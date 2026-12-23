@@ -889,6 +889,10 @@ class Verification(unittest.TestCase):
         for source, cause in (
             (
                 b"lemma a() ensures 1 == 1 { a(); } fn f() -> usize { return 0; }",
+                "needs an induction",
+            ),
+            (
+                b"lemma a() ensures 1 == 1 { b(); } fn f() -> usize { return 0; }",
                 "unknown",
             ),
             (
@@ -1225,6 +1229,122 @@ class Verification(unittest.TestCase):
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))
+
+    def terms(self):
+        names = ("term_add", "term_build")
+        source = example("terms")
+        return {name: self.session.choose(source, name) for name in names}
+
+    def test_terms(self):
+        sources = self.terms()
+        clients = dict.fromkeys(sources, {})
+        exe = self.link(CORE / "tests/terms.c", "terms", clients, sources=sources)
+        subprocess.run([exe], check=True, timeout=60)
+
+    def test_terms_faults(self):
+        sources = self.terms()
+        for name, old, new in (
+            ("term_add", b"if hit == true { return (e, n); }", b""),
+            ("term_add", b"a[n * 8 + 4] = at;", b"a[n * 8 + 4] = n;"),
+            ("term_add", b"if k > LAM || y >= n", b"if k > LAM || y > n"),
+            (
+                "term_build",
+                b"recall(a, n, q, g, m, p, y, d + 1)",
+                b"recall(a, n, q, g, m, p, y, d)",
+            ),
+            (
+                "term_build",
+                b"make(h, a, n, APP, u, v, z)",
+                b"make(h, a, n, APP, v, u, z)",
+            ),
+            (
+                "term_build",
+                b"if a[t * 8] == BOUND && a[t * 8 + 1] == d {",
+                b"if a[t * 8] == BOUND {",
+            ),
+            ("term_build", b"if q[at * 4 + 3] != g { return (NONE, at); }", b""),
+            ("term_build", b"let g = s[2] + 1;", b"let g = s[2];"),
+        ):
+            source = sources[name]
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_lemma_recursion(self):
+        source = b"""spec fn left(a: &[u32], t: usize) -> usize { a[t * 2] }
+        spec fn right(a: &[u32], t: usize) -> usize { a[t * 2 + 1] }
+        spec fn has(a: &[u32], x: usize, t: usize, n: usize) -> bool {
+            if n == 0 { false } else {
+                t == x || left(a, t) < t && right(a, t) < t
+                    && (has(a, x, left(a, t), n - 1) == true
+                        || has(a, x, right(a, t), n - 1) == true)
+            }
+        }
+        lemma stable(a: &[u32], x: usize, t: usize, n: usize, m: usize)
+            ensures t < n && n <= m ==> has(a, x, t, m) == has(a, x, t, n)
+        {
+            induction n;
+            stable(a, x, left(a, t), n - 1, m - 1);
+            stable(a, x, right(a, t), n - 1, m - 1);
+        }
+        lemma below(a: &[u32], x: usize, t: usize, n: usize)
+            ensures has(a, x, t, n) == true ==> x <= t, has(a, x, t, 0) == false
+        {
+            induction n;
+            below(a, x, left(a, t), n - 1);
+            below(a, x, right(a, t), n - 1);
+        }
+        fn f(a: &[u32], x: usize) -> usize
+            requires x < 1000000
+            ensures result == 0, has(a, x, 5, 6) == has(a, x, 5, 9),
+                x > 5 ==> has(a, x, 5, 6) == false
+        {
+            stable(a, x, 5, 6, 9);
+            below(a, x, 5, 6);
+            return 0;
+        }"""
+        self.session.check(source)
+        for old, new in (
+            (b"below(a, x, left(a, t), n - 1);", b"below(a, x, left(a, t), n);"),
+            (b"below(a, x, left(a, t), n - 1);", b""),
+            (b"==> x <= t,", b"==> x < t,"),
+            (b"below(a, x, right(a, t), n - 1);", b"below(a, x, t, n);"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_many_values(self):
+        names = [f"a{i}" for i in range(11)]
+        given = ", ".join(f"{n}: usize" for n in names)
+        limits = ", ".join(f"{n} < 1000" for n in names)
+        source = f"""fn all({given}) -> usize
+            requires {limits}
+            ensures result == {" + ".join(names)}
+        {{ return {" + ".join(names)}; }}
+        fn twice({given}) -> usize
+            requires {limits}
+            ensures result == {" + ".join(f"{n} + {n}" for n in names)}
+        {{
+            let x = all({", ".join(names)});
+            let y = all({", ".join(reversed(names))});
+            return x + y;
+        }}
+        fn put(s: &mut [u8], t: &mut [u8], u: &mut [u8], n: usize) -> usize
+            requires s.len() == 4, t.len() == 4, u.len() == 4, n < 200
+            ensures s[0] == n, t[0] == n, u[0] == n, s[1] == old(s[1]), result == n
+        {{ s[0] = n; t[0] = n; u[0] = n; return n; }}
+        fn f(s: &mut [u8], t: &mut [u8], u: &mut [u8], n: usize) -> usize
+            requires s.len() == 4, t.len() == 4, u.len() == 4, n < 200
+            ensures s[0] == n, t[0] == n, u[0] == n, s[1] == old(s[1]),
+                result == 22 * n
+        {{
+            let r = put(s, t, u, n);
+            return twice({"n, " * 10}r);
+        }}"""
+        self.session.check(source.encode())
+        with self.assertRaises(Rejected):
+            self.session.check(source.replace("u[0] = n;", "u[1] = n;").encode())
 
     def test_several_results(self):
         source = b"""fn split(n: usize, d: usize) -> (usize, usize)

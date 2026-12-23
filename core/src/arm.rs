@@ -11,11 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type Reg = u8;
 
 pub const SLOT: Reg = 32;
+pub const HIGH: Reg = 64;
 
 pub fn cell(state: &str, r: Reg) -> String {
-    match r.checked_sub(SLOT) {
-        Some(n) => format!("dget {state} {n}"),
-        None => format!("{state} {r}"),
+    match r {
+        HIGH.. => format!("hget {state} {}", r - HIGH),
+        SLOT.. => format!("dget {state} {}", r - SLOT),
+        _ => format!("{state} {r}"),
     }
 }
 
@@ -95,6 +97,8 @@ impl Insn {
             Store(t, n, m, size) => 0x38206800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Fetch(t, n, m, size) => 0x38607800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Place(t, n, m, size) => 0x38207800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
+            Stash(d @ HIGH.., n) => 0x4e181c00 | rn(n) | rd(d - HIGH),
+            Recall(d, n @ HIGH..) => 0x4e183c00 | rn(n - HIGH) | rd(d),
             Stash(d, n) => 0x9e670000 | rn(n) | rd(d - SLOT),
             Recall(d, n) => 0x9e660000 | rn(n - SLOT) | rd(d),
             LoadPair(t, u, b) => 0xa8c10000 | (rd(u) << 10) | rn(b) | rd(t),
@@ -139,6 +143,8 @@ impl Insn {
             Place(d, n, m, Size::Double) => format!("Strq {d} {n} {m}"),
             Fetch(d, n, m, size) => format!("Ext (Ldsr {} 1 {d} {n} {m} 3 1)", size as u8),
             Place(d, n, m, size) => format!("Ext (Ldsr {} 0 {d} {n} {m} 3 1)", size as u8),
+            Stash(d @ HIGH.., n) => format!("Vector (Vinsh {} {n})", d - HIGH),
+            Recall(d, n @ HIGH..) => format!("Vector (Vmovh {d} {})", n - HIGH),
             Stash(d, n) => format!("Vector (Vfmovd {} {n})", d - SLOT),
             Recall(d, n) => format!("Vector (Vfmovx {d} {})", n - SLOT),
             LoadPair(t, u, b) => format!("Ext (Ldp 2 1 {t} {u} {b} 2 16)"),

@@ -1,5 +1,7 @@
 use super::{Access, Size, Width};
 
+pub const INPUTS: usize = 12;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Region(pub usize);
 
@@ -76,8 +78,14 @@ impl Signature {
             width,
         });
     }
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn exported(&self) -> Result<(), String> {
         if self.slots() > 8 {
+            return Err("too many input words".into());
+        }
+        self.validate()
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.slots() > INPUTS {
             return Err("too many input words".into());
         }
         let mut names = std::collections::BTreeSet::from(["result"]);

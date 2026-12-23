@@ -384,11 +384,11 @@ impl Writer<'_> {
                 .collect::<Vec<_>>();
             let (own, inside) = match part.as_slice() {
                 [one] => (format!("({one})"), format!("{one} x")),
-                [a, b] => {
-                    let both = format!("{a} x \\/ {b} x");
-                    (format!("(\\x. {both})"), both)
+                all => {
+                    let all = all.iter().map(|a| format!("{a} x")).collect::<Vec<_>>();
+                    let all = all.join(" \\/ ");
+                    (format!("(\\x. {all})"), all)
                 }
-                _ => return Err("a call can update at most two slices".into()),
             };
             line(format!(
                 "have moved \"live {own} {before} m\" {{ assumption }}"
@@ -422,11 +422,10 @@ impl Writer<'_> {
                     let (p, n) = (region.0, self.law.signature.room(region));
                     write!(steps, "have near \"byte_in (r {p}) ({n}) {spot}\" {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }}; have gap \"separate (r {p}) ({n}) (r {}) ({})\" {{ assumption | {{ apply separate_reverse; assumption }} }}; have away \"~byte_in (r {}) ({}) {spot}\" {{ apply apart_from \"r {p}\" \"{n}\" >> assumption }}; {gone} {{ assumption | {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; have wide \"byte_in (r {}) (r {}) {spot}\" {{ unfold_at inner [byte_in_def]; unfold [byte_in_def]; split >> arith }}; absurd }} }}; ", v.0, v.1, v.0, v.1, v.2, v.3, v.0, v.1).unwrap();
                 }
-                let outside = if spans.len() == 1 {
-                    "assumption"
-                } else {
-                    "apply neither >> assumption"
-                };
+                let mut outside = "assumption".to_string();
+                for _ in 1..spans.len() {
+                    outside = format!("apply neither {{ assumption }} {{ {outside} }}");
+                }
                 line(format!("have still{i} \"{text}\" {{ intro; {steps}apply live_read \"{own}\" \"{before}\" {{ assumption }} {{ {outside} }} }}"));
             }
         } else {
