@@ -1,3 +1,4 @@
+#pragma once
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,9 +14,10 @@ enum { TAKEN = 128, GIVEN, BAD_FRAME, BAD_HEADER, BAD_SUM, FRAGMENTS, STRANGE, N
 enum { MORE = 1, EVENTS = 2, DATAGRAM = 4 };
 enum { NO_CONNECTION = 138, TABLE_FULL, OUTSIDE, CHALLENGES, RESENT, TIMEOUTS, RECOVERIES, RESETS_GIVEN, RESETS_TAKEN, NO_RANGE, SEGMENTS };
 enum { LEAST = 29, LINGER, DELAY, TRIES_MOST, SYNS_MOST };
-enum { SLOT = 80, BUCKETS = 512, TABLE = 21, FREE = 22 };
+enum { SLOT = 80, BUCKETS = 512, BUCKET_MASK = 20, TABLE, FREE = 22 };
 enum { OPENED = 1, READABLE = 2, WRITABLE = 4, FINISHED = 8, ENDED = 16, ACCEPTED = 32 };
 enum { BY_CLOSE, BY_RESET, BY_TIME, BY_REFUSAL };
+enum { CLOSING = 7, LAST_ACK, TIME_WAIT };
 enum { SHUT, LEAVE, ABORT };
 enum { OK, REFUSED, AGAIN, LARGE, UNKNOWN, OVER };
 enum { SETTINGS = 11 };
@@ -29,6 +31,7 @@ uint64_t net_connect(uint64_t *t, uint64_t tn, uint64_t ip, uint64_t port, uint6
 Two net_send(uint64_t *t, uint64_t tn, uint8_t *m, uint64_t mn, const uint8_t *s, uint64_t sn, uint64_t id);
 Two net_receive(uint64_t *t, uint64_t tn, const uint8_t *m, uint64_t mn, uint8_t *s, uint64_t sn, uint64_t id);
 uint64_t net_end(uint64_t *t, uint64_t tn, uint64_t id, uint64_t how);
+uint64_t net_nodelay(uint64_t *t, uint64_t tn, uint64_t id, uint64_t on);
 Two net_event(uint64_t *t, uint64_t tn);
 Two net_peer(const uint64_t *t, uint64_t tn, uint64_t id);
 

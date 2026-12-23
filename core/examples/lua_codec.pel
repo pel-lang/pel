@@ -1,0 +1,993 @@
+use double;
+use real;
+use log;
+use cache;
+use server;
+use digits;
+use score;
+use number;
+use sha1;
+use lua_compile;
+use lua_run;
+use lua_match;
+
+const I_ENCODE: usize = 160;
+const I_DECODE: usize = 161;
+const I_PACK: usize = 170;
+const I_UNPACK: usize = 171;
+const I_UNPACK_ONE: usize = 172;
+const I_UNPACK_LIMIT: usize = 173;
+const I_BITS: usize = 192;
+const BITS_MAGIC: usize = 4843621399236968448;
+const J_END: usize = 11;
+const J_BAD_TOKEN: usize = 12;
+const J_BAD_NUMBER: usize = 13;
+const J_BAD_STRING: usize = 14;
+const J_BAD_ESCAPE: usize = 15;
+const J_BAD_UNICODE: usize = 16;
+const J_OPEN: usize = 1;
+const J_SHUT: usize = 2;
+const J_LIST: usize = 3;
+const J_LIST_END: usize = 4;
+const J_COLON: usize = 5;
+const J_COMMA: usize = 6;
+const J_STRING: usize = 7;
+const J_NUMBER: usize = 8;
+const J_TRUTH: usize = 9;
+const J_NULL: usize = 10;
+const W_VALUE: usize = 1;
+const W_KEY: usize = 2;
+const W_COLON: usize = 3;
+const W_OBJECT: usize = 4;
+const W_ARRAY: usize = 5;
+const W_FINISH: usize = 6;
+const DEEPEST: usize = 1000;
+const J_INFINITY: usize = b"infinity";
+const J_INF: usize = b"inf";
+const J_NAN: usize = b"nan";
+const J_TRUE: usize = 1702195828;
+const J_FALS: usize = 1936482662;
+const J_NIL: usize = 1819047278;
+const J_HEX: usize = 30768;
+
+fn code_stack(g: &mut [u8], at: usize, need: usize) -> usize
+{
+    if at + need + 4096 > g.read_u64_le(H_STACK_END) {
+        lua_say(g, S_DEPTH, 0, 0);
+        return 0;
+    }
+    return at;
+}
+
+fn json_quote(g: &mut [u8], start: usize, a: usize, n: usize) -> usize
+{
+    let good = match_space(g, start, 6 * n + 2);
+    if good == false { return 0; }
+    g[start] = 34;
+    let mut to = start + 1;
+    let mut i = 0;
+    while i < n {
+        let c = g[a + i];
+        i = i + 1;
+        let mut short = 0;
+        if c == 34 || c == 92 || c == 47 { short = c; }
+        if c == 8 { short = 98; }
+        if c == 9 { short = 116; }
+        if c == 10 { short = 110; }
+        if c == 12 { short = 102; }
+        if c == 13 { short = 114; }
+        if short != 0 {
+            g[to] = 92;
+            g[to + 1] = short;
+            to = to + 2;
+        } else if c < 32 || c == 127 {
+            g.write(to, b"\\u00");
+            let low = c & 15;
+            g[to + 4] = 48 + (c >> 4);
+            if low < 10 { g[to + 5] = 48 + low; } else { g[to + 5] = 87 + low; }
+            to = to + 6;
+        } else {
+            g[to] = c;
+            to = to + 1;
+        }
+    }
+    g[to] = 34;
+    return to + 1;
+}
+
+fn code_places(g: &[u8], t: usize) -> (usize, usize, usize)
+{
+    let count = g.read_u32_le(t + 12);
+    let size = g.read_u32_le(t + 24);
+    let array = g.read_u32_le(t + 8) * 8;
+    let base = g.read_u32_le(t + 20) * 8;
+    let mut most = 0;
+    let mut items = 0;
+    let mut others = 0;
+    let mut i = 0;
+    while i < count {
+        if g.read_u64_le(array + 8 * i) != L_NIL {
+            items = items + 1;
+            most = i + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < size {
+        let k = g.read_u64_le(base + 16 * i);
+        if k != L_EMPTY && g.read_u64_le(base + 16 * i + 8) != L_NIL {
+            let mut n = 0;
+            if k < L_NIL {
+                let (good, w) = num_whole(k);
+                if good == true { n = w; }
+            }
+            if n > 0 {
+                items = items + 1;
+                if n > most { most = n; }
+            } else { others = others + 1; }
+        }
+        i = i + 1;
+    }
+    return (most, items, others);
+}
+
+fn json_encode(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    if n != 1 {
+        g.write(MSG, b"bad argument #1 to 'encode' (expected 1 argument)");
+        return lua_raise(g, 49);
+    }
+    let stack = code_stack(g, at + 64, 32 * DEEPEST + 64);
+    if stack == 0 { return 0; }
+    let first = g.read_u64_le(H_HEAP) + 24;
+    let mut to = first;
+    let mut v = lua_argument(g, at, n, 0);
+    let mut deep = 0;
+    let mut turns = NO_END;
+    while turns > 0 {
+        turns = turns - 1;
+        let good = match_space(g, to, 512);
+        if good == false { return 0; }
+        let t = v & L_AT;
+        if v < L_NIL {
+            if v & SIZED >= ENDLESS {
+                g.write(MSG, b"Cannot serialise number: must not be NaN or Inf");
+                return lua_raise(g, 47);
+            }
+            to = lua_spell(g, to, v);
+        } else if v >> 48 == T_STRING {
+            let (a, size) = lua_text_of(g, v);
+            to = json_quote(g, to, a, size);
+            if to == 0 { return 0; }
+        } else if v == L_TRUE || v == L_FALSE {
+            to = lua_spell(g, to, v);
+        } else if v == L_NIL || v == L_NULL {
+            g.write(to, b"null");
+            to = to + 4;
+        } else if v >> 48 == T_TABLE {
+            if deep >= DEEPEST {
+                g.write(MSG, b"Cannot serialise, excessive nesting (1001)");
+                return lua_raise(g, 42);
+            }
+            let (most, items, others) = code_places(g, t);
+            let e = stack + 32 * deep;
+            deep = deep + 1;
+            g.write_u64_le(e, t);
+            g.write_u64_le(e + 16, 0);
+            if others == 0 && most > 0 {
+                if most > items * 2 && most > 10 {
+                    g.write(MSG, b"Cannot serialise table: excessively sparse array");
+                    return lua_raise(g, 48);
+                }
+                g.write_u64_le(e + 8, most);
+                g[to] = 91;
+            } else {
+                g.write_u64_le(e + 8, 0);
+                g.write_u64_le(e + 24, L_NIL);
+                g[to] = 123;
+            }
+            to = to + 1;
+        } else {
+            g.write(MSG, b"Cannot serialise ");
+            let p = lua_type_name(g, MSG + 17, v);
+            g.write(p, b": type not supported");
+            return lua_raise(g, p + 20 - MSG);
+        }
+        let mut wants = true;
+        while deep > 0 && wants == true {
+            let e = stack + 32 * (deep - 1);
+            let table = g.read_u64_le(e);
+            let most = g.read_u64_le(e + 8);
+            let done = g.read_u64_le(e + 16);
+            let room = match_space(g, to, 512);
+            if room == false { return 0; }
+            if most > 0 {
+                if done == most {
+                    g[to] = 93;
+                    to = to + 1;
+                    deep = deep - 1;
+                } else {
+                    if done > 0 {
+                        g[to] = 44;
+                        to = to + 1;
+                    }
+                    v = lua_get(g, table, num_of(done + 1, 0));
+                    g.write_u64_le(e + 16, done + 1);
+                    wants = false;
+                }
+            } else {
+                let (key, w) = lua_after(g, table, g.read_u64_le(e + 24));
+                if key == L_NIL {
+                    g[to] = 125;
+                    to = to + 1;
+                    deep = deep - 1;
+                } else {
+                    if done > 0 {
+                        g[to] = 44;
+                        to = to + 1;
+                    }
+                    if key < L_NIL {
+                        g[to] = 34;
+                        to = lua_spell(g, to + 1, key);
+                        g[to] = 34;
+                        to = to + 1;
+                    } else if key >> 48 == T_STRING {
+                        let (a, size) = lua_text_of(g, key);
+                        to = json_quote(g, to, a, size);
+                        if to == 0 { return 0; }
+                    } else {
+                        g.write(MSG, b"Cannot serialise ");
+                        let p = lua_type_name(g, MSG + 17, key);
+                        g.write(p, b": table key must be a number or string");
+                        return lua_raise(g, p + 38 - MSG);
+                    }
+                    g[to] = 58;
+                    to = to + 1;
+                    v = w;
+                    g.write_u64_le(e + 24, key);
+                    g.write_u64_le(e + 16, 1);
+                    wants = false;
+                }
+            }
+        }
+        if wants == true { break; }
+    }
+    return lua_put(g, at, lua_string(g, first, to - first));
+}
+
+fn json_same(g: &[u8], p: usize, end: usize, w: usize, n: usize) -> bool
+{
+    if n > end - p { return false; }
+    let mut i = 0;
+    while i < n {
+        if g[p + i] | 32 != w >> 8 * i & 255 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn json_figures(g: &[u8], from: usize, end: usize) -> usize
+{
+    let mut p = from;
+    while p < end && g[p] >= 48 && g[p] <= 57 { p = p + 1; }
+    return p;
+}
+
+fn json_hexes(g: &[u8], from: usize, end: usize) -> usize
+{
+    let mut p = from;
+    while p < end && (g[p] >= 48 && g[p] <= 57 || g[p] | 32 >= 97 && g[p] | 32 <= 102) { p = p + 1; }
+    return p;
+}
+
+fn json_exponent(g: &[u8], from: usize, end: usize, mark: usize) -> usize
+{
+    if from >= end { return from; }
+    if g[from] | 32 != mark { return from; }
+    let mut p = from + 1;
+    if p < end && (g[p] == 43 || g[p] == 45) { p = p + 1; }
+    let q = json_figures(g, p, end);
+    if q == p { return from; }
+    return q;
+}
+
+fn json_number(g: &[u8], from: usize, end: usize) -> usize
+{
+    let mut p = from;
+    if p < end && g[p] == 45 { p = p + 1; }
+    if json_same(g, p, end, J_INFINITY, 8) == true { return p + 8; }
+    if json_same(g, p, end, J_INF, 3) == true || json_same(g, p, end, J_NAN, 3) == true { return p + 3; }
+    if json_same(g, p, end, J_HEX, 2) == true && g[p] == 48 {
+        let q = json_hexes(g, p + 2, end);
+        let mut r = q;
+        if q < end && g[q] == 46 { r = json_hexes(g, q + 1, end); }
+        if q > p + 2 || r > q + 1 { return json_exponent(g, r, end, 112); }
+        return p + 1;
+    }
+    let q = json_figures(g, p, end);
+    let mut r = q;
+    if q < end && g[q] == 46 { r = json_figures(g, q + 1, end); }
+    if q == p && r <= q + 1 { return 0; }
+    return json_exponent(g, r, end, 101);
+}
+
+fn json_hex(g: &[u8], p: usize, end: usize) -> (bool, usize)
+{
+    if p + 4 > end { return (false, 0); }
+    let mut n = 0;
+    let mut i = 0;
+    while i < 4 {
+        let c = g[p + i];
+        let mut v = 16;
+        if c >= 48 && c <= 57 { v = c - 48; }
+        if c | 32 >= 97 && c | 32 <= 102 { v = (c | 32) - 87; }
+        if v == 16 { return (false, 0); }
+        n = 16 * n + v;
+        i = i + 1;
+    }
+    return (true, n);
+}
+
+fn json_letter(g: &mut [u8], to: usize, n: usize) -> usize
+{
+    if n < 128 {
+        g[to] = n;
+        return to + 1;
+    }
+    if n < 2048 {
+        g[to] = 192 | n >> 6;
+        g[to + 1] = 128 | n & 63;
+        return to + 2;
+    }
+    if n < 65536 {
+        g[to] = 224 | n >> 12;
+        g[to + 1] = 128 | n >> 6 & 63;
+        g[to + 2] = 128 | n & 63;
+        return to + 3;
+    }
+    g[to] = 240 | n >> 18;
+    g[to + 1] = 128 | n >> 12 & 63;
+    g[to + 2] = 128 | n >> 6 & 63;
+    g[to + 3] = 128 | n & 63;
+    return to + 4;
+}
+
+fn json_string(g: &mut [u8], from: usize, end: usize) -> (usize, usize, usize)
+{
+    let mut p = from;
+    while p < end && g[p] != 34 && g[p] != 92 && g[p] != 0 { p = p + 1; }
+    if p < end && g[p] == 34 { return (J_STRING, lua_string(g, from, p - from), p + 1); }
+    let good = match_space(g, g.read_u64_le(H_HEAP) + 24, end - from);
+    if good == false { return (J_STRING, L_NIL, p); }
+    let first = g.read_u64_le(H_HEAP) + 24;
+    lua_move(g, first, from, p - from);
+    let mut to = first + (p - from);
+    while p < end && g[p] != 34 && g[p] != 0 {
+        let c = g[p];
+        if c != 92 {
+            g[to] = c;
+            to = to + 1;
+            p = p + 1;
+            continue;
+        }
+        let mut k = 0;
+        if p + 1 < end { k = g[p + 1]; }
+        let mut plain = 0;
+        if k == 34 || k == 92 || k == 47 { plain = k; }
+        if k == 98 { plain = 8; }
+        if k == 116 { plain = 9; }
+        if k == 110 { plain = 10; }
+        if k == 102 { plain = 12; }
+        if k == 114 { plain = 13; }
+        if plain != 0 {
+            g[to] = plain;
+            to = to + 1;
+            p = p + 2;
+        } else if k == 117 {
+            let (one, high) = json_hex(g, p + 2, end);
+            let mut n = high;
+            let mut fine = one;
+            let mut size = 6;
+            if high & 63488 == 55296 {
+                fine = false;
+                if one == true && high & 1024 == 0 && p + 8 < end && g[p + 6] == 92 && g[p + 7] == 117 {
+                    let (two, low) = json_hex(g, p + 8, end);
+                    if two == true && low & 64512 == 56320 {
+                        fine = true;
+                        n = 65536 + ((high & 1023) << 10) + (low & 1023);
+                        size = 12;
+                    }
+                }
+            }
+            if fine == false { return (J_BAD_UNICODE, 0, p); }
+            to = json_letter(g, to, n);
+            p = p + size;
+        } else {
+            return (J_BAD_ESCAPE, 0, p);
+        }
+    }
+    if p >= end || g[p] == 0 { return (J_BAD_STRING, 0, p); }
+    return (J_STRING, lua_string(g, first, to - first), p + 1);
+}
+
+fn json_token(g: &mut [u8], from: usize, end: usize) -> (usize, usize, usize)
+{
+    let c = g[from];
+    if c == 123 { return (J_OPEN, 0, from + 1); }
+    if c == 125 { return (J_SHUT, 0, from + 1); }
+    if c == 91 { return (J_LIST, 0, from + 1); }
+    if c == 93 { return (J_LIST_END, 0, from + 1); }
+    if c == 58 { return (J_COLON, 0, from + 1); }
+    if c == 44 { return (J_COMMA, 0, from + 1); }
+    if c == 0 { return (J_END, 0, from); }
+    if c == 34 {
+        let (kind, v, next) = json_string(g, from + 1, end);
+        return (kind, v, next);
+    }
+    if end - from >= 4 && g.read_u32_le(from) == J_TRUE { return (J_TRUTH, L_TRUE, from + 4); }
+    if end - from >= 5 && g.read_u32_le(from) == J_FALS && g[from + 4] == 101 { return (J_TRUTH, L_FALSE, from + 5); }
+    if end - from >= 4 && g.read_u32_le(from) == J_NIL { return (J_NULL, L_NULL, from + 4); }
+    if c == 45 || c == 43 || c >= 48 && c <= 57 || c | 32 == 105 || c | 32 == 110 {
+        let mut p = from;
+        if c == 43 { p = p + 1; }
+        let mut next = json_number(g, p, end);
+        if c == 43 && p < end && (g[p] == 45 || g[p] == 43) { next = 0; }
+        if next == 0 {
+            if c == 45 || c == 43 { return (J_BAD_NUMBER, 0, from); }
+            return (J_BAD_TOKEN, 0, from);
+        }
+        let (_, v) = num_read(g[p..next]);
+        return (J_NUMBER, v, next);
+    }
+    return (J_BAD_TOKEN, 0, from);
+}
+
+fn json_sorry(g: &mut [u8], want: usize, kind: usize, place: usize) -> usize
+{
+    g.write(MSG, b"Expected ");
+    let mut p = MSG + 9;
+    if want == W_VALUE { g.write(p, b"value"); p = p + 5; }
+    if want == W_KEY { g.write(p, b"object key string"); p = p + 17; }
+    if want == W_COLON { g.write(p, b"colon"); p = p + 5; }
+    if want == W_OBJECT { g.write(p, b"comma or object end"); p = p + 19; }
+    if want == W_ARRAY { g.write(p, b"comma or array end"); p = p + 18; }
+    if want == W_FINISH { g.write(p, b"the end"); p = p + 7; }
+    g.write(p, b" but found ");
+    p = p + 11;
+    if kind == J_OPEN { g.write(p, b"T_OBJ_BEGIN"); p = p + 11; }
+    if kind == J_SHUT { g.write(p, b"T_OBJ_END"); p = p + 9; }
+    if kind == J_LIST { g.write(p, b"T_ARR_BEGIN"); p = p + 11; }
+    if kind == J_LIST_END { g.write(p, b"T_ARR_END"); p = p + 9; }
+    if kind == J_COLON { g.write(p, b"T_COLON"); p = p + 7; }
+    if kind == J_COMMA { g.write(p, b"T_COMMA"); p = p + 7; }
+    if kind == J_STRING { g.write(p, b"T_STRING"); p = p + 8; }
+    if kind == J_NUMBER { g.write(p, b"T_NUMBER"); p = p + 8; }
+    if kind == J_TRUTH { g.write(p, b"T_BOOLEAN"); p = p + 9; }
+    if kind == J_NULL { g.write(p, b"T_NULL"); p = p + 6; }
+    if kind == J_END { g.write(p, b"T_END"); p = p + 5; }
+    if kind == J_BAD_TOKEN { g.write(p, b"invalid token"); p = p + 13; }
+    if kind == J_BAD_NUMBER { g.write(p, b"invalid number"); p = p + 14; }
+    if kind == J_BAD_STRING { g.write(p, b"unexpected end of string"); p = p + 24; }
+    if kind == J_BAD_ESCAPE { g.write(p, b"invalid escape code"); p = p + 19; }
+    if kind == J_BAD_UNICODE { g.write(p, b"invalid unicode escape code"); p = p + 27; }
+    g.write(p, b" at character ");
+    p = digits(g, p + 14, place + 1);
+    return lua_raise(g, p - MSG);
+}
+
+fn json_decode(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    if n != 1 {
+        g.write(MSG, b"bad argument #1 to 'decode' (expected 1 argument)");
+        return lua_raise(g, 49);
+    }
+    let (s, size) = lua_wanted_text(g, at, n, 0);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if size >= 2 && (g[s] == 0 || g[s + 1] == 0) {
+        g.write(MSG, b"JSON parser does not support UTF-16 or UTF-32");
+        return lua_raise(g, 45);
+    }
+    let stack = code_stack(g, at + 64, 32 * DEEPEST + 64);
+    if stack == 0 { return 0; }
+    let end = s + size;
+    let mut p = s;
+    let mut deep = 0;
+    let mut want = W_VALUE;
+    let mut fresh = false;
+    let mut whole = L_NIL;
+    let mut turns = NO_END;
+    while turns > 0 {
+        turns = turns - 1;
+        while p < end && (g[p] == 32 || g[p] >= 9 && g[p] <= 10 || g[p] == 13) { p = p + 1; }
+        let mut kind = J_END;
+        let mut v = 0;
+        let start = p;
+        let mut place = p;
+        if p < end {
+            let (k, w, next) = json_token(g, p, end);
+            kind = k;
+            v = w;
+            p = next;
+            if k >= J_BAD_TOKEN { place = next; }
+        }
+        if g.read_u64_le(H_ERR) != 0 { return 0; }
+        let e = stack + 32 * deep;
+        let mut shut = false;
+        if want == W_FINISH {
+            if kind != J_END { return json_sorry(g, want, kind, place - s); }
+            return lua_put(g, at, whole);
+        }
+        if want == W_COLON {
+            if kind != J_COLON { return json_sorry(g, want, kind, place - s); }
+            want = W_VALUE;
+            continue;
+        }
+        if want == W_KEY {
+            if kind == J_SHUT && fresh == true { shut = true; } else {
+                if kind != J_STRING { return json_sorry(g, want, kind, place - s); }
+                g.write_u64_le(e - 16, v);
+                fresh = false;
+                want = W_COLON;
+                continue;
+            }
+        } else if want == W_OBJECT || want == W_ARRAY {
+            if kind == J_COMMA {
+                if want == W_OBJECT { want = W_KEY; } else { want = W_VALUE; }
+                fresh = false;
+                continue;
+            }
+            if want == W_OBJECT && kind == J_SHUT || want == W_ARRAY && kind == J_LIST_END { shut = true; } else {
+                return json_sorry(g, want, kind, place - s);
+            }
+        } else if kind == J_LIST_END && fresh == true { shut = true; } else if kind == J_OPEN || kind == J_LIST {
+            if deep >= DEEPEST {
+                g.write(MSG, b"Found too many nested data structures (1001) at character ");
+                let q = digits(g, MSG + 58, start - s + 1);
+                return lua_raise(g, q - MSG);
+            }
+            let t = lua_table(g);
+            if t == L_NIL { return 0; }
+            g.write_u64_le(e, t);
+            g.write_u64_le(e + 8, kind);
+            g.write_u64_le(e + 16, L_NIL);
+            deep = deep + 1;
+            fresh = true;
+            want = W_VALUE;
+            if kind == J_OPEN { want = W_KEY; }
+            continue;
+        } else if kind != J_STRING && kind != J_NUMBER && kind != J_TRUTH && kind != J_NULL {
+            return json_sorry(g, want, kind, place - s);
+        }
+        if shut == true {
+            deep = deep - 1;
+            v = g.read_u64_le(stack + 32 * deep);
+        }
+        fresh = false;
+        if deep == 0 {
+            whole = v;
+            want = W_FINISH;
+        } else {
+            let o = stack + 32 * (deep - 1);
+            let t = g.read_u64_le(o) & L_AT;
+            if g.read_u64_le(o + 8) == J_LIST {
+                lua_append(g, t, v);
+                want = W_ARRAY;
+            } else {
+                lua_set(g, t, g.read_u64_le(o + 16), v);
+                want = W_OBJECT;
+            }
+            if g.read_u64_le(H_ERR) != 0 { return 0; }
+        }
+    }
+    return 0;
+}
+
+fn pack_big(g: &mut [u8], to: usize, n: usize, size: usize) -> usize
+{
+    let mut i = 0;
+    while i < size {
+        g[to + i] = n >> 8 * (size - 1 - i) & 255;
+        i = i + 1;
+    }
+    return to + size;
+}
+
+fn pack_whole(g: &mut [u8], to: usize, n: usize) -> usize
+{
+    if n >> 63 == 0 {
+        if n < 128 { return pack_big(g, to, n, 1); }
+        if n < 256 { return pack_big(g, to, 204 << 8 | n, 2); }
+        if n < 65536 { return pack_big(g, to, 205 << 16 | n, 3); }
+        if n < 4294967296 { return pack_big(g, to, 206 << 32 | n, 5); }
+        g[to] = 207;
+        return pack_big(g, to + 1, n, 8);
+    }
+    let m = 0 - n;
+    if m <= 32 { return pack_big(g, to, n & 255, 1); }
+    if m <= 128 { return pack_big(g, to, 208 << 8 | n & 255, 2); }
+    if m <= 32768 { return pack_big(g, to, 209 << 16 | n & 65535, 3); }
+    if m <= 2147483648 { return pack_big(g, to, 210 << 32 | n & 4294967295, 5); }
+    g[to] = 211;
+    return pack_big(g, to + 1, n, 8);
+}
+
+fn pack_number(g: &mut [u8], to: usize, v: usize) -> usize
+{
+    let a = v & SIZED;
+    if a < ENDLESS {
+        let n = num_cast(v);
+        if num_same(num_signed(n), v) == true { return pack_whole(g, to, n); }
+    }
+    let sign = v >> 63 << 31;
+    let e = a >> 52;
+    let m = a & LEADING - 1;
+    let mut small = 0;
+    let mut good = false;
+    if a == ENDLESS {
+        small = 2139095040;
+        good = true;
+    } else if e >= 897 && e <= 1150 && m & 536870911 == 0 {
+        small = e - 896 << 23 | m >> 29;
+        good = true;
+    } else if e >= 874 && e < 897 {
+        let shift = 29 + (897 - e);
+        small = (m | LEADING) >> shift;
+        if small << shift == m | LEADING { good = true; }
+    }
+    if good == true {
+        g[to] = 202;
+        return pack_big(g, to + 1, small | sign, 4);
+    }
+    g[to] = 203;
+    if a > ENDLESS { return pack_big(g, to + 1, NOT_REAL, 8); }
+    return pack_big(g, to + 1, v, 8);
+}
+
+fn pack_head(g: &mut [u8], to: usize, n: usize, tiny: usize, few: usize, many: usize) -> usize
+{
+    if n < 16 { return pack_big(g, to, tiny | n, 1); }
+    if n < 65536 { return pack_big(g, to, few << 16 | n, 3); }
+    return pack_big(g, to, many << 32 | n, 5);
+}
+
+fn pack_values(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    if n == 0 {
+        g.write(MSG, b"bad argument #0 to 'pack' (MessagePack pack needs input.)");
+        return lua_raise(g, 57);
+    }
+    let stack = code_stack(g, at + 8 * n + 64, 1024);
+    if stack == 0 { return 0; }
+    let first = g.read_u64_le(H_HEAP) + 24;
+    let mut to = first;
+    let mut deep = 0;
+    let mut arg = 1;
+    let mut v = lua_argument(g, at, n, 0);
+    let mut turns = NO_END;
+    while turns > 0 {
+        turns = turns - 1;
+        let good = match_space(g, to, 512);
+        if good == false { return 0; }
+        if v < L_NIL { to = pack_number(g, to, v); } else if v == L_TRUE { to = pack_big(g, to, 195, 1); } else if v == L_FALSE {
+            to = pack_big(g, to, 194, 1);
+        } else if v >> 48 == T_STRING {
+            let (a, size) = lua_text_of(g, v);
+            let room = match_space(g, to, size + 16);
+            if room == false { return 0; }
+            if size < 32 { to = pack_big(g, to, 160 | size, 1); } else if size < 256 { to = pack_big(g, to, 217 << 8 | size, 2); } else if size < 65536 {
+                to = pack_big(g, to, 218 << 16 | size, 3);
+            } else { to = pack_big(g, to, 219 << 32 | size, 5); }
+            lua_move(g, to, a, size);
+            to = to + size;
+        } else if v >> 48 == T_TABLE && deep < 16 {
+            let t = v & L_AT;
+            let (most, items, others) = code_places(g, t);
+            let e = stack + 32 * deep;
+            deep = deep + 1;
+            g.write_u64_le(e, t);
+            g.write_u64_le(e + 16, 0);
+            if others == 0 && most == items {
+                g.write_u64_le(e + 8, most);
+                to = pack_head(g, to, most, 144, 220, 221);
+            } else {
+                g.write_u64_le(e + 8, NO_END);
+                g.write_u64_le(e + 24, L_NIL);
+                to = pack_head(g, to, items + others, 128, 222, 223);
+            }
+        } else { to = pack_big(g, to, 192, 1); }
+        let mut wants = true;
+        while deep > 0 && wants == true {
+            let e = stack + 32 * (deep - 1);
+            let t = g.read_u64_le(e);
+            let most = g.read_u64_le(e + 8);
+            let done = g.read_u64_le(e + 16);
+            if most != NO_END {
+                if done == most { deep = deep - 1; } else {
+                    v = lua_get(g, t, num_of(done + 1, 0));
+                    g.write_u64_le(e + 16, done + 1);
+                    wants = false;
+                }
+            } else if done == 1 {
+                v = lua_get(g, t, g.read_u64_le(e + 24));
+                g.write_u64_le(e + 16, 0);
+                wants = false;
+            } else {
+                let (key, _) = lua_after(g, t, g.read_u64_le(e + 24));
+                if key == L_NIL { deep = deep - 1; } else {
+                    v = key;
+                    g.write_u64_le(e + 24, key);
+                    g.write_u64_le(e + 16, 1);
+                    wants = false;
+                }
+            }
+        }
+        if wants == true {
+            if arg == n { break; }
+            v = lua_argument(g, at, n, arg);
+            arg = arg + 1;
+        }
+    }
+    return lua_put(g, at, lua_string(g, first, to - first));
+}
+
+fn pack_read(g: &[u8], p: usize, size: usize) -> usize
+{
+    let mut n = 0;
+    let mut i = 0;
+    while i < size {
+        n = n << 8 | g[p + i];
+        i = i + 1;
+    }
+    return n;
+}
+
+fn pack_real(n: usize) -> usize
+{
+    let sign = n >> 31 << 63;
+    let e = n >> 23 & 255;
+    let m = n & 8388607;
+    if e == 255 {
+        if m != 0 { return NOT_REAL; }
+        return ENDLESS | sign;
+    }
+    if e != 0 { return e + 896 << 52 | m << 29 | sign; }
+    if m == 0 { return sign; }
+    return num_of(m, 0) - (149 << 52) | sign;
+}
+
+fn pack_shape(c: usize) -> (usize, usize)
+{
+    if c < 128 { return (1, 0); }
+    if c < 144 { return (2, 0); }
+    if c < 160 { return (3, 0); }
+    if c < 192 { return (4, 0); }
+    if c == 192 { return (5, 0); }
+    if c == 194 { return (6, 0); }
+    if c == 195 { return (7, 0); }
+    if c == 202 { return (8, 4); }
+    if c == 203 { return (9, 8); }
+    if c >= 204 && c <= 207 { return (10, 1 << c - 204); }
+    if c >= 208 && c <= 211 { return (11, 1 << c - 208); }
+    if c >= 217 && c <= 219 { return (4, 1 << c - 217); }
+    if c == 220 || c == 221 { return (3, 2 << c - 220); }
+    if c == 222 || c == 223 { return (2, 2 << c - 222); }
+    if c >= 224 { return (12, 0); }
+    return (0, 0);
+}
+
+fn pack_short(g: &mut [u8]) -> usize
+{
+    g.write(MSG, b"Missing bytes in input.");
+    return lua_raise(g, 23);
+}
+
+fn unpack_values(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let (s, size) = lua_wanted_text(g, at, n, 0);
+    let mut most = MOST_RESULTS - 2;
+    let mut from = 0;
+    let mut all = true;
+    if id == I_UNPACK_ONE {
+        most = 1;
+        from = lua_wanted_int(g, at, n, 1, 0);
+        all = false;
+    }
+    if id == I_UNPACK_LIMIT {
+        most = num_cast(lua_wanted_number(g, at, n, 1));
+        from = lua_wanted_int(g, at, n, 2, 0);
+        all = false;
+        if most == 0 && from == 0 {
+            all = true;
+            most = MOST_RESULTS - 2;
+        }
+    }
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if lua_minus(from) == true || lua_minus(most) == true {
+        g.write(MSG, b"Invalid request to unpack with offset of ");
+        let mut p = lua_spell(g, MSG + 41, num_signed(from));
+        g.write(p, b" and limit of ");
+        p = digits(g, p + 14, size);
+        g[p] = 46;
+        return lua_raise(g, p + 1 - MSG);
+    }
+    if from > size {
+        g.write(MSG, b"Start offset ");
+        let mut p = digits(g, MSG + 13, from);
+        g.write(p, b" greater than input length ");
+        p = digits(g, p + 27, size);
+        g[p] = 46;
+        return lua_raise(g, p + 1 - MSG);
+    }
+    let stack = code_stack(g, at + 8 * MOST_RESULTS + 64, 65536);
+    if stack == 0 { return 0; }
+    let end = s + size;
+    let mut p = s + from;
+    let mut out = at;
+    if all == false { out = at + 8; }
+    let mut count = 0;
+    let mut deep = 0;
+    let mut turns = NO_END;
+    while turns > 0 {
+        turns = turns - 1;
+        if deep == 0 && (p >= end || count >= most) { break; }
+        if p >= end { return pack_short(g); }
+        let c = g[p];
+        let (kind, wide) = pack_shape(c);
+        if kind == 0 {
+            g.write(MSG, b"Bad data format in input.");
+            return lua_raise(g, 25);
+        }
+        if wide > end - p - 1 { return pack_short(g); }
+        let mut k = pack_read(g, p + 1, wide);
+        p = p + 1 + wide;
+        let mut v = L_NIL;
+        let mut opened = false;
+        if kind == 1 { v = num_of(c, 0); }
+        if kind == 6 { v = L_FALSE; }
+        if kind == 7 { v = L_TRUE; }
+        if kind == 8 { v = pack_real(k); }
+        if kind == 9 {
+            v = k;
+            if k & SIZED > ENDLESS { v = NOT_REAL; }
+        }
+        if kind == 10 { v = num_signed(k); }
+        if kind == 11 {
+            if wide < 8 && k >> 8 * wide - 1 == 1 { k = k - (1 << 8 * wide); }
+            v = num_signed(k);
+        }
+        if kind == 12 { v = num_signed(c - 256); }
+        if kind == 4 {
+            if wide == 0 { k = c & 31; }
+            if k > end - p { return pack_short(g); }
+            v = lua_string(g, p, k);
+            p = p + k;
+        }
+        if kind == 2 || kind == 3 {
+            if wide == 0 { k = c & 15; }
+            v = lua_table(g);
+            if k > 0 && v != L_NIL {
+                if deep >= 2000 { return lua_say(g, S_DEPTH, 0, 0) & 0; }
+                let e = stack + 32 * deep;
+                deep = deep + 1;
+                g.write_u64_le(e, v);
+                g.write_u64_le(e + 16, 0);
+                g.write_u64_le(e + 24, L_NIL);
+                if kind == 2 { g.write_u64_le(e + 8, 2 * k); } else { g.write_u64_le(e + 8, k | 1 << 63); }
+                opened = true;
+            }
+        }
+        if g.read_u64_le(H_ERR) != 0 { return 0; }
+        while deep > 0 && opened == false {
+            let e = stack + 32 * (deep - 1);
+            let t = g.read_u64_le(e);
+            let total = g.read_u64_le(e + 8);
+            let done = g.read_u64_le(e + 16) + 1;
+            g.write_u64_le(e + 16, done);
+            if total >> 63 == 1 {
+                if v != L_NIL { lua_set(g, t & L_AT, num_of(done, 0), v); }
+            } else if done & 1 == 1 { g.write_u64_le(e + 24, v); } else {
+                let key = g.read_u64_le(e + 24);
+                if key == L_NIL || key < L_NIL && key & SIZED > ENDLESS {
+                    g.write(MSG, b"table index is nil");
+                    if key != L_NIL { g.write(MSG, b"table index is NaN"); }
+                    g.write_u64_le(H_ERRVAL, lua_string(g, MSG, 18));
+                    if g.read_u64_le(H_ERR) == 0 { g.write_u64_le(H_ERR, X_VALUE); }
+                    return 0;
+                }
+                lua_set(g, t & L_AT, key, v);
+            }
+            if g.read_u64_le(H_ERR) != 0 { return 0; }
+            if done == total & SIZED {
+                v = t;
+                deep = deep - 1;
+            } else { opened = true; }
+        }
+        if deep == 0 && opened == false {
+            g.write_u64_le(out + 8 * count, v);
+            count = count + 1;
+        }
+    }
+    if all == true && p < end {
+        lua_say(g, S_UNPACK, 0, 0);
+        return 0;
+    }
+    if all == true { return count; }
+    if p < end { g.write_u64_le(at, num_of(p - s, 0)); } else { g.write_u64_le(at, num_signed(NO_END)); }
+    return count + 1;
+}
+
+fn bits_value(n: usize) -> usize
+{
+    let w = n & 4294967295;
+    if w >> 31 == 1 { return num_of(4294967296 - w, SIGN); }
+    return num_of(w, 0);
+}
+
+fn bits_call(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let v = lua_wanted_number(g, at, n, 0);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    let mut w = real_add(v, BITS_MAGIC) & 4294967295;
+    let what = id - I_BITS;
+    if what == 0 { return lua_put(g, at, bits_value(w)); }
+    if what == 1 { return lua_put(g, at, bits_value(w ^ 4294967295)); }
+    if what <= 4 {
+        let mut i = 1;
+        while i < n {
+            let x = real_add(lua_wanted_number(g, at, n, i), BITS_MAGIC) & 4294967295;
+            if what == 2 { w = w & x; }
+            if what == 3 { w = w | x; }
+            if what == 4 { w = w ^ x; }
+            i = i + 1;
+        }
+        return lua_put(g, at, bits_value(w));
+    }
+    if what == 10 {
+        w = w >> 24 | w >> 8 & 65280 | (w & 65280) << 8 | w << 24;
+        return lua_put(g, at, bits_value(w));
+    }
+    let mut by = 8;
+    if what != 11 || n > 1 { by = real_add(lua_wanted_number(g, at, n, 1), BITS_MAGIC) & 4294967295; }
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if what == 11 {
+        let mut letters = 87;
+        if by >> 31 == 1 {
+            by = 4294967296 - by;
+            letters = 55;
+        }
+        if by > 8 { by = 8; }
+        let mut i = 0;
+        while i < by {
+            let c = w >> 4 * (by - 1 - i) & 15;
+            if c < 10 { g[MSG + i] = 48 + c; } else { g[MSG + i] = letters + c; }
+            i = i + 1;
+        }
+        return lua_put(g, at, lua_string(g, MSG, by));
+    }
+    by = by & 31;
+    if what == 5 { w = w << by; }
+    if what == 6 { w = w >> by; }
+    if what == 7 {
+        if w >> 31 == 1 { w = w | 4294967295 << 32; }
+        w = w >> by;
+    }
+    if what == 8 { w = w << by | w >> 32 - by; }
+    if what == 9 { w = w >> by | w << 32 - by; }
+    return lua_put(g, at, bits_value(w));
+}
+
+fn lua_library(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    if id >= I_FIND && id <= I_NEXT_MATCH { return match_call(g, id, at, n); }
+    if id < I_ENCODE { return lua_builtin(g, id, at, n); }
+    if id == I_ENCODE { return json_encode(g, at, n); }
+    if id == I_DECODE { return json_decode(g, at, n); }
+    if id == I_PACK { return pack_values(g, at, n); }
+    if id >= I_UNPACK && id <= I_UNPACK_LIMIT { return unpack_values(g, id, at, n); }
+    if id >= I_BITS && id < I_BITS + 12 { return bits_call(g, id, at, n); }
+    if id == 255 {
+        lua_say(g, S_CALL, L_NULL, 0);
+        return 0;
+    }
+    return lua_builtin(g, id, at, n);
+}

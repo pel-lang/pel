@@ -1,0 +1,35 @@
+use system;
+const ONES: [u16; 4] = [1, 2, 3, 4];
+const TWOS: [u8; 5] = [5, 6, 7, 8, 9];
+
+fn pick(i: usize) -> usize
+    requires i < 4
+    ensures result == ONES[i]
+{
+    return ONES[i];
+}
+
+pub fn rooms(args: &[u8], state: &mut [u64], table: &mut [u32], lists: &mut [u16], text: &mut [u8], more: &mut [u64]) -> usize with io
+    requires state.len() == 8, table.len() == 4096, lists.len() == 8192, text.len() == 64, 1 <= more.len()
+{
+    state[7] = 1;
+    table[4095] = 2;
+    lists[8191] = 3;
+    text[63] = TWOS[1];
+    more[more.len() - 1] = 5;
+    let (_, bad) = close(77);
+    if bad == 0 {
+        return 1;
+    }
+    let got = pick(2);
+    if got != 3 {
+        return 2;
+    }
+    if text[63] != 6 {
+        return 4;
+    }
+    if more.len() != 512 {
+        return 3;
+    }
+    return 0;
+}

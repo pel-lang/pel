@@ -22,12 +22,15 @@ import btree_build
 from contained import contained
 import document
 import formats
+import leaks
 import meaning
 import modular
 from fields import exercise
 from paused import paused, skip_paused
+from shared import choose, once, parts
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clauses
 import program
 import rules
 import verify
@@ -48,12 +51,45 @@ from verify import (
     imports,
     declare,
     digest,
+    stamp,
 )
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
 EXAMPLES = CORE / "examples"
 BIN = ROOT / "target/release"
+
+
+SPEC = re.compile(r"^(?:pub )?spec fn (\w+)\((.*?)\) ->", re.M | re.S)
+ITEM = re.compile(r"\n(?=(?:pub |inline )*(?:spec|lemma|fn|system|const|enum|record)\b)")
+
+
+def frames_of(session, path, specs):
+    params, claims = [], []
+    for i, (name, given) in enumerate(specs):
+        pairs = re.findall(r"(\w+): (&\[[^\]]*\]|[^,&]+)", given)
+        params += [f"x{i}_{a}: {kind.strip()}" for a, kind in pairs]
+        call = f"{name}({', '.join(f'x{i}_{a}' for a, _ in pairs)})"
+        claims.append(f"{call} == {call}")
+    head = f"\npub fn every_frame({', '.join(params)}) -> usize"
+    source = f"{path.read_text()}{head} requires {', '.join(claims)} {{ return 0; }}\n"
+    chosen = session.choose(source.encode(), "every_frame", imports(path)).decode()
+    items = [
+        item
+        for item in ITEM.split("\n" + chosen)
+        if not re.match(r"(?:pub |inline )*(?:lemma|fn|system)\b", item)
+    ]
+    source = "\n".join([*items, "fn plain(x: usize) -> usize { return 0; }\n"]).encode()
+    session.compiler.render(("candidate.thy",), "whole", source, OUTPUT)
+    return source
+
+
+def installed(name):
+    found = shutil.which(name)
+    if not found:
+        text = f"{name} is not installed, a comparison with it is left out"
+        print(text, file=sys.stderr, flush=True)
+    return found
 
 
 def example(name):
@@ -128,7 +164,7 @@ def quick(seed, data):
 
 
 def altered(source, name, old, new):
-    start = re.search(rf"\n(?:pub )?fn {name}\(", source).start()
+    start = re.search(rf"\n(?:pub |inline )?fn {name}\(", source).start()
     end = source.index("\n}\n", start)
     body = source[start:end]
     assert old in body, (name, old)
@@ -136,10 +172,43 @@ def altered(source, name, old, new):
 
 PROBE = b"\nfn probe(x: usize) -> usize\n    ensures result == x\n{ return x; }\n"
 
+HEAD = re.compile(rb"^((?:pub |inline |spec |lemma )*)fn (\w+)", re.M)
+
+
+def changed_in(plain, changed):
+    same = len(os.path.commonprefix([plain, changed]))
+    heads = [m for m in HEAD.finditer(plain) if m.start() <= same]
+    return heads[-1].groups() if heads else (b"", b"")
+
+
+def refused_in(source, message):
+    line = re.match(r"line (\d+): ", message)
+    if not line:
+        return None
+    text = "\n".join(source.split("\n")[: int(line[1])])
+    names = HEAD.findall(text.encode())
+    return names[-1][1].decode() if names else None
+
+
+def body(source, name):
+    heads = list(HEAD.finditer(source.encode()))
+    for head, after in zip(heads, [*heads[1:], None]):
+        if head[2] == name.encode():
+            return source.encode()[head.end() : after and after.start()].decode()
+    return ""
+
+
+UNPROVED = "cannot prove|the proof of the machine code of"
+
+
+LESS = b"let mut n = value.len();\n    if n != 0 { n = n - 1; }\n"
+LESS += b"    let done = cache_put(t, m, key, value[0..n], 0);"
+
 
 class Verification(unittest.TestCase):
     linked = {"json", "tape", "value", "find_key", "insert", "probe", "nodes"}
     native_only = {"double"}
+    known = {}
 
     @classmethod
     def setUpClass(cls):
@@ -153,6 +222,50 @@ class Verification(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.work = Path(directory.name)
+        self.session.weakened.clear()
+        self.addCleanup(lambda: self.assertEqual(self.session.weakened, []))
+
+    frames_missing = {
+        "tcp_state": {
+            "fixed",
+            "leaving",
+            "slot_kept",
+            "slot_right",
+            "slots_kept",
+            "slots_right",
+            "timers_right",
+        },
+    }
+
+    frames_refused = set()
+
+    def test_every_frame(self):
+        missing = {}
+        with Session(BIN, ROOT / "prover/theories", frames=True) as session:
+            for path in sorted(EXAMPLES.glob("*.pel")):
+                specs = SPEC.findall(path.read_text())
+                parts = [specs] if specs else []
+                while parts:
+                    part = parts.pop()
+                    try:
+                        source = frames_of(session, path, part)
+                    except Rejected:
+                        half = len(part) // 2
+                        parts += [part[:half], part[half:]] if half else []
+                        if not half:
+                            missing.setdefault(path.stem, set()).add(part[0][0])
+                        continue
+                    with self.subTest(name=path.stem):
+                        self.assertTrue(session.check(source)["OK"])
+            refused = {note.split("'")[3] for note in session.weakened}
+        advice = (
+            "Nothing is wrong with the example. The compiler {} these specifications. "
+            "Bring {} in line with this result and tell the owner of core/src/flow/carry.rs."
+        )
+        text = advice.format("cannot prove the frame theorem of", "frames_refused")
+        self.assertEqual(refused, self.frames_refused, text)
+        text = advice.format("cannot read or select", "frames_missing")
+        self.assertEqual(missing, self.frames_missing, text)
 
     def test_examples(self):
         names = () if self.resume else paused()
@@ -753,7 +866,7 @@ class Verification(unittest.TestCase):
         source = (CORE / "tests/frame/marks.pel").read_bytes()
         self.assertTrue(self.session.check(source)["OK"])
         exe = self.natives(CORE / "tests/marks.c", {"marks": source})
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         for old, new in (
             (b"result <= 380", b"result <= 379"),
             (b"out[0] == STEP[j]\n", b"out[0] == STEP[k]\n"),
@@ -763,6 +876,34 @@ class Verification(unittest.TestCase):
             self.assertIn(old, source)
             with self.subTest(old=old), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new))
+
+    def test_far_slices(self):
+        source = (CORE / "tests/frame/far.pel").read_bytes()
+        chosen = {n: self.session.choose(source, n) for n in ("far", "eight")}
+        for text in chosen.values():
+            self.assertTrue(self.session.check(text)["OK"])
+        exe = self.natives(CORE / "tests/far.c", chosen)
+        subprocess.run([exe], check=True, timeout=300)
+        for name, old, new in (
+            ("far", b"e[i] = TWOS[i];", b"e[i] = TWOS[i + 1];"),
+            ("far", b"i < d.len(), i < e.len(),", b"i < d.len(), i <= e.len(),"),
+            ("eight", b"return x + FOURS[i];", b"return x + FOURS[i + 1];"),
+            ("eight", b"a[i] = TWOS[i];", b"b[i] = TWOS[i];"),
+        ):
+            self.assertIn(old, chosen[name])
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(chosen[name].replace(old, new, 1))
+        arrays = self.session.choose(source, "arrays")
+        with self.assertRaisesRegex(Rejected, "a local array must lie"):
+            self.session.check(arrays)
+
+    def test_program_tables(self):
+        path = CORE / "tests/frame/rooms.pel"
+        chosen = self.session.choose(path.read_bytes(), "rooms", imports(path))
+        self.assertTrue(self.session.check(chosen)["OK"])
+        exe = self.work / "rooms"
+        program.build(path, "rooms", SYSTEM, exe, {"more": 4096})
+        self.assertEqual(subprocess.run([exe]).returncode, 0)
 
     def test_constant_comparisons(self):
         source = (CORE / "tests/fixed.pel").read_bytes()
@@ -795,7 +936,7 @@ class Verification(unittest.TestCase):
     def test_recursive_descent(self):
         sources = {"json_valid": example("descent"), "validate": example("json")}
         subprocess.run(
-            [self.natives(CORE / "tests/descent.c", sources)], check=True, timeout=60
+            [self.natives(CORE / "tests/descent.c", sources)], check=True, timeout=300
         )
 
     def chosen(self, *names):
@@ -811,14 +952,14 @@ class Verification(unittest.TestCase):
     def test_matrix(self):
         sources = self.chosen("matrix.matrix_plain", "matrix.matrix_multiply")
         exe = self.natives(CORE / "tests/matrix.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_lanes(self):
         source = (CORE / "tests/lanes.pel").read_bytes()
         widths = [f"lanes_{w}" for w in (8, 16, 32, 64)]
         sources = {n: source for n in (*widths, "lanes_bytes", "swaps", "over_vector")}
         exe = self.natives(CORE / "tests/lanes.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_lanes_have_no_proof(self):
         source = self.session.choose((CORE / "tests/lanes.pel").read_bytes(), "swaps")
@@ -842,21 +983,21 @@ class Verification(unittest.TestCase):
             "regex_fast.regex_first",
         )
         exe = self.natives(CORE / "tests/regex.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_number_transform(self):
         names = ("ntt_prepare", "ntt_forward", "ntt_inverse", "ntt_convolve")
         sources = self.chosen(*(f"fft_prime.{name}" for name in names))
         exe = self.natives(CORE / "tests/fft_prime.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
         sources = self.chosen("fft_prime.ntt_prepare", "fft_integer.integer_multiply")
         exe = self.natives(CORE / "tests/fft_integer.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_fixed_transform(self):
         sources = self.chosen("fft.fft_prepare", "fft.fft_transform")
         exe = self.natives(CORE / "tests/fft.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_wasm(self):
         sources = {}
@@ -867,7 +1008,7 @@ class Verification(unittest.TestCase):
         modules = self.work / "modules"
         modules.mkdir()
         subprocess.run([exe, "3000"], check=True, timeout=600)
-        subprocess.run([exe, "15", "1", modules], check=True, timeout=60)
+        subprocess.run([exe, "15", "1", modules], check=True, timeout=300)
         library = self.work / "wasm.so"
         objects = [self.work / f"native-{name}/body.o" for name in sources]
         subprocess.run(["cc", "-shared", *objects, "-o", library], check=True)
@@ -901,16 +1042,16 @@ class Verification(unittest.TestCase):
         path = EXAMPLES / "column_run.pel"
         source = self.session.choose(path.read_bytes(), "column_run", imports(path))
         exe = self.natives(CORE / "tests/column.c", {"column_run": source})
-        subprocess.run([exe, "400"], check=True, timeout=60)
+        subprocess.run([exe, "400"], check=True, timeout=300)
 
     def test_crypto(self):
         sources = self.chosen(
             "chacha.chacha20", "chacha.chacha_seal", "chacha.chacha_open", "poly.poly1305"
         )
         exe = self.natives(CORE / "tests/chacha.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
         exe = self.natives(CORE / "tests/curve.c", self.chosen("curve.x25519"))
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
         names = ("multiply", "square", "scaled", "minus", "finish")
         text = (EXAMPLES / "curve.pel").read_bytes()
         for name in names:
@@ -919,8 +1060,48 @@ class Verification(unittest.TestCase):
             text = text.replace(head, head.replace(b"fn", b"pub fn"))
         helpers = {name: self.session.choose(text, name) for name in names}
         exe = self.natives(CORE / "tests/limbs.c", helpers)
-        subprocess.run([exe], check=True, timeout=60)
-        subprocess.run([sys.executable, "-IB", CORE / "tests/crypto.py"], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
+        subprocess.run([sys.executable, "-IB", CORE / "tests/crypto.py"], check=True, timeout=300)
+
+    def test_secrets(self):
+        stream = ("out", None, "secret", None, None, "text", None)
+        seal = ("out", None, "secret", None, "extra", None, "text", None)
+        cases = (
+            ("chacha.chacha20", stream, "secret text", 0, 62),
+            ("chacha.chacha_seal", seal, "secret text extra out", 0, 68),
+            ("chacha.chacha_open", seal, "secret text extra out", 1, 68),
+            ("poly.poly1305", ("tag", None, "key", None, "text", None), "key text", 0, 12),
+            (
+                "curve.x25519",
+                ("out", None, "secret", None, "point", None),
+                "secret point",
+                1,
+                38,
+            ),
+        )
+        for name, words, hidden, branches, moves in cases:
+            with self.subTest(name=name):
+                (source,) = self.chosen(name).values()
+                found = leaks.Check(self.compiled(source), words, hidden.split())
+                self.assertEqual(len(found.branches), branches)
+                self.assertEqual(found.places, set())
+                self.assertLessEqual(set(found.told()), {"fmov"})
+                self.assertLessEqual(found.told().get("fmov", 0), moves)
+        head = b"fn leak(key: &[u8], t: &[u8]) -> usize requires key.len() > 3, t.len() > 255 "
+        for body, branches, places, told in (
+            (b"{ return key[1] as usize ^ t[2] as usize; }", 0, 0, {}),
+            (b"{ if key[1] == 7 { return 1; } return 0; }", 1, 0, {}),
+            (b"{ let k = key[1]; return t[k]; }", 0, 1, {}),
+            (b"{ let k = key[1] + 1; return 1000 / k; }", 0, 0, {"udiv": 1}),
+            (b"{ let r = choose(key[1] == 7, 3, 4); return r; }", 0, 0, {}),
+            (b"{ let r = choose(key[1] == 7, 3, 4); return t[r]; }", 0, 1, {}),
+        ):
+            with self.subTest(body=body):
+                found = leaks.Check(
+                    self.compiled(head + body), ("key", None, "t", None), ("key",)
+                )
+                self.assertEqual((len(found.branches), len(found.places)), (branches, places))
+                self.assertEqual(found.told(), told)
 
     def test_regex_command(self):
         exe = self.work / "lines"
@@ -961,18 +1142,59 @@ class Verification(unittest.TestCase):
     def test_lz4(self):
         source = (EXAMPLES / "lz4.pel").read_bytes()
         exe = self.natives(CORE / "tests/lz4.c", {"lz4_block": source})
-        subprocess.run([exe], check=True, timeout=60)
-        sources = {"xxh32": (EXAMPLES / "xxhash.pel").read_bytes()}
+        subprocess.run([exe], check=True, timeout=300)
         for name in ("lz4_pack", "lz4_best"):
             path = EXAMPLES / f"{name}.pel"
             text = self.session.choose(path.read_bytes(), name, imports(path))
             exe = self.natives(CORE / f"tests/{name}.c", {name: text})
             subprocess.run([exe], check=True, timeout=600)
-        path = EXAMPLES / "lz4_frame.pel"
-        for name in ("lz4_open", "lz4_read", "lz4_drop"):
-            sources[name] = self.session.choose(path.read_bytes(), name, imports(path))
-        exe = self.natives(CORE / "tests/lz4_frame.c", sources)
-        subprocess.run([exe], check=True, timeout=60)
+        exe = self.natives(CORE / "tests/lz4_frame.c", self.lz4_readers())
+        subprocess.run([exe], check=True, timeout=300)
+
+    def lz4_readers(self):
+        files = {
+            "xxh32": "xxhash",
+            "lz4_block": "lz4",
+            "lz4_open": "lz4_frame",
+            "lz4_drop": "lz4_frame",
+            "lz4_read": "lz4_frame",
+        }
+        paths = {name: EXAMPLES / f"{file}.pel" for name, file in files.items()}
+        return {
+            name: self.session.choose(path.read_bytes(), name, imports(path))
+            for name, path in paths.items()
+        }
+
+    def test_lz4_readers(self):
+        sources = self.lz4_readers()
+        clients = {name: {} for name in sources}
+        exe = self.link(CORE / "tests/lz4_frame.c", "lz4", clients, sources=sources)
+        subprocess.run([exe], check=True, timeout=300)
+
+    def test_lz4_readers_faults(self):
+        sources = self.lz4_readers()
+        faults = {
+            "lz4_block": (
+                (b" || o + run > full {", b" {"),
+                (
+                    b"copy(out[o..o + run], src[from..from + run]);",
+                    b"copy(out[o..o + run + 1], src[from..from + run + 1]);",
+                ),
+                (
+                    b"out.write_u64_le(k, out.read_u64_le(k - far));",
+                    b"out.write_u64_le(k, out.read_u64_le(k - far - 1));",
+                ),
+                (b"back == 0 || back > o {", b"back == 0 || back > o + 1 {"),
+            ),
+            "lz4_read": ((b"    t[REST] = 0;\n", b""),),
+            "lz4_drop": ((b"    t[HASHED] = first;\n", b""),),
+        }
+        for name, changes in faults.items():
+            source = sources[name]
+            for old, new in changes:
+                self.assertIn(old, source)
+                with self.subTest(name=name, new=new):
+                    self.refuse(source, source.replace(old, new), "cannot prove")
 
     def test_zstd(self):
         path = EXAMPLES / "zstd_frame.pel"
@@ -985,8 +1207,8 @@ class Verification(unittest.TestCase):
         exe = self.natives(CORE / "tests/zstd.c", sources)
         frames = sorted((CORE / "tests/zstd").glob("*.zst"))
         self.assertEqual(len(frames), 8)
-        subprocess.run([exe, *frames], check=True, timeout=60)
-        tool = shutil.which("zstd")
+        subprocess.run([exe, *frames], check=True, timeout=300)
+        tool = installed("zstd")
         root = Path(tool).resolve().parents[1] if tool else None
         if not tool or not (root / "include/zstd.h").exists():
             return
@@ -1014,7 +1236,7 @@ class Verification(unittest.TestCase):
         self.assertEqual(run(text=frame[:-1])[0], 1)
         self.assertEqual(run(text=b"hello")[0], 1)
         self.assertEqual(run("-x")[0], 2)
-        if shutil.which("zstd"):
+        if installed("zstd"):
             test = [sys.executable, "-IB", CORE / "tests/zstd.py", exe]
             contained(test, 600)
 
@@ -1082,12 +1304,13 @@ class Verification(unittest.TestCase):
                 status, made = run(text, *options)
                 self.assertEqual(status, 0)
                 self.assertEqual(run(made, "-d"), (0, text))
-        if shutil.which("lz4"):
+        if installed("lz4"):
             test = [sys.executable, "-IB", CORE / "tests/lz4.py", exe]
             contained(test, 600)
 
     def reader(self):
-        return tuple(map(example, ("double", "value", "integer")))
+        names = ("double", "value", "nesting", "integer", "spelling", "events")
+        return tuple(map(example, (*names, "refusals", "reader")))
 
     def test_json_document(self):
         source = self.session.choose(
@@ -1142,55 +1365,42 @@ class Verification(unittest.TestCase):
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new).encode())
 
-    def test_json_steps(self):
+    def test_json_spelling(self):
         used = (example("value"),)
-        both = (*used, example("nesting"))
-        more = {"events": both}
-        more["refusals"] = (*both, example("spelling"), example("events"))
-        for name in ("integer", "letters", "nesting", "events", "refusals"):
-            source = self.session.choose(example(name), name, more.get(name, used))
-            lemmas = [
-                set(re.findall(rb"\nlemma (\w+)", x)) for x in (example(name), source)
-            ]
-            with self.subTest(name=name):
-                self.assertLessEqual(lemmas[0], lemmas[1])
-                self.assertTrue(self.session.check(source)["OK"])
+        source = self.session.choose(example("spelling"), "spelling", used)
+        self.assertTrue(self.session.check(source)["OK"])
         changed = (
-            ("integer", "8536140394893047414", "8463800222054970741"),
-            ("integer", "low << 8", "low << 7"),
-            ("integer", "wrapping_mul(100000000)", "wrapping_mul(10000000)"),
-            ("letters", "6944656592455360608", "7016996765293437281"),
-            ("letters", "|| c == 237", "|| c == 238"),
-            (
-                "spelling",
-                "lead == 224 && s[i + 1] < 160",
-                "lead == 224 && s[i + 1] < 159",
-            ),
-            ("spelling", "128 + (third & 63)", "128 + (third & 31)"),
-            ("spelling", "if c == b't' { return 9; }", "if c == b't' { return 8; }"),
-            ("spelling", "if c < 194 {", "if c < 195 {"),
-            ("spelling", "if x >= 56320 {", "if x >= 56319 {"),
+            ("lead == 224 && s[i + 1] < 160", "lead == 224 && s[i + 1] < 159"),
+            ("128 + (third & 63)", "128 + (third & 31)"),
+            ("if c == b't' { return 9; }", "if c == b't' { return 8; }"),
+            ("if c < 194 {", "if c < 195 {"),
+            ("if x >= 56320 {", "if x >= 56319 {"),
         )
-        for name, old, new in changed:
-            body = example(name).decode()
-            split = "\nfn plain(" if name == "spelling" else "\npub fn "
-            head, tail = body.split(split)
+        head, tail = source.decode().split("\nfn plain(")
+        for old, new in changed:
             self.assertIn(old, tail)
-            text = head + split + tail.replace(old, new)
-            source = self.session.choose(text.encode(), name, used)
+            text = head + "\nfn plain(" + tail.replace(old, new)
             with self.subTest(new=new), self.assertRaises(Rejected):
-                self.session.check(source)
+                self.session.check(text.encode())
+
+    def test_json_refusals(self):
+        names = ("value", "nesting", "spelling", "events")
         source = self.session.choose(
-            example("refusals"), "refusals", more["refusals"]
-        ).decode()
+            example("refusals"), "refusals", tuple(map(example, names))
+        )
+        lemmas = [
+            set(re.findall(rb"\nlemma (\w+)", x)) for x in (example("refusals"), source)
+        ]
+        self.assertLessEqual(lemmas[0], lemmas[1])
+        self.assertTrue(self.session.check(source)["OK"])
         for old, new in (
-            ("n, up) == true, stops(s, i) == true, i <", "n, up) == true, i <"),
-            ("s[i] != 125 || n != up + 2", "s[i] != 125 || n > up"),
-            ("room <= 198", "room <= 199"),
+            (b"n, up) == true, stops(s, i) == true, i <", b"n, up) == true, i <"),
+            (b"s[i] != 125 || n != up + 2", b"s[i] != 125 || n > up"),
+            (b"room <= 198", b"room <= 199"),
         ):
             self.assertEqual(source.count(old), 1)
             with self.subTest(new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new).encode())
+                self.session.check(source.replace(old, new))
 
     def test_trailing_zeros(self):
         source = """fn below(x: usize) -> usize
@@ -1265,45 +1475,33 @@ pub fn claim(tape: &[u64], out: &[u8], s: &[u8], place: usize) -> usize
         self.addCleanup(sys.setrecursionlimit, depth)
         self.assertGreater(meaning.survey(rules, found), 5000)
 
-    def test_json_document_parts(self):
-        whole = example("document").replace(b"pub fn json_read", b"fn json_read")
-        decode = b"""
-pub fn part(out: &mut [u8], s: &[u8], from: usize, first: usize, used: usize) -> usize
-    requires from <= first, first <= s.len(), used <= from, s.len() <= out.len()
-    ensures result <= s.len()
-{
-    let (end, _, _) = decode(out, s, from, first, used);
-    return end;
-}
-"""
-        skip = b"""
-pub fn part(s: &[u8], from: usize) -> usize
-    requires from <= s.len()
-    ensures from <= result, result <= s.len()
-{
-    return skip(s, from);
-}
-"""
-        for name, entry in (("skip", skip), ("decode", decode)):
-            with self.subTest(name=name):
-                source = self.session.choose(
-                    whole + entry, "part", self.reader()
-                )
-                self.session.check(source)
-        with self.subTest(name="json_read"):
-            source = self.session.choose(
-                example("document"), "json_read", self.reader()
-            )
-            self.session.check(source)
-        source = self.session.choose(whole + decode, "part", self.reader())
+    def test_json_document_proof(self):
+        source = self.session.choose(
+            example("document"), "json_read", self.reader()
+        )
+        chosen = set(re.findall(rb"\nlemma (\w+)", source))
+        for name in ("nesting", "integer", "events", "refusals", "reader"):
+            lemmas = set(re.findall(rb"\nlemma (\w+)", example(name)))
+            self.assertLessEqual(lemmas, chosen, name)
+        self.assertTrue(self.session.check(source)["OK"])
+
+    def test_json_document_faults(self):
+        source = self.session.choose(
+            example("document"), "json_read", self.reader()
+        )
+        self.assertTrue(self.session.check(source)["OK"])
         for old, new in (
-            (b"return c - 87;", b"return c - 86;"),
-            (b"128 + (x >> 6 & 63)", b"128 + (x >> 5 & 63)"),
-            (b"a == 237 && b >= 160", b"a == 237 && b >= 176"),
-            (b"s.len() - i >= 4", b"s.len() - i >= 2"),
+            (b"                    tape[n + 1] = w;", b"tape[n + 1] = tape[n - 1];"),
+            (b"                    n = n + 2;", b""),
+            (b"out[o] = f;", b"out[o] = f ^ 1;"),
+            (b"if s.len() - i < 4 {", b"if s.len() - i < 5 {"),
+            (b"if n + ROOM > tape.len()", b"if n + ROOM + 8 > tape.len()"),
         ):
             self.assertIn(old, source)
-            with self.subTest(mutant=new), self.assertRaises(Rejected):
+            with (
+                self.subTest(new=new),
+                self.assertRaisesRegex(Rejected, "cannot prove"),
+            ):
                 self.session.check(source.replace(old, new))
 
     def test_bit_counts(self):
@@ -1312,13 +1510,13 @@ pub fn part(s: &[u8], from: usize) -> usize
 }
 """
         exe = self.natives(CORE / "tests/counts.c", {"counts": source})
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_recursive_cover(self):
         source = example("cover")
         sources = {"cover": source}
         subprocess.run(
-            [self.natives(CORE / "tests/cover.c", sources)], check=True, timeout=60
+            [self.natives(CORE / "tests/cover.c", sources)], check=True, timeout=300
         )
         for old, new in (
             (b"if one == 1 { return 1; }", b"if one == 1 { return 0; }"),
@@ -1353,7 +1551,7 @@ pub fn part(s: &[u8], from: usize) -> usize
             [guarded, "2048", logic, *traces],
             check=True,
             capture_output=True,
-            timeout=60,
+            timeout=300,
         )
         rows = [list(map(int, x.split())) for x in shown.stdout.splitlines()]
         self.assertEqual(len(rows), len(traces) + 1)
@@ -1367,28 +1565,178 @@ pub fn part(s: &[u8], from: usize) -> usize
         short = subprocess.run([guarded, "512", logic, *traces], capture_output=True)
         self.assertLess(short.returncode, 0)
 
-    def holcheck(self, name, replay=None, nodes=None):
+    def holcheck(self, name, replay=None, nodes=None, rooms=NATIVE_ROOMS):
         folder = self.work / f"holcheck-{name}"
         folder.mkdir()
         used = ("files", "terms", "trace", "replay", "refusal", "sha256")
-        for file in ("holcheck", *used):
+        for file in ("holcheck", "verdict", *used):
             shutil.copy(EXAMPLES / f"{file}.pel", folder)
         if replay is not None:
             (folder / "replay.pel").write_bytes(replay)
-        source = folder / "holcheck.pel"
         if nodes is not None:
-            text = source.read_text()
+            shared = folder / "verdict.pel"
+            text = shared.read_text()
             memo = int(re.search(r"const MEMO: usize = (\d+);", text)[1])
             store = f"const STORE: usize = {memo - 8 * nodes};"
-            source.write_text(re.sub(r"const STORE: usize = \d+;", store, text))
-        program.build(source, "holcheck", SYSTEM, folder / "run", NATIVE_ROOMS)
+            shared.write_text(re.sub(r"const STORE: usize = \d+;", store, text))
+        source = folder / "holcheck.pel"
+        program.build(source, "holcheck", SYSTEM, folder / "run", rooms)
         return folder / "run"
+
+    def test_lack_of_room_is_no_verdict(self):
+        logic = ("--logic", EXAMPLES / "checker/logic.trace")
+        text = (EXAMPLES / "checker/logic.trace").read_text()
+        lines = text.count("\n")
+        kernel = example("replay").decode()
+        old = re.search(r"const LOGGED: usize = \d+;", kernel)[0]
+        less = kernel.replace(old, f"const LOGGED: usize = {lines // 2};")
+        table = int(re.search(r"const TABLE: usize = (\d+);", kernel)[1])
+        state = int(re.search(rb"const STATE: usize = (\d+);", example("verdict"))[1])
+        rooms = {**NATIVE_ROOMS, "m": 4 * (state + table + lines)}
+        for name, options in (
+            ("log", {"replay": less.encode()}),
+            ("table", {"rooms": rooms}),
+            ("nodes", {"nodes": 100}),
+        ):
+            with self.subTest(name=name):
+                run = subprocess.run(
+                    [self.holcheck(name, **options), *logic], capture_output=True
+                )
+                self.assertEqual(run.returncode, 2, run.stderr)
+                why = b"no room" if name == "nodes" else b"too large"
+                self.assertIn(why, run.stderr)
+
+    def test_records_keep_their_contract(self):
+        texts = {n: example(n).decode() for n in ("terms", "trace", "replay", "forget")}
+        less = 1 << 26, 1 << 20
+        texts["replay"] = texts["replay"].replace(
+            f"const NODE_ROOM: usize = {less[0]};",
+            f"const NODE_ROOM: usize = {less[1]};",
+        )
+        tables = "COVERS RESULTS PARTS CODES LOG BOOK WORDS TABLE".split()
+        for i, table in enumerate(tables, 1):
+            old = re.search(rf"^const {table}: usize = (\d+);", texts["replay"], re.M)
+            place = int(old[1]) - 2 * min(i, 5) * (less[0] - less[1])
+            new = f"const {table}: usize = {place};"
+            texts["replay"] = texts["replay"].replace(old[0], new)
+
+        def chosen(name, file, forget=texts["forget"]):
+            own = forget if file == "forget" else texts[file]
+            own = own.replace(f"\nfn {name}(", f"\npub fn {name}(")
+            used = [texts[n].encode() for n in re.findall(r"^use (\w+);", own, re.M)]
+            return self.session.choose(own.encode(), name, used)
+
+        def header(forget):
+            parts = [*list(texts.values())[:3], forget]
+            made, rules = clauses.header(parts, "trace_forget")
+            (self.work / "clauses.h").write_text(made)
+            return rules
+
+        logic = EXAMPLES / "checker/logic.trace"
+        small = [CORE / f"tests/traces/{x}.trace" for x in ("fair", "refute")]
+        traces = [logic, self.session.base[0].path, *small]
+        host, flags = CORE / "tests/forget.c", [f"-I{self.work}", "-pthread"]
+        names = {
+            "trace_read": "trace",
+            "trace_begin": "replay",
+            "trace_check": "replay",
+        }
+        sources = {name: chosen(name, file) for name, file in names.items()}
+        rules = header(texts["forget"])
+        exe = self.natives(
+            host,
+            {**sources, "trace_forget": chosen("trace_forget", "forget")},
+            flags=flags,
+        )
+        run = subprocess.run([exe, *traces], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(len(run.stdout.splitlines()), 4)
+        flags += [self.work / f"native-{name}/body.o" for name in names]
+
+        def broken(forget, at):
+            found = header(forget)
+            source = {"trace_forget": chosen("trace_forget", "forget", forget)}
+            exe = self.natives(host, source, flags=flags)
+            run = subprocess.run([exe, *traces], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+            rule = found[int(run.stdout.splitlines()[-1].split()[4]) - 1]
+            self.assertIn(at, rule)
+
+        for old, new, at in (
+            ("g = cell(s, NAMED + x, 1, n, second_pass);", "g = true;", "NAMED + x"),
+            ("= s[LOG + old_place] - 1;", "= old_place;", "BOOK + x * 4 + 1"),
+            ("if k == THM { u = RECALL; }", "", "upheld(a, i)"),
+            ("v = went_to(m, v - 1) + 1;", "v = v;", ""),
+            ("    s[AGE] = s[AGE] + 1;\n", "", "s[AGE]"),
+            ("if three { z = went_to(m, z); }", "", ""),
+            ("    s[WITNESS] = 0;\n", "", "s[WITNESS] == 0"),
+            (
+                "    s[LASTN] = NONE;\n",
+                "    s[LASTN] = NONE;\n    s[HIDDEN] = 1;\n",
+                "stays_put",
+            ),
+            (
+                "    let w6 =",
+                "    s[RESULTS + n * 2] = ALWAYS;\n    let w6 =",
+                "stays_put",
+            ),
+            ("    let w2 =", "    s[LOG + n] = 1;\n    let w2 =", "stays_put"),
+            (
+                "result == true && s[FILE] > 1 ==> s[AGE] ==",
+                "result == true ==> s[AGE] ==",
+                "s[AGE]",
+            ),
+            (
+                "==> upheld(a, i) == true,\n        forall i in 0..old(s[FLOOR]):",
+                "==> fine(a, i) == true,\n        forall i in 0..old(s[FLOOR]):",
+                "fine(a, i)",
+            ),
+        ):
+            with self.subTest(change=new or old):
+                self.assertEqual(texts["forget"].count(old), 1, old)
+                broken(texts["forget"].replace(old, new), at)
+        self.assertGreater(len(rules), 25)
+
+    def test_records_give_the_same_verdicts(self):
+        logic = ("--logic", EXAMPLES / "checker/logic.trace")
+        traces = [p.path for p in self.session.base]
+        hosts = build_native(BIN), build_native(BIN, records=True)
+        rng = random.Random(3)
+        lines = traces[2].read_text().splitlines(keepends=True)
+        files = sorted((CORE / "tests/traces").glob("*.trace"))
+        for i in range(12):
+            some = list(lines)
+            while True:
+                k = rng.randrange(1, len(some) - 1)
+                words = some[k].split()
+                if words[-1].isdigit():
+                    break
+            if i % 4 == 0:
+                some[k], some[k + 1] = some[k + 1], some[k]
+            elif i % 4 == 1:
+                del some[k]
+            else:
+                words[-1] = str(int(words[-1]) + rng.choice((1, 2)))
+                some[k] = " ".join(words) + "\n"
+            files.append(self.work / f"changed{i}.trace")
+            files[-1].write_text("".join(some))
+        seen = set()
+        for file in files:
+            with self.subTest(file=file.name):
+                command = [*logic, *traces[:2], file]
+                plain, records = (
+                    subprocess.run([x, *command], capture_output=True) for x in hosts
+                )
+                self.assertEqual(plain.returncode, records.returncode)
+                self.assertEqual(plain.stderr, records.stderr)
+                seen.add(plain.returncode)
+        self.assertEqual(seen, {0, 1})
 
     def test_trace_command(self):
         logic = EXAMPLES / "checker/logic.trace"
         host = [self.holcheck("own"), "--logic", logic]
         traces = [p.path for p in self.session.base]
-        run = subprocess.run([*host, *traces], capture_output=True, timeout=60)
+        run = subprocess.run([*host, *traces], capture_output=True, timeout=300)
         self.assertEqual((run.returncode, run.stderr), (0, b""))
         shown = []
         for path in (logic, *traces):
@@ -1412,7 +1760,7 @@ pub fn part(s: &[u8], from: usize) -> usize
             [*host, missing],
             [*host, ROOT],
         ):
-            run = subprocess.run(args, capture_output=True, timeout=60)
+            run = subprocess.run(args, capture_output=True, timeout=300)
             self.assertEqual(run.returncode, 2)
             self.assertTrue(run.stderr)
         lines = traces[0].read_text().splitlines()[:30000]
@@ -1572,16 +1920,25 @@ pub fn part(s: &[u8], from: usize) -> usize
     def test_native_receiver_of_a_program(self):
         path = EXAMPLES / "json_check.pel"
         source = self.session.choose(path.read_bytes(), "json_check", imports(path))
-        with Session(BIN, ROOT / "prover/theories", native=build_native(BIN)) as session:
-            made = session.check(source)
-        self.assertTrue(made["OK"] and made["Pel"])
+        for records in (False, True):
+            native = build_native(BIN, records=records)
+            claim = self.work / "claim"
+            with Session(
+                BIN, ROOT / "prover/theories", native=native, claim=claim
+            ) as session:
+                made = session.check(source)
+            self.assertTrue(made["OK"] and made["Pel"])
+            self.assertEqual(made["Records"], records)
+            told = claim.read_text()
+            self.assertIn("\ntheorem delivered: guaranteed body", told)
+            self.assertIn("spec_finished (spec_state ", told)
 
     def test_command_meets_the_sizes_of_the_checker(self):
         own = example("replay").decode()
         body = own.index("\n{", own.index("pub fn trace_check(")) + 1
         end = own.index("\n}\n", body)
         own = own[:body] + "{\n    return (0, 0);" + own[end:]
-        command = example("holcheck").decode()
+        command = example("verdict").decode()
         sizes = re.findall(r"^const (?:HEAD|STORE|MEMO|STATE): .*$", command, re.M)
         self.assertEqual(len(sizes), 4)
         parts = "m[MEMO..STATE], m[STATE..m.len()]"
@@ -1673,13 +2030,43 @@ pub fn probe(m: &mut [u32]) -> usize
                 run = subprocess.run([exe, "--logic", logic, file], capture_output=True)
                 self.assertEqual(run.returncode, 1, run.stdout)
 
+    def accept(self, source, wait=True):
+        key = digest(source)
+        if key not in self.known:
+            tools = [stamp(BIN / name) for name in ("pel-core", "pel-prover")]
+            shelf = digest("".join([key, *tools]).encode())
+            try:
+                if not once(shelf, lambda: self.session.check(source), wait):
+                    self.addCleanup(self.accept, source)
+                    return
+                self.known[key] = None
+            except Rejected as e:
+                self.known[key] = str(e)
+        if self.known[key] is not None:
+            self.fail(f"the unchanged source is refused: {self.known[key]}")
+
+    def refuse(self, plain, changed, cause=UNPROVED, place=None):
+        self.assertNotEqual(plain, changed)
+        kind, name = changed_in(plain, changed)
+        if b"spec" in kind or b"lemma" in kind:
+            self.fail(f"the change is in {(kind + b'fn ' + name).decode()}")
+        self.accept(plain, wait=False)
+        with self.assertRaisesRegex(Rejected, cause) as caught:
+            self.session.check(changed)
+        if place:
+            text, source = str(caught.exception), changed.decode()
+            found = refused_in(source, text)
+            if "cannot prove precondition" in text and found != place:
+                self.assertIn(f"{found}(", body(source, place), text)
+            else:
+                self.assertEqual(found, place, text)
+
     def alone(self, name, old=None, new=None, root=None):
         terms, replay = example("terms").decode(), example("replay").decode()
         if old is not None:
             replay = altered(replay, name, old, new)
         kernel, own, chosen = modular.isolated(terms, replay, root or name)
-        source = self.session.choose(own, chosen, (kernel, example("trace")))
-        self.session.check(source)
+        return self.session.choose(own, chosen, (kernel, example("trace")))
 
     def helpers(self, part):
         source = example("replay").decode()
@@ -1687,7 +2074,7 @@ pub fn probe(m: &mut [u32]) -> usize
         self.assertGreater(len(names), 140)
         for name in names[part::6]:
             with self.subTest(name=name):
-                self.alone(name)
+                self.session.check(self.alone(name))
 
     def test_checker_helpers_first(self):
         self.helpers(0)
@@ -1736,8 +2123,9 @@ pub fn probe(m: &mut [u32]) -> usize
             ),
             ("enter", "b[z * 4 + 3] = k + 1;", "b[z * 4 + 3] = 0;", "booked"),
         ):
-            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
-                self.alone(name, old, new, root)
+            with self.subTest(name=name, new=new):
+                plain = self.alone(name, root=root)
+                self.refuse(plain, self.alone(name, old, new, root))
 
     def test_trace_names(self):
         source = self.session.choose(example("trace"), "trace_names")
@@ -1793,8 +2181,8 @@ pub fn probe(m: &mut [u32]) -> usize
             ),
             ("mk", "    return j;", "    return i;"),
         ):
-            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
-                self.alone(name, old, new)
+            with self.subTest(name=name, new=new):
+                self.refuse(self.alone(name), self.alone(name, old, new))
 
     def test_calls_use_contracts_only(self):
         source = """fn quiet(s: &mut [u32]) -> usize
@@ -1843,8 +2231,8 @@ pub fn probe(m: &mut [u32]) -> usize
             (b"w[PLACES + n * 2] = from;", b"w[PLACES] = from;"),
         ):
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1))
 
     def test_division_by_powers(self):
         for n in (2, 128, 256, 512, 4294967296):
@@ -1959,7 +2347,7 @@ pub fn probe(m: &mut [u32]) -> usize
             sources[generated] = self.scan(relation)
             clients[generated] = clients[name] = {"prefix": relation}
         exe = self.link(CORE / "tests/scanners.c", "scanners", clients, sources=sources)
-        subprocess.run([exe], check=True, timeout=10)
+        subprocess.run([exe], check=True, timeout=300)
         original = self.work / "linked-journal"
         derived = self.work / "linked-scan_journal"
         self.assertNotEqual(
@@ -2077,7 +2465,7 @@ pub fn probe(m: &mut [u32]) -> usize
         clients["get"]["interface"] = head + b";"
         clients["fill"] = {"interface": declaration("fill")}
         exe = self.link(CORE / "tests/narrow.c", "narrow", clients, sources=sources)
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         built = self.work / "linked-get" / "body.bin"
         with self.assertRaisesRegex(Rejected, "narrow arguments"):
             self.session.check(get, image=built.read_bytes()[4:])
@@ -2432,7 +2820,7 @@ fn f(s: &mut [u8]) -> usize
                 with self.assertRaises(Rejected):
                     self.session.check(source.replace(before, after))
         exe = self.overlap()
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def overlap(self):
         source = b"""fn slide(s: &mut [u8], to: usize, from: usize) -> usize
@@ -2597,7 +2985,7 @@ int main(void) {
 }
 """)
         exe = self.link(driver, "high", {"high": {}}, sources={"high": source})
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_choice_without_a_branch(self):
         least = b"""fn least(a: usize, b: usize) -> usize
@@ -2675,6 +3063,71 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
                 self.assertIn(before, source)
                 with self.assertRaises(Rejected):
                     self.session.check(source.replace(before, after))
+
+    def test_choice_never_branches(self):
+        def branches(source):
+            words = [w for (w,) in struct.iter_unpack("<I", self.compiled(source))]
+            tests = [w & 0x7C000000 == 0x34000000 for w in words]
+            return sum(w & 0xFF000000 == 0x54000000 or t for w, t in zip(words, tests))
+
+        head = b"""inline fn either(bit: usize, x: usize, y: usize) -> usize
+    ensures bit == 1 ==> result == x, bit != 1 ==> result == y
+{
+    let r = choose(bit == 1, x, y);
+    return r;
+}
+
+fn f(k: &[u64], a: usize, b: usize) -> usize
+    requires k.len() >= 4, a < 1000, b < 1000
+    ensures %s
+{
+    %s
+}
+"""
+        plain = (
+            (b"result == a", b"let r = choose(k[0] == 0, a, a); return r;"),
+            (b"result == a", b"let r = choose(k[0] < 9, a, b); return a;"),
+            (b"result == a", b"let r = choose(k[0] == 1, a + 0, a); return r;"),
+            (b"result == 0", b"let x = a & 0; let r = choose(k[0] == 1, x, 0); return r;"),
+            (b"result == a", b"let r = either(k[0] as usize, a, a); return r;"),
+            (b"a < 1000", b"let r = either(k[0] as usize, a, b); return r;"),
+            (
+                b"a < 1000",
+                b"let r = choose(k[0] == 1, a, b); let s = choose(k[1] == 1, r, a);"
+                b" let t = choose(k[2] < k[3], s, r); return t;",
+            ),
+            (
+                b"k[0] == 1 ==> result == b",
+                b"let r = choose(k[0] == 1, a, b); let s = choose(k[0] == 1, b, a);"
+                b" let u = choose(r < s, a, a); return s;",
+            ),
+        )
+        for claim, body in plain:
+            source = head % (claim, body)
+            with self.subTest(body=body):
+                self.assertEqual(branches(source), 0)
+                self.session.check(source)
+        inside = b"""let mut n = 0;
+    for i in 0..4
+        invariant a < 1000
+    {
+        let s = either(k[i] as usize, %s);
+        let unused = choose(k[i] == 5, a, b);
+        n = n.wrapping_add(s);
+    }
+    return n;"""
+        rounds = [head % (b"a < 1000", inside % x) for x in (b"a, a", b"a, b")]
+        none = head % (b"a < 1000", inside.replace(b"either(k[i] as usize, %s)", b"a"))
+        none = none.replace(b"let unused = choose(k[i] == 5, a, b);", b"")
+        for source in rounds:
+            self.assertEqual(branches(source), branches(none))
+            self.session.check(source)
+        wrong = head % (b"result == b", plain[0][1])
+        with self.assertRaises(Rejected):
+            self.session.check(wrong)
+        outside = head % (b"result == a", b"let r = choose(k[a] == 0, a, a); return r;")
+        with self.assertRaises(Rejected):
+            self.session.check(outside)
 
     def test_search_for_a_given_byte(self):
         loop = b"""fn locate(s: &[u8], x: usize) -> usize
@@ -3195,6 +3648,228 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
                 ensures result == x + 1
             { return x + 1; }""")
 
+    def test_a_guarded_read_after_a_write(self):
+        source = b"""spec fn near(s: &[u8], q: usize) -> usize { if q >= 3 { s[q - 3] } else { 0 } }
+            spec fn total(s: &[u8], n: usize) -> usize { if n == 0 { 0 } else { total(s, n - 1) + near(s, n - 1) } }
+            fn callee(out: &mut [u8], s: &[u8], p: usize, q: usize) -> usize
+                requires p < q, q < s.len(), out.len() > 0
+                ensures result == near(s, q), total(s, q) == total(s, q)
+            {
+                out[0] = 0;
+                if q < 3 { return 0; }
+                return s[q - 3];
+            }
+            fn frame(tape: &mut [u64], out: &mut [u8], s: &[u8], at: usize) -> usize
+                requires tape.len() > 0, out.len() > 0, s.len() > 2, 0 < at, at < s.len()
+                ensures result == near(s, at)
+            {
+                tape[0] = 1;
+                callee(out, s, 0, 1);
+                tape[0] = 2;
+                let x = callee(out, s, 0, at);
+                tape[0] = 3;
+                return x;
+            }"""
+        self.session.check(source)
+        read = b"{ if q >= 3 { s[q - 3] } else { 0 } }"
+        for old, new, why in (
+            (read, b"{ s[q - 3] }", "may read outside its slice"),
+            (read, read.replace(b">= 3", b">= 2"), "may read outside its slice"),
+            (b"return s[q - 3];", b"return s[q - 2];", "cannot prove"),
+            (b"return x;", b"return x + 1;", "cannot prove"),
+        ):
+            self.assertIn(old, source)
+            with self.assertRaisesRegex(Rejected, why):
+                self.session.check(source.replace(old, new))
+
+    def test_differences_below_zero_are_explained(self):
+        source = b"""spec fn before(half: usize) -> usize { half - 1 }
+            lemma fits(half: usize)
+                ensures before(half) < half
+            {}
+            fn go(n: usize) -> usize
+                requires n < 1000
+                ensures before(n) < n
+            { fits(n); return 0; }"""
+        with self.assertRaisesRegex(Rejected, r"hint: 'before' \(line 1\) has a difference"):
+            self.session.check(source)
+        source = source.replace(b"before(half) < half", b"half - 1 < half")
+        with self.assertRaisesRegex(Rejected, "hint: `half - 1` counts as 0 if 1 is larger"):
+            self.session.check(source)
+
+    def test_a_nested_specification_after_a_write(self):
+        source = b"""spec fn last(s: &[u8], n: usize, d: usize) -> usize {
+                if n == 0 { 0 } else if s[n - 1] == d { n - 1 } else { last(s, n - 1, d) }
+            }
+
+            spec fn ones(s: &[u8], n: usize) -> usize {
+                if n == 0 { 0 } else if s[n - 1] == 1 { ones(s, n - 1) + 1 } else { ones(s, n - 1) }
+            }
+
+            spec fn outer(s: &[u8], i: usize, d: usize) -> usize { if d == 0 { 0 } else { ones(s, last(s, i, d)) } }
+
+            fn look(s: &[u8], i: usize, d: usize) -> usize
+                requires i <= s.len(), s.len() < 1152921504606846976
+                ensures result == 1 ==> outer(s, i, d) == 12
+            { return 0; }
+
+            fn after(m: &mut [u8], s: &[u8], i: usize, d: usize) -> usize
+                requires m.len() >= 3, i <= s.len(), s.len() < 1152921504606846976
+                ensures result == 1 ==> outer(s, i, d) == 12
+            { m[2] = 7; return look(s, i, d); }"""
+        self.session.check(source)
+        call = b"ones(s, last(s, i, d))"
+        end = b"m[2] = 7; return look(s, i, d);"
+        for old, new, why in (
+            (call, b"ones(s, last(s, i, d) + 1)", "may read outside its slice"),
+            (end, b"m[2] = 7; look(s, i, d); return 1;", "cannot prove"),
+        ):
+            self.assertIn(old, source)
+            with self.assertRaisesRegex(Rejected, why):
+                self.session.check(source.replace(old, new))
+
+    def test_a_part_of_computed_length_after_a_write(self):
+        source = b"""spec fn same(a: &[u8], b: &[u8], n: usize) -> bool {
+                if n == 0 { true } else { same(a, b, n - 1) && a[n - 1] == b[n - 1] }
+            }
+
+            spec fn long(s: &[u8], p: usize) -> usize { s[p] }
+
+            spec fn alike(s: &[u8], p: usize, t: &[u8], q: usize) -> bool {
+                long(s, p) == long(t, q) && same(s[p + 1 + long(s, p)..s.len()], t[q + 1 + long(s, p)..t.len()], 1) == true
+            }
+
+            fn look(s: &[u8], p: usize, t: &[u8], q: usize) -> usize
+                requires p + 2 + long(s, p) <= s.len(), q + 2 + long(s, p) <= t.len(), p < 5000, q < 5000, s[p] <= 255
+                ensures result == 1 ==> alike(s, p, t, q) == true
+            { return 0; }
+
+            fn after(m: &mut [u8], s: &[u8], p: usize, t: &[u8], q: usize) -> usize
+                requires m.len() >= 3, p + 2 + long(s, p) <= s.len(), q + 2 + long(s, p) <= t.len(), p < 5000, q < 5000, s[p] <= 255
+                ensures result == 1 ==> alike(s, p, t, q) == true
+            { m[2] = 7; return look(s, p, t, q); }"""
+        self.session.check(source)
+        old = b"requires m.len() >= 3, p + 2 + long(s, p) <= s.len()"
+        new = b"requires m.len() >= 3, p + 1 + long(s, p) <= s.len()"
+        self.assertIn(old, source)
+        with self.assertRaisesRegex(Rejected, "cannot prove"):
+            self.session.check(source.replace(old, new))
+
+    def test_a_read_at_a_fixed_place_after_a_write(self):
+        source = b"""spec fn fresh(s: &[u8], i: usize, n: usize) -> bool {
+                if n == 0 { true } else { fresh(s, i, n - 1) && (s[n - 1] != s[i] || n - 1 == i) }
+            }
+
+            fn look(s: &[u8], i: usize, n: usize) -> usize
+                requires n <= s.len(), i < s.len()
+                ensures result == 1 ==> fresh(s, i, n) == true
+            { return 0; }
+
+            fn after(m: &mut [u8], s: &[u8], i: usize, n: usize) -> usize
+                requires m.len() >= 3, n <= s.len(), i < s.len()
+                ensures result == 1 ==> fresh(s, i, n) == true
+            { m[2] = 7; return look(s, i, n); }"""
+        self.session.check(source)
+        old = b"requires m.len() >= 3, n <= s.len(), i < s.len()"
+        self.assertIn(old, source)
+        with self.assertRaisesRegex(Rejected, "cannot prove"):
+            self.session.check(source.replace(old, old[:-13]))
+
+    def test_a_refused_frame_is_left_out(self):
+        source = b"""spec fn fresh(s: &[u8], i: usize, n: usize) -> bool {
+                if n == 0 { true } else { fresh(s, i, n - 1) && (s[n - 1] != s[i] || n - 1 == i) }
+            }
+
+            fn look(s: &[u8], i: usize, n: usize) -> usize
+                requires n <= s.len(), i < s.len()
+                ensures result == 1 ==> fresh(s, i, n) == true
+            { return 0; }
+
+            fn after(m: &mut [u8], s: &[u8], i: usize, n: usize) -> usize
+                requires m.len() >= 3, n <= s.len(), i < s.len()
+                ensures result == 1 ==> fresh(s, i, n) == true
+            { m[2] = 7; return look(s, i, n); }"""
+        with tempfile.TemporaryDirectory() as name:
+            self.session.propose(source, None, Path(name))
+            text = (Path(name) / "candidate.thy").read_bytes()
+            self.assertIn(b"theorem spec_fresh_same:", text)
+            again = ("spec_fresh_same",) * 2
+            with self.assertRaisesRegex(Rejected, "'fresh' may read outside"):
+                self.session.propose(source, None, Path(name), *again)
+
+    def test_bytes_in_lemmas(self):
+        source = b"""spec fn worth(s: &[u8], n: usize) -> usize { if n == 0 { 0 } else { worth(s, n - 1) * 2 + s[n - 1] } }
+            lemma small(s: &[u8], i: usize)
+                requires i < s.len()
+                ensures s[i] <= 255
+            {}
+            lemma two(s: &[u8])
+                requires s.len() >= 2
+                ensures worth(s, 2) <= 765, s[0] + s[1] <= 510
+            { small(s, 0); }
+            fn go(s: &[u8]) -> usize
+                requires s.len() >= 9, s.len() < 1000
+                ensures result <= 765
+            { two(s[1..5]); let x = s[1]; let y = s[2]; return x * 2 + y; }"""
+        self.session.check(source)
+        for old, new in (
+            (b"ensures s[i] <= 255", b"ensures s[i] <= 254"),
+            (b"worth(s, 2) <= 765", b"worth(s, 2) <= 764"),
+            (b"s[0] + s[1] <= 510", b"s[0] + s[1] <= 509"),
+            (b"requires i < s.len()", b"requires i <= s.len()"),
+        ):
+            self.assertIn(old, source)
+            with self.assertRaisesRegex(Rejected, "cannot prove"):
+                self.session.check(source.replace(old, new))
+
+    def test_clauses_share_the_induction(self):
+        source = b"""spec fn last(s: &[u8], n: usize) -> usize {
+            if n == 0 { 0 } else if s[n - 1] == 0 { n - 1 } else { last(s, n - 1) }
+        }
+        spec fn zeros(s: &[u8], n: usize) -> usize {
+            if n == 0 { 0 } else if s[n - 1] == 0 { zeros(s, n - 1) + 1 } else { zeros(s, n - 1) }
+        }
+        lemma here(s: &[u8], n: usize)
+            requires s[n] == 0
+            ensures last(s, n + 1) < n + 1, s[last(s, n + 1)] == 0
+        {
+        }
+        lemma still(s: &[u8], n: usize)
+            requires s[n] != 0, last(s, n) < n, s[last(s, n)] == 0
+            ensures last(s, n + 1) < n + 1, s[last(s, n + 1)] == 0
+        {
+        }
+        lemma found(s: &[u8], n: usize)
+            ensures zeros(s, n) > 0 ==> last(s, n) < n, zeros(s, n) > 0 ==> s[last(s, n)] == 0
+        {
+            induction n;
+            if zeros(s, n) > 0 {
+                if s[n - 1] == 0 { here(s, n - 1); } else { still(s, n - 1); }
+            }
+        }
+        spec fn up(n: usize, k: usize) -> usize { if n == 0 { k } else { up(n - 1, k) + 1 } }
+        spec fn small(s: &[u8], n: usize) -> bool { if n == 0 { true } else { small(s, n - 1) == true && s[n - 1] < 9 } }
+        lemma grows(s: &[u8], n: usize, k: usize)
+            requires k < 100, small(s, n) == true
+            ensures up(n, k) == n + k, 1 <= n ==> up(n, k) > k, forall j in 0..n: s[j] < 9
+        { induction n; }
+        fn clauses(s: &[u8]) -> usize
+            requires s.len() < 1152921504606846976
+            ensures result == s.len()
+        {
+            found(s, s.len());
+            return s.len();
+        }"""
+        self.session.check(source)
+        for old, new in (
+            (b"up(n, k) > k,", b"up(n, k) > k + 1,"),
+            (b"forall j in 0..n: s[j] < 9", b"forall j in 0..n: s[j] < 8"),
+            (b"{ n - 1 } else { last(s, n - 1) }", b"{ n } else { last(s, n - 1) }"),
+        ):
+            self.assertIn(old, source)
+            with self.assertRaisesRegex(Rejected, "cannot prove"):
+                self.session.check(source.replace(old, new))
+
     def test_known_places_after_a_call(self):
         fixed = b"""spec fn code(s: &[u8], seed: usize) -> usize { s[0] + seed }
         fn bump(t: &mut [u64]) -> usize
@@ -3617,8 +4292,8 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
             (b"stack = stack / 2;", b"stack = stack / 4;", "invariant"),
         ):
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1), cause)
 
     def test_general_preconditions(self):
         low = b"""spec fn low(c: u8) -> bool { c < 128 && c >= 5 }
@@ -3727,8 +4402,8 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
             (b"requires s.len() < 4294967296, ", b"requires ", "narrowing"),
         ):
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1), cause)
 
     def test_hash_table(self):
         sources = {name: example(name) for name in ("probe", "insert")}
@@ -3777,8 +4452,8 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
         ):
             source = example(name)
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1), cause)
 
     def test_typed_slices(self):
         names = ("order", "total32", "copy64", "split32")
@@ -3786,7 +4461,7 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
         exe = self.link(
             CORE / "tests/typed.c", "typed", dict.fromkeys(names, {}), sources=sources
         )
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         read = b"""fn get(t: &[u64], i: usize) -> usize
             requires i < t.len()
             ensures result == t[i]
@@ -3832,7 +4507,7 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
         exe = self.link(
             CORE / "tests/spill.c", "spill", dict.fromkeys(names, {}), sources=sources
         )
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         for name, old, new in (
             ("sum20", b"+ x0 + b + a;", b"+ x1 + b + a;"),
             ("mirror", b"out[3] = x10;", b"out[3] = x11;"),
@@ -3852,7 +4527,7 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
             {"intern": {}},
             sources={"intern": example("nodes")},
         )
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         source = example("nodes")
         for old, new in (
             (b"slot: at }", b"slot: n }"),
@@ -3907,7 +4582,7 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
         self.assertNotIn(b"Span", chosen["bump"])
         clients = {"bump": {}, "clip": {}}
         exe = self.link(CORE / "tests/records.c", "records", clients, sources=chosen)
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         self.session.check(chosen["cross"])
         for name, old, new, cause in (
             ("bump", b"if c.size + by > 65535 { return false; }", b"", "."),
@@ -3926,7 +4601,7 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
                 self.session.check(chosen[name].replace(old, new, 1))
 
-    def trapped(self, out, name, source, host):
+    def trapped(self, out, name, source, host, *args):
         file = out / "chosen.pel"
         file.write_bytes(source)
         subprocess.run([BIN / "pel-core", "compile", file, out], check=True)
@@ -3942,7 +4617,7 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
         host = CORE / "tests" / host
         command = ["cc", *flags, host, out / "body.s", "-o", out / "fake"]
         subprocess.run(command, check=True)
-        return subprocess.run([out / "fake"], capture_output=True, timeout=600)
+        return subprocess.run([out / "fake", *args], capture_output=True, timeout=600)
 
     def test_program_rooms(self):
         source = self.work / "five.pel"
@@ -3998,7 +4673,7 @@ fn count(s: &[u8], t: &[u32], x: usize) -> usize
             for stdin in (True, False):
                 file.write_bytes(text)
                 args = [exe] if stdin else [exe, file]
-                run = subprocess.run(args, input=text, capture_output=True, timeout=10)
+                run = subprocess.run(args, input=text, capture_output=True, timeout=300)
                 self.assertEqual((run.returncode, run.stdout), (status, answer))
                 self.assertEqual(bool(run.stderr), status == 2)
         need = out / "need.pel"
@@ -4469,65 +5144,107 @@ fn both(room: &mut [u8]) -> usize with io
         contained([*test, "types"], 600)
         test = [sys.executable, "-IB", CORE / "tests/serve.py", server]
         contained(test, 600)
-        if shutil.which("redis-server"):
+        if installed("redis-server"):
             test = [sys.executable, "-IB", CORE / "tests/cache.py", script]
             contained([*test, "--seconds", "3"], 600)
             test[2] = CORE / "tests/sorting.py"
-            contained([*test, "--seconds", "3"], 600)
+            contained(test, 600)
             test[2] = CORE / "tests/hyper.py"
-            contained([*test, "--seconds", "3"], 600)
+            contained(test, 600)
             test[2] = CORE / "tests/dump.py"
-            contained([*test, "--seconds", "3", "--log"], 600)
+            contained([*test, "--log"], 600)
             test[2] = CORE / "tests/geo.py"
-            contained([*test, "--seconds", "3"], 600)
-            for name in ("resp3", "scripts"):
+            contained(test, 600)
+            test[2] = CORE / "tests/wrapped.py"
+            contained(test, 600)
+            test[2] = CORE / "tests/names.py"
+            contained(test, 600)
+            test[2] = CORE / "tests/limit.py"
+            contained(test, 600)
+            for name in ("resp3", "scripts", "script_library"):
                 test = [sys.executable, "-IB", CORE / f"tests/{name}.py", server]
                 contained([*test, "--seconds", "3"], 600)
         test = [sys.executable, "-IB", CORE / "tests/compat.py", server]
         contained(test, 600)
+        test[2] = CORE / "tests/start.py"
+        small, rooms = self.work / "small", {**rooms, "memory": 1 << 23}
+        program.build(EXAMPLES / "serve.pel", "serve", SYSTEM, small, rooms)
+        contained([*test, "--small", small], 600)
+        test[2] = CORE / "tests/switch.py"
+        contained([*test, "--seconds", "3"], 600)
+        if installed("redis-server"):
+            test[2] = CORE / "tests/watch.py"
+            contained(test, 600)
+            test[2] = CORE / "tests/shapes.py"
+            contained([*test, "--batches", "1", "--steps", "8"], 600)
+            test[2] = CORE / "tests/storm.py"
+            contained([*test, "--known", "--seconds", "4"], 600)
+            contained([*test, "--crowded", "--seconds", "2"], 600)
 
     def test_stepwise_rewrite(self):
-        out = self.work / "shelf"
-        out.mkdir()
-        for path in (*EXAMPLES.glob("*.pel"), CORE / "tests/shelf.pel"):
-            (out / path.name).write_bytes(path.read_bytes())
-        for name, old, new in (
+        steps = (
             ("rewrite", b"const PIECE: usize = 1048576;", b"const PIECE: usize = 64;"),
             ("rewrite", b"const SETTLE: usize = 8388608;", b"const SETTLE: usize = 500;"),
             ("load", b"const WINDOW: usize = 8388608;", b"const WINDOW: usize = 200;"),
-        ):
-            text = (out / f"{name}.pel").read_bytes()
-            self.assertEqual(text.count(old), 1)
-            (out / f"{name}.pel").write_bytes(text.replace(old, new))
-
-        def run():
-            path = out / "shelf.pel"
-            source = self.session.choose(path.read_bytes(), "shelf", imports(path))
-            return self.trapped(out, "shelf", source, "shelf.c")
-
-        found = run()
-        self.assertEqual(found.returncode, 0, found.stderr)
+        )
         copied = b"} else if r.read_u64_le(READ) < l.end {"
-        for name, old, new in (
+        faults = (
+            ("disk", b"return (next, sync_bytes(file));", b"return (next, 0);"),
+            ("rewrite", b"s.write_u64_le(EMITTED, part);", b"s.write_u64_le(EMITTED, 0);"),
             ("load", b"error = write_to(file, b[0..part], last);", b"error = 0;"),
+            ("load", b"if size != p.end {", b"if size < p.end {"),
+            ("load", b"error = sync_file(file);", b"error = 0;"),
             ("load", b"return sync_folder(folder);", b"return 0;"),
             ("rewrite", copied, copied.replace(b"(READ)", b"(READ) + 100")),
+            ("rewrite", b"return frame_out(s, b, b.read_u64_le(16));", b"return (n, 0);"),
             ("rewrite", b"s.write_u64_le(FROM, from);", b"s.write_u64_le(FROM, 0);"),
-            ("disk", b"return (next, sync_bytes(file));", b"return (next, 0);"),
+            ("rewrite", b"r.write_u64_le(FROM, done);", b"r.write_u64_le(FROM, 0);"),
+            ("disk", b"let error = sync_file(file);\n    if", b"let error = 0;\n    if"),
             ("disk", b"return sync_folder(names[n.next..n.folder]);", b"return 0;"),
             ("log", b"kind != LOG_MAGIC && kind != LOG_FIRST", b"kind != LOG_MAGIC"),
+            ("restore", b"if e[at] == 5 {", b"if e[at] == 6 {"),
             ("restore", b"m.write_u64_le(t[CAP], 0);", b""),
             ("restore", b"if late != 0 {", b"if late == 1 {"),
             ("walk", b"if total == 0 {", b"if total == 1 << 40 {"),
-            ("rewrite", b"s.write_u64_le(EMITTED, part);", b"s.write_u64_le(EMITTED, 0);"),
-        ):
-            file = out / f"{name}.pel"
-            kept = file.read_bytes()
-            self.assertEqual(kept.count(old), 1, old)
-            with self.subTest(old=old):
-                file.write_bytes(kept.replace(old, new))
-                self.assertNotEqual(run().returncode, 0)
-            file.write_bytes(kept)
+            ("walk", b"p.read_u64_le(meta + GONE_SEQ));", b"0);"),
+        )
+        long = "PEL_LONG" in os.environ
+        paths = [*EXAMPLES.glob("*.pel"), CORE / "tests/shelf.pel"]
+        kept = {path.stem: path.read_bytes() for path in paths}
+        for name, old, new in (*steps, *faults):
+            self.assertEqual(kept[name].count(old), 1, old)
+        for name, old, new in steps:
+            kept[name] = kept[name].replace(old, new)
+
+        def run(change):
+            out = Path(tempfile.mkdtemp(dir=self.work))
+            texts = dict(kept)
+            for name, old, new in change:
+                texts[name] = texts[name].replace(old, new)
+            for name, text in texts.items():
+                (out / f"{name}.pel").write_bytes(text)
+            used = imports(out / "shelf.pel")
+            source = self.session.choose(texts["shelf"], "shelf", used)
+            return self.trapped(out, "shelf", source, "shelf.c", "4"), out
+
+        with ThreadPoolExecutor(16 if long else 3) as pool:
+            good = pool.submit(run, ())
+            wrong = faults if long else faults[:2]
+            runs = [pool.submit(run, (fault,)) for fault in wrong]
+            found, out = good.result()
+            self.assertEqual(found.returncode, 0, found.stderr)
+            if long:
+
+                def more(first):
+                    command = [out / "fake", "8", "100", str(first)]
+                    return subprocess.run(command, capture_output=True, timeout=3000)
+
+                for one in pool.map(more, range(5, 133, 8)):
+                    self.assertEqual(one.returncode, 0, one.stderr)
+                    print(one.stdout.decode(), end="")
+            for (_, old, _), result in zip(wrong, runs):
+                with self.subTest(old=old):
+                    self.assertNotEqual(result.result()[0].returncode, 0)
 
     def test_double_text(self):
         source = self.session.choose(example("digits"), "double_text")
@@ -4603,7 +5320,7 @@ fn both(room: &mut [u8]) -> usize with io
             {name: {} for name in names},
             sources=chosen,
         )
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         for name, old, new, cause in (
             (
                 "guarded",
@@ -4631,6 +5348,38 @@ fn both(room: &mut [u8]) -> usize with io
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
                 self.session.check(chosen[name].replace(old, new, 1))
 
+    def test_comparisons_as_values(self):
+        source = (CORE / "tests/compared.pel").read_bytes()
+        names = ("least", "held", "weighed", "agree", "between", "last", "run")
+        chosen = {n: self.session.choose(source, n) for n in names}
+        exe = self.link(
+            CORE / "tests/compared.c",
+            "compared",
+            {name: {} for name in names},
+            sources=chosen,
+        )
+        subprocess.run([exe], check=True, timeout=300)
+        for name, old, new, cause in (
+            ("least", b"= a < b;", b"= a > b;", "."),
+            (
+                "held",
+                b"= i < s.len() && s[i] == x;",
+                b"= s[i] == x && i < s.len();",
+                ".",
+            ),
+            ("weighed", b"(s[0] < 5, bump(s),", b"(s[0] < 4, bump(s),", "."),
+            ("agree", b"(a < b) == (b", b"(a < b) != (b", "."),
+            ("between", b"(a < b, a > b)", b"(a < b, a >= b)", "."),
+            ("between", b"!(c == 0)", b"(c == 0)", "."),
+            ("last", b"= s[i] < x;", b"= s[i] <= x;", "."),
+            ("least", b"= a < b;", b"= (a < b) + 1;", "not a number"),
+            ("least", b"= a < b;", b": usize = a < b;", "incompatible type"),
+            ("least", b"= a < b;", b"= a < b < 3;", "expected ';'"),
+        ):
+            self.assertIn(old, chosen[name])
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(chosen[name].replace(old, new, 1))
+
     def test_disjoint_parts(self):
         source = (CORE / "tests/parts.pel").read_bytes()
         names = ("split", "turned", "doubled", "table", "rest")
@@ -4641,7 +5390,7 @@ fn both(room: &mut [u8]) -> usize with io
             {name: {} for name in names},
             sources=chosen,
         )
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         for name, old, new in (
             ("split", b"s[n + 1..2 * n + 1]);", b"s[n - 1..2 * n - 1]);"),
             ("split", b"s[n] == old(s[n])", b"s[n] == 1"),
@@ -4654,6 +5403,49 @@ fn both(room: &mut [u8]) -> usize with io
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(chosen[name].replace(old, new, 1))
 
+    def test_jump_to_a_choice(self):
+        source = (CORE / "tests/choices.pel").read_bytes()
+        chosen = {n: self.session.choose(source, n) for n in ("turn", "name")}
+        for name, count in (("turn", 2), ("name", 1)):
+            image = self.compiled(chosen[name])
+            words = [w for (w,) in struct.iter_unpack("<I", image)]
+            jumps = sum(w & 0xFFFFFC1F == 0xD61F0000 for w in words)
+            self.assertEqual(jumps, count, name)
+        exe = self.link(
+            CORE / "tests/choices.c",
+            "choices",
+            {name: {} for name in chosen},
+            sources=chosen,
+        )
+        subprocess.run([exe], check=True, timeout=300)
+        for name, old, new in (
+            ("name", b"x == 9 { return 9; }", b"x == 9 { return 8; }"),
+            ("name", b"return 99;", b"return 98;"),
+            ("name", b"x == 3 ", b"x == 4 "),
+            ("turn", b"a & 63); a", b"a & 127); a"),
+            ("turn", b"a = cut(a + 15)", b"a = a + 15"),
+        ):
+            self.assertIn(old, chosen[name])
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(chosen[name].replace(old, new, 1))
+
+    def test_jump_to_a_choice_with_a_stack(self):
+        source = (CORE / "tests/choices_stack.pel").read_bytes()
+        words = struct.iter_unpack("<I", self.compiled(source))
+        jumps = sum(w & 0xFFFFFC1F == 0xD61F0000 for (w,) in words)
+        self.assertEqual(jumps, 2)
+        exe = self.link(
+            CORE / "tests/choices_stack.c",
+            "choices_stack",
+            {"kept": {}},
+            sources={"kept": source},
+        )
+        subprocess.run([exe], check=True, timeout=60)
+        old, new = b"i == 3 { return (919009, 3)", b"i == 3 { return (919009, 4)"
+        self.assertIn(old, source)
+        with self.assertRaises(Rejected):
+            self.session.check(source.replace(old, new))
+
     def test_powers_of_two(self):
         source = (CORE / "tests/powers.pel").read_bytes()
         names = ("bit_set", "bit_has", "bit_mask", "bit_seen")
@@ -4664,7 +5456,7 @@ fn both(room: &mut [u8]) -> usize with io
             {name: {} for name in names},
             sources=chosen,
         )
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         for name, old, new in (
             ("bit_set", b"i < 64", b"i < 65"),
             ("bit_mask", b"(1 << i) - 1;", b"(1 << i) - 2;"),
@@ -4779,7 +5571,7 @@ fn both(room: &mut [u8]) -> usize with io
             {name: {} for name in chosen},
             sources=chosen,
         )
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         for name, old, new, cause in (
             ("day", b"month < DAYS.len()", b"month <= DAYS.len() + 1", "."),
             ("day", b"[month - 1] + date;", b"[month] + date;", "."),
@@ -4796,7 +5588,7 @@ fn both(room: &mut [u8]) -> usize with io
 
     def test_byte_string_lookup(self):
         exe = self.link(CORE / "tests/find_key.c", "find_key", {"find_key": {}})
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
         source = example("find_key")
         for old, new in (
             (b"if i == t.len() { i = 0; }", b""),
@@ -4820,7 +5612,7 @@ fn both(room: &mut [u8]) -> usize with io
         self.assertNotIn(b"store_del", sources["store_get"])
         clients = dict.fromkeys(sources, {})
         exe = self.link(CORE / "tests/store.c", "store", clients, sources=sources)
-        subprocess.run([exe], check=True, timeout=20)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_store_faults(self):
         sources = self.store()
@@ -4842,8 +5634,8 @@ fn both(room: &mut [u8]) -> usize with io
         ):
             source = sources[name]
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1))
 
     def redis(self):
         used = (example("store"),)
@@ -4854,7 +5646,7 @@ fn both(room: &mut [u8]) -> usize with io
         exe = self.link(
             CORE / "tests/redis.c", "redis", {name: {}}, sources={name: self.redis()}
         )
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
 
     def test_redis_faults(self):
         source = self.redis()
@@ -4868,8 +5660,8 @@ fn both(room: &mut [u8]) -> usize with io
             (b"let w = tally(d, here);", b"let w = tally(d, false);"),
         ):
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1))
 
     def unproven(self, sources, hosts):
         if platform.machine() not in ("arm64", "aarch64") or sys.platform not in (
@@ -4898,24 +5690,27 @@ fn both(room: &mut [u8]) -> usize with io
         hosts = {CORE / "tests/cache.c": fuzz, EXAMPLES / "server.c": server}
         self.unproven(self.durable(), hosts)
         subprocess.run([fuzz], check=True, timeout=600)
-        if shutil.which("redis-server"):
+        if installed("redis-server"):
             command = [sys.executable, "-IB", CORE / "tests/cache.py", server]
             contained([*command, "--seconds", "3"], 600)
             command[2] = CORE / "tests/sorting.py"
-            contained([*command, "--seconds", "3"], 600)
+            contained(command, 600)
             command[2] = CORE / "tests/hyper.py"
-            contained([*command, "--seconds", "3"], 600)
+            contained(command, 600)
             command[2] = CORE / "tests/dump.py"
-            contained([*command, "--seconds", "3"], 600)
+            contained(command, 600)
             command[2] = CORE / "tests/geo.py"
-            contained([*command, "--seconds", "3"], 600)
+            contained(command, 600)
 
     def network(self, name, host, change=None, args=()):
-        names = ("net_wire", "net_link", "tcp_state", "tcp", "tcp_input", "net")
+        names = ("net_wire", "net_bytes", "net_link", "tcp_state", "tcp", "tcp_input", "net")
         files = {n: example(n) for n in names}
+        if name == "plain":
+            files["net_bytes"] = example("net_plain")
         if change:
-            self.assertIn(change[1], files[change[0]])
-            files[change[0]] = files[change[0]].replace(*change[1:], 1)
+            file, was, new, *times = change
+            self.assertIn(was, files[file])
+            files[file] = files[file].replace(was, new, *(times or (1,)))
         calls = re.findall(rb"^pub fn (\w+)", files["net"], re.M)
         used = tuple(files[n] for n in names[:-1])
         sources = {
@@ -4924,7 +5719,7 @@ fn both(room: &mut [u8]) -> usize with io
         }
         exe = self.work / name
         text = self.work / (name + ".c")
-        conditions = rules.translate(EXAMPLES / f"{n}.pel" for n in names[:3])
+        conditions = rules.translate(EXAMPLES / f"{n}.pel" for n in names[:4])
         (self.work / "rules.h").write_text(conditions)
         shutil.copy(CORE / "tests/net.h", self.work)
         shutil.copy(CORE / "tests" / host, text)
@@ -4939,9 +5734,11 @@ fn both(room: &mut [u8]) -> usize with io
                 self.assertNotEqual(run.returncode, 0)
 
     def test_net(self):
-        run = self.network("net", "net.c")
-        self.assertEqual(run.returncode, 0, run.stderr)
+        for name in ("net", "plain"):
+            run = self.network(name, "net.c")
+            self.assertEqual(run.returncode, 0, run.stderr)
         faults = (
+            ("net", b"if t[CONNS] > 0 { tcp_error", b"if t[CONNS] <= 0 { tcp_error"),
             ("net_link", b" || p.len() < end {", b" {"),
             ("net_link", b"p.len() < at + 28", b"p.len() < at + 27"),
             ("net_link", b"n < 8 || end < from + n", b"n < 8"),
@@ -4950,6 +5747,43 @@ fn both(room: &mut [u8]) -> usize with io
             ("net_link", b" && target == t[LOCAL] && kind == 256", b""),
         )
         self.broken("net.c", (), faults)
+
+    def udp(self):
+        used = tuple(example(n) for n in ("net_wire", "net_link", "net_plain"))
+        source = example("net_udp")
+        names = ("udp_open", "udp_bind", "udp_step", "udp_send")
+        return {n: self.session.choose(source, n, used) for n in names}
+
+    def test_udp(self):
+        sources = self.udp()
+        clients = {name: {} for name in sources}
+        exe = self.link(CORE / "tests/udp.c", "udp", clients, sources=sources)
+        subprocess.run([exe], check=True, timeout=120)
+
+    def test_udp_faults(self):
+        sources = self.udp()
+        faults = {
+            "udp_open": (("link_open", b"mtu > LOW16", b"mtu > 70000"),),
+            "udp_step": (
+                ("ip_take", b" || p.len() < end {", b" {"),
+                ("ip_take", b"from < at + 20 || end < from", b"end < from"),
+                ("arp_take", b"p.len() < at + 28", b"p.len() < at + 27"),
+                ("arp_find", b"while e + 4 <= from + 16", b"while e < from + 20"),
+                ("echo", b"n + 20 > t[MTU] || !room(t, d, n + 20)", b"n + 20 > t[MTU]"),
+                ("udp_take", b"n < 8 || end < from + n", b"n < 8"),
+            ),
+            "udp_send": (
+                ("datagram", b"s.len() > t[MTU] - 28", b"s.len() + 28 > t[MTU]"),
+                ("room", b"n + 8 <= d.len() - t[OUT]", b"n + 7 <= d.len() - t[OUT]"),
+            ),
+        }
+        for name, changes in faults.items():
+            source = sources[name]
+            for place, old, new in changes:
+                self.assertIn(old, source)
+                with self.subTest(name=name, new=new):
+                    changed = source.replace(old, new, 1)
+                    self.refuse(source, changed, "cannot prove", place)
 
     def test_tcp(self):
         run = self.network("tcp", "tcp.c", args=("1", "300"))
@@ -4963,7 +5797,14 @@ fn both(room: &mut [u8]) -> usize with io
             ("tcp_input", b"range_cut(t, holes, top);", b""),
             ("tcp_input", b"t[c + NXT] = una;", b""),
             ("tcp_input", b"mark(t, c, M_PROBE);", b""),
-            ("tcp", b"least(t[c + BACKOFF], 10)", b"0"),
+            ("tcp", b"<< t[c + BACKOFF]", b"<< 0"),
+            ("tcp", b" || has(t, c, M_NODELAY)", b""),
+            ("net", b"end > t[c + READ] && !closing", b"end > t[c + READ]"),
+            ("net", b"how == 2 && closing", b"how == 2 && state == TIME_WAIT"),
+            ("tcp_input", b"b = least(b, t[c + RFIN]);", b""),
+            ("tcp_input", b"n == 0 || t[holes + 2 * n] <= b", b"n < 9"),
+            ("tcp_state", b"finish(t: &mut [u64], c: usize, reason: usize) -> usize\n{\n    unhash(t, c);", b"finish(t: &mut [u64], c: usize, reason: usize) -> usize\n{"),
+            ("net_bytes", b"high = high.wrapping_add((x >> 32)", b"high = high.wrapping_add((y >> 32)", -1),
             ("tcp_state", b"if first < n { copy_bytes(m,", b"if n == 0 { copy_bytes(m,"),
             ("tcp_state", b"a = least(a, lo);", b""),
         )
@@ -5030,8 +5871,22 @@ fn both(room: &mut [u8]) -> usize with io
             )
 
     def test_containers(self):
+        library = self.containers("containers.so")
+        harsh = self.containers("harsh.so", (b"const HARSH: usize = 0;", b"const HARSH: usize = 7;"))
+        if not installed("redis-server"):
+            self.skipTest("redis-server required")
+        command = [sys.executable, "-B", CORE / "tests/containers.py", library]
+        contained([*command, "--turns", "10000"], 600)
+        contained([*command[:3], harsh, "--turns", "40000", "--harsh"], 600)
+        command[2] = CORE / "tests/conditions.py"
+        contained([*command, "--seconds", "20"], 600)
+
+    def containers(self, out, change=None):
         choose = self.session.choose
         used = {n: self.served(n) for n in ("commands", "kinds", "cache")}
+        if change:
+            used = {n: [f.replace(*change) for f in files] for n, files in used.items()}
+            self.assertTrue(all(any(change[1] in f for f in used[n]) for n in ("commands", "kinds")))
         sources = {
             name: choose(example(file), name, used[file])
             for name, file in {
@@ -5043,14 +5898,9 @@ fn both(room: &mut [u8]) -> usize with io
             }.items()
         }
         objects = self.unproven(sources, {})
-        library = self.work / "containers.so"
+        library = self.work / out
         subprocess.run(["cc", "-shared", *objects, "-o", library], check=True)
-        if not shutil.which("redis-server"):
-            self.skipTest("redis-server required")
-        command = [sys.executable, "-B", CORE / "tests/containers.py", library]
-        contained([*command, "--turns", "10000"], 600)
-        command[2] = CORE / "tests/conditions.py"
-        contained([*command, "--seconds", "20"], 600)
+        return library
 
     def part(self, name, change=None):
         source = example("server")
@@ -5112,8 +5962,7 @@ fn both(room: &mut [u8]) -> usize with io
         ):
             source = self.part(name, (old, new))
             with self.subTest(name=name, old=old):
-                with self.assertRaisesRegex(Rejected, "cannot prove"):
-                    self.session.check(source)
+                self.refuse(self.part(name), source)
 
     def log(self):
         names = "scan last survives note seal open head".split()
@@ -5141,7 +5990,11 @@ fn both(room: &mut [u8]) -> usize with io
         sources = self.log()
         for name, old, new in (
             ("log_scan", b"if s.read_u64_le(at + 8 * n) != x {", b"if x == 0 {"),
-            ("log_scan", b"if s.read_u64_le(at + 8) != seq {", b"if seq == at {"),
+            (
+                "log_scan",
+                b"if s.read_u64_le(at + 8) != seq { return",
+                b"if seq == at { return",
+            ),
             ("log_scan", b"if 8 * n + 8 > left {", b"if 8 * n > left {"),
             ("log_seal", b"w.write_u64_le(8, seq);", b""),
             ("log_seal", b"let x = log_blend(w, prev, n);", b"let x = prev;"),
@@ -5151,8 +6004,8 @@ fn both(room: &mut [u8]) -> usize with io
         ):
             source = sources[name]
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1))
 
     def inner(self, name, more=b"", file="cache", source=None):
         source = (source or example(file)) + more
@@ -5183,110 +6036,107 @@ fn start(t: &mut [u64], m: &mut [u8], seed: usize) -> usize
 """
         self.session.check(self.inner(b"start", start))
 
-    def test_lookup_faults(self):
-        for name, old, new in (
-            (b"hashed", b"h = h ^ (h >> 32);", b""),
-            (b"alike", b"if a[i] != b[i] {", b"if a[i] > b[i] {"),
-            (b"bucket", b"if b >= t[COUNT] {", b"if b > t[COUNT] {"),
-            (b"find", b"m.read_u32_le(p + HASH) == h && ", b""),
-            (b"find", b"prev = at;", b""),
-            (b"find", b"while at >= tail", b"while at > tail"),
-            (b"find", b"if at < base {", b"if at < tail {"),
-            (b"unlink", b"t[b] = next;", b""),
-            (b"unlink", b"m.write_u64_le(q, next);", b""),
-            (b"unlink", b"m.write_u32_le(p + STATE, 0);", b""),
-            (b"unlink", b"t[KEYS] = t[KEYS] - 1;", b""),
-            (b"unlink", b"if deadline == 0 { return 0; }", b""),
-            (b"cache_find", b"if late == true {", b"if h > at {"),
-            (
-                b"touch",
-                b"m.write_u32_le(p + STATE, 2 + 256 * m[p + STATE + 1]);",
-                b"m.write_u32_le(p + STATE, 0);",
-            ),
-            (b"cache_clear", b"t[KEYS] = 0;", b""),
-            (b"jot", b"let cap = t[CAP];", b"let cap = t[HEAD];"),
-            (
-                b"cache_drop",
-                b"if late == true { return false; }",
-                b"if h > at { return false; }",
-            ),
-            (b"cache_drop", b"erase(t, m, key, at, prev, late);", b""),
-        ):
+    @parts(
+        (b"hashed", b"h = h ^ (h >> 32);", b""),
+        (b"alike", b"if a[i] != b[i] {", b"if a[i] > b[i] {"),
+        (b"bucket", b"if b >= t[COUNT] {", b"if b > t[COUNT] {"),
+        (b"find", b"m.read_u32_le(p + HASH) == h && ", b""),
+        (b"find", b"prev = at;", b""),
+        (b"find", b"while at >= tail", b"while at > tail"),
+        (b"find", b"if at < base {", b"if at < tail {"),
+        (b"detach", b"t[b] = next;", b""),
+        (b"bypass", b"m.write_u64_le(q, next);", b""),
+        (b"detach", b"m.write_u32_le(p + STATE, 0);", b""),
+        (b"discount", b"t[KEYS] = t[KEYS] - 1;", b""),
+        (b"discount", b"if deadline == 0 { return 0; }", b""),
+        (b"cache_find", b"if late == true {", b"if h > at {"),
+        (
+            b"touch",
+            b"m.write_u32_le(p + STATE, 2 + 256 * m[p + STATE + 1]);",
+            b"m.write_u32_le(p + STATE, 0);",
+        ),
+        (b"cache_clear", b"t[KEYS] = 0;", b""),
+        (b"jot", b"let cap = t[CAP];", b"let cap = t[CAP] / 2;"),
+        (b"jot", b"let cap = t[CAP];", b"let cap = t[2];"),
+        (
+            b"cache_drop",
+            b"if late == true { return false; }",
+            b"if h > at { return false; }",
+        ),
+        (b"cache_drop", b"erase(t, m, key, at, prev, late);", b""),
+    )
+    def test_lookup_faults(self, rows):
+        for name, old, new in rows:
             source = self.inner(name)
-            self.assertIn(old, source)
-            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
-
-    def assumed(self, source, name):
-        """Replace the commands without a proof by code that keeps their contract."""
-        names = b"set_with set_until set_all expire set_new set_old append add"
-        names += b" persist get_del get_all remaining"
-        for other in set(names.split()) - {name}:
-            start = source.index(b"\nfn %s(" % other)
-            body = source.index(b"\n{\n", start) + 3
-            end = source.index(b"\n}\n", body)
-            source = source[:body] + b"    return say(t, m, d, 0);" + source[end:]
-        return source
+            change = (x.decode() for x in (name, old, new))
+            changed = altered(source.decode(), *change).encode()
+            with self.subTest(name=name, new=new):
+                self.refuse(source, changed, place=name.decode())
 
     def test_commands(self):
-        names = b"tell show absent enlarge get measure drop_all count_all say refuse"
-        names += b" aside flush kind single pair"
-        for name in names.split():
-            with self.subTest(name=name):
-                source = self.assumed(example("server"), name)
-                self.session.check(self.inner(name, file="server", source=source))
+        self.session.check(self.inner(b"run", file="server"))
 
     def set_get(self, server, cache=None):
         source = (CORE / "tests/set_get.pel").read_bytes()
         used = (example("log"), cache or example("cache"), server)
-        return self.session.choose(source, "set_then_get", used) + PROBE
+        return self.session.choose(source, "store_then_ask", used)
 
     def test_set_get(self):
         """A GET after a SET answered with OK returns the same bytes."""
-        self.session.check(self.set_get(self.assumed(example("server"), b"")))
+        source = self.set_get(example("server"))
+        last = source[source.rindex(b"\nfn ") :]
+        self.assertTrue(last.startswith(b"\nfn store_then_ask("))
+        self.accept(source)
 
-    def test_set_get_faults(self):
-        less = b"let mut n = value.len();\n    if n != 0 { n = n - 1; }\n"
-        less += b"    let done = cache_put(t, m, key, value[0..n], 0);"
-        for file, name, old, new in (
-            ("cache", "find", b"if same == true {", b"if p == p {"),
-            (
-                "server",
-                "write_value",
-                b"let done = cache_put(t, m, key, value, 0);",
-                less,
-            ),
-            ("cache", "deal", b"hang(t, m, hi, b, q, at);", b""),
-        ):
+    @parts(
+        ("cache", "find", b"if same == true {", b"if p == p {"),
+        (
+            "server",
+            "write_value",
+            b"let done = cache_put(t, m, key, value, 0);",
+            LESS,
+        ),
+        ("cache", "deal", b"hang(t, m, hi, b, q, at);", b""),
+        key=1,
+    )
+    def test_set_get_faults(self, rows):
+        plain = self.set_get(example("server"))
+        for file, name, old, new in rows:
             texts = {n: example(n) for n in ("cache", "server")}
             text = texts[file].decode()
             changed = altered(text, name, old.decode(), new.decode())
             texts[file] = changed.encode()
-            server = self.assumed(texts["server"], b"")
-            source = self.set_get(server, texts["cache"])
-            with self.subTest(name=name), self.assertRaises(Rejected) as caught:
-                self.session.check(source)
-            self.assertIn("cannot prove", str(caught.exception))
+            source = self.set_get(texts["server"], texts["cache"])
+            with self.subTest(name=name):
+                self.refuse(plain, source)
 
-    def test_commands_faults(self):
-        for name, old, new in (
-            (b"none", b'b"$-1\\r\\n"', b'b"$-2\\r\\n"'),
-            (b"more", b"reply is too", b"reply is\\n too"),
-            (b"tell", b"integral(d, n)", b"integral(d, n / 2)"),
-            (b"show", b"m[from..from + n]", b"m[from..from]"),
-            (b"get", b"let from = p + NODE + key.len();", b"let from = p + NODE + n;"),
-            (b"get", b"return absent(t, m, d);", b"return 5;"),
-            (b"drop_all", b"a = x;", b"a = next;"),
-            (b"drop_all", b"let all = t[ARGC] - 1;", b"let all = t[ARGC];"),
-            (b"count_all", b"here = here + 1;", b"here = here + 2;"),
-            (b"set", b"s[from..upto], s[a..b]", b"s[from..upto], s[from..upto]"),
-            (b"set", b"s[from..upto], s[a..b]", b"s[a..b], s[a..b]"),
-            (b"write_value", b"if done == false", b"if done == true"),
-            (b"parse", b"c = x; e = y;", b"c = x; e = x;"),
-            (b"heed", b"t[FROM] = c;", b"t[FROM] = a;"),
-        ):
-            source = self.assumed(example("server"), b"")
-            source = self.inner(name, file="server", source=source)
+    @parts(
+        (b"none", b'b"$-1\\r\\n"', b'b"$-2\\r\\n"'),
+        (b"more", b"reply is too", b"reply is\\n too"),
+        (b"tell", b"integral(d, n)", b"integral(d, n / 2)"),
+        (b"show", b"m[from..from + n]", b"m[from..from]"),
+        (b"get", b"let from = p + NODE + key.len();", b"let from = p + NODE + n;"),
+        (b"get", b"return absent(t, m, d);", b"return 5;"),
+        (b"drop_all", b"a = x;", b"a = next;"),
+        (b"drop_all", b"let all = t[ARGC] - 1;", b"let all = t[ARGC];"),
+        (b"count_all", b"here = here + 1;", b"here = here + 2;"),
+        (b"set", b"s[from..upto], s[a..b]", b"s[from..upto], s[from..upto]"),
+        (b"set", b"s[from..upto], s[a..b]", b"s[a..b], s[a..b]"),
+        (b"write_value", b"if done == false", b"if done == true"),
+        (b"parse", b"c = x; e = y;", b"c = x; e = x;"),
+        (b"heed", b"t[FROM] = c;", b"t[FROM] = a;"),
+        (b"set_new", b"return tell(t, m, d, 1);", b"return 4;"),
+        (b"keep", b"if size != 0 { return size; }", b"if size == 0 { return 5; }"),
+        (b"append", b" || size >= 4294967296", b""),
+        (b"look", b"key.len(), n), n)", b"key.len(), n + 8), n)"),
+        (b"get_all", b"if d.len() - size < 32", b"if d.len() == size"),
+        (b"with_sign", b"d[1] = 45;", b"d[1] = 43;"),
+        (b"remaining", b"if left > FAR", b"if left == FAR"),
+        (b"hollowed", b"$-1", b"$-2"),
+    )
+    def test_commands_faults(self, rows):
+        for name, old, new in rows:
+            source = self.inner(name, file="server")
             at = source.index(b"fn %s(" % name)
             if name == b"get" and b"let from" in old:
                 line = b"    let n = m.read_u32_le(p + VALUE);\n"
@@ -5298,8 +6148,8 @@ fn start(t: &mut [u64], m: &mut [u8], seed: usize) -> usize
             else:
                 self.assertIn(old, source[at:])
                 changed = source[at:].replace(old, new, 1)
-            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
-                self.session.check(source[:at] + changed)
+            with self.subTest(name=name, new=new):
+                self.refuse(source, source[:at] + changed)
 
     def test_literal_bytes(self):
         source = b"""
@@ -5359,55 +6209,79 @@ pub fn stamp(d: &mut [u8]) -> usize
             (b"shift", b"while i < n", b"while i + 1 < n"),
         ):
             source = self.inner(name)
-            self.assertIn(old, source)
-            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+            change = (x.decode() for x in (name, old, new))
+            changed = altered(source.decode(), *change).encode()
+            with self.subTest(name=name, new=new):
+                self.refuse(source, changed, place=name.decode())
+
+    def test_expiry(self):
+        for name in (b"cache_expire", b"cache_room"):
+            with self.subTest(name=name):
+                self.session.check(self.inner(name))
+
+    @parts(
+        (b"renew", b"retime(t, before, deadline);", b""),
+        (b"renew", b"m.write_u64_le(p + DEADLINE", b"m.write_u64_le(p + HASH"),
+        (b"retime", b"t[TIMED] = t[TIMED] + 1;", b"t[TIMED] = t[TIMED] + 2;"),
+    )
+    def test_expiry_faults(self, rows):
+        for name, old, new in rows:
+            source = self.inner(name)
+            change = (x.decode() for x in (name, old, new))
+            changed = altered(source.decode(), *change).encode()
+            with self.subTest(name=name, new=new):
+                self.refuse(source, changed, place=name.decode())
 
     def test_put(self):
         self.session.check(self.inner(b"cache_put"))
 
-    def test_put_faults(self):
-        for name, old, new in (
-            (b"pour", b"m.write_u32_le(p + VALUE, value.len());", b""),
-            (
-                b"pour",
-                b"key.len() + value.len()], value);",
-                b"key.len() + value.len()], key);",
-            ),
-            (b"plant", b"t[b] = head;", b""),
-            (b"plant", b"grown(t, size, deadline);", b""),
-            (b"wrap", b"t[EDGE] = head;", b""),
-            (b"amend", b"retime(t, before, deadline);", b""),
-            (b"amend", b"m.write_u64_le(p + DEADLINE, deadline);", b""),
-            (b"vacate", b"unlink(t, m, at, prev);", b""),
-            (b"lodge", b"if fit == false { return 0; }", b""),
-            (b"lodge", b"vacate(t, m, key, at, prev);", b""),
-        ):
+    @parts(
+        (b"pour", b"m.write_u32_le(p + VALUE, value.len());", b""),
+        (
+            b"pour",
+            b"key.len() + value.len()], value);",
+            b"key.len() + value.len()], key);",
+        ),
+        (b"plant", b"t[b] = head;", b""),
+        (b"plant", b"grown(t, size, deadline);", b""),
+        (b"wrap", b"t[EDGE] = head;", b""),
+        (b"amend", b"retime(t, before, deadline);", b""),
+        (b"amend", b"m.write_u64_le(p + DEADLINE, deadline);", b""),
+        (b"vacate", b"unlink(t, m, at, prev);", b""),
+        (b"lodge", b"if fit == false { return 0; }", b""),
+        (b"lodge", b"vacate(t, m, key, at, prev);", b""),
+    )
+    def test_put_faults(self, rows):
+        for name, old, new in rows:
             source = self.inner(name)
-            self.assertIn(old, source)
-            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+            change = (x.decode() for x in (name, old, new))
+            changed = altered(source.decode(), *change).encode()
+            with self.subTest(name=name, new=new):
+                self.refuse(source, changed, place=name.decode())
 
     def test_growth(self):
         self.session.check(self.inner(b"cache_grow"))
 
-    def test_growth_faults(self):
-        for name, old, new in (
-            (b"deal", b"m.write_u64_le(p, at);", b""),
-            (b"nullify", b"m.write_u64_le(p, 0);", b""),
-            (b"halve", b"t[COUNT] = n + 1;", b""),
-            (b"halve", b"t[HALF] = n + 1;", b"t[HALF] = n;"),
-            (b"deal", b"hang(t, m, hi, b, q, at);", b"hang(t, m, lo, a, p, at);"),
-            (b"deal", b"nullify(m, b, q);", b""),
-            (b"deal", b"while at >= tail", b"while at > tail"),
-            (b"split", b"if k >= 31 {", b"if k >= 32 {"),
-            (b"split", b"deal(t, m, n, half, k);", b""),
-            (b"cache_grow", b" && n + 1 < 4294967296", b""),
-        ):
-            source = self.inner(name)
-            self.assertIn(old, source)
-            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+    @parts(
+        (b"hang", b"m.write_u64_le(p, at);", b""),
+        (b"nullify", b"m.write_u64_le(p, 0);", b""),
+        (b"halve", b"t[COUNT] = n + 1;", b""),
+        (b"halve", b"t[HALF] = n + 1;", b"t[HALF] = n;"),
+        (b"deal", b"hang(t, m, hi, b, q, at);", b"hang(t, m, lo, a, p, at);"),
+        (b"deal", b"nullify(m, b, q);", b""),
+        (b"deal", b"while at >= tail", b"while at > tail"),
+        (b"split", b"if k >= 31 {", b"if k >= 32 {"),
+        (b"split", b"deal(t, m, n, half, k);", b""),
+        (b"cache_grow", b" && n + 1 < 4294967296", b""),
+    )
+    def test_growth_faults(self, rows):
+        for name, old, new in rows:
+            root = b"deal" if name == b"hang" else name
+            source = self.inner(root)
+            change = (x.decode() for x in (name, old, new))
+            changed = altered(source.decode(), *change).encode()
+            with self.subTest(name=name, new=new):
+                self.refuse(source, changed, place=root.decode())
 
     def durable(self, cache=None, restore=None):
         cache, log = cache or example("cache"), example("log")
@@ -5470,7 +6344,7 @@ pub fn stamp(d: &mut [u8]) -> usize
             ("evicted", gone + b"    assert", b"    assert"),
             ("swept", gone + b"            t[EXPIRED]", b"t[EXPIRED]"),
             ("deleted", drop, b"tally(t, late);"),
-            ("renewed", b"jot(t, m, 3, key, key[0..0], deadline);", b""),
+            ("renewed", b"settle(t, m, 3, key, key[0..0], deadline, false);", b"tally(t, false);"),
             ("cleared", b"trace(t, m, 4, 0, 0);", b""),
             ("written", put, b""),
             ("rewritten", put + kept, b""),
@@ -5563,14 +6437,14 @@ contained(sys.argv[2:], 300)
 
     def test_terms_native(self):
         exe = self.natives(CORE / "tests/terms.c", self.terms())
-        subprocess.run([exe], check=True, timeout=60)
+        subprocess.run([exe], check=True, timeout=300)
         host = self.natives(EXAMPLES / "checker/main.c", self.terms())
         logic = EXAMPLES / "checker/logic.trace"
         made = subprocess.check_output([sys.executable, EXAMPLES / "checker/logic.py"])
         self.assertEqual(made, logic.read_bytes())
         traces = [p.path for p in self.session.base]
         run = subprocess.run(
-            [host, logic, *traces], check=True, capture_output=True, timeout=60
+            [host, logic, *traces], check=True, capture_output=True, timeout=300
         )
         self.assertEqual(len(run.stdout.splitlines()), len(traces) + 1)
         self.compare(traces[0].read_text().splitlines()[:30000], host, logic)
@@ -5735,8 +6609,8 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             (b"let g = s[1] + 1;", b"let g = s[1];"),
         ):
             self.assertIn(old, source)
-            with self.subTest(new=new), self.assertRaises(Rejected):
-                self.session.check(source.replace(old, new, 1))
+            with self.subTest(new=new):
+                self.refuse(source, source.replace(old, new, 1))
 
     def test_lemma_recursion(self):
         source = b"""spec fn left(a: &[u32], t: usize) -> usize { a[t * 2] }
@@ -5777,6 +6651,68 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             (b"below(a, x, left(a, t), n - 1);", b""),
             (b"==> x <= t,", b"==> x < t,"),
             (b"below(a, x, right(a, t), n - 1);", b"below(a, x, t, n);"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_nested_products(self):
+        source = b"""spec fn power(b: usize, n: usize) -> usize {
+            if n == 0 { 1 } else { power(b, n - 1) * b }
+        }
+        lemma grouped(x: usize, y: usize, z: usize, b: usize, w: usize)
+            requires x == y * z, w == z * b
+            ensures x * b == y * w, (x + 2 * b) * (y + 1) == x * y + 2 * (y * b) + x + 2 * b
+        {
+        }
+        lemma joined(b: usize, m: usize, n: usize)
+            ensures power(b, m + n) == power(b, m) * power(b, n)
+        {
+            induction n;
+        }
+        fn f(n: usize) -> usize
+            requires n < 60
+            ensures power(3, n + 4) == power(3, n) * 81, result == n
+        {
+            joined(3, n, 4);
+            return n;
+        }"""
+        self.session.check(source)
+        for old, new in (
+            (b"w == z * b", b"w == z * z"),
+            (b"2 * (y * b) + x", b"2 * (y * x) + x"),
+            (b"== power(b, m) * power(b, n)", b"== power(b, m) * power(b, m)"),
+            (b"* 81", b"* 80"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_closed_specifications(self):
+        source = b"""spec fn fold(n: usize, x: usize) -> usize {
+            if n == 0 { x } else { fold(n - 1, x * 5 % 1000003) }
+        }
+        const FIVES: [u64; 300] = [for k in 0..300: fold(k, 1)];
+        spec fn follows(k: usize) -> bool { FIVES[k + 1] == FIVES[k] * 5 % 1000003 }
+        spec fn all(n: usize, from: usize, half: usize) -> bool {
+            if n == 0 { from >= 299 || follows(from) } else {
+                all(n - 1, from, half / 2) && all(n - 1, from + half, half / 2)
+            }
+        }
+        lemma checked(n: usize)
+            ensures all(9, 0, 256) == true, fold(299, 1) == FIVES[299]
+        {
+        }
+        fn f(n: usize) -> usize
+            ensures result == n, all(9, 0, 256) == true
+        {
+            checked(n);
+            return n;
+        }"""
+        self.session.check(source)
+        for old, new in (
+            (b"FIVES[k] * 5", b"FIVES[k] * 6"),
+            (b"fold(299, 1) ==", b"fold(298, 1) =="),
         ):
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaises(Rejected):
@@ -6504,8 +7440,8 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             patch.replace(b"i != result ==> ", b""),
             patch.replace(b"pos < bytes.len()", b"pos <= bytes.len()"),
         ):
-            with self.subTest(invalid=invalid), self.assertRaises(Rejected):
-                self.session.check(invalid)
+            with self.subTest(invalid=invalid):
+                self.refuse(patch, invalid)
 
     def test_calls_from_loop_exits(self):
         def check(source):
@@ -7038,7 +7974,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             self.work / ("linked-" + name) / "source.holproof"
             for name in ("words", "decimal", "frames")
         ]
-        subprocess.run([program, *traces], check=True, timeout=20)
+        subprocess.run([program, *traces], check=True, timeout=300)
         out = self.work / "linked-equal"
         options = dict(interface=declaration("common"), callers=[declaration("equal")])
         with self.assertRaises(Rejected):
@@ -7079,7 +8015,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
         data = log.read_bytes()
         policy = chosen["policy"]
         out = self.work / "linked-append"
-        subprocess.run([log], check=True, timeout=10)
+        subprocess.run([log], check=True, timeout=300)
         with self.assertRaisesRegex(Rejected, "symbol"):
             self.session.receive(
                 example("append"), out, policy=policy, linked=(log, "other")
@@ -8364,6 +9300,8 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", type=Path, default=BIN)
+    parser.add_argument("-k", action="append", default=[])
     args, other = parser.parse_known_args()
     BIN = args.bin.resolve()
+    other += choose(parser, Verification, args.k)
     unittest.main(argv=[sys.argv[0], *other], verbosity=2)

@@ -16,6 +16,7 @@ pub mod nonlinear;
 pub mod package;
 pub mod quick;
 pub mod replay;
+pub mod ring;
 pub mod script;
 pub mod simp;
 pub mod simplex;

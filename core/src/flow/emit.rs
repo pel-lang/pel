@@ -17,6 +17,7 @@ pub(super) struct Segment {
     pub back: BTreeMap<Term, (usize, Reg)>,
     pub chain: Option<Chain>,
     pub choice: Option<Choice>,
+    pub table: Option<Table>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +113,9 @@ const RARE: f64 = 4.0;
 const SKIP: u32 = u32::MAX;
 const CODE: usize = 1 << 20;
 
+mod rooms;
+pub(super) use rooms::Table;
+
 struct Near<'a> {
     next: Option<usize>,
     spots: &'a BTreeMap<usize, usize>,
@@ -126,6 +130,7 @@ struct Plan {
 enum Stop {
     Full(Vec<Term>),
     Astray(Term),
+    Wide(BTreeSet<usize>),
     Other(String),
 }
 
@@ -171,6 +176,7 @@ struct Limits<'a> {
     prefer: &'a BTreeMap<Term, BTreeSet<Reg>>,
     reuse: &'a BTreeMap<Term, BTreeSet<Reg>>,
     parked: &'a BTreeSet<(Term, usize)>,
+    apart: &'a BTreeSet<usize>,
     at: std::cell::Cell<usize>,
 }
 
@@ -494,7 +500,7 @@ impl Flow {
         let [p] = next.params[..] else {
             return None;
         };
-        let plain = to == other && next.entries.len() == 2 && !self.idle.contains(&p);
+        let plain = to == other && next.entries.len() == 2;
         (block.level && plain).then_some(Choice {
             arms: [yes, no],
             to,
@@ -1013,6 +1019,10 @@ impl Flow {
         self.carry.clear();
         self.idle.clear();
         self.idle = self.unused();
+        let split = |k: &&usize| self.blocks[**k].level && self.choice(**k).is_none();
+        if self.order.iter().any(|k| split(&k)) {
+            return Err("choose would need a branch here".into());
+        }
         if mode.private && linked && !mode.recursive {
             self.carry = self.carried(callees);
         }
@@ -1068,6 +1078,7 @@ impl Flow {
         let mut spilled = BTreeSet::new();
         let mut parked = BTreeSet::new();
         let mut astray = BTreeSet::new();
+        let mut apart = BTreeSet::new();
         let rates = self.rates();
         loop {
             let avoid = self.hazards(&plans, callees, &saved);
@@ -1080,6 +1091,7 @@ impl Flow {
                 prefer: &prefer,
                 reuse: &reuse,
                 parked: &parked,
+                apart: &apart,
                 at: std::cell::Cell::new(self.order[0]),
             };
             let found = match self.assign(callees, &plans, &avoid, &limits) {
@@ -1088,6 +1100,10 @@ impl Flow {
                 Err(Stop::Other(_)) => {
                     saved.clear();
                     spilled.clear();
+                    continue;
+                }
+                Err(Stop::Wide(found)) => {
+                    apart.extend(found);
                     continue;
                 }
                 Err(Stop::Astray(x)) => {
@@ -1344,8 +1360,6 @@ impl Flow {
         let mut homes = BTreeMap::<usize, Reg>::new();
         let mut segments = BTreeMap::new();
         let placed = self.placement();
-        let spots = placed.iter().enumerate().map(|(i, &k)| (k, i));
-        let spots = spots.collect::<BTreeMap<_, _>>();
         let mut left = BTreeMap::<usize, Reg>::new();
         let mut stored = BTreeMap::<usize, BTreeMap<Term, Reg>>::new();
         let mut chains = BTreeMap::new();
@@ -1358,7 +1372,25 @@ impl Flow {
             }
         }
         let mut choices = BTreeMap::new();
+        let mut tables = BTreeMap::new();
+        if rooms::wanted() {
+            for &k in &self.order {
+                if fused.contains(&k) {
+                    continue;
+                }
+                if let Some(table) = self.table(k, plans, &fused) {
+                    fused.extend(table.links.iter().copied());
+                    tables.insert(k, table);
+                }
+            }
+        }
+        let spots = placed.iter().enumerate().map(|(i, &k)| (k, i));
+        let mut spots = spots.collect::<BTreeMap<_, _>>();
         for &k in &self.order {
+            let tabled = |(j, t): (&usize, &Table)| *j == k || t.links.contains(&k);
+            if tables.iter().any(tabled) {
+                continue;
+            }
             if let Some(choice) = self.choice(k) {
                 fused.extend(choice.arms);
                 choices.insert(k, choice);
@@ -1370,6 +1402,18 @@ impl Flow {
                 chains.insert(k, chain);
             }
         }
+        let order = self.arrange(placed, &tables, &fused, limits.apart);
+        let placed = &order.placed;
+        spots.extend(placed.iter().enumerate().map(|(i, &k)| (k, i)));
+        chains.retain(|k, c: &mut Chain| {
+            let kept = spots[&c.to] > spots[k];
+            if !kept {
+                c.links.iter().for_each(|j| {
+                    fused.remove(j);
+                });
+            }
+            kept
+        });
         let mut origin = BTreeMap::<Term, Reg>::new();
         for &k in &self.order {
             limits.at.set(k);
@@ -1512,7 +1556,10 @@ impl Flow {
             }
             let mut rest = placed[spots[&k] + 1..].iter();
             let near = Near {
-                next: rest.find(|k| !fused.contains(k)).copied(),
+                next: rest
+                    .find(|k| !fused.contains(k))
+                    .copied()
+                    .filter(|j| order.run[j] == order.run[&k]),
                 spots: &spots,
             };
             if matches!(self.blocks[k].end, End::Return(..)) {
@@ -1542,8 +1589,13 @@ impl Flow {
                 }
             }
             let chain = chains.get(&k).cloned();
+            let table = tables.get(&k).cloned();
             let jumped = match &chain {
                 _ if fused.contains(&k) => None,
+                _ if table.is_some() => {
+                    self.leap(&mut m, k, table.as_ref().expect("a table"))?;
+                    None
+                }
                 _ if choice.is_some() => {
                     let choice = choice.expect("a choice");
                     let r = self.select(&mut m, k, &choice)?;
@@ -1620,6 +1672,7 @@ impl Flow {
                     back,
                     chain,
                     choice,
+                    table,
                 },
             );
             if let End::Jump(to, _) = self.blocks[k].end {
@@ -1638,6 +1691,7 @@ impl Flow {
                 continue;
             };
             let near = placed[i + 1..].iter().position(|&x| x == to as usize);
+            let near = near.filter(|_| order.run[k] == order.run[&(to as usize)]);
             let empty = |k: &usize| segments[k].code.is_empty();
             if near.is_some_and(|n| placed[i + 1..=i + n].iter().all(empty))
                 && matches!(self.blocks[*k].end, End::Jump(..))
@@ -1647,9 +1701,10 @@ impl Flow {
         }
         let mut spots = BTreeMap::new();
         let (frame, cells) = self.lower(&mut segments, &mut spots)?;
+        rooms::furnish(&order, &mut segments).map_err(Stop::Wide)?;
         left.retain(|j, r| *r < FRAME && !self.fixed.contains_key(j));
         let mut size = 0;
-        for k in &placed {
+        for k in placed {
             let segment = segments.get_mut(k).unwrap();
             segment.offset = size;
             size += 4 * segment.code.len();
@@ -1687,6 +1742,10 @@ impl Flow {
                     Insn::Filled(r, to) => {
                         Insn::Filled(r, resolve(to).map_err(|_| "unsupported loop test")?)
                     }
+                    Insn::Base(d, _) => {
+                        let table = segment.table.as_ref().ok_or("missing rooms")?;
+                        Insn::Base(d, (table.base - at) as u32)
+                    }
                     op => op,
                 };
             }
@@ -1712,7 +1771,7 @@ impl Flow {
         }
         touched.retain(|&r| r < FRAME && !(16..SLOT).contains(&r));
         Ok(Code {
-            placed,
+            placed: order.placed,
             segments,
             size,
             own: 0,

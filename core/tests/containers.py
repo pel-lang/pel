@@ -75,16 +75,24 @@ class Local:
     def repeat(self, entry):
         kind, key, value, number = entry
         if kind == 5:
+            replay = ctypes.c_uint32.from_buffer(self.memory, self.store + self.room + 1052)
+            replay.value = 1
             reply = self.ask(value)
+            replay.value = 0
         elif kind == 1:
             reply = self.ask(encode([b"SET", key, value]))
         elif kind == 2:
             reply = self.ask(encode([b"DEL", key]))
         elif kind == 4:
             reply = self.ask(encode([b"FLUSHALL"]))
+        elif kind == 6:
+            before, self.table[0] = self.table[0], number
+            reply = self.ask(encode([b"HLEN", key]))
+            self.table[0] = before
         if kind == 3 or kind == 1 and number:
             reply = self.ask(encode([b"PEXPIRE", key, b"%d" % number] if number else [b"PERSIST", key]))
         assert not reply.startswith(b"-"), (entry, reply)
+        return reply
 
     def value(self, key):
         def ask(*args):
@@ -92,7 +100,9 @@ class Local:
 
         kind = ask(b"TYPE", key)
         if kind == b"+hash":
-            return kind, sorted(twos([plain(x) for x in ask(b"HGETALL", key)])), ask(b"PTTL", key)
+            pairs = sorted(twos([plain(x) for x in ask(b"HGETALL", key)]))
+            names = [x for x, _ in pairs]
+            return kind, pairs, ask(b"HPEXPIRETIME", key, b"FIELDS", b"%d" % len(names), *names), ask(b"PTTL", key)
         if kind == b"+set":
             return kind, sorted(plain(x) for x in ask(b"SMEMBERS", key)), ask(b"PTTL", key)
         if kind == b"+list":
@@ -579,6 +589,75 @@ def everything(ask, name, key, extra):
     raise AssertionError("the scan does not end")
 
 
+def request_once(rng):
+    key = rng.choice([b"i1", b"i2", b"i3"]) if rng.random() < 0.97 else rng.choice([b"text", b"none", b"i4"])
+    if rng.random() < 0.15:
+        return [b"XADD", key, b"9999999999999-%d" % rng.randrange(1, 3), b"a", b"1"]
+    def number():
+        return rng.choice([b"x", b"0", b"-1", b"86401", b"10001", b"9223372036854775808", b""])
+    if rng.random() < 0.12:
+        args = [x for _ in range(rng.choice([0, 1, 1, 1, 2])) for x in
+                rng.choice([(b"IDMP-MAXSIZE", b"%d" % rng.choice([1, 2, 3, 40, 100])), (b"idmp-duration", rng.choice([b"86400", b"80000"]))])]
+        if rng.random() < 0.2:
+            args += rng.choice([[b"IDMP-MAXSIZE", number()], [b"IDMP-DURATION", number()], [b"x", b"1"], [b"IDMP-MAXSIZE"], [b"IDMP-DURATION"]])
+        return [b"XCFGSET", key, *args]
+    if rng.random() < 0.15:
+        return rng.choice([[b"XINFO", b"STREAM", key], [b"XTRIM", key, b"MAXLEN", b"2"], [b"COPY", key, b"i4", b"REPLACE"], [b"RENAME", key, b"i2"],
+                           [b"XLEN", key], [b"DEL", key], [b"XRANGE", key, b"-", b"+"], [b"XINFO", b"STREAM", key, b"FULL"]])
+    who = rng.choice([b"p", b"q", b"producer" * 9, b"", b"p%d" % rng.randrange(30)])
+    pairs = [x for _ in range(rng.choice([1, 1, 2, 3])) for x in (rng.choice([b"a", b"b", b"ab", b""]), rng.choice([b"1", b"b1", b"", b"2" * 400, b"%d" % rng.randrange(30)]))]
+    once = rng.choice([[b"IDMP", who, rng.choice([b"%d" % rng.randrange(200), b"i", b"", b"long" * 200])], [b"idmpauto", who]])
+    if rng.random() < 0.06:
+        once += rng.choice([[b"IDMP", b"p", b"1"], [b"IDMPAUTO", b"p"], [b"NOMKSTREAM"], [b"MAXLEN", b"5"], [b"LIMIT", b"5"], [b"MAXLEN", b"x"]])
+    if rng.random() < 0.1:
+        once = rng.choice([[b"NOMKSTREAM"], [b"MAXLEN", b"5"], [b"MINID", b"5"], [b"MAXLEN", b"5", b"KEEPREF"], [b"LIMIT", b"5"]]) + once
+    args = [b"XADD", key, *once, b"*" if rng.random() < 0.97 else rng.choice([b"5-*", b"9999999999999-9", b"5", b"x", b"0-0"]), *pairs]
+    return args if rng.random() < 0.97 else args[: rng.randrange(2, len(args))]
+
+
+def request_time(rng):
+    if rng.random() < 0.5:
+        return request(rng)
+    key = rng.choice(HASHES[:3]) if rng.random() < 0.97 else rng.choice([b"text", b"none"])
+    def field():
+        return rng.choice(WORDS) if rng.random() < 0.3 else b"f%d" % rng.randrange(60)
+    def count(n):
+        return b"%d" % n if rng.random() < 0.97 else rng.choice([b"0", b"-1", b"x", b"1", b"9", b"9999999999"])
+    fields = [field() for _ in range(rng.choice([1, 1, 2, 5, 30]))]
+    tail = [rng.choice([b"FIELDS", b"fields"]), count(len(fields)), *fields]
+    kind = rng.choice(b"HEXPIRE HPEXPIRE HEXPIREAT HPEXPIREAT HEXPIREAT HTTL HPTTL HEXPIRETIME HPEXPIRETIME HPERSIST "
+                      b"HGETDEL HGETEX HGETEX HSETEX HSETEX HSETEX".split())
+    fixed = [b"4000000000", b"5000000000", b"6000000000", b"1", b"0"]
+    def exact(one):
+        return rng.choice(fixed) + (b"" if one else b"000")
+    wrong = [b"x", b"-1", b"99999999999999", b"9223372036854775807", b""]
+    if kind in (b"HEXPIREAT", b"HPEXPIREAT"):
+        when = exact(kind == b"HEXPIREAT") if rng.random() < 0.95 else rng.choice(wrong)
+        flags = [rng.choice([b"NX", b"XX", b"GT", b"lt", b"GT", b"x"]) for _ in range(rng.choice([0, 0, 1, 1, 1, 2]) if rng.random() < 0.9 else 3)]
+        args = [when, *flags, *tail] if rng.random() < 0.9 else [when, *tail, *flags]
+        if rng.random() < 0.02:
+            args = [when, *flags, b"GT", b"NX", b"XX", b"GT"]
+    elif kind in (b"HEXPIRE", b"HPEXPIRE"):
+        when = rng.choice([b"200000000", b"100000000", b"300000000", b"0"]) if rng.random() < 0.95 else rng.choice(wrong)
+        args = [when, *rng.choice([[], [], [b"NX"], [b"xx"]]), *tail]
+    elif kind in (b"HGETEX", b"HSETEX"):
+        if kind == b"HSETEX":
+            fields = list(dict.fromkeys(fields))
+            tail = [tail[0], count(len(fields))] + [x for f in fields for x in (f, rng.choice(WORDS + NUMBERS) if rng.random() < 0.6 else b"v" * rng.randrange(300))]
+        some = rng.choice([[], [b"EXAT", exact(True)], [b"PXAT", exact(False)], [b"EX", b"200000000"], [b"PX", b"100000000"], [b"EX", b"0"],
+                           [b"PERSIST"] if kind == b"HGETEX" else [b"KEEPTTL"], [rng.choice([b"EX", b"PXAT"]), rng.choice(wrong)] if rng.random() < 0.2 else []])
+        if kind == b"HSETEX" and rng.random() < 0.3:
+            some = rng.choice([[b"FNX"], [b"fxx"], [b"FNX", b"FXX"] if rng.random() < 0.1 else [b"FXX"]]) + some
+        if rng.random() < 0.02:
+            some += rng.choice([[b"EX", b"5"], [b"PERSIST"], [b"KEEPTTL"], [b"x"], [b"EX"]])
+        args = [*some, *tail] if rng.random() < 0.9 else [*tail, *some]
+    else:
+        args = tail if rng.random() < 0.98 else rng.choice([tail[1:], tail + [b"f1"], [b"x", *tail[1:]]])
+    if rng.random() < 0.02:
+        args = args[:-1]
+    return [kind, key, *args]
+
+
 def request_name(rng):
     names = [b"h1", b"h2", b"s1", b"s2", b"l1", b"l2", b"text"]
     kind = rng.choice(b"RENAME RENAME RENAMENX RENAMENX APPEND STRLEN GETRANGE INCRBYFLOAT SORT SORT".split())
@@ -596,6 +675,10 @@ def twos(items):
 
 def same(args, a, b, ask):
     kind = args[0].upper()
+    if kind in (b"HTTL", b"HPTTL", b"HEXPIRETIME", b"HPEXPIRETIME") and isinstance(a, list) and isinstance(b, list):
+        near = 900000 if kind.startswith(b"HP") else 900
+        pairs = [(int(x[1:]), int(y[1:])) for x, y in zip(a, b, strict=True)]
+        return all(x == y or min(x, y) > 0 and abs(x - y) < near for x, y in pairs)
     if kind in (b"BLMOVE", b"BRPOPLPUSH") and b == b"*-1":
         return a is None
     raw = a
@@ -652,23 +735,29 @@ def popped(args, a, ask):
     return not got or ask([b"SREM", args[1], *got]) == b":%d" % want
 
 
-def stress(library, rng, turns, evict, store, pool):
+def stress(library, rng, turns, evict, store, pool, spread=400):
     local = Local(library, store, pool, evict)
     mirror, names = Local(library, 1 << 22, 1 << 23), set()
     mirror.table[0] = 0
     refused = 0
     for turn in range(turns):
-        args = rng.choice([request, request_set, request_list, request_sorted, request_mix, request_name, request_stream, request_group])(rng)
+        args = rng.choice([request, request_set, request_list, request_sorted, request_mix, request_name, request_stream, request_group, request_time, request_once])(rng)
+        if args[0].startswith(b"H"):
+            args = [b"%d" % rng.randrange(40) if x in (b"200000000", b"100000000", b"300000000") else x for x in args]
         if len(args) > 1 and rng.random() < 0.9:
-            args[1] += b":%d" % rng.randrange(400)
+            args[1] += b":%d" % rng.randrange(spread)
             if args[0].startswith(b"RENAME") and len(args) > 2:
-                args[2] += b":%d" % rng.randrange(400)
+                args[2] += b":%d" % rng.randrange(spread)
         if rng.random() < 0.1:
             args = [b"PEXPIRE", args[1], b"%d" % rng.randrange(200)]
         names.update(args[1:4])
-        reply = parsed(local.ask(encode(args)))
+        data = encode(args)
+        said = local.ask(data)
         for entry in local.entries():
-            mirror.repeat(entry)
+            again = mirror.repeat(entry)
+            if entry[0] == 5 and entry[2] == data and again != said:
+                assert local.ask(encode([b"EXISTS", args[1]])) == b":0\r\n", (turn, args[:6], said[:80], again[:80])
+        reply = parsed(said)
         if isinstance(reply, bytes) and reply.startswith(b"-OOM"):
             refused += 1
         local.table[0] += rng.randrange(3)
@@ -688,6 +777,26 @@ def stress(library, rng, turns, evict, store, pool):
           local.table[18], "evicted")
 
 
+def ordered(folder):
+    calls = {}
+    for path in folder.glob("*.pel"):
+        text = path.read_text()
+        if path.stem in ("kinds", "pool", "cache", "server") or not re.search(r"^use (kinds|commands);", text, re.M):
+            continue
+        for name, body in re.findall(r"^(?:pub )?fn (\w+)\(.*?^\{\n(.*?)^\}", text, re.M | re.S):
+            calls[name] = re.findall(r"\b([a-z_]\w*)\(", body)
+    rooms, opens = {"kinds_ready", "record_room", "cache_room"}, {"kind_open", "cache_find"}
+    for known in (rooms, opens):
+        while more := {n for n, c in calls.items() if n not in known and known & set(c)}:
+            known |= more
+    direct = {"kinds_ready", "record_room", "cache_room", "time_room"}
+    for name, order in calls.items():
+        for i, call in enumerate(order):
+            after = set(order[i + 1 :])
+            if call in direct and after and opens & (set(order[:i]) - rooms):
+                assert opens & after, f"{name} opens a key, makes room and does not open it again"
+
+
 def moved(library):
     for size in (5, 30, 400, 600):
         for count in range(1, 260):
@@ -698,6 +807,80 @@ def moved(library):
             local.ask(encode([b"ZADD", b"z", b"1", name(count // 2)]))
             assert local.ask(encode([b"ZSCORE", b"z", name(count // 2)])) == b"$1\r\n1\r\n", (size, count)
             local.right()
+
+
+def reused(library):
+    for size in (5, 900):
+        for count in (3, 87):
+            for timed in (False, True):
+                local = Local(library, 1 << 22, 1 << 21)
+                names = [b"f%d" % i for i in range(count)]
+                for turn in range(3000):
+                    calls = [[b"HSET", b"h"] + [x for n in names for x in (n, b"v" * size)], [b"DEL", b"h"]]
+                    if timed:
+                        calls.insert(1, [b"HEXPIRE", b"h", b"1000", b"FIELDS", b"%d" % count, *names])
+                    for args in calls:
+                        reply = local.ask(encode(args))
+                        assert not reply.startswith(b"-"), (size, count, timed, turn, reply)
+                local.right()
+
+
+def evicted(library):
+    for count, size, claims in ((300, 100, 300), (300, 10, 300), (500, 10, 100), (300, 100, 20)):
+        for last in ([b"XAUTOCLAIM", b"x", b"g", b"d", b"0", b"0", b"COUNT", b"%d" % claims],
+                     [b"XREADGROUP", b"GROUP", b"g", b"n" * 30, b"COUNT", b"1000", b"STREAMS", b"x", b">"]):
+            local = Local(library, 1 << 16, 1 << 16, 1)
+            local.ask(encode([b"XGROUP", b"CREATE", b"x", b"g", b"0", b"MKSTREAM"]))
+            for i in range(count):
+                local.ask(encode([b"XADD", b"x", b"%d-0" % (i + 1), b"f", b"%d" % i + b"v" * size]))
+            read = [b"XREADGROUP", b"GROUP", b"g", b"c", b"COUNT", b"%d" % claims, b"STREAMS", b"x", b">"]
+            for args in (read, last):
+                local.table[0] += 100
+                reply = local.ask(encode(args))
+                local.right()
+            assert local.ask(encode([b"EXISTS", b"x"])) == b":1\r\n" or reply.startswith(b"-NOGROUP"), reply[:80]
+
+
+def gathered(library):
+    many = [b"s%d" % i for i in range(60)]
+    for add, last in (([b"SADD"], [b"SUNIONSTORE", b"dst", *many]), ([b"ZADD", b"1"], [b"ZUNIONSTORE", b"dst", b"60", *many])):
+        for strings in range(960, 990):
+            local, mirror = Local(library, 1 << 16, 1 << 17, 1), Local(library, 1 << 22, 1 << 22)
+            mirror.table[0] = 0
+            calls = [[add[0], name, *add[1:], b"m" + name] for name in many]
+            calls += [[b"SET", b"p%d" % i, b"w" * 20] for i in range(strings)] + [[b"SET", b"q", b"w" * 90], last]
+            for args in calls:
+                local.ask(encode(args))
+                for entry in local.entries():
+                    mirror.repeat(entry)
+            assert local.value(b"dst") == mirror.value(b"dst"), (last[0], strings)
+
+
+def aged(library):
+    local = Local(library, 1 << 22, 1 << 21)
+    def ask(line):
+        return local.ask(encode(line.split()))
+    def tracked():
+        found = parsed(ask(b"XINFO STREAM x"))
+        names = [x[1] for x in found[::2]]
+        return [found[2 * names.index(x) + 1] for x in (b"pids-tracked", b"iids-tracked", b"iids-added", b"iids-duplicates")]
+    ask(b"XADD x 1-1 a 1")
+    ask(b"XCFGSET x IDMP-DURATION 2")
+    first = ask(b"XADD x IDMP p a * a 1")
+    local.table[0] += 1500
+    second = ask(b"XADD x IDMP p b * a 1")
+    ask(b"XADD x IDMP q b * a 1")
+    local.table[0] += 500
+    assert ask(b"XADD x IDMP p a * a 1") == first != second
+    assert tracked() == [b":2", b":3", b":3", b":1"]
+    local.table[0] += 1
+    assert ask(b"XADD x IDMP p a * a 2") not in (first, second)
+    assert ask(b"XADD x IDMP p b * a 1") == second
+    local.table[0] += 1500
+    assert tracked() == [b":1", b":1", b":4", b":2"]
+    local.table[0] += 1000
+    assert tracked() == [b":0", b":0", b":4", b":2"]
+    local.right()
 
 
 def leveled(args, a, mine, other):
@@ -717,10 +900,21 @@ def main():
     options.add_argument("library")
     options.add_argument("--turns", type=int, default=20000)
     options.add_argument("--seed", type=int, default=1)
-    options.add_argument("--kinds", default="request,request_set,request_list,request_sorted,request_mix,request_name,request_stream,request_group")
+    options.add_argument("--harsh", action="store_true")
+    options.add_argument("--kinds", default="request,request_set,request_list,request_sorted,request_mix,request_name,request_stream,request_group,request_time,request_once")
     options = options.parse_args()
     options.kinds = [globals()[name] for name in options.kinds.split(",")]
+    if options.harsh:
+        rng = random.Random(options.seed)
+        for spread in (1, 3, 1, 3, 20):
+            stress(options.library, rng, options.turns // 5, 1, 1 << 18, 1 << 18, spread)
+        return
     moved(options.library)
+    reused(options.library)
+    ordered(Path(__file__).resolve().parents[1] / "examples")
+    evicted(options.library)
+    gathered(options.library)
+    aged(options.library)
     rng = random.Random(options.seed)
     for evict, store, pool in ((0, 1 << 20, 1 << 17), (1, 1 << 20, 1 << 17), (1, 1 << 16, 1 << 20), (0, 1 << 16, 1 << 17)):
         stress(options.library, rng, options.turns // 2, evict, store, pool)
@@ -746,6 +940,9 @@ def main():
         for turn in range(options.turns):
             args = rng.choice(options.kinds)(rng)
             local.table[0] += 1
+            if args[0] == b"XADD" and args[1][:1] in b"int" and b"NOMKSTREAM" not in args:
+                first = [b"XADD", args[1], b"9999999999999-0", b"a", b"1"]
+                assert mine(first) == other(first)
             a = mine(args)
             if b"~" in args and a is not None and not (isinstance(a, bytes) and a.startswith(b"-")):
                 leveled(args, a, mine, other)

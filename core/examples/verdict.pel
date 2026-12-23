@@ -1,0 +1,363 @@
+use system;
+use files;
+use terms;
+use trace;
+use replay;
+use refusal;
+use sha256;
+
+const ACCEPTED: usize = 0;
+const REJECTED: usize = 1;
+const FAILED: usize = 2;
+const HEAD: usize = 256;
+const SHOWN: usize = 1;
+const SUM: usize = 16;
+const STORE: usize = 67109120;
+const MEMO: usize = 536871168;
+const STATE: usize = 541065472;
+const LINE: usize = 4096;
+const FILES: usize = 4096;
+const DIGEST_WORD: usize = 3255368509527782260;
+const LOGIC_WORD: usize = 12716317700745571;
+const HIDE_WORD: usize = 49673048515685;
+const UNREAD: usize = 29;
+const NOT_LOGIC: usize = 28;
+
+spec fn strings(args: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { if args[n - 1] == 0 { strings(args, n - 1) + 1 } else { strings(args, n - 1) } }
+}
+
+spec fn accepted(m: &[u32], text: &[u8], size: usize, lines: usize) -> bool {
+    lines >= 2 && lines == breaks(text, size) + 1 && slot(m[STATE + TABLE..m.len()], lines - 2) == m[STATE + TABLE]
+        && m[STATE + REPORTED] == tally(m[STATE + TABLE..m.len()], lines - 2, 4)
+}
+
+fn put_number(out: &mut [u8], at: usize, n: usize) -> usize
+    requires at + 20 <= out.len()
+    ensures at < result, result <= at + 20
+{
+    let mut size = 1;
+    let mut left = n / 10;
+    while left > 0 && size < 20
+        invariant 1 <= size, size <= 20
+    {
+        left = left / 10;
+        size = size + 1;
+    }
+    left = n;
+    let mut k = size;
+    while k > 0
+        invariant k <= size, size <= 20
+    {
+        k = k - 1;
+        out[at + k] = b'0' + left % 10;
+        left = left / 10;
+    }
+    return at + size;
+}
+
+fn put_digest(m: &[u32], out: &mut [u8], at: usize) -> usize
+    requires m.len() >= HEAD, at + 80 <= out.len()
+{
+    out.write(at, b", sha256 ");
+    let to = at + 9;
+    for i in 0..64 {
+        let c = m[SUM + i / 8] >> 28 - i % 8 * 4 & 15;
+        if c < 10 { out[to + i] = 48 + c; } else { out[to + i] = 87 + c; }
+    }
+    return to + 64;
+}
+
+fn show_counts(m: &[u32], out: &mut [u8], theorems: usize, nodes: usize) -> usize with io
+    requires LINE <= out.len(), m.len() >= HEAD
+{
+    out.write(0, b": ");
+    let at = put_number(out, 2, theorems);
+    out.write(at, b" theorems, ");
+    let mut end = put_number(out, at + 11, nodes);
+    out.write(end, b" nodes");
+    end = end + 6;
+    if m[SHOWN] != 0 { end = put_digest(m, out, end); }
+    out[end] = 10;
+    return write_all(OUTPUT, out[0..end + 1]);
+}
+
+fn show_line(out: &mut [u8], line: usize) -> usize with io
+    requires LINE <= out.len()
+{
+    if line == 0 {
+        out.write(0, b": ");
+        return write_all(ERRORS, out[0..2]);
+    }
+    out.write(0, b":");
+    let at = put_number(out, 1, line);
+    out.write(at, b": ");
+    return write_all(ERRORS, out[0..at + 2]);
+}
+
+fn show_reason(out: &mut [u8], why: usize) -> usize with io
+    requires LINE <= out.len()
+{
+    let n = say(out, why);
+    out[n] = 10;
+    return write_all(ERRORS, out[0..n + 1]);
+}
+
+fn show_text(out: &mut [u8], text: &[u8], line: usize) -> usize with io
+    requires LINE <= out.len()
+{
+    let at = line_at(text, line);
+    let end = line_ends(text, at);
+    let mut n = end - at;
+    if n > 160 { n = 160; }
+    if n == 0 { return 0; }
+    out[0] = 32;
+    out[1] = 32;
+    for i in 0..n
+        invariant n <= 160
+    {
+        let c = text[at + i];
+        if c < 32 || c > 126 { out[i + 2] = b'?'; } else { out[i + 2] = c; }
+    }
+    out[n + 2] = 10;
+    return write_all(ERRORS, out[0..n + 3]);
+}
+
+fn refuse(path: &[u8], out: &mut [u8], text: &[u8], line: usize, why: usize) -> usize with io
+    requires LINE <= out.len()
+{
+    let e1 = write_all(ERRORS, path);
+    let e2 = show_line(out, line);
+    let e3 = show_reason(out, why);
+    if e1 != 0 || e2 != 0 || e3 != 0 { return STUCK; }
+    if line == 0 { return 0; }
+    return show_text(out, text, line);
+}
+
+fn put_name(s: &[u32], out: &mut [u8], at: usize, x: usize) -> usize
+    requires s.len() >= TABLE, at <= out.len()
+    ensures result <= out.len()
+{
+    if x >= NAMED_ROOM { return at; }
+    let b = s[WORDS + PLACES + x * 2];
+    let n = s[WORDS + PLACES + x * 2 + 1];
+    if b + n > TABLE - WORDS || n + 4 > out.len() - at { return at; }
+    out[at] = 32;
+    out[at + 1] = 32;
+    let mut i = 0;
+    while i < n
+        invariant i <= n
+    {
+        out[at + 2 + i] = s[WORDS + b + i] % 256;
+        i = i + 1;
+    }
+    out[at + 2 + n] = 10;
+    return at + 3 + n;
+}
+
+fn show_names(s: &[u32], out: &mut [u8]) -> usize with io
+    requires s.len() >= TABLE, LINE <= out.len()
+{
+    let n = s[REPORTED];
+    if n > 1048576 { return STUCK; }
+    let mut i = 0;
+    let mut at = 0;
+    while i < n
+        invariant i <= n, n <= 1048576, at <= out.len()
+    {
+        let end = put_name(s, out, at, s[REPORT + i * 2]);
+        if end != at {
+            at = end;
+            i = i + 1;
+            continue;
+        }
+        if at == 0 { return STUCK; }
+        let error = write_all(OUTPUT, out[0..at]);
+        if error != 0 { return error; }
+        at = 0;
+    }
+    return write_all(OUTPUT, out[0..at]);
+}
+
+fn judge(m: &mut [u32], text: &[u8]) -> (usize, usize)
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, text.len() < NONE, m[0] < NONE
+    ensures result.0 == 0 ==> m[0] == old(m[0]) + 1, result.0 == 0 ==> accepted(m, text, text.len(), result.1) == true,
+        result.0 != 0 ==> m[0] == old(m[0])
+{
+    let (used, lines) = trace_read(text, m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()]);
+    if used == 0 || lines < 2 {
+        let why = why_text(text, lines, m[STATE + WORDS..STATE + TABLE], m.len() - STATE - TABLE);
+        return (why, lines);
+    }
+    let named = trace_names(text, m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()], lines - 2);
+    if named == false { return (27, 1); }
+    let (good, line) = trace_check(m[HEAD..STORE], m[STORE..MEMO], m[MEMO..STATE], m[STATE..m.len()]);
+    if good != 1 || line != lines {
+        let (place, why) = why_table(m[STATE..STATE + TABLE], m[STORE..MEMO], m[STATE + TABLE..m.len()], line);
+        return (why, place);
+    }
+    m[0] = m[0] + 1;
+    return (0, lines);
+}
+
+fn load(path: &[u8], text: &mut [u8]) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.0 <= text.len(), result.0 < NONE
+{
+    let (file, error) = open_input(path);
+    if error != 0 { return (0, UNREAD); }
+    let (size, failure) = read_all(file, text);
+    let (_, open) = close(file);
+    if failure != 0 { return (0, UNREAD); }
+    if open != 0 { return (0, UNREAD); }
+    if size >= text.len() || size >= NONE { return (0, 5); }
+    return (size, 0);
+}
+
+fn known_logic(text: &[u8], m: &mut [u32], out: &mut [u8]) -> bool
+    requires m.len() >= HEAD, LINE <= out.len(), text.len() < NONE
+    ensures m[0] == old(m[0])
+{
+    let done = sha256(text, m[SUM..HEAD], out);
+    return m[SUM] == 3671998286 && m[SUM + 1] == 2998698484 && m[SUM + 2] == 1563409730 && m[SUM + 3] == 3190394570
+        && m[SUM + 4] == 480321062 && m[SUM + 5] == 173763742 && m[SUM + 6] == 592610707 && m[SUM + 7] == 193180670;
+}
+
+fn check_file(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> usize with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0, m[0] < NONE
+    ensures result <= FAILED, result == ACCEPTED ==> m[0] == old(m[0]) + 1
+{
+    let (size, error) = load(path, text);
+    if error != 0 {
+        let e = refuse(path[0..path.len() - 1], out, text[0..0], 0, error);
+        if e != 0 { return FAILED; }
+        return FAILED;
+    }
+    if m[0] == 0 {
+        let known = known_logic(text[0..size], m, out);
+        if known == false {
+            let e = refuse(path[0..path.len() - 1], out, text[0..0], 0, NOT_LOGIC);
+            if e != 0 { return FAILED; }
+            return FAILED;
+        }
+    }
+    if m[SHOWN] != 0 { let done = sha256(text[0..size], m[SUM..HEAD], out); }
+    let (why, line) = judge(m, text[0..size]);
+    if why != 0 {
+        let e = refuse(path[0..path.len() - 1], out, text[0..size], line, why);
+        if e != 0 || why == FULL || why == LARGE { return FAILED; }
+        return REJECTED;
+    }
+    let e3 = write_all(OUTPUT, path[0..path.len() - 1]);
+    if e3 != 0 { return FAILED; }
+    let e4 = show_counts(m[0..HEAD], out, m[STATE + REPORTED], m[STATE + NODES]);
+    if e4 != 0 { return FAILED; }
+    let e5 = show_names(m[STATE..m.len()], out);
+    if e5 != 0 { return FAILED; }
+    return ACCEPTED;
+}
+
+fn word_code(args: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= args.len()
+{
+    if end - from > 8 { return 0; }
+    let mut x = 0;
+    for i in from..end { x = x << 8 | args[i]; }
+    return x;
+}
+
+fn read_range(args: &[u8], from: usize, end: usize) -> (usize, usize)
+    requires from <= end, end <= args.len()
+{
+    let mut x = 0;
+    let mut y = 0;
+    let mut dash = 0;
+    let mut i = from;
+    while i < end {
+        let c = args[i];
+        if c == b'-' && dash == 0 && i > from && i + 1 < end {
+            dash = 1;
+            x = y;
+            y = 0;
+        } else {
+            if c < 48 || c > 57 || y > FILES { return (0, 0); }
+            y = y * 10 + (c - 48);
+        }
+        i = i + 1;
+    }
+    if dash == 0 { x = y; }
+    if x == 0 || y < x || y > FILES { return (0, 0); }
+    return (x, y);
+}
+
+fn set_hidden(m: &mut [u32], from: usize, to: usize, v: usize) -> usize
+    requires m.len() > STATE + TABLE + 1, to <= FILES, v <= 1
+{
+    let mut i = from;
+    while i <= to
+        invariant to <= FILES, v <= 1
+    {
+        m[STATE + LOG + SHUT + i + 2] = v;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn usage(out: &mut [u8]) -> usize with io
+    requires LINE <= out.len()
+{
+    out.write(0, b"usage: [--digest] --logic logic.trace [--hide N[-M]]... FILE...\n");
+    let e = write_all(ERRORS, out[0..64]);
+    if e != 0 { return FAILED; }
+    return FAILED;
+}
+
+fn word_after(args: &[u8], end: usize) -> (usize, usize)
+    ensures result.0 <= result.1, result.1 <= args.len()
+{
+    if end >= args.len() { return (args.len(), args.len()); }
+    return (end + 1, string_end(args, end + 1));
+}
+
+fn first_file(args: &[u8], m: &mut [u32]) -> (usize, usize)
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, args.len() < NONE
+    ensures result.0 <= result.1, result.1 <= args.len()
+{
+    m[0] = 0;
+    let clear = trace_begin(m[MEMO..STATE], m[STATE..m.len()]);
+    let (one, two) = argument(args, 1);
+    let mut from = one;
+    let mut end = two;
+    let first = word_code(args, from, end);
+    if first == DIGEST_WORD {
+        m[SHOWN] = 1;
+        let (x, y) = word_after(args, end);
+        from = x;
+        end = y;
+    }
+    let second = word_code(args, from, end);
+    if second != LOGIC_WORD { return (args.len(), args.len()); }
+    return word_after(args, end);
+}
+
+fn next_file(args: &[u8], m: &mut [u32], start: usize, stop: usize) -> (usize, usize)
+    requires m.len() > STATE + TABLE + 1, start <= stop, stop <= args.len()
+    ensures result.0 <= result.1, result.1 <= args.len()
+{
+    let mut from = start;
+    let mut end = stop;
+    while from < args.len()
+        invariant from <= end, end <= args.len(), m.len() > STATE + TABLE + 1
+    {
+        let next = word_code(args, from, end);
+        if next != HIDE_WORD { return (from, end); }
+        let (u, v) = word_after(args, end);
+        let (p, r) = read_range(args, u, v);
+        if p == 0 || r >= m[0] { return (args.len(), args.len()); }
+        let done = set_hidden(m, p, r, 1);
+        let (g, k) = word_after(args, v);
+        from = g;
+        end = k;
+    }
+    return (args.len(), args.len());
+}

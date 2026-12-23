@@ -1,6 +1,6 @@
 use super::call::swapped;
 use super::{answer, cell, plain, touched, Writer, TRY};
-use crate::arm::{input, Reg, FUEL};
+use crate::arm::{input, word, Reg, FUEL};
 use crate::flow::{Claim, Node, Slot};
 use std::fmt::Write;
 
@@ -64,11 +64,11 @@ impl Writer<'_> {
         needs.extend(
             self.arrayed()
                 .iter()
-                .map(|a| format!("placed (r {}) {}", a.slot, a.at)),
+                .map(|a| format!("placed ({}) {}", word(a.slot), a.at)),
         );
         for b in &self.law.signature.buffers {
             let len = self.law.signature.room(b.region);
-            needs.push(format!("clear H (r {}) ({len})", b.region.0));
+            needs.push(format!("clear H ({}) ({len})", word(b.region.0)));
         }
         writeln!(
             self.out,
@@ -179,13 +179,14 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         let buffers = buffers.map(|b| (b.region.0, self.outer.signature.room(b.region)));
         let buffers = buffers.collect::<Vec<_>>();
         for (a, n) in &buffers {
+            let ra = word(*a);
             line(format!(
-                "have clear{a} \"clear H (r {a}) ({n})\" {{ assumption }}"
+                "have clear{a} \"clear H ({ra}) ({n})\" {{ assumption }}"
             ));
-            line(format!("have off{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> ~A x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; intro; have on \"H x\" {{ apply sub; assumption }}; have far \"!x. r {a} <= x ==> x < r {a} + {n} ==> ~H x\" {{ have kept \"clear H (r {a}) ({n})\" {{ assumption }}; unfold_at kept [clear_def]; assumption }}; have no \"~H x\" {{ apply far >> assumption }}; absurd }}"));
-            line(format!("have fixed{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> e x = h x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; rewrite [view]; apply veil_out; apply off{a} >> assumption }}"));
-            line(format!("have ord{a} \"ordinary (r {a}) ({n}) e\" {{ rewrite [view]; apply veil_ordinary \"H\" >> assumption }}"));
-            line(format!("have far{a} \"clear K (r {a}) ({n})\" {{ rewrite [hide]; apply clear_minus; assumption }}"));
+            line(format!("have off{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> ~A x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; intro; have on \"H x\" {{ apply sub; assumption }}; have far \"!x. {ra} <= x ==> x < {ra} + {n} ==> ~H x\" {{ have kept \"clear H ({ra}) ({n})\" {{ assumption }}; unfold_at kept [clear_def]; assumption }}; have no \"~H x\" {{ apply far >> assumption }}; absurd }}"));
+            line(format!("have fixed{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> e x = h x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; rewrite [view]; apply veil_out; apply off{a} >> assumption }}"));
+            line(format!("have ord{a} \"ordinary ({ra}) ({n}) e\" {{ rewrite [view]; apply veil_ordinary \"H\" >> assumption }}"));
+            line(format!("have far{a} \"clear K ({ra}) ({n})\" {{ rewrite [hide]; apply clear_minus; assumption }}"));
         }
         for (i, a) in arrays.iter().enumerate() {
             let (k, at, n) = (a.slot, &a.at, a.bytes);
@@ -198,7 +199,8 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             line(format!("cases per{k}"));
             line(format!("have far{k} \"clear K {at} {n}\" {{ rewrite [hide]; apply clear_array; assumption }}"));
             for (b, m) in &buffers {
-                line(format!("have gap \"separate (r {b}) ({m}) {at} {n}\" {{ apply usable_separate \"H\" \"R\" \"W\" >> assumption }}"));
+                let rb = word(*b);
+                line(format!("have gap \"separate ({rb}) ({m}) {at} {n}\" {{ apply usable_separate \"H\" \"R\" \"W\" >> assumption }}"));
             }
             for b in &arrays[..i] {
                 line(format!("have gap \"separate {} {} {at} {n}\" {{ unfold [separate_def]; right; right; left; arith }}", b.at, b.bytes));
@@ -298,11 +300,12 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             let written = buffers.filter(|b| law.signature.writes(b.region));
             let spans = written.map(|b| {
                 let slot = b.region.0;
+                let rslot = word(slot);
                 match arrays.iter().find(|a| a.slot == slot) {
                     Some(a) => (Some(slot), format!("byte_in {} ({})", a.at, a.bytes)),
                     None => {
                         let len = law.signature.room(b.region);
-                        (None, format!("byte_in (r {slot}) ({len})"))
+                        (None, format!("byte_in ({rslot}) ({len})"))
                     }
                 }
             });
@@ -324,7 +327,8 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         );
         line("have last \"w = veil A h m\" { assumption }".into());
         for (a, n) in &buffers {
-            line(format!("have after{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> m x = w x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; have s \"veil A h m x = m x\" {{ apply veil_out; apply off{a} >> assumption }}; rewrite [last, s] }}"));
+            let ra = word(*a);
+            line(format!("have after{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> m x = w x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; have s \"veil A h m x = m x\" {{ apply veil_out; apply off{a} >> assumption }}; rewrite [last, s] }}"));
             facts.push(format!("after{a}"));
         }
         let mut turn = 0;

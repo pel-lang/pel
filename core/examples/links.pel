@@ -1,0 +1,635 @@
+use cache;
+use server;
+use strings;
+use match;
+use clients;
+use channels;
+use config;
+use phrases;
+
+const Z_ID: usize = b"id";
+const Z_LIST: usize = b"list";
+const Z_INFO: usize = b"info";
+const Z_KILL: usize = b"kill";
+const Z_REPLY: usize = b"reply";
+const Z_PAUSE: usize = b"pause";
+const Z_GETNAME: usize = b"getname";
+const Z_SETNAME: usize = b"setname";
+const Z_SETINFO: usize = b"setinfo";
+const Z_UNBLOCK: usize = b"unblock";
+const Z_UNPAUSE: usize = b"unpause";
+const Z_NO_EVICT: usize = b"no-evict";
+const Z_NO_TOUCH: usize = b"no-touch";
+const Z_GETREDIR: usize = b"getredir";
+const Z_HELP: usize = b"help";
+const Z_ON: usize = b"on";
+const Z_OFF: usize = b"off";
+const Z_SKIP: usize = b"skip";
+const Z_ALL: usize = b"all";
+const Z_WRITE: usize = b"write";
+const Z_TIMEOUT: usize = b"timeout";
+const Z_ERROR: usize = b"error";
+const Z_ADDR: usize = b"addr";
+const Z_LADDR: usize = b"laddr";
+const Z_TYPE: usize = b"type";
+const Z_USER: usize = b"user";
+const Z_MAXAGE: usize = b"maxage";
+const Z_SKIPME: usize = b"skipme";
+const Z_NORMAL: usize = b"normal";
+const Z_PUBSUB: usize = b"pubsub";
+const Z_MASTER: usize = b"master";
+const Z_SLAVE: usize = b"slave";
+const Z_REPLICA: usize = b"replica";
+const Z_DEFAULT: usize = b"default";
+const Z_LIB_NAME: usize = b"lib-name";
+const Z_LIB_VER: usize = b"lib-ver";
+
+const Z_SUBSCRIB: usize = b"subscrib";
+const Z_PSUBSCRI: usize = b"psubscri";
+const Z_UNSUBSCR: usize = b"unsubscr";
+const Z_PUNSUBSC: usize = b"punsubsc";
+
+const LIB_NAMED: usize = 96;
+const LIB_DATED: usize = 32;
+const LONGEST_NAME: usize = 64;
+const CLIENT_ROW: usize = 1024;
+const KIND_ANY: usize = 0;
+const KIND_NORMAL: usize = 1;
+const KIND_LISTENS: usize = 2;
+const KIND_COPIES: usize = 3;
+const KIND_WRONG: usize = 4;
+
+struct Choice { id: usize, from: usize, to: usize, kind: usize, age: usize, spare: bool }
+
+fn short(a: &[u8], from: usize, to: usize) -> usize {
+    if to - from > 8 { return 0; }
+    return word(a, from, to);
+}
+
+fn put_packed(d: &mut [u8], at: usize, packed: usize) -> usize {
+    let mut w = packed;
+    let mut p = at;
+    while w > 0 {
+        d[p] = w % 256;
+        w = w / 256;
+        p = p + 1;
+    }
+    return p;
+}
+
+fn put_flags(a: &mut [u8], start: usize, i: usize) -> usize {
+    let mut at = start;
+    if field(a, i, F_CHANNELS) + field(a, i, F_GLOBS) > 0 {
+        a[at] = b'P';
+        at = at + 1;
+    }
+    let mode = field(a, i, F_MODE);
+    if mode > 0 && mode < 5 {
+        a[at] = b'x';
+        at = at + 1;
+    }
+    if field(a, i, F_FLAGS) & SEES != 0 {
+        a[at] = b'O';
+        at = at + 1;
+    }
+    if field(a, i, F_HELD) + field(a, i, F_LATER) > 0 {
+        a[at] = b'b';
+        at = at + 1;
+    }
+    if field(a, i, F_FLAGS) & STAYS != 0 {
+        a[at] = b'e';
+        at = at + 1;
+    }
+    if field(a, i, F_FLAGS) & UNSEEN != 0 {
+        a[at] = b'T';
+        at = at + 1;
+    }
+    if at == start {
+        a[at] = b'N';
+        at = at + 1;
+    }
+    return at;
+}
+
+fn client_row(a: &mut [u8], b: Board, i: usize, d: usize, now: usize) -> usize {
+    let c = client_at(a, i);
+    let o = space(b, c, i);
+    let asked = c.to - c.from;
+    let owed = c.made - c.sent;
+    let mut at = d;
+    a.write(at, b"id=");
+    at = at + 3;
+    at = digits(a, at, field(a, i, F_ID));
+    a.write(at, b" addr=");
+    at = at + 6;
+    at = put_peer(a, at, field(a, i, F_PEER));
+    a.write(at, b" laddr=");
+    at = at + 7;
+    at = put_address(a, at, a.read_u64_le(S_BIND));
+    a[at] = b':';
+    at = digits(a, at + 1, a.read_u64_le(S_PORT));
+    a.write(at, b" fd=");
+    at = at + 4;
+    at = digits(a, at, c.file);
+    a.write(at, b" name=");
+    at = at + 6;
+    at = move_text(a, at, spot(i) + F_NAME, field(a, i, F_NAMED));
+    a.write(at, b" age=");
+    at = at + 5;
+    at = digits(a, at, (now - field(a, i, F_BORN)) / 1000);
+    a.write(at, b" idle=");
+    at = at + 6;
+    at = digits(a, at, (now - field(a, i, F_SEEN)) / 1000);
+    a.write(at, b" flags=");
+    at = at + 7;
+    at = put_flags(a, at, i);
+    a.write(at, b" db=0 sub=");
+    at = at + 10;
+    at = digits(a, at, field(a, i, F_CHANNELS));
+    a.write(at, b" psub=");
+    at = at + 6;
+    at = digits(a, at, field(a, i, F_GLOBS));
+    a.write(at, b" ssub=0 multi=");
+    at = at + 14;
+    let mode = field(a, i, F_MODE);
+    if mode > 0 && mode < 5 {
+        at = digits(a, at, field(a, i, F_QUEUED));
+    } else {
+        a.write(at, b"-1");
+        at = at + 2;
+    }
+    a.write(at, b" watch=");
+    at = at + 7;
+    at = digits(a, at, field(a, i, F_WATCHED));
+    a.write(at, b" qbuf=");
+    at = at + 6;
+    at = digits(a, at, asked);
+    a.write(at, b" qbuf-free=");
+    at = at + 11;
+    at = digits(a, at, o.size - asked);
+    a.write(at, b" argv-mem=0 multi-mem=");
+    at = at + 22;
+    at = digits(a, at, field(a, i, F_KEPT));
+    a.write(at, b" rbs=");
+    at = at + 5;
+    at = digits(a, at, o.size);
+    a.write(at, b" rbp=");
+    at = at + 5;
+    at = digits(a, at, o.size);
+    a.write(at, b" obl=");
+    at = at + 5;
+    at = digits(a, at, owed);
+    a.write(at, b" oll=0 omem=0 tot-mem=");
+    at = at + 22;
+    at = digits(a, at, 2 * o.size + RECORD);
+    a.write(at, b" events=r");
+    at = at + 9;
+    if owed > 0 {
+        a[at] = b'w';
+        at = at + 1;
+    }
+    a.write(at, b" cmd=");
+    at = at + 5;
+    let verb = field(a, i, F_VERB);
+    if verb < 256 {
+        a.write(at, b"NULL");
+        at = at + 4;
+    } else {
+        at = put_packed(a, at, verb);
+        if verb == CLIENT || verb == CONFIG {
+            a[at] = b'|';
+            at = put_packed(a, at + 1, field(a, i, F_PART));
+        }
+        if verb == Z_SUBSCRIB || verb == Z_PSUBSCRI || verb == Z_UNSUBSCR || verb == Z_PUNSUBSC {
+            at = put_packed(a, at, field(a, i, F_REST));
+        }
+    }
+    a.write(at, b" user=default redir=-1 resp=");
+    at = at + 28;
+    a[at] = b'2';
+    if field(a, i, F_FLAGS) & THIRD != 0 { a[at] = b'3'; }
+    at = at + 1;
+    a.write(at, b" lib-name=");
+    at = at + 10;
+    at = move_text(a, at, spot(i) + F_LIB, field(a, i, F_LIB_SIZE));
+    a.write(at, b" lib-ver=");
+    at = at + 9;
+    at = move_text(a, at, spot(i) + F_VER, field(a, i, F_VER_SIZE));
+    a.write(at, b" io-thread=0 tot-net-in=");
+    at = at + 24;
+    at = digits(a, at, field(a, i, F_TAKEN));
+    a.write(at, b" tot-net-out=");
+    at = at + 13;
+    at = digits(a, at, field(a, i, F_GIVEN));
+    a.write(at, b" tot-cmds=");
+    at = at + 10;
+    at = digits(a, at, field(a, i, F_DONE));
+    a[at] = 10;
+    return at + 1;
+}
+
+fn kind_named(a: &[u8], from: usize, to: usize) -> usize {
+    let w = short(a, from, to);
+    if w == Z_NORMAL { return KIND_NORMAL; }
+    if w == Z_PUBSUB { return KIND_LISTENS; }
+    if w == Z_MASTER || w == Z_SLAVE || w == Z_REPLICA { return KIND_COPIES; }
+    return KIND_WRONG;
+}
+
+fn kind_unknown(a: &mut [u8], d: usize, from: usize, to: usize) -> usize {
+    let mut at = d;
+    a.write(at, b"-ERR Unknown client type '");
+    at = at + 26;
+    at = small_name(a, at, from, to, false);
+    a.write(at, b"'\r\n");
+    at = at + 3;
+    return at - d;
+}
+
+fn kind_fits(a: &[u8], i: usize, kind: usize) -> bool {
+    if kind == KIND_ANY { return true; }
+    let heard = field(a, i, F_CHANNELS) + field(a, i, F_GLOBS);
+    if kind == KIND_LISTENS && heard > 0 { return true; }
+    if kind == KIND_NORMAL && heard == 0 { return true; }
+    return false;
+}
+
+fn client_rows(t: &mut [u64], a: &mut [u8], b: Board, d: usize, e: usize, kind: usize) -> usize {
+    let need = 64 + CLIENT_ROW * a.read_u64_le(COUNT_OPEN);
+    if e - d < need { return more(t, a[d..e], need); }
+    let mut at = d + 24;
+    let mut i = 1;
+    while i < b.slots {
+        if is_open(a, i) == true {
+            if kind_fits(a, i, kind) == true { at = client_row(a, b, i, at, t[NOW]); }
+        }
+        i = i + 1;
+    }
+    return sized_text(a, d, d + 24, at) - d;
+}
+
+fn client_numbered(a: &[u8], b: Board, id: usize) -> usize {
+    let mut i = 1;
+    while i < b.slots {
+        if field(a, i, F_ID) == id { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn client_list(t: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize {
+    let (_, _, n, _, _, _, _, p) = parse(a[s..u]);
+    if n == 2 { return client_rows(t, a, b, d, e, KIND_ANY); }
+    let (after, v, w) = item(a[s..u], p);
+    let how = short(a, s + v, s + w);
+    if how == Z_TYPE && n == 4 {
+        let (_, x, y) = item(a[s..u], after);
+        let kind = kind_named(a, s + x, s + y);
+        if kind == KIND_WRONG { return kind_unknown(a, d, s + x, s + y); }
+        return client_rows(t, a, b, d, e, kind);
+    }
+    if how != Z_ID || n < 4 { return syntax_wrong(a[d..e]); }
+    let need = 64 + CLIENT_ROW * (n - 3);
+    if e - d < need { return more(t, a[d..e], need); }
+    let mut next = after;
+    let mut at = d + 24;
+    for k in 3..n {
+        let (last, x, y) = item(a[s..u], next);
+        next = last;
+        let (good, id) = cursor(a[s + x..s + y]);
+        if good == false {
+            a.write(d, b"-ERR Invalid client ID\r\n");
+            return 24;
+        }
+        let mut i = 0;
+        if id != 0 { i = client_numbered(a, b, id); }
+        if i != 0 { at = client_row(a, b, i, at, t[NOW]); }
+    }
+    return sized_text(a, d, d + 24, at) - d;
+}
+
+fn kill_low(d: &mut [u8]) -> usize {
+    d.write(0, b"-ERR client-id should be greater than 0\r\n");
+    return 41;
+}
+
+fn kill_none(d: &mut [u8]) -> usize {
+    d.write(0, b"-ERR No such client\r\n");
+    return 21;
+}
+
+fn age_wrong(d: &mut [u8]) -> usize {
+    d.write(0, b"-ERR maxage is not an integer or out of range\r\n");
+    return 47;
+}
+
+fn age_low(d: &mut [u8]) -> usize {
+    d.write(0, b"-ERR maxage should be greater than 0\r\n");
+    return 38;
+}
+
+fn user_unknown(a: &mut [u8], d: usize, from: usize, to: usize) -> usize {
+    let mut at = d;
+    a.write(at, b"-ERR No such user '");
+    at = at + 19;
+    at = small_name(a, at, from, to, false);
+    a.write(at, b"'\r\n");
+    at = at + 3;
+    return at - d;
+}
+
+fn client_help(d: &mut [u8]) -> usize {
+    d.write(0, b"*13\r\n+CLIENT GETNAME, SETNAME name, ID, INFO: this connection\r\n+CLIENT GETREDIR: the client that gets tracking messages\r");
+    d.write(120, b"\n+CLIENT KILL address\r\n+CLIENT KILL [ID id] [ADDR address] [LADDR address] [TYPE type] [USER name] [MAXAGE seconds] [SKI");
+    d.write(240, b"PME yes|no]\r\n+CLIENT LIST [TYPE type] [ID id ...]\r\n+CLIENT NO-EVICT on|off: accepted, clients are never evicted\r\n+CLIENT");
+    d.write(360, b" NO-TOUCH on|off: accepted without effect\r\n+CLIENT PAUSE milliseconds [WRITE|ALL]\r\n+CLIENT REPLY on|off|skip\r\n+CLIENT SE");
+    d.write(480, b"TINFO lib-name|lib-ver text\r\n+CLIENT UNBLOCK id [TIMEOUT|ERROR]\r\n+CLIENT UNPAUSE\r\n+CLIENT HELP: this text\r\n");
+    return 587;
+}
+
+fn same_place(a: &mut [u8], d: usize, end: usize, from: usize, to: usize) -> bool {
+    if end - d != to - from { return false; }
+    return equal_text(a, d, from, end - d);
+}
+fn kill_asked(a: &mut [u8], s: usize, u: usize, d: usize, e: usize) -> (Choice, usize) {
+    let (_, _, n, x, y, v, w, first) = parse(a[s..u]);
+    let mut o = Choice { id: 0, from: 0, to: 0, kind: KIND_ANY, age: 0, spare: true };
+    if n < 3 { return (o, wrong_part(a, d, s + x, s + y, s + v, s + w)); }
+    if n == 3 {
+        let (_, g, h) = item(a[s..u], first);
+        return (Choice { from: s + g, to: s + h, spare: false, ..o }, 0);
+    }
+    if n % 2 == 1 { return (o, syntax_wrong(a[d..e])); }
+    let mut at = first;
+    let mut here = 0;
+    let mut there = 0;
+    for k in 1..n / 2 {
+        let (next, c, f) = item(a[s..u], at);
+        let (last, g, h) = item(a[s..u], next);
+        at = last;
+        let what = short(a, s + c, s + f);
+        let from = s + g;
+        let to = s + h;
+        if what == Z_ID {
+            let (good, id) = cursor(a[from..to]);
+            if good == false || id == 0 { return (o, kill_low(a[d..e])); }
+            o = Choice { id: id, ..o };
+        } else if what == Z_ADDR {
+            o = Choice { from: from, to: to, ..o };
+        } else if what == Z_LADDR {
+            here = from;
+            there = to;
+        } else if what == Z_TYPE {
+            let kind = kind_named(a, from, to);
+            if kind == KIND_WRONG { return (o, kind_unknown(a, d, from, to)); }
+            o = Choice { kind: kind, ..o };
+        } else if what == Z_USER {
+            if short(a, from, to) != Z_DEFAULT { return (o, user_unknown(a, d, from, to)); }
+        } else if what == Z_SKIPME {
+            let (good, on) = flag(a[from..to]);
+            if good == false { return (o, syntax_wrong(a[d..e])); }
+            let mut spare = false;
+            if on == 1 { spare = true; }
+            o = Choice { spare: spare, ..o };
+        } else if what == Z_MAXAGE {
+            let (good, age) = integer(a[from..to]);
+            if good == false { return (o, age_wrong(a[d..e])); }
+            if age <= ZERO { return (o, age_low(a[d..e])); }
+            o = Choice { age: age - ZERO, ..o };
+        } else {
+            return (o, syntax_wrong(a[d..e]));
+        }
+    }
+    if there > here {
+        let mut end = put_address(a, d, a.read_u64_le(S_BIND));
+        a[end] = b':';
+        end = digits(a, end + 1, a.read_u64_le(S_PORT));
+        if same_place(a, d, end, here, there) == false { return (o, integral(a[d..e], 0)); }
+    }
+    return (o, 0);
+}
+
+
+fn kill(t: &[u64], a: &mut [u8], b: Board, me: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
+    let (o, bad) = kill_asked(a, s, u, d, e);
+    if bad != 0 { return bad; }
+    let (_, _, n, _, _, _, _, _) = parse(a[s..u]);
+    let mut gone = 0;
+    let mut i = 1;
+    while i < b.slots {
+        if is_open(a, i) == true && client_at(a, i).mode != DEAD {
+            let mut hit = kind_fits(a, i, o.kind);
+            if o.id != 0 && field(a, i, F_ID) != o.id { hit = false; }
+            if o.spare == true && i == me { hit = false; }
+            if o.age != 0 && (t[NOW] - field(a, i, F_BORN)) / 1000 < o.age { hit = false; }
+            if hit == true && o.to > o.from {
+                let end = put_peer(a, d, field(a, i, F_PEER));
+                hit = same_place(a, d, end, o.from, o.to);
+            }
+            if hit == true {
+                gone = gone + 1;
+                if i == me {
+                    let c = client_at(a, i);
+                    put_client(a, i, Client { mode: LAST, ..c });
+                } else {
+                    doom(a, b, i);
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if n == 3 {
+        if gone == 0 { return kill_none(a[d..e]); }
+        return okay(a[d..e]);
+    }
+    return integral(a[d..e], gone);
+}
+
+fn odd_letters(a: &[u8], from: usize, to: usize) -> bool {
+    let mut p = from;
+    while p < to {
+        if a[p] < 33 || a[p] > 126 { return true; }
+        p = p + 1;
+    }
+    return false;
+}
+
+fn set_client_name(a: &mut [u8], i: usize, from: usize, to: usize, d: usize, e: usize) -> usize {
+    if odd_letters(a, from, to) == true {
+        a.write(d, b"-ERR Client names cannot contain spaces, newlines or special characters.\r\n");
+        return 74;
+    }
+    if to - from > LONGEST_NAME {
+        a.write(d, b"-ERR a client name has at most 64 bytes\r\n");
+        return 41;
+    }
+    move_text(a, spot(i) + F_NAME, from, to - from);
+    put_field(a, i, F_NAMED, to - from);
+    return okay(a[d..e]);
+}
+
+fn set_client_library(a: &mut [u8], i: usize, x: usize, y: usize, from: usize, to: usize, d: usize, e: usize) -> usize {
+    let what = short(a, x, y);
+    let mut at = d;
+    if what != Z_LIB_NAME && what != Z_LIB_VER {
+        a.write(at, b"-ERR Unrecognized option '");
+        at = at + 26;
+        at = small_name(a, at, x, y, false);
+        a.write(at, b"'\r\n");
+        at = at + 3;
+        return at - d;
+    }
+    let mut most = LIB_NAMED;
+    if what == Z_LIB_VER { most = LIB_DATED; }
+    if odd_letters(a, from, to) == true || to - from > most {
+        a.write(at, b"-ERR ");
+        at = at + 5;
+        at = put_packed(a, at, what);
+        if to - from > most {
+            a.write(at, b" is too long\r\n");
+            at = at + 14;
+        } else {
+            a.write(at, b" cannot contain spaces, newlines or special characters.\r\n");
+            at = at + 57;
+        }
+        return at - d;
+    }
+    if what == Z_LIB_NAME {
+        move_text(a, spot(i) + F_LIB, from, to - from);
+        put_field(a, i, F_LIB_SIZE, to - from);
+    } else {
+        move_text(a, spot(i) + F_VER, from, to - from);
+        put_field(a, i, F_VER_SIZE, to - from);
+    }
+    return okay(a[d..e]);
+}
+
+fn pause_clients(t: &[u64], a: &mut [u8], s: usize, u: usize, d: usize, e: usize) -> usize {
+    let (_, _, n, _, _, _, _, p) = parse(a[s..u]);
+    let (after, x, y) = item(a[s..u], p);
+    let (good, time) = integer(a[s + x..s + y]);
+    if good == false {
+        a.write(d, b"-ERR timeout is not an integer or out of range\r\n");
+        return 48;
+    }
+    if time < ZERO {
+        a.write(d, b"-ERR timeout is negative\r\n");
+        return 26;
+    }
+    let mut kind = PAUSE_ALL;
+    if n == 4 {
+        let (_, v, w) = item(a[s..u], after);
+        let how = short(a, s + v, s + w);
+        if how == Z_WRITE { kind = PAUSE_WRITES; }
+        if how != Z_WRITE && how != Z_ALL {
+            a.write(d, b"-ERR CLIENT PAUSE mode must be WRITE or ALL\r\n");
+            return 45;
+        }
+    }
+    let until = t[NOW] + (time - ZERO);
+    if a.read_u64_le(PAUSE_KIND) < kind { a.write_u64_le(PAUSE_KIND, kind); }
+    if a.read_u64_le(PAUSE_UNTIL) < until { a.write_u64_le(PAUSE_UNTIL, until); }
+    return okay(a[d..e]);
+}
+
+fn unblock_client(a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize {
+    let (_, _, n, _, _, _, _, p) = parse(a[s..u]);
+    let (after, x, y) = item(a[s..u], p);
+    let mut how = WOKEN_LATE;
+    if n == 4 {
+        let (_, v, w) = item(a[s..u], after);
+        let reason = short(a, s + v, s + w);
+        if reason == Z_ERROR { how = WOKEN_WRONG; }
+        if reason != Z_ERROR && reason != Z_TIMEOUT {
+            a.write(d, b"-ERR CLIENT UNBLOCK reason should be TIMEOUT or ERROR\r\n");
+            return 55;
+        }
+    }
+    let (good, id) = integer(a[s + x..s + y]);
+    if good == false { return number_wrong(a[d..e]); }
+    if id <= ZERO { return integral(a[d..e], 0); }
+    let i = client_numbered(a, b, id - ZERO);
+    if i == 0 || field(a, i, F_HELD) == 0 || field(a, i, F_UNTIL) == WOKEN_LATE || field(a, i, F_UNTIL) == WOKEN_WRONG {
+        return integral(a[d..e], 0);
+    }
+    put_field(a, i, F_UNTIL, how);
+    return integral(a[d..e], 1);
+}
+
+fn hush_client(a: &mut [u8], i: usize, how: usize, d: usize, e: usize) -> usize {
+    let flags = field(a, i, F_FLAGS);
+    if how == Z_ON {
+        put_field(a, i, F_FLAGS, flags & 18446744073709551615 - MUTED - SKIPS);
+        a.write_u64_le(VOICED, 1);
+        return okay(a[d..e]);
+    }
+    if how == Z_OFF {
+        put_field(a, i, F_FLAGS, flags | MUTED);
+        a.write_u64_le(VOICED, HUSHED);
+        return okay(a[d..e]);
+    }
+    if how == Z_SKIP {
+        put_field(a, i, F_FLAGS, flags | SKIPS);
+        a.write_u64_le(VOICED, HUSHED);
+        return okay(a[d..e]);
+    }
+    return syntax_wrong(a[d..e]);
+}
+
+fn client_part(what: usize) -> (usize, usize) {
+    if what == Z_ID || what == Z_INFO || what == Z_GETNAME || what == Z_UNPAUSE { return (2, 2); }
+    if what == Z_GETREDIR || what == Z_HELP { return (2, 2); }
+    if what == Z_SETNAME || what == Z_REPLY || what == Z_NO_EVICT || what == Z_NO_TOUCH { return (3, 3); }
+    if what == Z_SETINFO { return (4, 4); }
+    if what == Z_PAUSE || what == Z_UNBLOCK { return (3, 4); }
+    if what == Z_LIST { return (2, 1048576); }
+    if what == Z_KILL { return (3, 1048576); }
+    return (0, 0);
+}
+
+fn about_client(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
+    let (_, _, n, g, h, x, y, p) = parse(a[s..u]);
+    if n < 2 { return wrong_count(a, d, s + g, s + h); }
+    let what = short(a, s + x, s + y);
+    put_field(a, i, F_PART, what);
+    let (least, most) = client_part(what);
+    if least == 0 { return unknown_part(a, d, s + g, s + h, s + x, s + y); }
+    if n < least || n > most { return wrong_part(a, d, s + g, s + h, s + x, s + y); }
+    if what == Z_ID { return integral(a[d..e], field(a, i, F_ID)); }
+    if what == Z_LIST { return client_list(t, a, b, s, u, d, e); }
+    if what == Z_KILL { return kill(t, a, b, i, s, u, d, e); }
+    if what == Z_INFO {
+        if e - d < CLIENT_ROW + 64 { return more(t, a[d..e], CLIENT_ROW + 64); }
+        return sized_text(a, d, d + 24, client_row(a, b, i, d + 24, t[NOW])) - d;
+    }
+    if what == Z_GETNAME {
+        if field(a, i, F_NAMED) == 0 { return none(a[d..e]); }
+        return put_part(a, d, spot(i) + F_NAME, field(a, i, F_NAMED)) - d;
+    }
+    if what == Z_UNPAUSE {
+        a.write_u64_le(PAUSE_UNTIL, 0);
+        return okay(a[d..e]);
+    }
+    if what == Z_PAUSE { return pause_clients(t, a, s, u, d, e); }
+    if what == Z_UNBLOCK { return unblock_client(a, b, s, u, d, e); }
+    if what == Z_GETREDIR {
+        a.write(d, b":-1\r\n");
+        return 5;
+    }
+    if what == Z_HELP { return client_help(a[d..e]); }
+    let (after, v, w) = item(a[s..u], p);
+    if what == Z_SETNAME { return set_client_name(a, i, s + v, s + w, d, e); }
+    if what == Z_SETINFO {
+        let (_, from, to) = item(a[s..u], after);
+        return set_client_library(a, i, s + v, s + w, s + from, s + to, d, e);
+    }
+    let how = short(a, s + v, s + w);
+    if what == Z_REPLY { return hush_client(a, i, how, d, e); }
+    if how != Z_ON && how != Z_OFF { return syntax_wrong(a[d..e]); }
+    let mut bit = STAYS;
+    if what == Z_NO_TOUCH { bit = UNSEEN; }
+    let mut flags = field(a, i, F_FLAGS) | bit;
+    if how == Z_OFF { flags = flags - bit; }
+    put_field(a, i, F_FLAGS, flags);
+    return okay(a[d..e]);
+}

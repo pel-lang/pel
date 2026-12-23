@@ -2,6 +2,9 @@ const LOW16: usize = (1 << 16) - 1;
 const LOW32: usize = (1 << 32) - 1;
 const LOW48: usize = (1 << 48) - 1;
 const PAIRS: usize = 16711935;
+const LONG: usize = 1 << 20;
+const BYTE_MOST: usize = 1 << 30;
+const START_MOST: usize = 1 << 40;
 
 const NOW: usize = 0;
 const WAKE: usize = 1;
@@ -47,6 +50,7 @@ const MORE: usize = 1;
 const EVENTS: usize = 2;
 const DATAGRAM: usize = 4;
 
+const TIME_END: usize = 1 << 60;
 const FOREVER: usize = (1 << 63) - 1;
 
 const KIND_IP: usize = b"\x08\x00";
@@ -109,27 +113,21 @@ fn siphash(k0: usize, k1: usize, x: usize, y: usize) -> usize {
     return a ^ b ^ c ^ d;
 }
 
-inline fn low_halves(whole: usize, high: usize) -> usize {
-    return whole.wrapping_add((high << 32 ^ 18446744073709551615).wrapping_add(1));
-}
-
-fn sum_bytes(s: &[u8], from: usize, end: usize, start: usize) -> usize
-    requires from <= end, end <= s.len()
+fn sum_words(s: &[u8], from: usize, end: usize, start: usize) -> usize
+    requires from <= end, end <= s.len(), end - from <= LONG, start <= START_MOST
+    ensures result <= start + (end - from) * BYTE_MOST
 {
     let mut at = from;
-    let mut whole = 0;
-    let mut high = 0;
-    while end - at >= 32 {
-        let x = s.read_u64_le(at);
-        let y = s.read_u64_le(at + 8);
-        let z = s.read_u64_le(at + 16);
-        let w = s.read_u64_le(at + 24);
-        whole = whole.wrapping_add(x.wrapping_add(y).wrapping_add(z.wrapping_add(w)));
-        high = high + ((x >> 32) + (y >> 32) + ((z >> 32) + (w >> 32)));
-        at = at + 32;
+    let mut a = start;
+    while end - at >= 16
+        invariant from <= at, at <= end, a <= start + (at - from) * BYTE_MOST
+    {
+        a = a + s.read_u32_le(at) + s.read_u32_le(at + 4) + s.read_u32_le(at + 8) + s.read_u32_le(at + 12);
+        at = at + 16;
     }
-    let mut a = start + high + low_halves(whole, high);
-    while end - at >= 4 {
+    while end - at >= 4
+        invariant from <= at, at <= end, a <= start + (at - from) * BYTE_MOST
+    {
         a = a + s.read_u32_le(at);
         at = at + 4;
     }
@@ -141,7 +139,7 @@ fn sum_bytes(s: &[u8], from: usize, end: usize, start: usize) -> usize
     return a;
 }
 
-inline fn fold(sum: usize) -> usize
+fn fold(sum: usize) -> usize
     ensures result <= LOW16
 {
     let mut x = (sum & LOW32) + (sum >> 32);
@@ -151,7 +149,7 @@ inline fn fold(sum: usize) -> usize
     return x;
 }
 
-fn copy_bytes(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
+fn copy_words(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
     requires to + n <= out.len(), from + n <= s.len()
 {
     let mut i = 0;
@@ -173,27 +171,12 @@ fn copy_bytes(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usi
     return 0;
 }
 
-fn copy_sum(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
-    requires to + n <= out.len(), from + n <= s.len()
+fn copy_sum_words(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
+    requires to + n <= out.len(), from + n <= s.len(), n <= LONG
+    ensures result <= n * BYTE_MOST
 {
-    let mut i = 0;
-    let mut whole = 0;
-    let mut high = 0;
-    while n - i >= 32 {
-        let x = s.read_u64_le(from + i);
-        let y = s.read_u64_le(from + i + 8);
-        let z = s.read_u64_le(from + i + 16);
-        let w = s.read_u64_le(from + i + 24);
-        out.write_u64_le(to + i, x);
-        out.write_u64_le(to + i + 8, y);
-        out.write_u64_le(to + i + 16, z);
-        out.write_u64_le(to + i + 24, w);
-        whole = whole.wrapping_add(x.wrapping_add(y).wrapping_add(z.wrapping_add(w)));
-        high = high + ((x >> 32) + (y >> 32) + ((z >> 32) + (w >> 32)));
-        i = i + 32;
-    }
-    copy_bytes(out, to + i, s, from + i, n - i);
-    return sum_bytes(out, to + i, to + n, high + low_halves(whole, high));
+    copy_words(out, to, s, from, n);
+    return sum_words(out, to, to + n, 0);
 }
 
 inline fn count(t: &mut [u64], cell: usize) -> usize {

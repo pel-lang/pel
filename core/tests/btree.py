@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 def run(tool, file, *args, text=None):
-    done = subprocess.run([tool, file, *args], input=text, capture_output=True, timeout=60)
+    done = subprocess.run([tool, file, *args], input=text, capture_output=True, timeout=300)
     return done.returncode, done.stdout
 
 

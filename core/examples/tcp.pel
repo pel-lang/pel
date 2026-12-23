@@ -1,4 +1,5 @@
 use net_wire;
+use net_bytes;
 use net_link;
 use tcp_state;
 
@@ -97,7 +98,7 @@ fn write_segment(t: &mut [u64], m: &[u8], d: &mut [u8], c: usize, position: usiz
 fn write_reset(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, body: usize, end: usize, source: usize) -> usize
 {
     if !room(t, d, 40) { return 0; }
-    t[RESETS_GIVEN] = t[RESETS_GIVEN] + 1;
+    count(t, RESETS_GIVEN);
     let at = frame_open(t, d, sender(t, p), KIND_IP);
     let h = at + 20;
     ip_head(t, d, at, 40, TCP, source);
@@ -231,7 +232,7 @@ fn sent(t: &mut [u64], c: usize, from: usize, end: usize) -> usize
 {
     let now = t[NOW];
     let top = t[c + MAX];
-    t[SEGMENTS] = t[SEGMENTS] + 1;
+    count(t, SEGMENTS);
     if end > top {
         if t[c + SAMPLE] == 0 && from == top {
             t[c + SAMPLE] = end;
@@ -241,7 +242,7 @@ fn sent(t: &mut [u64], c: usize, from: usize, end: usize) -> usize
     }
     if from < top {
         t[c + SAMPLE] = 0;
-        t[RESENT] = t[RESENT] + 1;
+        count(t, RESENT);
     }
     if from == t[c + NXT] { t[c + NXT] = end; }
     if t[c + TIMER] == 0 || top == t[c + UNA] { arm(t, c + TIMER, now + t[c + RTO]); }
@@ -256,7 +257,7 @@ fn fin_sent(t: &mut [u64], c: usize) -> usize {
 }
 
 fn patience(t: &[u64], c: usize) -> usize {
-    return least(t[c + RTO] << least(t[c + BACKOFF], 10), LONGEST);
+    return least(t[c + RTO] << t[c + BACKOFF], LONGEST);
 }
 
 fn probe(t: &mut [u64], m: &[u8], d: &mut [u8], c: usize) -> usize
@@ -313,7 +314,7 @@ fn tcp_output(t: &mut [u64], m: &[u8], d: &mut [u8], c: usize) -> bool
         if !room(t, d, t[MTU]) { return false; }
     }
     if state == ABORTING {
-        t[RESETS_GIVEN] = t[RESETS_GIVEN] + 1;
+        count(t, RESETS_GIVEN);
         write_segment(t, m, d, c, bare_place(t, c), 0, B_RST | B_ACK);
         finish(t, c, BY_RESET);
         return true;

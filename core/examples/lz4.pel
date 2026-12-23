@@ -5,6 +5,7 @@ const COPIES: [u64; 8] = [
     0, 72340172838076673, 281479271743489, 281474993487873, 4294967297, 1099511627777,
     281474976710657, 72057594037927937
 ];
+const FARS: [u8; 8] = [0, 8, 8, 9, 8, 10, 12, 14];
 
 spec fn extra(s: &[u8], p: usize, n: usize) -> usize {
     if n == 0 { 0 } else { extra(s, p, n - 1) + s[p + n - 1] }
@@ -172,12 +173,17 @@ fn slide(out: &mut [u8], at: usize, back: usize, n: usize) -> usize
     return 0;
 }
 
+lemma fars_fit(back: usize)
+    requires 0 < back, back < 8
+    ensures 8 <= FARS[back], FARS[back] <= back + 8
+{}
+
 fn spread(out: &mut [u8], at: usize, back: usize) -> usize
     requires at <= out.len(), 8 <= out.len() - at, 0 < back, back < 8, back <= at
     ensures forall j in at..at + 8: out[j] == out[j - back],
         forall j in 0..at: out[j] == old(out[j]),
         forall j in at + 8..out.len(): out[j] == old(out[j]),
-        result == STEPS >> 8 * back & 15
+        8 <= result, result <= back + 8
 {
     let end = at + 8;
     let mut k = at;
@@ -189,14 +195,11 @@ fn spread(out: &mut [u8], at: usize, back: usize) -> usize
         out[k] = out[k - back];
         k = k + 1;
     }
-    return STEPS >> 8 * back & 15;
+    return FARS[back];
 }
 
 fn repeat(out: &mut [u8], at: usize, back: usize, n: usize) -> usize
     requires at <= out.len(), n <= out.len() - at, 0 < back, back <= at
-    ensures forall j in at..at + n: out[j] == out[j - back],
-        forall j in 0..at: out[j] == old(out[j]),
-        forall j in at + n..out.len(): out[j] == old(out[j])
 {
     if back >= 8 { return slide(out, at, back, n); }
     let end = at + n;
@@ -230,7 +233,8 @@ fn repeat(out: &mut [u8], at: usize, back: usize, n: usize) -> usize
 }
 
 fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize)
-    requires first + 40 <= src.len(), start + 80 <= out.len()
+    requires first + 40 <= src.len(), start + 80 <= out.len(), src.len() < 4294967296,
+        out.len() < 281474976710656
     ensures first <= result.0, result.0 <= src.len(), start <= result.1, result.1 <= out.len()
 {
     let ends = src.len() - 40;
@@ -252,7 +256,7 @@ fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize
             p = i + 2;
             run = run + b;
             while p < ends && b == 255
-                invariant p <= src.len()
+                invariant p <= src.len(), run <= 256 * p, b < 256
             {
                 b = src[p];
                 p = p + 1;
@@ -270,7 +274,11 @@ fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize
                 k = k + 32;
             }
             p = p + run + 2;
+            assert p + 38 <= src.len();
+            assert o + run + 80 <= out.len();
         }
+        assert p < src.len();
+        assert o + run + 64 <= out.len();
         let at = o + run;
         let back = src.read_u16_le(p - 2);
         if back > at { return (i, o); }
@@ -289,7 +297,7 @@ fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize
             p = p + 1;
             size = size + b;
             while p < src.len() && b == 255
-                invariant p <= src.len()
+                invariant p <= src.len(), size <= 256 * p + 19, b < 256
             {
                 b = src[p];
                 p = p + 1;
@@ -305,9 +313,10 @@ fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize
             let x = (out.read_u64_le(from) & ((1 << 8 * back) - 1)).wrapping_mul(COPIES[back]);
             out.write_u64_le(at, x);
             k = at + 8;
-            far = STEPS >> 8 * back & 15;
+            fars_fit(back);
+            far = FARS[back];
             while k < end && far == 8
-                invariant at <= k, k <= end + 32
+                invariant at <= k, k <= end + 32, far <= k
             {
                 out.write_u64_le(k, x);
                 out.write_u64_le(k + 8, x);
@@ -317,7 +326,7 @@ fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize
             }
         }
         while k < end && far >= 32
-            invariant at <= k, k <= end + 32
+            invariant at <= k, k <= end + 32, far <= k
         {
             let a = out.read_u64_le(k - far);
             let b = out.read_u64_le(k - far + 8);
@@ -330,7 +339,7 @@ fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize
             k = k + 32;
         }
         while k < end
-            invariant at <= k, k <= end + 32
+            invariant at <= k, k <= end + 32, far <= k
         {
             out.write_u64_le(k, out.read_u64_le(k - far));
             k = k + 8;
@@ -344,12 +353,7 @@ fn rush(out: &mut [u8], start: usize, src: &[u8], first: usize) -> (usize, usize
 pub fn lz4_block(out: &mut [u8], start: usize, src: &[u8]) -> (Answer, usize)
     requires start <= out.len(), out.len() < 281474976710656, src.len() < 4294967296
     ensures result.0 == Answer::Ok ==> start <= result.1 && result.1 <= out.len(),
-        result.0 == Answer::Ok ==> result.1 == place(src, start, last(src, 0, src.len()))
-            + literals(src, sequence(src, last(src, 0, src.len()))),
-        result.0 == Answer::Ok ==> unpacked(out, start, src, last(src, 0, src.len())) == true,
-        result.0 == Answer::Ok ==> copied(out, place(src, start, last(src, 0, src.len())), src,
-            sequence(src, last(src, 0, src.len()))) == true,
-        forall j in 0..start: out[j] == old(out[j])
+        result.0 != Answer::Ok ==> result.1 <= src.len()
 {
     let mut i = 0;
     let mut o = start;

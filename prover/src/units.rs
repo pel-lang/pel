@@ -1,6 +1,6 @@
 use crate::syntax::Tok;
 use crate::Res;
-use pel_digest::store::{quick, Key, Store};
+use pel_digest::store::{quick, room, Key, Store};
 use pel_hol::term::{FxMap, Kind, Name, Term, Type};
 use pel_hol::thm::{events_from, Event, Step, Thm};
 use pel_hol::trace;
@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const VERSION: &[u8] = b"pel-unit-1";
-const LIMIT: u64 = 2 << 30;
 
 type Facts = BTreeMap<String, Thm>;
 
@@ -159,7 +158,7 @@ fn decode(mut data: &[u8]) -> Option<Entry<'_>> {
 impl Units {
     pub fn open(folder: &Path, again: bool) -> Self {
         Self {
-            store: Store::open(folder, "units", LIMIT),
+            store: Store::open(folder, "units", room()),
             again,
             names: FxMap::default(),
             local: FxMap::default(),

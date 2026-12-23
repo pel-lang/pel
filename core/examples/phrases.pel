@@ -1,0 +1,93 @@
+use server;
+use clients;
+use channels;
+use config;
+
+const MILLION: usize = 1000000;
+
+fn small_name(a: &mut [u8], at: usize, from: usize, to: usize, raised: bool) -> usize {
+    let mut n = to - from;
+    if n > 128 { n = 128; }
+    let mut i = 0;
+    while i < n {
+        let mut c = a[from + i];
+        if raised == false && c >= 65 && c <= 90 { c = c + 32; }
+        if raised == true && c >= 97 && c <= 122 { c = c - 32; }
+        if c < 32 || c > 126 { c = b'?'; }
+        a[at + i] = c;
+        i = i + 1;
+    }
+    return at + n;
+}
+
+fn wrong_part(a: &mut [u8], d: usize, x: usize, y: usize, v: usize, w: usize) -> usize {
+    let mut at = d;
+    a.write(at, b"-ERR wrong number of arguments for '");
+    at = at + 36;
+    at = small_name(a, at, x, y, false);
+    a[at] = b'|';
+    at = small_name(a, at + 1, v, w, false);
+    a.write(at, b"' command\r\n");
+    at = at + 11;
+    return at - d;
+}
+
+fn wrong_count(a: &mut [u8], d: usize, x: usize, y: usize) -> usize {
+    let mut at = d;
+    a.write(at, b"-ERR wrong number of arguments for '");
+    at = at + 36;
+    at = small_name(a, at, x, y, false);
+    a.write(at, b"' command\r\n");
+    at = at + 11;
+    return at - d;
+}
+
+fn unknown_part(a: &mut [u8], d: usize, x: usize, y: usize, v: usize, w: usize) -> usize {
+    let mut at = d;
+    a.write(at, b"-ERR unknown subcommand '");
+    at = at + 25;
+    let n = w - v;
+    let mut size = n;
+    if size > 128 { size = 128; }
+    let mut i = 0;
+    while i < size {
+        let mut c = a[v + i];
+        if c < 32 || c > 126 { c = b'?'; }
+        a[at + i] = c;
+        i = i + 1;
+    }
+    at = at + size;
+    a.write(at, b"'. Try ");
+    at = at + 7;
+    at = small_name(a, at, x, y, true);
+    a.write(at, b" HELP.\r\n");
+    at = at + 8;
+    return at - d;
+}
+
+fn syntax_wrong(d: &mut [u8]) -> usize {
+    d.write(0, b"-ERR syntax error\r\n");
+    return 19;
+}
+
+fn number_wrong(d: &mut [u8]) -> usize {
+    d.write(0, b"-ERR value is not an integer or out of range\r\n");
+    return 46;
+}
+
+fn put_peer(d: &mut [u8], at: usize, peer: usize) -> usize {
+    let p = put_address(d, at, peer >> 32);
+    d[p] = b':';
+    let port = (peer >> 16 & 255) * 256 + (peer >> 24 & 255);
+    return digits(d, p + 1, port);
+}
+
+fn sized_text(a: &mut [u8], d: usize, from: usize, to: usize) -> usize {
+    let n = to - from;
+    a[d] = 36;
+    let p = digits(a, d + 1, n);
+    a.write(p, b"\r\n");
+    slide_down(a, p + 2, from, to);
+    a.write(p + 2 + n, b"\r\n");
+    return p + 4 + n;
+}

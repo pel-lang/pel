@@ -50,6 +50,7 @@ impl Insn<usize> {
             | OrelseSame(n, m)
             | Pick(_, n, m)
             | Select(_, n, m, _)
+            | Hop(_, n, m, _)
             | High(_, n, m)
             | Choose(_, n, m, ..)
             | Cmp(n, m) => vec![n, m],
@@ -62,6 +63,7 @@ impl Insn<usize> {
             | Mirror(_, n)
             | Zeros(_, n)
             | Orelse(n, _)
+            | Leap(n)
             | Cmni(n, _) => {
                 vec![n]
             }
@@ -72,8 +74,9 @@ impl Insn<usize> {
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
-            Movz(..) | Adr(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Recall(..)
-            | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Lower(_) | Raise(_) | Near(..) => vec![],
+            Movz(..) | Adr(..) | Base(..) | Hole | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_)
+            | Recall(..) | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Lower(_) | Raise(_)
+            | Near(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
@@ -127,6 +130,10 @@ impl Insn<usize> {
             Pick(d, n, m) => Pick(reg[d], reg[n], reg[m]),
             High(d, n, m) => High(reg[d], reg[n], reg[m]),
             Select(d, n, m, c) => Select(reg[d], reg[n], reg[m], c),
+            Base(d, k) => Base(reg[d], k),
+            Hop(d, n, m, s) => Hop(reg[d], reg[n], reg[m], s),
+            Leap(n) => Leap(reg[n]),
+            Hole => Hole,
             Trap(n) => Trap(n),
             Cmni(n, i) => Cmni(reg[n], i),
             Choose(d, n, m, high, minus) => Choose(reg[d], reg[n], reg[m], high, minus),

@@ -103,9 +103,10 @@ def translate(paths):
             names = [a.strip() for a, _ in parts]
             args = [f"const {slices[a]} *{a}, N {a}_n" if a in slices else f"N RULE_{a}" for a in names]
             args = [a.replace("u64", "uint64_t").replace("u8", "uint8_t") for a in args]
+            unused = "".join(f"(void){a}; " for a in slices)
             kind = "bool" if whole[3] == "bool" else "N"
             body = Reader(whole[4], slices).block()
-            out.append(f"static inline {kind} rule_{whole[1]}({', '.join(args)}) {{ return {body}; }}")
+            out.append(f"static inline {kind} rule_{whole[1]}({', '.join(args)}) {{ {unused}return {body}; }}")
     return "\n".join(out) + "\n"
 
 

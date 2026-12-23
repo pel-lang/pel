@@ -2,6 +2,7 @@ mod build;
 mod bytes;
 pub mod cache;
 mod carry;
+mod closed;
 mod data;
 mod emit;
 mod infer;
@@ -10,6 +11,7 @@ mod lane;
 mod linear;
 mod prefix;
 mod proof;
+mod ring;
 pub(crate) mod sample;
 mod scan;
 mod solve;
@@ -285,6 +287,9 @@ pub struct Unit {
     pub files: Vec<proof::File>,
     pub origins: String,
     pub reasons: String,
+    pub(crate) failed: Vec<String>,
+    pub(crate) unsolved: usize,
+    pub(crate) partial: bool,
 }
 
 impl Flow {
@@ -816,8 +821,33 @@ pub enum Goal {
 }
 
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
-    match arrange(src, goal, false) {
-        Err(e) if e.contains(emit::PRESSURE) => arrange(src, goal, true).map_err(|again| {
+    let (mut typed, mut limit) = (BTreeSet::new(), usize::MAX);
+    let mut found = compact(src, goal, &typed, Some(limit))?;
+    for _ in 0..ROUNDS {
+        if !found.partial {
+            return Ok(found);
+        }
+        limit = found.unsolved;
+        let mut wider = typed.clone();
+        wider.extend(found.failed);
+        found = match compact(src, goal, &wider, Some(limit)) {
+            Ok(next) if !next.partial || next.unsolved < limit => next,
+            _ => break,
+        };
+        typed = wider;
+    }
+    compact(src, goal, &typed, None)
+}
+
+fn compact(
+    src: &str,
+    goal: Goal,
+    typed: &BTreeSet<String>,
+    limit: Option<usize>,
+) -> Result<Unit, String> {
+    let probe = proof::Probe { typed, limit };
+    match arrange(src, goal, false, &probe) {
+        Err(e) if e.contains(emit::PRESSURE) => arrange(src, goal, true, &probe).map_err(|again| {
             if again.contains(emit::PRESSURE) {
                 e
             } else {
@@ -828,7 +858,27 @@ pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     }
 }
 
-fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
+fn typed(lemma: &crate::parse::Lemma) -> crate::parse::Lemma {
+    use crate::parse::{Claim, Condition, Expr, Kind};
+    let mut lemma = lemma.clone();
+    for (name, kind) in &lemma.params {
+        if *kind != Kind::Slice(crate::model::Unit::BYTE) {
+            continue;
+        }
+        let at = "octet".to_string();
+        let index = Box::new(Expr::Name(at.clone()));
+        let byte = Expr::At(name.clone(), index, crate::model::Part::Element);
+        let claim = Claim {
+            range: Some((at, Expr::Num(0), Expr::Length(name.clone()))),
+            guards: Vec::new(),
+            goal: Condition(byte, Cmp::Le, Expr::Num(255)),
+        };
+        lemma.requires.push((lemma.line, claim));
+    }
+    lemma
+}
+
+fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<Unit, String> {
     let mut function = crate::parse::parse(src)?;
     function.bare().signature.exported(function.effects)?;
     inline::expand(&mut function)?;
@@ -836,6 +886,21 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
     if function.helpers.iter().all(|f| f.system.is_none()) && function.signature.words.is_empty() {
         function.effects = false;
         function.helpers.iter_mut().for_each(|f| f.effects = false);
+    }
+    if !probe.typed.is_empty() {
+        let helpers = function.helpers.iter_mut().map(|f| &mut f.lemmas);
+        for lemmas in helpers.chain([&mut function.lemmas]) {
+            let mut known = Vec::new();
+            for (i, lemma) in lemmas.iter_mut().enumerate() {
+                let above = known
+                    .iter()
+                    .any(|&j| lemma.steps.iter().any(|s| s.calls(j)));
+                if above || probe.typed.contains(&format!("lemma_{}", lemma.name)) {
+                    *lemma = typed(lemma).into();
+                    known.push(i);
+                }
+            }
+        }
     }
     let function = function;
     if function.others.len() > 1 {
@@ -955,6 +1020,7 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
         &function,
         goal != Goal::Outline,
         goal == Goal::Apart,
+        probe,
     )
 }
 
@@ -1076,13 +1142,13 @@ struct Axiom {
 }
 
 impl Flow {
-    fn fields(&mut self, a: Term, mask: u64, steps: &mut Vec<String>) -> Term {
-        let word = self.show(a, &plain);
+    fn fields(&mut self, a: Term, mask: u64, told: bool, steps: &mut Vec<String>) -> Term {
+        let word = self.told(a, told);
         let low = mask.trailing_zeros();
         if low > 0 {
             let (by, rest) = (self.constant(1 << low), mask >> low);
             let high = self.term(Node::Div(a, by));
-            let inner = self.fields(high, rest, steps);
+            let inner = self.fields(high, rest, told, steps);
             let c = 1u64 << low;
             let at = steps.len();
             steps.push(format!("have cut{at} \"BAND {word} ({c} * {rest}) = {c} * BAND (DIV {word} {c}) {rest}\" {{ apply mask_skip \"{word}\" \"{low}\" \"{}\" {{ simp [pow2_num] }} {{ simp }} {{ simp }} {{ simp [pow2_num] }} }}; have sum{at} \"{c} * {rest} = {mask}\" {{ simp }}; unfold_at cut{at} [sum{at}]", 64 - low));
@@ -1103,18 +1169,25 @@ impl Flow {
         let c = 1u64 << k;
         let by = self.constant(c);
         let high = self.term(Node::Div(a, by));
-        let inner = self.fields(high, rest, steps);
+        let inner = self.fields(high, rest, told, steps);
         let at = steps.len();
         steps.push(format!("have cut{at} \"BAND {word} ({} + {c} * {rest}) = MOD {word} {b} + {c} * BAND (DIV {word} {c}) {rest}\" {{ apply mask_run \"{word}\" \"{ones}\" \"{k}\" \"{}\" \"{b}\" \"{c}\" \"{g}\" >> {{ simp [pow2_num] }} }}; have sum{at} \"{} + {c} * {rest} = {mask}\" {{ simp }}; unfold_at cut{at} [sum{at}]", b - 1, 64 - k, b - 1));
         let whole = self.term(Node::Mul(inner, by));
         self.term(Node::Add(first, whole))
     }
 
-    fn axioms(&mut self, x: Term) -> Vec<Axiom> {
+    fn told(&self, x: Term, told: bool) -> String {
+        match told {
+            true => self.show(x, &plain),
+            false => String::new(),
+        }
+    }
+
+    fn axioms(&mut self, x: Term, told: bool) -> Vec<Axiom> {
         let max = self.constant(u64::MAX);
         let one = self.constant(1);
         let zero = self.constant(0);
-        let show = |flow: &Self, x: Term| flow.show(x, &plain);
+        let show = |flow: &Self, x: Term| flow.told(x, told);
         let mut out = Vec::new();
         let mut add = |guard: Option<Fact>, fact: Fact, proof: String| {
             out.push(Axiom { guard, fact, proof });
@@ -1213,7 +1286,7 @@ impl Flow {
                 let mask = self.number(b).filter(|&n| op == Logic::And && wide(n));
                 if let Some(mask) = mask.filter(|_| self.tree(a, &mut None).is_none()) {
                     let mut steps = Vec::new();
-                    let sum = self.fields(a, mask, &mut steps);
+                    let sum = self.fields(a, mask, told, &mut steps);
                     add(None, Fact(x, Cmp::Eq, sum), steps.join("; ") + "; arith");
                 }
                 let (left, right) = (show(self, a), show(self, b));
@@ -1341,4 +1414,5 @@ impl Flow {
 }
 
 const SMALL: &str = "{ assumption | arith | { unfold [WORD_def]; arith } }";
+const ROUNDS: usize = 3;
 const POSITIVE: &str = "{ arith | assumption | { apply pow2_pos } }";

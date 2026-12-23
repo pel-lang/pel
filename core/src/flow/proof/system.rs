@@ -1,6 +1,6 @@
 use super::call::swapped;
 use super::{answer, cell, place, touched, Part, Simulation, Writer, TRY};
-use crate::arm::{Insn, HIGH, SLOT};
+use crate::arm::{word, Insn, HIGH, SLOT};
 use crate::flow::data::{literal, Data};
 use crate::flow::{plain, Claim, Fact, Flow, Node, Slot, Term};
 use crate::model::{Cmp, WORDS};
@@ -643,9 +643,10 @@ qed
         line(given, "rewrite [turned]".into());
         let mut facts = Vec::new();
         for (a, n) in &buffers {
-            line(given, format!("have off{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> ~H x\" {{ have kept \"clear H (r {a}) ({n})\" {{ assumption }}; unfold_at kept [clear_def]; assumption }}"));
-            line(given, format!("have fixed{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> deck x = h x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; rewrite [view]; apply veil_out; apply off{a} >> assumption }}"));
-            line(given, format!("have ord{a} \"ordinary (r {a}) ({n}) deck\" {{ rewrite [view]; apply veil_ordinary \"H\" >> {{ assumption | {{ intro; assumption }} }} }}"));
+            let ra = word(*a);
+            line(given, format!("have off{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> ~H x\" {{ have kept \"clear H ({ra}) ({n})\" {{ assumption }}; unfold_at kept [clear_def]; assumption }}"));
+            line(given, format!("have fixed{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> deck x = h x\" {{ intro_as \"x\"; take \"p1\"; take \"p2\"; rewrite [view]; apply veil_out; apply off{a} >> assumption }}"));
+            line(given, format!("have ord{a} \"ordinary ({ra}) ({n}) deck\" {{ rewrite [view]; apply veil_ordinary \"H\" >> {{ assumption | {{ intro; assumption }} }} }}"));
             facts.push(format!("fixed{a}"));
         }
         self.flow.params += 2;
@@ -720,7 +721,8 @@ qed
                 line(after, format!("have sealed \"m = veil H G far\" {{ rewrite [last]; have s \"veil H G (veil H h m) = m\" {{ apply veil_seal \"H\" \"{mask}\" >> assumption }}; rewrite [s] }}"));
                 line(after, format!("have frame \"live {mask} h far\" {{ rewrite [last]; apply live_strip \"{mask}\" \"{mask}\" \"H\" \"G\" \"h\" \"m\" {{ assumption }} {{ intro; left; assumption }} }}"));
                 for (a, n) in &buffers {
-                    line(after, format!("have after{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> m x = far x\" {{ intro_as \"y1\"; take \"p1\"; take \"p2\"; have s \"veil H h m y1 = m y1\" {{ apply veil_out; apply off{a} >> assumption }}; rewrite [last, s] }}"));
+                    let ra = word(*a);
+                    line(after, format!("have after{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> m x = far x\" {{ intro_as \"y1\"; take \"p1\"; take \"p2\"; have s \"veil H h m y1 = m y1\" {{ apply veil_out; apply off{a} >> assumption }}; rewrite [last, s] }}"));
                     facts.push(format!("after{a}"));
                 }
             }
@@ -764,7 +766,8 @@ qed
         let written = written.filter(|b| self.law.signature.writes(b.region));
         let arms = written.map(|b| {
             let (a, n) = (b.region.0, self.law.signature.room(b.region));
-            format!("{{ have at \"byte_in (r {a}) ({n}) y1\" {{ assumption }}; unfold_at at [byte_in_def]; apply off{a} >> assumption }}")
+            let ra = word(a);
+            format!("{{ have at \"byte_in ({ra}) ({n}) y1\" {{ assumption }}; unfold_at at [byte_in_def]; apply off{a} >> assumption }}")
         });
         let arms = arms.collect::<Vec<_>>();
         match arms.as_slice() {
@@ -782,10 +785,20 @@ qed
         let live = self.code.segments[&first].entry.len() + self.kept().len();
         let (n, own) = (self.code.size, self.code.own);
         let (then, (now, steps)) = (self.data.given(), self.data.walk());
-        let start = place(4 * self.data.each() * self.data.blocks.len());
+        let start = place(4 * self.data.lead());
         let close = " { assumption | arith | simp | { simp [UPDATE_def] } }".repeat(known);
         let ends = " { simp [UPDATE_def] }".repeat(live);
         let basics = self.basics();
+        let soft = match self.data.far() {
+            true => {
+                r#"intro_as "j"; intro; have soft "~scratch  j" { apply not_passing; assumption }; "#
+            }
+            false => "intro; ",
+        };
+        let tank = match self.data.far() {
+            true => "  have tank \"~scratch  1000\" { simp [scratch _def] }\n",
+            false => "",
+        };
         writeln!(self.out, r#"
 theorem entered: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
   installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need{tag} R W {then} h ==>
@@ -802,7 +815,7 @@ proof
 {steps}  apply leave
   have allowed "need{tag} R W {then} h" {{ assumption }}
   unfold_at allowed [need{tag}_def]
-  apply go{first} "f" "R" "W" "{then}" "h" "{start}" "(Mach {now} z c {start} h nf vf)" {basics}{close} {{ apply arrive{first}{ends} {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}
+{tank}  apply go{first} "f" "R" "W" "{then}" "h" "{start}" "(Mach {now} z c {start} h nf vf)" {basics}{close} {{ apply arrive{first}{ends} {{ {soft}simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}
 qed"#).unwrap();
     }
 
@@ -821,7 +834,10 @@ qed"#).unwrap();
             false => ("", "  have given \"admitted R W r h\" { assumption }\n  unfold_at given [admitted_def]\n".into()),
         };
         let need = match tabled {
-            true => format!("unfold [need{tag}_def, UPDATE_def]; simp; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}"),
+            true => format!(
+                "{}; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}",
+                self.data.open(&format!("need{tag}")).trim_start()
+            ),
             false => format!("unfold [need{tag}_def]; conjs >> assumption"),
         };
         let ended = ended(self.flow);
@@ -838,8 +854,12 @@ qed"#).unwrap();
             true => format!("have same \"give{tag} {then} h v {names} m = give{tag} r h v {names} m\" {{ simp [give{tag}_def, UPDATE_def] }}; unfold_at gave [same]; have gave \"give{tag} r h v {names} m\" {{ assumption }}; "),
             false => String::new(),
         };
+        let soft = match self.data.far() {
+            true => r#"have soft "~scratch  i" { apply not_passing; assumption }; rewrite [far]; "#,
+            false => "rewrite [far]; ",
+        };
         let calm = match tabled {
-            true => "{ assumption | simp | { intro; have near \"!j. 19 <= j ==> ~passing j ==> u j = THEN j\" { assumption }; have far \"u i = THEN i\" { apply near >> assumption }; rewrite [far]; simp [UPDATE_def] >> { ifs >> { arith | simp } } } }".replace("THEN", &then),
+            true => "{ assumption | simp | { intro; have near \"!j. 19 <= j ==> ~passing j ==> u j = THEN j\" { assumption }; have far \"u i = THEN i\" { apply near >> assumption }; rewrite [far]; simp [UPDATE_def] >> { ifs >> { arith | simp } } } }".replace("THEN", &then).replace("rewrite [far]; ", soft),
             false => "{ assumption | simp }".into(),
         };
         let ran = match tabled {

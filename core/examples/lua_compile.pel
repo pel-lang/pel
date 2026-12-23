@@ -54,6 +54,9 @@ const H_HARD: usize = 344;
 const H_FULL: usize = 352;
 const H_LINE_OF: usize = 360;
 const H_PARKED: usize = 368;
+const H_READS: usize = 376;
+const H_SORT: usize = 384;
+const H_REPLACE: usize = 392;
 const MSG: usize = 2048;
 
 const C_POS: usize = 512;
@@ -244,6 +247,29 @@ const N_SORT: usize = b"sort";
 const N_FOREACH: usize = b"foreach";
 const N_FOREACHI: usize = b"foreachi";
 const N_SETN: usize = b"setn";
+const N__STEP: usize = b"_step";
+const N__LESS: usize = b"_less";
+const N__KEEP: usize = b"_keep";
+const N_ENCODE: usize = b"encode";
+const N_DECODE: usize = b"decode";
+const N_NULL: usize = b"null";
+const N_PACK: usize = b"pack";
+const N_UNPACK_O: usize = b"unpack_o";
+const N_UNPACK_L: usize = b"unpack_l";
+const N_NE: usize = b"ne";
+const N_IMIT: usize = b"imit";
+const N_TOBIT: usize = b"tobit";
+const N_BNOT: usize = b"bnot";
+const N_BAND: usize = b"band";
+const N_BOR: usize = b"bor";
+const N_BXOR: usize = b"bxor";
+const N_LSHIFT: usize = b"lshift";
+const N_RSHIFT: usize = b"rshift";
+const N_ARSHIFT: usize = b"arshift";
+const N_ROL: usize = b"rol";
+const N_ROR: usize = b"ror";
+const N_BSWAP: usize = b"bswap";
+const N_TOHEX: usize = b"tohex";
 const W_HUGE: usize = b"huge";
 const W_PI: usize = b"pi";
 const LOG_WORD: usize = 1598508876;
@@ -833,6 +859,7 @@ fn lua_known(lib: usize, w: usize, e: usize) -> usize
         if w == N_R_SETRESP && e == 0 { return 41; }
         if w == N_R_BREAKPOINT && e == N_BREAKPOINT_END { return 42; }
         if w == N_R_DEBUG && e == 0 { return 43; }
+        if w == N__KEEP && e == 0 { return 44; }
         return 0;
     }
     if lib == 2 {
@@ -856,12 +883,14 @@ fn lua_known(lib: usize, w: usize, e: usize) -> usize
         if w == N_BYTE && e == 0 { return 102; }
         if w == N_CHAR && e == 0 { return 103; }
         if w == N_REVERSE && e == 0 { return 104; }
-        if w == N_FORMAT && e == 0 { return 250; }
-        if w == N_FIND && e == 0 { return 250; }
-        if w == N_MATCH && e == 0 { return 250; }
-        if w == N_GMATCH && e == 0 { return 250; }
-        if w == N_GSUB && e == 0 { return 250; }
-        if w == N_GFIND && e == 0 { return 250; }
+        if w == N_FORMAT && e == 0 { return 109; }
+        if w == N__STEP && e == 0 { return 110; }
+        if w == N__LESS && e == 0 { return 136; }
+        if w == N_FIND && e == 0 { return 105; }
+        if w == N_MATCH && e == 0 { return 106; }
+        if w == N_GMATCH && e == 0 { return 107; }
+        if w == N_GSUB && e == 0 { return 108; }
+        if w == N_GFIND && e == 0 { return 107; }
         if w == N_DUMP && e == 0 { return 250; }
         return 0;
     }
@@ -871,11 +900,36 @@ fn lua_known(lib: usize, w: usize, e: usize) -> usize
         if w == N_CONCAT && e == 0 { return 131; }
         if w == N_GETN && e == 0 { return 132; }
         if w == N_MAXN && e == 0 { return 133; }
-        if w == N_SORT && e == 0 { return 250; }
+        if w == N_SORT && e == 0 { return 134; }
         if w == N_FOREACH && e == 0 { return 250; }
         if w == N_FOREACHI && e == 0 { return 250; }
         if w == N_SETN && e == 0 { return 250; }
         return 0;
+    }
+    if lib == 5 {
+        if w == N_ENCODE && e == 0 { return 160; }
+        if w == N_DECODE && e == 0 { return 161; }
+        if w == N_NULL && e == 0 { return 255; }
+    }
+    if lib == 6 {
+        if w == N_PACK && e == 0 { return 170; }
+        if w == N_UNPACK && e == 0 { return 171; }
+        if w == N_UNPACK_O && e == N_NE { return 172; }
+        if w == N_UNPACK_L && e == N_IMIT { return 173; }
+    }
+    if lib == 7 && e == 0 {
+        if w == N_TOBIT { return 192; }
+        if w == N_BNOT { return 193; }
+        if w == N_BAND { return 194; }
+        if w == N_BOR { return 195; }
+        if w == N_BXOR { return 196; }
+        if w == N_LSHIFT { return 197; }
+        if w == N_RSHIFT { return 198; }
+        if w == N_ARSHIFT { return 199; }
+        if w == N_ROL { return 200; }
+        if w == N_ROR { return 201; }
+        if w == N_BSWAP { return 202; }
+        if w == N_TOHEX { return 203; }
     }
     return 250;
 }

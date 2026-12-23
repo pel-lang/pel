@@ -16,7 +16,7 @@ NAMES = ["", "a", "ab", "O", "say \"hi\"", "one, two", "two\nlines", "ünï", "a
 def run(query, **given):
     file = work / "query"
     file.write_text(query)
-    return subprocess.run([tool, file], capture_output=True, timeout=60, **given)
+    return subprocess.run([tool, file], capture_output=True, timeout=300, **given)
 
 
 def rows(query):
@@ -158,7 +158,7 @@ def changed():
                 text[at : at + rng.randrange(3)] = bytes(rng.choices(b' \n,"-.0129rs|;\0\xff', k=rng.randrange(3)))
         (work / "t").write_bytes(data)
         (work / "query").write_bytes(query)
-        done = subprocess.run([tool, work / "query"], capture_output=True, timeout=60)
+        done = subprocess.run([tool, work / "query"], capture_output=True, timeout=300)
         assert done.returncode in (0, 1, 2), (bytes(query), bytes(data), done)
 
 

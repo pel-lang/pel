@@ -10,6 +10,11 @@ use commands;
 use clients;
 use config;
 use channels;
+use phrases;
+use links;
+use slow;
+use inform;
+use monitor;
 
 const W_PUBLISH: usize = b"publish";
 const W_CLIENT: usize = b"client";
@@ -32,43 +37,17 @@ const W_BGREWRIT: usize = b"bgrewrit";
 const W_EAOF: usize = b"eaof";
 const W_TIME: usize = b"time";
 const W_ROLE: usize = b"role";
-const W_ID: usize = b"id";
-const W_GETNAME: usize = b"getname";
-const W_SETNAME: usize = b"setname";
-const W_SETINFO: usize = b"setinfo";
-const W_LIST: usize = b"list";
-const W_KILL: usize = b"kill";
-const W_NO_EVICT: usize = b"no-evict";
-const W_NO_TOUCH: usize = b"no-touch";
+const W_SLOWLOG: usize = b"slowlog";
+const W_MONITOR: usize = b"monitor";
 const W_CHANNELS: usize = b"channels";
 const W_NUMSUB: usize = b"numsub";
 const W_NUMPAT: usize = b"numpat";
-const W_ADDR: usize = b"addr";
-const W_TYPE: usize = b"type";
-const W_SKIPME: usize = b"skipme";
-const W_LADDR: usize = b"laddr";
-const W_SERVER: usize = b"server";
-const W_CLIENTS: usize = b"clients";
-const W_MEMORY: usize = b"memory";
-const W_PERSISTE: usize = b"persiste";
-const W_NCE: usize = b"nce";
-const W_STATS: usize = b"stats";
-const W_REPLICAT: usize = b"replicat";
-const W_ION: usize = b"ion";
-const W_KEYSPACE: usize = b"keyspace";
+const W_REWRITE: usize = b"rewrite";
 const W_RESETSTA: usize = b"resetsta";
 const W_T: usize = b"t";
 const W_DEFAULT: usize = b"default";
-const W_ALL: usize = b"all";
 
-const S_LOG_END: usize = 16736;
-const S_LOG_BASE: usize = 16744;
 const OLD_VALUES: usize = 24576;
-const SCRIPTS_AT: usize = 17208;
-const SCRIPT_PEAK: usize = 24;
-const MICROS: usize = 1000000;
-const OLD_TYPE: usize = b"normal";
-const PUB_TYPE: usize = b"pubsub";
 
 const V_PUBLISH: usize = 0;
 const V_CLIENT: usize = 1;
@@ -86,82 +65,35 @@ const V_SHUTDOWN: usize = 12;
 const V_BGREWRITEAOF: usize = 13;
 const V_TIME: usize = 14;
 const V_ROLE: usize = 15;
-const V_NONE: usize = 16;
-const C_ID: usize = 0;
-const C_GETNAME: usize = 1;
-const C_SETNAME: usize = 2;
-const C_SETINFO: usize = 3;
-const C_INFO: usize = 4;
-const C_LIST: usize = 5;
-const C_KILL: usize = 6;
-const C_NO_EVICT: usize = 7;
-const C_NO_TOUCH: usize = 8;
-const C_NONE: usize = 9;
+const V_SLOWLOG: usize = 16;
+const V_MONITOR: usize = 17;
+const V_NONE: usize = 18;
 const P_CHANNELS: usize = 0;
 const P_NUMSUB: usize = 1;
 const P_NUMPAT: usize = 2;
 const P_NONE: usize = 3;
-const L_ID: usize = 0;
-const L_ADDR: usize = 1;
-const L_TYPE: usize = 2;
-const L_SKIPME: usize = 3;
-const L_LADDR: usize = 4;
-const L_NONE: usize = 5;
-const N_SERVER: usize = 0;
-const N_CLIENTS: usize = 1;
-const N_MEMORY: usize = 2;
-const N_PERSISTENCE: usize = 3;
-const N_STATS: usize = 4;
-const N_REPLICATION: usize = 5;
-const N_KEYSPACE: usize = 6;
-const N_NONE: usize = 7;
 const E_NOAUTH: usize = 0;
 const E_WRONG: usize = 1;
 const E_NOPASS: usize = 2;
 const E_PROTO: usize = 3;
 const E_PROTONUM: usize = 4;
 const E_SYNTAX: usize = 5;
-const E_CLIENT: usize = 6;
-const E_NUMBER: usize = 7;
-const E_NAME: usize = 8;
-const E_LONG: usize = 9;
 const E_CHANNELS: usize = 10;
 const E_WATCHING: usize = 11;
 const E_NOLOG: usize = 12;
 const E_FILE: usize = 13;
-const E_UNKNOWN: usize = 14;
 const E_NOHELLO: usize = 16;
 const STARTED_REWRITE: usize = 17;
 const RESET_DONE: usize = 18;
 const ROLE_REPLY: usize = 19;
 const PONG: usize = 20;
-const ROW: usize = 0;
-const ROW2: usize = 14;
-const A_SERVER: usize = 20;
-const A_CLIENTS: usize = 24;
-const A_MEMORY: usize = 28;
-const A_LOG: usize = 33;
-const A_STATS: usize = 39;
-const A_HEARD: usize = 46;
-const A_COPIES: usize = 50;
-const A_KEYS: usize = 52;
 const GREETING: usize = 57;
 const GREETED: usize = 59;
 const ONLY: usize = 61;
 const ARITY: usize = 63;
 const BAD_SETTING: usize = 65;
-const NO_SETTING: usize = 70;
+const NO_SETTING: usize = 72;
 const LARGE_SETTING: usize = 69;
-
-fn halves(s: &[u8], a: usize, b: usize) -> (usize, usize) {
-    if b - a <= 8 {
-        return (word(s, a, b), 0);
-    }
-    if b - a > 16 {
-        return (0, 0);
-    }
-    return (word(s, a, a + 8), word(s, a + 8, b));
-}
 
 fn host_named(s: &[u8], a: usize, b: usize) -> usize {
     let (w, e) = halves(s, a, b);
@@ -181,21 +113,9 @@ fn host_named(s: &[u8], a: usize, b: usize) -> usize {
     if w == W_BGREWRIT && e == W_EAOF { return V_BGREWRITEAOF; }
     if w == W_TIME && e == 0 { return V_TIME; }
     if w == W_ROLE && e == 0 { return V_ROLE; }
+    if w == W_SLOWLOG && e == 0 { return V_SLOWLOG; }
+    if w == W_MONITOR && e == 0 { return V_MONITOR; }
     return V_NONE;
-}
-
-fn client_named(s: &[u8], a: usize, b: usize) -> usize {
-    let (w, e) = halves(s, a, b);
-    if w == W_ID && e == 0 { return C_ID; }
-    if w == W_GETNAME && e == 0 { return C_GETNAME; }
-    if w == W_SETNAME && e == 0 { return C_SETNAME; }
-    if w == W_SETINFO && e == 0 { return C_SETINFO; }
-    if w == W_INFO && e == 0 { return C_INFO; }
-    if w == W_LIST && e == 0 { return C_LIST; }
-    if w == W_KILL && e == 0 { return C_KILL; }
-    if w == W_NO_EVICT && e == 0 { return C_NO_EVICT; }
-    if w == W_NO_TOUCH && e == 0 { return C_NO_TOUCH; }
-    return C_NONE;
 }
 
 fn channel_named(s: &[u8], a: usize, b: usize) -> usize {
@@ -204,28 +124,6 @@ fn channel_named(s: &[u8], a: usize, b: usize) -> usize {
     if w == W_NUMSUB && e == 0 { return P_NUMSUB; }
     if w == W_NUMPAT && e == 0 { return P_NUMPAT; }
     return P_NONE;
-}
-
-fn kill_named(s: &[u8], a: usize, b: usize) -> usize {
-    let (w, e) = halves(s, a, b);
-    if w == W_ID && e == 0 { return L_ID; }
-    if w == W_ADDR && e == 0 { return L_ADDR; }
-    if w == W_TYPE && e == 0 { return L_TYPE; }
-    if w == W_SKIPME && e == 0 { return L_SKIPME; }
-    if w == W_LADDR && e == 0 { return L_LADDR; }
-    return L_NONE;
-}
-
-fn section_named(s: &[u8], a: usize, b: usize) -> usize {
-    let (w, e) = halves(s, a, b);
-    if w == W_SERVER && e == 0 { return N_SERVER; }
-    if w == W_CLIENTS && e == 0 { return N_CLIENTS; }
-    if w == W_MEMORY && e == 0 { return N_MEMORY; }
-    if w == W_PERSISTE && e == W_NCE { return N_PERSISTENCE; }
-    if w == W_STATS && e == 0 { return N_STATS; }
-    if w == W_REPLICAT && e == W_ION { return N_REPLICATION; }
-    if w == W_KEYSPACE && e == 0 { return N_KEYSPACE; }
-    return N_NONE;
 }
 
 fn answer_with(d: &mut [u8], what: usize) -> usize {
@@ -253,22 +151,6 @@ fn answer_with(d: &mut [u8], what: usize) -> usize {
         d.write(0, b"-ERR syntax error\r\n");
         return 19;
     }
-    if what == E_CLIENT {
-        d.write(0, b"-ERR No such client\r\n");
-        return 21;
-    }
-    if what == E_NUMBER {
-        d.write(0, b"-ERR client-id should be greater than 0\r\n");
-        return 41;
-    }
-    if what == E_NAME {
-        d.write(0, b"-ERR Client names cannot contain spaces, newlines or special characters.\r\n");
-        return 74;
-    }
-    if what == E_LONG {
-        d.write(0, b"-ERR the name is longer than 64 bytes\r\n");
-        return 39;
-    }
     if what == E_CHANNELS {
         d.write(0, b"-ERR too many channels\r\n");
         return 24;
@@ -284,10 +166,6 @@ fn answer_with(d: &mut [u8], what: usize) -> usize {
     if what == E_FILE {
         d.write(0, b"-ERR The server is running without a config file\r\n");
         return 50;
-    }
-    if what == E_UNKNOWN {
-        d.write(0, b"-ERR unknown subcommand or wrong number of arguments\r\n");
-        return 54;
     }
     if what == E_NOHELLO {
         d.write(0, b"-NOAUTH HELLO must be called with the client already authenticated, or with HELLO <proto> AUTH <user> <pass>\r\n");
@@ -312,203 +190,7 @@ fn answer_with(d: &mut [u8], what: usize) -> usize {
     return 0;
 }
 
-fn early_piece(d: &mut [u8], at: usize, w: usize) -> usize {
-    if w == ROW {
-        d.write(at, b"id=");
-        return at + 3;
-    }
-    if w == ROW + 1 {
-        d.write(at, b" addr=");
-        return at + 6;
-    }
-    if w == ROW + 2 {
-        d.write(at, b" laddr=");
-        return at + 7;
-    }
-    if w == ROW + 3 {
-        d.write(at, b" fd=");
-        return at + 4;
-    }
-    if w == ROW + 4 {
-        d.write(at, b" name=");
-        return at + 6;
-    }
-    if w == ROW + 5 {
-        d.write(at, b" age=");
-        return at + 5;
-    }
-    if w == ROW + 6 {
-        d.write(at, b" idle=");
-        return at + 6;
-    }
-    if w == ROW + 7 {
-        d.write(at, b" flags=");
-        return at + 7;
-    }
-    if w == ROW + 8 {
-        d.write(at, b" db=0 sub=");
-        return at + 10;
-    }
-    if w == ROW + 9 {
-        d.write(at, b" psub=");
-        return at + 6;
-    }
-    if w == ROW + 10 {
-        d.write(at, b" ssub=0 multi=");
-        return at + 14;
-    }
-    if w == ROW + 11 {
-        d.write(at, b" watch=");
-        return at + 7;
-    }
-    if w == ROW + 12 {
-        d.write(at, b" qbuf=");
-        return at + 6;
-    }
-    if w == ROW2 {
-        d.write(at, b" qbuf-free=");
-        return at + 11;
-    }
-    if w == ROW2 + 1 {
-        d.write(at, b" argv-mem=0 multi-mem=0 rbs=65536 rbp=0 obl=");
-        return at + 44;
-    }
-    if w == ROW2 + 2 {
-        d.write(at, b" oll=0 omem=0 tot-mem=0 events=");
-        return at + 31;
-    }
-    if w == ROW2 + 3 {
-        d.write(at, b" cmd=");
-        return at + 5;
-    }
-    if w == ROW2 + 4 {
-        d.write(at, b" user=default redir=-1 resp=2\n");
-        return at + 30;
-    }
-    if w == A_SERVER {
-        d.write(at, b"# Server\r\nserver_name:pel\r\nredis_version:7.2.0\r\nredis_mode:standalone\r\narch_bits:64\r\ntcp_port:");
-        return at + 94;
-    }
-    if w == A_SERVER + 1 {
-        d.write(at, b"\r\nuptime_in_seconds:");
-        return at + 20;
-    }
-    if w == A_SERVER + 2 {
-        d.write(at, b"\r\n\r\n");
-        return at + 4;
-    }
-    if w == A_CLIENTS {
-        d.write(at, b"# Clients\r\nconnected_clients:");
-        return at + 29;
-    }
-    if w == A_CLIENTS + 1 {
-        d.write(at, b"\r\nmaxclients:");
-        return at + 13;
-    }
-    if w == A_CLIENTS + 2 {
-        d.write(at, b"\r\n\r\n");
-        return at + 4;
-    }
-    if w == A_MEMORY {
-        d.write(at, b"# Memory\r\nused_memory:");
-        return at + 22;
-    }
-    if w == A_MEMORY + 1 {
-        d.write(at, b"\r\nmaxmemory:");
-        return at + 12;
-    }
-    if w == A_MEMORY + 2 {
-        d.write(at, b"\r\nmaxmemory_policy:");
-        return at + 19;
-    }
-    if w == A_MEMORY + 4 {
-        d.write(at, b"\r\nscript_memory_peak:");
-        return at + 21;
-    }
-    if w == A_MEMORY + 3 {
-        d.write(at, b"\r\n\r\n");
-        return at + 4;
-    }
-    if w == A_LOG {
-        d.write(at, b"# Persistence\r\nloading:0\r\naof_enabled:");
-        return at + 38;
-    }
-    if w == A_LOG + 1 {
-        d.write(at, b"\r\naof_rewrite_in_progress:");
-        return at + 26;
-    }
-    if w == A_LOG + 2 {
-        d.write(at, b"\r\naof_current_size:");
-        return at + 19;
-    }
-    return at;
-}
-
 fn late_piece(d: &mut [u8], at: usize, w: usize) -> usize {
-    if w == A_LOG + 3 {
-        d.write(at, b"\r\naof_base_size:");
-        return at + 16;
-    }
-    if w == A_LOG + 4 {
-        d.write(at, b"\r\n\r\n");
-        return at + 4;
-    }
-    if w == A_STATS {
-        d.write(at, b"# Stats\r\ntotal_connections_received:");
-        return at + 36;
-    }
-    if w == A_STATS + 1 {
-        d.write(at, b"\r\ntotal_commands_processed:");
-        return at + 27;
-    }
-    if w == A_STATS + 2 {
-        d.write(at, b"\r\nrejected_connections:");
-        return at + 23;
-    }
-    if w == A_STATS + 3 {
-        d.write(at, b"\r\nexpired_keys:");
-        return at + 15;
-    }
-    if w == A_STATS + 4 {
-        d.write(at, b"\r\nevicted_keys:");
-        return at + 15;
-    }
-    if w == A_STATS + 5 {
-        d.write(at, b"\r\n");
-        return at + 2;
-    }
-    if w == A_HEARD {
-        d.write(at, b"pubsub_channels:");
-        return at + 16;
-    }
-    if w == A_HEARD + 1 {
-        d.write(at, b"\r\npubsub_patterns:");
-        return at + 18;
-    }
-    if w == A_HEARD + 2 {
-        d.write(at, b"\r\n\r\n");
-        return at + 4;
-    }
-    if w == A_COPIES {
-        d.write(at, b"# Replication\r\nrole:master\r\nconnected_slaves:0\r\n\r\n");
-        return at + 50;
-    }
-    if w == A_KEYS {
-        d.write(at, b"# Keyspace\r\n");
-        return at + 12;
-    }
-    if w == A_KEYS + 1 {
-        d.write(at, b"db0:keys=");
-        return at + 9;
-    }
-    if w == A_KEYS + 2 {
-        d.write(at, b",expires=");
-        return at + 9;
-    }
-    if w == A_KEYS + 3 {
-        d.write(at, b",avg_ttl=0\r\n");
-        return at + 12;
-    }
     if w == GREETING {
         d.write(at, b"*14\r\n$6\r\nserver\r\n$5\r\nredis\r\n$7\r\nversion\r\n$5\r\n7.2.0\r\n$5\r\nproto\r\n:2\r\n$2\r\nid\r\n:");
         return at + 76;
@@ -549,6 +231,10 @@ fn late_piece(d: &mut [u8], at: usize, w: usize) -> usize {
         d.write(at, b"can't set immutable config\r\n");
         return at + 28;
     }
+    if w == BAD_SETTING + 5 {
+        d.write(at, b"duplicate parameter\r\n");
+        return at + 21;
+    }
     if w == LARGE_SETTING {
         d.write(at, b"the server has less memory\r\n");
         return at + 28;
@@ -565,9 +251,6 @@ fn late_piece(d: &mut [u8], at: usize, w: usize) -> usize {
 }
 
 fn piece(d: &mut [u8], at: usize, all: usize, k: usize) -> usize {
-    if all + k < 36 {
-        return early_piece(d, at, all + k);
-    }
     return late_piece(d, at, all + k);
 }
 
@@ -587,252 +270,10 @@ fn lower(d: &mut [u8], at: usize, s: &[u8]) -> usize {
     return at + i;
 }
 
-fn put_peer(d: &mut [u8], at: usize, peer: usize) -> usize {
-    let p = put_address(d, at, peer >> 32);
-    d[p] = b':';
-    let port = (peer >> 16 & 255) * 256 + (peer >> 24 & 255);
-    return digits(d, p + 1, port);
-}
-
 fn put_name_of(a: &[u8], d: &mut [u8], at: usize, i: usize) -> usize {
     let n = field(a, i, F_NAMED);
     copy(d[at..at + n], a[spot(i) + F_NAME..spot(i) + F_NAME + n]);
     return at + n;
-}
-
-fn put_verb(d: &mut [u8], at: usize, verb: usize) -> usize {
-    let mut w = verb;
-    let mut p = at;
-    if w < 256 {
-        d.write(at, b"NULL");
-        return at + 4;
-    }
-    while w > 0 {
-        d[p] = w % 256;
-        w = w / 256;
-        p = p + 1;
-    }
-    return p;
-}
-
-fn client_row(a: &mut [u8], b: Board, i: usize, d: usize, e: usize, now: usize) -> usize {
-    let c = client_at(a, i);
-    let o = space(b, c, i);
-    let mut at = d;
-    let mut k = 0;
-    while k < 17 {
-        if k < 13 {
-            at = piece(a, at, ROW, k);
-        } else {
-            at = piece(a, at, ROW2, k - 13);
-        }
-        if k == 0 { at = digits(a, at, field(a, i, F_ID)); }
-        if k == 1 { at = put_peer(a, at, field(a, i, F_PEER)); }
-        if k == 2 {
-            at = put_address(a, at, a.read_u64_le(S_BIND));
-            a[at] = b':';
-            at = digits(a, at + 1, a.read_u64_le(S_PORT));
-        }
-        if k == 3 { at = digits(a, at, c.file); }
-        if k == 4 { at = move_text(a, at, spot(i) + F_NAME, field(a, i, F_NAMED)); }
-        if k == 5 { at = digits(a, at, (now - field(a, i, F_BORN)) / 1000); }
-        if k == 6 { at = digits(a, at, (now - field(a, i, F_SEEN)) / 1000); }
-        if k == 7 {
-            a[at] = b'N';
-            if field(a, i, F_CHANNELS) + field(a, i, F_GLOBS) > 0 { a[at] = b'P'; }
-            if field(a, i, F_MODE) != 0 { a[at] = b'x'; }
-            at = at + 1;
-        }
-        if k == 8 { at = digits(a, at, field(a, i, F_CHANNELS)); }
-        if k == 9 { at = digits(a, at, field(a, i, F_GLOBS)); }
-        if k == 10 {
-            if field(a, i, F_MODE) == 0 {
-                a.write(at, b"-1");
-                at = at + 2;
-            } else {
-                at = digits(a, at, field(a, i, F_QUEUED));
-            }
-        }
-        if k == 11 { at = digits(a, at, field(a, i, F_WATCHED)); }
-        if k == 12 { at = digits(a, at, c.to - c.from); }
-        if k == 13 { at = digits(a, at, o.size - (c.to - c.from)); }
-        if k == 14 { at = digits(a, at, c.made - c.sent); }
-        if k == 15 {
-            a[at] = b'r';
-            at = at + 1;
-            if c.made > c.sent {
-                a[at] = b'w';
-                at = at + 1;
-            }
-        }
-        if k == 16 {
-            at = put_verb(a, at, field(a, i, F_VERB));
-        }
-        k = k + 1;
-    }
-    return piece(a, at, ROW2, 4);
-}
-
-fn sized_text(a: &mut [u8], d: usize, from: usize, to: usize) -> usize {
-    let n = to - from;
-    a[d] = 36;
-    let p = digits(a, d + 1, n);
-    a.write(p, b"\r\n");
-    slide_down(a, p + 2, from, to);
-    a.write(p + 2 + n, b"\r\n");
-    return p + 4 + n;
-}
-
-fn kind_fits(a: &[u8], i: usize, kind: usize) -> bool {
-    if kind == 0 { return true; }
-    let heard = field(a, i, F_CHANNELS) + field(a, i, F_GLOBS);
-    if kind == PUB_TYPE && heard > 0 { return true; }
-    if kind == OLD_TYPE && heard == 0 { return true; }
-    return false;
-}
-
-fn client_list(t: &mut [u64], a: &mut [u8], b: Board, d: usize, e: usize, kind: usize, only: usize) -> usize {
-    let need = 64 + 480 * a.read_u64_le(COUNT_OPEN);
-    if e - d < need {
-        return more(t, a[d..e], need);
-    }
-    let mut at = d + 24;
-    let mut i = 1;
-    while i < b.slots {
-        if is_open(a, i) == true {
-            if kind_fits(a, i, kind) == true && (only == 0 || only == field(a, i, F_ID)) {
-                at = client_row(a, b, i, at, e, t[NOW]);
-            }
-        }
-        i = i + 1;
-    }
-    return sized_text(a, d, d + 24, at) - d;
-}
-
-fn kill(a: &mut [u8], b: Board, me: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
-    let (_, _, n, _, _, _, _, first) = parse(a[s..u]);
-    let rest = s + first;
-    let mut at = rest;
-    let mut left = n - 2;
-    let mut id = 0;
-    let mut kind = 0;
-    let mut spare = true;
-    let mut from = 0;
-    let mut to = 0;
-    if n == 3 {
-        let (_, x, y) = item(a[s..u], rest - s);
-        from = s + x;
-        to = s + y;
-        spare = false;
-    } else {
-        if n % 2 == 1 { return answer_with(a[d..e], E_SYNTAX); }
-        while left > 0 {
-            let (next, x, y) = item(a[s..u], at - s);
-            let (last, v, w) = item(a[s..u], next);
-            at = s + last;
-            left = left - 2;
-            let what = kill_named(a, s + x, s + y);
-            if what == L_ID {
-                let (good, k) = cursor(a[s + v..s + w]);
-                if good == false || k == 0 { return answer_with(a[d..e], E_NUMBER); }
-                id = k;
-            } else if what == L_ADDR {
-                from = s + v;
-                to = s + w;
-            } else if what == L_TYPE {
-                kind = word(a, s + v, s + w);
-                if kind != OLD_TYPE && kind != PUB_TYPE { return answer_with(a[d..e], E_SYNTAX); }
-            } else if what == L_SKIPME {
-                let (good, on) = flag(a[s + v..s + w]);
-                if good == false { return answer_with(a[d..e], E_SYNTAX); }
-                spare = true;
-                if on == 0 { spare = false; }
-            } else {
-                return answer_with(a[d..e], E_SYNTAX);
-            }
-        }
-    }
-    let mut gone = 0;
-    let mut i = 1;
-    while i < b.slots {
-        if is_open(a, i) == true {
-            let mut hit = kind_fits(a, i, kind);
-            if id != 0 && field(a, i, F_ID) != id { hit = false; }
-            if spare == true && i == me { hit = false; }
-            if to > from {
-                let end = put_peer(a, d, field(a, i, F_PEER));
-                if end - d != to - from {
-                    hit = false;
-                } else if equal_text(a, d, from, end - d) == false {
-                    hit = false;
-                }
-            }
-            if hit == true {
-                gone = gone + 1;
-                if i == me {
-                    let c = client_at(a, i);
-                    put_client(a, i, Client { mode: LAST, ..c });
-                } else {
-                    doom(a, b, i);
-                }
-            }
-        }
-        i = i + 1;
-    }
-    if n == 3 {
-        if gone == 0 { return answer_with(a[d..e], E_CLIENT); }
-        return okay(a[d..e]);
-    }
-    return integral(a[d..e], gone);
-}
-
-fn set_client_name(a: &mut [u8], i: usize, from: usize, to: usize, d: usize, e: usize) -> usize {
-    let mut p = from;
-    while p < to {
-        if a[p] < 33 || a[p] > 126 { return answer_with(a[d..e], E_NAME); }
-        p = p + 1;
-    }
-    if to - from > 64 { return answer_with(a[d..e], E_LONG); }
-    move_text(a, spot(i) + F_NAME, from, to - from);
-    put_field(a, i, F_NAMED, to - from);
-    return okay(a[d..e]);
-}
-
-fn about_client(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
-    let (_, _, n, _, _, x, y, p) = parse(a[s..u]);
-    if n < 2 { return answer_with(a[d..e], E_UNKNOWN); }
-    let what = client_named(a, s + x, s + y);
-    if what == C_ID && n == 2 { return integral(a[d..e], field(a, i, F_ID)); }
-    if what == C_GETNAME && n == 2 {
-        if field(a, i, F_NAMED) == 0 { return none(a[d..e]); }
-        return put_part(a, d, spot(i) + F_NAME, field(a, i, F_NAMED)) - d;
-    }
-    if what == C_SETNAME && n == 3 {
-        let (_, v, w) = item(a[s..u], p);
-        return set_client_name(a, i, s + v, s + w, d, e);
-    }
-    if what == C_SETINFO && n == 4 { return okay(a[d..e]); }
-    if what == C_INFO && n == 2 { return client_list(t, a, b, d, e, 0, field(a, i, F_ID)); }
-    if (what == C_NO_EVICT || what == C_NO_TOUCH) && n == 3 { return okay(a[d..e]); }
-    if what == C_LIST {
-        if n == 2 { return client_list(t, a, b, d, e, 0, 0); }
-        let (next, v, w) = item(a[s..u], p);
-        let how = kill_named(a, s + v, s + w);
-        if n == 4 {
-            let (_, g, h) = item(a[s..u], next);
-            if how == L_TYPE {
-                let kind = word(a, s + g, s + h);
-                if kind == OLD_TYPE || kind == PUB_TYPE { return client_list(t, a, b, d, e, kind, 0); }
-            }
-            if how == L_ID {
-                let (good, id) = cursor(a[s + g..s + h]);
-                if good == true && id > 0 { return client_list(t, a, b, d, e, 0, id); }
-            }
-        }
-        return answer_with(a[d..e], E_SYNTAX);
-    }
-    if what == C_KILL && n >= 3 { return kill(a, b, i, s, u, d, e); }
-    return answer_with(a[d..e], E_UNKNOWN);
 }
 
 fn lower_here(a: &mut [u8], from: usize, to: usize) -> usize {
@@ -888,9 +329,10 @@ fn small(n: usize) -> usize {
 }
 
 fn put_settings(t: &mut [u64], a: &mut [u8], s: usize, u: usize, n: usize, p: usize, d: usize, e: usize) -> usize {
-    if n < 4 || n % 2 == 1 { return answer_with(a[d..e], E_UNKNOWN); }
+    if n % 2 == 1 { return syntax_wrong(a[d..e]); }
     let mut at = p;
     let mut left = n - 2;
+    let mut seen = 0;
     move_text(a, OLD_VALUES, S_PORT, PATH_AT - S_PORT);
     while left > 0 {
         let (next, x, y) = item(a[s..u], at);
@@ -903,7 +345,9 @@ fn put_settings(t: &mut [u64], a: &mut [u8], s: usize, u: usize, n: usize, p: us
             let two = move_text(a, d + one, s + x, small(y - x));
             return piece(a, two, NO_SETTING, 1) - d;
         }
-        let done = change_setting(a[0..HEAD_ROOM], k, a[s + v..s + w], true);
+        let mut done = SET_TWICE;
+        if seen >> k & 1 == 0 { done = change_setting(a[0..HEAD_ROOM], k, a[s + v..s + w], true); }
+        seen = seen | 1 << k;
         if done != SET_DONE {
             move_text(a, S_PORT, OLD_VALUES, PATH_AT - S_PORT);
             a.write_u64_le(TURN, 0);
@@ -919,21 +363,32 @@ fn put_settings(t: &mut [u64], a: &mut [u8], s: usize, u: usize, n: usize, p: us
     return okay(a[d..e]);
 }
 
-fn about_config(t: &mut [u64], a: &mut [u8], s: usize, u: usize, d: usize, e: usize) -> usize {
-    let (_, _, n, _, _, x, y, p) = parse(a[s..u]);
-    let what = word(a, s + x, s + y);
-    if what == GET && n >= 3 { return get_settings(t, a, s, u, n, p, d, e); }
-    if what == SET { return put_settings(t, a, s, u, n, p, d, e); }
+fn about_config(t: &mut [u64], a: &mut [u8], i: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
+    let (_, _, n, g, h, x, y, p) = parse(a[s..u]);
+    if n < 2 { return wrong_count(a, d, s + g, s + h); }
     let (w, r) = halves(a, s + x, s + y);
-    if w == W_RESETSTA && r == W_T && n == 2 {
+    let mut reset = false;
+    if w == W_RESETSTA && r == W_T { reset = true; }
+    put_field(a, i, F_PART, w);
+    if reset == false && (r != 0 || w != GET && w != SET && w != W_REWRITE) {
+        return unknown_part(a, d, s + g, s + h, s + x, s + y);
+    }
+    if w == GET && n < 3 || w == SET && n < 4 || r != 0 && n != 2 || w == W_REWRITE && n != 2 {
+        return wrong_part(a, d, s + g, s + h, s + x, s + y);
+    }
+    if w == GET { return get_settings(t, a, s, u, n, p, d, e); }
+    if w == SET { return put_settings(t, a, s, u, n, p, d, e); }
+    if reset == true {
         a.write_u64_le(COMMANDS, 0);
         a.write_u64_le(ACCEPTED, 0);
         a.write_u64_le(REFUSED, 0);
+        a.write_u64_le(NET_IN, 0);
+        a.write_u64_le(NET_OUT, 0);
         t[EXPIRED] = 0;
         t[EVICTED] = 0;
         return okay(a[d..e]);
     }
-    return answer_with(a[d..e], E_UNKNOWN);
+    return answer_with(a[d..e], E_FILE);
 }
 
 fn right_password(a: &[u8], from: usize, to: usize) -> bool {
@@ -1006,14 +461,13 @@ fn hello(a: &mut [u8], i: usize, s: usize, u: usize, d: usize, e: usize) -> usiz
         while left > 0 {
             let (next, x, y) = item(a[s..u], at);
             let what = host_named(a, s + x, s + y);
-            let which = client_named(a, s + x, s + y);
             if what == V_AUTH && left >= 3 {
                 let (after, g, h) = item(a[s..u], next);
                 let (last, j, k2) = item(a[s..u], after);
                 if admit(a, i, s + g, s + h, s + j, s + k2) == false { return answer_with(a[d..e], E_WRONG); }
                 at = last;
                 left = left - 3;
-            } else if which == C_SETNAME && left >= 2 {
+            } else if short(a, s + x, s + y) == Z_SETNAME && left >= 2 {
                 let (after, g, h) = item(a[s..u], next);
                 let made = set_client_name(a, i, s + g, s + h, d, e);
                 if made != 5 { return made; }
@@ -1081,6 +535,7 @@ fn listen_to(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize
     if verb == V_SUBSCRIBE || verb == V_PSUBSCRIBE { on = true; }
     if on == true && n < 2 { return few_named(a, s + x, s + y, d); }
     let heard = field(a, i, F_CHANNELS) + field(a, i, F_GLOBS);
+    a.write_u64_le(VOICED, 1);
     let mut need = 128 * n + (u - s);
     if n == 1 { need = 128 + 128 * heard + 2 * field(a, i, F_EARS); }
     if e - d < need { return more(t, a[d..e], need); }
@@ -1163,9 +618,10 @@ fn channel_names(t: &mut [u64], a: &mut [u8], b: Board, d: usize, e: usize, from
 }
 
 fn about_channels(t: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize {
-    let (_, _, n, _, _, v, w, p) = parse(a[s..u]);
-    if n < 2 { return answer_with(a[d..e], E_UNKNOWN); }
+    let (_, _, n, x, y, v, w, p) = parse(a[s..u]);
+    if n < 2 { return wrong_count(a, d, s + x, s + y); }
     let what = channel_named(a, s + v, s + w);
+    if what == P_NONE { return unknown_part(a, d, s + x, s + y, s + v, s + w); }
     if what == P_NUMPAT && n == 2 { return integral(a[d..e], a.read_u64_le(OPEN_GLOBS)); }
     if what == P_CHANNELS && n == 2 { return channel_names(t, a, b, d, e, 0, 0); }
     if what == P_CHANNELS && n == 3 {
@@ -1189,86 +645,7 @@ fn about_channels(t: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: 
         }
         return at - d;
     }
-    return answer_with(a[d..e], E_UNKNOWN);
-}
-
-fn put_note(a: &mut [u8], at: usize, all: usize, k: usize, n: usize) -> usize {
-    let p = piece(a, at, all, k);
-    return digits(a, p, n);
-}
-
-fn put_notes(t: &[u64], a: &mut [u8], b: Board, to: usize, which: usize) -> usize {
-    let mut at = to;
-    if which == N_SERVER {
-        at = put_note(a, at, A_SERVER, 0, a.read_u64_le(S_PORT));
-        at = put_note(a, at, A_SERVER, 1, (t[NOW] - a.read_u64_le(STARTED)) / 1000);
-        return piece(a, at, A_SERVER, 2);
-    }
-    if which == N_CLIENTS {
-        at = put_note(a, at, A_CLIENTS, 0, a.read_u64_le(COUNT_OPEN));
-        at = put_note(a, at, A_CLIENTS, 1, a.read_u64_le(S_CLIENTS));
-        return piece(a, at, A_CLIENTS, 2);
-    }
-    if which == N_MEMORY {
-        at = put_note(a, at, A_MEMORY, 0, t[HEAD] - t[TAIL]);
-        at = put_note(a, at, A_MEMORY, 1, a.read_u64_le(S_MEMORY));
-        let area = a.read_u64_le(SCRIPTS_AT);
-        let mut peak = 0;
-        if area != 0 { peak = a.read_u64_le(area + SCRIPT_PEAK); }
-        at = put_note(a, at, A_MEMORY, 4, peak);
-        at = piece(a, at, A_MEMORY, 2);
-        at = put_setting(a[0..HEAD_ROOM], a[HEAD_ROOM..at + 64], at - HEAD_ROOM, K_POLICY) + HEAD_ROOM;
-        return piece(a, at, A_MEMORY, 3);
-    }
-    if which == N_PERSISTENCE {
-        at = put_note(a, at, A_LOG, 0, a.read_u64_le(S_LOGGED));
-        at = put_note(a, at, A_LOG, 1, a.read_u64_le(REWRITING));
-        at = put_note(a, at, A_LOG, 2, a.read_u64_le(S_LOG_END));
-        at = put_note(a, at, A_LOG, 3, a.read_u64_le(S_LOG_BASE));
-        return piece(a, at, A_LOG, 4);
-    }
-    if which == N_STATS {
-        at = put_note(a, at, A_STATS, 0, a.read_u64_le(ACCEPTED));
-        at = put_note(a, at, A_STATS, 1, a.read_u64_le(COMMANDS));
-        at = put_note(a, at, A_STATS, 2, a.read_u64_le(REFUSED));
-        at = put_note(a, at, A_STATS, 3, t[EXPIRED]);
-        at = put_note(a, at, A_STATS, 4, t[EVICTED]);
-        at = piece(a, at, A_STATS, 5);
-        at = put_note(a, at, A_HEARD, 0, a.read_u64_le(OPEN_CHANNELS));
-        at = put_note(a, at, A_HEARD, 1, a.read_u64_le(OPEN_GLOBS));
-        return piece(a, at, A_HEARD, 2);
-    }
-    if which == N_REPLICATION { return piece(a, at, A_COPIES, 0); }
-    at = piece(a, at, A_KEYS, 0);
-    if t[KEYS] == 0 { return at; }
-    at = put_note(a, at, A_KEYS, 1, t[KEYS]);
-    at = put_note(a, at, A_KEYS, 2, t[TIMED]);
-    return piece(a, at, A_KEYS, 3);
-}
-
-fn inform(t: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize {
-    if e - d < 4096 { return more(t, a[d..e], 4096); }
-    let (_, _, n, _, _, v, w, _) = parse(a[s..u]);
-    let mut at = d + 24;
-    if n == 1 {
-        let mut k = 0;
-        while k < N_NONE {
-            at = put_notes(t, a, b, at, k);
-            k = k + 1;
-        }
-    } else {
-        let which = section_named(a, s + v, s + w);
-        if which < N_NONE { at = put_notes(t, a, b, at, which); }
-        let w8 = word(a, s + v, s + w);
-        if w8 == W_ALL || w8 == W_DEFAULT {
-            let mut k = 0;
-            while k < N_NONE {
-                at = put_notes(t, a, b, at, k);
-                k = k + 1;
-            }
-        }
-    }
-    return sized_text(a, d, d + 24, at) - d;
+    return wrong_part(a, d, s + x, s + y, s + v, s + w);
 }
 
 fn tell_moment(t: &mut [u64], a: &mut [u8], d: usize) -> usize {
@@ -1280,20 +657,27 @@ fn tell_moment(t: &mut [u64], a: &mut [u8], d: usize) -> usize {
     return sized_text(a, two, two + 40, last) - d;
 }
 
-fn host(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
+fn host(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize) -> usize with io {
     if e - d < 1024 { return more(t, a[d..e], 1024); }
     let (verb, _) = host_verb(a, s, u);
     if verb < V_NONE {
         let (_, _, _, x, y, _, _, _) = parse(a[s..u]);
-        let (w, _) = halves(a, s + x, s + y);
+        let (w, z) = halves(a, s + x, s + y);
         put_field(a, i, F_VERB, w);
+        put_field(a, i, F_REST, z);
+        put_field(a, i, F_PART, 0);
     }
     if verb == V_PUBLISH { return shout(t, a, b, s, u, d, e); }
     if verb == V_CLIENT { return about_client(t, a, b, i, s, u, d, e); }
-    if verb == V_CONFIG { return about_config(t, a, s, u, d, e); }
+    if verb == V_CONFIG { return about_config(t, a, i, s, u, d, e); }
     if verb == V_AUTH { return log_in(a, i, s, u, d, e); }
     if verb == V_HELLO { return hello(a, i, s, u, d, e); }
     if verb == V_PUBSUB { return about_channels(t, a, b, s, u, d, e); }
+    if verb == V_MONITOR {
+        see_all(a, i);
+        return okay(a[d..e]);
+    }
+    if verb == V_SLOWLOG { return about_slow(t, a, b, s, u, d, e); }
     if verb == V_INFO { return inform(t, a, b, s, u, d, e); }
     if verb == V_TIME { return tell_moment(t, a, d); }
     if verb == V_ROLE { return answer_with(a[d..e], ROLE_REPLY); }
@@ -1308,6 +692,7 @@ fn host(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: 
     }
     if verb == V_RESET {
         release_all(a, b, i);
+        see_none(a, i);
         a.write_u64_le(RESETTING, 1);
         drop_queue(a, i);
         put_field(a, i, F_NAMED, 0);

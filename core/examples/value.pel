@@ -260,8 +260,8 @@ spec fn quoted(s: &[u8], p: usize, n: usize) -> usize {
 
 spec fn point(s: &[u8], q: usize) -> usize {
     if inner(s, q) == L1 {
-        65536 + (four(s[q - 9], s[q - 8], s[q - 7], s[q - 6]) - 55296) * 1024 + (four(s[q - 3], s[q - 2], s[q - 1], s[q]) - 56320)
-    } else { four(s[q - 3], s[q - 2], s[q - 1], s[q]) }
+        if q >= 9 { 65536 + (four(s[q - 9], s[q - 8], s[q - 7], s[q - 6]) - 55296) * 1024 + (four(s[q - 3], s[q - 2], s[q - 1], s[q]) - 56320) } else { 0 }
+    } else if q >= 3 { four(s[q - 3], s[q - 2], s[q - 1], s[q]) } else { 0 }
 }
 
 spec fn width(point: usize) -> usize {

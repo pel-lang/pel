@@ -109,6 +109,14 @@ def digest(rng, ask):
         yield ask(*args)
 
 
+def long_texts(rng, ask):
+    for n, m in ((5000, 5000), (3000, 20000), (60000, 60000)):
+        for key, size in ((b"long1", n), (b"long2", m)):
+            yield ask(b"SET", key, bytes(rng.choices(b"abcd", k=size)))
+        for rest in ((), (b"LEN",), (b"IDX", b"WITHMATCHLEN", b"MINMATCHLEN", b"4")):
+            yield ask(b"LCS", b"long1", b"long2", *rest)
+
+
 def resting(server):
     s = server.connect()
     r = Replies(s)
@@ -136,7 +144,8 @@ def main():
     parser = argparse.ArgumentParser(description="Compare BITFIELD, LCS and SORT with redis-server")
     parser.add_argument("server")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--seconds", type=float, default=3)
+    parser.add_argument("--count", type=int, default=4000, help="commands to compare at least")
+    parser.add_argument("--seconds", type=float, default=0, help="go on for at least this time")
     options = parser.parse_args()
     rng = random.Random(options.seed)
     port, other = unused(), unused()
@@ -153,7 +162,7 @@ def main():
             return [r.read() for r in replies]
 
         count, good, until = 0, collections.Counter(), time.time() + options.seconds
-        while time.time() < until:
+        while count < options.count or time.time() < until:
             args = rng.choice([bitfield, common, sort, change, change])(rng)
             a, b = ask(*args)
             if unordered(args) and type(a) is type(b) is list:
@@ -172,8 +181,8 @@ def main():
         assert min(good[k] for k in (b"BITFIELD", b"LCS", b"SORT", b"SORT_RO")) > 20, good
         ask(b"DEL", b"cut")
         ask(b"RPUSH", b"cut", b"3", b"\0x", b"-1\0", b"2")
-        for a, b in (ask(b"SORT", b"cut"), *digest(rng, ask)):
-            assert a == b, (a, b)
+        for a, b in (ask(b"SORT", b"cut"), *digest(rng, ask), *long_texts(rng, ask)):
+            assert a == b, f"{str(a)[:300]} instead of {str(b)[:300]}"
         resting(ours)
         print(f"{count} commands on fields, common texts and sorts agree")
     finally:

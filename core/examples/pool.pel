@@ -12,6 +12,7 @@ const BITS: usize = 40;
 const LISTS: usize = 72;
 const CLASSES: usize = 240;
 const FILLED: usize = 1032;
+const FILLED_KEY: usize = 1036;
 const PACE: usize = 1040;
 const WARY: usize = 1048;
 const REPLAY: usize = 1052;
@@ -21,7 +22,8 @@ const DESK_LATE: usize = 1104;
 const DESK_FROM: usize = 1112;
 const SPARE: usize = 1120;
 const SPARE_UNITS: usize = 17;
-const START: usize = 1392;
+const AGENDA: usize = 1392;
+const START: usize = 1424;
 const UNIT: usize = 16;
 const MOST_UNITS: usize = 268435456;
 const ALL_UNITS: usize = 1073741824;
@@ -29,6 +31,7 @@ const WIDEST: usize = 68719476736;
 const ROOF: usize = 17179869184;
 const FAR_TEXT: usize = 512;
 const NEAR_TEXT: usize = 250;
+const HARSH: usize = 0;
 
 spec fn units(p: &[u8], b: usize) -> usize { p.read_u32_le(b) / 4 }
 
@@ -68,9 +71,9 @@ spec fn pool_frame(p: &[u8]) -> bool {
         && p.read_u64_le(TOP) <= ROOF && p.read_u64_le(TOP) % UNIT == 0 && (START == p.read_u64_le(TOP) || after_busy(p, START) == true)
 }
 
-spec fn begins(p: &[u8], b: usize, n: usize) -> bool {
+spec fn piece_begins(p: &[u8], b: usize, n: usize) -> bool {
     if n == 0 { false } else {
-        if seat(p, n - 1) == b && b < p.read_u64_le(TOP) { true } else { begins(p, b, n - 1) }
+        if seat(p, n - 1) == b && b < p.read_u64_le(TOP) { true } else { piece_begins(p, b, n - 1) }
     }
 }
 
@@ -102,7 +105,7 @@ spec fn class_of(units: usize) -> usize {
 spec fn list_next(p: &[u8], x: usize) -> usize { p.read_u32_le(UNIT * x + 4) }
 
 spec fn list_right_at(p: &[u8], c: usize, x: usize) -> bool {
-    begins(p, UNIT * x, p.len() / UNIT) == true && busy(p, UNIT * x) == false && class_of(units(p, UNIT * x)) == c
+    piece_begins(p, UNIT * x, p.len() / UNIT) == true && busy(p, UNIT * x) == false && class_of(units(p, UNIT * x)) == c
         && (list_next(p, x) == 0 || p.read_u32_le(UNIT * list_next(p, x) + 8) == x)
 }
 
@@ -494,6 +497,14 @@ fn pool_give(p: &mut [u8], b: usize) -> usize
     if b == SPARE { return 0; }
     let units = p.read_u32_le(b) >> 2;
     p.write_u64_le(HELD, p.read_u64_le(HELD) - units * UNIT);
+    if HARSH != 0 {
+        let end = b + units * UNIT;
+        let mut i = b + 4;
+        while i < end {
+            p.write_u32_le(i, 2863311530);
+            i = i + 4;
+        }
+    }
     pool_loose(p, b, units);
     return 0;
 }

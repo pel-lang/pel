@@ -1,0 +1,257 @@
+use system;
+use cache;
+use server;
+use clients;
+use channels;
+use config;
+use phrases;
+
+const S_LOG_END: usize = 16736;
+const S_LOG_BASE: usize = 16744;
+const SCRIPTS_AT: usize = 17208;
+const SCRIPT_PEAK: usize = 24;
+
+const N_SERVER: usize = 0;
+const N_CLIENTS: usize = 1;
+const N_MEMORY: usize = 2;
+const N_PERSISTENCE: usize = 3;
+const N_STATS: usize = 4;
+const N_REPLICATION: usize = 5;
+const N_CPU: usize = 6;
+const N_KEYSPACE: usize = 7;
+const N_NONE: usize = 8;
+const N_ALL: usize = 255;
+
+const W_SERVER: usize = b"server";
+const W_CLIENTS: usize = b"clients";
+const W_MEMORY: usize = b"memory";
+const W_PERSISTE: usize = b"persiste";
+const W_NCE: usize = b"nce";
+const W_STATS: usize = b"stats";
+const W_REPLICAT: usize = b"replicat";
+const W_ION: usize = b"ion";
+const W_CPU: usize = b"cpu";
+const W_KEYSPACE: usize = b"keyspace";
+const W_DEFAULT: usize = b"default";
+const W_ALL: usize = b"all";
+const W_EVERYTHI: usize = b"everythi";
+const W_NG: usize = b"ng";
+
+fn halves(s: &[u8], a: usize, b: usize) -> (usize, usize) {
+    if b - a <= 8 { return (word(s, a, b), 0); }
+    if b - a > 16 { return (0, 0); }
+    return (word(s, a, a + 8), word(s, a + 8, b));
+}
+
+fn sections(s: &[u8], a: usize, b: usize) -> usize {
+    let (w, e) = halves(s, a, b);
+    if w == W_EVERYTHI && e == W_NG { return N_ALL; }
+    if w == W_PERSISTE && e == W_NCE { return 1 << N_PERSISTENCE; }
+    if w == W_REPLICAT && e == W_ION { return 1 << N_REPLICATION; }
+    if e != 0 { return 0; }
+    if w == W_ALL || w == W_DEFAULT { return N_ALL; }
+    if w == W_SERVER { return 1 << N_SERVER; }
+    if w == W_CLIENTS { return 1 << N_CLIENTS; }
+    if w == W_MEMORY { return 1 << N_MEMORY; }
+    if w == W_STATS { return 1 << N_STATS; }
+    if w == W_CPU { return 1 << N_CPU; }
+    if w == W_KEYSPACE { return 1 << N_KEYSPACE; }
+    return 0;
+}
+
+fn put_seconds(a: &mut [u8], start: usize, seconds: usize, micros: usize) -> usize {
+    let mut at = digits(a, start, seconds);
+    a[at] = b'.';
+    at = at + 1;
+    let mut by = 100000;
+    while by > 0 {
+        a[at] = b'0' + micros / by % 10;
+        at = at + 1;
+        by = by / 10;
+    }
+    return at;
+}
+
+fn put_cpu(a: &mut [u8], start: usize, room: usize) -> usize with io {
+    let mut at = start;
+    let (_, error) = used_time(a[room..room + 144]);
+    if error != 0 { return at; }
+    a.write(at, b"# CPU\r\nused_cpu_sys:");
+    at = at + 20;
+    at = put_seconds(a, at, a.read_u64_le(room + 16), a.read_u32_le(room + 24));
+    a.write(at, b"\r\nused_cpu_user:");
+    at = at + 16;
+    at = put_seconds(a, at, a.read_u64_le(room), a.read_u32_le(room + 8));
+    a.write(at, b"\r\nused_cpu_sys_children:0.000000\r\nused_cpu_user_children:0.000000\r\n\r\n");
+    at = at + 69;
+    return at;
+}
+
+fn put_server(t: &[u64], a: &mut [u8], start: usize) -> usize {
+    let mut at = start;
+    a.write(at, b"# Server\r\nserver_name:pel\r\nredis_version:7.2.0\r\nredis_mode:standalone\r\narch_bits:64\r\ntcp_port:");
+    at = at + 94;
+    at = digits(a, at, a.read_u64_le(S_PORT));
+    a.write(at, b"\r\nserver_time_usec:");
+    at = at + 19;
+    at = digits(a, at, t[NOW] * 1000);
+    a.write(at, b"\r\nuptime_in_seconds:");
+    at = at + 20;
+    let up = (t[NOW] - a.read_u64_le(STARTED)) / 1000;
+    at = digits(a, at, up);
+    a.write(at, b"\r\nuptime_in_days:");
+    at = at + 17;
+    at = digits(a, at, up / 86400);
+    a.write(at, b"\r\n\r\n");
+    at = at + 4;
+    return at;
+}
+
+fn put_clients(a: &mut [u8], b: Board, start: usize) -> usize {
+    let mut at = start;
+    let mut hear = 0;
+    let mut watch = 0;
+    let mut i = 1;
+    while i < b.slots {
+        if is_open(a, i) == true {
+            if field(a, i, F_CHANNELS) + field(a, i, F_GLOBS) > 0 { hear = hear + 1; }
+            if field(a, i, F_WATCHED) > 0 { watch = watch + 1; }
+        }
+        i = i + 1;
+    }
+    a.write(at, b"# Clients\r\nconnected_clients:");
+    at = at + 29;
+    at = digits(a, at, a.read_u64_le(COUNT_OPEN));
+    a.write(at, b"\r\nmaxclients:");
+    at = at + 13;
+    at = digits(a, at, a.read_u64_le(S_CLIENTS));
+    a.write(at, b"\r\nblocked_clients:");
+    at = at + 18;
+    at = digits(a, at, a.read_u64_le(HELD_COUNT) + a.read_u64_le(LATER_COUNT));
+    a.write(at, b"\r\npubsub_clients:");
+    at = at + 17;
+    at = digits(a, at, hear);
+    a.write(at, b"\r\nwatching_clients:");
+    at = at + 19;
+    at = digits(a, at, watch);
+    a.write(at, b"\r\n\r\n");
+    at = at + 4;
+    return at;
+}
+
+fn put_memory(t: &[u64], a: &mut [u8], start: usize) -> usize {
+    let mut at = start;
+    a.write(at, b"# Memory\r\nused_memory:");
+    at = at + 22;
+    at = digits(a, at, t[HEAD] - t[TAIL]);
+    a.write(at, b"\r\nmaxmemory:");
+    at = at + 12;
+    at = digits(a, at, a.read_u64_le(S_MEMORY));
+    let area = a.read_u64_le(SCRIPTS_AT);
+    let mut peak = 0;
+    if area != 0 { peak = a.read_u64_le(area + SCRIPT_PEAK); }
+    a.write(at, b"\r\nscript_memory_peak:");
+    at = at + 21;
+    at = digits(a, at, peak);
+    a.write(at, b"\r\nmaxmemory_policy:");
+    at = at + 19;
+    at = put_setting(a[0..HEAD_ROOM], a[HEAD_ROOM..at + 64], at - HEAD_ROOM, K_POLICY) + HEAD_ROOM;
+    a.write(at, b"\r\n\r\n");
+    at = at + 4;
+    return at;
+}
+
+fn put_log_state(a: &mut [u8], start: usize) -> usize {
+    let mut at = start;
+    a.write(at, b"# Persistence\r\nloading:0\r\naof_enabled:");
+    at = at + 38;
+    at = digits(a, at, a.read_u64_le(S_LOGGED));
+    a.write(at, b"\r\naof_rewrite_in_progress:");
+    at = at + 26;
+    at = digits(a, at, a.read_u64_le(REWRITING));
+    a.write(at, b"\r\naof_current_size:");
+    at = at + 19;
+    at = digits(a, at, a.read_u64_le(S_LOG_END));
+    a.write(at, b"\r\naof_base_size:");
+    at = at + 16;
+    at = digits(a, at, a.read_u64_le(S_LOG_BASE));
+    a.write(at, b"\r\n\r\n");
+    at = at + 4;
+    return at;
+}
+
+fn put_stats(t: &[u64], a: &mut [u8], start: usize) -> usize {
+    let mut at = start;
+    a.write(at, b"# Stats\r\ntotal_connections_received:");
+    at = at + 36;
+    at = digits(a, at, a.read_u64_le(ACCEPTED));
+    a.write(at, b"\r\ntotal_commands_processed:");
+    at = at + 27;
+    at = digits(a, at, a.read_u64_le(COMMANDS));
+    a.write(at, b"\r\ntotal_net_input_bytes:");
+    at = at + 24;
+    at = digits(a, at, a.read_u64_le(NET_IN));
+    a.write(at, b"\r\ntotal_net_output_bytes:");
+    at = at + 25;
+    at = digits(a, at, a.read_u64_le(NET_OUT));
+    a.write(at, b"\r\nrejected_connections:");
+    at = at + 23;
+    at = digits(a, at, a.read_u64_le(REFUSED));
+    a.write(at, b"\r\nexpired_keys:");
+    at = at + 15;
+    at = digits(a, at, t[EXPIRED]);
+    a.write(at, b"\r\nevicted_keys:");
+    at = at + 15;
+    at = digits(a, at, t[EVICTED]);
+    a.write(at, b"\r\npubsub_channels:");
+    at = at + 18;
+    at = digits(a, at, a.read_u64_le(OPEN_CHANNELS));
+    a.write(at, b"\r\npubsub_patterns:");
+    at = at + 18;
+    at = digits(a, at, a.read_u64_le(OPEN_GLOBS));
+    a.write(at, b"\r\n\r\n");
+    at = at + 4;
+    return at;
+}
+
+fn put_keyspace(t: &[u64], a: &mut [u8], start: usize) -> usize {
+    let mut at = start;
+    a.write(at, b"# Keyspace\r\n");
+    at = at + 12;
+    if t[KEYS] == 0 { return at; }
+    a.write(at, b"db0:keys=");
+    at = at + 9;
+    at = digits(a, at, t[KEYS]);
+    a.write(at, b",expires=");
+    at = at + 9;
+    at = digits(a, at, t[TIMED]);
+    a.write(at, b",avg_ttl=0\r\n");
+    at = at + 12;
+    return at;
+}
+
+fn inform(t: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize with io {
+    if e - d < 4096 { return more(t, a[d..e], 4096); }
+    let (_, _, n, _, _, v, w, p) = parse(a[s..u]);
+    let mut want = N_ALL;
+    if n > 1 { want = sections(a, s + v, s + w); }
+    let mut next = p;
+    for k in 2..n {
+        let (after, x, y) = item(a[s..u], next);
+        next = after;
+        want = want | sections(a, s + x, s + y);
+    }
+    let mut at = d + 24;
+    if want >> N_SERVER & 1 == 1 { at = put_server(t, a, at); }
+    if want >> N_CLIENTS & 1 == 1 { at = put_clients(a, b, at); }
+    if want >> N_MEMORY & 1 == 1 { at = put_memory(t, a, at); }
+    if want >> N_PERSISTENCE & 1 == 1 { at = put_log_state(a, at); }
+    if want >> N_STATS & 1 == 1 { at = put_stats(t, a, at); }
+    if want >> N_REPLICATION & 1 == 1 {
+        a.write(at, b"# Replication\r\nrole:master\r\nconnected_slaves:0\r\nmaster_repl_offset:0\r\n\r\n");
+        at = at + 72;
+    }
+    if want >> N_CPU & 1 == 1 { at = put_cpu(a, at, e / 8 * 8 - 160); }
+    if want >> N_KEYSPACE & 1 == 1 { at = put_keyspace(t, a, at); }
+    return sized_text(a, d, d + 24, at) - d;
+}

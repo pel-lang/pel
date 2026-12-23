@@ -78,34 +78,15 @@ fn timed_fields(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], file: usize, s
         return (p, 0, DAMAGED);
     }
     let mut at = first;
-    let half = x.len() / 2;
     for _ in 0..count {
-        let (next, late, strange) = rdb_length(s, at);
-        if next == 0 || strange != 0 {
-            return (p, 0, DAMAGED);
-        }
-        let one = rdb_text(s, next, x[0..half]);
-        if one.next == 0 {
-            return (p, 0, DAMAGED);
-        }
-        let two = rdb_text(s, one.next, x[half..x.len()]);
-        if two.next == 0 {
-            return (p, 0, DAMAGED);
-        }
-        at = two.next;
-        let b = add_text(w, batch_open(w, key), s, x[0..half], one);
-        let mut good = batch_close(w, add_text(w, b, s, x[half..x.len()], two), HSETS, key);
-        if late > 0 && good == 1 {
-            let time = soon.wrapping_add(late - 1);
-            if one.own == 1 {
-                good = field_time(w, key, time, x[one.from..one.end]);
-            } else {
-                good = field_time(w, key, time, s[one.from..one.end]);
-            }
-        }
-        if good == 0 {
+        let (next, bad) = timed_item(s, at, soon, x, w, key);
+        if bad == 1 {
             return (p, 0, LARGE);
         }
+        if next == 0 {
+            return (p, 0, DAMAGED);
+        }
+        at = next;
         let (more, error) = drain(file, w, p, FLUSH);
         if error != 0 {
             return (p, 0, error);

@@ -10,6 +10,8 @@ use digits;
 use batch;
 use rdb;
 
+const TIMED_NUMBER: usize = 24;
+
 fn type_number(kind: usize) -> usize {
     if kind == LIST_KIND {
         return 1;
@@ -23,16 +25,52 @@ fn type_number(kind: usize) -> usize {
     return 5;
 }
 
+fn has_times(p: &[u8], r: usize, kind: usize) -> bool {
+    if kind != HASH_KIND || r >= SMALL_AT {
+        return false;
+    }
+    return p[r + DEEP] == 1;
+}
+
+fn value_number(p: &[u8], r: usize, kind: usize) -> usize {
+    if has_times(p, r, kind) == true {
+        return TIMED_NUMBER;
+    }
+    return type_number(kind);
+}
+
+fn put_count(w: &mut [u8], start: usize, p: &[u8], r: usize, kind: usize) -> usize {
+    let mut at = start;
+    if has_times(p, r, kind) == true {
+        w.write_u64_le(at, p.read_u64_le(r + SOON));
+        at = at + 8;
+    }
+    return put_length(w, at, walk_count(p, r));
+}
+
 fn put_elements(w: &mut [u8], start: usize, p: &[u8], r: usize, kind: usize, from: usize) -> (usize, usize) {
     let mut at = start;
     let mut cursor = from;
+    let timed = has_times(p, r, kind);
+    let mut soon = 0;
+    if timed == true {
+        soon = p.read_u64_le(r + SOON);
+    }
     while cursor != ENDED {
         let one = walk_next(p, r, kind, cursor);
         if one.next == 0 {
             return (at, ENDED);
         }
-        if w.len() - at < 32 + one.size + one.extent {
+        if w.len() - at < 41 + one.size + one.extent {
             return (at, cursor);
+        }
+        if timed == true {
+            let due = field_deadline(p, r, one.next);
+            let mut late = 0;
+            if due >= soon && due != 0 {
+                late = due - soon + 1;
+            }
+            at = put_length(w, at, late);
         }
         at = put_text(w, at, p[one.from..one.from + one.size]);
         if kind == HASH_KIND {

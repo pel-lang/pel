@@ -345,7 +345,8 @@ impl<'a> Builder<'a> {
                 plain += 1;
             }
         }
-        self.flow.rich |= !f.specs.is_empty() || self.signature.has_writes();
+        self.flow.rich |=
+            !f.specs.is_empty() || !f.lemmas.is_empty() || self.signature.has_writes();
         Ok(cursor)
     }
 
@@ -1059,9 +1060,7 @@ impl<'a> Builder<'a> {
             Expr::Spec(..) => {
                 return Err("a specification function has no machine code".into());
             }
-            Expr::Predicate(_) => {
-                return Err("compare values in a condition or a return statement".into())
-            }
+            Expr::Predicate(_) => return Err("a comparison is not a number".into()),
             Expr::Record(..) => return Err("expected a scalar, found a struct".into()),
             Expr::Slice(..) | Expr::Find(..) | Expr::Matches(..) => {
                 return Err("test a pattern in a condition, a return or a let".into())
@@ -1185,7 +1184,7 @@ impl<'a> Builder<'a> {
     }
 
     fn typed(&mut self, block: usize, x: Term) {
-        for axiom in self.flow.axioms(x) {
+        for axiom in self.flow.axioms(x, false) {
             let before = self.flow.facts_after(block);
             if before.contains(&axiom.fact)
                 || axiom
@@ -1213,6 +1212,22 @@ impl<'a> Builder<'a> {
             return Err("booleans and enum variants support only equality and inequality".into());
         }
         Ok(Fact(a, c.1, b))
+    }
+
+    fn agreed(&mut self, s: &Cursor, g: &'a Guard, take: &'a [Line]) -> Result<bool, String> {
+        let (Guard::Test(line, c), [Line(_, Stmt::Set(name, value))]) = (g, take) else {
+            return Ok(false);
+        };
+        let (first, tag) = self.expr(s, value)?;
+        if s.names
+            .get(name)
+            .is_none_or(|slot| (slot.term, &slot.tag) != (first, &tag))
+        {
+            return Ok(false);
+        }
+        self.line = *line;
+        self.condition(s, c)?;
+        Ok(true)
     }
 
     fn guard(&mut self, s: &Cursor, g: &'a Guard, yes: usize, no: usize) -> Result<(), String> {
@@ -1667,6 +1682,9 @@ impl<'a> Builder<'a> {
                 Stmt::If(guard, yes, no) => {
                     let split = s.block;
                     let level = at > 0 && matches!(lines[at - 1].1, Stmt::Level);
+                    if level && self.agreed(&s, guard, yes)? {
+                        continue;
+                    }
                     self.flow.blocks[split].level = level;
                     let blocks = [self.block(None, None), self.block(None, None)];
                     self.guard(&s, guard, blocks[0], blocks[1])?;

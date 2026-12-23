@@ -11,7 +11,7 @@ extern uint64_t pool_right(const uint8_t *, uint64_t);
 enum { OPEN, TAKE, GIVE, RESIZE, BASE };
 enum { PUT = 10, REMOVE, FIND, EMPTY, TABLE_RIGHT };
 enum { INSERT = 20, DELETE, GET, ROW_RIGHT, ADD, DROP, BELOW };
-enum { NAMES = 60000, TEXT = 4096, HELD = 1, FIRST = 1392, ROOT = 32 };
+enum { NAMES = 60000, TEXT = 4096, HELD = 1, FIRST = 1424, ROOT = 32 };
 
 static uint64_t state = 1, size;
 static uint8_t *pool, name[TEXT], value[TEXT], fill[NAMES], here[NAMES];

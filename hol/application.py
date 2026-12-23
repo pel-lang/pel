@@ -168,7 +168,7 @@ def program(args, root, expected, out, start):
     work.mkdir(parents=True, exist_ok=True)
     out.parent.mkdir(parents=True, exist_ok=True)
     source_env = os.environ if region else {k: v for k, v in os.environ.items()
-                                            if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS")}
+                                            if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS", "PEL_CLAUSE_SECS", "PEL_SEP_SECS")}
     env = L["build_environment"](source_env, args.fast)
     env["PEL_JOBS"] = str(args.jobs)
     require(not (work / ".lock").is_symlink(), "use a local program lock")

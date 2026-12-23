@@ -1,0 +1,78 @@
+use server;
+use hash;
+use set;
+use list;
+use sorted;
+use mix;
+use stream;
+use group;
+use containers;
+use dump;
+use geo;
+use commands;
+use session;
+
+const INCR: usize = b"incr";
+const HOLD_TTL: usize = b"httl";
+const HOLD_PTTL: usize = b"hpttl";
+const NO_WRITE: usize = b"no-write";
+
+fn reads(verb: usize) -> bool {
+    if verb == GET || verb == MGET || verb == STRLEN || verb == EXISTS || verb == TTL || verb == PTTL { return true; }
+    if verb == TYPE || verb == GETRANGE || verb == SUBSTR || verb == GETBIT || verb == BITCOUNT || verb == BITPOS { return true; }
+    if verb == BITFIELD_RO || verb == LCS || verb == DIGEST { return true; }
+    if verb == DUMP || verb == OBJECT || verb == KEYS_ALL || verb == SCAN_KEYS || verb == RANDOMKEY || verb == DBSIZE { return true; }
+    if verb == TOUCH || verb == EXPIRETIME || verb == PEXPIRETIME || verb == SORT_RO { return true; }
+    if verb == HGET || verb == HMGET || verb == HGETALL || verb == HKEYS || verb == HVALS || verb == HLEN { return true; }
+    if verb == HEXISTS || verb == HSTRLEN || verb == HSCAN || verb == HRANDFIELD { return true; }
+    if verb == HOLD_TTL || verb == HOLD_PTTL { return true; }
+    if verb == SCARD || verb == SISMEMBER || verb == SMISMEMBER || verb == SMEMBERS || verb == SRANDMEMBER || verb == SSCAN { return true; }
+    if verb == SDIFF || verb == SINTER || verb == SUNION || verb == SINTERCARD { return true; }
+    if verb == LLEN || verb == LINDEX || verb == LRANGE || verb == LPOS { return true; }
+    if verb == ZCARD || verb == ZSCORE || verb == ZMSCORE || verb == ZRANK || verb == ZREVRANK || verb == ZRANGE { return true; }
+    if verb == ZREVRANGE || verb == ZCOUNT || verb == ZLEXCOUNT || verb == ZSCAN || verb == ZRANDMEMBER { return true; }
+    if verb == ZRANGEBYSCORE || verb == ZREVRANGEBYSCORE || verb == ZRANGEBYLEX || verb == ZREVRANGEBYLEX || verb == ZDIFF || verb == ZINTER { return true; }
+    if verb == ZUNION || verb == ZINTERCARD { return true; }
+    if verb == XLEN || verb == XRANGE || verb == XREVRANGE || verb == XREAD || verb == XPENDING || verb == XINFO { return true; }
+    if verb == GEODIST || verb == GEOHASH || verb == GEOPOS || verb == GEOSEARCH || verb == GEORADIUS_RO || verb == GEORADIUSBYMEMBER_RO { return true; }
+    if verb == MEMORY || verb == PING || verb == ECHO || verb == SELECT || verb == QUIT || verb == HELLO || verb == COMMAND { return true; }
+    if verb == CLIENT || verb == CONFIG || verb == DEBUG || verb == MULTI || verb == DISCARD || verb == WATCH { return true; }
+    if verb == UNWATCH { return true; }
+    if verb == ASK_PUBSUB || verb == ASK_INFO || verb == ASK_TIME || verb == ASK_ROLE || verb == RUN_ADMIN { return true; }
+    return false;
+}
+
+fn quick(verb: usize) -> bool {
+    if verb == GET || verb == SET || verb == INCR || verb == DECR || verb == INCRBY || verb == PING { return true; }
+    if verb == EXISTS || verb == TTL || verb == PTTL || verb == EXPIRE || verb == PEXPIRE || verb == SETEX { return true; }
+    if verb == HGET || verb == HSET || verb == HDEL || verb == HINCRBY || verb == HEXISTS || verb == HLEN { return true; }
+    if verb == LPUSH || verb == RPUSH || verb == LPOP || verb == RPOP || verb == LLEN || verb == SETNX { return true; }
+    if verb == SADD || verb == SREM || verb == SISMEMBER || verb == SCARD || verb == ZADD || verb == ZREM { return true; }
+    return verb == ZSCORE || verb == ZINCRBY || verb == ZCARD || verb == ZRANK;
+}
+
+fn pledged(s: &[u8]) -> bool {
+    if s.len() < 8 { return false; }
+    if s[0] != b'#' || s[1] != b'!' { return false; }
+    let mut i = 2;
+    while i <= s.len() - 8 {
+        if s[i] == 10 { return false; }
+        if word(s, i, i + 8) == NO_WRITE { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn changing(s: &[u8]) -> bool {
+    let (state, _, n, a, b, c, e, _) = parse(s);
+    if state != 1 || n == 0 { return false; }
+    let verb = naming(s, a, b);
+    let (least, most) = bounds(verb);
+    if least == 0 || n < least || n > most { return false; }
+    if verb == RUN_TEXT {
+        if pledged(s[c..e]) == true { return false; }
+        return true;
+    }
+    if reads(verb) == true { return false; }
+    return true;
+}

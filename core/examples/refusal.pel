@@ -2,7 +2,9 @@ use replay;
 use terms;
 use trace;
 
+const LARGE: usize = 5;
 const FULL: usize = 31;
+const UNKEPT: usize = 32;
 
 fn say(out: &mut [u8], why: usize) -> usize
     requires out.len() >= 128
@@ -39,6 +41,7 @@ fn say(out: &mut [u8], why: usize) -> usize
     if why == 29 { out.write(0, b"cannot read the file"); return 20; }
     if why == 30 { out.write(0, b"this file states something else under the same name"); return 51; }
     if why == FULL { out.write(0, b"the checker has no room for more terms and theorems"); return 51; }
+    if why == UNKEPT { out.write(0, b"cannot drop the evidence of this file"); return 37; }
     return 0;
 }
 
@@ -70,12 +73,28 @@ fn line_ends(t: &[u8], at: usize) -> usize
     return i;
 }
 
-fn why_text(t: &[u8], n: usize) -> usize {
+fn cells_to(t: &[u8], end: usize) -> usize {
+    let mut n = 2;
+    let mut i = 0;
+    while i < end && i < t.len()
+        invariant n <= i + 2
+    {
+        if t[i] == 10 || t[i] == 32 { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn why_text(t: &[u8], n: usize, w: &[u32], room: usize) -> usize
+    requires w.len() >= LETTERS
+{
     let good = header(t);
     if good == false { return 1; }
     let at = line_at(t, n);
     let end = line_ends(t, at);
     if end >= t.len() { return 2; }
+    let cells = cells_to(t, end);
+    if cells + 1 >= room || w[0] >= NAMES / 2 || w[1] + (end - at) >= w.len() { return LARGE; }
     let (word_key, stop) = keyword(t, at);
     let c = kind(word_key);
     if c == 0 { return 3; }
@@ -191,18 +210,20 @@ fn why_line(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
     let k = d[o] % 64;
     let m = d[o] / 64;
     if s[NODES] * 8 + 512 > a.len() { return FULL; }
+    if s[NTYPES] >= ROOM || s[NTERMS] >= ROOM || s[NTHMS] >= ROOM { return LARGE; }
     if k <= 5 { let r = why_term(s, a, d, k, o); return r; }
     if k == 7 { let r = why_type(s, d, o, m); return r; }
     if k == 9 {
         let t = missing(s, d, NTHMS, THMS, o + 2);
         if t { return 6; }
+        if number_at(d, o + 1) >= LOGGED { return LARGE; }
         return 11;
     }
     if k == 10 { let r = why_define(s, a, d, o); return r; }
     if k == 11 { let r = why_deftype(s, a, d, o); return r; }
     if k == 12 || k == 13 { let r = why_theorem(s, a, d, o); return r; }
     if k >= 14 { let r = why_rule(s, d, k, o, m); return r; }
-    return 5;
+    return LARGE;
 }
 
 fn stated_as(s: &[u32], a: &[u32], w: usize) -> usize
@@ -244,7 +265,7 @@ fn renamed(s: &[u32], a: &[u32], d: &[u32], n: usize) -> usize
 fn why_table(s: &[u32], a: &[u32], d: &[u32], line: usize) -> (usize, usize)
     requires s.len() >= BOOK, s[NODES] * 8 <= a.len(), d.len() >= 1
 {
-    if line < 2 { return (line, 5); }
+    if line < 2 || line - 2 >= LOGGED { return (line, LARGE); }
     let mut o = 1;
     let mut k = 0;
     let mut last = 9;

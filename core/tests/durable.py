@@ -181,6 +181,10 @@ def request(rng, names):
     unix = b"%d" % (int(time.time()) + rng.randrange(1000, 5000))
     if TYPES and rng.random() < 0.3:
         return grouped(rng, number)
+    if TYPES and rng.random() < 0.3:
+        return dated(rng, text)
+    if TYPES and rng.random() < 0.3:
+        return once(rng, number)
     if TYPES and rng.random() < 0.02:
         return (b"BGREWRITEAOF",)
     if TYPES and rng.random() < 0.5:
@@ -283,6 +287,47 @@ def container(rng, key, number, text):
     )
 
 
+def dated(rng, text):
+    many = [b"%d" % rng.randrange(30) for _ in range(rng.choice((1, 3, 20)))]
+    count = b"%d" % len(many)
+    return rng.choice(
+        (
+            (b"HSET", b"w", *[x for m in many for x in (m, text + m)]),
+            (b"HDEL", b"w", many[0]),
+            (b"HINCRBY", b"w", b"count", b"3"),
+            (b"HEXPIRE", b"w", b"3000", b"FIELDS", count, *many),
+            (b"HEXPIRE", b"w", b"2000", rng.choice((b"NX", b"GT", b"LT")), b"FIELDS", count, *many),
+            (b"HPEXPIRE", b"w", b"%d" % rng.randrange(100), b"FIELDS", b"1", many[0]),
+            (b"HSETEX", b"w", b"EX", b"4000", b"FIELDS", count, *[x for m in many for x in (m, m)]),
+            (b"HSETEX", b"w", b"KEEPTTL", b"FIELDS", b"1", many[0], text),
+            (b"HGETEX", b"w", b"PERSIST", b"FIELDS", b"1", many[0]),
+            (b"HGETEX", b"w", b"PX", b"%d" % rng.randrange(1, 100), b"FIELDS", b"1", many[0]),
+            (b"HGETDEL", b"w", b"FIELDS", b"1", many[0]),
+            (b"HPERSIST", b"w", b"FIELDS", b"1", many[0]),
+            (b"RENAME", b"w", b"w"),
+            (b"COPY", b"w", b"t", b"REPLACE"),
+        )
+    )
+
+
+def once(rng, number):
+    who = rng.choice((b"p", b"q", b"p" + number))
+    return rng.choice(
+        (
+            (b"XADD", b"v", b"IDMP", who, b"%d" % rng.randrange(9), b"*", b"f", number),
+            (b"XADD", b"v", b"IDMP", who, b"long" * 90 + number, b"*", b"f", number),
+            (b"XADD", b"v", b"MAXLEN", b"3", b"IDMPAUTO", who, b"*", b"f", number),
+            (b"XCFGSET", b"v", b"IDMP-MAXSIZE", rng.choice((b"5", b"30", b"100")), b"IDMP-DURATION", b"80000"),
+            (b"XTRIM", b"v", b"MAXLEN", b"0"),
+            (b"RENAME", b"v", b"v"),
+        )
+    )
+
+
+def repeated(s, f):
+    return [ask(s, f, b"XADD", b"v", b"IDMP", b"p", b"%d" % i, b"*", b"f", b"1") for i in range(5)]
+
+
 def grouped(rng, number):
     group, peer = rng.choice(((b"g", b"c"), (b"g", b"d"), (b"other", b"c"), (b"", b"")))
     ids = [b"%d" % rng.randrange(5) for _ in range(2)]
@@ -313,14 +358,15 @@ def grouped(rng, number):
 def timeless(items):
     if not isinstance(items, list):
         return items
-    return [None if i and items[i - 1] in (b"seen-time", b"active-time") else timeless(x) for i, x in enumerate(items)]
+    return [None if i and items[i - 1] in (b"seen-time", b"active-time", b"iids-duplicates") else timeless(x) for i, x in enumerate(items)]
 
 
 def content(s, f, name):
     kind = ask(s, f, b"TYPE", name)
     if kind == b"+hash":
         fields = ask(s, f, b"HGETALL", name)
-        return dict(zip(fields[::2], fields[1::2], strict=True))
+        times = ask(s, f, b"HPEXPIRETIME", name, b"FIELDS", b"%d" % len(fields[::2]), *fields[::2])
+        return dict(zip(fields[::2], zip(fields[1::2], times, strict=True), strict=True))
     if kind == b"+list":
         return ask(s, f, b"LRANGE", name, b"0", b"-1")
     if kind == b"+set":
@@ -411,10 +457,10 @@ def commands(server, port, rounds):
     rng = random.Random(11)
     names = [b"", b"a", b"b", b"key:1", b"a longer key", b"\x00\r\n\xff", b"n1", b"n2"]
     if TYPES:
-        names += [b"h", b"l", b"s", b"t", b"u", b"x", b"z", b"y"]
+        names += [b"h", b"l", b"s", b"t", b"u", b"x", b"z", b"v", b"w", b"y"]
     with tempfile.TemporaryDirectory() as d:
         command = [server, "--port", str(port), "--log", Path(d) / "log"]
-        before = None
+        before = sent = None
         for _ in range(rounds + 1):
             run = start(*command, "--memory", "64")
             s = connect(port)
@@ -422,13 +468,18 @@ def commands(server, port, rounds):
             state = everything(s, f, names)
             if before and not same(before, state):
                 raise SystemExit(f"the state changed: {before} {state}")
+            if before and TYPES and repeated(s, f) != sent:
+                raise SystemExit("an entry was added twice")
             for _ in range(rng.randrange(1, 60)):
-                call = request(rng, names[:-1] if TYPES else names)
+                call = request(rng, names[:-3] if TYPES else names)
                 said = ask(s, f, *call)
                 if TYPES and str(said).startswith("b'-ERR unknown"):
                     raise SystemExit(f"{call[0]}: {said}")
             if _ % 10 == 0:
                 extremes(s, f)
+            if TYPES:
+                time.sleep(0.12)
+            sent = repeated(s, f) if TYPES else None
             before = everything(s, f, names)
             run.send_signal(signal.SIGKILL)
             run.wait()

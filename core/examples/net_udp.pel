@@ -1,0 +1,36 @@
+use net_wire;
+use net_link;
+
+pub fn udp_open(t: &mut [u64], k: &[u64]) -> Answer
+    ensures result == Answer::Ok ==> link_right(t) == true
+{
+    if link_open(t, k) { return Answer::Ok; }
+    return Answer::Refused;
+}
+
+pub fn udp_bind(t: &mut [u64], port: usize) -> Answer
+    requires link_right(t) == true
+    ensures link_right(t) == true
+{
+    return port_add(t, PORTS, PORTS_END, port);
+}
+
+pub fn udp_step(t: &mut [u64], p: &[u8], d: &mut [u8]) -> (usize, usize)
+    requires link_right(t) == true
+    ensures result.0 <= d.len(), link_right(t) == true
+{
+    t[OUT] = 0;
+    t[FLAGS] = 0;
+    if p.len() > 0 {
+        let (protocol, _, _, _) = frame_take(t, p, d);
+        if protocol != 0 && protocol < WOKEN { count(t, STRANGE); }
+    }
+    return (t[OUT], t[FLAGS]);
+}
+
+pub fn udp_send(t: &mut [u64], d: &mut [u8], s: &[u8], peer: usize, port: usize) -> (usize, Answer)
+    requires link_right(t) == true
+    ensures result.0 <= d.len(), link_right(t) == true
+{
+    return datagram(t, d, s, peer, port);
+}

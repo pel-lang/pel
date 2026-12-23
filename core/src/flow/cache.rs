@@ -1,20 +1,22 @@
 use super::solve::Known;
 use super::{plain, Claim, Fact, Flow, Names};
-use pel_digest::store::{Key, Store};
+use pel_digest::store::{room, Key, Store};
 use pel_digest::Hash;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-const SOURCES: [(&str, &str); 28] = [
+const SOURCES: [(&str, &str); 32] = [
     ("build.rs", include_str!("build.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
     ("cache.rs", include_str!("cache.rs")),
     ("carry.rs", include_str!("carry.rs")),
     ("carry/range.rs", include_str!("carry/range.rs")),
+    ("closed.rs", include_str!("closed.rs")),
     ("data.rs", include_str!("data.rs")),
     ("emit.rs", include_str!("emit.rs")),
+    ("emit/rooms.rs", include_str!("emit/rooms.rs")),
     ("flow.rs", include_str!("../flow.rs")),
     ("infer.rs", include_str!("infer.rs")),
     ("inline.rs", include_str!("inline.rs")),
@@ -29,6 +31,8 @@ const SOURCES: [(&str, &str); 28] = [
     ("proof/glide.rs", include_str!("proof/glide.rs")),
     ("proof/system.rs", include_str!("proof/system.rs")),
     ("proof/local.rs", include_str!("proof/local.rs")),
+    ("proof/rooms.rs", include_str!("proof/rooms.rs")),
+    ("ring.rs", include_str!("ring.rs")),
     ("sample.rs", include_str!("sample.rs")),
     ("scan.rs", include_str!("scan.rs")),
     ("solve.rs", include_str!("solve.rs")),
@@ -37,7 +41,7 @@ const SOURCES: [(&str, &str); 28] = [
     ("tell.rs", include_str!("tell.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const LIMIT: u64 = 128 << 20;
+pub(super) const FRAMES: &str = "frames";
 
 pub(super) struct Session {
     store: Store,
@@ -48,15 +52,26 @@ pub(super) struct Session {
 }
 
 static SESSION: OnceLock<Session> = OnceLock::new();
+static REFUSED: OnceLock<Vec<String>> = OnceLock::new();
 
 pub fn open(folder: &Path, again: &[String]) {
+    let frames = again
+        .iter()
+        .filter(|name| name.starts_with("spec_") || *name == FRAMES);
+    let frames = REFUSED.get_or_init(|| frames.cloned().collect());
+    if folder == Path::new("-") {
+        return;
+    }
     let mut hash = Hash::new();
+    for name in frames {
+        hash.field(name.as_bytes());
+    }
     for (name, text) in SOURCES {
         hash.field(name.as_bytes());
         hash.field(text.as_bytes());
     }
     let _ = SESSION.set(Session {
-        store: Store::open(folder, "goals", LIMIT),
+        store: Store::open(folder, "goals", room() / 16),
         salt: hash.finish(),
         again: again.iter().cloned().collect(),
         reused: Mutex::default(),
@@ -76,6 +91,11 @@ pub fn close() -> String {
         out.push('\n');
     }
     out
+}
+
+pub(super) fn refused(name: &str) -> usize {
+    let all = REFUSED.get().into_iter().flatten();
+    all.filter(|n| *n == name).count()
 }
 
 pub(super) fn session() -> Option<&'static Session> {
@@ -124,6 +144,10 @@ impl Question {
         for &fact in base {
             text.push('\n');
             text.push_str(&flow.state(fact, names));
+        }
+        for claim in &known.late {
+            text.push_str("\nlate ");
+            text.push_str(&flow.announce(claim, names));
         }
         write!(
             text,

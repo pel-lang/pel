@@ -2,6 +2,7 @@ import argparse
 import random
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import time
@@ -46,6 +47,21 @@ CASES = [
     ("return {pcall(error, 'no')}", b"*2\r\n$-1\r\n$2\r\nno\r\n"),
     ("local n = 0 for i = 1, 1000 do n = n + i end return n", b":500500\r\n"),
     ("local f = {} for i = 1, 3 do f[i] = function() i = i + 1 return i end end f[1]() return {f[1](), f[2]()}", b"*2\r\n:3\r\n:3\r\n"),
+]
+
+BUSY = [
+    "ping", "get x", "set x 1", "nosuch", "get", "multi", "exec", "discard", "unwatch", "config get port", "script exists x", "script load x",
+    "script flush", "evalsha x 0", "eval_ro x 0", "reset", "echo x", "time", "publish a b", "auth x", "subscribe c", "client id",
+]
+FLAGS = [
+    ("#!lua\nreturn 1", "eval"), ("#!lua flags=no-writes\nreturn redis.call('set', 'k', 1)", "eval"), ("#!lua flags=no-writes\nreturn redis.call('get', 'k')", "eval"),
+    ("#!lua flags=no-writes,allow-stale\nreturn redis.call('exists', 'k')", "eval"), ("#!lua flags=what\nreturn 1", "eval"), ("#!lua name=x\nreturn 1", "eval"),
+    ("#!python\nreturn 1", "eval"), ("#!lua", "eval"), ("#!lua flags=no-writes,\nreturn 1", "eval"), ("#!lua flags=allow-cross-slot-keys,allow-oom\nreturn 3", "eval"),
+    ("#!lua  flags=no-writes\nreturn redis.call('set', 'k', 1)", "eval"), ("#!lua flags=\nreturn 5", "eval"), ("return redis.call('set', 'k', 1)", "eval_ro"), ("return redis.pcall('del', 'k').err", "eval_ro"),
+    ("return redis.call('get', 'k')", "eval_ro"), ("return redis.call('pfcount', 'k')", "eval_ro"), ("return redis.call('publish', 'k', 'v')", "eval_ro"),
+    ("return redis.call('zrange', 'k', 0, -1)", "eval_ro"), ("return redis.call('sort_ro', 'k')", "eval_ro"), ("return redis.call('getex', 'k')", "eval_ro"),
+    ("return redis.call('xinfo', 'stream', 'k')", "eval_ro"), ("return redis.call('geosearch', 'k', 'fromlonlat', 1, 1, 'byradius', 1, 'm')", "eval_ro"),
+    ("return redis.call('bitfield_ro', 'k', 'get', 'u8', 0)", "eval_ro"), ("return redis.call('dbsize')", "eval_ro"), ("return redis.call('hget', 'k', 'f')", "eval_ro"),
 ]
 
 
@@ -251,6 +267,124 @@ def contents(read, s):
     return found
 
 
+def talk(s, *lines):
+    s.settimeout(20)
+    read, found = Replies(s), []
+    for line in lines:
+        found.append(reply(read, s, *line.split()))
+    return found
+
+
+def crowded(read, s):
+    reply(read, s, "set", "text", "v")
+    wrong = b"WRONGTYPE Operation against a key holding the wrong kind of value"
+    cases = (
+        ("return {1, 2, {err = 'x'}}", b"*3\r\n:1\r\n:2\r\n-x\r\n"),
+        ("return {1, {ok = 'x'}, {err = 'y'}}", b"*3\r\n:1\r\n+x\r\n-y\r\n"),
+        ("return {1, redis.pcall('lpush', 'text', '1')}", b"*2\r\n:1\r\n-" + wrong + b"\r\n"),
+    )
+    for edge in (256, 1024, 4096, 16384):
+        for n in range(edge - 12, edge + 4):
+            args = [b"a%d" % i for i in range(n)]
+            for text, want in cases:
+                s.sendall(encode((b"eval", text.encode(), b"0", *args)))
+                got = s.recv(len(want), socket.MSG_WAITALL)
+                if got != want:
+                    sys.exit(f"{text} with {n} arguments: {got} instead of {want}")
+
+
+NAMES = [
+    "return {1, 2, {err='x'}}", "return {1, 2, {ok='x'}}", "return {1, redis.pcall('LPUSH', 's', '1')}",
+    "return {1, 2, {3, x=4}, {err='x'}, {ok='y'}, {5, y=6}}", "return {err='x y'}", "return {ok='x y'}", "error({err='x y'})", "error('x y')",
+    "return redis.call('LPUSH', 's', '1')", "return {redis.call('HGETALL', 'h'), redis.call('LRANGE', 'l', 0, -1), {ok='x'}}",
+    r"""return {cjson.encode({ARGV[1], {ARGV[2]}}), cjson.decode([[{"new\n":[1,"other\t"]}]])['new\n'], {ok='x'}}""",
+    "return {{cmsgpack.unpack(cmsgpack.pack('one', {'two', {'three'}}))}, {ok='x'}}",
+    "return {string.format('%s %q %d', 'a b', 'c', 5), {string.gsub('a new text', '%a+', {new='old'})}, ('x'):rep(9) .. 1, {ok='x'}}",
+]
+
+
+def names(server, first, last, texts):
+    s = server.connect()
+    talk(s, "flushall", "set s text", "hset h f v", "rpush l a b c")
+    read, found = Replies(s), []
+    for text in texts:
+        for n in range(first, last):
+            found.append(((text, n), reply(read, s, "eval", text, "0", *map(str, range(1000000, 1000000 + n)))))
+    s.close()
+    return found
+
+
+def busy(server):
+    found = []
+    s = server.connect()
+    talk(s, "flushall", "config set lua-time-limit 20")
+    found += talk(s, "script kill")
+    early, spoilt = server.connect(), server.connect()
+    talk(early, "multi", "incr e")
+    talk(spoilt, "multi")
+    for text in ("while true do end", "while true do pcall(function() while true do end end) end", "redis.call('set', 'w', '1') while true do end"):
+        slow = server.connect()
+        slow.sendall(encode((b"EVAL", text.encode(), b"0")))
+        time.sleep(0.5)
+        for line in BUSY:
+            if "w" in text and line == "script kill":
+                continue
+            found.append((line, talk(s, line)))
+        if "pcall" not in text:
+            found += talk(early, "exec") + talk(spoilt, "incr e")
+        s.sendall(encode((b"PING",)) * 3)
+        found += [Replies(s).read()]
+        s.close()
+        s = server.connect()
+        found += talk(s, "script kill")
+        if "'w'" in text:
+            break
+        slow.settimeout(20)
+        found += [Replies(slow).read()] + talk(s, "ping") + talk(spoilt, "exec", "multi")
+    try:
+        s.sendall(encode((b"SHUTDOWN", b"NOSAVE")))
+        found.append(s.recv(100))
+    except ConnectionError:
+        found.append(b"")
+    return found
+
+
+def confirmed(server, start, port):
+    s = server.connect()
+    talk(s, "flushall", "config set lua-time-limit 1500")
+    many = [server.connect() for _ in range(24)]
+    blocker = server.connect()
+    blocker.sendall(encode((b"EVAL", b"local n = 0 while n < 20000000 do n = n + 1 end", b"0")))
+    time.sleep(0.1)
+    for i, c in enumerate(many):
+        if i == 16:
+            c.sendall(encode((b"EVAL", b"redis.call('set', 'half', '1') while true do end", b"0")))
+        else:
+            c.sendall(encode((b"SET", b"c%d" % i, b"1")))
+    time.sleep(4)
+    for c in many:
+        c.sendall(encode((b"PING",)))
+    time.sleep(1)
+    told = []
+    for i, c in enumerate(many):
+        c.settimeout(0.01)
+        try:
+            if c.recv(100).startswith(b"+OK\r\n") and i != 16:
+                told.append(i)
+        except TimeoutError:
+            pass
+    server.process.kill()
+    server.process.wait()
+    server = Server(start, port)
+    try:
+        s = server.connect()
+        lost = [i for i in told if talk(s, f"get c{i}")[0] is None]
+        if lost or talk(s, "get half")[0] is not None:
+            sys.exit(f"confirmed but lost after a crash during a script: {lost} of {told}")
+    finally:
+        server.close()
+
+
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("server")
@@ -277,6 +411,16 @@ def main():
                 if got != wanted:
                     sys.exit(f"{text}: {got} instead of {wanted}")
             left, right = Replies(a), Replies(b)
+            crowded(left, a)
+            talk(a, "flushall")
+            for text, verb in FLAGS:
+                x, y = reply(left, a, verb, text, "0"), reply(right, b, verb, text, "0")
+                if plain(x) != plain(y):
+                    sys.exit(f"{verb} {text}: {x} instead of {y}")
+            for first, last, texts in ((1, 1100, NAMES[:3]), (215, 260, NAMES), (980, 1030, NAMES), (4060, 4100, NAMES), (16350, 16390, NAMES)):
+                for (where, x), (_, y) in zip(names(ours, first, last, texts), names(theirs, first, last, texts)):
+                    if plain(x) != plain(y):
+                        sys.exit(f"{where}: {x} instead of {y}")
             until = time.time() + options.seconds
             while time.time() < until:
                 if count % 500 == 0:
@@ -306,6 +450,16 @@ def main():
             after = contents(Replies(a), a)
             if after != before:
                 sys.exit(f"the log gives back {after} instead of {before}")
+            x, y = busy(ours), busy(theirs)
+            for p, q in zip(x, y):
+                if repr(p) != repr(q):
+                    sys.exit(f"during a slow script: {p} instead of {q}")
+            ours.process.wait(20)
+            ours = Server([*start, "--appendfsync", "always"], port)
+            a = ours.connect()
+            if talk(a, "get w")[0] is not None:
+                sys.exit("half of a script is in the log")
+            confirmed(ours, [*start, "--appendfsync", "always"], port)
         finally:
             ours.close()
             theirs.close()

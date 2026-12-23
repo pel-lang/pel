@@ -228,7 +228,9 @@ pub fn regex_search(prog: &[u32], work: &mut [u32], text: &[u8], from: usize) ->
     ensures result.0 != ABSENT ==> from <= result.0 && result.0 <= result.1 && result.1 <= text.len(),
         result.0 != ABSENT ==> best(prog, text, result.0) == result.1 + 1,
         forall s in from..text.len() + 1: s < result.0 && (result.0 != ABSENT || result.1 == 0) ==>
-            best(prog, text, s) == 0
+            best(prog, text, s) == 0,
+        result.0 == ABSENT && result.1 != 0 ==>
+            result.1 == 1 && work.len() < HEAD + 12 + 8 * prog[COUNT]
 {
     if from > text.len() { return (ABSENT, 0); }
     if threads_need(prog[COUNT], 1) > work.len() { return (ABSENT, 1); }

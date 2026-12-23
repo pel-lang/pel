@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import containers
 from cache import encode
 
-FILES = "log cache pool table row entries peers kinds".split()
+FILES = "log cache pool table row entries peers ledger kinds".split()
 TOKEN = re.compile(r"\s*(\d+|b'(?:\\.|[^'])'|\w+|\.\.|&&|\|\||==|!=|<=|>=|<<|>>|[-+*/%<>&|^!(){}\[\],.])")
 ORDER = [["||"], ["&&"], ["==", "!=", "<", ">", "<=", ">="], ["|"], ["^"], ["&"], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]]
 WORDS = {"||": "or", "&&": "and", "/": "//", "true": "True", "false": "False"}
@@ -190,9 +190,13 @@ def judge(scope, caches, t, whole, rng):
         return "pool"
     if not call.ring_closed(p):
         return "roots"
+    if not all(call.grave_right(p, n) for n in range(0, room, 200)):
+        return "dead"
+    if not call.agenda_whole(p):
+        return "agenda"
     seen = collections.Counter()
     call.uses(p, Probe(seen))
-    busy, at = set(), 1392
+    busy, at = set(), 1424
     while at < p.read(0, 8):
         if call.busy(p, at):
             busy.add(at // 16)
@@ -222,7 +226,7 @@ def verdict(local):
 def damage(local, rng, scope):
     base = local.table[27]
     p = View(bytes(local.memory[base : local.whole]))
-    starts, at = [], 1392
+    starts, at = [], 1424
     while at < p.read(0, 8):
         starts.append(at)
         at += 16 * scope["units"](p, at)
@@ -247,6 +251,10 @@ def damage(local, rng, scope):
         return
     free = [b for b in starts if not scope["busy"](p, b)]
     b = rng.choice(used)
+    dead = p.read(24, 4)
+    if dead and rng.random() < 0.2:
+        b = 16 * rng.choice([dead, p.read(16 * dead + 16, 4) or dead])
+        b = b if b in used else 16 * dead
     size = 16 * scope["units"](p, b)
     kind = rng.randrange(7)
     def write(at, new):
@@ -271,7 +279,7 @@ def damage(local, rng, scope):
         at = b + rng.choice(range(4, max(5, min(size, 44) - 3), 4))
         new = p.read(at, 4) + rng.choice([-1, 1])
     elif kind == 2:
-        at = rng.choice([0, 8, 16, 20, 24, 28, 40, 48, 72 + 4 * rng.randrange(60)])
+        at = rng.choice([0, 8, 16, 20, 24, 28, 40, 48, 72 + 4 * rng.randrange(60), 1400, 1408, 1412])
         new = p.read(at, 4) + rng.choice([-1, 1])
     elif kind == 3:
         at = rng.choice(starts)
@@ -293,7 +301,7 @@ def run(options):
         local = containers.Local(options.library, 1 << 16, 1 << 16, 1)
         for _ in range(rng.choice([5, 40, 200, 600])):
             args = containers.request_mix(rng) if rng.random() < 0.5 else rng.choice(
-                [containers.request, containers.request_list, containers.request_sorted, containers.request_stream, containers.request_group, containers.request_group])(rng)
+                [containers.request, containers.request_list, containers.request_sorted, containers.request_stream, containers.request_group, containers.request_group, containers.request_time, containers.request_time, containers.request_once, containers.request_once])(rng)
             local.ask(encode(args))
             local.table[0] += 1
         whole = bytes(local.memory)

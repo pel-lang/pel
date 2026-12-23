@@ -3,7 +3,7 @@ from=$1 each=$2 jobs=$3
 out=$(mktemp -d)
 top=$(cd "$(dirname "$0")/../.." && pwd)
 x=$top/core/examples
-used="$x/net_wire.pel $x/net_link.pel $x/tcp_state.pel $x/tcp.pel $x/tcp_input.pel"
+used="$x/net_wire.pel $x/net_bytes.pel $x/net_link.pel $x/tcp_state.pel $x/tcp.pel $x/tcp_input.pel"
 for f in $(sed -n 's/^pub fn \([a-z_0-9]*\).*/\1/p' "$x/net.pel"); do
   "$top/target/release/pel-core" select "$x/net.pel" "$f" "$out/$f" $used
   "$top/target/release/pel-core" compile "$out/$f/chosen.pel" "$out/$f.out"

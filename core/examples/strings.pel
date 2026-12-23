@@ -642,8 +642,7 @@ fn set_if(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         }
     }
     if set & 6144 != 0 && set & 1 == 0 && at != m.len() && h - g != 16 { return misdigested(d); }
-    let mut digested = false;
-    if set & 6144 != 0 { digested = true; }
+    let digested = set & 6144 != 0;
     let same = holds_value(m, at, t[UPTO] - t[FROM], s[g..h], digested);
     let mut size = 0;
     if set & 4 != 0 {
@@ -681,16 +680,14 @@ fn drop_if(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             d.write(0, b"-ERR Key should be of string type if conditions are specified\r\n");
             return 63;
         }
-        let mut digested = false;
-        if w == IFDEQ || w == IFDNE { digested = true; }
+        let digested = w == IFDEQ || w == IFDNE;
         if digested == false && w != IFEQ && w != IFNE {
             d.write(0, b"-ERR Invalid condition. Use IFEQ, IFNE, IFDEQ, or IFDNE\r\n");
             return 57;
         }
         if digested == true && v - u != 16 { return misdigested(d); }
         let same = holds_value(m, at, t[UPTO] - t[FROM], s[u..v], digested);
-        let mut wanted = false;
-        if w == IFEQ || w == IFDEQ { wanted = true; }
+        let wanted = w == IFEQ || w == IFDEQ;
         if same != wanted { return number(d, 0); }
     }
     let gone = cache_drop(t, m, s[t[FROM]..t[UPTO]]);
@@ -934,8 +931,7 @@ fn real_sum(d: &mut [u8], one: usize, below: bool, two: usize, under: bool) -> u
     let from = leading(d);
     let big = larger(d, from);
     let mut minus = below;
-    let mut even = false;
-    if below == under { even = true; }
+    let even = below == under;
     if one == 1 && two == 1 {
         if big == true {
             combine(d, 0, PLACES, even, from);

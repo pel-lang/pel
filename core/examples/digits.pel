@@ -238,9 +238,11 @@ pub fn double_text(w: &mut [u8], from: usize, bits: u64, x: &mut [u64]) -> usize
     let (n, k) = shortest(x, size);
     let zero = 648;
     let last = k + n - 1;
-    let mut far = last - zero;
+    let mut far = 0;
     if last < zero {
         far = zero - last;
+    } else {
+        far = last - zero;
     }
     if k >= zero && far < n + 7 {
         for i in 0..n {
@@ -287,5 +289,15 @@ pub fn double_text(w: &mut [u8], from: usize, bits: u64, x: &mut [u64]) -> usize
     if last < zero {
         w[at + 1] = b'-';
     }
-    return whole_text(w, at + 2, far);
+    at = at + 2;
+    if far >= 100 {
+        w[at] = b'0' + far / 100;
+        at = at + 1;
+    }
+    if far >= 10 {
+        w[at] = b'0' + far / 10 % 10;
+        at = at + 1;
+    }
+    w[at] = b'0' + far % 10;
+    return at + 1;
 }

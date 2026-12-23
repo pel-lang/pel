@@ -8,6 +8,8 @@ use table;
 use row;
 use kinds;
 use entries;
+use peers;
+use group;
 use score;
 use list;
 use containers;
@@ -17,6 +19,7 @@ use batch;
 use walk;
 use rdb;
 use rdb_value;
+use rdb_stream;
 
 const DUMP: usize = b"dump";
 const RESTORE: usize = b"restore";
@@ -87,14 +90,16 @@ fn dump_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         let end = put_text(d, DUMP_FROM + 1, m[mid..mid + have]);
         return dump_end(d, DUMP_FROM, end);
     }
-    if kind != LIST_KIND && kind != SET_KIND && kind != HASH_KIND && kind != SORTED_KIND {
-        d.write(0, b"-ERR DUMP of a stream is not supported\r\n");
-        return 40;
+    if kind == STREAM_KIND {
+        d[DUMP_FROM] = STREAM_TYPE;
+        let last = flow_put(d[0..d.len() - 64], DUMP_FROM + 1, m[walk_base(t, m, p)..m.len()], walk_root(t, m, p));
+        if last == 0 { return more(t, d, 2 * d.len()); }
+        return dump_end(d, DUMP_FROM, last);
     }
     let r = walk_root(t, m, p);
     let low = walk_base(t, m, p);
-    d[DUMP_FROM] = type_number(kind);
-    let first = put_length(d, DUMP_FROM + 1, walk_count(m[low..m.len()], r));
+    d[DUMP_FROM] = value_number(m[low..m.len()], r, kind);
+    let first = put_count(d, DUMP_FROM + 1, m[low..m.len()], r, kind);
     let room = d.len() - 64;
     let (end, rest) = put_elements(d[0..room], first, m[low..m.len()], r, kind, 0);
     if rest != ENDED { return more(t, d, 2 * d.len()); }
@@ -164,6 +169,23 @@ fn restore_items(s: &[u8], from: usize, x: &mut [u8], y: &mut [u64], w: &mut [u8
     return at;
 }
 
+fn restore_timed(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8]) -> usize
+{
+    if s.len() < 10 { return 0; }
+    let soon = s.read_u64_le(1);
+    let (first, count, odd) = rdb_length(s, 9);
+    if first == 0 || odd != 0 || count == 0 { return 0; }
+    let mut at = first;
+    let mut left = count;
+    while left > 0 {
+        left = left - 1;
+        let (next, _) = timed_item(s, at, soon, x, w, key);
+        if next == 0 { return 0; }
+        at = next;
+    }
+    return at;
+}
+
 fn restore_nodes(s: &[u8], from: usize, x: &mut [u8], w: &mut [u8], key: &[u8]) -> usize
 {
     let (first, count, odd) = rdb_length(s, from);
@@ -215,6 +237,12 @@ fn restore_value(s: &[u8], x: &mut [u8], w: &mut [u8], key: &[u8], late: usize) 
         next = rdb_packed(s, 1, x, w, key, ZADDS);
     } else if kind == 20 {
         next = rdb_packed(s, 1, x, w, key, SADDS);
+    } else if kind == 24 {
+        next = restore_timed(s, x, w, key);
+    } else if kind == 25 && s.len() > 9 {
+        next = rdb_packed(s, 9, x, w, key, HPEXPIREATS);
+    } else if kind == 15 || kind == 19 || kind == 21 || kind == 26 {
+        next = flow_requests(s, x, w, key, 1, kind);
     }
     return next != 0;
 }
@@ -249,6 +277,33 @@ fn restore_run(t: &mut [u64], m: &mut [u8], w: &[u8], d: &mut [u8]) -> usize
     t[REST] = rest;
     t[TAKEN] = taken;
     return bad;
+}
+
+fn restore_widest(w: &[u8]) -> usize
+{
+    let end = 24 + w.read_u64_le(0);
+    let mut at = 24;
+    let mut most = 0;
+    while at < end {
+        let size = 17 + w.read_u32_le(at + 1) + w.read_u32_le(at + 5);
+        if size > most { most = size; }
+        at = at + size;
+    }
+    return most;
+}
+
+fn restore_reads(p: &mut [u8], r: usize) -> usize
+{
+    let meta = p.read_u32_le(r + TABLE) * UNIT + 4;
+    let groups = p.read_u32_le(meta + TOTAL);
+    let mut k = 0;
+    while k < groups {
+        let g = peer_at(p, meta, k);
+        let read = reckoned(p, r, meta, p.read_u64_le(g + G_MS), p.read_u64_le(g + G_SEQ));
+        p.write_u64_le(g + G_READ, read);
+        k = k + 1;
+    }
+    return groups;
 }
 
 fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
@@ -300,7 +355,7 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     }
     if read == false {
         let kind = s[u];
-        if d.len() < 800 * n + 65536 && 2 * d.len() <= t[MOST] && (kind < 21 || part <= n + 1024) { return more(t, d, 2 * d.len()); }
+        if d.len() < 800 * n + 65536 && 2 * d.len() <= t[MOST] && (kind < 22 || kind >= 24 && kind <= 26 || part <= n + 1024) { return more(t, d, 2 * d.len()); }
         d.write(0, b"-ERR Bad data format\r\n");
         return 22;
     }
@@ -308,6 +363,8 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let whole = d.read_u64_le(part);
     if d[first] != 1 {
         if part < whole + 1024 { return more(t, d, 4 * whole + 8192); }
+        let wanted = 4 * restore_widest(d[part..wide]) + 2048;
+        if d.len() - wide < wanted { return more(t, d, 4 * wanted + 64); }
         let room = kinds_ready(t, m, whole);
         if room == false { return exhausted(t, d); }
     }
@@ -320,8 +377,19 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if done == false { return full(d, t[CAP], stop - start + (t[UPTO] - t[FROM])); }
         return okay(d);
     }
+    m.write_u32_le(base + REPLAY, 1);
     let bad = restore_run(t, m, d[part..wide], d[wide..d.len()]);
-    if bad != 0 { return field_down(d, wide, wide + bad); }
+    m.write_u32_le(base + REPLAY, 0);
+    if bad != 0 {
+        cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
+        return field_down(d, wide, wide + bad);
+    }
+    if s[u] == 15 || s[u] == 19 || s[u] == 21 || s[u] == 26 {
+        let q = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
+        let r = walk_root(t, m, q);
+        flow_seen(m[base..m.len()], s[u..v - 10], d[0..part], d[part..wide], r, 1, s[u]);
+        if s[u] == 15 { restore_reads(m[base..m.len()], r); }
+    }
     if late != 0 { cache_expire(t, m[0..base], s[t[FROM]..t[UPTO]], late); }
     return okay(d);
 }

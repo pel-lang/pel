@@ -5,8 +5,9 @@ Reply lz4_read(uint64_t *t, uint64_t words, uint8_t *out, uint64_t room, const u
 uint64_t lz4_open(uint64_t *t, uint64_t words, uint64_t dictionary);
 uint64_t lz4_drop(uint64_t *t, uint64_t words, uint8_t *out, uint64_t room);
 uint64_t xxh32(const uint8_t *s, uint64_t size);
+Reply lz4_block(uint8_t *out, uint64_t room, uint64_t start, const uint8_t *src, uint64_t size);
 enum { MORE, DRAIN, HEADER, BLOCK, SUM, SIZE };
-enum { AT, NEED, PHASE, WORDS = 24 };
+enum { AT, NEED, PHASE, MOST = 4, FLOOR, HASHED, REST = 15, DICT, WORDS = 24 };
 
 static uint32_t turn(uint32_t x, int n) { return x << n | x >> (32 - n); }
 
@@ -101,11 +102,18 @@ static size_t frame(uint8_t *s, int whole) {
     return i;
 }
 
+static int fits(const uint64_t *t, size_t size) {
+    int carried = !t[REST] || t[DICT] || t[PHASE] == 0 || t[PHASE] == 2;
+    return t[AT] <= size && t[FLOOR] <= t[HASHED] && t[HASHED] <= t[AT] &&
+           t[AT] < t[HASHED] + 16 && t[PHASE] <= 3 && t[MOST] <= 8 << 20 && t[REST] < 16 &&
+           t[DICT] <= 65536 && (!t[DICT] || 16 + t[DICT] <= t[AT]) && carried;
+}
+
 static Reply decode(size_t n, size_t space, size_t *all) {
     uint8_t *out = room + BIG - space;
     size_t from = 0, have = 0;
     *all = 0;
-    lz4_open(state, WORDS, books);
+    if (!fits(state, lz4_open(state, WORDS, books))) exit(5);
     if (books) memcpy(out + 16, book, books);
     for (;;) {
         size_t more = draw(3) ? draw(200) : draw(100000);
@@ -117,11 +125,13 @@ static Reply decode(size_t n, size_t space, size_t *all) {
             size_t was = state[AT];
             Reply r = lz4_read(state, WORDS, out, space, s, have - from);
             size_t at = state[AT];
+            if (!fits(state, space)) exit(5);
             if (r.at > have - from || at < was || at > space) exit(4);
             from += r.at, s += r.at;
             if (*all + at - was <= BIG) memcpy(made + *all, out + was, at - was);
             *all += at - was;
             if (r.code == DRAIN || !draw(4)) lz4_drop(state, WORDS, out, space);
+            if (!fits(state, space)) exit(5);
             if (r.code == DRAIN && state[AT] == at) return r;
             if (r.code > DRAIN) return r;
             if (r.code == MORE) break;
@@ -143,6 +153,21 @@ int main(int argc, char **argv) {
         memcpy(input + BIG - n, piece, n);
         if (xxh32(input + BIG - n, n) != plain(piece, n)) return printf("hash of %zu bytes\n", n), 1;
     }
+    for (size_t k = 0; k < 4000; k++) {
+        size_t start = draw(200), n = produce(piece, start, draw(30), 600);
+        if (!draw(3)) piece[draw(n)] ^= (uint8_t)(1u << draw(8));
+        for (size_t i = 0; i < start; i++) text[i] = (uint8_t)draw(256);
+        size_t space = start + draw(20000);
+        Reply want = model(text, space, start, piece, n);
+        memcpy(room + BIG - space, text, start), memcpy(input + BIG - n, piece, n);
+        Reply got = lz4_block(room + BIG - space, space, start, input + BIG - n, n);
+        if (got.code != want.code || got.at != want.at ||
+            (got.code == OK && memcmp(room + BIG - space, text, got.at)))
+            return printf("block %zu\n", k), 1;
+    }
+    lz4_open(state, WORDS, 0);
+    state[PHASE] = 1, state[REST] = 15;
+    if (fits(state, 8)) return printf("a carried rest without room fits\n"), 1;
     for (size_t r = 0; r < rounds; r++) {
         size_t n = 0, all, ends[4], count = 1 + draw(3);
         books = draw(2) ? 0 : 1 + draw(draw(2) ? 65536 : 100);

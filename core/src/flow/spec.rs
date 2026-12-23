@@ -1,5 +1,6 @@
 use super::carry::Carry;
 use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
+use crate::arm::word;
 use crate::contract::comparison;
 use crate::model::{Cmp, Region, Size, Unit, Width};
 use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec, Step};
@@ -63,8 +64,11 @@ pub(super) fn prune(text: &str) -> String {
     parts.push((rest, None));
     let mut out = Vec::<&str>::new();
     let mut used = BTreeSet::new();
+    let every = super::cache::refused(super::cache::FRAMES) > 0;
     for (plain, lemma) in parts.into_iter().rev() {
-        let lemma = lemma.filter(|x| used.contains(x.0)).map_or("", |x| x.1);
+        let lemma = lemma
+            .filter(|x| every || used.contains(x.0))
+            .map_or("", |x| x.1);
         for text in [lemma, plain] {
             let word = |c: char| !c.is_ascii_alphanumeric() && c != '_';
             used.extend(text.split(word).filter(|w| w.starts_with("spec_")));
@@ -1192,8 +1196,8 @@ impl Flow {
             return (count * stride).to_string();
         }
         match stride {
-            1 => format!("r {}", region.length()),
-            stride => format!("r {} * {stride}", region.length()),
+            1 => word(region.length()),
+            stride => format!("{} * {stride}", word(region.length())),
         }
     }
 
@@ -1636,6 +1640,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                     }
                 }
             }
+            spare(&mut out, &format!("{name}_code"), &self.code(k));
             let carry = &def.carry;
             let same = carry.same.clone().or_else(|| self.extension(k));
             let near = carry.near.clone().unwrap_or_default();
@@ -1674,6 +1679,9 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
     }
 
     pub(super) fn show(&self, x: Term, names: Names) -> String {
+        if let Some(n) = self.large(x) {
+            return n.to_string();
+        }
         match self.node(x) {
             Node::Num(n) => n.to_string(),
             Node::Answer(k) => names(Slot::Answer(k)),

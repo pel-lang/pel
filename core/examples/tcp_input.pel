@@ -1,4 +1,5 @@
 use net_wire;
+use net_bytes;
 use net_link;
 use tcp_state;
 use tcp;
@@ -7,7 +8,7 @@ fn challenge(t: &mut [u64], c: usize) -> usize
 {
     if t[c + CHALLENGED] > t[NOW] { return 0; }
     t[c + CHALLENGED] = t[NOW] + CHALLENGE_GAP;
-    t[CHALLENGES] = t[CHALLENGES] + 1;
+    count(t, CHALLENGES);
     mark(t, c, M_ACK);
     return 0;
 }
@@ -194,14 +195,14 @@ fn repeated(t: &mut [u64], c: usize) -> usize
 {
     let mss = t[c + MSS];
     let una = t[c + UNA];
-    t[c + DUPS] = t[c + DUPS] + 1;
+    t[c + DUPS] = least(t[c + DUPS] + 1, DUPS_MOST);
     if has(t, c, M_RECOVER) {
         if !has(t, c, M_SACK) { t[c + CWND] = least(t[c + CWND] + mss, WINDOW_MOST); }
         return 0;
     }
-    if t[c + DUPS] < 3 && lost_below(t, c) == 0 { return 0; }
+    if t[c + DUPS] < DUPS_MOST && lost_below(t, c) == 0 { return 0; }
     if una <= t[c + RECOVER] { return 0; }
-    t[RECOVERIES] = t[RECOVERIES] + 1;
+    count(t, RECOVERIES);
     let through = most((t[c + MAX] - una) / 2, 2 * mss);
     t[c + SSTHRESH] = through;
     t[c + RECOVER] = t[c + MAX];
@@ -360,7 +361,7 @@ fn answered(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8], c: usize, from:
         return 0;
     }
     if bits & B_RST != 0 {
-        t[RESETS_TAKEN] = t[RESETS_TAKEN] + 1;
+        count(t, RESETS_TAKEN);
         if bits & B_ACK != 0 { finish(t, c, BY_REFUSAL); }
         return 0;
     }
@@ -443,7 +444,7 @@ fn known(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8], c: usize, from: us
             challenge(t, c);
             return 0;
         }
-        t[RESETS_TAKEN] = t[RESETS_TAKEN] + 1;
+        count(t, RESETS_TAKEN);
         if t[c + STATE] == TIME_WAIT || t[c + STATE] == LAST_ACK || t[c + STATE] == CLOSING {
             finish(t, c, BY_CLOSE);
         } else {
@@ -592,7 +593,7 @@ fn expired(t: &mut [u64], c: usize) -> usize
     ready(t, c);
     if state >= ESTABLISHED && (t[c + EDGE] <= una || t[c + MAX] == una) {
         mark(t, c, M_PROBE);
-        t[c + BACKOFF] = t[c + BACKOFF] + 1;
+        t[c + BACKOFF] = least(t[c + BACKOFF] + 1, BACKOFF_MOST);
         return 0;
     }
     count(t, TIMEOUTS);

@@ -126,7 +126,35 @@ spec fn count(d: &[u8], n: usize) -> bool { header(d, 0, 58) == true && body(d, 
 
 spec fn text(d: &[u8], n: usize) -> bool { framed(d, 0) == true && tail(d, 0) + 2 == n }
 
-spec fn list(d: &[u8], n: usize) -> bool { whole(d, numeral(d, 1)) == true && begin(d, numeral(d, 1)) == n }
+spec fn piece(d: &[u8], p: usize) -> bool {
+    if p + 5 <= d.len() {
+        if d[p + 1] == 45 { d[p] == 36 && d[p + 2] == 49 && d[p + 3] == 13 && d[p + 4] == 10 } else { framed(d, p) == true }
+    } else { false }
+}
+
+spec fn behind(d: &[u8], p: usize) -> usize {
+    if p + 1 < d.len() { if d[p + 1] == 45 { p + 5 } else { tail(d, p) + 2 } } else { 0 }
+}
+
+spec fn stop(d: &[u8], k: usize) -> usize {
+    if k == 0 { if 0 < d.len() { body(d, 0) } else { 0 } } else {
+        if stop(d, k - 1) + 1 < d.len() {
+            if d[stop(d, k - 1) + 1] == 45 { stop(d, k - 1) + 5 } else { tail(d, stop(d, k - 1)) + 2 }
+        } else { 0 }
+    }
+}
+
+spec fn row(d: &[u8], k: usize) -> bool {
+    if k == 0 { header(d, 0, 42) } else {
+        if row(d, k - 1) == true && stop(d, k - 1) + 5 <= d.len() {
+            if d[stop(d, k - 1) + 1] == 45 {
+                d[stop(d, k - 1)] == 36 && d[stop(d, k - 1) + 2] == 49 && d[stop(d, k - 1) + 3] == 13 && d[stop(d, k - 1) + 4] == 10
+            } else { framed(d, stop(d, k - 1)) == true }
+        } else { false }
+    }
+}
+
+spec fn list(d: &[u8], n: usize) -> bool { row(d, numeral(d, 1)) == true && stop(d, numeral(d, 1)) == n }
 
 spec fn minus(d: &[u8], n: usize) -> bool { d[0] == 58 && header(d, 1, 45) == true && body(d, 1) == n && numeral(d, 2) <= FAR + 1 }
 
@@ -842,7 +870,7 @@ lemma double_digit(d: &[u8], at: usize, a: usize, b: usize, mark: usize)
 }
 
 lemma list_reply(d: &[u8], n: usize)
-    requires 3 <= n, n <= d.len(), whole(d, numeral(d, 1)) == true, begin(d, numeral(d, 1)) == n
+    requires 3 <= n, n <= d.len(), row(d, numeral(d, 1)) == true, stop(d, numeral(d, 1)) == n
     ensures reply(d, n) == true
 {}
 
@@ -861,14 +889,35 @@ lemma follows(d: &[u8], k: usize)
         begin(d, k) < d.len() ==> begin(d, k + 1) == tail(d, begin(d, k)) + 2
 {}
 
+lemma row_starts(d: &[u8])
+    ensures row(d, 0) == header(d, 0, 42), d.len() > 0 ==> stop(d, 0) == body(d, 0)
+{}
+
+lemma row_next(d: &[u8], k: usize, p: usize)
+    requires row(d, k) == true, stop(d, k) == p, piece(d, p) == true
+    ensures row(d, k + 1) == true, stop(d, k + 1) == behind(d, p)
+{}
+
+lemma full_piece(d: &[u8], p: usize)
+    requires framed(d, p) == true
+    ensures d[p + 1] != 45, piece(d, p) == true, behind(d, p) == tail(d, p) + 2, p < tail(d, p), tail(d, p) + 2 <= d.len()
+{
+    framed_facts(d, p);
+    header_facts(d, p, 36);
+    extent_first(d[p + 1..d.len()], d.len() - p - 1);
+    digit_least(d[p + 1]);
+}
+
 lemma pair_reply(d: &[u8], p: usize, q: usize, n: usize)
     requires 3 <= n, n <= d.len(), header(d, 0, 42) == true, numeral(d, 1) == 2, body(d, 0) == p, framed(d, p) == true,
         tail(d, p) + 2 == q, framed(d, q) == true, tail(d, q) + 2 == n
     ensures reply(d, n) == true
 {
-    starts(d);
-    follows(d, 0);
-    follows(d, 1);
+    row_starts(d);
+    full_piece(d, p);
+    row_next(d, 0, p);
+    full_piece(d, q);
+    row_next(d, 1, q);
     list_reply(d, n);
 }
 
@@ -878,7 +927,7 @@ fn empty(d: &mut [u8]) -> usize
 {
     d.write(0, b"*0\r\n");
     single_digit(d, 0, 0, 42);
-    starts(d);
+    row_starts(d);
     list_reply(d, 4);
     return 4;
 }
@@ -1272,6 +1321,25 @@ fn until(x: usize, unit: usize, base: usize) -> (usize, usize)
     return (1, n + base);
 }
 
+lemma minus_reply(d: &[u8], n: usize)
+    requires 3 <= n, n <= d.len(), minus(d, n) == true
+    ensures reply(d, n) == true
+{}
+
+lemma low_one(s: &[u8], n: usize)
+    requires 1 <= s.len(), s[0] == 48 + n, n < 10
+    ensures low(s, 1, n, 1) == true, quot(n, 1) == 0
+{}
+
+lemma below_zero(d: &[u8], c: usize)
+    requires d.len() >= 1024, d[0] == 58, d[1] == 45, d[2] == c, d[3] == 13, d[4] == 10, 48 <= c, c <= 57
+    ensures reply(d, 5) == true
+{
+    low_one(d[2..3], c - 48);
+    sized(d, 1, 1, c - 48, 45);
+    minus_reply(d, 5);
+}
+
 fn phrase(d: &mut [u8], what: usize) -> usize
     requires d.len() >= 1024
     ensures reply(d, result) == true, result != 0, what == 6 ==> d[0] == 45
@@ -1314,6 +1382,32 @@ fn phrase(d: &mut [u8], what: usize) -> usize
         spoken(d, 7);
         return 7;
     }
+    if what == 12 {
+        d.write(0, b":-2\r\n");
+        below_zero(d, 50);
+        return 5;
+    }
+    if what == 13 {
+        d.write(0, b":-1\r\n");
+        below_zero(d, 49);
+        return 5;
+    }
+    if what == 14 {
+        d.write(0, b"-ERR NX and XX, GT or LT options at the same time are not compatible\r\n");
+        spoken(d, 70);
+        return 70;
+    }
+    if what == 15 {
+        d.write(0, b"-ERR GT and LT options at the same time are not compatible\r\n");
+        spoken(d, 60);
+        return 60;
+    }
+    if what == 16 {
+        d.write(0, b"-ERR increment or decrement would overflow\r\n");
+        spoken(d, 44);
+        return 44;
+    }
+    if what == 17 { return none(d); }
     if what == 11 {
         d.write(0, b"+stream\r\n");
         spoken(d, 9);
@@ -1432,11 +1526,14 @@ fn tell(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
     return size;
 }
 
+spec fn same_words(t: &[u64], u: &[u64]) -> bool { u[FROM] == t[FROM] && u[UPTO] == t[UPTO] && u[REST] == t[REST] }
+
 fn absent(t: &mut [u64], m: &mut [u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
-        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, nil(d, result) == true, reply(d, result) == true
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, nil(d, result) == true, reply(d, result) == true,
+        same_words(old(t), t) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -1464,7 +1561,8 @@ fn show(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, n: usize) -> usi
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, from + n <= m.len(), n <= FAR
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true, result != 0 ==> numeral(d, 1) == n,
-        result != 0 ==> tells(d, result, old(m[from..from + n])) == true, t[MOST] == old(t[MOST])
+        result != 0 ==> tells(d, result, old(m[from..from + n])) == true, t[MOST] == old(t[MOST]),
+        same_words(old(t), t) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -1553,9 +1651,11 @@ fn seek(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         result != m.len() ==> result + NODE + key.len() + m.read_u32_le(result + VALUE) <= m.len(),
         result != m.len() ==> holds(m, result, key) == true, t[MOST] == old(t[MOST]),
+        result != m.len() ==> m.read_u64_le(result + DEADLINE) == 0 || t[NOW] < m.read_u64_le(result + DEADLINE),
         t[TAIL] == old(t[TAIL]), t[HEAD] == old(t[HEAD]),
         result != m.len() ==> traced(old(t), old(m), m, key, result, t[HEAD]) == true,
-        forall y in t[TAIL]..t[HEAD]: hits(old(t), old(m), m, key, result, y) == true
+        forall y in t[TAIL]..t[HEAD]: hits(old(t), old(m), m, key, result, y) == true,
+        same_words(old(t), t) == true
 {
     snapshot u = t;
     snapshot w = m;
@@ -1642,7 +1742,8 @@ fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
         result != 0 && nil(d, result) == false ==> sourced(old(t), old(m), key, d, result, old(t[HEAD])) == true,
         forall y in old(t[TAIL])..old(t[HEAD]): result != 0 && old(live(t, m, key, y)) == true
             && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST])
-            ==> serves(old(t), old(m), d, result, key.len(), y) == true
+            ==> serves(old(t), old(m), d, result, key.len(), y) == true,
+        result != 0 && d[0] != 45 ==> same_words(old(t), t) == true
 {
     snapshot u = t;
     snapshot w = m;
@@ -1675,6 +1776,7 @@ fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
 }
 
 fn deadline_of(m: &[u8], p: usize) -> usize
+    requires p != m.len() ==> p + NODE <= m.len()
 {
     if p == m.len() { return 0; }
     return m.read_u64_le(p + DEADLINE);
@@ -1721,7 +1823,7 @@ fn options(s: &[u8], from: usize, count: usize) -> (usize, usize, usize)
 }
 
 fn moment(t: &[u64], s: &[u8], set: usize) -> (usize, usize)
-    requires t.len() >= 1056, t[NOW] <= FAR
+    requires t.len() >= 1056
     ensures result.0 <= 3, result.0 == 1 ==> result.1 <= FAR
 {
     let (good, x) = integer(s);
@@ -1730,19 +1832,11 @@ fn moment(t: &[u64], s: &[u8], set: usize) -> (usize, usize)
     let mut unit = 1000;
     if set & 160 != 0 { unit = 1; }
     let mut base = t[NOW];
+    if base > FAR { base = FAR; }
     if set & 192 != 0 { base = 0; }
     let (state, when) = until(x, unit, 0);
     if state == 1 && when > FAR - base { return (1, FAR); }
     return (state, when + base);
-}
-
-fn keep(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, d: &mut [u8], size: usize) -> usize
-    requires d.len() >= 1024, t.len() >= 1056
-{
-    let done = cache_put(t, m, key, value, deadline);
-    if done == false { return full(d, t[CAP], key.len() + value.len()); }
-    if size != 0 { return size; }
-    return okay(d);
 }
 
 fn agreed(t: &mut [u64], m: &mut [u8], d: &mut [u8]) -> usize
@@ -1808,6 +1902,76 @@ lemma okayed(d: &[u8])
     spoken(d, 5);
 }
 
+fn too_late(t: &mut [u64], m: &mut [u8], d: &mut [u8], verb: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0, reply(d, result) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = untimely(d, verb);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn bump(t: &mut [u64], m: &mut [u8]) -> usize
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    t[CHANGES] = t[CHANGES].wrapping_add(1);
+    let size = 0;
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn keep(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, d: &mut [u8], size: usize) -> usize
+    requires d.len() >= 1024, m.len() <= LIMIT, key.len() < 4294967296, value.len() < 4294967296, size != 0 ==> reply(d, size) == true,
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true
+{
+    let done = cache_put(t, m, key, value, deadline);
+    if done == false { return denied(t, m, d, key.len() + value.len()); }
+    if size != 0 { return size; }
+    let made = agreed(t, m, d);
+    okayed(d);
+    return made;
+}
+
 fn write_value(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, m.len() <= LIMIT, key.len() < 4294967296, value.len() < 4294967296,
         store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -1858,41 +2022,90 @@ lemma holding_builds(u: &[u64], t: &[u64], m: &[u8], s: &[u8], a: usize, b: usiz
     posed_opens(u, s);
 }
 
+fn unset(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
+    requires key.len() < 4294967296, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+{
+    cache_drop(t, m, key);
+    bump(t, m);
+    return 0;
+}
+
+fn get_unset(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, m.len() <= LIMIT, 0 < s.len(), s.len() < 4294967296, t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len(),
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
+{
+    let size = get(t, m, s[t[FROM]..t[UPTO]], d);
+    if size == 0 || d[0] == 45 { return size; }
+    unset(t, m, s[t[FROM]..t[UPTO]]);
+    return size;
+}
+
+fn get_and_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], deadline: usize) -> usize
+    requires d.len() >= 1024, m.len() <= LIMIT, 0 < s.len(), s.len() < 4294967296, t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len(),
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
+{
+    let size = get(t, m, s[t[FROM]..t[UPTO]], d);
+    if size == 0 || d[0] == 45 { return size; }
+    let (_, a, b) = item(s, t[REST]);
+    return keep(t, m, s[t[FROM]..t[UPTO]], s[a..b], deadline, d, size);
+}
+
+fn set_when(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], set: usize, deadline: usize) -> usize
+    requires d.len() >= 1024, m.len() <= LIMIT, 0 < s.len(), s.len() < 4294967296, t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len(),
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
+{
+    let at = seek(t, m, s[t[FROM]..t[UPTO]]);
+    let mut time = deadline;
+    if set & 8 != 0 { time = deadline_of(m, at); }
+    let mut plan = 0;
+    if set >= 16 && time <= t[NOW] { plan = 2; }
+    if at == m.len() && set & 2 != 0 || at != m.len() && set & 1 != 0 { plan = 1; }
+    if set & 4 != 0 {
+        if plan == 1 { return get(t, m, s[t[FROM]..t[UPTO]], d); }
+        if plan == 2 { return get_unset(t, m, s, d); }
+        return get_and_set(t, m, s, d, time);
+    }
+    if plan == 1 { return say(t, m, d, 17); }
+    if plan == 2 {
+        unset(t, m, s[t[FROM]..t[UPTO]]);
+        return say(t, m, d, 0);
+    }
+    let (_, a, b) = item(s, t[REST]);
+    return keep(t, m, s[t[FROM]..t[UPTO]], s[a..b], time, d, 0);
+}
+
 fn set_with(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, 3 <= t[ARGC], d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let (next, a, b) = item(s, t[REST]);
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    let (next, _, _) = item(s, t[REST]);
     let (set, u, v) = options(s, next, t[ARGC] - 3);
-    if set == 1024 { return syntax(d); }
+    if set == 1024 { return say(t, m, d, 1); }
     let mut deadline = 0;
     if set >= 16 {
         let (state, when) = moment(t, s[u..v], set);
-        if state == 3 { return unfit(d); }
-        if state != 1 { return untimely(d, SET); }
+        if state == 3 { return say(t, m, d, 2); }
+        if state != 1 { return too_late(t, m, d, SET); }
         deadline = when;
     }
-    let at = cache_find(t, m, s[t[FROM]..t[UPTO]]);
-    if set & 8 != 0 { deadline = deadline_of(m, at); }
-    let mut size = 0;
-    if set & 4 != 0 {
-        size = get(t, m, s[t[FROM]..t[UPTO]], d);
-        if size == 0 || d[0] == 45 { return size; }
-    }
-    if at == m.len() && set & 2 != 0 || at != m.len() && set & 1 != 0 {
-        if size != 0 { return size; }
-        return none(d);
-    }
-    if set >= 16 && deadline <= t[NOW] {
-        cache_drop(t, m, s[t[FROM]..t[UPTO]]);
-        t[CHANGES] = t[CHANGES].wrapping_add(1);
-        if size != 0 { return size; }
-        return okay(d);
-    }
-    return keep(t, m, s[t[FROM]..t[UPTO]], s[a..b], deadline, d, size);
+    return set_when(t, m, s, d, set, deadline);
 }
 
 fn set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
@@ -1919,20 +2132,20 @@ fn set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 }
 
 fn set_new(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296, value.len() < 4294967296
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let at = cache_find(t, m, key);
-    if at != m.len() { return number(d, 0); }
+    let at = seek(t, m, key);
+    if at != m.len() { return tell(t, m, d, 0); }
     let done = cache_put(t, m, key, value, 0);
-    if done == false { return full(d, t[CAP], key.len() + value.len()); }
-    return number(d, 1);
+    if done == false { return denied(t, m, d, key.len() + value.len()); }
+    return tell(t, m, d, 1);
 }
 
 fn set_old(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296, value.len() < 4294967296
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
@@ -1943,19 +2156,22 @@ fn set_old(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) 
 }
 
 fn set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
+    store_opens(t, m);
+    frame_opens(t, m.len());
     let (next, a, b) = item(s, t[REST]);
     let (_, x, y) = item(s, next);
+    let verb = t[VERB];
     let mut unit = 16;
-    if t[VERB] == PSETEX { unit = 32; }
+    if verb == PSETEX { unit = 32; }
     let (state, when) = moment(t, s[a..b], unit);
-    if state == 3 { return unfit(d); }
-    if state != 1 { return untimely(d, t[VERB]); }
+    if state == 3 { return say(t, m, d, 2); }
+    if state != 1 { return too_late(t, m, d, verb); }
     return keep(t, m, s[t[FROM]..t[UPTO]], s[x..y], when, d, 0);
 }
 
@@ -1971,70 +2187,130 @@ fn get_del(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
     return size;
 }
 
+fn gather(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, have: usize, value: &[u8]) -> usize
+    requires from + have <= m.len(), have + value.len() <= d.len(), store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == have + value.len()
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    copy(d[0..have], m[from..from + have]);
+    copy(d[have..have + value.len()], value);
+    let size = have + value.len();
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
 fn append(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296, value.len() < 4294967296
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let p = cache_find(t, m, key);
+    let p = seek(t, m, key);
     if p == m.len() {
         let made = cache_put(t, m, key, value, 0);
-        if made == false { return full(d, t[CAP], key.len() + value.len()); }
-        return number(d, value.len());
+        if made == false { return denied(t, m, d, key.len() + value.len()); }
+        return tell(t, m, d, value.len());
     }
-    if m[p + STATE + 1] != 0 { return mistyped(d); }
+    if m[p + STATE + 1] != 0 { return say(t, m, d, 6); }
     let have = m.read_u32_le(p + VALUE);
     let size = have + value.len();
     if value.len() == 0 {
-        t[CHANGES] = t[CHANGES].wrapping_add(1);
-        return number(d, have);
+        bump(t, m);
+        return tell(t, m, d, have);
     }
-    if size + 40 + key.len() > t[CAP] / 64 { return full(d, t[CAP], size + key.len()); }
-    if d.len() < size { return more(t, d, size); }
-    let from = p + NODE + key.len();
+    if size + 40 + key.len() > t[CAP] / 64 || size >= 4294967296 { return denied(t, m, d, size + key.len()); }
+    if d.len() < size { return enlarge(t, m, d, size); }
     let deadline = m.read_u64_le(p + DEADLINE);
-    copy(d[0..have], m[from..from + have]);
-    copy(d[have..size], value);
+    gather(t, m, d, p + NODE + key.len(), have, value);
     let done = cache_put(t, m, key, d[0..size], deadline);
-    if done == false { return full(d, t[CAP], key.len() + size); }
-    return number(d, size);
+    if done == false { return denied(t, m, d, key.len() + size); }
+    return tell(t, m, d, size);
+}
+
+fn with_sign(d: &mut [u8], x: usize) -> usize
+    requires d.len() >= 1024
+    ensures 4 <= result, result <= 24, reply(d, result) == true
+{
+    if x >= ZERO { return integral(d, x - ZERO); }
+    d[0] = 58;
+    d[1] = 45;
+    let n = ZERO - x;
+    let at = digits(d, 2, n);
+    snapshot e = d;
+    d[at] = 13;
+    d[at + 1] = 10;
+    rests(e[2..at], d[2..at], at - 2, n, 0, at - 2);
+    sized(d, 1, at - 2, n, 45);
+    minus_reply(d, at + 2);
+    return at + 2;
+}
+
+fn express(t: &mut [u64], m: &mut [u8], d: &mut [u8], x: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, 4 <= result, result <= 24, reply(d, result) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = with_sign(d, x);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
 }
 
 fn add(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], by: usize) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let p = cache_find(t, m, key);
+    let p = seek(t, m, key);
     let mut x = ZERO;
     let mut deadline = 0;
     if p != m.len() {
-        if m[p + STATE + 1] != 0 { return mistyped(d); }
+        if m[p + STATE + 1] != 0 { return say(t, m, d, 6); }
         let from = p + NODE + key.len();
         deadline = m.read_u64_le(p + DEADLINE);
         let (good, v) = integer(m[from..from + m.read_u32_le(p + VALUE)]);
-        if good == false { return unfit(d); }
+        if good == false { return say(t, m, d, 2); }
         x = v;
     }
-    if by >= ZERO && x > 18446744073709551615 - (by - ZERO) || by < ZERO && x < ZERO - by {
-        d.write(0, b"-ERR increment or decrement would overflow\r\n");
-        return 44;
-    }
-    if by >= ZERO { x = x + (by - ZERO); } else { x = x - (ZERO - by); }
-    d[0] = 58;
-    let mut end = 0;
-    if x >= ZERO {
-        end = digits(d, 1, x - ZERO);
-    } else {
-        d[1] = 45;
-        end = digits(d, 2, ZERO - x);
-    }
-    let done = cache_put(t, m, key, d[1..end], deadline);
-    if done == false { return full(d, t[CAP], key.len() + 20); }
-    d.write(end, b"\r\n");
-    return end + 2;
+    if by >= ZERO && x > 18446744073709551615 - (by - ZERO) || by < ZERO && x < ZERO - by { return say(t, m, d, 16); }
+    let size = express(t, m, d, x.wrapping_add(by).wrapping_add(ZERO));
+    let done = cache_put(t, m, key, d[1..size - 2], deadline);
+    if done == false { return denied(t, m, d, key.len() + 20); }
+    return size;
 }
 
 fn change(by: &[u8], verb: usize) -> (usize, usize)
@@ -2109,6 +2385,282 @@ fn count_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     return tell(t, m, d, here);
 }
 
+lemma extent_same(a: &[u8], b: &[u8], n: usize)
+    requires forall j in 0..n: a[j] == b[j]
+    ensures extent(a, n) == extent(b, n)
+{
+    induction n;
+}
+
+lemma amount_same(a: &[u8], b: &[u8], n: usize)
+    requires forall j in 0..n: a[j] == b[j]
+    ensures extent(a, n) == n ==> amount(a, n) == amount(b, n)
+{
+    induction n;
+    extent_last(a, n);
+}
+
+lemma width_same(a: &[u8], b: &[u8], w: usize)
+    requires a.len() == b.len(), width(a) == w, w < a.len(), digit(a[w]) == false, forall j in 0..w + 1: a[j] == b[j]
+    ensures width(b) == w, amount(b, w) == amount(a, w)
+{
+    extent_self(a, a.len());
+    extent_same(a, b, w);
+    amount_same(a, b, w);
+    halts(b, w, b.len());
+}
+
+lemma header_parts(s: &[u8], p: usize, mark: usize)
+    requires header(s, p, mark) == true
+    ensures p < s.len(), s[p] == mark, 1 <= width(s[p + 1..s.len()]), body(s, p) == p + 3 + width(s[p + 1..s.len()]),
+        body(s, p) <= s.len(), s[p + 1 + width(s[p + 1..s.len()])] == 13, s[p + 2 + width(s[p + 1..s.len()])] == 10
+{}
+
+lemma header_makes(s: &[u8], p: usize, mark: usize, w: usize)
+    requires p < s.len(), s[p] == mark, width(s[p + 1..s.len()]) == w, 1 <= w, p + 3 + w <= s.len(), s[p + 1 + w] == 13,
+        s[p + 2 + w] == 10
+    ensures header(s, p, mark) == true, body(s, p) == p + 3 + w
+{}
+
+lemma header_same(d: &[u8], e: &[u8], p: usize, q: usize, mark: usize)
+    requires d.len() == e.len(), q == p + 1, header(d, p, mark) == true, forall j in 0..body(d, p): d[j] == e[j]
+    ensures header(e, p, mark) == true, body(e, p) == body(d, p), numeral(e, q) == numeral(d, q)
+{
+    header_parts(d, p, mark);
+    width_same(d[p + 1..d.len()], e[p + 1..e.len()], width(d[p + 1..d.len()]));
+    header_makes(e, p, mark, width(d[p + 1..d.len()]));
+}
+
+lemma piece_same(d: &[u8], e: &[u8], p: usize, z: usize)
+    requires d.len() == e.len(), piece(d, p) == true, behind(d, p) <= z, forall j in 0..z: d[j] == e[j]
+    ensures piece(e, p) == true, behind(e, p) == behind(d, p)
+{
+    if d[p + 1] == 45 {} else {
+        full_piece(d, p);
+        framed_facts(d, p);
+        header_same(d, e, p, p + 1, 36);
+        framed_by(e, p, body(d, p), numeral(d, p + 1));
+        full_piece(e, p);
+    }
+}
+
+lemma past_grows(d: &[u8], p: usize)
+    ensures piece(d, p) == true ==> p < behind(d, p) && behind(d, p) <= d.len()
+{
+    if d[p + 1] == 45 {} else { if framed(d, p) == true { full_piece(d, p); } }
+}
+
+lemma row_back(d: &[u8], k: usize)
+    ensures row(d, k + 1) == true ==> row(d, k) == true, row(d, k + 1) == true ==> piece(d, stop(d, k)) == true,
+        row(d, k + 1) == true ==> stop(d, k + 1) == behind(d, stop(d, k))
+{}
+
+spec fn moved(d: &[u8], e: &[u8], k: usize, z: usize) -> bool {
+    if row(d, k) == true && stop(d, k) <= z { row(e, k) == true && stop(e, k) == stop(d, k) } else { true }
+}
+
+lemma moved_opens(d: &[u8], e: &[u8], k: usize, z: usize)
+    ensures moved(d, e, k, z) == true && row(d, k) == true && stop(d, k) <= z ==> row(e, k) == true && stop(e, k) == stop(d, k)
+{}
+
+lemma moved_builds(d: &[u8], e: &[u8], k: usize, z: usize)
+    requires row(e, k) == true, stop(e, k) == stop(d, k)
+    ensures moved(d, e, k, z) == true
+{}
+
+lemma header_room(s: &[u8], p: usize, mark: usize)
+    ensures header(s, p, mark) == true ==> p < s.len()
+{}
+
+lemma row_head(d: &[u8])
+    ensures row(d, 0) == true ==> header(d, 0, 42) == true, row(d, 0) == true ==> stop(d, 0) == body(d, 0)
+{
+    if header(d, 0, 42) == true { header_room(d, 0, 42); }
+}
+
+lemma first_kept(d: &[u8], e: &[u8], z: usize)
+    requires d.len() == e.len(), forall j in 0..z: d[j] == e[j], header(d, 0, 42) == true, body(d, 0) <= z
+    ensures row(e, 0) == true, stop(e, 0) == body(d, 0)
+{
+    header_same(d, e, 0, 1, 42);
+    header_room(e, 0, 42);
+    row_starts(e);
+}
+
+lemma moved_first(d: &[u8], e: &[u8], z: usize)
+    requires d.len() == e.len(), forall j in 0..z: d[j] == e[j]
+    ensures moved(d, e, 0, z) == true
+{
+    row_head(d);
+    if row(d, 0) == true {
+        if stop(d, 0) <= z {
+            first_kept(d, e, z);
+            moved_builds(d, e, 0, z);
+        }
+    }
+}
+
+lemma moved_next(d: &[u8], e: &[u8], k: usize, z: usize)
+    requires d.len() == e.len(), forall j in 0..z: d[j] == e[j], moved(d, e, k, z) == true
+    ensures moved(d, e, k + 1, z) == true
+{
+    row_back(d, k);
+    if row(d, k + 1) == true {
+        past_grows(d, stop(d, k));
+        if stop(d, k + 1) <= z {
+            moved_opens(d, e, k, z);
+            piece_same(d, e, stop(d, k), z);
+            row_next(e, k, stop(e, k));
+            moved_builds(d, e, k + 1, z);
+        }
+    }
+}
+
+lemma row_same(d: &[u8], e: &[u8], k: usize, z: usize)
+    requires d.len() == e.len(), forall j in 0..z: d[j] == e[j]
+    ensures moved(d, e, k, z) == true
+{
+    induction k;
+    if k == 0 { moved_first(d, e, z); } else { moved_next(d, e, k - 1, z); }
+}
+
+fn opened(d: &mut [u8], n: usize) -> usize
+    requires d.len() >= 1024
+    ensures 4 <= result, result <= 23, row(d, 0) == true, stop(d, 0) == result, numeral(d, 1) == n
+{
+    d[0] = 42;
+    let at = digits(d, 1, n);
+    snapshot e = d;
+    d[at] = 13;
+    d[at + 1] = 10;
+    rests(e[1..at], d[1..at], at - 1, n, 0, at - 1);
+    sized(d, 0, at - 1, n, 42);
+    row_starts(d);
+    return at + 2;
+}
+
+fn hollowed(d: &mut [u8], at: usize) -> usize
+    requires at + 32 <= d.len()
+    ensures result == at + 5, piece(d, at) == true, behind(d, at) == result, forall j in 0..at: d[j] == old(d[j])
+{
+    d.write(at, b"$-1\r\n");
+    return at + 5;
+}
+
+fn chunk(d: &mut [u8], at: usize, v: &[u8]) -> usize
+    requires at <= d.len(), v.len() <= FAR
+    ensures result <= d.len(), result != 0 ==> piece(d, at) == true && behind(d, at) == result && at < result,
+        forall j in 0..at: d[j] == old(d[j])
+{
+    let end = bulk(d, at, v);
+    if end != 0 { full_piece(d, at); }
+    return end;
+}
+
+fn begin_list(t: &mut [u64], m: &mut [u8], d: &mut [u8], n: usize) -> usize
+    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, 4 <= result, result <= 23, row(d, 0) == true, stop(d, 0) == result, numeral(d, 1) == n
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = opened(d, n);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn show_none(t: &mut [u64], m: &mut [u8], d: &mut [u8], at: usize) -> usize
+    requires at + 32 <= d.len(), store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == at + 5, piece(d, at) == true, behind(d, at) == result,
+        forall j in 0..at: d[j] == old(d[j])
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = hollowed(d, at);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn show_next(t: &mut [u64], m: &mut [u8], d: &mut [u8], at: usize, from: usize, n: usize) -> usize
+    requires at <= d.len(), from + n <= m.len(), n <= FAR, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result <= d.len(),
+        result != 0 ==> piece(d, at) == true && behind(d, at) == result && at < result, forall j in 0..at: d[j] == old(d[j])
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = chunk(d, at, m[from..from + n]);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn look(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], at: usize) -> (usize, usize)
+    requires at + 32 <= d.len(), key.len() < 4294967296, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result.0 <= d.len(), result.1 < 4294967296,
+        result.0 != 0 ==> piece(d, at) == true && behind(d, at) == result.0 && at < result.0, forall j in 0..at: d[j] == old(d[j])
+{
+    let p = seek(t, m, key);
+    if p == m.len() { return (show_none(t, m, d, at), 0); }
+    if m[p + STATE + 1] != 0 { return (show_none(t, m, d, at), 0); }
+    let n = m.read_u32_le(p + VALUE);
+    return (show_next(t, m, d, at, p + NODE + key.len(), n), n);
+}
+
+fn twice(n: usize, more: usize) -> usize
+    requires more < 4294967296
+{
+    if n > 4611686018427387904 { return FAR; }
+    return n * 2 + more;
+}
+
 fn get_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
@@ -2116,42 +2668,43 @@ fn get_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let mut a = t[FROM];
-    let mut b = t[UPTO];
+    let n = t[ARGC] - 1;
+    let mut from = t[FROM];
+    let mut upto = t[UPTO];
     let mut at = t[REST];
-    let mut left = t[ARGC] - 1;
-    d[0] = 42;
-    let mut size = digits(d, 1, left);
-    d.write(size, b"\r\n");
-    size = size + 2;
-    while left > 0 {
-        if d.len() - size < 32 { return more(t, d, d.len() * 2); }
-        let mut q = cache_find(t, m, s[a..b]);
-        if q != m.len() {
-            if m[q + STATE + 1] != 0 { q = m.len(); }
-        }
-        if q == m.len() {
-            d.write(size, b"$-1\r\n");
-            size = size + 5;
-        } else {
-            let from = q + NODE + b - a;
-            let have = m.read_u32_le(q + VALUE);
-            size = bulk(d, size, m[from..from + have]);
-            if size == 0 { return more(t, d, d.len() * 2 + have); }
-        }
+    let mut left = n;
+    let mut size = begin_list(t, m, d, n);
+    row_starts(d);
+    while left > 0
+        invariant store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+            forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+            left <= n, from <= upto, upto <= s.len(), at <= s.len(), 4 <= size, size <= d.len(),
+            row(d, n - left) == true, stop(d, n - left) == size, numeral(d, 1) == n, header(d, 0, 42) == true, body(d, 0) <= size
+    {
+        if d.len() - size < 32 { return enlarge(t, m, d, twice(d.len(), 0)); }
+        snapshot e = d;
+        let (next, have) = look(t, m, s[from..upto], d, size);
+        if next == 0 { return enlarge(t, m, d, twice(d.len(), have)); }
+        header_same(e, d, 0, 1, 42);
+        row_same(e, d, n - left, size);
+        moved_opens(e, d, n - left, size);
+        row_next(d, n - left, size);
+        size = next;
         left = left - 1;
         if left > 0 {
-            let (next, x, y) = item(s, at);
-            at = next;
-            a = x;
-            b = y;
+            let (after, x, y) = item(s, at);
+            at = after;
+            from = x;
+            upto = y;
         }
     }
+    list_reply(d, size);
     return size;
 }
 
 fn weigh(s: &[u8], n: usize, c: usize, e: usize, p: usize) -> (usize, usize)
-    requires p <= s.len(), 0 < s.len(), s.len() <= LONG, 0 < n, c <= e, e <= s.len(), n <= MANY
+    requires p <= s.len(), 0 < s.len(), s.len() < 4294967296, 0 < n, c <= e, e <= s.len()
+    ensures result.0 <= 18014398509481984, result.1 <= 8589934632
 {
     let mut key = e - c;
     let mut at = p;
@@ -2159,7 +2712,7 @@ fn weigh(s: &[u8], n: usize, c: usize, e: usize, p: usize) -> (usize, usize)
     let mut total = 0;
     let mut most = 0;
     while left > 0
-        invariant left < n, at <= s.len(), key <= s.len(), most <= s.len() * 2 + 40, total + left * 1073741872 <= 1125899957198848
+        invariant left < n, at <= s.len(), key <= s.len(), most <= 8589934632, total <= 9007199254740992
     {
         let (next, x, y) = item(s, at);
         at = next;
@@ -2167,6 +2720,7 @@ fn weigh(s: &[u8], n: usize, c: usize, e: usize, p: usize) -> (usize, usize)
         if left % 2 == 1 {
             let size = span(key, y - x);
             total = total + size;
+            if total > 9007199254740992 { return (total, most); }
             if size > most { most = size; }
             if left == 1 { return (total, most); }
         } else {
@@ -2177,32 +2731,40 @@ fn weigh(s: &[u8], n: usize, c: usize, e: usize, p: usize) -> (usize, usize)
 }
 
 fn set_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    if t[ARGC] < 3 || t[ARGC] % 2 == 0 { return arity(d, MSET); }
-    let (total, most) = weigh(s, t[ARGC], t[FROM], t[UPTO], t[REST]);
-    if most > t[CAP] / 64 { return full(d, t[CAP], most); }
+    let n = t[ARGC];
+    if n < 3 || n % 2 == 0 { return refuse(t, m, d, MSET); }
+    let mut from = t[FROM];
+    let mut upto = t[UPTO];
+    let mut at = t[REST];
+    let (total, most) = weigh(s, n, from, upto, at);
+    if most > t[CAP] / 64 { return denied(t, m, d, most); }
     let room = cache_room(t, m, total);
-    if room == false { return full(d, t[CAP], 0); }
-    t[ARGC] = t[ARGC] - 1;
-    while t[ARGC] > 0 {
-        let (next, x, y) = item(s, t[REST]);
-        t[REST] = next;
-        let done = cache_put(t, m, s[t[FROM]..t[UPTO]], s[x..y], 0);
-        if done == false { return full(d, t[CAP], 0); }
-        t[ARGC] = t[ARGC] - 2;
-        if t[ARGC] > 0 {
-            let (after, u, v) = item(s, t[REST]);
-            t[REST] = after;
-            t[FROM] = u;
-            t[UPTO] = v;
+    if room == false { return denied(t, m, d, 0); }
+    let mut left = n / 2;
+    while left > 0
+        invariant store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+            forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+            from <= upto, upto <= s.len(), at <= s.len()
+    {
+        let (next, x, y) = item(s, at);
+        at = next;
+        let done = cache_put(t, m, s[from..upto], s[x..y], 0);
+        if done == false { return denied(t, m, d, 0); }
+        left = left - 1;
+        if left > 0 {
+            let (after, u, v) = item(s, at);
+            at = after;
+            from = u;
+            upto = v;
         }
     }
-    return okay(d);
+    return say(t, m, d, 0);
 }
 
 fn conditions(s: &[u8], from: usize, count: usize) -> (usize, usize, usize)
@@ -2240,49 +2802,80 @@ fn allowed(set: usize, had: usize, when: usize) -> bool
     return true;
 }
 
-fn expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+fn strange(d: &mut [u8], v: &[u8]) -> usize
+    requires d.len() >= 1024
+    ensures reply(d, result) == true, result != 0
+{
+    d.write(0, b"-ERR Unsupported option ");
+    let mut n = v.len();
+    if n > 128 { n = 128; }
+    let at = quoted(d, 24, v[0..n]);
+    d.write(at, b"\r\n");
+    spoken(d, at + 2);
+    return at + 2;
+}
+
+fn puzzled(t: &mut [u64], m: &mut [u8], d: &mut [u8], v: &[u8]) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, reply(d, result) == true, result != 0
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    let size = strange(d, v);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    staged_kept(u, t, w, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+    return size;
+}
+
+fn expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires 3 <= t[ARGC], d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
+    let verb = t[VERB];
+    let from = t[FROM];
+    let upto = t[UPTO];
     let (next, a, b) = item(s, t[REST]);
     let (set, u, v) = conditions(s, next, t[ARGC] - 3);
-    if set == 1024 {
-        d.write(0, b"-ERR Unsupported option ");
-        let mut z = v;
-        if v - u > 128 { z = u + 128; }
-        let at = quoted(d, 24, s[u..z]);
-        d.write(at, b"\r\n");
-        return at + 2;
-    }
-    if set & 1 != 0 && set & 14 != 0 {
-        d.write(0, b"-ERR NX and XX, GT or LT options at the same time are not compatible\r\n");
-        return 70;
-    }
-    if set & 12 == 12 {
-        d.write(0, b"-ERR GT and LT options at the same time are not compatible\r\n");
-        return 60;
-    }
+    if set == 1024 { return puzzled(t, m, d, s[u..v]); }
+    if set & 1 != 0 && set & 14 != 0 { return say(t, m, d, 14); }
+    if set & 12 == 12 { return say(t, m, d, 15); }
     let (good, x) = integer(s[a..b]);
-    if good == false { return unfit(d); }
+    if good == false { return say(t, m, d, 2); }
     let mut unit = 1000;
-    if t[VERB] == PEXPIRE || t[VERB] == PEXPIREAT { unit = 1; }
+    if verb == PEXPIRE || verb == PEXPIREAT { unit = 1; }
     let mut base = t[NOW];
-    if t[VERB] == EXPIREAT || t[VERB] == PEXPIREAT { base = 0; }
+    if base > FAR { base = FAR; }
+    if verb == EXPIREAT || verb == PEXPIREAT { base = 0; }
     let (state, when) = until(x, unit, base);
-    if state == 0 { return untimely(d, t[VERB]); }
-    let q = cache_find(t, m, s[t[FROM]..t[UPTO]]);
-    if q == m.len() { return number(d, 0); }
-    let fine = allowed(set, m.read_u64_le(q + DEADLINE), when);
-    if fine == false { return number(d, 0); }
+    if state == 0 { return too_late(t, m, d, verb); }
+    let p = seek(t, m, s[from..upto]);
+    if p == m.len() { return tell(t, m, d, 0); }
+    let right = allowed(set, m.read_u64_le(p + DEADLINE), when);
+    if right == false { return tell(t, m, d, 0); }
     if state == 2 || when <= t[NOW] {
-        cache_drop(t, m, s[t[FROM]..t[UPTO]]);
-        return number(d, 1);
+        cache_drop(t, m, s[from..upto]);
+        return tell(t, m, d, 1);
     }
-    cache_expire(t, m, s[t[FROM]..t[UPTO]], when);
-    return number(d, 1);
+    cache_expire(t, m, s[from..upto], when);
+    return tell(t, m, d, 1);
 }
 
 fn remaining(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], unit: usize) -> usize
@@ -2291,19 +2884,14 @@ fn remaining(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8], unit: usize)
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let p = cache_find(t, m, key);
-    if p == m.len() {
-        d.write(0, b":-2\r\n");
-        return 5;
-    }
+    let p = seek(t, m, key);
+    if p == m.len() { return say(t, m, d, 12); }
     let deadline = m.read_u64_le(p + DEADLINE);
-    if deadline == 0 {
-        d.write(0, b":-1\r\n");
-        return 5;
-    }
-    let left = deadline - t[NOW];
-    if unit == 1 { return number(d, left); }
-    return number(d, (left + 500) / 1000);
+    if deadline == 0 { return say(t, m, d, 13); }
+    let mut left = deadline - t[NOW];
+    if left > FAR { left = FAR; }
+    if unit == 1 { return tell(t, m, d, left); }
+    return tell(t, m, d, (left + 500) / 1000);
 }
 
 fn persist(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
@@ -2312,11 +2900,11 @@ fn persist(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true
 {
-    let p = cache_find(t, m, key);
-    if p == m.len() { return number(d, 0); }
-    if m.read_u64_le(p + DEADLINE) == 0 { return number(d, 0); }
+    let p = seek(t, m, key);
+    if p == m.len() { return tell(t, m, d, 0); }
+    if m.read_u64_le(p + DEADLINE) == 0 { return tell(t, m, d, 0); }
     cache_expire(t, m, key, 0);
-    return number(d, 1);
+    return tell(t, m, d, 1);
 }
 
 fn measure(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
@@ -2532,7 +3120,7 @@ fn shape(verb: usize) -> usize
 }
 
 fn pair(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         0 < s.len(), s.len() < 4294967296, 1 <= t[ARGC], t[FROM] <= t[UPTO], t[UPTO] <= s.len(), t[REST] <= s.len()
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -2550,7 +3138,7 @@ fn pair(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 }
 
 fn single(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
-    requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+    requires m.len() <= LIMIT, d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true

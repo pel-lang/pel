@@ -743,7 +743,7 @@ lemma among(s: &[u8], i: usize, k: usize, j: usize)
 {
 }
 
-lemma begins(s: &[u8], p: usize, i: usize)
+lemma joined_first(s: &[u8], p: usize, i: usize)
     requires p <= i
     ensures decimal(s, p, i) == decimal(s, p, i) * power(10, 0) + decimal(s, i, i)
 {
@@ -755,7 +755,7 @@ lemma digits_joined(s: &[u8], p: usize, i: usize, m: usize, k: usize)
     ensures k <= m ==> decimal(s, p, i + k) == decimal(s, p, i) * power(10, k) + decimal(s, i, i + k)
 {
     induction k;
-    if k == 0 { begins(s, p, i); }
+    if k == 0 { joined_first(s, p, i); }
     else if k <= m { among(s, i, m, i + (k - 1)); digit_after(s, p, i, k - 1); }
 }
 
@@ -972,80 +972,4 @@ lemma tens_power(k: usize)
     tenfold(5);
     tenfold(6);
     if k == 0 { tens_same(k, 0); } else if k == 1 { tens_same(k, 1); } else if k == 2 { tens_same(k, 2); } else if k == 3 { tens_same(k, 3); } else if k == 4 { tens_same(k, 4); } else if k == 5 { tens_same(k, 5); } else if k == 6 { tens_same(k, 6); } else if k == 7 { tens_same(k, 7); }
-}
-
-pub fn integer(s: &[u8], start: usize) -> (usize, u64)
-    requires start < s.len(), s.len() < 1152921504606846976, s[start] >= 48, s[start] <= 57
-    ensures start < result.0, result.0 <= s.len(),
-        figures(s, start, result.0) == true,
-        result.0 < s.len() && s[start] > 48 ==> digit(s[result.0]) == false,
-        taken_up(s, start, result.0, result.1) == true
-{
-    let mut i = start;
-    let mut w = s[i] - b'0';
-    none(s, start, start);
-    digit_more(s, start, start);
-    taken_out(s, start, start + 1, w);
-    figure_none(s, start, start);
-    figure_more(s, start, start);
-    i = i + 1;
-    if w == 0 { return (i, w); }
-    while s.len() - i >= 8 && s[i + 2] >= b'0' && s[i + 2] <= b'9'
-        invariant start < i, i <= s.len(), figures(s, start, i) == true,
-            taken_up(s, start, i, w) == true
-    {
-        let x = s.read_u64_le(i);
-        let y = x ^ 3472328296227680304;
-        let z = ((y & 9187201950435737471).wrapping_add(8536140394893047414) | y) & 9259542123273814144;
-        let k = z.trailing_zeros() >> 3;
-        let low = x & 1085102592571150095;
-        assert marked(k, 0, s[i]) == true;
-        assert marked(k, 1, s[i + 1]) == true;
-        assert marked(k, 2, s[i + 2]) == true;
-        assert marked(k, 3, s[i + 3]) == true;
-        assert marked(k, 4, s[i + 4]) == true;
-        assert marked(k, 5, s[i + 5]) == true;
-        assert marked(k, 6, s[i + 6]) == true;
-        assert marked(k, 7, s[i + 7]) == true;
-        collected(s, i, k);
-        figures_more(s, start, i, k, k);
-        if k == 8 {
-            let two = low.wrapping_mul(2561) >> 8;
-            let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
-            let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
-            converted(s, i, low, two & 71777214294589695, four & 281470681808895);
-            eighth(s, i);
-            hundred(8);
-            grown(s, start, i, 8, w, eight, 100000000);
-            w = w.wrapping_mul(100000000).wrapping_add(eight);
-            i = i + 8;
-            continue;
-        }
-        let once = low << 8;
-        let part = once << 56 - 8 * k;
-        let two = part.wrapping_mul(2561) >> 8;
-        let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
-        let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
-        value(s, i, k, 56 - 8 * k, x, low, once, part, two & 71777214294589695, four & 281470681808895);
-        let ten = TENS[k];
-        tens_power(k);
-        assert ten == power(10, k);
-        grown(s, start, i, k, w, eight, ten);
-        w = w.wrapping_mul(ten).wrapping_add(eight);
-        i = i + k;
-        break;
-    }
-    assert start < i && i <= s.len();
-    assert figures(s, start, i) == true;
-    assert taken_up(s, start, i, w) == true;
-    while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-        invariant start < i, i <= s.len(), figures(s, start, i) == true,
-            taken_up(s, start, i, w) == true
-    {
-        grown_one(s, start, i, w);
-        figure_more(s, start, i);
-        w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
-        i = i + 1;
-    }
-    return (i, w);
 }

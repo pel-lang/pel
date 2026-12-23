@@ -2,6 +2,7 @@ use super::{Definition, Flow, Range, Term, Walk, FORMAL, NEAR};
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Fact, Node, Slot};
 use crate::model::Cmp;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -174,7 +175,8 @@ impl Flow {
         };
         let mut out = Vec::new();
         for &(w, lo, hi) in ranges {
-            out.push((w, self.plug(lo, d, count), self.plug(hi, d, count)));
+            let own = Node::Arg(FORMAL + d);
+            out.push((w, self.plug(lo, own, count), self.plug(hi, own, count)));
         }
         out
     }
@@ -192,6 +194,7 @@ impl Flow {
             ranges: whole,
             goal: ranges.to_vec(),
             count: 0,
+            coarse: false,
         };
         let first = match &def.base {
             Some(base) => self.turn(&mut walk, base, Vec::new())?,
@@ -216,7 +219,7 @@ impl Flow {
             };
             ranges.iter().map(text).collect::<Vec<_>>()
         });
-        Some(self.kept(def, "near", &near, &[], &first, &step))
+        Some(self.kept(def, "near", &near, (&[], &BTreeMap::new()), &first, &step))
     }
 
     pub(super) fn inside(

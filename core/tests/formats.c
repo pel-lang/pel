@@ -499,8 +499,7 @@ static int answer(struct reply *r, int depth) {
   if (kind != ':' && kind != '$' && kind != '*') return 0;
   if (kind != ':' && end - here >= 4 && !memcmp(here, "-1\r\n", 4)) {
     here += 4;
-    if (depth) r->mixed = 1;
-    else if (kind == '*') r->nil = 1;
+    if (!depth && kind == '*') r->nil = 1;
     return 1;
   }
   if (kind == ':') {
@@ -557,7 +556,8 @@ static void all_replies(void) {
       ":-9223372036854775808\r\n", ":-9223372036854775809\r\n",
       ":18446744073709551616\r\n", ":-18446744073709551616\r\n",
       ":-1\r\n", ":-0\r\n", ":--1\r\n", "*2\r\n$1\r\nx\r\n$0\r\n\r\n",
-      "*2\r\n$1\r\nx\r\n", "*1\r\n$-1\r\n", "*1\r\n:1\r\n"};
+      "*2\r\n$1\r\nx\r\n", "*1\r\n$-1\r\n", "*1\r\n*-1\r\n",
+      "*1\r\n:1\r\n"};
   for (size_t i = 0; i < sizeof edges / sizeof *edges; i++)
     reply((const uint8_t *)edges[i], strlen(edges[i]));
   static uint8_t out[4096], body[2048];

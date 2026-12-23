@@ -79,6 +79,8 @@ class AccessChecks(unittest.TestCase):
                          {"PEL_JOBS": "2", "PATH": "/bin"})
         self.assertEqual(env({"PEL_OPT": "0", "PEL_JOBS": "3"}, True),
                          {"PEL_FAST": "1", "PEL_OPT": "0", "PEL_JOBS": "3"})
+        limits = {"PEL_CLAUSE_SECS": "200", "PEL_SEP_SECS": "900"}
+        self.assertEqual(env(dict(limits, PEL_ADMIT="1"), False), dict(limits, PEL_JOBS="2"))
         for mode in ("", "future", "loop ", "INLINE"):
             with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "optimization mode"):
                 env({"PEL_OPT": mode}, True)

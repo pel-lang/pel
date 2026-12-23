@@ -1,4 +1,10 @@
 use net_wire;
+use net_bytes;
+
+enum Answer { Ok, Refused, Again, Large, Unknown, Ended }
+
+const SETTINGS: usize = 11;
+const BUCKET_MASK: usize = 20;
 
 const FRESH: usize = 60000000;
 const RENEW: usize = 10000000;
@@ -16,14 +22,27 @@ const ICMP: usize = 1;
 const TCP: usize = 6;
 const UDP: usize = 17;
 
+const WOKEN: usize = 256;
+const UNREACHED: usize = 257;
+
 const DONT_SPLIT: usize = 64;
 const PIECE: usize = 65343;
 
-fn room(t: &[u64], d: &[u8], n: usize) -> bool {
-    return t[OUT] + t[LINK] + n + 8 <= d.len();
+spec fn link_right(t: &[u64]) -> bool {
+    ARP_END <= t.len() && (t[LINK] == 0 || t[LINK] == 14) && 576 <= t[MTU] && t[MTU] <= LOW16 && t[NOW] < TIME_END
+        && t[LOCAL] <= LOW32 && t[MASK] <= LOW32 && t[GATE] <= LOW32 && t[MAC] <= LOW48
+}
+
+fn room(t: &[u64], d: &[u8], n: usize) -> bool
+    requires link_right(t) == true, t[OUT] <= d.len(), n <= LONG
+    ensures result == true ==> t[OUT] + t[LINK] + n + 8 <= d.len()
+{
+    return t[LINK] + n + 8 <= d.len() - t[OUT];
 }
 
 fn frame_open(t: &[u64], d: &mut [u8], mac: usize, kind: usize) -> usize
+    requires link_right(t) == true, t[OUT] + t[LINK] + 8 <= d.len(), kind <= LOW16
+    ensures result == t[OUT] + t[LINK] + 4, result <= t[OUT] + 18
 {
     let at = t[OUT] + 4;
     if t[LINK] == 0 { return at; }
@@ -35,6 +54,9 @@ fn frame_open(t: &[u64], d: &mut [u8], mac: usize, kind: usize) -> usize
 }
 
 fn frame_close(t: &mut [u64], d: &mut [u8], end: usize) -> usize
+    requires link_right(t) == true, t[OUT] + 4 <= end, end + 3 <= d.len(), end <= t[OUT] + LONG
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
     let from = t[OUT];
     d.write_u32_le(from, end - from - 4);
@@ -43,15 +65,22 @@ fn frame_close(t: &mut [u64], d: &mut [u8], end: usize) -> usize
     return 0;
 }
 
-fn sender(t: &[u64], p: &[u8]) -> usize {
+fn sender(t: &[u64], p: &[u8]) -> usize
+    requires link_right(t) == true, t[LINK] <= p.len()
+    ensures result <= LOW48
+{
     if t[LINK] == 0 { return 0; }
     return p.read_u64_le(6) & LOW48;
 }
 
 fn ip_head(t: &mut [u64], d: &mut [u8], at: usize, size: usize, protocol: usize, target: usize) -> usize
+    requires link_right(t) == true, at + 20 <= d.len(), size <= LOW16, protocol <= 255, target <= LOW32
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] == old(t[OUT])
 {
-    let ident = t[IDENT];
-    t[IDENT] = ident + 1 & LOW16;
+    let ident = t[IDENT] & LOW16;
+    t[IDENT] = ident + 1;
+    assert link_right(t) == true;
     let own = t[LOCAL];
     let first = 69 | swap16(size) << 16;
     let second = ident | DONT_SPLIT << 16;
@@ -66,10 +95,14 @@ fn ip_head(t: &mut [u64], d: &mut [u8], at: usize, size: usize, protocol: usize,
 }
 
 fn arp_find(t: &[u64], ip: usize) -> usize
+    requires link_right(t) == true
+    ensures result == 0 || ARP <= result && result + 4 <= ARP_END
 {
     let from = ARP + ((ip >> 24 ^ ip >> 16) & 15) * 16;
     let mut e = from;
-    while e < from + 16 {
+    while e + 4 <= from + 16
+        invariant ARP <= from, from + 16 <= ARP_END, from <= e
+    {
         if t[e + A_IP] == ip { return e; }
         e = e + 4;
     }
@@ -77,11 +110,16 @@ fn arp_find(t: &[u64], ip: usize) -> usize
 }
 
 fn arp_make(t: &mut [u64], ip: usize) -> usize
+    requires link_right(t) == true
+    ensures ARP <= result, result + 4 <= ARP_END, link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] == old(t[OUT])
 {
     let from = ARP + ((ip >> 24 ^ ip >> 16) & 15) * 16;
     let mut best = from;
     let mut e = from;
-    while e < from + 16 {
+    while e + 4 <= from + 16
+        invariant ARP <= from, from + 16 <= ARP_END, from <= e, from <= best, best + 4 <= from + 16
+    {
         if t[e + A_IP] == 0 {
             best = e;
             break;
@@ -97,8 +135,13 @@ fn arp_make(t: &mut [u64], ip: usize) -> usize
 }
 
 fn arp_write(t: &mut [u64], d: &mut [u8], to: usize, kind: usize, mac: usize, ip: usize) -> usize
+    requires link_right(t) == true, t[OUT] + t[LINK] + 36 <= d.len(), kind <= 255, mac <= LOW48, ip <= LOW32
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
+    let start = t[OUT];
     let at = frame_open(t, d, to, KIND_ARP);
+    assert t[OUT] == start;
     let own = t[MAC];
     d.write(at, b"\0\x01\x08\0\x06\x04\0");
     d[at + 7] = kind as u8;
@@ -112,18 +155,26 @@ fn arp_write(t: &mut [u64], d: &mut [u8], to: usize, kind: usize, mac: usize, ip
     return 0;
 }
 
-fn next_hop(t: &[u64], ip: usize) -> usize {
+fn next_hop(t: &[u64], ip: usize) -> usize
+    requires link_right(t) == true, ip <= LOW32
+    ensures result <= LOW32
+{
     if (ip ^ t[LOCAL]) & t[MASK] == 0 || t[GATE] == 0 { return ip; }
     return t[GATE];
 }
 
-fn is_wide(t: &[u64], ip: usize) -> bool {
+fn is_wide(t: &[u64], ip: usize) -> bool
+    requires link_right(t) == true
+{
     if ip == LOW32 { return true; }
     if t[MASK] == LOW32 { return false; }
     return ip == (t[LOCAL] & t[MASK] | t[MASK] ^ LOW32);
 }
 
 fn route(t: &mut [u64], d: &mut [u8], ip: usize) -> (usize, bool)
+    requires link_right(t) == true, t[OUT] <= d.len(), ip <= LOW32
+    ensures result.0 <= LOW48, link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
     if t[LINK] == 0 { return (0, true); }
     if is_wide(t, ip) { return (LOW48, true); }
@@ -131,18 +182,28 @@ fn route(t: &mut [u64], d: &mut [u8], ip: usize) -> (usize, bool)
     let now = t[NOW];
     let mut e = arp_find(t, hop);
     if e == 0 { e = arp_make(t, hop); }
+    assert ARP <= e && e + 4 <= ARP_END;
+    assert link_right(t) == true;
+    assert t[OUT] <= d.len();
+    assert forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]);
     let until = t[e + A_UNTIL];
     if until < now + RENEW && t[e + A_ASKED] <= now && room(t, d, 28) {
         arp_write(t, d, LOW48, 1, 0, hop);
         t[e + A_ASKED] = now + ASK_AGAIN;
         if until <= now && t[e + A_MAC] < UNHEARD * ONE_ASK { t[e + A_MAC] = t[e + A_MAC] + ONE_ASK; }
     }
+    assert link_right(t) == true;
+    assert t[OUT] <= d.len();
+    assert forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]);
     let known = t[e + A_MAC];
     if until == 0 || known >= UNHEARD * ONE_ASK { return (0, false); }
     return (known & LOW48, true);
 }
 
 fn arp_take(t: &mut [u64], p: &[u8], d: &mut [u8]) -> bool
+    requires link_right(t) == true, t[OUT] <= d.len()
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
     let at = t[LINK];
     if p.len() < at + 28 {
@@ -165,28 +226,48 @@ fn arp_take(t: &mut [u64], p: &[u8], d: &mut [u8]) -> bool
     if ip != 0 && (ip ^ t[LOCAL]) & t[MASK] == 0 {
         let mut e = arp_find(t, ip);
         if e == 0 && target == t[LOCAL] && kind == 256 { e = arp_make(t, ip); }
+        assert e == 0 || ARP <= e && e + 4 <= ARP_END;
+        assert link_right(t) == true;
+        assert t[OUT] <= d.len();
+        assert forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]);
         if e != 0 {
             t[e + A_MAC] = mac;
             t[e + A_UNTIL] = t[NOW] + FRESH;
             woke = true;
         }
+        assert link_right(t) == true;
+        assert t[OUT] <= d.len();
+        assert forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]);
     }
+    assert link_right(t) == true;
+    assert t[OUT] <= d.len();
+    assert forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]);
     if kind == 256 && target == t[LOCAL] {
         if room(t, d, 28) { arp_write(t, d, mac, 2, mac, ip); } else { count(t, NO_ROOM); }
+        assert link_right(t) == true;
+        assert t[OUT] <= d.len();
+        assert forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]);
     }
     return woke;
 }
 
-fn for_us(t: &[u64], target: usize, protocol: usize) -> bool {
+fn for_us(t: &[u64], target: usize, protocol: usize) -> bool
+    requires link_right(t) == true
+{
     return target == t[LOCAL] || protocol == UDP && is_wide(t, target);
 }
 
-fn is_host(t: &[u64], ip: usize) -> bool {
+fn is_host(t: &[u64], ip: usize) -> bool
+    requires link_right(t) == true
+{
     if ip == 0 || ip == t[LOCAL] || ip & 255 == 127 || ip & 255 >= 224 { return false; }
     return !is_wide(t, ip);
 }
 
 fn ip_take(t: &mut [u64], p: &[u8], at: usize) -> (usize, usize, usize, usize)
+    requires link_right(t) == true, at <= 14
+    ensures result.0 != 0 ==> at + 20 <= result.2 && result.2 <= at + 60 && result.2 <= result.3 && result.3 <= p.len() && result.3 <= at + LOW16 && result.1 <= LOW32, link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] == old(t[OUT])
 {
     if p.len() < at + 20 {
         count(t, BAD_FRAME);
@@ -218,6 +299,9 @@ fn ip_take(t: &mut [u64], p: &[u8], at: usize) -> (usize, usize, usize, usize)
 }
 
 fn echo(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, source: usize) -> usize
+    requires link_right(t) == true, t[OUT] <= d.len(), t[LINK] + 20 <= from, from <= t[LINK] + 60, from <= end, end <= p.len(), end <= t[LINK] + LOW16, source <= LOW32, from + 8 <= end
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
     let n = end - from;
     if n + 20 > t[MTU] || !room(t, d, n + 20) {
@@ -233,6 +317,9 @@ fn echo(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, source: 
 }
 
 fn icmp_take(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, source: usize) -> usize
+    requires link_right(t) == true, t[OUT] <= d.len(), t[LINK] + 20 <= from, from <= t[LINK] + 60, from <= end, end <= p.len(), end <= t[LINK] + LOW16, source <= LOW32
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len(), result == 1 ==> from + 8 <= end
 {
     if end < from + 8 {
         count(t, BAD_HEADER);
@@ -252,6 +339,9 @@ fn icmp_take(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, sou
 }
 
 fn unreachable(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, source: usize) -> usize
+    requires link_right(t) == true, t[OUT] <= d.len(), t[LINK] + 20 <= from, from <= t[LINK] + 60, from + 8 <= p.len(), source <= LOW32
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
     let head = t[LINK];
     let n = from + 8 - head;
@@ -266,7 +356,10 @@ fn unreachable(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, source: usize
     return 0;
 }
 
-fn port_find(t: &[u64], from: usize, end: usize, port: usize) -> usize {
+fn port_find(t: &[u64], from: usize, end: usize, port: usize) -> usize
+    requires from <= end, end <= t.len()
+    ensures result == 0 || from <= result && result < end && t[result] == port
+{
     let mut i = from;
     while i < end {
         if t[i] == port { return i; }
@@ -276,6 +369,9 @@ fn port_find(t: &[u64], from: usize, end: usize, port: usize) -> usize {
 }
 
 fn udp_take(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, source: usize) -> usize
+    requires link_right(t) == true, t[OUT] <= d.len(), t[LINK] + 20 <= from, from <= t[LINK] + 60, from <= end, end <= p.len(), end <= t[LINK] + LOW16, source <= LOW32
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
     if end < from + 8 {
         count(t, BAD_HEADER);
@@ -309,9 +405,14 @@ fn udp_take(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, end: usize, sour
 }
 
 fn udp_write(t: &mut [u64], d: &mut [u8], s: &[u8], mac: usize, peer: usize, port: usize) -> usize
+    requires link_right(t) == true, s.len() + 28 <= t[MTU], t[OUT] + t[LINK] + s.len() + 36 <= d.len(), mac <= LOW48
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]), t[OUT] <= d.len()
 {
     let n = s.len();
+    let start = t[OUT];
     let at = frame_open(t, d, mac, KIND_IP);
+    assert t[OUT] == start;
     let target = peer & LOW32;
     ip_head(t, d, at, n + 28, UDP, target);
     let u = at + 20;
@@ -324,4 +425,115 @@ fn udp_write(t: &mut [u64], d: &mut [u8], s: &[u8], mac: usize, peer: usize, por
     d.write_u16_le(u + 6, sum);
     frame_close(t, d, u + 8 + n);
     return 0;
+}
+
+fn port_add(t: &mut [u64], from: usize, end: usize, port: usize) -> Answer
+    requires link_right(t) == true, PORTS <= from, from <= end, end <= TAKEN
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < PORTS || TAKEN <= i ==> t[i] == old(t[i])
+{
+    if port == 0 || port > LOW16 { return Answer::Refused; }
+    if port_find(t, from, end, port) != 0 { return Answer::Ok; }
+    let free = port_find(t, from, end, 0);
+    if free == 0 { return Answer::Refused; }
+    t[free] = port;
+    return Answer::Ok;
+}
+
+fn link_open(t: &mut [u64], k: &[u64]) -> bool
+    ensures result == true ==> link_right(t) == true
+{
+    if k.len() < SETTINGS || t.len() < ARP_END { return false; }
+    let now = k[NOW];
+    let local = k[LOCAL - 1];
+    let mask = k[MASK - 1];
+    let gate = k[GATE - 1];
+    let mac = k[MAC - 1];
+    let mtu = k[MTU - 1];
+    let link = k[LINK - 1];
+    if now >= TIME_END || mtu < 576 || mtu > LOW16 { return false; }
+    if link != 0 && link != 14 { return false; }
+    if local == 0 || local > LOW32 || mask > LOW32 || gate > LOW32 || mac > LOW48 { return false; }
+    let mut i = 0;
+    while i < t.len()
+        invariant i <= t.len()
+    {
+        t[i] = 0;
+        i = i + 1;
+    }
+    t[WAKE] = FOREVER;
+    t[KEY0] = k[KEY0 - 1];
+    t[KEY1] = k[KEY1 - 1];
+    t[CONNS] = k[CONNS - 1];
+    t[SIDE] = k[SIDE - 1];
+    t[NOW] = now;
+    t[LOCAL] = local;
+    t[MASK] = mask;
+    t[GATE] = gate;
+    t[MAC] = mac;
+    t[MTU] = mtu;
+    t[LINK] = link;
+    assert t[LINK] == 0 || t[LINK] == 14;
+    assert 576 <= t[MTU] && t[MTU] <= LOW16;
+    assert t[NOW] < TIME_END;
+    assert t[LOCAL] <= LOW32 && t[MASK] <= LOW32;
+    assert t[GATE] <= LOW32 && t[MAC] <= LOW48;
+    return true;
+}
+
+fn frame_take(t: &mut [u64], p: &[u8], d: &mut [u8]) -> (usize, usize, usize, usize)
+    requires link_right(t) == true, t[OUT] <= d.len()
+    ensures link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i]),
+        t[OUT] <= d.len(),
+        result.0 != 0 && result.0 != WOKEN ==> t[LINK] + 20 <= result.2 && result.2 <= result.3 && result.3 <= p.len() && result.1 <= LOW32
+{
+    count(t, TAKEN);
+    let at = t[LINK];
+    if at != 0 {
+        if p.len() < 14 {
+            count(t, BAD_FRAME);
+            return (0, 0, 0, 0);
+        }
+        let to = p.read_u64_le(0) & LOW48;
+        let kind = p.read_u16_le(12);
+        if to != t[MAC] && to != LOW48 || p[6] & 1 == 1 || kind != KIND_IP && kind != KIND_ARP {
+            count(t, STRANGE);
+            return (0, 0, 0, 0);
+        }
+        if kind == KIND_ARP {
+            let woke = arp_take(t, p, d);
+            if woke { return (WOKEN, 0, 0, 0); }
+            return (0, 0, 0, 0);
+        }
+    }
+    let (protocol, source, from, end) = ip_take(t, p, at);
+    if protocol == 0 { return (0, 0, 0, 0); }
+    if protocol == ICMP {
+        let error = icmp_take(t, p, d, from, end, source);
+        if error == 1 { return (UNREACHED, source, from, end); }
+        return (0, 0, 0, 0);
+    }
+    if protocol == UDP {
+        udp_take(t, p, d, from, end, source);
+        return (0, 0, 0, 0);
+    }
+    return (protocol, source, from, end);
+}
+
+fn datagram(t: &mut [u64], d: &mut [u8], s: &[u8], peer: usize, port: usize) -> (usize, Answer)
+    requires link_right(t) == true
+    ensures result.0 <= d.len(), link_right(t) == true,
+        forall i in 0..t.len(): i < OUT || BUCKET_MASK <= i && i < TAKEN || ARP_END <= i ==> t[i] == old(t[i])
+{
+    t[OUT] = 0;
+    if s.len() > t[MTU] - 28 || !room(t, d, s.len() + 28) { return (0, Answer::Large); }
+    let (mac, known) = route(t, d, peer & LOW32);
+    if !known {
+        count(t, NO_ROUTE);
+        return (t[OUT], Answer::Again);
+    }
+    if !room(t, d, s.len() + 28) { return (t[OUT], Answer::Again); }
+    udp_write(t, d, s, mac, peer, port);
+    return (t[OUT], Answer::Ok);
 }

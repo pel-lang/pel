@@ -673,9 +673,7 @@ impl<'a> Builder<'a> {
             Expr::Num(n) => Value::Num(*n),
             Expr::Predicate(c) => {
                 if mode == Mode::Runtime {
-                    return Err(
-                        "a comparison value is supported in contracts, guards and returns".into(),
-                    );
+                    return Err("a comparison is not a number".into());
                 }
                 let t = self.test(s, c, mode)?;
                 if t.1 == Cmp::Eq && self.values[t.2 .0] == Value::Variant(Width::Bool, 1) {

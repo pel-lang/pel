@@ -181,7 +181,7 @@ fn unpack(state: &mut [u64], out: &mut [u8], s: &[u8], target: usize) -> (usize,
 }
 
 fn expand(state: &mut [u64], input: &mut [u8], out: &mut [u8], file: usize, target: usize) -> usize with io
-    requires state.len() >= STATE, input.len() >= SPACE, out.len() >= SPACE,
+    requires fits(state, out.len()) == true, input.len() >= SPACE, out.len() >= SPACE,
         input.len() < 281474976710656, out.len() < 281474976710656
 {
     let mut from = 0;

@@ -98,6 +98,7 @@ spec fn step_right(p: &[u32], base: usize, count: usize, k: usize) -> bool {
         && (word % 256 != OP_SET || word / 256 < p[SETS])
         && (word % 256 != OP_SPLIT || word / 256 < count)
         && (word % 256 != OP_CHECK || word / 256 <= AT_INSIDE)
+        && (word % 256 != OP_SAVE || 2 <= word / 256)
 }
 
 spec fn steps_right(p: &[u32], base: usize, count: usize, n: usize) -> bool {
@@ -647,8 +648,7 @@ fn open_group(prog: &mut [u32], work: &mut [u32], p: &[u8], at: usize) -> (Reply
     let mut group = 0;
     let saved = work[FLAGS];
     let mut flags = saved;
-    let mut plain = true;
-    if i < p.len() { if p[i] == b'?' { plain = false; } }
+    let mut plain = i >= p.len() || p[i] != b'?';
     if plain == false {
         i = i + 1;
         if i >= p.len() { return (Reply::Invalid, at); }
@@ -884,8 +884,7 @@ fn emit(prog: &mut [u32], work: &[u32], n: usize, next: usize, left: usize) -> u
     }
     let low = b & 65535;
     let high = b >> 16;
-    let mut greedy = false;
-    if word & GREEDY != 0 { greedy = true; }
+    let greedy = word & GREEDY != 0;
     let mut copies = low;
     if high == INF {
         let loop_at = put(prog, OP_SPLIT, next, next);

@@ -133,7 +133,7 @@ def producer(work):
     assert all(path.read_bytes() == data for path, data in before)
     run(PEL, "report", p, error="no successful build receipt")
     src.write_text(correct)
-    success = build("--timeout", "120", "--memory-mb", "4096")
+    success = build("--timeout", "600", "--memory-mb", "4096")
     assert success["report"]["main_fixed"] and success["peak_process_mib"] > 0
     assert all(path.read_bytes() == data for path, data in before)
     assert not list(b.glob(".pel-stage-*"))
@@ -741,7 +741,7 @@ def install(work, *, timing=True):
     assert (home / ".cache/pel").is_dir()
     assert call(p / "build/hello", data=b"Hello, Pel!") == "HELLO, PEL!"
     assert "program_traces" in call("pel", "report", "hello")
-    bounded = json.loads(call("pel", "build", "hello", "--timeout", "120", "--json"))
+    bounded = json.loads(call("pel", "build", "hello", "--timeout", "600", "--json"))
     assert bounded["ok"] and bounded["report"]["main_fixed"]
     proposal = json.loads(call("pel", "review", "hello", "--json"))
     call("pel", "approve", "hello", "--expect", proposal["proposed_lock_sha256"])

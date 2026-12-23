@@ -1,10 +1,24 @@
+use super::proof::SPILL;
 use super::solve::{Known, Solver};
 use super::spec::{Actual, Tree};
 use super::{emit, sample, Cmp, Fact, Flow, Node, Part};
-use crate::arm::{input, Insn};
-use crate::model::Size;
+use crate::arm::{input, Insn, Reg, SLOT};
+use crate::model::{Size, DIRECT};
 use crate::parse::Function;
 use std::fmt::Write;
+
+const FREE: Reg = DIRECT as Reg;
+
+const CALM: &str = r#"
+theorem same_calm: !t q v m r. observed t 16 q v m ==> (!j. 16 <= j ==> ~scratch j ==> q j = r j) ==> observed t 16 r v m
+proof
+  apply mach_induct; intro; unfold_at h1 [observed_def]
+  have calm "!j. 16 <= j ==> ~scratch j ==> q j = r j" { assumption }
+  have kept "!i. 16 <= i ==> ~scratch i ==> x0 i = q i" { assumption }
+  have link "q 30 = r 30" { apply calm >> { arith | simp [scratch_def] } }
+  unfold [observed_def]; conjs >> { assumption | arith | { intro; have prior "x0 i = q i" { apply kept >> assumption }; have after "q i = r i" { apply calm >> assumption }; arith } }
+qed
+"#;
 
 pub(super) struct Block {
     pub name: String,
@@ -57,14 +71,14 @@ impl Data {
     }
 
     pub fn place(&mut self, parts: &mut [Part]) -> Result<(), String> {
-        let each = self.each();
-        let lead = each * self.blocks.len();
+        let full = self.full;
+        let lead = self.lead();
         emit::layout(parts, 4 * lead)?;
         self.code = parts[0].code.size;
         if lead == 0 {
             return Ok(());
         }
-        for (k, block) in self.blocks.iter_mut().enumerate() {
+        for block in &mut self.blocks {
             while !(self.code + self.bytes.len()).is_multiple_of(8) {
                 self.bytes.push(0);
             }
@@ -73,12 +87,20 @@ impl Data {
                 let bytes = value.to_le_bytes();
                 self.bytes.extend(&bytes[..block.size.bytes() as usize]);
             }
-            let distance = (block.offset - 4 * each * k) as u32;
-            self.stub.push(Insn::Adr(input(block.slot), distance));
-            if self.full {
+            let distance = (block.offset - 4 * self.stub.len()) as u32;
+            let far = block.far();
+            let near = |slot: usize| if far { FREE } else { input(slot) };
+            self.stub.push(Insn::Adr(near(block.slot), distance));
+            if far {
+                self.stub.push(Insn::Stash(input(block.slot), FREE));
+            }
+            if full {
                 let count = u16::try_from(block.values.len());
                 let count = count.map_err(|_| "a table has more than 65535 entries")?;
-                self.stub.push(Insn::Movz(input(block.slot + 1), count));
+                self.stub.push(Insn::Movz(near(block.slot + 1), count));
+                if far {
+                    self.stub.push(Insn::Stash(input(block.slot + 1), FREE));
+                }
             }
         }
         while !(self.code + self.bytes.len()).is_multiple_of(4) {
@@ -94,8 +116,14 @@ impl Data {
         Ok(())
     }
 
-    pub fn each(&self) -> usize {
-        1 + usize::from(self.full)
+    pub fn lead(&self) -> usize {
+        let words = 1 + usize::from(self.full);
+        let each = |b: &Block| words * (1 + usize::from(b.far()));
+        self.blocks.iter().map(each).sum()
+    }
+
+    pub fn far(&self) -> bool {
+        self.blocks.iter().any(Block::far)
     }
 
     pub fn list(&self, parts: &[Part]) -> Vec<Insn> {
@@ -175,13 +203,20 @@ impl Block {
         self.values.len() * self.size.bytes() as usize
     }
 
-    fn assigned(&self) -> [String; 2] {
-        let slot = self.slot;
-        let first = format!("(p + {})", self.offset);
-        [
-            format!("{slot} {first}"),
-            format!("{} {}", slot + 1, self.values.len()),
-        ]
+    fn far(&self) -> bool {
+        self.slot + 1 >= DIRECT
+    }
+
+    fn assigned(&self, state: &str, full: bool) -> String {
+        let mut now = state.to_string();
+        let values = [place(self.offset), self.values.len().to_string()];
+        for (j, value) in values.iter().enumerate() {
+            if self.far() && (j == 0 || full) {
+                now = format!("(UPDATE {now} {FREE} {value})");
+            }
+            now = given(&now, self.slot + j, value);
+        }
+        now
     }
 
     fn unrolled(&self, flow: &Flow) -> bool {
@@ -362,28 +397,84 @@ impl Data {
 
     pub fn given(&self) -> String {
         self.blocks.iter().fold("r".to_string(), |rest, block| {
-            let [base, size] = block.assigned();
-            format!("(UPDATE (UPDATE {rest} {base}) {size})")
+            block.assigned(&rest, self.full)
         })
     }
 
     pub fn walk(&self) -> (String, String) {
-        let each = 4 * self.each();
         let mut now = "r".to_string();
-        let mut steps = String::new();
+        let mut steps = self.within();
+        let mut at = 0;
         for (k, block) in self.blocks.iter().enumerate() {
-            let [base, size] = block.assigned();
-            now = format!("(UPDATE {now} {base})");
-            let (here, next) = (place(each * k), place(each * k + 4));
-            let distance = block.offset - each * k;
+            if block.far() {
+                self.carry(k, &mut at, &mut now, &mut steps);
+                continue;
+            }
+            let (here, next) = (place(at), place(at + 4));
+            let distance = block.offset - at;
+            at += 4;
+            now = format!("(UPDATE {now} {} {})", block.slot, place(block.offset));
             writeln!(steps, "  have pc{k} \"WADD {here} 4 = {next}\" {{ apply wadd_small >> arith }}\n  have spot{k} \"WADD {here} {distance} = {}\" {{ apply wadd_small >> arith }}\n  apply enter \"Adr {} {distance}\" {{ assumption }}\n  rewrite [go_def, pc{k}, spot{k}]", place(block.offset), block.slot).unwrap();
             if self.full {
+                let size = format!("{} {}", block.slot + 1, block.values.len());
                 now = format!("(UPDATE {now} {size})");
-                let after = place(each * k + 8);
+                at += 4;
+                let after = place(at);
                 writeln!(steps, "  have next{k} \"WADD {next} 4 = {after}\" {{ apply wadd_small >> arith }}\n  apply enter \"Movz {size}\" {{ assumption }}\n  rewrite [go_def, next{k}]").unwrap();
             }
         }
         (now, steps)
+    }
+
+    fn carry(&self, k: usize, at: &mut usize, now: &mut String, steps: &mut String) {
+        let block = &self.blocks[k];
+        let base = place(block.offset);
+        let mut parts = vec![(
+            block.slot,
+            base,
+            format!("Adr {FREE} {}", block.offset - *at),
+        )];
+        if self.full {
+            let count = block.values.len();
+            parts.push((
+                block.slot + 1,
+                count.to_string(),
+                format!("Movz {FREE} {count}"),
+            ));
+        }
+        for (j, (slot, value, first)) in parts.into_iter().enumerate() {
+            let (here, middle, next) = (place(*at), place(*at + 4), place(*at + 8));
+            let mut rules = String::new();
+            if j == 0 {
+                writeln!(
+                    steps,
+                    "  have spot{k} \"WADD {here} {} = {value}\" {{ apply wadd_small >> arith }}",
+                    block.offset - *at
+                )
+                .unwrap();
+                rules = format!(", spot{k}");
+            }
+            let second = Insn::Stash(input(slot), FREE).term();
+            writeln!(steps, "  have pc{k}x{j} \"WADD {here} 4 = {middle}\" {{ apply wadd_small >> arith }}\n  have pc{k}y{j} \"WADD {middle} 4 = {next}\" {{ apply wadd_small >> arith }}\n  apply enter \"{first}\" {{ assumption }}\n  rewrite [go_def, pc{k}x{j}{rules}]\n  apply enter \"{second}\" {{ assumption }}\n  rewrite [go_def, vgo_def, put_apply, select_yes, select_no, reflexive, pc{k}y{j}]").unwrap();
+            *now = given(&format!("(UPDATE {now} {FREE} {value})"), slot, &value);
+            *at += 8;
+        }
+    }
+
+    pub fn open(&self, name: &str) -> String {
+        match self.far() {
+            true => format!("{}  unfold [{name}_def]; simp [{SPILL}]", self.within()),
+            false => format!("  unfold [{name}_def, UPDATE_def]; simp"),
+        }
+    }
+
+    pub fn within(&self) -> String {
+        let far = self.blocks.iter().enumerate().filter(|x| x.1.far());
+        far.map(|(k, b)| {
+            let (base, count) = (place(b.offset), b.values.len());
+            format!("  have within{k}x \"{base} < WORD\" {{ arith }}\n  have within{k}y \"{count} < WORD\" {{ simp [WORD_def] }}\n")
+        })
+        .collect()
     }
 
     pub fn entry(
@@ -395,12 +486,11 @@ impl Data {
         own: usize,
         pair: bool,
     ) -> String {
-        let each = 4 * self.each();
         let (now, steps) = self.walk();
         let then = self.given();
         let ends = " { simp [UPDATE_def] }".repeat(live);
         let close = "{ assumption | arith | simp | { simp [UPDATE_def] } }";
-        let start = place(each * self.blocks.len());
+        let start = place(4 * self.lead());
         let last = if self.full {
             "  apply settled >> assumption".to_string()
         } else {
@@ -421,12 +511,26 @@ impl Data {
             true => "",
             false => "unfold_at got [expected_def]; unfold [expected_def]; ",
         };
+        let (calm, same) = match self.far() {
+            true => (
+                CALM,
+                format!(
+                    r#"apply same_calm "t" "{then}" "v" "m" "r" >> {{ assumption | {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}"#
+                ),
+            ),
+            false => (
+                "",
+                format!(
+                    r#"apply same_observation "t" "{then}" "v" "m" "r" "16" "16" >> {{ assumption | arith | {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}"#
+                ),
+            ),
+        };
         format!(
-            r#"
+            r#"{calm}
 theorem same_view: !r h t p. {claim} {then} h t ==> {claim} r h t
 proof
   intro; unfold_at h1 [{rules}]; unfold [{rules}]; exists "v";{both} exists "m"; conjs
-  {{ apply same_observation "t" "{then}" "v" "m" "r" "16" "16" >> {{ assumption | arith | {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }} }}{second}
+  {{ {same} }}{second}
   {{ have seen "agreed {then} h v{also} m" {{ assumption }}; have same "agreed {then} h v{also} m = agreed r h v{also} m" {{ simp [agreed_def, UPDATE_def] }}; unfold_at seen [same]; assumption }}
 qed
 
@@ -445,6 +549,13 @@ proof
 qed
 "#
         )
+    }
+}
+
+fn given(state: &str, slot: usize, value: &str) -> String {
+    match input(slot) {
+        r if r >= SLOT => format!("(setv {state} {} (dput {value}))", r - SLOT),
+        r => format!("(UPDATE {state} {r} {value})"),
     }
 }
 
@@ -491,6 +602,7 @@ impl Data {
 
     pub fn finish(&self, law: &crate::model::Declaration, n: usize) -> String {
         let steps = self.views(law, n);
+        let open = self.open("granted");
         format!(
             r#"
 theorem exact_image: request body
@@ -499,7 +611,7 @@ proof
   unfold [request_def, conforms_data_def]; rewrite [len]; intro
 {steps}  apply from_returns {{ assumption }}
   apply implements {{ apply install_image >> assumption }} {{ assumption }}
-  unfold [granted_def, UPDATE_def]; simp; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}
+{open}; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}
 qed
 "#
         )

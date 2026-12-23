@@ -1,0 +1,21 @@
+use net_wire;
+
+fn sum_bytes(s: &[u8], from: usize, end: usize, start: usize) -> usize
+    requires from <= end, end <= s.len(), end - from <= LONG, start <= START_MOST
+    ensures result <= start + (end - from) * BYTE_MOST
+{
+    return sum_words(s, from, end, start);
+}
+
+fn copy_bytes(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
+    requires to + n <= out.len(), from + n <= s.len()
+{
+    return copy_words(out, to, s, from, n);
+}
+
+fn copy_sum(out: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
+    requires to + n <= out.len(), from + n <= s.len(), n <= LONG
+    ensures result <= n * BYTE_MOST
+{
+    return copy_sum_words(out, to, s, from, n);
+}

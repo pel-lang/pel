@@ -1,0 +1,353 @@
+use log;
+use cache;
+use match;
+use pool;
+use table;
+use row;
+use entries;
+use peers;
+
+const LEDGER_AT: usize = 84;
+const LEDGER: usize = 72;
+const L_AGE: usize = 32;
+const L_MOST: usize = 40;
+const L_ADDED: usize = 48;
+const L_AGAIN: usize = 56;
+const L_HELD: usize = 64;
+const SENT: usize = 32;
+const I_NAME: usize = 64;
+const SENT_CODE: usize = 4;
+const LEDGER_AGE: usize = 100;
+const LEDGER_MOST: usize = 100;
+
+spec fn sent_as(p: &[u8], b: usize, at: usize, k: usize) -> bool {
+    text_long(p, text_end(p, entry_at(p, b, PAIRS, k))) == 16
+        && p.read_u64_le(text_start(p, text_end(p, entry_at(p, b, PAIRS, k)))) == entry_ms(p, at)
+        && p.read_u64_le(text_start(p, text_end(p, entry_at(p, b, PAIRS, k))) + 8) == entry_seq(p, at)
+        && text_code(p, entry_at(p, b, PAIRS, k)) == p.read_u32_le(entry_body(p, at))
+}
+
+spec fn sent_held(p: &[u8], b: usize, at: usize, n: usize) -> bool {
+    if n == 0 { false } else { sent_as(p, b, at, n - 1) == true || sent_held(p, b, at, n - 1) == true }
+}
+
+spec fn sent_slot(p: &[u8], y: usize, at: usize) -> usize {
+    slot_ref(p, y + SENT, home(p.read_u32_le(y + SENT + SIZE), p.read_u32_le(entry_body(p, at))))
+}
+
+spec fn sents_right(p: &[u8], y: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        sents_right(p, y, n - 1) == true && sent_slot(p, y, row_nth(p, y, n - 1, SCORES)) != 0
+            && sent_held(p, UNIT * sent_slot(p, y, row_nth(p, y, n - 1, SCORES)), row_nth(p, y, n - 1, SCORES),
+                p.read_u16_le(UNIT * sent_slot(p, y, row_nth(p, y, n - 1, SCORES)) + HERE)) == true
+    }
+}
+
+spec fn producer_right(p: &[u8], y: usize) -> bool {
+    ids_right(p, y, SENT_CODE) == true && table_whole(p, y + SENT, PAIRS) == true
+        && p.read_u32_le(y + SENT + TOTAL) == p.read_u32_le(y + TOTAL) && sents_right(p, y, p.read_u32_le(y + TOTAL)) == true
+}
+
+spec fn producers_right(p: &[u8], l: usize, n: usize) -> bool {
+    if n == 0 { true } else { producers_right(p, l, n - 1) == true && producer_right(p, peer(p, l, n - 1)) == true }
+}
+
+spec fn producers_total(p: &[u8], l: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { producers_total(p, l, n - 1) + p.read_u32_le(peer(p, l, n - 1) + TOTAL) }
+}
+
+spec fn ledger_part(p: &[u8], l: usize) -> bool {
+    4 + LEDGER <= UNIT * units(p, l - 4) && row_whole(p, l, PLAIN) == true
+        && peers_right(p, l, I_NAME, p.read_u32_le(l + TOTAL)) == true && producers_right(p, l, p.read_u32_le(l + TOTAL)) == true
+        && producers_total(p, l, p.read_u32_le(l + TOTAL)) == p.read_u64_le(l + L_HELD)
+}
+
+spec fn ledger_whole(p: &[u8], meta: usize) -> bool {
+    p.read_u32_le(meta + LEDGER_AT) == 0 || ledger_part(p, UNIT * p.read_u32_le(meta + LEDGER_AT) + 4) == true
+}
+
+spec fn producers_remain(p: &[u8], l: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        producers_remain(p, l, n - 1) == true && row_whole(p, peer(p, l, n - 1), SCORES) == true
+            && table_loose(p, peer(p, l, n - 1) + SENT, PAIRS) == true
+    }
+}
+
+spec fn ledger_remains(p: &[u8], meta: usize) -> bool {
+    p.read_u32_le(meta + LEDGER_AT) == 0
+        || 4 + LEDGER <= UNIT * units(p, UNIT * p.read_u32_le(meta + LEDGER_AT))
+            && row_whole(p, UNIT * p.read_u32_le(meta + LEDGER_AT) + 4, PLAIN) == true
+            && peers_right(p, UNIT * p.read_u32_le(meta + LEDGER_AT) + 4, I_NAME,
+                p.read_u32_le(UNIT * p.read_u32_le(meta + LEDGER_AT) + 4 + TOTAL)) == true
+            && producers_remain(p, UNIT * p.read_u32_le(meta + LEDGER_AT) + 4,
+                p.read_u32_le(UNIT * p.read_u32_le(meta + LEDGER_AT) + 4 + TOTAL)) == true
+}
+
+fn ledger_of(p: &[u8], meta: usize) -> usize
+{
+    let ref = p.read_u32_le(meta + LEDGER_AT);
+    if ref == 0 { return 0; }
+    return ref * UNIT + 4;
+}
+
+fn ledger_make(p: &mut [u8], meta: usize) -> usize
+{
+    let have = ledger_of(p, meta);
+    if have != 0 { return have; }
+    let b = pool_take(p, LEDGER);
+    if b == 0 { return 0; }
+    let mut i = 0;
+    while i < LEDGER {
+        p.write_u64_le(b + 4 + i, 0);
+        i = i + 8;
+    }
+    p.write_u64_le(b + 4 + L_AGE, LEDGER_AGE);
+    p.write_u64_le(b + 4 + L_MOST, LEDGER_MOST);
+    p.write_u32_le(meta + LEDGER_AT, b / UNIT);
+    return b + 4;
+}
+
+fn sent_find(p: &[u8], y: usize, name: &[u8]) -> (bool, usize, usize)
+{
+    let h = hashed(name, table_seed(p));
+    let (_, at, tail) = table_find(p, y + SENT, name, PAIRS, h);
+    if at == 0 { return (false, 0, 0); }
+    let (from, _, _) = text_at(p, tail);
+    return (true, p.read_u64_le(from), p.read_u64_le(from + 8));
+}
+
+fn sent_spot(p: &[u8], y: usize, h: usize, ms: usize, seq: usize) -> (usize, usize, usize, usize)
+{
+    let r = y + SENT;
+    let n = p.read_u32_le(r + SIZE);
+    if n == 0 { return (0, 0, 0, 0); }
+    let i = table_slot(n, h);
+    let b = table_bucket(p, r, i);
+    if b == 0 { return (0, 0, 0, 0); }
+    let mut at = b + BODY;
+    let end = at + p.read_u32_le(b + USED);
+    while at < end {
+        let (_, _, tail) = text_at(p, at);
+        let (from, _, _) = text_at(p, tail);
+        if p.read_u64_le(from) == ms && p.read_u64_le(from + 8) == seq { return (b, i, at, tail); }
+        at = table_past(p, tail, PAIRS);
+    }
+    return (0, 0, 0, 0);
+}
+
+fn sent_shift(p: &mut [u8], l: usize, y: usize, rank: usize) -> usize
+{
+    let (first, _) = row_get(p, y, rank, SCORES);
+    let (ms, seq, body, _) = mark_at(p, first);
+    let (b, i, at, tail) = sent_spot(p, y, p.read_u32_le(body), ms, seq);
+    if at != 0 {
+        table_cut(p, y + SENT, i, b, at, tail, PAIRS);
+        table_fold(p, y + SENT);
+    }
+    row_delete(p, y, rank, 1, SCORES);
+    p.write_u64_le(l + L_HELD, p.read_u64_le(l + L_HELD) - 1);
+    return 0;
+}
+
+fn sent_forget(p: &mut [u8], l: usize, y: usize, name: &[u8]) -> usize
+{
+    let (have, ms, seq) = sent_find(p, y, name);
+    if have == false { return 0; }
+    let (rank, body) = mark_find(p, y, ms, seq);
+    if body != 0 { sent_shift(p, l, y, rank); }
+    return 0;
+}
+
+fn sent_add(p: &mut [u8], l: usize, y: usize, name: &[u8], ms: usize, seq: usize) -> bool
+{
+    let mut v: [u8; 32];
+    let mut w: [u8; 16];
+    sent_forget(p, l, y, name);
+    while p.read_u32_le(y + TOTAL) != 0 && p.read_u32_le(y + TOTAL) >= p.read_u64_le(l + L_MOST) { sent_shift(p, l, y, 0); }
+    let h = hashed(name, table_seed(p));
+    v.write_u32_le(24, h & 4294967295);
+    let rank = mark_rank(p, y, ms, seq);
+    let good = mark_add(p, y, rank, v[0..32], SENT_CODE, ms, seq);
+    if good == false { return false; }
+    w.write_u64_le(0, ms);
+    w.write_u64_le(8, seq);
+    let done = table_put(p, y + SENT, name, w[0..16], PAIRS, h);
+    if done == 0 {
+        row_delete(p, y, rank, 1, SCORES);
+        return false;
+    }
+    p.write_u64_le(l + L_HELD, p.read_u64_le(l + L_HELD) + 1);
+    return true;
+}
+
+fn producer_empty(p: &mut [u8], y: usize, budget: usize) -> usize
+{
+    let mut left = row_empty(p, y, SCORES, budget);
+    if left == 0 { return 0; }
+    if p.read_u32_le(y + SENT + SIZE) != 0 { left = table_empty(p, y + SENT, PAIRS, left); }
+    return left;
+}
+
+fn producers_empty(p: &mut [u8], l: usize, budget: usize) -> usize
+{
+    let mut left = budget;
+    while left > 0 && p.read_u32_le(l + TOTAL) != 0 {
+        let y = peer_at(p, l, 0);
+        left = producer_empty(p, y, left);
+        if left > 0 {
+            peer_drop(p, l, 0, y);
+            left = left - 1;
+        }
+    }
+    return left;
+}
+
+fn ledger_clear(p: &mut [u8], l: usize) -> usize
+{
+    producers_empty(p, l, UNKNOWN);
+    p.write_u64_le(l + L_HELD, 0);
+    return 0;
+}
+
+fn ledger_empty(p: &mut [u8], meta: usize, budget: usize) -> usize
+{
+    let l = ledger_of(p, meta);
+    if l == 0 { return budget; }
+    let left = producers_empty(p, l, budget);
+    if left == 0 { return 0; }
+    pool_give(p, l - 4);
+    p.write_u32_le(meta + LEDGER_AT, 0);
+    return left;
+}
+
+fn sent_late(p: &[u8], l: usize, y: usize, now: usize) -> bool
+{
+    if p.read_u32_le(y + TOTAL) == 0 { return false; }
+    let (at, _) = row_get(p, y, 0, SCORES);
+    let (ms, _, _, _) = mark_at(p, at);
+    return now > ms && now - ms > p.read_u64_le(l + L_AGE) * 1000;
+}
+
+fn sents_shed(p: &mut [u8], l: usize, y: usize, now: usize) -> usize
+{
+    let mut left = p.read_u32_le(y + TOTAL);
+    while left > 0 {
+        left = left - 1;
+        let late = sent_late(p, l, y, now);
+        if late == false { return 0; }
+        sent_shift(p, l, y, 0);
+    }
+    return 0;
+}
+
+fn producer_tick(p: &mut [u8], l: usize, rank: usize, now: usize) -> bool
+{
+    let y = peer_at(p, l, rank);
+    sents_shed(p, l, y, now);
+    if p.read_u32_le(y + TOTAL) != 0 { return false; }
+    producer_empty(p, y, UNKNOWN);
+    peer_drop(p, l, rank, y);
+    return true;
+}
+
+fn ledger_tick(p: &mut [u8], meta: usize, now: usize, budget: usize) -> usize
+{
+    let l = ledger_of(p, meta);
+    if l == 0 { return 0; }
+    let total = p.read_u32_le(l + TOTAL);
+    let mut left = budget;
+    if left > total { left = total; }
+    let mut k = 0;
+    if total > left { k = p.read_u64_le(PACE) / 2 * 7 % (total - left + 1); }
+    while left > 0 {
+        left = left - 1;
+        let gone = producer_tick(p, l, k, now);
+        if gone == false { k = k + 1; }
+    }
+    return 0;
+}
+
+fn sent_name(p: &[u8], y: usize, rank: usize) -> (usize, usize, usize, usize)
+{
+    let (first, _) = row_get(p, y, rank, SCORES);
+    let (ms, seq, body, _) = mark_at(p, first);
+    let (_, _, at, _) = sent_spot(p, y, p.read_u32_le(body), ms, seq);
+    if at == 0 { return (0, 0, 0, 0); }
+    let (from, n, _) = text_at(p, at);
+    return (from, from + n, ms, seq);
+}
+
+fn producer_check(p: &[u8], y: usize) -> bool
+{
+    let fair = marks_check(p, y, SENT_CODE);
+    if fair == false { return false; }
+    let bad = table_right(p, y + SENT, PAIRS);
+    if bad != 0 { return false; }
+    let total = p.read_u32_le(y + TOTAL);
+    if total != p.read_u32_le(y + SENT + TOTAL) { return false; }
+    let seed = table_seed(p);
+    let mut k = 0;
+    while k < total {
+        let (first, _) = row_get(p, y, k, SCORES);
+        let (ms, seq, body, _) = mark_at(p, first);
+        let h = p.read_u32_le(body);
+        let mut found = false;
+        let n = p.read_u32_le(y + SENT + SIZE);
+        let b = table_bucket(p, y + SENT, table_slot(n, h));
+        if b == 0 { return false; }
+        let mut at = b + BODY;
+        let end = at + p.read_u32_le(b + USED);
+        while at < end {
+            let (from, size, tail) = text_at(p, at);
+            let (value, wide, _) = text_at(p, tail);
+            if wide == 16 {
+                if p.read_u64_le(value) == ms && p.read_u64_le(value + 8) == seq {
+                    if hashed(p[from..from + size], seed) == h { found = true; }
+                }
+            }
+            at = table_past(p, tail, PAIRS);
+        }
+        if found == false { return false; }
+        k = k + 1;
+    }
+    return true;
+}
+
+fn ledger_check(p: &[u8], meta: usize) -> bool
+{
+    let l = ledger_of(p, meta);
+    if l == 0 { return true; }
+    if pool_space(p, l - 4) < LEDGER { return false; }
+    let named = peers_check(p, l, I_NAME);
+    if named == false { return false; }
+    let total = p.read_u32_le(l + TOTAL);
+    let mut sum = 0;
+    let mut k = 0;
+    while k < total {
+        let y = peer_at(p, l, k);
+        let good = producer_check(p, y);
+        if good == false { return false; }
+        sum = sum + p.read_u32_le(y + TOTAL);
+        k = k + 1;
+    }
+    return is(sum, p.read_u64_le(l + L_HELD));
+}
+
+fn ledger_shape(p: &[u8], meta: usize) -> bool
+{
+    let l = ledger_of(p, meta);
+    if l == 0 { return true; }
+    if pool_space(p, l - 4) < LEDGER { return false; }
+    let named = peers_check(p, l, I_NAME);
+    if named == false { return false; }
+    let total = p.read_u32_le(l + TOTAL);
+    let mut k = 0;
+    while k < total {
+        let y = peer_at(p, l, k);
+        if row_right(p, y, SCORES) != 0 { return false; }
+        let good = table_sound(p, y + SENT, PAIRS);
+        if good == false { return false; }
+        k = k + 1;
+    }
+    return true;
+}

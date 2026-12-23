@@ -140,3 +140,45 @@ proof
   have side "x < lo \/ hi <= x" { assumption }
   cases side >> arith
 qed
+
+theorem shifted_word: !x s. x * pow2 s < WORD ==> x < WORD ==> MOD (MOD x WORD * pow2 s) WORD = x * pow2 s
+proof
+  intro
+  have small "MOD x WORD = x" { apply within_word; assumption }
+  rewrite [small]; apply within_word; assumption
+qed
+
+theorem choose_room: !d m s off start x q p1 p2 f R W r z c p h nf vf P.
+  f p = Adr d off ==> f p1 = Ext (AddR 1 0 0 0 d d m s) ==> f p2 = Ext (Breg 0 d) ==>
+  WADD p 4 = p1 ==> WADD p1 4 = p2 ==> WADD p off = start ==>
+  ~(d = 31) ==> ~(m = 31) ==> ~(m = d) ==> r m = x ==> x < WORD ==>
+  start + x * pow2 s = q ==> q < WORD ==>
+  returns f R W (Mach (UPDATE (UPDATE r d start) d q) z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have dn "(d = 31) = F" { simp }
+  have mn "(m = 31) = F" { simp }
+  have md "(m = d) = F" { simp }
+  have low "x * pow2 s < WORD" { arith }
+  have first "start < WORD" { arith }
+  have part "MOD (MOD x WORD * pow2 s) WORD = x * pow2 s" { apply shifted_word >> assumption }
+  have keep "MOD start WORD = start" { apply within_word; assumption }
+  have whole "MOD q WORD = q" { apply within_word; assumption }
+  have near "WADD p 4 = p1" { assumption }
+  have next "WADD p1 4 = p2" { assumption }
+  have spot "WADD p off = start" { assumption }
+  have own "r m = x" { assumption }
+  have sum "start + x * pow2 s = q" { assumption }
+  apply enter "Adr d off" { assumption }
+  rewrite [go_def, near, spot]
+  apply enter "Ext (AddR 1 0 0 0 d d m s)" { assumption }
+  have added "!R W z c p h nf vf. ago (AddR 1 0 0 0 d d m s) R W (UPDATE r d start) z c p h nf vf = Mach (UPDATE (UPDATE r d start) d q) z c (WADD p 4) h nf vf"
+  { intro; rewrite [ago_def]
+    simp [aadd_def, aput_def, aget_def, ashift_def, asum_def, alim_def, UPDATE_def, dn, mn, md, own, keep, part, sum, whole, add_zero] }
+  rewrite [go_def, added, next]
+  apply enter "Ext (Breg 0 d)" { assumption }
+  have gone "!R W z c p h nf vf. ago (Breg 0 d) R W (UPDATE (UPDATE r d start) d q) z c p h nf vf = Mach (UPDATE (UPDATE r d start) d q) z c q h nf vf"
+  { intro; rewrite [ago_def]; simp [aget_def, alim_def, UPDATE_def, dn, whole] }
+  rewrite [go_def, gone]; assumption
+qed

@@ -184,8 +184,9 @@ pub fn instances(goal: Option<&Term>, facts: &[Thm]) -> Res<Vec<Thm>> {
     if let Some(g) = goal {
         terms.push(g);
     }
-    let mut out = vec![];
-    for p in products(&terms).into_iter().take(PRODUCTS) {
+    let found = products(&terms);
+    let mut out = crate::ring::equations(&found, facts)?;
+    for p in found.into_iter().take(PRODUCTS) {
         let Some((a, b)) = product(&p) else { continue };
         out.push(swap(&a, &b)?);
         spread(&a, &b, &mut out)?;

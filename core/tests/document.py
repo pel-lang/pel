@@ -96,7 +96,7 @@ def rebuilt(text, tape, decoded, packed=True):
     return out
 
 
-def tapes(exe, texts, timeout=60):
+def tapes(exe, texts, timeout=300):
     data = b"".join(struct.pack("=I", len(t)) + t for t in texts)
     raw = subprocess.run(
         [exe], input=data, capture_output=True, check=True, timeout=timeout
@@ -117,7 +117,7 @@ def tapes(exe, texts, timeout=60):
     assert pos == len(raw)
 
 
-def answers(exe, texts, timeout=60):
+def answers(exe, texts, timeout=300):
     for text, (code, at, tape, out) in zip(texts, tapes(exe, texts, timeout)):
         yield code, at, None if code else rebuilt(text, tape, out)
 

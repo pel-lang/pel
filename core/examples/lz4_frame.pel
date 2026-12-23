@@ -38,17 +38,46 @@ const SIZED: usize = 8;
 const HASHES: usize = 4;
 const NAMED: usize = 1;
 
+spec fn booked(t: &[u64]) -> bool { if t[DICT] == 0 { true } else { 16 + t[DICT] <= t[AT] } }
+
+spec fn carried(t: &[u64]) -> bool {
+    if t[REST] == 0 { true } else { if t[DICT] == 0 { t[PHASE] == START || t[PHASE] == SKIP } else { true } }
+}
+
 spec fn fits(t: &[u64], size: usize) -> bool {
-    t.len() >= STATE && t[AT] <= size && t[FLOOR] <= t[AT]
-        && t[HASHED] <= t[AT] && t[FLOOR] <= t[HASHED] && t[PHASE] <= LEGACY
-        && t[MOST] <= CHUNK && t[REST] < 16 && t[DICT] <= WINDOW
-        && (t[DICT] == 0 || 16 + t[DICT] <= t[AT])
+    if t.len() >= STATE {
+        t[AT] <= size && t[FLOOR] <= t[HASHED] && t[HASHED] <= t[AT] && t[AT] < t[HASHED] + 16
+            && t[PHASE] <= LEGACY && t[MOST] <= CHUNK && t[REST] < 16 && t[DICT] <= WINDOW
+            && booked(t) == true && carried(t) == true
+    } else { false }
 }
 
 spec fn origin(t: &[u64]) -> usize { if t[DICT] == 0 { 0 } else { t[DICT] + 16 } }
 
+lemma fits_builds(t: &[u64], size: usize)
+    requires t.len() >= STATE, t[AT] <= size, t[FLOOR] <= t[HASHED], t[HASHED] <= t[AT], t[AT] < t[HASHED] + 16,
+        t[PHASE] <= LEGACY, t[MOST] <= CHUNK, t[REST] < 16, t[DICT] <= WINDOW, booked(t) == true, carried(t) == true
+    ensures fits(t, size) == true
+{}
+
+lemma booked_builds(t: &[u64], dictionary: usize, at: usize)
+    requires t.len() >= STATE, t[DICT] == dictionary, t[AT] == at, dictionary == 0 || 16 + dictionary <= at
+    ensures booked(t) == true
+{}
+
+lemma booked_opens(t: &[u64])
+    requires booked(t) == true
+    ensures t[DICT] == 0 || 16 + t[DICT] <= t[AT]
+{}
+
+lemma fits_opens(t: &[u64], size: usize)
+    requires fits(t, size) == true
+    ensures t.len() >= STATE, t[AT] <= size, t[FLOOR] <= t[HASHED], t[HASHED] <= t[AT], t[AT] < t[HASHED] + 16,
+        t[PHASE] <= LEGACY, t[MOST] <= CHUNK, t[REST] < 16, t[DICT] <= WINDOW, booked(t) == true, carried(t) == true
+{}
+
 fn home(t: &[u64]) -> usize
-    requires t.len() >= STATE
+    requires t.len() >= STATE, t[DICT] <= WINDOW
     ensures result == origin(t)
 {
     if t[DICT] == 0 { return 0; }
@@ -57,49 +86,65 @@ fn home(t: &[u64]) -> usize
 
 fn wait_for(t: &mut [u64], n: usize) -> Step
     requires t.len() >= STATE
+    ensures forall c in 0..t.len(): c != NEED ==> t[c] == old(t[c])
 {
     t[NEED] = n;
     return Step::More;
 }
 
 fn hash(t: &mut [u64], out: &mut [u8]) -> usize
-    requires fits(t, out.len()) == true
+    requires t.len() >= STATE, t[HASHED] <= t[AT], t[AT] <= out.len(), t[REST] < 16,
+        t[REST] == 0 || 16 <= out.len()
+    ensures old(t[HASHED]) <= t[HASHED], t[HASHED] <= t[AT], t[AT] < t[HASHED] + 16, t[REST] < 16,
+        old(t[REST]) == 0 ==> t[REST] == 0,
+        forall c in 0..t.len(): c != HASHED && c != REST && (c < LANES || c > LANES + 3) ==> t[c] == old(t[c])
 {
+    let at = t[AT];
     let mut from = t[HASHED];
     let mut rest = t[REST];
+    let mut a = t[LANES];
+    let mut b = t[LANES + 1];
+    let mut c = t[LANES + 2];
+    let mut d = t[LANES + 3];
     if rest > 0 {
-        while from < t[AT] && rest < 16 {
+        while from < at && rest < 16
+            invariant old(t[HASHED]) <= from, from <= at, rest <= 16, forall j in 0..t.len(): t[j] == old(t[j])
+        {
             out[rest] = out[from];
             from = from + 1;
             rest = rest + 1;
         }
         if rest == 16 {
-            let (a, b, c, d) = stripes(out[0..16], t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]);
-            t[LANES] = a;
-            t[LANES + 1] = b;
-            t[LANES + 2] = c;
-            t[LANES + 3] = d;
+            let (p, q, r, s) = stripes(out[0..16], a, b, c, d);
+            a = p;
+            b = q;
+            c = r;
+            d = s;
             rest = 0;
         }
-        t[REST] = rest;
     }
-    let n = t[AT] - from;
+    assert forall j in 0..t.len(): t[j] == old(t[j]);
+    let n = at - from;
     let end = from + (n - n % 16);
-    let (a, b, c, d) = stripes(out[from..end], t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]);
-    t[LANES] = a;
-    t[LANES + 1] = b;
-    t[LANES + 2] = c;
-    t[LANES + 3] = d;
+    assert end <= at;
+    assert at - end < 16;
+    let (e, f, g, h) = stripes(out[from..end], a, b, c, d);
+    t[LANES] = e;
+    t[LANES + 1] = f;
+    t[LANES + 2] = g;
+    t[LANES + 3] = h;
+    t[REST] = rest;
     t[HASHED] = end;
+    assert t[AT] == at;
     return 0;
 }
 
 fn total(t: &[u64], out: &[u8]) -> usize
-    requires fits(t, out.len()) == true
+    requires fits(t, out.len()) == true, t[PHASE] == BLOCKS
 {
     let mut h = P5;
     if t[TOTAL] >= 16 {
-        h = mixed(t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]);
+        h = mixed(t[LANES] & LOW, t[LANES + 1] & LOW, t[LANES + 2] & LOW, t[LANES + 3] & LOW);
     }
     h = h.wrapping_add(t[TOTAL]);
     if t[REST] > 0 { return finish(h, out[0..t[REST]]); }
@@ -107,13 +152,18 @@ fn total(t: &[u64], out: &[u8]) -> usize
 }
 
 fn opening(t: &mut [u64], flags: usize, most: usize, content: usize) -> usize
-    requires t.len() >= STATE
+    requires fits(t, t[AT]) == true, most <= CHUNK
+    ensures fits(t, t[AT]) == true, t[AT] == old(t[AT]), t[PHASE] == BLOCKS, t[REST] == 0
 {
+    fits_opens(t, t[AT]);
+    booked_opens(t);
+    let at = t[AT];
+    let dictionary = t[DICT];
     t[PHASE] = BLOCKS;
     t[FLAGS] = flags;
     t[MOST] = most;
-    t[FLOOR] = t[AT] - t[DICT];
-    t[HASHED] = t[AT];
+    t[FLOOR] = at - dictionary;
+    t[HASHED] = at;
     t[REST] = 0;
     t[TOTAL] = 0;
     t[CONTENT] = content;
@@ -121,12 +171,14 @@ fn opening(t: &mut [u64], flags: usize, most: usize, content: usize) -> usize
     t[LANES + 1] = START2;
     t[LANES + 2] = START3;
     t[LANES + 3] = START4;
+    booked_builds(t, dictionary, at);
+    fits_builds(t, t[AT]);
     return 0;
 }
 
 fn begin(t: &mut [u64], s: &[u8]) -> (Step, usize)
-    requires t.len() >= STATE, s.len() >= 4
-    ensures result.1 <= s.len()
+    requires fits(t, t[AT]) == true, t[PHASE] == START || t[PHASE] == LEGACY, s.len() >= 4
+    ensures result.1 <= s.len(), fits(t, t[AT]) == true, t[AT] == old(t[AT])
 {
     let magic = s.read_u32_le(0);
     if magic >> 4 == PASS {
@@ -144,7 +196,7 @@ fn begin(t: &mut [u64], s: &[u8]) -> (Step, usize)
     if s.len() < 7 { return (wait_for(t, 7), 0); }
     let flags = s[4];
     let shape = s[5];
-    if flags >> 6 != 1 || flags & 2 != 0 || shape & 143 != 0 || shape < 64 {
+    if flags >> 6 != 1 || flags & 2 != 0 || shape & 15 != 0 || shape < 64 || shape >= 128 {
         return (Step::Header, 0);
     }
     let mut size = 6;
@@ -159,8 +211,8 @@ fn begin(t: &mut [u64], s: &[u8]) -> (Step, usize)
 }
 
 fn closing(t: &mut [u64], out: &[u8], s: &[u8]) -> (Step, usize)
-    requires fits(t, out.len()) == true, s.len() >= 4
-    ensures result.1 <= s.len()
+    requires fits(t, out.len()) == true, t[PHASE] == BLOCKS, s.len() >= 4
+    ensures result.1 <= s.len(), fits(t, out.len()) == true
 {
     let flags = t[FLAGS];
     if flags & SIZED != 0 && t[CONTENT] != t[TOTAL] { return (Step::Size, 0); }
@@ -175,9 +227,13 @@ fn closing(t: &mut [u64], out: &[u8], s: &[u8]) -> (Step, usize)
 }
 
 fn block(t: &mut [u64], out: &mut [u8], s: &[u8]) -> (Step, usize)
-    requires fits(t, out.len()) == true, s.len() >= 4, out.len() < 281474976710656
-    ensures result.1 <= s.len()
+    requires fits(t, out.len()) == true, t[PHASE] == BLOCKS || t[PHASE] == LEGACY, s.len() >= 4,
+        out.len() < 281474976710656
+    ensures result.1 <= s.len(), fits(t, out.len()) == true
 {
+    fits_opens(t, out.len());
+    booked_opens(t);
+    let dictionary = t[DICT];
     let head = s.read_u32_le(0);
     let mut size = head;
     let mut plain = false;
@@ -201,6 +257,7 @@ fn block(t: &mut [u64], out: &mut [u8], s: &[u8]) -> (Step, usize)
     if plain {
         if room < size { return (Step::Drain, 0); }
         copy(out[at..at + size], s[4..4 + size]);
+        assert made <= room;
     } else {
         let mut low = t[FLOOR];
         if flags & ALONE != 0 { low = at; }
@@ -213,16 +270,20 @@ fn block(t: &mut [u64], out: &mut [u8], s: &[u8]) -> (Step, usize)
         if answer != Answer::Ok { return (Step::Block, 0); }
         made = low + stop - at;
         if made > t[MOST] { return (Step::Block, 0); }
+        assert made <= room;
     }
+    assert at + made <= out.len();
     t[AT] = at + made;
     t[TOTAL] = t[TOTAL].wrapping_add(made);
     if flags & HASHES != 0 { hash(t, out); } else { t[HASHED] = t[AT]; }
+    booked_builds(t, dictionary, at + made);
+    fits_builds(t, out.len());
     return (Step::More, end);
 }
 
 fn advance(t: &mut [u64], out: &mut [u8], s: &[u8]) -> (Step, usize)
     requires fits(t, out.len()) == true, 0 < s.len(), out.len() < 281474976710656
-    ensures result.1 <= s.len()
+    ensures result.1 <= s.len(), fits(t, out.len()) == true
 {
     let phase = t[PHASE];
     if phase == SKIP {
@@ -251,8 +312,13 @@ fn advance(t: &mut [u64], out: &mut [u8], s: &[u8]) -> (Step, usize)
 
 pub fn lz4_open(t: &mut [u64], dictionary: usize) -> usize
     requires t.len() >= STATE, dictionary <= WINDOW
+    ensures result == origin(t), fits(t, result) == true
 {
-    for k in 0..STATE { t[k] = 0; }
+    for k in 0..STATE
+        invariant forall j in 0..k: t[j] == 0
+    {
+        t[k] = 0;
+    }
     t[DICT] = dictionary;
     t[AT] = home(t);
     t[HASHED] = t[AT];
@@ -261,7 +327,7 @@ pub fn lz4_open(t: &mut [u64], dictionary: usize) -> usize
 
 pub fn lz4_read(t: &mut [u64], out: &mut [u8], src: &[u8]) -> (Step, usize)
     requires fits(t, out.len()) == true, out.len() < 281474976710656
-    ensures result.1 <= src.len()
+    ensures result.1 <= src.len(), fits(t, out.len()) == true
 {
     let mut i = 0;
     t[NEED] = 1;
@@ -303,23 +369,43 @@ fn moved(out: &mut [u8], to: usize, from: usize, end: usize) -> usize
 
 pub fn lz4_drop(t: &mut [u64], out: &mut [u8]) -> usize
     requires fits(t, out.len()) == true
-    ensures result == t[AT], origin(t) <= result, result <= origin(t) + WINDOW || result == old(t[AT])
+    ensures fits(t, out.len()) == true, result == t[AT], origin(t) <= result,
+        result <= origin(t) + WINDOW || result == old(t[AT])
 {
+    fits_opens(t, out.len());
+    booked_opens(t);
+    let dictionary = t[DICT];
     let at = t[AT];
+    let hashed = t[HASHED];
     let first = home(t);
     if t[PHASE] != START && (t[FLAGS] & ALONE == 0 || t[DICT] == 0) {
         if at <= first + WINDOW { return at; }
         let from = at - WINDOW;
-        t[AT] = moved(out, first, from, at);
         let shift = from - first;
-        if t[FLOOR] > shift { t[FLOOR] = t[FLOOR] - shift; } else { t[FLOOR] = 0; }
-        if t[FLOOR] < first { t[FLOOR] = first; }
-        t[HASHED] = t[HASHED] - shift;
-        return t[AT];
+        assert shift + first + WINDOW == at;
+        assert shift <= hashed;
+        let end = moved(out, first, from, at);
+        assert end == first + WINDOW;
+        let mut low = t[FLOOR];
+        if low < from { low = from; }
+        let floor = low - shift;
+        let summed = hashed - shift;
+        assert summed <= end;
+        assert end < summed + 16;
+        assert floor <= summed;
+        t[AT] = end;
+        t[FLOOR] = floor;
+        t[HASHED] = summed;
+        booked_builds(t, dictionary, end);
+        fits_builds(t, out.len());
+        return end;
     }
-    if t[HASHED] < at { t[REST] = moved(out, 0, t[HASHED], at); }
+    let mut rest = t[REST];
+    if t[HASHED] < at { rest = moved(out, 0, t[HASHED], at); }
+    t[REST] = rest;
     t[AT] = first;
     t[HASHED] = first;
     t[FLOOR] = first;
+    fits_builds(t, out.len());
     return first;
 }

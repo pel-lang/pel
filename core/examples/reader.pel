@@ -1,0 +1,1608 @@
+use value;
+use nesting;
+use integer;
+use spelling;
+use events;
+use refusals;
+
+spec fn ended_at(s: &[u8], i: usize, close: usize, n: usize, up: usize) -> bool {
+    if done(s, i, close, n, up) { stops(s, i) } else { false }
+}
+
+lemma ended_make(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires done(s, i, close, n, up) == true, stops(s, i) == true
+    ensures ended_at(s, i, close, n, up) == true
+{
+}
+
+lemma ended_parts(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ended_at(s, i, close, n, up) == true
+    ensures done(s, i, close, n, up) == true, stops(s, i) == true
+{
+    if done(s, i, close, n, up) { } else { }
+}
+
+spec fn going(s: &[u8], i: usize, close: usize, n: usize, up: usize) -> bool {
+    if close >= 512 { ready(s, i, close - 512, n, up) } else if i < s.len() || close == 256 { ended_at(s, i, close, n, up) } else { valid(s) == false }
+}
+
+spec fn asking(s: &[u8], i: usize, close: usize, n: usize, up: usize) -> bool {
+    if i >= s.len() { going(s, i, close, n, up) } else if close == 256 && blank(s[i]) { false } else { ready(s, i, close, n, up) }
+}
+
+spec fn loose(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize) -> bool {
+    if standing(t, o, s, i, n, up, count, used) { going(s, i, close, n, up) } else { false }
+}
+
+spec fn tight(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize) -> bool {
+    if standing(t, o, s, i, n, up, count, used) { asking(s, i, close, n, up) } else { false }
+}
+
+lemma loose_make(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == true, going(s, i, close, n, up) == true
+    ensures loose(t, o, s, i, n, up, close, count, used) == true
+{
+}
+
+lemma loose_off(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == false
+    ensures loose(t, o, s, i, n, up, close, count, used) == false, tight(t, o, s, i, n, up, close, count, used) == false
+{
+}
+
+lemma loose_on(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == true
+    ensures loose(t, o, s, i, n, up, close, count, used) == going(s, i, close, n, up), tight(t, o, s, i, n, up, close, count, used) == asking(s, i, close, n, up)
+{
+}
+
+lemma loose_parts(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true
+    ensures standing(t, o, s, i, n, up, count, used) == true, going(s, i, close, n, up) == true
+{
+    if standing(t, o, s, i, n, up, count, used) { loose_on(t, o, s, i, n, up, close, count, used); } else { loose_off(t, o, s, i, n, up, close, count, used); }
+}
+
+lemma tight_parts(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true
+    ensures standing(t, o, s, i, n, up, count, used) == true, asking(s, i, close, n, up) == true
+{
+    if standing(t, o, s, i, n, up, count, used) { loose_on(t, o, s, i, n, up, close, count, used); } else { loose_off(t, o, s, i, n, up, close, count, used); }
+}
+
+lemma tight_make(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires standing(t, o, s, i, n, up, count, used) == true, asking(s, i, close, n, up) == true
+    ensures tight(t, o, s, i, n, up, close, count, used) == true
+{
+    loose_on(t, o, s, i, n, up, close, count, used);
+}
+
+lemma going_ready(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires going(s, i, close, n, up) == true, close >= 512
+    ensures ready(s, i, close - 512, n, up) == true
+{
+}
+
+lemma going_ended(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires going(s, i, close, n, up) == true, close < 512, i < s.len() || close == 256
+    ensures ended_at(s, i, close, n, up) == true
+{
+}
+
+lemma going_lost(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires i >= s.len(), close < 512, close != 256
+    ensures going(s, i, close, n, up) == (valid(s) == false)
+{
+}
+
+lemma going_done(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires going(s, i, close, n, up) == true, close < 512, i < s.len() || close == 256
+    ensures stops(s, i) == true, done(s, i, close, n, up) == true
+{
+    going_ended(s, i, close, n, up);
+    ended_parts(s, i, close, n, up);
+}
+
+lemma ready_going(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true
+    ensures going(s, i, close + 512, n, up) == true
+{
+}
+
+lemma done_low(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ended_at(s, i, close, n, up) == true, i < s.len() || close == 256, done(s, i, close, n, up) == true, close < 512
+    ensures going(s, i, close, n, up) == true
+{
+}
+
+lemma done_going(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires stops(s, i) == true, i <= s.len(), done(s, i, close, n, up) == true
+    ensures going(s, i, close, n, up) == true
+{
+    done_parts(s, i, close, n, up);
+    after_parts(close, mode(s, i), state(s, i) / 128, n, up);
+    ended_make(s, i, close, n, up);
+    if i < s.len() || close == 256 { done_low(s, i, close, n, up); }
+    else { refuse_unclosed(s, close, n, up); going_lost(s, i, close, n, up); }
+}
+
+lemma asking_ready(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires asking(s, i, close, n, up) == true, i < s.len()
+    ensures ready(s, i, close, n, up) == true, close == 256 ==> blank(s[i]) == false
+{
+}
+
+lemma asking_near(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, i < s.len(), close != 256 || blank(s[i]) == false
+    ensures asking(s, i, close, n, up) == true
+{
+}
+
+lemma asking_far(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires ready(s, i, close, n, up) == true, i == s.len(), i >= s.len(), close < 512, close != 256
+    ensures asking(s, i, close, n, up) == true
+{
+    refuse_open(s, close, n, up);
+    going_lost(s, i, close, n, up);
+}
+
+lemma ready_asking(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires i <= s.len(), ready(s, i, close, n, up) == true, close == 256 ==> i < s.len() && blank(s[i]) == false
+    ensures asking(s, i, close, n, up) == true
+{
+    ready_parts(s, i, close, n, up);
+    if i < s.len() { asking_near(s, i, close, n, up); } else { asking_far(s, i, close, n, up); }
+}
+
+lemma settled_after(m: usize)
+    requires settled_mode(m) == true, numeral(m) == false
+    ensures m == AFTER
+{
+}
+
+lemma blank_stops(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires done(s, i, close, n, up) == true, stops(s, i) == true, i < s.len(), done(s, i + 1, close, n, up) == true
+    ensures stops(s, i + 1) == true
+{
+    stops_parts(s, i);
+    done_parts(s, i + 1, close, n, up);
+    settled_after(mode(s, i + 1));
+    after_stops(s, i + 1);
+}
+
+lemma refuse_end(s: &[u8], close: usize, n: usize, up: usize)
+    requires going(s, s.len(), close, n, up) == true, close != 256
+    ensures valid(s) == false
+{
+    if close >= 512 { going_ready(s, s.len(), close, n, up); refuse_open(s, close - 512, n, up); }
+    else { going_lost(s, s.len(), close, n, up); }
+}
+
+lemma loose_blank(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i < s.len(), blank(s[i]) == true
+    ensures loose(t, o, s, i + 1, n, up, close, count, used) == true
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    blank_still(s, i);
+    step_still(t, o, s, i, n, up, count, used);
+    if close >= 512 {
+        going_ready(s, i, close, n, up);
+        ready_blank(s, i, close - 512, n, up);
+        ready_going(s, i + 1, close - 512, n, up);
+    } else {
+        going_done(s, i, close, n, up);
+        done_blank(s, i, close, n, up);
+        blank_stops(s, i, close, n, up);
+        done_going(s, i + 1, close, n, up);
+    }
+    loose_make(t, o, s, i + 1, n, up, close, count, used);
+}
+
+lemma tight_blank(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), blank(s[i]) == true
+    ensures tight(t, o, s, i + 1, n, up, close, count, used) == true
+{
+    tight_parts(t, o, s, i, n, up, close, count, used);
+    blank_still(s, i);
+    step_still(t, o, s, i, n, up, count, used);
+    asking_ready(s, i, close, n, up);
+    ready_blank(s, i, close, n, up);
+    ready_asking(s, i + 1, close, n, up);
+    tight_make(t, o, s, i + 1, n, up, close, count, used);
+}
+
+lemma blank_at(s: &[u8], i: usize, j: usize, k: usize)
+    requires forall q in i..j: blank(s[q]) == true, i <= k, k < j
+    ensures blank(s[k]) == true
+{
+}
+
+lemma loose_blanks(t: &[u64], o: &[u8], s: &[u8], i: usize, j: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, forall q in i..j: blank(s[q]) == true, j <= s.len()
+    ensures i <= j ==> loose(t, o, s, j, n, up, close, count, used) == true
+{
+    induction j;
+    if i < j { blank_at(s, i, j, j - 1); loose_blank(t, o, s, j - 1, n, up, close, count, used); }
+}
+
+lemma tight_blanks(t: &[u64], o: &[u8], s: &[u8], i: usize, j: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, forall q in i..j: blank(s[q]) == true, j <= s.len()
+    ensures i <= j ==> tight(t, o, s, j, n, up, close, count, used) == true
+{
+    induction j;
+    if i < j { blank_at(s, i, j, j - 1); tight_blank(t, o, s, j - 1, n, up, close, count, used); }
+}
+
+lemma loose_comma(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i < s.len(), s[i] == 44, close < 256
+    ensures count <= i, close == 125 ==> tight(t, o, s, i + 1, n, up, 257, count + 1, used) == true, close != 125 ==> tight(t, o, s, i + 1, n, up, close, count + 1, used) == true
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    going_done(s, i, close, n, up);
+    after_parts(close, mode(s, i), state(s, i) / 128, n, up);
+    on_comma(t, o, s, i, n, up, count, close, used);
+    if close == 125 { ready_asking(s, i + 1, 257, n, up); tight_make(t, o, s, i + 1, n, up, 257, count + 1, used); }
+    else { ready_asking(s, i + 1, 93, n, up); tight_make(t, o, s, i + 1, n, up, 93, count + 1, used); }
+}
+
+lemma loose_start(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close >= 512, blank(s[i]) == false
+    ensures tight(t, o, s, i, n, up, close - 512, count, used) == true, close == 768 || close == 605 || close == 637 || close == 769
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    going_ready(s, i, close, n, up);
+    ready_parts(s, i, close - 512, n, up);
+    ready_asking(s, i, close - 512, n, up);
+    tight_make(t, o, s, i, n, up, close - 512, count, used);
+}
+
+lemma loose_count(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true
+    ensures count <= i
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    stand_parts(t, o, s, i, n, up, count, used);
+    pending_few(s, i, depth(s, i));
+}
+
+lemma tight_count(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true
+    ensures count <= i
+{
+    tight_parts(t, o, s, i, n, up, close, count, used);
+    stand_parts(t, o, s, i, n, up, count, used);
+    pending_few(s, i, depth(s, i));
+}
+
+lemma loose_shape(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close < 256
+    ensures close == 93 || close == 125, n > up + 2
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    going_done(s, i, close, n, up);
+    after_parts(close, mode(s, i), state(s, i) / 128, n, up);
+}
+
+spec fn again(t: &[u64], up: usize) -> usize { if up == 0 { 256 } else { t[up] % 256 + 2 } }
+
+lemma loose_again(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires i <= s.len(), mode(s, i) == AFTER, standing(t, o, s, i, n, up, count, used) == true, settled_mode(mode(s, i)) == true, n > up + 2
+    ensures loose(t, o, s, i, n, up, again(t, up), count, used) == true
+{
+    after_stops(s, i);
+    reclose(t, o, s, i, n, up, count, used);
+    if up == 0 { done_going(s, i, 256, n, up); loose_make(t, o, s, i, n, up, 256, count, used); }
+    else { done_going(s, i, t[up] % 256 + 2, n, up); loose_make(t, o, s, i, n, up, t[up] % 256 + 2, count, used); }
+}
+
+lemma loose_close(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), loose(t0, o, s, i, n, up, close, count, used) == true, i < s.len(), s[i] == close, close < 256,
+        forall k in 0..up: t1[k] == t0[k], forall k in up + 2..n: t1[k] == t0[k],
+        t1[up] == close - 2 + 256 * (count + 1), t1[up + 1] == n
+    ensures loose(t1, o, s, i + 1, n, t0[up + 1], again(t1, t0[up + 1]), t0[up] / 256, used) == true
+{
+    loose_parts(t0, o, s, i, n, up, close, count, used);
+    going_done(s, i, close, n, up);
+    on_close(t0, t1, o, s, i, n, up, count, close, used);
+    loose_again(t1, o, s, i + 1, n, t0[up + 1], t0[up] / 256, used);
+}
+
+lemma tight_close(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), tight(t0, o, s, i, n, up, close, count, used) == true, i < s.len(), n == up + 2, close == 93 && s[i] == 93 || close == 257 && s[i] == 125,
+        forall k in 0..up: t1[k] == t0[k], t1[up] == s[i] - 2, t1[up + 1] == n
+    ensures loose(t1, o, s, i + 1, n, t0[up + 1], again(t1, t0[up + 1]), t0[up] / 256, used) == true
+{
+    tight_parts(t0, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    on_empty(t0, t1, o, s, i, n, up, count, close, used);
+    loose_again(t1, o, s, i + 1, n, t0[up + 1], t0[up] / 256, used);
+}
+
+lemma tight_open(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), tight(t0, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, s[i] == 91 || s[i] == 123,
+        forall k in 0..n: t1[k] == t0[k], t1[n] == s[i] + 256 * count, t1[n + 1] == up
+    ensures s[i] == 91 ==> tight(t1, o, s, i + 1, n + 2, n, 93, 0, used) == true, s[i] == 123 ==> tight(t1, o, s, i + 1, n + 2, n, 257, 0, used) == true
+{
+    tight_parts(t0, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    on_open(t0, t1, o, s, i, n, up, count, close, used);
+    if s[i] == 91 { ready_asking(s, i + 1, 93, n + 2, n); tight_make(t1, o, s, i + 1, n + 2, n, 93, 0, used); }
+    else { ready_asking(s, i + 1, 257, n + 2, n); tight_make(t1, o, s, i + 1, n + 2, n, 257, 0, used); }
+}
+
+lemma value_loose(t: &[u64], o: &[u8], s: &[u8], z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires stops(s, z) == true, z <= s.len(), standing(t, o, s, z, n, up, count, used) == true, done(s, z, close, n, up) == true
+    ensures loose(t, o, s, z, n, up, close, count, used) == true
+{
+    done_going(s, z, close, n, up);
+    loose_make(t, o, s, z, n, up, close, count, used);
+}
+
+lemma tight_true(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), i + 4 <= s.len(), tight(t0, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, n > up,
+        s[i] == 116, s[i + 1] == 114, s[i + 2] == 117, s[i + 3] == 101, forall k in 0..n: t1[k] == t0[k], t1[n] == 116, t1[n + 1] == 0
+    ensures loose(t1, o, s, i + 4, n + 2, up, close, count, used) == true
+{
+    tight_parts(t0, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    true_text(s, i, close, n, up);
+    on_word(t0, t1, o, s, i, i + 4, n, up, count, close, used);
+    after_stops(s, i + 4);
+    value_loose(t1, o, s, i + 4, n + 2, up, close, count, used);
+}
+
+lemma tight_null(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), i + 4 <= s.len(), tight(t0, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, n > up,
+        s[i] == 110, s[i + 1] == 117, s[i + 2] == 108, s[i + 3] == 108, forall k in 0..n: t1[k] == t0[k], t1[n] == 110, t1[n + 1] == 0
+    ensures loose(t1, o, s, i + 4, n + 2, up, close, count, used) == true
+{
+    tight_parts(t0, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    null_text(s, i, close, n, up);
+    on_word(t0, t1, o, s, i, i + 4, n, up, count, close, used);
+    after_stops(s, i + 4);
+    value_loose(t1, o, s, i + 4, n + 2, up, close, count, used);
+}
+
+lemma tight_false(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), i + 5 <= s.len(), tight(t0, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, n > up,
+        s[i] == 102, s[i + 1] == 97, s[i + 2] == 108, s[i + 3] == 115, s[i + 4] == 101, forall k in 0..n: t1[k] == t0[k], t1[n] == 102, t1[n + 1] == 0
+    ensures loose(t1, o, s, i + 5, n + 2, up, close, count, used) == true
+{
+    tight_parts(t0, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    false_text(s, i, close, n, up);
+    on_word(t0, t1, o, s, i, i + 5, n, up, count, close, used);
+    after_stops(s, i + 5);
+    value_loose(t1, o, s, i + 5, n + 2, up, close, count, used);
+}
+
+spec fn named(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize) -> bool {
+    if n > up + 2 { if colon(s, i) { standing(t, o, s, i, n, up, count, used) } else { false } } else { false }
+}
+
+lemma named_make(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires colon(s, i) == true, standing(t, o, s, i, n, up, count, used) == true, n > up + 2
+    ensures named(t, o, s, i, n, up, count, used) == true
+{
+}
+
+lemma named_off(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires colon(s, i) == false || n <= up + 2
+    ensures named(t, o, s, i, n, up, count, used) == false
+{
+}
+
+lemma named_on(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires colon(s, i) == true, n > up + 2
+    ensures named(t, o, s, i, n, up, count, used) == standing(t, o, s, i, n, up, count, used)
+{
+}
+
+lemma named_parts(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires named(t, o, s, i, n, up, count, used) == true
+    ensures colon(s, i) == true, standing(t, o, s, i, n, up, count, used) == true, n > up + 2
+{
+    if n > up + 2 && colon(s, i) { named_on(t, o, s, i, n, up, count, used); } else { named_off(t, o, s, i, n, up, count, used); }
+}
+
+lemma named_colon(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires i < s.len(), named(t, o, s, i, n, up, count, used) == true, s[i] == 58
+    ensures tight(t, o, s, i + 1, n, up, 125, count, used) == true, loose(t, o, s, i + 1, n, up, 637, count, used) == true
+{
+    named_parts(t, o, s, i, n, up, count, used);
+    on_colon(t, o, s, i, n, up, count, used);
+    ready_asking(s, i + 1, 125, n, up);
+    tight_make(t, o, s, i + 1, n, up, 125, count, used);
+    ready_going(s, i + 1, 125, n, up);
+    loose_make(t, o, s, i + 1, n, up, 637, count, used);
+}
+
+lemma named_blank(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires i < s.len(), named(t, o, s, i, n, up, count, used) == true, blank(s[i]) == true
+    ensures named(t, o, s, i + 1, n, up, count, used) == true
+{
+    named_parts(t, o, s, i, n, up, count, used);
+    colon_blank(t, o, s, i, n, up, count, used);
+    named_make(t, o, s, i + 1, n, up, count, used);
+}
+
+lemma named_blanks(t: &[u64], o: &[u8], s: &[u8], i: usize, j: usize, n: usize, up: usize, count: usize, used: usize)
+    requires j <= s.len(), named(t, o, s, i, n, up, count, used) == true, forall q in i..j: blank(s[q]) == true
+    ensures i <= j ==> named(t, o, s, j, n, up, count, used) == true
+{
+    induction j;
+    if i < j { blank_at(s, i, j, j - 1); named_blank(t, o, s, j - 1, n, up, count, used); }
+}
+
+lemma tight_text(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), tight(t0, o, s, i, n, up, close, count, used) == true, s[i] == 34, i < z, z < s.len(), s[z] == 34, n > up,
+        plainly(s, i, z) == true, state(s, z) == state(s, i + 1), forall k in 0..n: t1[k] == t0[k], t1[n] == 34 + 256 * (z - i - 1), t1[n + 1] == i + 1
+    ensures close != 257 ==> loose(t1, o, s, z + 1, n + 2, up, close, count, used) == true, close == 257 ==> named(t1, o, s, z + 1, n + 2, up, count, used) == true
+{
+    tight_parts(t0, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    on_text(t0, t1, o, s, i, z, n, up, count, close, used);
+    if close == 257 { named_make(t1, o, s, z + 1, n + 2, up, count, used); }
+    else { after_stops(s, z + 1); value_loose(t1, o, s, z + 1, n + 2, up, close, count, used); }
+}
+
+lemma tight_string(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), s[i] == 34
+    ensures lettered(mode(s, i + 1)) == true, plainly(s, i, i + 1) == true
+{
+    tight_parts(t, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    string_start(s, i, close, n, up);
+}
+
+lemma tight_ready(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len()
+    ensures ready(s, i, close, n, up) == true, standing(t, o, s, i, n, up, count, used) == true, close == 256 || close == 93 || close == 125 || close == 257, close == 125 ==> n > up + 2
+{
+    tight_parts(t, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    ready_parts(s, i, close, n, up);
+}
+
+lemma tight_number(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], i: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires stops(s, z) == true, t1.len() == t0.len(), z <= s.len(), tight(t0, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, digit(s[i]) == true || s[i] == 45,
+        extent(s, i, z) == z, i < z, done(s, z, close, n + 2, up) == true, forall k in 0..n: t1[k] == t0[k], same_number(t1, s, i, n) == true
+    ensures loose(t1, o, s, z, n + 2, up, close, count, used) == true
+{
+    tight_parts(t0, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    on_number(t0, t1, o, s, i, z, n, up, count, close, used);
+    value_loose(t1, o, s, z, n + 2, up, close, count, used);
+}
+
+lemma loose_end(t: &[u64], o: &[u8], s: &[u8], n: usize, up: usize, count: usize, used: usize)
+    requires loose(t, o, s, s.len(), n, up, 256, count, used) == true
+    ensures valid(s) == true, represented(t, o, s, used, s.len()) == true, n == entry(s, s.len())
+{
+    loose_parts(t, o, s, s.len(), n, up, 256, count, used);
+    going_done(s, s.len(), 256, n, up);
+    on_end(t, o, s, n, up, count, used);
+}
+
+lemma stand_first(t: &[u64], o: &[u8], s: &[u8])
+    ensures standing(t, o, s, 0, 2, 0, 0, 0) == true
+{
+    upper_none(s, 0);
+}
+
+lemma ready_first(s: &[u8])
+    ensures ready(s, 0, 256, 2, 0) == true
+{
+}
+
+lemma loose_first(t: &[u64], o: &[u8], s: &[u8])
+    ensures loose(t, o, s, 0, 2, 0, 768, 0, 0) == true
+{
+    stand_first(t, o, s);
+    ready_first(s);
+    ready_going(s, 0, 256, 2, 0);
+    loose_make(t, o, s, 0, 2, 0, 768, 0, 0);
+}
+
+lemma asking_end(s: &[u8], i: usize, close: usize, n: usize, up: usize)
+    requires i >= s.len()
+    ensures asking(s, i, close, n, up) == going(s, i, close, n, up)
+{
+}
+
+lemma loose_late(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    ensures i >= s.len() && loose(t, o, s, i, n, up, close, count, used) == true ==> tight(t, o, s, i, n, up, close, count, used) == true
+{
+    if i >= s.len() && loose(t, o, s, i, n, up, close, count, used) {
+        loose_parts(t, o, s, i, n, up, close, count, used);
+        asking_end(s, i, close, n, up);
+        tight_make(t, o, s, i, n, up, close, count, used);
+    }
+}
+
+lemma tight_late(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    ensures i >= s.len() && tight(t, o, s, i, n, up, close, count, used) == true ==> loose(t, o, s, i, n, up, close, count, used) == true
+{
+    if i >= s.len() && tight(t, o, s, i, n, up, close, count, used) {
+        tight_parts(t, o, s, i, n, up, close, count, used);
+        asking_end(s, i, close, n, up);
+        loose_make(t, o, s, i, n, up, close, count, used);
+    }
+}
+
+spec fn texting(t: &[u64], o: &[u8], s: &[u8], a: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize) -> bool {
+    a > 0 && s[a - 1] == 34 && plainly(s, a - 1, z) && state(s, z) == state(s, a) && tight(t, o, s, a - 1, n, up, close, count, used)
+}
+
+lemma texting_make(t: &[u64], o: &[u8], s: &[u8], a: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires a > 0, s[a - 1] == 34, plainly(s, a - 1, z) == true, state(s, z) == state(s, a), tight(t, o, s, a - 1, n, up, close, count, used) == true
+    ensures texting(t, o, s, a, z, n, up, close, count, used) == true
+{
+}
+
+lemma figure_off(s: &[u8], p: usize, n: usize)
+    requires digit(s[n]) == false, p <= n
+    ensures figures(s, p, n + 1) == false
+{
+}
+
+lemma figure_last(s: &[u8], p: usize, n: usize)
+    requires figures(s, p, n + 1) == true, p <= n
+    ensures figures(s, p, n) == true, digit(s[n]) == true
+{
+    if digit(s[n]) { } else { figure_off(s, p, n); }
+}
+
+lemma rowed(s: &[u8], p: usize, n: usize)
+    requires figures(s, p, n) == true
+    ensures row(s, p, n) == true
+{
+    induction n;
+    if n > p { figure_last(s, p, n - 1); row_more(s, p, n - 1); } else { row_none(s, p, n); }
+}
+
+spec fn signed(s: &[u8], p: usize, a: usize, m: usize) -> bool {
+    if m == 0 { a == p && s[p] != 45 } else { a == p + 1 && s[p] == 45 }
+}
+
+lemma signed_parts(s: &[u8], p: usize, a: usize, m: usize)
+    requires signed(s, p, a, m) == true
+    ensures a == p && s[p] != 45 || a == p + 1 && s[p] == 45, m == 0 ==> s[p] != 45, m > 0 ==> s[p] == 45
+{
+}
+
+spec fn natural_word(t: &[u64], n: usize, w: usize, m: usize) -> bool {
+    if m == 0 { t[n] == 117 && t[n + 1] == w } else if w == 0 { t[n] == 117 && t[n + 1] == 0 } else { t[n] == 105 && t[n + 1] == 18446744073709551615 - (w - 1) }
+}
+
+lemma word_plain(t: &[u64], n: usize, w: usize, m: usize)
+    requires natural_word(t, n, w, m) == true, m == 0 || w == 0
+    ensures t[n] == 117, t[n + 1] == w
+{
+}
+
+lemma word_minus(t: &[u64], n: usize, w: usize, m: usize)
+    requires natural_word(t, n, w, m) == true, m > 0, w > 0
+    ensures t[n] == 105, t[n + 1] == 18446744073709551615 - (w - 1)
+{
+}
+
+lemma integer_same(t: &[u64], s: &[u8], p: usize, a: usize, m: usize, z: usize, n: usize, w: usize)
+    requires n + 1 < t.len(), p < s.len(), z <= s.len(), signed(s, p, a, m) == true, extent(s, p, s.len()) == z, whole(s, p, z) == true, w == decimal(s, p, z), w <= 18446744073709551615,
+        m > 0 ==> w <= 9223372036854775808, natural_word(t, n, w, m) == true
+    ensures same_number(t, s, p, n) == true
+{
+    signed_parts(s, p, a, m);
+    if m == 0 { word_plain(t, n, w, m); whole_natural(t, s, p, z, n, w); }
+    else {
+        if w == 0 { word_plain(t, n, w, m); whole_nothing(t, s, p, z, n); }
+        else { word_minus(t, n, w, m); whole_negative(t, s, p, z, n, w); }
+    }
+}
+
+spec fn sole(s: &[u8], a: usize, z: usize) -> bool { if s[a] == 48 { z == a + 1 } else { z >= s.len() || digit(s[z]) == false } }
+
+lemma sole_parts(s: &[u8], a: usize, z: usize)
+    requires sole(s, a, z) == true
+    ensures s[a] == 48 ==> z == a + 1, z < s.len() && s[a] != 48 ==> digit(s[z]) == false
+{
+}
+
+lemma tight_integer(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], p: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires stops(s, z) == true, t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), tight(t0, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, p < z, forall k in 0..n: t1[k] == t0[k],
+        extent(s, p, z) == z, done(s, z, close, n + 2, up) == true, same_number(t1, s, p, n) == true, p < s.len()
+    ensures loose(t1, o, s, z, n + 2, up, close, count, used) == true
+{
+    tight_number(t0, t1, o, s, p, z, n, up, close, count, used);
+}
+
+lemma integer_read(s: &[u8], p: usize, a: usize, m: usize, z: usize, w: usize, close: usize, n: usize, up: usize)
+    requires ready(s, p, close, n, up) == true, close != 257, n > up, signed(s, p, a, m) == true, a < z, z <= s.len(), z <= a + 19,
+        figures(s, a, z) == true, taken_up(s, a, z, w) == true, sole(s, a, z) == true, z < s.len() ==> s[z] != 46 && s[z] != 101 && s[z] != 69
+    ensures stops(s, z) == true, extent(s, p, z) == z, extent(s, p, s.len()) == z, whole(s, p, z) == true, w == decimal(s, p, z), done(s, z, close, n + 2, up) == true, p < z
+{
+    rowed(s, a, z);
+    taken_in(s, a, z, w);
+    signed_parts(s, p, a, m);
+    sole_parts(s, a, z);
+    integer_text(s, p, a, z, w, close, n, up);
+}
+
+spec fn mantissa(s: &[u8], p: usize, z: usize, k: usize) -> bool { reach(s, p, z, k, ZERO) || reach(s, p, z, k, INT) }
+
+lemma mantissa_zero(s: &[u8], p: usize, z: usize, k: usize)
+    requires reach(s, p, z, k, ZERO) == true
+    ensures mantissa(s, p, z, k) == true
+{
+}
+
+lemma mantissa_some(s: &[u8], p: usize, z: usize, k: usize)
+    requires reach(s, p, z, k, INT) == true
+    ensures mantissa(s, p, z, k) == true
+{
+}
+
+lemma mantissa_read(s: &[u8], p: usize, a: usize, m: usize, z: usize, close: usize, n: usize, up: usize)
+    requires ready(s, p, close, n, up) == true, close != 257, signed(s, p, a, m) == true, a < z, figures(s, a, z) == true, sole(s, a, z) == true
+    ensures mantissa(s, p, z, state(s, p) / 128) == true
+{
+    rowed(s, a, z);
+    signed_parts(s, p, a, m);
+    sole_parts(s, a, z);
+    row_first(s, a, z);
+    if a == p { digit_least(s[p]); }
+    ready_launched(s, p, close, n, up);
+    reach_head(s, p, a, z);
+    if s[a] == 48 { mantissa_zero(s, p, z, state(s, p) / 128); } else { mantissa_some(s, p, z, state(s, p) / 128); }
+}
+
+lemma mantissa_dot(s: &[u8], p: usize, i: usize, z: usize, k: usize)
+    requires mantissa(s, p, i, k) == true, s[i] == 46, i + 1 < z, figures(s, i + 1, z) == true, p < i
+    ensures reach(s, p, z, k, FRAC) == true, whole(s, p, z) == false
+{
+    rowed(s, i + 1, z);
+    if reach(s, p, i, k, ZERO) { dot_text(s, p, i, z, k, ZERO); } else { dot_text(s, p, i, z, k, INT); }
+    whole_broken(s, p, i, z);
+}
+
+lemma tenth_read(s: &[u8], p: usize, i: usize, q: usize, z: usize, k: usize)
+    requires mantissa(s, p, i, k) == true || reach(s, p, i, k, FRAC) == true, p < i, s[i] == 101 || s[i] == 69,
+        q == i + 1 || q == i + 2 && (s[i + 1] == 43 || s[i + 1] == 45), q < z, figures(s, q, z) == true
+    ensures reach(s, p, z, k, POWER) == true, whole(s, p, z) == false
+{
+    rowed(s, q, z);
+    if reach(s, p, i, k, FRAC) { tenth_text(s, p, i, q, z, k, FRAC); }
+    else {
+        if reach(s, p, i, k, ZERO) { tenth_text(s, p, i, q, z, k, ZERO); } else { tenth_text(s, p, i, q, z, k, INT); }
+    }
+    whole_broken(s, p, i, z);
+}
+
+spec fn read_real(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: usize) -> bool {
+    if whole(s, p, z) { false } else if extent(s, p, s.len()) != z { false } else if extent(s, p, z) != z { false } else if p >= z { false } else { done(s, z, close, n, up) }
+}
+
+lemma read_real_on(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: usize)
+    requires whole(s, p, z) == false, extent(s, p, s.len()) == z, extent(s, p, z) == z, p < z
+    ensures read_real(s, p, z, close, n, up) == done(s, z, close, n, up)
+{
+}
+
+lemma read_real_make(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: usize)
+    requires whole(s, p, z) == false, p < z, extent(s, p, s.len()) == z, extent(s, p, z) == z, done(s, z, close, n, up) == true
+    ensures read_real(s, p, z, close, n, up) == true
+{
+    read_real_on(s, p, z, close, n, up);
+}
+
+lemma real_read(s: &[u8], p: usize, z: usize, m: usize, close: usize, n: usize, up: usize)
+    requires ready(s, p, close, n, up) == true, close != 257, n > up, reach(s, p, z, state(s, p) / 128, m) == true, m == FRAC || m == POWER, z <= s.len(),
+        whole(s, p, z) == false, z < s.len() ==> digit(s[z]) == false, m == FRAC && z < s.len() ==> s[z] != 101 && s[z] != 69
+    ensures read_real(s, p, z, close, n + 2, up) == true
+{
+    finished_kinds(m);
+    reach_parts(s, p, z, state(s, p) / 128, m);
+    frac_stops(s, p, z, state(s, p) / 128, m);
+    stops_parts(s, z);
+    extent_ends(s, p, z, s.len());
+    number_done(s, p, z, state(s, p) / 128, m, close, n, up);
+    read_real_make(s, p, z, close, n + 2, up);
+}
+
+lemma read_real_off(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: usize)
+    requires whole(s, p, z) == true || extent(s, p, s.len()) != z || extent(s, p, z) != z || p >= z
+    ensures read_real(s, p, z, close, n, up) == false
+{
+}
+
+lemma read_real_parts(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: usize)
+    requires read_real(s, p, z, close, n, up) == true
+    ensures whole(s, p, z) == false, p < z, extent(s, p, s.len()) == z, extent(s, p, z) == z, done(s, z, close, n, up) == true
+{
+    if whole(s, p, z) { read_real_off(s, p, z, close, n, up); }
+    else {
+        if extent(s, p, s.len()) == z && extent(s, p, z) == z && p < z { read_real_on(s, p, z, close, n, up); }
+        else { read_real_off(s, p, z, close, n, up); }
+    }
+}
+
+lemma tight_double(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], p: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), tight(t0, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, forall k in 0..n: t1[k] == t0[k],
+        read_real(s, p, z, close, n + 2, up) == true, t1[n] == 100, p < s.len()
+    ensures loose(t1, o, s, z, n + 2, up, close, count, used) == true
+{
+    read_real_parts(s, p, z, close, n + 2, up);
+    extent_stops(s, p, z);
+    broken_double(t1, s, p, z, n);
+    tight_number(t0, t1, o, s, p, z, n, up, close, count, used);
+}
+
+lemma word_make(t: &[u64], n: usize, w: usize, m: usize)
+    requires m > 0 && w > 0 ==> t[n] == 105 && t[n + 1] == 18446744073709551615 - (w - 1), m == 0 || w == 0 ==> t[n] == 117 && t[n + 1] == w
+    ensures natural_word(t, n, w, m) == true
+{
+}
+
+spec fn ranged(s: &[u8], p: usize, z: usize) -> bool {
+    if extent(s, p, s.len()) != z { false } else if extent(s, p, z) != z { false } else if p >= z { false } else if state(s, z) / 128 != state(s, p) / 128 { false } else { settled_mode(mode(s, z)) }
+}
+
+lemma ranged_on(s: &[u8], p: usize, z: usize)
+    requires extent(s, p, s.len()) == z, extent(s, p, z) == z, p < z, state(s, z) / 128 == state(s, p) / 128
+    ensures ranged(s, p, z) == settled_mode(mode(s, z))
+{
+}
+
+lemma ranged_off(s: &[u8], p: usize, z: usize)
+    requires extent(s, p, s.len()) != z || extent(s, p, z) != z || p >= z || state(s, z) / 128 != state(s, p) / 128
+    ensures ranged(s, p, z) == false
+{
+}
+
+lemma ranged_parts(s: &[u8], p: usize, z: usize)
+    requires ranged(s, p, z) == true
+    ensures extent(s, p, s.len()) == z, extent(s, p, z) == z, p < z, state(s, z) / 128 == state(s, p) / 128, settled_mode(mode(s, z)) == true
+{
+    if extent(s, p, s.len()) == z && extent(s, p, z) == z && p < z && state(s, z) / 128 == state(s, p) / 128 { ranged_on(s, p, z); }
+    else { ranged_off(s, p, z); }
+}
+
+lemma ranged_make(s: &[u8], p: usize, z: usize, m: usize)
+    requires reach(s, p, z, state(s, p) / 128, m) == true, m == ZERO || m == INT || m == FRAC || m == POWER, z <= s.len(), stops(s, z) == true
+    ensures ranged(s, p, z) == true
+{
+    finished_kinds(m);
+    reach_parts(s, p, z, state(s, p) / 128, m);
+    stops_parts(s, z);
+    extent_ends(s, p, z, s.len());
+    ranged_on(s, p, z);
+}
+
+spec fn real(s: &[u8], p: usize, z: usize) -> bool { if whole(s, p, z) { false } else { ranged(s, p, z) } }
+
+lemma real_make(s: &[u8], p: usize, z: usize, m: usize)
+    requires reach(s, p, z, state(s, p) / 128, m) == true, m == FRAC || m == POWER, z <= s.len(), whole(s, p, z) == false,
+        z < s.len() ==> digit(s[z]) == false, m == FRAC && z < s.len() ==> s[z] != 101 && s[z] != 69
+    ensures real(s, p, z) == true
+{
+    frac_stops(s, p, z, state(s, p) / 128, m);
+    ranged_make(s, p, z, m);
+}
+
+lemma real_off(s: &[u8], p: usize, z: usize)
+    requires whole(s, p, z) == true
+    ensures real(s, p, z) == false
+{
+}
+
+lemma real_on(s: &[u8], p: usize, z: usize)
+    requires whole(s, p, z) == false
+    ensures real(s, p, z) == ranged(s, p, z)
+{
+}
+
+lemma real_parts(s: &[u8], p: usize, z: usize)
+    requires real(s, p, z) == true
+    ensures whole(s, p, z) == false, ranged(s, p, z) == true
+{
+    if whole(s, p, z) { real_off(s, p, z); } else { real_on(s, p, z); }
+}
+
+spec fn powered(s: &[u8], i: usize, z: usize) -> bool {
+    if i < z && figures(s, i, z) { true } else if s[i] != 43 && s[i] != 45 { false } else if i + 1 >= z { false } else { figures(s, i + 1, z) }
+}
+
+lemma powered_plain(s: &[u8], i: usize, z: usize)
+    requires i < z, figures(s, i, z) == true
+    ensures powered(s, i, z) == true
+{
+}
+
+lemma powered_sign(s: &[u8], i: usize, z: usize)
+    requires s[i] == 43 || s[i] == 45, i + 1 < z, figures(s, i + 1, z) == true
+    ensures powered(s, i, z) == true
+{
+}
+
+lemma powered_off(s: &[u8], i: usize, z: usize)
+    requires i >= z || figures(s, i, z) == false, s[i] != 43 && s[i] != 45 || i + 1 >= z || figures(s, i + 1, z) == false
+    ensures powered(s, i, z) == false
+{
+}
+
+spec fn halted(s: &[u8], z: usize) -> bool { if z < s.len() { digit(s[z]) == false } else { true } }
+
+lemma halted_parts(s: &[u8], z: usize)
+    requires halted(s, z) == true
+    ensures z < s.len() ==> digit(s[z]) == false
+{
+}
+
+lemma halted_make(s: &[u8], z: usize)
+    requires z < s.len() ==> digit(s[z]) == false
+    ensures halted(s, z) == true
+{
+}
+
+lemma halted_here(s: &[u8], z: usize)
+    requires s[z] < 48 || s[z] > 57
+    ensures halted(s, z) == true, digit(s[z]) == false
+{
+}
+
+spec fn partly(s: &[u8], p: usize, i: usize) -> bool {
+    if reach(s, p, i, state(s, p) / 128, FRAC) { if whole(s, p, i) { false } else { halted(s, i) } } else { mantissa(s, p, i, state(s, p) / 128) && i < s.len() && (s[i] == 101 || s[i] == 69) }
+}
+
+lemma partly_dot(s: &[u8], p: usize, i: usize)
+    requires reach(s, p, i, state(s, p) / 128, FRAC) == true, whole(s, p, i) == false, halted(s, i) == true
+    ensures partly(s, p, i) == true
+{
+}
+
+lemma reach_other(s: &[u8], p: usize, i: usize, k: usize, m: usize, a: usize)
+    requires state(s, i) == k * 128 + m, a != m
+    ensures reach(s, p, i, k, a) == false
+{
+    reach_off(s, p, i, k, a);
+}
+
+lemma mantissa_not(s: &[u8], p: usize, i: usize, k: usize)
+    requires reach(s, p, i, k, FRAC) == true
+    ensures mantissa(s, p, i, k) == false
+{
+    reach_parts(s, p, i, k, FRAC);
+    reach_other(s, p, i, k, FRAC, ZERO);
+    reach_other(s, p, i, k, FRAC, INT);
+}
+
+lemma partly_bare(s: &[u8], p: usize, i: usize)
+    requires mantissa(s, p, i, state(s, p) / 128) == true, i < s.len(), s[i] == 101 || s[i] == 69
+    ensures partly(s, p, i) == true
+{
+    if reach(s, p, i, state(s, p) / 128, FRAC) { mantissa_not(s, p, i, state(s, p) / 128); } else { }
+}
+
+lemma partly_whole(s: &[u8], p: usize, i: usize)
+    requires reach(s, p, i, state(s, p) / 128, FRAC) == true, whole(s, p, i) == true
+    ensures partly(s, p, i) == false
+{
+}
+
+lemma partly_frac(s: &[u8], p: usize, i: usize)
+    requires partly(s, p, i) == true, reach(s, p, i, state(s, p) / 128, FRAC) == true
+    ensures whole(s, p, i) == false, halted(s, i) == true
+{
+    if whole(s, p, i) { partly_whole(s, p, i); } else { }
+}
+
+lemma partly_rest(s: &[u8], p: usize, i: usize)
+    requires partly(s, p, i) == true, reach(s, p, i, state(s, p) / 128, FRAC) == false
+    ensures mantissa(s, p, i, state(s, p) / 128) == true, i < s.len(), s[i] == 101 || s[i] == 69
+{
+}
+
+lemma partly_end(s: &[u8], p: usize, i: usize)
+    requires partly(s, p, i) == true, i <= s.len(), i < s.len() ==> s[i] != 101 && s[i] != 69
+    ensures real(s, p, i) == true
+{
+    if reach(s, p, i, state(s, p) / 128, FRAC) {
+        partly_frac(s, p, i);
+        halted_parts(s, i);
+        real_make(s, p, i, FRAC);
+    } else { partly_rest(s, p, i); }
+}
+
+lemma mantissa_int(s: &[u8], p: usize, i: usize, k: usize)
+    requires mantissa(s, p, i, k) == true, reach(s, p, i, k, ZERO) == false
+    ensures reach(s, p, i, k, INT) == true
+{
+}
+
+lemma mantissa_after(s: &[u8], p: usize, i: usize, k: usize)
+    requires mantissa(s, p, i, k) == true
+    ensures p < i
+{
+    if reach(s, p, i, k, ZERO) { reach_near(s, p, i, k, ZERO); } else { mantissa_int(s, p, i, k); reach_near(s, p, i, k, INT); }
+}
+
+lemma partly_tenth(s: &[u8], p: usize, i: usize, z: usize)
+    requires partly(s, p, i) == true, i < s.len(), s[i] == 101 || s[i] == 69, powered(s, i + 1, z) == true, halted(s, z) == true, z <= s.len()
+    ensures real(s, p, z) == true
+{
+    halted_parts(s, z);
+    if reach(s, p, i, state(s, p) / 128, FRAC) { reach_near(s, p, i, state(s, p) / 128, FRAC); }
+    else { partly_rest(s, p, i); mantissa_after(s, p, i, state(s, p) / 128); }
+    if i + 1 < z && figures(s, i + 1, z) { tenth_read(s, p, i, i + 1, z, state(s, p) / 128); }
+    else {
+        if (s[i + 1] == 43 || s[i + 1] == 45) && i + 2 < z && figures(s, i + 2, z) { tenth_read(s, p, i, i + 2, z, state(s, p) / 128); }
+        else { powered_off(s, i + 1, z); }
+    }
+    real_make(s, p, z, POWER);
+}
+
+spec fn oversize(s: &[u8], p: usize, a: usize, z: usize) -> bool {
+    if whole(s, p, z) == false { true } else if figures(s, a, z) == false { false } else if s[p] == 45 { decimal(s, a, z) > 9223372036854775808 } else { decimal(s, a, z) > 18446744073709551615 }
+}
+
+lemma oversize_real(s: &[u8], p: usize, a: usize, z: usize)
+    requires whole(s, p, z) == false
+    ensures oversize(s, p, a, z) == true
+{
+}
+
+lemma oversize_make(s: &[u8], p: usize, a: usize, z: usize)
+    requires figures(s, a, z) == true, decimal(s, a, z) > 18446744073709551615 || s[p] == 45 && decimal(s, a, z) > 9223372036854775808
+    ensures oversize(s, p, a, z) == true
+{
+}
+
+lemma oversize_off(s: &[u8], p: usize, a: usize, z: usize)
+    requires whole(s, p, z) == true, figures(s, a, z) == false
+    ensures oversize(s, p, a, z) == false
+{
+}
+
+lemma oversize_parts(s: &[u8], p: usize, a: usize, z: usize)
+    requires oversize(s, p, a, z) == true, whole(s, p, z) == true, figures(s, a, z) == true
+    ensures decimal(s, a, z) > 18446744073709551615 || s[p] == 45 && decimal(s, a, z) > 9223372036854775808
+{
+}
+
+spec fn answered(s: &[u8], p: usize, z: usize, g: usize, b: usize) -> bool {
+    if whole(s, p, z) == false { g == 100 }
+    else if g == 117 { if s[p] == 45 { decimal(s, p, z) == 0 && b == 0 } else { decimal(s, p, z) == b && b <= 18446744073709551615 } }
+    else if g == 105 { s[p] == 45 && decimal(s, p, z) > 0 && decimal(s, p, z) <= 9223372036854775808 && b == 18446744073709551615 - (decimal(s, p, z) - 1) }
+    else { g == 68 && (decimal(s, p, z) > 18446744073709551615 || s[p] == 45 && decimal(s, p, z) > 9223372036854775808) }
+}
+
+lemma answered_word(s: &[u8], p: usize, z: usize, g: usize, b: usize)
+    requires answered(s, p, z, g, b) == true, whole(s, p, z) == true
+    ensures g == 117 || g == 105 || g == 68, g == 117 && s[p] == 45 ==> decimal(s, p, z) == 0 && b == 0, g == 117 && s[p] != 45 ==> decimal(s, p, z) == b && b <= 18446744073709551615,
+        g == 105 ==> s[p] == 45 && decimal(s, p, z) > 0 && decimal(s, p, z) <= 9223372036854775808 && b == 18446744073709551615 - (decimal(s, p, z) - 1),
+        g == 68 ==> decimal(s, p, z) > 18446744073709551615 || s[p] == 45 && decimal(s, p, z) > 9223372036854775808
+{
+}
+
+lemma answered_real(s: &[u8], p: usize, z: usize, g: usize, b: usize)
+    requires whole(s, p, z) == false
+    ensures answered(s, p, z, g, b) == (g == 100)
+{
+}
+
+lemma answered_same(t: &[u64], s: &[u8], p: usize, z: usize, n: usize, g: usize, b: usize)
+    requires n + 1 < t.len(), p < s.len(), z <= s.len(), answered(s, p, z, g, b) == true, extent(s, p, s.len()) == z, t[n] == g, t[n + 1] == b
+    ensures same_number(t, s, p, n) == true
+{
+    if whole(s, p, z) {
+        answered_word(s, p, z, g, b);
+        if g == 117 { if s[p] == 45 { whole_nothing(t, s, p, z, n); } else { whole_natural(t, s, p, z, n, b); } }
+        else { if g == 105 { whole_negative(t, s, p, z, n, decimal(s, p, z)); } else { whole_large(t, s, p, z, n, decimal(s, p, z)); } }
+    } else { answered_real(s, p, z, g, b); broken_double(t, s, p, z, n); }
+}
+
+lemma tight_counted(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], p: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), tight(t0, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, forall k in 0..n: t1[k] == t0[k], p < s.len(), n > up,
+        ranged(s, p, z) == true, answered(s, p, z, t1[n], t1[n + 1]) == true
+    ensures loose(t1, o, s, z, n + 2, up, close, count, used) == true
+{
+    ranged_parts(s, p, z);
+    extent_stops(s, p, z);
+    answered_same(t1, s, p, z, n, t1[n], t1[n + 1]);
+    tight_ready(t0, o, s, p, n, up, close, count, used);
+    value_done(s, p, z, close, n, up);
+    tight_number(t0, t1, o, s, p, z, n, up, close, count, used);
+}
+
+lemma tight_launched(t: &[u64], o: &[u8], s: &[u8], p: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, p < s.len()
+    ensures launched(s, p) == true
+{
+    tight_ready(t, o, s, p, n, up, close, count, used);
+    ready_launched(s, p, close, n, up);
+}
+
+spec fn placed(s: &[u8], p: usize, a: usize) -> bool { if a == p { s[p] != 45 } else { a == p + 1 && s[p] == 45 } }
+
+lemma placed_parts(s: &[u8], p: usize, a: usize)
+    requires placed(s, p, a) == true
+    ensures a == p && s[p] != 45 || a == p + 1 && s[p] == 45
+{
+}
+
+lemma sole_make(s: &[u8], a: usize, z: usize)
+    requires s[a] == 48 ==> z == a + 1, s[a] != 48 ==> halted(s, z) == true
+    ensures sole(s, a, z) == true
+{
+    if s[a] == 48 { } else { halted_parts(s, z); }
+}
+
+lemma settle_read(s: &[u8], p: usize, a: usize, z: usize)
+    requires launched(s, p) == true, placed(s, p, a) == true, a < z, figures(s, a, z) == true, sole(s, a, z) == true
+    ensures mantissa(s, p, z, state(s, p) / 128) == true, whole(s, p, z) == true, decimal(s, p, z) == decimal(s, a, z)
+{
+    rowed(s, a, z);
+    placed_parts(s, p, a);
+    sole_parts(s, a, z);
+    reach_head(s, p, a, z);
+    if s[a] == 48 { mantissa_zero(s, p, z, state(s, p) / 128); } else { mantissa_some(s, p, z, state(s, p) / 128); }
+    row_whole(s, a, z);
+    if a == p + 1 { sign_whole(s, p, z); sign_decimal(s, p, z); }
+}
+
+lemma settle_ends(s: &[u8], p: usize, a: usize, z: usize)
+    requires launched(s, p) == true, placed(s, p, a) == true, a < z, figures(s, a, z) == true, sole(s, a, z) == true, z <= s.len(), z < s.len() ==> s[z] != 46 && s[z] != 101 && s[z] != 69
+    ensures ranged(s, p, z) == true
+{
+    rowed(s, a, z);
+    placed_parts(s, p, a);
+    sole_parts(s, a, z);
+    row_first(s, a, z);
+    integer_head(s, p, a, z);
+    head_stops(s, p, z, state(s, p) / 128);
+    reach_head(s, p, a, z);
+    if s[a] == 48 { ranged_make(s, p, z, ZERO); } else { ranged_make(s, p, z, INT); }
+}
+
+lemma answered_natural(s: &[u8], p: usize, z: usize, b: usize)
+    requires whole(s, p, z) == true, s[p] != 45 && decimal(s, p, z) == b && b <= 18446744073709551615 || s[p] == 45 && decimal(s, p, z) == 0 && b == 0
+    ensures answered(s, p, z, 117, b) == true
+{
+}
+
+lemma answered_negative(s: &[u8], p: usize, z: usize, b: usize)
+    requires whole(s, p, z) == true, s[p] == 45, decimal(s, p, z) > 0, decimal(s, p, z) <= 9223372036854775808, b == 18446744073709551615 - (decimal(s, p, z) - 1)
+    ensures answered(s, p, z, 105, b) == true
+{
+}
+
+lemma answered_large(s: &[u8], p: usize, z: usize, b: usize)
+    requires whole(s, p, z) == true, decimal(s, p, z) > 18446744073709551615 || s[p] == 45 && decimal(s, p, z) > 9223372036854775808
+    ensures answered(s, p, z, 68, b) == true
+{
+}
+
+lemma answered_large_at(s: &[u8], p: usize, a: usize, z: usize, b: usize)
+    requires oversize(s, p, a, z) == true, figures(s, a, z) == true, placed(s, p, a) == true
+    ensures answered(s, p, z, 68, b) == true
+{
+    rowed(s, a, z);
+    placed_parts(s, p, a);
+    row_whole(s, a, z);
+    if a == p + 1 { sign_whole(s, p, z); sign_decimal(s, p, z); }
+    oversize_parts(s, p, a, z);
+    answered_large(s, p, z, b);
+}
+
+lemma answered_double_at(s: &[u8], p: usize, a: usize, z: usize, b: usize)
+    requires oversize(s, p, a, z) == true, figures(s, a, z) == false
+    ensures answered(s, p, z, 100, b) == true
+{
+    if whole(s, p, z) { oversize_off(s, p, a, z); } else { answered_real(s, p, z, 100, b); }
+}
+
+lemma figures_stay(s: &[u8], p: usize, n: usize)
+    requires figures(s, p, n) == false, p <= n
+    ensures figures(s, p, n + 1) == false
+{
+}
+
+lemma figures_lost(s: &[u8], p: usize, q: usize, n: usize)
+    requires p <= q, digit(s[q]) == false
+    ensures q < n ==> figures(s, p, n) == false
+{
+    induction n;
+    if q < n { if q == n - 1 { figure_off(s, p, q); } else { figures_stay(s, p, n - 1); } }
+}
+
+lemma powered_at(s: &[u8], i: usize, a: usize, z: usize)
+    requires a == i || a == i + 1 && (s[i] == 43 || s[i] == 45), a < z, figures(s, a, z) == true
+    ensures powered(s, i, z) == true
+{
+    if a == i { powered_plain(s, i, z); } else { powered_sign(s, i, z); }
+}
+
+lemma real_maybe(s: &[u8], p: usize, a: usize, z: usize, b: usize)
+    ensures real(s, p, z) == true ==> ranged(s, p, z) == true && oversize(s, p, a, z) == true && answered(s, p, z, 100, b) == true
+{
+    if real(s, p, z) { real_parts(s, p, z); oversize_real(s, p, a, z); answered_real(s, p, z, 100, b); }
+}
+
+lemma dotted_partly(s: &[u8], p: usize, i: usize, z: usize)
+    requires mantissa(s, p, i, state(s, p) / 128) == true, s[i] == 46, i + 1 < z, figures(s, i + 1, z) == true, z < s.len() ==> digit(s[z]) == false
+    ensures partly(s, p, z) == true
+{
+    mantissa_after(s, p, i, state(s, p) / 128);
+    mantissa_dot(s, p, i, z, state(s, p) / 128);
+    halted_make(s, z);
+    partly_dot(s, p, z);
+}
+
+lemma answered_hard(s: &[u8], p: usize, a: usize, z: usize, g: usize, b: usize)
+    requires oversize(s, p, a, z) == true, placed(s, p, a) == true, g == 68 || g == 100, g == 68 ==> figures(s, a, z) == true, g == 100 ==> figures(s, a, z) == false
+    ensures answered(s, p, z, g, b) == true
+{
+    if g == 68 { answered_large_at(s, p, a, z, b); } else { answered_double_at(s, p, a, z, b); }
+}
+
+lemma placed_make(s: &[u8], p: usize, a: usize)
+    requires a == p && s[p] != 45 || a == p + 1 && s[p] == 45
+    ensures placed(s, p, a) == true
+{
+}
+
+lemma represented_last(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
+    requires represented(t, o, s, used, n + 1) == true, starts(s, n) == true
+    ensures represented(t, o, s, used, n) == true, same(t, o, s, n, used) == true
+{
+}
+
+lemma entry_least(s: &[u8], i: usize)
+    ensures entry(s, i) >= 2
+{
+}
+
+lemma moved_word(t0: &[u64], t1: &[u64], m: usize, k: usize)
+    requires forall q in 2..m: t1[q] == t0[q], 2 <= k, k < m
+    ensures t1[k] == t0[k]
+{
+}
+
+lemma represented_more(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
+    requires represented(t, o, s, used, n) == true, same(t, o, s, n, used) == true
+    ensures represented(t, o, s, used, n + 1) == true
+{
+}
+
+lemma represented_skip(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
+    requires starts(s, n) == false
+    ensures represented(t, o, s, used, n + 1) == represented(t, o, s, used, n)
+{
+}
+
+lemma represented_kept(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], used: usize, m: usize, n: usize)
+    requires t1.len() == t0.len(), forall k in 2..m: t1[k] == t0[k], represented(t0, o, s, used, n) == true
+    ensures entry(s, n) <= m ==> represented(t1, o, s, used, n) == true
+{
+    induction n;
+    if n > 0 && entry(s, n) <= m {
+        if starts(s, n - 1) {
+            entry_next(s, n - 1);
+            represented_last(t0, o, s, used, n - 1);
+            entry_least(s, n - 1);
+            moved_word(t0, t1, m, entry(s, n - 1));
+            moved_word(t0, t1, m, entry(s, n - 1) + 1);
+            same_kept(t0, t1, o, o, s, n - 1, used, used);
+            represented_more(t1, o, s, used, n - 1);
+        } else {
+            entry_same(s, n - 1);
+            represented_skip(t0, o, s, used, n - 1);
+            represented_skip(t1, o, s, used, n - 1);
+        }
+    }
+}
+
+lemma represents_make(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
+    requires t1.len() == t0.len(), t0.len() >= 2, valid(s) == true, represented(t0, o, s, used, s.len()) == true, n == entry(s, s.len()), forall k in 2..n: t1[k] == t0[k], t1[0] == n, t1[1] == used, used <= o.len()
+    ensures represents(t1, o, s, n) == true
+{
+    represented_kept(t0, t1, o, s, used, n, s.len());
+}
+
+lemma standing_moved(t0: &[u64], t1: &[u64], o0: &[u8], o1: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize, more: usize)
+    requires t1.len() == t0.len(), o1.len() == o0.len(), standing(t0, o0, s, i, n, up, count, used) == true, forall k in 0..n: t1[k] == t0[k], forall k in 0..used: o1[k] == o0[k], used <= more
+    ensures standing(t1, o1, s, i, n, up, count, more) == true
+{
+    stand_parts(t0, o0, s, i, n, up, count, used);
+    chain_kept(t0, t1, s, i, depth(s, i));
+    settled_kept(t0, t1, o0, o1, s, i, used, more, i);
+    stand_whole(t1, o1, s, i, n, up, count, more);
+}
+
+lemma tight_moved(t0: &[u64], t1: &[u64], o0: &[u8], o1: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize, more: usize)
+    requires t1.len() == t0.len(), o1.len() == o0.len(), tight(t0, o0, s, i, n, up, close, count, used) == true, forall k in 0..n: t1[k] == t0[k], forall k in 0..used: o1[k] == o0[k], used <= more
+    ensures tight(t1, o1, s, i, n, up, close, count, more) == true
+{
+    tight_parts(t0, o0, s, i, n, up, close, count, used);
+    standing_moved(t0, t1, o0, o1, s, i, n, up, count, used, more);
+    tight_make(t1, o1, s, i, n, up, close, count, more);
+}
+
+spec fn hushed(s: &[u8], p: usize, z: usize) -> bool { if z == 0 { true } else if z - 1 <= p { true } else if mode(s, z - 1) >= BAD { hushed(s, p, z - 1) } else { false } }
+
+lemma hushed_parts(s: &[u8], p: usize, z: usize)
+    requires hushed(s, p, z + 1) == true, z > p
+    ensures hushed(s, p, z) == true, mode(s, z) >= BAD
+{
+    if mode(s, z) >= BAD { } else { }
+}
+
+lemma hushed_still(s: &[u8], p: usize, z: usize, k: usize)
+    requires hushed(s, p, z) == true
+    ensures p < k && k < z ==> still(s, k) == true
+{
+    induction z;
+    if z > p + 1 {
+        hushed_parts(s, p, z - 1);
+        if k == z - 1 { still_far(s, k); }
+    }
+}
+
+lemma hushed_at(s: &[u8], p: usize, z: usize, k: usize)
+    requires hushed(s, p, z) == true, p + 1 <= k, k < z
+    ensures still(s, k) == true
+{
+    hushed_still(s, p, z, k);
+}
+
+lemma tight_spelled(t: &[u64], o: &[u8], s: &[u8], i: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, s[i] == 34, i < z, z < s.len(), s[z] == 34, n > up,
+        hushed(s, i, z + 1) == true, state(s, z) == state(s, i + 1), same(t, o, s, i, used) == true
+    ensures close != 257 ==> loose(t, o, s, z + 1, n + 2, up, close, count, used) == true, close == 257 ==> named(t, o, s, z + 1, n + 2, up, count, used) == true
+{
+    tight_parts(t, o, s, i, n, up, close, count, used);
+    asking_ready(s, i, close, n, up);
+    on_scalar(t, t, o, o, s, i, n, up, count, close, used, used);
+    forall k in i + 1..z + 1: hushed_at(s, i, z + 1, k);
+    standing_quiet(t, o, s, i + 1, z + 1, n + 2, up, count, used);
+    text_state(s, i, z, close, n, up);
+    if close == 257 { named_make(t, o, s, z + 1, n + 2, up, count, used); }
+    else { after_stops(s, z + 1); value_loose(t, o, s, z + 1, n + 2, up, close, count, used); }
+}
+
+lemma texting_off(t: &[u64], o: &[u8], s: &[u8], a: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires a > 0, tight(t, o, s, a - 1, n, up, close, count, used) == false
+    ensures texting(t, o, s, a, z, n, up, close, count, used) == false
+{
+}
+
+lemma texting_parts(t: &[u64], o: &[u8], s: &[u8], a: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires texting(t, o, s, a, z, n, up, close, count, used) == true
+    ensures a > 0, s[a - 1] == 34, plainly(s, a - 1, z) == true, state(s, z) == state(s, a), tight(t, o, s, a - 1, n, up, close, count, used) == true
+{
+    if a > 0 && tight(t, o, s, a - 1, n, up, close, count, used) == false { texting_off(t, o, s, a, z, n, up, close, count, used); }
+}
+
+lemma quoted_small(s: &[u8], p: usize, n: usize)
+    ensures quoted(s, p, n) > 0 ==> quoted(s, p, n) < n
+{
+    induction n;
+}
+
+lemma quoted_before(s: &[u8], p: usize, z: usize)
+    requires quoted(s, p, s.len()) == z, z < s.len()
+    ensures quoted(s, p, z) == 0
+{
+    if quoted(s, p, z) > 0 { quoted_holds(s, p, z, s.len()); quoted_small(s, p, z); }
+}
+
+lemma quoted_hit(s: &[u8], p: usize, n: usize)
+    requires quoted(s, p, n) == 0, n > p, inner(s, n) == PLAIN, s[n] == 34
+    ensures quoted(s, p, n + 1) == n
+{
+}
+
+lemma quoted_back(s: &[u8], p: usize, n: usize)
+    requires quoted(s, p, n + 1) == 0
+    ensures quoted(s, p, n) == 0, n > p && inner(s, n) == PLAIN ==> s[n] != 34
+{
+    if quoted(s, p, n) > 0 { quoted_holds(s, p, n, n + 1); }
+    else if n > p && inner(s, n) == PLAIN && s[n] == 34 { quoted_hit(s, p, n); }
+}
+
+lemma hush_mode(m: usize, k: usize, c: usize)
+    requires m >= BAD, m < 128, m % 32 != PLAIN || m < WORD || c != 34
+    ensures step(m, k, c) % 128 >= BAD
+{
+}
+
+lemma hush_step(s: &[u8], q: usize)
+    requires mode(s, q) >= BAD, inner(s, q) != PLAIN || s[q] != 34
+    ensures mode(s, q + 1) >= BAD
+{
+    advance(s, q);
+    hush_mode(mode(s, q), state(s, q) / 128, s[q]);
+}
+
+lemma hushed_next(s: &[u8], p: usize, n: usize)
+    requires hushed(s, p, n) == true, mode(s, n) >= BAD
+    ensures hushed(s, p, n + 1) == true
+{
+}
+
+lemma hushed_low(s: &[u8], p: usize, m: usize)
+    requires m <= p
+    ensures hushed(s, p, m + 1) == true
+{
+}
+
+lemma hushed_none(s: &[u8], p: usize, n: usize)
+    requires n <= p + 1
+    ensures hushed(s, p, n) == true
+{
+    if n > 0 { hushed_low(s, p, n - 1); }
+}
+
+lemma hush_make(s: &[u8], p: usize, n: usize)
+    requires mode(s, p + 1) >= BAD, quoted(s, p, n) == 0
+    ensures hushed(s, p, n + 1) == true
+{
+    induction n;
+    if n <= p { hushed_none(s, p, n + 1); }
+    else {
+        quoted_back(s, p, n - 1);
+        if n == p + 1 { hushed_none(s, p, n); hushed_next(s, p, n); }
+        else { hushed_parts(s, p, n - 1); hush_step(s, n - 1); hushed_next(s, p, n); }
+    }
+}
+
+lemma lettered_high(m: usize)
+    requires lettered(m) == true
+    ensures m >= BAD
+{
+}
+
+lemma hush_text(s: &[u8], p: usize, z: usize)
+    requires lettered(mode(s, p + 1)) == true, quoted(s, p, s.len()) == z, z < s.len()
+    ensures hushed(s, p, z + 1) == true
+{
+    lettered_high(mode(s, p + 1));
+    quoted_before(s, p, z);
+    hush_make(s, p, z);
+}
+
+lemma string_whole(t: &[u64], o: &[u8], s: &[u8], p: usize, e: usize, used: usize)
+    requires e + 1 < t.len(), textual(t, e) == true, size(t, e) == length(s, p, quoted(s, p, s.len())), within(t, s, e, used) == true, spelled(t, o, s, p, e, size(t, e)) == true
+    ensures same_string(t, o, s, p, e, used) == true
+{
+}
+
+lemma string_same(t: &[u64], o: &[u8], s: &[u8], p: usize, used: usize)
+    requires entry(s, p) + 1 < t.len(), p < s.len(), s[p] == 34, same_string(t, o, s, p, entry(s, p), used) == true
+    ensures same(t, o, s, p, used) == true
+{
+}
+
+lemma entered_whole(t: &[u64], o: &[u8], s: &[u8], p: usize, e: usize, k: usize, a: usize, used: usize)
+    requires p < s.len(), e + 1 < t.len(), tag(t, e) == 115, size(t, e) == k, k == length(s, p, quoted(s, p, s.len())), t[e + 1] == a, a + k <= used, spelled(t, o, s, p, e, k) == true, s[p] == 34, e == entry(s, p)
+    ensures same(t, o, s, p, used) == true
+{
+    string_whole(t, o, s, p, e, used);
+    string_same(t, o, s, p, used);
+}
+
+lemma entered_in(t: &[u64], o: &[u8], s: &[u8], p: usize, e: usize, k: usize, a: usize, used: usize)
+    requires used <= o.len(), p < s.len(), e + 1 < t.len(), t[e] == 115 + 256 * k, t[e + 1] == a, told(o, a, s, p, quoted(s, p, s.len()), a + k) == true, a + k <= used, s[p] == 34, e == entry(s, p)
+    ensures same(t, o, s, p, used) == true
+{
+    entry_is(t, e, k);
+    told_opens(o, a, s, p, quoted(s, p, s.len()), a + k);
+    respelled(t, o, s, p, e, k);
+    entered_whole(t, o, s, p, e, k, a, used);
+}
+
+lemma copying_make(s: &[u8], q: usize)
+    requires passes(s, q) == true
+    ensures copying(s, q) == true
+{
+    passes_parts(s, q);
+}
+
+lemma copies_next(s: &[u8], i: usize, n: usize)
+    requires copies(s, i, n) == true, n < i || copying(s, n) == true
+    ensures copies(s, i, n + 1) == true
+{
+}
+
+lemma plain_copies(s: &[u8], p: usize, n: usize)
+    requires plainly(s, p, n) == true
+    ensures copies(s, p + 1, n) == true
+{
+    induction n;
+    if n > p + 1 { plain_last(s, p, n - 1); copying_make(s, n - 1); copies_next(s, p + 1, n - 1); }
+    else { copies_none(s, p + 1, n); }
+}
+
+lemma lettered_writing(m: usize)
+    requires lettered(m) == true
+    ensures writing(m) == true
+{
+}
+
+lemma texting_ready(t: &[u64], o: &[u8], s: &[u8], a: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires texting(t, o, s, a, z, n, up, close, count, used) == true, a <= s.len()
+    ensures a > 0, copies(s, a, z) == true, state(s, z) == state(s, a), writing(mode(s, a)) == true, s[a - 1] == 34
+{
+    texting_parts(t, o, s, a, z, n, up, close, count, used);
+    tight_string(t, o, s, a - 1, n, up, close, count, used);
+    plain_copies(s, a - 1, z);
+    lettered_writing(mode(s, a));
+}
+
+lemma texting_done(t0: &[u64], t1: &[u64], o0: &[u8], o1: &[u8], s: &[u8], p: usize, n: usize, up: usize, close: usize, count: usize, used: usize, more: usize)
+    requires more <= o1.len(), t1.len() == t0.len(), o1.len() == o0.len(), n + 1 < t1.len(), tight(t0, o0, s, p, n, up, close, count, used) == true, p < s.len(), s[p] == 34, forall k in 0..n: t1[k] == t0[k], forall k in 0..used: o1[k] == o0[k], used <= more, n > up,
+        t1[n] == 115 + 256 * (more - used), t1[n + 1] == used, told(o1, used, s, p, quoted(s, p, s.len()), more) == true,
+        quoted(s, p, s.len()) > p, quoted(s, p, s.len()) < s.len(), s[quoted(s, p, s.len())] == 34, state(s, quoted(s, p, s.len())) == state(s, p + 1)
+    ensures close != 257 ==> loose(t1, o1, s, quoted(s, p, s.len()) + 1, n + 2, up, close, count, more) == true, close == 257 ==> named(t1, o1, s, quoted(s, p, s.len()) + 1, n + 2, up, count, more) == true
+{
+    tight_parts(t0, o0, s, p, n, up, close, count, used);
+    stand_entry(t0, o0, s, p, n, up, count, used);
+    entered_in(t1, o1, s, p, n, more - used, used, more);
+    tight_moved(t0, t1, o0, o1, s, p, n, up, close, count, used, more);
+    tight_string(t0, o0, s, p, n, up, close, count, used);
+    hush_text(s, p, quoted(s, p, s.len()));
+    tight_spelled(t1, o1, s, p, quoted(s, p, s.len()), n, up, close, count, more);
+}
+
+lemma texting_tight(t: &[u64], o: &[u8], s: &[u8], a: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires texting(t, o, s, a, z, n, up, close, count, used) == true
+    ensures tight(t, o, s, a - 1, n, up, close, count, used) == true, s[a - 1] == 34, a > 0
+{
+    texting_parts(t, o, s, a, z, n, up, close, count, used);
+}
+
+lemma comma_lost(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i < s.len(), s[i] == 44, close >= 256
+    ensures valid(s) == false
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    if close < 512 {
+        going_done(s, i, close, n, up);
+        after_parts(close, mode(s, i), state(s, i) / 128, n, up);
+        refuse_after(s, i, close, n, up);
+    } else {
+        going_ready(s, i, close, n, up);
+        if close == 769 { refuse_name(s, i, n, up); } else { refuse_value(s, i, close - 512, n, up); }
+    }
+}
+
+lemma loose_lost(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close < 512, blank(s[i]) == false, s[i] != close, s[i] != 44 || close == 256
+    ensures valid(s) == false
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    going_done(s, i, close, n, up);
+    refuse_after(s, i, close, n, up);
+}
+
+lemma loose_rest(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i == s.len(), close != 256
+    ensures valid(s) == false
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    refuse_end(s, close, n, up);
+}
+
+lemma loose_above(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires loose(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close < 256
+    ensures t[up + 1] + 2 <= up
+{
+    loose_parts(t, o, s, i, n, up, close, count, used);
+    going_done(s, i, close, n, up);
+    done_parts(s, i, close, n, up);
+    outer(t, o, s, i, n, up, count, used);
+}
+
+lemma tight_above(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 256
+    ensures t[up + 1] + 2 <= up
+{
+    tight_ready(t, o, s, i, n, up, close, count, used);
+    ready_parts(s, i, close, n, up);
+    outer(t, o, s, i, n, up, count, used);
+}
+
+lemma name_lost(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close == 257, blank(s[i]) == false, s[i] != 34, s[i] != 125 || n != up + 2
+    ensures valid(s) == false
+{
+    tight_ready(t, o, s, i, n, up, close, count, used);
+    refuse_name(s, i, n, up);
+}
+
+lemma value_lost(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, s[i] == 93 || s[i] == 125, n != up + 2 || s[i] != close
+    ensures valid(s) == false
+{
+    tight_ready(t, o, s, i, n, up, close, count, used);
+    refuse_value(s, i, close, n, up);
+}
+
+lemma minus_lost(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, s[i] == 45, i + 1 < s.len() ==> digit(s[i + 1]) == false
+    ensures valid(s) == false
+{
+    tight_ready(t, o, s, i, n, up, close, count, used);
+    refuse_minus(s, i, close, n, up);
+}
+
+lemma no_word(s: &[u8], i: usize)
+    requires s.len() < i + 4 || (s[i] != 116 || s[i + 1] != 114 || s[i + 2] != 117 || s[i + 3] != 101) && (s[i] != 110 || s[i + 1] != 117 || s[i + 2] != 108 || s[i + 3] != 108) && (s[i] != 102 || s[i + 1] != 97 || s[i + 2] != 108 || s[i + 3] != 115 || s.len() < i + 5 || s[i + 4] != 101)
+    ensures holds_word(s, i) == false
+{
+}
+
+lemma word_lost(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), close != 257, blank(s[i]) == false, s[i] != 34, s[i] != 45, digit(s[i]) == false, s[i] != 91, s[i] != 123, s[i] != 93, s[i] != 125, holds_word(s, i) == false
+    ensures valid(s) == false
+{
+    tight_ready(t, o, s, i, n, up, close, count, used);
+    refuse_word(s, i, close, n, up);
+}
+
+lemma tight_full(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, close: usize, count: usize, used: usize, room: usize)
+    requires tight(t, o, s, i, n, up, close, count, used) == true, i < s.len(), t.len() < n + room, room <= 198
+    ensures too_short(t, s) == true
+{
+    tight_ready(t, o, s, i, n, up, close, count, used);
+    ready_parts(s, i, close, n, up);
+    stand_parts(t, o, s, i, n, up, count, used);
+    refuse_full(t, s, i, n, room);
+}
+
+lemma named_lost(t: &[u64], o: &[u8], s: &[u8], i: usize, n: usize, up: usize, count: usize, used: usize)
+    requires named(t, o, s, i, n, up, count, used) == true, i <= s.len(), i < s.len() ==> blank(s[i]) == false && s[i] != 58
+    ensures valid(s) == false
+{
+    named_parts(t, o, s, i, n, up, count, used);
+    refuse_colon(s, i);
+}
+
+lemma dot_lost(s: &[u8], p: usize, i: usize)
+    requires mantissa(s, p, i, state(s, p) / 128) == true, i < s.len(), s[i] == 46, i + 1 < s.len() ==> digit(s[i + 1]) == false
+    ensures valid(s) == false
+{
+    if reach(s, p, i, state(s, p) / 128, ZERO) { reach_parts(s, p, i, state(s, p) / 128, ZERO); }
+    else { mantissa_int(s, p, i, state(s, p) / 128); reach_parts(s, p, i, state(s, p) / 128, INT); }
+    refuse_dot(s, i);
+}
+
+lemma power_lost(s: &[u8], p: usize, i: usize)
+    requires partly(s, p, i) == true, i < s.len(), s[i] == 101 || s[i] == 69, powerless(s, i + 1) == true
+    ensures valid(s) == false
+{
+    if reach(s, p, i, state(s, p) / 128, FRAC) { reach_parts(s, p, i, state(s, p) / 128, FRAC); }
+    else {
+        partly_rest(s, p, i);
+        if reach(s, p, i, state(s, p) / 128, ZERO) { reach_parts(s, p, i, state(s, p) / 128, ZERO); }
+        else { mantissa_int(s, p, i, state(s, p) / 128); reach_parts(s, p, i, state(s, p) / 128, INT); }
+    }
+    refuse_exponent(s, i);
+}
+
+lemma begin_minus(k: usize, c: usize)
+    requires c == 45
+    ensures begin(k, c) == k * 128 + MINUS
+{
+}
+
+lemma sign_lost(s: &[u8], p: usize)
+    requires launched(s, p) == true, s[p] == 45, p < s.len(), p + 1 < s.len() ==> digit(s[p + 1]) == false
+    ensures valid(s) == false
+{
+    launched_parts(s, p);
+    begin_minus(state(s, p) / 128, s[p]);
+    split_state(state(s, p + 1), state(s, p) / 128, MINUS);
+    refuse_digit(s, p + 1);
+}

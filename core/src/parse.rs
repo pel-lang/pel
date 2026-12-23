@@ -745,8 +745,10 @@ impl<'a> Parser<'a> {
         let line = self.line();
         let x = self.expr(0)?;
         let c = if let Some(op) = self.comparison() {
+            let x = self.compared(line, x)?;
             let mark = self.mark();
             let y = self.expr(0)?;
+            let y = self.compared(line, y)?;
             let x = self.held(mark, x)?;
             if matches!(x, Expr::Record(..)) || matches!(y, Expr::Record(..)) {
                 return self.matching(line, x, op, y);
@@ -768,6 +770,9 @@ impl<'a> Parser<'a> {
         let at = self.pos;
         self.pos += 2;
         let test = self.test()?;
+        if !matches!(test, Guard::Test(..)) {
+            return Err("choose takes one comparison of numbers".into());
+        }
         self.expect(",")?;
         let first = self.expr(0)?;
         self.expect(",")?;
@@ -980,8 +985,7 @@ impl<'a> Parser<'a> {
         Ok(body)
     }
     fn call(&mut self) -> Result<Option<(String, Vec<Expr>)>, String> {
-        if self.token() != "old"
-            && self.token() != "("
+        if !matches!(self.token(), "old" | "(" | "!")
             && self.known(self.token()).is_none()
             && self.tokens.get(self.pos + 1).is_some_and(|t| t.1 == "(")
         {
@@ -1151,7 +1155,7 @@ impl<'a> Parser<'a> {
                     self.declare(&n, Shape::Scalar(Width::Word))?;
                     Stmt::BindCall(n, name, args, mutable)
                 } else {
-                    let value = self.expr(0)?;
+                    let value = self.value(0)?;
                     self.flush(&mut out);
                     self.bound(line, &n, shape, value, mutable, &mut out)?;
                     self.expect(";")?;
@@ -1191,10 +1195,10 @@ impl<'a> Parser<'a> {
                     if several {
                         self.expect("(")?;
                     }
-                    let mut values = vec![self.expr(0)?];
+                    let mut values = vec![self.value(0)?];
                     while several && self.eat(",") {
                         let mark = self.mark();
-                        let next = self.expr(0)?;
+                        let next = self.value(0)?;
                         values = self.all_held(mark, values)?;
                         values.push(next);
                     }
@@ -1290,7 +1294,7 @@ impl<'a> Parser<'a> {
                     let mark = self.mark();
                     let value = match self.chosen(line, &mut out)? {
                         Some(value) => value,
-                        None => self.expr(0)?,
+                        None => self.value(0)?,
                     };
                     let place = self.rooted(mark, place)?;
                     self.flush(&mut out);

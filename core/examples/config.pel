@@ -29,6 +29,9 @@ const S_PATH: usize = 16720;
 const S_GROWTH: usize = 16728;
 const S_LARGEST: usize = 16752;
 const S_SCRIPTS: usize = 17200;
+const S_SLOW: usize = 17224;
+const S_LATE: usize = 17088;
+const S_LATE_MOST: usize = 17096;
 const PASS_AT: usize = 17408;
 const PASS_MOST: usize = 512;
 const PATH_AT: usize = 17920;
@@ -53,7 +56,12 @@ const K_LIST_SIZE: usize = 16;
 const K_LIST_DEPTH: usize = 17;
 const K_OLD_NAMES: usize = 26;
 const K_SCRIPTS: usize = 31;
-const SETTINGS: usize = 32;
+const K_SLOW: usize = 32;
+const K_SLOWER: usize = 33;
+const K_LATE: usize = 34;
+const K_LATE_MOST: usize = 35;
+const K_THREADS: usize = 36;
+const SETTINGS: usize = 37;
 const FORMS_AT: usize = 16776;
 const LONGEST: usize = 9223372036854775807;
 
@@ -65,6 +73,7 @@ const SET_DONE: usize = 0;
 const SET_BAD: usize = 1;
 const SET_FIXED: usize = 2;
 const SET_LARGE: usize = 3;
+const SET_TWICE: usize = 4;
 
 const T_PORT: usize = b"port";
 const T_BIND: usize = b"bind";
@@ -89,9 +98,20 @@ const T_E: usize = b"e";
 const T__PERCENT: usize = b"-percent";
 const T_AGE: usize = b"age";
 const T_SAVE: usize = b"save";
+const T_SLOWLOG_: usize = b"slowlog-";
+const T_LOG_SLOW: usize = b"log-slow";
+const T_ER_THAN: usize = b"er-than";
+const T_IO_THREA: usize = b"io-threa";
+const T_DS: usize = b"ds";
+const T_MAX_LEN: usize = b"max-len";
 const T_SCRIPT_M: usize = b"script-m";
 const T_EMORY_LI: usize = b"emory-li";
 const T_MIT: usize = b"mit";
+const T_BUSY_REP: usize = b"busy-rep";
+const T_LY_THRES: usize = b"ly-thres";
+const T_HOLD: usize = b"hold";
+const T_LUA_TIME: usize = b"lua-time";
+const T__LIMIT: usize = b"-limit";
 const T_DATABASE: usize = b"database";
 const T_S: usize = b"s";
 const T_HASH_MAX: usize = b"hash-max";
@@ -271,10 +291,32 @@ fn title_word(k: usize, i: usize) -> usize {
         if i == 1 { return T__ZIPLIST; }
         return T__ENTRIES;
     }
+    if k == K_SLOW {
+        if i == 0 { return T_BUSY_REP; }
+        if i == 1 { return T_LY_THRES; }
+        return T_HOLD;
+    }
+    if k == K_SLOWER {
+        if i == 0 { return T_LUA_TIME; }
+        return T__LIMIT;
+    }
     if k == K_SCRIPTS {
         if i == 0 { return T_SCRIPT_M; }
         if i == 1 { return T_EMORY_LI; }
         return T_MIT;
+    }
+    if k == K_THREADS {
+        if i == 0 { return T_IO_THREA; }
+        return T_DS;
+    }
+    if k == K_LATE {
+        if i == 0 { return T_SLOWLOG_; }
+        if i == 1 { return T_LOG_SLOW; }
+        return T_ER_THAN;
+    }
+    if k == K_LATE_MOST {
+        if i == 0 { return T_SLOWLOG_; }
+        return T_MAX_LEN;
     }
     if k == 30 {
         if i == 0 { return T_ZSET_MAX; }
@@ -317,6 +359,11 @@ fn title_size(k: usize) -> usize {
     if k == 29 { return 24; }
     if k == 30 { return 22; }
     if k == K_SCRIPTS { return 19; }
+    if k == K_SLOW { return 20; }
+    if k == K_SLOWER { return 14; }
+    if k == K_LATE { return 23; }
+    if k == K_LATE_MOST { return 15; }
+    if k == K_THREADS { return 10; }
     return 0;
 }
 
@@ -517,9 +564,12 @@ fn put_form(g: &[u8], d: &mut [u8], at: usize, k: usize) -> usize {
 
 fn change_setting(g: &mut [u8], k: usize, v: &[u8], live: bool) -> usize {
     if live == true {
-        if k == K_PORT || k == K_BIND || k == K_PATH || k == K_BASES {
-            return SET_FIXED;
-        }
+        if k == K_PATH { return SET_FIXED; }
+        let (good, n) = plain_number(v);
+        if k == K_PORT && (good == false || n != g.read_u64_le(S_PORT)) { return SET_FIXED; }
+        if (k == K_BASES || k == K_THREADS) && (good == false || n != 1) { return SET_FIXED; }
+        let (fine, host) = address(v);
+        if k == K_BIND && (fine == false || host != g.read_u64_le(S_BIND)) { return SET_FIXED; }
     }
     if k == K_PASS {
         return put_text(g, S_PASS, PASS_AT, PASS_MOST, v);
@@ -598,6 +648,18 @@ fn change_setting(g: &mut [u8], k: usize, v: &[u8], live: bool) -> usize {
         let (good, n) = bytes_number(v);
         return put_number(g, S_SCRIPTS, good, n, 8388608, 402653184);
     }
+    if k == K_LATE {
+        if v.len() == 2 && v[0] == b'-' && v[1] == b'1' {
+            g.write_u64_le(S_LATE, 18446744073709551615);
+            return SET_DONE;
+        }
+        let (good, n) = cursor(v);
+        return put_number(g, S_LATE, good, n, 0, LONGEST);
+    }
+    if k == K_LATE_MOST {
+        let (good, n) = cursor(v);
+        return put_number(g, S_LATE_MOST, good, n, 0, LONGEST);
+    }
     if k == K_LEAST {
         let (good, n) = bytes_number(v);
         return put_number(g, S_LEAST, good, n, 0, 1099511627776);
@@ -605,9 +667,10 @@ fn change_setting(g: &mut [u8], k: usize, v: &[u8], live: bool) -> usize {
     let (good, n) = plain_number(v);
     if k == K_PORT { return put_number(g, S_PORT, good, n, 1, 65535); }
     if k == K_CLIENTS { return put_number(g, S_CLIENTS, good, n, 1, 65000); }
+    if k == K_SLOW || k == K_SLOWER { return put_number(g, S_SLOW, good, n, 0, 9223372036854775807); }
     if k == K_TIMEOUT { return put_number(g, S_TIMEOUT, good, n, 0, 31536000); }
     if k == K_GROWTH { return put_number(g, S_GROWTH, good, n, 0, 1000000); }
-    if k == K_BASES && good == true && n == 1 { return SET_DONE; }
+    if (k == K_BASES || k == K_THREADS) && good == true && n == 1 { return SET_DONE; }
     return SET_BAD;
 }
 
@@ -682,8 +745,17 @@ fn put_setting(g: &[u8], d: &mut [u8], at: usize, k: usize) -> usize {
     if k == K_MEMORY { from = S_MEMORY; }
     if k == K_LEAST { from = S_LEAST; }
     if k == K_SCRIPTS { from = S_SCRIPTS; }
+    if k == K_SLOW || k == K_SLOWER { from = S_SLOW; }
+    if k == K_LATE_MOST { from = S_LATE_MOST; }
+    if k == K_LATE {
+        from = S_LATE;
+        if g.read_u64_le(from) > LONGEST {
+            d.write(at, b"-1");
+            return at + 2;
+        }
+    }
     if k == K_GROWTH { from = S_GROWTH; }
-    if k == K_BASES {
+    if k == K_BASES || k == K_THREADS {
         d[at] = b'1';
         return at + 1;
     }
@@ -699,11 +771,14 @@ fn default_settings(g: &mut [u8]) -> usize {
     g.write_u64_le(S_SYNC, EACH_TIME);
     g.write_u64_le(S_LEAST, 67108864);
     g.write_u64_le(S_SCRIPTS, 67108864);
+    g.write_u64_le(S_SLOW, 5000);
     g.write_u64_le(S_MEMORY, 0);
     g.write_u64_le(S_POLICY, 0);
     g.write_u64_le(S_LOGGED, 0);
     g.write_u64_le(S_PASS, 0);
     g.write_u64_le(S_GROWTH, 100);
+    g.write_u64_le(S_LATE, 10000);
+    g.write_u64_le(S_LATE_MOST, 128);
     g.write(PATH_AT, b"appendonly.pel");
     g[PATH_AT + 14] = 0;
     g.write_u64_le(S_PATH, 14);

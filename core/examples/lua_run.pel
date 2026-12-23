@@ -16,6 +16,7 @@ const L_STRING: usize = 18445336698825998336;
 const L_TABLE: usize = 18445618173802708992;
 const L_FUNCTION: usize = 18445899648779419648;
 const L_SYSTEM: usize = 18446181123756130304;
+const L_NULL: usize = 18446181123756130559;
 const L_BOX: usize = 18446462598732840960;
 const L_EMPTY: usize = 18446744073709551615;
 const T_BOOL: usize = 65530;
@@ -37,6 +38,7 @@ const MOST_RESULTS: usize = 8000;
 
 const X_PLAIN: usize = 1;
 const X_VALUE: usize = 2;
+const X_HELPER: usize = 100000;
 const S_MEMORY_FULL: usize = 1;
 const S_ARITHMETIC: usize = 2;
 const S_INDEX: usize = 3;
@@ -82,6 +84,10 @@ fn lua_type_name(d: &mut [u8], at: usize, v: usize) -> usize
     if t == T_TABLE {
         d.write(at, b"table");
         return at + 5;
+    }
+    if v == L_NULL {
+        d.write(at, b"userdata");
+        return at + 8;
     }
     d.write(at, b"function");
     return at + 8;
@@ -216,6 +222,7 @@ fn lua_say(g: &mut [u8], what: usize, v: usize, w: usize) -> usize
 }
 
 fn lua_alloc(g: &mut [u8], n: usize, kind: usize) -> usize
+    ensures result == 0 || result == old(g.read_u64_le(H_HEAP)) && result + n <= g.read_u64_le(H_HEAP)
 {
     let at = g.read_u64_le(H_HEAP);
     let size = (n + 7) / 8;
@@ -259,7 +266,24 @@ fn lua_names(g: &mut [u8], size: usize) -> bool
     return true;
 }
 
+fn lua_seek(g: &[u8], from: usize, n: usize) -> usize
+{
+    let h = lua_hash(g, from, n);
+    let mut p = g.read_u32_le(g.read_u64_le(H_NAMES) + 4 * (h & g.read_u64_le(H_NAMES_SIZE) - 1));
+    let mut fuel = 1048576;
+    while p > 0 && fuel > 0 {
+        fuel = fuel - 1;
+        let s = p * 8;
+        if g.read_u32_le(s + 8) == h && g.read_u64_le(s + 16) == n {
+            if lua_equal(g, s + 24, from, n) == true { return L_STRING | s; }
+        }
+        p = g.read_u32_le(s + 12);
+    }
+    return L_NIL;
+}
+
 fn lua_string(g: &mut [u8], from: usize, n: usize) -> usize
+    requires from + n <= g.read_u64_le(H_HEAP) || g.read_u64_le(H_HEAP) + 24 <= from
 {
     let h = lua_hash(g, from, n);
     let size = g.read_u64_le(H_NAMES_SIZE);
@@ -604,6 +628,10 @@ fn lua_spell(g: &mut [u8], at: usize, v: usize) -> usize
         return at + 5;
     }
     let mut p = lua_type_name(g, at, v);
+    if v == L_NULL {
+        g.write(p, b": (nil)");
+        return p + 7;
+    }
     g.write(p, b": 0x");
     p = p + 4;
     let mut i = 12;
@@ -976,7 +1004,8 @@ fn lua_do_base(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
         return lua_put(g, at, num_of(x, 0));
     }
     if id == 5 {
-        let level = lua_wanted_int(g, at, n, 1, 1);
+        let mut level = lua_wanted_int(g, at, n, 1, 1);
+        if level > 1000 { level = 1000; }
         g.write_u64_le(H_ERRVAL, v);
         g.write_u64_le(H_ERR, X_VALUE);
         if v >> 48 == T_STRING && level > 0 { g.write_u64_le(H_ERR, X_VALUE + level); }
@@ -1073,6 +1102,11 @@ fn lua_do_base(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
 fn lua_do_redis(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
 {
     let v = lua_argument(g, at, n, 0);
+    if id == 44 {
+        g.write_u64_le(H_SORT, v);
+        g.write_u64_le(H_REPLACE, lua_argument(g, at, n, 1));
+        return 0;
+    }
     if id == 35 || id == 36 {
         if n != 1 || v >> 48 != T_STRING {
             lua_say(g, S_CONTENT, 0, 0);
@@ -1144,8 +1178,19 @@ fn lua_builtin(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
         }
         return lua_put(g, at, lua_string(g, to, n));
     }
+    if id == 136 {
+        let below = lua_below(g, lua_argument(g, at, n, 0), lua_argument(g, at, n, 1), false);
+        if g.read_u64_le(H_ERR) == X_PLAIN && g.read_u64_le(H_FULL) == 0 {
+            g.write_u64_le(H_ERR, 0);
+            g.write_u64_le(H_ERRVAL, lua_string(g, MSG, g.read_u64_le(H_MSG_N)));
+            if g.read_u64_le(H_ERR) == 0 { g.write_u64_le(H_ERR, X_HELPER); }
+            return 0;
+        }
+        if below == true { return lua_put(g, at, L_TRUE); }
+        return lua_put(g, at, L_FALSE);
+    }
     if id < 128 { return lua_do_string(g, id, at, n); }
-    if id < 160 { return lua_do_table(g, id, at, n); }
+    if id < 160 && id != 134 { return lua_do_table(g, id, at, n); }
     lua_say(g, S_LIBRARY, 0, 0);
     return 0;
 }
@@ -1226,13 +1271,27 @@ fn lua_blame(g: &mut [u8], pc: usize) -> usize
     let mut n = g.read_u64_le(H_MSG_N);
     let mut row = line;
     if kind == X_VALUE { return g.read_u64_le(H_ERRVAL); }
+    if kind == X_HELPER {
+        let mut frame = g.read_u64_le(H_FRAME);
+        while frame > g.read_u64_le(H_FRAMES) + FRAME && line == 1 {
+            frame = frame - FRAME;
+            if g.read_u64_le(frame + 40) == 0 { line = lua_line(g, g.read_u64_le(frame)); }
+        }
+        g.write_u64_le(H_LINE, line);
+        return g.read_u64_le(H_ERRVAL);
+    }
     if kind != X_PLAIN {
         let (a, k) = lua_text_of(g, g.read_u64_le(H_ERRVAL));
         from = a;
         n = k;
         if kind > X_VALUE + 1 {
-            let frame = g.read_u64_le(H_FRAME) - FRAME;
-            if g.read_u64_le(frame + 40) == 0 { row = lua_line(g, g.read_u64_le(frame)); }
+            let mut up = kind - X_VALUE - 1;
+            if up > 99 { up = up - 100; }
+            if up <= (g.read_u64_le(H_FRAME) - g.read_u64_le(H_FRAMES)) / FRAME {
+                let frame = g.read_u64_le(H_FRAME) - FRAME * up;
+                if g.read_u64_le(frame + 40) == 0 { row = lua_line(g, g.read_u64_le(frame)); }
+            }
+            if kind > X_VALUE + 100 { g.write_u64_le(H_LINE, row); }
         }
     }
     let good = lua_room(g, n + 64);

@@ -368,7 +368,7 @@ pub fn zstd_drop(t: &mut [u64], out: &mut [u8]) -> usize
     moved(out, first, from, at);
     let shift = from - first;
     t[AT] = at - shift;
-    if t[HASHED] > shift { t[HASHED] = t[HASHED] - shift; }
+    if t[HASHED] >= shift { t[HASHED] = t[HASHED] - shift; }
     if t[HASHED] < first || t[PHASE] == START { t[HASHED] = first; }
     if t[FLOOR] > first + shift { t[FLOOR] = t[FLOOR] - shift; } else { t[FLOOR] = first; }
     return t[AT];

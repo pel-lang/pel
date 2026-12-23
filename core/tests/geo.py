@@ -99,9 +99,7 @@ def close(a, b):
     return x is not None and y is not None and (abs(x - y) <= 1.01e-4 or abs(x - y) <= 1e-13 * abs(y))
 
 
-def border(args, a, b):
-    if b not in ([], b":0") or str(a).startswith("b'-"):
-        return False
+def tiny(args):
     words = [x.upper() for x in args]
     if b"BYRADIUS" in words:
         sides = words[words.index(b"BYRADIUS") + 1 :][:1]
@@ -111,7 +109,14 @@ def border(args, a, b):
         sides = words[3 if b"MEMBER" in words[0] else 4 :][:1]
     else:
         return False
-    return min(map(float, sides)) * 1609.34 <= 1e-8
+    try:
+        return min(map(float, sides), default=1) * 1609.34 <= 1e-8
+    except ValueError:
+        return False
+
+
+def border(args, a, b):
+    return b in ([], b":0") and not str(a).startswith("b'-") and tiny(args)
 
 
 def near(x, y):
@@ -131,7 +136,8 @@ def main():
     parser = argparse.ArgumentParser(description="Compare the commands on positions with redis-server")
     parser.add_argument("server")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--seconds", type=float, default=3)
+    parser.add_argument("--count", type=int, default=3000, help="commands to compare at least")
+    parser.add_argument("--seconds", type=float, default=0, help="go on for at least this time")
     options = parser.parse_args()
     rng, port, other = random.Random(options.seed), unused(), unused()
     ours = Server([options.server, "--port", str(port), "--memory", "256"], port)
@@ -150,7 +156,7 @@ def main():
         KEYS.append(b"g4") if len(KEYS) < 4 else None
         count, same, off, moved, edge, good = 0, 0, 0, 0, 0, collections.Counter()
         until = time.monotonic() + options.seconds
-        while time.monotonic() < until:
+        while count < options.count or time.monotonic() < until:
             if count % 500 == 0:
                 centre = rng.uniform(-170, 170), rng.uniform(-80, 80), rng.choice([0.0001, 0.1, 5, 30])
             args = command(rng, centre)
