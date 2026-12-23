@@ -163,7 +163,7 @@ impl Proof<'_> {
   have reply_word "u 0 = reply" {{ assumption }}
   have link_word "u 16 = r 30" {{ assumption }}
   have kept_word "u 17 = {saved}" {{ assumption }}
-  have protected "!j. 18 <= j ==> ~(j = 30) ==> u j = r j" {{ assumption }}
+  have protected "!j. 18 <= j ==> ~scratch j ==> ~(j = 30) ==> u j = r j" {{ assumption }}
   rewrite [UPDATE_def, select_yes, select_no, reflexive]"#
         ));
         for k in 0..16 {
@@ -234,7 +234,9 @@ impl Proof<'_> {
             match op {
                 Call(off) => return self.invoke(i, off, s, depth),
                 Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..) | Field(..)
-                | Fetch(..) | Place(..) | Cmpi(..) => return Err("unsupported instruction".into()),
+                | Fetch(..) | Place(..) | Stash(..) | Recall(..) | Cmpi(..) => {
+                    return Err("unsupported instruction".into())
+                }
                 Load(..) | Store(..) => {
                     self.access(i, &mut s)?;
                     i += 1;

@@ -603,7 +603,7 @@ pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
         let mut flow = build(part, &function.helpers[..index], private)?;
         flow.infer();
         let touched = parts.iter().map(|p| &p.code.touched).collect::<Vec<_>>();
-        let code = flow.emit(&touched)?;
+        let code = flow.emit(&touched, private)?;
         parts.push(Part { flow, law, code });
     }
     emit::layout(&mut parts)?;

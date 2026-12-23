@@ -534,7 +534,9 @@ Chains allow up to eight callers. The receiver
 checks that leaf functions preserve registers from x16 up. A caller that
 only returns calls to such functions keeps the same guarantee inside a
 chain. A composed entry may use x16 and x17 as scratch registers and must preserve x18
-and above, including the link register and stack pointer.
+and above, including the link register and stack pointer. Any function
+may change the vector registers v0 to v7 and v16 to v31, as the platform
+calling convention allows. It must preserve v8 to v15.
 
 A read-only function without calls can also use any number of branches,
 several loops and nested loops. The compiler builds a control graph for
@@ -653,7 +655,8 @@ contract of the called function, and the caller proves what it
 requires. An argument can be a part of a slice, such as `out[10..end]`.
 After a call that writes, the bytes outside that part are unchanged.
 The functions share one image without a stack. Registers a function
-does not use keep their values across a call. Recursion is not
+does not use keep their values across a call. When the general registers
+run out, the compiler keeps values in vector registers. Recursion is not
 supported yet. [packet](examples/packet.pel) builds a message with two
 helpers and proves its length, its checksum and its copy of the input.
 
@@ -675,6 +678,11 @@ Both contracts share one table invariant: no empty slot lies between the
 home slot of a key and the slot that holds it. `probe` returns the slot
 of a key, or proves that no slot holds it. `insert` keeps the invariant
 and every other entry. Neither function removes a key.
+
+[find_key](examples/find_key.pel) finds a record by a key of any length. The
+table holds record offsets, and the records lie in a byte slice. The
+contract says that the returned record holds the key, or that no table
+entry leads to a record with that key.
 
 A caller cannot import a contract with a specification function yet.
 

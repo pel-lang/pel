@@ -21,7 +21,8 @@ impl<R: Copy> Insn<R> {
             | Self::Subi(d, _, _)
             | Self::Addi(d, _, _)
             | Self::Load(d, _, _, _)
-            | Self::Fetch(d, _, _, _) => Some(d),
+            | Self::Fetch(d, _, _, _)
+            | Self::Recall(d, _) => Some(d),
             _ => None,
         }
     }
@@ -45,14 +46,14 @@ impl Insn<usize> {
             | Load(_, n, m, _)
             | Fetch(_, n, m, _)
             | Cmp(n, m) => vec![n, m],
-            Cmpi(n, _) => vec![n],
+            Cmpi(n, _) | Stash(_, n) => vec![n],
             Store(t, n, m, _) | Place(t, n, m, _) => vec![t, n, m],
             Call(_) => (0..8).collect(),
             Ret => vec![0],
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
-            Movz(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) => vec![],
+            Movz(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Recall(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
@@ -60,6 +61,8 @@ impl Insn<usize> {
         match self {
             Movz(d, v) => Movz(reg[d], v),
             Movk(d, lane, v) => Movk(reg[d], lane, v),
+            Stash(d, n) => Stash(d, reg[n]),
+            Recall(d, n) => Recall(reg[d], n),
             Mov(d, n) => Mov(reg[d], reg[n]),
             Add(d, n, m) => Add(reg[d], reg[n], reg[m]),
             Mul(d, n, m) => Mul(reg[d], reg[n], reg[m]),

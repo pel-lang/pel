@@ -1,0 +1,47 @@
+spec fn sum(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { sum(s, n - 1) + s[n - 1] }
+}
+
+fn mirror(s: &[u8], out: &mut [u8]) -> usize
+    requires s.len() >= 14, s.len() < 4294967296, out.len() >= 14
+    ensures result == sum(s, s.len()) + s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7] + s[8] + s[9] + s[10] + s[11] + s[12] + s[13],
+        out[0] == s[13], out[1] == s[12], out[2] == s[11], out[3] == s[10], out[4] == s[9], out[5] == s[8], out[6] == s[7], out[7] == s[6], out[8] == s[5], out[9] == s[4], out[10] == s[3], out[11] == s[2], out[12] == s[1], out[13] == s[0]
+{
+    let x0 = s[0];
+    let x1 = s[1];
+    let x2 = s[2];
+    let x3 = s[3];
+    let x4 = s[4];
+    let x5 = s[5];
+    let x6 = s[6];
+    let x7 = s[7];
+    let x8 = s[8];
+    let x9 = s[9];
+    let x10 = s[10];
+    let x11 = s[11];
+    let x12 = s[12];
+    let x13 = s[13];
+    let mut t = 0;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), t == sum(s, i), t <= i * 255
+    {
+        t = t + s[i];
+        i = i + 1;
+    }
+    out[0] = x13;
+    out[1] = x12;
+    out[2] = x11;
+    out[3] = x10;
+    out[4] = x9;
+    out[5] = x8;
+    out[6] = x7;
+    out[7] = x6;
+    out[8] = x5;
+    out[9] = x4;
+    out[10] = x3;
+    out[11] = x2;
+    out[12] = x1;
+    out[13] = x0;
+    return t + x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 + x10 + x11 + x12 + x13;
+}

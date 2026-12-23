@@ -44,3 +44,24 @@ theorem view_misses: !p a k x.
 proof
   intro; unfold_at h2 [byte_in_def]; cases h1 >> arith
 qed
+
+theorem put_apply: !(s:num -> num) x v y. UPDATE s x v y = (if y = x then v else s y)
+proof intro; unfold [UPDATE_def]; simp qed
+
+theorem dget_below: !(r:num -> num) d f n. n < d ==> dget (setv r d f) n = dget r n
+proof intro; apply dget_other; arith qed
+
+theorem dget_above: !(r:num -> num) d f n. d < n ==> dget (setv r d f) n = dget r n
+proof intro; apply dget_other; arith qed
+
+theorem calm_low: !(r:num -> num) d f i. d < 8 ==> ~scratch i ==> setv r d f i = r i
+proof
+  intro; unfold_at h2 [scratch_def]; apply setv_other
+  cases "i < 64 + 16 * d" { left; assumption } { right; cases "64 + 16 * d + 16 <= i" { assumption } { have inside "64 <= i /\ (i < 192 \/ 320 <= i /\ i < 576)" { split { arith } { left; arith } }; absurd } }
+qed
+
+theorem calm_high: !(r:num -> num) d f i. 15 < d ==> d < 32 ==> ~scratch i ==> setv r d f i = r i
+proof
+  intro; unfold_at h3 [scratch_def]; apply setv_other
+  cases "i < 64 + 16 * d" { left; assumption } { right; cases "64 + 16 * d + 16 <= i" { assumption } { have inside "64 <= i /\ (i < 192 \/ 320 <= i /\ i < 576)" { split { arith } { right; split >> arith } }; absurd } }
+qed

@@ -1,7 +1,10 @@
+define scratch i = 64 <= i /\ (i < 192 \/ 320 <= i /\ i < 576);
+
 primrec observed:
   (!r z c p h nf vf preserve_from (entry:num -> num) v (result:num -> num).
     observed (Mach r z c p h nf vf) preserve_from entry v result <=>
-      p = entry 30 /\ r 0 = v /\ h = result /\ (!i. preserve_from <= i ==> r i = entry i));
+      p = entry 30 /\ r 0 = v /\ h = result /\
+      (!i. preserve_from <= i ==> ~scratch i ==> r i = entry i));
 
 primrec extent: extent End = 0 /\ (!n xs. extent (Byte n xs) = extent xs + 1);
 

@@ -1,5 +1,5 @@
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
-use crate::arm::Insn;
+use crate::arm::{Insn, SLOT};
 use crate::model::{Cmp, Size};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +21,7 @@ pub(super) struct Code {
     pub base: usize,
     pub linked: bool,
     pub touched: BTreeSet<Reg>,
+    pub kept: Vec<Reg>,
 }
 
 const SKIP: u32 = u32::MAX;
@@ -35,7 +36,36 @@ struct Plan {
     live: BTreeSet<Term>,
 }
 
-struct Machine {
+enum Stop {
+    Full(Vec<Term>),
+    Other(String),
+}
+
+impl From<String> for Stop {
+    fn from(text: String) -> Self {
+        Stop::Other(text)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(text: &str) -> Self {
+        Stop::Other(text.into())
+    }
+}
+
+fn slots() -> impl Iterator<Item = Reg> {
+    (SLOT..SLOT + 8).chain(SLOT + 16..SLOT + 32)
+}
+
+struct Limits<'a> {
+    file: Reg,
+    spilled: &'a BTreeSet<Term>,
+}
+
+struct Machine<'a> {
+    limits: &'a Limits<'a>,
+    copies: BTreeMap<Term, Reg>,
+    pins: BTreeSet<Reg>,
     held: BTreeMap<Term, Reg>,
     uses: BTreeMap<Term, usize>,
     keep: BTreeSet<Term>,
@@ -44,19 +74,43 @@ struct Machine {
     wraps: BTreeSet<usize>,
 }
 
-impl Machine {
+impl Machine<'_> {
     fn alive(&self, x: Term) -> bool {
         self.keep.contains(&x) || self.uses.get(&x).is_some_and(|&n| n > 0)
     }
 
-    fn free(&self, x: Term) -> Result<Reg, String> {
-        let busy = self
+    fn busy(&self) -> BTreeSet<Reg> {
+        let held = self.held.iter().filter(|(&x, _)| self.alive(x));
+        held.map(|(_, &r)| r).collect()
+    }
+
+    fn full(&self, x: Term, open: impl Fn(Reg) -> bool) -> Stop {
+        let blocked = self
             .held
             .iter()
-            .filter(|(&x, _)| self.alive(x))
-            .map(|(_, &r)| r)
-            .collect::<BTreeSet<_>>();
-        (0..16)
+            .filter(|(&y, &r)| self.alive(y) && open(r) && !self.pins.contains(&r));
+        let mut out = blocked.map(|(&y, _)| y).collect::<Vec<_>>();
+        if out.is_empty() {
+            out.push(x);
+        }
+        Stop::Full(out)
+    }
+
+    fn free(&mut self, x: Term) -> Result<Reg, Stop> {
+        let busy = self.busy();
+        let open = |r: Reg| r < self.limits.file && !self.avoids(x, r);
+        let cached = self.copies.values().copied().collect::<BTreeSet<_>>();
+        let found = (0..self.limits.file)
+            .filter(|r| open(*r) && !busy.contains(r) && !self.pins.contains(r))
+            .min_by_key(|r| (cached.contains(r), *r));
+        let r = found.ok_or_else(|| self.full(x, open))?;
+        self.copies.retain(|_, c| *c != r);
+        Ok(r)
+    }
+
+    fn slot(&self, x: Term) -> Result<Reg, Stop> {
+        let busy = self.busy();
+        slots()
             .find(|r| !busy.contains(r) && !self.avoids(x, *r))
             .ok_or_else(|| "register pressure exceeds the available registers".into())
     }
@@ -68,6 +122,33 @@ impl Machine {
     fn hold(&mut self, x: Term, r: Reg) {
         self.held.retain(|_, held| *held != r);
         self.held.insert(x, r);
+    }
+
+    fn stash(&mut self, x: Term, from: Reg) -> Result<Reg, Stop> {
+        let to = self.slot(x)?;
+        self.code.push(Insn::Stash(to, from));
+        self.hold(x, to);
+        self.copies.insert(x, from);
+        Ok(to)
+    }
+
+    fn near(&self, x: Term) -> Option<Reg> {
+        let copy = self.copies.get(&x);
+        copy.or_else(|| self.held.get(&x)).copied()
+    }
+
+    fn grab(&mut self, x: Term) -> Result<Reg, Stop> {
+        let r = self.near(x).ok_or("missing operand register")?;
+        let r = if r < SLOT {
+            r
+        } else {
+            let d = self.free(Term(usize::MAX))?;
+            self.code.push(Insn::Recall(d, r));
+            self.copies.insert(x, d);
+            d
+        };
+        self.pins.insert(r);
+        Ok(r)
     }
 
     fn used(&mut self, x: Term) {
@@ -381,7 +462,11 @@ impl Flow {
         placed
     }
 
-    pub(super) fn emit(&mut self, callees: &[&BTreeSet<Reg>]) -> Result<Code, String> {
+    pub(super) fn emit(
+        &mut self,
+        callees: &[&BTreeSet<Reg>],
+        private: bool,
+    ) -> Result<Code, String> {
         for region in (0..8).map(crate::model::Region) {
             self.term(Node::Arg(region.0));
         }
@@ -391,6 +476,61 @@ impl Flow {
         }
         let plans = self.plans();
         let avoid = self.hazards(&plans, callees);
+        let costs = self.costs(&plans);
+        let mut spilled = BTreeSet::new();
+        loop {
+            let limits = Limits {
+                file: if private { 15 } else { 16 },
+                spilled: &spilled,
+            };
+            let found = match self.assign(callees, &plans, &avoid, &limits) {
+                Ok(code) => return Ok(code),
+                Err(Stop::Other(text)) => return Err(text),
+                Err(Stop::Full(found)) => found,
+            };
+            let victim = found
+                .into_iter()
+                .filter(|x| !spilled.contains(x) && costs.contains_key(x))
+                .min_by(|x, y| costs[x].total_cmp(&costs[y]).then(x.cmp(y)));
+            let victim = victim.ok_or("register pressure exceeds the available registers")?;
+            spilled.insert(victim);
+        }
+    }
+
+    fn costs(&self, plans: &BTreeMap<usize, Plan>) -> BTreeMap<Term, f64> {
+        let mut uses = BTreeMap::<Term, f64>::new();
+        let mut spans = BTreeMap::<Term, f64>::new();
+        for (&k, plan) in plans {
+            let weight = 8f64.powi(self.blocks[k].loops.len() as i32);
+            let made = plan.computed.iter().copied();
+            let read = plan.computed.iter().flat_map(|&x| self.operands(x));
+            for x in made.chain(read).chain(self.roots(k)) {
+                *uses.entry(x).or_default() += weight;
+            }
+            for &x in &plan.live {
+                *spans.entry(x).or_default() += weight;
+                uses.entry(x).or_default();
+            }
+        }
+        uses.into_iter()
+            .filter(|&(x, _)| self.number(x).is_none() && self.node(x) != Node::Link)
+            .map(|(x, n)| (x, (n + 1.0) / (1.0 + spans.get(&x).copied().unwrap_or(0.0))))
+            .collect()
+    }
+
+    fn assign(
+        &self,
+        callees: &[&BTreeSet<Reg>],
+        plans: &BTreeMap<usize, Plan>,
+        avoid: &BTreeMap<Term, BTreeSet<Reg>>,
+        limits: &Limits,
+    ) -> Result<Code, Stop> {
+        let linked = self.ids.contains_key(&Node::Link);
+        let landing = self.blocks.iter().filter_map(|b| match b.end {
+            End::Call(_, _, to) => Some(to),
+            _ => None,
+        });
+        let landing = landing.collect::<BTreeSet<_>>();
         let mut ends = BTreeMap::<usize, BTreeMap<Term, Reg>>::new();
         let mut homes = BTreeMap::<usize, Reg>::new();
         let mut segments = BTreeMap::new();
@@ -417,7 +557,10 @@ impl Flow {
             let mut m = Machine {
                 held: entry.clone(),
                 uses: BTreeMap::new(),
-                keep: self.leaving(k, &plans),
+                limits,
+                copies: BTreeMap::new(),
+                pins: BTreeSet::new(),
+                keep: self.leaving(k, plans),
                 avoid: avoid.clone(),
                 code: Vec::new(),
                 wraps: BTreeSet::new(),
@@ -431,9 +574,15 @@ impl Flow {
                 *m.uses.entry(x).or_default() += 1;
             }
             let mut homed = entry.clone();
-            if self.blocks[k].above.is_none() {
+            let first = self.blocks[k].above.is_none();
+            if first || landing.contains(&k) {
                 for (&x, r) in &mut homed {
-                    if m.avoids(x, *r) {
+                    if *r < SLOT && limits.spilled.contains(&x) {
+                        *r = m.stash(x, *r)?;
+                    }
+                }
+                for (&x, r) in &mut homed {
+                    if *r < SLOT && m.avoids(x, *r) {
                         let d = m.free(x)?;
                         m.code.push(Insn::Mov(d, *r));
                         m.hold(x, d);
@@ -448,7 +597,7 @@ impl Flow {
                 next: placed.get(spots[&k] + 1).copied(),
                 spots: &spots,
             };
-            let jumped = self.leave(&mut m, k, &near, &plans, &mut homes)?;
+            let jumped = self.leave(&mut m, k, &near, plans, &mut homes)?;
             let mut after = m.held;
             after.retain(|x, _| m.keep.contains(x));
             for (&x, &r) in &homed {
@@ -526,7 +675,7 @@ impl Flow {
                 touched.extend(callees[index]);
             }
         }
-        touched.retain(|&r| r < 16);
+        touched.retain(|&r| !(16..SLOT).contains(&r));
         Ok(Code {
             placed,
             segments,
@@ -534,18 +683,20 @@ impl Flow {
             base: 0,
             linked,
             touched,
+            kept: Vec::new(),
         })
     }
 
-    fn compute(&self, m: &mut Machine, x: Term) -> Result<(), String> {
+    fn compute(&self, m: &mut Machine, x: Term) -> Result<(), Stop> {
         if m.held.contains_key(&x) {
             return Ok(());
         }
         let operands = self.operands(x);
         let regs = operands
             .iter()
-            .map(|y| m.held.get(y).copied().ok_or("missing operand register"))
+            .map(|&y| m.grab(y))
             .collect::<Result<Vec<_>, _>>()?;
+        m.pins.clear();
         for &y in &operands {
             m.used(y);
         }
@@ -621,6 +772,9 @@ impl Flow {
             }
         }
         m.hold(x, d);
+        if m.limits.spilled.contains(&x) {
+            m.stash(x, d)?;
+        }
         Ok(())
     }
 
@@ -631,7 +785,7 @@ impl Flow {
         near: &Near,
         plans: &BTreeMap<usize, Plan>,
         homes: &mut BTreeMap<usize, Reg>,
-    ) -> Result<Option<usize>, String> {
+    ) -> Result<Option<usize>, Stop> {
         let next = near.next;
         match &self.blocks[k].end {
             End::Open => return Err("missing return on this path".into()),
@@ -645,8 +799,12 @@ impl Flow {
                     taken.insert(j);
                     match self.number(x) {
                         Some(n) => constants.push((j, n)),
-                        None if m.held[&x] != j => pending.push((j, m.held[&x])),
-                        None => {}
+                        None => {
+                            let r = m.near(x).ok_or("missing operand register")?;
+                            if r != j {
+                                pending.push((j, r));
+                            }
+                        }
                     }
                 }
                 shuffle(m, pending, constants, &taken)?;
@@ -666,9 +824,9 @@ impl Flow {
                 if let Some(n) = self.number(*x) {
                     load_constant(&mut m.code, 0, n);
                 } else {
-                    let r = m.held[x];
+                    let r = m.near(*x).ok_or("missing operand register")?;
                     if r != 0 {
-                        m.code.push(Insn::Mov(0, r));
+                        m.code.push(transfer(0, r));
                     }
                 }
                 m.code.push(Insn::Ret);
@@ -688,9 +846,9 @@ impl Flow {
                 let direct = forward(yes);
                 let to = if direct { yes as u32 } else { SKIP };
                 let (compare, op) = match self.immediate(Fact(*a, op, *b)) {
-                    Some((x, op, n)) => (Insn::Cmpi(m.held[&x], n), op),
+                    Some((x, op, n)) => (Insn::Cmpi(m.grab(x)?, n), op),
                     None => {
-                        let (ra, rb) = (m.held[a], m.held[b]);
+                        let (ra, rb) = (m.grab(*a)?, m.grab(*b)?);
                         match op {
                             Cmp::Gt => (Insn::Cmp(rb, ra), Cmp::Lt),
                             Cmp::Le => (Insn::Cmp(rb, ra), Cmp::Ge),
@@ -730,7 +888,7 @@ impl Flow {
         args: &[Term],
         plans: &BTreeMap<usize, Plan>,
         homes: &mut BTreeMap<usize, Reg>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Stop> {
         let target = &self.blocks[to];
         let wanted = |p: usize| {
             self.ids
@@ -748,11 +906,14 @@ impl Flow {
                 continue;
             }
             let own = self.ids[&Node::Param(p)];
-            let mine = m
-                .held
-                .get(x)
-                .copied()
-                .filter(|&r| !taken.contains(&r) && !m.avoids(own, r));
+            let slot = m.limits.spilled.contains(&own);
+            let held = if slot {
+                m.held.get(x).copied()
+            } else {
+                m.near(*x)
+            };
+            let mine =
+                held.filter(|&r| slot == (r >= SLOT) && !taken.contains(&r) && !m.avoids(own, r));
             if let Some(r) = mine {
                 homes.insert(p, r);
                 taken.insert(r);
@@ -767,10 +928,18 @@ impl Flow {
                 .filter_map(|x| m.held.get(x).copied())
                 .collect::<BTreeSet<_>>();
             let own = self.ids[&Node::Param(p)];
-            let r = (0..16)
-                .filter(|&r| !taken.contains(&r) && !m.avoids(own, r))
-                .min_by_key(|r| (busy.contains(r), *r))
-                .ok_or("register pressure exceeds the available registers")?;
+            let open = |r: &Reg| !taken.contains(r) && !m.avoids(own, *r);
+            let order = |r: &Reg| (busy.contains(r), *r);
+            let r = match m.limits.spilled.contains(&own) {
+                true => slots().filter(open).min_by_key(order),
+                false => (0..m.limits.file).filter(open).min_by_key(order),
+            };
+            let r = r.ok_or_else(|| {
+                let kept = m.keep.iter().filter(|x| m.held[x] < SLOT).copied();
+                let params = target.params.iter().filter(|p| homes.contains_key(p));
+                let homed = params.map(|p| self.ids[&Node::Param(*p)]);
+                Stop::Full(kept.chain(homed).chain([own]).collect())
+            })?;
             homes.insert(p, r);
             taken.insert(r);
         }
@@ -783,7 +952,7 @@ impl Flow {
             match self.number(x) {
                 Some(n) => constants.push((homes[&p], n)),
                 None => {
-                    let r = m.held[&x];
+                    let r = m.near(x).ok_or("missing operand register")?;
                     if r != homes[&p] {
                         pending.push((homes[&p], r));
                     }
@@ -794,35 +963,62 @@ impl Flow {
     }
 }
 
+fn transfer(d: Reg, s: Reg) -> Insn {
+    match (d >= SLOT, s >= SLOT) {
+        (false, false) => Insn::Mov(d, s),
+        (true, _) => Insn::Stash(d, s),
+        (false, true) => Insn::Recall(d, s),
+    }
+}
+
 fn shuffle(
     m: &mut Machine,
     mut pending: Vec<(Reg, Reg)>,
     constants: Vec<(Reg, u64)>,
     taken: &BTreeSet<Reg>,
-) -> Result<(), String> {
+) -> Result<(), Stop> {
+    let file = m.limits.file;
+    let full = |m: &Machine| {
+        let kept = m.keep.iter().copied();
+        Stop::Full(
+            kept.filter(|x| m.held.get(x).is_some_and(|&r| r < SLOT))
+                .collect(),
+        )
+    };
+    let spare = |pending: &[(Reg, Reg)]| {
+        let used = |r: Reg| pending.iter().any(|&(d, s)| d == r || s == r);
+        (0..file).find(|&r| !taken.contains(&r) && !used(r))
+    };
     while !pending.is_empty() {
         let ready = pending
             .iter()
             .position(|&(d, _)| !pending.iter().any(|&(_, s)| s == d));
         if let Some(i) = ready {
             let (d, s) = pending.swap_remove(i);
-            m.code.push(Insn::Mov(d, s));
+            if d >= SLOT && s >= SLOT {
+                let by = spare(&pending).ok_or_else(|| full(m))?;
+                m.code.extend([Insn::Recall(by, s), Insn::Stash(d, by)]);
+            } else {
+                m.code.push(transfer(d, s));
+            }
         } else {
             let from = pending[0].1;
-            let mut avoid = taken.iter().copied().collect::<Vec<_>>();
-            avoid.extend(pending.iter().flat_map(|&(d, s)| [d, s]));
-            let spare = (0..16)
-                .find(|r| !avoid.contains(r))
-                .ok_or("register pressure exceeds the available registers")?;
-            m.code.push(Insn::Mov(spare, from));
+            let by = spare(&pending).ok_or_else(|| full(m))?;
+            m.code.push(transfer(by, from));
             for (_, s) in &mut pending {
                 if *s == from {
-                    *s = spare;
+                    *s = by;
                 }
             }
         }
     }
-    for (d, n) in constants {
+    let (far, direct): (Vec<_>, Vec<_>) = constants.into_iter().partition(|c| c.0 >= SLOT);
+    for (d, n) in far {
+        let by = spare(&[]).ok_or_else(|| full(m))?;
+        load_constant(&mut m.code, by, n);
+        m.code.push(Insn::Stash(d, by));
+    }
+    for (d, n) in direct {
         load_constant(&mut m.code, d, n);
     }
     Ok(())
@@ -837,6 +1033,13 @@ pub(super) fn layout(parts: &mut [super::Part]) -> Result<(), String> {
     }
     if size > 4096 * 4 {
         return Err("too many machine instructions".into());
+    }
+    let mut wanted = (0..16).collect::<BTreeSet<_>>();
+    for part in parts.iter_mut().rev() {
+        let kept = wanted.difference(&part.code.touched);
+        part.code.kept = kept.copied().collect();
+        let used = part.code.touched.iter();
+        wanted.extend(used.filter(|&&r| r >= SLOT));
     }
     for (index, part) in parts.iter_mut().enumerate() {
         part.code.base = bases[index];

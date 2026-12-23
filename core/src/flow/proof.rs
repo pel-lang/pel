@@ -4,7 +4,7 @@ use super::emit::{Code, Segment};
 use super::solve::{Known, Solver};
 use super::spec::{Proved, FORMAL};
 use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
-use crate::arm::Insn;
+use crate::arm::{cell, Insn, SLOT};
 use crate::contract::address;
 use crate::model::{Declaration, Size};
 use crate::module::rename;
@@ -14,6 +14,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const TRY: &str = "{ assumption | arith | { diffs; arith } | { simp >> { arith | { diffs; arith } | { ifs >> { arith | simp } } } } | close }";
+
+const SPILL: &str =
+    "put_apply, setv_low, dget_upd, dget_dput, dget_below, dget_above, calm_low, calm_high";
+
+fn same(a: &str, b: &str, r: u8) -> String {
+    format!("{} = {}", cell(a, r), cell(b, r))
+}
 
 const BITS: &str = r#"
 theorem shift_right: !x y. x < WORD ==> y < 64 ==> MOD (atwo 1 9 (MOD x WORD) (MOD y WORD)) WORD = DIV x (pow2 y)
@@ -316,6 +323,17 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
             w.close();
         }
         w.expand();
+        if w.code
+            .touched
+            .iter()
+            .chain(&w.code.kept)
+            .any(|&r| r >= SLOT)
+        {
+            w.out = w.out.replace("UPDATE_def", SPILL);
+            let plain = "rewrite [select_yes, select_no, reflexive";
+            let folded = format!("rewrite [{SPILL}, select_yes, select_no, reflexive");
+            w.out = w.out.replace(plain, &folded);
+        }
         out.push_str(&match w.private {
             Some(tag) => w.tagged(tag),
             None => std::mem::take(&mut w.out),
@@ -365,7 +383,7 @@ impl Part {
     }
 
     fn kept(&self) -> impl Iterator<Item = u8> + '_ {
-        (0..16).filter(|r| !self.code.touched.contains(r))
+        self.code.kept.iter().copied()
     }
 }
 
@@ -478,9 +496,9 @@ impl Writer<'_> {
             let vars = self.vars(k, &plain);
             let mut facts = Vec::new();
             for (&x, &r) in &segment.entry {
-                facts.push(format!("u {r} = {}", self.flow.show(x, &plain)));
+                facts.push(format!("{} = {}", cell("u", r), self.flow.show(x, &plain)));
             }
-            facts.extend(self.kept().iter().map(|r| format!("u {r} = r {r}")));
+            facts.extend(self.kept().iter().map(|&r| same("u", "r", r)));
             facts.push(format!("({})", self.saved()));
             let at = place(segment.offset);
             let memory = self.memory(self.flow.blocks[k].memory, &plain);
@@ -513,9 +531,10 @@ qed"#,
     }
 
     fn kept(&self) -> Vec<u8> {
-        let private = self.private.is_some();
-        let all = (0..16).filter(|r| private && !self.code.touched.contains(r));
-        all.collect()
+        match self.private {
+            Some(_) => self.code.kept.clone(),
+            None => Vec::new(),
+        }
     }
 
     fn saved(&self) -> String {
@@ -524,7 +543,7 @@ qed"#,
         } else {
             ""
         };
-        format!("!j. 16 <= j ==> {link}u j = r j")
+        format!("!j. 16 <= j ==> ~scratch j ==> {link}u j = r j")
     }
 
     fn admitted(&self) -> String {
@@ -1075,12 +1094,18 @@ qed"#,
             self.saved()
         ));
         for r in self.kept() {
-            self.line(format!("have k{r} \"u {r} = r {r}\" {{ assumption }}"));
+            self.line(format!(
+                "have k{r} \"{}\" {{ assumption }}",
+                same("u", "r", r)
+            ));
         }
         let mut machine = Simulation::new(self.flow, segment, memory);
         for (r, text) in machine.regs.iter().enumerate() {
             if machine.entry[r] {
-                let text = format!("have g{r} \"u {r} = {text}\" {{ assumption }}");
+                let text = format!(
+                    "have g{r} \"{} = {text}\" {{ assumption }}",
+                    cell("u", r as u8)
+                );
                 self.out.push_str(&format!("  {text}\n"));
             }
         }
@@ -1140,7 +1165,7 @@ qed"#,
                 }
                 Insn::Ret => {
                     if !self.code.linked {
-                        self.line("have link \"u 30 = r 30\" { apply saved; arith }");
+                        self.line("have link \"u 30 = r 30\" { apply saved >> { arith | simp [scratch_def] } }");
                     }
                     self.line("apply enter \"Ret\" { assumption }");
                     let rules = m.rules();
@@ -1181,6 +1206,19 @@ qed"#,
         let (d, value) = match op {
             Insn::Movz(d, n) => (d, n.to_string()),
             Insn::Mov(d, n) => (d, m.read(n)),
+            Insn::Stash(d, n) => {
+                let value = m.read(n);
+                self.line(format!("have within{i} \"{value} < WORD\" {TRY}"));
+                self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
+                self.advance(at, at + 4, ", vgo_def", m);
+                m.rooms.push(format!("within{i}"));
+                m.write(d, value);
+                return Ok(());
+            }
+            Insn::Recall(d, n) => {
+                extra = ", vgo_def".into();
+                (d, m.read(n))
+            }
             Insn::Movk(d, lane, v) => {
                 let x = m
                     .read(d)
@@ -1631,7 +1669,7 @@ qed"#,
         let count = self.code.segments[&to].entry.len();
         let count = count + self.kept().len();
         premises.push_str(&format!(
-            " {{ apply arrive{to}{} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved; assumption }} | {{ ifs >> {{ arith | {{ apply saved; assumption }} }} }} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved; assumption }} }} }} }} }} }}",
+            " {{ apply arrive{to}{} {{ intro; {{ assumption | {{ apply saved >> assumption }} | {{ apply saved >> assumption }} | {{ ifs >> {{ arith | {{ apply saved >> assumption }} }} }} | {{ simp [UPDATE_def]; ifs >> {{ arith | {{ apply saved >> assumption }} }} }} }} }} }}",
             format!(" {{ {g}{{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }} }}").repeat(count)
         ));
         if !looping {
@@ -1722,8 +1760,8 @@ qed"#,
 
     fn contract(&mut self, tag: usize) {
         let mut ends = vec!["u 0 = v".to_string()];
-        ends.extend(self.kept().iter().map(|r| format!("u {r} = r {r}")));
-        ends.push("(!j. 16 <= j ==> u j = r j)".into());
+        ends.extend(self.kept().iter().map(|&r| same("u", "r", r)));
+        ends.push("(!j. 16 <= j ==> ~scratch j ==> u j = r j)".into());
         writeln!(
             self.out,
             r#"
@@ -1805,12 +1843,15 @@ struct Simulation {
     memory: String,
     flags: Option<(String, String)>,
     wraps: BTreeSet<usize>,
+    rooms: Vec<String>,
 }
 
 impl Simulation {
     fn new(flow: &Flow, segment: &Segment, memory: String) -> Self {
-        let mut regs = (0..31).map(|r| format!("(u {r})")).collect::<Vec<_>>();
-        let mut entry = vec![false; 31];
+        let mut regs = (0..64)
+            .map(|r| format!("({})", cell("u", r)))
+            .collect::<Vec<_>>();
+        let mut entry = vec![false; 64];
         for (&x, &r) in &segment.entry {
             regs[r as usize] = flow.show(x, &plain);
             entry[r as usize] = true;
@@ -1821,6 +1862,7 @@ impl Simulation {
             memory,
             flags: None,
             wraps: segment.wraps.clone(),
+            rooms: Vec::new(),
         }
     }
 
@@ -1838,6 +1880,7 @@ impl Simulation {
             .enumerate()
             .filter(|(_, &live)| live)
             .map(|(r, _)| format!(", g{r}"))
+            .chain(self.rooms.iter().map(|name| format!(", {name}")))
             .collect()
     }
 

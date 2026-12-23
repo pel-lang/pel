@@ -35,7 +35,7 @@ python3 -IB core/check/submission.py --identify "$work/claim" --show
 Review the definitions and target before approving the profile. Here the
 input register holds a byte. The answer is twice that value. Memory stays
 unchanged, execution returns to the address in x30 and registers from x16
-onwards are preserved. The [same statement in HOL](../examples/submit/double.thy)
+onwards are preserved, except the vector registers v0 to v7 and v16 to v31. The [same statement in HOL](../examples/submit/double.thy)
 makes the arithmetic obligations explicit.
 
 For this local example, record the approved identifier.
@@ -325,6 +325,7 @@ A [single function](../examples/try_encode.pel) and a
 both implement the [record interface](../examples/try_encode/interface.peli).
 Choose the caller convention, which requires the implementation to preserve
 registers from x18 onwards. A leaf preserves registers from x16 onwards.
+Both may change the vector registers v0 to v7 and v16 to v31.
 The [adapter proof](../proof/adapter.thy) uses this stronger guarantee
 without changing the machine code.
 
