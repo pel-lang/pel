@@ -1,0 +1,15 @@
+fn copy64(d: &mut [u64], s: &[u64]) -> usize
+    requires d.len() >= s.len()
+    ensures result == s.len(), forall j in 0..s.len(): d[j] == s[j],
+        forall j in s.len()..d.len(): d[j] == old(d[j])
+{
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall j in 0..i: d[j] == s[j],
+            forall j in i..d.len(): d[j] == old(d[j])
+    {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    return i;
+}

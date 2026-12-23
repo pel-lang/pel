@@ -200,6 +200,7 @@ pub struct Flow {
     order: Vec<usize>,
     params: usize,
     globals: Vec<Fact>,
+    units: BTreeMap<usize, Size>,
     specs: Vec<Definition>,
     lemmas: Vec<Proved>,
     memory: std::cell::RefCell<linear::Memory>,

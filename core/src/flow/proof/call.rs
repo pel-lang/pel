@@ -2,7 +2,7 @@ use super::{place, Simulation, Writer, TRY};
 use crate::flow::solve::Known;
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot, Term};
-use crate::model::{Cmp, Size};
+use crate::model::{Cmp, Region, Size};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -204,33 +204,45 @@ impl Writer<'_> {
             let Node::Arg(from) = self.flow.node(base) else {
                 return Err("expected a slice argument".into());
             };
-            let len = from + 1;
-            let (start, count) = (&words[at], &words[size]);
-            line(format!("have span \"ordinary (r {from}) (r {len}) {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"r {from}\" \"r {len}\" \"h\" >> assumption }} }}"));
-            line(format!("have view \"ordinary {start} {count} {before}\" {{ assumption | {{ apply ordinary_view \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
+            let len = self.law.signature.room(Region(from));
+            let count = match buffer.unit {
+                Size::Byte => words[size].clone(),
+                unit => format!("({} * {})", words[size], unit.bytes()),
+            };
+            let (start, count) = (&words[at], &count);
+            let first = match self.flow.node(args[at]) {
+                Node::Add(..) => start.clone(),
+                _ => format!("({start} + 0)"),
+            };
+            let settle = |name: &str| match self.flow.node(args[at]) {
+                Node::Add(..) => String::new(),
+                _ => format!("; unfold_at {name} [add_zero]"),
+            };
+            line(format!("have span \"ordinary (r {from}) ({len}) {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"r {from}\" \"{len}\" \"h\" >> assumption }} }}"));
+            line(format!("have view{at} \"ordinary {first} {count} {before}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply ordinary_view \"r {from}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}"))));
             let permits = if callee.law.signature.writes(buffer.region) {
                 vec!["R", "W"]
             } else {
                 vec!["R"]
             };
             for permit in permits {
-                line(format!("have view \"permits {permit} {start} {count}\" {{ assumption | {{ apply access_window \"{permit}\" \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
+                line(format!("have view{at}{permit} \"permits {permit} {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply access_window \"{permit}\" \"r {from}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}{permit}"))));
             }
             for (other, space, first, extent, write) in &views {
                 let mine = callee.law.signature.writes(buffer.region);
                 if !(mine || *write) {
                     continue;
                 }
-                line(format!("have gap \"separate (r {other}) (r {space}) (r {from}) (r {len})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
-                line(format!("have gap \"separate {first} {extent} {start} {count}\" {{ assumption | {{ apply separate_views \"r {other}\" \"r {space}\" \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
+                line(format!("have gap \"separate (r {other}) ({space}) (r {from}) ({len})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
+                line(format!("have gap \"separate {first} {extent} {start} {count}\" {{ assumption | {{ apply separate_views \"r {other}\" \"{space}\" \"r {from}\" \"{len}\" >> {TRY} }} }}"));
             }
             let write = callee.law.signature.writes(buffer.region);
             views.push((from, len, start.clone(), count.clone(), write));
         }
         for region in &steady {
-            let (a, n) = (region.0, region.length());
+            let (a, n) = (region.0, self.law.signature.room(*region));
             let outside = self.law.signature.excludes(*region);
-            line(format!("have fixed{a} \"!x. r {a} <= x ==> x < r {a} + r {n} ==> {before} x = h x\" {{ intro; have inside \"byte_in (r {a}) (r {n}) x\" {{ unfold [byte_in_def]; split >> assumption }}; apply live_read \"{mask}\" >> {{ assumption | {{ apply live_entry }} | {{ {outside} }} }} }}"));
+            line(format!("have fixed{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> {before} x = h x\" {{ intro; have inside \"byte_in (r {a}) ({n}) x\" {{ unfold [byte_in_def]; split >> assumption }}; apply live_read \"{mask}\" >> {{ assumption | {{ apply live_entry }} | {{ {outside} }} }} }}"));
         }
         for (i, (raw, real)) in needs.iter().enumerate() {
             let swaps = self.swaps(raw, real, &plain);
@@ -302,6 +314,7 @@ impl Writer<'_> {
             Slot::Memory => before.clone(),
             Slot::After => ended.clone(),
             Slot::Answer => "v".into(),
+            Slot::Param(p) => format!("w{p}"),
             slot => plain(slot),
         };
         let fresh = self.flow.blocks[next].fresh;
@@ -368,7 +381,7 @@ impl Writer<'_> {
             ));
             let mut arms = Vec::new();
             for v in &spans {
-                let region = crate::model::Region(v.0);
+                let region = Region(v.0);
                 let member = self.law.signature.allows(region)?;
                 arms.push(format!("have inner \"byte_in {} {} x\" {{ assumption }}; unfold_at inner [byte_in_def]; {member}", v.2, v.3));
             }
@@ -392,8 +405,8 @@ impl Writer<'_> {
                         write!(steps, "{gone} {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; unfold_at inner [byte_in_def]; arith }}; ", v.2, v.3).unwrap();
                         continue;
                     }
-                    let (p, n) = (region.0, region.length());
-                    write!(steps, "have near \"byte_in (r {p}) (r {n}) {spot}\" {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }}; have gap \"separate (r {p}) (r {n}) (r {}) (r {})\" {{ assumption | {{ apply separate_reverse; assumption }} }}; have away \"~byte_in (r {}) (r {}) {spot}\" {{ apply apart_from \"r {p}\" \"r {n}\" >> assumption }}; {gone} {{ assumption | {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; have wide \"byte_in (r {}) (r {}) {spot}\" {{ unfold_at inner [byte_in_def]; unfold [byte_in_def]; split >> arith }}; absurd }} }}; ", v.0, v.1, v.0, v.1, v.2, v.3, v.0, v.1).unwrap();
+                    let (p, n) = (region.0, self.law.signature.room(region));
+                    write!(steps, "have near \"byte_in (r {p}) ({n}) {spot}\" {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }}; have gap \"separate (r {p}) ({n}) (r {}) ({})\" {{ assumption | {{ apply separate_reverse; assumption }} }}; have away \"~byte_in (r {}) ({}) {spot}\" {{ apply apart_from \"r {p}\" \"{n}\" >> assumption }}; {gone} {{ assumption | {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; have wide \"byte_in (r {}) (r {}) {spot}\" {{ unfold_at inner [byte_in_def]; unfold [byte_in_def]; split >> arith }}; absurd }} }}; ", v.0, v.1, v.0, v.1, v.2, v.3, v.0, v.1).unwrap();
                 }
                 let outside = if spans.len() == 1 {
                     "assumption"

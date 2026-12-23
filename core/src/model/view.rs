@@ -21,6 +21,9 @@ impl Builder<'_> {
             Expr::Old(x) if mode == Mode::Ghost => return self.view(s, x, Mode::Entry),
             _ => return Ok(None),
         };
+        if self.function.signature.unit(region) != Size::Byte {
+            return Err("compare slices of wide elements by index".into());
+        }
         let extent = self.term(Value::Argument(region.length()));
         let (start, length) = if let Some((lo, hi)) = bounds {
             let start = self.expr(s, lo, mode)?;

@@ -98,6 +98,12 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
             order: Vec::new(),
             params: 0,
             globals: Vec::new(),
+            units: function
+                .signature
+                .buffers
+                .iter()
+                .map(|b| (b.region.0, b.unit))
+                .collect(),
             specs: Vec::new(),
             lemmas: Vec::new(),
             memory: Default::default(),
@@ -149,6 +155,10 @@ impl Builder<'_> {
         for buffer in &f.signature.buffers {
             let n = self.flow.term(Node::Arg(buffer.region.length()));
             self.flow.globals.push(Fact(n, Cmp::Le, max));
+            if buffer.unit != Size::Byte {
+                let size = self.flow.extent(buffer.region);
+                self.flow.globals.push(Fact(size, Cmp::Le, max));
+            }
         }
         for scalar in &f.signature.scalars {
             let term = self.flow.term(Node::Arg(scalar.slot));
@@ -265,6 +275,11 @@ impl Builder<'_> {
             }
             if let Some(buffer) = buffer {
                 let (region, start, len) = self.window(s, arg)?;
+                if self.flow.unit(region) != buffer.unit {
+                    return Err(format!("'{}' has another element type", buffer.name));
+                }
+                env.units.insert(buffer.name.clone(), buffer.unit);
+                raw.units.insert(buffer.name.clone(), buffer.unit);
                 let write = buffer.access == Access::Write;
                 if write && !self.function.signature.writes(region) {
                     return Err(format!("'{}' needs a writable slice", buffer.name));
@@ -373,11 +388,12 @@ impl Builder<'_> {
             .filter(|b| b.access == Access::Write)
         {
             let region = buffer.region;
-            let all = self.flow.term(Node::Arg(region.length()));
+            let all = self.flow.extent(region);
             let parts = match windows.iter().find(|w| w.0 == region && w.3) {
                 None => vec![(zero, all)],
                 Some(&(_, start, len, _)) => {
-                    let end = self.flow.term(Node::Add(start, len));
+                    let size = self.flow.scaled(len, buffer.unit);
+                    let end = self.flow.term(Node::Add(start, size));
                     vec![(zero, start), (end, all)]
                 }
             };
@@ -411,7 +427,8 @@ impl Builder<'_> {
                 let (lo, hi) = (self.scalar(s, lo)?, self.scalar(s, hi)?);
                 self.need(s.block, Reason::Range, Fact(lo, Cmp::Le, hi));
                 self.need(s.block, Reason::Range, Fact(hi, Cmp::Le, all));
-                Ok((region, lo, self.flow.term(Node::Sub(hi, lo))))
+                let first = self.flow.scaled(lo, self.flow.unit(region));
+                Ok((region, first, self.flow.term(Node::Sub(hi, lo))))
             }
             _ => Err("expected a byte slice".into()),
         }
@@ -424,6 +441,7 @@ impl Builder<'_> {
         for buffer in &self.function.signature.buffers {
             let len = self.flow.term(Node::Arg(buffer.region.length()));
             let memory = self.current(s.block, buffer.region);
+            env.units.insert(buffer.name.clone(), buffer.unit);
             env.slices
                 .insert(buffer.name.clone(), (memory, buffer.region, zero, len));
         }
@@ -435,6 +453,7 @@ impl Builder<'_> {
             let len = self.flow.term(Node::Arg(region.length()));
             let writable = self.function.signature.writes(region);
             let memory = if writable { slot.term } else { entry };
+            env.units.insert(name.clone(), self.flow.unit(region));
             env.slices.insert(name.clone(), (memory, region, zero, len));
         }
         env
@@ -550,9 +569,9 @@ impl Builder<'_> {
             Expr::At(name, index, size) => {
                 let region = self.region(name)?;
                 let index = self.scalar(s, index)?;
-                self.reach(s.block, region, index, *size);
+                let (index, size) = self.reach(s.block, region, index, *size)?;
                 let memory = self.current(s.block, region);
-                let value = self.flow.term(Node::Load(memory, region, index, *size));
+                let value = self.flow.term(Node::Load(memory, region, index, size));
                 if let Ok(limit) = u64::try_from(size.limit() - 1) {
                     let limit = self.flow.constant(limit);
                     let fact = Fact(value, Cmp::Le, limit);
@@ -601,15 +620,24 @@ impl Builder<'_> {
         Ok((self.flow.term(node), None))
     }
 
-    fn reach(&mut self, block: usize, region: Region, index: Term, size: Size) {
+    fn reach(
+        &mut self,
+        block: usize,
+        region: Region,
+        index: Term,
+        size: Size,
+    ) -> Result<(Term, Size), String> {
+        let unit = self.flow.unit(region);
+        let size = unit.element(size)?;
         let length = self.flow.term(Node::Arg(region.length()));
-        if size == Size::Byte {
+        if size == unit {
             self.need(block, Reason::Access, Fact(index, Cmp::Lt, length));
         } else {
             let width = self.flow.constant(size.bytes());
             let end = self.flow.term(Node::Add(index, width));
             self.need(block, Reason::Access, Fact(end, Cmp::Le, length));
         }
+        Ok((self.flow.scaled(index, unit), size))
     }
 
     fn write(
@@ -626,7 +654,7 @@ impl Builder<'_> {
             .filter(|&r| self.function.signature.writes(r))
             .ok_or_else(|| format!("'{name}' is not a writable range"))?;
         let index = self.scalar(s, index)?;
-        self.reach(s.block, region, index, size);
+        let (index, size) = self.reach(s.block, region, index, size)?;
         let value = self.scalar(s, value)?;
         if let Ok(limit) = u64::try_from(size.limit() - 1) {
             let limit = self.flow.constant(limit);

@@ -167,7 +167,9 @@ impl Sample<'_> {
             Node::Decide(a, op, b) => Some(u64::from(self.test(Fact(a, op, b), frame)?)),
             Node::Load(_, region, index, size) => {
                 let (region, at) = self.slice(region, self.value(index, frame)?, frame)?;
-                let limit = self.get(Gap::Argument(region.length()))?;
+                let count = self.get(Gap::Argument(region.length()))?;
+                let unit = self.flow.unit(region).bytes();
+                let limit = count.checked_mul(unit).ok_or(Gap::Invalid)?;
                 if at > limit || size.bytes() > limit - at {
                     return Err(Gap::Invalid);
                 }

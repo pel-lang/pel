@@ -1,0 +1,17 @@
+spec fn total(s: &[u32], n: usize) -> usize {
+    if n == 0 { 0 } else { total(s, n - 1) + s[n - 1] }
+}
+fn total32(s: &[u32]) -> usize
+    requires s.len() < 1000000
+    ensures result == total(s, s.len())
+{
+    let mut n = 0;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), n == total(s, i), n <= i * 4294967295
+    {
+        n = n + s[i];
+        i = i + 1;
+    }
+    return n;
+}

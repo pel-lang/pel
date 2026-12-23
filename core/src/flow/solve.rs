@@ -657,21 +657,21 @@ impl<'a> Solver<'a> {
         }
         let width = self.flow.constant(size.bytes());
         let end = self.flow.term(Node::Add(index, width));
-        let length = self.flow.term(Node::Arg(region.length()));
+        let length = self.flow.extent(region);
         if !self.flow.entails(&s.facts, Fact(end, Cmp::Le, length)) {
             return false;
         }
         let [heap, at, text] = [memory, index, x].map(|x| self.flow.show(x, &plain));
-        let (base, len) = (region.0, region.length());
+        let (base, len) = (region.0, self.flow.room(region));
         let span = if entry {
             String::new()
         } else {
-            format!("have span \"ordinary (r {base}) (r {len}) {heap}\" {{ apply live_span \"{}\" \"r {base}\" \"r {len}\" \"h\" >> assumption }}; ", self.mask)
+            format!("have span \"ordinary (r {base}) ({len}) {heap}\" {{ apply live_span \"{}\" \"r {base}\" \"{len}\" \"h\" >> assumption }}; ", self.mask)
         };
         let part = if size == Size::Byte {
-            format!("have part \"{heap} (r {base} + {at}) < 256\" {{ apply typed_at \"r {base}\" \"r {len}\" >> {ARITH} }}")
+            format!("have part \"{heap} (r {base} + {at}) < 256\" {{ apply typed_at \"r {base}\" \"{len}\" >> {ARITH} }}")
         } else {
-            format!("have part \"load {} {heap} (r {base} + {at}) < {}\" {{ apply read_bound \"r {base}\" \"r {len}\" >> {{ assumption | arith | {{ rewrite [read_limits]; simp }} }} }}", size.bytes(), size.limit())
+            format!("have part \"load {} {heap} (r {base} + {at}) < {}\" {{ apply read_bound \"r {base}\" \"{len}\" >> {{ assumption | arith | {{ diffs; arith }} | {{ rewrite [read_limits]; simp }} }} }}", size.bytes(), size.limit())
         };
         let zero = if at == "0" {
             "; unfold_at part [add_zero]"
@@ -720,7 +720,7 @@ impl<'a> Solver<'a> {
         let outside = self.fixed.iter().find(|f| f.0 == region)?.1.clone();
         let width = self.flow.constant(size.bytes());
         let end = self.flow.term(Node::Add(index, width));
-        let length = self.flow.term(Node::Arg(region.length()));
+        let length = self.flow.extent(region);
         if !self.flow.entails(&s.facts, Fact(end, Cmp::Le, length)) {
             return None;
         }
@@ -793,8 +793,7 @@ impl<'a> Solver<'a> {
             if at.0 >= formal || to.0 >= formal {
                 return false;
             }
-            let room = self.flow.term(Node::Arg(at.length()));
-            let limit = self.flow.term(Node::Arg(to.length()));
+            let (room, limit) = (self.flow.extent(at), self.flow.extent(to));
             let facts = vec![Fact(end, Cmp::Le, room), Fact(stop, Cmp::Le, limit)];
             ("left", facts, old)
         } else if self.flow.entails(&s.facts, same) {
@@ -850,7 +849,10 @@ impl<'a> Solver<'a> {
             close.push_str(" { rewrite [read_limits]; arith }");
         }
         let rule = if side == "left" {
-            let (room, limit) = (plain(Slot::Arg(at.length())), plain(Slot::Arg(to.length())));
+            let [room, limit] = [at, to].map(|r| {
+                let room = self.flow.extent(r);
+                self.flow.show(room, &plain)
+            });
             let more = match kind {
                 "put_put" => 0,
                 "store_load" => 2,
@@ -889,7 +891,7 @@ impl<'a> Solver<'a> {
     }
 
     fn order(&mut self, s: &State, low: Term, op: Cmp, high: Term) {
-        let [Some((a, n)), Some((b, m))] = [low, high].map(|x| self.multiple(x)) else {
+        let [Some((a, n)), Some((b, m))] = [low, high].map(|x| self.flow.multiple(x)) else {
             return;
         };
         let fact = Fact(a, op, b);
@@ -897,14 +899,6 @@ impl<'a> Solver<'a> {
             let name = self.fresh("order");
             let text = self.state(fact);
             self.line(&format!("have {name} \"{text}\" {ARITH}"));
-        }
-    }
-
-    fn multiple(&self, x: Term) -> Option<(Term, u64)> {
-        match self.flow.node(x) {
-            Node::Mul(a, n) => Some((a, self.flow.number(n)?)),
-            Node::Add(a, n) if self.flow.number(n).is_some() => self.multiple(a),
-            _ => None,
         }
     }
 

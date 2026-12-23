@@ -915,6 +915,19 @@ impl<'a> Parser<'a> {
             .position(|e| e.name == name)
             .ok_or_else(|| format!("unknown type '{name}'"))
     }
+    fn element(&mut self) -> Result<Size, String> {
+        self.expect("[")?;
+        let unit = match self.token() {
+            "u8" => Size::Byte,
+            "u16" => Size::Half,
+            "u32" => Size::Word,
+            "u64" | "usize" => Size::Double,
+            other => return Err(format!("unsupported slice element '{other}'")),
+        };
+        self.pos += 1;
+        self.expect("]")?;
+        Ok(unit)
+    }
     fn scalar(&mut self) -> Result<Width, String> {
         if self.eat("usize") {
             return Ok(Width::Word);
@@ -1100,10 +1113,8 @@ impl<'a> Parser<'a> {
                 } else {
                     Access::Read
                 };
-                self.expect("[")?;
-                self.expect("u8")?;
-                self.expect("]")?;
-                signature.add_buffer(n, access);
+                let unit = self.element()?;
+                signature.add_buffer(n, access, unit);
             } else {
                 let ty = self.scalar()?;
                 signature.add_scalar(n, ty);

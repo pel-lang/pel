@@ -1,6 +1,6 @@
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
 use crate::arm::Insn;
-use crate::model::Cmp;
+use crate::model::{Cmp, Size};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Reg = u8;
@@ -96,6 +96,15 @@ impl Flow {
         self.number(x).and_then(super::exponent).filter(|&n| n > 0)
     }
 
+    fn element(&self, index: Term, size: Size) -> Option<Term> {
+        match self.node(index) {
+            Node::Mul(a, n) if size != Size::Byte && self.number(n) == Some(size.bytes()) => {
+                Some(a)
+            }
+            _ => None,
+        }
+    }
+
     fn immediate(&self, Fact(a, op, b): Fact) -> Option<(Term, Cmp, u16)> {
         let (a, op, n) = match (self.number(a), self.number(b)) {
             (None, Some(n)) => (a, op, n),
@@ -121,13 +130,13 @@ impl Flow {
             | Node::Link
             | Node::Spec(..)
             | Node::Decide(..) => Vec::new(),
-            Node::Load(_, region, index, _) => {
+            Node::Load(_, region, index, size) => {
                 let base = self.ids[&Node::Arg(region.0)];
-                vec![base, index]
+                vec![base, self.element(index, size).unwrap_or(index)]
             }
-            Node::Store(_, region, index, value, _) => {
+            Node::Store(_, region, index, value, size) => {
                 let base = self.ids[&Node::Arg(region.0)];
-                vec![base, index, value]
+                vec![base, self.element(index, size).unwrap_or(index), value]
             }
             Node::Pow2(_) => Vec::new(),
             Node::Div(a, b) => match self.node(b) {
@@ -540,14 +549,20 @@ impl Flow {
         for &y in &operands {
             m.used(y);
         }
-        if let Node::Store(.., size) = self.node(x) {
-            m.code.push(Insn::Store(regs[2], regs[0], regs[1], size));
+        if let Node::Store(_, _, index, _, size) = self.node(x) {
+            m.code.push(match self.element(index, size) {
+                Some(_) => Insn::Place(regs[2], regs[0], regs[1], size),
+                None => Insn::Store(regs[2], regs[0], regs[1], size),
+            });
             return Ok(());
         }
         let d = m.free(x)?;
         match self.node(x) {
             Node::Num(n) => load_constant(&mut m.code, d, n),
-            Node::Load(.., size) => m.code.push(Insn::Load(d, regs[0], regs[1], size)),
+            Node::Load(_, _, index, size) => m.code.push(match self.element(index, size) {
+                Some(_) => Insn::Fetch(d, regs[0], regs[1], size),
+                None => Insn::Load(d, regs[0], regs[1], size),
+            }),
             Node::Add(_, b) => m.code.push(match self.small(b) {
                 Some(n) => Insn::Addi(d, regs[0], n),
                 None => Insn::Add(d, regs[0], regs[1]),

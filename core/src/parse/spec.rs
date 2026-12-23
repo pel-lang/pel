@@ -1,9 +1,9 @@
 use super::{Claim, Expr, Guard, Parser};
-use crate::model::Width;
+use crate::model::{Size, Width};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Slice,
+    Slice(Size),
     Scalar(Width),
 }
 
@@ -116,10 +116,7 @@ impl Parser<'_> {
             }
             self.expect(":")?;
             let kind = if self.eat("&") {
-                for token in ["[", "u8", "]"] {
-                    self.expect(token)?;
-                }
-                Kind::Slice
+                Kind::Slice(self.element()?)
             } else {
                 Kind::Scalar(self.scalar()?)
             };

@@ -1,4 +1,4 @@
-use super::{Access, Width};
+use super::{Access, Size, Width};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Region(pub usize);
@@ -14,6 +14,7 @@ pub struct Buffer {
     pub name: String,
     pub region: Region,
     pub access: Access,
+    pub unit: Size,
 }
 
 #[derive(Clone, Debug)]
@@ -45,11 +46,27 @@ impl Signature {
             .find(|v| v.slot == slot)
             .map(|v| v.width)
     }
-    pub fn add_buffer(&mut self, name: String, access: Access) {
+    pub fn unit(&self, region: Region) -> Size {
+        self.buffers
+            .iter()
+            .find(|b| b.region == region)
+            .map_or(Size::Byte, |b| b.unit)
+    }
+    pub fn room(&self, region: Region) -> String {
+        match self.unit(region) {
+            Size::Byte => format!("r {}", region.length()),
+            unit => format!("r {} * {}", region.length(), unit.bytes()),
+        }
+    }
+    pub fn wide(&self) -> bool {
+        self.buffers.iter().any(|b| b.unit != Size::Byte)
+    }
+    pub fn add_buffer(&mut self, name: String, access: Access, unit: Size) {
         self.buffers.push(Buffer {
             name,
             region: Region(self.slots()),
             access,
+            unit,
         });
     }
     pub fn add_scalar(&mut self, name: String, width: Width) {

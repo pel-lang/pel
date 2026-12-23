@@ -1019,7 +1019,7 @@ class Verification(unittest.TestCase):
     def test_json_tape_mutants(self):
         source = example("tape")
         for old, new, cause in (
-            (b"tape.write_u32_le(n * 4, at)", b"tape.write_u32_le(n * 4, i)", "inv"),
+            (b"tape[n] = at", b"tape[n] = i", "inv"),
             (
                 b"i = quoted(s, i, stack, KTEXT)",
                 b"i = quoted(s, i, stack, TEXT)",
@@ -1064,17 +1064,68 @@ class Verification(unittest.TestCase):
             ("probe", b"if found == 0 {", b"if found == 1 {", "cannot prove"),
             (
                 "insert",
-                b"t.write_u64_le(i * 16, k);",
-                b"t.write_u64_le(i * 16, v);",
+                b"t[i * 2] = k;",
+                b"t[i * 2] = v;",
                 "cannot prove",
             ),
-            ("insert", b"result * 16 + 8) == v", b"result * 16) == v", "postcondition"),
+            (
+                "insert",
+                b"t[result * 2 + 1] == v",
+                b"t[result * 2] == v",
+                "postcondition",
+            ),
             ("insert", b"if found == 0 {", b"if found < 2 {", "cannot prove"),
         ):
             source = example(name)
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
                 self.session.check(source.replace(old, new, 1))
+
+    def test_typed_slices(self):
+        names = ("order", "total32", "copy64", "split32")
+        sources = {n: (CORE / f"tests/typed/{n}.pel").read_bytes() for n in names}
+        exe = self.link(
+            CORE / "tests/typed.c", "typed", dict.fromkeys(names, {}), sources=sources
+        )
+        subprocess.run([exe], check=True, timeout=20)
+        read = b"""fn get(t: &[u64], i: usize) -> usize
+            requires i < t.len()
+            ensures result == t[i]
+        {
+            return t[i];
+        }"""
+        write = b"""fn put(t: &mut [u16], x: usize) -> usize
+            requires 1 < t.len(), x < 65536
+            ensures result == 0, t[1] == x
+        {
+            t[1] = x;
+            return 0;
+        }"""
+        self.session.check(read)
+        self.session.check(write)
+        for source, old, new, cause in (
+            (read, b"i < t.len()", b"i <= t.len()", "access"),
+            (read, b"== t[i]", b"== t.read_u32_le(i)", "by index"),
+            (write, b", x < 65536", b"", "narrowing"),
+            (write, b"t[1] == x", b"t[0] == x", "postcondition"),
+            (sources["total32"], b"s: &[u32]) ->", b"s: &[u64]) ->", "element type"),
+            (sources["total32"], b"&[u32]", b"&[u64]", "addition"),
+            (
+                sources["split32"],
+                b"fill(out: &mut [u32]",
+                b"fill(out: &mut [u16]",
+                "element type",
+            ),
+            (
+                sources["copy64"],
+                b"d.len() >= s.len()",
+                b"d.len() >= s.len() / 2",
+                "access",
+            ),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
+                self.session.check(source.replace(old, new))
 
     def test_wrapping_arithmetic(self):
         source = b"""fn mix(k: usize, n: usize) -> usize
