@@ -59,7 +59,7 @@ pub enum Stmt {
     Snapshot(String, String),
     Write(String, Expr, Expr, Size),
     Assert(Condition),
-    State(Claim),
+    State(Vec<Claim>),
     Invariant(Vec<(usize, Claim)>),
     Apply(usize, Vec<Expr>, Option<(String, Expr, Expr)>),
     For(String, Expr, Expr, Vec<Line>),
@@ -88,12 +88,49 @@ pub struct Function {
     pub result: Width,
     pub name: String,
     pub signature: Signature,
-    pub requires: Vec<(usize, Condition)>,
+    pub requires: Vec<(usize, Claim)>,
     pub ensures: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
     pub helpers: Vec<Self>,
     pub(crate) interface: String,
     pub(crate) reduction: Option<Reduction>,
+}
+
+fn join(a: &[Vec<Condition>], b: &[Vec<Condition>]) -> Result<Vec<Vec<Condition>>, String> {
+    let mut out = Vec::new();
+    for x in a {
+        for y in b {
+            out.push(x.iter().chain(y).cloned().collect::<Vec<_>>());
+        }
+    }
+    if out.len() > 64 || out.iter().any(|c| c.len() > 64) {
+        return Err("condition too large".into());
+    }
+    Ok(out)
+}
+
+impl Condition {
+    fn invert(self) -> Self {
+        Self(self.0, self.1.invert(), self.2)
+    }
+}
+
+impl Guard {
+    fn clauses(&self, holds: bool) -> Result<Vec<Vec<Condition>>, String> {
+        match self {
+            Self::Test(_, c) if holds => Ok(vec![vec![c.clone()]]),
+            Self::Test(_, c) => Ok(vec![vec![c.clone().invert()]]),
+            Self::Not(a) => a.clauses(!holds),
+            Self::And(a, b) | Self::Or(a, b) => {
+                let (a, b) = (a.clauses(holds)?, b.clauses(holds)?);
+                if matches!(self, Self::And(..)) == holds {
+                    Ok(a.into_iter().chain(b).collect())
+                } else {
+                    join(&a, &b)
+                }
+            }
+        }
+    }
 }
 
 struct Parser<'a> {
@@ -630,7 +667,7 @@ impl<'a> Parser<'a> {
                     }
                     break;
                 }
-                out.push((line, self.claim()?));
+                out.extend(self.claim()?.into_iter().map(|c| (line, c)));
                 if !self.eat(",") {
                     break;
                 }
@@ -638,7 +675,7 @@ impl<'a> Parser<'a> {
         }
         Ok((out, reduction))
     }
-    fn claim(&mut self) -> Result<Claim, String> {
+    fn claim(&mut self) -> Result<Vec<Claim>, String> {
         let range = if self.eat("forall") {
             let range = self.range()?;
             self.expect(":")?;
@@ -646,21 +683,26 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let mut guards = Vec::new();
-        let mut goal = self.condition()?;
-        if self.token() == "&&" || self.token() == "==>" {
-            guards.push(goal);
-            while self.eat("&&") {
-                guards.push(self.condition()?);
-            }
-            self.expect("==>")?;
-            goal = self.condition()?;
+        let clauses = self.formula(0)?;
+        let mut out = Vec::new();
+        for mut literals in clauses {
+            let goal = literals.pop().ok_or("expected a condition")?;
+            out.push(Claim {
+                range: range.clone(),
+                guards: literals.into_iter().map(Condition::invert).collect(),
+                goal,
+            });
         }
-        Ok(Claim {
-            range,
-            guards,
-            goal,
-        })
+        Ok(out)
+    }
+    fn formula(&mut self, depth: usize) -> Result<Vec<Vec<Condition>>, String> {
+        let left = self.guard(0, depth)?;
+        if self.eat("==>") {
+            let right = self.formula(depth + 1)?;
+            join(&left.clauses(false)?, &right)
+        } else {
+            left.clauses(true)
+        }
     }
     fn traversal(&mut self, depth: usize, rest: Option<Guard>) -> Result<Vec<Line>, String> {
         let line = self.line();
@@ -679,18 +721,6 @@ impl<'a> Parser<'a> {
             body.insert(0, Line(line, Stmt::Invariant(claims)));
         }
         Ok(body)
-    }
-    fn contracts(&mut self, key: &str) -> Result<Vec<(usize, Condition)>, String> {
-        let mut v = Vec::new();
-        if self.eat(key) {
-            loop {
-                v.push((self.line(), self.condition()?));
-                if !self.eat(",") {
-                    break;
-                }
-            }
-        }
-        Ok(v)
     }
     fn call(&mut self) -> Result<Option<(String, Vec<Expr>)>, String> {
         if self.token() != "old"
@@ -792,11 +822,10 @@ impl<'a> Parser<'a> {
                 self.expect("=")?;
                 Stmt::Snapshot(n, self.ident()?)
             } else if self.eat("assert") {
-                let claim = self.claim()?;
-                if claim.range.is_none() && claim.guards.is_empty() && !claim.specified() {
-                    Stmt::Assert(claim.goal)
-                } else {
-                    Stmt::State(claim)
+                let claims = self.claim()?;
+                match claims.as_slice() {
+                    [claim] if claim.plain().is_some() => Stmt::Assert(claim.goal.clone()),
+                    _ => Stmt::State(claims),
                 }
             } else if self.eat("return") {
                 if let Some((name, args)) = self.call()? {
@@ -1060,7 +1089,7 @@ impl<'a> Parser<'a> {
         self.expect(")")?;
         self.expect("->")?;
         let result = self.scalar()?;
-        let requires = self.contracts("requires")?;
+        let requires = self.claims("requires")?;
         let (ensures, reduction) = self.post()?;
         let used = reduction
             .as_ref()

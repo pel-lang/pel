@@ -1,3 +1,5 @@
+mod call;
+
 use super::emit::{Code, Segment};
 use super::solve::{Known, Solver};
 use super::spec::{Proved, FORMAL};
@@ -1124,7 +1126,8 @@ qed"#,
                     self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
                     let back = 0u64.wrapping_sub(u64::from(d));
                     self.line(format!(
-                        "have back \"WADD {} {back} = {}\" {{ apply pc_back >> arith }}\n  rewrite [go_def, back]",
+                        "have raw \"WADD {} {back} = p + {start}\" {{ apply pc_back >> arith }}\n  have back \"WADD {} {back} = {}\" {{ arith }}\n  rewrite [go_def, back]",
+                        place(at),
                         place(at),
                         place(start)
                     ));
@@ -1580,299 +1583,6 @@ qed"#,
         Ok(())
     }
 
-    fn cross(
-        &mut self,
-        k: usize,
-        m: &Simulation,
-        facts: &Known,
-        far: usize,
-        near: usize,
-    ) -> Result<(), String> {
-        let End::Call(index, args, next) = self.flow.blocks[k].end.clone() else {
-            return Err("unexpected call".into());
-        };
-        let callee = &self.callees[index];
-        let tag = index + 1;
-        let words = args
-            .iter()
-            .map(|&x| self.flow.show(x, &plain))
-            .collect::<Vec<_>>();
-        let before = self.memory(self.flow.blocks[k].left, &plain);
-        let mut regs = BTreeMap::<u8, String>::new();
-        for (j, word) in words.iter().enumerate() {
-            regs.insert(j as u8, word.clone());
-        }
-        let result = self.flow.blocks[next].params.clone();
-        let own = |x: Term| matches!(self.flow.node(x), Node::Param(p) if result.contains(&p));
-        let landing = self.code.segments[&next].entry.clone();
-        for (&x, &r) in landing.iter().filter(|e| !own(*e.0)) {
-            regs.insert(r, self.flow.show(x, &plain));
-        }
-        let mut states = regs
-            .iter()
-            .map(|(r, text)| format!("q {r} = {text}"))
-            .collect::<Vec<_>>();
-        states.extend(self.kept().iter().map(|r| format!("q {r} = r {r}")));
-        let saved = self.saved().replace("u j", "q j");
-        states.push(format!("({saved})"));
-        let back = place(near);
-        states.push(format!("q 30 = {back}"));
-        let vars = self.vars(k, &plain);
-        let (admitted, goal) = (self.admitted(), self.goal());
-        let mut premises = vec![
-            format!("{admitted} R W r h"),
-            "whole f p".into(),
-            format!("p + {} < WORD", self.code.size),
-        ];
-        let known = facts.texts(self.flow, &plain);
-        premises.extend(known.iter().cloned());
-        let loops = self.flow.blocks[k].loops.clone();
-        for &h in &loops {
-            premises.push(format!("({})", self.again(h, 'y', "q", None)));
-        }
-        premises.extend(states.iter().cloned());
-        let heaps = self.heaps();
-        let typed = self.scope[&k]
-            .iter()
-            .map(|&p| plain(Slot::Param(p)))
-            .map(|v| match heaps.contains(&v) {
-                true => format!(" ({v}:num -> num)"),
-                false => format!(" {v}"),
-            })
-            .collect::<String>();
-        let mut text = format!(
-            "\ntheorem cross{k}: !f R W (r:num -> num) (h:num -> num) p{typed} (q:num -> num) z c nf vf. {} ==> returns f R W (Mach q z c {} {before} nf vf) {goal}\nproof\n  intro\n  have maxword \"WORD = 18446744073709551616\" {{ simp [WORD_def] }}\n  have allowed \"{admitted} R W r h\" {{ assumption }}\n  unfold_at allowed [{admitted}_def]\n",
-            premises.join(" ==> "),
-            place(far),
-        );
-        let mut line = |t: String| {
-            text.push_str("  ");
-            text.push_str(&t);
-            text.push('\n');
-        };
-        for (r, word) in &regs {
-            line(format!("have a{r} \"q {r} = {word}\" {{ assumption }}"));
-        }
-        for r in self.kept() {
-            line(format!("have b{r} \"q {r} = r {r}\" {{ assumption }}"));
-        }
-        line(format!("have calm \"{saved}\" {{ assumption }}"));
-        line(format!("have link \"q 30 = {back}\" {{ assumption }}"));
-        let mask = self.mask();
-        let mut views = Vec::new();
-        for buffer in &callee.law.signature.buffers {
-            let (at, size) = (buffer.region.0, buffer.region.length());
-            let base = match self.flow.node(args[at]) {
-                Node::Add(a, _) => a,
-                _ => args[at],
-            };
-            let Node::Arg(from) = self.flow.node(base) else {
-                return Err("expected a slice argument".into());
-            };
-            let len = from + 1;
-            let (start, count) = (&words[at], &words[size]);
-            line(format!("have span \"ordinary (r {from}) (r {len}) {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"r {from}\" \"r {len}\" \"h\" >> assumption }} }}"));
-            line(format!("have view \"ordinary {start} {count} {before}\" {{ assumption | {{ apply ordinary_view \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
-            let permits = if callee.law.signature.writes(buffer.region) {
-                vec!["R", "W"]
-            } else {
-                vec!["R"]
-            };
-            for permit in permits {
-                line(format!("have view \"permits {permit} {start} {count}\" {{ assumption | {{ apply access_window \"{permit}\" \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
-            }
-            for (other, space, first, extent, write) in &views {
-                let mine = callee.law.signature.writes(buffer.region);
-                if !(mine || *write) {
-                    continue;
-                }
-                line(format!("have gap \"separate (r {other}) (r {space}) (r {from}) (r {len})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
-                line(format!("have gap \"separate {first} {extent} {start} {count}\" {{ assumption | {{ apply separate_views \"r {other}\" \"r {space}\" \"r {from}\" \"r {len}\" >> {TRY} }} }}"));
-            }
-            let write = callee.law.signature.writes(buffer.region);
-            views.push((from, len, start.clone(), count.clone(), write));
-        }
-        let rules = (0..words.len())
-            .map(|j| format!("a{j}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let open = if rules.is_empty() {
-            String::new()
-        } else {
-            format!("rewrite [{rules}]; ")
-        };
-        line(format!("have ready \"need{tag} R W q {before}\" {{ unfold [need{tag}_def]; {open}conjs >> {TRY} }}"));
-        line(format!("have ran \"returns f R W (Mach q z c {} {before} nf vf) (done{tag} q {before})\" {{ apply run{tag} >> assumption }}", place(far)));
-        line(format!(
-            "apply follow \"done{tag} q {before}\" {{ assumption }}"
-        ));
-        line("intro".into());
-        line(format!(
-            "have over \"done{tag} q {before} t\" {{ assumption }}"
-        ));
-        line(format!("unfold_at over [done{tag}_def]"));
-        let mut ends = vec!["u 0 = v".to_string()];
-        ends.extend(callee.kept().map(|r| format!("u {r} = q {r}")));
-        ends.push("(!j. 16 <= j ==> u j = q j)".into());
-        let ends = ends.join(" /\\ ");
-        line(format!("have down \"?u x1 x2 x3 x4. t = Mach u x1 x2 (q 30) m x3 x4 /\\ {ends}\" {{ apply landed \"t\" \"\\u. {ends}\" \"m\" \"q 30\"; assumption }}"));
-        line("cases down".into());
-        line(format!(
-            "have shape \"t = Mach u x1 x2 {back} m x3 x4\" {{ have flat \"t = Mach u x1 x2 (q 30) m x3 x4\" {{ assumption }}; unfold_at flat [link]; assumption }}"
-        ));
-        line("have after \"!j. 16 <= j ==> u j = q j\" { assumption }".into());
-        let rules = if rules.is_empty() {
-            String::new()
-        } else {
-            format!(", {rules}")
-        };
-        line(format!(
-            "have gave \"give{tag} q {before} v m\" {{ assumption }}"
-        ));
-        line(format!("unfold_at gave [give{tag}_def{rules}]"));
-        let writes = callee.law.signature.has_writes();
-        let ended = if writes {
-            "m".to_string()
-        } else {
-            before.clone()
-        };
-        let there = |slot: Slot| match slot {
-            Slot::Arg(j) if j < words.len() => words[j].clone(),
-            Slot::Memory => before.clone(),
-            Slot::After => ended.clone(),
-            Slot::Answer => "v".into(),
-            slot => plain(slot),
-        };
-        let fresh = self.flow.blocks[next].fresh;
-        let here = |slot: Slot| match slot {
-            Slot::Param(p) if result.contains(&p) => "v".into(),
-            Slot::Param(p) if fresh == Some(p) => "m".into(),
-            slot => plain(slot),
-        };
-        let stated = self.flow.blocks[next].stated.clone();
-        let raws = &callee.flow.ensures;
-        for (i, (_, claim)) in stated.iter().enumerate() {
-            let text = self.flow.announce(claim, &here);
-            let Some(raw) = raws.get(i) else {
-                break;
-            };
-            let from = callee.flow.announce(raw, &there);
-            line(format!("have raw{i} \"{from}\" {{ {TRY} }}"));
-            if from == text {
-                continue;
-            }
-            let bound = claim.bound.map(|b| b.0);
-            let first = raw.bound.map(|b| b.0);
-            let there = |slot: Slot| match (slot, bound) {
-                (Slot::Param(p), Some(b)) if first == Some(p) => plain(Slot::Param(b)),
-                (slot, _) => there(slot),
-            };
-            let given = bound.map_or(String::new(), |b| format!(" \"{}\"", plain(Slot::Param(b))));
-            let part = callee.flow.state(raw.goal, &there);
-            let flat = format!("{{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}");
-            line(if claim.is_plain() {
-                format!("have stated{i} \"{text}\" {{ {flat} }}")
-            } else {
-                format!("have stated{i} \"{text}\" {{ intro; have part \"{part}\" {{ apply raw{i}{given} >> {flat} }}; {flat} }}")
-            });
-        }
-        if writes {
-            let spans = views.iter().filter(|v| v.4).collect::<Vec<_>>();
-            let part = spans
-                .iter()
-                .map(|v| format!("byte_in {} {}", v.2, v.3))
-                .collect::<Vec<_>>();
-            let (own, inside) = match part.as_slice() {
-                [one] => (format!("({one})"), format!("{one} x")),
-                [a, b] => {
-                    let both = format!("{a} x \\/ {b} x");
-                    (format!("(\\x. {both})"), both)
-                }
-                _ => return Err("a call can update at most two slices".into()),
-            };
-            line(format!(
-                "have moved \"live {own} {before} m\" {{ assumption }}"
-            ));
-            let mut arms = Vec::new();
-            for v in &spans {
-                let region = crate::model::Region(v.0);
-                let member = self.law.signature.allows(region)?;
-                arms.push(format!("have inner \"byte_in {} {} x\" {{ assumption }}; unfold_at inner [byte_in_def]; {member}", v.2, v.3));
-            }
-            let inner = match arms.as_slice() {
-                [one] => one.clone(),
-                arms => format!("cases within {{ {} }}", arms.join(" } { ")),
-            };
-            line(format!("have living \"live {mask} h m\" {{ apply live_extend \"{own}\" \"{mask}\" \"h\" \"{before}\" {{ assumption | apply live_entry }} {{ assumption }} {{ intro; have within \"{inside}\" {{ assumption }}; {inner} }} }}"));
-            for (i, (_, claim)) in stated.iter().enumerate().skip(raws.len()) {
-                let text = self.flow.announce(claim, &here);
-                let (Some((p, ..)), Node::Load(_, region, ..)) =
-                    (claim.bound, self.flow.node(claim.goal.0))
-                else {
-                    return Err("unexpected frame claim".into());
-                };
-                let spot = format!("(r {} + {})", region.0, plain(Slot::Param(p)));
-                let mut steps = String::new();
-                for v in &spans {
-                    let gone = format!("have gone \"~byte_in {} {} {spot}\"", v.2, v.3);
-                    if v.0 == region.0 {
-                        write!(steps, "{gone} {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; unfold_at inner [byte_in_def]; arith }}; ", v.2, v.3).unwrap();
-                        continue;
-                    }
-                    let (p, n) = (region.0, region.length());
-                    write!(steps, "have near \"byte_in (r {p}) (r {n}) {spot}\" {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }}; have gap \"separate (r {p}) (r {n}) (r {}) (r {})\" {{ assumption | {{ apply separate_reverse; assumption }} }}; have away \"~byte_in (r {}) (r {}) {spot}\" {{ apply apart_from \"r {p}\" \"r {n}\" >> assumption }}; {gone} {{ assumption | {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; have wide \"byte_in (r {}) (r {}) {spot}\" {{ unfold_at inner [byte_in_def]; unfold [byte_in_def]; split >> arith }}; absurd }} }}; ", v.0, v.1, v.0, v.1, v.2, v.3, v.0, v.1).unwrap();
-                }
-                let outside = if spans.len() == 1 {
-                    "assumption"
-                } else {
-                    "apply neither >> assumption"
-                };
-                line(format!("have still{i} \"{text}\" {{ intro; {steps}apply live_read \"{own}\" \"{before}\" {{ assumption }} {{ {outside} }} }}"));
-            }
-        } else {
-            line(format!("have quiet \"m = {before}\" {{ assumption }}"));
-        }
-        for &r in regs.keys().filter(|r| !callee.code.touched.contains(r)) {
-            line(format!("have c{r} \"u {r} = {}\" {{ have near \"u {r} = q {r}\" {{ assumption }}; arith }}", regs[&r]));
-        }
-        for r in self.kept() {
-            line(format!("have d{r} \"u {r} = r {r}\" {{ have near \"u {r} = q {r}\" {{ assumption }}; arith }}"));
-        }
-        let quiet = if writes { "" } else { "; rewrite [quiet]" };
-        line(format!("rewrite [shape]{quiet}"));
-        let given = self.scope[&next]
-            .iter()
-            .map(|&p| format!("\"{}\" ", here(Slot::Param(p))))
-            .collect::<String>();
-        line(format!(
-            "apply go{next} \"f\" \"R\" \"W\" \"r\" \"h\" \"p\" {given}"
-        ));
-        let state = self.known(next);
-        let mut close = " { assumption }".repeat(3);
-        close.push_str(&format!(" {TRY}").repeat(state.claims.len()));
-        close.push_str(&" { assumption }".repeat(state.cases.len() + state.live.len()));
-        let count = self.code.segments[&next].entry.len() + self.kept().len();
-        write!(close, " {{ apply arrive{next}{} {{ intro; have near \"u j = q j\" {{ apply after; assumption }}; have old \"q j = r j\" {{ apply calm >> assumption }}; arith }} }}", " { assumption | arith | simp }".repeat(count)).unwrap();
-        close.push_str(&" { assumption }".repeat(self.flow.blocks[next].loops.len()));
-        line(close);
-        text.push_str("qed\n");
-        self.lemmas.push_str(&text);
-        self.line(format!(
-            "apply cross{k} \"f\" \"R\" \"W\" \"r\" \"h\" \"p\"{}",
-            self.scope[&k]
-                .iter()
-                .map(|&p| format!(" \"{}\"", plain(Slot::Param(p))))
-                .collect::<String>()
-        ));
-        let mut close = " { assumption }".repeat(3 + known.len() + loops.len());
-        let rules = m.rules();
-        close.push_str(&format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }} }}").repeat(states.len() - 2));
-        close.push_str(" { intro; { { apply saved >> assumption } | { ifs >> { arith | { apply saved >> assumption } } } | { simp [UPDATE_def]; ifs >> { arith | { apply saved >> assumption } } } } } { simp [UPDATE_def] }");
-        self.line(close);
-        let _ = vars;
-        Ok(())
-    }
-
     fn heaps(&self) -> BTreeSet<String> {
         self.flow
             .blocks
@@ -1917,12 +1627,17 @@ qed"#,
             _ => "{ apply live_frame; assumption } | ",
         };
         let rules = m.rules();
-        let calm = "{ intro; { ifs >> { arith | { apply saved >> { assumption | arith } } } | { apply saved >> { assumption | arith } } | { cases \"j = 30\" { have same \"j = 30\" { assumption }; rewrite [same, reflexive, select_yes]; simp } { have away \"~(j = 30)\" { assumption }; rewrite [away, select_no]; apply saved >> assumption } } | { cases \"j = 30\" { have same \"j = 30\" { assumption }; rewrite [same, reflexive, select_yes] } { have away \"~(j = 30)\" { assumption }; rewrite [away, select_no]; apply saved >> assumption } } } }";
+        let calm = match self.code.linked {
+            true => "{ intro; cases \"j = 30\" { have same \"j = 30\" { assumption }; rewrite [same]; simp } { have away \"~(j = 30)\" { assumption }; have old \"u j = r j\" { apply saved >> assumption }; { { ifs >> { arith | assumption } } | { rewrite [away, select_no]; assumption } | arith | assumption } } }",
+            false => "{ intro; { ifs >> { arith | { apply saved >> assumption } } | { apply saved >> assumption } } }",
+        };
         if let Some(tag) = self.private {
             self.line(format!("unfold [done{tag}_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [settles_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [give{tag}_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
             return Ok(());
         }
-        let calm = calm.replace("j = 30", "i = 30");
+        let calm = calm
+            .replace("j = 30", "i = 30")
+            .replace("u j = r j", "u i = r i");
         self.line(format!("unfold [expected_def, promises_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [observed_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [agreed_def]; conjs >> {{ {proofs}assumption | {frame}simp }} }}"));
         Ok(())
     }
@@ -1963,6 +1678,10 @@ define done{tag} (r:num -> num) (h:num -> num) s = ?v m. settles s (\u. {}) m (r
             let first = self.flow.order[0];
             let known = self.known(first).texts(self.flow, &plain).len();
             let count = self.code.segments[&first].entry.len() + self.kept().len();
+            let open = match self.flow.blocks[first].stated.is_empty() {
+                true => String::new(),
+                false => format!("\n  have allowed \"need{tag} R W r h\" {{ assumption }}\n  unfold_at allowed [need{tag}_def]"),
+            };
             writeln!(
                 self.out,
                 r#"
@@ -1970,12 +1689,12 @@ theorem run{tag}: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
   whole f p ==> p + {} < WORD ==> need{tag} R W r h ==>
   returns f R W (Mach r z c {} h nf vf) (done{tag} r h)
 proof
-  intro
+  intro{open}
   apply go{first} "f" "R" "W" "r" "h" "p" {{ assumption }} {{ assumption }} {{ assumption }}{} {{ apply arrive{first}{} {{ intro; simp }} }}
 qed"#,
                 self.code.size,
                 place(self.code.base),
-                " { arith }".repeat(known),
+                format!(" {TRY}").repeat(known),
                 " { simp }".repeat(count)
             )
             .unwrap();
@@ -1985,6 +1704,10 @@ qed"#,
         let n = self.code.size;
         let known = self.known(first).texts(self.flow, &plain).len();
         let count = self.code.segments[&first].entry.len();
+        let open = match self.flow.blocks[first].stated.is_empty() {
+            true => "",
+            false => "\n  have allowed \"admitted R W r h\" { assumption }\n  unfold_at allowed [admitted_def]",
+        };
         writeln!(
             self.out,
             r#"
@@ -1992,7 +1715,7 @@ theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
   installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
   returns f R W (Mach r z c p h nf vf) (expected r h)
 proof
-  intro
+  intro{open}
   apply go{first} "f" "R" "W" "r" "h" "p" {{ assumption }} {{ apply separate_parts; assumption }} {{ assumption }}{} {{ apply arrive{first}{} {{ intro; simp }} }}
 qed
 
@@ -2004,7 +1727,7 @@ proof
   {{ assumption }}
   {{ apply implements >> {{ assumption | {{ apply install_image >> assumption }} }} }}
 qed"#,
-            " { arith }".repeat(known),
+            format!(" {TRY}").repeat(known),
             " { simp }".repeat(count)
         )
         .unwrap();

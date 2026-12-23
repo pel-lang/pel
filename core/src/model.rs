@@ -293,6 +293,8 @@ pub(crate) struct Library {
     pub definitions: String,
     pub functions: Vec<(String, String)>,
     pub clauses: Vec<String>,
+    pub needs: Vec<String>,
+    pub demand: Option<crate::flow::sample::Demand>,
 }
 
 pub type Model = Graph<Outcome>;
@@ -906,6 +908,7 @@ impl<'a> Builder<'a> {
         self.entry = s.names.clone();
         for (line, c) in &f.requires {
             self.line = *line;
+            let Some(c) = c.plain() else { continue };
             let t = self.test(&s, c, Mode::Ghost)?;
             self.assume(&mut s, t);
         }
@@ -994,10 +997,13 @@ pub fn using<'a>(f: &'a Function, import: Option<&'a Declaration>) -> Result<Mod
     if !f.specs.is_empty() || f.ensures.iter().any(|(_, c)| c.specified()) {
         return Err("specification functions need a control graph".into());
     }
+    if f.requires.iter().any(|(_, c)| c.plain().is_none()) {
+        return Err("a general precondition needs a control graph".into());
+    }
     if !f.helpers.is_empty() {
         return Err("several functions need a control graph".into());
     }
-    if import.is_some_and(|m| !m.library.clauses.is_empty()) {
+    if import.is_some_and(|m| !m.library.clauses.is_empty() || !m.library.needs.is_empty()) {
         return Err("a caller cannot use specification functions yet".into());
     }
     let mut b = builder(f);

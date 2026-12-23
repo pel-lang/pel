@@ -83,6 +83,8 @@ pub(super) struct Solver<'a> {
     live: Vec<Term>,
     mask: String,
     fixed: Vec<(Region, String)>,
+    later: Vec<Fact>,
+    direct: Vec<Fact>,
 }
 
 const ARITH: &str = "{ assumption | arith | { diffs; arith } | close | simp }";
@@ -98,6 +100,8 @@ impl<'a> Solver<'a> {
             live: Vec::new(),
             mask: String::new(),
             fixed: Vec::new(),
+            later: Vec::new(),
+            direct: Vec::new(),
         }
     }
 
@@ -234,6 +238,8 @@ impl<'a> Solver<'a> {
             let mut pending = Vec::new();
             let mut choices = Vec::new();
             let mut progress = false;
+            self.later.clear();
+            self.direct.clear();
             for &x in &atoms {
                 progress |= self.reduce(&mut s, x);
             }
@@ -246,7 +252,7 @@ impl<'a> Solver<'a> {
                 progress |= self.bound(&mut s, x);
                 progress |= self.evaluate(&mut s, x);
             }
-            progress = progress || self.instantiate(&mut s, &atoms, &mut choices);
+            progress = progress || self.instantiate(&mut s, &atoms, goal, &mut choices);
             progress = progress || self.congruence(&mut s, &atoms);
             progress = progress || self.extend(&mut s, &atoms, splits);
             if progress {
@@ -254,6 +260,33 @@ impl<'a> Solver<'a> {
             }
             if splits == 0 {
                 return false;
+            }
+            if let Some(k) = self.forced(&s) {
+                let (name, paths) = s.cases.remove(k);
+                return self.divide(&s, &name, &paths, goal, splits);
+            }
+            if let Some(&aim) = self.direct.first().filter(|_| splits > 0) {
+                let mut deeper = Vec::new();
+                for x in self.atoms(&[], aim) {
+                    progress |= self.unfold(&mut s, x, &mut deeper);
+                }
+                let guard = deeper.first().copied().unwrap_or(aim);
+                if progress || self.cut(&mut s, guard) {
+                    continue;
+                }
+                return self.split(&s, guard, goal, splits);
+            }
+            for guard in choices.clone() {
+                for x in self.atoms(&[], guard) {
+                    if !atoms.contains(&x) {
+                        progress |= self.unfold(&mut s, x, &mut pending);
+                        progress |= self.recall(&mut s, x, &mut pending);
+                        progress |= self.bound(&mut s, x);
+                    }
+                }
+            }
+            if progress {
+                continue;
             }
             pending.sort_by_key(|&f| self.fact_keys(f).len());
             for &guard in &pending {
@@ -278,25 +311,14 @@ impl<'a> Solver<'a> {
             if progress {
                 continue;
             }
+            if choices.is_empty() && s.cases.is_empty() && !s.inside {
+                choices.extend(self.later.first());
+            }
             let near = choices.first().copied().unwrap_or(goal);
             let at = self.relevant(&s, near);
             let guided = s.inside && at.is_some();
             if let Some(&guard) = choices.first().filter(|_| !guided) {
-                let text = self.state(guard);
-                self.line(&format!("cases \"{text}\""));
-                for side in [guard, guard.invert()] {
-                    let mut next = s.clone();
-                    self.line("{");
-                    let name = self.fresh("side");
-                    let text = self.state(side);
-                    self.line(&format!("have {name} \"{text}\" {ARITH}"));
-                    next.facts.push(side);
-                    if !self.attempt(next, goal, splits - 1) {
-                        return false;
-                    }
-                    self.line("}");
-                }
-                return true;
+                return self.split(&s, guard, goal, splits);
             }
             if s.inside && at.is_none() {
                 return false;
@@ -311,6 +333,34 @@ impl<'a> Solver<'a> {
             let (name, paths) = s.cases.remove(at.unwrap_or(last));
             return self.divide(&s, &name, &paths, goal, splits - 1);
         }
+    }
+
+    fn forced(&self, s: &State) -> Option<usize> {
+        s.cases.iter().position(|(_, paths)| {
+            let dead = |p: &Path| {
+                let mut facts = p.facts.iter();
+                facts.any(|f| self.flow.entails(&s.facts, f.invert()))
+            };
+            paths.iter().filter(|p| !dead(p)).count() <= 1
+        })
+    }
+
+    fn split(&mut self, s: &State, guard: Fact, goal: Fact, splits: usize) -> bool {
+        let text = self.state(guard);
+        self.line(&format!("cases \"{text}\""));
+        for side in [guard, guard.invert()] {
+            let mut next = s.clone();
+            self.line("{");
+            let name = self.fresh("side");
+            let text = self.state(side);
+            self.line(&format!("have {name} \"{text}\" {ARITH}"));
+            next.facts.push(side);
+            if !self.attempt(next, goal, splits - 1) {
+                return false;
+            }
+            self.line("}");
+        }
+        true
     }
 
     fn fact_keys(&self, f: Fact) -> BTreeSet<Term> {
@@ -832,10 +882,14 @@ impl<'a> Solver<'a> {
         let Node::Spec(k, list) = self.flow.node(x) else {
             return false;
         };
-        if s.opened.contains(&x) || s.opened.len() > 60 || self.settled(s, x) {
+        if s.opened.contains(&x) || s.opened.len() > 60 {
             return false;
         }
         let def = self.flow.specs[k].clone();
+        let settled = self.settled(s, x);
+        if settled && def.descent.is_some() {
+            return false;
+        }
         let mut words = self.flow.words(list, &plain);
         let (kind, tree, before) = match def.descent {
             None => ("next", def.step.clone(), None),
@@ -886,6 +940,9 @@ impl<'a> Solver<'a> {
                         guards.push((*fact, false));
                         index += yes.count();
                         at = no;
+                    } else if settled {
+                        self.later.push(real);
+                        return false;
                     } else {
                         pending.push(real);
                         return false;
@@ -1003,7 +1060,13 @@ impl<'a> Solver<'a> {
             .collect()
     }
 
-    fn instantiate(&mut self, s: &mut State, atoms: &[Term], pending: &mut Vec<Fact>) -> bool {
+    fn instantiate(
+        &mut self,
+        s: &mut State,
+        atoms: &[Term],
+        goal: Fact,
+        pending: &mut Vec<Fact>,
+    ) -> bool {
         let mut progress = false;
         for index in 0..s.rules.len() {
             let (name, claim) = s.rules[index].clone();
@@ -1071,7 +1134,12 @@ impl<'a> Solver<'a> {
                     continue;
                 }
                 if let Some(&g) = guards.iter().find(|&&g| !self.flow.entails(&s.facts, g)) {
-                    pending.push(g);
+                    if self.flow.replace_fact(claim.goal, &map) == goal {
+                        self.direct.push(g);
+                        pending.insert(0, g);
+                    } else {
+                        pending.push(g);
+                    }
                     continue;
                 }
                 s.used.insert((index, x));

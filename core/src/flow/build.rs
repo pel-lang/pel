@@ -164,8 +164,14 @@ impl Builder<'_> {
             .retain(|name, _| f.signature.buffer(name).is_some());
         for (line, c) in &f.requires {
             self.line = *line;
-            let fact = self.flow.compare(&env, c)?;
-            self.flow.globals.push(fact);
+            if let Some(c) = c.plain() {
+                let fact = self.flow.compare(&env, c)?;
+                self.flow.globals.push(fact);
+            } else {
+                self.flow.rich = true;
+                let claim = self.flow.claim(&env, c)?;
+                self.flow.blocks[entry].stated.push((*line, claim));
+            }
         }
         let answer = self.flow.term(Node::Answer);
         env.scalars.insert("result".into(), (answer, tag(f.result)));
@@ -222,6 +228,7 @@ impl Builder<'_> {
             .collect::<Vec<_>>();
         slots.sort_by_key(|slot| slot.0);
         let mut env = Env::default();
+        let mut raw = Env::default();
         let mut words = Vec::new();
         let mut windows = Vec::new();
         for ((_, scalar, buffer), arg) in slots.into_iter().zip(args) {
@@ -235,6 +242,7 @@ impl Builder<'_> {
                     self.need(s.block, Reason::Byte, Fact(x, Cmp::Le, limit));
                 }
                 env.scalars.insert(scalar.name.clone(), (x, tag));
+                raw.scalars.insert(scalar.name.clone(), (x, tag));
                 words.push(x);
             }
             if let Some(buffer) = buffer {
@@ -249,6 +257,9 @@ impl Builder<'_> {
                 }
                 windows.push((region, start, len, write));
                 let memory = self.flow.blocks[s.block].left.ok_or("missing memory")?;
+                raw.slices
+                    .insert(buffer.name.clone(), (memory, region, start, len));
+                let memory = self.current(s.block, region);
                 env.slices
                     .insert(buffer.name.clone(), (memory, region, start, len));
                 let base = self.flow.term(Node::Arg(region.0));
@@ -257,8 +268,11 @@ impl Builder<'_> {
             }
         }
         for (line, c) in &callee.requires {
-            let fact = self.flow.compare(&env, c)?;
-            self.require(s.block, *line, Reason::Precondition, fact.into());
+            let claim = self.flow.claim(&env, c)?;
+            let given = self.flow.claim(&raw, c)?;
+            let given = self.rebound(given, &claim);
+            self.flow.blocks[s.block].needs.push((given, claim.clone()));
+            self.require(s.block, *line, Reason::Precondition, claim);
         }
         self.flow.rich = true;
         let next = self.block(Some(s.block), None);
@@ -271,16 +285,26 @@ impl Builder<'_> {
         for buffer in &given.buffers {
             let view = env.slices.get_mut(&buffer.name).ok_or("missing slice")?;
             env.past.insert(buffer.name.clone(), view.0);
+            let old = raw.slices.get_mut(&buffer.name).ok_or("missing slice")?;
+            raw.past.insert(buffer.name.clone(), old.0);
             if buffer.access == Access::Write {
                 view.0 = self.current(next, view.1);
+                old.0 = view.0;
             }
         }
         let tag = tag(callee.result);
         env.scalars.insert("result".into(), (answer, tag));
+        raw.scalars.insert("result".into(), (answer, tag));
         let mut stated = vec![self.answered(callee, answer)];
         for (_, c) in &callee.ensures {
             stated.push(self.flow.claim(&env, c)?);
         }
+        let mut raised = vec![stated[0].clone()];
+        for (i, (_, c)) in callee.ensures.iter().enumerate() {
+            let given = self.flow.claim(&raw, c)?;
+            raised.push(self.rebound(given, &stated[i + 1]));
+        }
+        self.flow.blocks[next].raised = raised;
         if given.has_writes() {
             stated.extend(self.untouched(before, next, &windows));
         }
@@ -290,6 +314,19 @@ impl Builder<'_> {
         self.start(next);
         let names = s.names.clone();
         Ok((Cursor { block: next, names }, answer, tag))
+    }
+
+    fn rebound(&mut self, claim: Claim, like: &Claim) -> Claim {
+        let (Some((p, lo, hi)), Some((q, ..))) = (claim.bound, like.bound) else {
+            return claim;
+        };
+        let map = BTreeMap::from([(p, self.flow.term(Node::Param(q)))]);
+        let guards = claim.guards.into_iter();
+        Claim {
+            bound: Some((q, lo, hi)),
+            guards: guards.map(|g| self.flow.replace_fact(g, &map)).collect(),
+            goal: self.flow.replace_fact(claim.goal, &map),
+        }
     }
 
     fn answered(&mut self, f: &Function, answer: Term) -> Claim {
@@ -848,13 +885,17 @@ impl Builder<'_> {
         let joined = Cursor { block, names };
         for Line(line, stmt) in rest {
             let env = self.environment(&joined);
-            let claim = match stmt {
-                Stmt::Assert(c) => self.condition(&joined, c)?.into(),
-                Stmt::State(claim) => self.flow.claim(&env, claim)?,
+            let claims = match stmt {
+                Stmt::Assert(c) => vec![self.condition(&joined, c)?.into()],
+                Stmt::State(claims) => claims
+                    .iter()
+                    .map(|claim| self.flow.claim(&env, claim))
+                    .collect::<Result<_, _>>()?,
                 _ => break,
             };
             self.flow.rich = true;
-            self.flow.blocks[block].stated.push((*line, claim));
+            let stated = &mut self.flow.blocks[block].stated;
+            stated.extend(claims.into_iter().map(|claim| (*line, claim)));
         }
         for (s, args) in incoming.iter().zip(args) {
             self.establish(s.block, block, &args, Reason::Assertion);
@@ -934,11 +975,13 @@ impl Builder<'_> {
                     let fact = self.condition(&s, c)?;
                     self.need(s.block, Reason::Assertion, fact);
                 }
-                Stmt::State(claim) => {
+                Stmt::State(claims) => {
                     self.flow.rich = true;
                     let env = self.environment(&s);
-                    let claim = self.flow.claim(&env, claim)?;
-                    self.require(s.block, *line, Reason::Assertion, claim);
+                    for claim in claims {
+                        let claim = self.flow.claim(&env, claim)?;
+                        self.require(s.block, *line, Reason::Assertion, claim);
+                    }
                 }
                 Stmt::Return(e) => {
                     let (term, kind) = self.expr(&s, e)?;

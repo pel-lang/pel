@@ -3,6 +3,7 @@ mod emit;
 mod infer;
 mod linear;
 mod proof;
+pub(crate) mod sample;
 mod solve;
 mod spec;
 
@@ -171,6 +172,8 @@ struct Block {
     memory: Option<Term>,
     left: Option<Term>,
     fresh: Option<usize>,
+    needs: Vec<(Claim, Claim)>,
+    raised: Vec<Claim>,
     end: End,
 }
 
@@ -607,11 +610,14 @@ pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
 }
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
-    if !function.ensures.iter().any(|(_, c)| c.specified()) {
+    let given = function.requires.iter().all(|(_, c)| c.plain().is_some());
+    if given && !function.ensures.iter().any(|(_, c)| c.specified()) {
         return Ok(crate::model::Library::default());
     }
     let mut flow = build::contract(function)?;
     let claims = std::mem::take(&mut flow.ensures);
+    let stated = flow.blocks[0].stated.iter();
+    let needs = stated.map(|(_, c)| c.clone()).collect::<Vec<_>>();
     Ok(crate::model::Library {
         definitions: flow.library(),
         functions: flow
@@ -623,6 +629,11 @@ pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model:
             .iter()
             .map(|claim| flow.announce(claim, &plain))
             .collect(),
+        needs: needs
+            .iter()
+            .map(|claim| flow.announce(claim, &plain))
+            .collect(),
+        demand: (!needs.is_empty()).then(|| sample::Demand::new(flow.clone(), needs)),
     })
 }
 
