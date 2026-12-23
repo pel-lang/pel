@@ -6,6 +6,8 @@ extern uint64_t store_set(uint64_t *, uint64_t, uint8_t *, uint64_t,
                           const uint8_t *, uint64_t, const uint8_t *, uint64_t);
 extern uint64_t store_get(const uint64_t *, uint64_t, const uint8_t *, uint64_t,
                           const uint8_t *, uint64_t);
+extern uint64_t store_del(uint64_t *, uint64_t, const uint8_t *, uint64_t,
+                          const uint8_t *, uint64_t);
 
 enum { SLOTS = 16, BYTES = 512, NAMES = 40, MOST = 12 };
 
@@ -52,6 +54,14 @@ int main(void) {
       memcpy(&used, m, 8);
       int room = used + 16 + n + size <= len;
       int fits = room && (all[k].used || count < cap);
+      if (rand() % 4 == 0) {
+        uint64_t i = store_del(t, cap, m, len, key, n);
+        if ((i < cap) != all[k].used || i > cap) return 6;
+        if (i < cap && t[i] != 1) return 7;
+        all[k].used = 0;
+        if (!agree(t, cap, m, len, key, n, &all[k])) return 8;
+        continue;
+      }
       uint64_t i = store_set(t, cap, m, len, key, n, value, size);
       if ((i < cap) != fits || i > cap) return 1;
       if (fits) {
