@@ -814,11 +814,14 @@ qed"#,
             .unwrap();
             known.claims.push(claim);
         }
-        for &(callee, list) in &lemma.calls {
+        for &(callee, list, bound) in &lemma.calls {
             let list = self.flow.rebase_list(list, same, descent);
+            let mut real = |x: Term| self.flow.rebase(x, same, descent);
+            let bound = bound.map(|(p, lo, hi)| (p, real(lo), real(hi)));
             let called = self.flow.lemmas[callee].clone();
             for claim in &called.requires {
                 let claim = self.flow.rebase_claim(claim, list, None);
+                let claim = self.flow.spread_claim(claim, bound).expect("checked");
                 let text = self.flow.announce(&claim, &plain);
                 let script = self
                     .search(&known, &[], &claim)
@@ -832,9 +835,14 @@ qed"#,
                 known.claims.push(claim);
             }
             for (i, claim) in called.ensures.iter().enumerate() {
+                let own = claim.bound.is_none();
                 let claim = self.flow.rebase_claim(claim, list, None);
+                let claim = self.flow.spread_claim(claim, bound).expect("checked");
                 let text = self.flow.announce(&claim, &plain);
-                let proof = self.applied(callee, list, i);
+                let mut proof = self.applied(callee, list, i);
+                if own && claim.bound.is_some() {
+                    proof = format!("intro; {proof}");
+                }
                 writeln!(out, "    have learned \"{text}\" {{ {proof} }}").unwrap();
                 known.claims.push(claim);
             }

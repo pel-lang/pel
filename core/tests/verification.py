@@ -1163,13 +1163,16 @@ class Verification(unittest.TestCase):
                 self.session.check(source.replace(old, new, 1))
 
     def test_store(self):
-        names = ("store_set", "store_get")
+        names = ("store_set", "store_get", "store_del")
         exe = self.link(CORE / "tests/store.c", "store", dict.fromkeys(names, {}))
         subprocess.run([exe], check=True, timeout=20)
         for name, old, new in (
             ("store_get", b"if i == t.len() { i = 0; }", b""),
             ("store_get", b"== key.len() {\n", b"<= key.len() {\n"),
             ("store_get", b"let h = digest(key);", b"let h = digest(m);"),
+            ("store_get", b"if at != 1 {", b"if at != 0 {"),
+            ("store_del", b"t[i] = 1;", b"t[i] = 0;"),
+            ("store_del", b"if t[i] == 0 { return t.len(); }", b""),
             ("store_set", b"left = left - key.len();", b""),
             ("store_set", b"t[i] = at;", b"t[i] = at + 1;"),
             ("store_set", b"m.write_u64_le(0, next - 8);", b""),
@@ -1177,6 +1180,89 @@ class Verification(unittest.TestCase):
             ("store_set", b"m.write_u32_le(at, key.len());", b"m.write_u32_le(at, 1);"),
         ):
             source = example(name)
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
+    def test_wide_copy_and_compare(self):
+        copy = b"""fn copy(d: &mut [u8], s: &[u8]) -> usize
+            requires d.len() == s.len()
+            ensures result == 0, forall j in 0..s.len(): d[j] == s[j]
+        {
+            let mut i = 0;
+            while s.len() - i >= 8
+                invariant i <= s.len(), forall j in 0..i: d[j] == s[j]
+            {
+                d.write_u64_le(i, s.read_u64_le(i));
+                i = i + 8;
+            }
+            while i < s.len()
+                invariant i <= s.len(), forall j in 0..i: d[j] == s[j]
+            {
+                d[i] = s[i];
+                i = i + 1;
+            }
+            return 0;
+        }"""
+        same = b"""spec fn same(a: &[u8], b: &[u8], n: usize) -> bool {
+            if n == 0 { true } else { same(a, b, n - 1) && a[n - 1] == b[n - 1] }
+        }
+
+        lemma each(a: &[u8], b: &[u8], j: usize, n: usize)
+            ensures same(a, b, n) == true && j < n ==> a[j] == b[j]
+        {
+            induction n;
+        }
+
+        lemma word(a: &[u8], b: &[u8], i: usize, n: usize)
+            ensures same(a, b, n) == true && i + 8 <= n ==> a.read_u64_le(i) == b.read_u64_le(i)
+        {
+            forall j in i..i + 8: each(a, b, j, n);
+        }
+
+        lemma grow(a: &[u8], b: &[u8], i: usize)
+            requires forall j in i..i + 8: a[j] == b[j]
+            ensures same(a, b, i) == true ==> same(a, b, i + 8) == true
+        {}
+
+        fn matches(a: &[u8], b: &[u8]) -> bool
+            requires b.len() <= a.len()
+            ensures result == same(a, b, b.len())
+        {
+            let mut i = 0;
+            while b.len() - i >= 8
+                invariant i <= b.len(), same(a, b, i) == true
+            {
+                if a.read_u64_le(i) != b.read_u64_le(i) {
+                    word(a, b, i, b.len());
+                    return false;
+                }
+                grow(a, b, i);
+                i = i + 8;
+            }
+            while i < b.len()
+                invariant i <= b.len(), same(a, b, i) == true
+            {
+                if a[i] != b[i] {
+                    each(a, b, i, b.len());
+                    return false;
+                }
+                i = i + 1;
+            }
+            return true;
+        }"""
+        for source, old, new in (
+            (copy, b"s.read_u64_le(i)", b"s.read_u64_le(0)"),
+            (copy, b"i = i + 8;", b"i = i + 9;"),
+            (
+                same,
+                b"a.read_u64_le(i) != b.read_u64_le(i) {",
+                b"a.read_u32_le(i) != b.read_u32_le(i) {",
+            ),
+            (same, b"forall j in i..i + 8: each", b"forall j in i..i + 7: each"),
+            (same, b"return false;", b"return true;"),
+        ):
+            self.session.check(source)
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))

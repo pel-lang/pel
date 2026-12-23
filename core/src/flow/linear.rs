@@ -242,6 +242,19 @@ impl Flow {
         if gap.constant % c != 0 || gap.atoms.iter().any(|a| a.1 % c != 0) {
             return None;
         }
+        self.rebuild(&gap, c)
+    }
+
+    pub(super) fn shifted(&mut self, x: Term, from: Term, to: Term) -> Option<Term> {
+        if from == to {
+            return Some(x);
+        }
+        let row = self.row(x)?.join(1, &self.row(from)?, -1)?;
+        let row = row.join(1, &self.row(to)?, 1)?;
+        self.rebuild(&row, 1)
+    }
+
+    fn rebuild(&mut self, gap: &Row, c: i128) -> Option<Term> {
         let zero = self.constant(0);
         let mut sides = [zero, zero];
         for &(y, n) in &gap.atoms {

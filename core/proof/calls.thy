@@ -65,3 +65,6 @@ proof
   intro; unfold_at h3 [scratch_def]; apply setv_other
   cases "i < 64 + 16 * d" { left; assumption } { right; cases "64 + 16 * d + 16 <= i" { assumption } { have inside "64 <= i /\ (i < 192 \/ 320 <= i /\ i < 576)" { split { arith } { right; split >> arith } }; absurd } }
 qed
+
+theorem bit_if: !c x y. x <= 1 ==> y <= 1 ==> (if c then x else y) <= 1
+proof intro; cases "c" >> { simp >> arith } qed

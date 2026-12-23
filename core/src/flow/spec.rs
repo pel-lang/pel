@@ -179,6 +179,8 @@ impl Definition {
     }
 }
 
+type Call = (usize, usize, Option<(usize, Term, Term)>);
+
 #[derive(Clone, Debug)]
 pub struct Proved {
     pub name: String,
@@ -187,7 +189,7 @@ pub struct Proved {
     pub(super) requires: Vec<Claim>,
     pub(super) ensures: Vec<Claim>,
     pub(super) induction: Option<usize>,
-    pub(super) calls: Vec<(usize, usize)>,
+    pub(super) calls: Vec<Call>,
     pub(super) line: usize,
 }
 
@@ -303,10 +305,20 @@ impl Flow {
             ensures.push(self.claim(&env, c)?);
         }
         let mut calls = Vec::new();
-        for (_, index, args) in &lemma.calls {
+        for (index, args, range) in &lemma.calls {
+            let mut env = env.clone();
+            let bound = match range {
+                None => None,
+                Some(range) => Some(self.bind(&mut env, range)?),
+            };
             let kinds = self.lemmas[*index].kinds.clone();
             let list = self.actuals(&env, &kinds, args)?;
-            calls.push((*index, list));
+            let called = self.lemmas[*index].clone();
+            for claim in called.requires.iter().chain(&called.ensures) {
+                let claim = self.rebase_claim(claim, list, None);
+                self.spread_claim(claim, bound)?;
+            }
+            calls.push((*index, list, bound));
         }
         let induction = lemma.induction.as_ref().and_then(|name| {
             let at = lemma.params.iter().position(|(n, _)| n == name)?;
@@ -741,6 +753,56 @@ impl Flow {
             _ => return None,
         };
         Some((text, proof))
+    }
+
+    fn narrow(&self, k: usize, tree: &Tree) -> Option<String> {
+        match tree {
+            Tree::Test(_, yes, no) => {
+                let (yes, no) = (self.narrow(k, yes)?, self.narrow(k, no)?);
+                Some(format!("apply bit_if {{ {yes} }} {{ {no} }}"))
+            }
+            Tree::Leaf(x) => match self.node(*x) {
+                Node::Num(0 | 1) => Some("arith".into()),
+                Node::Decide(..) => Some("apply bit_if >> arith".into()),
+                Node::Spec(f, _) if f == k => Some("apply before".into()),
+                Node::Spec(f, _) if self.narrows(f) => {
+                    Some(format!("apply {}_bit", self.specs[f].name))
+                }
+                _ => None,
+            },
+        }
+    }
+
+    pub(super) fn narrows(&self, k: usize) -> bool {
+        let def = &self.specs[k];
+        let trees = def.base.iter().chain([&def.step]);
+        def.result == Width::Bool
+            && trees.clone().map(Tree::count).sum::<usize>() <= 64
+            && trees.into_iter().all(|t| self.narrow(k, t).is_some())
+    }
+
+    fn bit(&self, k: usize) -> Option<String> {
+        if !self.narrows(k) {
+            return None;
+        }
+        let def = &self.specs[k];
+        let name = &def.name;
+        let formals = def.formals();
+        let types = typed(&def.kinds);
+        let step = self.narrow(k, &def.step)?;
+        let Some(d) = def.descent else {
+            let all = every(&def.binders());
+            return Some(format!("theorem {name}_bit: {all}{name} {} <= 1\nproof intro; rewrite [{name}_def]; {step} qed\n", formals.join(" ")));
+        };
+        let base = self.narrow(k, def.base.as_ref()?)?;
+        let binders = def.order().into_iter().filter(|w| *w != d);
+        let binders = binders.map(|w| types[w].clone() + " ").collect::<String>();
+        let rest = every(&binders);
+        let others = formals[1..].join(" ");
+        let at = |n: &str| format!("({rest}{name} {n} {others} <= 1)");
+        let (zero, now, next) = (at("0"), at(&format!("a{d}")), at(&format!("(a{d} + 1)")));
+        let open = format!("rewrite [{name}_unfold]");
+        Some(format!("theorem {name}_bit: !a{d}. {now}\nproof\n  have zero \"{zero}\" {{ intro; {{ {{ {open} }} | {{ {open}; {base} }} }} }}\n  have step \"!a{d}. {now} ==> {next}\"\n  {{ intro1; intro1; have before \"{now}\" {{ assumption }}; intro; {open}; {step} }}\n  apply count_up >> assumption\nqed\n"))
     }
 
     fn extension(&self, k: usize) -> Option<String> {
@@ -1358,6 +1420,7 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                 }
             }
             out.push_str(&self.extension(k).unwrap_or_default());
+            out.push_str(&self.bit(k).unwrap_or_default());
         }
         out
     }

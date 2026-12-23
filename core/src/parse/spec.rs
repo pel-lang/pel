@@ -23,6 +23,8 @@ pub struct Spec {
     pub line: usize,
 }
 
+type Range = (String, Expr, Expr);
+
 #[derive(Clone, Debug)]
 pub struct Lemma {
     pub name: String,
@@ -30,7 +32,7 @@ pub struct Lemma {
     pub requires: Vec<(usize, Claim)>,
     pub ensures: Vec<(usize, Claim)>,
     pub induction: Option<String>,
-    pub calls: Vec<(usize, usize, Vec<Expr>)>,
+    pub calls: Vec<(usize, Vec<Expr>, Option<Range>)>,
     pub line: usize,
 }
 
@@ -52,7 +54,6 @@ impl Parser<'_> {
         let mut induction = None;
         let mut calls = Vec::new();
         while !self.eat("}") {
-            let line = self.line();
             if self.eat("induction") {
                 let name = self.ident()?;
                 if !params
@@ -65,12 +66,19 @@ impl Parser<'_> {
                     return Err("expected at most one induction".into());
                 }
             } else {
+                let range = if self.eat("forall") {
+                    let range = self.range()?;
+                    self.expect(":")?;
+                    Some(range)
+                } else {
+                    None
+                };
                 let found = self.ident()?;
                 let index = self
                     .proved(&found)
                     .ok_or_else(|| format!("unknown lemma '{found}'"))?;
                 let count = self.lemmas[index].params.len();
-                calls.push((line, index, self.arguments(&found, count, 0)?));
+                calls.push((index, self.arguments(&found, count, 0)?, range));
             }
             self.expect(";")?;
         }
@@ -228,12 +236,29 @@ impl Parser<'_> {
 }
 
 impl Expr {
+    fn answers(&self) -> bool {
+        match self {
+            Self::Name(name) => name == "result",
+            Self::Num(_) | Self::Variant(..) | Self::Length(_) => false,
+            Self::Spec(_, args) => args.iter().any(Self::answers),
+            Self::Predicate(c) => c.0.answers() || c.2.answers(),
+            Self::At(_, a, _) | Self::Matches(_, a, _) | Self::Old(a) => a.answers(),
+            Self::Find(a, b)
+            | Self::Slice(_, a, b)
+            | Self::Plus(a, b)
+            | Self::Times(a, b)
+            | Self::Minus(a, b)
+            | Self::Binary(_, a, b) => a.answers() || b.answers(),
+        }
+    }
+
     pub(crate) fn specified(&self) -> bool {
         match self {
             Self::Spec(..) | Self::Binary(..) => true,
             Self::Num(_) | Self::Variant(..) | Self::Name(_) | Self::Length(_) => false,
             Self::Predicate(c) => c.0.specified() || c.2.specified(),
-            Self::At(_, a, _) | Self::Matches(_, a, _) | Self::Old(a) => a.specified(),
+            Self::Old(a) => a.specified() || a.answers(),
+            Self::At(_, a, _) | Self::Matches(_, a, _) => a.specified(),
             Self::Find(a, b)
             | Self::Slice(_, a, b)
             | Self::Plus(a, b)
