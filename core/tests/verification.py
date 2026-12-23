@@ -1162,6 +1162,25 @@ class Verification(unittest.TestCase):
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))
 
+    def test_store(self):
+        names = ("store_set", "store_get")
+        exe = self.link(CORE / "tests/store.c", "store", dict.fromkeys(names, {}))
+        subprocess.run([exe], check=True, timeout=20)
+        for name, old, new in (
+            ("store_get", b"if i == t.len() { i = 0; }", b""),
+            ("store_get", b"== key.len() {\n", b"<= key.len() {\n"),
+            ("store_get", b"let h = digest(key);", b"let h = digest(m);"),
+            ("store_set", b"left = left - key.len();", b""),
+            ("store_set", b"t[i] = at;", b"t[i] = at + 1;"),
+            ("store_set", b"m.write_u64_le(0, next - 8);", b""),
+            ("store_set", b"copy(m[at + 8 + key.len()..next], value)", b"0"),
+            ("store_set", b"m.write_u32_le(at, key.len());", b"m.write_u32_le(at, 1);"),
+        ):
+            source = example(name)
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
     def test_wrapping_arithmetic(self):
         source = b"""fn mix(k: usize, n: usize) -> usize
             ensures result == (k.wrapping_mul(11400714819323198485) >> 32).wrapping_add(n)

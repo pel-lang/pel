@@ -204,6 +204,7 @@ pub struct Flow {
     specs: Vec<Definition>,
     lemmas: Vec<Proved>,
     memory: std::cell::RefCell<linear::Memory>,
+    work: std::cell::Cell<usize>,
     lists: Vec<Vec<Actual>>,
     labels: BTreeMap<usize, String>,
     ensures: Vec<Claim>,

@@ -107,6 +107,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
             specs: Vec::new(),
             lemmas: Vec::new(),
             memory: Default::default(),
+            work: Default::default(),
             lists: Vec::new(),
             labels: BTreeMap::new(),
             ensures: Vec::new(),
