@@ -1,5 +1,6 @@
 use super::{answer, cell, same};
 use super::{place, Simulation, Writer, TRY};
+use crate::arm::input;
 use crate::flow::solve::Known;
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot, Term};
@@ -124,13 +125,15 @@ impl Writer<'_> {
         let before = self.memory(self.flow.blocks[k].left, &plain);
         let mut regs = BTreeMap::<u8, String>::new();
         for (j, word) in words.iter().enumerate() {
-            regs.insert(j as u8, word.clone());
+            regs.insert(input(j), word.clone());
         }
         let result = self.flow.blocks[next].params.clone();
         let value = |p: usize| result.iter().position(|&q| q == p).map(answer);
         let own = |x: Term| matches!(self.flow.node(x), Node::Param(p) if result.contains(&p));
         let landing = self.code.segments[&next].entry.clone();
-        for (&x, &r) in landing.iter().filter(|e| !own(*e.0)) {
+        let back = self.code.segments[&next].back.clone();
+        let stays = |x: Term| !own(x) && !back.contains_key(&x);
+        for (&x, &r) in landing.iter().filter(|e| stays(*e.0)) {
             regs.insert(r, self.flow.show(x, &plain));
         }
         let mut states = regs
@@ -140,8 +143,8 @@ impl Writer<'_> {
         states.extend(self.kept().iter().map(|&r| same("q", "r", r)));
         let saved = self.saved().replace("u j", "q j");
         states.push(format!("({saved})"));
-        let back = place(near);
-        states.push(format!("q 30 = {back}"));
+        let home = place(near);
+        states.push(format!("q 30 = {home}"));
         let vars = self.vars(k, &plain);
         let (admitted, goal) = (self.admitted(), self.goal());
         let mut premises = vec![
@@ -188,7 +191,7 @@ impl Writer<'_> {
             ));
         }
         line(format!("have calm \"{saved}\" {{ assumption }}"));
-        line(format!("have link \"q 30 = {back}\" {{ assumption }}"));
+        line(format!("have link \"q 30 = {home}\" {{ assumption }}"));
         let mask = self.mask();
         let needs = self.flow.blocks[k].needs.clone();
         let steady = match before.as_str() {
@@ -273,8 +276,42 @@ impl Writer<'_> {
                 swapped(swaps.len())
             ));
         }
+        let entry = callee.flow.order[0];
+        let demands = &callee.flow.blocks[entry].stated;
+        let posed = self.flow.blocks[k].posed.clone();
+        for ((_, asked), i) in demands.iter().zip(posed) {
+            let (raw, real) = &needs[i];
+            let own = asked.bound.map(|b| b.0);
+            let bound = raw.bound.map(|b| b.0);
+            let names = |slot: Slot| match (slot, bound) {
+                (Slot::Param(p), Some(b)) if own == Some(p) => plain(Slot::Param(b)),
+                (Slot::Arg(j), _) if j < words.len() => words[j].clone(),
+                (Slot::Memory, _) => before.clone(),
+                (slot, _) => plain(slot),
+            };
+            let from = self.flow.announce(raw, &plain);
+            let to = callee.flow.announce(asked, &names);
+            if from == to {
+                continue;
+            }
+            let flat = format!("{{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}");
+            let Some(bound) = bound else {
+                line(format!("have shaped{i} \"{to}\" {{ {flat} }}"));
+                continue;
+            };
+            let name = match self.swaps(raw, real, &plain).is_empty() {
+                true => {
+                    line(format!("have whole{i} \"{from}\" {{ assumption }}"));
+                    "whole"
+                }
+                false => "need",
+            };
+            let spot = plain(Slot::Param(bound));
+            let part = self.flow.state(raw.goal, &plain);
+            line(format!("have shaped{i} \"{to}\" {{ intro; have part \"{part}\" {{ apply {name}{i} \"{spot}\" >> {flat} }}; {flat} }}"));
+        }
         let rules = (0..words.len())
-            .map(|j| format!("a{j}"))
+            .map(|j| format!("a{}", input(j)))
             .collect::<Vec<_>>()
             .join(", ");
         let open = if rules.is_empty() {
@@ -300,12 +337,13 @@ impl Writer<'_> {
             .collect::<Vec<_>>();
         let names = names.join(" ");
         ends.extend(callee.kept().map(|r| same("u", "q", r)));
+        ends.extend(callee.left("u", "q"));
         ends.push("(!j. 16 <= j ==> ~scratch j ==> u j = q j)".into());
         let ends = ends.join(" /\\ ");
         line(format!("have down \"?u x1 x2 x3 x4. t = Mach u x1 x2 (q 30) m x3 x4 /\\ {ends}\" {{ apply landed \"t\" \"\\u. {ends}\" \"m\" \"q 30\"; assumption }}"));
         line("cases down".into());
         line(format!(
-            "have shape \"t = Mach u x1 x2 {back} m x3 x4\" {{ have flat \"t = Mach u x1 x2 (q 30) m x3 x4\" {{ assumption }}; unfold_at flat [link]; assumption }}"
+            "have shape \"t = Mach u x1 x2 {home} m x3 x4\" {{ have flat \"t = Mach u x1 x2 (q 30) m x3 x4\" {{ assumption }}; unfold_at flat [link]; assumption }}"
         ));
         line("have after \"!j. 16 <= j ==> ~scratch j ==> u j = q j\" { assumption }".into());
         let rules = if rules.is_empty() {
@@ -437,6 +475,13 @@ impl Writer<'_> {
                 cell("u", r),
                 regs[&r],
                 same("u", "q", r)
+            ));
+        }
+        for (j, r) in back.values() {
+            let (now, then) = (cell("u", *r), cell("q", input(*j)));
+            line(format!(
+                "have l{r} \"{now} = {}\" {{ have near \"{now} = {then}\" {{ assumption }}; arith }}",
+                words[*j]
             ));
         }
         for r in self.kept() {

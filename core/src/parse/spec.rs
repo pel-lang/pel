@@ -26,13 +26,28 @@ pub struct Spec {
 type Range = (String, Expr, Expr);
 
 #[derive(Clone, Debug)]
+pub enum Step {
+    Call(usize, Vec<Expr>, Option<Range>),
+    If(Guard, Vec<Self>, Vec<Self>),
+}
+
+impl Step {
+    pub fn calls(&self, index: usize) -> bool {
+        match self {
+            Self::Call(k, ..) => *k == index,
+            Self::If(_, a, b) => a.iter().chain(b).any(|s| s.calls(index)),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Lemma {
     pub name: String,
     pub params: Vec<(String, Kind)>,
     pub requires: Vec<(usize, Claim)>,
     pub ensures: Vec<(usize, Claim)>,
     pub induction: Option<String>,
-    pub calls: Vec<(usize, Vec<Expr>, Option<Range>)>,
+    pub steps: Vec<Step>,
     pub line: usize,
 }
 
@@ -52,7 +67,7 @@ impl Parser<'_> {
         }
         self.expect("{")?;
         let mut induction = None;
-        let mut calls = Vec::new();
+        let mut steps = Vec::new();
         while !self.eat("}") {
             if self.eat("induction") {
                 let name = self.ident()?;
@@ -65,28 +80,12 @@ impl Parser<'_> {
                 if induction.replace(name).is_some() {
                     return Err("expected at most one induction".into());
                 }
+                self.expect(";")?;
             } else {
-                let range = if self.eat("forall") {
-                    let range = self.range()?;
-                    self.expect(":")?;
-                    Some(range)
-                } else {
-                    None
-                };
-                let found = self.ident()?;
-                let own = (found == name).then_some(self.lemmas.len());
-                let index = own
-                    .or_else(|| self.proved(&found))
-                    .ok_or_else(|| format!("unknown lemma '{found}'"))?;
-                let count = self
-                    .lemmas
-                    .get(index)
-                    .map_or(params.len(), |l| l.params.len());
-                calls.push((index, self.arguments(&found, count, 0)?, range));
+                steps.push(self.reasoning(&name, params.len(), 0)?);
             }
-            self.expect(";")?;
         }
-        if induction.is_none() && calls.iter().any(|c| c.0 == self.lemmas.len()) {
+        if induction.is_none() && steps.iter().any(|s| s.calls(self.lemmas.len())) {
             return Err("a lemma that calls itself needs an induction".into());
         }
         Ok(Lemma {
@@ -95,9 +94,52 @@ impl Parser<'_> {
             requires,
             ensures,
             induction,
-            calls,
+            steps,
             line,
         })
+    }
+
+    fn reasoning(&mut self, name: &str, params: usize, depth: usize) -> Result<Step, String> {
+        if depth > 32 {
+            return Err("lemma body too deep".into());
+        }
+        if self.eat("if") {
+            let guard = self.guard(0, 0)?;
+            let yes = self.arm(name, params, depth)?;
+            let no = if !self.eat("else") {
+                Vec::new()
+            } else if self.token() == "if" {
+                vec![self.reasoning(name, params, depth + 1)?]
+            } else {
+                self.arm(name, params, depth)?
+            };
+            return Ok(Step::If(guard, yes, no));
+        }
+        let range = if self.eat("forall") {
+            let range = self.range()?;
+            self.expect(":")?;
+            Some(range)
+        } else {
+            None
+        };
+        let found = self.ident()?;
+        let own = (found == name).then_some(self.lemmas.len());
+        let index = own
+            .or_else(|| self.proved(&found))
+            .ok_or_else(|| format!("unknown lemma '{found}'"))?;
+        let count = self.lemmas.get(index).map_or(params, |l| l.params.len());
+        let args = self.arguments(&found, count, 0)?;
+        self.expect(";")?;
+        Ok(Step::Call(index, args, range))
+    }
+
+    fn arm(&mut self, name: &str, params: usize, depth: usize) -> Result<Vec<Step>, String> {
+        self.expect("{")?;
+        let mut out = Vec::new();
+        while !self.eat("}") {
+            out.push(self.reasoning(name, params, depth + 1)?);
+        }
+        Ok(out)
     }
 
     pub(super) fn claims(&mut self, key: &str) -> Result<Vec<(usize, Claim)>, String> {

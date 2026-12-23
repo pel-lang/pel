@@ -1,6 +1,7 @@
 use super::{Access, Size, Width};
 
-pub const INPUTS: usize = 12;
+pub const INPUTS: usize = 20;
+pub const DIRECT: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Region(pub usize);
@@ -87,6 +88,9 @@ impl Signature {
     pub fn validate(&self) -> Result<(), String> {
         if self.slots() > INPUTS {
             return Err("too many input words".into());
+        }
+        if self.buffers.iter().any(|b| b.region.length() >= DIRECT) {
+            return Err("a slice must lie in the first twelve input words".into());
         }
         let mut names = std::collections::BTreeSet::from(["result"]);
         for name in self

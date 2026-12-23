@@ -2,9 +2,9 @@ mod call;
 
 use super::emit::{Code, Segment};
 use super::solve::{Known, Solver};
-use super::spec::{Proved, FORMAL};
+use super::spec::{Proved, Reasoning, FORMAL};
 use super::{plain, Claim, End, Fact, Flow, Item, Names, Node, Part, Slot, Term, Unit};
-use crate::arm::{cell, Insn, HIGH, SLOT};
+use crate::arm::{cell, input, Insn, HIGH, SLOT};
 use crate::contract::address;
 use crate::model::{Declaration, Size};
 use crate::module::rename;
@@ -343,7 +343,8 @@ pub(super) fn unit(parts: &mut [Part], solve: bool) -> Result<Unit, String> {
         }
         w.expand();
         let used = w.code.touched.iter().chain(&w.code.kept).max();
-        if used.is_some_and(|&r| r >= SLOT) {
+        let wide = w.law.signature.slots() > crate::model::DIRECT;
+        if wide || used.is_some_and(|&r| r >= SLOT) {
             let rules = match used {
                 Some(HIGH..) => format!("{SPILL}, {UPPER}"),
                 _ => SPILL.to_string(),
@@ -415,6 +416,12 @@ impl Part {
     fn list(&self) -> impl Iterator<Item = Insn> + '_ {
         let segments = self.code.placed.iter().map(|k| &self.code.segments[k]);
         segments.flat_map(|segment| segment.code.iter().copied())
+    }
+
+    fn left(&self, now: &str, then: &str) -> Vec<String> {
+        let left = self.code.left.iter();
+        left.map(|(&j, &r)| format!("{} = {}", cell(now, r), cell(then, input(j))))
+            .collect()
     }
 
     fn kept(&self) -> impl Iterator<Item = u8> + '_ {
@@ -763,7 +770,7 @@ qed"#,
     fn lemmas(&mut self) {
         for index in 0..self.flow.lemmas.len() {
             let lemma = self.flow.lemmas[index].clone();
-            if lemma.calls.iter().any(|c| c.0 == index) {
+            if lemma.steps.iter().any(|s| s.calls(index)) {
                 self.joint(index, &lemma);
                 continue;
             }
@@ -822,25 +829,11 @@ qed"#,
         let before = self.flow.term(Node::Arg(FORMAL + word));
         let next = self.flow.term(Node::Add(before, one));
         let mut again = String::new();
+        let open = if ends.len() > 1 { "cases tail0; " } else { "" };
         for (j, end) in ends.iter().enumerate() {
-            let mut open = String::new();
-            for k in 0..j {
-                write!(
-                    open,
-                    "cases tail{k}; have tail{} \"{}\" {{ assumption }}; ",
-                    k + 1,
-                    at(&tail(k + 1), "m0")
-                )
-                .unwrap();
-            }
-            let last = if j + 1 < ends.len() {
-                format!("cases tail{j}; ")
-            } else {
-                String::new()
-            };
             writeln!(
                 again,
-                "    have again_{j} \"!m0{others}. m0 <= a{word} ==> {}\"\n    {{ intro; have inner \"{}\" {{ apply past {{ assumption }} }}; have tail0 \"{}\" {{ apply inner{given} >> assumption }}; {open}{last}have piece \"{}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} }}",
+                "    have again_{j} \"!m0{others}. m0 <= a{word} ==> {}\"\n    {{ intro; have inner \"{}\" {{ apply past {{ assumption }} }}; have tail0 \"{}\" {{ apply inner{given} >> assumption }}; {open}have piece \"{}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} }}",
                 at(&format!("{needs}{end}"), "m0"),
                 at(&whole, "m0"),
                 at(&tail(0), "m0"),
@@ -874,24 +867,9 @@ qed"#,
         )
         .unwrap();
         for (j, end) in ends.iter().enumerate() {
-            let mut open = String::new();
-            for k in 0..j {
-                write!(
-                    open,
-                    "cases tail{k}; have tail{} \"{}\" {{ assumption }}; ",
-                    k + 1,
-                    tail(k + 1)
-                )
-                .unwrap();
-            }
-            let last = if j + 1 < ends.len() {
-                format!("cases tail{j}; ")
-            } else {
-                String::new()
-            };
             writeln!(
                 self.out,
-                "theorem {name}_{j}: !(h:num -> num){all}. {needs}{end}\nproof intro; have tail0 \"{}\" {{ apply checked_{n} \"h\" \"a{word}\"{given} >> assumption }}; {open}{last}have piece \"{end}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} qed",
+                "theorem {name}_{j}: !(h:num -> num){all}. {needs}{end}\nproof intro; have tail0 \"{}\" {{ apply checked_{n} \"h\" \"a{word}\"{given} >> assumption }}; {open}have piece \"{end}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} qed",
                 tail(0),
             )
             .unwrap();
@@ -958,7 +936,7 @@ qed"#,
         descent: Option<(usize, Term)>,
         step: bool,
     ) -> String {
-        let joint = lemma.calls.iter().any(|c| c.0 == index);
+        let joint = lemma.steps.iter().any(|s| s.calls(index));
         let same = self.flow.identity(&lemma.kinds);
         let mut known = Known::default();
         let mut out = String::new();
@@ -999,74 +977,122 @@ qed"#,
             known.claims.push(claim);
         }
         let goal = self.flow.rebase_claim(&lemma.ensures[j], same, descent);
-        let base = descent.is_some() && !step && self.solve && !lemma.calls.is_empty();
+        let base = descent.is_some() && !step && self.solve && !lemma.steps.is_empty();
         let brief = base
             .then(|| Solver::new(&mut self.flow.clone()).briefly(&known, &goal))
             .flatten();
-        let calls = if brief.is_some() {
-            &[][..]
+        if let Some(script) = brief {
+            self.conclude(&goal, &script, &mut out);
         } else {
-            &lemma.calls
-        };
-        for &(callee, list, bound) in calls {
-            let again = callee == index;
-            if again && !step {
-                continue;
-            }
-            let list = self.flow.rebase_list(list, same, descent);
-            let mut real = |x: Term| self.flow.rebase(x, same, descent);
-            let bound = bound.map(|(p, lo, hi)| (p, real(lo), real(hi)));
-            let called = self.flow.lemmas[callee].clone();
-            let mut needs = called.requires.clone();
-            if let Some((word, _)) = descent.filter(|_| again) {
-                let less = self.flow.term(Node::Arg(FORMAL + word));
-                let more = self.flow.actual_word(list, word).expect("a word");
-                needs.insert(0, Fact(more, crate::model::Cmp::Le, less).into());
-            }
-            for (i, claim) in needs.iter().enumerate() {
-                let claim = match again && i == 0 {
-                    true => claim.clone(),
-                    false => self.flow.rebase_claim(claim, list, None),
-                };
-                let claim = self.flow.spread_claim(claim, bound).expect("checked");
-                let text = self.flow.announce(&claim, &plain);
-                let script = self
-                    .search(&known, &[], &claim)
-                    .unwrap_or_else(|| format!("  {TRY}\n"));
-                let open = if claim.is_plain() { "" } else { "  intro\n" };
-                writeln!(
-                    out,
-                    "    have given \"{text}\"\n    {{\n{open}{script}    }}"
-                )
-                .unwrap();
-                known.claims.push(claim);
-            }
-            for (i, claim) in called.ensures.iter().enumerate() {
-                let own = claim.bound.is_none();
-                let claim = self.flow.rebase_claim(claim, list, None);
-                let claim = self.flow.spread_result(claim, bound).expect("checked");
-                let text = self.flow.announce(&claim, &plain);
-                let mut proof = match again {
-                    true => self.repeated(callee, list, i),
-                    false => self.applied(callee, list, i),
-                };
-                if own && claim.bound.is_some() {
-                    proof = format!("intro; {proof}");
-                }
-                writeln!(out, "    have learned \"{text}\" {{ {proof} }}").unwrap();
-                known.claims.push(claim);
-            }
+            out.push_str(&self.reason(index, known, &lemma.steps, &goal, descent, step));
         }
-        let text = self.flow.announce(&goal, &plain);
-        let script = brief
-            .or_else(|| self.search(&known, &[], &goal))
-            .unwrap_or_else(|| format!("  {TRY}\n"));
+        out
+    }
+
+    fn conclude(&self, goal: &Claim, script: &str, out: &mut String) {
+        let text = self.flow.announce(goal, &plain);
         let open = if goal.is_plain() { "" } else { "  intro\n" };
         writeln!(
             out,
             "    have done \"{text}\"\n    {{\n{open}{script}    }}\n    {{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}"
         )
         .unwrap();
+    }
+
+    fn reason(
+        &mut self,
+        index: usize,
+        mut known: Known,
+        steps: &[Reasoning],
+        goal: &Claim,
+        descent: Option<(usize, Term)>,
+        step: bool,
+    ) -> String {
+        let same = self.flow.identity(&self.flow.lemmas[index].kinds.clone());
+        let mut out = String::new();
+        let Some((first, rest)) = steps.split_first() else {
+            let script = self
+                .search(&known, &[], goal)
+                .unwrap_or_else(|| format!("  {TRY}\n"));
+            self.conclude(goal, &script, &mut out);
+            return out;
+        };
+        let (callee, list, bound) = match first {
+            Reasoning::Call(callee, list, bound) => (*callee, *list, *bound),
+            Reasoning::Case(fact, yes, no) => {
+                let mut real = |x: Term| self.flow.rebase(x, same, descent);
+                let fact = Fact(real(fact.0), fact.1, real(fact.2));
+                let fact = match fact.1 {
+                    crate::model::Cmp::Ne => fact.invert(),
+                    _ => fact,
+                };
+                let swapped =
+                    matches!(first, Reasoning::Case(f, ..) if f.1 == crate::model::Cmp::Ne);
+                let (yes, no) = if swapped { (no, yes) } else { (yes, no) };
+                writeln!(out, "    cases \"{}\"", self.flow.state(fact, &plain)).unwrap();
+                for (side, own) in [(fact, yes), (fact.invert(), no)] {
+                    let text = self.flow.state(side, &plain);
+                    let mut known = known.clone();
+                    known.claims.push(side.into());
+                    let steps = own.iter().chain(rest).cloned().collect::<Vec<_>>();
+                    let inner = self.reason(index, known, &steps, goal, descent, step);
+                    writeln!(
+                        out,
+                        "    {{\n    have given \"{text}\" {TRY}\n{inner}    }}"
+                    )
+                    .unwrap();
+                }
+                return out;
+            }
+        };
+        let again = callee == index;
+        if again && !step {
+            return self.reason(index, known, rest, goal, descent, step);
+        }
+        let list = self.flow.rebase_list(list, same, descent);
+        let mut real = |x: Term| self.flow.rebase(x, same, descent);
+        let bound = bound.map(|(p, lo, hi)| (p, real(lo), real(hi)));
+        let called = self.flow.lemmas[callee].clone();
+        let mut needs = called.requires.clone();
+        if let Some((word, _)) = descent.filter(|_| again) {
+            let less = self.flow.term(Node::Arg(FORMAL + word));
+            let more = self.flow.actual_word(list, word).expect("a word");
+            needs.insert(0, Fact(more, crate::model::Cmp::Le, less).into());
+        }
+        for (i, claim) in needs.iter().enumerate() {
+            let claim = match again && i == 0 {
+                true => claim.clone(),
+                false => self.flow.rebase_claim(claim, list, None),
+            };
+            let claim = self.flow.spread_claim(claim, bound).expect("checked");
+            let text = self.flow.announce(&claim, &plain);
+            let script = self
+                .search(&known, &[], &claim)
+                .unwrap_or_else(|| format!("  {TRY}\n"));
+            let open = if claim.is_plain() { "" } else { "  intro\n" };
+            writeln!(
+                out,
+                "    have given \"{text}\"\n    {{\n{open}{script}    }}"
+            )
+            .unwrap();
+            known.claims.push(claim);
+        }
+        for (i, claim) in called.ensures.iter().enumerate() {
+            let own = claim.bound.is_none();
+            let claim = self.flow.rebase_claim(claim, list, None);
+            let claim = self.flow.spread_result(claim, bound).expect("checked");
+            let text = self.flow.announce(&claim, &plain);
+            let mut proof = match again {
+                true => self.repeated(callee, list, i),
+                false => self.applied(callee, list, i),
+            };
+            if own && claim.bound.is_some() {
+                proof = format!("intro; {proof}");
+            }
+            writeln!(out, "    have learned \"{text}\" {{ {proof} }}").unwrap();
+            known.claims.push(claim);
+        }
+        out.push_str(&self.reason(index, known, rest, goal, descent, step));
         out
     }
 
@@ -1978,6 +2004,11 @@ qed"#,
             let claim = claim.map(|c| self.flow.finished(&c, &all, left));
             let (_, proof) = self.check(line, "Postcondition".into(), facts, &goal, claim.as_ref());
             write!(proofs, "{{ {proof} }} | ").unwrap();
+            let fixed = all.iter().any(|&x| self.flow.number(x).is_some());
+            if fixed && claim.is_some_and(|c| !c.guards.is_empty()) {
+                let loose = proof.replace(">> assumption", ">> { assumption | arith }");
+                write!(proofs, "{{ intro; {loose} }} | ").unwrap();
+            }
         }
         let frame = match (self.law.signature.has_writes(), memory.as_str()) {
             (false, _) => "",
@@ -1991,7 +2022,7 @@ qed"#,
         };
         let value = values.join("\"; exists \"");
         if let Some(tag) = self.private {
-            self.line(format!("unfold [done{tag}_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [settles_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {calm} }} }} }}\n  {{ unfold [give{tag}_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }}"));
+            self.line(format!("unfold [done{tag}_def]; exists \"{value}\"; exists \"{memory}\"; split\n  {{ simp [settles_def, UPDATE_def{rules}] >> {{ conjs >> {{ assumption | arith | simp | {{ rewrite [UPDATE_def{rules}] }} | {calm} }} }} }}\n  {{ unfold [give{tag}_def]; conjs >> {{ {proofs}assumption | {frame}{{ intro; arith }} | simp }} }}"));
             return Ok(());
         }
         let calm = calm
@@ -2029,6 +2060,8 @@ qed"#,
             .map(|k| format!("({}:num) ", plain(Slot::Answer(k))))
             .collect::<String>();
         ends.extend(self.kept().iter().map(|&r| same("u", "r", r)));
+        let left = self.code.left.iter();
+        ends.extend(left.map(|(&j, &r)| format!("{} = {}", cell("u", r), cell("r", input(j)))));
         ends.push("(!j. 16 <= j ==> ~scratch j ==> u j = r j)".into());
         writeln!(
             self.out,

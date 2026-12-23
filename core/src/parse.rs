@@ -3,7 +3,7 @@ pub mod module;
 mod search;
 mod spec;
 use crate::model::{Access, Cmp, Signature, Size, Width};
-pub use spec::{Body, Kind, Lemma, Spec};
+pub use spec::{Body, Kind, Lemma, Spec, Step};
 
 #[derive(Clone, Debug)]
 pub enum Expr {
@@ -216,7 +216,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         let names = module::exports(src)?.join(", ");
         return Err(format!("line {line}: choose a function: {names}"));
     }
-    if let Some((line, ..)) = tokens.get(32_768) {
+    if let Some((line, ..)) = tokens.get(262_144) {
         return Err(format!("line {line}: function is too large"));
     }
     Ok(Parser {

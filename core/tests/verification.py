@@ -1231,7 +1231,7 @@ class Verification(unittest.TestCase):
                 self.session.check(source.replace(old, new, 1))
 
     def terms(self):
-        names = ("term_add", "term_build")
+        names = ("term_admit", "term_derive")
         source = example("terms")
         return {name: self.session.choose(source, name) for name in names}
 
@@ -1240,32 +1240,136 @@ class Verification(unittest.TestCase):
         clients = dict.fromkeys(sources, {})
         exe = self.link(CORE / "tests/terms.c", "terms", clients, sources=sources)
         subprocess.run([exe], check=True, timeout=60)
+        objects = [self.work / (name + ".o") for name in sources]
+        host = self.work / "checker"
+        subprocess.run(
+            ["cc", "-Wall", "-Wextra", "-Werror", "-O2"]
+            + [EXAMPLES / "checker/main.c", *objects, "-o", host],
+            check=True,
+        )
+        logic = EXAMPLES / "checker/logic.trace"
+        made = subprocess.check_output([sys.executable, EXAMPLES / "checker/logic.py"])
+        self.assertEqual(made, logic.read_bytes())
+        traces = [p.path for p in self.session.base]
+        run = subprocess.run(
+            [host, logic, *traces], check=True, capture_output=True, timeout=60
+        )
+        self.assertEqual(len(run.stdout.splitlines()), len(traces) + 1)
+        self.compare(host, logic, traces[0].read_text().splitlines()[:30000])
+
+    def compare(self, host, logic, lines):
+        rng = random.Random(3)
+        places = [
+            i
+            for i, line in enumerate(lines[1:], 1)
+            if line.split()[0].isupper() or line[:2] in ("a ", "l ", "b ")
+        ]
+        script = (
+            "import sys; import check as K\n"
+            "K.enter([])\n"
+            "try: K.read(sys.argv[1], [], set(), {})\n"
+            "except K.Bad: sys.exit(1)\n"
+        )
+
+        def judge(change):
+            place, step = change
+            text = list(lines)
+            words = text[place].split()
+            words[-1] = str(max(0, int(words[-1]) + step))
+            text[place] = " ".join(words)
+            file = self.work / f"changed{place}.trace"
+            file.write_text("\n".join(text) + "\n")
+            ours = subprocess.run([host, logic, file], capture_output=True)
+            other = subprocess.run(
+                [sys.executable, "-c", script, file], cwd=ROOT / "hol"
+            )
+            self.assertIn(ours.returncode, (0, 1))
+            return ours.returncode == other.returncode, ours.returncode
+
+        numbered = [i for i in places if lines[i].split()[-1].isdigit()]
+        changes = [(i, rng.choice((-2, -1, 1, 2))) for i in rng.sample(numbered, 80)]
+        with ThreadPoolExecutor(4) as pool:
+            verdicts = list(pool.map(judge, [(1, 0), *changes]))
+        self.assertTrue(all(same for same, _ in verdicts))
+        self.assertEqual(verdicts[0][1], 0)
+        self.assertGreater(sum(code for _, code in verdicts), 40)
+
+    def probe(self, source, rule, call):
+        head = b"\npub fn "
+        text = source[: source.index(head)].decode()
+        text += f"""
+pub fn probe(a: &[u32], s: &[u32]) -> bool
+    requires s.len() >= 12, s[0] < NONE, s[0] * 8 <= a.len(),
+        forall i in 0..s[0]: fine(a, i) == true
+    ensures result == true ==> rule(a, s[0], s[1], s[2], {rule}, s[3], s[4]) == true
+{{
+    let n = s[0];
+    let h = s[1];
+    let c = s[2];
+    let v = s[3];
+    let w = s[4];
+    if c >= n {{ return false; }}
+    let i = is_link(a, n, h);
+    if i == false {{ return false; }}
+    let j = is_thm(a, n, v);
+    if j == false {{ return false; }}
+    let k = is_thm(a, n, w);
+    if k == false {{ return false; }}
+    let r = {call};
+    return r;
+}}
+"""
+        return self.session.choose(text.encode(), "probe")
+
+    def rules(self, part):
+        pair = "a, n, h, c, v, w"
+        cases = (
+            ("REFL", "try_refl(a, n, c)", "if l != r {", "if l == NONE {"),
+            ("ASSUME", "seek(a, n, c, h)", None, None),
+            ("TRANS", f"try_trans({pair})", "|| q != e ||", "||"),
+            ("COMB", f"try_comb({pair})", "is_pair(a, n, r, q, f)", "is_pair(a, n, l, p, e)"),
+            ("EQMP", f"try_eqmp({pair})", "if p != a[w * 8 + 2] || q != c", "if q != c"),
+            ("DEDUCT", f"try_deduct({pair})", "pair_ok(a, n, h, v, w, y, x)", "pair_ok(a, n, h, v, w, x, y)"),
+            ("BETA", "try_beta(a, n, c, s[5])", "evident(a, n, e, 1,", "evident(a, n, e, 0,"),
+            ("DEFN", "try_defn(a, n, c, s[5])", "is_const(a, n, l, r, 1)", "is_const(a, n, r, l, 1)"),
+            ("ABSREP", "try_absrep(a, n, c)", "let j = is_there(a, n, u, x, r);", "let j = true;"),
+            ("REPABS", "try_repabs(a, n, c)", "if a[l * 8 + 1] != p { return false; }", ""),
+            ("ETA", "try_eta(a, n, c)", "if a[v * 8 + 1] != 0 { return false; }", ""),
+            ("SELECT", "try_select(a, n, h, c, v)", "if a[t * 8 + 1] != p { return false; }", ""),
+            ("INJECT", "try_inject(a, n, h, c, v)", "let j = is_next(a, n, q, r);", "let j = is_next(a, n, p, l);"),
+            ("ABSURD", "try_absurd(a, n, h, v)", "is_const(a, n, q, 3, 0)", "is_const(a, n, q, 2, 0)"),
+            ("INST", "try_move(a, n, 3, h, c, v, w, s[5], s[6])", "maps_to(a, n, m, w, a[v * 8 + 1], h, e)", "is_thm(a, n, v)"),
+        )  # fmt: skip
+        for rule, call, old, new in cases[part::3]:
+            source = self.probe(example("terms"), rule, call)
+            with self.subTest(rule=rule):
+                self.session.check(source)
+            if old is None:
+                continue
+            name = call.split("(")[0].encode()
+            start = source.index(b"\nfn " + name + b"(")
+            body = source[start:]
+            self.assertIn(old.encode(), body)
+            changed = source[:start] + body.replace(old.encode(), new.encode(), 1)
+            with self.subTest(rule=rule, new=new), self.assertRaises(Rejected):
+                self.session.check(changed)
+
+    def test_terms_rules_first(self):
+        self.rules(0)
+
+    def test_terms_rules_second(self):
+        self.rules(1)
+
+    def test_terms_rules_third(self):
+        self.rules(2)
 
     def test_terms_faults(self):
-        sources = self.terms()
-        for name, old, new in (
-            ("term_add", b"if hit == true { return (e, n); }", b""),
-            ("term_add", b"a[n * 8 + 4] = at;", b"a[n * 8 + 4] = n;"),
-            ("term_add", b"if k > LAM || y >= n", b"if k > LAM || y > n"),
-            (
-                "term_build",
-                b"recall(a, n, q, g, m, p, y, d + 1)",
-                b"recall(a, n, q, g, m, p, y, d)",
-            ),
-            (
-                "term_build",
-                b"make(h, a, n, APP, u, v, z)",
-                b"make(h, a, n, APP, v, u, z)",
-            ),
-            (
-                "term_build",
-                b"if a[t * 8] == BOUND && a[t * 8 + 1] == d {",
-                b"if a[t * 8] == BOUND {",
-            ),
-            ("term_build", b"if q[at * 4 + 3] != g { return (NONE, at); }", b""),
-            ("term_build", b"let g = s[2] + 1;", b"let g = s[2];"),
+        source = self.terms()["term_derive"]
+        for old, new in (
+            (b"if hit == true { return (e, n); }", b""),
+            (b"a[n * 8 + 4] = at;", b"a[n * 8 + 4] = n;"),
+            (b"let g = s[1] + 1;", b"let g = s[1];"),
         ):
-            source = sources[name]
             self.assertIn(old, source)
             with self.subTest(new=new), self.assertRaises(Rejected):
                 self.session.check(source.replace(old, new, 1))

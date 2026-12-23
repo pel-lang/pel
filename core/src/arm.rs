@@ -13,6 +13,13 @@ pub type Reg = u8;
 pub const SLOT: Reg = 32;
 pub const HIGH: Reg = 64;
 
+pub fn input(slot: usize) -> Reg {
+    match slot.checked_sub(DIRECT) {
+        Some(k) => SLOT + k as Reg,
+        None => slot as Reg,
+    }
+}
+
 pub fn cell(state: &str, r: Reg) -> String {
     match r {
         HIGH.. => format!("hget {state} {}", r - HIGH),

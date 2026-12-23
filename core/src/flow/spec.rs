@@ -1,7 +1,7 @@
 use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
 use crate::contract::comparison;
 use crate::model::{Cmp, Region, Size, Width};
-use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec};
+use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec, Step};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -179,7 +179,20 @@ impl Definition {
     }
 }
 
-type Call = (usize, usize, Option<(usize, Term, Term)>);
+#[derive(Clone, Debug)]
+pub enum Reasoning {
+    Call(usize, usize, Option<(usize, Term, Term)>),
+    Case(Fact, Vec<Self>, Vec<Self>),
+}
+
+impl Reasoning {
+    pub fn calls(&self, index: usize) -> bool {
+        match self {
+            Self::Call(k, ..) => *k == index,
+            Self::Case(_, a, b) => a.iter().chain(b).any(|s| s.calls(index)),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Proved {
@@ -189,7 +202,7 @@ pub struct Proved {
     pub(super) requires: Vec<Claim>,
     pub(super) ensures: Vec<Claim>,
     pub(super) induction: Option<usize>,
-    pub(super) calls: Vec<Call>,
+    pub(super) steps: Vec<Reasoning>,
     pub(super) line: usize,
 }
 
@@ -316,27 +329,61 @@ impl Flow {
             requires,
             ensures,
             induction,
-            calls: Vec::new(),
+            steps: Vec::new(),
             line: lemma.line,
         });
-        let mut calls = Vec::new();
-        for (index, args, range) in &lemma.calls {
-            let mut env = env.clone();
-            let bound = match range {
-                None => None,
-                Some(range) => Some(self.bind(&mut env, range)?),
-            };
-            let kinds = self.lemmas[*index].kinds.clone();
-            let list = self.actuals(&env, &kinds, args)?;
-            let called = self.lemmas[*index].clone();
-            for claim in called.requires.iter().chain(&called.ensures) {
-                let claim = self.rebase_claim(claim, list, None);
-                self.spread_claim(claim, bound)?;
-            }
-            calls.push((*index, list, bound));
-        }
-        self.lemmas[own].calls = calls;
+        self.lemmas[own].steps = self.reasoning(&env, &lemma.steps)?;
         Ok(())
+    }
+
+    fn reasoning(&mut self, env: &Env, steps: &[Step]) -> Result<Vec<Reasoning>, String> {
+        let mut out = Vec::new();
+        for step in steps {
+            match step {
+                Step::Call(index, args, range) => {
+                    let mut env = env.clone();
+                    let bound = match range {
+                        None => None,
+                        Some(range) => Some(self.bind(&mut env, range)?),
+                    };
+                    let kinds = self.lemmas[*index].kinds.clone();
+                    let list = self.actuals(&env, &kinds, args)?;
+                    let called = self.lemmas[*index].clone();
+                    for claim in called.requires.iter().chain(&called.ensures) {
+                        let claim = self.rebase_claim(claim, list, None);
+                        self.spread_claim(claim, bound)?;
+                    }
+                    out.push(Reasoning::Call(*index, list, bound));
+                }
+                Step::If(guard, yes, no) => {
+                    let yes = self.reasoning(env, yes)?;
+                    let no = self.reasoning(env, no)?;
+                    out.extend(self.cases(env, guard, yes, no)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn cases(
+        &mut self,
+        env: &Env,
+        guard: &Guard,
+        yes: Vec<Reasoning>,
+        no: Vec<Reasoning>,
+    ) -> Result<Vec<Reasoning>, String> {
+        match guard {
+            Guard::Test(_, c) => Ok(vec![Reasoning::Case(self.compare(env, c)?, yes, no)]),
+            Guard::Not(inner) => self.cases(env, inner, no, yes),
+            Guard::And(a, b) => {
+                let rest = self.cases(env, b, yes, no.clone())?;
+                self.cases(env, a, rest, no)
+            }
+            Guard::Or(a, b) => {
+                let rest = self.cases(env, b, yes.clone(), no)?;
+                self.cases(env, a, yes, rest)
+            }
+        }
     }
 
     pub(super) fn actuals(
