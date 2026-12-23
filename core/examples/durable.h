@@ -170,6 +170,7 @@ struct durable {
   uint8_t *stage, *spare;
   uint64_t room, generation, base, last;
   struct log_place at, from, *made;
+  void (*forked)(void);
   uint64_t frames, bytes, syncs, rewrites;
 };
 
@@ -345,7 +346,10 @@ static int durable_rewrite(struct durable *d, const struct log_store *s,
     d->child = 0;
     return -1;
   }
-  if (!d->child) log_snapshot(d, s, time);
+  if (!d->child) {
+    if (d->forked) d->forked();
+    log_snapshot(d, s, time);
+  }
   return 1;
 }
 

@@ -6,28 +6,70 @@ const BAD: usize = 4294967295;
 
 spec fn digit(c: usize) -> bool { c >= 48 && c <= 57 }
 
-spec fn digits(t: &[u8], at: usize, n: usize) -> bool {
-    if n == 0 { true } else { digits(t, at, n - 1) && digit(t[at + n - 1]) == true }
+spec fn digits(s: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { digits(s, n - 1) && digit(s[n - 1]) == true }
 }
 
-spec fn number(t: &[u8], at: usize, n: usize) -> usize {
-    if n == 0 { 0 } else { number(t, at, n - 1) * 10 + (t[at + n - 1] - 48) }
+spec fn number(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { number(s, n - 1) * 10 + (s[n - 1] - 48) }
 }
 
-spec fn packed(t: &[u8], at: usize, n: usize) -> usize {
-    if n == 0 { 0 } else { packed(t, at, n - 1) * 256 + t[at + n - 1] }
+spec fn packed(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { packed(s, n - 1) * 256 + s[n - 1] }
 }
+
+spec fn breaks(t: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { if t[n - 1] == 10 { breaks(t, n - 1) + 1 } else { breaks(t, n - 1) } }
+}
+
+lemma unbroken(t: &[u8], from: usize, n: usize)
+    requires n <= t.len(), forall j in from..n: t[j] != 10
+    ensures from <= n ==> breaks(t, n) == breaks(t, from)
+{
+    induction n;
+}
+
+lemma one_break(t: &[u8], from: usize, n: usize)
+    requires from <= n, n < t.len(), forall j in from..n: t[j] != 10, t[n] == 10
+    ensures breaks(t, n + 1) == breaks(t, from) + 1
+{
+    unbroken(t, from, n);
+}
+
+spec fn slot(d: &[u32], k: usize) -> usize {
+    if k == 0 { 1 } else { slot(d, k - 1) + 1 + d[slot(d, k - 1)] / 64 }
+}
+
+lemma rising(d: &[u32], j: usize, k: usize)
+    ensures j <= k ==> slot(d, j) + (k - j) <= slot(d, k)
+{
+    induction k;
+}
+
+lemma slot_same(d: &[u32], e: &[u32], k: usize, n: usize)
+    requires e.len() == d.len(), n <= d.len(), forall i in 1..n: e[i] == d[i]
+    ensures slot(d, k) <= n ==> slot(e, k) == slot(d, k)
+{
+    induction k;
+    rising(d, 0, k - 1);
+}
+
+lemma following(d: &[u32], k: usize)
+    ensures slot(d, k + 1) == slot(d, k) + 1 + d[slot(d, k)] / 64
+{}
 
 fn numeral(t: &[u8], at: usize) -> (usize, usize)
     requires at <= t.len()
     ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1,
-        result.0 != BAD ==> digits(t, at, result.1 - at) == true,
-        result.0 != BAD ==> result.0 == number(t, at, result.1 - at)
+        result.0 != BAD ==> digits(t[at..t.len()], result.1 - at) == true,
+        result.0 != BAD ==> result.0 == number(t[at..t.len()], result.1 - at),
+        forall j in at..result.1: t[j] > 32
 {
     let mut i = at;
     let mut n = 0;
     while i < t.len()
-        invariant at <= i, i <= t.len(), n <= BAD, digits(t, at, i - at) == true, n == number(t, at, i - at)
+        invariant at <= i, i <= t.len(), n <= BAD, digits(t[at..t.len()], i - at) == true, n == number(t[at..t.len()], i - at),
+            forall j in at..i: t[j] > 32
     {
         let c = t[i];
         if c < 48 || c > 57 { break; }
@@ -42,12 +84,15 @@ fn numeral(t: &[u8], at: usize) -> (usize, usize)
 
 fn keyword(t: &[u8], at: usize) -> (usize, usize)
     requires at <= t.len()
-    ensures at <= result.1, result.1 <= t.len(), result.0 != 0 ==> result.0 == packed(t, at, result.1 - at)
+    ensures at <= result.1, result.1 <= t.len(), result.0 != 0 ==> result.0 <= packed(t[at..t.len()], result.1 - at),
+        result.0 != 0 ==> packed(t[at..t.len()], result.1 - at) <= result.0,
+        forall j in at..result.1: t[j] > 32
 {
     let mut i = at;
     let mut k = 0;
     while i < t.len()
-        invariant at <= i, i <= t.len(), k == packed(t, at, i - at)
+        invariant at <= i, i <= t.len(), k == packed(t[at..t.len()], i - at),
+            forall j in at..i: t[j] > 32
     {
         let c = t[i];
         if c <= 32 { break; }
@@ -58,50 +103,81 @@ fn keyword(t: &[u8], at: usize) -> (usize, usize)
     return (k, i);
 }
 
-fn kind(k: usize) -> (usize, usize, usize)
-    ensures result.0 < 64, result.1 < 256, result.2 < 256
+spec fn short(k: usize) -> usize {
+    if k == 97 { 321 } else if k == 108 { 322 } else if k == 118 { 387 } else if k == 99 { 388 } else if k == 98 { 325 } else { 0 }
+}
+
+spec fn middle(k: usize) -> usize {
+    if k == 1129270594 { 337 } else if k == 1162956112 { 338 } else if k == 1229869908 { 327766 } else if k == 1380271692 { 78 } else if k == 1111839809 { 80 } else if k == 29793 { 65671 } else if k == 29814 { 134 } else if k == 1936023916 { 329 } else if k == 4276819 { 341 } else if k == 4474182 { 154 } else if k == 4543553 { 98 } else { 0 }
+}
+
+spec fn long(k: usize) -> usize {
+    if k == 362157264467 { 339 } else if k == 75064289870676 { 340 } else if k == 91556913366340 { 88 } else if k == 71826136190277 { 79 } else if k == 422608071022 { 8 } else if k == 5282251034609668165 { 393303 } else if k == 336103032132 { 153 } else if k == 18946016918459461 { 65630 } else if k == 465558138209 { 1421 } else if k == 110386672660069 { 394 } else if k == 280654073677 { 157 } else if k == 32765882169189741 { 1420 } else if k == 28258988386250853 { 6795 } else if k == 71753121547600 { 155 } else if k == 90457652675155 { 156 } else if k == 91557097456468 { 95 } else if k == 80600602329940 { 96 } else if k == 71753121747524 { 353 } else { 0 }
+}
+
+spec fn code(k: usize) -> usize {
+    if k < 256 { short(k) } else if k < 4294967296 { middle(k) } else { long(k) }
+}
+
+fn short_code(k: usize) -> usize
+    ensures result == short(k), result < 16777216
 {
-    if k < 256 {
-        if k == 97 { return (1, 5, 0); }
-        if k == 108 { return (2, 5, 0); }
-        if k == 118 { return (3, 6, 0); }
-        if k == 99 { return (4, 6, 0); }
-        if k == 98 { return (5, 5, 0); }
-        return (0, 0, 0);
-    }
-    if k < 4294967296 {
-        if k == 1129270594 { return (17, 5, 0); }
-        if k == 1162956112 { return (18, 5, 0); }
-        if k == 1229869908 { return (22, 1, 5); }
-        if k == 1380271692 { return (14, 1, 0); }
-        if k == 1111839809 { return (16, 1, 0); }
-        if k == 29793 { return (7, 2, 1); }
-        if k == 29814 { return (6, 2, 0); }
-        if k == 1936023916 { return (9, 5, 0); }
-        if k == 4276819 { return (21, 5, 0); }
-        if k == 4474182 { return (26, 2, 0); }
-        if k == 4543553 { return (34, 1, 0); }
-        return (0, 0, 0);
-    }
-    if k == 362157264467 { return (19, 5, 0); }
-    if k == 75064289870676 { return (20, 5, 0); }
-    if k == 91556913366340 { return (24, 1, 0); }
-    if k == 71826136190277 { return (15, 1, 0); }
-    if k == 422608071022 { return (8, 0, 0); }
-    if k == 5282251034609668165 { return (23, 1, 6); }
-    if k == 336103032132 { return (25, 2, 0); }
-    if k == 18946016918459461 { return (30, 1, 1); }
-    if k == 465558138209 { return (13, 22, 0); }
-    if k == 110386672660069 { return (10, 6, 0); }
-    if k == 280654073677 { return (29, 2, 0); }
-    if k == 32765882169189741 { return (12, 22, 0); }
-    if k == 28258988386250853 { return (11, 106, 0); }
-    if k == 71753121547600 { return (27, 2, 0); }
-    if k == 90457652675155 { return (28, 2, 0); }
-    if k == 91557097456468 { return (31, 1, 0); }
-    if k == 80600602329940 { return (32, 1, 0); }
-    if k == 71753121747524 { return (33, 5, 0); }
-    return (0, 0, 0);
+    if k == 97 { return 321; }
+    if k == 108 { return 322; }
+    if k == 118 { return 387; }
+    if k == 99 { return 388; }
+    if k == 98 { return 325; }
+    return 0;
+}
+
+fn middle_code(k: usize) -> usize
+    ensures result == middle(k), result < 16777216
+{
+    if k == 1129270594 { return 337; }
+    if k == 1162956112 { return 338; }
+    if k == 1229869908 { return 327766; }
+    if k == 1380271692 { return 78; }
+    if k == 1111839809 { return 80; }
+    if k == 29793 { return 65671; }
+    if k == 29814 { return 134; }
+    if k == 1936023916 { return 329; }
+    if k == 4276819 { return 341; }
+    if k == 4474182 { return 154; }
+    if k == 4543553 { return 98; }
+    return 0;
+}
+
+fn long_code(k: usize) -> usize
+    ensures result == long(k), result < 16777216
+{
+    if k == 362157264467 { return 339; }
+    if k == 75064289870676 { return 340; }
+    if k == 91556913366340 { return 88; }
+    if k == 71826136190277 { return 79; }
+    if k == 422608071022 { return 8; }
+    if k == 5282251034609668165 { return 393303; }
+    if k == 336103032132 { return 153; }
+    if k == 18946016918459461 { return 65630; }
+    if k == 465558138209 { return 1421; }
+    if k == 110386672660069 { return 394; }
+    if k == 280654073677 { return 157; }
+    if k == 32765882169189741 { return 1420; }
+    if k == 28258988386250853 { return 6795; }
+    if k == 71753121547600 { return 155; }
+    if k == 90457652675155 { return 156; }
+    if k == 91557097456468 { return 95; }
+    if k == 80600602329940 { return 96; }
+    if k == 71753121747524 { return 353; }
+    return 0;
+}
+
+fn kind(k: usize) -> usize
+    ensures result <= code(k), code(k) <= result, result < 16777216
+{
+    if k < 256 { let c = short_code(k); return c; }
+    if k < 4294967296 { let c = middle_code(k); return c; }
+    let c = long_code(k);
+    return c;
 }
 
 fn seat(w: &mut [u32], len: usize, hash: usize) -> usize
@@ -144,13 +220,15 @@ fn seat(w: &mut [u32], len: usize, hash: usize) -> usize
 
 fn name(t: &[u8], w: &mut [u32], at: usize) -> (usize, usize)
     requires at <= t.len(), w.len() >= LETTERS, w.len() < BAD
-    ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1
+    ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1,
+        forall j in at..result.1: t[j] > 32
 {
     let from = w[1];
     let mut i = at;
     let mut hash = 0;
     while i < t.len()
-        invariant at <= i, i <= t.len(), i - at <= w.len(), w.len() < BAD, from <= BAD
+        invariant at <= i, i <= t.len(), i - at <= w.len(), w.len() < BAD, from <= BAD,
+            forall j in at..i: t[j] > 32
     {
         let c = t[i];
         if c <= 32 || c >= 127 { break; }
@@ -164,9 +242,184 @@ fn name(t: &[u8], w: &mut [u32], at: usize) -> (usize, usize)
     return (n, i);
 }
 
+spec fn width(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        if width(s, n - 1) == n - 1 && s[n - 1] > 32 { n } else { width(s, n - 1) }
+    }
+}
+
+spec fn word(t: &[u8], p: usize) -> usize { width(t[p..t.len()], t.len() - p) }
+
+spec fn start_of(t: &[u8], p: usize, j: usize) -> usize {
+    if j == 0 { p } else { start_of(t, p, j - 1) + word(t, start_of(t, p, j - 1)) + 1 }
+}
+
+lemma all_wide(s: &[u8], n: usize)
+    requires n <= s.len(), forall j in 0..n: s[j] > 32
+    ensures width(s, n) == n
+{
+    induction n;
+}
+
+lemma halts(s: &[u8], m: usize, n: usize)
+    ensures width(s, m) == m && s[m] <= 32 && m < n ==> width(s, n) == m
+{
+    induction n;
+}
+
+lemma spans(t: &[u8], p: usize, e: usize)
+    requires p <= e, e < t.len(), forall j in p..e: t[j] > 32, t[e] <= 32
+    ensures word(t, p) == e - p
+{
+    all_wide(t[p..t.len()], e - p);
+    halts(t[p..t.len()], e - p, t.len() - p);
+}
+
+spec fn loaded(p: usize, r: usize) -> usize { if p == 0 { r } else { p } }
+
+spec fn shape_at(s: usize, r: usize, j: usize) -> usize {
+    if j == 0 { s } else { loaded(shape_at(s, r, j - 1), r) / 4 }
+}
+
+spec fn first_shape(c: usize) -> usize { c / 64 % 1024 }
+
+spec fn form(c: usize, j: usize) -> usize { loaded(shape_at(first_shape(c), c / 65536, j), c / 65536) % 4 }
+
+spec fn counted_by(t: &[u8], p: usize, v: usize) -> bool {
+    digits(t[p..t.len()], word(t, p)) == true && v == number(t[p..t.len()], word(t, p))
+}
+
+spec fn reads(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, j: usize) -> bool {
+    t[start_of(t, p, j + 1) - 1] == 32 && word(t, start_of(t, p, j + 1)) >= 1 && (form(c, j) == 1 || form(c, j) == 2)
+        && (form(c, j) != 1 || counted_by(t, start_of(t, p, j + 1), d[o + 1 + j]) == true)
+}
+
+spec fn all_read(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, m: usize) -> bool {
+    if m == 0 { true } else { all_read(t, p, c, d, o, m - 1) && reads(t, p, c, d, o, m - 1) == true }
+}
+
+spec fn key(t: &[u8], p: usize) -> usize { packed(t[p..t.len()], word(t, p)) }
+
+spec fn described(t: &[u8], p: usize, c: usize, d: &[u32], o: usize) -> bool {
+    c != 0 && d[o] % 64 == c % 64 && shape_at(first_shape(c), c / 65536, d[o] / 64) == 0
+        && t[start_of(t, p, d[o] / 64 + 1) - 1] == 10 && all_read(t, p, c, d, o, d[o] / 64) == true
+}
+
+spec fn line_start(t: &[u8], d: &[u32], k: usize) -> usize {
+    if k == 0 { 10 } else { start_of(t, line_start(t, d, k - 1), d[slot(d, k - 1)] / 64 + 1) }
+}
+
+spec fn line_matches(t: &[u8], d: &[u32], k: usize) -> bool {
+    described(t, line_start(t, d, k), code(key(t, line_start(t, d, k))), d, slot(d, k)) == true
+}
+
+lemma all_same(t: &[u8], p: usize, c: usize, d: &[u32], e: &[u32], o: usize, m: usize, n: usize)
+    requires e.len() == d.len(), n <= d.len(), forall i in 1..n: e[i] == d[i]
+    ensures o >= 1 && o + 1 + m <= n ==> all_read(t, p, c, e, o, m) == all_read(t, p, c, d, o, m)
+{
+    induction m;
+}
+
+lemma reread(t: &[u8], p: usize, c: usize, d: &[u32], e: &[u32], o: usize, m: usize, i: usize)
+    requires e.len() == d.len(), o + 1 + m <= d.len(), forall j in o + 1..o + 1 + m: e[j] == d[j]
+    ensures i <= m ==> all_read(t, p, c, e, o, i) == all_read(t, p, c, d, o, i)
+{
+    induction i;
+}
+
+lemma place_same(t: &[u8], d: &[u32], e: &[u32], k: usize, n: usize)
+    requires e.len() == d.len(), n <= d.len(), forall i in 1..n: e[i] == d[i]
+    ensures slot(d, k) <= n ==> line_start(t, e, k) == line_start(t, d, k)
+{
+    induction k;
+    rising(d, 0, k - 1);
+    slot_same(d, e, k - 1, n);
+}
+
+lemma agree(d: &[u32], e: &[u32], n: usize, j: usize)
+    requires e.len() == d.len(), n <= d.len(), forall i in 1..n: e[i] == d[i]
+    ensures j >= 1 && j < n ==> e[j] == d[j]
+{}
+
+lemma same_description(t: &[u8], p: usize, c: usize, d: &[u32], e: &[u32], o: usize, n: usize)
+    requires e.len() == d.len(), n <= d.len(), forall i in 1..n: e[i] == d[i], o >= 1, o + 1 + d[o] / 64 <= n
+    ensures described(t, p, c, d, o) == true ==> described(t, p, c, e, o) == true
+{
+    agree(d, e, n, o);
+    all_same(t, p, c, d, e, o, d[o] / 64, n);
+}
+
+lemma within_table(d: &[u32], k: usize, n: usize, i: usize)
+    requires slot(d, k) <= n
+    ensures slot(d, i) >= 1, i < k ==> slot(d, i) + 1 + d[slot(d, i)] / 64 <= n
+{
+    rising(d, 0, i);
+    rising(d, i + 1, k);
+    following(d, i);
+}
+
+lemma same_record(t: &[u8], d: &[u32], e: &[u32], n: usize, i: usize)
+    requires e.len() == d.len(), n <= d.len(), forall j in 1..n: e[j] == d[j], slot(d, i) >= 1,
+        slot(d, i) + 1 + d[slot(d, i)] / 64 <= n, line_matches(t, d, i) == true
+    ensures line_matches(t, e, i) == true
+{
+    slot_same(d, e, i, n);
+    place_same(t, d, e, i, n);
+    same_description(t, line_start(t, d, i), code(key(t, line_start(t, d, i))), d, e, slot(d, i), n);
+}
+
+lemma kept_record(t: &[u8], d: &[u32], e: &[u32], k: usize, n: usize, i: usize)
+    requires e.len() == d.len(), n <= d.len(), forall j in 1..n: e[j] == d[j], slot(d, k) <= n,
+        forall j in 0..k: line_matches(t, d, j) == true
+    ensures i < k ==> line_matches(t, e, i) == true
+{
+    within_table(d, k, n, i);
+    if i < k { same_record(t, d, e, n, i); } else {}
+}
+
+lemma named_key(t: &[u8], p: usize, e: usize, x: usize)
+    requires word(t, p) == e - p, x <= packed(t[p..t.len()], e - p), packed(t[p..t.len()], e - p) <= x
+    ensures key(t, p) == x
+{}
+
+lemma new_record(t: &[u8], d: &[u32], k: usize, p: usize, c: usize, o: usize)
+    requires line_start(t, d, k) <= p, p <= line_start(t, d, k), slot(d, k) <= o, o <= slot(d, k), c <= code(key(t, p)), code(key(t, p)) <= c, described(t, p, c, d, o) == true
+    ensures line_matches(t, d, k) == true
+{}
+
+lemma last_record(t: &[u8], d: &[u32], k: usize, i: usize)
+    requires forall j in 0..k: line_matches(t, d, j) == true, line_matches(t, d, k) == true
+    ensures i < k + 1 ==> line_matches(t, d, i) == true
+{
+    if i < k {} else {}
+}
+
+lemma formed(c: usize, m: usize, p: usize, q: usize)
+    requires p <= shape_at(first_shape(c), c / 65536, m), shape_at(first_shape(c), c / 65536, m) <= p, q <= loaded(p, c / 65536), loaded(p, c / 65536) <= q
+    ensures form(c, m) <= q % 4, q % 4 <= form(c, m),
+        shape_at(first_shape(c), c / 65536, m + 1) <= q / 4, q / 4 <= shape_at(first_shape(c), c / 65536, m + 1)
+{}
+
+lemma read_here(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, m: usize, x: usize, e: usize, f: usize, v: usize)
+    requires start_of(t, p, m + 1) == x, t[x - 1] == 32, word(t, x) == e - x, x < e, form(c, m) <= f, f <= form(c, m), d[o + 1 + m] == v,
+        f != 1 ==> f == 2, f == 1 ==> digits(t[x..t.len()], e - x) == true, f == 1 ==> v == number(t[x..t.len()], e - x)
+    ensures reads(t, p, c, d, o, m) == true
+{}
+
+fn reload(p: usize, r: usize) -> usize
+    ensures result <= loaded(p, r), loaded(p, r) <= result
+{
+    if p == 0 { return r; }
+    return p;
+}
+
 fn argument(t: &[u8], w: &mut [u32], at: usize, form: usize) -> (usize, usize)
     requires at <= t.len(), w.len() >= LETTERS, w.len() < BAD
-    ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1
+    ensures at <= result.1, result.1 <= t.len(), result.0 <= BAD, result.0 != BAD ==> at < result.1,
+        forall j in at..result.1: t[j] > 32,
+        result.0 != BAD ==> form == 1 || form == 2,
+        result.0 != BAD && form == 1 ==> digits(t[at..t.len()], result.1 - at) == true,
+        result.0 != BAD && form == 1 ==> result.0 == number(t[at..t.len()], result.1 - at)
 {
     if form == 1 {
         let (x, y) = numeral(t, at);
@@ -177,37 +430,6 @@ fn argument(t: &[u8], w: &mut [u32], at: usize, form: usize) -> (usize, usize)
         return (x, y);
     }
     return (BAD, at);
-}
-
-fn line(t: &[u8], w: &mut [u32], d: &mut [u32], from: usize, o: usize) -> (usize, usize)
-    requires from <= t.len(), o <= d.len(), w.len() >= LETTERS, w.len() < BAD, d.len() < BAD
-    ensures result.0 <= t.len(), result.1 <= d.len(), result.0 != 0 ==> from < result.0,
-        result.0 != 0 ==> o < result.1
-{
-    let (key, start) = keyword(t, from);
-    let (k, s, r) = kind(key);
-    if k == 0 || o >= d.len() { return (0, o); }
-    let mut at = start;
-    let mut p = s;
-    let mut e = o + 1;
-    while at < t.len()
-        invariant from <= at, at <= t.len(), o < e, e <= d.len()
-    {
-        if t[at] != 32 { break; }
-        if p == 0 { p = r; }
-        if e >= d.len() { return (0, o); }
-        let (v, next) = argument(t, w, at + 1, p % 4);
-        if v == BAD { return (0, o); }
-        at = next;
-        d[e] = v;
-        e = e + 1;
-        p = p / 4;
-    }
-    if at >= t.len() { return (0, o); }
-    if t[at] != 10 || p != 0 { return (0, o); }
-    if e - o > 1048576 { return (0, o); }
-    d[o] = k + (e - o - 1) * 64;
-    return (at + 1, e);
 }
 
 fn preset(w: &mut [u32], text: usize, more: usize) -> usize
@@ -303,27 +525,113 @@ fn prepare(w: &mut [u32]) -> usize
     return 1;
 }
 
+spec fn headed(t: &[u8]) -> bool {
+    t.len() >= 10 && t[0] == 112 && t[1] == 101 && t[2] == 108 && t[3] == 45 && t[4] == 104 && t[5] == 111 && t[6] == 108 && t[7] == 45 && t[8] == 51 && t[9] == 10
+}
+
+fn header(t: &[u8]) -> bool
+    ensures result == true ==> headed(t) == true, result == true ==> t.len() >= 10,
+        result == true ==> breaks(t, 10) == 1
+{
+    if t.len() < 10 { return false; }
+    if t[0] != 112 { return false; }
+    if t[1] != 101 { return false; }
+    if t[2] != 108 { return false; }
+    if t[3] != 45 { return false; }
+    if t[4] != 104 { return false; }
+    if t[5] != 111 { return false; }
+    if t[6] != 108 { return false; }
+    if t[7] != 45 { return false; }
+    if t[8] != 51 { return false; }
+    if t[9] != 10 { return false; }
+    assert breaks(t, 0) == 0;
+    assert breaks(t, 1) == 0;
+    assert breaks(t, 2) == 0;
+    assert breaks(t, 3) == 0;
+    assert breaks(t, 4) == 0;
+    assert breaks(t, 5) == 0;
+    assert breaks(t, 6) == 0;
+    assert breaks(t, 7) == 0;
+    assert breaks(t, 8) == 0;
+    assert breaks(t, 9) == 0;
+    return true;
+}
+
 pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
     requires w.len() >= LETTERS, w.len() < BAD, d.len() >= 1, d.len() < BAD, t.len() < BAD
-    ensures result.0 <= d.len()
+    ensures result.0 <= d.len(), result.0 != 0 ==> headed(t) == true,
+        result.0 != 0 ==> t[t.len() - 1] == 10, result.0 != 0 ==> result.1 == breaks(t, t.len()) + 1,
+        result.0 != 0 ==> result.0 == slot(d, breaks(t, t.len()) - 1), result.0 != 0 ==> d[0] == result.0,
+        result.0 != 0 ==> line_start(t, d, breaks(t, t.len()) - 1) == t.len(),
+        forall i in 0..breaks(t, t.len()) - 1: result.0 != 0 ==> line_matches(t, d, i) == true
 {
     let ready = prepare(w);
-    if ready == 0 || t.len() < 10 { return (0, 1); }
-    if t.read_u64_le(0) == 3273113522420868464 && t.read_u16_le(8) == 2611 {
-        let mut at = 10;
-        let mut o = 1;
-        let mut n = 2;
-        while at < t.len()
-            invariant at <= t.len(), o <= d.len(), n <= at
+    if ready == 0 { return (0, 1); }
+    let good = header(t);
+    if good == false { return (0, 1); }
+    let mut from = 10;
+    let mut o = 1;
+    let mut k = 0;
+    while from < t.len()
+        invariant from >= 10, from <= t.len(), o >= 1, o <= d.len(), k <= from, t[from - 1] == 10,
+            k + 1 == breaks(t, from), o <= slot(d, k), slot(d, k) <= o, from <= line_start(t, d, k), line_start(t, d, k) <= from,
+            forall i in 0..k: line_matches(t, d, i) == true
+    {
+        snapshot a = d;
+        let (word_key, start) = keyword(t, from);
+        let c = kind(word_key);
+        if c == 0 || o >= d.len() || start >= t.len() { return (0, k + 2); }
+        if t[start] > 32 { return (0, k + 2); }
+        spans(t, from, start);
+        let r = c / 65536;
+        let mut at = start;
+        let mut p = c / 64 % 1024;
+        let mut m = 0;
+        while o + 1 + m < d.len()
+            invariant from <= at, at < t.len(), o + 1 + m <= d.len(), t[at] <= 32,
+                p <= shape_at(first_shape(c), r, m), shape_at(first_shape(c), r, m) <= p, start_of(t, from, m + 1) == at + 1,
+                forall j in from..at: t[j] != 10, all_read(t, from, c, d, o, m) == true,
+                forall j in 1..o: d[j] == a[j]
         {
-            let (x, y) = line(t, w, d, at, o);
-            if x <= at { return (0, n); }
-            at = x;
-            o = y;
-            n = n + 1;
+            if t[at] != 32 { break; }
+            let f = reload(p, r);
+            formed(c, m, p, f);
+            snapshot b = d;
+            let (v, next) = argument(t, w, at + 1, f % 4);
+            if v == BAD || next >= t.len() { return (0, k + 2); }
+            if t[next] > 32 { return (0, k + 2); }
+            spans(t, at + 1, next);
+            d[o + 1 + m] = v;
+            assert forall j in 1..o + 1 + m: d[j] == b[j];
+            all_same(t, from, c, b, d, o, m, o + 1 + m);
+            read_here(t, from, c, d, o, m, at + 1, next, f % 4, v);
+            at = next;
+            m = m + 1;
+            p = f / 4;
         }
-        d[0] = o;
-        return (o, n);
+        if t[at] != 10 || p != 0 || m > 1048575 { return (0, k + 2); }
+        snapshot b = d;
+        d[o] = c % 64 + m * 64;
+        reread(t, from, c, b, d, o, m, m);
+        assert described(t, from, c, d, o) == true;
+        assert forall j in 1..o: d[j] == a[j];
+        slot_same(a, d, k, o);
+        place_same(t, a, d, k, o);
+        forall i in 0..k: kept_record(t, a, d, k, o, i);
+        named_key(t, from, start, word_key);
+        new_record(t, d, k, from, c, o);
+        forall i in 0..k + 1: last_record(t, d, k, i);
+        following(d, k);
+        one_break(t, from, at);
+        from = at + 1;
+        o = o + 1 + m;
+        k = k + 1;
     }
-    return (0, 1);
+    snapshot b = d;
+    d[0] = o;
+    assert forall j in 1..o: d[j] == b[j];
+    slot_same(b, d, k, o);
+    place_same(t, b, d, k, o);
+    forall i in 0..k: kept_record(t, b, d, k, o, i);
+    return (o, k + 2);
 }

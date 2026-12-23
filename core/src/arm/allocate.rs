@@ -48,8 +48,18 @@ impl Insn<usize> {
             | Load(_, n, m, _)
             | Fetch(_, n, m, _)
             | OrelseSame(n, m)
+            | Pick(_, n, m)
+            | Choose(_, n, m, ..)
             | Cmp(n, m) => vec![n, m],
-            Cmpi(n, _) | Stash(_, n) | Reverse(_, n) | Zeros(_, n) | Orelse(n, _) => vec![n],
+            Cmpi(n, _)
+            | Stash(_, n)
+            | Reverse(_, n)
+            | Mirror(_, n)
+            | Zeros(_, n)
+            | Orelse(n, _)
+            | Cmni(n, _) => {
+                vec![n]
+            }
             Store(t, n, m, _) | Place(t, n, m, _) => vec![t, n, m],
             Call(_) | Again(_) => (0..8).collect(),
             Ret => vec![0],
@@ -57,7 +67,7 @@ impl Insn<usize> {
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
             Movz(..) | Adr(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Recall(..)
-            | Lanes(_) | Lower(_) | Raise(_) | Near(..) => vec![],
+            | Lanes(_) | Trap(_) | Lower(_) | Raise(_) | Near(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
@@ -97,8 +107,13 @@ impl Insn<usize> {
             Blo(k) => Blo(k),
             Bne(k) => Bne(k),
             Reverse(d, n) => Reverse(reg[d], reg[n]),
+            Mirror(d, n) => Mirror(reg[d], reg[n]),
             Zeros(d, n) => Zeros(reg[d], reg[n]),
             Lanes(op) => Lanes(op),
+            Pick(d, n, m) => Pick(reg[d], reg[n], reg[m]),
+            Trap(n) => Trap(n),
+            Cmni(n, i) => Cmni(reg[n], i),
+            Choose(d, n, m, high, minus) => Choose(reg[d], reg[n], reg[m], high, minus),
             Orelse(n, i) => Orelse(reg[n], i),
             OrelseSame(n, m) => OrelseSame(reg[n], reg[m]),
             Ret => Ret,

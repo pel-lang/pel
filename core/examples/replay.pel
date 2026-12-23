@@ -18,6 +18,8 @@ const TRUTH: usize = 13;
 const DETACH: usize = 14;
 const MARK: usize = 15;
 const LASTN: usize = 16;
+const HIDDEN: usize = 17;
+const LOGIC: usize = 18;
 const LEAF: usize = 32;
 const FORMS: usize = 64;
 const LAWS: usize = 96;
@@ -604,10 +606,20 @@ fn instance(a: &[u32], s: &mut [u32], p: usize, t: usize) -> bool
     return true;
 }
 
+fn visible(s: &[u32], x: usize) -> bool
+{
+    if x >= NAMED_ROOM { return false; }
+    let v = s[CONSTS + x * 4];
+    if v == 0 { return false; }
+    if v == 2 && s[FILE] != 1 { return false; }
+    return true;
+}
+
 fn named_constant(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, t: usize) -> usize
 {
     if x >= NAMED_ROOM { return NONE; }
-    if s[CONSTS + x * 4] == 0 { return NONE; }
+    let seen = visible(s, x);
+    if seen == false { return NONE; }
     let g = instance(a, s, s[CONSTS + x * 4 + 3], t);
     if g == false { return NONE; }
     let r = node_of(h, a, s, CONST, s[CONSTS + x * 4 + 1], s[CONSTS + x * 4 + 2], t);
@@ -617,7 +629,7 @@ fn named_constant(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, t: usiz
 fn record(s: &mut [u32], base: usize, x: usize, u: usize, v: usize, w: usize) -> usize
 {
     if x >= NAMED_ROOM { return NONE; }
-    s[base + x * 4] = 1;
+    s[base + x * 4] = s[FILE] + 1;
     s[base + x * 4 + 1] = u;
     s[base + x * 4 + 2] = v;
     s[base + x * 4 + 3] = w;
@@ -629,21 +641,29 @@ fn define(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize, t: usize) -> us
     let n = s[NODES];
     if x >= NAMED_ROOM || t >= n { return NONE; }
     if s[CONSTS + x * 4] != 0 {
-        if s[CONSTS + x * 4 + 1] == t && s[CONSTS + x * 4 + 2] == 1 { return 0; }
-        return NONE;
+        let seen = visible(s, x);
+        if seen == true || s[CONSTS + x * 4 + 1] != t || s[HIDDEN] == 0 { return NONE; }
+        s[CONSTS + x * 4] = s[FILE] + 1;
+        s[HIDDEN] = s[HIDDEN] - 1;
+        return 0;
     }
     if a[t * 8 + 5] != 0 || a[t * 8 + 6] != 0 { return NONE; }
     let y = a[t * 8 + 3];
     let d = cover_all(h, a, s, t, y);
     if d == NONE { return NONE; }
     let r = record(s, CONSTS, x, t, 1, y);
+    if s[FILE] == 1 && s[HIDDEN] < NAMED_ROOM {
+        s[HIDDEN] = s[HIDDEN] + 1;
+        s[LOGIC] = s[HIDDEN];
+    }
     return r;
 }
 
 fn definition(h: &mut [u32], a: &mut [u32], s: &mut [u32], x: usize) -> usize
 {
     if x >= NAMED_ROOM { return NONE; }
-    if s[CONSTS + x * 4] == 0 || s[CONSTS + x * 4 + 2] != 1 { return NONE; }
+    let seen = visible(s, x);
+    if seen == false || s[CONSTS + x * 4 + 2] != 1 { return NONE; }
     let t = s[CONSTS + x * 4 + 1];
     let y = s[CONSTS + x * 4 + 3];
     let c = node_of(h, a, s, CONST, t, 1, y);
@@ -814,7 +834,8 @@ fn law_form(h: &mut [u32], a: &mut [u32], s: &mut [u32], i: usize) -> usize
 fn leaf_const(h: &mut [u32], a: &mut [u32], s: &mut [u32], c: usize, t: usize) -> usize
 {
     if c >= 32 { return NONE; }
-    if s[CONSTS + c * 4] == 0 { s[LEAF + c] = 0; return 0; }
+    let seen = visible(s, c);
+    if seen == false { s[LEAF + c] = 0; return 0; }
     let r = named_constant(h, a, s, c, t);
     s[LEAF + c] = r;
     return r;
@@ -876,6 +897,16 @@ fn vocabulary(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
     return x;
 }
 
+fn worded(s: &[u32]) -> bool
+{
+    let mut c = 1;
+    while c < 30 {
+        if s[LEAF + c] == 0 { return false; }
+        c = c + 1;
+    }
+    return true;
+}
+
 fn prepared(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
 {
     if s[READY] == 1 { return 1; }
@@ -890,7 +921,8 @@ fn prepared(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
     if s[NAMED + 35] == 0 || s[NAMED + 36] == 0 { return NONE; }
     s[TRUTH] = s[NAMED + 35] - 1;
     s[DETACH] = s[NAMED + 36] - 1;
-    if s[LEAF + 24] != 0 && s[LEAF + 22] != 0 { s[READY] = 1; }
+    let all = worded(s);
+    if all == true { s[READY] = 1; }
     return 1;
 }
 
@@ -1919,6 +1951,7 @@ fn known_theorem(s: &[u32], x: usize) -> usize
 fn axiom(s: &[u32], x: usize) -> usize
 {
     let mut k = 39;
+    if s[FILE] != 1 && s[HIDDEN] != 0 { return NONE; }
     if x == 40 { k = 37; } else if x == 41 { k = 38; } else if x != 42 { return NONE; }
     let r = known_theorem(s, k);
     return r;
@@ -2015,6 +2048,7 @@ fn infer(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, o
         return r;
     }
     if k == 25 {
+        if s[FILE] != 1 && x >= 35 && x <= 39 { return NONE; }
         let r = known_theorem(s, x);
         return r;
     }
@@ -2205,6 +2239,13 @@ fn open_file(h: &mut [u32], a: &mut [u32], s: &mut [u32]) -> usize
     return 0;
 }
 
+fn file_closed(s: &[u32], k: usize) -> bool
+{
+    if k < 9 || k > 13 { return false; }
+    if s[FILE] == 1 || s[HIDDEN] == 0 || s[HIDDEN] == s[LOGIC] { return true; }
+    return false;
+}
+
 pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> (usize, usize)
     stack 2048
     requires h.len() > 0, h.len() < 4294967296, s.len() >= 405276672, s.len() < NONE,
@@ -2216,14 +2257,18 @@ pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
     if end > s.len() - TABLE { return (0, 1); }
     let mut o = 1;
     let mut n = 2;
+    let mut k = 9;
     while o < end {
         let w = s[TABLE + o];
         let m = w / 64;
         if m >= end - o { return (0, n); }
-        let r = entry(h, a, q, s, w % 64, TABLE + o, m);
+        k = w % 64;
+        let r = entry(h, a, q, s, k, TABLE + o, m);
         if r == NONE { return (0, n); }
         o = o + m + 1;
         n = n + 1;
     }
+    let done = file_closed(s, k);
+    if done == false { return (0, n); }
     return (1, n);
 }

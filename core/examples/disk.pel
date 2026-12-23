@@ -1,0 +1,191 @@
+use system;
+use files;
+use log;
+
+const LOG_HEAD: usize = 32;
+const LARGE: usize = 27;
+const DAMAGED: usize = 1000;
+
+struct Place { end: usize, seq: usize, prev: usize }
+struct Names { path: usize, next: usize, folder: usize }
+
+fn put_name(text: &mut [u8], at: usize, path: &[u8]) -> usize
+    requires path.len() < 65536, at <= text.len(), path.len() <= text.len() - at
+    ensures result == at + path.len()
+{
+    for j in 0..path.len()
+        invariant at + path.len() <= text.len()
+    {
+        text[at + j] = path[j];
+    }
+    return at + path.len();
+}
+
+fn folder_size(path: &[u8]) -> usize
+    ensures result <= path.len()
+{
+    let mut at = path.len();
+    while at > 0
+        invariant at <= path.len()
+    {
+        if path[at - 1] == b'/' {
+            return at;
+        }
+        at = at - 1;
+    }
+    return 0;
+}
+
+fn set_names(text: &mut [u8], path: &[u8]) -> Names
+    requires path.len() < 65536, 3 * path.len() + 16 <= text.len()
+{
+    let first = put_name(text, 0, path);
+    text[first] = 0;
+    let second = put_name(text, first + 1, path);
+    text.write(second, b".next");
+    text[second + 5] = 0;
+    let size = folder_size(path);
+    let mut third = put_name(text, second + 6, path[0..size]);
+    if size == 0 {
+        text[third] = b'.';
+        third = third + 1;
+    }
+    text[third] = 0;
+    return Names { path: first + 1, next: second + 6, folder: third + 1 };
+}
+
+fn log_new(names: &[u8], n: Names) -> (usize, usize) with io {
+    let (_, gone) = remove(names[n.path..n.next]);
+    if gone != 0 && gone != MISSING {
+        return (0, gone);
+    }
+    let (file, made) = create(names[n.path..n.next]);
+    if made != 0 {
+        return (0, made);
+    }
+    let (_, held) = lock(file);
+    return (file, held);
+}
+
+fn log_swap(names: &[u8], n: Names, file: usize, head: &mut [u8], generation: usize, base: usize) -> usize with io
+    requires head.len() == LOG_HEAD
+{
+    log_open(head, generation, base);
+    let mut error = write_to(file, head, 0);
+    if error != 0 {
+        return error;
+    }
+    error = sync_file(file);
+    if error != 0 {
+        return error;
+    }
+    let (_, moved) = rename(names[n.path..n.next], names[0..n.path]);
+    if moved != 0 {
+        return moved;
+    }
+    return sync_folder(names[n.next..n.folder]);
+}
+
+fn log_create(names: &[u8], n: Names, head: &mut [u8]) -> (usize, usize) with io
+    requires head.len() == LOG_HEAD
+{
+    let (file, error) = log_new(names, n);
+    if error != 0 {
+        return (0, error);
+    }
+    return (file, log_swap(names, n, file, head, 1, LOG_HEAD));
+}
+
+fn log_load(file: usize, room: &mut [u8], folder: &[u8]) -> (Place, usize) with io
+    requires room.len() < 9223372036854775808
+{
+    let none = Place { end: 0, seq: 0, prev: 0 };
+    let (_, held) = lock(file);
+    if held != 0 {
+        return (none, held);
+    }
+    let (size, unknown) = file_size(file);
+    if unknown != 0 {
+        return (none, unknown);
+    }
+    if size > room.len() {
+        return (none, LARGE);
+    }
+    let mut error = read_from(file, room[0..size], 0);
+    if error != 0 {
+        return (none, error);
+    }
+    let (base, first) = log_head(room[0..size]);
+    if base == 0 || base > size {
+        return (none, DAMAGED);
+    }
+    let (end, frames) = log_scan(room[0..size], LOG_HEAD, 0, first);
+    if end < base {
+        return (none, DAMAGED);
+    }
+    let last = log_last(room[0..size], LOG_HEAD, frames);
+    error = write_to(file, room[last..end], last);
+    if error != 0 {
+        return (none, error);
+    }
+    if size != end {
+        let kept = cut_file(file, end);
+        if kept != 0 {
+            return (none, kept);
+        }
+    }
+    error = sync_file(file);
+    if error != 0 {
+        return (none, error);
+    }
+    error = sync_folder(folder);
+    let mut prev = first;
+    if frames > 0 {
+        prev = room.read_u64_le(end - 8);
+    }
+    return (Place { end: end, seq: frames, prev: prev }, error);
+}
+
+fn log_start(names: &[u8], n: Names, room: &mut [u8]) -> (usize, Place, usize) with io
+    requires LOG_HEAD <= room.len(), room.len() < 9223372036854775808
+{
+    let (file, missing) = open_both(names[0..n.path]);
+    if missing == 0 {
+        let (p, error) = log_load(file, room, names[n.next..n.folder]);
+        return (file, p, error);
+    }
+    if missing != MISSING {
+        return (0, Place { end: 0, seq: 0, prev: 0 }, missing);
+    }
+    let (made, error) = log_create(names, n, room[0..LOG_HEAD]);
+    if error != 0 {
+        return (0, Place { end: 0, seq: 0, prev: 0 }, error);
+    }
+    let (_, first) = log_head(room[0..LOG_HEAD]);
+    return (made, Place { end: LOG_HEAD, seq: 0, prev: first }, 0);
+}
+
+fn log_put(file: usize, stage: &mut [u8], p: Place, time: usize) -> (Place, usize) with io
+    requires stage.len() >= 40, stage.len() < 9223372036854775808,
+        stage.read_u64_le(0) <= stage.len() - 40
+{
+    let size = log_seal(stage, p.seq, p.prev, time);
+    let error = write_to(file, stage[0..size], p.end);
+    if error != 0 {
+        return (p, error);
+    }
+    let prev = stage.read_u64_le(size - 8);
+    stage.write_u64_le(0, 0);
+    return (Place { end: p.end + size, seq: p.seq + 1, prev: prev }, 0);
+}
+
+fn log_save(file: usize, stage: &mut [u8], p: Place, time: usize) -> (Place, usize) with io
+    requires stage.len() >= 40, stage.len() < 9223372036854775808,
+        stage.read_u64_le(0) <= stage.len() - 40
+{
+    let (next, error) = log_put(file, stage, p, time);
+    if error != 0 {
+        return (p, error);
+    }
+    return (next, sync_bytes(file));
+}

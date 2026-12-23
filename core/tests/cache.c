@@ -23,7 +23,7 @@ extern struct pair cache_next(uint64_t *, uint64_t, uint8_t *, uint64_t,
                               uint64_t);
 
 enum { NOW, BASE, HEAD, TAIL, EDGE, COUNT, HALF, KEYS, LIVE, CHANGES, TIMED };
-enum { EVICT = 12, NEED = 14, ROOM = 15, MOST = 16, EXPIRED, EVICTED };
+enum { EVICT = 12, NEED = 14, ROOM = 15, MOST = 16, EXPIRED, EVICTED, CAP = 25 };
 enum { NAMES = 6000, LONGEST = 900, REQUEST = 1 << 16, REPLY = 1 << 16 };
 
 struct entry {
@@ -154,7 +154,57 @@ static uint32_t draw(uint8_t *v, uint32_t most) {
   return n;
 }
 
+static uint32_t field(uint64_t x, uint64_t at) {
+  uint64_t p = x >= table[BASE] ? x - table[BASE] : x + table[CAP] - table[BASE];
+  uint32_t v;
+  memcpy(&v, memory + p + at, 4);
+  return v;
+}
+
+static uint64_t next(uint64_t x) {
+  uint64_t p = x >= table[BASE] ? x - table[BASE] : x + table[CAP] - table[BASE], v;
+  memcpy(&v, memory + p, 8);
+  return v;
+}
+
+static void invariant(void) {
+  static uint8_t seen[1 << 20];
+  uint64_t base = table[BASE], cap = table[CAP], edge = table[EDGE];
+  uint64_t head = table[HEAD], tail = table[TAIL], live = 0, steps = 0;
+  check(tail >= 8 && tail <= head && base <= head && head <= tail + cap);
+  check(head <= base + cap && cap <= bytes && edge <= base && cap / 8 <= sizeof seen);
+  check(table[HALF] && table[COUNT] >= table[HALF] && table[COUNT] < 2 * table[HALF]);
+  check(table[COUNT] + 32 <= slots);
+  memset(seen, 0, cap / 8);
+  for (uint64_t x = tail; x != head; steps++) {
+    check(steps < cap);
+    if (x == edge && x < base) {
+      x = base;
+      continue;
+    }
+    uint64_t end = x >= base ? head : edge;
+    check(x < end && x + 32 <= end && x % 8 == 0);
+    uint64_t size = ((uint64_t)field(x, 16) + field(x, 20) + 39) / 8 * 8;
+    check(x + size <= end);
+    if (field(x, 28)) seen[x / 8 % (cap / 8)] = 1, live++;
+    x += size;
+  }
+  for (uint64_t b = 0; b < table[COUNT]; b++) {
+    uint64_t last = head;
+    for (uint64_t x = table[b + 32]; x >= tail; x = next(x)) {
+      check(x < last && x % 8 == 0 && seen[x / 8 % (cap / 8)] == 1);
+      uint64_t to = field(x, 24) & (table[HALF] * 2 - 1);
+      check((to >= table[COUNT] ? to - table[HALF] : to) == b);
+      seen[x / 8 % (cap / 8)] = 2;
+      last = x;
+      live--;
+    }
+  }
+  check(!live);
+}
+
 static void sound(void) {
+  invariant();
   uint64_t at = 0, keys = 0, live = 0, timed = 0, last = 0;
   check(table[HEAD] - table[TAIL] <= bytes);
   for (;;) {
@@ -320,6 +370,7 @@ static void run(uint64_t space, uint64_t room, uint32_t names, int evict, uint32
   uint64_t base = table[BASE];
   for (uint32_t i = 0; i < turns; i++) {
     turn(names);
+    if (i % 101 == 0) invariant();
     if (table[BASE] != base) base = table[BASE], wraps++;
     if (i % 997 == 0) {
       if (evict) {

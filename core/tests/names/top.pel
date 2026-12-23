@@ -1,0 +1,6 @@
+use mid;
+const LIMIT: usize = 50;
+struct Key { step: usize, hi: usize }
+spec fn twice(x: usize) -> usize { 3 * x }
+fn chain(step: usize) -> usize requires step < LIMIT ensures result == twice(step) { let k = Key { step: 3 * step, hi: 0 }; return k.step; }
+pub fn small(x: usize) -> usize requires x < LIMIT ensures result == twice(x) + 2 * x + 4 { return chain(x) + both(x); }

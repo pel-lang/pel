@@ -291,6 +291,7 @@ impl Outcome {
 pub enum Reason {
     Access,
     Range,
+    Disjoint,
     Byte,
     Narrowing,
     Addition,
@@ -321,7 +322,7 @@ pub struct Quantifier {
     pub guards: usize,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Obligation {
     pub phase: Phase,
     pub(crate) arguments: Vec<Id>,
@@ -339,14 +340,14 @@ pub enum Access {
     Write,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Reduction {
     pub rule: crate::fold::Rule,
     pub view: View,
     pub named: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Graph<E> {
     pub name: String,
     pub enums: Vec<crate::parse::Enumeration>,
@@ -363,7 +364,7 @@ pub struct Graph<E> {
     pub effect: E,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Library {
     pub definitions: String,
     pub functions: Vec<(String, String)>,
@@ -885,6 +886,7 @@ impl<'a> Builder<'a> {
                 | Stmt::State(_)
                 | Stmt::Invariant(_)
                 | Stmt::Give(_)
+                | Stmt::Loop(_)
                 | Stmt::Unpack(..) => return Err("this statement needs a control graph".into()),
                 Stmt::For(..) | Stmt::While(..) => return self.enter(s, rest, line),
                 Stmt::Continue => return self.again(&s),

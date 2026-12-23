@@ -1,0 +1,189 @@
+use system;
+
+const STUCK: usize = 5;
+
+fn open_input(path: &[u8]) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+{
+    loop {
+        let (file, error) = open_read(path);
+        if error != INTERRUPTED {
+            return (file, error);
+        }
+    }
+}
+
+fn open_both(path: &[u8]) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+{
+    loop {
+        let (file, error) = open_write(path);
+        if error != INTERRUPTED {
+            return (file, error);
+        }
+    }
+}
+
+fn cut_file(file: usize, size: usize) -> usize with io {
+    loop {
+        let (_, error) = cut(file, size);
+        if error != INTERRUPTED {
+            return error;
+        }
+    }
+}
+
+fn read_all(file: usize, room: &mut [u8]) -> (usize, usize) with io
+    ensures result.0 <= room.len()
+{
+    let mut at = 0;
+    while at < room.len()
+        invariant at <= room.len()
+    {
+        let (got, error) = read(file, room[at..room.len()]);
+        if error == 0 {
+            if got == 0 {
+                return (at, 0);
+            }
+            at = at + got;
+        } else if error != INTERRUPTED {
+            return (at, error);
+        }
+    }
+    return (at, 0);
+}
+
+fn read_some(file: usize, room: &mut [u8]) -> (usize, usize) with io
+    ensures result.0 <= room.len()
+{
+    loop {
+        let (got, error) = read(file, room);
+        if error != INTERRUPTED {
+            return (got, error);
+        }
+    }
+}
+
+fn write_all(file: usize, text: &[u8]) -> usize with io {
+    let mut at = 0;
+    while at < text.len()
+        invariant at <= text.len()
+    {
+        let (sent, error) = write(file, text[at..text.len()]);
+        if error == 0 {
+            if sent == 0 {
+                return STUCK;
+            }
+            at = at + sent;
+        } else if error != INTERRUPTED {
+            return error;
+        }
+    }
+    return 0;
+}
+
+fn read_from(file: usize, room: &mut [u8], from: usize) -> usize with io
+    requires from <= 9223372036854775807 - room.len(), room.len() < 9223372036854775808
+{
+    let mut at = 0;
+    while at < room.len()
+        invariant at <= room.len()
+    {
+        let (got, error) = read_at(file, room[at..room.len()], from + at);
+        if error == 0 {
+            if got == 0 {
+                return STUCK;
+            }
+            at = at + got;
+        } else if error != INTERRUPTED {
+            return error;
+        }
+    }
+    return 0;
+}
+
+fn write_to(file: usize, text: &[u8], from: usize) -> usize with io
+    requires from <= 9223372036854775807 - text.len(), text.len() < 9223372036854775808
+{
+    let mut at = 0;
+    while at < text.len()
+        invariant at <= text.len()
+    {
+        let (sent, error) = write_at(file, text[at..text.len()], from + at);
+        if error == 0 {
+            if sent == 0 {
+                return STUCK;
+            }
+            at = at + sent;
+        } else if error != INTERRUPTED {
+            return error;
+        }
+    }
+    return 0;
+}
+
+fn sync_file(file: usize) -> usize with io {
+    loop {
+        let (_, error) = sync(file);
+        if error != INTERRUPTED {
+            return error;
+        }
+    }
+}
+
+fn sync_bytes(file: usize) -> usize with io {
+    loop {
+        let (_, error) = sync_data(file);
+        if error != INTERRUPTED {
+            return error;
+        }
+    }
+}
+
+fn sync_folder(path: &[u8]) -> usize with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+{
+    let (folder, missing) = open_input(path);
+    if missing != 0 {
+        return missing;
+    }
+    let error = sync_file(folder);
+    let (_, open) = close(folder);
+    if error != 0 {
+        return error;
+    }
+    return open;
+}
+
+fn string_end(args: &[u8], from: usize) -> usize
+    requires from <= args.len()
+    ensures from <= result, result <= args.len(), result < args.len() ==> args[result] == 0
+{
+    let mut at = from;
+    while at < args.len()
+        invariant from <= at, at <= args.len()
+    {
+        if args[at] == 0 {
+            return at;
+        }
+        at = at + 1;
+    }
+    return at;
+}
+
+fn argument(args: &[u8], n: usize) -> (usize, usize)
+    ensures result.0 <= result.1, result.1 <= args.len(),
+        result.1 < args.len() ==> args[result.1] == 0
+{
+    let mut from = 0;
+    for k in 0..n
+        invariant from <= args.len()
+    {
+        let end = string_end(args, from);
+        if end >= args.len() {
+            return (args.len(), args.len());
+        }
+        from = end + 1;
+    }
+    return (from, string_end(args, from));
+}

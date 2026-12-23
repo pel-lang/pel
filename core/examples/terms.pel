@@ -13,7 +13,7 @@ spec fn back_by(a: &[u32], i: usize, u: usize, v: usize, w: usize) -> bool {
 spec fn top(x: usize, y: usize) -> usize { if x < y { y } else { x } }
 
 spec fn mix(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize {
-    top(x, y).wrapping_mul(3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
+    (((x + y) >> 3) + top(top(x, y), z) * 3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
         ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 48) & mask
 }
 
@@ -139,8 +139,9 @@ fn digest(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize
     requires k < 32, x <= NONE, y <= NONE, z <= NONE
     ensures result == mix(k, x, y, z, mask), result <= mask
 {
-    let m = peak(x, y);
-    return m.wrapping_mul(3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
+    let l = peak(x, y);
+    let m = peak(l, z);
+    return (((x + y) >> 3) + m * 3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
         ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 48) & mask;
 }
 

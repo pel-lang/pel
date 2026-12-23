@@ -228,7 +228,7 @@ theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
 proof
   intro
   have all "whole f p" {{ apply separate_parts; assumption }}
-  have lead "stub f p" {{ unfold_at all [whole_def]; assumption }}
+  have lead "stub f p" {{ unfold_at all [whole_def]; have near "batch0 f p" {{ assumption }}; unfold_at near [batch0_def]; assumption }}
   unfold_at lead [stub_def]
 {steps}  apply returns_weaken "f" "R" "W" "Mach {now} z c {start} h nf vf" "expected {then} h"
   {{ intro; have got "expected {then} h t" {{ assumption }}; unfold_at got [expected_def]; unfold [expected_def]; apply same_view "r" "h" "t" "p"; assumption }}

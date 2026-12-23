@@ -1,0 +1,22 @@
+pub fn bit_set(x: usize, i: usize) -> usize
+    requires i < 64
+    ensures result == x | 1 << i
+{ return x | 1 << i; }
+pub fn bit_has(x: usize, i: usize) -> bool
+    requires i < 64
+    ensures result == true ==> x >> i & 1 == 1, result == false ==> x >> i & 1 == 0
+{ let one = 1; return x >> i & one == 1; }
+pub fn bit_mask(i: usize) -> usize
+    requires i < 64
+    ensures result + 1 == 1 << i
+{ return (1 << i) - 1; }
+pub fn bit_seen(s: &[u8], out: &mut [u64]) -> usize
+    requires out.len() >= 1
+    ensures result <= 9223372036854775808
+{
+    let mut seen = 0;
+    for i in 0..s.len() { seen = seen | 1 << s[i] % 64; }
+    out[0] = seen;
+    let k = s.len() % 64;
+    return 1 << k;
+}

@@ -1,0 +1,922 @@
+use super::solve::Solver;
+use super::spec::{typed, Actual, Definition, Tree, FORMAL};
+use super::{plain, Claim, Fact, Flow, Names, Node, Slot, Term};
+use crate::model::{Cmp, Region, Size, Width};
+use crate::parse::Kind;
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+mod range;
+
+const NEEDS: usize = 6;
+const BOUND: usize = 900_000;
+const NEAR: &str = "{ assumption | arith | { diffs; arith } }";
+
+#[derive(Clone, Default, Debug)]
+pub(super) struct Carry {
+    pub needs: Vec<Claim>,
+    pub same: Option<String>,
+    pub most: Option<Term>,
+    pub limit: String,
+    pub when: Vec<Fact>,
+    pub open: String,
+    pub near: Option<String>,
+    pub ranges: Vec<Range>,
+}
+
+pub(super) type Range = (usize, Term, Term);
+
+struct Walk<'a> {
+    this: usize,
+    def: &'a Definition,
+    needs: Vec<Claim>,
+    calls: Vec<usize>,
+    ranges: Vec<Range>,
+    goal: Vec<Range>,
+    count: usize,
+}
+
+impl Walk<'_> {
+    fn fresh(&mut self) -> usize {
+        self.count += 1;
+        self.count - 1
+    }
+}
+
+const AGAIN: char = '\u{1}';
+
+impl Flow {
+    pub(super) fn carry(&mut self, this: usize, def: &mut Definition) {
+        let paths = def.base.iter().chain([&def.step]).map(Tree::count);
+        if paths.sum::<usize>() > 64 {
+            return;
+        }
+        self.specs.push(def.clone());
+        self.limited(this, def);
+        self.meaning(def);
+        if def.reach.is_none() {
+            self.specs[this] = def.clone();
+            self.framed(this, def);
+        }
+        self.specs[this] = def.clone();
+        self.ranged(this, def);
+        self.specs.pop();
+    }
+
+    pub(super) fn framed_here(&mut self, k: usize, list: usize, facts: &[Fact]) -> bool {
+        self.specs[k].reach.is_some() && self.missing(k, list, facts).is_none()
+    }
+
+    pub(super) fn unframed(&mut self, k: usize, list: usize, facts: &[Fact]) -> Option<String> {
+        let (line, name) = (self.specs[k].line, &self.specs[k].name);
+        let name = name.trim_start_matches("spec_").to_string();
+        if self.specs[k].reach.is_none() {
+            return Some(format!("line {line}: '{name}' may read outside its slice, so its value is not known to survive a write to another slice"));
+        }
+        let need = self.missing(k, list, facts)?;
+        let need = self.state(need, &plain);
+        Some(format!("line {line}: '{name}' may read outside its slice at a call that follows a write, unless {need} is known"))
+    }
+
+    fn missing(&mut self, k: usize, list: usize, facts: &[Fact]) -> Option<Fact> {
+        let needs = self.specs[k].carry.needs.clone();
+        needs.into_iter().find_map(|need| {
+            let need = self.rebase_claim(&need, list, None);
+            let mut near = facts.to_vec();
+            near.extend(&need.guards);
+            if let Some((p, lo, hi)) = need.bound {
+                let x = self.term(Node::Param(p));
+                near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
+            }
+            (!self.entails(&near, need.goal)).then_some(need.goal)
+        })
+    }
+
+    pub(super) fn reaches_end(&mut self, this: usize, def: &Definition, x: Term) -> bool {
+        let mut all = Vec::new();
+        self.subterms(x, &mut all);
+        all.into_iter().any(|x| {
+            let Node::Sub(a, _) = self.node(x) else {
+                return false;
+            };
+            let mut words = BTreeSet::new();
+            self.measures(this, a, &mut words);
+            def.bases().iter().any(|w| words.contains(&(w + 2)))
+        })
+    }
+
+    fn subterms(&mut self, x: Term, out: &mut Vec<Term>) {
+        if let Node::Spec(_, list) = self.node(x) {
+            for actual in self.lists[list].clone() {
+                match actual {
+                    Actual::Scalar(y) => self.subterms(y, out),
+                    Actual::Slice(_, _, start, len) => {
+                        self.subterms(start, out);
+                        self.subterms(len, out);
+                    }
+                }
+            }
+        } else {
+            let mut inner = Vec::new();
+            self.children(x, &mut |_, y| {
+                inner.push(y);
+                y
+            });
+            inner.into_iter().for_each(|y| self.subterms(y, out));
+        }
+        if !out.contains(&x) {
+            out.push(x);
+        }
+    }
+
+    fn given(&self, k: usize, list: usize) -> String {
+        let words = self.words(list, &plain);
+        let order = self.specs[k].order().into_iter();
+        order.map(|w| format!(" \"{}\"", words[w])).collect()
+    }
+
+    fn mosts(&mut self, w: &mut Walk, x: Term, path: &mut Vec<Fact>) -> String {
+        let mut all = Vec::new();
+        self.subterms(x, &mut all);
+        let mut out = String::new();
+        let mut at = 0;
+        while let Some(&y) = all.get(at) {
+            at += 1;
+            let Node::Spec(k, list) = self.node(y) else {
+                continue;
+            };
+            if k == w.this {
+                continue;
+            }
+            let def = &self.specs[k];
+            let leaf = match (&def.step, def.descent) {
+                (Tree::Leaf(x), None) => Some(*x),
+                _ => None,
+            };
+            let (name, most) = (def.name.clone(), def.carry.most);
+            let given = self.given(k, list);
+            let mut found = Vec::new();
+            if let Some(raw) = leaf {
+                let leaf = self.rebase(raw, list, None);
+                let own = self.own_list(k);
+                let own = self.term(Node::Spec(k, own));
+                found.push((
+                    Fact(own, Cmp::Eq, raw),
+                    Fact(y, Cmp::Eq, leaf),
+                    format!("apply {name}_next_0{given}"),
+                ));
+                if at < 64 {
+                    self.subterms(leaf, &mut all);
+                }
+            }
+            if let Some(raw) = most {
+                let most = self.rebase(raw, list, None);
+                let own = self.own_list(k);
+                let own = self.term(Node::Spec(k, own));
+                found.push((
+                    Fact(own, Cmp::Le, raw),
+                    Fact(y, Cmp::Le, most),
+                    format!("apply {name}_most{given}"),
+                ));
+            }
+            for (raw, fact, rule) in found {
+                if path.contains(&fact) {
+                    continue;
+                }
+                path.push(fact);
+                out.push_str(&self.adapted(w, &[(raw, fact)], list, &rule));
+            }
+        }
+        out
+    }
+
+    fn own_list(&mut self, k: usize) -> usize {
+        let mut out = Vec::new();
+        let mut at = FORMAL;
+        let zero = self.constant(0);
+        for kind in self.specs[k].kinds.clone() {
+            out.push(match kind {
+                Kind::Scalar(_) => Actual::Scalar(self.term(Node::Arg(at))),
+                Kind::Slice(_) => {
+                    let (heap, len) = (Node::Arg(at), Node::Arg(at + 2));
+                    let (heap, len) = (self.term(heap), self.term(len));
+                    Actual::Slice(heap, Region(at + 1), zero, len)
+                }
+            });
+            at += if matches!(kind, Kind::Slice(_)) { 3 } else { 1 };
+        }
+        self.list(out)
+    }
+
+    fn adapted(&mut self, w: &mut Walk, facts: &[(Fact, Fact)], list: usize, rule: &str) -> String {
+        let words = self.words(list, &plain);
+        let names = |slot: Slot| match slot {
+            Slot::Arg(k) if k >= FORMAL => match words[k - FORMAL].as_str() {
+                "0" => "(0)".into(),
+                word => word.to_string(),
+            },
+            slot => plain(slot),
+        };
+        let raws = facts.iter().map(|f| self.state(f.0, &names));
+        let raws = raws.collect::<Vec<_>>();
+        let n = w.fresh();
+        let cases = match facts.len() {
+            1 => String::new(),
+            _ => format!("cases fact{n}; "),
+        };
+        let mut out = format!(
+            "have fact{n} \"{}\" {{ {rule} }}; {cases}",
+            raws.join(" /\\ ")
+        );
+        for ((raw, real), text) in facts.iter().zip(&raws) {
+            let shown = self.state(*real, &plain);
+            if shown == *text {
+                continue;
+            }
+            let mut pairs = Vec::new();
+            for (a, b) in [(raw.0, real.0), (raw.2, real.2)] {
+                Solver::new(self).differ(a, b, &names, &mut pairs);
+            }
+            let evens = pairs.iter().enumerate();
+            let evens = evens.map(|(i, (a, b))| format!("have even{i} \"{a} = {b}\" {NEAR}; "));
+            let evens = evens.collect::<String>();
+            let rules = (0..pairs.len()).map(|i| format!("even{i}"));
+            let rules = rules.collect::<Vec<_>>().join(", ");
+            let direct = match pairs.is_empty() {
+                true => String::new(),
+                false => format!(" | {{ {evens}have part \"{text}\" {{ assumption }}; unfold_at part [{rules}]; {NEAR} }}"),
+            };
+            let n = w.fresh();
+            write!(out, "have fact{n} \"{shown}\" {{ {NEAR} | {{ simp [add_assoc] >> {NEAR} }}{direct} }}; ").unwrap();
+        }
+        out
+    }
+
+    fn gaps(&mut self, fact: Fact) -> Vec<Fact> {
+        let mut all = Vec::new();
+        self.subterms(fact.0, &mut all);
+        self.subterms(fact.2, &mut all);
+        let gaps = all.into_iter().filter_map(|x| match self.node(x) {
+            Node::Sub(a, b) => Some(Fact(b, Cmp::Le, a)),
+            _ => None,
+        });
+        gaps.collect()
+    }
+
+    fn follows(&mut self, facts: &[Fact], goal: Fact) -> bool {
+        let all = facts.iter().map(|&f| (f, self.gaps(f)));
+        let mut rest = all.collect::<Vec<_>>();
+        let mut sound = Vec::new();
+        loop {
+            let before = rest.len();
+            let (ready, left) = rest
+                .into_iter()
+                .partition::<Vec<_>, _>(|(_, gaps)| gaps.iter().all(|&g| self.entails(&sound, g)));
+            sound.extend(ready.into_iter().map(|x| x.0));
+            rest = left;
+            if rest.is_empty() || rest.len() == before {
+                break;
+            }
+        }
+        let gaps = self.gaps(goal);
+        gaps.iter().all(|&g| self.entails(&sound, g)) && self.entails(&sound, goal)
+    }
+
+    fn limited(&mut self, this: usize, def: &mut Definition) {
+        if def.result != Width::Word {
+            return;
+        }
+        let bases = def.bases();
+        let words = match def.descent {
+            Some(d) => vec![d],
+            None => {
+                let ends = bases.iter().map(|w| w + 2);
+                let inner = |w: &usize| !bases.iter().any(|b| (*b..b + 3).contains(w));
+                ends.chain((0..def.words).filter(inner)).collect()
+            }
+        };
+        for word in words {
+            let most = self.term(Node::Arg(FORMAL + word));
+            let (zero, one) = (self.constant(0), self.constant(1));
+            let whole = match def.descent {
+                Some(_) => self.term(Node::Add(most, one)),
+                None => most,
+            };
+            let mut walk = Walk {
+                this,
+                def,
+                needs: Vec::new(),
+                calls: Vec::new(),
+                count: 0,
+                ranges: Vec::new(),
+                goal: Vec::new(),
+            };
+            let mut own = Vec::new();
+            if def.descent.is_some() {
+                own.push(most);
+            }
+            let first = match &def.base {
+                Some(base) => self.capped(&mut walk, base, zero, &own, Vec::new()),
+                None => Some(String::new()),
+            };
+            let step = self.capped(&mut walk, &def.step, whole, &own, Vec::new());
+            let (Some(first), Some(step)) = (first, step) else {
+                continue;
+            };
+            let name = &def.name;
+            let vars = |skip: bool| {
+                let types = typed(&def.kinds);
+                let order = def.order().into_iter().skip(usize::from(skip));
+                order.map(|w| types[w].clone() + " ").collect::<String>()
+            };
+            let formals = def.formals();
+            def.carry.limit = match def.descent {
+                None => format!(
+                    "theorem {name}_most: !{}. {name} {} <= a{word}\nproof intro; unfold [{name}_def]; {step} qed\n",
+                    vars(false),
+                    formals.join(" ")
+                ),
+                Some(d) => {
+                    let (rest, others) = (vars(true), formals[1..].join(" "));
+                    let rest = match rest.is_empty() {
+                        true => rest,
+                        false => format!("!{rest}. "),
+                    };
+                    let at = |n: &str| format!("({rest}{name} {n} {others} <= {n})");
+                    let (zero, now) = (at("0"), at(&format!("a{d}")));
+                    let next = at(&format!("(a{d} + 1)"));
+                    format!("theorem {name}_most: !a{d}. {now}\nproof\n  have zero \"{zero}\" {{ intro; rewrite [{name}_unfold] >> {{ {first} }} }}\n  have step \"!a{d}. {now} ==> {next}\"\n  {{ intro1; intro1; have before \"{now}\" {{ assumption }}; intro; rewrite [{name}_unfold]; {step} }}\n  apply count_up >> assumption\nqed\n")
+                }
+            };
+            def.carry.most = Some(most);
+            return;
+        }
+    }
+
+    fn capped(
+        &mut self,
+        w: &mut Walk,
+        tree: &Tree,
+        top: Term,
+        own: &[Term],
+        path: Vec<Fact>,
+    ) -> Option<String> {
+        match tree {
+            Tree::Test(fact, yes, no) => {
+                let mut near = path.clone();
+                near.push(*fact);
+                let yes = self.capped(w, yes, top, own, near)?;
+                let mut near = path;
+                near.push(fact.invert());
+                let no = self.capped(w, no, top, own, near)?;
+                Some(format!(
+                    "apply most_if {{ intro; {yes} }} {{ intro; {no} }}"
+                ))
+            }
+            Tree::Leaf(x) => {
+                let mut path = path;
+                let mut lines = self.mosts(w, *x, &mut path);
+                let mut all = Vec::new();
+                self.subterms(*x, &mut all);
+                for y in all {
+                    let Node::Spec(k, list) = self.node(y) else {
+                        continue;
+                    };
+                    let Some(&n) = own.first().filter(|_| k == w.this) else {
+                        continue;
+                    };
+                    let fact = Fact(y, Cmp::Le, n);
+                    if path.contains(&fact) {
+                        continue;
+                    }
+                    path.push(fact);
+                    let given = self.given(k, list);
+                    let given = given.split_once("\" \"").map_or("", |x| x.1);
+                    let given = match given.is_empty() {
+                        true => String::new(),
+                        false => format!(" \"{given}"),
+                    };
+                    let (text, n) = (self.state(fact, &plain), w.fresh());
+                    write!(lines, "have most{n} \"{text}\" {{ apply before{given} }}; ").unwrap();
+                }
+                self.follows(&path, Fact(*x, Cmp::Le, top))
+                    .then(|| format!("{lines}{NEAR}"))
+            }
+        }
+    }
+
+    fn meaning(&mut self, def: &mut Definition) {
+        if def.result != Width::Bool || def.descent.is_some() {
+            return;
+        }
+        let mut facts = Vec::new();
+        let mut lines = String::new();
+        let mut at = &def.step;
+        let null = |x: Term, flow: &Self| flow.number(x) == Some(0);
+        loop {
+            let (fact, rule, next) = match at {
+                Tree::Test(fact, yes, no) => match (&**yes, &**no) {
+                    (_, Tree::Leaf(x)) if null(*x, self) => (*fact, "if_when", yes),
+                    (Tree::Leaf(x), _) if null(*x, self) => (fact.invert(), "if_unless", no),
+                    _ => break,
+                },
+                Tree::Leaf(x) => {
+                    if let Node::Decide(a, op, b) = self.node(*x) {
+                        let n = facts.len();
+                        let text = self.state(Fact(a, op, b), &plain);
+                        write!(lines, "have part{n} \"{text} /\\ 1 = 1\" {{ apply if_when; assumption }}; cases part{n}; ").unwrap();
+                        facts.push(Fact(a, op, b));
+                    }
+                    break;
+                }
+            };
+            let Tree::Test(raw, ..) = at else { break };
+            let text = self.side(*raw, rule == "if_when", &plain);
+            let rest = self.formula(next, &plain);
+            let n = facts.len();
+            write!(lines, "have part{n} \"{text} /\\ {rest} = 1\" {{ apply {rule}; assumption }}; cases part{n}; ").unwrap();
+            facts.push(fact);
+            at = next;
+        }
+        if facts.is_empty() {
+            return;
+        }
+        let texts = facts.iter().map(|f| self.state(*f, &plain));
+        let texts = texts.collect::<Vec<_>>().join(" /\\ ");
+        let name = &def.name;
+        let types = typed(&def.kinds);
+        let vars = def.order().into_iter().map(|w| types[w].clone() + " ");
+        let vars = vars.collect::<String>();
+        let formals = def.formals().join(" ");
+        def.carry.open = format!("theorem {name}_when: !{vars}. {name} {formals} = 1 ==> {texts}\nproof intro; unfold_at h1 [{name}_def]; {lines}conjs >> {{ assumption | arith }} qed\n");
+        def.carry.when = facts;
+    }
+
+    fn framed(&mut self, this: usize, def: &mut Definition) {
+        let bases = def.bases();
+        let lens = bases.iter().map(|w| w + 2).collect::<BTreeSet<_>>();
+        def.lens.extend(&lens);
+        self.specs[this].lens = def.lens.clone();
+        let mut walk = Walk {
+            this,
+            def,
+            needs: Vec::new(),
+            calls: Vec::new(),
+            ranges: Vec::new(),
+            goal: Vec::new(),
+            count: 0,
+        };
+        let zero = match &def.base {
+            Some(base) => self.turn(&mut walk, base, Vec::new()),
+            None => Some(String::new()),
+        };
+        let first = walk.needs.len();
+        let step = self.turn(&mut walk, &def.step, Vec::new());
+        let (Some(zero), Some(step)) = (zero, step) else {
+            return;
+        };
+        let (mut needs, calls) = (walk.needs, walk.calls);
+        if needs.len() > NEEDS || first > 0 && def.descent.is_some() {
+            return;
+        }
+        let mut used = BTreeSet::new();
+        for need in &needs {
+            for fact in need.guards.iter().chain([&need.goal]) {
+                self.measures(usize::MAX, fact.0, &mut used);
+                self.measures(usize::MAX, fact.2, &mut used);
+            }
+        }
+        let steady = |list: usize| {
+            let mut word = 0;
+            self.lists[list].iter().all(|a| match *a {
+                Actual::Slice(..) => {
+                    word += 3;
+                    true
+                }
+                Actual::Scalar(x) => {
+                    word += 1;
+                    let own = Node::Arg(FORMAL + word - 1);
+                    Some(word - 1) == def.descent
+                        || !used.contains(&(word - 1))
+                        || self.node(x) == own
+                }
+            })
+        };
+        if !calls.into_iter().all(steady) {
+            return;
+        }
+        if let Some(d) = def.descent {
+            for (i, need) in needs.iter_mut().enumerate() {
+                let p = BOUND + this * NEEDS + i;
+                let (zero, count) = (self.constant(0), self.term(Node::Arg(FORMAL + d)));
+                let at = self.term(Node::Param(p));
+                let mut plug = |f: Fact| Fact(self.plug(f.0, d, at), f.1, self.plug(f.2, d, at));
+                let guards = need.guards.iter().map(|&g| plug(g)).collect();
+                *need = Claim {
+                    goal: plug(need.goal),
+                    guards,
+                    bound: Some((p, zero, count)),
+                };
+            }
+        }
+        let mut reach = Vec::new();
+        for (w, kind) in bases.iter().zip(def.kinds.iter().filter_map(|k| match k {
+            Kind::Slice(unit) => Some(*unit),
+            Kind::Scalar(_) => None,
+        })) {
+            let len = self.term(Node::Arg(FORMAL + w + 2));
+            reach.push((*w, self.scaled(len, kind)));
+        }
+        let text = |(w, end): &(usize, Term)| {
+            let (end, p) = (self.show(*end, &plain), w + 1);
+            (
+                *w,
+                format!("(!j. j < {end} ==> a{w} (a{p} + j) = b{w} (b{p} + j))"),
+            )
+        };
+        let near = vec![reach.iter().map(text).collect::<Vec<_>>(); 3];
+        def.carry.same = Some(self.kept(def, "same", &near, &needs, &zero, &step));
+        def.carry.needs = needs;
+        def.reach = Some(reach);
+    }
+
+    fn plug(&mut self, x: Term, word: usize, value: Term) -> Term {
+        match self.node(x) {
+            Node::Arg(k) if k == FORMAL + word => value,
+            Node::Spec(k, list) => {
+                let mut out = Vec::new();
+                for actual in self.lists[list].clone() {
+                    out.push(match actual {
+                        Actual::Scalar(y) => Actual::Scalar(self.plug(y, word, value)),
+                        Actual::Slice(m, r, a, b) => {
+                            let (a, b) = (self.plug(a, word, value), self.plug(b, word, value));
+                            Actual::Slice(m, r, a, b)
+                        }
+                    });
+                }
+                let list = self.list(out);
+                self.term(Node::Spec(k, list))
+            }
+            _ => self.children(x, &mut |flow, y| flow.plug(y, word, value)),
+        }
+    }
+
+    fn kept(
+        &self,
+        def: &Definition,
+        kind: &str,
+        near: &[Vec<(usize, String)>],
+        needs: &[Claim],
+        zero: &str,
+        step: &str,
+    ) -> String {
+        let moved = def.moved();
+        let twin = |slot: Slot| match slot {
+            Slot::Arg(k) if k >= FORMAL && moved.contains(&(k - FORMAL)) => {
+                format!("b{}", k - FORMAL)
+            }
+            slot => plain(slot),
+        };
+        let types = typed(&def.kinds);
+        let mut binders = String::new();
+        for w in (0..def.words).filter(|w| Some(*w) != def.descent) {
+            binders.push_str(&types[w]);
+            binders.push(' ');
+        }
+        for w in &moved {
+            binders.push_str(&types[*w].replacen("(a", "(b", 1));
+            binders.push(' ');
+        }
+        let call = |names: Names, count: Option<&str>| {
+            let words = def.order().into_iter().map(|w| match count {
+                Some(n) if Some(w) == def.descent => n.to_string(),
+                _ => names(Slot::Arg(FORMAL + w)),
+            });
+            let words = words.collect::<Vec<_>>().join(" ");
+            format!("({} {words})", def.name)
+        };
+        let mut body = String::new();
+        for (w, text) in &near[2] {
+            write!(body, "have near{w} \"{text}\" {{ assumption }}; ").unwrap();
+        }
+        let count = def.descent.map(|d| format!("a{d}"));
+        let texts = |n: Option<&str>| {
+            let all = needs.iter().map(|c| self.announce(c, &plain));
+            all.map(|text| match (n, &count) {
+                (Some(n), Some(count)) => {
+                    let from = format!("< {count} ==>");
+                    text.replacen(&from, &format!("< {n} ==>"), 1)
+                }
+                _ => text,
+            })
+            .collect::<Vec<_>>()
+        };
+        let statement = |n: Option<&str>, stage: usize| {
+            let mut all = near[stage].iter().map(|x| x.1.clone()).collect::<Vec<_>>();
+            all.extend(texts(n));
+            all.push(format!("{} = {}", call(&plain, n), call(&twin, n)));
+            format!("!{binders}. {}", all.join(" ==> "))
+        };
+        let whole = count.as_ref().map(|c| format!("({c} + 1)"));
+        for (i, text) in texts(whole.as_deref()).iter().enumerate() {
+            write!(body, "have need{i} \"{text}\" {{ assumption }}; ").unwrap();
+        }
+        let rest = (0..needs.len()).map(|i| format!(" | {{ intro; apply need{i} >> {NEAR} }}"));
+        let rest = rest.collect::<String>();
+        let step = step.replace(AGAIN, &rest);
+        let name = &def.name;
+        let Some(d) = def.descent else {
+            let all = statement(None, 1);
+            return format!(
+                "theorem {name}_{kind}: {all}\nproof intro; {body}unfold [{name}_def]; {step} qed\n"
+            );
+        };
+        let at = |n: &str, stage: usize| format!("({})", statement(Some(n), stage));
+        let (first, now) = (at("0", 0), at(&format!("a{d}"), 1));
+        let next = at(&format!("(a{d} + 1)"), 2);
+        let zero = match zero.contains("if_frame") || zero.contains("back") {
+            true => format!("; {zero}"),
+            false => String::new(),
+        };
+        format!("theorem {name}_{kind}: !a{d}. {now}\nproof\n  have zero \"{first}\" {{ intro; rewrite [{name}_unfold]{zero} }}\n  have step \"!a{d}. {now} ==> {next}\"\n  {{ intro1; intro1; have before \"{now}\" {{ assumption }}; intro; {body}rewrite [{name}_unfold]; {step} }}\n  apply count_up >> assumption\nqed\n")
+    }
+
+    fn turn(&mut self, w: &mut Walk, tree: &Tree, path: Vec<Fact>) -> Option<String> {
+        match tree {
+            Tree::Leaf(x) => {
+                let (lines, rules) = self.sides(w, &[*x], &path)?;
+                Some(format!("{lines}{rules}"))
+            }
+            Tree::Test(fact, yes, no) => {
+                let (lines, rules) = self.sides(w, &[fact.0, fact.2], &path)?;
+                let mut near = path.clone();
+                near.push(*fact);
+                let seen = self.seen(w, *fact, &mut near);
+                let yes = self.turn(w, yes, near)?;
+                let mut near = path;
+                near.push(fact.invert());
+                let no = self.turn(w, no, near)?;
+                Some(format!("apply if_frame {{ {lines}{rules} }} {{ intro; {seen}{yes} }} {{ intro; {no} }}"))
+            }
+        }
+    }
+
+    fn seen(&mut self, w: &mut Walk, fact: Fact, path: &mut Vec<Fact>) -> String {
+        let (Node::Spec(k, list), Cmp::Eq, Some(1)) =
+            (self.node(fact.0), fact.1, self.number(fact.2))
+        else {
+            return String::new();
+        };
+        let facts = self.specs[k].carry.when.clone();
+        if facts.is_empty() {
+            return String::new();
+        }
+        let mut pairs = Vec::new();
+        for f in facts {
+            let real = Fact(
+                self.rebase(f.0, list, None),
+                f.1,
+                self.rebase(f.2, list, None),
+            );
+            pairs.push((f, real));
+            path.push(real);
+        }
+        let (name, given) = (self.specs[k].name.clone(), self.given(k, list));
+        let rule = format!("apply {name}_when{given}; assumption");
+        self.adapted(w, &pairs, list, &rule)
+    }
+
+    fn sides(&mut self, w: &mut Walk, all: &[Term], path: &[Fact]) -> Option<(String, String)> {
+        let mut lines = String::new();
+        let mut rules = Vec::new();
+        let mut path = path.to_vec();
+        let base = path.len();
+        let mut cells = Vec::new();
+        for &x in all {
+            lines.push_str(&self.mosts(w, x, &mut path));
+            self.subterms(x, &mut cells);
+        }
+        for x in cells {
+            let Some((text, proof)) = self.cell(w, x, &mut path, base)? else {
+                continue;
+            };
+            let (own, n) = (self.show(x, &plain), w.fresh());
+            write!(lines, "have cell{n} \"{own} = {text}\" {{ {proof} }}; have back{n} \"{text} = {own}\" {{ rewrite [cell{n}] }}; ").unwrap();
+            rules.push(format!("back{n}"));
+        }
+        let close = match rules.is_empty() {
+            true => "rewrite [reflexive]".into(),
+            false => format!("rewrite [{}]", rules.join(", ")),
+        };
+        Some((lines, close))
+    }
+
+    fn far(&self, w: &Walk, x: Term, start: Term) -> Option<(usize, String, String)> {
+        let Node::Arg(word) = self.node(x) else {
+            return None;
+        };
+        let word = word.checked_sub(FORMAL)?;
+        let base = self.twin(w, Slot::Arg(FORMAL + word + 1));
+        let at = match self.show(start, &plain).as_str() {
+            "0" => base,
+            start => format!("({base} + {start})"),
+        };
+        Some((word, self.other(w, x), at))
+    }
+
+    fn other(&self, w: &Walk, x: Term) -> String {
+        self.show(x, &|slot: Slot| self.twin(w, slot))
+    }
+
+    fn twin(&self, w: &Walk, slot: Slot) -> String {
+        match slot {
+            Slot::Arg(k) if k >= FORMAL && w.def.moved().contains(&(k - FORMAL)) => {
+                format!("b{}", k - FORMAL)
+            }
+            slot => plain(slot),
+        }
+    }
+
+    fn whole(&mut self, w: &Walk, word: usize) -> Term {
+        let len = self.term(Node::Arg(FORMAL + word + 2));
+        let at = w.def.bases().iter().position(|b| *b == word);
+        let slices = w.def.kinds.iter().filter_map(|k| match k {
+            Kind::Slice(unit) => Some(*unit),
+            Kind::Scalar(_) => None,
+        });
+        let unit = slices.collect::<Vec<_>>()[at.expect("a slice")];
+        self.scaled(len, unit)
+    }
+
+    fn near(&self, word: usize, start: Term) -> String {
+        let start = self.show(start, &plain);
+        let (m, p, n, q) = (
+            format!("a{word}"),
+            format!("a{}", word + 1),
+            format!("b{word}"),
+            format!("b{}", word + 1),
+        );
+        let close = format!("apply near{word} >> {NEAR}");
+        if start == "0" {
+            return close;
+        }
+        format!("have raw \"{m} ({p} + ({start} + j)) = {n} ({q} + ({start} + j))\" {{ {close} }}; have left \"{p} + {start} + j = {p} + ({start} + j)\" {{ arith }}; have right \"{q} + {start} + j = {q} + ({start} + j)\" {{ arith }}; rewrite [left, right]; assumption")
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn cell(
+        &mut self,
+        w: &mut Walk,
+        x: Term,
+        path: &mut Vec<Fact>,
+        base: usize,
+    ) -> Option<Option<(String, String)>> {
+        match self.node(x) {
+            Node::Load(memory, _, index, size) => {
+                let (word, heap, at) = self.far(w, memory, index)?;
+                let width = self.constant(size.bytes());
+                let end = self.term(Node::Add(index, width));
+                let inside = self.inside(w, word, [index, end], path, base)?;
+                let own = self.show(index, &plain);
+                Some(Some(if size == Size::Byte {
+                    let p = word + 1;
+                    (format!("({heap} {at})"), format!("{inside}have raw \"a{word} (a{p} + {own}) = b{word} (b{p} + {own})\" {{ apply near{word} >> {NEAR} }}; {{ assumption | {{ unfold_at raw [add_zero]; assumption }} }}"))
+                } else {
+                    let near = self.near(word, index);
+                    (
+                        format!("(load {} {heap} {at})", size.bytes()),
+                        format!("{inside}apply load_match; intro; {near}"),
+                    )
+                }))
+            }
+            Node::Spec(k, list) => {
+                let mut words = self.words(list, &plain);
+                let mut at = 0;
+                let mut views = Vec::new();
+                for actual in self.lists[list].clone() {
+                    match actual {
+                        Actual::Scalar(_) => at += 1,
+                        Actual::Slice(memory, _, start, len) => {
+                            let (word, heap, place) = self.far(w, memory, start)?;
+                            words[at] = heap;
+                            words[at + 1] = place;
+                            words[at + 2] = self.other(w, len);
+                            views.push((at, word, start, len));
+                            at += 3;
+                        }
+                    }
+                }
+                if views.is_empty() {
+                    return Some(None);
+                }
+                let text = self.applied(k, &words);
+                if k == w.this {
+                    let zero = self.constant(0);
+                    let still = views.iter().all(|&(at, word, start, len)| {
+                        at == word
+                            && start == zero
+                            && self.node(len) == Node::Arg(FORMAL + word + 2)
+                    });
+                    w.calls.push(list);
+                    if !still {
+                        return None;
+                    }
+                    let (lines, close) = self.again(w, list, path, base)?;
+                    let proof = format!("{lines}apply before >> {{ assumption{close}{AGAIN} }}");
+                    return Some(Some((text, proof)));
+                }
+                let def = self.specs[k].clone();
+                let (mut lines, mut close) = (String::new(), String::new());
+                let near = def.carry.near.is_some() && !w.ranges.is_empty();
+                let reach = match near {
+                    true => def.carry.ranges.clone(),
+                    false => {
+                        let zero = self.constant(0);
+                        def.reach?.into_iter().map(|(w, x)| (w, zero, x)).collect()
+                    }
+                };
+                for (word, low, high) in reach {
+                    let &(_, own, start, _) = views.iter().find(|v| v.0 == word)?;
+                    let span = [low, high].map(|x| {
+                        let x = self.rebase(x, list, None);
+                        self.term(Node::Add(start, x))
+                    });
+                    lines.push_str(&self.inside(w, own, span, path, base)?);
+                    write!(close, " {{ intro; {} }}", self.near(own, start)).unwrap();
+                }
+                let needs: &[Claim] = if near { &[] } else { &def.carry.needs };
+                for need in needs {
+                    let need = self.rebase_claim(need, list, None);
+                    lines.push_str(&self.oblige(w, need, path, base)?);
+                    write!(
+                        close,
+                        " {{ {{ assumption | arith | {{ intro; {NEAR} }} }} }}"
+                    )
+                    .unwrap();
+                }
+                let kind = if near { "near" } else { "same" };
+                let rule = format!("{lines}apply {}_{kind}{close}", def.name);
+                Some(Some((text, rule)))
+            }
+            _ => Some(None),
+        }
+    }
+
+    fn oblige(
+        &mut self,
+        w: &mut Walk,
+        need: Claim,
+        path: &mut Vec<Fact>,
+        base: usize,
+    ) -> Option<String> {
+        let mut lines = String::new();
+        let mut inner = Vec::new();
+        self.subterms(need.goal.0, &mut inner);
+        self.subterms(need.goal.2, &mut inner);
+        if need.is_plain() {
+            for x in inner {
+                if let Node::Sub(a, b) = self.node(x) {
+                    let fits = Fact(b, Cmp::Le, a);
+                    if !path.contains(&fits) {
+                        lines.push_str(&self.oblige(w, fits.into(), path, base)?);
+                    }
+                }
+            }
+        }
+        let mut near = path.clone();
+        near.extend(&need.guards);
+        if let Some((p, lo, hi)) = need.bound {
+            let x = self.term(Node::Param(p));
+            near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
+        }
+        let (text, n) = (self.announce(&need, &plain), w.fresh());
+        if self.follows(&near, need.goal) {
+            let open = if need.is_plain() { "" } else { "intro; " };
+            write!(lines, "have inside{n} \"{text}\" {{ {open}{NEAR} }}; ").unwrap();
+        } else {
+            if need.bound.is_some() {
+                return None;
+            }
+            let mut guards = path[..base].to_vec();
+            guards.extend(&need.guards);
+            let claim = Claim {
+                bound: None,
+                guards,
+                goal: need.goal,
+            };
+            let at = w.needs.iter().position(|c| *c == claim);
+            let at = at.unwrap_or_else(|| {
+                w.needs.push(claim);
+                w.needs.len() - 1
+            });
+            if w.needs.len() > NEEDS {
+                return None;
+            }
+            write!(lines, "have inside{n} \"{text}\" {{ assumption | {{ intro; apply need{at} >> {NEAR} }} | {{ apply need{at} >> {NEAR} }} }}; ").unwrap();
+        }
+        if need.is_plain() {
+            path.push(need.goal);
+        }
+        Some(lines)
+    }
+}

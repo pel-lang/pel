@@ -1,0 +1,5 @@
+use base;
+const LIMIT: usize = 100;
+struct Key { lo: usize }
+fn wrap(x: usize) -> usize requires x < LIMIT ensures result == 2 * x + 4 { let k = Key { lo: chain(x) }; return k.lo + 1; }
+pub fn both(x: usize) -> usize requires x < LIMIT ensures result == 2 * x + 4 { return wrap(x); }

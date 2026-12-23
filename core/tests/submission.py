@@ -322,6 +322,55 @@ class Submission(unittest.TestCase):
         )
         self.verify(profile, pin, switched)
 
+    def test_stack_contracts(self):
+        frames = CORE / "tests/frame"
+        heads = {
+            "depth": (
+                "fn depth(n: u64) -> u64",
+                1616,
+                "requires n <= 100 ensures result <= 100",
+            ),
+            "tree": ("fn tree(t: &[u32], at: usize) -> usize", 4096, ""),
+            "pressure": (
+                "fn pressure(s: &[u8], a: usize, b: usize, c: usize) -> usize",
+                2048,
+                "requires s.len() >= 70",
+            ),
+            "reverse": (
+                "fn reverse(s: &[u8], out: &mut [u8]) -> usize",
+                512,
+                "requires out.len() == s.len()",
+            ),
+            "json_valid": ("fn json_valid(s: &[u8]) -> usize", 8192, ""),
+        }
+        kept = {}
+        with Session(BIN, ROOT / "prover/theories") as session:
+            for name, (head, bound, laws) in heads.items():
+                file = self.work / (name + ".peli")
+                file.write_text(f"{head} stack {bound} {laws};")
+                source = frames / (name + ".pel")
+                if name == "json_valid":
+                    source = CORE / "examples/descent.pel"
+                out = self.work / (name + "-export")
+                session.check(
+                    source.read_bytes(), output=out, interface=file.read_bytes()
+                )
+                package = self.work / (name + "-pack")
+                package.mkdir()
+                pack(out, package)
+                kept[name] = package
+        for name, (head, bound, laws) in heads.items():
+            for stack in (f"stack {bound}", f"stack {bound - 16}", ""):
+                label = f"{name}-{stack.replace(' ', '')}"
+                file = self.work / (label + ".peli")
+                file.write_text(f"{head} {stack} {laws};")
+                law = claim(file, self.work / (label + "-claim"))
+                shown = self.run_bare(*self.go, "--identify", law).stdout
+                pin = json.loads(shown)["Claim"]
+                with self.subTest(name=name, stack=stack):
+                    failure = None if stack == f"stack {bound}" else "hypotheses"
+                    self.verify(law, pin, kept[name], failure=failure)
+
     def test_numeric_policy(self):
         root = CORE / "examples"
         relation = root / "parse_index/numeral.pel"

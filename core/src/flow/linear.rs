@@ -263,6 +263,35 @@ impl Flow {
         self.rebuild(&row, 1)
     }
 
+    pub(super) fn gain(&self, from: Term, to: Term) -> Option<i128> {
+        let gap = self.row(to)?.join(1, &self.row(from)?, -1)?;
+        gap.atoms.is_empty().then_some(gap.constant)
+    }
+
+    pub(super) fn ends(&mut self, x: Term, count: Term, moves: &[(Term, i128)]) -> Vec<Term> {
+        let ends = |flow: &Self| {
+            let row = flow.row(x)?;
+            let (gap, by) = (row.at(count), Row::atom(count));
+            let mut first = row.clone();
+            first.constant = first.constant.checked_sub(gap)?;
+            let mut last = row.join(1, &by, gap.checked_neg()?)?;
+            let turn = moves.iter().try_fold(0i128, |sum, &(y, n)| {
+                sum.checked_add(row.at(y).checked_mul(n)?)
+            })?;
+            last = last.join(1, &by, turn)?;
+            last.constant = last.constant.checked_sub(turn)?;
+            Some([first, last])
+        };
+        let mut out = Vec::new();
+        for mut row in ends(self).into_iter().flatten() {
+            row.constant = row.constant.max(0);
+            if row.atoms.iter().all(|a| a.1 > 0) {
+                out.extend(self.rebuild(&row, 1));
+            }
+        }
+        out
+    }
+
     fn rebuild(&mut self, gap: &Row, c: i128) -> Option<Term> {
         let zero = self.constant(0);
         let mut sides = [zero, zero];
@@ -329,7 +358,7 @@ impl Flow {
                     self.keys(a, out);
                     self.keys(b, out);
                 }
-                Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.keys(a, out),
+                Node::Wrap(a) | Node::Pow2(a) => self.keys(a, out),
                 _ => {}
             }
         }

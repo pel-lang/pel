@@ -1,0 +1,130 @@
+const INPUT: usize = 0;
+const OUTPUT: usize = 1;
+const ERRORS: usize = 2;
+const MISSING: usize = 2;
+const INTERRUPTED: usize = 4;
+const AGAIN: usize = 11;
+const INTERNET: usize = 2;
+const FRACTIONS: usize = 1000000;
+const HERE: usize = 18446744073709551516;
+
+system fn read(file: usize, buf: &mut [u8]) -> (usize, usize) with io
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
+        forall j in result.0..buf.len(): buf[j] == old(buf[j])
+    = linux 63(file, buf, buf.len());
+
+system fn write(file: usize, buf: &[u8]) -> (usize, usize) with io
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0
+    = linux 64(file, buf, buf.len());
+
+system fn read_at(file: usize, buf: &mut [u8], at: usize) -> (usize, usize) with io
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
+        forall j in result.0..buf.len(): buf[j] == old(buf[j])
+    = linux 67(file, buf, buf.len(), at);
+
+system fn write_at(file: usize, buf: &[u8], at: usize) -> (usize, usize) with io
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0
+    = linux 68(file, buf, buf.len(), at);
+
+system fn open_read(path: &[u8]) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 56(HERE, path, 524288, 0);
+
+system fn open_write(path: &[u8]) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 56(HERE, path, 524290, 0);
+
+system fn create(path: &[u8]) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 56(HERE, path, 524482, 384);
+
+system fn remove(path: &[u8]) -> (usize, usize) with io
+    requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 35(HERE, path, 0);
+
+system fn rename(from: &[u8], to: &[u8]) -> (usize, usize) with io
+    requires 0 < from.len(), from[from.len() - 1] == 0, 0 < to.len(), to[to.len() - 1] == 0
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 38(HERE, from, HERE, to);
+
+system fn file_size(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 62(file, 0, 2);
+
+system fn cut(file: usize, size: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 46(file, size);
+
+system fn lock(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 32(file, 6);
+
+system fn sync(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 82(file);
+
+system fn sync_data(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 83(file);
+
+system fn close(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 57(file);
+
+system fn socket() -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 198(2, 1, 0);
+
+system fn reuse_address(file: usize, on: &[u8]) -> (usize, usize) with io
+    requires 4 <= on.len()
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 208(file, 1, 2, on, 4);
+
+system fn send_early(file: usize, on: &[u8]) -> (usize, usize) with io
+    requires 4 <= on.len()
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 208(file, 6, 1, on, 4);
+
+system fn bind(file: usize, address: &[u8]) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 200(file, address, address.len());
+
+system fn listen(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 201(file, 511);
+
+system fn never_wait(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 25(file, 4, 2048);
+
+system fn accept(file: usize) -> (usize, usize) with io
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 202(file, 0, 0);
+
+system fn receive(file: usize, buf: &mut [u8]) -> (usize, usize) with io
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
+        forall j in result.0..buf.len(): buf[j] == old(buf[j])
+    = linux 207(file, buf, buf.len(), 64, 0, 0);
+
+system fn send(file: usize, buf: &[u8]) -> (usize, usize) with io
+    ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0
+    = linux 206(file, buf, buf.len(), 16448, 0, 0);
+
+system fn wait(polls: &mut [u8], count: usize, limit: &mut [u8], milliseconds: usize) -> (usize, usize) with io
+    requires 8 * count <= polls.len(), 16 <= limit.len()
+    ensures result.0 <= count, result.1 != 0 ==> result.0 == 0
+    = linux 73(polls, count, limit, 0, 8);
+
+system fn real_time(out: &mut [u8]) -> (usize, usize) with io
+    requires 16 <= out.len()
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 113(0, out);
+
+system fn random(out: &mut [u8]) -> (usize, usize) with io
+    requires out.len() <= 256
+    ensures result.1 != 0 ==> result.0 == 0
+    = linux 278(out, out.len(), 0);

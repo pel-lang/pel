@@ -1,3 +1,4 @@
+use super::carry::Carry;
 use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
 use crate::contract::comparison;
 use crate::model::{Cmp, Region, Size, Unit, Width};
@@ -42,6 +43,36 @@ impl Env {
 }
 
 pub(super) type View = (Term, Region, Term, Term);
+
+fn spare(out: &mut String, name: &str, text: &str) {
+    if !text.is_empty() {
+        write!(out, "\u{2}{name}\u{2}{text}\u{3}").unwrap();
+    }
+}
+
+pub(super) fn prune(text: &str) -> String {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('\u{2}') {
+        let (name, after) = after.split_once('\u{2}').expect("a lemma name");
+        let (lemma, after) = after.split_once('\u{3}').expect("a lemma");
+        parts.push((before, Some((name, lemma))));
+        rest = after;
+    }
+    parts.push((rest, None));
+    let mut out = Vec::<&str>::new();
+    let mut used = BTreeSet::new();
+    for (plain, lemma) in parts.into_iter().rev() {
+        let lemma = lemma.filter(|x| used.contains(x.0)).map_or("", |x| x.1);
+        for text in [lemma, plain] {
+            let word = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+            used.extend(text.split(word).filter(|w| w.starts_with("spec_")));
+            out.push(text);
+        }
+    }
+    out.reverse();
+    out.concat()
+}
 
 fn every(vars: &str) -> String {
     match vars.trim() {
@@ -127,6 +158,8 @@ pub struct Definition {
     pub(super) lens: BTreeSet<usize>,
     pub(super) base: Option<Tree>,
     pub(super) step: Tree,
+    pub(super) carry: Carry,
+    pub(super) line: usize,
 }
 
 impl Definition {
@@ -159,7 +192,7 @@ impl Definition {
         self.order().iter().map(|w| format!("a{w}")).collect()
     }
 
-    fn binders(&self) -> String {
+    pub(super) fn binders(&self) -> String {
         let all = typed(&self.kinds);
         self.order().iter().map(|w| all[*w].clone() + " ").collect()
     }
@@ -204,6 +237,7 @@ pub struct Proved {
     pub(super) induction: Option<usize>,
     pub(super) steps: Vec<Reasoning>,
     pub(super) line: usize,
+    pub(super) titles: Vec<String>,
 }
 
 struct Scope {
@@ -321,6 +355,11 @@ impl Flow {
             let at = lemma.params.iter().position(|(n, _)| n == name)?;
             Some(places[at])
         });
+        let titles = lemma.params.iter().flat_map(|(name, kind)| match kind {
+            Kind::Slice(_) => vec![name.clone(), name.clone(), format!("{name}.len()")],
+            Kind::Scalar(_) => vec![name.clone()],
+        });
+        let titles = titles.collect();
         let own = self.lemmas.len();
         self.lemmas.push(Proved {
             name: format!("lemma_{}", lemma.name),
@@ -331,6 +370,7 @@ impl Flow {
             induction,
             steps: Vec::new(),
             line: lemma.line,
+            titles,
         });
         self.lemmas[own].steps = self.reasoning(&env, &lemma.steps)?;
         Ok(())
@@ -469,11 +509,14 @@ impl Flow {
             lens: BTreeSet::new(),
             base: None,
             step: Tree::Leaf(zero),
+            carry: Carry::default(),
+            line: spec.line,
         };
         if !recursive(&spec.body, index) {
             found.step = self.body(&env, &spec.body, spec.result, None)?;
             found.reach = self.reach(index, &found);
             found.lens = self.lens(index, &found);
+            self.carry(index, &mut found);
             return Ok(found);
         }
         const SHAPE: &str = "a recursive specification function must start with 'if n == 0' and call itself with n - 1";
@@ -509,6 +552,7 @@ impl Flow {
         found.step = step?;
         found.reach = self.reach(index, &found);
         found.lens = self.lens(index, &found);
+        self.carry(index, &mut found);
         Ok(found)
     }
 
@@ -524,6 +568,9 @@ impl Flow {
             self.reads(index, x, &mut found)?;
         }
         if found.iter().any(|f| self.reading(f.1)) {
+            return None;
+        }
+        if found.iter().any(|f| self.reaches_end(index, def, f.1)) {
             return None;
         }
         let Some(word) = def.descent else {
@@ -549,7 +596,7 @@ impl Flow {
         out
     }
 
-    fn measures(&self, this: usize, x: Term, out: &mut BTreeSet<usize>) {
+    pub(super) fn measures(&self, this: usize, x: Term, out: &mut BTreeSet<usize>) {
         match self.node(x) {
             Node::Arg(k) if k >= FORMAL => {
                 out.insert(k - FORMAL);
@@ -583,7 +630,7 @@ impl Flow {
                 self.measures(this, a, out);
                 self.measures(this, b, out);
             }
-            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.measures(this, a, out),
+            Node::Wrap(a) | Node::Pow2(a) => self.measures(this, a, out),
             _ => {}
         }
     }
@@ -622,6 +669,9 @@ impl Flow {
                         Actual::Scalar(_) => true,
                     });
                     return fixed.then_some(());
+                }
+                if !self.specs[k].carry.needs.is_empty() {
+                    return None;
                 }
                 for (word, bound) in self.specs[k].reach.clone()? {
                     let (memory, _, start, _) = self.formal_view(list, word)?;
@@ -663,7 +713,7 @@ impl Flow {
         def.bases().into_iter().flat_map(|w| w..w + 3).collect()
     }
 
-    fn reading(&self, x: Term) -> bool {
+    pub(super) fn reading(&self, x: Term) -> bool {
         match self.node(x) {
             Node::Load(..) => true,
             Node::Spec(_, list) => self.lists[list].iter().any(|a| match *a {
@@ -677,7 +727,7 @@ impl Flow {
             | Node::Mod(a, b)
             | Node::Bits(_, a, b)
             | Node::Decide(a, _, b) => self.reading(a) || self.reading(b),
-            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.reading(a),
+            Node::Wrap(a) | Node::Pow2(a) => self.reading(a),
             _ => false,
         }
     }
@@ -702,7 +752,7 @@ impl Flow {
                 self.cells(a, out);
                 self.cells(b, out);
             }
-            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.cells(a, out),
+            Node::Wrap(a) | Node::Pow2(a) => self.cells(a, out),
             _ => {}
         }
         let own = match self.node(x) {
@@ -1378,7 +1428,7 @@ impl Flow {
             .map_or((region, None), |(region, start)| (region, Some(start)))
     }
 
-    fn formula(&self, tree: &Tree, names: Names) -> String {
+    pub(super) fn formula(&self, tree: &Tree, names: Names) -> String {
         match tree {
             Tree::Leaf(x) => self.show(*x, names),
             Tree::Test(fact, yes, no) => format!(
@@ -1388,6 +1438,31 @@ impl Flow {
                 self.formula(no, names)
             ),
         }
+    }
+
+    pub(super) fn described(&self) -> Vec<(String, String)> {
+        let text = |def: &Definition| {
+            let base = def.base.as_ref().map(|b| self.formula(b, &super::plain));
+            let step = self.formula(&def.step, &super::plain);
+            let shape = (&def.kinds, def.result, def.descent, &def.lens);
+            let mut out = format!("{} {shape:?} {base:?} {step}", def.name);
+            for (word, x) in def.reach.iter().flatten() {
+                write!(out, "\nreach {word} {}", self.show(*x, &super::plain)).unwrap();
+            }
+            let carry = &def.carry;
+            for claim in &carry.needs {
+                write!(out, "\nneeds {}", self.announce(claim, &super::plain)).unwrap();
+            }
+            for fact in &carry.when {
+                write!(out, "\nwhen {}", self.state(*fact, &super::plain)).unwrap();
+            }
+            let most = carry.most.map(|x| self.show(x, &super::plain));
+            let texts = (&carry.same, &carry.limit, &carry.open);
+            write!(out, "\n{most:?} {texts:?}").unwrap();
+            out
+        };
+        let all = self.specs.iter();
+        all.map(|def| (def.name.clone(), text(def))).collect()
     }
 
     pub(super) fn library(&self) -> String {
@@ -1511,7 +1586,14 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                     .unwrap();
                 }
             }
-            out.push_str(&self.extension(k).unwrap_or_default());
+            let carry = &def.carry;
+            let same = carry.same.clone().or_else(|| self.extension(k));
+            let near = carry.near.clone().unwrap_or_default();
+            for (kind, text) in [("most", &carry.limit), ("when", &carry.open)] {
+                spare(&mut out, &format!("{name}_{kind}"), text);
+            }
+            spare(&mut out, &format!("{name}_same"), &same.unwrap_or_default());
+            spare(&mut out, &format!("{name}_near"), &near);
             out.push_str(&self.bit(k).unwrap_or_default());
         }
         out
@@ -1585,16 +1667,18 @@ proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_ho
                     Logic::And => "BAND",
                     Logic::Or => "BOR",
                     Logic::Xor => "BXOR",
+                    Logic::Leading => "leading",
+                    Logic::Trailing => "trailing",
                 };
                 format!("({rule} {} {})", self.show(a, names), self.show(b, names))
             }
             Node::Wrap(a) => format!("(MOD {} 18446744073709551616)", self.show(a, names)),
             Node::Pow2(a) => format!("(pow2 {})", self.show(a, names)),
-            Node::Mask(memory, region, index, class) => {
+            Node::Scan(memory, region, index, class) => {
                 let at = self.place(region, index, names);
-                format!("(sift class{class} {} {at})", self.show(memory, names))
+                let memory = self.show(memory, names);
+                format!("(run 16 (\\i. clean{class} ({memory} ({at} + i))))")
             }
-            Node::Lead(a) => format!("(lead {})", self.show(a, names)),
         }
     }
 

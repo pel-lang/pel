@@ -92,6 +92,21 @@ proof intro; unfold [hput_def]; apply calm_low >> assumption qed
 theorem hcalm_high: !(r:num -> num) d v i. 15 < d ==> d < 32 ==> ~scratch i ==> hput r d v i = r i
 proof intro; unfold [hput_def]; apply calm_high >> assumption qed
 
+theorem still_update: !(u:num -> num) d v j a. ~(j = d) ==> u j = a ==> UPDATE u d v j = a
+proof intro; rewrite [put_apply]; have pick "(if j = d then v else u j) = u j" { apply take_no { assumption } { rewrite [reflexive] } }; rewrite [pick]; assumption qed
+
+theorem still_low: !(u:num -> num) d f j a. d < 8 ==> ~scratch j ==> u j = a ==> setv u d f j = a
+proof intro; have same "setv u d f j = u j" { apply calm_low >> assumption }; rewrite [same]; assumption qed
+
+theorem still_high: !(u:num -> num) d f j a. 15 < d ==> d < 32 ==> ~scratch j ==> u j = a ==> setv u d f j = a
+proof intro; have same "setv u d f j = u j" { apply calm_high >> assumption }; rewrite [same]; assumption qed
+
+theorem still_hput: !(u:num -> num) d v j a. d < 8 \/ 15 < d /\ d < 32 ==> ~scratch j ==> u j = a ==> hput u d v j = a
+proof
+  intro; have same "hput u d v j = u j" { cases h1 { apply hcalm_low >> assumption } { apply hcalm_high >> assumption } }
+  rewrite [same]; assumption
+qed
+
 theorem dget_hput: !(r:num -> num) d v n. dget (hput r d v) n = dget r n
 proof
   intro; unfold [hput_def]; cases "n = d"
@@ -133,5 +148,30 @@ proof
   rewrite [l0, l1, l2, l3, l4, l5, l6, l7]; assumption
 qed
 
+theorem most_if: !c n x y. (c ==> x <= n) ==> (~c ==> y <= n) ==> (if c then x else y) <= n
+proof
+  intro; cases "c:bool"
+  { have pick "(if c then x else y) = x" { apply take_yes { assumption } { rewrite [reflexive] } }; rewrite [pick]; apply h1; assumption }
+  { have pick "(if c then x else y) = y" { apply take_no { assumption } { rewrite [reflexive] } }; rewrite [pick]; apply h2; assumption }
+qed
+theorem if_frame: !c d (a:num) b x y. (c <=> d) ==> (c ==> a = b) ==> (~c ==> x = y) ==>
+  (if c then a else x) = (if d then b else y)
+proof
+  intro; rewrite [h1]; cases "d:bool"
+  { have pick "!u v. (if d then u else (v:num)) = u" { intro; apply take_yes { assumption } { rewrite [reflexive] } }; rewrite [pick]; apply h2; rewrite [h1]; assumption }
+  { have pick "!u v. (if d then u else (v:num)) = v" { intro; apply take_no { assumption } { rewrite [reflexive] } }; rewrite [pick]; apply h3; rewrite [h1]; assumption }
+qed
+theorem if_when: !c x. (if c then x else 0) = 1 ==> c /\ x = 1
+proof
+  intro; cases "c:bool"
+  { have pick "(if c then x else 0) = x" { apply take_yes { assumption } { rewrite [reflexive] } }; split { assumption } { arith } }
+  { have pick "(if c then x else 0) = 0" { apply take_no { assumption } { rewrite [reflexive] } }; arith }
+qed
+theorem if_unless: !c x. (if c then 0 else x) = 1 ==> ~c /\ x = 1
+proof
+  intro; cases "c:bool"
+  { have pick "(if c then 0 else x) = 0" { apply take_yes { assumption } { rewrite [reflexive] } }; arith }
+  { have pick "(if c then 0 else x) = x" { apply take_no { assumption } { rewrite [reflexive] } }; split { assumption } { arith } }
+qed
 theorem bit_if: !c x y. x <= 1 ==> y <= 1 ==> (if c then x else y) <= 1
 proof intro; cases "c" >> { simp >> arith } qed

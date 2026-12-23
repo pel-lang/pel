@@ -1,0 +1,6 @@
+const LIMIT: usize = 10;
+const step: usize = 3;
+struct Key { at: usize, step: usize }
+spec fn twice(x: usize) -> usize { 2 * x }
+fn chain(x: usize) -> usize requires x <= 100 ensures result == twice(x) + step { return 2 * x + step; }
+pub fn small(x: usize) -> bool ensures result == true ==> x < LIMIT, result == false ==> x >= LIMIT { return x < LIMIT; }
