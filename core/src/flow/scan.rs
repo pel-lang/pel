@@ -11,6 +11,14 @@ pub struct Class(pub Vec<(Cmp, u8)>);
 
 type Tests = Vec<(Cmp, u8)>;
 
+pub(super) fn limit((op, n): (Cmp, u8)) -> u8 {
+    match op {
+        Cmp::Ge => n - 1,
+        Cmp::Le => n + 1,
+        _ => n,
+    }
+}
+
 impl Class {
     fn accepts(&self, c: u8) -> bool {
         let test = |&(op, n): &(Cmp, u8)| op.test(u64::from(c), u64::from(n));
@@ -36,9 +44,10 @@ impl Class {
 
     pub fn constants(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for (_, n) in &self.0 {
-            if !out.contains(n) {
-                out.push(*n);
+        for &test in &self.0 {
+            let n = limit(test);
+            if !out.contains(&n) {
+                out.push(n);
             }
         }
         out
@@ -94,6 +103,7 @@ impl Flow {
             Cmp::Gt => vec![(Cmp::Ge, byte(n + 1)?)],
             Cmp::Lt => vec![(Cmp::Le, byte(n.checked_sub(1)?)?)],
             Cmp::Le => vec![(Cmp::Le, byte(n)?)],
+            Cmp::Eq if n == 0 || n >= 255 => return None,
             Cmp::Eq => vec![(Cmp::Ge, byte(n)?), (Cmp::Le, byte(n)?)],
         };
         Some((memory, region, tests))

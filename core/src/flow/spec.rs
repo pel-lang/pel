@@ -27,6 +27,7 @@ pub(super) struct Env {
     pub scalars: BTreeMap<String, (Term, Tag)>,
     pub slices: BTreeMap<String, View>,
     pub past: BTreeMap<String, Term>,
+    pub before: BTreeMap<String, Term>,
     pub units: BTreeMap<String, Unit>,
 }
 
@@ -1193,6 +1194,9 @@ impl Flow {
         for (name, view) in &mut env.slices {
             view.0 = env.past.get(name).copied().unwrap_or(memory);
         }
+        for (name, &x) in &env.before {
+            env.scalars.insert(name.clone(), (x, None));
+        }
         env
     }
 
@@ -1492,34 +1496,35 @@ impl Flow {
         out
     }
 
-    pub(super) fn rules(&self) -> String {
+    pub(super) fn recursion(&self, k: usize, label: &str) -> String {
+        let def = &self.specs[k];
+        let Definition { name, .. } = def;
         let mut out = String::new();
-        for (k, def) in self.specs.iter().enumerate() {
-            let Definition { name, .. } = def;
-            let formals = def.formals().join(" ");
-            if let Some(w) = def.descent {
-                let step = self.formula(&def.step, &super::plain);
-                let base = self.formula(def.base.as_ref().expect("base case"), &super::plain);
-                let binders = def.binders();
-                let rest = binders.split_once(") ").map_or("", |x| x.1);
-                let others = def.formals()[1..].join(" ");
-                let own = format!("({name} ");
-                let first = under(rest);
-                let inner = step
-                    .replace(&format!("({name} a{w} "), "(g ")
-                    .replace(&format!("({name} a{w})"), "g");
-                let shape = |g: &str| {
-                    format!(
-                        "({}{g} 0 {others} = {base}) /\\ ({}{g} (a{w} + 1) {others} = {})",
-                        every(rest),
-                        every(&binders),
-                        step.replace(&own, &format!("({g} "))
-                    )
-                };
-                writeln!(
-                    out,
-                    r#"
-theorem {name}_holds: {name}_fit (@g. {name}_fit g)
+        let Some(w) = def.descent else {
+            return out;
+        };
+        let step = self.formula(&def.step, &super::plain);
+        let base = self.formula(def.base.as_ref().expect("base case"), &super::plain);
+        let binders = def.binders();
+        let rest = binders.split_once(") ").map_or("", |x| x.1);
+        let others = def.formals()[1..].join(" ");
+        let own = format!("({name} ");
+        let first = under(rest);
+        let inner = step
+            .replace(&format!("({name} a{w} "), "(g ")
+            .replace(&format!("({name} a{w})"), "g");
+        let shape = |g: &str| {
+            format!(
+                "({}{g} 0 {others} = {base}) /\\ ({}{g} (a{w} + 1) {others} = {})",
+                every(rest),
+                every(&binders),
+                step.replace(&own, &format!("({g} "))
+            )
+        };
+        writeln!(
+            out,
+            r#"
+theorem {label}{name}_holds: {name}_fit (@g. {name}_fit g)
 proof
   use num_rec "{first}{base}" "\(g:{}) (a{w}:num) {rest}. {inner}"
   have some "{name}_fit g"
@@ -1529,16 +1534,42 @@ proof
   use select_ax "\g. {name}_fit g" "g"
   assumption
 qed
-theorem {name}_open: !g. {name}_fit g ==> {}
+theorem {label}{name}_open: !g. {name}_fit g ==> {}
 proof intro; unfold_at h1 [{name}_fit_def]; conjs >> assumption qed
-theorem {name}_unfold: {}
-proof unfold [{name}_def]; apply {name}_open "@g. {name}_fit g"; apply {name}_holds qed"#,
-                    def.arrows(1),
-                    shape("g"),
-                    shape(name),
-                )
-                .unwrap();
-            }
+theorem {label}{name}_unfold: {}
+proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {label}{name}_holds qed"#,
+            def.arrows(1),
+            shape("g"),
+            shape(name),
+        )
+        .unwrap();
+        out
+    }
+
+    pub(super) fn unrolling(&self, k: usize, label: &str) -> String {
+        let def = &self.specs[k];
+        let (Some(w), Some(base)) = (def.descent, &def.base) else {
+            return String::new();
+        };
+        let name = &def.name;
+        let binders = def.binders();
+        let rest = every(binders.split_once(") ").map_or("", |x| x.1));
+        let others = def.formals()[1..].join(" ");
+        let base = self.formula(base, &super::plain);
+        let step = self.formula(&def.step, &super::plain);
+        let proof = format!("proof intro; rewrite [{label}{name}_unfold] qed");
+        format!(
+            "\ntheorem {label}{name}_first: {rest}{name} 0 {others} = {base}\n{proof}\ntheorem {label}{name}_later: {}{name} (a{w} + 1) {others} = {step}\n{proof}\n",
+            every(&binders)
+        )
+    }
+
+    pub(super) fn rules(&self) -> String {
+        let mut out = String::new();
+        for (k, def) in self.specs.iter().enumerate() {
+            let Definition { name, .. } = def;
+            let formals = def.formals().join(" ");
+            out.push_str(&self.recursion(k, ""));
             for (kind, tree) in [("zero", def.base.as_ref()), ("next", Some(&def.step))] {
                 let Some(tree) = tree else {
                     continue;

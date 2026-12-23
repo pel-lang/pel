@@ -143,12 +143,11 @@ impl Writer<'_> {
     pub(super) fn past(&self) -> Option<String> {
         let (own, next) = (self.measured("r")?, self.measured("n")?);
         let tag = self.private?;
-        Some(format!("(!(I:num -> bool) (n:num -> num) z c (g:num -> num) (m:num -> num) nf vf. {next} < {own} ==> need{tag} I g R W n m ==> returns f R W (Mach n z c {} (veil I g m) nf vf) (done{tag} I g n m))", place(self.code.base)))
+        Some(format!("(!(I:num -> bool) (n:num -> num) z c (g:num -> num) (m:num -> num) nf vf. {next} < {own} ==> need{tag} I g R W n m ==> returns f R W (Mach n z c p (veil I g m) nf vf) (done{tag} I g n m))"))
     }
 
     pub(super) fn basics(&self) -> String {
-        " { assumption }"
-            .repeat(3 + usize::from(self.acting) + usize::from(self.flow.measure.is_some()))
+        " { assumption }".repeat(3 + usize::from(self.flow.measure.is_some()))
     }
 
     pub(super) fn grounds(&self) -> Vec<String> {
@@ -391,7 +390,7 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
 
     pub(super) fn start(&mut self, tag: usize) -> Result<(), String> {
         let first = self.flow.order[0];
-        let (size, base) = (self.code.size, place(self.code.base));
+        let size = self.code.own;
         let open = format!(
             "have allowed \"need{tag} H G R W r h\" {{ assumption }}\n  unfold_at allowed [need{tag}_def]"
         );
@@ -421,10 +420,11 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             let run = go("H", "r", "h");
             format!("{open}\n  {run}{given} {{ apply arrive{first}{arrive} {{ intro; simp }} {{ simp }} {{ apply still_same; assumption }} }}\n")
         };
+        let whole = self.whole();
+        let turns = if self.acting { "intro1; " } else { "" };
         let need = format!("need{tag} H G R W r h ==>");
-        let end =
-            format!("returns f R W (Mach r z c {base} (veil H G h) nf vf) (done{tag} H G r h)");
-        let statement = format!("theorem run{tag}: !f R W (H:num -> bool) (G:num -> num) (r:num -> num) z c p (h:num -> num) nf vf.\n  whole f p ==> p + {size} < WORD ==> {need}\n  {end}");
+        let end = format!("returns f R W (Mach r z c p (veil H G h) nf vf) (done{tag} H G r h)");
+        let statement = format!("theorem run{tag}: !f R W (H:num -> bool) (G:num -> num) (r:num -> num) z c p (h:num -> num) nf vf.\n  {whole} ==> p + {size} < WORD ==> {need}\n  {end}");
         let Some(own) = self.measured("r") else {
             writeln!(self.out, "\n{statement}\nproof\n  intro\n  {body}qed").unwrap();
             return Ok(());
@@ -432,10 +432,10 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         writeln!(
             self.out,
             r#"
-theorem deep{tag}: !f R W p. whole f p ==> p + {size} < WORD ==>
+theorem deep{tag}: !f R W p. {whole} ==> p + {size} < WORD ==>
   (!n (H:num -> bool) (r:num -> num) z c (G:num -> num) (h:num -> num) nf vf. {own} = n ==> {need} {end})
 proof
-  intro1; intro1; intro1; intro1; take "whole_f"; take "room_p"
+  {turns}intro1; intro1; intro1; intro1; take "whole_f"; take "room_p"
   apply wf_induct; intro_as "n"; take "smaller"; intro
   {body}qed
 
@@ -446,6 +446,95 @@ qed"#
         )
         .unwrap();
         Ok(())
+    }
+
+    pub(super) fn embark(&mut self, bound: u64) {
+        let tag = self.private.expect("a stack proof has a tag");
+        let base = place(self.code.base);
+        let n = self.code.size;
+        let area = format!("(byte_in (DIFF (r 31) {bound}) {bound})");
+        let mut clears = String::new();
+        for b in &self.outer.signature.buffers {
+            let (a, len) = (b.region.0, self.outer.signature.room(b.region));
+            writeln!(clears, "  have clear{a} \"clear {area} (r {a}) ({len})\" {{ apply below_clear; assumption }}").unwrap();
+        }
+        let ends = self.ends().join(" /\\ ");
+        let given = self.outer.admitted();
+        let given = match given.contains("r 30 < WORD") {
+            true => given,
+            false => format!("{given} /\\ r 30 < WORD"),
+        };
+        let after = format!("(veil {area} g m)");
+        let promise = self.outer.published(&self.outer.clauses());
+        let ended = super::system::ended(self.flow);
+        let (formals, names) = (ended.formals, ended.names);
+        let given_names = ended.given;
+        writeln!(
+            self.out,
+            r#"
+define need0 (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {given};
+define give0 (r:num -> num) (h:num -> num) (answer:num) {formals}(after:num -> num) = {promise};
+define done0 (r:num -> num) (h:num -> num) s = ?v {names} m. settles s (\u. {ends}) m (r 30) /\ give0 r h v {names} m;
+
+theorem settled: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
+  installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need0 R W r h ==>
+  returns f R W (Mach r z c {base} h nf vf) (done0 r h)
+proof
+  intro
+  have allowed "need0 R W r h" {{ assumption }}
+  unfold_at allowed [need0_def]
+{clears}  have full "roomy {area} R W (r 31) {bound}"
+  {{ unfold [roomy_def]; split {{ assumption }} {{ split {{ assumption }} {{ split {{ assumption }} {{ apply below_usable >> assumption }} }} }} }}
+  have less "roomy {area} R W (r 31) {depth}" {{ apply roomy_less "{area}" "R"  "W" "r 31" "{bound}" {{ assumption }} {{ arith }} }}
+  have mild "tame {area} h" {{ apply below_tame; assumption }}
+  have ready "need{tag} {area} h R W r h" {{ unfold [need{tag}_def]; conjs >> {TRY} }}
+  have ran "returns f R W (Mach r z c {base} (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ have face "meets{tag} Y f {base}" {{ apply placed{tag} >> assumption }}; unfold_last [meets{tag}_def]; apply face >> assumption }}
+  have plain "veil {area} h h = h" {{ apply veil_self }}
+  unfold_at ran [plain]
+  apply acts_follow "done{tag} {area} h r h" {{ assumption }}
+  intro
+  have over "done{tag} {area} h r h t" {{ assumption }}
+  unfold_at over [done{tag}_def]
+  have down "?u x1 x2 x3 x4. t = Mach u x1 x2 (r 30) {after} x3 x4 /\ {ends}" {{ apply landed "t" "\u. {ends}" "{after}" "r 30"; assumption }}
+  cases down
+  have shape "t = Mach u x1 x2 (r 30) {after} x3 x4" {{ assumption }}
+  have gave "give{tag} r h v {names} m" {{ assumption }}
+  unfold_at gave [give{tag}_def]
+  rewrite [shape]; apply acts_leave
+  unfold [done0_def]; exists "v"; {given_names}exists "{after}"
+  split {{ rewrite [settles_def]; conjs >> {{ assumption | arith | simp }} }}
+  unfold [give0_def]; exists "m"
+  split {{ intro; apply veil_out; assumption }}
+  conjs >> {{ assumption | arith | simp | {{ apply live_frame; assumption }} | {TRY} }}
+qed"#,
+            depth = self.depth(),
+        )
+        .unwrap();
+        let (then, (_, steps)) = (self.data.given(), self.data.walk());
+        let lead = match self.data.blocks.is_empty() {
+            true => "  apply settled >> assumption",
+            false => {
+                r#"  note parts located1 "f" "p"
+  cases parts
+  have lead "stub f p" { assumption }
+  unfold_at lead [stub_def]
+  apply acts_lift
+STEPS  apply leave; apply settled >> assumption"#
+            }
+        };
+        let lead = lead.replace("STEPS", &steps);
+        writeln!(
+            self.out,
+            r#"
+theorem run0: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
+  installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need0 R W {then} h ==>
+  returns f R W (Mach r z c p h nf vf) (done0 {then} h)
+proof
+  intro
+{lead}
+qed"#
+        )
+        .unwrap();
     }
 
     pub(super) fn settle(&mut self, bound: u64) {
@@ -495,8 +584,9 @@ proof
   have less "roomy {area} R W (r 31) {}" {{ apply roomy_less "{area}" "R" "W" "r 31" "{bound}" {{ assumption }} {{ arith }} }}
   have mild "tame {area} h" {{ apply below_tame; assumption }}
   have ready "need{tag} {area} h R W r h" {{ unfold [need{tag}_def]; conjs >> {TRY} }}
-  have parts "whole f p" {{ apply separate_parts; assumption }}
-  have ran "returns f R W (Mach r z c {base} (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ apply run{tag} >> assumption }}
+  have parts "meets{tag} f {base}" {{ apply placed{tag} >> assumption }}
+  unfold_last [meets{tag}_def]
+  have ran "returns f R W (Mach r z c {base} (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ apply parts >> assumption }}
   have plain "veil {area} h h = h" {{ apply veil_self }}
   unfold_at ran [plain]
   apply follow "done{tag} {area} h r h" {{ assumption }}
@@ -519,7 +609,7 @@ qed"#,
         )
         .unwrap();
         if tables {
-            let text = self.data.entry(0, 0, 0, n);
+            let text = self.data.entry(0, 0, 0, n, 0, self.flow.answers > 1);
             self.out.push_str(&text);
             return;
         }

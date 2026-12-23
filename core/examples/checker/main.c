@@ -513,7 +513,7 @@ static void newtype(u32 name, u32 ab, u32 rep, u32 th) {
   covered.n = 0;
   for (u64 i = tvs.n; i--;)
     chain = mk(TARG, tvs.p[i], chain, 0, 0, 0);
-  u32 y = mk(TYDEF, th, chain, 0, cover(p, chain), 0);
+  u32 y = mk(TYDEF, th, chain, name, cover(p, chain), 0);
   kinds[name] = (struct family){1, 1, y, (u32)tvs.n};
   u32 new = mk(TAPP, y, chain, 1, 0, 0);
   consts[ab] = (struct entry){1, y, 2, fun(old, new)};

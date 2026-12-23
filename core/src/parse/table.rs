@@ -224,6 +224,7 @@ impl Function {
         order.splice(at..at, hidden.collect::<Vec<_>>());
         let mut signature = Signature {
             stack: own.stack,
+            words: own.words,
             ..Signature::default()
         };
         for (_, name, kind) in order {

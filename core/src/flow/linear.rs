@@ -1,9 +1,56 @@
 use super::{Fact, Flow, Node, Term};
 use crate::model::Cmp;
-use std::collections::hash_map::DefaultHasher;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::sync::Arc;
+
+#[derive(Default)]
+pub(super) struct Mix(u64);
+
+impl Mix {
+    fn step(&mut self, x: u64) {
+        let wide = u128::from(self.0 ^ x ^ 0x9e37_79b9_7f4a_7c15) * 0xd6e8_feb8_6659_fd93;
+        self.0 = (wide as u64) ^ (wide >> 64) as u64 ^ self.0.rotate_left(23);
+    }
+}
+
+impl Hasher for Mix {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.step(u64::from_le_bytes(word));
+        }
+        self.step(bytes.len() as u64);
+    }
+
+    fn write_u8(&mut self, x: u8) {
+        self.step(x.into());
+    }
+
+    fn write_u32(&mut self, x: u32) {
+        self.step(x.into());
+    }
+
+    fn write_u64(&mut self, x: u64) {
+        self.step(x);
+    }
+
+    fn write_usize(&mut self, x: usize) {
+        self.step(x as u64);
+    }
+
+    fn write_isize(&mut self, x: isize) {
+        self.step(x as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(super) type Quick<K, V> = HashMap<K, V, BuildHasherDefault<Mix>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Row {
@@ -62,6 +109,12 @@ impl Row {
         Some(())
     }
 
+    fn against(&self, other: &Self) -> Ordering {
+        let theirs = other.atoms.iter().map(|&(x, c)| (x, c.wrapping_neg()));
+        let atoms = self.atoms.iter().copied().cmp(theirs);
+        atoms.then_with(|| self.constant.cmp(&other.constant.wrapping_neg()))
+    }
+
     fn tighten(&mut self) {
         let gcd = |mut a: i128, mut b: i128| {
             while b != 0 {
@@ -77,7 +130,7 @@ impl Row {
     }
 }
 
-type Model = HashMap<Term, i128>;
+type Model = Quick<Term, i128>;
 
 const MODELS: usize = 24;
 
@@ -89,10 +142,10 @@ enum Search {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Memory {
-    gaps: HashMap<(Term, Term), Option<Row>>,
+    gaps: Quick<(Term, Term), Option<Row>>,
     models: Vec<Arc<Model>>,
-    fitting: HashMap<u64, Vec<Arc<Model>>>,
-    asked: HashMap<u64, bool>,
+    fitting: Quick<u64, Vec<Arc<Model>>>,
+    asked: Quick<u64, bool>,
 }
 
 impl Row {
@@ -213,7 +266,7 @@ impl Flow {
     }
 
     fn valued(trail: &[(Term, Vec<Row>)], spread: bool) -> Option<Model> {
-        let mut model = Model::new();
+        let mut model = Model::default();
         for (x, with) in trail.iter().rev() {
             let (mut low, mut high) = (0, i128::MAX);
             for row in with {
@@ -430,7 +483,7 @@ impl Flow {
                 if plain.is_some_and(|(a, b)| op.test(a, b)) {
                     return true;
                 }
-                let mut key = DefaultHasher::new();
+                let mut key = Mix::default();
                 facts.hash(&mut key);
                 let place = key.finish();
                 if plain.is_none() {
@@ -667,13 +720,14 @@ impl Flow {
             if rows.len() > 400 {
                 return None;
             }
-            let equal = rows.iter().find_map(|row| {
+            let equal = rows.iter().filter(|r| r.atoms[0].1 < 0).find_map(|row| {
                 let &(x, _) = row
                     .atoms
                     .iter()
                     .find(|a| a.1.abs() == 1 && Some(a.0) != keep)?;
-                let opposite = Row::default().join(1, row, -1)?;
-                rows.binary_search(&opposite).ok().map(|_| (x, row.clone()))
+                rows.binary_search_by(|other| other.against(row))
+                    .ok()
+                    .map(|_| (x, row.clone()))
             });
             if let Some((x, row)) = equal {
                 let sign = row.at(x);
@@ -682,10 +736,10 @@ impl Flow {
                     trail.push((x, vec![row.clone(), opposite]));
                 }
                 let mut next = Vec::with_capacity(rows.len());
-                for other in &rows {
+                for other in rows {
                     let c = other.at(x);
                     if c == 0 {
-                        next.push(other.clone());
+                        next.push(other);
                         continue;
                     }
                     let mut joined = other.join(1, &row, -c * sign)?;

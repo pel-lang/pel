@@ -63,7 +63,14 @@ static int disk_create(const char *path) {
   return open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 }
 
-static int disk_lock(int fd) { return flock(fd, LOCK_EX | LOCK_NB); }
+static int disk_lock(int fd) {
+  int r;
+  for (int i = 0; (r = flock(fd, LOCK_EX | LOCK_NB)) && i < 500; i++) {
+    if (errno != EWOULDBLOCK && errno != EINTR) break;
+    usleep(10000);
+  }
+  return r;
+}
 
 static int disk_write(int fd, const uint8_t *data, uint64_t size, uint64_t at) {
   while (size) {

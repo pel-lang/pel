@@ -1,8 +1,8 @@
 #include "trap.h"
 
-extern uint64_t json_check(const uint8_t *, uint64_t, uint8_t *, uint64_t, uint8_t *, uint64_t);
+extern uint64_t json_check(const uint8_t *, uint64_t, uint8_t *, uint64_t);
 
-static uint8_t input[1 << 16], room[1 << 16], text[64], said[2][64];
+static uint8_t input[1 << 16], room[1 << 16], said[2][64];
 static size_t length, given, heard[2];
 static uint64_t seed;
 static int calls, broken, interrupted, partial, wrong;
@@ -57,7 +57,7 @@ static int expect(int fault, uint64_t status) {
     given = heard[0] = heard[1] = 0;
     calls = 0;
     broken = fault;
-    uint64_t found = json_check((const uint8_t *)"check", 6, room, sizeof room, text, sizeof text);
+    uint64_t found = json_check((const uint8_t *)"check", 6, room, sizeof room);
     if (wrong) return 0;
     if (found > 2) return 0;
     if (fault < 0 || calls <= fault) {

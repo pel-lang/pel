@@ -16,7 +16,7 @@ mod tell;
 use crate::arm::{cell, input};
 use crate::model::{Cmp, Declaration, Id, Obligation, Reason, Region, Size, Test, Value, Version};
 use crate::parse::Op;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use build::build;
 pub use spec::{Actual, Definition, Proved};
@@ -193,8 +193,8 @@ struct Block {
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
     endless: bool,
-    fuel: Option<Term>,
-    tank: Option<usize>,
+    state: Vec<Term>,
+    tanks: Vec<(usize, usize)>,
     memory: Option<Term>,
     left: Option<Term>,
     fresh: Option<usize>,
@@ -207,7 +207,20 @@ struct Block {
 impl Block {
     fn owned(&self) -> impl Iterator<Item = usize> + '_ {
         let own = self.params.iter().copied();
-        own.chain(self.fresh).chain(self.tank)
+        own.chain(self.fresh).chain(self.tanks.iter().map(|t| t.1))
+    }
+
+    fn fuel(&self) -> Option<Term> {
+        self.state.first().copied()
+    }
+
+    fn tank(&self) -> Option<usize> {
+        self.tanks.iter().find(|t| t.0 == 0).map(|t| t.1)
+    }
+
+    fn refilled<'a>(&'a self, from: &'a Self) -> impl Iterator<Item = (usize, Term)> + 'a {
+        let known = self.tanks.iter().filter(|t| t.0 < from.state.len());
+        known.map(|&(k, p)| (p, from.state[k]))
     }
 
     fn targets(&self) -> Vec<usize> {
@@ -222,7 +235,7 @@ impl Block {
 #[derive(Clone)]
 pub struct Flow {
     nodes: Vec<Node>,
-    ids: HashMap<Node, Term>,
+    ids: linear::Quick<Node, Term>,
     free: Vec<BTreeSet<usize>>,
     blocks: Vec<Block>,
     order: Vec<usize>,
@@ -240,6 +253,7 @@ pub struct Flow {
     labels: BTreeMap<usize, String>,
     ensures: Vec<Claim>,
     answers: usize,
+    words: usize,
     rich: bool,
     classes: Vec<scan::Class>,
     glides: BTreeMap<usize, scan::Glide>,
@@ -555,6 +569,19 @@ impl Flow {
         Some(self.term(node))
     }
 
+    fn reply_at(&self, k: usize) -> usize {
+        match k.checked_sub(crate::model::WORDS) {
+            Some(j) => self.answers + j,
+            None => k,
+        }
+    }
+
+    fn replies(&self) -> Vec<usize> {
+        let own = 0..self.answers.max(1);
+        own.chain((0..self.words).map(|j| crate::model::WORDS + j))
+            .collect()
+    }
+
     fn finished(&mut self, claim: &Claim, answer: &[Term], memory: Term) -> Claim {
         let mut swap = |x: Term| self.answered(x, answer, memory);
         Claim {
@@ -570,7 +597,7 @@ impl Flow {
 
     fn answered(&mut self, x: Term, answer: &[Term], memory: Term) -> Term {
         match self.node(x) {
-            Node::Answer(k) => answer[k],
+            Node::Answer(k) => answer[self.reply_at(k)],
             Node::After => memory,
             _ => self.children(x, &mut |flow, y| flow.answered(y, answer, memory)),
         }
@@ -645,7 +672,7 @@ impl Flow {
                 let block = &self.blocks[from];
                 if !matches!(block.end, End::Call(..)) {
                     map.extend(self.blocks[to].fresh.zip(block.left));
-                    map.extend(self.blocks[to].tank.zip(block.fuel));
+                    map.extend(self.blocks[to].refilled(block));
                 }
                 (from, map)
             })
@@ -662,7 +689,7 @@ impl Flow {
                 End::Return(..) if back.is_none() => return false,
                 End::Call(_, _, to) => {
                     let after = &self.blocks[to];
-                    if after.tank.is_some() && matches!(after.via, Some(Fact(_, Cmp::Lt, _))) {
+                    if after.tank().is_some() && matches!(after.via, Some(Fact(_, Cmp::Lt, _))) {
                         continue;
                     }
                 }
@@ -839,15 +866,16 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
     let last = parts.len() - 1;
     let mut data = data::Data::new(&function, &parts[last].flow)?;
     data.place(&mut parts)?;
-    for part in parts.iter_mut().filter(|p| p.system.is_none()) {
+    let calls = parts.iter().any(|p| p.system.is_some());
+    for part in parts.iter_mut().filter(|p| calls && p.system.is_none()) {
         for (&k, segment) in &mut part.code.segments {
-            let fuel = part.flow.blocks[k].fuel;
-            segment.entry.extend(fuel.map(|x| (x, crate::arm::FUEL)));
+            let state = part.flow.blocks[k].state.iter().enumerate();
+            let state = state.map(|(j, &x)| (x, crate::arm::FUEL + j as crate::arm::Reg));
+            segment.entry.extend(state);
         }
     }
-    let acting = function.effects && function.signature.stack.is_some();
     let drafted = matches!(goal, Goal::Image | Goal::Scalar);
-    if drafted || acting {
+    if drafted {
         return Ok(proof::unproven(&parts, &data));
     }
     proof::unit(
@@ -876,7 +904,8 @@ pub(crate) fn scans(src: &str) -> bool {
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
     let given = function.requires.iter().all(|(_, c)| c.plain().is_some());
     let plain_ends = !function.ensures.iter().any(|(_, c)| c.specified());
-    if given && plain_ends && function.others.is_empty() {
+    let within = function.helpers.iter().all(|f| f.system.is_none());
+    if given && plain_ends && within && function.others.is_empty() {
         return Ok(crate::model::Library::default());
     }
     let mut flow = build::contract(function, false)?;
@@ -948,7 +977,8 @@ impl Flow {
                 let quotient = self.term(Node::Div(a, b));
                 let whole = self.term(Node::Mul(b, quotient));
                 let sum = self.term(Node::Add(whole, x));
-                add(guard, Fact(x, Cmp::Lt, b), proof.clone());
+                let under = format!("{{ {{ apply mod_under; arith }} | {{ {proof} }} }}");
+                add(guard, Fact(x, Cmp::Lt, b), under);
                 add(guard, Fact(a, Cmp::Eq, sum), proof);
             }
             Node::Scan(..) => {

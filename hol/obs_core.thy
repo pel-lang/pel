@@ -15,7 +15,9 @@ primrec vla:
   (!d n m k (r:num -> num) o. vla (Vext d n m k) r o = o) /\
   (!d n (r:num -> num) o. vla (Vinsh d n) r o = o) /\
   (!d n (r:num -> num) o. vla (Vmovh d n) r o = o) /\
-  (!d n m (r:num -> num) o. vla (Vand d n m) r o = o);
+  (!d n m (r:num -> num) o. vla (Vand d n m) r o = o) /\
+  (!d n m (r:num -> num) o. vla (Vhi d n m) r o = o) /\
+  (!d n (r:num -> num) o. vla (Vshrn d n) r o = o);
 
 primrec ala:
   (!a b c d e (r:num -> num) (p:num) o. ala (Movw a b c d e) r p o = o) /\

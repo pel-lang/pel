@@ -252,6 +252,7 @@ impl<'a> Builder<'a> {
         };
         let mut initial = vec![start];
         let index = self.term(Value::Index);
+        self.titles.insert(index.0, name.into());
         let length = self.term(Value::Argument(length_slot));
         let mut candidates = Vec::new();
         let max = self.term(Value::Num(u64::MAX));
@@ -274,6 +275,7 @@ impl<'a> Builder<'a> {
             };
             let tag = self.tag(id);
             let local = self.term(Value::Carried(names.len(), tag));
+            self.titles.insert(local.0, n.clone());
             representable.push(Test(local, Cmp::Le, max));
             if tag.is_none() {
                 candidates.extend([Test(local, Cmp::Le, index), Test(local, Cmp::Le, length)]);

@@ -1,6 +1,6 @@
 use super::call::swapped;
 use super::{answer, cell, plain, touched, Writer, TRY};
-use crate::arm::Reg;
+use crate::arm::{input, Reg, FUEL};
 use crate::flow::{Claim, Node, Slot};
 use std::fmt::Write;
 
@@ -148,6 +148,13 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             .collect::<Vec<_>>();
         same.extend(self.kept());
         same.extend([30, 31]);
+        if self.acting {
+            let words = self.flow.words as Reg;
+            same.extend(FUEL..=FUEL + words);
+            let streams = self.outer.signature.buffers.iter().filter(|b| b.ghost);
+            let streams = streams.flat_map(|b| [b.region.0, b.region.length()]);
+            same.extend(streams.map(input));
+        }
         same.sort_unstable();
         same.dedup();
         let mut rules = Vec::new();
@@ -220,7 +227,8 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             let spot = |b: (usize, _, _)| format!(" \"{}\"", plain(Slot::Param(b.0)));
             claim.bound.map_or(String::new(), spot)
         };
-        let held = self.known(first).facts();
+        let mut held = self.known(first).claims;
+        held.retain(Claim::is_plain);
         let stated = self.flow.blocks[first].stated.clone();
         for (i, (_, raw)) in stated.iter().enumerate() {
             let real = self.flow.recall_claim(raw, ends.0, ends.1);
@@ -249,7 +257,8 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         ));
         line(format!("unfold_at allowed [hold{tag}_def]"));
         line("rewrite [turned]".into());
-        line(format!("apply follow \"over{tag} K G q e\""));
+        let follow = if self.acting { "acts_follow" } else { "follow" };
+        line(format!("apply {follow} \"over{tag} K G q e\""));
         let before = std::mem::take(&mut out);
         let known = self.known(first).texts(self.flow, &plain).len();
         let entries = self.entries(first).len() + self.kept().len();
@@ -262,7 +271,10 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             out.push_str(&text);
             out.push('\n');
         };
-        let answers = (0..self.flow.answers.max(1))
+        let answers = self
+            .flow
+            .replies()
+            .into_iter()
             .map(answer)
             .collect::<Vec<_>>();
         let shown = answers.join(" ");
@@ -380,7 +392,8 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         }
         line("have joined \"veil K g m = veil H (veil A m g) w\" { rewrite [hide, last]; have s \"veil H (veil A m g) (veil A h m) = veil (minus H A) g m\" { apply veil_join; assumption }; rewrite [s] }".into());
         line("have quiet \"still H (r 31) (veil A m g) G\" { have s \"still K (q 31) g G\" { assumption }; unfold_at s [hide, e31]; apply still_join >> assumption }".into());
-        line("rewrite [shape, joined]; apply leave".into());
+        let leave = if self.acting { "acts_leave" } else { "leave" };
+        line(format!("rewrite [shape, joined]; apply {leave}"));
         let mut exists = String::new();
         for v in &answers {
             write!(exists, "exists \"{v}\"; ").unwrap();

@@ -2,10 +2,19 @@ use system;
 
 const STUCK: usize = 5;
 
+spec fn failed(before: usize, error: usize) -> usize {
+    if error == 0 { before } else { before + 1 }
+}
+
 fn open_input(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent),
+        io.faults == failed(old(io.faults), result.1)
 {
-    loop {
+    loop
+        invariant io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent),
+            io.faults == old(io.faults)
+    {
         let (file, error) = open_read(path);
         if error != INTERRUPTED {
             return (file, error);
@@ -15,8 +24,13 @@ fn open_input(path: &[u8]) -> (usize, usize) with io
 
 fn open_both(path: &[u8]) -> (usize, usize) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent),
+        io.faults == failed(old(io.faults), result.1)
 {
-    loop {
+    loop
+        invariant io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent),
+            io.faults == old(io.faults)
+    {
         let (file, error) = open_write(path);
         if error != INTERRUPTED {
             return (file, error);
@@ -34,11 +48,18 @@ fn cut_file(file: usize, size: usize) -> usize with io {
 }
 
 fn read_all(file: usize, room: &mut [u8]) -> (usize, usize) with io
-    ensures result.0 <= room.len()
+    ensures result.0 <= room.len(), io.got == old(io.got) + result.0,
+        result.0 > 0 ==> io.got <= io.input.len(),
+        forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
+        result.1 == 0 && result.0 < room.len() ==> io.ended == 1,
+        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1)
 {
     let mut at = 0;
     while at < room.len()
-        invariant at <= room.len()
+        invariant at <= room.len(), io.got == old(io.got) + at,
+            at > 0 ==> io.got <= io.input.len(),
+            forall j in 0..at: room[j] == io.input[old(io.got) + j],
+            io.sent == old(io.sent), io.faults == old(io.faults)
     {
         let (got, error) = read(file, room[at..room.len()]);
         if error == 0 {
@@ -64,10 +85,24 @@ fn read_some(file: usize, room: &mut [u8]) -> (usize, usize) with io
     }
 }
 
-fn write_all(file: usize, text: &[u8]) -> usize with io {
+fn write_all(file: usize, text: &[u8]) -> usize with io
+    ensures io.got == old(io.got), io.ended == old(io.ended),
+        old(io.sent) <= io.sent, io.sent <= old(io.sent) + text.len(),
+        file != OUTPUT ==> io.sent == old(io.sent),
+        file == OUTPUT && result == 0 ==> io.sent == old(io.sent) + text.len(),
+        old(io.sent) < io.sent ==> io.sent <= io.output.len(),
+        forall j in 0..text.len(): old(io.sent) + j < io.sent ==>
+            io.output[old(io.sent) + j] == text[j],
+        io.faults == failed(old(io.faults), result)
+{
     let mut at = 0;
     while at < text.len()
-        invariant at <= text.len()
+        invariant at <= text.len(), io.got == old(io.got), io.ended == old(io.ended),
+            file == OUTPUT ==> io.sent == old(io.sent) + at,
+            file != OUTPUT ==> io.sent == old(io.sent),
+            old(io.sent) < io.sent ==> io.sent <= io.output.len(),
+            forall j in 0..at: file == OUTPUT ==> io.output[old(io.sent) + j] == text[j],
+            io.faults == old(io.faults)
     {
         let (sent, error) = write(file, text[at..text.len()]);
         if error == 0 {

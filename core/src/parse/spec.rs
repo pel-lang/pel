@@ -1,3 +1,4 @@
+use super::history::past;
 use super::record::{self, Form, Shape};
 use super::{Claim, Expr, Guard, Parser};
 use crate::model::{Unit, Width};
@@ -342,17 +343,17 @@ impl Expr {
     pub(crate) fn specified(&self) -> bool {
         match self {
             Self::Spec(..) | Self::Binary(..) => true,
-            Self::Name(name) => name.starts_with("result."),
-            Self::Num(_) | Self::Variant(..) | Self::Length(_) => false,
+            Self::Name(name) => name.starts_with("result.") || past(name),
+            Self::Num(_) | Self::Variant(..) => false,
+            Self::Length(name) => past(name),
             Self::Record(_, all) => all.iter().any(Self::specified),
             Self::Predicate(c) => c.0.specified() || c.2.specified(),
             Self::Old(a) => a.specified() || a.answers(),
-            Self::At(_, a, _) | Self::Matches(_, a, _) => a.specified(),
-            Self::Find(a, b)
-            | Self::Slice(_, a, b)
-            | Self::Plus(a, b)
-            | Self::Times(a, b)
-            | Self::Minus(a, b) => a.specified() || b.specified(),
+            Self::At(name, a, _) | Self::Matches(name, a, _) => past(name) || a.specified(),
+            Self::Slice(name, a, b) => past(name) || a.specified() || b.specified(),
+            Self::Find(a, b) | Self::Plus(a, b) | Self::Times(a, b) | Self::Minus(a, b) => {
+                a.specified() || b.specified()
+            }
         }
     }
 }

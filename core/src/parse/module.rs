@@ -41,17 +41,17 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
         let outside = !public && tokens[at].1 == "system";
         at += usize::from(outside);
         let kind = tokens[at].1;
-        if outside && kind != "fn" {
+        if outside && !matches!(kind, "fn" | "io") {
             return Err(format!("line {line}: expected 'system fn'"));
         }
-        at += 1;
+        at += usize::from(kind != "io");
         if kind == "spec" {
             at += 1;
         }
         if public && kind != "fn" {
             return Err(format!("line {line}: only a function can be public"));
         }
-        if !opens(kind) {
+        if !opens(kind) && !(outside && kind == "io") {
             return Err(format!("line {line}: expected a declaration"));
         }
         let name = tokens.get(at).map_or("", |t| t.1);
@@ -169,7 +169,7 @@ impl<'a> Text<'a> {
 }
 
 fn shared(kind: &str) -> bool {
-    matches!(kind, "const" | "enum" | "struct" | "fold")
+    matches!(kind, "const" | "enum" | "struct" | "fold" | "io")
 }
 
 struct Loader<'a, 'b> {
@@ -218,7 +218,7 @@ impl<'a> Loader<'a, '_> {
 fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option<Place>, String> {
     let text = &texts[from];
     let (word, called) = (text.word(at), text.called(at));
-    if text.field(at) {
+    if text.field(at) || word == "io" && text.word(at + 1) != "." {
         return Ok(None);
     }
     let fits = |item: &Item| item.name == word && (called || shared(item.kind));
@@ -320,6 +320,9 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
     let mut fresh = BTreeMap::new();
     for &(t, k) in kept.iter().filter(|p| p.0 < last) {
         let item = &texts[t].items[k];
+        if item.kind == "io" {
+            continue;
+        }
         let twin = |&&(u, j): &&Place| u != t && texts[u].items[j].name == item.name;
         let taken = loose
             .get(item.name)

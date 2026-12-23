@@ -1,7 +1,10 @@
 use super::{Access, Unit, Width};
 
 pub const INPUTS: usize = 20;
-pub const GHOST: usize = INPUTS;
+pub const GHOST: usize = 40;
+pub const WORDS: usize = GHOST + 1;
+pub const STREAMS: usize = GHOST + 10;
+pub const GHOSTS: usize = GHOST + 23;
 pub const DIRECT: usize = 12;
 pub const STACK: u64 = 1 << 20;
 
@@ -21,6 +24,7 @@ pub struct Buffer {
     pub access: Access,
     pub unit: Unit,
     pub fixed: Option<u64>,
+    pub ghost: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -35,6 +39,7 @@ pub struct Signature {
     pub buffers: Vec<Buffer>,
     pub scalars: Vec<Scalar>,
     pub stack: Option<u64>,
+    pub words: Vec<String>,
 }
 
 impl Signature {
@@ -42,7 +47,23 @@ impl Signature {
         self.buffers.iter().any(|b| b.access == Access::Write)
     }
     pub fn slots(&self) -> usize {
-        2 * self.buffers.len() + self.scalars.len()
+        2 * self.real().count() + self.scalars.len()
+    }
+    pub fn real(&self) -> impl Iterator<Item = &Buffer> {
+        self.buffers.iter().filter(|b| !b.ghost)
+    }
+    pub fn add_history(&mut self, words: &[String], streams: &[String]) {
+        self.words = words.to_vec();
+        for (k, name) in streams.iter().enumerate() {
+            self.buffers.push(Buffer {
+                name: name.clone(),
+                region: Region(STREAMS + 2 * k),
+                access: Access::Read,
+                unit: Unit::BYTE,
+                fixed: None,
+                ghost: true,
+            });
+        }
     }
     pub fn buffer(&self, name: &str) -> Option<&Buffer> {
         self.buffers.iter().find(|b| b.name == name)
@@ -89,6 +110,7 @@ impl Signature {
             access,
             unit,
             fixed: None,
+            ghost: false,
         });
     }
     pub fn add_scalar(&mut self, name: String, width: Width) {
@@ -108,7 +130,7 @@ impl Signature {
         if self.slots() > INPUTS {
             return Err("too many input words".into());
         }
-        if self.buffers.iter().any(|b| b.region.length() >= DIRECT) {
+        if self.real().any(|b| b.region.length() >= DIRECT) {
             return Err("a slice must lie in the first twelve input words".into());
         }
         if self

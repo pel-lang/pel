@@ -11,10 +11,12 @@ typedef struct {
   u64 x, y;
 } pair;
 extern pair trace_read(const char *text, u64, u32 *names, u64, u32 *table, u64);
+extern u64 trace_names(const char *text, u64, const u32 *names, u64,
+                       const u32 *table, u64, u64 records);
 extern pair trace_check(u32 *hash, u64, u32 *store, u64, u32 *memo, u64,
                         u32 *state, u64);
 
-enum { NAMES = 396887040, TABLE = 405275648, REPORTED = 8 };
+enum { NAMES = 396887040, LOG = 405275648, TABLE = 510133248, REPORTED = 8 };
 static const u64 HASH = 1u << 26, STORE = 1u << 28, MEMO = 1u << 18,
                  STEPS = 1u << 27;
 
@@ -56,8 +58,11 @@ int main(int argc, char **argv) {
       return 1;
     }
     double t0 = now();
-    pair r = trace_read(text, st.st_size, s + NAMES, TABLE - NAMES, s + TABLE,
+    pair r = trace_read(text, st.st_size, s + NAMES, LOG - NAMES, s + TABLE,
                         STEPS);
+    if (r.x && !trace_names(text, st.st_size, s + NAMES, LOG - NAMES, s + TABLE,
+                            STEPS, r.y - 2))
+      r.x = 0;
     double t1 = now();
     if (r.x)
       r = trace_check(h, HASH, a, STORE, q, MEMO, s, TABLE + STEPS);

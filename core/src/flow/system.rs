@@ -55,6 +55,7 @@ pub(super) fn code(system: &System) -> Code {
     Code {
         placed: vec![0],
         size: 4 * code.len(),
+        own: 0,
         base: 0,
         linked: false,
         touched: written.filter(|&r| r < 16).chain([0, 1]).collect(),

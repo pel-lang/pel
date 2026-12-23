@@ -743,7 +743,7 @@ spec fn shape(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize, u: us
     else if k == THM { z == 0 && proves(a, i, x, y, u, v, w) == true }
     else if k == CLEAR { z == 0 && clear(a, i, x, y) == true }
     else if k >= DONE && k < CLEAR { shown(a, i, k - DONE, x, y, z) == true }
-    else if k == TYDEF { z == 0 && founds(a, i, x, y) == true }
+    else if k == TYDEF { founds(a, i, x, y) == true }
     else if k == RECAST { chained(a, i, x, ENV) == true && y < i && z < i && recast(a, x, y, z, y + 1) == true }
     else if k == MAPPED { mapping(a, i, 3, x, y, z) == true }
     else if k == MAPPED + 1 { mapping(a, i, 4, x, y, z) == true }
@@ -4414,13 +4414,13 @@ fn try_fact(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, d: usiz
         let g = try_mapping(a, n, 4, x, y, z, d, e);
         return g;
     }
+    if k == TYDEF {
+        let g = try_tydef(a, n, x, y, d);
+        return g;
+    }
     if z != 0 { return false; }
     if k == CLEAR {
         let g = try_clear(a, n, x, y, d, e);
-        return g;
-    }
-    if k == TYDEF {
-        let g = try_tydef(a, n, x, y, d);
         return g;
     }
     if x >= n || y >= n { return false; }

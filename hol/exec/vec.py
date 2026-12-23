@@ -274,6 +274,20 @@ qed''' % (B, S, V('n'), S, ln('n'), V('n'), '; '.join('have bn%d "lanes r n %d =
     L.append(thm('qvand', 'Vand d n m', 'd n m', ['n < 32', 'm < 32'], 'd n m %s %s' % (V('n'), V('m')),
                  'vb4 (BAND (vw4 (lanes r n) (DIV i 4)) (vw4 (lanes r m) (DIV i 4))) i', 'qandl %s %s' % (V('n'), V('m')), 'apply vb4_small',
                  'have dl "DIV i 4 < 4" { apply div4_lt; assumption }\n    %s\n    %s' % (W4EQ('a1', 'n'), W4EQ('a2', 'm')), 'a1, a2', ln('n') + '; ' + ln('m')))
+    L.append('define qhil a b i = if vbyte b i < vbyte a i then 255 else 0;')
+    L.append('define qvhi (d:num) (n:num) (m:num) vn vm z c p nf vf %s = %s;' % (S, FIN % ('qhil vn vm', S)))
+    L.append(thm('qvhi', 'Vhi d n m', 'd n m', ['n < 32', 'm < 32'], 'd n m %s %s' % (V('n'), V('m')),
+                 'if lanes r m i < lanes r n i then 255 else 0', 'qhil %s %s' % (V('n'), V('m')),
+                 'cases "vbyte %s i < vbyte %s i" >> simp' % (V('m'), V('n')),
+                 'have a1 "lanes r n i = vbyte %s i" { apply ln; assumption }\n    have a2 "lanes r m i = vbyte %s i" { apply lm; assumption }' % (V('n'), V('m')), 'a1, a2', ln('n') + '; ' + ln('m')))
+    pair = 'MOD (DIV (MOD (%s (2 * i)) 256 + 256 * MOD (%s (2 * i + 1)) 256) 16) 256'
+    L.append('define qshrnl a i = if i < 8 then %s else 0;' % (pair % ('vbyte a', 'vbyte a')))
+    L.append('define qvshrn (d:num) (n:num) vn z c p nf vf %s = %s;' % (S, FIN % ('qshrnl vn', S)))
+    L.append(thm('qvshrn', 'Vshrn d n', 'd n', ['n < 32'], 'd n %s' % V('n'),
+                 'if i < 8 then %s else 0' % (pair % ('lanes r n', 'lanes r n')), 'qshrnl %s' % V('n'),
+                 'cases "i < 8" { have cc "i < 8" { assumption }; simp [cc]; apply mod256 } { have cc "~(i < 8)" { assumption }; simp [cc] }',
+                 'have a1 "(if i < 8 then %s else 0) = (if i < 8 then %s else 0)" { cases "i < 8" { have x "lanes r n (2 * i) = vbyte %s (2 * i)" { apply ln; arith }; have y "lanes r n (2 * i + 1) = vbyte %s (2 * i + 1)" { apply ln; arith }; simp [x, y] } { simp } }' % (pair % ('lanes r n', 'lanes r n'), pair % ('vbyte ' + V('n'), 'vbyte ' + V('n')), V('n'), V('n')),
+                 'a1', ln('n')))
     return L
 
 

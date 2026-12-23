@@ -1,4 +1,4 @@
-define ghost i = i = 1000;
+define ghost i = i = 1000 \/ (40 < i /\ i < 50);
 define passing i = scratch i \/ ghost i;
 
 define rings (a:num) (h:num -> num) p = h p = 1 /\ h (p + 1) = a /\ h (p + 2) = 0 /\ h (p + 3) = 212;
@@ -6,7 +6,7 @@ define rings (a:num) (h:num -> num) p = h p = 1 /\ h (p + 1) = a /\ h (p + 2) = 
 define acts ask reply answer K f R W s (P:mach -> bool) =
   !X. (!s. P s ==> X s) ==> (!s. returns f R W s X ==> X s) ==>
     (!(r:num -> num) z c p (h:num -> num) nf vf. K p ==> ask R W r h ==>
-      (!w v e y d m a b. reply R W r h v e m ==> (!q. ~W q ==> m q = h q) ==> answer r v e w d ==>
+      (!w v e y d m a b. reply R W r h w v e m ==> (!q. ~W q ==> m q = h q) ==> answer r v e w d ==>
         X (Mach w y d (p + 4) m a b)) ==>
       X (Mach r z c p h nf vf)) ==>
     X s;
@@ -14,7 +14,7 @@ define acts ask reply answer K f R W s (P:mach -> bool) =
 define obeys ring ask reply answer R W s (P:mach -> bool) =
   !X. (!s. P s ==> X s) ==> (!s t. runs R W s t ==> X t ==> X s) ==>
     (!(r:num -> num) z c p (h:num -> num) nf vf. rings ring h p ==> ask R W r h ==>
-      (!w v e y d m a b. reply R W r h v e m ==> (!q. ~W q ==> m q = h q) ==> answer r v e w d ==>
+      (!w v e y d m a b. reply R W r h w v e m ==> (!q. ~W q ==> m q = h q) ==> answer r v e w d ==>
         X (Mach w y d (p + 4) m a b)) ==>
       X (Mach r z c p h nf vf)) ==>
     X s;
@@ -45,7 +45,7 @@ proof
 qed
 
 theorem acts_ring: !ask reply answer K f R W r z c p h nf vf P. K p ==> ask R W r h ==>
-  (!k w v e y d m a b. (!i. k i = r i) ==> reply R W k h v e m ==> (!q. ~W q ==> m q = h q) ==> answer k v e w d ==>
+  (!k w v e y d m a b. (!i. k i = r i) ==> reply R W k h w v e m ==> (!q. ~W q ==> m q = h q) ==> answer k v e w d ==>
     acts ask reply answer K f R W (Mach w y d (p + 4) m a b) P) ==>
   acts ask reply answer K f R W (Mach r z c p h nf vf) P
 proof
@@ -224,11 +224,6 @@ proof
   apply returns_weaken "f" "R" "W" "s" "P" { intro; apply acts_leave; assumption } { assumption }
 qed
 
-define observed_io entry v (result:num -> num) t =
-  settles t (\u. u 0 = v /\ (!i. 18 <= i ==> ~passing i ==> u i = entry i)) result (entry 30);
-
-define promises_io laws (r:num -> num) h t = ?v m. observed_io r v m t /\ laws r h v m;
-
 define conforms_io ring ask reply answer (allowed:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool)
     (effect:(num -> num) -> (num -> num) -> mach -> bool) image =
   !R W (r:num -> num) z c p (h:num -> num) nf vf.
@@ -287,4 +282,67 @@ proof
   intro; note all lanes_same "x" "u" "n"
   have each "!k. k < 16 ==> lanes x n k = lanes u n k" { intro; apply all >> assumption }
   split >> { rewrite [dget_def, hget_def]; simp [each] }
+qed
+
+define answerable (ask:(num -> bool) -> (num -> bool) -> (num -> num) -> (num -> num) -> bool) reply answer =
+  !R W (r:num -> num) (h:num -> num). ask R W r h ==> 0 < r 1000 ==>
+    ?(w:num -> num) v (d:bool) (m:num -> num). reply R W r h w v 0 m /\ (!q. ~W q ==> m q = h q) /\ answer r v 0 w d;
+
+theorem calm_word: !(r:num -> num) (g:num -> num) i. ~ghost i ==>
+  (if i = 1000 then 0 else if (40 < i /\ i < 50) then g i else r i) = r i
+proof
+  intro
+  have a "~(i = 1000)" { intro; have q "ghost i" { unfold [ghost_def]; left; assumption }; absurd }
+  have b "~(40 < i /\ i < 50)" { intro; have q "ghost i" { unfold [ghost_def]; right; split >> assumption }; absurd }
+  simp
+qed
+
+theorem linux_able: !(r:num -> num) v (g:num -> num). 0 < r 1000 ==> v < 18446744073709547521 ==>
+  ?w d. linux_answer r v 0 w d /\ (!i. 40 < i ==> i < 50 ==> w i = g i)
+proof
+  intro; exists "\i. if i = 0 then v else if i = 1000 then 0 else if (40 < i /\ i < 50) then g i else r i"; exists "F"
+  rewrite [linux_answer_def]; conjs >> { { left; simp; assumption } | { left; simp } | { intro; simp; apply calm_word; assumption } | { intro; have a "~(i = 0)" { arith }; have b "~(i = 1000)" { arith }; simp } | { simp; assumption } }
+qed
+
+theorem macos_able: !(r:num -> num) v (g:num -> num). 0 < r 1000 ==> v < 18446744073709547521 ==>
+  ?w d. macos_answer r v 0 w d /\ (!i. 40 < i ==> i < 50 ==> w i = g i)
+proof
+  intro; exists "\i. if i = 0 then v else if i = 1000 then 0 else if (40 < i /\ i < 50) then g i else r i"; exists "F"
+  have big "v < WORD" { simp [WORD_def]; arith }
+  rewrite [macos_answer_def]; conjs >> { { left; simp; assumption } | { left; simp } | { intro; simp; apply calm_word; assumption } | { intro; have a "~(i = 0)" { arith }; have b "~(i = 1000)" { arith }; simp } | { simp; assumption } }
+qed
+
+theorem wiped_live: !(mask:num -> bool) (h:num -> num). live mask h (\q. if mask q then 0 else h q)
+proof
+  intro; unfold [live_def, framed_def]; split
+  { intro; simp }
+  { intro; cases "(mask x):bool" { right; simp; arith } { left; simp } }
+qed
+
+theorem wiped_kept: !(mask:num -> bool) (W:num -> bool) (h:num -> num).
+  (!q. mask q ==> W q) ==> !q. ~W q ==> (if mask q then 0 else h q) = h q
+proof
+  intro; have off "~mask q" { intro; have own "W q" { apply h1; assumption }; absurd }; simp
+qed
+
+theorem permitted: !W p n q. permits W p n ==> byte_in p n q ==> W q
+proof
+  intro; unfold_at h1 [permits_def]; unfold_at h2 [byte_in_def]
+  obtain "?i. q = p + i" { exists "DIFF q p"; diffs; arith }
+  have here "W (p + i)" { apply h1; arith }
+  simp; assumption
+qed
+
+theorem veil_seal: !(H:num -> bool) mask G h m. live mask (veil H G h) m ==> (!x. mask x ==> ~H x) ==>
+  veil H G (veil H h m) = m
+proof
+  intro; unfold_at h1 [live_def, framed_def]; ext; cases "H x"
+  { have off "~mask x" { intro; have no "~H x" { apply h2; assumption }; absurd }
+    have a "m x = veil H G h x" { apply h1; assumption }
+    have b "veil H G h x = G x" { apply veil_in; assumption }
+    have c "veil H G (veil H h m) x = G x" { apply veil_in; assumption }
+    rewrite [a, b, c] }
+  { have a "veil H G (veil H h m) x = veil H h m x" { apply veil_out; assumption }
+    have b "veil H h m x = m x" { apply veil_out; assumption }
+    rewrite [a, b] }
 qed

@@ -241,7 +241,10 @@ impl Flow {
             let evens = evens.map(|(i, (a, b))| format!("have even{i} \"{a} = {b}\" {NEAR}; "));
             let evens = evens.collect::<String>();
             let rules = (0..pairs.len()).map(|i| format!("even{i}"));
-            let rules = rules.collect::<Vec<_>>().join(", ");
+            let mut rules = rules.collect::<Vec<_>>().join(", ");
+            if text.contains("+ (0)") {
+                rules.push_str(", add_zero");
+            }
             let direct = match pairs.is_empty() {
                 true => String::new(),
                 false => format!(" | {{ {evens}have part \"{text}\" {{ assumption }}; unfold_at part [{rules}]; {NEAR} }}"),

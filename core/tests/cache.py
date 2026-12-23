@@ -20,13 +20,15 @@ class Server:
     def __init__(self, command, port):
         self.port = port
         self.process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(100):
+        for _ in range(1200):
             try:
                 self.connect().close()
                 return
             except OSError:
+                if self.process.poll() is not None:
+                    break
                 time.sleep(0.05)
-        raise RuntimeError("the server did not start")
+        raise RuntimeError(f"the server did not start: {self.process.poll()}")
 
     def connect(self):
         s = socket.create_connection(("127.0.0.1", self.port), timeout=10)

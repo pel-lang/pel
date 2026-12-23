@@ -191,7 +191,7 @@ machine. The match is the last byte. The C code is compiled with `clang -O3`.
 
 | Code | 16 bytes | 64 bytes | 1 KiB | 64 KiB |
 | --- | ---: | ---: | ---: | ---: |
-| `line_end` in Pel | 10.6 | 16.9 | 16.3 | 19.5 |
+| `line_end` in Pel | 12.5 | 19.1 | 17.2 | 20.5 |
 | C, one byte at a time | 3.0 | 3.6 | 3.8 | 3.9 |
 | C, `memchr` for each of the two bytes | 5.2 | 13.8 | 27.3 | 30.9 |
 | C, NEON, 64 bytes at a time | 12.7 | 23.1 | 48.6 | 51.7 |
@@ -282,6 +282,19 @@ declaration for a call. The session can reuse the generated artifacts.
 to the independent receiver. Its `Hits` and `Files` count proofs with matching
 content and dependencies. A new session starts with empty proof caches.
 
+The proofs of the five model files are kept in `model/` next to the prover, so
+a new session does not prove them again. The key covers the prover and the
+text of every model file. The receiver of each session still replays these
+proofs from the start.
+
+The reuse assumes that nobody else writes to the folder of the prover. The
+files are checked against an index in the same folder. This finds damage, but
+not a stored model with other definitions and a matching index. The receiver
+does not find it either, because it only knows that the proofs are valid, not
+which theory files they come from. For a run that decides a release, set
+`PEL_MODEL=0`. The model is then proved from the theory files. The store is
+only compared with the result, and any difference is an error.
+
 The search for a proof script is remembered on disk, goal by goal, in
 `~/.cache/pel` or in the directory named by `PEL_CACHE`. `PEL_CACHE=0` turns
 this off. Sessions and worktrees share the entries. A goal is found again by
@@ -302,15 +315,19 @@ searches the goal again before it reports an error. If the receiver refuses a
 candidate with remembered proofs, the session proves all of it again.
 
 A large machine-code proof is divided into files. The first holds the
-specifications, the contracts of the private functions and the placed
-instructions. Then follow files with one or more private functions. Each uses
-the contracts of the functions it calls, and passes on only the theorem that
-its functions meet their own contracts. They are proved in separate processes,
-three at a time. The last file, `candidate`, decodes the image and joins these
+specifications and the contracts of the functions. Then follow files with one
+or more functions. Each function is proved about its own instructions at any
+address, and about the functions it calls it only assumes that they meet their
+contracts, wherever they are. So these files do not depend on each other. A
+function that gets longer changes no proof about another one, unless it also
+changes which registers the other one has to keep. They are proved in separate
+processes, three at a time. The last file, `candidate`, decodes the image,
+puts every function at its address and joins these
 theorems into the claim about its exact bytes. That claim and its checks are
 the same with and without a division. The request and the receipt list the
 other files under `Pieces`, and a bundle holds them as `piece00.holproof` and
-so on. There are at most 48.
+so on. There are at most 48. Programs with system calls are divided in the same
+way, and each system call has its own proof.
 
 The scripts take up to about 128 MB and the proofs up to about 2 GB. The
 entries that nobody used for the longest time leave first.
@@ -343,6 +360,11 @@ add `--linked EXECUTABLE append` to the receiving command to check the bytes
 at that symbol in the unstripped executable. The receipt identifies the
 executable, symbol and image. Run `python3 -IB core/tests/verification.py`
 for the complete native example and rejection tests on AArch64.
+
+Run `python3 -IB core/tests/whole.py` on request. It proves two large programs,
+`term_admit` and `trace_check`, each as one linked image. This takes minutes
+and up to 3 GB of memory. Add `--python` to replay the proofs with the Python
+receiver as well.
 
 ## Checking a prefix
 
@@ -877,14 +899,15 @@ helpers read strings, literals, digits and numbers.
 
 [document](examples/document.pel) reads a JSON text into a tape that a program
 can use without reading the text again. `json_read(tape, out, text)` returns a
-code and a number. **`json_read` has no proof yet**, and neither has
-`plain_values`, which reads the common values. Both are tested against the
+code and a number. The proof covers `json_read` with everything it calls: it
+stays inside its slices, never overflows and always ends. **The proof does not
+say yet that the tape represents the text.** That is tested against the
 JSONTestSuite and against Python on random and changed documents.
 
-The helpers for the less common values have proofs. `decode` and `number` stay
-inside their slices. `natural` and `digits` return the exact integer. `escape`
-writes the UTF-8 form of the code point, and `rune` accepts only well-formed
-characters. `decode` does not state yet that its output is the whole string.
+Some helpers for the less common values prove more. `natural` and `digits`
+return the exact integer. `escape` writes the UTF-8 form of the code point, and
+`rune` accepts only well-formed characters. The main loop reads common values
+without these helpers.
 
 - `tape` holds two 64-bit words for each value, in document order. The first
   value starts at word 2. A key stands before its value. Word 0 is the length
@@ -914,6 +937,19 @@ characters. `decode` does not state yet that its output is the whole string.
 even. It multiplies by a table of powers of five. If more than 19 digits leave
 two candidates, it compares the exact numbers. The proof covers memory accesses
 and overflow. The rounding is tested, not proved.
+
+[lz4](examples/lz4.pel) decompresses one LZ4 block.
+`lz4_block(out, start, src)` writes behind the first `start` bytes of `out`,
+and matches can reach back into them. **It has no proof yet.** A test compares
+it with a simple decoder on random and damaged blocks, with guard pages around
+all slices.
+
+- `Ok` comes with the end of the result in `out`. The bytes behind it can hold
+  anything. The first `start` bytes stay as they are.
+- `Invalid` and `Full` come with the place in `src` of the sequence that is
+  damaged or does not fit into `out`.
+- It refuses an offset of zero, which the C library accepts. It accepts a match
+  close to the end of a block, which the C library refuses.
 
 [probe](examples/probe.pel) and [insert](examples/insert.pel) work on an
 open-addressing hash table. A `u64` slice holds the keys and values.
@@ -977,19 +1013,37 @@ the used bytes are exactly one request in the Redis format, and the command and
 its first argument are where the format puts them. Later arguments are proved
 to lie inside the request. An integer or bulk reply reads back as the value it
 was written for. The proofs do not promise that every valid request is
-accepted, and they say nothing about the text of errors. **The commands and
-`cache_serve` have no proof yet.** They are tested. The proven `redis_serve`
-and `store_*` above stay as they are.
+accepted, and they say nothing about the text of errors. The proven
+`redis_serve` and `store_*` above stay as they are.
 
-Two steps of the store have proofs: `find`, which looks up a key, and
-`unlink`, which removes one. Both rely on an invariant. Records follow each
-other from the oldest to the newest position without overlap. The chain of a
-bucket goes from newer to older records and holds exactly the live records of
-that bucket. The counts of keys, bytes and deadlines are exact. `find` returns
-a live record with the key, or no live record has it. `unlink` removes that
-record, keeps all others and keeps the invariant. **No proof shows yet that the
-other functions keep the invariant**, so nothing is proved about a whole
-request. `core/tests/cache.c` checks the invariant between random commands.
+Four commands have proofs: `GET`, `STRLEN`, `DEL` and `EXISTS` (`get`,
+`measure`, `drop_all`, `count_all`). They stay inside their buffers, keep the
+invariant of the store below, and write one well-formed reply: an integer, a
+bulk string, the nil reply, or one line without a line break inside. `get`
+can also ask for more room. The proofs do not say that the reply holds the
+stored value, or that the count is exact. They ask for keys and requests below
+2^32 bytes. **The other commands and `cache_serve` have no proof yet**, so
+nobody has proved that the callers meet these conditions. They are tested.
+
+Four functions of the store have proofs, with every function they call:
+`cache_open`, `cache_find`, `cache_drop` and `cache_clear`. They rely on an
+invariant of the store:
+
+- Records follow each other from the oldest to the newest position without
+  overlap.
+- The chain of a bucket goes from newer to older records and holds exactly the
+  live records of that bucket.
+- No two live records have the same key.
+- The counts of keys, bytes and deadlines are exact.
+
+An empty store has the invariant, and the other three functions keep it. After
+`cache_drop` no live record has the key. Every other live record is still live,
+with the same key, value and deadline, and no record is new. `cache_find`
+returns the live record with the key. If there is none, or if its deadline has
+passed, it returns `m.len()`, and an expired record is gone. The contracts do
+not say what the log contains. **`cache_put`, eviction and the growth of the
+table have no proof yet**, so nothing is proved about a whole request.
+`core/tests/cache.c` checks the invariant between random commands.
 
 - Strings: `GET`, `SET` with `NX`, `XX`, `GET`, `EX`, `PX`, `EXAT`, `PXAT` and
   `KEEPTTL`, `SETNX`, `SETEX`, `PSETEX`, `GETDEL`, `GETSET`, `MGET`, `MSET`,
@@ -1145,7 +1199,10 @@ two terms compares two numbers. Old nodes never change.
   of a bound index or substitutes several variables at once. It stores the
   result as evidence for `term_admit`.
 - Both contracts keep the whole store well formed. A definition is a constant
-  that contains its own body, so no rule depends on a name.
+  that contains its own body, so the kernel needs no name for it. The node of a
+  new type also holds a number that the host chooses. The host must give each
+  type name its own number: two names with one number and one theorem would be
+  the same type.
 - The answer `4294967295` means that the step was refused or a table was
   full. The contract does not promise that every valid step is accepted.
 
@@ -1184,9 +1241,12 @@ its arguments. Names become numbers from a table that later files can share.
   newline and was read to its end. The table has one record per line, in
   order. Each record holds the kind of its line and the number of its
   arguments, and every number equals the digits in the text.
-- The contract does not say which letters a name number stands for or that
-  different names get different numbers. A native test checks both. It also
-  does not promise that every valid text is accepted.
+- A later call keeps the number and the letters of every earlier name.
+- `trace_names` checks the names after `trace_read`. If it accepts, every name
+  number in the table stands for the letters at its place in the text, no two
+  numbers stand for the same letters, and the numbers of `bool`, `ind`, `fun`,
+  `=` and `@` are the ones the checker uses.
+- Neither function promises that every valid text is accepted.
 
 [replay](examples/replay.pel) is the rest of the checker in Pel. `trace_check`
 takes the table and does the work of `checker/main.c`: types, terms,
@@ -1195,8 +1255,9 @@ substitutions and the expansion of arithmetic. Its [host](examples/replay.c)
 only maps files and memory and prints the counts.
 
 - `trace_check` is proved as one linked image, together with every function it
-  calls and its stack bound. The proof has 43 pieces and needs up to 2.7 GB of
-  memory. The Go receiver checked it. No test repeats this whole proof yet.
+  calls and its stack bound. The proof is split into pieces and needs up to
+  2.9 GB of memory with one worker. The Go receiver checked it. No test repeats
+  this whole proof yet.
 - `test_checker_helpers_*` checks each function alone, in six parts, with stubs
   in place of the functions that change memory. A caller's proof uses only the
   contract of a stub, not its body. This is faster after an edit, but the code
@@ -1205,8 +1266,44 @@ only maps files and memory and prints the counts.
   of the table, the store is well formed, and each reported number is a theorem
   node without hypotheses. In every file but the first its statement has no free
   variables.
-- The contracts do not say that a statement belongs to the name it is reported
-  under, nor that the program accepts every valid trace.
+- If it accepts, it also says what the statements mean. Every type and term
+  line of the table has a node, and the node is what the line describes: the
+  same variable, constant, application or abstraction over the nodes of the
+  lines it refers to. A `theorem` or `lemma` line has one entry in the report,
+  with its name and its theorem, and the conclusion of that theorem is the node
+  of its term.
+- A constant stands for one entry in a table of definitions. A `define` line
+  says that the entry of its name is the node of its term. A `deftype` line
+  says that its type comes from its name and its theorem and that its two
+  constants belong to that type. A call never changes an earlier entry and only adds names that
+  its file defines. The caller must start with zeroed memory.
+- `told` in the source states this for one line. The code that builds the nodes
+  is not trusted for it: a second pass compares every line with the store.
+- The contract does not say that the names of two theorems differ, that a
+  constant was defined before its first use, or what a `seal` line or a proof
+  step does. The checker refuses the first two, without a proof.
+- An audit of the contract found these open points. The program does what one
+  expects in the first three, but the contract does not promise it:
+  - `trace_check` does not promise to leave its inputs alone. The table, the
+    names and the old nodes lie in memory that it may write.
+  - The order of type parameters is not stated. The format sorts the parameters
+    of a new type by name.
+  - A result other than 0 and 1 is not excluded.
+  - The relaxed mode of the first file is not tied to the first file. In this
+    mode statements may have free variables and hidden names are visible. The
+    host does not check that the first file is `logic.trace`: without it, your
+    own file is read in this mode.
+  - The contract does not say that the text is well formed. It does not compare
+    the type of a constant with its definition, the number of arguments of a
+    type with its declaration, or a defined type with an opaque one. It does not
+    state that the body of a definition is closed, has no free variables and
+    hides no type variable, or that `T`, `!` and the others have the standard
+    definitions.
+- The C host does not check that a file is smaller than 4 GiB. It maps the text,
+  so the file must not change during the run.
+- It does not promise to accept every valid trace. One known case is `INST` and
+  `ABS` on a term about 400,000 levels deep, which needs more than the fixed
+  work area.
 - It uses less than 2048 bytes of stack for any input. Deep terms and long
   lists use a fixed area in the caller's memory. When that or a table is full,
   it refuses the step.
@@ -1337,13 +1434,18 @@ sequence of answers that the contracts of the calls allow:
   between two calls.
 - When it returns, its own `ensures` holds.
 
-It does not say that the program ends if the kernel answers forever, for
-example with interruptions. It also does not say what was written: a contract
-cannot name the calls that were made or their data yet. So the proof of
-`json_check` does not say that it prints the right word.
+A `stack` bound works as for other functions: the program uses at most that many
+bytes below its entry stack pointer.
 
-A program with a `stack` bound that makes system calls has no proof yet.
-`verify.py` refuses it.
+It does not say that the program ends if the kernel answers forever, for
+example with interruptions.
+
+`verify.py` also proves that the contracts of the calls fit together: every
+legal call has an answer without an error that satisfies all contracts that
+match the call. So a contract that no answer satisfies is refused, and so are
+two contracts for the same call that contradict each other. The proof tries
+simple answers: small values, values named in the contract, unchanged or
+zeroed slices. A contract that needs a cleverer answer is refused as well.
 
 A system call is a function with a contract and no body:
 
@@ -1364,6 +1466,61 @@ compiler refuses a program that names no variable for the error, never uses
 it, or drops the result of an `io` function. The caller must handle short
 reads, short writes and interrupted calls. [json_check](examples/json_check.pel)
 shows such loops.
+
+### The history of calls
+
+The contract of an `io` function can name what was read and written. The system
+file declares the names and says in the contract of each call how they change:
+
+```pel
+system io {
+    input: [u8], got: usize, ended: usize,
+    output: [u8], sent: usize,
+    faults: usize,
+}
+```
+
+- `io.input[0..io.got]` holds the bytes that `read` returned in this run, in
+  order, from any descriptor. `io.ended` is 1 if the last `read` that had room
+  and did not fail found the end.
+- `io.output[0..io.sent]` holds the bytes that `write` moved to descriptor 1.
+  After `write_at` or `send` to descriptor 1 nothing is known about `io.sent`.
+- `io.faults` counts the calls that failed, except interrupted ones, and the
+  calls of `write` that took no byte.
+
+A number that the contract of a call does not name stays the same. The names
+exist only in contracts, invariants, assertions and lemma calls. They cost
+nothing at run time. `old(io.got)` is the value at the entry of the function.
+
+A public function states where its history starts, for example
+`requires io.got == 0`. The `requires` of a public function can say nothing else about the history: any
+other condition would limit what the kernel may answer.
+
+If a system call that the program uses names the history in its `requires`, the
+history is always kept, and the program has to prove the condition.
+
+```pel
+fn read_all(file: usize, room: &mut [u8]) -> (usize, usize) with io
+    ensures result.0 <= room.len(), io.got == old(io.got) + result.0,
+        forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
+        result.1 == 0 && result.0 < room.len() ==> io.ended == 1
+```
+
+[json_check](examples/json_check.pel) has a complete contract of this kind:
+
+- Status 0: the input was read to its end, all its bytes together are valid
+  JSON, and `valid` with a line end was written to standard output.
+- Status 1: the same with invalid JSON and `invalid`.
+- Status 2: a call failed, or the input does not fit into the room, or it nests
+  deeper than 61 levels. An input that fills the room exactly counts as too
+  large.
+- In all cases the output is a beginning of the right word for the input. It
+  is empty unless the whole input was read.
+
+Interrupted calls are repeated and are not failures. The contract does not say
+which file was read: contracts cannot name the path of an open call yet.
+
+### Loops, files and commands
 
 `loop { ... }` repeats until `break` or `return`. It has no measure, so every
 round must make a system call. The compiler refuses a round that can make none.
@@ -1388,8 +1545,8 @@ them with `mmap`, so unused pages cost nothing. The result is the exit status.
 
 These points are assumed, not proven:
 
-- The kernel follows the contracts in the system file. A contract that no
-  kernel can meet would make the claim about a program empty.
+- The kernel follows the contracts in the system file. That they do not
+  contradict each other is proven; that they describe the real kernel is not.
 - A call changes only its result registers, the flags and the slices that its
   contract names as `&mut`.
 - The call instruction itself behaves as `core/proof/effects.thy` states: the
@@ -1398,7 +1555,18 @@ These points are assumed, not proven:
   flag for an error and can also change `x1`.
 - A failed call leaves its slices unchanged. The contracts of `read` and
   `receive` say so.
-- The kernel does not change the program code.
+- The kernel does not change the program code or any memory that the program
+  cannot write.
+- The claim counts calls down from any start number in register 1000 of the
+  model and stops when it reaches zero. The processor has no such register, and
+  no instruction of the model can name it. That the claim therefore covers every
+  finite beginning of a run is an argument, not a theorem.
+- The history uses registers 41 to 63 of the model in the same way. `io.input`
+  and `io.output` are parts of the model memory that the program may neither
+  read nor write. They hold their bytes from the start, and the kernel gives
+  only answers that agree with them. The claim holds for all contents and all
+  lengths. So it holds for the bytes that a real run moves, as long as they fit
+  into the free addresses. This too is an argument, not a theorem.
 - No signal handler, thread or shared mapping changes the memory.
 - The kernel does not change a slice after the call that named it returned.
 - The start code passes the arguments and rooms as described. It relies on the
@@ -1424,7 +1592,10 @@ is `F_FULLFSYNC`.
 A test stops this program at each write, sync, rename and cut, with power loss
 or without, and with failed syncs. After every restart the confirmed notes are
 there, unchanged and in order. The test found each protection it removed,
-except the cut of a damaged tail. The simulated disk is a model, not a real one.
+except the cut of a damaged tail. `test_notes_tail` covers that one: a torn note
+can contain the bytes of a valid frame, and without the cut the next note can
+make this frame valid. Then a note appears that nobody entered. The simulated
+disk is a model, not a real one.
 
 [serve](examples/serve.pel) is the cache server without a C host. It uses the
 same `cache_serve`, the same log format and `poll`:

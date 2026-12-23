@@ -1,4 +1,5 @@
 mod constant;
+mod history;
 mod literal;
 pub mod module;
 mod nest;
@@ -182,6 +183,9 @@ struct Parser<'a> {
     answers: Vec<Shape>,
     tables: Vec<Table>,
     ghost: bool,
+    acting: bool,
+    outside: bool,
+    history: history::History,
     pending: Vec<Line>,
     writes: usize,
     fresh: usize,
@@ -263,6 +267,9 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         answers: Vec::new(),
         tables: Vec::new(),
         ghost: false,
+        acting: false,
+        outside: false,
+        history: history::History::default(),
         pending: Vec::new(),
         writes: 0,
         fresh: 0,
@@ -504,6 +511,7 @@ impl<'a> Parser<'a> {
             Ok(Expr::Num(self.number()?))
         } else {
             let name = self.ident()?;
+            let name = self.recalled(name)?;
             if let Some((_, n)) = self.constants.iter().find(|(c, _)| *c == name) {
                 Ok(Expr::Num(*n))
             } else if self.known_table(&name).is_some() {
@@ -1357,6 +1365,7 @@ impl<'a> Parser<'a> {
             self.items(&mut skipped)?;
             let from = self.pos;
             let outside = !declaration && self.eat("system");
+            self.outside = outside;
             let mut found = self.single(declaration, outside, start, &skipped)?;
             if helpers.iter().any(|h| h.name == found.name) {
                 return Err(format!("duplicate function '{}'", found.name));
@@ -1371,6 +1380,7 @@ impl<'a> Parser<'a> {
             }
             if last {
                 found.helpers = helpers;
+                self.remember(&mut found)?;
                 return Ok(found);
             }
             if declaration {
@@ -1404,8 +1414,13 @@ impl<'a> Parser<'a> {
     }
 
     fn items(&mut self, skipped: &mut Vec<std::ops::Range<usize>>) -> Result<(), String> {
-        while matches!(self.token(), "spec" | "lemma" | "const" | "struct" | "enum") {
-            if self.eat("enum") {
+        self.acting = false;
+        while matches!(self.token(), "spec" | "lemma" | "const" | "struct" | "enum")
+            || self.token() == "system" && self.follows("io")
+        {
+            if self.token() == "system" {
+                self.chronicle()?;
+            } else if self.eat("enum") {
                 self.variants()?;
             } else if self.eat("const") {
                 let name = self.ident()?;
@@ -1522,6 +1537,7 @@ impl<'a> Parser<'a> {
             outside,
         });
         let effects = self.effects()?;
+        self.acting = effects;
         if let Some(form) = self.functions.last_mut() {
             form.effects = effects;
         }

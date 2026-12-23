@@ -239,11 +239,11 @@ impl Data {
         let mut out = Vec::new();
         let mut at = self.code;
         for (k, block) in self.blocks.iter().enumerate() {
-            out.push((format!("gap{k}"), at, block.offset - at));
+            out.push((format!("pad{k}"), at, block.offset - at));
             out.push((format!("data{k}"), block.offset, block.bytes()));
             at = block.offset + block.bytes();
         }
-        out.push(("gap".into(), at, self.code + self.bytes.len() - at));
+        out.push(("pad".into(), at, self.code + self.bytes.len() - at));
         let own = out.into_iter().filter(|x| x.2 > 0);
         own.map(|(name, at, n)| (name, at, &self.bytes[at - self.code..at - self.code + n]))
             .collect()
@@ -348,25 +348,48 @@ impl Data {
         (now, steps)
     }
 
-    pub fn entry(&self, first: usize, known: usize, live: usize, n: usize) -> String {
+    pub fn entry(
+        &self,
+        first: usize,
+        known: usize,
+        live: usize,
+        n: usize,
+        own: usize,
+        pair: bool,
+    ) -> String {
         let each = 4 * self.each();
         let (now, steps) = self.walk();
         let then = self.given();
         let ends = " { simp [UPDATE_def] }".repeat(live);
         let close = "{ assumption | arith | simp | { simp [UPDATE_def] } }";
+        let start = place(each * self.blocks.len());
         let last = if self.full {
             "  apply settled >> assumption".to_string()
         } else {
             let known = format!(" {close}").repeat(known);
-            format!("  have allowed \"granted R W {then} h\" {{ assumption }}\n  unfold_at allowed [granted_def]\n  apply go{first} \"f\" \"R\" \"W\" \"{then}\" \"h\" \"p\" {{ assumption }} {{ assumption }} {{ assumption }}{known} {{ apply arrive{first}{ends} {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}")
+            format!("  have all \"ready0 f {start}\" {{ apply placed0 >> assumption }}\n  have room \"{start} + {own} < WORD\" {{ arith }}\n  have allowed \"granted R W {then} h\" {{ assumption }}\n  unfold_at allowed [granted_def]\n  apply go{first} \"f\" \"R\" \"W\" \"{then}\" \"h\" \"{start}\" {{ assumption }} {{ assumption }} {{ assumption }}{known} {{ apply arrive{first}{ends} {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}")
+        };
+        let (claim, rules, both, second, also) = match pair {
+            true => (
+                "expected",
+                "expected_def",
+                " exists \"also1\";",
+                " { assumption }",
+                " also1",
+            ),
+            false => ("promises 16 agreed", "promises_def", "", "", ""),
+        };
+        let opened = match pair {
+            true => "",
+            false => "unfold_at got [expected_def]; unfold [expected_def]; ",
         };
         format!(
             r#"
-theorem same_view: !r h t p. promises 16 agreed {then} h t ==> promises 16 agreed r h t
+theorem same_view: !r h t p. {claim} {then} h t ==> {claim} r h t
 proof
-  intro; unfold_at h1 [promises_def]; unfold [promises_def]; exists "v"; exists "m"; split
-  {{ apply same_observation "t" "{then}" "v" "m" "r" "16" "16" >> {{ assumption | arith | {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }} }}
-  {{ have seen "agreed {then} h v m" {{ assumption }}; have same "agreed {then} h v m = agreed r h v m" {{ simp [agreed_def, UPDATE_def] }}; unfold_at seen [same]; assumption }}
+  intro; unfold_at h1 [{rules}]; unfold [{rules}]; exists "v";{both} exists "m"; conjs
+  {{ apply same_observation "t" "{then}" "v" "m" "r" "16" "16" >> {{ assumption | arith | {{ intro; simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }} }}{second}
+  {{ have seen "agreed {then} h v{also} m" {{ assumption }}; have same "agreed {then} h v{also} m = agreed r h v{also} m" {{ simp [agreed_def, UPDATE_def] }}; unfold_at seen [same]; assumption }}
 qed
 
 theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
@@ -374,15 +397,15 @@ theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
   returns f R W (Mach r z c p h nf vf) (expected r h)
 proof
   intro
-  have all "whole f p" {{ apply separate_parts; assumption }}
-  have lead "stub f p" {{ unfold_at all [whole_def]; have near "batch0 f p" {{ assumption }}; unfold_at near [batch0_def]; assumption }}
+  note parts located1 "f" "p"
+  cases parts
+  have lead "stub f p" {{ assumption }}
   unfold_at lead [stub_def]
 {steps}  apply returns_weaken "f" "R" "W" "Mach {now} z c {start} h nf vf" "expected {then} h"
-  {{ intro; have got "expected {then} h t" {{ assumption }}; unfold_at got [expected_def]; unfold [expected_def]; apply same_view "r" "h" "t" "p"; assumption }}
+  {{ intro; have got "expected {then} h t" {{ assumption }}; {opened}apply same_view "r" "h" "t" "p"; assumption }}
 {last}
 qed
-"#,
-            start = place(each * self.blocks.len()),
+"#
         )
     }
 }

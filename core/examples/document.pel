@@ -262,10 +262,11 @@ fn decode(out: &mut [u8], s: &[u8], from: usize, first: usize, used: usize) -> (
         while s.len() - i >= 4
             invariant place <= i, i <= s.len(), used <= o, o <= i
         {
-            let a = s[i];
-            if a < 225 || a > 239 || a == 237 { break; }
-            if s[i + 1] >> 6 != 2 || s[i + 2] >> 6 != 2 { break; }
-            out.write_u32_le(o, s.read_u32_le(i));
+            let three = s.read_u32_le(i);
+            if three & 12632304 != 8421600 { break; }
+            let kind = three & 8207;
+            if kind == 0 || kind == 8205 { break; }
+            out.write_u32_le(o, three);
             i = i + 3;
             o = o + 3;
         }
@@ -465,7 +466,11 @@ fn number(big: &mut [u64], s: &[u8], from: usize) -> (usize, usize, u64)
 }
 
 fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize, end: usize, sum: usize) -> (usize, usize, usize, usize, usize, usize, usize)
-    requires from <= s.len(), size <= tape.len(), tape.len() < FAR, s.len() < FAR
+    requires from <= s.len(), top + 2 <= size, size <= tape.len(), tape.len() < FAR, s.len() < FAR
+    ensures from <= result.1, result.1 <= result.2, result.2 <= s.len(),
+        result.4 + 2 <= result.3, result.3 <= tape.len(),
+        result.0 == WORDS || result.0 == DIGITS ==> result.3 + ROOM <= tape.len(),
+        result.0 == DIGITS ==> result.1 < s.len(), result.0 <= DIGITS
 {
     let mut i = from;
     let mut n = size;
@@ -473,15 +478,15 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
     let mut close = end;
     let mut count = sum;
     while i < s.len()
-        invariant i <= s.len(), n <= tape.len()
+        invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len()
     {
         while i < s.len()
-            invariant i <= s.len(), n <= tape.len()
+            invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len()
         {
             let d = s[i];
             if d == b',' {
                 if close >= ROOT { return (WRONG, i, i, n, up, close, count); }
-                count = count + 1;
+                count = count.wrapping_add(1);
                 i = i + 1;
                 if close == b'}' { close = KEY; }
                 break;
@@ -490,8 +495,9 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                 i = i + 1;
                 let word = tape[up];
                 let above = tape[up + 1];
-                if n > up + 2 { count = count + 1; }
-                tape[up] = close - 2 + (count << 8);
+                if above >= up { return (WRONG, i, i, n, up, close, count); }
+                if n > up + 2 { count = count.wrapping_add(1); }
+                tape[up] = close ^ 6 | count << 8;
                 tape[up + 1] = n;
                 count = word >> 8;
                 up = above;
@@ -501,7 +507,7 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
             }
             if d != b' ' && d != b'\n' && d != b'\r' && d != b'\t' {
                 if close < READY { return (WRONG, i, i, n, up, close, count); }
-                close = close - READY;
+                close = close & 511;
                 break;
             }
             i = i + 1;
@@ -524,45 +530,62 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
             }
         }
         while i < s.len()
-            invariant i <= s.len(), n <= tape.len()
+            invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len()
         {
             let c = s[i];
             if n + ROOM > tape.len() { return (FULL, i, i, n, up, close, count); }
             if c == b'"' {
                 let start = i + 1;
                 i = start;
-                while i < s.len()
+                while s.len() - i >= 8
                     invariant start <= i, i <= s.len()
                 {
-                    let b = s[i];
-                    if b >= 32 && b < 128 && b != b'"' && b != b'\\' {
-                        i = i + 1;
+                    let x = s.read_u64_le(i);
+                    let quote = (x ^ 2459565876494606882).wrapping_add(9187201950435737471);
+                    let slash = (x ^ 4629771061636907072 ^ 2025524839466146844).wrapping_add(9187201950435737471);
+                    let good = quote & slash & x.wrapping_add(6944656592455360608);
+                    let mut marks = (good ^ 9259542123273814144 | x) & 9259542123273814144;
+                    let base = i;
+                    if marks == 0 {
+                        i = i + 8;
+                        if i - start >= 16 { break; }
                         continue;
                     }
-                    if b == b'"' { break; }
-                    if b < 128 { return (WORDS, start, i, n, up, close, count); }
-                    let first = i;
-                    while s.len() - i >= 3
-                        invariant first <= i, i <= s.len()
+                    if marks & 2155905152 == 0 { i = i + 4; marks = marks >> 32; }
+                    assert base <= i && i <= base + 4;
+                    if marks & 32896 == 0 { i = i + 2; marks = marks >> 16; }
+                    assert base <= i && i <= base + 6;
+                    if marks & 128 == 0 { i = i + 1; }
+                    assert base <= i && i <= base + 7;
+                    break;
+                }
+                if i == s.len() || s[i] != b'"' {
+                    while i < s.len()
+                        invariant start <= i, i <= s.len()
                     {
-                        let a = s[i];
-                        if a < 225 || a > 239 || a == 237 { break; }
-                        if s[i + 1] >> 6 != 2 || s[i + 2] >> 6 != 2 { break; }
-                        i = i + 3;
+                        let b = s[i];
+                        if b >= 32 && b < 128 && b != b'"' && b != b'\\' {
+                            i = i + 1;
+                            continue;
+                        }
+                        if b == b'"' { break; }
+                        if b < 128 { return (WORDS, start, i, n, up, close, count); }
+                        let first = i;
+                        while s.len() - i >= 4
+                            invariant first <= i, i <= s.len()
+                        {
+                            let three = s.read_u32_le(i);
+                            if three & 12632304 != 8421600 { break; }
+                            let kind = three & 8207;
+                            if kind == 0 || kind == 8205 { break; }
+                            i = i + 3;
+                        }
+                        if i == first { return (WORDS, start, i, n, up, close, count); }
                     }
-                    if i == first { return (WORDS, start, i, n, up, close, count); }
                 }
-                if i == s.len() { return (WORDS, start, i, n, up, close, count); }
+                if i >= s.len() { return (WORDS, start, i, n, up, close, count); }
                 let span = i - start;
-                if span < 16 {
-                    let mut left = span;
-                    i = start;
-                    if left >= 8 { left = left - 8; i = i + 8; }
-                    if left >= 4 { left = left - 4; i = i + 4; }
-                    if left >= 2 { left = left - 2; i = i + 2; }
-                    if left >= 1 { i = i + 1; }
-                }
-                tape[n] = TEXT + (span << 8);
+                tape[n] = TEXT | span << 8;
                 tape[n + 1] = start;
                 n = n + 2;
                 i = i + 1;
@@ -573,10 +596,12 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                     if i < s.len() && s[i] == b' ' { i = i + 1; }
                     continue;
                 }
+                break;
             } else if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
+                let space = i;
                 i = i + 1;
                 while s.len() - i >= 8
-                    invariant i <= s.len()
+                    invariant space < i, i <= s.len()
                 {
                     if s.read_u64_le(i) == SPACES {
                         i = i + 8;
@@ -588,14 +613,24 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                     break;
                 }
                 while i < s.len() && s[i] == b' '
-                    invariant i <= s.len()
+                    invariant space < i, i <= s.len()
                 {
                     i = i + 1;
                 }
                 continue;
             } else if close == KEY {
                 if c != b'}' || n != up + 2 { return (WRONG, i, i, n, up, close, count); }
-                close = b'}';
+                i = i + 1;
+                let word = tape[up];
+                let above = tape[up + 1];
+                if above >= up { return (WRONG, i, i, n, up, close, count); }
+                tape[up] = OBJECT;
+                tape[up + 1] = n;
+                count = word >> 8;
+                up = above;
+                close = ROOT;
+                if up > 0 { close = (tape[up] & 255) + 2; }
+                break;
             } else if c == b'-' || c >= b'0' && c <= b'9' {
                 let first = i;
                 let mut minus = 0;
@@ -630,7 +665,7 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                         let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
                         let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
                         let five = POWERS[2 * (LOWEST + k)];
-                        w = w.wrapping_mul(five >> five.trailing_zeros() << k).wrapping_add(eight);
+                        w = w.wrapping_mul(five >> (five.trailing_zeros() & 63) << k).wrapping_add(eight);
                         i = i + k;
                         break;
                     }
@@ -667,7 +702,8 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                             let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
                             let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
                             let five = POWERS[2 * (LOWEST + k)];
-                            w = w.wrapping_mul(five >> five.trailing_zeros() << k).wrapping_add(eight);
+                            w = w.wrapping_mul(five >> (five.trailing_zeros() & 63) << k).wrapping_add(eight);
+                            if s.len() - i < k { return (WRONG, i, i, n, up, close, count); }
                             i = i + k;
                             break;
                         }
@@ -697,7 +733,7 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                             e = e.wrapping_mul(10).wrapping_add(s[i] - b'0');
                             i = i + 1;
                         }
-                        if i == place || i - place > 3 { return (DIGITS, first, i, n, up, close, count); }
+                        if i > s.len() || i == place || i - place > 3 || e > 999 { return (DIGITS, first, i, n, up, close, count); }
                         if less > 0 { power = power - e; } else { power = power + e; }
                         if power < FARTHEST || power > FARTHEST + 650 {
                             return (DIGITS, first, i, n, up, close, count);
@@ -717,11 +753,16 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                     let upper = high >> 63;
                     let bits = high >> upper + 9;
                     let scale = (217706 * power + 58980 >> 16) + upper;
-                    if high & 511 == 511 || bits & 3 == 1 && bits << upper + 9 == high || scale <= lead + 52 || scale > lead + 2096 {
+                    if scale <= lead + 52 { return (DIGITS, first, i, n, up, close, count); }
+                    let place = scale - lead - 52;
+                    if high & 511 == 511 || bits & 3 == 1 && bits << upper + 9 == high || place > 2044 {
                         return (DIGITS, first, i, n, up, close, count);
                     }
                     tape[n] = DOUBLE;
-                    tape[n + 1] = minus | (scale - lead - 52 << 52) + (bits + (bits & 1) >> 1);
+                    let field = place << 52;
+                    tape[n + 1] = field.wrapping_add(bits.wrapping_add(bits & 1) >> 1).wrapping_add(minus);
+                    n = n + 2;
+                    break;
                 } else {
                     if digits > 19 || minus > 0 && w > 1 << 63 {
                         return (DIGITS, first, i, n, up, close, count);
@@ -734,8 +775,9 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                     tape[n + 1] = w;
                 }
                 n = n + 2;
+                break;
             } else if c == b'[' || c == b'{' {
-                tape[n] = c + (count << 8);
+                tape[n] = c | count << 8;
                 tape[n + 1] = up;
                 up = n;
                 n = n + 2;
@@ -746,6 +788,17 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                 continue;
             } else if c == b']' || c == b'}' {
                 if n != up + 2 || c != close { return (WRONG, i, i, n, up, close, count); }
+                i = i + 1;
+                let word = tape[up];
+                let above = tape[up + 1];
+                if above >= up { return (WRONG, i, i, n, up, close, count); }
+                tape[up] = close ^ 6;
+                tape[up + 1] = n;
+                count = word >> 8;
+                up = above;
+                close = ROOT;
+                if up > 0 { close = (tape[up] & 255) + 2; }
+                break;
             } else {
                 if s.len() - i < 4 { return (WRONG, i, i, n, up, close, count); }
                 let word = s.read_u32_le(i);
@@ -763,8 +816,8 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                     i = i + 5;
                 }
                 n = n + 2;
+                break;
             }
-            break;
         }
     }
     if close == ROOT { return (END, i, i, n, up, close, count); }
@@ -773,6 +826,7 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
 
 pub fn json_read(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> (Reply, usize)
     requires s.len() < FAR, tape.len() < FAR, s.len() <= out.len()
+    ensures result.0 == Reply::Ok ==> FIRST <= result.1 && result.1 <= tape.len()
 {
     if tape.len() < FIRST + ROOM { return (Reply::Full, 0); }
     let mut i = 0;
@@ -784,7 +838,7 @@ pub fn json_read(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> (Reply, usize)
     tape[0] = 0;
     tape[1] = 0;
     while i <= s.len()
-        invariant i <= s.len(), n <= tape.len(), used <= i
+        invariant i <= s.len(), up + 2 <= n, n <= tape.len(), used <= i
     {
         let (event, at, stop, size, top, end, sum) = plain_values(tape, s, i, n, up, close, count);
         n = size;

@@ -1,7 +1,7 @@
 use super::{place, same, Simulation, Writer, TRY};
 use crate::arm::{cell, Insn, Lanes, Reg, FRAME, HIGH, SLOT};
 use crate::contract::address;
-use crate::flow::scan::{Class, Glide};
+use crate::flow::scan::{limit, Class, Glide};
 use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot};
 use crate::model::Cmp;
 use std::collections::{BTreeMap, HashMap};
@@ -63,62 +63,99 @@ fn lane(state: &str, t: Reg, value: &str) -> String {
     format!("(!j. j < 16 ==> {state} (64 + 16 * {t} + j) = {value})")
 }
 
-fn mark(test: &str) -> String {
-    format!("(if {test} then 255 else 0)")
-}
-
 pub(super) fn definition(class: &Class) -> String {
     format!("define {} x = ({});\n", class.name(), all(&class.0, "x"))
 }
 
 struct Step {
-    same: bool,
+    kind: &'static str,
     to: Reg,
     from: [Reg; 2],
     values: [String; 2],
     result: String,
-    rule: String,
+    script: String,
+}
+
+fn raw(kind: &str, a: &str, b: &str) -> String {
+    match kind {
+        "lane_same" => format!("(if {a} = {b} then 255 else 0)"),
+        "lane_least" => format!("(if {a} <= {b} then {a} else {b})"),
+        "lane_above" => format!("(if {b} < {a} then 255 else 0)"),
+        _ => format!("(differ ({a}) {b})"),
+    }
 }
 
 fn steps(class: &Class, held: &dyn Fn(u8) -> Reg) -> Vec<Step> {
     let x = "g (a + j)";
     let mut out = Vec::new();
-    let mut push = |same, to, from, values: [&str; 2], result: &str, rule: &str| {
+    let mut push = |kind, to, from, values: [&str; 2], result: Option<&str>, script: &str| {
+        let made = raw(kind, values[0], values[1]);
         out.push(Step {
-            same,
+            kind,
             to,
             from,
             values: values.map(str::to_string),
-            result: result.to_string(),
-            rule: rule.to_string(),
+            result: result.unwrap_or(&made).to_string(),
+            script: script.to_string(),
         });
     };
+    let mut facts = String::new();
+    let mut split = "simp >> arith".to_string();
+    let mut whole = String::new();
     for (i, &(op, n)) in class.0.iter().enumerate() {
         let to = if i == 0 { ALL } else { PART };
-        let (reg, n_text) = (held(n), n.to_string());
-        let good = mark(&test((op, n), x));
-        if op == Cmp::Ne {
-            let equal = mark(&format!("{x} = {n}"));
-            push(true, to, [BYTES, reg], [x, &n_text], &equal, "");
-            push(true, to, [to, ZERO], [&equal, "0"], &good, "mark_other");
+        let edge = limit((op, n));
+        let (reg, text) = (held(edge), edge.to_string());
+        let (kind, from, values) = match op {
+            Cmp::Ne => ("lane_differ", [BYTES, reg], [x, &text]),
+            Cmp::Ge => ("lane_above", [BYTES, reg], [x, &text]),
+            _ => ("lane_above", [reg, BYTES], [text.as_str(), x]),
+        };
+        push(kind, to, from, values, None, "");
+        let own = raw(kind, values[0], values[1]);
+        let fails = match op {
+            Cmp::Ne => format!("({x} = {n})"),
+            Cmp::Ge => format!("({x} <= {edge})"),
+            _ => format!("({edge} <= {x})"),
+        };
+        let rule = match op {
+            Cmp::Ne => "differ_zero >> { assumption | arith }",
+            _ => "above_zero",
+        };
+        write!(
+            facts,
+            "have z{i} \"({own} = 0) = {fails}\" {{ apply {rule} }}; "
+        )
+        .unwrap();
+        let good = test((op, n), x);
+        split = format!("cases \"{fails}\" {{ have b{i} \"({good}) = F\" {{ have u \"~({good})\" {{ intro; arith }}; simp >> arith }}; {split} }} {{ have b{i} \"({good}) = T\" {{ have u \"{good}\" {{ assumption | arith }}; simp >> arith }}; {split} }}");
+        if i == 0 {
+            whole = own;
         } else {
-            let least = format!("(if {x} <= {n} then {x} else {n})");
-            push(false, to, [BYTES, reg], [x, &n_text], &least, "");
-            if op == Cmp::Ge {
-                push(true, to, [to, reg], [&least, &n_text], &good, "mark_from");
-            } else {
-                push(true, to, [to, BYTES], [&least, x], &good, "mark_upto");
-            }
-        }
-        if i > 0 {
-            let past = mark(&all(&class.0[..i], x));
-            let now = mark(&all(&class.0[..=i], x));
-            push(false, ALL, [ALL, PART], [&past, &good], &now, "mark_both");
+            let now = format!("(least {whole} {own})");
+            push(
+                "lane_least",
+                ALL,
+                [ALL, PART],
+                [&whole, &own],
+                Some(&now),
+                "unfold [least_def]; close",
+            );
+            whole = now;
         }
     }
-    let whole = mark(&all(&class.0, x));
     let last = format!("(if {} ({x}) then 0 else 255)", class.name());
-    push(true, ALL, [ALL, ZERO], [&whole, "0"], &last, "mark_turn");
+    let names = (0..class.0.len()).map(|i| format!("z{i}"));
+    let names = names.collect::<Vec<_>>().join(", ");
+    let script = format!("have low \"{x} < 256\" {{ apply bytes; assumption }}; {facts}rewrite [least_zero, {names}]; unfold [{}_def]; {split}", class.name());
+    push(
+        "lane_same",
+        ALL,
+        [ALL, ZERO],
+        [&whole, "0"],
+        Some(&last),
+        &script,
+    );
     out
 }
 
@@ -273,7 +310,7 @@ impl Writer<'_> {
         let mut premises = vec![
             format!("f {from} = {}", segment.code[i].term()),
             format!("f {mid} = {}", high.term()),
-            format!("p + {} < WORD", self.code.size),
+            format!("p + {} < WORD", self.code.own),
             format!("r {b} = {value}"),
         ];
         let fixed = premises.len();
@@ -346,31 +383,30 @@ impl Writer<'_> {
         let code = self.code.segments[&k].code.clone();
         let start = self.code.segments[&k].offset + 4 * i;
         let base = steps.len() + 1;
-        let count = base + 10;
+        let count = base + 5;
         let Some(&Insn::Lanes(Lanes::Quad(_, n, r))) = code.get(i) else {
             return Err("unexpected lane load".into());
         };
-        let (Some(&Insn::Recall(d, _)), Some(&Insn::Recall(b, _))) =
-            (code.get(i + base), code.get(i + base + 1))
-        else {
+        let Some(&Insn::Recall(d, _)) = code.get(i + base + 1) else {
             return Err("unexpected lane count".into());
         };
         let at = |j: usize| place(start + 4 * j);
         let to = at(count);
         let lits = self.lits("r");
         let clean = format!("(\\i. {} (g (a + i)))", class.name());
-        let mut list = self.carried(m, (d, b), "w");
+        let mut list = self.carried(m, (d, d), "w");
         let fixed = splats.iter().map(|s| (s.0 - SLOT, s.1.to_string()));
         let fixed = fixed.collect::<Vec<_>>();
         let mut premises = (0..count)
             .map(|j| format!("f {} = {}", at(j), code[i + j].term()))
             .collect::<Vec<_>>();
         premises.extend([
-            format!("p + {} < WORD", self.code.size),
+            format!("p + {} < WORD", self.code.own),
             format!("r {n} + r {r} = a"),
             "a + 16 < WORD".into(),
             "(!j. j < 16 ==> R (a + j))".into(),
             "(!j. j < 16 ==> h (a + j) = g (a + j))".into(),
+            "(!j. j < 16 ==> h (a + j) < 256)".into(),
         ]);
         premises.extend(lits.iter().map(|l| l.1.clone()));
         premises.extend(list.before.clone());
@@ -405,6 +441,7 @@ impl Writer<'_> {
             )
             .unwrap();
         }
+        writeln!(proof, "  have bytes \"!j. j < 16 ==> g (a + j) < 256\" {{ intro; have e \"h (a + j) = g (a + j)\" {{ apply h{}; assumption }}; have l \"h (a + j) < 256\" {{ apply h{}; assumption }}; unfold_at l [e]; assumption }}", count + 5, count + 6).unwrap();
         let mut lanes = fixed.iter().cloned().collect::<BTreeMap<_, _>>();
         let carry = |proof: &mut String, lanes: &BTreeMap<Reg, String>, j: usize, to: Reg| {
             let (new, old) = (state(j), state(j - 1));
@@ -427,20 +464,17 @@ impl Writer<'_> {
         for (j, step) in steps.iter().enumerate() {
             let turn = j + 2;
             let ([x, y], [a, b]) = (&step.from, &step.values);
-            let (kind, raw) = match step.same {
-                true => ("lane_same", format!("(if {a} = {b} then 255 else 0)")),
-                false => ("lane_least", format!("(if {a} <= {b} then {a} else {b})")),
+            let (kind, raw) = (step.kind, raw(step.kind, a, b));
+            let limits = match kind {
+                "lane_differ" => " { assumption } { intro; arith }",
+                _ => "",
             };
-            writeln!(proof, "  apply {kind} \"{}\" \"{x}\" \"{y}\" \"\\j. {a}\" \"\\j. {b}\" \"{}\" {near} {near} {near} {near}\n  intro", step.to, at(turn)).unwrap();
+            writeln!(proof, "  apply {kind} \"{}\" \"{x}\" \"{y}\" \"\\j. {a}\" \"\\j. {b}\" \"{}\" {near} {near} {near} {near}{limits}\n  intro", step.to, at(turn)).unwrap();
             carry(&mut proof, &lanes, turn, step.to);
             let (new, t) = (state(turn), step.to);
-            let open = match j + 1 == steps.len() {
-                true => format!("unfold [{}_def]; ", class.name()),
-                false => String::new(),
-            };
-            let script = match step.rule.is_empty() {
+            let script = match step.script.is_empty() {
                 true => near.to_string(),
-                false => format!("{{ apply lane_form \"{t}\" \"{new}\" \"\\j. {raw}\" \"\\j. {}\" {near} {{ intro; {open}{{ close | {{ apply {} }} }} }} }}", step.result, step.rule),
+                false => format!("{{ apply lane_form \"{t}\" \"{new}\" \"\\j. {raw}\" \"\\j. {}\" {near} {{ intro; {} }} }}", step.result, step.script),
             };
             writeln!(
                 proof,
@@ -456,28 +490,27 @@ impl Writer<'_> {
             "  have flags \"flagged {last} {ALL} {clean}\" {{ apply flags_from; assumption }}"
         )
         .unwrap();
-        let mut turns = Vec::new();
-        for j in 1..10 {
+        for j in 1..=5 {
+            let spot = if j == 5 { to.clone() } else { at(base + j) };
             writeln!(
                 proof,
                 "  have at{j} \"{} + {} = {}\" {{ arith }}",
                 bare(&at(base)),
                 4 * j,
-                bare(&at(base + j))
+                bare(&spot)
             )
             .unwrap();
-            turns.push(format!("at{j}"));
         }
-        writeln!(
-            proof,
-            "  have at10 \"{} + 40 = {}\" {{ arith }}",
-            bare(&at(base)),
-            bare(&to)
-        )
-        .unwrap();
-        writeln!(proof, "  apply count_lanes \"{ALL}\" \"{d}\" \"{b}\" \"{clean}\" \"{to}\" {{ assumption }}{} {{ assumption }} {{ arith }} {{ arith }} {{ arith }} {{ arith }} {{ assumption }}\n  intro", turns.iter().map(|t| format!(" {{ rewrite [{t}]; assumption }}")).collect::<String>()).unwrap();
+        let turns = (1..5).map(|j| format!(" {{ rewrite [at{j}]; assumption }}"));
+        let turns = turns.collect::<String>();
+        writeln!(proof, "  apply count_nibs \"{ALL}\" \"{d}\" \"{clean}\" \"{to}\" {{ assumption }}{turns} {{ assumption }} {{ arith }} {{ arith }} {{ assumption }}\n  intro").unwrap();
+        writeln!(proof, "  have same{} \"!y. ~(448 <= y /\\ y < 496) ==> u y = r y\" {{ apply lanes_kept \"{ALL}\" \"u\" \"{last}\" >> {{ assumption | arith }} }}", base + 1).unwrap();
+        for (t, value) in &fixed {
+            writeln!(proof, "  have l{t}x{} \"{}\" {{ apply lane_keep \"{ALL}\" \"{t}\" \"u\" \"{last}\" \"\\j. {value}\" {{ assumption }} {{ arith }} {{ assumption }} }}", base + 1, lane("u", *t, value)).unwrap();
+        }
         let new = state(base + 1);
-        writeln!(proof, "  have moved \"!y. ~(y = {d}) ==> ~(y = {b}) ==> {new} y = {last} y\" {near}\n  have near \"near {new} r {d} {b}\" {{ apply near_count \"{new}\" \"{last}\" {near} {near} }}").unwrap();
+        let last = "u";
+        writeln!(proof, "  have moved \"!y. ~(y = {d}) ==> {new} y = {last} y\" {near}\n  have both \"!y. ~(y = {d}) ==> ~(y = {d}) ==> {new} y = {last} y\" {{ intro; apply moved; assumption }}\n  have near \"near {new} r {d} {d}\" {{ apply near_count \"{new}\" \"{last}\" {near} {near} }}").unwrap();
         let mut done = 0;
         for (text, script) in list.after.iter().zip(&list.proofs) {
             let text = text
@@ -492,7 +525,7 @@ impl Writer<'_> {
             done += 1;
         }
         for (t, value) in &fixed {
-            writeln!(proof, "  have kept{done} \"laned {new} {t} {value}\" {{ apply laned_close; apply lane_hold \"{t}\" \"{new}\" \"{last}\" \"{d}\" \"{b}\" \"\\j. {value}\" {near} {{ arith }} {{ arith }} {near} }}").unwrap();
+            writeln!(proof, "  have kept{done} \"laned {new} {t} {value}\" {{ apply laned_close; apply lane_hold \"{t}\" \"{new}\" \"{last}\" \"{d}\" \"{d}\" \"\\j. {value}\" {near} {{ arith }} {{ arith }} {near} }}").unwrap();
             done += 1;
         }
         writeln!(proof, "  apply h{} >> assumption", premises.len()).unwrap();
@@ -526,10 +559,15 @@ impl Writer<'_> {
         self.line(format!(
             "have equal{i} \"!j. j < 16 ==> {now} ({place} + j) = {shown} ({place} + j)\" {equal}"
         ));
+        let whole = match now == "h" {
+            true => "assumption".to_string(),
+            false => format!("{{ assumption | {{ apply live_span \"{mask}\" \"r {at}\" \"{room}\" \"h\" >> assumption }} }}"),
+        };
+        self.line(format!("have whole{i} \"ordinary (r {at}) ({room}) {now}\" {{ {whole} }}\n  have octets{i} \"!j. j < 16 ==> {now} ({place} + j) < 256\" {{ intro; {turn}; apply typed_at \"r {at}\" \"{room}\" >> {{ assumption | arith }} }}"));
         let rules = m.rules();
         let read = format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}] }} | arith | simp | {{ simp [UPDATE_def{rules}] }} }}");
         let mut given = " { assumption }".repeat(count + 1) + &read;
-        given.push_str(" { arith } { assumption } { assumption }");
+        given.push_str(" { arith } { assumption } { assumption } { assumption }");
         for (t, _) in &fixed {
             write!(given, " {}", self.lit(m, *t)).unwrap();
         }
@@ -542,7 +580,7 @@ impl Writer<'_> {
             "apply {name} \"r\"{values} \"{place}\" \"{shown}\"{given}"
         ));
         let all = fixed.iter().map(|f| f.0).collect::<Vec<_>>();
-        self.renew(m, &[d, b], &all);
+        self.renew(m, &[d], &all);
         let text = self.flow.show(found, &plain);
         self.line(format!(
             "have g{d}x{} \"{} {d} = {text}\" {{ assumption }}",

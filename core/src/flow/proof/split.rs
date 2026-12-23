@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fmt::Write;
 
 const WHOLE: usize = 16 << 20;
@@ -70,21 +69,16 @@ fn grouped(own: &[(usize, String)], limit: usize) -> Vec<usize> {
     sizes
 }
 
-pub(super) fn split(
-    text: String,
-    calls: &[BTreeSet<usize>],
-    apart: bool,
-    whole: bool,
-) -> (Vec<File>, String) {
+pub(super) fn split(text: String, count: usize, apart: bool) -> (Vec<File>, String) {
     let pieces = pieces(&text);
-    if whole || !apart && text.len() < WHOLE {
+    if !apart && text.len() < WHOLE {
         return (Vec::new(), pieces.iter().map(|p| p.1).collect());
     }
     let gather = |place: Place| {
         let own = pieces.iter().filter(|p| p.0 == place);
         own.map(|p| p.1).collect::<String>()
     };
-    let own = (1..=calls.len()).map(|tag| (tag, gather(Place::Own(tag))));
+    let own = (0..=count).map(|tag| (tag, gather(Place::Own(tag))));
     let own = own.filter(|(_, text)| !text.is_empty()).collect::<Vec<_>>();
     let mut limit = if apart { 1 } else { LEAST };
     let mut sizes = grouped(&own, limit);
@@ -107,27 +101,15 @@ pub(super) fn split(
         proves: Vec::new(),
         uses: Vec::new(),
     }];
-    let mut done = Vec::<(Vec<usize>, BTreeSet<usize>)>::new();
     for (tags, text) in groups {
-        let called = tags.iter().flat_map(|t| &calls[t - 1]);
-        let called = called.copied().collect::<BTreeSet<_>>();
-        let mut need = BTreeSet::new();
-        for (k, (other, more)) in done.iter().enumerate() {
-            if other.iter().any(|t| called.contains(t)) {
-                need.insert(k + 1);
-                need.extend(more);
-            }
-        }
+        let proves = |t: &usize| ["unit", "cut"].map(|kind| format!("{kind}{t}"));
+        let lists = tags.iter().map(|t| format!("list{t}_def"));
         files.push(File {
             name: name(files.len()),
             text,
-            proves: tags.iter().map(|t| format!("run{t}")).collect(),
-            uses: std::iter::once(0)
-                .chain(need.iter().copied())
-                .map(name)
-                .collect(),
+            proves: tags.iter().flat_map(proves).chain(lists).collect(),
+            uses: vec![name(0)],
         });
-        done.push((tags, need));
     }
     (files, join)
 }

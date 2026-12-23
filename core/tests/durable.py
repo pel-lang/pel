@@ -26,15 +26,17 @@ def start(*command):
     return run
 
 
-def connect(port, tries=400):
+def connect(port, tries=3000):
     for _ in range(tries):
         try:
             s = socket.create_connection(("127.0.0.1", port), timeout=20)
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             return s
         except OSError:
+            if RUNNING[0].poll() is not None:
+                break
             time.sleep(0.02)
-    raise SystemExit("the server does not answer")
+    raise SystemExit(f"the server does not answer: {RUNNING[0].poll()}")
 
 
 def value(i):
@@ -82,6 +84,15 @@ def expected(count, slot):
 
 
 def read_all(port, name):
+    while True:
+        try:
+            return read_once(port, name)
+        except ConnectionResetError:
+            if RUNNING[0].poll() is not None:
+                raise
+
+
+def read_once(port, name):
     s = connect(port)
     s.sendall(b"".join(packed(b"GET", b"%d.%d" % (name, k)) for k in range(KEYS)))
     f = s.makefile("rb")

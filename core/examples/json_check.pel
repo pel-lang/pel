@@ -6,7 +6,19 @@ const VALID: usize = 0;
 const INVALID: usize = 1;
 const FAILED: usize = 2;
 
-fn input_file(args: &[u8]) -> (usize, usize) with io {
+const ANSWERS: [u8; 37] = b"valid\ninvalid\ncannot check the input\n";
+
+lemma alike(a: &[u8], b: &[u8], n: usize)
+    requires n <= a.len(), n <= b.len(), forall j in 0..n: a[j] == b[j]
+    ensures state(a, n) == state(b, n), deep(a, n) == deep(b, n)
+{
+    induction n;
+}
+
+fn input_file(args: &[u8]) -> (usize, usize) with io
+    ensures io.got == old(io.got), io.sent == old(io.sent),
+        io.faults == failed(old(io.faults), result.1)
+{
     let (from, end) = argument(args, 1);
     if end >= args.len() {
         return (INPUT, 0);
@@ -14,39 +26,53 @@ fn input_file(args: &[u8]) -> (usize, usize) with io {
     return open_input(args[from..end + 1]);
 }
 
-fn report(text: &mut [u8], message: usize) -> usize with io
-    requires 32 <= text.len()
+fn give_up() -> usize with io
+    ensures result == FAILED, io.got == old(io.got), io.ended == old(io.ended),
+        io.sent == old(io.sent), old(io.faults) <= io.faults
 {
-    if message == VALID {
-        text.write(0, b"valid\n");
-        return write_all(OUTPUT, text[0..6]);
-    }
-    if message == INVALID {
-        text.write(0, b"invalid\n");
-        return write_all(OUTPUT, text[0..8]);
-    }
-    text.write(0, b"cannot check the input\n");
-    return write_all(ERRORS, text[0..23]);
-}
-
-pub fn json_check(args: &[u8], room: &mut [u8], text: &mut [u8]) -> usize with io
-    requires 32 <= text.len()
-{
-    let (file, error) = input_file(args);
-    let mut status = FAILED;
-    if error == 0 {
-        let (size, failure) = read_all(file, room);
-        if failure == 0 && size < room.len() {
-            let found = validate(room[0..size]);
-            if found == Verdict::Valid {
-                status = VALID;
-            } else if found == Verdict::Invalid {
-                status = INVALID;
-            }
-        }
-    }
-    if report(text, status) != 0 {
+    let lost = write_all(ERRORS, ANSWERS[14..37]);
+    if lost != 0 {
         return FAILED;
     }
-    return status;
+    return FAILED;
+}
+
+pub fn json_check(args: &[u8], room: &mut [u8]) -> usize with io
+    requires io.got == 0, io.sent == 0, io.faults == 0
+    ensures result == VALID ==> io.ended == 1 && io.sent == 6
+            && finished(state(io.input[0..io.got], io.got)) == true,
+        result == INVALID ==> io.ended == 1 && io.sent == 8
+            && finished(state(io.input[0..io.got], io.got)) == false,
+        result == VALID || result == INVALID || result == FAILED,
+        result == FAILED ==> io.faults > 0 || io.got >= room.len()
+            || deep(io.input[0..io.got], io.got) == true,
+        io.sent > 0 ==> io.ended == 1,
+        forall j in 0..io.sent: finished(state(io.input[0..io.got], io.got)) == true ==>
+            j < 6 && io.output[j] == ANSWERS[j],
+        forall j in 0..io.sent: finished(state(io.input[0..io.got], io.got)) == false ==>
+            j < 8 && io.output[j] == ANSWERS[6 + j]
+{
+    let (file, missing) = input_file(args);
+    if missing != 0 {
+        return give_up();
+    }
+    let (size, failure) = read_all(file, room);
+    if failure != 0 || size == room.len() {
+        return give_up();
+    }
+    let found = validate(room[0..size]);
+    alike(room[0..size], io.input[0..io.got], size);
+    if found == Verdict::Valid {
+        if write_all(OUTPUT, ANSWERS[0..6]) != 0 {
+            return FAILED;
+        }
+        return VALID;
+    }
+    if found == Verdict::Invalid {
+        if write_all(OUTPUT, ANSWERS[6..14]) != 0 {
+            return FAILED;
+        }
+        return INVALID;
+    }
+    return give_up();
 }
