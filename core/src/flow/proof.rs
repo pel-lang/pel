@@ -679,7 +679,18 @@ qed"#,
             slot => plain(slot),
         };
         let raw = self.flow.announce(&lemma.ensures[j], &names);
-        let close = format!(" {TRY}").repeat(lemma.requires.len());
+        let mut close = String::new();
+        for claim in &lemma.requires {
+            let real = self.flow.rebase_claim(claim, list, None);
+            let Some((p, ..)) = real.bound else {
+                write!(close, " {TRY}").unwrap();
+                continue;
+            };
+            let text = self.flow.announce(&real, &plain);
+            let goal = self.flow.state(real.goal, &plain);
+            let spot = plain(Slot::Param(p));
+            write!(close, " {{ {TRY} | {{ have every \"{text}\" {{ assumption }}; intro; have part \"{goal}\" {{ apply every \"{spot}\" >> {TRY} }}; simp_at part [add_assoc]; simp [add_assoc] >> {TRY} }} }}").unwrap();
+        }
         let rule = format!("apply {}_{j} \"h\"{given}{close}", lemma.name);
         format!("have raw \"{raw}\" {{ {rule} }}; {{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}")
     }
@@ -812,7 +823,12 @@ qed"#,
                 let script = self
                     .search(&known, &[], &claim)
                     .unwrap_or_else(|| format!("  {TRY}\n"));
-                writeln!(out, "    have given \"{text}\"\n    {{\n{script}    }}").unwrap();
+                let open = if claim.is_plain() { "" } else { "  intro\n" };
+                writeln!(
+                    out,
+                    "    have given \"{text}\"\n    {{\n{open}{script}    }}"
+                )
+                .unwrap();
                 known.claims.push(claim);
             }
             for (i, claim) in called.ensures.iter().enumerate() {

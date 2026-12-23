@@ -261,7 +261,7 @@ impl<E> Graph<E> {
                     tries.push_str("intro; arith");
                     tries.push_str(&" }".repeat(last as usize + 1));
                 }
-                format!(" >> {{ conjs >> {{ assumption | arith | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
+                format!(" >> {{ conjs >> {{ assumption | arith | {{ simp{open} >> arith }} | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
             }
         };
         Ok(format!(

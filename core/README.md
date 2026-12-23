@@ -684,6 +684,18 @@ table holds record offsets, and the records lie in a byte slice. The
 contract says that the returned record holds the key, or that no table
 entry leads to a record with that key.
 
+[store_set](examples/store_set.pel) and [store_get](examples/store_get.pel)
+form a key-value store. A `u64` slice holds the offsets of records, and
+a byte slice holds the records one after another. Zeroed memory is an
+empty store. `store_set` appends a record and points the slot of the key
+to it. Its contract says that the new record holds the key and the
+value, that every other entry and record is unchanged, and that no other
+slot holds the key. `store_get` returns the record of a key, or proves
+that there is none. The store does not reclaim old records.
+
+A lemma keeps a large proof small. `store_set` changes memory several
+times, and its lemmas compare only the states before and after.
+
 A caller cannot import a contract with a specification function yet.
 
 General alias reasoning between dynamic offsets is outside this subset.

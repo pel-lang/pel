@@ -1,0 +1,394 @@
+const SEED: usize = 14695981039346656037;
+const PRIME: usize = 1099511628211;
+
+spec fn hash(s: &[u8], n: usize) -> usize {
+    if n == 0 { SEED } else { (hash(s, n - 1) ^ s[n - 1]).wrapping_mul(PRIME) }
+}
+
+spec fn same(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { same(a, b, n - 1) && a[n - 1] == b[n - 1] }
+}
+
+spec fn size(m: &[u8], at: usize) -> usize { m.read_u32_le(at) }
+
+spec fn holds(m: &[u8], at: usize, key: &[u8]) -> bool {
+    size(m, at) == key.len() && same(m[at + 8..m.len()], key, key.len()) == true
+}
+
+spec fn peer(m: &[u8], a: usize, b: usize) -> bool {
+    size(m, a) == size(m, b) && same(m[a + 8..m.len()], m[b + 8..m.len()], size(m, a)) == true
+}
+
+spec fn home(m: &[u8], at: usize, mask: usize) -> usize {
+    hash(m[at + 8..m.len()], size(m, at)) >> 32 & mask
+}
+
+spec fn spot(cap: usize, from: usize, d: usize) -> usize {
+    if from + d < cap { from + d } else { from + d - cap }
+}
+
+spec fn gap(cap: usize, from: usize, j: usize) -> usize {
+    if from <= j { j - from } else { j + cap - from }
+}
+
+spec fn clear(t: &[u64], m: &[u8], at: usize, from: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        clear(t, m, at, from, n - 1) && t[spot(t.len(), from, n - 1)] != 0
+            && peer(m, t[spot(t.len(), from, n - 1)], at) == false
+    }
+}
+
+lemma held(t: &[u64], m: &[u8], at: usize, from: usize, d: usize, n: usize)
+    ensures d < n && clear(t, m, at, from, n) == true ==> t[spot(t.len(), from, d)] != 0,
+        d < n && clear(t, m, at, from, n) == true ==> peer(m, t[spot(t.len(), from, d)], at) == false
+{
+    induction n;
+}
+
+lemma back(cap: usize, from: usize, j: usize)
+    requires from < cap, j < cap
+    ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
+{}
+
+lemma equal(a: &[u8], b: &[u8], n: usize)
+    ensures same(a, b, n) == true ==> hash(a, n) == hash(b, n)
+{
+    induction n;
+}
+
+lemma join(a: &[u8], b: &[u8], key: &[u8], n: usize)
+    ensures same(a, key, n) == true && same(b, key, n) == true ==> same(a, b, n) == true
+{
+    induction n;
+}
+
+lemma differ(a: &[u8], b: &[u8], i: usize, n: usize)
+    ensures i < n && a[i] != b[i] ==> same(a, b, n) == false
+{
+    induction n;
+}
+
+lemma still(a: &[u8], b: &[u8], used: usize, p: usize, q: usize)
+    requires a.len() == b.len(), used <= a.len(), forall x in 8..used: a[x] == b[x]
+    ensures 8 <= p && p + 8 <= used ==> size(b, p) == size(a, p),
+        8 <= p && p + 8 <= used && p + 8 + size(a, p) <= used
+            && 8 <= q && q + 8 <= used && q + 8 + size(a, q) <= used ==> peer(b, p, q) == peer(a, p, q)
+{}
+
+spec fn used(m: &[u8]) -> usize { m.read_u64_le(0) + 8 }
+
+spec fn room(m: &[u8], at: usize) -> usize { m.read_u32_le(at + 4) }
+
+spec fn sound(t: &[u64], m: &[u8], j: usize) -> bool {
+    if t[j] == 0 { true } else {
+        8 <= t[j] && t[j] + 8 + size(m, t[j]) + room(m, t[j]) <= used(m)
+            && clear(t, m, t[j], home(m, t[j], t.len() - 1), gap(t.len(), home(m, t[j], t.len() - 1), j)) == true
+    }
+}
+
+spec fn slot(t: &[u64], from: usize, d: usize) -> usize { t[spot(t.len(), from, d)] }
+
+lemma lies(t: &[u64], from: usize, j: usize)
+    requires from < t.len(), j < t.len()
+    ensures slot(t, from, gap(t.len(), from, j)) == t[j], gap(t.len(), from, j) < t.len()
+{
+    back(t.len(), from, j);
+}
+
+lemma homes(m: &[u8], at: usize, key: &[u8], mask: usize)
+    ensures holds(m, at, key) == true ==> home(m, at, mask) == hash(key, key.len()) >> 32 & mask
+{
+    equal(m[at + 8..m.len()], key, key.len());
+}
+
+lemma alike(m: &[u8], a: usize, b: usize, key: &[u8])
+    ensures holds(m, a, key) == true && holds(m, b, key) == true ==> peer(m, a, b) == true
+{
+    join(m[a + 8..m.len()], m[b + 8..m.len()], key, key.len());
+}
+
+lemma trail(t: &[u64], m: &[u8], key: &[u8], from: usize, j: usize)
+    requires j < t.len(), sound(t, m, j) == true, from == hash(key, key.len()) >> 32 & t.len() - 1
+    ensures t[j] != 0 && holds(m, t[j], key) == true
+        ==> clear(t, m, t[j], from, gap(t.len(), from, j)) == true
+{
+    homes(m, t[j], key, t.len() - 1);
+}
+
+lemma other(t: &[u64], m: &[u8], key: &[u8], from: usize, d: usize, j: usize)
+    requires j < t.len(), d < t.len(), from < t.len(), sound(t, m, j) == true,
+        from == hash(key, key.len()) >> 32 & t.len() - 1,
+        forall e in 0..d: holds(m, slot(t, from, e), key) == false,
+        slot(t, from, d) == 0 || holds(m, slot(t, from, d), key) == true
+    ensures t[j] != 0 && j != spot(t.len(), from, d) ==> holds(m, t[j], key) == false
+{
+    trail(t, m, key, from, j);
+    lies(t, from, j);
+    held(t, m, t[j], from, d, gap(t.len(), from, j));
+    alike(m, slot(t, from, d), t[j], key);
+}
+
+fn digest(s: &[u8]) -> usize
+    ensures result == hash(s, s.len())
+{
+    let mut h = SEED;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), h == hash(s, i)
+    {
+        h = (h ^ s[i]).wrapping_mul(PRIME);
+        i = i + 1;
+    }
+    return h;
+}
+
+fn matches(a: &[u8], b: &[u8]) -> bool
+    requires b.len() <= a.len()
+    ensures result == same(a, b, b.len())
+{
+    let mut i = 0;
+    while i < b.len()
+        invariant i <= b.len(), same(a, b, i) == true
+    {
+        if a[i] != b[i] {
+            differ(a, b, i, b.len());
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+lemma whole(t: &[u64], m: &[u8], j: usize)
+    ensures sound(t, m, j) == true && t[j] != 0 ==> 8 <= t[j],
+        sound(t, m, j) == true && t[j] != 0 ==> t[j] + 8 <= used(m),
+        sound(t, m, j) == true && t[j] != 0 ==> t[j] + 8 + size(m, t[j]) <= used(m)
+{}
+
+lemma follow(a: &[u8], b: &[u8], key: &[u8], n: usize)
+    ensures same(a, b, n) == true && same(b, key, n) == true ==> same(a, key, n) == true
+{
+    induction n;
+}
+
+lemma turn(a: &[u8], b: &[u8], key: &[u8], n: usize)
+    ensures same(a, b, n) == true && same(a, key, n) == true ==> same(b, key, n) == true
+{
+    induction n;
+}
+
+lemma unlike(m: &[u8], a: usize, b: usize, key: &[u8])
+    ensures holds(m, a, key) == false && holds(m, b, key) == true ==> peer(m, a, b) == false,
+        holds(m, a, key) == true && holds(m, b, key) == false ==> peer(m, a, b) == false
+{
+    follow(m[a + 8..m.len()], m[b + 8..m.len()], key, key.len());
+    turn(m[a + 8..m.len()], m[b + 8..m.len()], key, key.len());
+}
+
+lemma laid(t: &[u64], m: &[u8], key: &[u8], at: usize, from: usize, n: usize)
+    requires holds(m, at, key) == true, forall e in 0..n: slot(t, from, e) != 0,
+        forall e in 0..n: holds(m, slot(t, from, e), key) == false
+    ensures clear(t, m, at, from, n) == true
+{
+    induction n;
+    unlike(m, slot(t, from, n - 1), at, key);
+}
+
+lemma kept(t: &[u64], u: &[u64], a: &[u8], b: &[u8], end: usize, at: usize, i: usize, from: usize, n: usize)
+    requires from < t.len(), n <= t.len(), u.len() == t.len(), a.len() == b.len(), end <= a.len(), end == used(a),
+        forall x in 8..end: a[x] == b[x],
+        forall k in 0..t.len(): sound(t, a, k) == true,
+        forall k in 0..t.len(): k != i ==> u[k] == t[k],
+        u[i] != 0
+    ensures 8 <= at && at + 8 <= end && at + 8 + size(a, at) <= end && peer(b, u[i], at) == false
+            && clear(t, a, at, from, n) == true ==> clear(u, b, at, from, n) == true
+{
+    induction n;
+    whole(t, a, spot(t.len(), from, n - 1));
+    still(a, b, end, t[spot(t.len(), from, n - 1)], at);
+}
+
+lemma moved(a: &[u8], b: &[u8], end: usize, p: usize, mask: usize)
+    requires a.len() == b.len(), end <= a.len(), forall x in 8..end: a[x] == b[x]
+    ensures 8 <= p && p + 8 <= end ==> size(b, p) == size(a, p),
+        8 <= p && p + 8 <= end ==> room(b, p) == room(a, p),
+        8 <= p && p + 8 + size(a, p) <= end ==> home(b, p, mask) == home(a, p, mask)
+{}
+
+lemma lasts(a: &[u8], b: &[u8], key: &[u8], end: usize, p: usize)
+    requires a.len() == b.len(), end <= a.len(), forall x in 8..end: a[x] == b[x]
+    ensures 8 <= p && p + 8 + size(a, p) <= end ==> holds(b, p, key) == holds(a, p, key)
+{}
+
+lemma stays(t: &[u64], u: &[u64], a: &[u8], b: &[u8], key: &[u8], i: usize, j: usize)
+    requires u.len() == t.len(), a.len() == b.len(), used(a) <= a.len(), used(a) <= used(b),
+        j < t.len(), i < t.len(), u[i] != 0,
+        forall x in 8..used(a): a[x] == b[x],
+        forall k in 0..t.len(): sound(t, a, k) == true,
+        forall k in 0..t.len(): k != i ==> u[k] == t[k],
+        forall k in 0..t.len(): t[k] != 0 && k != i ==> holds(a, t[k], key) == false,
+        holds(b, u[i], key) == true
+    ensures j != i && u[j] != 0 ==> holds(b, u[j], key) == false,
+        j != i ==> sound(u, b, j) == true
+{
+    whole(t, a, j);
+    moved(a, b, used(a), t[j], t.len() - 1);
+    lasts(a, b, key, used(a), t[j]);
+    unlike(b, u[i], t[j], key);
+    kept(t, u, a, b, used(a), t[j], i, home(a, t[j], t.len() - 1), gap(t.len(), home(a, t[j], t.len() - 1), j));
+}
+
+spec fn start(key: &[u8], cap: usize) -> usize { hash(key, key.len()) >> 32 & cap - 1 }
+
+fn seek(t: &[u64], m: &[u8], key: &[u8]) -> usize
+    requires t.len() > 0, t.len() < 4294967296, key.len() < 4294967296, m.len() >= 8, used(m) <= m.len(),
+        forall j in 0..t.len(): sound(t, m, j) == true
+    ensures result <= t.len(),
+        result < t.len() ==> t[result] == 0 || holds(m, t[result], key) == true,
+        forall j in 0..t.len(): t[j] != 0 && j != result ==> holds(m, t[j], key) == false,
+        forall e in 0..gap(t.len(), start(key, t.len()), result): result < t.len() ==> slot(t, start(key, t.len()), e) != 0,
+        forall e in 0..gap(t.len(), start(key, t.len()), result): result < t.len() ==> holds(m, slot(t, start(key, t.len()), e), key) == false
+{
+    let mask = t.len() - 1;
+    let h = digest(key);
+    let from = h >> 32 & mask;
+    let mut i = from;
+    let mut d = 0;
+    while d < t.len()
+        invariant d <= t.len(), i < t.len(), i == spot(t.len(), from, d) || d == t.len(),
+            forall e in 0..d: slot(t, from, e) != 0,
+            forall e in 0..d: holds(m, slot(t, from, e), key) == false
+    {
+        let at = t[i];
+        if at == 0 {
+            forall j in 0..t.len(): other(t, m, key, from, d, j);
+            return i;
+        }
+        assert sound(t, m, i) == true;
+        assert at + 8 + size(m, at) <= m.len();
+        if m.read_u32_le(at) == key.len() {
+            let ok = matches(m[at + 8..at + 8 + key.len()], key);
+            if ok == true {
+                forall j in 0..t.len(): other(t, m, key, from, d, j);
+                return i;
+            }
+        }
+        assert holds(m, at, key) == false;
+        i = i + 1;
+        if i == t.len() { i = 0; }
+        d = d + 1;
+    }
+    forall j in 0..t.len(): lies(t, from, j);
+    return t.len();
+}
+
+fn copy(d: &mut [u8], s: &[u8]) -> usize
+    requires d.len() == s.len()
+    ensures result == 0, forall j in 0..s.len(): d[j] == s[j]
+{
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), forall j in 0..i: d[j] == s[j]
+    {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+lemma equals(a: &[u8], b: &[u8], n: usize)
+    requires forall x in 0..n: a[x] == b[x]
+    ensures same(a, b, n) == true
+{
+    induction n;
+}
+
+fn append(m: &mut [u8], key: &[u8], value: &[u8]) -> usize
+    requires key.len() < 4294967296, value.len() < 4294967296, m.len() >= 8,
+        used(m) + 8 + key.len() + value.len() <= m.len()
+    ensures result == old(used(m)), forall x in 8..old(used(m)): m[x] == old(m[x]),
+        used(m) == result + 8 + key.len() + value.len(),
+        holds(m, result, key) == true, room(m, result) == value.len(),
+        forall x in 0..value.len(): m[result + 8 + key.len() + x] == value[x]
+{
+    let at = m.read_u64_le(0) + 8;
+    snapshot n = m;
+    let next = at + 8 + key.len() + value.len();
+    m.write_u32_le(at, key.len());
+    m.write_u32_le(at + 4, value.len());
+    let a = copy(m[at + 8..at + 8 + key.len()], key);
+    let b = copy(m[at + 8 + key.len()..next], value);
+    m.write_u64_le(0, next - 8);
+    assert forall x in 8..at: m[x] == n[x];
+    assert forall x in 0..key.len(): m[at + 8 + x] == key[x];
+    equals(m[at + 8..m.len()], key, key.len());
+    return at;
+}
+
+lemma apart(cap: usize, from: usize, i: usize, e: usize)
+    requires from < cap, i < cap
+    ensures e < gap(cap, from, i) ==> spot(cap, from, e) != i, e < gap(cap, from, i) ==> spot(cap, from, e) < cap
+{}
+
+lemma fresh(t: &[u64], u: &[u64], a: &[u8], b: &[u8], key: &[u8], i: usize, e: usize)
+    requires u.len() == t.len(), a.len() == b.len(), used(a) <= a.len(), i < t.len(),
+        forall x in 8..used(a): a[x] == b[x],
+        forall k in 0..t.len(): sound(t, a, k) == true,
+        forall k in 0..t.len(): k != i ==> u[k] == t[k],
+        e < gap(t.len(), start(key, t.len()), i),
+        slot(t, start(key, t.len()), e) != 0,
+        holds(a, slot(t, start(key, t.len()), e), key) == false
+    ensures slot(u, start(key, t.len()), e) != 0, holds(b, slot(u, start(key, t.len()), e), key) == false
+{
+    apart(t.len(), start(key, t.len()), i, e);
+    whole(t, a, spot(t.len(), start(key, t.len()), e));
+    lasts(a, b, key, used(a), slot(t, start(key, t.len()), e));
+}
+
+lemma entry(u: &[u64], b: &[u8], key: &[u8], i: usize)
+    requires i < u.len(), 8 <= u[i], u[i] + 8 + key.len() + room(b, u[i]) <= used(b),
+        holds(b, u[i], key) == true,
+        forall e in 0..gap(u.len(), start(key, u.len()), i): slot(u, start(key, u.len()), e) != 0,
+        forall e in 0..gap(u.len(), start(key, u.len()), i): holds(b, slot(u, start(key, u.len()), e), key) == false
+    ensures sound(u, b, i) == true
+{
+    homes(b, u[i], key, u.len() - 1);
+    laid(u, b, key, u[i], start(key, u.len()), gap(u.len(), start(key, u.len()), i));
+}
+
+fn store_set(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8]) -> usize
+    requires t.len() > 0, t.len() < 4294967296, key.len() < 4294967296, value.len() < 4294967296,
+        m.len() >= 8, used(m) <= m.len(),
+        forall j in 0..t.len(): sound(t, m, j) == true
+    ensures result <= t.len(),
+        forall j in 0..t.len(): j != result ==> t[j] == old(t[j]),
+        forall x in 0..m.len(): result == t.len() ==> m[x] == old(m[x]),
+        forall x in 8..old(used(m)): m[x] == old(m[x]),
+        result < t.len() ==> t[result] == old(used(m)),
+        result < t.len() ==> old(t[result]) == 0 || old(holds(m, t[result], key)) == true,
+        result < t.len() ==> holds(m, t[result], key) == true,
+        result < t.len() ==> room(m, t[result]) == value.len(),
+        forall x in 0..value.len(): result < t.len() ==> m[t[result] + 8 + key.len() + x] == value[x],
+        forall j in 0..t.len(): result < t.len() && t[j] != 0 && j != result ==> holds(m, t[j], key) == false,
+        used(m) <= m.len(),
+        forall j in 0..t.len(): sound(t, m, j) == true
+{
+    let i = seek(t, m, key);
+    if i == t.len() { return i; }
+    let mut left = m.len() - (m.read_u64_le(0) + 8);
+    if left < 8 { return t.len(); }
+    left = left - 8;
+    if left < key.len() { return t.len(); }
+    left = left - key.len();
+    if left < value.len() { return t.len(); }
+    snapshot n = m;
+    snapshot u = t;
+    let at = append(m, key, value);
+    t[i] = at;
+    assert forall j in 0..t.len(): j != i ==> t[j] == u[j];
+    assert forall x in 8..used(n): n[x] == m[x];
+    forall e in 0..gap(t.len(), start(key, t.len()), i): fresh(u, t, n, m, key, i, e);
+    entry(t, m, key, i);
+    forall j in 0..t.len(): stays(u, t, n, m, key, i, j);
+    return i;
+}

@@ -563,6 +563,7 @@ impl Flow {
             rows.retain(|r| !r.atoms.is_empty());
             rows.sort_unstable();
             rows.dedup_by(|b, a| a.atoms == b.atoms);
+            self.work.set(self.work.get() + rows.len());
             if rows.len() > 400 {
                 return None;
             }
