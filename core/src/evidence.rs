@@ -233,9 +233,8 @@ impl Proof<'_> {
             let mut facts = String::new();
             match op {
                 Call(off) => return self.invoke(i, off, s, depth),
-                Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..) | Field(..) => {
-                    return Err("unsupported instruction".into())
-                }
+                Div(..) | And(..) | Or(..) | Xor(..) | Lslv(..) | Lsrv(..) | Field(..)
+                | Cmpi(..) => return Err("unsupported instruction".into()),
                 Load(..) | Store(..) => {
                     self.access(i, &mut s)?;
                     i += 1;
