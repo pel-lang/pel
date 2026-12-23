@@ -1,6 +1,6 @@
-use super::spec::{tag, Env, Tag};
+use super::spec::{tag, Actual, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
-use crate::model::{Access, Cmp, Reason, Region, Size, Width};
+use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width};
 use crate::parse::{Condition, Expr, Function, Guard, Line, Op, Stmt};
 use std::collections::{BTreeMap, HashMap};
 
@@ -10,6 +10,7 @@ struct Slot {
     tag: Tag,
     mutable: bool,
     region: Option<Region>,
+    width: Width,
 }
 
 #[derive(Clone)]
@@ -30,6 +31,7 @@ struct Builder<'a> {
     function: &'a Function,
     helpers: &'a [Function],
     private: bool,
+    signature: Signature,
     flow: Flow,
     loops: Vec<Loop>,
     line: usize,
@@ -98,10 +100,19 @@ fn named(env: &mut Env, answers: &[Term], kinds: &[Width]) {
 }
 
 fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -> Builder<'a> {
+    let mut signature = function.signature.clone();
+    for (name, unit, count) in &function.locals {
+        signature.add_local(name.clone(), *unit, *count);
+    }
+    let own = signature.buffers.iter();
+    let fixed = own.filter_map(|b| Some((b.region.0, b.fixed?))).collect();
+    let units = signature.buffers.iter().map(|b| (b.region.0, b.unit));
+    let units = units.collect();
     Builder {
         function,
         helpers,
         private,
+        signature,
         flow: Flow {
             nodes: Vec::new(),
             ids: HashMap::new(),
@@ -110,15 +121,12 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
             order: Vec::new(),
             params: 0,
             globals: Vec::new(),
-            units: function
-                .signature
-                .buffers
-                .iter()
-                .map(|b| (b.region.0, b.unit))
-                .collect(),
+            units,
+            fixed,
             specs: Vec::new(),
             lemmas: Vec::new(),
             carry: std::collections::BTreeSet::new(),
+            idle: std::collections::BTreeSet::new(),
             memory: Default::default(),
             work: Default::default(),
             lists: Vec::new(),
@@ -126,6 +134,9 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
             ensures: Vec::new(),
             answers: function.results().len(),
             rich: false,
+            classes: Vec::new(),
+            glides: BTreeMap::new(),
+            measure: None,
         },
         loops: Vec::new(),
         line: 1,
@@ -156,7 +167,7 @@ impl Builder<'_> {
 
     fn prepare(&mut self) -> Result<Cursor, String> {
         let f = self.function;
-        f.signature.validate()?;
+        self.signature.validate()?;
         for (index, spec) in f.specs.iter().enumerate() {
             self.line = spec.line;
             self.flow.define(index, spec)?;
@@ -167,23 +178,17 @@ impl Builder<'_> {
         }
         let max = self.flow.constant(u64::MAX);
         let mut names = BTreeMap::new();
-        for buffer in &f.signature.buffers {
-            let n = self.flow.term(Node::Arg(buffer.region.length()));
+        for buffer in self.signature.buffers.clone() {
+            let n = self.flow.length(buffer.region);
             self.flow.globals.push(Fact(n, Cmp::Le, max));
-            if buffer.unit != Size::Byte {
+            if buffer.unit.stride != 1 {
                 let size = self.flow.extent(buffer.region);
                 self.flow.globals.push(Fact(size, Cmp::Le, max));
             }
         }
         for scalar in &f.signature.scalars {
             let term = self.flow.term(Node::Arg(scalar.slot));
-            let limit = match scalar.width {
-                Width::Word => u64::MAX,
-                Width::Byte => 255,
-                Width::Bool => 1,
-                Width::Enum(k) => f.enums[k].variants.len() as u64 - 1,
-            };
-            let limit = self.flow.constant(limit);
+            let limit = self.flow.constant(scalar.width.most(&f.enums));
             self.flow.globals.push(Fact(term, Cmp::Le, limit));
             names.insert(
                 scalar.name.clone(),
@@ -192,6 +197,7 @@ impl Builder<'_> {
                     tag: tag(scalar.width),
                     mutable: false,
                     region: None,
+                    width: scalar.width,
                 },
             );
         }
@@ -205,6 +211,11 @@ impl Builder<'_> {
         let mut env = self.environment(&cursor);
         env.slices
             .retain(|name, _| f.signature.buffer(name).is_some());
+        if let Some((line, measure)) = &f.decreases {
+            self.line = *line;
+            let measure = self.flow.height(&env, measure)?;
+            self.flow.measure = Some(measure);
+        }
         for (line, c) in &f.requires {
             self.line = *line;
             if let Some(c) = c.plain() {
@@ -223,7 +234,7 @@ impl Builder<'_> {
         named(&mut env, &answers, &kinds);
         let after = self.flow.term(Node::After);
         for view in env.slices.values_mut() {
-            if f.signature.writes(view.1) {
+            if self.signature.writes(view.1) {
                 view.0 = after;
             }
         }
@@ -240,12 +251,12 @@ impl Builder<'_> {
                 self.flow.rich |= c.range.is_some() || !c.guards.is_empty();
             }
         }
-        self.flow.rich |= !f.specs.is_empty() || f.signature.has_writes();
+        self.flow.rich |= !f.specs.is_empty() || self.signature.has_writes();
         Ok(cursor)
     }
 
     fn fresh(&self, s: &Cursor, name: &str) -> Result<(), String> {
-        let used = self.function.signature.buffer(name).is_some() || s.names.contains_key(name);
+        let used = self.signature.buffer(name).is_some() || s.names.contains_key(name);
         if used || name == "result" {
             return Err(format!("reserved or repeated binding '{name}'"));
         }
@@ -264,10 +275,11 @@ impl Builder<'_> {
         args: &[Expr],
     ) -> Result<(Cursor, Vec<(Term, Tag)>), String> {
         let helpers = self.helpers;
-        let index = helpers
-            .iter()
-            .position(|h| h.name == name)
-            .ok_or_else(|| format!("unknown function '{name}'"))?;
+        let index = helpers.iter().position(|h| h.name == name);
+        let index = index.ok_or_else(|| match name == self.function.name {
+            true => format!("'{name}' calls itself and needs a decreases clause"),
+            false => format!("unknown function '{name}'"),
+        })?;
         let callee = &helpers[index];
         let given = &callee.signature;
         if args.len() != given.buffers.len() + given.scalars.len() {
@@ -290,10 +302,7 @@ impl Builder<'_> {
                 if tag != super::spec::tag(scalar.width) {
                     return Err(format!("incompatible argument for '{}'", scalar.name));
                 }
-                if scalar.width == Width::Byte {
-                    let limit = self.flow.constant(255);
-                    self.need(s.block, Reason::Byte, Fact(x, Cmp::Le, limit));
-                }
+                self.fits(s.block, x, scalar.width);
                 env.scalars.insert(scalar.name.clone(), (x, tag));
                 raw.scalars.insert(scalar.name.clone(), (x, tag));
                 words.push(x);
@@ -306,7 +315,7 @@ impl Builder<'_> {
                 env.units.insert(buffer.name.clone(), buffer.unit);
                 raw.units.insert(buffer.name.clone(), buffer.unit);
                 let write = buffer.access == Access::Write;
-                if write && !self.function.signature.writes(region) {
+                if write && !self.signature.writes(region) {
                     return Err(format!("'{}' needs a writable slice", buffer.name));
                 }
                 let clash = |w: &(Region, Term, Term, bool)| w.0 == region && (write || w.3);
@@ -323,6 +332,15 @@ impl Builder<'_> {
                 let base = self.flow.term(Node::Arg(region.0));
                 words.push(self.flow.term(Node::Add(base, start)));
                 words.push(len);
+            }
+        }
+        if let Some((line, measure)) = &callee.decreases {
+            let height = self.flow.natural(&env, measure)?;
+            self.flow.blocks[s.block].height = Some(height);
+            if name == self.function.name {
+                let own = self.flow.measure.ok_or("missing measure")?;
+                let less = Fact(height, Cmp::Lt, own).into();
+                self.require(s.block, *line, Reason::Progress, less);
             }
         }
         for (line, c) in &callee.requires {
@@ -393,12 +411,7 @@ impl Builder<'_> {
     }
 
     fn answered(&mut self, f: &Function, answers: &[Term]) -> Vec<Claim> {
-        let limits = f.results().into_iter().map(|kind| match kind {
-            Width::Word => u64::MAX,
-            Width::Byte => 255,
-            Width::Bool => 1,
-            Width::Enum(k) => f.enums[k].variants.len() as u64 - 1,
-        });
+        let limits = f.results().into_iter().map(|kind| kind.most(&f.enums));
         let pairs = answers.iter().zip(limits);
         pairs
             .map(|(&x, limit)| Fact(x, Cmp::Le, self.flow.constant(limit)).into())
@@ -414,12 +427,25 @@ impl Builder<'_> {
             if own != tag(kind) {
                 return Err("incorrect return type".into());
             }
-            if kind == Width::Byte {
-                let limit = self.flow.constant(255);
-                self.need(block, Reason::Byte, Fact(term, Cmp::Le, limit));
-            }
+            self.fits(block, term, kind);
         }
         Ok(found.iter().map(|x| x.0).collect())
+    }
+
+    fn fits(&mut self, block: usize, x: Term, width: Width) {
+        if let Some(size) = width.narrow() {
+            let limit = self.flow.constant(width.most(&[]));
+            self.need(block, size.reason(), Fact(x, Cmp::Le, limit));
+        }
+    }
+
+    fn narrowed(&mut self, block: usize, slot: &Slot) {
+        if slot.width.narrow().is_some() {
+            let limit = self.flow.constant(slot.width.most(&[]));
+            let claim = Fact(slot.term, Cmp::Le, limit).into();
+            self.flow.rich = true;
+            self.flow.blocks[block].stated.push((self.line, claim));
+        }
     }
 
     fn untouched(
@@ -430,7 +456,7 @@ impl Builder<'_> {
     ) -> Vec<Claim> {
         let mut out = Vec::new();
         let zero = self.flow.constant(0);
-        let signature = &self.function.signature;
+        let signature = self.signature.clone();
         for buffer in signature
             .buffers
             .iter()
@@ -467,12 +493,11 @@ impl Builder<'_> {
         match arg {
             Expr::Name(name) => {
                 let region = self.region(name)?;
-                let len = self.flow.term(Node::Arg(region.length()));
-                Ok((region, self.flow.constant(0), len))
+                Ok((region, self.flow.constant(0), self.count(region)))
             }
             Expr::Slice(name, lo, hi) => {
                 let region = self.region(name)?;
-                let all = self.flow.term(Node::Arg(region.length()));
+                let all = self.count(region);
                 let (lo, hi) = (self.scalar(s, lo)?, self.scalar(s, hi)?);
                 self.need(s.block, Reason::Range, Fact(lo, Cmp::Le, hi));
                 self.need(s.block, Reason::Range, Fact(hi, Cmp::Le, all));
@@ -487,8 +512,8 @@ impl Builder<'_> {
         let zero = self.flow.constant(0);
         let entry = self.flow.term(Node::Memory);
         let mut env = Env::default();
-        for buffer in &self.function.signature.buffers {
-            let len = self.flow.term(Node::Arg(buffer.region.length()));
+        for buffer in self.signature.buffers.clone() {
+            let len = self.flow.length(buffer.region);
             let memory = self.current(s.block, buffer.region);
             env.units.insert(buffer.name.clone(), buffer.unit);
             env.slices
@@ -499,8 +524,8 @@ impl Builder<'_> {
                 env.scalars.insert(name.clone(), (slot.term, slot.tag));
                 continue;
             };
-            let len = self.flow.term(Node::Arg(region.length()));
-            let writable = self.function.signature.writes(region);
+            let len = self.flow.length(region);
+            let writable = self.signature.writes(region);
             let memory = if writable { slot.term } else { entry };
             env.units.insert(name.clone(), self.flow.unit(region));
             env.slices.insert(name.clone(), (memory, region, zero, len));
@@ -510,7 +535,7 @@ impl Builder<'_> {
 
     fn current(&mut self, block: usize, region: Region) -> Term {
         match self.flow.blocks[block].left {
-            Some(memory) if self.function.signature.writes(region) => memory,
+            Some(memory) if self.signature.writes(region) => memory,
             _ => self.flow.term(Node::Memory),
         }
     }
@@ -594,8 +619,7 @@ impl Builder<'_> {
     }
 
     fn region(&self, name: &str) -> Result<Region, String> {
-        self.function
-            .signature
+        self.signature
             .buffer(name)
             .map(|b| b.region)
             .ok_or_else(|| format!("unknown input slice '{name}'"))
@@ -613,12 +637,15 @@ impl Builder<'_> {
                     .ok_or_else(|| format!("expected a scalar in scope, found '{name}'"))?;
                 return Ok((slot.term, slot.tag));
             }
-            Expr::Length(name) => Node::Arg(self.region(name)?.length()),
-            Expr::Old(inner) => return self.expr(s, inner),
-            Expr::At(name, index, size) => {
+            Expr::Length(name) => {
                 let region = self.region(name)?;
-                let index = self.scalar(s, index)?;
-                let (index, size) = self.reach(s.block, region, index, *size)?;
+                return Ok((self.flow.length(region), None));
+            }
+            Expr::Old(inner) => return self.expr(s, inner),
+            Expr::At(name, index, part) => {
+                let region = self.region(name)?;
+                let place = self.scalar(s, index)?;
+                let (index, size) = self.reach(s.block, region, place, *part)?;
                 let memory = self.current(s.block, region);
                 let value = self.flow.term(Node::Load(memory, region, index, size));
                 if let Ok(limit) = u64::try_from(size.limit() - 1) {
@@ -632,6 +659,11 @@ impl Builder<'_> {
                             .items
                             .push(Item::Typed(value, fact));
                     }
+                }
+                if let Some(spec) = self.function.table(region).map(|t| t.spec) {
+                    let list = self.flow.list(vec![Actual::Scalar(place)]);
+                    let known = self.flow.term(Node::Spec(spec, list));
+                    self.need(s.block, Reason::Assertion, Fact(known, Cmp::Eq, value));
                 }
                 return Ok((value, None));
             }
@@ -662,6 +694,7 @@ impl Builder<'_> {
             Expr::Predicate(_) => {
                 return Err("compare values in a condition or a return statement".into())
             }
+            Expr::Record(..) => return Err("expected a scalar, found a struct".into()),
             Expr::Slice(..) | Expr::Find(..) | Expr::Matches(..) => {
                 return Err("the control graph does not support slice searches yet".into())
             }
@@ -669,24 +702,31 @@ impl Builder<'_> {
         Ok((self.flow.term(node), None))
     }
 
+    fn count(&mut self, region: Region) -> Term {
+        match self.function.table(region).map(|t| t.count) {
+            Some(count) => self.flow.constant(count),
+            None => self.flow.length(region),
+        }
+    }
+
     fn reach(
         &mut self,
         block: usize,
         region: Region,
         index: Term,
-        size: Size,
+        part: Part,
     ) -> Result<(Term, Size), String> {
         let unit = self.flow.unit(region);
-        let size = unit.element(size)?;
-        let length = self.flow.term(Node::Arg(region.length()));
-        if size == unit {
+        let (offset, size) = unit.part(part)?;
+        let length = self.count(region);
+        if unit != Unit::BYTE || size == Size::Byte {
             self.need(block, Reason::Access, Fact(index, Cmp::Lt, length));
         } else {
             let width = self.flow.constant(size.bytes());
             let end = self.flow.term(Node::Add(index, width));
             self.need(block, Reason::Access, Fact(end, Cmp::Le, length));
         }
-        Ok((self.flow.scaled(index, unit), size))
+        Ok((self.flow.spot(index, unit, offset), size))
     }
 
     fn write(
@@ -695,24 +735,19 @@ impl Builder<'_> {
         name: &str,
         index: &Expr,
         value: &Expr,
-        size: Size,
+        part: Part,
     ) -> Result<(), String> {
         let region = self
             .region(name)
             .ok()
-            .filter(|&r| self.function.signature.writes(r))
+            .filter(|&r| self.signature.writes(r))
             .ok_or_else(|| format!("'{name}' is not a writable range"))?;
         let index = self.scalar(s, index)?;
-        let (index, size) = self.reach(s.block, region, index, size)?;
+        let (index, size) = self.reach(s.block, region, index, part)?;
         let value = self.scalar(s, value)?;
         if let Ok(limit) = u64::try_from(size.limit() - 1) {
             let limit = self.flow.constant(limit);
-            let reason = if size == Size::Byte {
-                Reason::Byte
-            } else {
-                Reason::Narrowing
-            };
-            self.need(s.block, reason, Fact(value, Cmp::Le, limit));
+            self.need(s.block, size.reason(), Fact(value, Cmp::Le, limit));
         }
         let before = self.current(s.block, region);
         let memory = self
@@ -798,6 +833,13 @@ impl Builder<'_> {
                 self.finish(s.block, End::Branch(fact, yes, no))
             }
             Guard::Not(inner) => self.guard(s, inner, no, yes),
+            Guard::Do(lines, inner) => {
+                let ends = self.lines(s.clone(), lines)?;
+                let [end] = ends.as_slice() else {
+                    return Err("a condition needs one path to its test".into());
+                };
+                self.guard(end, inner, yes, no)
+            }
             Guard::And(a, b) | Guard::Or(a, b) => {
                 let next = self.block(Some(s.block), None);
                 if matches!(g, Guard::And(..)) {
@@ -839,7 +881,16 @@ impl Builder<'_> {
         for from in entries {
             let route = self.route(from, split);
             let mut facts = self.visible(&route, block);
-            facts.facts.extend(taken(&self.flow, from));
+            let last = taken(&self.flow, from);
+            let shown = last.filter(|&f| self.flow.shown(f, block));
+            facts.facts.extend(shown);
+            let notes = self.flow.resolved(from, split, block, last);
+            for (claim, fact) in notes {
+                if !facts.facts.contains(&fact) {
+                    facts.facts.push(fact);
+                    self.flow.blocks[block].notes.push((from, claim, fact));
+                }
+            }
             paths.push(facts);
         }
         self.flow.blocks[block].cases = settled(paths);
@@ -949,6 +1000,7 @@ impl Builder<'_> {
                 continue;
             }
             slot.term = self.param(block);
+            self.narrowed(block, slot);
             for (at, value) in values.into_iter().enumerate() {
                 args[at].push(value);
                 let used = self.flow.scope(Fact(value, Cmp::Eq, value));
@@ -1005,9 +1057,15 @@ impl Builder<'_> {
             self.line = *line;
             let rest = &lines[at + 1..];
             match stmt {
-                Stmt::Let(name, e, mutable) => {
+                Stmt::Let(name, e, mutable, width) => {
                     let (term, tag) = self.expr(&s, e)?;
-                    if self.function.signature.buffer(name).is_some()
+                    if let Some(width) = *width {
+                        if tag != super::spec::tag(width) {
+                            return Err(format!("incompatible type assigned to '{name}'"));
+                        }
+                        self.fits(s.block, term, width);
+                    }
+                    if self.signature.buffer(name).is_some()
                         || s.names.contains_key(name)
                         || name == "result"
                     {
@@ -1020,6 +1078,7 @@ impl Builder<'_> {
                             tag,
                             mutable: *mutable,
                             region: None,
+                            width: width.unwrap_or(Width::Word),
                         },
                     );
                 }
@@ -1037,6 +1096,7 @@ impl Builder<'_> {
                             tag: *tag,
                             mutable: *mutable,
                             region: None,
+                            width: Width::Word,
                         },
                     );
                 }
@@ -1058,6 +1118,7 @@ impl Builder<'_> {
                                 tag,
                                 mutable: *mutable,
                                 region: None,
+                                width: Width::Word,
                             },
                         );
                     }
@@ -1079,6 +1140,8 @@ impl Builder<'_> {
                         return Err(format!("incompatible type assigned to '{name}'"));
                     }
                     slot.term = term;
+                    let width = slot.width;
+                    self.fits(s.block, term, width);
                 }
                 Stmt::Assert(c) => {
                     let fact = self.stated(&s, c)?;
@@ -1222,13 +1285,13 @@ impl Builder<'_> {
                     scope.exits.push(s);
                     return Ok(Vec::new());
                 }
-                Stmt::Write(name, index, value, size) => {
-                    self.write(&s, name, index, value, *size)?;
+                Stmt::Write(name, index, value, part) => {
+                    self.write(&s, name, index, value, *part)?;
                 }
                 Stmt::Snapshot(name, from) => {
                     let region = self.region(from)?;
                     if s.names.contains_key(name)
-                        || self.function.signature.buffer(name).is_some()
+                        || self.signature.buffer(name).is_some()
                         || name == "result"
                     {
                         return Err(format!("reserved or repeated binding '{name}'"));
@@ -1241,6 +1304,7 @@ impl Builder<'_> {
                             tag: None,
                             mutable: false,
                             region: Some(region),
+                            width: Width::Word,
                         },
                     );
                 }
@@ -1286,6 +1350,7 @@ impl Builder<'_> {
                     tag: None,
                     mutable: false,
                     region: None,
+                    width: Width::Word,
                 },
             );
             args.push(start);
@@ -1293,7 +1358,9 @@ impl Builder<'_> {
         for name in &carried {
             args.push(s.names[name].term);
             let term = self.param(header);
-            names.get_mut(name).ok_or("missing loop variable")?.term = term;
+            let slot = names.get_mut(name).ok_or("missing loop variable")?;
+            slot.term = term;
+            self.narrowed(header, slot);
         }
         let inside = Cursor {
             block: header,

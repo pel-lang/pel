@@ -10,9 +10,11 @@ spec fn back_by(a: &[u32], i: usize, u: usize, v: usize, w: usize) -> bool {
     field(a, i, 5) == u && field(a, i, 6) == v && field(a, i, 7) == w
 }
 
+spec fn top(x: usize, y: usize) -> usize { if x < y { y } else { x } }
+
 spec fn mix(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize {
-    (x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
-        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 32 & mask
+    top(x, y).wrapping_mul(3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
+        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 48) & mask
 }
 
 spec fn home(a: &[u32], i: usize, mask: usize) -> usize {
@@ -126,12 +128,20 @@ lemma small(k: usize, x: usize, y: usize, z: usize, mask: usize)
     ensures mix(k, x, y, z, mask) <= mask
 {}
 
+fn peak(x: usize, y: usize) -> usize
+    ensures result == top(x, y), result <= x || result <= y
+{
+    if x < y { return y; }
+    return x;
+}
+
 fn digest(k: usize, x: usize, y: usize, z: usize, mask: usize) -> usize
     requires k < 32, x <= NONE, y <= NONE, z <= NONE
     ensures result == mix(k, x, y, z, mask), result <= mask
 {
-    return (x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
-        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 32 & mask;
+    let m = peak(x, y);
+    return m.wrapping_mul(3).wrapping_add((x.wrapping_mul(11400714819323198485) ^ y.wrapping_mul(13787848793156543929)
+        ^ (k + z * 32).wrapping_mul(10723151780598845931)) >> 48) & mask;
 }
 
 fn equal(a: &[u32], e: usize, k: usize, x: usize, y: usize, z: usize) -> bool
@@ -182,6 +192,61 @@ lemma differs(a: &[u32], b: &[u32], n: usize, j: usize, k: usize, x: usize, y: u
     even(a, b, n, j, 1);
     even(a, b, n, j, 2);
     even(a, b, n, j, 3);
+}
+
+spec fn docked(cap: usize, k: usize, x: usize, y: usize, z: usize, d: usize, at: usize) -> bool {
+    at == spot(cap, mix(k, x, y, z, cap - 1), d)
+}
+
+lemma vacancy(h: &[u32], a: &[u32], d: usize, at: usize, i: usize, k: usize, x: usize, y: usize, z: usize)
+    requires h.len() > 0, d < h.len(), docked(h.len(), k, x, y, z, d, at) == true, h[at] == 0, placed(h, a, i) == true,
+        forall e in 0..d: other(h, a, spot(h.len(), mix(k, x, y, z, h.len() - 1), e), k, x, y, z) == true
+    ensures node(a, i, k, x, y, z) == false
+{
+    small(k, x, y, z, h.len() - 1);
+    absent(h, a, d, i, k, x, y, z);
+}
+
+lemma housed(g: &[u32], h: &[u32], a: &[u32], n: usize, d: usize, at: usize, k: usize, x: usize, y: usize, z: usize)
+    requires g.len() > 0, h.len() == g.len(), d < g.len(), node(a, n, k, x, y, z) == true,
+        docked(g.len(), k, x, y, z, d, at) == true, field(a, n, 4) == at, g[at] == 0, h[at] == n + 1,
+        forall j in 0..g.len(): j != at ==> h[j] == g[j],
+        full(g, mix(k, x, y, z, g.len() - 1), d) == true
+    ensures placed(h, a, n) == true
+{
+    small(k, x, y, z, g.len() - 1);
+    seated(g, h, a, n, d, k, x, y, z);
+}
+
+fn locate(h: &[u32], a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize) -> (usize, usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 32, x <= NONE, y <= NONE, z <= NONE
+    ensures result.0 != NONE ==> result.0 < n, result.0 != NONE ==> node(a, result.0, k, x, y, z) == true,
+        result.1 != NONE ==> result.2 < h.len(),
+        result.1 != NONE ==> docked(h.len(), k, x, y, z, result.2, result.1) == true,
+        result.1 != NONE ==> result.1 < h.len(), result.1 != NONE ==> h[result.1] == 0,
+        result.1 != NONE ==> full(h, mix(k, x, y, z, h.len() - 1), result.2) == true,
+        forall e in 0..result.2: other(h, a, spot(h.len(), mix(k, x, y, z, h.len() - 1), e), k, x, y, z) == true
+{
+    let mask = h.len() - 1;
+    let from = digest(k, x, y, z, mask);
+    let mut at = from;
+    let mut d = 0;
+    while d <= mask && h[at] != 0
+        invariant d <= mask + 1, at <= mask, at == spot(mask + 1, from, d) || d == mask + 1,
+            full(h, from, d) == true,
+            forall e in 0..d: other(h, a, spot(mask + 1, from, e), k, x, y, z) == true
+    {
+        let e = h[at] - 1;
+        if e >= n { return (NONE, NONE, 0); }
+        let hit = equal(a, e, k, x, y, z);
+        if hit == true { return (e, NONE, 0); }
+        assert other(h, a, at, k, x, y, z) == true;
+        at = at + 1;
+        if at > mask { at = 0; }
+        d = d + 1;
+    }
+    if d > mask { return (NONE, NONE, 0); }
+    return (NONE, at, d);
 }
 
 fn intern(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize) -> (usize, usize)
@@ -280,8 +345,6 @@ spec fn arrow(a: &[u32], f: usize, x: usize, y: usize) -> bool {
     field(a, f, 0) == FUN && field(a, f, 1) == x && field(a, f, 2) == y
 }
 
-spec fn top(x: usize, y: usize) -> usize { if x < y { y } else { x } }
-
 spec fn less(x: usize) -> usize { if x == 0 { 0 } else { x - 1 } }
 
 spec fn chained(a: &[u32], i: usize, l: usize, k: usize) -> bool {
@@ -350,6 +413,7 @@ spec fn link(a: &[u32], i: usize, l: usize) -> bool {
 spec fn eq(a: &[u32], c: usize) -> bool {
     field(a, c, 0) == APP && field(a, field(a, c, 1), 0) == APP
         && field(a, field(a, field(a, c, 1), 1), 0) == CONST && field(a, field(a, field(a, c, 1), 1), 1) == 0
+        && field(a, field(a, field(a, c, 1), 1), 2) == 0
 }
 
 spec fn lhs(a: &[u32], c: usize) -> usize { field(a, field(a, c, 1), 2) }
@@ -651,7 +715,7 @@ spec fn hook(a: &[u32], i: usize, x: usize, y: usize, z: usize, u: usize) -> boo
 
 spec fn fixed(a: &[u32], i: usize, x: usize, y: usize, z: usize) -> bool {
     z < i && sort(a, z) == true && y <= 3 && (y == 0 && (x != 0 || equality(a, z) == true)
-        || y == 1 && x < i || y >= 2 && x < i && field(a, x, 0) == TYDEF)
+        || y == 1 && x < i && term(a, x) == true || y >= 2 && x < i && field(a, x, 0) == TYDEF)
 }
 
 spec fn family(a: &[u32], i: usize, x: usize, y: usize, z: usize) -> bool {
@@ -1837,6 +1901,7 @@ lemma fixed_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize)
     ensures fixed(a, n, x, y, z) == true ==> fixed(b, n, x, y, z) == true
 {
     alike(a, b, n, x);
+    kinds(a, b, n, x);
     kinds(a, b, n, z);
     equality_on(a, b, n, z);
 }
@@ -2114,6 +2179,41 @@ lemma carry(a: &[u32], m: usize, p: usize, ty: usize, t: usize, e: usize, d: usi
     carry(a, m, p, ty, field(a, t, 2), e + 1, d + 1, field(a, r, 2), k - 1, c);
 }
 
+fn place(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize, at: usize, d: usize) -> (usize, usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 32, x <= NONE, y <= NONE, z <= NONE,
+        u <= NONE, v <= NONE, w <= NONE, d < h.len(), at < h.len(), h[at] == 0,
+        docked(h.len(), k, x, y, z, d, at) == true,
+        full(h, mix(k, x, y, z, h.len() - 1), d) == true,
+        forall e in 0..d: other(h, a, spot(h.len(), mix(k, x, y, z, h.len() - 1), e), k, x, y, z) == true,
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true, forall i in 0..n: fine(a, i) == true,
+        shape(a, n, k, x, y, z, u, v, w) == true
+    ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
+        result.0 != NONE ==> result.0 < result.1,
+        forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
+        forall i in 0..result.1: fine(a, i) == true,
+        result.0 != NONE ==> node(a, result.0, k, x, y, z) == true
+{
+    if n + 1 >= NONE { return (NONE, n); }
+    if (n + 1) * 8 > a.len() { return (NONE, n); }
+    forall i in 0..n: vacancy(h, a, d, at, i, k, x, y, z);
+    snapshot g = h;
+    snapshot b = a;
+    let e = write(a, n, k, x, y, z, at, u, v, w);
+    h[at] = n + 1;
+    assert forall j in 0..h.len(): j != at ==> h[j] == g[j];
+    assert forall i in 0..n * 8: a[i] == b[i];
+    forall i in 0..n: stays(g, h, b, a, at, n, i);
+    housed(g, h, a, n, d, at, k, x, y, z);
+    forall i in 0..n: solo(b, a, i, i, n);
+    forall j in 0..n: differs(b, a, n, j, k, x, y, z);
+    alone(a, n, n);
+    forall i in 0..n: kept_shape(b, a, n, n, i);
+    shaped(b, a, n, k, x, y, z, u, v, w);
+    fresh(a, n, k, x, y, z, u, v, w);
+    return (n, n + 1);
+}
+
 fn add(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize) -> (usize, usize)
     requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
@@ -2180,13 +2280,6 @@ lemma covers(a: &[u32], n: usize, t: usize, y: usize)
     binding(a, t);
     lambda(a, t, field(a, t, 1), field(a, t, 2), field(a, t, 3), field(a, t, 5), field(a, t, 6));
     rebinds(a, n, t, field(a, t, 1), y, field(a, t, 3));
-}
-
-fn peak(x: usize, y: usize) -> usize
-    ensures result == top(x, y), result <= x || result <= y
-{
-    if x < y { return y; }
-    return x;
 }
 
 fn under(x: usize) -> usize
@@ -2395,7 +2488,7 @@ fn find(q: &[u32], g: usize, t: usize, d: usize) -> (usize, usize)
         result.1 != NONE ==> result.1 * 4 + 4 <= q.len()
 {
     let cap = q.len() >> 2;
-    let mut at = (t.wrapping_mul(11400714819323198485) ^ d.wrapping_mul(13787848793156543929)) >> 32 & (cap - 1);
+    let mut at = t.wrapping_add(d.wrapping_mul(4099)) & (cap - 1);
     let mut left = cap;
     while left > 0
         invariant at < cap, left <= cap, cap * 4 <= q.len(), cap >= 1
@@ -2545,6 +2638,22 @@ lemma bodied(b: &[u32], a: &[u32], n: usize, c: usize, m: usize, p: usize, t: us
     wrap(a, c, m, p, t, d, r);
 }
 
+lemma unmoved(a: &[u32], n: usize, m: usize, p: usize, t: usize, d: usize, x: usize, y: usize)
+    requires t < n, forall i in 0..n: fine(a, i) == true, field(a, t, 0) == APP, x == field(a, t, 1), y == field(a, t, 2),
+        done(a, m, p, field(a, t, 1), d, x) == true, done(a, m, p, field(a, t, 2), d, y) == true
+    ensures done(a, m, p, t, d, t) == true
+{
+    pair(a, n, m, p, t, d, t);
+}
+
+lemma unbound(a: &[u32], n: usize, m: usize, p: usize, t: usize, d: usize, y: usize)
+    requires t < n, forall i in 0..n: fine(a, i) == true, field(a, t, 0) == LAM, y == field(a, t, 2),
+        done(a, m, p, field(a, t, 2), d + 1, y) == true
+    ensures done(a, m, p, t, d, t) == true
+{
+    wrap(a, n, m, p, t, d, t);
+}
+
 fn step(h: &mut [u32], a: &mut [u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, t: usize, d: usize) -> (usize, usize, usize, usize)
     requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
@@ -2571,6 +2680,10 @@ fn step(h: &mut [u32], a: &mut [u32], n: usize, q: &[u32], g: usize, m: usize, p
         if u == NONE { return (NONE, n, x, d); }
         let v = resolve(a, n, q, g, m, p, y, d);
         if v == NONE { return (NONE, n, y, d); }
+        if u == x && v == y {
+            unmoved(a, n, m, p, t, d, u, v);
+            return (t, n, NONE, 0);
+        }
         moved(a, n, m, p, x, d, u);
         moved(a, n, m, p, y, d, v);
         let (r, c) = join(h, a, n, t, u, v);
@@ -2583,6 +2696,10 @@ fn step(h: &mut [u32], a: &mut [u32], n: usize, q: &[u32], g: usize, m: usize, p
         if d + 1 >= NONE - 1 { return (NONE, n, NONE, 0); }
         let v = resolve(a, n, q, g, m, p, y, d + 1);
         if v == NONE { return (NONE, n, y, d + 1); }
+        if v == y {
+            unbound(a, n, m, p, t, d, v);
+            return (t, n, NONE, 0);
+        }
         moved(a, n, m, p, y, d + 1, v);
         scoped(a, n, m, p, t, d, v);
         let (r, c) = cover(h, a, n, t, v);
@@ -2820,13 +2937,6 @@ lemma among(a: &[u32], n: usize, l: usize, but: usize, m: usize, k: usize)
     }
 }
 
-lemma itself(a: &[u32], n: usize, m: usize, but: usize)
-    requires forall i in 0..n: fine(a, i) == true
-    ensures link(a, n, m) == true ==> within(a, m, but, m) == true
-{
-    among(a, n, m, but, m, m + 1);
-}
-
 fn seek(a: &[u32], n: usize, x: usize, l: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, l) == true
     ensures result == true ==> has(a, x, l) == true
@@ -2855,22 +2965,64 @@ fn counted(a: &[u32], n: usize, x: usize, but: usize, m: usize) -> bool
     return f;
 }
 
+lemma handed(a: &[u32], n: usize, x: usize, k: usize, m: usize, but: usize)
+    requires x < n, forall y in 0..n: has(a, y, k) == true ==> has(a, y, m) == true
+    ensures has(a, x, k) == true ==> counts(a, x, but, m) == true
+{}
+
+fn reach(a: &[u32], n: usize, x: usize, k: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, k) == true
+    ensures link(a, n, result) == true, forall y in 0..n: has(a, y, result) == true ==> has(a, y, k) == true
+{
+    let mut c = k;
+    let mut fuel = n;
+    while fuel > 0
+        invariant link(a, n, c) == true, forall y in 0..n: has(a, y, c) == true ==> has(a, y, k) == true
+    {
+        fuel = fuel - 1;
+        chain(a, n, c);
+        if a[c * 8] == NIL { return c; }
+        if a[c * 8 + 1] == x { return c; }
+        forall y in 0..n: inner(a, n, y, c);
+        c = a[c * 8 + 2];
+    }
+    return c;
+}
+
 fn subset(a: &[u32], n: usize, l: usize, but: usize, m: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, link(a, n, l) == true, link(a, n, m) == true
     ensures result == true ==> within(a, l, but, m) == true
 {
     let mut c = l;
+    let mut k = m;
     let mut fuel = n;
     while fuel > 0
-        invariant link(a, n, c) == true, within(a, c, but, m) == true ==> within(a, l, but, m) == true
+        invariant link(a, n, c) == true, link(a, n, k) == true,
+            forall y in 0..n: has(a, y, k) == true ==> has(a, y, m) == true,
+            within(a, c, but, m) == true ==> within(a, l, but, m) == true
     {
         fuel = fuel - 1;
         chain(a, n, c);
         onward(a, n, c, but, m);
-        itself(a, n, m, but);
-        if c == m { return true; }
+        among(a, n, k, but, m, k + 1);
+        if c == k { return true; }
         if a[c * 8] == NIL { return true; }
-        let f = counted(a, n, a[c * 8 + 1], but, m);
+        let x = a[c * 8 + 1];
+        if x == but {
+            c = a[c * 8 + 2];
+            continue;
+        }
+        let p = reach(a, n, x, k);
+        chain(a, n, p);
+        inner(a, n, x, p);
+        handed(a, n, x, k, m, but);
+        if a[p * 8] == LIST && a[p * 8 + 1] == x {
+            forall y in 0..n: handed(a, n, y, p, k, y);
+            c = a[c * 8 + 2];
+            k = p;
+            continue;
+        }
+        let f = counted(a, n, x, but, m);
         if f == false { return false; }
         c = a[c * 8 + 2];
     }
@@ -2889,6 +3041,7 @@ fn iseq(a: &[u32], n: usize, c: usize) -> bool
     let e = a[f * 8 + 1];
     if a[e * 8] != CONST { return false; }
     if a[e * 8 + 1] != 0 { return false; }
+    if a[e * 8 + 2] != 0 { return false; }
     return true;
 }
 
@@ -4066,6 +4219,8 @@ fn try_lam(a: &[u32], n: usize, x: usize, y: usize, z: usize, e: usize) -> (usiz
     if j == false { return (NONE, 0); }
     let k = is_arrow(a, n, z, x, a[y * 8 + 3]);
     if k == false { return (NONE, 0); }
+    snug(a, x, y, 0, y + 1, n);
+    if a[y * 8 + 5] == 0 { return (0, a[y * 8 + 6]); }
     let f = evident(a, n, e, 2, x, y, y);
     if f == false { return (NONE, 0); }
     let u = under(a[y * 8 + 5]);
@@ -4107,8 +4262,8 @@ fn try_const(a: &[u32], n: usize, x: usize, y: usize, z: usize) -> bool
         return q;
     }
     if y == 1 {
-        if x < n { return true; }
-        return false;
+        let q = is_term(a, n, x);
+        return q;
     }
     if y > 3 { return false; }
     let q = is_tydef(a, n, x);
@@ -4443,16 +4598,20 @@ pub fn term_admit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) ->
     let z = s[5];
     let v = s[7];
     let w = s[8];
+    if k >= 32 { return NONE; }
+    let (i, at, d) = locate(h, a, n, k, x, y, z);
+    if i != NONE && k != THM { return i; }
     let (u, r) = admit(a, n, k, x, y, z, s[6], v, w, s[9], s[10], s[11]);
-    if u == NONE || k >= 32 { return NONE; }
+    if u == NONE { return NONE; }
+    if i != NONE || at == NONE { return i; }
     let g = s[1];
     snapshot l = q;
-    let (i, c) = add(h, a, n, k, x, y, z, u, r, w);
+    let (e, c) = place(h, a, n, k, x, y, z, u, r, w, at, d);
     assert forall j in 0..q.len(): q[j] == l[j];
     forall j in 0..q.len(): older(l, q, g + 1, j);
-    snapshot d = a;
+    snapshot b = a;
     let o = seal(h, a, q, s, c, g);
-    forall j in 0..n * 8: kept(d, a, c, j);
-    nodes(d, a, c, i, k, x, y, z);
-    return i;
+    forall j in 0..n * 8: kept(b, a, c, j);
+    nodes(b, a, c, e, k, x, y, z);
+    return e;
 }

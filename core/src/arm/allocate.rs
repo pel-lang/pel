@@ -13,6 +13,7 @@ impl<R: Copy> Insn<R> {
     fn destination(self) -> Option<R> {
         match self {
             Self::Movz(d, _)
+            | Self::Adr(d, _)
             | Self::Movk(d, _, _)
             | Self::Mov(d, _)
             | Self::Add(d, _, _)
@@ -22,6 +23,7 @@ impl<R: Copy> Insn<R> {
             | Self::Addi(d, _, _)
             | Self::Load(d, _, _, _)
             | Self::Fetch(d, _, _, _)
+            | Self::Near(d, _)
             | Self::Recall(d, _) => Some(d),
             _ => None,
         }
@@ -45,24 +47,30 @@ impl Insn<usize> {
             | Lsrv(_, n, m)
             | Load(_, n, m, _)
             | Fetch(_, n, m, _)
+            | OrelseSame(n, m)
             | Cmp(n, m) => vec![n, m],
-            Cmpi(n, _) | Stash(_, n) => vec![n],
+            Cmpi(n, _) | Stash(_, n) | Reverse(_, n) | Zeros(_, n) | Orelse(n, _) => vec![n],
             Store(t, n, m, _) | Place(t, n, m, _) => vec![t, n, m],
-            Call(_) => (0..8).collect(),
+            Call(_) | Again(_) => (0..8).collect(),
             Ret => vec![0],
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
-            Movz(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Recall(..) => vec![],
+            Movz(..) | Adr(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Recall(..)
+            | Lanes(_) | Lower(_) | Raise(_) | Near(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
         use Insn::*;
         match self {
             Movz(d, v) => Movz(reg[d], v),
+            Adr(d, off) => Adr(reg[d], off),
             Movk(d, lane, v) => Movk(reg[d], lane, v),
             Stash(d, n) => Stash(d, reg[n]),
             Recall(d, n) => Recall(reg[d], n),
+            Lower(n) => Lower(n),
+            Raise(n) => Raise(n),
+            Near(d, n) => Near(reg[d], n),
             Mov(d, n) => Mov(reg[d], reg[n]),
             Add(d, n, m) => Add(reg[d], reg[n], reg[m]),
             Mul(d, n, m) => Mul(reg[d], reg[n], reg[m]),
@@ -88,11 +96,17 @@ impl Insn<usize> {
             Bhs(k) => Bhs(k),
             Blo(k) => Blo(k),
             Bne(k) => Bne(k),
+            Reverse(d, n) => Reverse(reg[d], reg[n]),
+            Zeros(d, n) => Zeros(reg[d], reg[n]),
+            Lanes(op) => Lanes(op),
+            Orelse(n, i) => Orelse(reg[n], i),
+            OrelseSame(n, m) => OrelseSame(reg[n], reg[m]),
             Ret => Ret,
             Back(k) => Back(k),
             Beq(k) => Beq(k),
             Jump(k) => Jump(k),
             Call(k) => Call(k),
+            Again(k) => Again(k),
             Repeat(k) => Repeat(k),
         }
     }

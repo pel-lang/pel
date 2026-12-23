@@ -896,13 +896,21 @@ pub struct Context {
     pub run_defs: std::cell::RefCell<Vec<String>>,
     congruence: std::cell::RefCell<Option<(Thm, Thm)>>,
     instructions: std::cell::RefCell<pel_hol::term::FxMap<String, std::rc::Rc<sep::Instruction>>>,
+    opened: std::cell::RefCell<pel_hol::term::FxMap<String, std::rc::Rc<sep::Opened>>>,
     base: std::cell::OnceCell<std::rc::Rc<crate::simp::RuleSet>>,
 }
+
+pub(crate) enum Step {
+    Var(Term),
+    Premise(Term),
+}
+
+pub(crate) type Proof = (Thm, Option<(Vec<Step>, Thm, Term)>);
 
 impl Context {
     pub fn new() -> Res<Context> {
         let simpset = basic_rules()?.iter().map(pel_hol::trace::seal).collect::<Res<_>>()?;
-        Ok(Context { thms: BTreeMap::new(), simpset, proof: Default::default(), marks: Default::default(), failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), base: Default::default() })
+        Ok(Context { thms: BTreeMap::new(), simpset, proof: Default::default(), marks: Default::default(), failed: Default::default(), run_defs: Default::default(), instructions: Default::default(), congruence: Default::default(), opened: Default::default(), base: Default::default() })
     }
 
     pub fn prove(&self, t: &Term, cmds: &[Cmd]) -> Res<Thm> {
@@ -927,6 +935,47 @@ impl Context {
             true => Ok(th),
             false => Err(format!("the proof gives a different theorem: {}", show(th.concl()))),
         }
+    }
+
+    pub(crate) fn prove_open(&self, t: &Term, cmds: &[Cmd]) -> Res<Proof> {
+        let first = matches!(cmds.first(), Some(Cmd::Tac(name, args, _)) if name == "intro" && args.is_empty());
+        let plain = crate::request::search().open && !crate::request::compact_labels() && !crate::cert::on();
+        if !first || !plain || crate::request::var("PEL_ADMIT").is_ok() || std::env::var("PEL_TRACE").is_ok() {
+            return Ok((self.prove(t, cmds)?, None));
+        }
+        let goal = Goal { asms: Default::default(), concl: t.clone() };
+        let saved = self.proof.replace(None);
+        let previous = self.marks.take();
+        let (mut steps, mut concl) = (vec![], t.clone());
+        let outcome = assumptions::scoped(|| self.opening(&goal, &mut steps, &mut |sub| {
+            concl = sub.concl.clone();
+            self.run(sub, &cmds[1..])
+        }));
+        self.marks.replace(previous);
+        self.proof.replace(saved);
+        let inner = pel_hol::trace::seal(&outcome?)?;
+        crate::labels::refused()?;
+        let mut th = inner.clone();
+        for step in steps.iter().rev() {
+            th = match step {
+                Step::Var(x) => gen(x, &th)?,
+                Step::Premise(a) => disch(a, &th)?,
+            };
+        }
+        if !th.hyps().is_empty() || th.concl() != t {
+            return Err(format!("the proof gives a different theorem: {}", show(th.concl())));
+        }
+        Ok((th, Some((steps, inner, concl))))
+    }
+
+    fn opening(&self, g: &Goal, steps: &mut Vec<Step>, k: Next) -> Res<Thm> {
+        if let Some((x, body)) = g.open("!", &g.concl)? {
+            steps.push(Step::Var(x));
+            return self.opening(&g.to(&body), steps, k);
+        }
+        let Some((a, b)) = dest_binary("==>", &g.concl) else { return self.intro(g, usize::MAX, k) };
+        steps.push(Step::Premise(a.clone()));
+        self.add(&g.to(&b), None, &Thm::assume(&a)?, &mut |s| self.opening(s, steps, k))
     }
 
     fn whole(&self, g: &Goal, cmds: &[Cmd]) -> Res<Thm> {

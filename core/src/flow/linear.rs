@@ -190,7 +190,7 @@ impl Flow {
             for row in &with {
                 let (c, rest) = row.limit(x, &model);
                 if c > 0 {
-                    low = low.max(-rest.div_euclid(c));
+                    low = low.max(rest.div_euclid(c).checked_neg()?);
                 } else {
                     high = high.min(rest.div_euclid(-c));
                 }
@@ -329,7 +329,7 @@ impl Flow {
                     self.keys(a, out);
                     self.keys(b, out);
                 }
-                Node::Wrap(a) | Node::Pow2(a) => self.keys(a, out),
+                Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.keys(a, out),
                 _ => {}
             }
         }

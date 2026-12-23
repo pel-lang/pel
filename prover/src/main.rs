@@ -144,6 +144,10 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
     }
     pel_prover::stats::add("load libraries", loading.elapsed());
     pel_prover::stats::loaded(loading.elapsed());
+    let compact = args.iter().any(|a| a == "--compact");
+    if compact {
+        pel_prover::request::open();
+    }
     let saved = after("--save").first().map(|p| p.to_string());
     let (began, mut wrote, made) = (std::time::Instant::now(), 0, pel_hol::thm::made());
     let mut extraction = std::collections::BTreeSet::new();
@@ -152,6 +156,10 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
         if path == "--export" {
             let out = args.next().ok_or("--export needs a file and theorem names")?;
             let mut results = vec![];
+            let named = args.clone().cloned().collect::<std::collections::BTreeSet<String>>();
+            if compact {
+                s.statements.retain(|(name, ..)| named.contains(name));
+            }
             if cache.is_none() {
                 pel_prover::memo::empty();
             }
@@ -206,6 +214,9 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
         }
         if matches!(path.as_str(), "--use" | "--save" | "--scope" | "--vocab") {
             args.next();
+            continue;
+        }
+        if path == "--compact" {
             continue;
         }
         if path == "-v" {

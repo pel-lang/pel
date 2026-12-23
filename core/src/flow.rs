@@ -1,9 +1,11 @@
 mod build;
+mod data;
 mod emit;
 mod infer;
 mod linear;
 mod proof;
 pub(crate) mod sample;
+mod scan;
 mod solve;
 mod spec;
 
@@ -61,6 +63,8 @@ pub enum Node {
     Bits(Logic, Term, Term),
     Wrap(Term),
     Pow2(Term),
+    Mask(Term, Region, Term, usize),
+    Lead(Term),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -164,10 +168,12 @@ struct Block {
     params: Vec<usize>,
     above: Option<usize>,
     via: Option<Fact>,
+    height: Option<Term>,
     entries: Vec<usize>,
     inferred: Vec<Fact>,
     stated: Vec<(usize, Claim)>,
     cases: Vec<Path>,
+    notes: Vec<(usize, Claim, Fact)>,
     items: Vec<Item>,
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
@@ -203,10 +209,12 @@ pub struct Flow {
     order: Vec<usize>,
     params: usize,
     globals: Vec<Fact>,
-    units: BTreeMap<usize, Size>,
+    units: BTreeMap<usize, crate::model::Unit>,
+    fixed: BTreeMap<usize, u64>,
     specs: Vec<Definition>,
     lemmas: Vec<Proved>,
     carry: BTreeSet<Term>,
+    idle: BTreeSet<usize>,
     memory: std::cell::RefCell<linear::Memory>,
     work: std::cell::Cell<usize>,
     lists: Vec<Vec<Actual>>,
@@ -214,6 +222,9 @@ pub struct Flow {
     ensures: Vec<Claim>,
     answers: usize,
     rich: bool,
+    classes: Vec<scan::Class>,
+    glides: BTreeMap<usize, (usize, usize)>,
+    measure: Option<Term>,
 }
 
 pub struct Unit {
@@ -279,6 +290,7 @@ impl Flow {
                 Node::Mul(a, b) if self.number(a) == Some(1) => return b,
                 Node::Mul(a, b) if self.number(a).is_some() => Node::Mul(b, a),
                 Node::Div(a, b) if self.number(b) == Some(1) => return a,
+                Node::Mod(_, b) if self.number(b) == Some(1) => Node::Num(0),
                 Node::Bits(op, a, b) if self.number(a).is_some() => {
                     return self.term(Node::Bits(op, b, a))
                 }
@@ -340,11 +352,13 @@ impl Flow {
                 out
             }
             Node::Param(p) => BTreeSet::from([p]),
-            Node::Load(m, _, index, _) => &self.free[m.0] | &self.free[index.0],
+            Node::Load(m, _, index, _) | Node::Mask(m, _, index, _) => {
+                &self.free[m.0] | &self.free[index.0]
+            }
             Node::Store(m, _, index, x, _) => {
                 &(&self.free[m.0] | &self.free[index.0]) | &self.free[x.0]
             }
-            Node::Wrap(a) | Node::Pow2(a) => self.free[a.0].clone(),
+            Node::Wrap(a) | Node::Pow2(a) | Node::Lead(a) => self.free[a.0].clone(),
             Node::Decide(a, _, b)
             | Node::Add(a, b)
             | Node::Sub(a, b)
@@ -373,6 +387,10 @@ impl Flow {
             | Node::Link => return x,
             Node::Wrap(a) => Node::Wrap(with(self, a)),
             Node::Pow2(a) => Node::Pow2(with(self, a)),
+            Node::Lead(a) => Node::Lead(with(self, a)),
+            Node::Mask(m, region, index, class) => {
+                Node::Mask(with(self, m), region, with(self, index), class)
+            }
             Node::Decide(a, op, b) => Node::Decide(with(self, a), op, with(self, b)),
             Node::Add(a, b) => Node::Add(with(self, a), with(self, b)),
             Node::Sub(a, b) => Node::Sub(with(self, a), with(self, b)),
@@ -590,15 +608,67 @@ impl Flow {
     }
 }
 
+impl Flow {
+    fn depth(
+        &self,
+        callees: &[emit::Depth],
+        own: usize,
+        frame: u16,
+        bound: Option<u64>,
+    ) -> Result<emit::Depth, String> {
+        let frame = u64::from(frame);
+        let mut inner = 0;
+        for &k in &self.order {
+            let End::Call(index, ..) = self.blocks[k].end else {
+                continue;
+            };
+            if index == own {
+                continue;
+            }
+            let depth = callees[index];
+            let height = self.blocks[k].height.and_then(|x| self.number(x));
+            inner = inner.max(match (depth.unit, height, bound) {
+                (0, ..) => depth.base,
+                (unit, Some(n), _) => {
+                    let all = unit.checked_mul(n).and_then(|n| n.checked_add(depth.base));
+                    all.ok_or("the stack exceeds the address space")?
+                }
+                (_, None, Some(_)) => depth.base,
+                _ => return Err("the depth of a call varies, so state a stack bound here".into()),
+            });
+        }
+        let base = frame + inner;
+        let unit = if self.measure.is_some() { frame } else { 0 };
+        match bound {
+            None => Ok(emit::Depth { unit, base }),
+            Some(_) if unit > 0 => {
+                Err("the measure of a recursive function bounds its stack already".into())
+            }
+            Some(n) if base > n => {
+                Err(format!("needs {base} bytes of stack, but the bound is {n}"))
+            }
+            Some(base) => Ok(emit::Depth { unit, base }),
+        }
+    }
+}
+
 struct Part {
     flow: Flow,
     law: Declaration,
     code: emit::Code,
 }
 
-pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Image,
+    Lanes,
+    Outline,
+    Proof,
+}
+
+pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     let function = crate::parse::parse(src)?;
-    function.signature.exported()?;
+    function.bare().signature.exported()?;
     if function.others.len() > 1 {
         return Err("a public function returns at most two values".into());
     }
@@ -610,15 +680,55 @@ pub fn compile(src: &str, solve: bool) -> Result<Unit, String> {
             return Err("the control graph does not support folds yet".into());
         }
         let private = index < function.helpers.len();
-        let mut flow = build(part, &function.helpers[..index], private)?;
+        if !private && !part.tables.is_empty() {
+            crate::model::declare(&part.bare())?;
+        }
+        let recursive = part.decreases.is_some();
+        if recursive && !private {
+            return Err("only a private function can be recursive".into());
+        }
+        if !part.locals.is_empty() && function.signature.stack.is_none() {
+            return Err("a local array needs a stack bound on the selected function".into());
+        }
+        if recursive && function.signature.stack.is_none() {
+            return Err("a recursive function needs a stack bound on the selected function".into());
+        }
+        let known = index + usize::from(recursive);
+        let mut flow = build(part, &function.helpers[..known], private)?;
         flow.infer();
+        if goal == Goal::Lanes && flow.accelerate() {
+            flow.infer();
+        }
         let codes = parts.iter().map(|p| &p.code).collect::<Vec<_>>();
-        let found = flow.emit(&codes, private);
-        let code = found.map_err(|e| format!("{}: {e}", part.name))?;
+        let mode = emit::Mode {
+            private,
+            roomy: function.signature.stack.is_some(),
+            recursive,
+        };
+        let found = flow.emit(&codes, mode);
+        let named = |e: String| format!("{}: {e}", part.name);
+        let mut code = found.map_err(named)?;
+        let depths = codes.iter().map(|c| c.depth).collect::<Vec<_>>();
+        code.depth = flow
+            .depth(&depths, index, code.frame, part.signature.stack)
+            .map_err(named)?;
         parts.push(Part { flow, law, code });
     }
-    emit::layout(&mut parts)?;
-    proof::unit(&mut parts, solve)
+    let needed = parts.last().map_or(0, |p| p.code.depth.base);
+    if needed > 0 && function.signature.stack.is_none() {
+        return Err(format!(
+            "'{}' needs a stack bound of {needed} bytes",
+            function.name
+        ));
+    }
+    let last = parts.len() - 1;
+    let mut data = data::Data::new(&function, &parts[last].flow)?;
+    data.place(&mut parts)?;
+    let drafted = matches!(goal, Goal::Image | Goal::Lanes);
+    if drafted || function.signature.stack.is_some() {
+        return Ok(proof::unproven(&parts, &data));
+    }
+    proof::unit(&mut parts, &data, &function, goal == Goal::Proof)
 }
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
@@ -774,8 +884,16 @@ impl Flow {
             Op::And => Node::Bits(Logic::And, a, b),
             Op::Or => Node::Bits(Logic::Or, a, b),
             Op::Xor => Node::Bits(Logic::Xor, a, b),
-            Op::Add => Node::Wrap(self.term(Node::Add(a, b))),
-            Op::Mul => Node::Wrap(self.term(Node::Mul(a, b))),
+            Op::Add | Op::Mul => {
+                let whole = self.term(match op {
+                    Op::Add => Node::Add(a, b),
+                    _ => Node::Mul(a, b),
+                });
+                match self.node(whole) {
+                    Node::Add(..) | Node::Mul(..) => Node::Wrap(whole),
+                    node => node,
+                }
+            }
             Op::Shl | Op::Shr => {
                 let power = match self.number(b) {
                     Some(n) if n > 63 => return Err("a shift distance must be below 64".into()),

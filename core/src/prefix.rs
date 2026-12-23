@@ -1,6 +1,6 @@
 mod scanner;
 use crate::contract::{branch_proof, IMPOSSIBLE};
-use crate::model::{Access, Cmp, Model, Outcome, Size, Value, Width};
+use crate::model::{Access, Cmp, Model, Outcome, Size, Unit, Value, Width};
 use crate::parse::{relation, Condition, Expr, Guard, Relation};
 pub use scanner::scanner;
 use std::collections::BTreeSet;
@@ -17,6 +17,7 @@ fn alternatives(g: &Guard, positive: bool) -> Result<Clauses<'_>, String> {
     let (a, b, combine) = match g {
         Guard::Test(_, t) => return Ok(vec![vec![(t, positive)]]),
         Guard::Not(g) => return alternatives(g, !positive),
+        Guard::Do(..) => return Err("a specification cannot call a function".into()),
         Guard::And(a, b) => (a, b, positive),
         Guard::Or(a, b) => (a, b, !positive),
     };
@@ -75,10 +76,11 @@ impl Relation {
             Expr::Name(n) if n == &self.begin => "i".into(),
             Expr::Name(n) if n == &self.end => "k".into(),
             Expr::Length(n) if n == &self.slice => "(r 1)".into(),
-            Expr::At(n, index, size) if n == &self.slice => {
+            Expr::At(n, index, part) if n == &self.slice => {
+                let (_, size) = Unit::BYTE.part(*part)?;
                 let idx = self.expr(index, reads)?;
                 reads.insert((idx.clone(), size.bytes()));
-                if *size == Size::Byte {
+                if size == Size::Byte {
                     format!("(h (r 0 + {idx}))")
                 } else {
                     format!("(load {} h (r 0 + {idx}))", size.bytes())

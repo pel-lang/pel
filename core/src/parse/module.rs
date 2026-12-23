@@ -8,6 +8,13 @@ struct Item<'a> {
     tokens: std::ops::Range<usize>,
 }
 
+fn opens(token: &str) -> bool {
+    matches!(
+        token,
+        "fn" | "spec" | "lemma" | "const" | "enum" | "struct" | "fold"
+    )
+}
+
 fn uses<'a>(tokens: &[Token<'a>]) -> Result<Vec<&'a str>, String> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -38,7 +45,7 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
         if public && kind != "fn" {
             return Err(format!("line {line}: only a function can be public"));
         }
-        if !matches!(kind, "fn" | "spec" | "lemma" | "const" | "enum" | "fold") {
+        if !opens(kind) {
             return Err(format!("line {line}: expected a declaration"));
         }
         let name = tokens.get(at).map_or("", |t| t.1);
@@ -49,7 +56,9 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             };
             at += 1;
             depth += i32::from(t == "{") - i32::from(t == "}");
-            if depth <= 0 && (t == "}" || t == ";" && kind == "const") {
+            let next = tokens.get(at).map_or("", |t| t.1);
+            let last = next.is_empty() || next == "pub" || opens(next);
+            if depth <= 0 && last && (t == "}" || t == ";" && kind == "const") {
                 break;
             }
         }
@@ -139,10 +148,11 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
         return Err(format!("supply the used files: {}", names.join(", ")));
     }
     let mut texts = Vec::new();
-    for (name, text) in names.iter().zip(used) {
+    for (k, (name, text)) in names.iter().zip(used).enumerate() {
         let text = Text::new(text).map_err(|e| format!("{name}: {e}"))?;
-        if !uses(&text.tokens)?.is_empty() {
-            return Err(format!("'{name}' cannot use another file"));
+        let needs = uses(&text.tokens)?;
+        if let Some(first) = needs.iter().find(|n| !names[..k].contains(n)) {
+            return Err(format!("'{name}' uses '{first}': use '{first}' before it"));
         }
         texts.push(text);
     }
@@ -172,7 +182,8 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
             let called = tokens[at + 1].1 == "(" && (at == 0 || tokens[at - 1].1 != ".");
             let used = all.iter().copied().find(|&(t, k)| {
                 let item = &texts[t].items[k];
-                item.name == text && (called || matches!(item.kind, "const" | "enum" | "fold"))
+                item.name == text
+                    && (called || matches!(item.kind, "const" | "enum" | "struct" | "fold"))
             });
             if let Some(next) = used.filter(|&n| n < (last, root) && kept.insert(n)) {
                 open.push(next);

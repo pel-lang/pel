@@ -1,9 +1,10 @@
+use super::record::{self, Form, Shape};
 use super::{Claim, Expr, Guard, Parser};
-use crate::model::{Size, Width};
+use crate::model::{Unit, Width};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Slice(Size),
+    Slice(Unit),
     Scalar(Width),
 }
 
@@ -31,6 +32,8 @@ pub enum Step {
     If(Guard, Vec<Self>, Vec<Self>),
 }
 
+type Names = Vec<(String, Kind)>;
+
 impl Step {
     pub fn calls(&self, index: usize) -> bool {
         match self {
@@ -53,13 +56,24 @@ pub struct Lemma {
 
 impl Parser<'_> {
     pub(super) fn lemma(&mut self) -> Result<Lemma, String> {
+        self.ghostly(Self::proposition)
+    }
+
+    fn proposition(&mut self) -> Result<Lemma, String> {
         let line = self.line();
         self.expect("lemma")?;
         let name = self.ident()?;
         if self.known(&name).is_some() || self.proved(&name).is_some() {
             return Err(format!("duplicate lemma '{name}'"));
         }
-        let params = self.parameters()?;
+        let (params, shapes) = self.parameters()?;
+        self.ghosts.push(Form {
+            name: name.clone(),
+            params: shapes,
+            results: Vec::new(),
+            tables: Vec::new(),
+            writes: false,
+        });
         let requires = self.claims("requires")?;
         let ensures = self.claims("ensures")?;
         if ensures.is_empty() {
@@ -82,7 +96,7 @@ impl Parser<'_> {
                 }
                 self.expect(";")?;
             } else {
-                steps.push(self.reasoning(&name, params.len(), 0)?);
+                steps.push(self.reasoning(&name, 0)?);
             }
         }
         if induction.is_none() && steps.iter().any(|s| s.calls(self.lemmas.len())) {
@@ -99,19 +113,19 @@ impl Parser<'_> {
         })
     }
 
-    fn reasoning(&mut self, name: &str, params: usize, depth: usize) -> Result<Step, String> {
+    fn reasoning(&mut self, name: &str, depth: usize) -> Result<Step, String> {
         if depth > 32 {
             return Err("lemma body too deep".into());
         }
         if self.eat("if") {
             let guard = self.guard(0, 0)?;
-            let yes = self.arm(name, params, depth)?;
+            let yes = self.arm(name, depth)?;
             let no = if !self.eat("else") {
                 Vec::new()
             } else if self.token() == "if" {
-                vec![self.reasoning(name, params, depth + 1)?]
+                vec![self.reasoning(name, depth + 1)?]
             } else {
-                self.arm(name, params, depth)?
+                self.arm(name, depth)?
             };
             return Ok(Step::If(guard, yes, no));
         }
@@ -127,17 +141,16 @@ impl Parser<'_> {
         let index = own
             .or_else(|| self.proved(&found))
             .ok_or_else(|| format!("unknown lemma '{found}'"))?;
-        let count = self.lemmas.get(index).map_or(params, |l| l.params.len());
-        let args = self.arguments(&found, count, 0)?;
+        let args = self.arguments(&found, 0)?;
         self.expect(";")?;
         Ok(Step::Call(index, args, range))
     }
 
-    fn arm(&mut self, name: &str, params: usize, depth: usize) -> Result<Vec<Step>, String> {
+    fn arm(&mut self, name: &str, depth: usize) -> Result<Vec<Step>, String> {
         self.expect("{")?;
         let mut out = Vec::new();
         while !self.eat("}") {
-            out.push(self.reasoning(name, params, depth + 1)?);
+            out.push(self.reasoning(name, depth + 1)?);
         }
         Ok(out)
     }
@@ -160,7 +173,10 @@ impl Parser<'_> {
         self.lemmas.iter().position(|l| l.name == name)
     }
 
-    fn parameters(&mut self) -> Result<Vec<(String, Kind)>, String> {
+    fn parameters(&mut self) -> Result<(Names, Vec<Shape>), String> {
+        self.types.clear();
+        self.answers.clear();
+        let mut shapes = Vec::new();
         self.expect("(")?;
         let mut params = Vec::<(String, Kind)>::new();
         while !self.eat(")") {
@@ -172,25 +188,28 @@ impl Parser<'_> {
                 return Err(format!("duplicate parameter '{param}'"));
             }
             self.expect(":")?;
-            let kind = if self.eat("&") {
-                Kind::Slice(self.element()?)
+            let shape = if self.eat("&") {
+                Shape::Slice(self.element()?)
             } else {
-                Kind::Scalar(self.scalar()?)
+                self.shape()?
             };
-            params.push((param, kind));
+            match shape {
+                Shape::Slice(unit) => params.push((param.clone(), Kind::Slice(unit))),
+                shape => {
+                    let parts = self.parts(&param, shape).into_iter();
+                    params.extend(parts.map(|(part, width)| (part, Kind::Scalar(width))));
+                }
+            }
+            self.declare(&param, shape)?;
+            shapes.push(shape);
         }
         if params.len() > 12 {
             return Err("too many specification parameters".into());
         }
-        Ok(params)
+        Ok((params, shapes))
     }
 
-    pub(super) fn arguments(
-        &mut self,
-        name: &str,
-        count: usize,
-        depth: usize,
-    ) -> Result<Vec<Expr>, String> {
+    pub(super) fn arguments(&mut self, name: &str, depth: usize) -> Result<Vec<Expr>, String> {
         self.expect("(")?;
         let mut args = Vec::new();
         while !self.eat(")") {
@@ -199,16 +218,14 @@ impl Parser<'_> {
             }
             args.push(self.expr(depth + 1)?);
         }
-        if args.len() != count {
-            return Err(format!(
-                "'{name}' takes {count} arguments, found {}",
-                args.len()
-            ));
-        }
-        Ok(args)
+        self.given(record::form(&self.ghosts, name), args)
     }
 
     pub(super) fn spec(&mut self) -> Result<Spec, String> {
+        self.ghostly(Self::meaning)
+    }
+
+    fn meaning(&mut self) -> Result<Spec, String> {
         let line = self.line();
         self.expect("spec")?;
         self.expect("fn")?;
@@ -216,9 +233,16 @@ impl Parser<'_> {
         if self.specs.iter().any(|s| s.name == name) {
             return Err(format!("duplicate specification function '{name}'"));
         }
-        let params = self.parameters()?;
+        let (params, shapes) = self.parameters()?;
         self.expect("->")?;
         let result = self.scalar()?;
+        self.ghosts.push(Form {
+            name: name.clone(),
+            params: shapes,
+            results: Vec::new(),
+            tables: Vec::new(),
+            writes: false,
+        });
         self.specs.push(Spec {
             name,
             params,
@@ -242,14 +266,25 @@ impl Parser<'_> {
         Ok(body)
     }
 
-    fn contents(&mut self, result: Width, depth: usize) -> Result<Body, String> {
+    pub(super) fn contents(&mut self, result: Width, depth: usize) -> Result<Body, String> {
         if self.eat("let") {
             let name = self.ident()?;
             self.expect("=")?;
             let value = self.expr(0)?;
             self.expect(";")?;
+            let shape = match &value {
+                Expr::Record(k, _) => Shape::Record(*k),
+                _ => Shape::Scalar(Width::Word),
+            };
+            let scope = self.types.len();
+            self.declare(&name, shape)?;
             let rest = self.contents(result, depth + 1)?;
-            return Ok(Body::Let(name, value, Box::new(rest)));
+            self.types.truncate(scope);
+            let parts = self.parts(&name, shape).into_iter();
+            let bound = parts.zip(self.spread(vec![value])).rev();
+            return Ok(bound.fold(rest, |rest, ((part, _), value)| {
+                Body::Let(part, value, Box::new(rest))
+            }));
         }
         if self.eat("if") {
             let guard = self.guard(0, 0)?;
@@ -275,8 +310,7 @@ impl Parser<'_> {
 
     pub(super) fn apply(&mut self, index: usize, depth: usize) -> Result<Expr, String> {
         let name = self.specs[index].name.clone();
-        let count = self.specs[index].params.len();
-        Ok(Expr::Spec(index, self.arguments(&name, count, depth)?))
+        Ok(Expr::Spec(index, self.arguments(&name, depth)?))
     }
 
     pub(super) fn known(&self, name: &str) -> Option<usize> {
@@ -289,7 +323,7 @@ impl Expr {
         match self {
             Self::Name(name) => name.starts_with("result"),
             Self::Num(_) | Self::Variant(..) | Self::Length(_) => false,
-            Self::Spec(_, args) => args.iter().any(Self::answers),
+            Self::Spec(_, args) | Self::Record(_, args) => args.iter().any(Self::answers),
             Self::Predicate(c) => c.0.answers() || c.2.answers(),
             Self::At(_, a, _) | Self::Matches(_, a, _) | Self::Old(a) => a.answers(),
             Self::Find(a, b)
@@ -306,6 +340,7 @@ impl Expr {
             Self::Spec(..) | Self::Binary(..) => true,
             Self::Name(name) => name.starts_with("result."),
             Self::Num(_) | Self::Variant(..) | Self::Length(_) => false,
+            Self::Record(_, all) => all.iter().any(Self::specified),
             Self::Predicate(c) => c.0.specified() || c.2.specified(),
             Self::Old(a) => a.specified() || a.answers(),
             Self::At(_, a, _) | Self::Matches(_, a, _) => a.specified(),

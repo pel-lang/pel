@@ -35,7 +35,7 @@ impl Point {
             Value::Argument(r) => self.lookup(Slot::Register(r)),
             Value::Read(Version::Entry, region, index, size) => {
                 let i = self.value(m, index)?;
-                let unit = m.signature.unit(region).bytes();
+                let unit = m.signature.unit(region).stride;
                 let count = self.lookup(Slot::Register(region.length()))?;
                 let length = count.checked_mul(unit).ok_or(Probe::Invalid)?;
                 if i > length || size.bytes() > length - i {
@@ -132,7 +132,7 @@ impl Point {
                 .copied()
                 .unwrap_or(0);
             self.0.insert(Slot::Register(b.region.0), base);
-            let size = n.checked_mul(b.unit.bytes());
+            let size = n.checked_mul(b.unit.stride);
             let Some(next) = size.and_then(|n| base.checked_add(n)) else {
                 return false;
             };

@@ -1,0 +1,188 @@
+use super::record::form;
+use super::{search, Condition, Expr, Guard, Line, Parser, Stmt};
+use crate::model::{Cmp, Width};
+
+pub(super) type Mark = (usize, usize);
+
+fn reads(e: &Expr) -> bool {
+    match e {
+        Expr::At(..) | Expr::Find(..) | Expr::Matches(..) => true,
+        Expr::Name(_) | Expr::Num(_) | Expr::Variant(..) | Expr::Length(_) => false,
+        Expr::Predicate(c) => reads(&c.0) || reads(&c.2),
+        Expr::Old(x) => reads(x),
+        Expr::Spec(_, all) | Expr::Record(_, all) => all.iter().any(reads),
+        Expr::Slice(_, a, b)
+        | Expr::Plus(a, b)
+        | Expr::Times(a, b)
+        | Expr::Minus(a, b)
+        | Expr::Binary(_, a, b) => reads(a) || reads(b),
+    }
+}
+
+fn deferred(guard: &Guard) -> bool {
+    match guard {
+        Guard::Test(..) => false,
+        Guard::Not(a) => deferred(a),
+        Guard::And(a, b) | Guard::Or(a, b) => deferred(a) || deferred(b),
+        Guard::Do(..) => true,
+    }
+}
+
+pub fn conditional(lines: &[Line]) -> bool {
+    lines.iter().any(|Line(_, stmt)| match stmt {
+        Stmt::If(guard, yes, no) => deferred(guard) || conditional(yes) || conditional(no),
+        Stmt::For(_, _, _, body) | Stmt::While(_, body) => conditional(body),
+        _ => false,
+    })
+}
+
+impl Parser<'_> {
+    pub(super) fn mark(&self) -> Mark {
+        (self.pending.len(), self.writes)
+    }
+
+    pub(super) fn flush(&mut self, out: &mut Vec<Line>) {
+        out.append(&mut self.pending);
+    }
+
+    pub(super) fn held(&mut self, mark: Mark, x: Expr) -> Result<Expr, String> {
+        Ok(self.all_held(mark, vec![x])?.remove(0))
+    }
+
+    pub(super) fn all_held(&mut self, mark: Mark, all: Vec<Expr>) -> Result<Vec<Expr>, String> {
+        if self.writes == mark.1 {
+            return Ok(all);
+        }
+        let mut at = mark.0;
+        all.into_iter().map(|x| self.keep(&mut at, x)).collect()
+    }
+
+    fn keep(&mut self, at: &mut usize, x: Expr) -> Result<Expr, String> {
+        if !reads(&x) {
+            return Ok(x);
+        }
+        let mut each = |x: Expr| self.keep(at, x);
+        Ok(match x {
+            Expr::Record(k, all) => {
+                Expr::Record(k, all.into_iter().map(each).collect::<Result<_, _>>()?)
+            }
+            Expr::Slice(name, a, b) => Expr::Slice(name, Box::new(each(*a)?), Box::new(each(*b)?)),
+            Expr::Predicate(c) => Expr::Predicate(Box::new(Condition(each(c.0)?, c.1, each(c.2)?))),
+            x => {
+                let (name, line) = (self.hidden(), self.line());
+                let mut lines = Vec::new();
+                let stmt = Stmt::Let(name.clone(), x, false, None);
+                search::expand(line, stmt, &mut lines)?;
+                let count = lines.len();
+                self.pending.splice(*at..*at, lines);
+                *at += count;
+                Expr::Name(name)
+            }
+        })
+    }
+
+    pub(super) fn rooted(&mut self, mark: Mark, place: Expr) -> Result<Expr, String> {
+        Ok(match place {
+            Expr::At(name, index, part) => Expr::At(name, Box::new(self.held(mark, *index)?), part),
+            Expr::Record(k, all) => {
+                let all = all.into_iter().map(|x| self.rooted(mark, x));
+                Expr::Record(k, all.collect::<Result<_, _>>()?)
+            }
+            x => x,
+        })
+    }
+
+    pub(super) fn passed(&mut self, name: &str) -> Result<Vec<Expr>, String> {
+        self.expect("(")?;
+        let mut args = Vec::new();
+        while !self.eat(")") {
+            if !args.is_empty() {
+                self.expect(",")?;
+            }
+            let mark = self.mark();
+            let next = self.expr(0)?;
+            args = self.all_held(mark, args)?;
+            args.push(next);
+        }
+        self.given(form(&self.functions, name), args)
+    }
+
+    pub(super) fn nested(&mut self, name: String) -> Result<Expr, String> {
+        if self.proved(&name).is_some() {
+            return Err(format!("'{name}' is a lemma, use it as a statement"));
+        }
+        let line = self.line();
+        let args = self.passed(&name)?;
+        let mut out = std::mem::take(&mut self.pending);
+        let found = self.called(line, name.clone(), args, &mut out);
+        self.pending = out;
+        if form(&self.functions, &name).is_none_or(|f| f.writes) {
+            self.writes += 1;
+        }
+        let mut found = found?;
+        match (found.pop(), found.is_empty()) {
+            (Some(value), true) => self.project(value),
+            _ => Err(format!("unpack the results of '{name}'")),
+        }
+    }
+
+    pub(super) fn whole(&self) -> bool {
+        let mut depth = 0;
+        for token in &self.tokens[(self.pos + 1).min(self.tokens.len())..] {
+            match token.1 {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                "" => return false,
+                _ => {}
+            }
+            if depth == 0 {
+                let next = self.pos + 1;
+                let end = self.tokens[next..]
+                    .iter()
+                    .position(|t| std::ptr::eq(t, token));
+                return end
+                    .is_some_and(|k| self.tokens.get(next + k + 1).is_some_and(|t| t.1 == ";"));
+            }
+        }
+        false
+    }
+
+    pub(super) fn combined(
+        &mut self,
+        line: usize,
+        mark: Mark,
+        and: bool,
+        mut node: Guard,
+        mut rhs: Guard,
+    ) -> Result<Guard, String> {
+        let mut lines = self.pending.split_off(mark.0);
+        if self.writes == mark.1 {
+            if !lines.is_empty() {
+                rhs = Guard::Do(lines, Box::new(rhs));
+            }
+            let (a, b) = (Box::new(node), Box::new(rhs));
+            return Ok(if and {
+                Guard::And(a, b)
+            } else {
+                Guard::Or(a, b)
+            });
+        }
+        let name = self.hidden();
+        let truth = |v| Expr::Variant(Width::Bool, v);
+        let set = || vec![Line(line, Stmt::Set(name.clone(), truth(1)))];
+        search::guard(line, &mut rhs, &mut lines)?;
+        lines.push(Line(line, Stmt::If(rhs, set(), Vec::new())));
+        let start = Stmt::Let(name.clone(), truth(0), true, Some(Width::Bool));
+        self.pending.push(Line(line, start));
+        search::guard(line, &mut node, &mut self.pending)?;
+        let both = match and {
+            true => Stmt::If(node, lines, Vec::new()),
+            false => Stmt::If(node, set(), lines),
+        };
+        self.pending.push(Line(line, both));
+        Ok(Guard::Test(
+            line,
+            Condition(Expr::Name(name), Cmp::Eq, truth(1)),
+        ))
+    }
+}

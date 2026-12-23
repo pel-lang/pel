@@ -49,6 +49,9 @@ spec fn simple(c: u8) -> bool {
         || c == b't'
 }
 
+const HEX: [u8; 256] = [for c in 0..256: if hex(c) { 1 } else { 0 }];
+const ESCAPED: [u8; 256] = [for c in 0..256: if simple(c) { 1 } else { 0 }];
+
 spec fn begin(stack: usize, c: u8) -> usize {
     if c == b'"' { stack * 64 + TEXT }
     else if c == b'{' { stack * 128 + FIRST }
@@ -233,43 +236,42 @@ fn validate(s: &[u8]) -> Verdict
                             }
                             let h0 = s[i];
                             i = i + 1;
-                            if !(h0 >= b'0' && h0 <= b'9' || h0 >= b'a' && h0 <= b'f'
-                                || h0 >= b'A' && h0 <= b'F') {
+                            if HEX[h0] == 0 {
                                 stuck(s, i, s.len());
                                 return Verdict::Invalid;
                             }
+                            assert hex(h0) == true;
                             if i == s.len() {
                                 return Verdict::Invalid;
                             }
                             let h1 = s[i];
                             i = i + 1;
-                            if !(h1 >= b'0' && h1 <= b'9' || h1 >= b'a' && h1 <= b'f'
-                                || h1 >= b'A' && h1 <= b'F') {
+                            if HEX[h1] == 0 {
                                 stuck(s, i, s.len());
                                 return Verdict::Invalid;
                             }
+                            assert hex(h1) == true;
                             if i == s.len() {
                                 return Verdict::Invalid;
                             }
                             let h2 = s[i];
                             i = i + 1;
-                            if !(h2 >= b'0' && h2 <= b'9' || h2 >= b'a' && h2 <= b'f'
-                                || h2 >= b'A' && h2 <= b'F') {
+                            if HEX[h2] == 0 {
                                 stuck(s, i, s.len());
                                 return Verdict::Invalid;
                             }
+                            assert hex(h2) == true;
                             if i == s.len() {
                                 return Verdict::Invalid;
                             }
                             let h3 = s[i];
                             i = i + 1;
-                            if !(h3 >= b'0' && h3 <= b'9' || h3 >= b'a' && h3 <= b'f'
-                                || h3 >= b'A' && h3 <= b'F') {
+                            if HEX[h3] == 0 {
                                 stuck(s, i, s.len());
                                 return Verdict::Invalid;
                             }
-                        } else if e != b'"' && e != b'\\' && e != b'/' && e != b'b'
-                            && e != b'f' && e != b'n' && e != b'r' && e != b't' {
+                            assert hex(h3) == true;
+                        } else if ESCAPED[e] == 0 {
                             stuck(s, i, s.len());
                             return Verdict::Invalid;
                         }
@@ -311,43 +313,42 @@ fn validate(s: &[u8]) -> Verdict
                         }
                         let h0 = s[i];
                         i = i + 1;
-                        if !(h0 >= b'0' && h0 <= b'9' || h0 >= b'a' && h0 <= b'f'
-                            || h0 >= b'A' && h0 <= b'F') {
+                        if HEX[h0] == 0 {
                             stuck(s, i, s.len());
                             return Verdict::Invalid;
                         }
+                        assert hex(h0) == true;
                         if i == s.len() {
                             return Verdict::Invalid;
                         }
                         let h1 = s[i];
                         i = i + 1;
-                        if !(h1 >= b'0' && h1 <= b'9' || h1 >= b'a' && h1 <= b'f'
-                            || h1 >= b'A' && h1 <= b'F') {
+                        if HEX[h1] == 0 {
                             stuck(s, i, s.len());
                             return Verdict::Invalid;
                         }
+                        assert hex(h1) == true;
                         if i == s.len() {
                             return Verdict::Invalid;
                         }
                         let h2 = s[i];
                         i = i + 1;
-                        if !(h2 >= b'0' && h2 <= b'9' || h2 >= b'a' && h2 <= b'f'
-                            || h2 >= b'A' && h2 <= b'F') {
+                        if HEX[h2] == 0 {
                             stuck(s, i, s.len());
                             return Verdict::Invalid;
                         }
+                        assert hex(h2) == true;
                         if i == s.len() {
                             return Verdict::Invalid;
                         }
                         let h3 = s[i];
                         i = i + 1;
-                        if !(h3 >= b'0' && h3 <= b'9' || h3 >= b'a' && h3 <= b'f'
-                            || h3 >= b'A' && h3 <= b'F') {
+                        if HEX[h3] == 0 {
                             stuck(s, i, s.len());
                             return Verdict::Invalid;
                         }
-                    } else if e != b'"' && e != b'\\' && e != b'/' && e != b'b' && e != b'f'
-                        && e != b'n' && e != b'r' && e != b't' {
+                        assert hex(h3) == true;
+                    } else if ESCAPED[e] == 0 {
                         stuck(s, i, s.len());
                         return Verdict::Invalid;
                     }

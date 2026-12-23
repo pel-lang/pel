@@ -1,3 +1,4 @@
+use pel_core::Goal;
 use std::{env, fs, path::Path, process::ExitCode};
 fn run() -> Result<(), String> {
     let argv = env::args().collect::<Vec<_>>();
@@ -70,9 +71,12 @@ fn run() -> Result<(), String> {
         if action == "prove" {
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
-            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, true) {
+            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, Goal::Proof) {
                 if unit.image != bytes {
                     return Err("the image differs from the compiled control graph".into());
+                }
+                if unit.candidate.is_empty() {
+                    return Err("a proof about stack frames is not available yet".into());
                 }
                 fs::create_dir_all(out).map_err(|e| e.to_string())?;
                 return fs::write(Path::new(out).join("candidate.thy"), unit.candidate)
@@ -101,7 +105,10 @@ fn run() -> Result<(), String> {
     let [_, action, input, out, callers @ ..] = argv.as_slice() else {
         return Err("expected a command, source and output directory".into());
     };
-    let compile = matches!(action.as_str(), "compile" | "compile-scalar");
+    let compile = matches!(
+        action.as_str(),
+        "compile" | "compile-scalar" | "compile-vector"
+    );
     if !callers.is_empty() && !compile {
         return Err("unexpected arguments".into());
     }
@@ -121,14 +128,22 @@ fn run() -> Result<(), String> {
         let scanner = pel_core::prefix::scanner(&src)?;
         return fs::write(out.join("scan.pel"), scanner).map_err(|e| e.to_string());
     }
+    let goal = match action.as_str() {
+        "reference" => Goal::Outline,
+        "compile-vector" => Goal::Lanes,
+        _ => Goal::Image,
+    };
     if callers.is_empty() && (compile || action == "reference") {
-        if let pel_core::Route::Graph(unit) = pel_core::route(&src, false)? {
+        if let pel_core::Route::Graph(unit) = pel_core::route(&src, goal)? {
             let save = |name: &str, data: &[u8]| {
                 fs::write(out.join(name), data).map_err(|e| e.to_string())
             };
             if compile {
                 save("body.bin", &unit.image)?;
                 return save("body.txt", unit.listing.as_bytes());
+            }
+            if unit.candidate.is_empty() {
+                return Err("a proof about stack frames is not available yet".into());
             }
             save("reference.thy", unit.reference.as_bytes())?;
             save("demands.thy", unit.demands.as_bytes())?;

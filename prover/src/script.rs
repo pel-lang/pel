@@ -129,8 +129,11 @@ impl Script {
                 p.need("proof")?;
                 let cmds = parse_cmds(p, "qed")?;
                 let began = crate::stats::on().then(std::time::Instant::now);
-                let th = self.ctx.prove(&t, &cmds).map_err(|e| format!("{name}: {e}")).inspect_err(|_| self.unproved = true)?;
+                let (th, open) = self.ctx.prove_open(&t, &cmds).map_err(|e| format!("{name}: {e}")).inspect_err(|_| self.unproved = true)?;
                 let result = self.save(&name, &th, simp);
+                if let (Ok(()), Some((steps, inner, concl))) = (&result, open) {
+                    self.ctx.remember(&name, &self.ctx.thms[&name], &steps, inner, concl);
+                }
                 if let Some(start) = began {
                     crate::stats::add(&format!("obligation {name}"), start.elapsed());
                 }

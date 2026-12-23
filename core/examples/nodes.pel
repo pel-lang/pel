@@ -1,0 +1,125 @@
+struct Key { kind: u32, left: u32, right: u32 }
+
+struct Node { key: Key, slot: u32 }
+
+const NONE: usize = 4294967295;
+
+spec fn mix(k: Key, mask: usize) -> usize {
+    (k.left.wrapping_mul(11400714819323198485) ^ (k.kind + k.right * 32).wrapping_mul(13787848793156543929)) >> 32 & mask
+}
+
+spec fn spot(cap: usize, from: usize, d: usize) -> usize {
+    if from + d < cap { from + d } else { from + d - cap }
+}
+
+spec fn gap(cap: usize, from: usize, j: usize) -> usize {
+    if from <= j { j - from } else { j + cap - from }
+}
+
+spec fn full(h: &[u32], from: usize, n: usize) -> bool {
+    if n == 0 { true } else { full(h, from, n - 1) && h[spot(h.len(), from, n - 1)] != 0 }
+}
+
+spec fn placed(h: &[u32], a: &[Node], i: usize) -> bool {
+    a[i].slot < h.len() && h[a[i].slot] == i + 1
+        && full(h, mix(a[i].key, h.len() - 1), gap(h.len(), mix(a[i].key, h.len() - 1), a[i].slot))
+}
+
+spec fn holds(a: &[Node], i: usize, k: Key) -> bool { a[i].key == k }
+
+spec fn other(h: &[u32], a: &[Node], s: usize, k: Key) -> bool { h[s] != 0 && holds(a, h[s] - 1, k) == false }
+
+lemma held(h: &[u32], from: usize, d: usize, n: usize)
+    ensures d < n && full(h, from, n) ==> h[spot(h.len(), from, d)] != 0
+{
+    induction n;
+}
+
+lemma seat_of(cap: usize, from: usize, j: usize)
+    requires from < cap, j < cap
+    ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
+{}
+
+lemma measure(cap: usize, from: usize, d: usize)
+    requires from < cap, d < cap
+    ensures gap(cap, from, spot(cap, from, d)) == d, spot(cap, from, d) < cap
+{}
+
+lemma keep(h: &[u32], g: &[u32], from: usize, n: usize)
+    requires from < h.len(), n <= h.len(), g.len() == h.len(), forall j in 0..h.len(): h[j] != 0 ==> g[j] != 0
+    ensures full(h, from, n) ==> full(g, from, n)
+{
+    induction n;
+}
+
+lemma stays(h: &[u32], g: &[u32], a: &[Node], b: &[Node], e: usize, n: usize, i: usize)
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), i < n, n <= a.len(),
+        e < h.len(), h[e] == 0, forall j in 0..h.len(): j != e ==> g[j] == h[j], g[e] != 0,
+        forall j in 0..n: b[j] == a[j], placed(h, a, i)
+    ensures placed(g, b, i)
+{
+    keep(h, g, mix(a[i].key, h.len() - 1), gap(h.len(), mix(a[i].key, h.len() - 1), a[i].slot));
+}
+
+lemma absent(h: &[u32], a: &[Node], d: usize, i: usize, k: Key)
+    requires h.len() > 0, d < h.len(), h[spot(h.len(), mix(k, h.len() - 1), d)] == 0, mix(k, h.len() - 1) < h.len(),
+        placed(h, a, i), forall e in 0..d: other(h, a, spot(h.len(), mix(k, h.len() - 1), e), k)
+    ensures holds(a, i, k) == false
+{
+    seat_of(h.len(), mix(k, h.len() - 1), a[i].slot);
+    held(h, mix(k, h.len() - 1), d, gap(h.len(), mix(k, h.len() - 1), a[i].slot));
+}
+
+fn digest(k: Key, mask: usize) -> usize
+    ensures result == mix(k, mask), result <= mask
+{
+    return (k.left.wrapping_mul(11400714819323198485) ^ (k.kind + k.right * 32).wrapping_mul(13787848793156543929)) >> 32 & mask;
+}
+
+fn equal(a: &[Node], i: usize, k: Key) -> bool
+    requires i < a.len()
+    ensures result == holds(a, i, k)
+{
+    return a[i].key == k;
+}
+
+fn intern(h: &mut [u32], a: &mut [Node], n: usize, k: Key) -> usize
+    requires h.len() > 0, h.len() < 4294967296, n <= a.len(), n < NONE, forall i in 0..n: placed(h, a, i)
+    ensures result == NONE || result <= n,
+        result < n ==> holds(a, result, k),
+        result == n ==> n < a.len() && a[n].key == k,
+        result == n ==> placed(h, a, n),
+        forall i in 0..n: result == n ==> holds(a, i, k) == false,
+        forall i in 0..n: a[i] == old(a[i]),
+        forall i in 0..n: placed(h, a, i)
+{
+    let mask = h.len() - 1;
+    let from = digest(k, mask);
+    let mut at = from;
+    let mut d = 0;
+    while d <= mask && h[at] != 0
+        invariant d <= mask + 1, at <= mask, at == spot(mask + 1, from, d) || d == mask + 1, full(h, from, d),
+            forall e in 0..d: other(h, a, spot(mask + 1, from, e), k)
+    {
+        let e = h[at] - 1;
+        if e >= n { return NONE; }
+        let hit = equal(a, e, k);
+        if hit { return e; }
+        assert other(h, a, at, k);
+        at = at + 1;
+        if at > mask { at = 0; }
+        d = d + 1;
+    }
+    if d > mask { return NONE; }
+    if n + 1 >= NONE { return NONE; }
+    if n >= a.len() { return NONE; }
+    forall i in 0..n: absent(h, a, d, i, k);
+    snapshot g = h;
+    snapshot b = a;
+    a[n] = Node { key: k, slot: at };
+    h[at] = n + 1;
+    forall i in 0..n: stays(g, h, b, a, at, n, i);
+    measure(g.len(), from, d);
+    keep(g, h, from, d);
+    return n;
+}

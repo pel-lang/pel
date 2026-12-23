@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import platform
 import shutil
 import subprocess
@@ -691,10 +692,15 @@ class Submission(unittest.TestCase):
         }
         between = {"refers_back": ["operand/main.pel"]}
 
+        free = queue.Queue()
+
         def export(name, source, **options):
             folder = self.work / (name + "-export")
-            with Session(BIN, ROOT / "prover/theories") as session:
+            session = free.get()
+            try:
                 session.check(source, output=folder, **options)
+            finally:
+                free.put(session)
             packages[name] = self.work / (name + "-pack")
             packages[name].mkdir()
             pack(folder, packages[name])
@@ -738,7 +744,14 @@ class Submission(unittest.TestCase):
                 "callers": [(examples / (c + ".pel")).read_bytes() for c in callers],
             }
             tasks.append((name, (examples / (leaf + ".pel")).read_bytes(), options))
-        with ThreadPoolExecutor(5) as pool:
+        theories = ROOT / "prover/theories"
+        with (
+            Session(BIN, theories) as left,
+            Session(BIN, theories) as right,
+            ThreadPoolExecutor(2) as pool,
+        ):
+            free.put(left)
+            free.put(right)
             for done in [pool.submit(export, n, s, **o) for n, s, o in tasks]:
                 done.result()
         loop = packages["loop"]

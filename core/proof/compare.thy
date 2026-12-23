@@ -39,3 +39,78 @@ theorem word_top: !x. x < WORD ==> x <= 18446744073709551615
 proof
   intro; unfold_at h1 [WORD_def]; arith
 qed
+
+theorem compare_joined: !im v k n x q f R W r z c p h nf vf P.
+  f p = Ext (Ccmp 1 1 im n v 1 4) ==> (if im = 1 then v else MOD (if v = 31 then 0 else r v) WORD) = k ==>
+  ~(n = 31) ==> r n = x ==> x < WORD ==> k < 4096 ==> WADD p 4 = q ==>
+  (!e a b. returns f R W (Mach r (z \/ x = k) e q h a b) P) ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have both "(MOD (asum 1 1 (MOD x (alim 1)) k T) (alim 1) = 0 <=> x = k) /\ (alim 1 <= asum 1 1 (MOD x (alim 1)) k T <=> k <= x)" { apply compare_word >> assumption }
+  cases both
+  have same "(MOD (asum 1 1 (MOD x (alim 1)) k T) (alim 1) = 0) = (x = k)" { assumption }
+  have pc "WADD p 4 = q" { assumption }
+  have own "r n = x" { assumption }
+  have other "(if im = 1 then v else aget 1 r v) = k" { simp [aget_def, alim_def]; assumption }
+  have low "(n = 31) = F" { simp }
+  have wide "alim 1 = WORD" { simp [alim_def] }
+  have here "aget 1 r n = MOD x (alim 1)" { rewrite [aget_def, low, own, select_no] }
+  apply enter "Ext (Ccmp 1 1 im n v 1 4)" { assumption }
+  cases "(z:bool)"
+  { have yes "z = T" { simp }
+    have bit "(afield 4 2 1 = 1) = T" { simp [afield_def, pow2_num] }
+    rewrite [go_def, ago_def, aholds_def, yes, bit, pc]; simp
+    have next "!e a b. returns f R W (Mach r (z \/ x = k) e q h a b) P" { assumption }
+    have full "(z \/ x = k) = T" { simp }
+    unfold_at next [full]
+    have on "!e a b. returns f R W (Mach r T e q h a b) P" { assumption }
+    apply on }
+  { have no "z = F" { simp }
+    have next "!e a b. returns f R W (Mach r (z \/ x = k) e q h a b) P" { assumption }
+    have full "(z \/ x = k) = (x = k)" { simp }
+    unfold_at next [full]
+    have on "!e a b. returns f R W (Mach r (x = k) e q h a b) P" { assumption }
+    rewrite [go_def, ago_def, aholds_def, no, other, here, pc]; simp
+    unfold_at same [wide]
+    have flat "(MOD (asum 1 1 (MOD x WORD) k T) WORD = 0) = (x = k)" { assumption }
+    rewrite [flat]; apply on }
+qed
+
+theorem difference_below: !a b. WSUB a b < WORD
+proof intro; unfold [WSUB_def]; have two "0 < WORD" { unfold [WORD_def]; arith }; note m div_mod "a + DIFF WORD b" "WORD"; arith qed
+
+theorem outside_range: !x lo hi w. x < WORD ==> lo < hi ==> hi < WORD ==> hi = lo + w ==>
+  (w <= WSUB x lo <=> x < lo \/ hi <= x)
+proof
+  intro
+  cases "lo <= (x:num)"
+  { have d "WSUB x lo = DIFF x lo" { apply checked_sub >> assumption }
+    have part "x = lo + DIFF x lo" { apply diff_spec; assumption }
+    rewrite [d]; split
+    { intro; right; arith }
+    { intro; have side "x < lo \/ hi <= x" { assumption }; cases side >> arith } }
+  { have whole "WORD = lo + DIFF WORD lo" { apply diff_spec; arith }
+    have d "WSUB x lo = x + DIFF WORD lo" { unfold [WSUB_def]; apply arith_mod "x + DIFF WORD lo" "WORD" "0" "x + DIFF WORD lo" >> arith }
+    rewrite [d]; split
+    { intro; left; arith }
+    { intro; arith } }
+qed
+
+theorem outside_taken: !x lo hi w. x < WORD ==> lo < hi ==> hi < WORD ==> hi = lo + w ==>
+  x < lo \/ hi <= x ==> w <= WSUB x lo
+proof
+  intro
+  have both "w <= WSUB x lo <=> x < lo \/ hi <= x" { apply outside_range >> assumption }
+  rewrite [both]; assumption
+qed
+
+theorem outside_passed: !x lo hi w. x < WORD ==> lo < hi ==> hi < WORD ==> hi = lo + w ==>
+  lo <= x ==> x < hi ==> ~(w <= WSUB x lo)
+proof
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  have both "w <= WSUB x lo <=> x < lo \/ hi <= x" { apply outside_range >> assumption }
+  rewrite [both]; intro
+  have side "x < lo \/ hi <= x" { assumption }
+  cases side >> arith
+qed

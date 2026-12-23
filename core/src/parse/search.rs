@@ -28,7 +28,7 @@ fn lower(expr: &mut Expr, line: usize, out: &mut Vec<Line>) -> Result<(), String
             let value = Expr::Name(target.clone());
             let input = std::mem::replace(needle.as_mut(), value.clone());
             let hit = Condition(
-                Expr::At(name.clone(), Box::new(index.clone()), Size::Byte),
+                Expr::At(name.clone(), Box::new(index.clone()), Part::Element),
                 Cmp::Eq,
                 value.clone(),
             );
@@ -50,7 +50,7 @@ fn lower(expr: &mut Expr, line: usize, out: &mut Vec<Line>) -> Result<(), String
             let mut window = Expr::Name(name.clone());
             if let Some(start) = start {
                 let first = "$start".to_string();
-                out.push(Line(line, Stmt::Let(first.clone(), start, false)));
+                out.push(Line(line, Stmt::Let(first.clone(), start, false, None)));
                 origin = Expr::Name(first);
                 found = Expr::Minus(Box::new(found), Box::new(origin.clone()));
                 window = Expr::Slice(
@@ -61,8 +61,8 @@ fn lower(expr: &mut Expr, line: usize, out: &mut Vec<Line>) -> Result<(), String
             }
             let expected = Expr::Find(Box::new(window), Box::new(value));
             out.extend([
-                Line(line, Stmt::Let(target, input, false)),
-                Line(line, Stmt::Let(cursor, origin, true)),
+                Line(line, Stmt::Let(target, input, false, None)),
+                Line(line, Stmt::Let(cursor, origin, true, None)),
                 Line(line, Stmt::While(test, body)),
                 Line(
                     line,
@@ -84,6 +84,11 @@ fn lower(expr: &mut Expr, line: usize, out: &mut Vec<Line>) -> Result<(), String
             lower(&mut c.2, line, out)?;
         }
         Expr::At(_, i, _) | Expr::Matches(_, i, _) => lower(i, line, out)?,
+        Expr::Record(_, all) => {
+            for x in all {
+                lower(x, line, out)?;
+            }
+        }
         Expr::Num(_)
         | Expr::Variant(..)
         | Expr::Old(_)
@@ -101,12 +106,13 @@ pub(super) fn guard(line: usize, cond: &mut Guard, out: &mut Vec<Line>) -> Resul
             lower(&mut c.2, line, out)
         }
         Guard::And(a, _) | Guard::Or(a, _) | Guard::Not(a) => guard(line, a, out),
+        Guard::Do(..) => Ok(()),
     }
 }
 
 pub(super) fn expand(line: usize, mut stmt: Stmt, out: &mut Vec<Line>) -> Result<(), String> {
     match &mut stmt {
-        Stmt::Let(_, x, _) | Stmt::Set(_, x) | Stmt::Return(x) => lower(x, line, out)?,
+        Stmt::Let(_, x, ..) | Stmt::Set(_, x) | Stmt::Return(x) => lower(x, line, out)?,
         Stmt::Call(_, args)
         | Stmt::BindCall(_, _, args, _)
         | Stmt::Unpack(_, _, args)

@@ -1,0 +1,201 @@
+enum Verdict { Valid, Invalid, Deep }
+
+const OK: usize = 0;
+const BAD: usize = 1;
+const DEEP: usize = 2;
+
+fn skip(s: &[u8], at: usize) -> usize
+    requires at <= s.len()
+    ensures at <= result, result <= s.len()
+{
+    let mut i = at;
+    while i < s.len()
+        invariant at <= i, i <= s.len()
+    {
+        let c = s[i];
+        if c == b' ' || c == 10 || c == 13 || c == 9 {
+            i = i + 1;
+            continue;
+        }
+        return i;
+    }
+    return i;
+}
+
+fn hex(c: usize) -> bool {
+    if c >= b'0' && c <= b'9' { return true; }
+    let low = c | 32;
+    return low >= b'a' && low <= b'f';
+}
+
+fn text(s: &[u8], at: usize) -> usize
+    requires at <= s.len()
+    ensures result <= s.len(), result > 0 ==> result > at
+{
+    let mut i = at;
+    let mut mode = 0;
+    while i < s.len()
+        invariant at <= i, i <= s.len(), mode <= 5
+    {
+        let c = s[i];
+        i = i + 1;
+        if c < 32 { return 0; }
+        if mode == 0 {
+            if c == b'"' { return i; }
+            if c == 92 { mode = 5; }
+            continue;
+        }
+        if mode == 5 {
+            if c == b'u' { mode = 4; continue; }
+            if c == b'"' || c == 92 || c == b'/' || c == b'b' || c == b'f' || c == b'n' || c == b'r' || c == b't' {
+                mode = 0;
+                continue;
+            }
+            return 0;
+        }
+        let good = hex(c);
+        if good == false { return 0; }
+        mode = mode - 1;
+    }
+    return 0;
+}
+
+fn digits(s: &[u8], at: usize) -> usize
+    requires at <= s.len()
+    ensures result <= s.len(), result > 0 ==> result > at
+{
+    let mut i = at;
+    while i < s.len()
+        invariant at <= i, i <= s.len()
+    {
+        let c = s[i];
+        if c < b'0' || c > b'9' {
+            if i == at { return 0; }
+            return i;
+        }
+        i = i + 1;
+    }
+    if i == at { return 0; }
+    return i;
+}
+
+fn number(s: &[u8], at: usize) -> usize
+    requires at < s.len()
+    ensures result <= s.len(), result > 0 ==> result > at
+{
+    let mut i = at;
+    if s[i] == b'-' { i = i + 1; }
+    assert at <= i;
+    assert i <= s.len();
+    if i == s.len() { return 0; }
+    let mut n = i + 1;
+    if s[i] != b'0' {
+        n = digits(s, i);
+        if n == 0 { return 0; }
+    }
+    assert at < n;
+    assert n <= s.len();
+    if n < s.len() {
+        if s[n] == b'.' {
+            n = digits(s, n + 1);
+            if n == 0 { return 0; }
+        }
+    }
+    assert at < n;
+    assert n <= s.len();
+    if n < s.len() {
+        let e = s[n] | 32;
+        if e == b'e' {
+            let mut j = n + 1;
+            if j < s.len() {
+                if s[j] == b'+' || s[j] == b'-' { j = j + 1; }
+            }
+            assert at < j;
+            assert j <= s.len();
+            let last = digits(s, j);
+            return last;
+        }
+    }
+    return n;
+}
+
+fn word(s: &[u8], at: usize) -> usize
+    requires at < s.len()
+    ensures result <= s.len(), result > 0 ==> result > at
+{
+    let left = s.len() - at;
+    if left < 4 { return 0; }
+    let w = s.read_u32_le(at);
+    if w == 1702195828 || w == 1819047278 { return at + 4; }
+    if w == 1936482662 && left >= 5 {
+        if s[at + 4] == b'e' { return at + 5; }
+    }
+    return 0;
+}
+
+fn value(s: &[u8], from: usize, left: usize) -> (usize, usize)
+    decreases left
+    requires from <= s.len(), left <= 61
+    ensures result.0 <= s.len(), result.1 == OK ==> result.0 > from
+{
+    let at = skip(s, from);
+    if at == s.len() { return (0, BAD); }
+    let c = s[at];
+    if c == b'"' {
+        let end = text(s, at + 1);
+        if end == 0 { return (0, BAD); }
+        return (end, OK);
+    }
+    if c == b'-' || c >= b'0' && c <= b'9' {
+        let end = number(s, at);
+        if end == 0 { return (0, BAD); }
+        return (end, OK);
+    }
+    if c != b'[' && c != b'{' {
+        let end = word(s, at);
+        if end == 0 { return (0, BAD); }
+        return (end, OK);
+    }
+    if left == 0 { return (0, DEEP); }
+    let mut i = skip(s, at + 1);
+    if i == s.len() { return (0, BAD); }
+    if s[i] == c + 2 { return (i + 1, OK); }
+    while i < s.len()
+        invariant from < i, i <= s.len(), left > 0
+    {
+        let mut p = i;
+        if c == b'{' {
+            let q = skip(s, i);
+            if q == s.len() { return (0, BAD); }
+            if s[q] != b'"' { return (0, BAD); }
+            let k = text(s, q + 1);
+            if k == 0 { return (0, BAD); }
+            let r = skip(s, k);
+            if r == s.len() { return (0, BAD); }
+            if s[r] != b':' { return (0, BAD); }
+            p = r + 1;
+        }
+        assert i <= p;
+        assert p <= s.len();
+        let (end, code) = value(s, p, left - 1);
+        if code != OK { return (0, code); }
+        let next = skip(s, end);
+        if next == s.len() { return (0, BAD); }
+        let d = s[next];
+        if d == c + 2 { return (next + 1, OK); }
+        if d != b',' { return (0, BAD); }
+        i = next + 1;
+    }
+    return (0, BAD);
+}
+
+fn json_valid(s: &[u8]) -> Verdict
+    stack 8192
+{
+    let (end, code) = value(s, 0, 61);
+    if code == DEEP { return Verdict::Deep; }
+    if code != OK { return Verdict::Invalid; }
+    let last = skip(s, end);
+    if last == s.len() { return Verdict::Valid; }
+    return Verdict::Invalid;
+}

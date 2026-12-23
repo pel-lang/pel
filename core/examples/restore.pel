@@ -1,0 +1,81 @@
+use log;
+use cache;
+
+pub fn log_apply(t: &mut [u64], m: &mut [u8], e: &[u8]) -> usize
+    requires t.len() >= 1056
+    ensures result <= e.len()
+{
+    let mut at = 0;
+    while at < e.len()
+        invariant at <= e.len()
+    {
+        let mut left = e.len() - at;
+        if left < 17 { return at; }
+        let kind = e[at];
+        let k = e.read_u32_le(at + 1);
+        let v = e.read_u32_le(at + 5);
+        let time = e.read_u64_le(at + 9);
+        left = left - 17;
+        if left < k { return at; }
+        left = left - k;
+        if left < v { return at; }
+        let from = at + 17;
+        let mid = from + k;
+        let end = mid + v;
+        if kind == 1 {
+            let put = cache_put(t, m, e[from..mid], e[mid..end], time);
+            if put == false { return at; }
+        } else {
+            if kind == 2 { cache_drop(t, m, e[from..mid]); } else {
+                if kind == 3 { cache_expire(t, m, e[from..mid], time); } else {
+                    if kind == 4 { cache_clear(t, m); } else { return at; }
+                }
+            }
+        }
+        at = end;
+    }
+    return at;
+}
+
+pub fn log_replay(t: &mut [u64], m: &mut [u8], s: &[u8], from: usize, frames: usize) -> usize
+    requires t.len() >= 1056, from <= s.len(), s.len() < 9223372036854775808
+{
+    let mut at = from;
+    let mut left = frames;
+    t[NOW] = 0;
+    t[CLOCK] = 0;
+    while left > 0
+        invariant at <= s.len()
+    {
+        let room = s.len() - at;
+        if room < 32 { return left; }
+        let size = s.read_u64_le(at);
+        if size > room - 32 { return left; }
+        if s.read_u64_le(at + 16) > t[CLOCK] { t[CLOCK] = s.read_u64_le(at + 16); }
+        let done = log_apply(t, m, s[at + 24..at + 24 + size]);
+        if done != size { return left; }
+        let n = (size + 7) / 8 * 8 + 32;
+        if n > room { return left; }
+        at = at + n;
+        left = left - 1;
+    }
+    t[NOW] = t[CLOCK];
+    return 0;
+}
+
+pub fn log_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize) -> usize
+    requires t.len() >= 1056, w.len() >= 40, w.read_u64_le(0) <= w.len() - 40
+{
+    let mut at = from;
+    if at < t[TAIL] { at = t[TAIL]; }
+    while at != 0 {
+        let (next, p) = cache_next(t, m, at);
+        if next == 0 { return 0; }
+        let mid = p + NODE + m.read_u32_le(p + KEY);
+        let end = mid + m.read_u32_le(p + VALUE);
+        let fits = log_note(w, 1, m[p + NODE..mid], m[mid..end], m.read_u64_le(p + DEADLINE));
+        if fits == false { return at; }
+        at = next;
+    }
+    return 0;
+}

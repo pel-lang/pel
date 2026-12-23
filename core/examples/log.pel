@@ -1,0 +1,409 @@
+const LOG_STEP: usize = 11400714819323198485;
+const LOG_MAGIC: usize = 734446620146156880;
+
+spec fn log_mixed(h: usize, w: usize) -> usize {
+    (h ^ w).wrapping_mul(LOG_STEP) ^ (h ^ w).wrapping_mul(LOG_STEP) >> 32
+}
+
+spec fn log_sum(s: &[u8], at: usize, h: usize, n: usize) -> usize {
+    if n == 0 { h } else { log_mixed(log_sum(s, at, h, n - 1), s.read_u64_le(at + 8 * (n - 1))) }
+}
+
+spec fn log_units(s: &[u8], at: usize) -> usize { (s.read_u64_le(at) + 7) / 8 + 3 }
+
+spec fn log_span(s: &[u8], at: usize) -> usize { 8 * log_units(s, at) + 8 }
+
+spec fn log_good(s: &[u8], at: usize, seq: usize, prev: usize) -> bool {
+    if at + 32 > s.len() { false } else {
+        if at + log_span(s, at) > s.len() { false } else {
+            if s.read_u64_le(at + 8) != seq { false } else {
+                s.read_u64_le(at + 8 * log_units(s, at)) == log_sum(s, at, prev, log_units(s, at))
+            }
+        }
+    }
+}
+
+spec fn log_reach(s: &[u8], at: usize, n: usize) -> usize {
+    if n == 0 { at } else { log_reach(s, at, n - 1) + log_span(s, log_reach(s, at, n - 1)) }
+}
+
+spec fn log_link(s: &[u8], at: usize, prev: usize, n: usize) -> usize {
+    if n == 0 { prev } else { s.read_u64_le(log_reach(s, at, n) - 8) }
+}
+
+spec fn log_valid(s: &[u8], at: usize, seq: usize, prev: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        log_valid(s, at, seq, prev, n - 1)
+            && log_good(s, log_reach(s, at, n - 1), seq + (n - 1), log_link(s, at, prev, n - 1)) == true
+    }
+}
+
+lemma log_slide(s: &[u8], at: usize, end: usize, h: usize, n: usize)
+    requires at <= end, end <= s.len()
+    ensures at + 8 * n <= end ==> log_sum(s[at..end], 0, h, n) == log_sum(s, at, h, n)
+{
+    induction n;
+}
+
+lemma log_word(a: &[u8], b: &[u8], end: usize, at: usize)
+    requires end <= a.len(), end <= b.len(), forall x in 0..end: a[x] == b[x]
+    ensures at + 8 <= end ==> b.read_u64_le(at) == a.read_u64_le(at)
+{}
+
+lemma log_still(a: &[u8], b: &[u8], end: usize, at: usize, h: usize, n: usize)
+    requires end <= a.len(), end <= b.len(), forall x in 0..end: a[x] == b[x]
+    ensures at + 8 * n <= end ==> log_sum(b, at, h, n) == log_sum(a, at, h, n)
+{
+    induction n;
+    log_word(a, b, end, at + 8 * (n - 1));
+}
+
+lemma log_closed(a: &[u8], b: &[u8], at: usize, n: usize, seq: usize, prev: usize)
+    requires a.len() == b.len(), at + 8 * n + 8 <= a.len(), n == log_units(a, at),
+        forall x in 0..at + 8 * n: a[x] == b[x],
+        a.read_u64_le(at + 8) == seq, b.read_u64_le(at + 8 * n) == log_sum(a, at, prev, n)
+    ensures log_good(b, at, seq, prev) == true, log_span(b, at) == 8 * n + 8
+{
+    log_word(a, b, at + 8 * n, at);
+    log_word(a, b, at + 8 * n, at + 8);
+    log_still(a, b, at + 8 * n, at, prev, n);
+}
+
+fn log_blend(s: &[u8], h: usize, n: usize) -> usize
+    requires 8 * n <= s.len()
+    ensures result == log_sum(s, 0, h, n)
+{
+    let mut x = h;
+    let mut i = 0;
+    while i < n
+        invariant i <= n, x == log_sum(s, 0, h, i)
+    {
+        x = (x ^ s.read_u64_le(8 * i)).wrapping_mul(LOG_STEP);
+        x = x ^ x >> 32;
+        i = i + 1;
+    }
+    return x;
+}
+
+fn log_frame(s: &[u8], at: usize, seq: usize, prev: usize) -> (usize, usize)
+    requires at <= s.len(), s.len() < 9223372036854775808
+    ensures result.0 <= s.len(),
+        result.0 != 0 ==> log_good(s, at, seq, prev) == true,
+        result.0 != 0 ==> result.0 == at + log_span(s, at),
+        result.0 != 0 ==> result.0 >= at + 32,
+        result.0 != 0 ==> result.1 == s.read_u64_le(at + log_span(s, at) - 8),
+        result.0 == 0 ==> log_good(s, at, seq, prev) == false
+{
+    let left = s.len() - at;
+    if left < 32 { return (0, 0); }
+    let size = s.read_u64_le(at);
+    if size > left - 32 { return (0, 0); }
+    let n = (size + 7) / 8 + 3;
+    if 8 * n + 8 > left { return (0, 0); }
+    if s.read_u64_le(at + 8) != seq { return (0, 0); }
+    let x = log_blend(s[at..at + 8 * n], prev, n);
+    log_slide(s, at, at + 8 * n, prev, n);
+    if s.read_u64_le(at + 8 * n) != x { return (0, 0); }
+    return (at + 8 * n + 8, x);
+}
+
+lemma log_inner(s: &[u8], at: usize, seq: usize, prev: usize, r: usize, n: usize)
+    ensures r < n && log_valid(s, at, seq, prev, n) == true
+        ==> log_good(s, log_reach(s, at, r), seq + r, log_link(s, at, prev, r)) == true
+{
+    induction n;
+}
+
+pub fn log_scan(s: &[u8], at: usize, seq: usize, prev: usize) -> (usize, usize)
+    requires at <= s.len(), s.len() < 9223372036854775808, seq < 9223372036854775808
+    ensures at <= result.0, result.0 <= s.len(),
+        result.0 == log_reach(s, at, result.1),
+        log_valid(s, at, seq, prev, result.1) == true,
+        log_good(s, result.0, seq + result.1, log_link(s, at, prev, result.1)) == false,
+        forall n in 0..s.len() + 1: log_valid(s, at, seq, prev, n) == true ==> n <= result.1
+{
+    let mut p = at;
+    let mut n = 0;
+    let mut h = prev;
+    while p < s.len()
+        invariant at <= p, p <= s.len(), n <= p, p == log_reach(s, at, n), h == log_link(s, at, prev, n),
+            log_valid(s, at, seq, prev, n) == true
+    {
+        let (q, x) = log_frame(s, p, seq + n, h);
+        if q == 0 {
+            forall k in 0..s.len() + 1: log_inner(s, at, seq, prev, n, k);
+            return (p, n);
+        }
+        p = q;
+        h = x;
+        n = n + 1;
+    }
+    forall k in 0..s.len() + 1: log_inner(s, at, seq, prev, n, k);
+    return (p, n);
+}
+
+lemma log_grows(s: &[u8], at: usize, n: usize, m: usize)
+    ensures n <= m ==> log_reach(s, at, n) <= log_reach(s, at, m)
+{
+    induction m;
+}
+
+fn log_hop(s: &[u8], at: usize) -> usize
+    requires at <= s.len(), s.len() < 9223372036854775808
+    ensures result <= s.len(), result != 0 ==> result == at + log_span(s, at),
+        result == 0 ==> at + log_span(s, at) > s.len()
+{
+    let left = s.len() - at;
+    if left < 32 { return 0; }
+    let size = s.read_u64_le(at);
+    if size > left - 32 { return 0; }
+    let n = (size + 7) / 8 * 8 + 32;
+    if n > left { return 0; }
+    return at + n;
+}
+
+pub fn log_last(s: &[u8], at: usize, frames: usize) -> usize
+    requires at <= s.len(), s.len() < 9223372036854775808
+    ensures frames == 0 ==> result == at,
+        frames >= 1 && log_reach(s, at, frames) <= s.len() ==> result == log_reach(s, at, frames - 1)
+{
+    if frames == 0 { return at; }
+    let mut p = at;
+    let mut n = 1;
+    while n < frames
+        invariant n >= 1, n <= frames, p == log_reach(s, at, n - 1), p <= s.len()
+    {
+        log_grows(s, at, n, frames);
+        let q = log_hop(s, p);
+        if q == 0 { return p; }
+        p = q;
+        n = n + 1;
+    }
+    return p;
+}
+
+lemma log_opens(s: &[u8], p: usize, seq: usize, prev: usize)
+    ensures log_good(s, p, seq, prev) == true ==> p + 32 <= s.len(),
+        log_good(s, p, seq, prev) == true ==> p + 8 * log_units(s, p) + 8 <= s.len(),
+        log_good(s, p, seq, prev) == true ==> s.read_u64_le(p + 8) == seq,
+        log_good(s, p, seq, prev) == true
+            ==> s.read_u64_le(p + 8 * log_units(s, p)) == log_sum(s, p, prev, log_units(s, p))
+{}
+
+lemma log_builds(s: &[u8], p: usize, seq: usize, prev: usize, n: usize)
+    ensures n == log_units(s, p) && p + 32 <= s.len() && p + 8 * n + 8 <= s.len() && s.read_u64_le(p + 8) == seq
+            && s.read_u64_le(p + 8 * n) == log_sum(s, p, prev, n)
+        ==> log_good(s, p, seq, prev) == true
+{}
+
+lemma log_equal(a: &[u8], b: &[u8], p: usize)
+    requires a.len() <= b.len(), forall x in 0..a.len(): a[x] == b[x]
+    ensures p + 8 <= a.len() ==> log_units(b, p) == log_units(a, p),
+        p + 8 <= a.len() ==> log_span(b, p) == log_span(a, p)
+{
+    log_word(a, b, a.len(), p);
+}
+
+lemma log_carry(a: &[u8], b: &[u8], p: usize, seq: usize, prev: usize, n: usize)
+    requires a.len() <= b.len(), forall x in 0..a.len(): a[x] == b[x], n == log_units(a, p)
+    ensures log_good(a, p, seq, prev) == true ==> log_good(b, p, seq, prev) == true
+{
+    log_opens(a, p, seq, prev);
+    log_equal(a, b, p);
+    log_word(a, b, a.len(), p + 8);
+    log_word(a, b, a.len(), p + 8 * n);
+    log_still(a, b, a.len(), p, prev, n);
+    log_builds(b, p, seq, prev, n);
+}
+
+lemma log_check(a: &[u8], b: &[u8], p: usize, seq: usize, prev: usize)
+    requires a.len() <= b.len(), forall x in 0..a.len(): a[x] == b[x]
+    ensures log_good(a, p, seq, prev) == true ==> log_span(b, p) == log_span(a, p),
+        log_good(a, p, seq, prev) == true
+            ==> b.read_u64_le(p + log_span(a, p) - 8) == a.read_u64_le(p + log_span(a, p) - 8)
+{
+    log_opens(a, p, seq, prev);
+    log_equal(a, b, p);
+    log_word(a, b, a.len(), p + 8 * log_units(a, p));
+}
+
+spec fn log_kept(a: &[u8], b: &[u8], at: usize, seq: usize, prev: usize, n: usize) -> bool {
+    if log_reach(b, at, n) != log_reach(a, at, n) { false } else {
+        if log_link(b, at, prev, n) != log_link(a, at, prev, n) { false } else {
+            log_valid(b, at, seq, prev, n)
+        }
+    }
+}
+
+lemma log_parts(a: &[u8], b: &[u8], at: usize, seq: usize, prev: usize, n: usize)
+    ensures log_kept(a, b, at, seq, prev, n) == true ==> log_reach(b, at, n) == log_reach(a, at, n),
+        log_kept(a, b, at, seq, prev, n) == true ==> log_link(b, at, prev, n) == log_link(a, at, prev, n),
+        log_kept(a, b, at, seq, prev, n) == true ==> log_valid(b, at, seq, prev, n) == true
+{}
+
+lemma log_unroll(s: &[u8], at: usize, seq: usize, prev: usize, n: usize)
+    ensures log_valid(s, at, seq, prev, n + 1) == true ==> log_valid(s, at, seq, prev, n) == true,
+        log_valid(s, at, seq, prev, n + 1) == true
+            ==> log_good(s, log_reach(s, at, n), seq + n, log_link(s, at, prev, n)) == true,
+        log_valid(s, at, seq, prev, n) == true
+            && log_good(s, log_reach(s, at, n), seq + n, log_link(s, at, prev, n)) == true
+            ==> log_valid(s, at, seq, prev, n + 1) == true,
+        log_reach(s, at, n + 1) == log_reach(s, at, n) + log_span(s, log_reach(s, at, n)),
+        log_link(s, at, prev, n + 1) == s.read_u64_le(log_reach(s, at, n) + log_span(s, log_reach(s, at, n)) - 8)
+{}
+
+lemma log_joins(a: &[u8], b: &[u8], at: usize, seq: usize, prev: usize, n: usize)
+    ensures log_reach(b, at, n) == log_reach(a, at, n) && log_link(b, at, prev, n) == log_link(a, at, prev, n)
+            && log_valid(b, at, seq, prev, n) == true
+        ==> log_kept(a, b, at, seq, prev, n) == true
+{}
+
+lemma log_step(a: &[u8], b: &[u8], at: usize, seq: usize, prev: usize, n: usize)
+    requires a.len() <= b.len(), forall x in 0..a.len(): a[x] == b[x]
+    ensures log_kept(a, b, at, seq, prev, n) == true && log_valid(a, at, seq, prev, n + 1) == true
+        ==> log_kept(a, b, at, seq, prev, n + 1) == true
+{
+    log_parts(a, b, at, seq, prev, n);
+    log_unroll(a, at, seq, prev, n);
+    log_unroll(b, at, seq, prev, n);
+    log_carry(a, b, log_reach(a, at, n), seq + n, log_link(a, at, prev, n), log_units(a, log_reach(a, at, n)));
+    log_check(a, b, log_reach(a, at, n), seq + n, log_link(a, at, prev, n));
+    log_joins(a, b, at, seq, prev, n + 1);
+}
+
+lemma log_lasts(a: &[u8], b: &[u8], at: usize, seq: usize, prev: usize, n: usize)
+    requires a.len() <= b.len(), forall x in 0..a.len(): a[x] == b[x]
+    ensures log_valid(a, at, seq, prev, n) == true ==> log_kept(a, b, at, seq, prev, n) == true
+{
+    induction n;
+    log_unroll(a, at, seq, prev, n - 1);
+    log_step(a, b, at, seq, prev, n - 1);
+}
+
+fn log_agree(a: &[u8], b: &[u8]) -> bool
+    requires a.len() <= b.len()
+    ensures forall x in 0..a.len(): result == true ==> a[x] == b[x]
+{
+    let mut i = 0;
+    while i < a.len()
+        invariant i <= a.len(), forall x in 0..i: a[x] == b[x]
+    {
+        if a[i] != b[i] { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub fn log_survives(a: &[u8], b: &[u8], at: usize, seq: usize, prev: usize, n: usize) -> bool
+    requires a.len() <= b.len()
+    ensures result == true && log_valid(a, at, seq, prev, n) == true ==> log_valid(b, at, seq, prev, n) == true,
+        result == true && log_valid(a, at, seq, prev, n) == true ==> log_reach(b, at, n) == log_reach(a, at, n)
+{
+    let same = log_agree(a, b);
+    if same == false { return false; }
+    log_lasts(a, b, at, seq, prev, n);
+    log_parts(a, b, at, seq, prev, n);
+    return true;
+}
+
+fn log_copy(d: &mut [u8], s: &[u8]) -> usize
+    requires d.len() == s.len()
+    ensures result == 0, forall j in 0..s.len(): d[j] == s[j]
+{
+    let mut i = 0;
+    while s.len() - i >= 8
+        invariant i <= s.len(), forall j in 0..i: d[j] == s[j]
+    {
+        d.write_u64_le(i, s.read_u64_le(i));
+        i = i + 8;
+    }
+    while i < s.len()
+        invariant i <= s.len(), forall j in 0..i: d[j] == s[j]
+    {
+        d[i] = s[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn log_note(w: &mut [u8], kind: usize, key: &[u8], value: &[u8], time: usize) -> bool
+    requires w.len() >= 40, w.read_u64_le(0) <= w.len() - 40, kind < 256,
+        key.len() < 4294967296, value.len() < 4294967296
+    ensures w.read_u64_le(0) <= w.len() - 40,
+        forall j in 0..w.len(): result == false ==> w[j] == old(w[j]),
+        forall j in 8..24 + old(w.read_u64_le(0)): w[j] == old(w[j]),
+        result == true ==> w.read_u64_le(0) == old(w.read_u64_le(0)) + 17 + key.len() + value.len(),
+        result == true ==> w[24 + old(w.read_u64_le(0))] == kind,
+        result == true ==> w.read_u32_le(25 + old(w.read_u64_le(0))) == key.len(),
+        result == true ==> w.read_u32_le(29 + old(w.read_u64_le(0))) == value.len(),
+        result == true ==> w.read_u64_le(33 + old(w.read_u64_le(0))) == time,
+        forall j in 0..key.len(): result == true ==> w[41 + old(w.read_u64_le(0)) + j] == key[j],
+        forall j in 0..value.len(): result == true ==> w[41 + old(w.read_u64_le(0)) + key.len() + j] == value[j]
+{
+    let size = w.read_u64_le(0);
+    let mut left = w.len() - 40 - size;
+    if left < 17 { return false; }
+    left = left - 17;
+    if left < key.len() { return false; }
+    left = left - key.len();
+    if left < value.len() { return false; }
+    let at = size + 24;
+    w[at] = kind;
+    w.write_u32_le(at + 1, key.len());
+    w.write_u32_le(at + 5, value.len());
+    w.write_u64_le(at + 9, time);
+    log_copy(w[at + 17..at + 17 + key.len()], key);
+    log_copy(w[at + 17 + key.len()..at + 17 + key.len() + value.len()], value);
+    w.write_u64_le(0, size + 17 + key.len() + value.len());
+    return true;
+}
+
+pub fn log_seal(w: &mut [u8], seq: usize, prev: usize, time: usize) -> usize
+    requires w.len() >= 40, w.len() < 9223372036854775808, w.read_u64_le(0) <= w.len() - 40
+    ensures result <= w.len(), result == log_span(w, 0), log_good(w, 0, seq, prev) == true,
+        w.read_u64_le(0) == old(w.read_u64_le(0)), w.read_u64_le(16) == time,
+        forall j in 24..24 + old(w.read_u64_le(0)): w[j] == old(w[j])
+{
+    let size = w.read_u64_le(0);
+    let n = (size + 7) / 8 + 3;
+    w.write_u64_le(8, seq);
+    w.write_u64_le(16, time);
+    w.write_u64_le(24 + size, 0);
+    let x = log_blend(w, prev, n);
+    snapshot v = w;
+    w.write_u64_le(8 * n, x);
+    log_closed(v, w, 0, n, seq, prev);
+    return 8 * n + 8;
+}
+
+pub fn log_open(d: &mut [u8], generation: usize, base: usize) -> usize
+    requires d.len() == 32
+    ensures d.read_u64_le(0) == LOG_MAGIC, d.read_u64_le(8) == generation, d.read_u64_le(16) == base,
+        d.read_u64_le(24) == log_sum(d, 0, 0, 3), result == log_sum(d, 0, 0, 2)
+{
+    d.write_u64_le(0, LOG_MAGIC);
+    d.write_u64_le(8, generation);
+    d.write_u64_le(16, base);
+    let x = log_blend(d, 0, 2);
+    let y = log_blend(d, 0, 3);
+    snapshot v = d;
+    d.write_u64_le(24, y);
+    log_still(v, d, 24, 0, 0, 2);
+    log_still(v, d, 24, 0, 0, 3);
+    return x;
+}
+
+pub fn log_head(s: &[u8]) -> (usize, usize)
+    ensures result.0 != 0 ==> s.len() >= 32,
+        result.0 != 0 ==> s.read_u64_le(0) == LOG_MAGIC,
+        result.0 != 0 ==> s.read_u64_le(16) == result.0,
+        result.0 != 0 ==> s.read_u64_le(24) == log_sum(s, 0, 0, 3),
+        result.0 != 0 ==> result.1 == log_sum(s, 0, 0, 2)
+{
+    if s.len() < 32 { return (0, 0); }
+    if s.read_u64_le(0) != LOG_MAGIC { return (0, 0); }
+    let y = log_blend(s, 0, 3);
+    if s.read_u64_le(24) != y { return (0, 0); }
+    let x = log_blend(s, 0, 2);
+    return (s.read_u64_le(16), x);
+}
