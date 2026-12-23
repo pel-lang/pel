@@ -15,8 +15,7 @@ fn common_bytes_are_scanned_in_lanes() {
         include_str!("../examples/tape.pel"),
     ];
     for src in sources {
-        assert!(listing(src, Goal::Lanes).contains("Vldr 16"));
-        assert!(!listing(src, Goal::Image).contains("Vldr 16"));
+        assert!(listing(src, Goal::Image).contains("Vldr 16"));
     }
 }
 
@@ -32,18 +31,24 @@ fn rare_bytes_are_scanned_one_at_a_time() {
     return i;
 }
 ";
-    assert!(!listing(digits, Goal::Lanes).contains("Vldr"));
+    assert!(!listing(digits, Goal::Image).contains("Vldr"));
     let others = digits.replace("s[i] >= b'0' && s[i] <= b'9'", "s[i] >= b'0'");
-    assert!(listing(&others, Goal::Lanes).contains("Vldr 16"));
+    assert!(listing(&others, Goal::Image).contains("Vldr 16"));
 }
 
 #[test]
-fn unproven_lanes_carry_no_proof() {
+fn a_short_function_can_stay_scalar() {
     let src = include_str!("../examples/line_end.pel");
-    let Route::Graph(unit) = route(src, Goal::Lanes).unwrap() else {
+    assert!(matches!(route(src, Goal::Scalar).unwrap(), Route::Tree(_)));
+}
+
+#[test]
+fn a_scan_has_a_proof() {
+    let src = include_str!("../examples/line_end.pel");
+    let Route::Graph(unit) = route(src, Goal::Proof).unwrap() else {
         panic!("expected a control graph");
     };
-    assert!(unit.candidate.is_empty() && unit.source.is_empty());
+    assert!(unit.candidate.contains("theorem sift"));
 }
 
 #[test]

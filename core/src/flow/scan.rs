@@ -21,6 +21,19 @@ impl Class {
         (0..=255).filter(|&c| self.accepts(c)).count()
     }
 
+    pub fn name(&self) -> String {
+        let mut out = "clean".to_string();
+        for (op, n) in &self.0 {
+            let op = match op {
+                Cmp::Ne => "ne",
+                Cmp::Ge => "ge",
+                _ => "le",
+            };
+            out += &format!("_{op}{n}");
+        }
+        out
+    }
+
     pub fn constants(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for (_, n) in &self.0 {
@@ -32,13 +45,26 @@ impl Class {
     }
 }
 
-struct Glide {
+struct Found {
     header: usize,
     last: usize,
     index: usize,
     memory: Term,
     region: Region,
     class: Class,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Glide {
+    pub header: usize,
+    pub last: usize,
+    pub index: usize,
+    pub memory: Term,
+    pub region: Region,
+    pub class: usize,
+    pub found: Term,
+    pub slip: usize,
+    pub clean: usize,
 }
 
 struct Route {
@@ -73,7 +99,7 @@ impl Flow {
         Some((memory, region, tests))
     }
 
-    fn glide(&mut self, header: usize, route: &Route) -> Option<Glide> {
+    fn glide(&mut self, header: usize, route: &Route) -> Option<Found> {
         let End::Jump(_, args) = self.blocks[route.at].end.clone() else {
             return None;
         };
@@ -118,7 +144,7 @@ impl Flow {
         let ranked = self.blocks[header].rank == Some((length, own));
         let class = Class(class);
         let fits = class.constants().len() <= CONSTANTS;
-        (bound == Some(length) && ranked && fits && class.width() >= COMMON).then_some(Glide {
+        (bound == Some(length) && ranked && fits && class.width() >= COMMON).then_some(Found {
             header,
             last: route.at,
             index,
@@ -208,7 +234,7 @@ impl Flow {
         self.blocks[from].end = End::Jump(to, args);
     }
 
-    fn widen(&mut self, glide: &Glide) {
+    fn widen(&mut self, glide: &Found) {
         let h = glide.header;
         let params = self.blocks[h].params.clone();
         let own = self.term(Node::Param(params[glide.index]));
@@ -278,6 +304,8 @@ impl Flow {
         };
         let scan = Node::Scan(glide.memory, glide.region, at, class);
         let scan = self.term(scan);
+        let most = Fact(scan, Cmp::Le, lanes);
+        self.blocks[body].items.push(Item::Typed(scan, most));
         let mut past = held.clone();
         past[glide.index] = self.term(Node::Add(at, scan));
         let clean = self.part(body, Fact(scan, Cmp::Eq, lanes), h, &past, &mut order);
@@ -286,7 +314,21 @@ impl Flow {
         self.settle(clean, top, next);
         let spot = self.order.iter().position(|&k| k == h).expect("placed");
         self.order.splice(spot..spot, order);
-        self.glides.insert(top, clean);
+        let End::Branch(_, _, slip) = self.blocks[body].end else {
+            unreachable!("a scan ends in a branch");
+        };
+        let glide = Glide {
+            header: h,
+            last: glide.last,
+            index: glide.index,
+            memory: glide.memory,
+            region: glide.region,
+            class,
+            found: scan,
+            slip,
+            clean,
+        };
+        self.glides.insert(top, glide);
     }
 
     fn part(

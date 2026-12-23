@@ -112,7 +112,7 @@ impl Derivation<'_> {
             } else {
                 "intro; "
             };
-            writeln!(self.proof,"  {{ {intro}apply checked_{id} \"r\" \"h\"{cursor}{index} >> {{ assumption | arith | {{ apply affirmative; assumption }} | simp }} }}").unwrap();
+            writeln!(self.proof,"  {{ {intro}apply checked_{id} \"r\" \"h\"{cursor}{index} >> {{ assumption | arith | {{ apply affirmative; assumption }} | simp | close }} }}").unwrap();
         }
         if self.related {
             self.proof.push_str("  { ");
@@ -138,7 +138,7 @@ impl Derivation<'_> {
                 self.proof.push_str("    apply frame_empty }\n");
             }
         } else {
-            self.proof.push_str("  { simp }\n");
+            self.proof.push_str("  { simp | close }\n");
         }
         Ok(())
     }

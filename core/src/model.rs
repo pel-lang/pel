@@ -5,7 +5,7 @@ mod pattern;
 mod signature;
 mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
-pub use signature::{Buffer, Region, Scalar, Signature, DIRECT, INPUTS};
+pub use signature::{Buffer, Region, Scalar, Signature, DIRECT, GHOST, INPUTS};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 

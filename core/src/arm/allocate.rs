@@ -52,6 +52,9 @@ impl Insn<usize> {
             | Choose(_, n, m, ..)
             | Cmp(n, m) => vec![n, m],
             Cmpi(n, _)
+            | Empty(n, _)
+            | Filled(n, _)
+            | Masked(_, _, n, _)
             | Stash(_, n)
             | Reverse(_, n)
             | Mirror(_, n)
@@ -67,7 +70,7 @@ impl Insn<usize> {
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
             Movz(..) | Adr(..) | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Recall(..)
-            | Lanes(_) | Trap(_) | Lower(_) | Raise(_) | Near(..) => vec![],
+            | Fill(..) | Lanes(_) | Trap(_) | Lower(_) | Raise(_) | Near(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
@@ -110,6 +113,10 @@ impl Insn<usize> {
             Mirror(d, n) => Mirror(reg[d], reg[n]),
             Zeros(d, n) => Zeros(reg[d], reg[n]),
             Lanes(op) => Lanes(op),
+            Fill(d, v) => Fill(reg[d], v),
+            Empty(n, k) => Empty(reg[n], k),
+            Filled(n, k) => Filled(reg[n], k),
+            Masked(op, d, n, v) => Masked(op, reg[d], reg[n], v),
             Pick(d, n, m) => Pick(reg[d], reg[n], reg[m]),
             Trap(n) => Trap(n),
             Cmni(n, i) => Cmni(reg[n], i),

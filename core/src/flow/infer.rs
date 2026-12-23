@@ -169,7 +169,9 @@ impl Flow {
         terms
             .extend((0..crate::model::INPUTS).filter_map(|k| self.ids.get(&Node::Arg(k)).copied()));
         for (_, args) in self.edges(block) {
-            terms.extend(args.values());
+            let tank = self.blocks[block].tank;
+            let own = args.iter().filter(|a| Some(*a.0) != tank);
+            terms.extend(own.map(|a| a.1));
         }
         for b in &self.blocks {
             if b.loops.contains(&block) {
@@ -270,7 +272,10 @@ impl Flow {
             .order
             .iter()
             .copied()
-            .filter(|&k| !self.blocks[k].params.is_empty() && !self.resumes(k))
+            .filter(|&k| {
+                let block = &self.blocks[k];
+                (!block.params.is_empty() || block.tank.is_some()) && !self.resumes(k)
+            })
             .collect::<Vec<_>>();
         for &k in &merges {
             let mut params = self.blocks[k].params.clone();
@@ -296,6 +301,12 @@ impl Flow {
                     facts.push(Fact(x, Cmp::Le, y));
                     facts.push(Fact(y, Cmp::Le, x));
                 }
+            }
+            let above = self.blocks[k].above.and_then(|a| self.blocks[a].fuel);
+            if let Some((p, before)) = self.blocks[k].tank.zip(above) {
+                let x = self.term(Node::Param(p));
+                facts.push(Fact(x, Cmp::Lt, before));
+                facts.push(Fact(x, Cmp::Le, before));
             }
             self.blocks[k].inferred = facts;
         }

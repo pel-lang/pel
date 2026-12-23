@@ -8,6 +8,7 @@ from pathlib import Path
 import queue
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,7 @@ from fields import exercise
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offer import pack
-from verify import OUTPUT, Session, declare
+from verify import OUTPUT, Rejected, Session, declare, imports
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -323,6 +324,15 @@ class Submission(unittest.TestCase):
         self.verify(profile, pin, switched)
 
     def test_stack_contracts(self):
+        self.stack_contracts("depth", "tree", "reverse", "ledger", less=("depth",))
+
+    def test_stack_contracts_deep(self):
+        self.stack_contracts("json_valid", "cover", less=("cover",))
+
+    def test_stack_contracts_spills(self):
+        self.stack_contracts("pressure")
+
+    def stack_contracts(self, *names, less=()):
         frames = CORE / "tests/frame"
         heads = {
             "depth": (
@@ -342,15 +352,27 @@ class Submission(unittest.TestCase):
                 "requires out.len() == s.len()",
             ),
             "json_valid": ("fn json_valid(s: &[u8]) -> usize", 8192, ""),
+            "ledger": (
+                "fn ledger(s: &[u8], out: &mut [u32]) -> u64",
+                4096,
+                "requires out.len() == 4 ensures out[0] == old(out[0])",
+            ),
+            "cover": (
+                "fn cover(a: &[u32], t: usize, g: usize) -> usize",
+                32768,
+                "ensures result <= 1",
+            ),
         }
         kept = {}
-        with Session(BIN, ROOT / "prover/theories") as session:
-            for name, (head, bound, laws) in heads.items():
+        with Session(BIN, ROOT / "prover/theories", apart=True) as session:
+            for name in names:
+                head, bound, laws = heads[name]
                 file = self.work / (name + ".peli")
                 file.write_text(f"{head} stack {bound} {laws};")
                 source = frames / (name + ".pel")
-                if name == "json_valid":
-                    source = CORE / "examples/descent.pel"
+                if name in ("json_valid", "cover"):
+                    file_name = "descent" if name == "json_valid" else name
+                    source = CORE / f"examples/{file_name}.pel"
                 out = self.work / (name + "-export")
                 session.check(
                     source.read_bytes(), output=out, interface=file.read_bytes()
@@ -359,17 +381,96 @@ class Submission(unittest.TestCase):
                 package.mkdir()
                 pack(out, package)
                 kept[name] = package
-        for name, (head, bound, laws) in heads.items():
-            for stack in (f"stack {bound}", f"stack {bound - 16}", ""):
-                label = f"{name}-{stack.replace(' ', '')}"
-                file = self.work / (label + ".peli")
-                file.write_text(f"{head} {stack} {laws};")
-                law = claim(file, self.work / (label + "-claim"))
+
+        def contract(case):
+            name, stack = case
+            head, _, laws = heads[name]
+            label = f"{name}-{stack.replace(' ', '')}"
+            file = self.work / (label + ".peli")
+            file.write_text(f"{head} {stack} {laws};")
+            return claim(file, self.work / (label + "-claim"))
+
+        cases = [(name, f"stack {heads[name][1]}") for name in names]
+        cases += [(name, "") for name in names]
+        cases += [(name, f"stack {heads[name][1] - 16}") for name in less]
+        with ThreadPoolExecutor(2) as pool:
+            for (name, stack), law in zip(cases, pool.map(contract, cases)):
+                bound = heads[name][1]
                 shown = self.run_bare(*self.go, "--identify", law).stdout
                 pin = json.loads(shown)["Claim"]
                 with self.subTest(name=name, stack=stack):
                     failure = None if stack == f"stack {bound}" else "hypotheses"
                     self.verify(law, pin, kept[name], failure=failure)
+
+    def test_vector_scan(self):
+        source = (CORE / "examples/line_end.pel").read_bytes()
+        head = source[: source.index(b"{")].decode().strip()
+        law = self.work / "scan.peli"
+        law.write_text(head + ";")
+        export, package = self.work / "scan-export", self.work / "scan-pack"
+        with Session(BIN, ROOT / "prover/theories") as session:
+            session.check(source, output=export, interface=law.read_bytes())
+        package.mkdir()
+        pack(export, package)
+        body = (package / "body.bin").read_bytes()
+        words = [w for (w,) in struct.iter_unpack("<I", body)]
+        loads = [i for i, w in enumerate(words) if w & 0xFFE00C00 == 0x3CE00800]
+        self.assertTrue(loads)
+        profile = claim(law, self.work / "scan-claim")
+        shown = self.run_bare(*self.go, "--identify", profile).stdout
+        pin = json.loads(shown)["Claim"]
+        self.verify(profile, pin, package)
+        words[loads[0]] ^= 1 << 5
+        (package / "body.bin").write_bytes(struct.pack(f"<{len(words)}I", *words))
+        self.verify(profile, pin, package, failure="")
+
+    def test_system_calls_need_their_own_claim(self):
+        head = "fn send(s: &[u8]) -> usize"
+        law = "ensures result <= s.len()"
+        path = self.work / "send.pel"
+        path.write_text(
+            f"""use system;
+pub {head} with io {law}
+{{
+    let (sent, error) = write(OUTPUT, s);
+    if error != 0 {{ return 0; }}
+    return sent;
+}}
+"""
+        )
+        plain = f"{head} {law} {{ return s.len(); }}".encode()
+        interface = self.work / "send.peli"
+        interface.write_text(f"{head} {law};")
+        profile = claim(interface, self.work / "send-claim")
+        shown = self.run_bare(*self.go, "--identify", profile).stdout
+        pin = json.loads(shown)["Claim"]
+        with Session(BIN, ROOT / "prover/theories") as session:
+            export, package = self.work / "plain", self.work / "plain-pack"
+            session.check(plain, output=export, interface=interface.read_bytes())
+            package.mkdir()
+            pack(export, package)
+            self.verify(profile, pin, package)
+            for kernel, call in (("linux", 0xD4000001), ("macos", 0xD4001001)):
+                with self.subTest(kernel=kernel):
+                    used = imports(path, kernel)
+                    source = session.choose(path.read_bytes(), "send", used)
+                    export = self.work / kernel
+                    session.check(source, output=export)
+                    session.receive(source, export)
+                    body = (export / "body.bin").read_bytes()
+                    self.assertIn(call.to_bytes(4, "little"), body)
+                    with self.assertRaisesRegex(Rejected, "unsupported instruction"):
+                        session.check(plain, body)
+                    with self.assertRaises(Rejected):
+                        session.receive(plain, export)
+                    with self.assertRaisesRegex(Rejected, "contract"):
+                        session.check(source, interface=interface.read_bytes())
+                    offered = self.work / (kernel + "-pack")
+                    offered.mkdir()
+                    pack(export, offered)
+                    self.verify(profile, pin, offered, failure="")
+                    shutil.copy(export / "body.bin", package)
+                    self.verify(profile, pin, package, failure="differs")
 
     def test_numeric_policy(self):
         root = CORE / "examples"

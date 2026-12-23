@@ -35,6 +35,32 @@ proof
   simp; assumption
 qed
 
+theorem empty_test: !n x q off f R W r z c p h nf vf P.
+  f p = Cbz n off ==> r n = x ==> (if x = 0 then WADD p off else WADD p 4) = q ==>
+  returns f R W (Mach r z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  apply enter "Cbz n off" { assumption }
+  rewrite [go_def, h2, h3]; assumption
+qed
+
+theorem filled_test: !n x q off f R W r z c p h nf vf P.
+  f p = Ext (Cbr 1 1 n off) ==> ~(n = 31) ==> r n = x ==> x < WORD ==> (if x = 0 then WADD p 4 else WADD p off) = q ==>
+  returns f R W (Mach r z c q h nf vf) P ==>
+  returns f R W (Mach r z c p h nf vf) P
+proof
+  intro
+  have own "(n = 31) = F" { simp }
+  have small "MOD x WORD = x" { apply within_word; assumption }
+  have next "(if ~(x = 0) then WADD p off else WADD p 4) = q"
+  { cases "x = 0"
+    { have same "x = 0" { assumption }; unfold_at h5 [same]; rewrite [same]; simp_at h5; simp; assumption }
+    { have other "(x = 0) = F" { simp }; unfold_at h5 [other]; rewrite [other]; simp_at h5; simp; assumption } }
+  apply enter "Ext (Cbr 1 1 n off)" { assumption }
+  rewrite [go_def, ago_def, aget_def, alim_def, own, select_no, h3]; simp [small, next]; assumption
+qed
+
 theorem word_top: !x. x < WORD ==> x <= 18446744073709551615
 proof
   intro; unfold_at h1 [WORD_def]; arith

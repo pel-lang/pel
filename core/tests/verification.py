@@ -1,6 +1,6 @@
 import argparse
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 from pathlib import Path
 import platform
@@ -16,6 +16,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import document
+import modular
 from fields import exercise
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -100,6 +101,15 @@ def json_texts():
         bytes(rng.choices(letters, k=rng.randrange(1, 6))) for _ in range(20000)
     )
     return texts
+
+
+def quick(seed, data):
+    hash, mask = seed ^ len(data), 2**64 - 1
+    for i in range(0, len(data) // 8 * 8 + 1, 8):
+        word = int.from_bytes(data[i : i + 8], "little")
+        hash = (hash << 23 | hash >> 41) & mask
+        hash = (hash ^ word) * 0x9E3779B97F4A7C15 & mask
+    return hash ^ hash >> 32
 
 
 class Verification(unittest.TestCase):
@@ -666,7 +676,12 @@ class Verification(unittest.TestCase):
                 "postcondition",
             ),
             ("reverse", b"i < buf.len()", b"i <= buf.len()", "cannot prove"),
-            ("reverse", b"load(s, at, buf)", b"load(buf, at, buf)", "cannot prove disjoint"),
+            (
+                "reverse",
+                b"load(s, at, buf)",
+                b"load(buf, at, buf)",
+                "cannot prove disjoint",
+            ),
         ):
             self.assertIn(old, sources[name])
             with self.subTest(old=old), self.assertRaisesRegex(Rejected, reason):
@@ -680,6 +695,29 @@ class Verification(unittest.TestCase):
         self.assertIn(kept, sources["ledger"])
         with self.assertRaises(Rejected):
             self.session.check(sources["ledger"].replace(kept, b"    for k in 0..8 {"))
+
+    def test_stack_tables(self):
+        source = (CORE / "tests/frame/marks.pel").read_bytes()
+        self.assertTrue(self.session.check(source)["OK"])
+        exe = self.natives(CORE / "tests/marks.c", {"marks": source})
+        subprocess.run([exe], check=True, timeout=20)
+        for old, new in (
+            (b"result <= 380", b"result <= 379"),
+            (b"out[0] == STEP[j]\n", b"out[0] == STEP[k]\n"),
+            (b"t[i] <= 31", b"t[i] <= 30"),
+            (b"requires k <= 12, j < 4", b"requires k <= 12, j <= 4"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(old=old), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new))
+
+    def test_constant_comparisons(self):
+        source = (CORE / "tests/fixed.pel").read_bytes()
+        self.assertTrue(self.session.check(source)["OK"])
+        folded = b"result == 7"
+        self.assertIn(folded, source)
+        with self.assertRaises(Rejected):
+            self.session.check(source.replace(folded, b"result == 5"))
 
     def test_stack_bounds(self):
         source = (CORE / "tests/frame/depth.pel").read_bytes()
@@ -714,16 +752,58 @@ class Verification(unittest.TestCase):
         deep = b"[" * 50000
         texts = (deep + b"]" * 50000, deep)
         halves = document.halves()
-        for mode in ("compile", "compile-vector"):
-            host = CORE / "tests/document.c"
-            exe = self.natives(host, {"json_read": source}, mode)
-            found = document.compare(exe, document.documents())
-            self.assertGreater(min(found[:3]), 100)
-            self.assertEqual(found[document.FULL], 0)
-            self.assertEqual(document.compare(exe, halves)[0], len(halves))
-            (code, _, shape), (refused, _, _) = document.answers(exe, texts)
-            self.assertEqual((code, len(shape)), (document.OK, 50000))
-            self.assertNotEqual(refused, document.OK)
+        host = CORE / "tests/document.c"
+        exe = self.natives(host, {"json_read": source})
+        found = document.compare(exe, document.documents())
+        self.assertGreater(min(found[:3]), 100)
+        self.assertEqual(found[document.FULL], 0)
+        self.assertEqual(document.compare(exe, halves)[0], len(halves))
+        (code, _, shape), (refused, _, _) = document.answers(exe, texts)
+        self.assertEqual((code, len(shape)), (document.OK, 50000))
+        self.assertNotEqual(refused, document.OK)
+
+    def test_json_document_parts(self):
+        whole = example("document").replace(b"pub fn json_read", b"fn json_read")
+        number = b"""
+pub fn part(big: &mut [u64], s: &[u8], from: usize) -> usize
+    requires from < s.len(), SCRATCH <= big.len(), s.len() < FAR
+    ensures result <= s.len()
+{
+    let (end, _, _) = number(big, s, from);
+    return end;
+}
+"""
+        decode = b"""
+pub fn part(out: &mut [u8], s: &[u8], from: usize, first: usize, used: usize) -> usize
+    requires from <= first, first <= s.len(), used <= from, s.len() <= out.len()
+    ensures result <= s.len()
+{
+    let (end, _, _) = decode(out, s, from, first, used);
+    return end;
+}
+"""
+        skip = b"""
+pub fn part(s: &[u8], from: usize) -> usize
+    requires from <= s.len()
+    ensures from <= result, result <= s.len()
+{
+    return skip(s, from);
+}
+"""
+        for name, entry in (("skip", skip), ("decode", decode), ("number", number)):
+            with self.subTest(name=name):
+                source = self.session.choose(whole + entry, "part", (example("double"),))
+                self.session.check(source)
+        source = self.session.choose(whole + decode, "part", (example("double"),))
+        for old, new in (
+            (b"return c - 87;", b"return c - 86;"),
+            (b"128 + (x >> 6 & 63)", b"128 + (x >> 5 & 63)"),
+            (b"a == 237 && b >= 160", b"a == 237 && b >= 176"),
+            (b"s.len() - i >= 4", b"s.len() - i >= 2"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(mutant=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new))
 
     def test_bit_counts(self):
         source = b"""fn counts(a: u64, b: u64) -> (u64, u64) {
@@ -802,6 +882,88 @@ class Verification(unittest.TestCase):
         for line in ("AXIOM infinity", "NAMED %truth", "DEF T"):
             text = lines[:first] + [line] + lines[first : last + 1]
             self.assertEqual(judge(text), 1)
+
+    def alone(self, name, old=None, new=None):
+        terms, replay = example("terms").decode(), example("replay").decode()
+        if old is not None:
+            start = replay.index(f"\nfn {name}(")
+            self.assertIn(old, replay[start:])
+            replay = replay[:start] + replay[start:].replace(old, new, 1)
+        kernel, own, chosen = modular.isolated(terms, replay, name)
+        source = self.session.choose(own, chosen, (kernel, example("trace")))
+        self.session.check(source)
+
+    def helpers(self, part):
+        names = [*modular.functions(example("replay").decode()), "trace_check"]
+        self.assertGreater(len(names), 140)
+        for name in names[part::6]:
+            with self.subTest(name=name):
+                self.alone(name)
+
+    def test_checker_helpers_first(self):
+        self.helpers(0)
+
+    def test_checker_helpers_second(self):
+        self.helpers(1)
+
+    def test_checker_helpers_third(self):
+        self.helpers(2)
+
+    def test_checker_helpers_fourth(self):
+        self.helpers(3)
+
+    def test_checker_helpers_fifth(self):
+        self.helpers(4)
+
+    def test_checker_helpers_sixth(self):
+        self.helpers(5)
+
+    def test_checker_helper_faults(self):
+        for name, old, new in (
+            ("mk", "s, c, s[AGE], s[SP])", "s, c + 1, s[AGE], s[SP])"),
+            ("derive", "    if f == false { return NONE; }\n", ""),
+            ("derive", "let g = s[AGE] + 1;", "let g = s[AGE];"),
+            ("poke", "if i < 3 ||", "if i < 1 ||"),
+            ("hold", "    if v > ROOM { return NONE; }\n", ""),
+            ("remake", "    if k == NONE { return NONE; }\n", ""),
+            ("cells", "while b + i < TYPES", "while b + i <= TYPES"),
+            ("confirmed", "|| a[t * 8 + 1] != EMPTY", ""),
+            ("confirmed", "        if s[LOOSE] == 0 && a[c * 8 + 6] != 0 { return false; }\n", ""),
+            ("run", "o = o + m + 1;", "o = o + m;"),
+            ("run", "        if r == NONE { return (0, n); }\n        following", "        if r == NONE { return (1, n); }\n        following"),
+            ("mk", "    return j;", "    return i;"),
+        ):
+            with self.subTest(name=name, new=new), self.assertRaises(Rejected):
+                self.alone(name, old, new)
+
+    def test_calls_use_contracts_only(self):
+        source = """fn quiet(s: &mut [u32]) -> usize
+            requires s.len() >= 2
+            ensures result <= 9
+        { return 9; }
+        fn caller(s: &mut [u32]) -> usize
+            requires s.len() >= 2
+            ensures CLAIM
+        { let r = quiet(s); return r; }"""
+        self.session.check(source.replace("CLAIM", "result <= 9").encode())
+        for claim in ("result == 9", "s[0] == old(s[0])"):
+            with self.subTest(claim=claim), self.assertRaises(Rejected):
+                self.session.check(source.replace("CLAIM", claim).encode())
+
+    def test_shifts_right(self):
+        for k in (1, 8, 32, 62, 63):
+            source = f"fn part(x: usize) -> usize ensures result == x / {2**k} {{ return x >> {k}; }}"
+            self.session.check(source.encode())
+
+    def test_fixed_part_of_a_slice(self):
+        self.session.check(b"""fn mark(s: &mut [u32]) -> usize
+            requires s.len() >= 2
+            ensures s[0] == 3, forall i in 1..s.len(): s[i] == old(s[i])
+        { s[0] = 3; return 0; }
+        fn head(s: &mut [u32]) -> usize
+            requires s.len() >= 40
+            ensures s[4] == 3, forall i in 5..s.len(): s[i] == old(s[i])
+        { let r = mark(s[4..20]); return r; }""")
 
     def test_trace_reader_faults(self):
         source = self.session.choose(example("trace"), "trace_read")
@@ -1105,6 +1267,54 @@ class Verification(unittest.TestCase):
                 with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
                     self.session.check(source.replace(before, after))
 
+    def test_pattern_constants(self):
+        source = b"""fn mix(x: usize, y: usize) -> usize
+    ensures result == (((x & 1085102592571150095) | 32) ^ 3689348814741910323) || result == 18374686479671623680
+{
+    if y == 72340172838076673 { return 18374686479671623680; }
+    return ((x & 1085102592571150095) | 32) ^ 3689348814741910323;
+}
+"""
+        self.session.check(source)
+        for before, after in (
+            (b"return ((x & 1085102592571150095) | 32)", b"return ((x & 1085102592571150095) | 64)"),
+            (b"return 18374686479671623680", b"return 18374686479671623679"),
+        ):
+            with self.subTest(after=after):
+                with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                    self.session.check(source.replace(before, after))
+
+    def test_skipped_bytes(self):
+        source = b"""fn first(s: &mut [u8], from: usize) -> usize
+    requires from <= s.len()
+    ensures result <= s.len(), from <= result,
+        forall j in from..result: old(s[j]) != b'|' && old(s[j]) >= 32,
+        result < s.len() ==> s[result] == 0
+{
+    let mut i = from;
+    while i < s.len() && s[i] != b'|' && s[i] >= 32
+        invariant from <= i, i <= s.len(),
+            forall j in from..i: s[j] != b'|' && s[j] >= 32
+    {
+        i = i + 1;
+    }
+    if i < s.len() {
+        s[i] = 0;
+    }
+    return i;
+}
+"""
+        self.session.check(source)
+        for before, after in (
+            (b"&& s[i] >= 32\n", b"&& s[i] >= 31\n"),
+            (b"s[i] != b'|' && ", b""),
+            (b"== 0\n", b"== 1\n"),
+        ):
+            with self.subTest(after=after):
+                self.assertIn(before, source)
+                with self.assertRaisesRegex(Rejected, "cannot prove"):
+                    self.session.check(source.replace(before, after))
+
     def test_loops_in_sequence_and_nested(self):
         head = b"fn f(s: &[u8], x: u8) -> usize ensures result <= 9"
         step = b"if s[%s] == x { if n < 9 { n = n + 1; } } "
@@ -1403,9 +1613,92 @@ class Verification(unittest.TestCase):
         hint = next(note for note in notes if note.startswith("  hint: "))
         self.assertIn("'put', called on line 16, must say", hint)
         kept = source.replace(
-            b"ensures d[at] == v", b"ensures d[at] == v, forall j in 0..at: d[j] == old(d[j])"
+            b"ensures d[at] == v",
+            b"ensures d[at] == v, forall j in 0..at: d[j] == old(d[j])",
         )
         self.session.check(kept)
+
+    def test_bits_of_small_words_stay_small(self):
+        source = b"""fn join(a: usize, b: usize) -> usize
+            requires a <= 255, b <= 255
+            ensures result <= 255
+        { return a | b; }
+        fn two(s: &[u8], x: usize) -> usize
+            requires s.len() >= 9
+            ensures result <= 1023
+        {
+            let a = join(s[0], s[1]);
+            let b = s[2] | (x & 512);
+            let c = s[3] ^ a;
+            if c > 255 { return 5000; }
+            return b;
+        }"""
+        self.session.check(source)
+        for old, new in (
+            (b"result <= 255", b"result <= 254"),
+            (b"c > 255", b"c > 254"),
+            (b"result <= 1023", b"result <= 766"),
+        ):
+            with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                self.session.check(source.replace(old, new))
+
+    def test_preconditions_on_wide_values(self):
+        source = b"""spec fn near(s: &[u64], at: usize) -> bool {
+            s[at] >= 4195328 && s[at] < 8000000
+        }
+        fn pick(s: &[u64], t: &[u32]) -> usize
+            requires s.len() >= 300, near(s, 31), near(s, 200), t.len() == 50, t[40] >= 70000, t[40] <= 70001
+            ensures result >= 4195328
+        { let x = s[200]; return x; }"""
+        self.session.check(source)
+        with self.assertRaisesRegex(Rejected, "no entry witness"):
+            self.session.check(source.replace(b"t[40] <= 70001", b"t[40] < 70000"))
+
+    def test_contracts_survive_where_paths_meet(self):
+        source = b"""spec fn total(d: &[u8], n: usize) -> usize {
+            if n == 0 { 0 } else { total(d, n - 1) + d[n - 1] }
+        }
+        fn put(d: &mut [u8], at: usize, v: u8) -> usize
+            requires at < d.len()
+            ensures d[at] == v, forall j in 0..at: d[j] == old(d[j]), result == at + 1
+        { d[at] = v; return at + 1; }
+        fn choose(d: &mut [u8], n: usize, k: usize) -> usize
+            requires n < d.len(), 4 < n, n <= 1000
+            ensures d[2] == old(d[2]), total(d, 4) == old(total(d, 4)), n <= result, result <= n + 1
+        {
+            let mut at = n;
+            if k > 3 { at = put(d, n, 9); }
+            let mut i = 0;
+            let mut t = at;
+            while i < 3
+                invariant i <= 3, t == at + i
+            { t = t + 1; i = i + 1; }
+            return t - 3;
+        }
+        fn search(d: &mut [u8], n: usize, k: usize) -> usize
+            requires n < d.len(), 4 < n, d[2] == 5
+            ensures d[2] == 5, result <= 10
+        {
+            let mut i = 0;
+            while i < 10
+                invariant i <= 10, d[2] == 5
+            {
+                if k == i { let x = put(d, n, 9); break; }
+                i = i + 1;
+            }
+            return i;
+        }
+        fn both(d: &mut [u8], k: usize) -> usize
+            requires d.len() == 9, d[2] == 5
+            ensures d[2] == 5, result <= 20
+        { let a = choose(d, 6, k); let b = search(d, 7, k); return a + b; }"""
+        self.session.check(source)
+        for old, new in (
+            (b"put(d, n, 9); }\n            let mut i", b"put(d, 1, 9); }\n            let mut i"),
+            (b"put(d, n, 9); break", b"put(d, 2, 9); break"),
+        ):
+            with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                self.session.check(source.replace(old, new))
 
     def test_lemmas_and_joins(self):
         grows = b"""const LIMIT: usize = 200;
@@ -1837,8 +2130,7 @@ class Verification(unittest.TestCase):
         path = EXAMPLES / "json_check.pel"
         used = imports(path)
         source = self.session.choose(path.read_bytes(), "json_check", used)
-        with self.assertRaisesRegex(Rejected, "no proof is available yet for system"):
-            self.session.check(source)
+        self.assertTrue(self.session.check(source)["OK"])
         out = self.work / "system"
         out.mkdir()
         file = out / "chosen.pel"
@@ -1886,6 +2178,94 @@ class Verification(unittest.TestCase):
             changed = source.replace(old, new, 1)
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
                 self.session.check(changed)
+
+    def test_system_proofs(self):
+        path = self.work / "relay.pel"
+        path.write_bytes(
+            b"""use system;
+
+const LOWER: [u8; 256] = [for c in 0..256: if c >= 65 && c <= 90 { c + 32 } else { c }];
+
+fn lower(s: &mut [u8]) -> usize
+    ensures result == 0, forall j in 0..s.len(): s[j] == LOWER[old(s[j])]
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: s[j] == LOWER[old(s[j])],
+            forall j in i..s.len(): s[j] == old(s[j])
+    {
+        s[i] = LOWER[s[i]];
+    }
+    return 0;
+}
+
+pub fn relay(room: &mut [u8]) -> usize with io
+    requires 0 < room.len()
+    ensures result <= 2
+{
+    loop {
+        let (size, error) = read(INPUT, room);
+        if error != 0 && error != INTERRUPTED {
+            return 1;
+        }
+        if error == 0 {
+            if size == 0 {
+                return 0;
+            }
+            let done = lower(room[0..size]);
+            let mut at = done;
+            while at < size
+                invariant at <= size, size <= room.len()
+            {
+                let (sent, failure) = write(OUTPUT, room[at..size]);
+                if failure != 0 && failure != INTERRUPTED {
+                    return 2;
+                }
+                at = at + sent;
+            }
+        }
+    }
+}
+"""
+        )
+        checker = Session(BIN, ROOT / "prover/theories", ROOT / "hol/check.py")
+        self.addCleanup(checker.close)
+        for kernel, number in (("linux", 0xD28007E8), ("macos", 0xD2800070)):
+            used = imports(path, kernel)
+            source = self.session.choose(path.read_bytes(), "relay", used)
+            out = self.work / kernel
+            report = checker.check(source, output=out)
+            self.assertTrue(report["OK"] and report["Python"])
+            body = (out / "body.bin").read_bytes()
+            old = number.to_bytes(4, "little")
+            new = (number + 32).to_bytes(4, "little")
+            self.assertEqual(body.count(old), 1)
+            at = body.index(old)
+            swapped = body[:at] + new + body[at + 4 :]
+            with self.assertRaises(Rejected):
+                self.session.check(source, swapped)
+            for old, new, cause in (
+                (b"ensures result <= 2", b"ensures result <= 1", "postcondition"),
+                (b"at = at + sent;", b"at = at + sent + 1;", "overflow|addition"),
+                (
+                    b"write(OUTPUT, room[at..size])",
+                    b"write(OUTPUT, room[at..at])",
+                    None,
+                ),
+                (b"return 0;\n            }\n", b"continue;\n            }\n", None),
+                (
+                    b"                return 0;\n",
+                    b"                return size + 3;\n",
+                    "postcondition",
+                ),
+            ):
+                self.assertIn(old, source)
+                changed = source.replace(old, new, 1)
+                with self.subTest(kernel=kernel, new=new):
+                    if cause is None:
+                        self.assertTrue(self.session.check(changed)["OK"])
+                        continue
+                    with self.assertRaisesRegex(Rejected, cause):
+                        self.session.check(changed)
 
     def test_durable_notes(self):
         path = EXAMPLES / "notes.pel"
@@ -2358,7 +2738,9 @@ class Verification(unittest.TestCase):
         head = b"\nfn %s(" % name
         self.assertIn(head, source)
         source = source.replace(head, b"\npub fn %s(" % name)
-        probe = b"\nfn probe(x: usize) -> usize\n    ensures result == x\n{ return x; }\n"
+        probe = (
+            b"\nfn probe(x: usize) -> usize\n    ensures result == x\n{ return x; }\n"
+        )
         return self.session.choose(source, name.decode(), (example("log"),)) + probe
 
     def test_lookup(self):
@@ -4212,6 +4594,76 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
         with self.assertRaises(Rejected):
             self.session.receive(src, out)
 
+    def test_proof_in_pieces(self):
+        source = example("cover")
+        plain = self.session.check(source)
+        checker = ROOT / "hol/check.py"
+        out = self.work / "pieces"
+        with Session(BIN, ROOT / "prover/theories", checker, apart=True) as session:
+            made = session.check(source, output=out)
+            files = sorted(out.glob("piece*.holproof"))
+            self.assertEqual(len(files), 5)
+            self.assertEqual(made["Files"], plain["Files"] + 5)
+            for key in ("Image", "Reference", "Demands", "Delivery"):
+                self.assertEqual(made[key], plain[key])
+            self.assertEqual(len(session.receive(source, out)["Pieces"]), 5)
+            wrong = b"if one == 1 { return 0; }"
+            with self.assertRaisesRegex(Rejected, "line .*cannot prove postcondition"):
+                session.check(source.replace(b"if one == 1 { return 1; }", wrong))
+        head = source[source.index(b"fn cover(") :]
+        api = head[: head.index(b"stack")] + b" stack 32768 ensures result <= 1;"
+        with Session(BIN, ROOT / "prover/theories", apart=True) as session:
+            made = session.check(source, interface=api)
+            self.assertEqual(made["Files"], plain["Files"] + 7)
+        whole = [path.read_bytes() for path in files]
+        cases = {
+            "exchanged": [whole[1], whole[0], *whole[2:]],
+            "missing": whole[:-1],
+            "cut": [*whole[:2], whole[2][: len(whole[2]) // 2], *whole[3:]],
+            "repeated": [*whole, whole[-1]],
+        }
+        for case, texts in cases.items():
+            for path in out.glob("piece*.holproof"):
+                path.unlink()
+            for i, text in enumerate(texts):
+                (out / f"piece{i:02}.holproof").write_bytes(text)
+            with self.subTest(case=case), self.assertRaises(Rejected):
+                self.session.receive(source, out)
+        for path, text in zip(files, whole, strict=True):
+            path.write_bytes(text)
+        with contextlib.suppress(FileNotFoundError):
+            (out / "piece05.holproof").unlink()
+        self.assertTrue(self.session.receive(source, out)["OK"])
+
+        request = json.loads((out / "request.json").read_text())
+        rows = [*request["Model"], *request["Pieces"], request["Image"]]
+        rows += [v for v in request.values() if isinstance(v, dict)]
+        for row in rows:
+            row["Path"] = str(out / Path(row["Path"]).name)
+        ask = self.session.receiver.request
+        self.assertTrue(ask(request)["OK"])
+        pieces = request.pop("Pieces")
+        self.assertFalse(ask(request)["OK"])
+        plainly = [{k: v for k, v in p.items() if k != "Piece"} for p in pieces]
+        self.assertTrue(ask({**request, "Pieces": plainly})["OK"])
+        marked = {**request["Candidate"], "Piece": True}
+        self.assertFalse(ask({**request, "Pieces": pieces, "Candidate": marked})["OK"])
+        self.assertFalse(ask({**request, "Pieces": [*pieces, marked]})["OK"])
+
+        roles = ("base", "arm", "machine", "decoding", "bridge")
+        roles += ("reference", "demands", "source")
+        names = (*roles, *(p.stem for p in files), "candidate", "delivery")
+        rows = [out / (name + ".holproof") for name in names]
+        rows = [arg for path in rows for arg in (path, digest(path.read_bytes()))]
+        image = (out / "body.bin", digest((out / "body.bin").read_bytes()))
+        replay = [sys.executable, "-IB", CORE / "check/replay.py", checker, *image]
+        for count, code in ((5, 0), (4, 1), (6, 1), (0, 1)):
+            with self.subTest(count=count):
+                command = [*replay, "--pieces", str(count), *rows]
+                self.assertEqual(
+                    subprocess.run(command, capture_output=True).returncode, code
+                )
+
     def test_interface_uses_only_a_local_declaration(self):
         src = example("common")
         api = declaration("common")
@@ -4378,6 +4830,120 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             main[:] = caller("copy_value")
             self.assertEqual(check()["Image"], first["Image"])
 
+    def test_remembered_proofs_cannot_prove_false_claims(self):
+        mark = b"pelstore"
+
+        def entries(path):
+            data, at, out = path.read_bytes(), 0, []
+            while at < len(data):
+                self.assertEqual(data[at : at + 8], mark)
+                size = int.from_bytes(data[at + 24 : at + 28], "little")
+                out.append((data[at + 8 : at + 24], data[at + 28 : at + 28 + size]))
+                at += 36 + size
+            return out
+
+        def write(path, records):
+            path.write_bytes(
+                b"".join(
+                    mark
+                    + key
+                    + len(body).to_bytes(4, "little")
+                    + body
+                    + quick(quick(0, key), body).to_bytes(8, "little")
+                    for key, body in records
+                )
+            )
+
+        base = self.session.base[0]
+        with tempfile.TemporaryDirectory(dir=self.work) as name:
+            folder = Path(name)
+            store = folder / "units"
+            claim = "theorem claim: (probe <= 0) = T proof simp qed\n"
+            other = "theorem other: (probe <= 1) = T proof simp qed\n"
+
+            def prove(value, text):
+                (folder / "claim.thy").write_text(
+                    f"define probe = {value};\ntheorem fact [simp]: probe <= {value} "
+                    f"proof simp [probe_def] qed\n{text}"
+                )
+                out = folder / "claim.holproof"
+                command = [BIN / "pel-prover", "--use", base.library, "--compact"]
+                command += ["--units", folder, folder / "claim.thy", "--save"]
+                command += [folder / "claim.lib", "--export", out, text.split()[1][:-1]]
+                done = subprocess.run(command, capture_output=True, text=True)
+                return done.returncode == 0, done.stdout + done.stderr
+
+            def accepted():
+                files = [base.path, folder / "claim.holproof"]
+                command = [sys.executable, "-IB", ROOT / "hol/check.py", *files]
+                done = subprocess.run(command, capture_output=True, text=True)
+                return done.returncode == 0, done.stdout + done.stderr
+
+            ok, text = prove(0, claim)
+            self.assertTrue(ok, text)
+            self.assertTrue(*accepted())
+            ok, text = prove(0, claim)
+            self.assertTrue(ok)
+            self.assertIn("units: 2 of 2", text)
+            self.assertTrue(accepted()[0])
+            old = dict(entries(store))
+            self.assertFalse(prove(1, claim)[0])
+            self.assertTrue(prove(1, other)[0])
+            new = [body for key, body in entries(store) if key not in old]
+            uses = [body[20:36] for body in (*old.values(), *new)]
+            forged = [
+                (key, body.replace(before, after))
+                for key, body in old.items()
+                for before in uses[: len(old)]
+                for after in uses[len(old) :]
+            ]
+            hits = 0
+            for entry in forged:
+                write(store, [entry])
+                ok, text = prove(1, claim)
+                if ok:
+                    hits += 1
+                    self.assertFalse(accepted()[0])
+            self.assertGreater(hits, 0)
+
+        source = example("copy_bytes")
+        with tempfile.TemporaryDirectory(dir=self.work) as name:
+            cache = Path(name)
+            store = cache / "units"
+
+            def check():
+                with Session(BIN, ROOT / "prover/theories", cache=cache) as s:
+                    return s.check(source)
+
+            first = check()
+            again = check()
+            self.assertGreater(again["Units"], 0)
+            self.assertEqual(again["ReusedUnits"], again["Units"])
+            self.assertEqual(again["Replayed"], again["Steps"])
+            good = entries(store)
+            bodies = [body for _, body in good]
+            moved = [
+                (key, body[:16] + bodies[i - 1][16:])
+                for i, (key, body) in enumerate(good)
+            ]
+            whole = store.read_bytes()
+            for case, change in {
+                "exchanged": lambda: write(store, moved),
+                "short": lambda: write(store, [(k, b[: len(b) // 2]) for k, b in good]),
+                "empty": lambda: write(store, [(k, b"") for k, _ in good]),
+                "flipped": lambda: store.write_bytes(bytes(b ^ 1 for b in whole)),
+                "cut": lambda: store.write_bytes(whole[: len(whole) // 2]),
+            }.items():
+                with self.subTest(case=case):
+                    change()
+                    found = check()
+                    self.assertEqual(found["Image"], first["Image"])
+                    self.assertGreater(found["Replayed"], 0)
+                    if case == "cut":
+                        self.assertLess(found["ReusedUnits"], found["Units"])
+                    else:
+                        self.assertEqual(found["ReusedUnits"], 0)
+
     def test_remembered_goals_cannot_prove_false_claims(self):
         source = b"""fn count(n: usize) -> usize
     requires n <= 100
@@ -4392,7 +4958,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
     return k;
 }"""
         wrong = source.replace(b"k = k + 1", b"k = k + 2")
-        mark = b"pelgoal1"
+        mark = b"pelstore"
 
         def altered(data, change, seal=True):
             out, at = b"", 0
@@ -4405,8 +4971,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
                 at += 36 + size
                 body = change(body)
                 if seal:
-                    fields = b"".join(len(x).to_bytes(8, "big") + x for x in (key, body))
-                    total = hashlib.sha256(fields).digest()[:8]
+                    total = quick(quick(0, key), body).to_bytes(8, "little")
                 out += mark + key + len(body).to_bytes(4, "little") + body + total
             return out
 
@@ -4425,7 +4990,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             good = store.read_bytes()
             again = check(cache, source)
             self.assertEqual(again["ReusedGoals"], again["Goals"])
-            self.assertEqual(again["Candidate"], first["Candidate"])
+            self.assertEqual(again["Image"], first["Image"])
             cases = {
                 "flipped": altered(good, lambda b: bytes([b[0] ^ 1]) + b[1:], False),
                 "cut": good[: len(good) // 2],

@@ -1,0 +1,15 @@
+fn fixed(x: u64) -> u64
+    ensures result == x || result == 7
+{
+    let a = 697372;
+    let b = 697372;
+    let c = 585081;
+    let mut y = x;
+    if a < b { y = 1; }
+    if a != b { y = 2; }
+    if c == a { y = 3; }
+    if c > a { y = 4; }
+    if c < a { y = 7; } else { y = 5; }
+    if y == 9 { y = x; }
+    return y;
+}

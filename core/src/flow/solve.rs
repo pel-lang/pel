@@ -1,5 +1,5 @@
 use super::spec::{Actual, Tree, View};
-use super::{plain, Claim, Fact, Flow, Names, Node, Path, Slot, Term};
+use super::{plain, Claim, Fact, Flow, Logic, Names, Node, Path, Slot, Term};
 use crate::model::{Cmp, Region, Size, Width};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -48,7 +48,8 @@ impl Known {
 fn conjunction(flow: &Flow, path: &Path, names: super::Names) -> String {
     let facts = path.facts.iter().map(|&f| flow.state(f, names));
     let inner = path.inner.iter().map(|c| choice(flow, c, names));
-    let parts = facts.chain(inner).collect::<Vec<_>>();
+    let claims = path.claims.iter().map(|c| flow.announce(c, names));
+    let parts = facts.chain(claims).chain(inner).collect::<Vec<_>>();
     format!("({})", parts.join(" /\\ "))
 }
 
@@ -71,6 +72,7 @@ struct State {
     depth: BTreeMap<Term, usize>,
     tried: Vec<Fact>,
     paired: BTreeSet<(Term, Term, usize)>,
+    equal: BTreeSet<(Term, Term)>,
     inside: bool,
     nested: bool,
     woken: BTreeSet<Term>,
@@ -171,6 +173,7 @@ impl<'a> Solver<'a> {
             depth: BTreeMap::new(),
             tried: Vec::new(),
             paired: BTreeSet::new(),
+            equal: BTreeSet::new(),
             inside: false,
             nested: false,
         };
@@ -556,6 +559,12 @@ impl<'a> Solver<'a> {
             self.line("{");
             let mut next = s.clone();
             next.facts.extend(&path.facts);
+            for claim in &path.claims {
+                let name = self.fresh("rule");
+                let text = self.flow.announce(claim, &plain);
+                self.line(&format!("have {name} \"{text}\" {{ assumption }}"));
+                next.rules.push((name, claim.clone()));
+            }
             for inner in &path.inner {
                 let name = self.fresh("path");
                 let text = choice(self.flow, inner, &plain);
@@ -817,7 +826,7 @@ impl<'a> Solver<'a> {
     }
 
     fn bound(&mut self, s: &mut State, x: Term) -> bool {
-        let mut progress = self.octets(s, x);
+        let mut progress = self.octets(s, x) | self.joined(s, x);
         for axiom in self.flow.axioms(x) {
             if s.facts.contains(&axiom.fact)
                 || axiom.guard.is_some_and(|g| !self.flow.entails(&s.facts, g))
@@ -831,6 +840,41 @@ impl<'a> Solver<'a> {
             progress = true;
         }
         progress
+    }
+
+    fn joined(&mut self, s: &mut State, x: Term) -> bool {
+        let (name, a, b) = match self.flow.node(x) {
+            Node::Bits(Logic::Or, a, b) => ("or", a, b),
+            Node::Bits(Logic::Xor, a, b) => ("xor", a, b),
+            _ => return false,
+        };
+        let fits = |flow: &mut Flow, x: Term, k: u32| {
+            let limit = flow.constant((1 << k) - 1);
+            flow.entails(&s.facts, Fact(x, Cmp::Le, limit))
+        };
+        if fits(self.flow, x, 1) {
+            return false;
+        }
+        if !fits(self.flow, a, 63) || !fits(self.flow, b, 63) {
+            return false;
+        }
+        let (mut low, mut high) = (0, 63);
+        while low + 1 < high {
+            let k = u32::midpoint(low, high);
+            if fits(self.flow, a, k) && fits(self.flow, b, k) {
+                high = k;
+            } else {
+                low = k;
+            }
+        }
+        if fits(self.flow, x, high) {
+            return false;
+        }
+        let limit = self.flow.constant(1 << high);
+        let [a, b] = [a, b].map(|x| self.flow.show(x, &plain));
+        let rule = format!("apply {name}_fits \"{high}\" \"{a}\" \"{b}\" \"{}\" {{ simp [pow2_num] }} {ARITH} {ARITH}", 1u64 << high);
+        self.learn(s, Fact(x, Cmp::Lt, limit), &rule);
+        true
     }
 
     fn steady(
@@ -1741,10 +1785,15 @@ impl<'a> Solver<'a> {
                     .into_iter()
                     .filter(|(a, b)| a != b)
                     .collect::<Vec<_>>();
-                if !different
-                    .iter()
-                    .all(|&(a, b)| self.flow.entails(&s.facts, Fact(a, Cmp::Eq, b)))
-                {
+                let equal = different.iter().all(|&(a, b)| {
+                    let known = s.equal.contains(&(a, b));
+                    let found = known || self.flow.entails(&s.facts, Fact(a, Cmp::Eq, b));
+                    if found && !known {
+                        s.equal.insert((a, b));
+                    }
+                    found
+                });
+                if !equal {
                     continue;
                 }
                 let proof = self.alike(s, different);

@@ -1,6 +1,6 @@
 use super::array::Wrapper;
 use super::{address, answer, cell, place, plain, Part, Simulation, Writer, TRY};
-use crate::arm::{input, Insn, Reg, FRAME};
+use crate::arm::{input, Insn, Reg, FRAME, FUEL};
 use crate::flow::{Claim, End, Fact, Node, Slot, Term};
 use crate::model::{Cmp, Size};
 use std::fmt::Write;
@@ -58,14 +58,14 @@ impl Writer<'_> {
 
     pub(super) fn kept_at(&self, r: Reg, state: &str, under: &str) -> String {
         match r {
-            FRAME.. => format!("load 8 {under} {}", self.slot(r)),
+            FRAME..FUEL => format!("load 8 {under} {}", self.slot(r)),
             _ => cell(state, r),
         }
     }
 
     pub(super) fn held(&self, r: Reg) -> String {
         match r {
-            FRAME.. => format!("load 8 deep {}", self.slot(r)),
+            FRAME..FUEL => format!("load 8 deep {}", self.slot(r)),
             _ => cell("u", r),
         }
     }
@@ -147,7 +147,8 @@ impl Writer<'_> {
     }
 
     pub(super) fn basics(&self) -> String {
-        " { assumption }".repeat(3 + usize::from(self.flow.measure.is_some()))
+        " { assumption }"
+            .repeat(3 + usize::from(self.acting) + usize::from(self.flow.measure.is_some()))
     }
 
     pub(super) fn grounds(&self) -> Vec<String> {
@@ -240,7 +241,7 @@ impl Writer<'_> {
         m.entry[31] = true;
         m.deep = "deep".into();
         for (&x, &r) in &self.code.segments[&k].entry {
-            if r >= FRAME {
+            if (FRAME..FUEL).contains(&r) {
                 let text = self.flow.show(x, &plain);
                 self.out.push_str(&format!(
                     "  have cell{r} \"{} = {text}\" {{ assumption }}\n",
@@ -449,6 +450,12 @@ qed"#
 
     pub(super) fn settle(&mut self, bound: u64) {
         let tag = self.private.expect("a stack proof has a tag");
+        let tables = !self.data.blocks.is_empty();
+        let (name, given) = match tables {
+            true => ("settled", "granted"),
+            false => ("implements", "admitted"),
+        };
+        let base = place(self.code.base);
         let n = self.code.size;
         let area = format!("(byte_in (DIFF (r 31) {bound}) {bound})");
         let count = self.flow.answers;
@@ -476,20 +483,20 @@ qed"#
         writeln!(
             self.out,
             r#"
-theorem implements: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> admitted R W r h ==>
-  returns f R W (Mach r z c p h nf vf) (expected r h)
+theorem {name}: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
+  installed code_image f p ==> p + {n} < WORD ==> {given} R W r h ==>
+  returns f R W (Mach r z c {base} h nf vf) (expected r h)
 proof
   intro
-  have allowed "admitted R W r h" {{ assumption }}
-  unfold_at allowed [admitted_def]
+  have allowed "{given} R W r h" {{ assumption }}
+  unfold_at allowed [{given}_def]
 {clears}  have full "roomy {area} R W (r 31) {bound}"
   {{ unfold [roomy_def]; split {{ assumption }} {{ split {{ assumption }} {{ split {{ assumption }} {{ apply below_usable >> assumption }} }} }} }}
   have less "roomy {area} R W (r 31) {}" {{ apply roomy_less "{area}" "R" "W" "r 31" "{bound}" {{ assumption }} {{ arith }} }}
   have mild "tame {area} h" {{ apply below_tame; assumption }}
   have ready "need{tag} {area} h R W r h" {{ unfold [need{tag}_def]; conjs >> {TRY} }}
   have parts "whole f p" {{ apply separate_parts; assumption }}
-  have ran "returns f R W (Mach r z c p (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ apply run{tag} >> assumption }}
+  have ran "returns f R W (Mach r z c {base} (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ apply run{tag} >> assumption }}
   have plain "veil {area} h h = h" {{ apply veil_self }}
   unfold_at ran [plain]
   apply follow "done{tag} {area} h r h" {{ assumption }}
@@ -507,8 +514,18 @@ proof
 {second}  unfold [agreed_def]; exists "m"
   split {{ intro; apply veil_out; assumption }}
   conjs >> {{ assumption | arith | simp | {{ apply live_frame; assumption }} | {TRY} }}
-qed
-
+qed"#,
+            self.depth(),
+        )
+        .unwrap();
+        if tables {
+            let text = self.data.entry(0, 0, 0, n);
+            self.out.push_str(&text);
+            return;
+        }
+        writeln!(
+            self.out,
+            r#"
 theorem exact_image: request body
 proof
   have len "extent body = {n}" {{ simp [body_def, extent_def] }}
@@ -516,8 +533,7 @@ proof
   apply from_returns
   {{ assumption }}
   {{ apply implements >> {{ assumption | {{ apply install_image >> assumption }} }} }}
-qed"#,
-            self.depth(),
+qed"#
         )
         .unwrap();
     }

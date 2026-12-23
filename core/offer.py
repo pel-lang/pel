@@ -180,10 +180,14 @@ def caller(args, out):
             policy = selected
 
 
+def pieces(source):
+    return sorted(p.stem for p in source.glob("piece*.holproof"))
+
+
 def exact(source, out):
     if next(source.glob("assembly*.holproof"), None):
         raise Rejected("the reference selects the leaf alone, export it separately")
-    roles = ("decoding", "bridge", "source", "candidate", "delivery")
+    roles = ["decoding", "bridge", "source", *pieces(source), "candidate", "delivery"]
     for i, role in enumerate(roles):
         shutil.copyfile(source / (role + ".holproof"), out / f"{i:03}.holproof")
     names = dict(declarations(source / "base.holproof", {"T", "/\\"}))
@@ -208,6 +212,7 @@ def pack(source, out, reference=False):
         "reference",
         "demands",
         "source",
+        *pieces(source),
         "candidate",
         "delivery",
     ]

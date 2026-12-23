@@ -26,19 +26,19 @@ pub enum Route {
     Graph(Box<flow::Unit>),
 }
 
-pub const OPEN: &str = "no proof is available yet for system calls, for a table with a stack bound, or for leading_zeros and trailing_zeros";
+pub const OPEN: &str = "no proof is available yet for system calls with a stack bound";
 
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
-    if goal == Goal::Lanes {
-        if let Ok(unit) = flow::compile(src, goal) {
-            return Ok(Route::Graph(Box::new(unit)));
-        }
-    }
     let tree = reference(src).and_then(|m| {
         m.contract()?;
         arm::compile(&m)?;
         Ok(m)
     });
+    if tree.is_ok() && goal != Goal::Scalar && flow::scans(src) {
+        if let Ok(unit) = flow::compile(src, goal) {
+            return Ok(Route::Graph(Box::new(unit)));
+        }
+    }
     match tree {
         Ok(m) => Ok(Route::Tree(Box::new(m))),
         Err(e) => flow::compile(src, goal)

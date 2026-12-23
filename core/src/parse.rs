@@ -198,8 +198,8 @@ type Clauses = (Vec<(usize, Claim)>, Option<Reduction>);
 type Token<'a> = (usize, &'a str, usize);
 
 fn scan(src: &str) -> Result<Vec<Token<'_>>, String> {
-    if src.len() > 262_144 {
-        return Err("function source exceeds 256 KiB".into());
+    if src.len() > 1_048_576 {
+        return Err("function source exceeds 1 MiB".into());
     }
     let mut tokens = Vec::new();
     let mut from = 0;
@@ -245,7 +245,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         let names = module::exports(src)?.join(", ");
         return Err(format!("line {line}: choose a function: {names}"));
     }
-    if let Some((line, ..)) = tokens.get(262_144) {
+    if let Some((line, ..)) = tokens.get(1_048_576) {
         return Err(format!("line {line}: function is too large"));
     }
     Ok(Parser {

@@ -1,0 +1,23 @@
+const DAYS: [u16; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const STEP: [u8; 4] = [1, 2, 4, 8];
+
+fn total(t: &[u16], k: usize) -> usize
+    decreases t.len() - k
+    requires k <= t.len(), t.len() == 12, forall i in 0..t.len(): t[i] <= 31
+    ensures result <= 31 * (t.len() - k)
+{
+    if k == t.len() { return 0; }
+    let day = t[k] as usize;
+    let rest = total(t, k + 1);
+    return rest + day;
+}
+
+fn marks(out: &mut [u8], k: usize, j: usize) -> usize
+    stack 1024
+    requires k <= 12, j < 4, out.len() >= 1
+    ensures result <= 380, out[0] == STEP[j]
+{
+    let r = total(DAYS, k);
+    out[0] = STEP[j];
+    return r + STEP[j];
+}

@@ -1,6 +1,6 @@
 use super::spec::{tag, Actual, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
-use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width};
+use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST};
 use crate::parse::{Condition, Expr, Function, Guard, Line, Op, Stmt};
 use std::collections::{BTreeMap, HashMap};
 
@@ -37,6 +37,7 @@ struct Builder<'a> {
     flow: Flow,
     loops: Vec<Loop>,
     line: usize,
+    spent: Vec<bool>,
 }
 
 fn jumps(lines: &[Line]) -> bool {
@@ -145,17 +146,24 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
         },
         loops: Vec::new(),
         line: 1,
+        spent: Vec::new(),
     }
 }
 
-pub fn build(function: &Function, helpers: &[Function], private: bool) -> Result<Flow, String> {
+pub fn build(
+    function: &Function,
+    helpers: &[Function],
+    private: bool,
+    spent: &[bool],
+) -> Result<Flow, String> {
     let mut b = builder(function, helpers, private);
+    b.spent = spent.to_vec();
     b.run().map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
 }
 
-pub(super) fn contract(function: &Function) -> Result<Flow, String> {
-    let mut b = builder(function, &[], false);
+pub(super) fn contract(function: &Function, private: bool) -> Result<Flow, String> {
+    let mut b = builder(function, &[], private);
     b.prepare().map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
 }
@@ -216,6 +224,9 @@ impl Builder<'_> {
         let entry = self.block(None, None);
         let memory = self.flow.term(Node::Memory);
         self.remember(entry, memory);
+        if f.effects {
+            self.flow.blocks[entry].fuel = Some(self.flow.term(Node::Arg(GHOST)));
+        }
         let cursor = Cursor {
             block: entry,
             names,
@@ -407,6 +418,15 @@ impl Builder<'_> {
         }
         let line = self.line;
         self.flow.blocks[next].stated = stated.into_iter().map(|c| (line, c)).collect();
+        self.flow.blocks[next].fuel = self.flow.blocks[s.block].fuel;
+        if let (true, Some(before)) = (callee.effects, self.flow.blocks[s.block].fuel) {
+            let after = self.refuel(next);
+            let less = match self.spent.get(index) {
+                Some(true) => Cmp::Lt,
+                _ => Cmp::Le,
+            };
+            self.flow.blocks[next].via = Some(Fact(after, less, before));
+        }
         self.finish(s.block, End::Call(index, words, next))?;
         self.start(next);
         let names = s.names.clone();
@@ -579,6 +599,15 @@ impl Builder<'_> {
     fn remember(&mut self, block: usize, memory: Term) {
         self.flow.blocks[block].memory = Some(memory);
         self.flow.blocks[block].left = Some(memory);
+    }
+
+    fn refuel(&mut self, block: usize) -> Term {
+        let p = self.flow.params;
+        self.flow.params += 1;
+        self.flow.blocks[block].tank = Some(p);
+        let fuel = self.flow.term(Node::Param(p));
+        self.flow.blocks[block].fuel = Some(fuel);
+        fuel
     }
 
     fn renew(&mut self, block: usize, call: Option<String>) {
@@ -906,6 +935,14 @@ impl Builder<'_> {
         if let Some(memory) = entries.first().and_then(|&k| self.flow.blocks[k].left) {
             self.remember(block, memory);
         }
+        let fuels = entries.iter().map(|&k| self.flow.blocks[k].fuel);
+        let fuels = fuels.collect::<Vec<_>>();
+        if let Some(&fuel) = fuels.first() {
+            self.flow.blocks[block].fuel = fuel;
+            if fuels.iter().any(|f| *f != fuel) {
+                self.refuel(block);
+            }
+        }
         self.flow.blocks[block].above = Some(split);
         let taken = |flow: &Flow, from: usize| match flow.blocks[from].end {
             End::Branch(fact, yes, _) if yes == block => Some(fact),
@@ -957,9 +994,12 @@ impl Builder<'_> {
             if !self.flow.blocks[k].cases.is_empty() {
                 path.inner.push(self.flow.blocks[k].cases.clone());
             }
+            let stated = self.flow.blocks[k].stated.iter().rev();
+            path.claims.extend(stated.map(|(_, claim)| claim.clone()));
             at = self.flow.blocks[k].above;
         }
         path.facts.reverse();
+        path.claims.reverse();
         path.inner.reverse();
         path
     }
@@ -970,6 +1010,11 @@ impl Builder<'_> {
                 .facts
                 .iter()
                 .map(|&f| self.flow.replace_fact(f, map))
+                .collect(),
+            claims: path
+                .claims
+                .iter()
+                .map(|c| self.flow.replace_claim(c, map))
                 .collect(),
             inner: path
                 .inner
@@ -989,6 +1034,24 @@ impl Builder<'_> {
                     .iter()
                     .all(|&p| own.contains(&p) || self.flow.reaches(block, p))
         });
+        let mut claims = path.claims.clone();
+        claims.retain(|claim| {
+            let mut used = claim
+                .parts()
+                .flat_map(|f| self.flow.scope(f))
+                .collect::<Vec<_>>();
+            used.retain(|&p| claim.bound.is_none_or(|b| b.0 != p));
+            used.iter().any(|p| own.contains(p))
+                && used
+                    .iter()
+                    .all(|&p| own.contains(&p) || self.flow.reaches(block, p))
+        });
+        let (plain, claims) = claims.into_iter().partition::<Vec<_>, _>(Claim::is_plain);
+        for claim in plain {
+            if !facts.contains(&claim.goal) {
+                facts.push(claim.goal);
+            }
+        }
         let inner = path.inner.iter().map(|paths| {
             let paths = paths
                 .iter()
@@ -998,6 +1061,7 @@ impl Builder<'_> {
         });
         Path {
             facts,
+            claims,
             inner: inner.filter(|c| !c.is_empty()).collect(),
         }
     }
@@ -1027,6 +1091,12 @@ impl Builder<'_> {
         match lefts[0] {
             Some(memory) if lefts.iter().all(|&l| l == lefts[0]) => self.remember(block, memory),
             _ => self.renew(block, None),
+        }
+        let fuels = incoming.iter().map(|s| self.flow.blocks[s.block].fuel);
+        let fuels = fuels.collect::<Vec<_>>();
+        self.flow.blocks[block].fuel = fuels[0];
+        if fuels.iter().any(|f| *f != fuels[0]) {
+            self.refuel(block);
         }
         let mut names = outer.clone();
         let mut args = vec![Vec::new(); incoming.len()];
@@ -1290,6 +1360,7 @@ impl Builder<'_> {
                     };
                     self.flow.blocks[header].rank = Some(rank);
                     let ends = self.traverse(&s, header, carried, None, inside, fact, body)?;
+                    self.spend(header);
                     if rest.is_empty() {
                         return Ok(ends.1);
                     }
@@ -1393,6 +1464,10 @@ impl Builder<'_> {
                 self.remember(header, memory)
             }
             _ => self.renew(header, None),
+        }
+        self.flow.blocks[header].fuel = self.flow.blocks[s.block].fuel;
+        if self.function.effects {
+            self.refuel(header);
         }
         let mut carried = Vec::new();
         assigned(body, &mut carried);
@@ -1507,6 +1582,30 @@ impl Builder<'_> {
         Ok((outside, ends))
     }
 
+    fn spend(&mut self, header: usize) {
+        let Some(tank) = self.flow.blocks[header].fuel else {
+            return;
+        };
+        if !self.flow.passes(header, Some(header)) {
+            return;
+        }
+        let line = self.line;
+        for block in &mut self.flow.blocks {
+            let back = matches!(block.end, End::Jump(to, _) if to == header);
+            let (true, Some(now)) = (back && block.loops.contains(&header), block.fuel) else {
+                continue;
+            };
+            let progress = |i: &&mut Item| matches!(i, Item::Need(_, Reason::Progress, _));
+            let claim = Fact(now, Cmp::Lt, tank).into();
+            match block.items.iter_mut().find(progress) {
+                Some(Item::Need(.., old)) => *old = claim,
+                _ => block.items.push(Item::Need(line, Reason::Progress, claim)),
+            }
+        }
+        self.flow.blocks[header].rank = None;
+        self.flow.blocks[header].endless = true;
+    }
+
     fn circle(
         &mut self,
         s: &Cursor,
@@ -1526,9 +1625,9 @@ impl Builder<'_> {
         for end in self.lines(inside, body)? {
             self.again(&end)?;
         }
-        if self.idles(header) {
+        if !self.flow.passes(header, Some(header)) {
             self.line = line;
-            return Err("every round of 'loop' must call an io function".into());
+            return Err("every round of 'loop' must make a system call".into());
         }
         let scope = self.loops.pop().ok_or("missing loop scope")?;
         let mut ends = scope.exits;
@@ -1536,26 +1635,6 @@ impl Builder<'_> {
             end.names.retain(|name, _| s.names.contains_key(name));
         }
         Ok(ends)
-    }
-
-    fn idles(&self, header: usize) -> bool {
-        let mut open = vec![header];
-        let mut seen = std::collections::BTreeSet::new();
-        while let Some(k) = open.pop() {
-            let end = &self.flow.blocks[k].end;
-            if matches!(end, End::Call(index, ..) if self.helpers[*index].effects) {
-                continue;
-            }
-            for to in self.flow.blocks[k].targets() {
-                if to == header {
-                    return true;
-                }
-                if seen.insert(to) {
-                    open.push(to);
-                }
-            }
-        }
-        false
     }
 
     fn again(&mut self, s: &Cursor) -> Result<(), String> {
@@ -1577,6 +1656,12 @@ impl Builder<'_> {
         }
         args.extend(carried);
         if self.flow.blocks[header].endless {
+            let (now, tank) = (
+                self.flow.blocks[s.block].fuel,
+                self.flow.blocks[header].fuel,
+            );
+            let (now, tank) = now.zip(tank).ok_or("a loop outside an io function")?;
+            self.need(s.block, Reason::Progress, Fact(now, Cmp::Lt, tank));
             self.establish(s.block, header, &args, Reason::Invariant);
             return self.finish(s.block, End::Jump(header, args));
         }

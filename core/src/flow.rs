@@ -109,6 +109,11 @@ impl Claim {
     fn is_plain(&self) -> bool {
         self.bound.is_none() && self.guards.is_empty()
     }
+
+    fn parts(&self) -> impl Iterator<Item = Fact> + '_ {
+        let bound = self.bound.map(|(_, lo, hi)| Fact(lo, Cmp::Le, hi));
+        self.guards.iter().copied().chain([self.goal]).chain(bound)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -151,20 +156,24 @@ enum End {
 #[derive(Clone, Debug, Default)]
 struct Path {
     facts: Vec<Fact>,
+    claims: Vec<Claim>,
     inner: Vec<Vec<Path>>,
 }
 
 impl Path {
     fn is_empty(&self) -> bool {
-        self.facts.is_empty() && self.inner.is_empty()
+        self.facts.is_empty() && self.claims.is_empty() && self.inner.is_empty()
     }
 
     fn size(&self) -> usize {
-        self.facts.len() + self.inner.iter().flatten().map(Self::size).sum::<usize>()
+        let own = self.facts.len() + self.claims.len();
+        own + self.inner.iter().flatten().map(Self::size).sum::<usize>()
     }
 
     fn mentions(&self, test: &impl Fn(Fact) -> bool) -> bool {
-        self.facts.iter().any(|&f| test(f)) || self.inner.iter().flatten().any(|p| p.mentions(test))
+        let claims = self.claims.iter().flat_map(Claim::parts);
+        self.facts.iter().copied().chain(claims).any(test)
+            || self.inner.iter().flatten().any(|p| p.mentions(test))
     }
 }
 
@@ -184,6 +193,8 @@ struct Block {
     loops: Vec<usize>,
     rank: Option<(Term, Term)>,
     endless: bool,
+    fuel: Option<Term>,
+    tank: Option<usize>,
     memory: Option<Term>,
     left: Option<Term>,
     fresh: Option<usize>,
@@ -195,7 +206,8 @@ struct Block {
 
 impl Block {
     fn owned(&self) -> impl Iterator<Item = usize> + '_ {
-        self.params.iter().copied().chain(self.fresh)
+        let own = self.params.iter().copied();
+        own.chain(self.fresh).chain(self.tank)
     }
 
     fn targets(&self) -> Vec<usize> {
@@ -230,7 +242,7 @@ pub struct Flow {
     answers: usize,
     rich: bool,
     classes: Vec<scan::Class>,
-    glides: BTreeMap<usize, usize>,
+    glides: BTreeMap<usize, scan::Glide>,
     measure: Option<Term>,
     titles: tell::Titles,
 }
@@ -242,6 +254,7 @@ pub struct Unit {
     pub demands: String,
     pub source: String,
     pub candidate: String,
+    pub files: Vec<proof::File>,
     pub origins: String,
     pub reasons: String,
 }
@@ -313,7 +326,9 @@ impl Flow {
                     let size = self.constant(self.number(b).unwrap() + 1);
                     return self.term(Node::Mod(a, size));
                 }
-                Node::Add(a, b) if self.number(a).is_some() => return self.term(Node::Add(b, a)),
+                Node::Add(a, b) if self.number(a).is_some() && self.number(b).is_none() => {
+                    return self.term(Node::Add(b, a));
+                }
                 Node::Add(a, b) => match (self.node(a), self.number(b)) {
                     (Node::Add(x, c), Some(d)) => match self.number(c) {
                         Some(c) if c.checked_add(d).is_some() => {
@@ -630,6 +645,7 @@ impl Flow {
                 let block = &self.blocks[from];
                 if !matches!(block.end, End::Call(..)) {
                     map.extend(self.blocks[to].fresh.zip(block.left));
+                    map.extend(self.blocks[to].tank.zip(block.fuel));
                 }
                 (from, map)
             })
@@ -638,6 +654,32 @@ impl Flow {
 }
 
 impl Flow {
+    fn passes(&self, from: usize, back: Option<usize>) -> bool {
+        let mut open = vec![from];
+        let mut seen = BTreeSet::new();
+        while let Some(k) = open.pop() {
+            match self.blocks[k].end {
+                End::Return(..) if back.is_none() => return false,
+                End::Call(_, _, to) => {
+                    let after = &self.blocks[to];
+                    if after.tank.is_some() && matches!(after.via, Some(Fact(_, Cmp::Lt, _))) {
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            for to in self.blocks[k].targets() {
+                if Some(to) == back {
+                    return false;
+                }
+                if seen.insert(to) {
+                    open.push(to);
+                }
+            }
+        }
+        true
+    }
+
     fn depth(
         &self,
         callees: &[emit::Depth],
@@ -687,14 +729,17 @@ struct Part {
     law: Declaration,
     inner: Option<Declaration>,
     code: emit::Code,
+    system: Option<crate::parse::System>,
+    spent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Goal {
     Image,
-    Lanes,
+    Scalar,
     Outline,
     Proof,
+    Apart,
 }
 
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
@@ -732,20 +777,25 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
             return Err("a recursive function needs a stack bound on the selected function".into());
         }
         if let Some(system) = &part.system {
-            let flow = build::contract(part)?;
+            let flow = build::contract(part, true)?;
             let code = system::code(system);
             parts.push(Part {
                 flow,
                 law,
                 inner: None,
                 code,
+                system: Some(system.clone()),
+                spent: true,
             });
             continue;
         }
         let known = index + usize::from(recursive);
-        let mut flow = build(part, &function.helpers[..known], private)?;
+        let spent = parts.iter().map(|p| p.spent).collect::<Vec<_>>();
+        let mut flow = build(part, &function.helpers[..known], private, &spent)?;
+        let used = flow.passes(flow.order[0], None);
         flow.infer();
-        if goal == Goal::Lanes && flow.accelerate() {
+        let tall = function.signature.stack.is_some();
+        if !tall && !part.effects && flow.accelerate() {
             flow.infer();
         }
         let calls = flow.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
@@ -775,6 +825,8 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
             law,
             inner,
             code,
+            system: None,
+            spent: used,
         });
     }
     let needed = parts.last().map_or(0, |p| p.code.depth.base);
@@ -787,14 +839,38 @@ fn arrange(src: &str, goal: Goal, tight: bool) -> Result<Unit, String> {
     let last = parts.len() - 1;
     let mut data = data::Data::new(&function, &parts[last].flow)?;
     data.place(&mut parts)?;
-    let drafted = matches!(goal, Goal::Image | Goal::Lanes);
-    let effects = function.effects;
-    let mixed = function.signature.stack.is_some() && !data.blocks.is_empty();
-    let counted = parts.iter().any(|p| p.flow.counts());
-    if drafted || mixed || effects || counted {
+    for part in parts.iter_mut().filter(|p| p.system.is_none()) {
+        for (&k, segment) in &mut part.code.segments {
+            let fuel = part.flow.blocks[k].fuel;
+            segment.entry.extend(fuel.map(|x| (x, crate::arm::FUEL)));
+        }
+    }
+    let acting = function.effects && function.signature.stack.is_some();
+    let drafted = matches!(goal, Goal::Image | Goal::Scalar);
+    if drafted || acting {
         return Ok(proof::unproven(&parts, &data));
     }
-    proof::unit(&mut parts, &data, &function, goal == Goal::Proof)
+    proof::unit(
+        &mut parts,
+        &data,
+        &function,
+        goal != Goal::Outline,
+        goal == Goal::Apart,
+    )
+}
+
+pub(crate) fn scans(src: &str) -> bool {
+    let Ok(function) = crate::parse::parse(src) else {
+        return false;
+    };
+    if function.signature.stack.is_some() {
+        return false;
+    }
+    let known = function.helpers.len();
+    build(&function, &function.helpers[..known], false, &[]).is_ok_and(|mut flow| {
+        flow.infer();
+        flow.accelerate()
+    })
 }
 
 pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model::Library, String> {
@@ -803,7 +879,7 @@ pub(crate) fn library(function: &crate::parse::Function) -> Result<crate::model:
     if given && plain_ends && function.others.is_empty() {
         return Ok(crate::model::Library::default());
     }
-    let mut flow = build::contract(function)?;
+    let mut flow = build::contract(function, false)?;
     let claims = std::mem::take(&mut flow.ensures);
     let stated = flow.blocks[0].stated.iter();
     let needs = stated.map(|(_, c)| c.clone()).collect::<Vec<_>>();
@@ -875,6 +951,24 @@ impl Flow {
                 add(guard, Fact(x, Cmp::Lt, b), proof.clone());
                 add(guard, Fact(a, Cmp::Eq, sum), proof);
             }
+            Node::Scan(..) => {
+                let lanes = self.constant(scan::LANES);
+                add(None, Fact(x, Cmp::Le, lanes), "apply run_most".into());
+            }
+            Node::Bits(Logic::Leading | Logic::Trailing, a, _) => {
+                let inner = match self.node(x) {
+                    Node::Bits(Logic::Leading, ..) => show(self, a),
+                    _ => format!("(MOD (aone 1 0 {}) 18446744073709551616)", show(self, a)),
+                };
+                let most = self.constant(64);
+                let proof = format!("note bounds zeros_bounds \"{inner}\"; arith");
+                add(None, Fact(x, Cmp::Le, most), proof);
+                if matches!(self.node(x), Node::Bits(Logic::Leading, ..)) {
+                    let most = self.constant(63);
+                    let proof = format!("have some \"0 < {inner}\" {POSITIVE}; note bounds zeros_some \"{inner}\"; arith");
+                    add(Some(Fact(zero, Cmp::Lt, a)), Fact(x, Cmp::Le, most), proof);
+                }
+            }
             Node::Bits(op, a, b) => {
                 let (left, right) = (show(self, a), show(self, b));
                 let rule = match op {
@@ -943,13 +1037,6 @@ impl Flow {
                 Node::Div(..) | Node::Mod(..) | Node::Bits(..) | Node::Wrap(_) | Node::Pow2(_)
             )
         })
-    }
-
-    fn counts(&self) -> bool {
-        let new = |op| matches!(op, Logic::Leading | Logic::Trailing);
-        self.nodes
-            .iter()
-            .any(|n| matches!(n, Node::Bits(op, ..) if new(*op)))
     }
 
     fn operate(&mut self, op: Op, a: Term, b: Term) -> Result<Node, String> {

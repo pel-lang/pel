@@ -18,7 +18,16 @@ SUITES = {
     "verification": (verification, verification.Verification),
     "submission": (submission, submission.Submission),
 }
-LONG = ("terms", "redis", "store", "linked", "faults", "mutants", "examples")
+LONG = (
+    "terms",
+    "contracts",
+    "redis",
+    "store",
+    "linked",
+    "faults",
+    "mutants",
+    "examples",
+)
 REPLY = "pel-test "
 
 

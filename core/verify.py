@@ -15,10 +15,12 @@ import time
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+JOBS = 3
+PIECE = "piece{:02}"
 ROLES = ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client")
 LAYER = ("Policy", "Caller", "Assembly")
 MODEL = ("base", "arm", "machine", "decoding", "bridge")
@@ -29,8 +31,17 @@ class Rejected(Exception):
     pass
 
 
+class Refused(Rejected):
+    pass
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def stamp(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def frozen(value):
@@ -161,6 +172,7 @@ class Worker:
         status, out, error = [self.read(self.count()).decode() for _ in range(3)]
         if status != "ok":
             raise Rejected(error or out)
+        return out
 
     def request(self, request, prefix=b""):
         self.process.stdin.write(prefix + json.dumps(request).encode() + b"\n")
@@ -172,7 +184,7 @@ class Worker:
         files = [p.object() for p in proofs]
         reply = self.request(files, b"prepare ")
         if reply["OK"] or not reply.get("Prepared"):
-            raise Rejected(reply.get("Error", "invalid preparation reply"))
+            raise Refused(reply.get("Error", "invalid preparation reply"))
         if reply["Files"] != len(files) or reply["Model"] != model_id(files[:5]):
             raise RuntimeError("mismatched preparation")
         return reply, measure(start)
@@ -180,11 +192,14 @@ class Worker:
     def receive(self, request):
         reply = self.request(request)
         if not reply["OK"]:
-            raise Rejected(reply["Error"])
+            raise Refused(reply["Error"])
         layers = request.get("Layers", ())
-        count = 10 + 2 * ("Policy" in request) + 3 * len(layers)
+        pieces = [piece["SHA256"] for piece in request.get("Pieces", ())]
+        count = 10 + len(pieces) + 2 * ("Policy" in request) + 3 * len(layers)
         if reply["Model"] != model_id(request["Model"]) or reply["Files"] != count:
             raise RuntimeError("mismatched model or proof count")
+        if reply.get("Pieces", []) != pieces:
+            raise RuntimeError("mismatched receipt for the proof pieces")
         for row, actual in zip(layers, reply.get("Layers", ()), strict=True):
             if any(actual.get(k) != v["SHA256"] for k, v in row.items()):
                 raise RuntimeError("mismatched component receipt")
@@ -204,27 +219,60 @@ class Proof:
     path: Path
     sha: str
     key: str
+    pieces: tuple = ()
+    piece: bool = False
 
     @property
     def library(self):
         return self.path.with_suffix(".lib")
 
     def object(self):
-        return {"Path": str(self.path), "SHA256": self.sha}
+        found = {"Path": str(self.path), "SHA256": self.sha}
+        return {**found, "Piece": True} if self.piece else found
+
+
+def expand(proofs):
+    return [item for p in proofs for item in (*p.pieces, p)]
+
+
+class Single:
+    def __init__(self, *command):
+        self.command = command
+
+    def prove(self, args):
+        return invoke(*self.command, *args).decode()
 
 
 class Prover:
-    def __init__(self, worker, store):
+    def __init__(self, worker, store, units=None, limit=48):
         self.worker = worker
         self.store = store
+        self.units = units
+        self.limit = limit
+        self.lock = threading.Lock()
         self.cache = OrderedDict()
+        self.restart()
 
-    def build(self, name, dependencies, inputs, export=None):
+    def restart(self):
+        self.again = False
+        self.reused = self.asked = 0
+
+    def renew(self):
+        while self.cache:
+            _, old = self.cache.popitem()
+            shutil.rmtree(old.path.parent)
+        self.restart()
+        self.again = True
+
+    def build(self, name, dependencies, inputs, *export, pieces=(), piece=False):
         hashes = [digest(data) for data in inputs]
+        export = [name for name in export if name]
+        dependencies = expand(dependencies) + list(pieces)
         key = identity(name, [p.key for p in dependencies], hashes, export)
-        if key in self.cache:
-            self.cache.move_to_end(key)
-            return self.cache[key], True
+        with self.lock:
+            if key in self.cache:
+                self.cache.move_to_end(key)
+                return self.cache[key], True
         folder = Path(tempfile.mkdtemp(dir=self.store, prefix=name + "-"))
         try:
             lib = folder / (name + ".lib")
@@ -234,20 +282,27 @@ class Prover:
                 source = folder / f"{name}{i}.thy"
                 source.write_bytes(data)
                 args.append(source)
-            if name == "candidate":
+            if name == "candidate" or piece and export:
                 args.append("--compact")
-            args.extend(("--save", lib, "--export", trace))
-            if export:
-                args.append(export)
-            self.worker.prove(args)
-            p = Proof(trace, digest(trace.read_bytes()), key)
+            if self.units is not None:
+                args.extend(("--units", self.units))
+                if self.again:
+                    args.append("--again")
+            args.extend(("--save", lib, "--export", trace, *export))
+            report = self.worker.prove(args)
+            if found := re.search(r"^units: (\d+) of (\d+)$", report, re.MULTILINE):
+                with self.lock:
+                    self.reused += int(found[1])
+                    self.asked += int(found[2])
+            p = Proof(trace, stamp(trace), key, tuple(pieces), piece)
         except BaseException:
             shutil.rmtree(folder)
             raise
-        self.cache[key] = p
-        if len(self.cache) > 48:
-            _, old = self.cache.popitem(last=False)
-            shutil.rmtree(old.path.parent)
+        with self.lock:
+            self.cache[key] = p
+            if len(self.cache) > self.limit:
+                _, old = self.cache.popitem(last=False)
+                shutil.rmtree(old.path.parent)
         return p, False
 
 
@@ -271,6 +326,8 @@ def basis(prover, theories, model=MODEL):
                 "frames",
                 "search",
                 "lanes",
+                "masks",
+                "effects",
             )
         inputs = [(folder / (part + ".thy")).read_bytes() for part in parts]
         if name == "machine":
@@ -334,6 +391,8 @@ def chain(interface, callers):
 
 
 def check_again(checker, proofs, image, sha):
+    proofs = expand(proofs)
+    pieces = sum(p.piece for p in proofs)
     return invoke(
         sys.executable,
         "-IB",
@@ -341,6 +400,7 @@ def check_again(checker, proofs, image, sha):
         checker,
         image,
         sha,
+        *(("--pieces", str(pieces)) if pieces else ()),
         *(arg for p in proofs for arg in (p.path, p.sha)),
     ).decode()
 
@@ -420,7 +480,7 @@ class Replay:
         self.pending = []
 
     def start(self, proofs):
-        prefix = tuple(proofs)
+        prefix = tuple(expand(proofs))
         self.pending.append((prefix, self.pool.submit(self.worker.prepare, prefix)))
 
     def __enter__(self):
@@ -431,6 +491,7 @@ class Replay:
             job.exception()
 
     def finish(self, proofs, request):
+        proofs = expand(proofs)
         fresh = set()
         early = 0
         steps = 0
@@ -461,9 +522,17 @@ class Replay:
 
 class Session(contextlib.ExitStack):
     def __init__(
-        self, binaries, theories, checker=None, *, scalar=False, cache=OUTPUT
+        self,
+        binaries,
+        theories,
+        checker=None,
+        *,
+        scalar=False,
+        apart=False,
+        cache=OUTPUT,
     ):
         super().__init__()
+        self.division = "split" if apart else "prove"
         self.cache = shared_cache() if cache is OUTPUT else cache
         try:
             self.bin = binaries.resolve()
@@ -480,7 +549,10 @@ class Session(contextlib.ExitStack):
             self.reference = Prover(left, self.store)
             self.demands = Prover(left, self.store)
             self.source = Prover(left, self.store)
-            self.candidate = Prover(right, self.store)
+            self.candidate = Prover(right, self.store, self.cache)
+            single = Single(self.bin / "pel-prover")
+            self.parts = Prover(single, self.store, self.cache, 256)
+            self.builders = self.enter_context(ThreadPoolExecutor(max_workers=JOBS))
             self.delivery = Prover(left, self.store)
             self.template = None
             self.linked_delivery = Prover(left, self.store)
@@ -506,14 +578,21 @@ class Session(contextlib.ExitStack):
 
     def propose(self, source, image, destination, *again):
         stored = () if self.cache is None else (self.cache, *again)
-        files = ("candidate.thy", "search.txt", "reasons.txt")
-        script, found, reasons = self.compiler.render(
-            files, "prove", image, source, OUTPUT, *stored
+        texts = ("candidate.thy", "pieces.thy", "pieces.txt")
+        *scripts, reasons, found = self.compiler.render(
+            (*texts, "reasons.txt", "search.txt"),
+            self.division,
+            image,
+            source,
+            OUTPUT,
+            *stored,
         )
         (destination / "reasons.txt").write_bytes(reasons)
-        path = destination / "candidate.thy"
-        changed = not path.exists() or path.read_bytes() != script
-        path.write_bytes(script)
+        changed = False
+        for name, script in zip(texts, scripts, strict=True):
+            path = destination / name
+            changed |= not path.exists() or path.read_bytes() != script
+            path.write_bytes(script)
         head, *reused = found.decode().splitlines() or ["0 0"]
         return changed, set(reused), [int(n) for n in head.split()]
 
@@ -554,6 +633,24 @@ class Session(contextlib.ExitStack):
             raise Rejected(explain(str(e), (folder / "origins.tsv").read_text())) from e
         return demands, checks, hit + cached, measure(start)
 
+    def divide(self, common, folder):
+        text = (folder / "pieces.thy").read_bytes()
+        jobs = {}
+
+        def build(name, script, proves, uses):
+            known = [*common, *(jobs[k].result()[0] for k in uses)]
+            return self.parts.build(name, known, [script], *proves, piece=True)
+
+        for row in (folder / "pieces.txt").read_text().splitlines():
+            name, size, proves, uses = row.split("\t")
+            script, text = text[: int(size)], text[int(size) :]
+            chosen = [part.split(",") if part else [] for part in (proves, uses)]
+            jobs[name] = self.builders.submit(build, name, script, *chosen)
+        failures = [e for job in jobs.values() if (e := job.exception())]
+        if failures:
+            raise failures[0]
+        return [job.result()[0] for job in jobs.values()]
+
     def certify(self, common, folder, renew):
         start = time.perf_counter()
         while True:
@@ -563,6 +660,7 @@ class Session(contextlib.ExitStack):
                     common,
                     [(folder / "candidate.thy").read_bytes()],
                     "exact_image",
+                    pieces=self.divide(common, folder),
                 )
                 return node, hit, measure(start)
             except Rejected as e:
@@ -604,7 +702,7 @@ class Session(contextlib.ExitStack):
         if (policy is None) != (proof is None):
             raise Rejected("a policy and its proof must be supplied together")
         with self.lock:
-            return self._check(
+            return self.attempt(
                 bytes(source),
                 frozen(image),
                 output,
@@ -645,6 +743,9 @@ class Session(contextlib.ExitStack):
         request.update(
             {key: p.object() for key, p in zip(ROLES, proofs[len(self.base) :])}
         )
+        candidate = proofs[len(self.base) + ROLES.index("Candidate")]
+        if candidate.pieces:
+            request["Pieces"] = [p.object() for p in candidate.pieces]
         if len(proofs) > 12:
             request["Layers"] = [
                 {
@@ -725,7 +826,13 @@ class Session(contextlib.ExitStack):
                     "demands", proofs, [(folder / "demands.thy").read_bytes()]
                 )
                 proofs.append(demands)
-            proofs.extend(supplied(k) for k in ("source", "candidate", "delivery"))
+            proofs.append(supplied("source"))
+            pieces = []
+            while (bundle / f"{PIECE.format(len(pieces))}.holproof").exists():
+                pieces.append(supplied(PIECE.format(len(pieces))))
+            pieces = tuple(replace(p, piece=True) for p in pieces)
+            proofs.append(replace(supplied("candidate"), pieces=pieces))
+            proofs.append(supplied("delivery"))
             if interface is not None:
                 policy, _ = self.declaration(interface, False)
             if relation is not None:
@@ -828,6 +935,19 @@ class Session(contextlib.ExitStack):
         binary.write_bytes(image)
         return hits
 
+    def attempt(self, *args):
+        provers = (self.candidate, self.parts)
+        for prover in provers:
+            prover.restart()
+        try:
+            return self._check(*args)
+        except Refused:
+            if not any(prover.reused for prover in provers):
+                raise
+        for prover in provers:
+            prover.renew()
+        return self._check(*args)
+
     def _check(
         self, source, image, output, client, relation, interface, compact, callers
     ):
@@ -929,6 +1049,8 @@ class Session(contextlib.ExitStack):
                 PreparationMs=prepared,
                 CompilerJobs=self.compiler.calls - calls,
                 CompilerHits=self.compiler.hits - hits_before,
+                ReusedUnits=self.candidate.reused + self.parts.reused,
+                Units=self.candidate.asked + self.parts.asked,
                 ReusedGoals=goals[0],
                 Goals=goals[1],
                 SourceMs=safety,
@@ -958,16 +1080,21 @@ def write_bundle(output, folder, proofs, receipt, request, compact):
     for source in folder.iterdir():
         if source.name == "body.bin" or source.stem.startswith("saved") or not compact:
             shutil.copyfile(source, output / source.name)
-    entries = [*request["Model"], *(request[k] for k in ROLES if k in request)]
+    entries = list(request["Model"])
+    for role in ROLES:
+        if role == "Candidate":
+            entries.extend(request.get("Pieces", ()))
+        if role in request:
+            entries.append(request[role])
     for x in request.get("Layers", ()):
         entries.extend(x[name] for name in LAYER)
-    for p, entry in zip(proofs, entries, strict=True):
+    for p, entry in zip(expand(proofs), entries, strict=True):
         if compact and (p.path.stem in MODEL or p.path.stem.startswith("policy")):
             continue
-        data = p.path.read_bytes()
-        if digest(data) != p.sha:
+        target = output / p.path.name
+        shutil.copyfile(p.path, target)
+        if stamp(target) != p.sha:
             raise RuntimeError("a proof changed before publication")
-        (output / p.path.name).write_bytes(data)
         entry["Path"] = p.path.name
     if digest((output / "body.bin").read_bytes()) != receipt["Image"] or (
         not compact and digest((output / "input.pel").read_bytes()) != receipt["Input"]

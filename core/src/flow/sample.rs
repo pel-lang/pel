@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 pub(crate) enum Gap {
     Argument(usize),
     Byte(Region, u64),
+    Cell(Region, u64, u64),
     Invalid,
 }
 
@@ -190,6 +191,10 @@ impl Sample<'_> {
                     return Err(Gap::Invalid);
                 }
                 let mut all = 0;
+                let known = |k| (self.look)(&Gap::Byte(region, at + k)).is_some();
+                if !(0..size.bytes()).any(known) {
+                    return Err(Gap::Cell(region, at, size.bytes()));
+                }
                 for k in 0..size.bytes() {
                     all |= self.get(Gap::Byte(region, at + k))? << (8 * k);
                 }

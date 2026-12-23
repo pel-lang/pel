@@ -1,10 +1,13 @@
-use crate::term::{FxMap, Kind, Name, Term, Type};
+mod pack;
+
+use crate::term::{Fx, FxMap, Kind, Name, Term, Type};
 use crate::thm::{events_from, Event, Step, Thm};
 use crate::Res;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
@@ -419,6 +422,14 @@ struct Recorder {
     events: usize,
     known: BTreeSet<Name>,
     scratch: Writer,
+    places: Vec<usize>,
+    placed: FxMap<(u64, Vec<usize>), usize>,
+}
+
+pub struct Packed {
+    pub body: Vec<u8>,
+    pub uses: Vec<usize>,
+    pub reads: BTreeSet<(char, Name)>,
 }
 
 enum Recording {
@@ -467,6 +478,10 @@ impl Recorder {
             self.flushed += w.out.len() as u64;
         } else {
             self.pending.extend_from_slice(w.out.as_bytes());
+        }
+        if let Some(id) = id {
+            self.places.resize(id + 1, usize::MAX);
+            self.places[id] = self.blocks.len();
         }
         self.blocks.push(Block {
             id,
@@ -533,6 +548,110 @@ impl Recorder {
         Ok(saved)
     }
 
+    fn content(&mut self, at: usize) -> Res<String> {
+        let (start, len) = (self.blocks[at].start, self.blocks[at].len);
+        let mut bytes = vec![0; len];
+        if start >= self.flushed {
+            let from = (start - self.flushed) as usize;
+            bytes.copy_from_slice(&self.pending[from..from + len]);
+        } else {
+            self.file.seek(SeekFrom::Start(start)).map_err(failed(&self.path))?;
+            self.file.read_exact(&mut bytes).map_err(failed(&self.path))?;
+            self.file.seek(SeekFrom::End(0)).map_err(failed(&self.path))?;
+        }
+        String::from_utf8(bytes).map_err(|e| e.to_string())
+    }
+
+    fn pack(&mut self, id: usize, outside: impl Fn(usize) -> bool) -> Res<Option<Packed>> {
+        let mut inside = BTreeSet::from([id]);
+        let mut todo = vec![id];
+        let mut uses = BTreeSet::new();
+        let mut reads = BTreeSet::new();
+        while let Some(id) = todo.pop() {
+            let Some(block) = self.places.get(id).and_then(|&at| self.blocks.get(at)) else {
+                return Ok(None);
+            };
+            reads.extend(block.reads.iter().cloned());
+            for &used in &block.uses {
+                if outside(used) {
+                    uses.insert(used);
+                } else if inside.insert(used) {
+                    todo.push(used);
+                }
+            }
+        }
+        let uses = uses.into_iter().collect::<Vec<_>>();
+        let order = uses.iter().chain(&inside).enumerate().map(|(n, &id)| (id, n)).collect::<FxMap<_, _>>();
+        let mut names = pack::Names::default();
+        let mut blocks = vec![];
+        for &id in &inside {
+            let text = self.content(self.places[id])?;
+            let mut own = vec![];
+            let Some(body) = pack::pack(&text, &mut names, |id| {
+                own.push(order[&id]);
+                own.len() - 1
+            }) else {
+                return Ok(None);
+            };
+            pack::number(&mut blocks, own.len());
+            own.into_iter().for_each(|n| pack::number(&mut blocks, n));
+            pack::number(&mut blocks, body.len());
+            blocks.extend(body);
+        }
+        let mut body = vec![];
+        pack::number(&mut body, names.list.len());
+        names.list.iter().for_each(|name| pack::text(&mut body, name));
+        body.extend(blocks);
+        Ok(Some(Packed { body, uses, reads }))
+    }
+
+    fn unpack(&mut self, body: &[u8], uses: &[usize], reads: &[(char, Name)]) -> Res<Option<usize>> {
+        self.flush(None)?;
+        let mut read = pack::Reader(body);
+        let mut parse = || {
+            let count = read.number()?;
+            let names = (0..count).map_while(|_| read.text()).collect::<Vec<_>>();
+            (names.len() == count).then_some(names)
+        };
+        let Some(names) = parse() else { return Ok(None) };
+        let mut known = uses.to_vec();
+        while !read.0.is_empty() {
+            let mut parse = || {
+                let count = read.number()?;
+                let own = (0..count).map_while(|_| known.get(read.number()?).copied()).collect::<Vec<_>>();
+                let size = read.number()?;
+                (own.len() == count).then_some((own, read.bytes(size)?))
+            };
+            let Some((own, body)) = parse() else { return Ok(None) };
+            let id = self.sealed + 1;
+            let mut w = std::mem::take(&mut self.scratch);
+            let done = pack::unpack(body, &names, &own, id, &mut w.out);
+            let start = w.out.trim_end().rfind('\n').unwrap_or(0);
+            let mut hash = Fx::default();
+            w.out[..start].hash(&mut hash);
+            let key = (hash.finish(), own);
+            let same = self.placed.get(&key).filter(|_| !read.0.is_empty());
+            if done.is_none() || same.is_some() {
+                known.extend(same);
+                w.out.clear();
+                self.scratch = w;
+                if done.is_none() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            self.sealed = id;
+            w.uses.extend(&key.1);
+            if read.0.is_empty() {
+                w.reads.extend(reads.iter().cloned());
+            }
+            self.block(w, Some(id))?;
+            self.placed.insert(key, id);
+            known.push(id);
+        }
+        Ok(known.last().copied().filter(|_| known.len() > uses.len()))
+    }
+
     fn finish(mut self, out: &Path, results: &[(Name, Thm, bool)]) -> Res<Export> {
         self.flush(None)?;
         for (name, t, shown) in results {
@@ -592,7 +711,7 @@ pub fn record(path: &Path, known: BTreeSet<Name>) -> Res<()> {
     let file = open.read(true).write(true).create(true).truncate(true).open(path);
     let file = file.map_err(failed(path))?;
     let (path, blocks) = (path.to_path_buf(), vec![]);
-    let mut recorder = Recorder { path, file, end: 0, pending: vec![], flushed: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default() };
+    let mut recorder = Recorder { path, file, end: 0, pending: vec![], flushed: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default(), places: vec![], placed: FxMap::default() };
     RECORDER.with_borrow_mut(|slot| {
         if let Some(Recording::Imports(saved)) = slot.take() {
             for (th, end) in saved {
@@ -626,6 +745,22 @@ pub fn seal(t: &Thm) -> Res<Thm> {
         }
         None => Ok(t.seal(0)),
     })
+}
+
+pub fn pack(t: &Thm, outside: impl Fn(usize) -> bool) -> Res<Option<Packed>> {
+    let Step::Sealed(id) = t.step() else { return Ok(None) };
+    RECORDER.with(|r| match r.borrow_mut().as_mut() {
+        Some(Recording::Proof(rec)) => rec.pack(*id, outside),
+        _ => Ok(None),
+    })
+}
+
+pub fn unpack(concl: &Term, body: &[u8], uses: &[usize], reads: &[(char, Name)]) -> Res<Option<Thm>> {
+    let id = RECORDER.with(|r| match r.borrow_mut().as_mut() {
+        Some(Recording::Proof(rec)) => rec.unpack(body, uses, reads),
+        _ => Ok(None),
+    })?;
+    id.map(|id| Ok(Thm::named("a stored proof", concl)?.seal(id))).transpose()
 }
 
 pub fn external(name: &str, concl: &Term) -> Res<Thm> {

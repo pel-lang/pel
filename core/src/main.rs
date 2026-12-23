@@ -68,33 +68,52 @@ fn run() -> Result<(), String> {
         }
     }
     if let [_, action, image, source, out, stored @ ..] = argv.as_slice() {
-        if action == "prove" {
+        let goal = match action.as_str() {
+            "prove" => Some(Goal::Proof),
+            "split" => Some(Goal::Apart),
+            _ => None,
+        };
+        if let Some(goal) = goal {
             if let [folder, again @ ..] = stored {
                 pel_core::flow::cache::open(Path::new(folder), again);
             }
             let bytes = fs::read(image).map_err(|e| e.to_string())?;
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
-            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, Goal::Proof) {
-                if unit.image != bytes {
+            if let Ok(pel_core::Route::Graph(unit)) = pel_core::route(&source, goal) {
+                if unit.image == bytes {
+                    if unit.candidate.is_empty() {
+                        return Err(pel_core::OPEN.into());
+                    }
+                    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+                    let out = Path::new(out);
+                    fs::write(out.join("search.txt"), pel_core::flow::cache::close())
+                        .map_err(|e| e.to_string())?;
+                    fs::write(out.join("reasons.txt"), unit.reasons).map_err(|e| e.to_string())?;
+                    let rows = unit.files.iter().map(|f| {
+                        let (proves, uses) = (f.proves.join(","), f.uses.join(","));
+                        format!("{}\t{}\t{proves}\t{uses}\n", f.name, f.text.len())
+                    });
+                    let rows = rows.collect::<String>();
+                    fs::write(out.join("pieces.txt"), rows).map_err(|e| e.to_string())?;
+                    let texts = fs::File::create(out.join("pieces.thy"));
+                    let mut texts = texts.map_err(|e| e.to_string())?;
+                    for file in &unit.files {
+                        let bytes = file.text.as_bytes();
+                        std::io::Write::write_all(&mut texts, bytes).map_err(|e| e.to_string())?;
+                    }
+                    return fs::write(out.join("candidate.thy"), unit.candidate)
+                        .map_err(|e| e.to_string());
+                }
+                if pel_core::reference(&source).is_err() {
                     return Err("the image differs from the compiled control graph".into());
                 }
-                if unit.candidate.is_empty() {
-                    return Err(pel_core::OPEN.into());
-                }
-                fs::create_dir_all(out).map_err(|e| e.to_string())?;
-                let out = Path::new(out);
-                fs::write(out.join("search.txt"), pel_core::flow::cache::close())
-                    .map_err(|e| e.to_string())?;
-                fs::write(out.join("reasons.txt"), unit.reasons).map_err(|e| e.to_string())?;
-                return fs::write(out.join("candidate.thy"), unit.candidate)
-                    .map_err(|e| e.to_string());
             }
             let code = pel_core::arm::inspect(&bytes)?;
             let sig = pel_core::parse::parse(&source)?.signature;
             sig.exported()?;
             let proof = pel_core::evidence::evidence(&code, &sig)?;
             fs::create_dir_all(out).map_err(|e| e.to_string())?;
-            for name in ["search.txt", "reasons.txt"] {
+            for name in ["search.txt", "reasons.txt", "pieces.txt", "pieces.thy"] {
                 fs::write(Path::new(out).join(name), "").map_err(|e| e.to_string())?;
             }
             return fs::write(Path::new(out).join("candidate.thy"), proof)
@@ -115,10 +134,7 @@ fn run() -> Result<(), String> {
     let [_, action, input, out, callers @ ..] = argv.as_slice() else {
         return Err("expected a command, source and output directory".into());
     };
-    let compile = matches!(
-        action.as_str(),
-        "compile" | "compile-scalar" | "compile-vector"
-    );
+    let compile = matches!(action.as_str(), "compile" | "compile-scalar");
     if !callers.is_empty() && !compile {
         return Err("unexpected arguments".into());
     }
@@ -140,7 +156,7 @@ fn run() -> Result<(), String> {
     }
     let goal = match action.as_str() {
         "reference" => Goal::Outline,
-        "compile-vector" => Goal::Lanes,
+        "compile-scalar" => Goal::Scalar,
         _ => Goal::Image,
     };
     if callers.is_empty() && (compile || action == "reference") {

@@ -339,10 +339,10 @@ fn times(a: u64, b: u64) -> (u64, u64) {
     let y = a & 4294967295;
     let u = b >> 32;
     let v = b & 4294967295;
-    let low = y * v;
-    let mid = (x * v).wrapping_add(low >> 32);
-    let rest = (y * u).wrapping_add(mid & 4294967295);
-    let high = (x * u).wrapping_add(mid >> 32).wrapping_add(rest >> 32);
+    let low = y.wrapping_mul(v);
+    let mid = x.wrapping_mul(v).wrapping_add(low >> 32);
+    let rest = y.wrapping_mul(u).wrapping_add(mid & 4294967295);
+    let high = x.wrapping_mul(u).wrapping_add(mid >> 32).wrapping_add(rest >> 32);
     return (high, rest << 32 | low & 4294967295);
 }
 
@@ -369,19 +369,23 @@ fn nearest(w: u64, power: usize) -> u64
         let down = base - scale + 1;
         if down >= 64 { return 0; }
         bits = bits >> down;
-        return bits + (bits & 1) >> 1;
+        return bits.wrapping_add(bits & 1) >> 1;
     }
     let mut up = scale - base;
     if low <= 1 && power >= 338 && power <= 365 && bits & 3 == 1 {
-        if bits << shift == high { bits = bits - 1; }
+        if bits << shift == high { bits = bits ^ 1; }
     }
-    bits = bits + (bits & 1) >> 1;
+    bits = bits.wrapping_add(bits & 1) >> 1;
     if bits >= 2 * HIDDEN { bits = HIDDEN; up = up + 1; }
     if up >= 2047 { return INFINITE; }
-    return (up << 52) + (bits - HIDDEN);
+    return up << 52 | bits & HIDDEN - 1;
 }
 
-fn scaled(w: u64, power: usize, bias: usize) -> u64 {
+fn scaled(w: u64, power: usize, bias: usize) -> u64
+    requires power <= 4 * BIAS, bias <= BIAS
+    ensures w > 0 && power + LOWEST > bias + 650 ==> result == INFINITE,
+        power + LOWEST < bias ==> result == 0
+{
     if power + LOWEST < bias { return 0; }
     if power + LOWEST > bias + 650 {
         if w == 0 { return 0; }
@@ -399,7 +403,7 @@ fn grow(big: &mut [u64], len: usize, by: u64, more: u64) -> usize
     while k < len
         invariant k <= len, len <= big.len(), len <= LIMBS
     {
-        let x = (big[k] * by).wrapping_add(carry);
+        let x = big[k].wrapping_mul(by).wrapping_add(carry);
         big[k] = x & 4294967295;
         carry = x >> 32;
         k = k + 1;
@@ -417,24 +421,34 @@ fn raise(big: &mut [u64], len: usize, fives: usize, twos: usize) -> usize
 {
     let mut n = len;
     let mut left = fives;
-    while left >= 13 {
+    while left >= 13
+        invariant n <= LIMBS, n <= big.len()
+    {
         n = grow(big, n, 1220703125, 0);
         left = left - 13;
     }
-    while left > 0 {
+    while left > 0
+        invariant n <= LIMBS, n <= big.len()
+    {
         n = grow(big, n, 5, 0);
         left = left - 1;
     }
     left = twos;
-    while left >= 31 {
+    while left >= 31
+        invariant n <= LIMBS, n <= big.len()
+    {
         n = grow(big, n, 1 << 31, 0);
         left = left - 31;
     }
-    while left >= 5 {
+    while left >= 5
+        invariant n <= LIMBS, n <= big.len()
+    {
         n = grow(big, n, 32, 0);
         left = left - 5;
     }
-    while left > 0 {
+    while left > 0
+        invariant n <= LIMBS, n <= big.len()
+    {
         n = grow(big, n, 2, 0);
         left = left - 1;
     }
@@ -460,7 +474,7 @@ fn compare(a: &[u64], n: usize, b: &[u64], m: usize) -> usize
 
 fn wholly(big: &mut [u64], s: &[u8], from: usize, end: usize) -> (usize, usize)
     requires from <= end, end <= s.len(), LIMBS <= big.len()
-    ensures result.0 <= LIMBS, result.0 <= big.len()
+    ensures result.0 <= LIMBS, result.0 <= big.len(), result.1 <= 771
 {
     let mut i = from;
     let mut n = 0;
@@ -469,7 +483,8 @@ fn wholly(big: &mut [u64], s: &[u8], from: usize, end: usize) -> (usize, usize)
     let mut unit = 1;
     let mut rest = 0;
     while i < end
-        invariant from <= i, i <= end, end <= s.len(), n <= LIMBS, n <= big.len(), LIMBS <= big.len()
+        invariant from <= i, i <= end, end <= s.len(), n <= LIMBS, n <= big.len(), LIMBS <= big.len(),
+            part < unit, unit <= 100000000, taken <= 770, rest <= 1
     {
         let c = s[i];
         i = i + 1;
@@ -483,7 +498,7 @@ fn wholly(big: &mut [u64], s: &[u8], from: usize, end: usize) -> (usize, usize)
         taken = taken + 1;
         part = part * 10 + (c - b'0');
         unit = unit * 10;
-        if unit == 1000000000 {
+        if unit > 100000000 {
             n = grow(big, n, unit, part);
             part = 0;
             unit = 1;
@@ -496,6 +511,13 @@ fn wholly(big: &mut [u64], s: &[u8], from: usize, end: usize) -> (usize, usize)
     }
     if unit > 1 { n = grow(big, n, unit, part); }
     return (n, taken);
+}
+
+fn past(a: usize, b: usize) -> usize
+    ensures result <= a
+{
+    if a > b { return a - b; }
+    return 0;
 }
 
 fn above(big: &mut [u64], s: &[u8], from: usize, end: usize, power: usize, bits: u64) -> usize
@@ -516,26 +538,22 @@ fn above(big: &mut [u64], s: &[u8], from: usize, end: usize, power: usize, bits:
     let mut high = 1;
     if m >> 32 > 0 { high = 2; }
     let exponent = power + 19 - taken;
-    let mut left = 0;
-    let mut right = 0;
-    if exponent >= BIAS { left = exponent - BIAS; } else { right = BIAS - exponent; }
-    let mut up = 0;
-    let mut down = 0;
-    if exponent + 1075 >= twos { up = exponent + 1075 - twos; } else { down = twos - exponent - 1075; }
-    let n = raise(big[0..LIMBS], count, left, up);
-    high = raise(big[LIMBS..SCRATCH], high, right, down);
+    let lowest = exponent + 1075;
+    let n = raise(big[0..LIMBS], count, past(exponent, BIAS), past(lowest, twos));
+    high = raise(big[LIMBS..SCRATCH], high, past(BIAS, exponent), past(twos, lowest));
     let order = compare(big[0..LIMBS], n, big[LIMBS..SCRATCH], high);
     return order;
 }
 
 fn exponent_of(s: &[u8], from: usize, end: usize, fraction: usize) -> usize
-    requires from <= end, end <= s.len(), fraction <= BIAS
+    requires from <= end, end <= s.len(), fraction < FAR
+    ensures result <= 2 * BIAS
 {
     let mut i = from;
     let mut e = 0;
     let mut minus = 0;
     while i < end
-        invariant from <= i, i <= end, end <= s.len(), e < BIAS
+        invariant from <= i, i <= end, end <= s.len(), e < 11 * FAR
     {
         let c = s[i];
         i = i + 1;
@@ -576,8 +594,8 @@ fn precise(big: &mut [u64], s: &[u8], from: usize, end: usize) -> u64
     let power = exponent_of(s, i, end, fraction) + rest;
     let low = scaled(w, power, BIAS);
     if sticky == 0 { return low; }
-    let high = scaled(w + 1, power, BIAS);
-    if low == high { return low; }
+    let high = scaled(w.wrapping_add(1), power, BIAS);
+    if low == high || w == 0 || power > BIAS + 400 || power + 400 < BIAS { return low; }
     let order = above(big, s, from, end, power, low);
     if order == 0 || order == 1 && low & 1 == 0 { return low; }
     return high;

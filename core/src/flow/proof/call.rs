@@ -1,6 +1,6 @@
 use super::{answer, cell, same};
 use super::{place, Part, Simulation, Writer, TRY};
-use crate::arm::{input, Reg, FRAME};
+use crate::arm::{input, Reg, FRAME, FUEL};
 use crate::flow::solve::Known;
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot, Term};
@@ -155,6 +155,8 @@ impl Writer<'_> {
                     law: self.outer.clone(),
                     inner: None,
                     code: self.code.clone(),
+                    system: None,
+                    spent: false,
                 };
                 &itself
             }
@@ -175,8 +177,14 @@ impl Writer<'_> {
         let landing = self.code.segments[&next].entry.clone();
         let back = self.code.segments[&next].back.clone();
         let stays = |x: Term| !own(x) && !back.contains_key(&x);
-        for (&x, &r) in landing.iter().filter(|e| stays(*e.0)) {
+        for (&x, &r) in landing.iter().filter(|e| *e.1 != FUEL && stays(*e.0)) {
             regs.insert(r, self.flow.show(x, &plain));
+        }
+        let fuel = self.flow.blocks[k].fuel.map(|x| self.flow.show(x, &plain));
+        let near_pure =
+            self.acting && callee.system.is_none() && callee.flow.blocks[0].fuel.is_none();
+        if let Some(fuel) = &fuel {
+            regs.insert(FUEL, fuel.clone());
         }
         let mut states = regs
             .iter()
@@ -200,6 +208,7 @@ impl Writer<'_> {
             "whole f p".into(),
             format!("p + {} < WORD", self.code.size),
         ];
+        premises.extend(self.acting.then(|| "bells K p".to_string()));
         premises.extend(self.past());
         let known = facts.texts(self.flow, &plain);
         premises.extend(known.iter().cloned());
@@ -276,9 +285,10 @@ impl Writer<'_> {
                 return Err("expected a slice argument".into());
             };
             let len = self.law.signature.room(Region(from));
-            let count = match buffer.unit.stride {
-                1 => words[size].clone(),
-                stride => format!("({} * {stride})", words[size]),
+            let count = match (words[size].parse::<u64>(), buffer.unit.stride) {
+                (_, 1) => words[size].clone(),
+                (Ok(n), stride) if n <= u64::MAX / stride => (n * stride).to_string(),
+                (_, stride) => format!("({} * {stride})", words[size]),
             };
             let (start, count) = (&words[at], &count);
             let first = match self.flow.node(args[at]) {
@@ -349,7 +359,7 @@ impl Writer<'_> {
                 swapped(swaps.len())
             ));
         }
-        let entry = callee.flow.order[0];
+        let entry = callee.flow.order.first().copied().unwrap_or(0);
         let demands = &callee.flow.blocks[entry].stated;
         let posed = self.flow.blocks[k].posed.clone();
         for ((_, asked), i) in demands.iter().zip(posed) {
@@ -412,9 +422,20 @@ impl Writer<'_> {
         line(format!(
             "have ready \"{need} q {before}\" {{ unfold [need{tag}_def]; {open}conjs >> {TRY} }}"
         ));
-        line(format!("have ran \"returns f R W (Mach q z c {} {physical} nf vf) ({done} q {before})\" {{ {start} }}", place(far)));
+        let state = format!(
+            "(Mach q z c {} {physical} nf vf) ({done} q {before})",
+            place(far)
+        );
+        if near_pure {
+            line(format!(
+                "have swift \"returns  f R W {state}\" {{ {start} }}"
+            ));
+            start = "apply acts_pure; assumption".into();
+        }
+        line(format!("have ran \"returns f R W {state}\" {{ {start} }}"));
+        let follow = if self.acting { "acts_follow" } else { "follow" };
         line(format!(
-            "apply follow \"{done} q {before}\" {{ assumption }}"
+            "apply {follow} \"{done} q {before}\" {{ assumption }}"
         ));
         line("intro".into());
         line(format!(
@@ -430,7 +451,15 @@ impl Writer<'_> {
         let names = names.join(" ");
         ends.extend(callee.kept().map(|r| same("u", "q", r)));
         ends.extend(callee.left("u", "q"));
-        ends.push("(!j. 16 <= j ==> ~scratch j ==> u j = q j)".into());
+        if self.acting && !near_pure {
+            let less = if callee.spent { "<" } else { "<=" };
+            ends.push(format!("u 1000 {less} q 1000"));
+        }
+        let firm = "!j. 16  <= j ==> ~scratch  j ==> u j = q j";
+        ends.push(match near_pure {
+            true => format!("({firm})"),
+            false => "(!j. 16 <= j ==> ~scratch j ==> u j = q j)".into(),
+        });
         let ends = ends.join(" /\\ ");
         let landed = self.veiled("g", "m");
         line(format!("have down \"?u x1 x2 x3 x4. t = Mach u x1 x2 (q 30) {landed} x3 x4 /\\ {ends}\" {{ apply landed \"t\" \"\\u. {ends}\" \"{landed}\" \"q 30\"; assumption }}"));
@@ -438,7 +467,13 @@ impl Writer<'_> {
         line(format!(
             "have shape \"t = Mach u x1 x2 {home} {landed} x3 x4\" {{ have flat \"t = Mach u x1 x2 (q 30) {landed} x3 x4\" {{ assumption }}; unfold_at flat [link]; assumption }}"
         ));
-        line("have after \"!j. 16 <= j ==> ~scratch j ==> u j = q j\" { assumption }".into());
+        if near_pure {
+            line(format!("have firm \"{firm}\" {{ assumption }}"));
+            line("have after \"!j. 16 <= j ==> ~scratch j ==> u j = q j\" { intro; apply firm { arith } { apply not_passing; assumption } }".into());
+            line(format!("have c{FUEL} \"u 1000 = {}\" {{ have near \"u 1000 = q 1000\" {{ apply firm {{ arith }} {{ simp [scratch _def] }} }}; arith }}", regs[&FUEL]));
+        } else {
+            line("have after \"!j. 16 <= j ==> ~scratch j ==> u j = q j\" { assumption }".into());
+        }
         let rules = if rules.is_empty() {
             String::new()
         } else {
@@ -463,9 +498,11 @@ impl Writer<'_> {
             slot => plain(slot),
         };
         let fresh = self.flow.blocks[next].fresh;
+        let tank = self.flow.blocks[next].tank;
         let here = |slot: Slot| match slot {
             Slot::Param(p) if result.contains(&p) => value(p).unwrap_or_default(),
             Slot::Param(p) if fresh == Some(p) => "m".into(),
+            Slot::Param(p) if tank == Some(p) => "(u 1000)".into(),
             slot => plain(slot),
         };
         let stated = self.flow.blocks[next].stated.clone();
@@ -523,7 +560,7 @@ impl Writer<'_> {
                 }
             };
             line(format!(
-                "have moved \"live {own} {before} m\" {{ assumption }}"
+                "have moved \"live {own} {before} m\" {{ assumption | {{ simp >> assumption }} }}"
             ));
             let mut arms = Vec::new();
             for v in &spans {
@@ -563,7 +600,7 @@ impl Writer<'_> {
         } else {
             line(format!("have quiet \"m = {before}\" {{ assumption }}"));
         }
-        for &r in regs.keys().filter(|r| **r >= FRAME) {
+        for &r in regs.keys().filter(|r| (FRAME..FUEL).contains(*r)) {
             let (now, then) = (self.kept_at(r, "u", "g"), self.kept_at(r, "u", "deep"));
             line(format!("have c{r} \"{now} = {}\" {{ have near \"{now} = {then}\" {{ apply cell_still \"g\" \"deep\" \"H\" \"q 31\" {{ assumption }} {{ arith }} }}; arith }}", regs[&r]));
         }
@@ -614,6 +651,9 @@ impl Writer<'_> {
         line(close);
         text.push_str("qed\n");
         self.lemmas.push_str(&text);
+        if self.acting {
+            self.line("apply leave");
+        }
         self.line(format!(
             "apply cross{k} \"f\" \"R\" \"W\"{} \"r\" \"h\" \"p\"{}",
             self.given(),
@@ -624,8 +664,13 @@ impl Writer<'_> {
         ));
         let mut close = self.basics() + &" { assumption }".repeat(known.len() + loops.len());
         let rules = m.rules();
-        close.push_str(&format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }} }}").repeat(states.len() - if self.tall { 4 } else { 2 }));
-        close.push_str(&" { intro; { { apply saved >> assumption } | { ifs >> { arith | { apply saved >> assumption } } } | STILL | { simp [UPDATE_def]; ifs >> { arith | { apply saved >> assumption } } } } } { simp [UPDATE_def] }".replace("STILL", &m.still(&[30])));
+        let fuel = if self.acting {
+            m.fueled(&[30])
+        } else {
+            String::new()
+        };
+        close.push_str(&format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }}{fuel} }}").repeat(states.len() - if self.tall { 4 } else { 2 }));
+        close.push_str(&" { intro; { { apply saved >> assumption } | { ifs >> { arith | { apply saved >> assumption } } } | STILL | { simp [UPDATE_def]; ifs >> { arith | { apply saved >> assumption } } } } } { simp [UPDATE_def] }".replace("STILL", &m.still(&[30], self.acting)));
         if self.tall {
             close.push_str(&format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | {{ simp [UPDATE_def{rules}] >> arith }} }} {{ assumption }}"));
         }
