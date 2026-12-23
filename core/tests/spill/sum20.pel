@@ -1,0 +1,24 @@
+fn sum20(s: &[u8], a: usize, b: usize) -> usize
+    requires s.len() >= 18, a < 1000, b < 1000
+    ensures result == s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7] + s[8] + s[9] + s[10] + s[11] + s[12] + s[13] + s[14] + s[15] + s[16] + s[17] + a + b
+{
+    let x0 = s[0];
+    let x1 = s[1];
+    let x2 = s[2];
+    let x3 = s[3];
+    let x4 = s[4];
+    let x5 = s[5];
+    let x6 = s[6];
+    let x7 = s[7];
+    let x8 = s[8];
+    let x9 = s[9];
+    let x10 = s[10];
+    let x11 = s[11];
+    let x12 = s[12];
+    let x13 = s[13];
+    let x14 = s[14];
+    let x15 = s[15];
+    let x16 = s[16];
+    let x17 = s[17];
+    return x17 + x16 + x15 + x14 + x13 + x12 + x11 + x10 + x9 + x8 + x7 + x6 + x5 + x4 + x3 + x2 + x1 + x0 + b + a;
+}

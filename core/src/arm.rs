@@ -10,6 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Reg = u8;
 
+pub const SLOT: Reg = 32;
+
+pub fn cell(state: &str, r: Reg) -> String {
+    match r.checked_sub(SLOT) {
+        Some(n) => format!("dget {state} {n}"),
+        None => format!("{state} {r}"),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Insn<R = Reg> {
     Movz(R, u16),
@@ -31,6 +40,8 @@ pub enum Insn<R = Reg> {
     Store(R, R, R, Size),
     Fetch(R, R, R, Size),
     Place(R, R, R, Size),
+    Stash(Reg, R),
+    Recall(R, Reg),
     LoadPair(R, R, R),
     StorePair(R, R, R),
     Cmp(R, R),
@@ -54,7 +65,7 @@ impl Insn {
             Movz(d, _) | Movk(d, ..) | Mov(d, _) | Field(d, ..) => Some(d),
             Add(d, ..) | Mul(d, ..) | Div(d, ..) | And(d, ..) | Or(d, ..) | Xor(d, ..) => Some(d),
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
-            Load(d, ..) | Fetch(d, ..) => Some(d),
+            Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) => Some(d),
             _ => None,
         }
     }
@@ -84,6 +95,8 @@ impl Insn {
             Store(t, n, m, size) => 0x38206800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Fetch(t, n, m, size) => 0x38607800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Place(t, n, m, size) => 0x38207800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
+            Stash(d, n) => 0x9e670000 | rn(n) | rd(d - SLOT),
+            Recall(d, n) => 0x9e660000 | rn(n - SLOT) | rd(d),
             LoadPair(t, u, b) => 0xa8c10000 | (rd(u) << 10) | rn(b) | rd(t),
             StorePair(t, u, b) => 0xa8810000 | (rd(u) << 10) | rn(b) | rd(t),
             Cmp(n, m) => 0xeb00001f | rm(m) | rn(n),
@@ -126,6 +139,8 @@ impl Insn {
             Place(d, n, m, Size::Double) => format!("Strq {d} {n} {m}"),
             Fetch(d, n, m, size) => format!("Ext (Ldsr {} 1 {d} {n} {m} 3 1)", size as u8),
             Place(d, n, m, size) => format!("Ext (Ldsr {} 0 {d} {n} {m} 3 1)", size as u8),
+            Stash(d, n) => format!("Vector (Vfmovd {} {n})", d - SLOT),
+            Recall(d, n) => format!("Vector (Vfmovx {d} {})", n - SLOT),
             LoadPair(t, u, b) => format!("Ext (Ldp 2 1 {t} {u} {b} 2 16)"),
             StorePair(t, u, b) => format!("Ext (Ldp 2 0 {t} {u} {b} 2 16)"),
             Cmp(n, m) => format!("Cmp {n} {m}"),

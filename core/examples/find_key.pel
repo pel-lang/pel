@@ -1,0 +1,125 @@
+const NONE: usize = 18446744073709551615;
+const SEED: usize = 14695981039346656037;
+const PRIME: usize = 1099511628211;
+
+spec fn hash(s: &[u8], from: usize, n: usize) -> usize {
+    if n == 0 { SEED } else { (hash(s, from, n - 1) ^ s[from + n - 1]).wrapping_mul(PRIME) }
+}
+
+spec fn same(a: &[u8], from: usize, b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { same(a, from, b, n - 1) && a[from + n - 1] == b[n - 1] }
+}
+
+spec fn size(m: &[u8], at: usize) -> usize { m.read_u32_le(at) }
+
+spec fn holds(m: &[u8], at: usize, key: &[u8]) -> bool {
+    size(m, at) == key.len() && same(m, at + 8, key, key.len()) == true
+}
+
+spec fn home(m: &[u8], at: usize, mask: usize) -> usize { hash(m, at + 8, size(m, at)) >> 32 & mask }
+
+spec fn spot(cap: usize, from: usize, d: usize) -> usize {
+    if from + d < cap { from + d } else { from + d - cap }
+}
+
+spec fn gap(cap: usize, from: usize, j: usize) -> usize {
+    if from <= j { j - from } else { j + cap - from }
+}
+
+spec fn full(t: &[u64], from: usize, n: usize) -> bool {
+    if n == 0 { true } else { full(t, from, n - 1) && t[spot(t.len(), from, n - 1)] != 0 }
+}
+
+lemma held(t: &[u64], from: usize, d: usize, n: usize)
+    ensures d < n && full(t, from, n) == true ==> t[spot(t.len(), from, d)] != 0
+{
+    induction n;
+}
+
+lemma back(cap: usize, from: usize, j: usize)
+    requires from < cap, j < cap
+    ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
+{}
+
+lemma equal(a: &[u8], from: usize, b: &[u8], n: usize)
+    ensures same(a, from, b, n) == true ==> hash(a, from, n) == hash(b, 0, n)
+{
+    induction n;
+}
+
+lemma differ(a: &[u8], from: usize, b: &[u8], i: usize, n: usize)
+    ensures i < n && a[from + i] != b[i] ==> same(a, from, b, n) == false
+{
+    induction n;
+}
+
+fn digest(s: &[u8]) -> usize
+    ensures result == hash(s, 0, s.len())
+{
+    let mut h = SEED;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), h == hash(s, 0, i)
+    {
+        h = (h ^ s[i]).wrapping_mul(PRIME);
+        i = i + 1;
+    }
+    return h;
+}
+
+fn matches(a: &[u8], from: usize, b: &[u8]) -> bool
+    requires from + b.len() <= a.len(), b.len() < 4294967296
+    ensures result == same(a, from, b, b.len())
+{
+    let mut i = 0;
+    while i < b.len()
+        invariant i <= b.len(), same(a, from, b, i) == true
+    {
+        if a[from + i] != b[i] {
+            differ(a, from, b, i, b.len());
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn find_key(t: &[u64], m: &[u8], key: &[u8]) -> usize
+    requires t.len() > 0, t.len() < 4294967296, key.len() < 4294967296,
+        forall j in 0..t.len(): t[j] != 0 ==> t[j] + 7 <= m.len(),
+        forall j in 0..t.len(): t[j] != 0 ==> t[j] + 7 + size(m, t[j] - 1) <= m.len(),
+        forall j in 0..t.len(): t[j] != 0 ==>
+            full(t, home(m, t[j] - 1, t.len() - 1), gap(t.len(), home(m, t[j] - 1, t.len() - 1), j)) == true
+    ensures result != NONE ==> holds(m, result, key) == true,
+        forall j in 0..t.len(): result == NONE && t[j] != 0 ==> holds(m, t[j] - 1, key) == false
+{
+    let mask = t.len() - 1;
+    let h = digest(key);
+    let from = h >> 32 & mask;
+    let mut i = from;
+    let mut d = 0;
+    while d < t.len()
+        invariant d <= t.len(), i < t.len(), i == spot(t.len(), from, d) || d == t.len(),
+            full(t, from, d) == true,
+            forall j in 0..d: holds(m, t[spot(t.len(), from, j)] - 1, key) == false
+    {
+        let e = t[i];
+        if e == 0 {
+            forall j in 0..t.len(): back(t.len(), from, j);
+            forall j in 0..t.len(): held(t, from, d, gap(t.len(), from, j));
+            forall j in 0..t.len(): equal(m, t[j] - 1 + 8, key, key.len());
+            return NONE;
+        }
+        let at = e - 1;
+        if m.read_u32_le(at) == key.len() {
+            let ok = matches(m, at + 8, key);
+            if ok == true { return at; }
+        }
+        assert holds(m, at, key) == false;
+        i = i + 1;
+        if i == t.len() { i = 0; }
+        d = d + 1;
+    }
+    forall j in 0..t.len(): back(t.len(), from, j);
+    return NONE;
+}

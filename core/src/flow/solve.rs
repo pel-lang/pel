@@ -1,5 +1,5 @@
 use super::spec::{Actual, Tree, View};
-use super::{plain, Claim, Fact, Flow, Node, Path, Slot, Term};
+use super::{plain, Claim, Fact, Flow, Names, Node, Path, Slot, Term};
 use crate::model::{Cmp, Region, Size, Width};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -639,6 +639,18 @@ impl<'a> Solver<'a> {
         false
     }
 
+    fn exact(&self, s: &State, x: Term) -> bool {
+        match self.flow.node(x) {
+            Node::Add(a, b) | Node::Mul(a, b) => self.exact(s, a) && self.exact(s, b),
+            Node::Sub(a, b) => {
+                self.exact(s, a)
+                    && self.exact(s, b)
+                    && self.flow.entails(&s.facts, Fact(b, Cmp::Le, a))
+            }
+            _ => true,
+        }
+    }
+
     fn octets(&mut self, s: &mut State, x: Term) -> bool {
         let Node::Load(memory, region, index, size) = self.flow.node(x) else {
             return false;
@@ -658,7 +670,7 @@ impl<'a> Solver<'a> {
         let width = self.flow.constant(size.bytes());
         let end = self.flow.term(Node::Add(index, width));
         let length = self.flow.extent(region);
-        if !self.flow.entails(&s.facts, Fact(end, Cmp::Le, length)) {
+        if !self.exact(s, index) || !self.flow.entails(&s.facts, Fact(end, Cmp::Le, length)) {
             return false;
         }
         let [heap, at, text] = [memory, index, x].map(|x| self.flow.show(x, &plain));
@@ -1048,12 +1060,60 @@ impl<'a> Solver<'a> {
         if text != format!("({call} = {raw})") {
             let opened = name;
             let name = self.fresh("fact");
+            let mut pairs = Vec::new();
+            self.differ(leaf, value, &names, &mut pairs);
+            let evens = pairs
+                .iter()
+                .enumerate()
+                .map(|(i, (a, b))| format!("have even{i} \"{a} = {b}\" {ARITH}; "))
+                .collect::<String>();
+            let rules = (0..pairs.len())
+                .map(|i| format!(", even{i}"))
+                .collect::<String>();
+            let direct = match pairs.is_empty() {
+                true => String::new(),
+                false => format!(" | {{ {evens}rewrite [{opened}{rules}] }}"),
+            };
             self.line(&format!(
-                "have {name} \"{text}\" {{ arith | {{ simp [add_assoc] >> arith }} | {{ rewrite [{opened}]; simp [add_assoc] }} }}"
+                "have {name} \"{text}\" {{ arith | {{ simp [add_assoc] >> arith }}{direct} | {{ rewrite [{opened}]; simp [add_assoc] }} }}"
             ));
         }
         s.facts.push(fact);
         true
+    }
+
+    fn differ(&self, raw: Term, real: Term, names: Names, out: &mut Vec<(String, String)>) {
+        let flow = &*self.flow;
+        match (flow.node(raw), flow.node(real)) {
+            (Node::Load(_, _, a, _), Node::Load(_, _, b, _))
+            | (Node::Wrap(a), Node::Wrap(b))
+            | (Node::Pow2(a), Node::Pow2(b)) => self.differ(a, b, names, out),
+            (Node::Div(a, b), Node::Div(c, d))
+            | (Node::Mod(a, b), Node::Mod(c, d))
+            | (Node::Mul(a, b), Node::Mul(c, d))
+            | (Node::Bits(_, a, b), Node::Bits(_, c, d)) => {
+                self.differ(a, c, names, out);
+                self.differ(b, d, names, out);
+            }
+            (Node::Spec(j, a), Node::Spec(k, b)) if j == k => {
+                for pair in flow.lists[a].iter().zip(&flow.lists[b]) {
+                    match pair {
+                        (Actual::Slice(_, _, i, n), Actual::Slice(_, _, j, l)) => {
+                            self.differ(*i, *j, names, out);
+                            self.differ(*n, *l, names, out);
+                        }
+                        (Actual::Scalar(x), Actual::Scalar(y)) => self.differ(*x, *y, names, out),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {
+                let pair = (flow.show(raw, names), flow.show(real, &plain));
+                if pair.0 != pair.1 && !out.contains(&pair) {
+                    out.push(pair);
+                }
+            }
+        }
     }
 
     fn matches(&mut self, pattern: Term, p: usize, x: Term) -> Option<Term> {

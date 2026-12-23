@@ -1,3 +1,4 @@
+use super::{cell, same};
 use super::{place, Simulation, Writer, TRY};
 use crate::flow::solve::Known;
 use crate::flow::spec::Actual;
@@ -133,9 +134,9 @@ impl Writer<'_> {
         }
         let mut states = regs
             .iter()
-            .map(|(r, text)| format!("q {r} = {text}"))
+            .map(|(r, text)| format!("{} = {text}", cell("q", *r)))
             .collect::<Vec<_>>();
-        states.extend(self.kept().iter().map(|r| format!("q {r} = r {r}")));
+        states.extend(self.kept().iter().map(|&r| same("q", "r", r)));
         let saved = self.saved().replace("u j", "q j");
         states.push(format!("({saved})"));
         let back = place(near);
@@ -174,10 +175,16 @@ impl Writer<'_> {
             text.push('\n');
         };
         for (r, word) in &regs {
-            line(format!("have a{r} \"q {r} = {word}\" {{ assumption }}"));
+            line(format!(
+                "have a{r} \"{} = {word}\" {{ assumption }}",
+                cell("q", *r)
+            ));
         }
         for r in self.kept() {
-            line(format!("have b{r} \"q {r} = r {r}\" {{ assumption }}"));
+            line(format!(
+                "have b{r} \"{}\" {{ assumption }}",
+                same("q", "r", r)
+            ));
         }
         line(format!("have calm \"{saved}\" {{ assumption }}"));
         line(format!("have link \"q 30 = {back}\" {{ assumption }}"));
@@ -285,15 +292,15 @@ impl Writer<'_> {
         ));
         line(format!("unfold_at over [done{tag}_def]"));
         let mut ends = vec!["u 0 = v".to_string()];
-        ends.extend(callee.kept().map(|r| format!("u {r} = q {r}")));
-        ends.push("(!j. 16 <= j ==> u j = q j)".into());
+        ends.extend(callee.kept().map(|r| same("u", "q", r)));
+        ends.push("(!j. 16 <= j ==> ~scratch j ==> u j = q j)".into());
         let ends = ends.join(" /\\ ");
         line(format!("have down \"?u x1 x2 x3 x4. t = Mach u x1 x2 (q 30) m x3 x4 /\\ {ends}\" {{ apply landed \"t\" \"\\u. {ends}\" \"m\" \"q 30\"; assumption }}"));
         line("cases down".into());
         line(format!(
             "have shape \"t = Mach u x1 x2 {back} m x3 x4\" {{ have flat \"t = Mach u x1 x2 (q 30) m x3 x4\" {{ assumption }}; unfold_at flat [link]; assumption }}"
         ));
-        line("have after \"!j. 16 <= j ==> u j = q j\" { assumption }".into());
+        line("have after \"!j. 16 <= j ==> ~scratch j ==> u j = q j\" { assumption }".into());
         let rules = if rules.is_empty() {
             String::new()
         } else {
@@ -419,10 +426,19 @@ impl Writer<'_> {
             line(format!("have quiet \"m = {before}\" {{ assumption }}"));
         }
         for &r in regs.keys().filter(|r| !callee.code.touched.contains(r)) {
-            line(format!("have c{r} \"u {r} = {}\" {{ have near \"u {r} = q {r}\" {{ assumption }}; arith }}", regs[&r]));
+            line(format!(
+                "have c{r} \"{} = {}\" {{ have near \"{}\" {{ assumption }}; arith }}",
+                cell("u", r),
+                regs[&r],
+                same("u", "q", r)
+            ));
         }
         for r in self.kept() {
-            line(format!("have d{r} \"u {r} = r {r}\" {{ have near \"u {r} = q {r}\" {{ assumption }}; arith }}"));
+            line(format!(
+                "have d{r} \"{}\" {{ have near \"{}\" {{ assumption }}; arith }}",
+                same("u", "r", r),
+                same("u", "q", r)
+            ));
         }
         let quiet = if writes { "" } else { "; rewrite [quiet]" };
         line(format!("rewrite [shape]{quiet}"));
@@ -438,7 +454,7 @@ impl Writer<'_> {
         close.push_str(&format!(" {TRY}").repeat(state.claims.len()));
         close.push_str(&" { assumption }".repeat(state.cases.len() + state.live.len()));
         let count = self.code.segments[&next].entry.len() + self.kept().len();
-        write!(close, " {{ apply arrive{next}{} {{ intro; have near \"u j = q j\" {{ apply after; assumption }}; have old \"q j = r j\" {{ apply calm >> assumption }}; arith }} }}", " { assumption | arith | simp }".repeat(count)).unwrap();
+        write!(close, " {{ apply arrive{next}{} {{ intro; have near \"u j = q j\" {{ apply after >> assumption }}; have old \"q j = r j\" {{ apply calm >> assumption }}; arith }} }}", " { assumption | arith | simp }".repeat(count)).unwrap();
         close.push_str(&" { assumption }".repeat(self.flow.blocks[next].loops.len()));
         line(close);
         text.push_str("qed\n");

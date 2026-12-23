@@ -121,7 +121,7 @@ theorem same_observation: !t q v m r preserve_from keep.
 proof
   apply mach_induct; intro; unfold_at h1 [observed_def]
   have link "q 30 = r 30" { apply h4; assumption }
-  unfold [observed_def]; conjs >> { assumption | arith | { intro; have prior "x0 i = q i" { apply h7; arith }; have after "q i = r i" { apply h4; assumption }; arith } }
+  unfold [observed_def]; conjs >> { assumption | arith | { intro; have prior "x0 i = q i" { apply h7 >> { assumption | arith } }; have after "q i = r i" { apply h4; assumption }; arith } }
 qed
 
 theorem forward_result: !law q r preserve_from keep h t after.
@@ -167,7 +167,7 @@ qed
 
 theorem resume_target: !t q law f R W h P.
   promises 16 law q h t ==>
-  (!v m u z c nf vf. u 0 = v ==> (!j. 16 <= j ==> u j = q j) ==>
+  (!v m u z c nf vf. u 0 = v ==> (!j. 16 <= j ==> ~scratch j ==> u j = q j) ==>
      law q h v m ==> returns f R W (Mach u z c (q 30) m nf vf) P) ==>
   returns f R W t P
 proof
@@ -177,7 +177,7 @@ qed
 
 theorem invoke_then: !input law ret f R W p h q z c nf vf P.
   callee 16 input law f R W p h ret ==> q 30 < p ==> input R W q h ==>
-  (!v m u z2 c2 nf2 vf2. u 0 = v ==> (!j. 16 <= j ==> u j = q j) ==>
+  (!v m u z2 c2 nf2 vf2. u 0 = v ==> (!j. 16 <= j ==> ~scratch j ==> u j = q j) ==>
     law q h v m ==> returns f R W (Mach u z2 c2 (q 30) m nf2 vf2) P) ==>
   returns f R W (Mach q z c p h nf vf) P
 proof
@@ -202,7 +202,7 @@ qed
 theorem read_call: !input law r after f R W p h q z c nf vf P.
   callee 16 input law f R W p h (r 30) ==> q 30 < p ==> input R W q h ==>
   (!reply m. law q h reply m ==> m = h /\ after r h reply h) ==>
-  (!reply u z2 c2 nf2 vf2. u 0 = reply ==> (!j. 16 <= j ==> u j = q j) ==>
+  (!reply u z2 c2 nf2 vf2. u 0 = reply ==> (!j. 16 <= j ==> ~scratch j ==> u j = q j) ==>
     after r h reply h ==> returns f R W (Mach u z2 c2 (q 30) h nf2 vf2) P) ==>
   returns f R W (Mach q z c p h nf vf) P
 proof
@@ -214,19 +214,19 @@ qed
 theorem restored_call: !input law r arg after f R W p h q z c nf vf P.
   callee 16 input law f R W p h (r 30) ==> q 30 < p ==> input R W q h ==>
   q 16 = r 30 ==> q 17 = arg ==>
-  (!j. 18 <= j ==> ~(j = 30) ==> q j = r j) ==>
+  (!j. 18 <= j ==> ~scratch j ==> ~(j = 30) ==> q j = r j) ==>
   (!reply m. law q h reply m ==> m = h /\ after r h reply h) ==>
   (!reply u z2 c2 nf2 vf2. u 0 = reply ==> u 16 = r 30 ==> u 17 = arg ==>
-    (!j. 18 <= j ==> ~(j = 30) ==> u j = r j) ==>
+    (!j. 18 <= j ==> ~scratch j ==> ~(j = 30) ==> u j = r j) ==>
     after r h reply h ==> returns f R W (Mach u z2 c2 (q 30) h nf2 vf2) P) ==>
   returns f R W (Mach q z c p h nf vf) P
 proof
   intro; apply read_call "input" "law" "r" "after" { assumption } { assumption } { assumption } { assumption }
   intro; apply h8 "reply"
   { assumption }
-  { have same "u 16 = q 16" { apply h10; arith }; arith }
-  { have same "u 17 = q 17" { apply h10; arith }; arith }
-  { intro; have left "u j = q j" { apply h10; arith }
+  { have same "u 16 = q 16" { apply h10 { arith } { simp [scratch_def] } }; arith }
+  { have same "u 17 = q 17" { apply h10 { arith } { simp [scratch_def] } }; arith }
+  { intro; have left "u j = q j" { apply h10 >> { assumption | arith } }
     have right "q j = r j" { apply h6 >> assumption }; arith }
   { assumption }
 qed

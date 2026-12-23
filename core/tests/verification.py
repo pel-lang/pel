@@ -1127,6 +1127,41 @@ class Verification(unittest.TestCase):
             with self.subTest(new=new), self.assertRaisesRegex(Rejected, cause):
                 self.session.check(source.replace(old, new))
 
+    def test_spilled_values(self):
+        names = ("sum20", "mirror", "mixes")
+        sources = {n: (CORE / f"tests/spill/{n}.pel").read_bytes() for n in names}
+        exe = self.link(
+            CORE / "tests/spill.c", "spill", dict.fromkeys(names, {}), sources=sources
+        )
+        subprocess.run([exe], check=True, timeout=20)
+        for name, old, new in (
+            ("sum20", b"+ x0 + b + a;", b"+ x1 + b + a;"),
+            ("mirror", b"out[3] = x10;", b"out[3] = x11;"),
+            ("mixes", b"mix(x0, x1)", b"mix(x1, x0)"),
+        ):
+            self.assertIn(old, sources[name])
+            with (
+                self.subTest(new=new),
+                self.assertRaisesRegex(Rejected, "postcondition"),
+            ):
+                self.session.check(sources[name].replace(old, new))
+
+    def test_byte_string_lookup(self):
+        exe = self.link(CORE / "tests/find_key.c", "find_key", {"find_key": {}})
+        subprocess.run([exe], check=True, timeout=20)
+        source = example("find_key")
+        for old, new in (
+            (b"if i == t.len() { i = 0; }", b""),
+            (b"if e == 0 {", b"if e == 1 {"),
+            (b"== key.len() {\n", b"<= key.len() {\n"),
+            (b"if ok == true {", b"if ok == false {"),
+            (b"matches(m, at + 8, key)", b"matches(m, at + 7, key)"),
+            (b"let h = digest(key);", b"let h = digest(m);"),
+        ):
+            self.assertIn(old, source)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new, 1))
+
     def test_wrapping_arithmetic(self):
         source = b"""fn mix(k: usize, n: usize) -> usize
             ensures result == (k.wrapping_mul(11400714819323198485) >> 32).wrapping_add(n)
