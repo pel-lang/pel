@@ -1,5 +1,8 @@
+mod apart;
 pub(crate) mod constant;
+mod example;
 mod failure;
+mod ghost;
 mod history;
 mod layout;
 pub(crate) mod literal;
@@ -11,8 +14,11 @@ mod scope;
 mod search;
 mod signed;
 mod spec;
+mod strip;
 mod system;
 mod table;
+mod together;
+mod turn;
 mod vector;
 use crate::model::{Access, Cmp, Part, Signature, Size, Unit, Width};
 pub use nest::conditional;
@@ -21,6 +27,7 @@ pub use spec::{Body, Kind, Lemma, Spec, Step};
 use std::sync::Arc;
 pub use system::{Kernel, System, Word};
 pub use table::Table;
+pub use together::{Team, COUNT, ROOM, TARGET};
 pub use vector::Lane;
 
 #[derive(Clone, Debug)]
@@ -145,9 +152,11 @@ pub struct Function {
     pub effects: bool,
     pub inline: bool,
     pub system: Option<System>,
+    pub team: Option<Team>,
     pub decreases: Option<(usize, Expr)>,
     pub locals: Vec<(String, Unit, u64)>,
     pub requires: Vec<(usize, Claim)>,
+    pub example: Vec<(usize, Claim)>,
     pub ensures: Vec<(usize, Claim)>,
     pub body: Vec<Line>,
     pub helpers: Vec<Self>,
@@ -218,6 +227,7 @@ struct Parser<'a> {
     types: Vec<(String, Shape)>,
     functions: Vec<Form>,
     ghosts: Vec<Form>,
+    shades: Vec<String>,
     answers: Vec<Shape>,
     tables: Vec<Table>,
     texts: Option<(String, Vec<u8>)>,
@@ -225,6 +235,9 @@ struct Parser<'a> {
     acting: bool,
     outside: bool,
     failing: bool,
+    crew: Option<String>,
+    facts: Vec<(usize, Claim)>,
+    teams: Vec<Function>,
     history: history::History,
     pending: Vec<Line>,
     writes: usize,
@@ -309,6 +322,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         types: Vec::new(),
         functions: Vec::new(),
         ghosts: Vec::new(),
+        shades: Vec::new(),
         answers: Vec::new(),
         tables: Vec::new(),
         texts: None,
@@ -316,6 +330,9 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         acting: false,
         outside: false,
         failing: false,
+        crew: None,
+        facts: Vec::new(),
+        teams: Vec::new(),
         history: history::History::default(),
         pending: Vec::new(),
         writes: 0,
@@ -633,6 +650,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.ident()?;
             let name = self.recalled(name)?;
+            self.lit(&name)?;
             if let Some(value) = self.seen(&name, depth)? {
                 Ok(value)
             } else if let Some((_, x)) = self.constants.iter().find(|(c, _)| *c == name) {
@@ -951,7 +969,9 @@ impl<'a> Parser<'a> {
                     if level == 0 {
                         return !matches!(
                             self.tokens[pos + 1].1,
-                            "+" | "-"
+                            "as" | "."
+                                | "+"
+                                | "-"
                                 | "*"
                                 | "/"
                                 | "%"
@@ -1133,6 +1153,9 @@ impl<'a> Parser<'a> {
             }
             false => None,
         };
+        if self.token() == "ensures" {
+            return Err("only 'for' and 'together' take 'ensures', use 'invariant'".into());
+        }
         let claims = self.claims("invariant")?;
         let mut body = self.block(depth)?;
         if let Some(mut guard) = rest {
@@ -1240,8 +1263,13 @@ impl<'a> Parser<'a> {
             } else if self.eat("for") {
                 let (var, lo, hi) = self.range()?;
                 self.flush(&mut out);
-                let body = self.traversal(depth + 1, None)?;
+                let claims = self.each_turn()?;
+                let mut body = self.traversal(depth + 1, None)?;
+                self.kept((&var, &lo), claims, &mut body)?;
                 out.push(Line(line, Stmt::For(var, lo, hi, body)));
+                continue;
+            } else if self.token() == "together" && self.tokens[self.pos + 2].1 == "in" {
+                self.together(line, &mut out)?;
                 continue;
             } else if self.eat("while") {
                 let (cond, rest) = leading(paced(self.guard(0, 0)?))?;
@@ -1677,12 +1705,19 @@ impl<'a> Parser<'a> {
                 return Err(format!("duplicate function '{}'", found.name));
             }
             let last = self.token().is_empty();
-            found.furnish(&self.tables, &self.functions, last);
+            self.recruit(&mut helpers);
+            found.furnish(&self.tables, &self.functions);
             if let Some(form) = self.functions.last_mut() {
                 form.tables = found.tables.iter().map(|t| t.name.clone()).collect();
             }
             if last && outside {
                 return Err("a system call cannot be selected".into());
+            }
+            if let Some(own) = helpers.iter().find(|h| h.signature.shaded()) {
+                return Err(format!(
+                    "'{}' has ghost parameters, so only C can call it yet",
+                    own.name
+                ));
             }
             if last {
                 found.interface = self.interface(&found, start..end, &skipped);
@@ -1795,25 +1830,49 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         self.types.clear();
         self.answers.clear();
+        self.crew = None;
+        self.shades.clear();
+        let mut access = Vec::new();
         let mut first = true;
         while self.token() != ")" {
             if !first {
                 self.expect(",")?;
             }
+            if self.token() == "ghost" && !self.follows(":") {
+                self.pos += 1;
+                self.shade(&mut signature)?;
+                first = false;
+                continue;
+            }
             let n = self.ident()?;
             self.expect(":")?;
             if self.eat("&") {
-                let access = if self.eat("mut") {
+                let mode = if self.eat("mut") {
                     Access::Write
                 } else {
                     Access::Read
                 };
-                let unit = self.element()?;
+                let crew = match mode {
+                    Access::Write => self.crew(),
+                    Access::Read => None,
+                };
+                if crew.is_some() && self.crew.replace(n.clone()).is_some() {
+                    return Err("a function has one parameter '&mut Threads'".into());
+                }
+                let unit = match crew {
+                    Some(unit) => unit,
+                    None => self.element()?,
+                };
+                access.push(mode == Access::Write);
                 params.push(Shape::Slice(unit));
                 self.declare(&n, Shape::Slice(unit))?;
-                signature.add_buffer(n, access, unit);
+                signature.add_buffer(n.clone(), mode, unit);
+                if crew.is_some() {
+                    signature.enlist(&n);
+                }
             } else {
                 let shape = self.shape()?;
+                access.push(false);
                 params.push(shape);
                 for (part, width) in self.parts(&n, shape) {
                     signature.add_scalar(part, width);
@@ -1861,6 +1920,13 @@ impl<'a> Parser<'a> {
             effects: false,
             outside,
             fails: fails || outside,
+            crew: self.crew.as_ref().and_then(|own| {
+                let slot = signature.buffer(own)?.region.0;
+                let before = signature.real().filter(|b| b.region.0 < slot).count();
+                let words = signature.scalars.iter().filter(|s| s.slot < slot);
+                Some(before + words.count())
+            }),
+            access,
         });
         let effects = self.effects()?;
         self.acting = effects;
@@ -1875,6 +1941,10 @@ impl<'a> Parser<'a> {
         if self.eat("stack") {
             let n = self.fixed()?;
             signature.stack = Some(n);
+            signature.cleared = self.eat("cleared");
+            if signature.cleared && declaration {
+                return Err("a function that is proved apart cannot be cleared".into());
+            }
         }
         let mut decreases = None;
         let mut requires = Vec::new();
@@ -1886,6 +1956,7 @@ impl<'a> Parser<'a> {
                 requires = self.claims("requires")?;
             }
         }
+        let example = self.claims("example")?;
         let (mut ensures, reduction) = self.post()?;
         let line = self.line();
         let plain = |goal| Claim {
@@ -1893,6 +1964,7 @@ impl<'a> Parser<'a> {
             guards: Vec::new(),
             goal,
         };
+        self.facts.clone_from(&requires);
         for v in &signature.scalars {
             let known = self.ranged(&v.name, v.width).into_iter();
             requires.extend(known.map(|c| (line, plain(c))));
@@ -1906,6 +1978,12 @@ impl<'a> Parser<'a> {
             let known = self.ranged(&name, width).into_iter();
             ensures.extend(known.map(|c| (line, plain(c))));
         }
+        if !self.shades.is_empty() {
+            if declaration || inline || outside || effects || self.crew.is_some() {
+                return Err(ghost::PLAIN.into());
+            }
+            self.promised(&ensures)?;
+        }
         let end = self.pos;
         let mut locals = Vec::new();
         let system = match outside {
@@ -1918,11 +1996,14 @@ impl<'a> Parser<'a> {
             self.expect(";")?;
             Vec::new()
         } else {
+            let from = self.pos;
             self.expect("{")?;
             while let Some(local) = self.local()? {
                 locals.push(local);
             }
-            self.rest(0)?
+            let body = self.rest(0)?;
+            self.guarded(from..self.pos)?;
+            body
         };
         let found = Function {
             helpers: Vec::new(),
@@ -1940,9 +2021,11 @@ impl<'a> Parser<'a> {
             effects,
             inline,
             system,
+            team: None,
             decreases,
             locals,
             requires,
+            example,
             ensures,
             body,
         };

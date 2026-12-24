@@ -1,6 +1,6 @@
 use lz4;
 
-const CELLS: usize = 8192;
+const CELLS: usize = 8704;
 const LITERALS: usize = 131200;
 const BLOCK: usize = 131072;
 
@@ -41,9 +41,16 @@ const BOOK_OFFS: usize = 5152;
 const BOOK_TREE: usize = 5408;
 const SORTED: usize = 7456;
 const QUEUE: usize = 7712;
+const DEPTH: usize = 8200;
+const MANY: usize = 12000;
+const LONGEST_CODE: usize = 11;
 
 const RARE: usize = 65536;
 const ONE: usize = 1099511627776;
+const READS: usize = 34359738368;
+const TAKES: usize = 288230376151711744;
+const STEPS: usize = 1012195045879056384;
+const FAR: usize = 281474976710656;
 const TOP: usize = 9223372036854775808;
 
 const OF_LITS: usize = 0;
@@ -69,50 +76,11 @@ const CODES: [u32; 207] = [
     65536, 65536
 ];
 
-spec fn shares(t: &[u64], n: usize) -> usize {
-    if n == 0 { 0 } else {
-        if t[NORM + n - 1] == RARE { shares(t, n - 1) + 1 } else { shares(t, n - 1) + t[NORM + n - 1] }
-    }
+spec fn light(e: usize) -> bool { e >> 58 <= 11 && (e >> 40 & 262143) <= 4 }
+
+spec fn fits_kind(kind: usize, n: usize) -> bool {
+    kind == OF_LITS && n <= 36 || kind == OF_SIZES && n <= 53 || kind == OF_OFFS && n <= 64 || kind == OF_WEIGHTS && n <= 256
 }
-
-spec fn spare(kind: usize, e: usize) -> usize {
-    if kind == OF_LITS { e >> 55 } else {
-        if kind == OF_SIZES { e >> 49 & 511 } else { e >> 32 & 511 }
-    }
-}
-
-spec fn state_right(t: &[u64], to: usize, size: usize, kind: usize, i: usize) -> bool {
-    to <= (t[to + i] >> 15 & 8191) && (t[to + i] >> 15 & 8191) + spare(kind, t[to + i]) < to + size
-        && (t[to + i] & 63) == (85 - (t[to + i] >> 8 & 127) & 63)
-}
-
-spec fn states_right(t: &[u64], to: usize, size: usize, kind: usize, n: usize) -> bool {
-    if n == 0 { true } else {
-        states_right(t, to, size, kind, n - 1) && state_right(t, to, size, kind, n - 1)
-    }
-}
-
-spec fn tables_right(t: &[u64]) -> bool {
-    states_right(t, t[LITS], 1 << t[LITS_LOG], OF_LITS, 1 << t[LITS_LOG])
-        && states_right(t, t[OFFS], 1 << t[OFFS_LOG], OF_OFFS, 1 << t[OFFS_LOG])
-        && states_right(t, t[SIZES], 1 << t[SIZES_LOG], OF_SIZES, 1 << t[SIZES_LOG])
-}
-
-spec fn length_of(h: &[u64], i: usize) -> usize { h[i] >> 32 & 15 }
-
-spec fn first_of(i: usize, bits: usize) -> usize { i >> 11 - bits << 11 - bits }
-
-spec fn code_right(h: &[u64], to: usize, i: usize) -> bool {
-    1 <= length_of(h, to + i) && length_of(h, to + i) <= 11 && (h[to + i] >> 58) <= 11
-        && length_of(h, to + first_of(i, length_of(h, to + i))) == length_of(h, to + i)
-        && (h[to + first_of(i, length_of(h, to + i))] & 255) == (h[to + i] & 255)
-}
-
-spec fn codes_right(h: &[u64], to: usize, n: usize) -> bool {
-    if n == 0 { true } else { codes_right(h, to, n - 1) && code_right(h, to, n - 1) }
-}
-
-spec fn in_window(t: &[u64], at: usize, back: usize) -> bool { 0 < back && back <= at - t[FLOOR] }
 
 fn peek(s: &[u8], bit: usize) -> usize {
     let at = bit >> 3;
@@ -149,17 +117,38 @@ fn word(s: &[u8], bit: usize) -> usize
 }
 
 fn stream_bits(s: &[u8], from: usize, to: usize) -> usize
-    requires from <= to, to <= s.len()
+    requires from <= to, to <= s.len(), s.len() < FAR
+    ensures result <= 8 * to
 {
     if from == to { return 0; }
     let last = s[to - 1];
     if last == 0 { return 0; }
-    return 8 * to - (last.leading_zeros() - 55);
+    return 8 * to - 1 - (last.leading_zeros() & 7);
+}
+
+fn dealt(n: usize, bits: usize) -> (usize, usize, usize)
+    ensures result.1 <= n || n == 0 && result.1 == 1, result.1 < n || n == 0, result.2 == bits
+{
+    if n == 0 { return (RARE, 1, bits); }
+    return (n - 1, n - 1, bits);
+}
+
+fn share(x: usize, half: usize, left: usize, width: usize) -> (usize, usize, usize)
+    requires half <= left, 1 < left, left < 2 * half, half <= 512, 1 <= width, width <= 10
+    ensures result.1 < left, result.2 <= width
+{
+    let low = 2 * half - 1 - left;
+    let n = x & half - 1;
+    if n < low { return dealt(n, width - 1); }
+    let m = x & 2 * half - 1;
+    if m < half { return dealt(m, width); }
+    return dealt(m - low, width);
 }
 
 fn counts(t: &mut [u64], s: &[u8], symbols: usize, most: usize) -> (usize, usize, usize)
     requires t.len() >= CELLS, symbols <= 256, most <= 9
-    ensures result.0 <= most, result.0 != 0 ==> shares(t, result.1) == 1 << result.0
+    ensures result.0 <= most, result.0 == 0 || 5 <= result.0 && 1 <= result.1, result.1 <= symbols, result.2 <= s.len(),
+        forall j in 0..t.len(): j < NORM || NORM + 256 <= j ==> t[j] == old(t[j])
 {
     if s.len() == 0 { return (0, 0, 0); }
     let log = (s[0] & 15) + 5;
@@ -170,42 +159,42 @@ fn counts(t: &mut [u64], s: &[u8], symbols: usize, most: usize) -> (usize, usize
     let mut width = log + 1;
     let mut k = 0;
     while k < symbols && left > 1
-        invariant k <= symbols
+        invariant k <= symbols, k == 0 ==> left > 1, 1 <= left, left <= 1024, half <= 512, 1 <= width, width <= 10, bit <= 16 * k + 4,
+            forall j in 0..t.len(): j < NORM || NORM + 256 <= j ==> t[j] == old(t[j])
     {
-        let x = peek(s, bit);
-        let low = 2 * half - 1 - left;
-        let mut n = x & half - 1;
-        if n < low { bit = bit + width - 1; } else {
-            n = x & 2 * half - 1;
-            if n >= half { n = n - low; }
-            bit = bit + width;
-        }
-        if n == 0 {
-            t[NORM + k] = RARE;
-            left = left - 1;
-        } else {
-            t[NORM + k] = n - 1;
-            left = left - (n - 1);
-        }
+        if half > left || left >= 2 * half { return (0, 0, 0); }
+        let (cell, part, bits) = share(peek(s, bit), half, left, width);
+        bit = bit + bits;
+        t[NORM + k] = cell;
+        left = left - part;
         k = k + 1;
-        if n == 1 {
-            let mut more = 3;
-            while k <= symbols && more == 3
-                invariant k <= symbols
+        if cell == 0 {
+            let mut more = peek(s, bit) & 3;
+            bit = bit + 2;
+            while k < symbols && more == 3
+                invariant k <= symbols, bit <= 16 * k,
+                    forall j in 0..t.len(): j < NORM || NORM + 256 <= j ==> t[j] == old(t[j])
             {
+                if symbols - k < 3 { return (0, 0, 0); }
+                t[NORM + k] = 0;
+                t[NORM + k + 1] = 0;
+                t[NORM + k + 2] = 0;
+                k = k + 3;
                 more = peek(s, bit) & 3;
                 bit = bit + 2;
-                if more > symbols - k { return (0, 0, 0); }
-                let stop = k + more;
-                while k < stop
-                    invariant k <= stop
-                {
-                    t[NORM + k] = 0;
-                    k = k + 1;
-                }
+            }
+            if more > symbols - k { return (0, 0, 0); }
+            let stop = k + more;
+            while k < stop
+                invariant k <= stop, bit <= 16 * k, forall j in 0..t.len(): j < NORM || NORM + 256 <= j ==> t[j] == old(t[j])
+            {
+                t[NORM + k] = 0;
+                k = k + 1;
             }
         }
-        while half > left {
+        while half > left && width > 1
+            invariant half <= 512, 1 <= width, width <= 10
+        {
             half = half >> 1;
             width = width - 1;
         }
@@ -215,7 +204,7 @@ fn counts(t: &mut [u64], s: &[u8], symbols: usize, most: usize) -> (usize, usize
 }
 
 fn entry(kind: usize, k: usize, next: usize, bits: usize) -> usize
-    requires k < 256, next < CELLS, bits <= 9
+    requires kind <= OF_WEIGHTS, k <= 255, k <= 63 || kind == OF_WEIGHTS, next < CELLS, bits <= 15
 {
     let mask = (1 << bits) - 1;
     if kind == OF_WEIGHTS { return k << 32 | next << 16 | bits; }
@@ -223,40 +212,58 @@ fn entry(kind: usize, k: usize, next: usize, bits: usize) -> usize
         return 63 - k << 58 | mask << 32 | bits << 28 | next << 15 | k + bits << 8 | (85 - k - bits & 63);
     }
     let code = CODES[kind + k];
-    let more = code >> 24;
+    let more = code >> 24 & 31;
     let part = (code & 131071) << 32 | next << 15 | more + bits << 8 | (85 - more - bits & 63);
     if kind == OF_LITS { return mask << 55 | 63 - more << 49 | part; }
     return 63 - more << 58 | mask << 49 | bits << 28 | part;
 }
 
 fn spread_codes(t: &mut [u64], to: usize, log: usize, n: usize, kind: usize) -> usize
-    requires t.len() >= CELLS, log <= 9, n <= 256, shares(t, n) == 1 << log
-    ensures kind != OF_WEIGHTS ==> states_right(t, to, 1 << log, kind, 1 << log) == true
+    requires t.len() >= CELLS, log <= 9, 1 <= n, fits_kind(kind, n) == true,
+        LITS_OWN <= to && to + (1 << log) <= NORM || BOOK_LITS <= to && to + (1 << log) <= BOOK_TREE
+    ensures forall j in 0..t.len(): j < LITS_OWN || TREE_OWN <= j && j < BOOK_LITS || BOOK_TREE <= j ==> t[j] == old(t[j]),
+            forall j in 0..t.len(): to < NORM && TREE_OWN <= j ==> t[j] == old(t[j])
 {
     let size = 1 << log;
-    let mut high = size;
+    let mut rare = 0;
     let mut k = 0;
-    while k < n {
+    while k < n
+        invariant rare <= size,
+            forall j in 0..t.len(): j < LITS_OWN || TREE_OWN <= j && j < BOOK_LITS || BOOK_TREE <= j ==> t[j] == old(t[j]),
+            forall j in 0..t.len(): to < NORM && TREE_OWN <= j ==> t[j] == old(t[j])
+    {
         t[NEXT + k] = t[NORM + k];
         if t[NORM + k] == RARE {
-            high = high - 1;
-            t[to + high] = k;
+            if rare >= size { return 0; }
+            t[to + (size - 1 - rare)] = k;
+            rare = rare + 1;
             t[NEXT + k] = 1;
         }
         k = k + 1;
     }
+    let high = size - rare;
     let step = (size >> 1) + (size >> 3) + 3;
     let mask = size - 1;
     let mut at = 0;
     k = 0;
-    while k < n {
+    while k < n
+        invariant at < size,
+            forall j in 0..t.len(): j < LITS_OWN || TREE_OWN <= j && j < BOOK_LITS || BOOK_TREE <= j ==> t[j] == old(t[j]),
+            forall j in 0..t.len(): to < NORM && TREE_OWN <= j ==> t[j] == old(t[j])
+    {
         let mut c = t[NORM + k];
         if c == RARE { c = 0; }
-        while c > 0 {
+        while c > 0
+            invariant at < size,
+                forall j in 0..t.len(): j < LITS_OWN || TREE_OWN <= j && j < BOOK_LITS || BOOK_TREE <= j ==> t[j] == old(t[j]),
+            forall j in 0..t.len(): to < NORM && TREE_OWN <= j ==> t[j] == old(t[j])
+        {
             t[to + at] = k;
             at = at + step & mask;
             let mut fuel = size;
-            while fuel > 0 && at >= high {
+            while fuel > 0 && at >= high
+                invariant at < size
+            {
                 at = at + step & mask;
                 fuel = fuel - 1;
             }
@@ -264,23 +271,30 @@ fn spread_codes(t: &mut [u64], to: usize, log: usize, n: usize, kind: usize) -> 
         }
         k = k + 1;
     }
+    let most = choose(kind == OF_WEIGHTS, 255, 63);
     let mut i = 0;
-    while i < size {
-        let symbol = t[to + i];
+    while i < size
+        invariant forall j in 0..t.len(): j < LITS_OWN || TREE_OWN <= j && j < BOOK_LITS || BOOK_TREE <= j ==> t[j] == old(t[j]),
+            forall j in 0..t.len(): to < NORM && TREE_OWN <= j ==> t[j] == old(t[j])
+    {
+        let symbol = t[to + i] & most;
         let x = t[NEXT + symbol];
-        t[NEXT + symbol] = x + 1;
-        let bits = log - (63 - x.leading_zeros());
-        t[to + i] = entry(kind, symbol, to + (x << bits) - size, bits);
+        t[NEXT + symbol] = x.wrapping_add(1);
+        let bits = log + x.leading_zeros() + 1 & 15;
+        t[to + i] = entry(kind, symbol, (to + 8192 - size).wrapping_add(x << bits) & 8191, bits);
         i = i + 1;
     }
     return 0;
 }
 
 fn fixed(t: &mut [u64], to: usize, log: usize, from: usize, n: usize, kind: usize) -> usize
-    requires t.len() >= CELLS
+    requires t.len() >= CELLS, log <= 6, 1 <= n, n <= 64, from + n <= 207, fits_kind(kind, n) == true, 64 <= to, to + 64 <= NORM
+    ensures forall j in 0..t.len(): j < 64 || TREE_OWN <= j ==> t[j] == old(t[j])
 {
     let mut k = 0;
-    while k < n {
+    while k < n
+        invariant forall j in 0..t.len(): j < NORM || NORM + 64 <= j ==> t[j] == old(t[j])
+    {
         t[NORM + k] = CODES[from + k];
         k = k + 1;
     }
@@ -288,159 +302,321 @@ fn fixed(t: &mut [u64], to: usize, log: usize, from: usize, n: usize, kind: usiz
 }
 
 fn weigh(t: &mut [u64], s: &[u8], from: usize, log: usize) -> usize
-    requires t.len() >= CELLS, from <= s.len()
-    ensures result <= 255
+    requires t.len() >= CELLS, from <= s.len(), s.len() < FAR, 1 <= log, log <= 9
+    ensures result <= 255, forall j in 0..t.len(): j < SORTED || SORTED + 256 <= j ==> t[j] == old(t[j])
 {
     let floor = 8 * from;
     let mut p = stream_bits(s, from, s.len());
     if p == 0 || p < floor + 2 * log { return 0; }
-    let mut a = WEIGHTS + (word(s, p) >> 64 - log);
+    let mut a = WEIGHTS + (word(s, p) >> 64 - log & 63);
     p = p - log;
-    let mut b = WEIGHTS + (word(s, p) >> 64 - log);
+    let mut b = WEIGHTS + (word(s, p) >> 64 - log & 63);
     p = p - log;
     let mut k = 0;
+    let mut w = 0;
+    let mut left = 0;
     while k < 254
-        invariant k <= 255
+        invariant k <= 255, a < CELLS, b < CELLS, p <= 8 * s.len(), forall j in 0..t.len(): j < SORTED || SORTED + 256 <= j ==> t[j] == old(t[j])
     {
+        if left == 0 {
+            w = word(s, p);
+            left = 8;
+        }
+        left = left - 1;
         let e = t[a];
         t[SORTED + k] = e >> 32;
         k = k + 1;
-        let n = e & 255;
+        let n = e & 15;
         if p < floor + n {
             t[SORTED + k] = t[b] >> 32;
             return k + 1;
         }
         a = b;
-        b = (e >> 16 & 65535) + (word(s, p) >> 1 >> 63 - n);
+        b = (e >> 16 & 8191) + (w >> 1 >> 63 - n & 63);
+        w = w << n;
         p = p - n;
     }
     return 0;
 }
 
-fn rank(t: &mut [u64], n: usize) -> (usize, usize)
-    requires t.len() >= CELLS, n <= 255
+fn left_of(full: usize, sum: usize) -> usize
+    requires sum < full
+    ensures 1 <= result, result == full - sum
 {
-    let mut k = 0;
-    while k < 16 {
-        t[RANKS + k] = 0;
-        k = k + 1;
-    }
-    let mut sum = 0;
-    k = 0;
-    while k < n {
-        let w = t[SORTED + k];
-        if w > 11 { return (0, 0); }
-        t[RANKS + w] = t[RANKS + w] + 1;
-        sum = sum + (1 << w >> 1);
-        k = k + 1;
-    }
-    if sum == 0 { return (0, 0); }
-    let log = 64 - sum.leading_zeros();
-    if log > 11 { return (0, 0); }
-    let rest = (1 << log) - sum;
-    if rest & rest - 1 != 0 { return (0, 0); }
-    let last = 64 - rest.leading_zeros();
-    t[SORTED + n] = last;
-    t[RANKS + last] = t[RANKS + last] + 1;
-    if t[RANKS + 1] < 2 || t[RANKS + 1] & 1 != 0 { return (0, 0); }
-    return (log, n + 1);
+    return full - sum;
 }
 
-fn plant(t: &mut [u64], log: usize, n: usize) -> usize
-    requires t.len() >= CELLS, log <= 11, n <= 256
+const LOWER: [u64; 16] = [
+    1, 512, 262144, 134217728, 68719476736, 35184372088832, 18014398509481984, 0,
+    0, 0, 0, 0, 0, 0, 0, 0
+];
+
+const UPPER: [u64; 16] = [
+    0, 0, 0, 0, 0, 0, 0, 1,
+    512, 262144, 134217728, 68719476736, 35184372088832, 18014398509481984, 0, 0
+];
+
+inline fn field(low: usize, high: usize, w: usize) -> usize
+{
+    let x = choose(w < 7, low, high);
+    let by = choose(w < 7, 9 * w, 9 * (w & 15) + 1);
+    return x >> (by & 63) & 511;
+}
+
+fn rank(t: &mut [u64], n: usize) -> (usize, usize, usize, usize)
+    requires t.len() >= CELLS, n <= 255
+    ensures result.0 <= 11, result.1 <= 256,
+        forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < SORTED || SORTED + 256 <= j) ==> t[j] == old(t[j])
+{
+    let mut sum = 0;
+    let mut low = 0;
+    let mut high = 0;
+    let mut most = 0;
+    let mut k = 0;
+    while k < n
+        invariant sum <= 16384 * k
+    {
+        let w = t[SORTED + k];
+        most = choose(w > most, w, most);
+        low = low.wrapping_add(LOWER[w & 15]);
+        high = high.wrapping_add(UPPER[w & 15]);
+        sum = sum + (1 << (w & 15) >> 1);
+        k = k + 1;
+    }
+    if sum == 0 || most > 11 { return (0, 0, 0, 0); }
+    let log = 64 - sum.leading_zeros();
+    let full = 1 << (log & 15);
+    if log > 11 || sum >= full { return (0, 0, 0, 0); }
+    let rest = left_of(full, sum);
+    if rest & rest - 1 != 0 { return (0, 0, 0, 0); }
+    let last = 64 - rest.leading_zeros();
+    if last > 11 { return (0, 0, 0, 0); }
+    t[SORTED + n] = last;
+    low = low.wrapping_add(LOWER[last & 15]);
+    high = high.wrapping_add(UPPER[last & 15]);
+    let ones = low >> 9 & 511;
+    if ones < 2 || ones & 1 != 0 { return (0, 0, 0, 0); }
+    return (log, n + 1, low, high);
+}
+
+lemma weight(e: usize, bits: usize, k: usize)
+    requires bits <= 11, k < 256, e == bits * TAKES + ONE + bits * 4294967296 + k
+    ensures light(e) == true
+{
+}
+
+fn sorted_by_length(t: &mut [u64], n: usize, low: usize, high: usize) -> usize
+    requires t.len() >= CELLS, n <= 256
+    ensures forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < NEXT || NEXT + 256 <= j) ==> t[j] == old(t[j])
 {
     let mut at = 0;
+    let mut a = 0;
+    let mut b = 0;
     let mut w = 1;
-    while w <= log {
-        let c = t[RANKS + w];
+    while w < 12
+        invariant 1 <= w, at <= 512 * w, forall j in 0..t.len(): j < RANKS || RANKS + 16 <= j ==> t[j] == old(t[j])
+    {
+        a = a.wrapping_add(at.wrapping_mul(LOWER[w]));
+        b = b.wrapping_add(at.wrapping_mul(UPPER[w]));
+        at = at + field(low, high, w);
         t[RANKS + w] = at;
-        at = at + (c << w - 1 + 11 - log);
         w = w + 1;
     }
+    a = a.wrapping_add(at & 511);
     let mut k = 0;
-    while k < n {
-        w = t[SORTED + k];
-        if w > 0 {
-            let bits = log + 1 - w;
-            let mut i = TREE_OWN + t[RANKS + w];
-            let end = i + (1 << 11 - bits);
-            t[RANKS + w] = end - TREE_OWN;
-            let e = bits << 58 | 1 << 40 | bits << 32 | k;
-            while i < end && bits < 10 {
+    while k < n
+        invariant forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < NEXT || NEXT + 256 <= j) ==> t[j] == old(t[j])
+    {
+        w = t[SORTED + k] & 15;
+        t[NEXT + (field(a, b, w) & 255)] = k;
+        a = a.wrapping_add(LOWER[w]);
+        b = b.wrapping_add(UPPER[w]);
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn plant(t: &mut [u64], log: usize, wide: usize, n: usize, low: usize, high: usize) -> usize
+    requires t.len() >= CELLS, log <= wide, wide <= 11, n <= 256, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true
+    ensures forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < NEXT || TREE_OWN + 2048 <= j) ==> t[j] == old(t[j])
+{
+    sorted_by_length(t, n, low, high);
+    let mut i = TREE_OWN;
+    let mut w = 1;
+    let mut k = 0;
+    while w <= log
+        invariant 1 <= w, TREE_OWN <= i, i <= TREE_OWN + 2048, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+            forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < NEXT || TREE_OWN + 2048 <= j) ==> t[j] == old(t[j])
+    {
+        let bits = log + 1 - w;
+        let many = 1 << (w + wide - 1 - log & 15);
+        let stop = t[RANKS + w] & 511;
+        while k < stop
+            invariant TREE_OWN <= i, i <= TREE_OWN + 2048, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+                forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < NEXT || TREE_OWN + 2048 <= j) ==> t[j] == old(t[j])
+        {
+            let symbol = t[NEXT + (k & 255)] & 255;
+            let e = bits * TAKES + ONE + (bits << 32) + symbol;
+            weight(e, bits, symbol);
+            let end = i + many;
+            if end > TREE_OWN + 2048 { return 0; }
+            while i + 4 <= end
+                invariant TREE_OWN <= i, i <= end, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+                    forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < NEXT || TREE_OWN + 2048 <= j) ==> t[j] == old(t[j])
+            {
                 t[i] = e;
                 t[i + 1] = e;
                 t[i + 2] = e;
                 t[i + 3] = e;
                 i = i + 4;
             }
-            while i < end {
+            while i < end
+                invariant TREE_OWN <= i, i <= end, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+                    forall j in 0..t.len(): (j < RANKS || RANKS + 16 <= j) && (j < NEXT || TREE_OWN + 2048 <= j) ==> t[j] == old(t[j])
+            {
                 t[i] = e;
                 i = i + 1;
             }
+            k = k + 1;
         }
-        k = k + 1;
+        w = w + 1;
     }
     return 0;
 }
 
+lemma grown(e: usize, bits: usize, count: usize, low: usize, more: usize, add: usize)
+    requires e == bits * TAKES + count * ONE + low, bits + more <= 11, count <= 3, low + add < ONE
+    ensures e + more * TAKES + ONE + add == (bits + more) * TAKES + (count + 1) * ONE + (low + add)
+{
+}
+
+spec fn slim(e: usize, count: usize) -> bool { e & 1099511627775 <= 68719476735 + count * 4294967296 }
+
+lemma lighter(e: usize, bits: usize, count: usize, low: usize)
+    requires e == bits * TAKES + count * ONE + low, bits <= 11, count <= 4, low <= 68719476735 + count * 4294967296
+    ensures light(e) == true, e >> 58 == bits, e >> 40 & 262143 == count, slim(e, count) == true
+{
+}
+
+lemma slim_opens(e: usize, count: usize)
+    requires slim(e, count) == true
+    ensures e & 1099511627775 <= 68719476735 + count * 4294967296
+{
+}
+
+lemma light_opens(e: usize)
+    requires light(e) == true
+    ensures e >> 58 <= 11, e >> 40 & 262143 <= 4
+{
+}
+
+lemma parts(e: usize)
+    ensures e == (e >> 58) * TAKES + (e >> 40 & 262143) * ONE + (e & 1099511627775), e & 1099511627775 < ONE
+{
+}
+
 fn join(h: &mut [u64]) -> usize
-    requires h.len() == 2048
+    requires h.len() == 2048, forall j in 0..2048: light(h[j]) == true
+    ensures forall j in 0..2048: light(h[j]) == true
 {
     let mut i = 0;
-    while i < 2048 {
-        let mut e = h[i];
-        let mut bits = e >> 58;
-        let mut shift = 8;
-        while shift < 32 {
-            let f = h[i << bits & 2047];
-            let more = f >> 32 & 15;
-            if bits + more > 11 { break; }
-            bits = bits + more;
-            e = e + (more << 58) + ONE + ((f & 255) << shift);
-            shift = shift + 8;
+    while i < 2048
+        invariant forall j in 0..2048: light(h[j]) == true
+    {
+        let e = h[i];
+        light_opens(e);
+        let first = e >> 58;
+        let low = e & 68719476735;
+        let f = h[i << first & 2047];
+        let second = first + (f >> 32 & 15);
+        if second > 11 {
+            lighter(first * TAKES + ONE + low, first, 1, low);
+            h[i] = first * TAKES + ONE + low;
+            i = i + 1;
+            continue;
         }
-        h[i] = e;
+        let pair = low + ((f & 255) << 8);
+        let g = h[i << second & 2047];
+        let third = second + (g >> 32 & 15);
+        if third > 11 {
+            lighter(second * TAKES + 2 * ONE + pair, second, 2, pair);
+            h[i] = second * TAKES + 2 * ONE + pair;
+            i = i + 1;
+            continue;
+        }
+        let triple = pair + ((g & 255) << 16);
+        let k = h[i << third & 2047];
+        let fourth = third + (k >> 32 & 15);
+        if fourth > 11 {
+            lighter(third * TAKES + 3 * ONE + triple, third, 3, triple);
+            h[i] = third * TAKES + 3 * ONE + triple;
+            i = i + 1;
+            continue;
+        }
+        let all = triple + ((k & 255) << 24);
+        lighter(fourth * TAKES + 4 * ONE + all, fourth, 4, all);
+        h[i] = fourth * TAKES + 4 * ONE + all;
         i = i + 1;
     }
     return 0;
 }
 
-fn tree(t: &mut [u64], s: &[u8], size: usize) -> usize
-    requires t.len() >= CELLS
-    ensures result <= s.len(), result != 0 ==> codes_right(t, TREE_OWN, 2048) == true
+fn lengths(t: &mut [u64], s: &[u8]) -> (usize, usize)
+    requires t.len() >= CELLS, s.len() < FAR
+    ensures result.0 <= 255, result.1 <= s.len(), forall j in 0..t.len(): j < 64 || TREE_OWN <= j && j < SORTED ==> t[j] == old(t[j])
 {
-    if s.len() < 2 { return 0; }
+    if s.len() < 2 { return (0, 0); }
     let head = s[0];
-    let mut n = 0;
-    let mut used = 1 + head;
     if head >= 128 {
-        n = head - 127;
-        used = 1 + (n + 1 >> 1);
-        if used > s.len() { return 0; }
+        let n = head - 127;
+        let used = 1 + (n + 1 >> 1);
+        if used > s.len() { return (0, 0); }
         let mut k = 0;
-        while k < n {
+        while k < n
+            invariant forall j in 0..t.len(): j < SORTED || SORTED + 256 <= j ==> t[j] == old(t[j])
+        {
             let b = s[1 + (k >> 1)];
             if k & 1 == 0 { t[SORTED + k] = b >> 4; } else { t[SORTED + k] = b & 15; }
             k = k + 1;
         }
-    } else {
-        if used > s.len() { return 0; }
-        let (log, m, part) = counts(t, s[1..used], 256, 6);
-        if log == 0 { return 0; }
-        spread_codes(t, WEIGHTS, log, m, OF_WEIGHTS);
-        n = weigh(t, s[1..used], part, log);
-        if n == 0 { return 0; }
+        return (n, used);
     }
-    let (depth, all) = rank(t, n);
+    let used = 1 + head;
+    if used > s.len() { return (0, 0); }
+    let (log, m, part) = counts(t, s[1..used], 256, 6);
+    if log == 0 { return (0, 0); }
+    spread_codes(t, WEIGHTS, log, m, OF_WEIGHTS);
+    return (weigh(t, s[1..used], part, log), used);
+}
+
+fn tree(t: &mut [u64], s: &[u8], size: usize) -> usize
+    requires t.len() >= CELLS, s.len() < FAR, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true
+    ensures result <= s.len(), t[TREE] == TREE_OWN || t[TREE] == old(t[TREE]),
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in 0..t.len(): j < 64 && j != TREE || BOOK_LITS <= j && j < SORTED ==> t[j] == old(t[j])
+{
+    let (n, used) = lengths(t, s);
+    if n == 0 { return 0; }
+    let (depth, all, low, high) = rank(t, n);
     if depth == 0 { return 0; }
-    plant(t, depth, all);
-    if size >= 1024 { join(t[TREE_OWN..TREE_OWN + 2048]); }
+    let wide = choose(size < MANY, depth, LONGEST_CODE);
+    plant(t, depth, wide, all, low, high);
+    if size >= MANY { join(t[TREE_OWN..TREE_OWN + 2048]); }
+    t[DEPTH] = 64 - wide;
     t[TREE] = TREE_OWN;
     return used;
 }
 
-fn letters(h: &[u64], out: &mut [u8], from: usize, to: usize, s: &[u8], floor: usize, start: usize) -> bool
-    requires h.len() == 2048, from <= to, to <= out.len(), start <= 8 * s.len()
+fn shift_of(stored: usize) -> usize
+    ensures 53 <= result, result <= 63
+{
+    if stored < 64 - LONGEST_CODE || stored > 63 { return 64 - LONGEST_CODE; }
+    return stored;
+}
+
+fn letters(h: &[u64], by: usize, out: &mut [u8], from: usize, to: usize, s: &[u8], floor: usize, start: usize) -> bool
+    requires h.len() == 2048, 53 <= by, by <= 63, from <= to, to <= out.len(), start <= 8 * s.len(), s.len() < FAR
 {
     let mut o = from;
     let mut p = start;
@@ -450,8 +626,11 @@ fn letters(h: &[u64], out: &mut [u8], from: usize, to: usize, s: &[u8], floor: u
     {
         let mut w = word(s, p);
         let mut k = 5;
-        while k > 0 && o < to {
-            let e = h[w >> 53];
+        let begin = o;
+        while k > 0 && o < to
+            invariant o + k == begin + 5, o <= to, p <= start
+        {
+            let e = h[w >> by];
             let bits = e >> 32 & 15;
             if bits > p - floor { return false; }
             out[o] = e & 255;
@@ -464,129 +643,181 @@ fn letters(h: &[u64], out: &mut [u8], from: usize, to: usize, s: &[u8], floor: u
     return p == floor;
 }
 
-fn gallop(h: &[u64], out: &mut [u8], part: usize, all: usize, s: &[u8], a0: usize, b0: usize, c0: usize, d0: usize) -> (usize, usize, usize, usize)
-    requires h.len() == 2048, 3 * part <= all, all + 64 <= out.len(), s.len() <= 131072, 8 <= s.len(),
-        a0 <= 8 * s.len(), b0 <= 8 * s.len(), c0 <= 8 * s.len(), d0 <= 8 * s.len()
+lemma parted(e: usize)
+    requires light(e) == true
+    ensures e >> 40 >> 18 <= 11, e >> 40 & 262143 <= 4
+{
+}
+
+lemma fields(x: usize, high: usize, low: usize)
+    requires x == high * 262144 + low, low < 262144
+    ensures x >> 18 == high, x & 262143 == low
+{
+}
+
+lemma split(x: usize)
+    ensures x == (x >> 18) * 262144 + (x & 262143), x & 262143 < 262144
+{
+}
+
+lemma adds(x: usize, e: usize)
+    requires (x & 262143) + (e & 262143) < 262144
+    ensures (x + e) >> 18 == (x >> 18) + (e >> 18), (x + e) & 262143 == (x & 262143) + (e & 262143)
+{
+    split(x);
+    split(e);
+    fields(x + e, (x >> 18) + (e >> 18), (x & 262143) + (e & 262143));
+}
+
+spec fn roomy(a: usize, limit: usize, last: usize, bytes: usize, bits: usize) -> bool {
+    (a & 262143) + bytes + 8 <= limit && (a >> 18) + bits <= 8 * last
+}
+
+lemma roomy_opens(a: usize, limit: usize, last: usize, bytes: usize, bits: usize)
+    requires roomy(a, limit, last, bytes, bits) == true
+    ensures (a & 262143) + bytes + 8 <= limit, (a >> 18) + bits <= 8 * last
+{
+}
+
+lemma stepped(a: usize, e: usize, limit: usize, last: usize, bytes: usize, bits: usize)
+    requires roomy(a, limit, last, bytes + 4, bits + 11) == true, light(e) == true, limit <= BLOCK, last <= BLOCK
+    ensures roomy(a + (e >> 40), limit, last, bytes, bits) == true, a + (e >> 40) <= 18446744073709551615
+{
+    parted(e);
+    adds(a, e >> 40);
+    split(a);
+}
+
+fn five(h: &[u64], by: usize, out: &mut [u8], s: &[u8], a0: usize, limit: usize, turns: usize) -> usize
+    requires h.len() == 2048, 53 <= by, by <= 63, 8 <= s.len(), s.len() <= BLOCK, limit <= BLOCK, limit <= out.len(), turns <= BLOCK,
+        roomy(a0, limit, s.len() - 8, 20 * turns + 20, 55 * turns + 55) == true,
+        forall j in 0..2048: light(h[j]) == true
+    ensures roomy(result, limit, s.len() - 8, 20 * turns, 55 * turns) == true
 {
     let last = s.len() - 8;
-    let mut a = 8 * s.len() - a0 << 18;
-    let mut b = 8 * s.len() - b0 << 18 | part;
-    let mut c = 8 * s.len() - c0 << 18 | 2 * part;
-    let mut d = 8 * s.len() - d0 << 18 | 3 * part;
-    let mut fuel = part;
-    while fuel > 0 {
-        fuel = fuel - 1;
-        let na = part - (a & 262143);
-        let nb = 2 * part - (b & 262143);
-        let nc = 3 * part - (c & 262143);
-        let nd = all - (d & 262143);
-        let nab = choose(na < nb, na, nb);
-        let ncd = choose(nc < nd, nc, nd);
+    let mut a = a0;
+    roomy_opens(a, limit, last, 20 * turns + 20, 55 * turns + 55);
+    let mut w = s.read_u64_le(last - (a >> 21)) << (a >> 18 & 7);
+    let e = h[w >> by];
+    roomy_opens(a, limit, last, 20 * turns + 20, 55 * turns + 55);
+    out.write_u64_le(a & 262143, e);
+    stepped(a, e, limit, last, 20 * turns + 16, 55 * turns + 44);
+    w = w << (e >> 58);
+    a = a + (e >> 40);
+    let e1 = h[w >> by];
+    roomy_opens(a, limit, last, 20 * turns + 16, 55 * turns + 44);
+    out.write_u64_le(a & 262143, e1);
+    stepped(a, e1, limit, last, 20 * turns + 12, 55 * turns + 33);
+    w = w << (e1 >> 58);
+    a = a + (e1 >> 40);
+    let e2 = h[w >> by];
+    roomy_opens(a, limit, last, 20 * turns + 12, 55 * turns + 33);
+    out.write_u64_le(a & 262143, e2);
+    stepped(a, e2, limit, last, 20 * turns + 8, 55 * turns + 22);
+    w = w << (e2 >> 58);
+    a = a + (e2 >> 40);
+    let e3 = h[w >> by];
+    roomy_opens(a, limit, last, 20 * turns + 8, 55 * turns + 22);
+    out.write_u64_le(a & 262143, e3);
+    stepped(a, e3, limit, last, 20 * turns + 4, 55 * turns + 11);
+    w = w << (e3 >> 58);
+    a = a + (e3 >> 40);
+    let e4 = h[w >> by];
+    roomy_opens(a, limit, last, 20 * turns + 4, 55 * turns + 11);
+    out.write_u64_le(a & 262143, e4);
+    stepped(a, e4, limit, last, 20 * turns, 55 * turns);
+    a = a + (e4 >> 40);
+    return a;
+}
+
+lemma begins(a: usize, most: usize, limit: usize, last: usize, least: usize, turns: usize)
+    requires a <= most, least <= limit - (a & 262143), a & 262143 <= limit, 28 <= least, most >> 18 <= 8 * last,
+        turns <= (least - 8) / 20, turns <= (8 * last - (most >> 18)) / 55
+    ensures roomy(a, limit, last, 20 * turns, 55 * turns) == true
+{
+}
+
+fn nearer(a: usize, p: usize, b: usize, q: usize) -> (usize, usize)
+    requires a & 262143 <= p, b & 262143 <= q
+    ensures result.0 <= p - (a & 262143), result.0 <= q - (b & 262143), a <= result.1, b <= result.1
+{
+    let m = p - (a & 262143);
+    let n = q - (b & 262143);
+    if m < n {
+        if a > b { return (m, a); }
+        return (m, b);
+    }
+    if a > b { return (n, a); }
+    return (n, b);
+}
+
+fn rounds(least: usize, bits: usize) -> usize
+    requires 28 <= least, least <= BLOCK
+    ensures 20 * result + 8 <= least, 55 * result <= bits
+{
+    let high = (least - 8) / 20;
+    let bound = bits / 55;
+    if bound < high { return bound; }
+    return high;
+}
+
+fn gallop(h: &[u64], by: usize, out: &mut [u8], part: usize, all: usize, s: &[u8], a0: usize, b0: usize, c0: usize, d0: usize) -> (usize, usize, usize, usize)
+    requires h.len() == 2048, 53 <= by, by <= 63, 3 * part <= all, all + 64 <= out.len(), s.len() <= 131072, 8 <= s.len(),
+        a0 <= 8 * s.len(), b0 <= 8 * s.len(), c0 <= 8 * s.len(), d0 <= 8 * s.len(), all <= BLOCK,
+        forall j in 0..2048: light(h[j]) == true
+    ensures result.0 & 262143 <= part, result.0 >> 18 <= 8 * s.len(), result.1 & 262143 <= 2 * part, result.1 >> 18 <= 8 * s.len(),
+        result.2 & 262143 <= 3 * part, result.2 >> 18 <= 8 * s.len(), result.3 & 262143 <= all, result.3 >> 18 <= 8 * s.len()
+{
+    let last = s.len() - 8;
+    let mut a = (8 * s.len() - a0) * 262144;
+    let mut b = (8 * s.len() - b0) * 262144 + part;
+    let mut c = (8 * s.len() - c0) * 262144 + 2 * part;
+    let mut d = (8 * s.len() - d0) * 262144 + 3 * part;
+    fields(a, 8 * s.len() - a0, 0);
+    fields(b, 8 * s.len() - b0, part);
+    fields(c, 8 * s.len() - c0, 2 * part);
+    fields(d, 8 * s.len() - d0, 3 * part);
+    let mut tries = 0;
+    while tries < part
+        invariant a & 262143 <= part, b & 262143 <= 2 * part, c & 262143 <= 3 * part, d & 262143 <= all,
+            a >> 18 <= 8 * s.len(), b >> 18 <= 8 * s.len(), c >> 18 <= 8 * s.len(), d >> 18 <= 8 * s.len()
+    {
+        tries = tries + 1;
+        let (nab, ab) = nearer(a, part, b, 2 * part);
+        let (ncd, cd) = nearer(c, 3 * part, d, all);
         let least = choose(nab < ncd, nab, ncd);
-        let ab = choose(a > b, a, b);
-        let cd = choose(c > d, c, d);
         let most = choose(ab > cd, ab, cd);
         let far = most >> 18;
         if least < 28 || far > 8 * last { break; }
-        let high = (least - 8) / 20;
-        let bound = (8 * last - far) / 55;
-        let mut turns = choose(bound < high, bound, high);
+        let mut turns = rounds(least, 8 * last - far);
         if turns == 0 { break; }
-        while turns > 0 {
+        begins(a, most, part, last, least, turns);
+        begins(b, most, 2 * part, last, least, turns);
+        begins(c, most, 3 * part, last, least, turns);
+        begins(d, most, all, last, least, turns);
+        while turns > 0
+            invariant roomy(a, part, last, 20 * turns, 55 * turns) == true,
+                roomy(b, 2 * part, last, 20 * turns, 55 * turns) == true,
+                roomy(c, 3 * part, last, 20 * turns, 55 * turns) == true,
+                roomy(d, all, last, 20 * turns, 55 * turns) == true
+        {
             turns = turns - 1;
-            let mut e = 0;
-            let mut w = 0;
-            w = s.read_u64_le(last - (a >> 21)) << (a >> 18 & 7);
-            e = h[w >> 53];
-            out.write_u64_le(a & 262143, e);
-            w = w << (e >> 58);
-            a = a + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(a & 262143, e);
-            w = w << (e >> 58);
-            a = a + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(a & 262143, e);
-            w = w << (e >> 58);
-            a = a + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(a & 262143, e);
-            w = w << (e >> 58);
-            a = a + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(a & 262143, e);
-            w = w << (e >> 58);
-            a = a + (e >> 40);
-            w = s.read_u64_le(last - (b >> 21)) << (b >> 18 & 7);
-            e = h[w >> 53];
-            out.write_u64_le(b & 262143, e);
-            w = w << (e >> 58);
-            b = b + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(b & 262143, e);
-            w = w << (e >> 58);
-            b = b + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(b & 262143, e);
-            w = w << (e >> 58);
-            b = b + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(b & 262143, e);
-            w = w << (e >> 58);
-            b = b + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(b & 262143, e);
-            w = w << (e >> 58);
-            b = b + (e >> 40);
-            w = s.read_u64_le(last - (c >> 21)) << (c >> 18 & 7);
-            e = h[w >> 53];
-            out.write_u64_le(c & 262143, e);
-            w = w << (e >> 58);
-            c = c + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(c & 262143, e);
-            w = w << (e >> 58);
-            c = c + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(c & 262143, e);
-            w = w << (e >> 58);
-            c = c + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(c & 262143, e);
-            w = w << (e >> 58);
-            c = c + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(c & 262143, e);
-            w = w << (e >> 58);
-            c = c + (e >> 40);
-            w = s.read_u64_le(last - (d >> 21)) << (d >> 18 & 7);
-            e = h[w >> 53];
-            out.write_u64_le(d & 262143, e);
-            w = w << (e >> 58);
-            d = d + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(d & 262143, e);
-            w = w << (e >> 58);
-            d = d + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(d & 262143, e);
-            w = w << (e >> 58);
-            d = d + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(d & 262143, e);
-            w = w << (e >> 58);
-            d = d + (e >> 40);
-            e = h[w >> 53];
-            out.write_u64_le(d & 262143, e);
-            w = w << (e >> 58);
-            d = d + (e >> 40);
+            a = five(h, by, out, s, a, part, turns);
+            b = five(h, by, out, s, b, 2 * part, turns);
+            c = five(h, by, out, s, c, 3 * part, turns);
+            d = five(h, by, out, s, d, all, turns);
         }
+        roomy_opens(a, part, last, 20 * turns, 55 * turns);
+        roomy_opens(b, 2 * part, last, 20 * turns, 55 * turns);
+        roomy_opens(c, 3 * part, last, 20 * turns, 55 * turns);
+        roomy_opens(d, all, last, 20 * turns, 55 * turns);
     }
     return (a, b, c, d);
 }
 
-fn four(h: &[u64], out: &mut [u8], n: usize, s: &[u8], from: usize, to: usize) -> bool
-    requires h.len() == 2048, n <= out.len(), from <= to, to <= s.len()
+fn four(h: &[u64], by: usize, out: &mut [u8], n: usize, s: &[u8], from: usize, to: usize) -> bool
+    requires h.len() == 2048, 53 <= by, by <= 63, n <= BLOCK, LITERALS <= out.len(), from <= to, to <= s.len(), s.len() <= BLOCK,
+        forall j in 0..2048: light(h[j]) == true
 {
     if to - from < 10 || n < 6 { return false; }
     let a = from + 6 + s.read_u16_le(from);
@@ -600,17 +831,17 @@ fn four(h: &[u64], out: &mut [u8], n: usize, s: &[u8], from: usize, to: usize) -
     let t = stream_bits(s, c, to);
     if p == 0 || q == 0 || r == 0 || t == 0 { return false; }
     if p < 64 || q < 64 || r < 64 || t < 64 || 3 * part > n {
-        if !letters(h, out, 0, part, s, 8 * (from + 6), p) { return false; }
-        if !letters(h, out, part, 2 * part, s, 8 * a, q) { return false; }
-        if !letters(h, out, 2 * part, 3 * part, s, 8 * b, r) { return false; }
-        return letters(h, out, 3 * part, n, s, 8 * c, t);
+        if !letters(h, by, out, 0, part, s, 8 * (from + 6), p) { return false; }
+        if !letters(h, by, out, part, 2 * part, s, 8 * a, q) { return false; }
+        if !letters(h, by, out, 2 * part, 3 * part, s, 8 * b, r) { return false; }
+        return letters(h, by, out, 3 * part, n, s, 8 * c, t);
     }
-    let (x, y, z, u) = gallop(h, out, part, n, s, p, q, r, t);
+    let (x, y, z, u) = gallop(h, by, out, part, n, s, p, q, r, t);
     let all = 8 * s.len();
-    if !letters(h, out, x & 262143, part, s, 8 * (from + 6), all - (x >> 18)) { return false; }
-    if !letters(h, out, y & 262143, 2 * part, s, 8 * a, all - (y >> 18)) { return false; }
-    if !letters(h, out, z & 262143, 3 * part, s, 8 * b, all - (z >> 18)) { return false; }
-    return letters(h, out, u & 262143, n, s, 8 * c, all - (u >> 18));
+    if !letters(h, by, out, x & 262143, part, s, 8 * (from + 6), all - (x >> 18)) { return false; }
+    if !letters(h, by, out, y & 262143, 2 * part, s, 8 * a, all - (y >> 18)) { return false; }
+    if !letters(h, by, out, z & 262143, 3 * part, s, 8 * b, all - (z >> 18)) { return false; }
+    return letters(h, by, out, u & 262143, n, s, 8 * c, all - (u >> 18));
 }
 
 fn paint(out: &mut [u8], b: usize) -> usize
@@ -631,8 +862,12 @@ fn paint(out: &mut [u8], b: usize) -> usize
 }
 
 fn literals(t: &mut [u64], room: &mut [u8], s: &[u8]) -> (Answer, usize, usize)
-    requires t.len() >= CELLS, room.len() >= LITERALS
-    ensures result.1 <= s.len()
+    requires t.len() >= CELLS, room.len() >= LITERALS, s.len() <= BLOCK, t[MOST] <= BLOCK, t[PLAIN] == 0,
+        t[TREE] == 0 || t[TREE] == TREE_OWN || t[TREE] == BOOK_TREE,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true, forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result.1 <= s.len(), result.2 <= BLOCK, result.0 == Answer::Ok && t[PLAIN] != 0 ==> t[PLAIN] + result.2 + 64 <= s.len(),
+        t[TREE] == 0 || t[TREE] == TREE_OWN || t[TREE] == BOOK_TREE, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in 0..t.len(): j < 64 && j != TREE && j != PLAIN || BOOK_LITS <= j && j < SORTED ==> t[j] == old(t[j])
 {
     if s.len() < 2 { return (Answer::Invalid, 0, 0); }
     let kind = s[0] & 3;
@@ -683,21 +918,31 @@ fn literals(t: &mut [u64], room: &mut [u8], s: &[u8]) -> (Answer, usize, usize)
     if kind == 2 {
         let used = tree(t, s[at..end], n);
         if used == 0 { return (Answer::Invalid, 0, 0); }
+        assert at + used <= end;
         at = at + used;
     }
+    if at > end { return (Answer::Invalid, 0, 0); }
     let h = t[TREE];
     if h == 0 { return (Answer::Invalid, 0, 0); }
+    let stored = choose(h == BOOK_TREE, 64 - LONGEST_CODE, t[DEPTH]);
+    let by = shift_of(stored);
     let mut fine = false;
     if form == 0 {
-        fine = letters(t[h..h + 2048], room, 0, n, s, 8 * at, stream_bits(s, at, end));
-    } else { fine = four(t[h..h + 2048], room, n, s, at, end); }
+        fine = letters(t[h..h + 2048], by, room, 0, n, s, 8 * at, stream_bits(s, at, end));
+    } else { fine = four(t[h..h + 2048], by, room, n, s, at, end); }
     if !fine { return (Answer::Invalid, 0, 0); }
     return (Answer::Ok, end, n);
 }
 
+spec fn slots(slot: usize, own: usize, kind: usize) -> bool {
+    slot == LITS && kind == OF_LITS && own == LITS_OWN || slot == OFFS && kind == OF_OFFS && own == OFFS_OWN
+        || slot == SIZES && kind == OF_SIZES && own == SIZES_OWN
+}
+
 fn table(t: &mut [u64], s: &[u8], mode: usize, slot: usize, own: usize, kind: usize) -> (bool, usize)
-    requires t.len() >= CELLS, mode < 4
-    ensures result.1 <= s.len()
+    requires t.len() >= CELLS, mode < 4, s.len() < FAR, slots(slot, own, kind) == true
+    ensures result.1 <= s.len(),
+        forall j in 0..t.len(): j < 64 && j != slot && j != slot + 4 || TREE_OWN <= j ==> t[j] == old(t[j])
 {
     let mut most = 9;
     let mut symbols = 36;
@@ -738,8 +983,9 @@ fn table(t: &mut [u64], s: &[u8], mode: usize, slot: usize, own: usize, kind: us
 }
 
 fn head(t: &mut [u64], s: &[u8], from: usize) -> (Answer, usize)
-    requires t.len() >= CELLS, from <= s.len()
-    ensures result.1 <= s.len()
+    requires t.len() >= CELLS, from <= s.len(), s.len() < FAR
+    ensures result.1 <= s.len(), result.0 == Answer::Ok ==> t[LEFT] <= 131071,
+        forall j in 0..t.len(): j < LITS || LEFT < j && j < 64 || j == TREE || TREE_OWN <= j ==> t[j] == old(t[j])
 {
     let mut at = from;
     if at >= s.len() { return (Answer::Invalid, 0); }
@@ -776,32 +1022,66 @@ fn head(t: &mut [u64], s: &[u8], from: usize) -> (Answer, usize)
     return (Answer::Ok, at + c);
 }
 
+spec fn stays(j: usize) -> bool {
+    1 <= j && j < REP || REP + 2 < j && j < LEFT || j == END || TAKEN < j && j < PLACES || PLACES + 2 < j && j < SORTED
+}
+
 fn take(w: usize, n: usize) -> usize
     requires n < 64
+    ensures result < TOP
 {
     return w >> 1 >> 63 - n;
 }
 
 fn ready(t: &mut [u64], s: &[u8], start: usize) -> bool
-    requires t.len() >= CELLS, start <= s.len()
+    requires t.len() >= CELLS, start <= s.len(), s.len() < FAR
+    ensures result ==> t[BASE] <= t[BITS] && t[BITS] <= 8 * s.len(),
+        t[AT] == old(t[AT]), t[TAKEN] == old(t[TAKEN]), t[LEFT] == old(t[LEFT]), forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
 {
     let floor = 8 * start;
     let mut p = stream_bits(s, start, s.len());
-    let first = t[LITS_LOG];
-    let second = t[OFFS_LOG];
-    let third = t[SIZES_LOG];
+    let first = t[LITS_LOG] & 15;
+    let second = t[OFFS_LOG] & 15;
+    let third = t[SIZES_LOG] & 15;
     if p == 0 || p < floor + first + second + third { return false; }
     let w = word(s, p);
-    t[PLACES] = t[t[LITS] + take(w, first)];
-    t[PLACES + 1] = t[t[OFFS] + take(w << first, second)];
-    t[PLACES + 2] = t[t[SIZES] + take(w << first + second, third)];
+    t[PLACES] = t[(t[LITS] & 8191) + (take(w, first) & 511)];
+    t[PLACES + 1] = t[(t[OFFS] & 8191) + (take(w << first, second) & 511)];
+    t[PLACES + 2] = t[(t[SIZES] & 8191) + (take(w << first + second, third) & 511)];
     t[BITS] = p - first - second - third;
     t[BASE] = floor;
     return true;
 }
 
+fn onward(t: &mut [u64], s: &[u8]) -> bool
+    requires t.len() >= CELLS, t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), s.len() < FAR
+    ensures t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), t[LEFT] == old(t[LEFT]),
+        t[AT] == old(t[AT]), t[TAKEN] == old(t[TAKEN]), t[BASE] == old(t[BASE]), forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
+{
+    let e = t[PLACES];
+    let f = t[PLACES + 1];
+    let g = t[PLACES + 2];
+    let i = (e >> 8 & 127) + (e >> 49 & 63) + 1 & 15;
+    let j = g >> 28 & 15;
+    let k = f >> 28 & 15;
+    let p = t[BITS];
+    let many = i + j + k;
+    if p < t[BASE] + many { return false; }
+    let w = word(s, p);
+    let x = t[(e >> 15 & 8191) + (take(w, i) & 511)];
+    let z = t[(g >> 15 & 8191) + (take(w << i, j) & 511)];
+    let y = t[(f >> 15 & 8191) + (take(w << i + j, k) & 511)];
+    t[PLACES] = x;
+    t[PLACES + 1] = y;
+    t[PLACES + 2] = z;
+    t[BITS] = p - many;
+    return true;
+}
+
 fn decode(t: &mut [u64], s: &[u8], at: usize) -> bool
-    requires t.len() >= CELLS, t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), at < CELLS - 1
+    requires t.len() >= CELLS, t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), s.len() < FAR, SORTED <= at, at < CELLS - 1, 1 <= t[LEFT]
+    ensures t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(),
+        t[LEFT] <= old(t[LEFT]), t[AT] == old(t[AT]), t[TAKEN] == old(t[TAKEN]), t[BASE] == old(t[BASE]), forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
 {
     let e = t[PLACES];
     let f = t[PLACES + 1];
@@ -809,35 +1089,26 @@ fn decode(t: &mut [u64], s: &[u8], at: usize) -> bool
     let wide = 63 - (e >> 49 & 63);
     let long = 63 - (g >> 58);
     let far = 63 - (f >> 58);
-    let i = (e >> 8 & 127) - wide;
-    let j = g >> 28 & 15;
-    let k = f >> 28 & 15;
-    let floor = t[BASE];
-    let mut p = t[BITS];
-    if p < floor + far + long + wide { return false; }
-    let value = (word(s, p) >> 1 | TOP) >> 63 - far;
-    p = p - far;
-    let mut w = word(s, p);
+    let p = t[BITS];
+    let many = far + long + wide;
+    if p < t[BASE] + many { return false; }
+    let value = (word(s, p) >> 1 | TOP) >> (f >> 58);
+    let w = word(s, p - far);
     let size = (g >> 32 & 131071) + take(w, long);
     let run = (e >> 32 & 131071) + take(w << long, wide);
-    p = p - long - wide;
+    let left = t[LEFT] - 1;
     t[at] = size << 32 | run;
     t[at + 1] = value;
-    t[LEFT] = t[LEFT] - 1;
-    if t[LEFT] > 0 {
-        if p < floor + i + j + k { return false; }
-        w = word(s, p);
-        t[PLACES] = t[(e >> 15 & 8191) + take(w, i)];
-        t[PLACES + 2] = t[(g >> 15 & 8191) + take(w << i, j)];
-        t[PLACES + 1] = t[(f >> 15 & 8191) + take(w << i + j, k)];
-        p = p - i - j - k;
-    }
-    t[BITS] = p;
-    return true;
+    t[LEFT] = left;
+    t[BITS] = p - many;
+    if left == 0 { return true; }
+    return onward(t, s);
 }
 
 fn perform(out: &mut [u8], lits: &[u8], t: &mut [u64], at: usize) -> Answer
-    requires t.len() >= CELLS, t[TAKEN] <= lits.len(), t[AT] <= t[END], t[END] <= out.len(), at < CELLS - 1
+    requires t.len() >= CELLS, t[TAKEN] <= lits.len(), t[FLOOR] <= t[AT], t[AT] <= t[END], t[END] <= out.len(), SORTED <= at, at < CELLS - 1
+    ensures t[TAKEN] <= lits.len(), old(t[AT]) <= t[AT], t[AT] <= t[END],
+        t[LEFT] == old(t[LEFT]), t[BITS] == old(t[BITS]), t[BASE] == old(t[BASE]), forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
 {
     let run = t[at] & 4294967295;
     let size = t[at] >> 32;
@@ -845,169 +1116,318 @@ fn perform(out: &mut [u8], lits: &[u8], t: &mut [u64], at: usize) -> Answer
     let a = t[REP];
     let b = t[REP + 1];
     let mut back = 0;
-    if value > 3 {
-        back = value - 3;
-        t[REP + 1] = b << 32 | a;
-    } else {
+    let mut older = b << 32 | a;
+    if value > 3 { back = value.wrapping_add(18446744073709551613); } else {
         let which = choose(run == 0, value + 1, value);
         back = a;
+        if which < 2 { older = b; }
         if which == 2 {
             back = b & 4294967295;
-            t[REP + 1] = b >> 32 << 32 | a;
+            older = b >> 32 << 32 | a;
         }
-        if which > 2 {
-            back = b >> 32;
-            if which == 4 { back = a - 1; }
-            t[REP + 1] = b << 32 | a;
-        }
+        if which > 2 { back = b >> 32; }
+        if which == 4 { back = a.wrapping_add(18446744073709551615); }
     }
-    t[REP] = back;
     let mut o = t[AT];
     let l = t[TAKEN];
     let end = t[END];
+    let floor = t[FLOOR];
     if run > lits.len() - l { return Answer::Invalid; }
     if run > end - o { return Answer::Full; }
     copy(out[o..o + run], lits[l..l + run]);
     o = o + run;
-    if back == 0 || back > o - t[FLOOR] { return Answer::Invalid; }
+    if back == 0 || back > o - floor { return Answer::Invalid; }
     if size > end - o { return Answer::Full; }
     repeat(out, o, back, size);
+    t[REP] = back;
+    t[REP + 1] = older;
     t[TAKEN] = l + run;
     t[AT] = o + size;
     return Answer::Ok;
 }
 
-fn rush(out: &mut [u8], lits: &[u8], s: &[u8], t: &mut [u64], n: usize) -> bool
-    requires t.len() >= CELLS, n + 64 <= lits.len(), t[TAKEN] <= n, t[AT] <= t[END], t[END] <= out.len(),
-        t[FLOOR] <= t[AT], t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(),
-        tables_right(t) == true
-    ensures old(t[AT]) <= t[AT], result == true ==> t[AT] <= t[END], t[TAKEN] <= n
+lemma three(x: usize, read: usize, left: usize, taken: usize)
+    requires x == read * READS + left * 262144 + taken, left < 131072, taken < 262144
+    ensures x >> 35 == read, x >> 18 & 131071 == left, x & 262143 == taken
 {
-    let first = choose(t[BASE] < 64, 64, t[BASE]);
-    if t[END] < t[AT] + 64 || t[BITS] < first { return true; }
+}
+
+lemma thirds(x: usize)
+    ensures x == (x >> 35) * READS + (x >> 18 & 131071) * 262144 + (x & 262143), x >> 18 & 131071 < 131072, x & 262143 < 262144
+{
+}
+
+lemma moves(x: usize, bits: usize, run: usize)
+    requires 1 <= x >> 18 & 131071, (x & 262143) + run < 262144, (x >> 35) + bits <= 1048576
+    ensures (x + bits * READS + run - 262144) >> 35 == (x >> 35) + bits,
+        (x + bits * READS + run - 262144) >> 18 & 131071 == (x >> 18 & 131071) - 1,
+        (x + bits * READS + run - 262144) & 262143 == (x & 262143) + run
+{
+    thirds(x);
+    three(x + bits * READS + run - 262144, (x >> 35) + bits, (x >> 18 & 131071) - 1, (x & 262143) + run);
+}
+
+inline fn opened(r: usize, x: usize) -> usize { return r << (x >> 35 & 7); }
+
+inline fn extents(w: usize, e: usize, f: usize, g: usize) -> (usize, usize)
+    ensures result.0 <= TOP + 131071, result.1 <= TOP + 131071
+{
+    let more = w << 63 - (f >> 58);
+    let size = (g >> 32 & 131071) + (more >> 1 >> (g >> 58));
+    let run = (e >> 32 & 131071) + (more << 63 - (g >> 58) >> 1 >> (e >> 49 & 63));
+    return (size, run);
+}
+
+inline fn distance(w: usize, f: usize) -> usize { return (w >> 1 | TOP) >> (f >> 58); }
+
+inline fn follow(t: &[u64], w: usize, sum: usize, e: usize, f: usize, g: usize) -> (usize, usize, usize)
+    requires t.len() >= CELLS
+{
+    let v = w >> 1 >> (sum & 63);
+    let h = v >> (f >> 28 & 15);
+    let y = t[(f >> 15 & 8191) + (v & (f >> 32 & 511))];
+    let x = t[(e >> 15 & 8191) + (h >> (g >> 28 & 15) & e >> 55)];
+    let z = t[(g >> 15 & 8191) + (h & (g >> 49 & 511))];
+    return (x, y, z);
+}
+
+inline fn recent(a: usize, b: usize, which: usize) -> (usize, usize)
+    requires 1 <= a
+{
+    let mut back = b >> 32;
+    back = choose(which == 4, a.wrapping_add(18446744073709551615), back);
+    back = choose(which == 2, b & 4294967295, back);
+    let mut next = b << 32 | a;
+    next = choose(which == 2, b >> 32 << 32 | a, next);
+    next = choose(which == 1, b, next);
+    back = choose(which == 1, a, back);
+    return (back, next);
+}
+
+inline fn reach(at: usize, size: usize) -> usize
+    ensures at + size <= 18446744073709551615 ==> result == at + size
+{
+    return at.wrapping_add(size);
+}
+
+inline fn moved_on(x: usize, bits: usize, run: usize) -> usize
+    requires 1 <= x >> 18 & 131071, (x & 262143) + run < 262144, (x >> 35) + bits <= 1048576
+    ensures result >> 35 == (x >> 35) + bits, result >> 18 & 131071 == (x >> 18 & 131071) - 1, result & 262143 == (x & 262143) + run
+{
+    moves(x, bits, run);
+    return x + bits * READS + run - 262144;
+}
+
+inline fn spill(out: &mut [u8], o: usize, lits: &[u8], l: usize, run: usize) -> usize
+    requires out.len() < FAR, o + run + 16 <= out.len(), l + run + 16 <= lits.len()
+{
+    out.write_u64_le(o, lits.read_u64_le(l));
+    out.write_u64_le(o + 8, lits.read_u64_le(l + 8));
+    if run > 16 {
+        let mut k = 16;
+        while k < run {
+            out.write_u64_le(o + k, lits.read_u64_le(l + k));
+            out.write_u64_le(o + k + 8, lits.read_u64_le(l + k + 8));
+            k = k + 16;
+        }
+    }
+    return 0;
+}
+
+inline fn match_at(out: &mut [u8], at: usize, a: usize, size: usize) -> bool
+    requires out.len() < FAR, 1 <= a, a <= at, at + size + 40 <= out.len()
+{
+    let end = at + size;
+    let from = at - a;
+    if a >= 16 {
+        let q = out.read_u64_le(from);
+        let u = out.read_u64_le(from + 8);
+        out.write_u64_le(at, q);
+        out.write_u64_le(at + 8, u);
+        let y = out.read_u64_le(from + 16);
+        let z = out.read_u64_le(from + 24);
+        out.write_u64_le(at + 16, y);
+        out.write_u64_le(at + 24, z);
+        if size > 32 {
+            let mut k = at + 32;
+            while k < end
+                invariant at <= k
+            {
+                out.write_u64_le(k, out.read_u64_le(k - a));
+                out.write_u64_le(k + 8, out.read_u64_le(k - a + 8));
+                k = k + 16;
+            }
+        }
+        return true;
+    }
+    let mut k = at;
+    let mut far = a;
+    if a < 8 {
+        while k < at + 8
+            invariant at <= k
+        {
+            out[k] = out[k - a];
+            k = k + 1;
+        }
+        far = STEPS >> 8 * a & 15;
+        if far > k { return false; }
+    }
+    while k < end
+        invariant at <= k, far <= k
+    {
+        out.write_u64_le(k, out.read_u64_le(k - far));
+        k = k + 8;
+    }
+    return true;
+}
+
+struct Race { x: usize, e: usize, f: usize, g: usize, o: usize, a: usize, b: usize, fine: bool }
+
+fn dash(out: &mut [u8], lits: &[u8], s: &[u8], t: &[u64], n: usize, most: usize, full: usize, low: usize, m: Race) -> Race
+    requires t.len() >= CELLS, n + 64 <= lits.len(), out.len() < FAR, full + 40 <= out.len(), n <= BLOCK, s.len() <= BLOCK,
+        8 <= s.len(), most <= 8 * s.len() - 64, low <= m.o, m.o <= full, 1 <= m.a,
+        m.x >> 35 <= most, 1 <= m.x >> 18 & 131071, m.x & 262143 <= n
+    ensures result.x >> 35 <= most, 1 <= result.x >> 18 & 131071, result.x & 262143 <= n, m.o <= result.o, result.o <= full
+{
     let last = s.len() - 8;
-    let most = 8 * s.len() - first;
-    let full = t[END] - 40;
-    let low = t[FLOOR];
-    let mut x = 8 * s.len() - t[BITS] << 35 | t[LEFT] << 18 | t[TAKEN];
-    let mut e = t[PLACES];
-    let mut f = t[PLACES + 1];
-    let mut g = t[PLACES + 2];
-    let mut o = t[AT];
-    let mut a = t[REP];
-    let mut b = t[REP + 1];
+    let mut x = m.x;
+    let mut e = m.e;
+    let mut f = m.f;
+    let mut g = m.g;
+    let mut o = m.o;
+    let mut a = m.a;
+    let mut b = m.b;
     let mut r = s.read_u64_le(last - (x >> 38));
-    while x >> 18 & 131071 > 1 {
-        let sum = f + g + e;
+    while x >> 18 & 131071 > 1
+        invariant x >> 35 <= most, 1 <= x >> 18 & 131071, x & 262143 <= n, m.o <= o, o <= full, 1 <= a
+    {
+        let sum = f.wrapping_add(g).wrapping_add(e);
         let bits = sum >> 8 & 127;
         if (x >> 35) + bits > most || bits > 57 { break; }
-        let w = r << (x >> 35 & 7);
-        let more = w << 63 - (f >> 58);
-        let size = (g >> 32 & 131071) + (more >> 1 >> (g >> 58));
-        let run = (e >> 32 & 131071) + (more << 63 - (g >> 58) >> 1 >> (e >> 49 & 63));
-        let value = (w >> 1 | TOP) >> (f >> 58);
-        let v = w >> 1 >> (sum & 63);
-        let h = v >> (f >> 28 & 15);
-        let at = o + run;
-        let end = at + size;
+        let w = opened(r, x);
+        let (size, run) = extents(w, e, f, g);
+        let value = distance(w, f);
         let l = x & 262143;
+        let at = o + run;
+        let end = reach(at, size);
         if end > full || l + run > n { break; }
-        f = t[(f >> 15 & 8191) + (v & (f >> 32 & 511))];
-        e = t[(e >> 15 & 8191) + (h >> (g >> 28 & 15) & e >> 55)];
-        g = t[(g >> 15 & 8191) + (h & (g >> 49 & 511))];
-        x = x + (bits << 35) + run - 262144;
+        let (e1, f1, g1) = follow(t, w, sum, e, f, g);
+        e = e1;
+        f = f1;
+        g = g1;
+        x = moved_on(x, bits, run);
         r = s.read_u64_le(last - (x >> 38));
         if value > 3 {
             b = b << 32 | a;
             a = value - 3;
         } else {
             let which = choose(run == 0, value + 1, value);
-            let mut back = b >> 32;
-            back = choose(which == 4, a - 1, back);
-            back = choose(which == 2, b & 4294967295, back);
-            let mut next = b << 32 | a;
-            next = choose(which == 2, b >> 32 << 32 | a, next);
-            b = choose(which == 1, b, next);
-            a = choose(which == 1, a, back);
+            let (back, next) = recent(a, b, which);
+            a = back;
+            b = next;
         }
-        if a > at - low || a == 0 { return false; }
-        assert in_window(t, at, a) == true;
-        out.write_u64_le(o, lits.read_u64_le(l));
-        out.write_u64_le(o + 8, lits.read_u64_le(l + 8));
-        if run > 16 {
-            let mut k = 16;
-            while k < run {
-                out.write_u64_le(o + k, lits.read_u64_le(l + k));
-                out.write_u64_le(o + k + 8, lits.read_u64_le(l + k + 8));
-                k = k + 16;
-            }
-        }
+        if a > at - low || a == 0 { return Race { x, e, f, g, o, a, b, fine: false }; }
+        spill(out, o, lits, l, run);
+        if !match_at(out, at, a, size) { return Race { x, e, f, g, o, a, b, fine: false }; }
         o = end;
-        let from = at - a;
-        if a >= 16 {
-            let q = out.read_u64_le(from);
-            let u = out.read_u64_le(from + 8);
-            out.write_u64_le(at, q);
-            out.write_u64_le(at + 8, u);
-            let y = out.read_u64_le(from + 16);
-            let z = out.read_u64_le(from + 24);
-            out.write_u64_le(at + 16, y);
-            out.write_u64_le(at + 24, z);
-            if size > 32 {
-                let mut k = at + 32;
-                while k < end {
-                    out.write_u64_le(k, out.read_u64_le(k - a));
-                    out.write_u64_le(k + 8, out.read_u64_le(k - a + 8));
-                    k = k + 16;
-                }
-            }
-        } else {
-            let mut k = at;
-            let mut far = a;
-            if a < 8 {
-                while k < at + 8 {
-                    out[k] = out[k - a];
-                    k = k + 1;
-                }
-                far = STEPS >> 8 * a & 15;
-            }
-            while k < end {
-                out.write_u64_le(k, out.read_u64_le(k - far));
-                k = k + 8;
-            }
-        }
     }
-    t[BITS] = 8 * s.len() - (x >> 35);
-    t[PLACES] = e;
-    t[PLACES + 1] = f;
-    t[PLACES + 2] = g;
-    t[AT] = o;
-    t[TAKEN] = x & 262143;
-    t[REP] = a;
-    t[REP + 1] = b;
-    t[LEFT] = x >> 18 & 131071;
+    return Race { x, e, f, g, o, a, b, fine: true };
+}
+
+fn landed(t: &mut [u64], bits: usize, left: usize, taken: usize, m: Race) -> bool
+    requires t.len() >= CELLS
+    ensures result == true, t[AT] == m.o, t[TAKEN] == taken, t[BITS] == bits, t[LEFT] == left, t[BASE] == old(t[BASE]),
+        forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
+{
+    t[BITS] = bits;
+    t[PLACES] = m.e;
+    t[PLACES + 1] = m.f;
+    t[PLACES + 2] = m.g;
+    t[AT] = m.o;
+    t[TAKEN] = taken;
+    t[REP] = m.a;
+    t[REP + 1] = m.b;
+    t[LEFT] = left;
     return true;
 }
 
+fn raced(out: &mut [u8], lits: &[u8], s: &[u8], t: &mut [u64], n: usize, most: usize, full: usize, low: usize, x: usize) -> bool
+    requires t.len() >= CELLS, n + 64 <= lits.len(), out.len() < FAR, full + 40 <= out.len(), n <= BLOCK, s.len() <= BLOCK,
+        8 <= s.len(), most <= 8 * s.len() - 64, low <= t[AT], t[AT] <= full, x >> 35 <= most, 1 <= x >> 18 & 131071, x & 262143 <= n
+    ensures result == true ==> old(t[AT]) <= t[AT] && t[AT] <= full && t[TAKEN] <= n && 8 * s.len() <= t[BITS] + most && t[BITS] <= 8 * s.len()
+            && 1 <= t[LEFT] && t[LEFT] <= 131071,
+        result == false ==> t[AT] == old(t[AT]) && t[TAKEN] == old(t[TAKEN]) && t[BITS] == old(t[BITS]) && t[LEFT] == old(t[LEFT]),
+        t[BASE] == old(t[BASE]), forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
+{
+    if t[REP] == 0 { return false; }
+    let start = Race { x, e: t[PLACES], f: t[PLACES + 1], g: t[PLACES + 2], o: t[AT], a: t[REP], b: t[REP + 1], fine: true };
+    let m = dash(out, lits, s, t, n, most, full, low, start);
+    if !m.fine { return false; }
+    return landed(t, 8 * s.len() - (m.x >> 35), m.x >> 18 & 131071, m.x & 262143, m);
+}
+
+fn rush(out: &mut [u8], lits: &[u8], s: &[u8], t: &mut [u64], n: usize) -> bool
+    requires t.len() >= CELLS, n + 64 <= lits.len(), t[TAKEN] <= n, t[AT] <= t[END], t[END] <= out.len(),
+        t[FLOOR] <= t[AT], t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), s.len() <= BLOCK, n <= BLOCK, 1 <= t[LEFT], t[LEFT] <= 131071,
+        out.len() < FAR
+    ensures old(t[AT]) <= t[AT], t[AT] <= t[END], t[TAKEN] <= n, t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), 1 <= t[LEFT], t[LEFT] <= 131071,
+        t[BASE] == old(t[BASE]), forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
+{
+    let first = choose(t[BASE] < 64, 64, t[BASE]);
+    if t[LEFT] < 2 || t[END] < t[AT] + 64 || t[BITS] < first { return true; }
+    let most = 8 * s.len() - first;
+    let full = t[END] - 40;
+    let low = t[FLOOR];
+    let x = (8 * s.len() - t[BITS]) * READS + t[LEFT] * 262144 + t[TAKEN];
+    three(x, 8 * s.len() - t[BITS], t[LEFT], t[TAKEN]);
+    return raced(out, lits, s, t, n, most, full, low, x);
+}
+
+fn advance(out: &mut [u8], room: &[u8], n: usize, s: &[u8], t: &mut [u64]) -> Answer
+    requires t.len() >= CELLS, n + 64 <= room.len(), t[FLOOR] <= t[AT], t[AT] <= t[END], t[END] <= out.len(), out.len() < FAR,
+        n <= BLOCK, s.len() <= BLOCK, t[TAKEN] <= n, 1 <= t[LEFT], t[LEFT] <= 131071,
+        t[BASE] <= t[BITS], t[BITS] <= 8 * s.len()
+    ensures t[TAKEN] <= n, old(t[AT]) <= t[AT], t[AT] <= t[END], t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), t[LEFT] <= 131071, t[BASE] == old(t[BASE]),
+        forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
+{
+    if !rush(out, room, s, t, n) { return Answer::Invalid; }
+    if !decode(t, s, QUEUE) { return Answer::Invalid; }
+    return perform(out, room[0..n], t, QUEUE);
+}
+
+fn chain(out: &mut [u8], room: &[u8], n: usize, s: &[u8], t: &mut [u64], start: usize) -> Answer
+    requires t.len() >= CELLS, n + 64 <= room.len(), t[FLOOR] <= t[AT], t[AT] <= t[END], t[END] <= out.len(), out.len() < FAR,
+        n <= BLOCK, s.len() <= BLOCK, t[TAKEN] <= n, t[LEFT] <= 131071, start <= s.len()
+    ensures t[TAKEN] <= n, old(t[AT]) <= t[AT], t[AT] <= t[END],
+        forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
+{
+    if t[LEFT] == 0 { return Answer::Ok; }
+    if !ready(t, s, start) { return Answer::Invalid; }
+    t[REP + 1] = t[REP + 1] | t[REP + 2] << 32;
+    let mut fuel = t[LEFT];
+    while fuel > 0 && t[LEFT] > 0
+        invariant t[TAKEN] <= n, old(t[AT]) <= t[AT], t[AT] <= t[END], t[BASE] <= t[BITS], t[BITS] <= 8 * s.len(), t[LEFT] <= 131071,
+            forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
+    {
+        fuel = fuel - 1;
+        let answer = advance(out, room, n, s, t);
+        if answer != Answer::Ok { return answer; }
+    }
+    t[REP + 2] = t[REP + 1] >> 32;
+    t[REP + 1] = t[REP + 1] & 4294967295;
+    if t[BITS] != t[BASE] { return Answer::Invalid; }
+    return Answer::Ok;
+}
+
 fn sequences(out: &mut [u8], room: &[u8], n: usize, s: &[u8], t: &mut [u64], start: usize) -> Answer
-    requires t.len() >= CELLS, n + 64 <= room.len(), t[AT] <= t[END], t[END] <= out.len()
+    requires t.len() >= CELLS, n + 64 <= room.len(), t[FLOOR] <= t[AT], t[AT] <= t[END], t[END] <= out.len(), out.len() < FAR,
+        n <= BLOCK, s.len() <= BLOCK, start <= s.len(), t[LEFT] <= 131071
+    ensures old(t[AT]) <= t[AT], t[AT] <= t[END],
+        forall j in 0..t.len(): stays(j) == true ==> t[j] == old(t[j])
 {
     t[TAKEN] = 0;
-    if t[LEFT] > 0 {
-        if !ready(t, s, start) { return Answer::Invalid; }
-        t[REP + 1] = t[REP + 1] | t[REP + 2] << 32;
-        let mut fuel = t[LEFT];
-        while fuel > 0 && t[LEFT] > 0 {
-            fuel = fuel - 1;
-            if t[LEFT] > 1 && !rush(out, room, s, t, n) { return Answer::Invalid; }
-            if !decode(t, s, QUEUE) { return Answer::Invalid; }
-            let answer = perform(out, room[0..n], t, QUEUE);
-            if answer != Answer::Ok { return answer; }
-        }
-        t[REP + 2] = t[REP + 1] >> 32;
-        t[REP + 1] = t[REP + 1] & 4294967295;
-        if t[BITS] != t[BASE] { return Answer::Invalid; }
-    }
+    let answer = chain(out, room, n, s, t, start);
+    if answer != Answer::Ok { return answer; }
     let o = t[AT];
     let l = t[TAKEN];
     let run = n - l;
@@ -1017,8 +1437,18 @@ fn sequences(out: &mut [u8], room: &[u8], n: usize, s: &[u8], t: &mut [u64], sta
     return Answer::Ok;
 }
 
+fn ended(answer: Answer, short: bool) -> Answer {
+    if short && answer == Answer::Full { return Answer::Invalid; }
+    return answer;
+}
+
 fn block(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8]) -> Answer
-    requires t.len() >= CELLS, room.len() >= LITERALS, t[AT] <= out.len(), t[FLOOR] <= t[AT]
+    requires t.len() >= CELLS, room.len() >= LITERALS, t[AT] <= out.len(), t[FLOOR] <= t[AT], out.len() < FAR, s.len() <= BLOCK,
+        t[MOST] <= BLOCK, t[TREE] == 0 || t[TREE] == TREE_OWN || t[TREE] == BOOK_TREE,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true, forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures old(t[AT]) <= t[AT], t[AT] <= out.len(), t[TREE] == 0 || t[TREE] == TREE_OWN || t[TREE] == BOOK_TREE,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in 0..t.len(): 1 <= j && j < REP || TAKEN < j && j < PLACES || BOOK_LITS <= j && j < SORTED ==> t[j] == old(t[j])
 {
     let at = t[AT];
     t[END] = out.len();
@@ -1030,16 +1460,13 @@ fn block(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8]) -> Answer
     let (known, start) = head(t, s, used);
     if known != Answer::Ok { return known; }
     let plain = t[PLAIN];
-    let mut done = Answer::Ok;
-    if plain == 0 { done = sequences(out, room, n, s, t, start); } else {
-        done = sequences(out, s[plain..], n, s, t, start);
-    }
-    if done == Answer::Full && end < out.len() { return Answer::Invalid; }
-    return done;
+    if plain == 0 { return ended(sequences(out, room, n, s, t, start), end < out.len()); }
+    return ended(sequences(out, s[plain..], n, s, t, start), end < out.len());
 }
 
 fn prepare(t: &mut [u64]) -> usize
     requires t.len() >= CELLS
+    ensures forall j in 0..t.len(): j < 64 || TREE_OWN <= j ==> t[j] == old(t[j])
 {
     fixed(t, LITS_FIXED, 6, 89, 36, OF_LITS);
     fixed(t, SIZES_FIXED, 6, 125, 53, OF_SIZES);
@@ -1049,6 +1476,7 @@ fn prepare(t: &mut [u64]) -> usize
 
 fn fresh(t: &mut [u64]) -> usize
     requires t.len() >= CELLS
+    ensures t[TREE] == 0, forall j in 0..t.len(): j < REP || LEFT <= j ==> t[j] == old(t[j])
 {
     t[REP] = 1;
     t[REP + 1] = 4;

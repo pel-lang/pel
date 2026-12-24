@@ -30,12 +30,19 @@ const S_GROWTH: usize = 16728;
 const S_LARGEST: usize = 16752;
 const S_SCRIPTS: usize = 17200;
 const S_SLOW: usize = 17224;
+const S_TLS_PORT: usize = 17280;
+const S_TLS_CERT: usize = 17288;
+const S_TLS_KEY: usize = 17296;
+const S_TLS_ASK: usize = 17320;
 const S_LATE: usize = 17088;
 const S_LATE_MOST: usize = 17096;
 const PASS_AT: usize = 17408;
 const PASS_MOST: usize = 512;
 const PATH_AT: usize = 17920;
 const PATH_MOST: usize = 4096;
+const CERT_AT: usize = 22016;
+const KEY_AT: usize = 23040;
+const FILE_MOST: usize = 1024;
 
 const K_PORT: usize = 0;
 const K_BIND: usize = 1;
@@ -61,7 +68,11 @@ const K_SLOWER: usize = 33;
 const K_LATE: usize = 34;
 const K_LATE_MOST: usize = 35;
 const K_THREADS: usize = 36;
-const SETTINGS: usize = 37;
+const K_TLS_PORT: usize = 37;
+const K_TLS_CERT: usize = 38;
+const K_TLS_KEY: usize = 39;
+const K_TLS_ASK: usize = 40;
+const SETTINGS: usize = 41;
 const FORMS_AT: usize = 16776;
 const LONGEST: usize = 9223372036854775807;
 
@@ -114,6 +125,13 @@ const T_LUA_TIME: usize = b"lua-time";
 const T__LIMIT: usize = b"-limit";
 const T_DATABASE: usize = b"database";
 const T_S: usize = b"s";
+const T_TLS_PORT: usize = b"tls-port";
+const T_TLS_CERT: usize = b"tls-cert";
+const T_TLS_KEY_: usize = b"tls-key-";
+const T_TLS_AUTH: usize = b"tls-auth";
+const T__FILE: usize = b"-file";
+const T_FILE: usize = b"file";
+const T__CLIENTS: usize = b"-clients";
 const T_HASH_MAX: usize = b"hash-max";
 const T__LISTPAC: usize = b"-listpac";
 const T_K_ENTRIE: usize = b"k-entrie";
@@ -318,6 +336,19 @@ fn title_word(k: usize, i: usize) -> usize {
         if i == 0 { return T_SLOWLOG_; }
         return T_MAX_LEN;
     }
+    if k == K_TLS_PORT { return T_TLS_PORT; }
+    if k == K_TLS_CERT {
+        if i == 0 { return T_TLS_CERT; }
+        return T__FILE;
+    }
+    if k == K_TLS_KEY {
+        if i == 0 { return T_TLS_KEY_; }
+        return T_FILE;
+    }
+    if k == K_TLS_ASK {
+        if i == 0 { return T_TLS_AUTH; }
+        return T__CLIENTS;
+    }
     if k == 30 {
         if i == 0 { return T_ZSET_MAX; }
         if i == 1 { return T__ZIPLIST; }
@@ -364,6 +395,10 @@ fn title_size(k: usize) -> usize {
     if k == K_LATE { return 23; }
     if k == K_LATE_MOST { return 15; }
     if k == K_THREADS { return 10; }
+    if k == K_TLS_PORT { return 8; }
+    if k == K_TLS_CERT { return 13; }
+    if k == K_TLS_KEY { return 12; }
+    if k == K_TLS_ASK { return 16; }
     return 0;
 }
 
@@ -564,7 +599,7 @@ fn put_form(g: &[u8], d: &mut [u8], at: usize, k: usize) -> usize {
 
 fn change_setting(g: &mut [u8], k: usize, v: &[u8], live: bool) -> usize {
     if live == true {
-        if k == K_PATH { return SET_FIXED; }
+        if k == K_PATH || k >= K_TLS_PORT { return SET_FIXED; }
         let (good, n) = plain_number(v);
         if k == K_PORT && (good == false || n != g.read_u64_le(S_PORT)) { return SET_FIXED; }
         if (k == K_BASES || k == K_THREADS) && (good == false || n != 1) { return SET_FIXED; }
@@ -580,6 +615,8 @@ fn change_setting(g: &mut [u8], k: usize, v: &[u8], live: bool) -> usize {
         }
         return put_text(g, S_PATH, PATH_AT, PATH_MOST, v);
     }
+    if k == K_TLS_CERT { return put_text(g, S_TLS_CERT, CERT_AT, FILE_MOST, v); }
+    if k == K_TLS_KEY { return put_text(g, S_TLS_KEY, KEY_AT, FILE_MOST, v); }
     if k == K_SAVE {
         if v.len() == 0 {
             return SET_DONE;
@@ -595,6 +632,10 @@ fn change_setting(g: &mut [u8], k: usize, v: &[u8], live: bool) -> usize {
     if k == K_BIND {
         let (good, n) = address(v);
         return put_number(g, S_BIND, good, n, 0, 4294967295);
+    }
+    if k == K_TLS_ASK {
+        let (good, n) = flag(v);
+        return put_number(g, S_TLS_ASK, good, n, 0, 1);
     }
     if k == K_LOGGED {
         let (good, n) = flag(v);
@@ -665,7 +706,8 @@ fn change_setting(g: &mut [u8], k: usize, v: &[u8], live: bool) -> usize {
         return put_number(g, S_LEAST, good, n, 0, 1099511627776);
     }
     let (good, n) = plain_number(v);
-    if k == K_PORT { return put_number(g, S_PORT, good, n, 1, 65535); }
+    if k == K_PORT { return put_number(g, S_PORT, good, n, 0, 65535); }
+    if k == K_TLS_PORT { return put_number(g, S_TLS_PORT, good, n, 0, 65535); }
     if k == K_CLIENTS { return put_number(g, S_CLIENTS, good, n, 1, 65000); }
     if k == K_SLOW || k == K_SLOWER { return put_number(g, S_SLOW, good, n, 0, 9223372036854775807); }
     if k == K_TIMEOUT { return put_number(g, S_TIMEOUT, good, n, 0, 31536000); }
@@ -710,8 +752,20 @@ fn put_setting(g: &[u8], d: &mut [u8], at: usize, k: usize) -> usize {
     if k == K_SAVE {
         return at;
     }
-    if k == K_LOGGED {
-        if g.read_u64_le(S_LOGGED) == 1 {
+    if k == K_TLS_CERT {
+        let n = g.read_u64_le(S_TLS_CERT);
+        copy(d[at..at + n], g[CERT_AT..CERT_AT + n]);
+        return at + n;
+    }
+    if k == K_TLS_KEY {
+        let n = g.read_u64_le(S_TLS_KEY);
+        copy(d[at..at + n], g[KEY_AT..KEY_AT + n]);
+        return at + n;
+    }
+    if k == K_LOGGED || k == K_TLS_ASK {
+        let mut on = g.read_u64_le(S_LOGGED);
+        if k == K_TLS_ASK { on = g.read_u64_le(S_TLS_ASK); }
+        if on == 1 {
             d.write(at, b"yes");
             return at + 3;
         }
@@ -741,6 +795,7 @@ fn put_setting(g: &[u8], d: &mut [u8], at: usize, k: usize) -> usize {
     }
     let mut from = S_PORT;
     if k == K_CLIENTS { from = S_CLIENTS; }
+    if k == K_TLS_PORT { from = S_TLS_PORT; }
     if k == K_TIMEOUT { from = S_TIMEOUT; }
     if k == K_MEMORY { from = S_MEMORY; }
     if k == K_LEAST { from = S_LEAST; }
@@ -776,6 +831,10 @@ fn default_settings(g: &mut [u8]) -> usize {
     g.write_u64_le(S_POLICY, 0);
     g.write_u64_le(S_LOGGED, 0);
     g.write_u64_le(S_PASS, 0);
+    g.write_u64_le(S_TLS_PORT, 0);
+    g.write_u64_le(S_TLS_CERT, 0);
+    g.write_u64_le(S_TLS_KEY, 0);
+    g.write_u64_le(S_TLS_ASK, 1);
     g.write_u64_le(S_GROWTH, 100);
     g.write_u64_le(S_LATE, 10000);
     g.write_u64_le(S_LATE_MOST, 128);

@@ -92,6 +92,9 @@ together. Reusing an index cannot revive an old handle.
 fits in both blocks, even if the ranges overlap. A zero result means the
 allocation failed and both slices are unchanged.
 
+The compiler does not prove the block heap and [mapspan](../examples/mapspan/main.pel)
+at present, so neither builds.
+
 ## Release a Linux mapping on return
 
 On Linux ARM64, use the [scope](../examples/scoperead/main.pel) target

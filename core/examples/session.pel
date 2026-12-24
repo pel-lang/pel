@@ -40,7 +40,7 @@ const RESTING: usize = 7;
 const DUE_NEXT: usize = 8;
 const STAMPS: usize = 64;
 const SPOTS: usize = 65600;
-const PLACE: usize = 131136;
+const PLACE: usize = 135808;
 
 const SPOT_ROW: usize = 16;
 const SPOT_BORN: usize = 1;
@@ -756,7 +756,7 @@ fn session_stir(x: &[u64], m: &mut [u8], before: usize) -> usize
 
 pub fn session_serve(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
     stack 12288
-    requires x.len() >= 132192
+    requires x.len() >= 136864
 {
     x[ANSWER] = 0;
     let before = x[PLACE + CHANGES];

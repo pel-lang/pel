@@ -210,6 +210,10 @@ pub(super) fn leak_line(kind: &str, text: &str) -> Res<()> {
     writeln!(f, "{kind}\t{text}").map_err(|e| format!("leak: {path}: {e}"))
 }
 
+fn viewed(name: &str) -> bool {
+    name.strip_prefix("cv").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()) && rest.contains('x'))
+}
+
 impl Context {
     pub(super) fn obs_resolve(&self, g: &Goal, t: &Term) -> Res<Option<Thm>> {
         for (n, c) in counters() {
@@ -4276,7 +4280,14 @@ impl Context {
                             None => format!("sep: {what}: what {c} requires does not follow from what is known here\n  {e}"),
                         }
                     }),
-                    false => lab(None, "conds", || self.script(sub, &sub.concl, "assumption").or_else(|_| self.lscript(sub, &sub.concl, &std))).map_err(|e| format!("sep: {what}: a condition of the call rule does not follow\n  condition: {}\n  {e}", show(&sub.concl).chars().take(400).collect::<String>())),
+                    false => lab(None, "conds", || self.script(sub, &sub.concl, "assumption").or_else(|_| self.lscript(sub, &sub.concl, &std)).or_else(|e| {
+                        let mut less = sub.clone();
+                        less.asms.retain(|(n, _)| !viewed(n.as_ref()));
+                        match less.asms.len() < sub.asms.len() {
+                            true => self.lscript(&less, &sub.concl, &std).map_err(|_| e),
+                            false => Err(e),
+                        }
+                    })).map_err(|e| format!("sep: {what}: a condition of the call rule does not follow\n  condition: {}\n  {e}", show(&sub.concl).chars().take(400).collect::<String>())),
                 }
             })
             .map_err(|e| if e.starts_with("sep:") { e } else { format!("sep: {what}: the call rule does not apply: {e}") })

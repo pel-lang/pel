@@ -373,6 +373,8 @@ fn about_config(t: &mut [u64], a: &mut [u8], i: usize, s: usize, u: usize, d: us
     if w == GET { return get_settings(t, a, s, u, n, p, d, e); }
     if w == SET { return put_settings(t, a, s, u, n, p, d, e); }
     if reset == true {
+        a.write_u64_le(CLEARED, 1);
+        a.write_u64_le(SWEPT, 0);
         a.write_u64_le(COMMANDS, 0);
         a.write_u64_le(ACCEPTED, 0);
         a.write_u64_le(REFUSED, 0);
@@ -474,7 +476,7 @@ fn hello(a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usiz
     }
     if field(a, i, F_FLAGS) & KNOWN == 0 { return answer_with(a[d..e], E_NOHELLO); }
     let flags = field(a, i, F_FLAGS);
-    if proto == 2 { put_field(a, i, F_FLAGS, flags & KNOWN); }
+    if proto == 2 { put_field(a, i, F_FLAGS, flags & (KNOWN | ASTRAY)); }
     if proto == 3 { put_field(a, i, F_FLAGS, flags | THIRD); }
     let one = piece(a, d, GREETING, 0);
     let two = digits(a, one, field(a, i, F_ID));
@@ -672,7 +674,6 @@ fn host(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: 
         return okay(a[d..e]);
     }
     if verb == V_SLOWLOG { return about_slow(t, a, b, s, u, d, e); }
-    if verb == V_INFO { return inform(t, a, b, s, u, d, e); }
     if verb == V_TIME { return tell_moment(t, a, d); }
     if verb == V_ROLE { return answer_with(a[d..e], ROLE_REPLY); }
     if verb == V_BGREWRITEAOF {

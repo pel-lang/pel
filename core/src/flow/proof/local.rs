@@ -1,6 +1,9 @@
-use super::{place, system, Code, Data, Part, Writer};
+use super::super::emit::Segment;
+use super::{crew, manner::Manner, place, system, Code, Data, Part, Writer};
 use crate::arm::Insn;
+use crate::model::{Declaration, TABLES};
 use crate::parse::Kernel;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 pub(super) struct Site {
@@ -33,23 +36,108 @@ pub(super) fn sites(parts: &[Part], index: usize) -> Vec<Site> {
     out
 }
 
+pub(super) struct Aim {
+    pub block: usize,
+    pub offset: usize,
+    pub table: usize,
+    pub distance: usize,
+}
+
+pub(super) fn aims(code: &Code) -> Vec<Aim> {
+    let mut out = Vec::new();
+    for &block in &code.placed {
+        let segment = &code.segments[&block];
+        for (i, op) in segment.code.iter().enumerate() {
+            if let Insn::Table(_, table, distance) = *op {
+                out.push(Aim {
+                    block,
+                    offset: segment.offset + 4 * i,
+                    table: table.into(),
+                    distance: distance as usize,
+                });
+            }
+        }
+    }
+    out
+}
+
+impl Aim {
+    pub(super) fn name(&self) -> String {
+        format!("to{}", self.offset)
+    }
+
+    pub(super) fn fact(&self) -> String {
+        format!(
+            "WADD {} {} = table{}",
+            place(self.offset),
+            self.name(),
+            self.table
+        )
+    }
+}
+
+impl Segment {
+    pub(super) fn given(&self) -> String {
+        let all = self.code.iter().enumerate();
+        let all = all.map(|(i, op)| match op {
+            Insn::Call(_) => " dist".to_string(),
+            Insn::Table(..) => format!(" to{}", self.offset + 4 * i),
+            _ => String::new(),
+        });
+        all.collect()
+    }
+}
+
+pub(super) fn spots(law: &Declaration) -> String {
+    let all = tables(law).into_iter();
+    all.map(|k| format!(" (table{k}:num)")).collect()
+}
+
+pub(super) fn tables(law: &Declaration) -> Vec<usize> {
+    let all = law.signature.placed().filter(|b| b.table());
+    all.map(|b| (b.region.0 - TABLES) / 2).collect()
+}
+
+fn leading(manner: Manner, tables: &[usize]) -> Vec<(String, &'static str)> {
+    let first = manner.names().iter().map(|x| (x.0.to_string(), x.1));
+    let tables = tables.iter().map(|k| (format!("table{k}"), "num"));
+    first.chain(tables).collect()
+}
+
+pub(super) fn spelled(names: &[(String, &str)]) -> String {
+    names.iter().map(|x| format!("{} ", x.0)).collect()
+}
+
+pub(super) fn quoted(names: &[(String, &str)]) -> String {
+    names.iter().map(|x| format!("\"{}\" ", x.0)).collect()
+}
+
+fn typed(names: &[(String, &str)]) -> String {
+    names
+        .iter()
+        .map(|x| format!(" ({}:{})", x.0, x.1))
+        .collect()
+}
+
 impl Part {
+    fn leading(&self) -> Vec<(String, &'static str)> {
+        leading(self.manner(), &tables(&self.law))
+    }
+
     pub(super) fn acts(&self) -> bool {
         self.system.is_some() || self.flow.blocks[0].fuel().is_some()
     }
 
-    pub(super) fn lead(&self) -> &'static str {
+    pub(super) fn manner(&self) -> Manner {
         match self.acts() {
-            true => "Y ",
-            false => "",
+            true => Manner::Acting,
+            false if self.law.signature.crew().is_some() => Manner::Weaving,
+            false => Manner::Plain,
         }
     }
-}
 
-fn typed(lead: &str) -> &'static str {
-    match lead {
-        "" => "",
-        _ => " (Y:num -> bool)",
+    pub(super) fn lead(&self) -> String {
+        spelled(&self.leading())
     }
 }
 
@@ -92,6 +180,17 @@ impl Site {
 pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> String {
     let part = &parts[index];
     let sites = sites(parts, index);
+    let aims = aims(&part.code);
+    let names = |k: usize| {
+        let calls = sites.iter().filter(|s| s.block == k);
+        let calls = calls.map(|s| (s.offset, s.name()));
+        let aims = aims.iter().filter(|a| a.block == k);
+        let mut all = calls
+            .chain(aims.map(|a| (a.offset, a.name())))
+            .collect::<Vec<_>>();
+        all.sort();
+        all.iter().map(|x| format!(" {}", x.1)).collect::<String>()
+    };
     let mut out = String::new();
     let mut every = Vec::new();
     for &k in &part.code.placed {
@@ -99,6 +198,7 @@ pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> 
         let words = segment.code.iter().enumerate().map(|(i, op)| {
             let term = match op {
                 Insn::Call(_) => "Ext (Bl dist)".to_string(),
+                Insn::Table(d, ..) => format!("Adr {d} to{}", segment.offset + 4 * i),
                 op => op.term(),
             };
             format!("f {} = {term}", place(segment.offset + 4 * i))
@@ -107,17 +207,19 @@ pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> 
         if words.is_empty() {
             words.push("T".into());
         }
-        let calls = sites.iter().any(|s| s.block == k);
-        let given = if calls { " dist" } else { "" };
+        let calls = names(k);
+        let given = calls.replace(&format!(" d{k}"), " dist");
         let words = words.join(" /\\ ");
         writeln!(out, "define part{k} (f:num -> instr) p{given} = {words};").unwrap();
         every.push((k, calls));
     }
     let mut term = "rest".to_string();
     for &k in part.code.placed.iter().rev() {
-        for op in part.code.segments[&k].code.iter().rev() {
+        let segment = &part.code.segments[&k];
+        for (i, op) in segment.code.iter().enumerate().rev() {
             let text = match op {
                 Insn::Call(_) => format!("Ext (Bl d{k})"),
+                Insn::Table(d, ..) => format!("Adr {d} to{}", segment.offset + 4 * i),
                 op => op.term(),
             };
             term = match op {
@@ -126,18 +228,15 @@ pub(super) fn code(parts: &[Part], index: usize, tag: usize, tags: &[usize]) -> 
             };
         }
     }
-    let given = |all: &[(usize, bool)]| {
-        let named = all.iter().filter(|e| e.1);
-        named.map(|(k, _)| format!(" d{k}")).collect::<String>()
+    let given = |all: &[(usize, String)]| {
+        let named = all.iter().map(|e| e.1.as_str());
+        named.collect::<String>()
     };
     let width = every.len().isqrt().max(4);
     let batches = every.chunks(width).collect::<Vec<_>>();
     let mut all = Vec::new();
     for (b, group) in batches.iter().enumerate() {
-        let inner = group.iter().map(|(k, calls)| match calls {
-            true => format!("part{k} f p d{k}"),
-            false => format!("part{k} f p"),
-        });
+        let inner = group.iter().map(|(k, own)| format!("part{k} f p{own}"));
         let inner = inner.collect::<Vec<_>>().join(" /\\ ");
         let own = given(group);
         writeln!(
@@ -165,7 +264,7 @@ proof
   intro; unfold_at h1 [list{tag}_def, installed_def, add_assoc]
   unfold [code{tag}_def, {defs}]; conjs >> {{ assumption | simp }}
 qed"#,
-        sites.iter().map(|s| format!(" ({}:num)", s.name())).collect::<String>(),
+        own.split_whitespace().map(|n| format!(" ({n}:num)")).collect::<String>(),
         place(part.code.own),
     )
     .unwrap();
@@ -176,6 +275,8 @@ qed"#,
         let lead = parts[site.callee].lead();
         held.push(format!("meets{} {lead}f {to}", tags[site.callee]));
     }
+    held.extend(crew::shape(part).map(|c| format!("Q = {}", place(c.enter))));
+    held.extend(aims.iter().map(Aim::fact));
     let bells = traps(&part.code);
     held.extend(bells.iter().map(|at| format!("Y {}", place(*at))));
     let lead = part.lead();
@@ -186,27 +287,41 @@ qed"#,
     writeln!(
         out,
         "define ready{tag}{} (f:num -> instr) p = {hidden}{};",
-        typed(lead),
+        typed(&part.leading()),
         held.join(" /\\ ")
     )
     .unwrap();
-    let open = match sites.is_empty() && bells.is_empty() {
+    let open = match sites.is_empty() && aims.is_empty() && bells.is_empty() {
         true => "",
         false => "; cases h1",
     };
     for (b, group) in batches.iter().enumerate() {
         for (k, _) in *group {
             let near = format!("have own \"code{tag} f p{own}\" {{ assumption }}; unfold_at own [code{tag}_def]; have near \"batch{tag}_{b} f p{}\" {{ assumption }}; unfold_at near [batch{tag}_{b}_def]", given(group));
-            let (goal, close) = match sites.iter().find(|s| s.block == *k) {
-                None => (format!("part{k} f p"), "assumption".to_string()),
-                Some(site) => {
-                    let to = site.target(0, "dist");
+            let mine = names(*k);
+            let site = sites.iter().find(|s| s.block == *k);
+            let mut facts = Vec::new();
+            if let Some(site) = site {
+                let to = site.target(0, "dist");
+                facts.push(format!("{to} < WORD"));
+                facts.push(format!(
+                    "meets{} {}f {to}",
+                    tags[site.callee],
+                    parts[site.callee].lead()
+                ));
+            }
+            facts.extend(aims.iter().filter(|a| a.block == *k).map(Aim::fact));
+            let (goal, close) = match mine.trim() {
+                "" => (format!("part{k} f p"), "assumption".to_string()),
+                all => {
+                    let shown = all.replace(&format!("d{k}"), "dist");
                     let goal = format!(
-                        "(?dist. part{k} f p dist /\\ {to} < WORD /\\ meets{} {}f {to})",
-                        tags[site.callee],
-                        parts[site.callee].lead()
+                        "(?{shown}. part{k} f p {shown} /\\ {})",
+                        facts.join(" /\\ ")
                     );
-                    (goal, format!("exists \"d{k}\"; conjs >> assumption"))
+                    let exists = all.split(' ').map(|n| format!("exists \"{n}\"; "));
+                    let exists = exists.collect::<String>();
+                    (goal, format!("{exists}conjs >> assumption"))
                 }
             };
             writeln!(out, "theorem pick{k}: !{lead}f p. ready{tag} {lead}f p ==> {goal}\nproof intro; unfold_at h1 [ready{tag}_def]{open}; {near}; {close} qed").unwrap();
@@ -215,16 +330,24 @@ qed"#,
     out
 }
 
-fn tail(at: usize) -> String {
+fn tail(at: usize, data: &Data) -> String {
     match at {
-        0 => "code_image".into(),
+        0 if data.entry.is_empty() => "code_image".into(),
         n => format!("tail{n}"),
     }
 }
 
-fn distances(sites: &[Site]) -> String {
-    let given = sites.iter().map(|s| format!(" {}", s.distance));
-    given.collect()
+fn order(sites: &[Site], aims: &[Aim]) -> Vec<(usize, String, usize)> {
+    let calls = sites.iter().map(|s| (s.offset, s.name(), s.distance));
+    let aims = aims.iter().map(|a| (a.offset, a.name(), a.distance));
+    let mut all = calls.chain(aims).collect::<Vec<_>>();
+    all.sort();
+    all
+}
+
+fn distances(sites: &[Site], aims: &[Aim]) -> String {
+    let all = order(sites, aims);
+    all.iter().map(|x| format!(" {}", x.2)).collect()
 }
 
 pub(super) fn image(
@@ -236,26 +359,33 @@ pub(super) fn image(
 ) {
     let size = parts[0].code.size;
     let body = data.name();
-    let lead = usize::from(!data.stub.is_empty());
-    let count = parts.len() + lead;
+    let count = parts.len();
     let mut defs = Vec::new();
     for (at, index) in (0..parts.len()).rev().enumerate().rev() {
-        let (at, tag) = (at + lead, tags[index]);
+        let tag = tags[index];
         let rest = match at + 1 == count {
             true => "Nil".into(),
-            false => tail(at + 1),
+            false => tail(at + 1, data),
         };
-        let given = distances(&sites(parts, index));
-        writeln!(out, "define {} = list{tag}{given} {rest};", tail(at)).unwrap();
+        let given = distances(&sites(parts, index), &aims(&parts[index].code));
+        writeln!(out, "define {} = list{tag}{given} {rest};", tail(at, data)).unwrap();
         defs.push(format!("list{tag}_def"));
     }
-    if lead > 0 {
-        let code = data.stub.iter().rev();
-        let code = code.fold(tail(1), |rest, op| format!("Cons ({}) ({rest})", op.term()));
-        writeln!(out, "define code_image = {code};").unwrap();
+    defs.extend((0..count).map(|at| tail(at, data) + "_def"));
+    let front = data.front();
+    if let Some(front) = &front {
+        let list = front.list(&tail(0, data));
+        writeln!(out, "define code_image = {list};").unwrap();
+        defs.push(format!("wipe{}_def", front.answers));
+        defs.push("code_image_def".into());
     }
-    defs.extend((0..count).map(|at| tail(at) + "_def"));
     let defs = defs.join(", ");
+    let ops = parts.iter().flat_map(|p| p.code.segments.values());
+    let mut ops = ops.flat_map(|s| &s.code);
+    let wide = match front.is_some() || ops.any(|op| op.term().starts_with("Wide")) {
+        true => " | simp [decode_def, wdecode_def, reg_def, sext_def, word_def]",
+        false => "",
+    };
     writeln!(
         out,
         r#"{}
@@ -263,7 +393,7 @@ theorem decode_image: !mem p.
   aligned p /\ loaded {body} mem p ==> installed code_image (fetch mem) p
 proof
   unfold [{body}_def, {defs}]
-  repeat {{ apply load_word {{ compute [decode_def, reg_def, sext_def, word_def] }} }}
+  repeat {{ apply load_word {{ compute [decode_def, reg_def, sext_def, word_def]{wide} }} }}
   intro; apply load_nil >> assumption
 qed
 
@@ -278,7 +408,10 @@ qed
 "#,
         match kernel {
             Some(kernel) => system::header(&data.list(parts), kernel, data),
-            None => data.header(&defs),
+            None => match parts.iter().find_map(crew::shape) {
+                Some(shape) => crew::header(&data.list(parts), shape, data),
+                None => data.header(&defs),
+            },
         },
         data.code,
     )
@@ -288,22 +421,20 @@ qed
     }
 }
 
-pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize], tall: bool) -> String {
+pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize]) -> String {
     let last = parts.len() - 1;
     let size = parts[last].code.size;
-    let ahead = usize::from(!data.stub.is_empty());
     let mut out = String::new();
-    writeln!(out, "\ntheorem located0: !f p. installed code_image f p ==> installed code_image f p\nproof intro; assumption qed").unwrap();
-    if ahead > 0 {
-        let code = data.stub.iter().enumerate();
-        let code = code.map(|(i, op)| format!("f {} = {}", place(4 * i), op.term()));
-        let code = code.collect::<Vec<_>>().join(" /\\ ");
-        let next = place(4 * data.stub.len());
-        writeln!(out, "define stub (f:num -> instr) p = {code};\ntheorem located1: !f p. installed code_image f p ==> stub f p /\\ installed tail1 f {next}\nproof\n  intro; unfold_at h1 [code_image_def, installed_def, add_assoc]\n  unfold [stub_def]; conjs >> {{ assumption | simp }}\nqed").unwrap();
+    match data.front() {
+        Some(front) => out.push_str(&front.theorem()),
+        None => writeln!(out, "\ntheorem located0: !f p. installed code_image f p ==> installed code_image f p\nproof intro; assumption qed").unwrap(),
     }
     for (at, index) in (0..=last).rev().enumerate() {
-        let (at, tag, code) = (at + ahead, tags[index], &parts[index].code);
-        let (base, given) = (place(code.base), distances(&sites(parts, index)));
+        let (tag, code) = (tags[index], &parts[index].code);
+        let (base, given) = (
+            place(code.base),
+            distances(&sites(parts, index), &aims(&parts[index].code)),
+        );
         let words = given.split(' ').filter(|d| !d.is_empty());
         let words = words.map(|d| format!(" \"{d}\"")).collect::<String>();
         let split = if at == 0 { "" } else { "; cases before" };
@@ -312,7 +443,7 @@ pub(super) fn join(parts: &[Part], data: &Data, tags: &[usize], tall: bool) -> S
         let (rest, goal, shown) = match index {
             0 => ("Nil".to_string(), String::new(), String::new()),
             _ => {
-                let rest = tail(at + 1);
+                let rest = tail(at + 1, data);
                 let goal = format!(" /\\ installed {rest} f {next}");
                 let shown = format!("\n  have same \"{after} = {next}\" {{ arith }}\n  have moved \"installed {rest} f {after}\" {{ assumption }}\n  unfold_at moved [same]");
                 (rest, goal, shown)
@@ -331,29 +462,44 @@ proof
   conjs >> assumption
 qed"#,
             at + 1,
-            tail(at),
-            tail(at),
+            tail(at, data),
+            tail(at, data),
         )
         .unwrap();
     }
     for (index, part) in parts.iter().enumerate() {
         let (tag, base) = (tags[index], part.code.base);
-        let sites = sites(parts, index);
+        let (sites, aims) = (sites(parts, index), aims(&part.code));
+        let order = order(&sites, &aims);
         let mut steps = String::new();
-        let mut given = String::new();
         for site in &sites {
             let to = site.target(base, &site.distance.to_string());
             let callee = tags[site.callee];
             let there = place(parts[site.callee].code.base);
-            writeln!(steps, "  have same{} \"{to} = {there}\" {{ arith }}\n  have room{} \"{to} < WORD\" {{ arith }}\n  have near{} \"meets{callee} {}f {to}\" {{ rewrite [same{}]; apply placed{callee} >> assumption }}", site.block, site.block, site.block, parts[site.callee].lead(), site.block).unwrap();
-            write!(given, " \"{}\"", site.distance).unwrap();
+            writeln!(steps, "  have same{} \"{to} = {there}\" {{ arith }}\n  have room{} \"{to} < WORD\" {{ arith }}\n  have near{} \"meets{callee} {}f {to}\" {{ rewrite [same{}]; apply placed{callee} >> assumption }}", site.block, site.block, site.block, data.at(&parts[site.callee]), site.block).unwrap();
         }
-        let lead = part.lead();
-        let first = if lead.is_empty() { "" } else { "\"Y\" " };
-        let bells = match lead {
-            "" => "",
-            _ => " ==> bells Y p",
+        for aim in &aims {
+            let (at, n) = (aim.offset, aim.distance);
+            let to = place(data.offset(aim.table));
+            writeln!(steps, "  have aim{at} \"WADD {} {n} = {to}\" {{ have flat \"WADD {} {n} = {} + {n}\" {{ apply wadd_small >> arith }}; arith }}", moved(base, at), moved(base, at), moved(base, at)).unwrap();
+        }
+        let given = order.iter().map(|x| format!(" \"{}\"", x.2));
+        let given = given.collect::<String>();
+        let first = data.quoted(part);
+        let own = part.manner().lead();
+        let lead = data.at(part);
+        let bells = match part.manner() {
+            Manner::Plain => String::new(),
+            Manner::Acting => " ==> bells Y p".into(),
+            Manner::Weaving => {
+                let shape = parts.iter().find_map(crew::shape);
+                shape.map_or(String::new(), |c| format!(" ==> Q = {}", place(c.at)))
+            }
         };
+        if let Some(own) = crew::shape(part) {
+            let near = moved(base, own.enter);
+            writeln!(steps, "  have seat \"Q = {near}\" {{ arith }}").unwrap();
+        }
         let traps = traps(&part.code);
         if !traps.is_empty() {
             steps.push_str("  have rung \"bells Y p\" { assumption }\n  unfold_last [bells_def]\n");
@@ -365,29 +511,15 @@ qed"#,
             let (near, far) = (moved(base, at), place(base + at));
             writeln!(steps, "  have spot{at} \"{near} = {far}\" {{ arith }}\n  have bell{at} \"Y {near}\" {{ rewrite [spot{at}]; assumption }}").unwrap();
         }
-        let (goal, close) = match index == last && !tall && !data.stub.is_empty() {
-            false => (
-                format!("meets{tag} {lead}f {}", place(base)),
-                format!(
-                    "apply unit{tag} {first}\"f\" \"{}\"{given} >> {{ assumption | arith }}",
-                    place(base)
-                ),
-            ),
-            true => {
-                let exists = sites.iter().map(|s| format!("exists \"{}\"; ", s.distance));
-                (
-                    format!("ready{tag} {lead}f {}", place(base)),
-                    format!(
-                        "unfold [ready{tag}_def]; {}conjs >> assumption",
-                        exists.collect::<String>()
-                    ),
-                )
-            }
-        };
+        let goal = format!("meets{tag} {lead}f {}", place(base));
+        let close = format!(
+            "apply unit{tag} {first}\"f\" \"{}\"{given} >> {{ assumption | arith }}",
+            place(base)
+        );
         writeln!(
             out,
-            "\ntheorem placed{tag}: !{lead}f p. installed code_image f p ==> p + {size} < WORD{bells} ==> {goal}\nproof\n  intro\n  note own located{} \"f\" \"p\"\n{}{steps}  {close}\nqed",
-            last - index + ahead + 1,
+            "\ntheorem placed{tag}: !{own}f p. installed code_image f p ==> p + {size} < WORD{bells} ==> {goal}\nproof\n  intro\n  note own located{} \"f\" \"p\"\n{}{steps}  {close}\nqed",
+            last - index + 1,
             if index == 0 { "" } else { "  cases own\n" }
         )
         .unwrap();
@@ -395,31 +527,83 @@ qed"#,
     out
 }
 
+impl Data {
+    pub(super) fn filled(&self, text: &str) -> String {
+        let named = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let known = self.blocks.iter();
+        let known = known.map(|b| (format!("table{}", (b.slot - TABLES) / 2), place(b.offset)));
+        let known = known.collect::<BTreeMap<_, _>>();
+        let mut out = String::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let end = rest.find(|c| !named(c)).unwrap_or(rest.len());
+            let (word, after) = rest.split_at(end);
+            out.push_str(known.get(word).map_or(word, String::as_str));
+            let next = after.find(named).unwrap_or(after.len());
+            out.push_str(&after[..next]);
+            rest = &after[next..];
+        }
+        out
+    }
+
+    pub(crate) fn addresses(&self) -> String {
+        let all = self.blocks.iter().map(|b| place(b.offset));
+        all.map(|x| format!(" {x}")).collect()
+    }
+
+    pub(super) fn offset(&self, table: usize) -> usize {
+        let slot = TABLES + 2 * table;
+        let block = self.blocks.iter().find(|b| b.slot == slot);
+        block.expect("the values of a table").offset
+    }
+
+    fn at(&self, part: &Part) -> String {
+        let first = part.manner().lead();
+        let tables = tables(&part.law).into_iter();
+        let tables = tables.map(|k| format!("{} ", place(self.offset(k))));
+        first.to_string() + &tables.collect::<String>()
+    }
+
+    fn quoted(&self, part: &Part) -> String {
+        let first = part.manner().first();
+        let tables = tables(&part.law).into_iter();
+        let tables = tables.map(|k| format!("\"{}\" ", place(self.offset(k))));
+        first.to_string() + &tables.collect::<String>()
+    }
+}
+
 impl Writer<'_> {
     pub(super) fn whole(&self) -> String {
-        format!("ready{} {}f p", self.private.unwrap_or(0), self.lead())
-    }
-
-    pub(super) fn trap(&self) -> &'static str {
-        match self.acting {
-            true => " \"Y\"",
-            false => "",
+        let ready = format!("ready{} {}f p", self.private.unwrap_or(0), self.lead());
+        match self.manned("r") {
+            Some(manned) => format!("{ready} ==> {manned}"),
+            None => ready,
         }
     }
 
-    fn lead(&self) -> &'static str {
-        match self.acting {
-            true => "Y ",
-            false => "",
+    pub(super) fn trap(&self) -> String {
+        let all = quoted(&self.leading());
+        match all.is_empty() {
+            true => all,
+            false => format!(" {}", all.trim_end()),
         }
+    }
+
+    pub(super) fn leading(&self) -> Vec<(String, &'static str)> {
+        leading(self.manner, &tables(self.outer))
+    }
+
+    pub(super) fn lead(&self) -> String {
+        spelled(&self.leading())
     }
 
     pub(super) fn meets(&mut self) {
         let tag = self.private.unwrap_or(0);
+        let tables = self.addresses();
         let (ghosts, admitted, goal) = match (self.private, self.tall) {
             (Some(tag), true) => (
                 " (H:num -> bool) (G:num -> num)",
-                format!("need{tag} H G"),
+                format!("need{tag} H G{tables}"),
                 format!("(done{tag} H G r h)"),
             ),
             _ => ("", self.admitted(), self.goal()),
@@ -428,12 +612,14 @@ impl Writer<'_> {
             true => "(veil H G h)",
             false => "h",
         };
-        writeln!(self.out, "define meets{tag}{} (f:num -> instr) e = !R W{ghosts} (r:num -> num) z c (h:num -> num) nf vf. {admitted} R W r h ==> returns f R W (Mach r z c e {memory} nf vf) {goal};", typed(self.lead())).unwrap();
+        writeln!(self.out, "define meets{tag}{} (f:num -> instr) e = !R W{ghosts} (r:num -> num) z c (h:num -> num) nf vf. {admitted} R W r h ==>{} returns f R W (Mach r z c e {memory} nf vf) {goal};", typed(&self.leading()), self.manned("r").map_or(String::new(), |m| format!(" {m} ==>"))).unwrap();
     }
 
     pub(super) fn unit(&mut self, sites: &[Site], tags: &[usize]) {
         let tag = self.private.unwrap_or(0);
-        let own = sites.iter().map(|s| format!(" {}", s.name()));
+        let aims = aims(self.code);
+        let order = order(sites, &aims);
+        let own = order.iter().map(|x| format!(" {}", x.1));
         let own = own.collect::<String>();
         let mut premises = vec![
             format!("code{tag} f p{own}"),
@@ -442,21 +628,30 @@ impl Writer<'_> {
         for site in sites {
             let to = site.target(0, &site.name());
             premises.push(format!("{to} < WORD"));
-            let lead = self
-                .callees
-                .get(site.callee)
-                .map_or(self.lead(), Part::lead);
+            let lead = self.callees.get(site.callee);
+            let lead = lead.map_or_else(|| self.lead(), Part::lead);
             premises.push(format!("meets{} {lead}f {to}", tags[site.callee]));
         }
+        let shape = crew::found(&self.outer.signature);
+        premises.extend(shape.map(|c| format!("Q = {}", place(c))));
+        premises.extend(aims.iter().map(Aim::fact));
         let bells = traps(self.code);
         premises.extend(bells.iter().map(|at| format!("Y {}", place(*at))));
         let lead = self.lead();
-        let exists = sites.iter().map(|s| format!("exists \"{}\"; ", s.name()));
+        let exists = order.iter().map(|x| format!("exists \"{}\"; ", x.1));
+        let named = match self.tables().is_empty() {
+            true => String::new(),
+            false => format!(" \"f\" \"R\" \"W\"{}", self.given()),
+        };
         writeln!(
             self.out,
-            "\ntheorem unit{tag}: !{lead}f p{own}. {} ==> meets{tag} {lead}f p\nproof\n  intro\n  have all \"ready{tag} {lead}f p\" {{ unfold [ready{tag}_def]; {}conjs >> assumption }}\n  unfold [meets{tag}_def]; intro; apply run{tag} >> assumption\nqed",
+            "\ntheorem unit{tag}: !{lead}f p{own}. {} ==> meets{tag} {lead}f p\nproof\n  intro\n  have all \"ready{tag} {lead}f p\" {{ unfold [ready{tag}_def]; {}conjs >> assumption }}\n  unfold [meets{tag}_def]; intro; apply run{tag}{} >> assumption\nqed",
             premises.join(" ==> "),
-            exists.collect::<String>()
+            exists.collect::<String>(),
+            match self.woven() && named.is_empty() {
+                true => self.manner.trap(),
+                false => &named,
+            }
         )
         .unwrap();
     }

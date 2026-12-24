@@ -790,7 +790,7 @@ def ordered(folder):
     for known in (rooms, opens):
         while more := {n for n, c in calls.items() if n not in known and known & set(c)}:
             known |= more
-    direct = {"kinds_ready", "record_room", "cache_room", "time_room"}
+    direct = {"kinds_ready", "kinds_room", "record_room", "cache_room", "time_room"}
     for name, order in calls.items():
         for i, call in enumerate(order):
             after = set(order[i + 1 :])
@@ -858,6 +858,40 @@ def gathered(library):
             assert local.value(b"dst") == mirror.value(b"dst") and not local.table[26], (last[0], strings)
 
 
+def taken(library):
+    forms = {
+        b"list": ([b"LPOP", b"k"], [b"RPOP", b"k"], [b"LMPOP", b"1", b"k", b"LEFT", b"COUNT"],
+                  [b"LMPOP", b"1", b"k", b"RIGHT", b"COUNT"]),
+        b"zset": ([b"ZPOPMIN", b"k"], [b"ZPOPMAX", b"k"], [b"ZMPOP", b"1", b"k", b"MIN", b"COUNT"],
+                  [b"ZMPOP", b"1", b"k", b"MAX", b"COUNT"]),
+    }
+    for kind, calls in forms.items():
+        for size in (1, 5, 60, 3000):
+            values = [b"%d-" % i + b"v" * (i % 90) for i in range(size)]
+            add = [b"RPUSH", b"k", *values]
+            if kind == b"zset":
+                add = [b"ZADD", b"k", *[x for i, v in enumerate(values) for x in (b"%d" % (i // 3), v)]]
+            for call in calls:
+                for count in sorted({1, 2, 9, 10, size // 2, size - 1, size, size + 7} - {0}):
+                    local, mirror = Local(library, 1 << 16, 1 << 20), Local(library, 1 << 16, 1 << 20)
+                    for args in (add, [*call, b"%d" % count]):
+                        said = local.ask(encode(args))
+                        assert not said.startswith(b"-"), (args[:4], said[:80])
+                        entries = list(local.entries())
+                        answers = [mirror.repeat(entry) for entry in entries]
+                    kinds = [5, 2] if count >= size else [5]
+                    assert [x[0] for x in entries] == kinds, (call, size, count)
+                    assert len(entries[0][2]) < 80 and max(map(len, answers)) < 16, (call, size, count)
+                    assert local.value(b"k") == mirror.value(b"k"), (call, size, count)
+                    left = local.ask(encode([b"LLEN" if kind == b"list" else b"ZCARD", b"k"]))
+                    assert left == b":%d\r\n" % max(size - count, 0), (call, size, count, left)
+                    mirror.right()
+        local.ask(encode(add))
+        for call in calls[:2]:
+            local.ask(encode([*call, b"0"]))
+            assert not list(local.entries()), call
+
+
 def aged(library):
     local = Local(library, 1 << 22, 1 << 21)
     def ask(line):
@@ -918,6 +952,7 @@ def main():
     evicted(options.library)
     gathered(options.library)
     aged(options.library)
+    taken(options.library)
     rng = random.Random(options.seed)
     for evict, store, pool in ((0, 1 << 20, 1 << 17), (1, 1 << 20, 1 << 17), (1, 1 << 16, 1 << 20), (0, 1 << 16, 1 << 17)):
         stress(options.library, rng, options.turns // 2, evict, store, pool)

@@ -835,8 +835,58 @@ spec fn five_all(n: usize, from: usize, width: usize) -> bool {
     if n == 0 { from > 650 || five_right(from) } else { five_all(n - 1, from, width / 2) && five_all(n - 1, from + width / 2, width / 2) }
 }
 
-lemma five_checked(i: usize)
-    ensures five_all(10, 0, 1024) == true
+lemma five_checked_0(i: usize)
+    ensures five_all(6, 0, 64) == true
+{
+}
+
+lemma five_checked_1(i: usize)
+    ensures five_all(6, 64, 64) == true
+{
+}
+
+lemma five_checked_2(i: usize)
+    ensures five_all(6, 128, 64) == true
+{
+}
+
+lemma five_checked_3(i: usize)
+    ensures five_all(6, 192, 64) == true
+{
+}
+
+lemma five_checked_4(i: usize)
+    ensures five_all(6, 256, 64) == true
+{
+}
+
+lemma five_checked_5(i: usize)
+    ensures five_all(6, 320, 64) == true
+{
+}
+
+lemma five_checked_6(i: usize)
+    ensures five_all(6, 384, 64) == true
+{
+}
+
+lemma five_checked_7(i: usize)
+    ensures five_all(6, 448, 64) == true
+{
+}
+
+lemma five_checked_8(i: usize)
+    ensures five_all(6, 512, 64) == true
+{
+}
+
+lemma five_checked_9(i: usize)
+    ensures five_all(6, 576, 64) == true
+{
+}
+
+lemma five_checked_10(i: usize)
+    ensures five_all(6, 640, 64) == true
 {
 }
 
@@ -856,12 +906,29 @@ lemma five_inside(n: usize, from: usize, width: usize, i: usize)
     if n > 0 && i >= from + width / 2 { five_inside(n - 1, from + width / 2, width / 2, i); }
 }
 
+lemma five_checked(k: usize)
+    requires k <= 10
+    ensures five_all(6, 64 * k, 64) == true
+{
+    if k == 0 { five_checked_0(k); }
+    if k == 1 { five_checked_1(k); }
+    if k == 2 { five_checked_2(k); }
+    if k == 3 { five_checked_3(k); }
+    if k == 4 { five_checked_4(k); }
+    if k == 5 { five_checked_5(k); }
+    if k == 6 { five_checked_6(k); }
+    if k == 7 { five_checked_7(k); }
+    if k == 8 { five_checked_8(k); }
+    if k == 9 { five_checked_9(k); }
+    if k == 10 { five_checked_10(k); }
+}
+
 lemma five_known(i: usize)
     requires i <= 650
     ensures five_right(i)
 {
-    five_checked(i);
-    five_inside(10, 0, 1024, i);
+    five_checked(i / 64);
+    five_inside(6, 64 * (i / 64), 64, i);
 }
 
 spec fn five_big(i: usize) -> usize {

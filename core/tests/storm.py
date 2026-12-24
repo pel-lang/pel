@@ -3,6 +3,7 @@ import contextlib
 import gzip
 import os
 import random
+import re
 import select
 import shutil
 import signal
@@ -133,13 +134,22 @@ def placed(args, a, b):
     return names[0] == names[1] or b"COUNT" in args
 
 
+def unsorted(reply):
+    if not isinstance(reply, list):
+        return reply
+    return [[key, sorted(found, key=str)] for key, found in reply]
+
+
 def grouped(args, a, b, new):
     kind = args[0].upper()
     if new and (kind in (b"XINFO", b"XPENDING") or b"CLAIM" in map(bytes.upper, args)):
         return type(a) is type(b)
     if new:
         return ordered(a) == ordered(b)
-    return containers.timeless(args, a) == containers.timeless(args, b)
+    a, b = containers.timeless(args, a), containers.timeless(args, b)
+    if kind == b"XREADGROUP" and b"CLAIM" in map(bytes.upper, args):
+        a, b = unsorted(a), unsorted(b)
+    return a == b
 
 
 def third(args, a, b):
@@ -342,7 +352,12 @@ def counts(ask):
             groups = ask([b"XINFO", b"GROUPS", name])
             for group in groups if isinstance(groups, list) else []:
                 group = plain(group[1])
-                for one in ask([b"XPENDING", name, group, b"-", b"+", b"100000"]):
+                pending = ask([b"XPENDING", name, group, b"-", b"+", b"100000"])
+                if pending[:8] == b"-NOGROUP":
+                    break
+                if not isinstance(pending, list):
+                    raise Wrong(f"XPENDING {name!r} {group!r}: {pending!r}")
+                for one in pending:
                     found[name, group, plain(one[0])] = plain(one[1]), one[3][1:]
     return found
 
@@ -422,6 +437,7 @@ class Storm:
                 words += ["--aof-timestamp-enabled", "yes"]
             self.theirs = Side(words, other)
         self.hot, self.replies, self.kills, self.stops = {}, 0, 0, 0
+        self.withering = set()
         self.slack, self.begun = 0, time.time()
         self.open()
 
@@ -454,6 +470,10 @@ class Storm:
     def cool(self, args, alone=False):
         now = time.time()
         for name in [n for n, late in self.hot.items() if late < now]:
+            if name in self.withering and not self.withered(name):
+                self.hot[name] = now + 0.02
+                continue
+            self.withering.discard(name)
             del self.hot[name]
         kind = args[0].upper()
         if kind == b"EVAL":
@@ -470,8 +490,16 @@ class Storm:
                     return True
             if kind == b"XSETID":
                 return True
+            if kind == b"XREADGROUP" and b"CLAIM" in words and b"COUNT" in words:
+                return True
         broad = kind in (b"KEYS", b"DBSIZE", b"RANDOMKEY", b"SCAN")
         return self.hot and (broad or any(a in self.hot for a in args))
+
+    def withered(self, name):
+        found = self.other.ask([b"HKEYS", name])
+        return not isinstance(found, list) or (
+            self.other.ask([b"HLEN", name]) == b":%d" % len(found)
+        )
 
     def busy(self, who):
         return who in self.waiting or who in self.listening
@@ -502,8 +530,8 @@ class Storm:
                         f"{args}: a waiting client got nothing instead of {brief(got)}"
                     )
             elif a.ready(0):
-                time.sleep(0.05)
-                if not b.ready(0.05):
+                gone = self.blocked(self.other) < len(self.waiting)
+                if not b.ready(5 if gone else 0.1):
                     if self.options.known and args[0] == b"XREAD" and b"$" in args:
                         self.do_leave(who)
                         continue
@@ -541,8 +569,6 @@ class Storm:
             fine = a == b
         elif kind.startswith(b"GEO"):
             fine = placed(args, a, b)
-        elif self.options.known and kind == b"XINFO" and who in self.third:
-            fine = True
         elif kind in GROUPED:
             fine = grouped(args, a, b, who in self.third)
             if not fine and self.kills and kind == b"XINFO":
@@ -643,6 +669,29 @@ class Storm:
             line.send(args)
         self.waiting[who] = args
 
+    def blocked(self, line):
+        text = plain(line.ask([b"INFO", b"clients"]))
+        return int(re.search(rb"blocked_clients:(\d+)", text)[1])
+
+    def settle(self, *lines):
+        until = time.time() + 20
+        for line in lines:
+            while self.blocked(line) > len(self.waiting):
+                if time.time() > until:
+                    raise Wrong("a closed client still waits")
+                time.sleep(0.001)
+
+    def placed(self):
+        until = time.time() + 20
+        for side, line in enumerate((self.mine, self.other)):
+            while True:
+                served = sum(self.pair(who)[side].ready(0) for who in self.waiting)
+                if self.blocked(line) + served >= len(self.waiting):
+                    break
+                if time.time() > until:
+                    raise Wrong("a waiting client is neither served nor blocked")
+                time.sleep(0.001)
+
     def do_leave(self, who):
         if self.lines[who]:
             for line in self.lines[who]:
@@ -651,9 +700,7 @@ class Storm:
         self.waiting.pop(who, None)
         self.listening.pop(who, None)
         self.third.discard(who)
-        for ask in (self.mine.ask, self.other.ask):
-            ask([b"PING"])
-        time.sleep(0.003)
+        self.settle(self.mine, self.other)
 
     def do_hello(self, who, version):
         if self.busy(who):
@@ -723,7 +770,8 @@ class Storm:
         a, b = self.mine.ask(args), self.other.ask(args)
         if a != b:
             raise Wrong(f"{args}: {a!r} instead of {b!r}")
-        self.hot[name] = time.time() + late / 1000 + 1
+        self.withering.add(name)
+        self.hot[name] = time.time() + late / 1000 + 0.03
 
     def do_sleep(self, seconds):
         time.sleep(seconds)
@@ -749,6 +797,8 @@ class Storm:
             raise Wrong(f"key {wrong[0]!r}: {wrong[1]} instead of {wrong[2]}")
 
     def do_kill(self, requests, delay, soft):
+        self.placed()
+        self.woken()
         requests = [args for args in requests if not self.cool(args)]
         control = Line(self.ours)
         control.send(*requests)
@@ -801,8 +851,8 @@ class Storm:
             if self.lines[who]:
                 for line in self.lines[who]:
                     line.close()
-        self.other.ask([b"PING"])
-        time.sleep(0.003)
+        self.waiting = {}
+        self.settle(self.other)
         mine, other = self.mine, self.other
         self.lines, self.waiting, self.listening, self.third = (
             [None] * CLIENTS,
@@ -814,10 +864,15 @@ class Storm:
         after = counts(self.mine.ask)
         for (name, group, one), (peer, count) in counts(self.other.ask).items():
             if after.get((name, group, one), (peer, count)) != (peer, count):
+                open_ones = [a for args in requests[len(known) :] for a in args]
+                if not any(name in a for a in open_ones):
+                    raise Wrong(
+                        f"after a kill {name} {group} {one}: {after[name, group, one]} instead of {(peer, count)}"
+                    )
                 claim = [b"XCLAIM", name, group, peer, b"0", one]
-                self.other.ask(
-                    [*claim, b"RETRYCOUNT", after[name, group, one][1], b"JUSTID"]
-                )
+                claim += [b"RETRYCOUNT", after[name, group, one][1], b"JUSTID"]
+                if self.other.ask(claim) == []:
+                    self.mine.ask(claim)
         self.do_check()
 
     def do_alone(self, requests):
@@ -904,13 +959,24 @@ def inner(args):
     return found
 
 
+def lasting(args):
+    kind, words = args[0].upper(), [x.upper() for x in args]
+    places = [2] if kind in (b"HEXPIRE", b"HPEXPIRE") else []
+    if kind in (b"HGETEX", b"HSETEX"):
+        places = [i + 1 for i, x in enumerate(words) if x in (b"EX", b"PX")]
+    return [
+        b"200000000" if i in places and x.isdigit() and 0 < int(x) < 10**8 else x
+        for i, x in enumerate(args)
+    ]
+
+
 def dated(rng):
     while True:
         args = containers.request_time(rng)
         if args[0] in DATED:
             if len(args) > 1 and rng.random() < 0.7:
                 args[1] = rng.choice([b"w1", b"w2"])
-            return args
+            return lasting(args)
 
 
 def positions(rng):
@@ -980,7 +1046,7 @@ def anything(rng, sure=False, scripts=True):
             args = [b"XADD", args[1], b"*", b"f", b"v"]
             if sure:
                 continue
-        return args
+        return lasting(args)
 
 
 def patient(rng):
@@ -1465,7 +1531,7 @@ def work(options, seed, out):
             else rng.choice([50, 300, 1000])
         )
         make = crowded if options.crowded else step
-        steps = [make(rng) for _ in range(count)]
+        steps = (make(rng) for _ in range(count))
         try:
             done, error, storm = attempt(options, steps, limits, until, name)
         except Exception:
@@ -1501,6 +1567,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("server")
     parser.add_argument("--seconds", type=float, default=20)
+    parser.add_argument("--floor", type=int, default=1000, help="fail below so many")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--shrink", type=float, default=0)
@@ -1544,7 +1611,10 @@ def main():
     print(
         f"{totals[0]} {'commands without a second server' if options.crowded else 'replies'}, {totals[1]} kills, {totals[2]} rounds, {totals[3]} transactions stopped too often, {faults} faults"
     )
-    sys.exit(1 if faults else 0)
+    short = not options.name and totals[0] < options.floor
+    if short:
+        print(f"only {totals[0]} of at least {options.floor}: this tested too little")
+    sys.exit(1 if faults or short else 0)
 
 
 if __name__ == "__main__":

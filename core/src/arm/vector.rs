@@ -31,6 +31,8 @@ pub enum Vector {
     Right(Size, Reg, Reg, u8),
     Read(Reg, Reg, u16),
     Write(Reg, Reg, u16),
+    Reach(Reg, Reg, Reg),
+    Put(Reg, Reg, Reg),
 }
 
 impl Trio {
@@ -73,8 +75,8 @@ impl Vector {
         match self {
             Three(_, _, d, ..) | By(_, d, ..) | Spread(_, d, _) | Take(_, d, ..) => Some(d),
             Sum(_, d, _) | Largest(_, d, _) | Left(_, d, ..) | Right(_, d, ..) => Some(d),
-            Read(d, ..) => Some(d),
-            Write(..) => None,
+            Read(d, ..) | Reach(d, ..) => Some(d),
+            Write(..) | Put(..) => None,
         }
     }
 
@@ -106,6 +108,8 @@ impl Vector {
                 0x6f000400 | (2 * bits(size) - u32::from(k)) << 16 | two(v(d), v(n))
             }
             Read(d, n, off) => 0x3dc00000 | u32::from(off / 16) << 10 | two(v(d), x(n)),
+            Reach(d, n, m) => 0x3ce06800 | x(m) << 16 | two(v(d), x(n)),
+            Put(d, n, m) => 0x3ca06800 | x(m) << 16 | two(v(d), x(n)),
             Write(d, n, off) => 0x3d800000 | u32::from(off / 16) << 10 | two(v(d), x(n)),
         }
     }
@@ -114,6 +118,7 @@ impl Vector {
         use Vector::*;
         let v = |r: Reg| r - SLOT;
         let text = match self {
+            Three(Trio::Add, Size::Word, d, n, m) => format!("Vadd4 {} {} {}", v(d), v(n), v(m)),
             Three(op, size, d, n, m) => {
                 let (op, size) = (op.code(), size as u8);
                 format!("Vthree {op} {size} {} {} {}", v(d), v(n), v(m))
@@ -126,6 +131,8 @@ impl Vector {
             Left(size, d, n, k) => format!("Vleft {} {} {} {k}", size as u8, v(d), v(n)),
             Right(size, d, n, k) => format!("Vright {} {} {} {k}", size as u8, v(d), v(n)),
             Read(d, n, off) => format!("Vread {} {n} {off}", v(d)),
+            Reach(d, n, m) => format!("Vldr 16 {} {n} {m}", v(d)),
+            Put(d, n, m) => return format!("Wide (Wqfar 0 {} {n} {m} 0)", v(d)),
             Write(d, n, off) => format!("Vwrite {} {n} {off}", v(d)),
         };
         format!("Vector ({text})")

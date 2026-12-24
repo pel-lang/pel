@@ -80,13 +80,6 @@ lemma grow(a: &[u8], b: &[u8], i: usize)
     ensures same(a, b, i) == true ==> same(a, b, i + 8) == true
 {}
 
-lemma still(a: &[u8], b: &[u8], used: usize, p: usize, q: usize)
-    requires a.len() == b.len(), used <= a.len(), forall x in 8..used: a[x] == b[x]
-    ensures 8 <= p && p + 8 <= used ==> size(b, p) == size(a, p),
-        8 <= p && p + 8 <= used && p + 8 + size(a, p) <= used
-            && 8 <= q && q + 8 <= used && q + 8 + size(a, q) <= used ==> peer(b, p, q) == peer(a, p, q)
-{}
-
 spec fn used(m: &[u8]) -> usize { m.read_u64_le(0) + 8 }
 
 spec fn room(m: &[u8], at: usize) -> usize { m.read_u32_le(at + 4) }

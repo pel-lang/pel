@@ -274,7 +274,7 @@ fn fresh(t: &mut [u64], m: &mut [u8]) -> usize
     requires t.len() >= 1056, 1 <= m.len(), m.len() <= LIMIT
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, t[MOST] == 2097152,
-        t[CAP] == m.len(), t[HEAD] == 8, t[TAIL] == 8, t[LIVE] == 0
+        t[CAP] == m.len(), t[HEAD] == 8, t[TAIL] == 8, t[BASE] == 8, t[LIVE] == 0, t[EVICT] == 0, t[NOW] == 0
 {
     cache_open(t, 7, m.len());
     t[MOST] = 2097152;
@@ -289,6 +289,274 @@ lemma ample_starts(t: &[u64], cap: usize, n: usize)
     ensures n <= cap / 64 && cap <= LIMIT / 2 - 4 ==> ample(t, n) == true
 {}
 
+lemma flip_at(m: &[u8], w: &[u8], p: usize, s: usize, key: &[u8], j: usize)
+    requires same(m, w, p, s) == true, holds(m, p, key) == true
+    ensures j < key.len() ==> w[s + NODE + j] == key[j]
+{
+    if j < key.len() {
+        same_opens(m, w, p, s);
+        holds_opens(m, p, key);
+        key_at(m, p, key, j);
+        agree_at(m[p + NODE..m.len()], w[s + NODE..w.len()], j, weight(m, p) - NODE);
+    }
+}
+
+lemma same_flips(m: &[u8], w: &[u8], p: usize, s: usize, key: &[u8])
+    requires same(m, w, p, s) == true, holds(m, p, key) == true
+    ensures holds(w, s, key) == true
+{
+    same_opens(m, w, p, s);
+    holds_opens(m, p, key);
+    forall j in 0..key.len(): flip_at(m, w, p, s, key, j);
+    agree_all(w[s + NODE..w.len()], key, key.len());
+    holds_builds(w, s, key);
+}
+
+lemma carry_at(m: &[u8], w: &[u8], p: usize, s: usize, n: usize, value: &[u8], j: usize)
+    requires same(m, w, p, s) == true, carries(m, p, n, value) == true, m.read_u32_le(p + KEY) == n
+    ensures j < value.len() ==> w[s + NODE + n + j] == value[j]
+{
+    if j < value.len() {
+        same_opens(m, w, p, s);
+        carries_opens(m, p, n, value);
+        agree_at(m[p + NODE + n..m.len()], value, j, value.len());
+        agree_at(m[p + NODE..m.len()], w[s + NODE..w.len()], n + j, weight(m, p) - NODE);
+    }
+}
+
+lemma carries_same(m: &[u8], w: &[u8], p: usize, s: usize, n: usize, value: &[u8])
+    requires same(m, w, p, s) == true, carries(m, p, n, value) == true, m.read_u32_le(p + KEY) == n, textual(w, s) == true
+    ensures carries(w, s, n, value) == true
+{
+    same_opens(m, w, p, s);
+    carries_opens(m, p, n, value);
+    forall j in 0..value.len(): carry_at(m, w, p, s, n, value, j);
+    carries_builds(w, s, value, n);
+}
+
+lemma stays_stored(u: &[u64], w: &[u8], m: &[u8], key: &[u8], value: &[u8], p: usize, k: usize)
+    requires holds(m, p, key) == true, carries(m, p, key.len(), value) == true, m.read_u64_le(p + DEADLINE) == 0
+    ensures stays(u, w, m, p, k) == true ==> stored(u, w, key, value, 0, k) == true
+{
+    induction k;
+    if k != 0 && stays(u, w, m, p, k) == true {
+        if known(u, w, k - 1) == true && same(m, w, p, at_seat(u, k - 1)) == true && textual(w, at_seat(u, k - 1)) == true {
+            same_flips(m, w, p, at_seat(u, k - 1), key);
+            holds_opens(m, p, key);
+            carries_same(m, w, p, at_seat(u, k - 1), key.len(), value);
+            same_opens(m, w, p, at_seat(u, k - 1));
+            bears_builds(u, w, key, value, 0, k - 1);
+        } else { stays_stored(u, w, m, key, value, p, k - 1); }
+    }
+}
+
+lemma stored_moves(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], k: usize)
+    requires forall i in 0..k: owns(t, m, key, i) == true ==> survives(t, u, m, w, i) == true
+    ensures stored(t, m, key, value, 0, k) == true ==> stored(u, w, key, value, 0, u[HEAD]) == true
+{
+    induction k;
+    if k != 0 && stored(t, m, key, value, 0, k) == true {
+        if bears(t, m, key, value, 0, k - 1) == true {
+            carries_opens(m, at_seat(t, k - 1), key.len(), value);
+            survives_opens(t, u, m, w, k - 1);
+            stays_stored(u, w, m, key, value, at_seat(t, k - 1), u[HEAD]);
+        } else { stored_moves(t, u, m, w, key, value, k - 1); }
+    }
+}
+
+spec fn next(s: &[u8], p: usize) -> usize {
+    if p < s.len() {
+        if asks(s[p..s.len()], 2, GET) == true { p + begin(s[p..s.len()], 2) } else {
+            if asks(s[p..s.len()], 3, SET) == true { p + begin(s[p..s.len()], 3) } else { FAR }
+        }
+    } else { FAR }
+}
+
+spec fn place(s: &[u8], i: usize) -> usize {
+    if i == 0 { 0 } else { next(s, place(s, i - 1)) }
+}
+
+spec fn writes(s: &[u8], p: usize, g: usize) -> bool {
+    if p < s.len() && g < s.len() {
+        if asks(s[p..s.len()], 3, SET) == true { matched(s[p..s.len()], s[g..s.len()]) == true } else { false }
+    } else { false }
+}
+
+spec fn source(s: &[u8], g: usize, i: usize) -> usize {
+    if i == 0 { 0 } else {
+        if writes(s, place(s, i - 1), g) == true { place(s, i - 1) + 1 } else { source(s, g, i - 1) }
+    }
+}
+
+spec fn keeps(t: &[u64], m: &[u8], s: &[u8], r: usize) -> bool {
+    if r == 0 { true } else {
+        if r <= s.len() { holding(t, m, s[r - 1..s.len()]) == true } else { false }
+    }
+}
+
+lemma next_is(s: &[u8], p: usize)
+    requires p < s.len()
+    ensures asks(s[p..s.len()], 2, GET) == true ==> next(s, p) == p + begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 3, SET) == true ==> next(s, p) == p + begin(s[p..s.len()], 3),
+        asks(s[p..s.len()], 2, GET) == false && asks(s[p..s.len()], 3, SET) == false ==> next(s, p) == FAR
+{
+    asks_opens(s[p..s.len()], 2, GET);
+    asks_opens(s[p..s.len()], 3, SET);
+}
+
+lemma place_next(s: &[u8], i: usize)
+    requires i < FAR
+    ensures place(s, i + 1) == next(s, place(s, i))
+{}
+
+lemma place_down(s: &[u8], k: usize, j: usize)
+    requires s.len() < FAR
+    ensures k <= j && place(s, j) <= s.len() ==> place(s, k) <= s.len()
+{
+    induction j;
+    if k <= j && place(s, j) <= s.len() {
+        if k < j {
+            if place(s, j - 1) < s.len() { place_down(s, k, j - 1); }
+        }
+    }
+}
+
+lemma place_ends(s: &[u8], k: usize, j: usize)
+    requires s.len() < FAR
+    ensures place(s, k) == s.len() && k < j ==> place(s, j) > s.len()
+{
+    induction j;
+    if place(s, k) == s.len() && k < j {
+        if k < j - 1 { place_ends(s, k, j - 1); }
+    }
+}
+
+lemma source_next(s: &[u8], g: usize, i: usize)
+    requires i < FAR
+    ensures writes(s, place(s, i), g) == true ==> source(s, g, i + 1) == place(s, i) + 1,
+        writes(s, place(s, i), g) == false ==> source(s, g, i + 1) == source(s, g, i)
+{}
+
+lemma source_is(s: &[u8], g: usize, i: usize)
+    ensures source(s, g, i) != 0 ==> writes(s, source(s, g, i) - 1, g) == true
+{
+    induction i;
+    if i != 0 {
+        if writes(s, place(s, i - 1), g) == false { source_is(s, g, i - 1); }
+    }
+}
+
+lemma writes_opens(s: &[u8], p: usize, g: usize)
+    ensures writes(s, p, g) == true ==> p < s.len() && g < s.len(),
+        writes(s, p, g) == true ==> asks(s[p..s.len()], 3, SET) == true && matched(s[p..s.len()], s[g..s.len()]) == true,
+        p < s.len() && g < s.len() && asks(s[p..s.len()], 3, SET) == true && writes(s, p, g) == false
+            ==> matched(s[p..s.len()], s[g..s.len()]) == false
+{}
+
+lemma keeps_opens(t: &[u64], m: &[u8], s: &[u8], r: usize)
+    ensures keeps(t, m, s, r) == true && r != 0 ==> r <= s.len() && holding(t, m, s[r - 1..s.len()]) == true
+{}
+
+lemma keeps_builds(t: &[u64], m: &[u8], s: &[u8], r: usize)
+    requires r != 0 ==> r <= s.len(), r != 0 ==> holding(t, m, s[r - 1..s.len()]) == true
+    ensures keeps(t, m, s, r) == true
+{}
+
+lemma holding_makes(t: &[u64], m: &[u8], a: &[u8])
+    requires head(a, 1) <= foot(a, 1), foot(a, 1) <= a.len(), head(a, 2) <= foot(a, 2), foot(a, 2) <= a.len(),
+        stored(t, m, a[head(a, 1)..foot(a, 1)], a[head(a, 2)..foot(a, 2)], 0, t[HEAD]) == true
+    ensures holding(t, m, a) == true
+{}
+
+lemma twins(m: &[u8], q: usize, a: &[u8], b: &[u8], c: &[u8])
+    requires holds(m, q, a) == true, holds(m, q, b) == true, agree(a, c, a.len()) == true, c.len() == a.len()
+    ensures b.len() == c.len(), agree(b, c, b.len()) == true
+{
+    holds_opens(m, q, a);
+    holds_opens(m, q, b);
+    agree_swaps(m[q + NODE..m.len()], b, b.len());
+    agree_chain(b, m[q + NODE..m.len()], a, b.len());
+    agree_chain(b, a, c, b.len());
+}
+
+lemma matched_builds(b: &[u8], c: &[u8])
+    requires head(b, 1) <= foot(b, 1), foot(b, 1) <= b.len(), head(c, 1) <= foot(c, 1), foot(c, 1) <= c.len(),
+        foot(c, 1) - head(c, 1) == foot(b, 1) - head(b, 1),
+        agree(b[head(b, 1)..foot(b, 1)], c[head(c, 1)..foot(c, 1)], foot(b, 1) - head(b, 1)) == true
+    ensures matched(b, c) == true
+{}
+
+lemma named_opens(t: &[u64], m: &[u8], b: &[u8], y: usize)
+    ensures named(t, m, b, y) == true ==> head(b, 1) <= foot(b, 1) && foot(b, 1) <= b.len(),
+        named(t, m, b, y) == true ==> holds(m, at_seat(t, y), b[head(b, 1)..foot(b, 1)]) == true
+{}
+
+lemma other_key(t: &[u64], m: &[u8], a: &[u8], b: &[u8], c: &[u8], y: usize)
+    requires matched(a, c) == true, matched(b, c) == false, holds(m, at_seat(t, y), a[head(a, 1)..foot(a, 1)]) == true
+    ensures named(t, m, b, y) == false
+{
+    if named(t, m, b, y) == true {
+        named_opens(t, m, b, y);
+        matched_opens(a, c);
+        twins(m, at_seat(t, y), a[head(a, 1)..foot(a, 1)], b[head(b, 1)..foot(b, 1)], c[head(c, 1)..foot(c, 1)]);
+        matched_builds(b, c);
+    }
+}
+
+lemma spared_by(t: &[u64], u: &[u64], m: &[u8], w: &[u8], a: &[u8], b: &[u8], c: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, matched(a, c) == true, t[EVICT] == 0,
+        asks(b, 2, GET) == true || asks(b, 3, SET) == true, asks(b, 3, SET) == true ==> matched(b, c) == false,
+        forall i in t[TAIL]..t[HEAD]: asks(b, 2, GET) == true ==> survives(t, u, m, w, i) == true,
+        forall i in t[TAIL]..t[HEAD]: asks(b, 3, SET) == true && t[EVICT] == 0 && named(t, m, b, i) == false
+            ==> survives(t, u, m, w, i) == true
+    ensures owns(t, m, a[head(a, 1)..foot(a, 1)], y) == true ==> survives(t, u, m, w, y) == true
+{
+    if owns(t, m, a[head(a, 1)..foot(a, 1)], y) == true {
+        owns_opens(t, m, a[head(a, 1)..foot(a, 1)], y);
+        outside(t, m, y);
+        if asks(b, 3, SET) == true { other_key(t, m, a, b, c, y); }
+    }
+}
+
+lemma holding_stays(t: &[u64], u: &[u64], m: &[u8], w: &[u8], a: &[u8], b: &[u8], c: &[u8])
+    requires frame(t, m.len()) == true, walked(t, m) == true, matched(a, c) == true, t[EVICT] == 0,
+        asks(b, 2, GET) == true || asks(b, 3, SET) == true, asks(b, 3, SET) == true ==> matched(b, c) == false,
+        forall i in t[TAIL]..t[HEAD]: asks(b, 2, GET) == true ==> survives(t, u, m, w, i) == true,
+        forall i in t[TAIL]..t[HEAD]: asks(b, 3, SET) == true && t[EVICT] == 0 && named(t, m, b, i) == false
+            ==> survives(t, u, m, w, i) == true
+    ensures holding(t, m, a) == true ==> holding(u, w, a) == true
+{
+    if holding(t, m, a) == true {
+        holding_opens(t, m, a);
+        forall y in 0..t[HEAD]: spared_by(t, u, m, w, a, b, c, y);
+        stored_moves(t, u, m, w, a[head(a, 1)..foot(a, 1)], a[head(a, 2)..foot(a, 2)], t[HEAD]);
+        holding_makes(u, w, a);
+    }
+}
+
+lemma keeps_step(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], p: usize, i: usize, g: usize)
+    requires store(t, m) == true, t[EVICT] == 0, p < s.len(), p == place(s, i), i < FAR, keeps(t, m, s, source(s, g, i)) == true,
+        asks(s[p..s.len()], 2, GET) == true || asks(s[p..s.len()], 3, SET) == true,
+        asks(s[p..s.len()], 3, SET) == true ==> holding(u, w, s[p..s.len()]) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s[p..s.len()], 2, GET) == true ==> survives(t, u, m, w, y) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s[p..s.len()], 3, SET) == true && t[EVICT] == 0
+            && named(t, m, s[p..s.len()], y) == false ==> survives(t, u, m, w, y) == true
+    ensures keeps(u, w, s, source(s, g, i + 1)) == true
+{
+    source_next(s, g, i);
+    writes_opens(s, p, g);
+    if writes(s, p, g) == true { keeps_builds(u, w, s, p + 1); } else {
+        if source(s, g, i) == 0 { keeps_builds(u, w, s, 0); } else {
+            source_is(s, g, i);
+            writes_opens(s, source(s, g, i) - 1, g);
+            keeps_opens(t, m, s, source(s, g, i));
+            store_opens(t, m);
+            holding_stays(t, u, m, w, s[source(s, g, i) - 1..s.len()], s[p..s.len()], s[g..s.len()]);
+            keeps_builds(u, w, s, source(s, g, i));
+        }
+    }
+}
+
 pub fn store_then_ask(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
     stack 4096
     requires t.len() >= 1056, 1 <= m.len(), m.len() <= LIMIT, s.len() < 1048576, d.len() >= 1024
@@ -301,4 +569,1572 @@ pub fn store_then_ask(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (u
     ample_starts(t, m.len(), needs(s));
     value_fits(s);
     return set_then_get(t, m, s, d);
+}
+
+spec fn slight(m: &[u8], p: usize, room: usize) -> bool {
+    if textual(m, p) == true { m.read_u32_le(p + VALUE) + 32 <= room } else { false }
+}
+
+spec fn modest(t: &[u64], m: &[u8], room: usize, k: usize) -> bool {
+    if k == 0 { true } else {
+        if known(t, m, k - 1) == true {
+            if slight(m, at_seat(t, k - 1), room) == true { modest(t, m, room, k - 1) } else { false }
+        } else { modest(t, m, room, k - 1) }
+    }
+}
+
+lemma slight_moves(m: &[u8], w: &[u8], p: usize, s: usize, room: usize)
+    requires same(m, w, p, s) == true, worded(m, w, p, s) == true
+    ensures slight(m, p, room) == true ==> slight(w, s, room) == true
+{
+    same_opens(m, w, p, s);
+    worded_opens(m, w, p, s);
+}
+
+lemma carries_slight(w: &[u8], p: usize, n: usize, value: &[u8], room: usize)
+    requires value.len() + 32 <= room
+    ensures carries(w, p, n, value) == true ==> slight(w, p, room) == true
+{}
+
+lemma found_modest(t: &[u64], m: &[u8], w: &[u8], s: usize, room: usize, k: usize)
+    ensures modest(t, m, room, k) == true && found(t, m, w, s, k) == true ==> slight(w, s, room) == true
+{
+    induction k;
+    if 1 <= k {
+        if same(m, w, at_seat(t, k - 1), s) == true && worded(m, w, at_seat(t, k - 1), s) == true {
+            slight_moves(m, w, at_seat(t, k - 1), s, room);
+        }
+    }
+}
+
+lemma modest_none(t: &[u64], m: &[u8], room: usize, k: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, t[TAIL] == t[HEAD]
+    ensures modest(t, m, room, k) == true
+{
+    induction k;
+    if 1 <= k { outside(t, m, k - 1); }
+}
+
+lemma modest_roots(t: &[u64], u: &[u64], m: &[u8], w: &[u8], room: usize, k: usize)
+    requires modest(t, m, room, t[HEAD]) == true
+    ensures rooted(t, m, u, w, k) == true ==> modest(u, w, room, k) == true
+{
+    induction k;
+    if 1 <= k {
+        stems_opens(t, m, u, w, k - 1);
+        found_modest(t, m, w, at_seat(u, k - 1), room, t[HEAD]);
+    }
+}
+
+lemma modest_arose(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], room: usize, k: usize)
+    requires modest(t, m, room, t[HEAD]) == true, value.len() + 32 <= room
+    ensures arose(t, m, u, w, key, value, k) == true ==> modest(u, w, room, k) == true
+{
+    induction k;
+    if 1 <= k {
+        stems_opens(t, m, u, w, k - 1);
+        found_modest(t, m, w, at_seat(u, k - 1), room, t[HEAD]);
+        bears_opens(u, w, key, value, 0, k - 1);
+        carries_slight(w, at_seat(u, k - 1), key.len(), value, room);
+    }
+}
+
+lemma modest_arises(t: &[u64], u: &[u64], m: &[u8], w: &[u8], b: &[u8], room: usize)
+    requires modest(t, m, room, t[HEAD]) == true, arising(t, m, u, w, b) == true, b.len() + 32 <= room
+    ensures modest(u, w, room, u[HEAD]) == true
+{
+    modest_arose(t, u, m, w, b[head(b, 1)..foot(b, 1)], b[head(b, 2)..foot(b, 2)], room, u[HEAD]);
+}
+
+lemma speaks_slight(t: &[u64], m: &[u8], d: &[u8], n: usize, k: usize, y: usize, room: usize)
+    requires slight(m, at_seat(t, y), room) == true, room <= d.len(), room <= t[MOST]
+    ensures speaks(t, m, d, n, k, y) == true ==> n != 0 && d[0] != 45
+{}
+
+lemma sourced_slight(t: &[u64], m: &[u8], key: &[u8], d: &[u8], n: usize, room: usize, k: usize)
+    requires room <= d.len(), room <= t[MOST], n == 0 || d[0] == 45
+    ensures modest(t, m, room, k) == true ==> sourced(t, m, key, d, n, k) == false
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(t, m, key, k - 1);
+        if slight(m, at_seat(t, k - 1), room) == true { speaks_slight(t, m, d, n, key.len(), k - 1, room); }
+    }
+}
+
+lemma backed_slight(t: &[u64], m: &[u8], b: &[u8], d: &[u8], n: usize, room: usize)
+    requires room <= d.len(), room <= t[MOST], n == 0 || d[0] == 45, modest(t, m, room, t[HEAD]) == true
+    ensures backed(t, m, b, d, n) == false
+{
+    if head(b, 1) <= foot(b, 1) && foot(b, 1) <= b.len() {
+        sourced_slight(t, m, b[head(b, 1)..foot(b, 1)], d, n, room, t[HEAD]);
+    }
+}
+
+spec fn lacks(t: &[u64], m: &[u8], key: &[u8], k: usize) -> bool {
+    if k == 0 { true } else {
+        if owns(t, m, key, k - 1) == true { false } else { lacks(t, m, key, k - 1) }
+    }
+}
+
+lemma lacks_none(t: &[u64], m: &[u8], key: &[u8], k: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, t[TAIL] == t[HEAD]
+    ensures lacks(t, m, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        outside(t, m, k - 1);
+        owns_opens(t, m, key, k - 1);
+    }
+}
+
+lemma found_lacks(t: &[u64], m: &[u8], w: &[u8], s: usize, key: &[u8], k: usize)
+    ensures lacks(t, m, key, k) == true && found(t, m, w, s, k) == true ==> holds(w, s, key) == false
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(t, m, key, k - 1);
+        if same(m, w, at_seat(t, k - 1), s) == true { holds_same(m, w, at_seat(t, k - 1), s, key); }
+    }
+}
+
+lemma lacks_roots(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], k: usize)
+    requires lacks(t, m, key, t[HEAD]) == true
+    ensures rooted(t, m, u, w, k) == true ==> lacks(u, w, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(u, w, key, k - 1);
+        stems_opens(t, m, u, w, k - 1);
+        found_lacks(t, m, w, at_seat(u, k - 1), key, t[HEAD]);
+    }
+}
+
+lemma one_key(m: &[u8], q: usize, a: &[u8], b: &[u8])
+    requires holds(m, q, a) == true, holds(m, q, b) == true
+    ensures a.len() == b.len(), agree(a, b, a.len()) == true
+{
+    agree_all(b, b, b.len());
+    twins(m, q, b, a, b);
+}
+
+lemma lacks_arose(t: &[u64], u: &[u64], m: &[u8], w: &[u8], mine: &[u8], value: &[u8], key: &[u8], k: usize)
+    requires lacks(t, m, key, t[HEAD]) == true, mine.len() == key.len() ==> agree(mine, key, mine.len()) == false
+    ensures arose(t, m, u, w, mine, value, k) == true ==> lacks(u, w, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(u, w, key, k - 1);
+        owns_opens(u, w, mine, k - 1);
+        stems_opens(t, m, u, w, k - 1);
+        found_lacks(t, m, w, at_seat(u, k - 1), key, t[HEAD]);
+        if owns(u, w, key, k - 1) == true && owns(u, w, mine, k - 1) == true { one_key(w, at_seat(u, k - 1), mine, key); }
+    }
+}
+
+lemma sourced_lacks(t: &[u64], m: &[u8], key: &[u8], d: &[u8], n: usize, k: usize)
+    ensures lacks(t, m, key, k) == true ==> sourced(t, m, key, d, n, k) == false
+{
+    induction k;
+}
+
+spec fn vacant(t: &[u64], m: &[u8], b: &[u8]) -> bool {
+    if head(b, 1) <= foot(b, 1) && foot(b, 1) <= b.len() { lacks(t, m, b[head(b, 1)..foot(b, 1)], t[HEAD]) == true } else { true }
+}
+
+lemma vacant_none(t: &[u64], m: &[u8], b: &[u8])
+    requires frame(t, m.len()) == true, walked(t, m) == true, t[TAIL] == t[HEAD]
+    ensures vacant(t, m, b) == true
+{
+    if head(b, 1) <= foot(b, 1) && foot(b, 1) <= b.len() { lacks_none(t, m, b[head(b, 1)..foot(b, 1)], t[HEAD]); }
+}
+
+lemma vacant_roots(t: &[u64], u: &[u64], m: &[u8], w: &[u8], b: &[u8])
+    requires rooted(t, m, u, w, u[HEAD]) == true, vacant(t, m, b) == true
+    ensures vacant(u, w, b) == true
+{
+    if head(b, 1) <= foot(b, 1) && foot(b, 1) <= b.len() { lacks_roots(t, u, m, w, b[head(b, 1)..foot(b, 1)], u[HEAD]); }
+}
+
+lemma vacant_opens(t: &[u64], m: &[u8], b: &[u8])
+    requires head(b, 1) <= foot(b, 1), foot(b, 1) <= b.len()
+    ensures vacant(t, m, b) == true ==> lacks(t, m, b[head(b, 1)..foot(b, 1)], t[HEAD]) == true
+{}
+
+lemma vacant_builds(t: &[u64], m: &[u8], b: &[u8])
+    requires head(b, 1) <= foot(b, 1), foot(b, 1) <= b.len(), lacks(t, m, b[head(b, 1)..foot(b, 1)], t[HEAD]) == true
+    ensures vacant(t, m, b) == true
+{}
+
+lemma vacant_idle(t: &[u64], m: &[u8], b: &[u8])
+    ensures head(b, 1) > foot(b, 1) || foot(b, 1) > b.len() ==> vacant(t, m, b) == true
+{}
+
+lemma arising_opens(t: &[u64], u: &[u64], m: &[u8], w: &[u8], a: &[u8])
+    requires arising(t, m, u, w, a) == true
+    ensures head(a, 1) <= foot(a, 1), foot(a, 1) <= a.len(), head(a, 2) <= foot(a, 2), foot(a, 2) <= a.len(),
+        arose(t, m, u, w, a[head(a, 1)..foot(a, 1)], a[head(a, 2)..foot(a, 2)], u[HEAD]) == true
+{}
+
+lemma unmatched(a: &[u8], b: &[u8])
+    requires matched(a, b) == false, head(a, 1) <= foot(a, 1), foot(a, 1) <= a.len(), head(b, 1) <= foot(b, 1), foot(b, 1) <= b.len()
+    ensures foot(a, 1) - head(a, 1) == foot(b, 1) - head(b, 1)
+        ==> agree(a[head(a, 1)..foot(a, 1)], b[head(b, 1)..foot(b, 1)], foot(a, 1) - head(a, 1)) == false
+{
+    if foot(a, 1) - head(a, 1) == foot(b, 1) - head(b, 1) {
+        if agree(a[head(a, 1)..foot(a, 1)], b[head(b, 1)..foot(b, 1)], foot(a, 1) - head(a, 1)) == true { matched_builds(a, b); }
+    }
+}
+
+lemma vacant_arises(t: &[u64], u: &[u64], m: &[u8], w: &[u8], a: &[u8], b: &[u8])
+    requires arising(t, m, u, w, a) == true, matched(a, b) == false, vacant(t, m, b) == true
+    ensures vacant(u, w, b) == true
+{
+    arising_opens(t, u, m, w, a);
+    if head(b, 1) <= foot(b, 1) && foot(b, 1) <= b.len() {
+        vacant_opens(t, m, b);
+        unmatched(a, b);
+        lacks_arose(t, u, m, w, a[head(a, 1)..foot(a, 1)], a[head(a, 2)..foot(a, 2)], b[head(b, 1)..foot(b, 1)], u[HEAD]);
+        vacant_builds(u, w, b);
+    } else { vacant_idle(u, w, b); }
+}
+
+lemma backed_vacant(t: &[u64], m: &[u8], b: &[u8], d: &[u8], n: usize)
+    requires vacant(t, m, b) == true
+    ensures backed(t, m, b, d, n) == false
+{
+    if head(b, 1) <= foot(b, 1) && foot(b, 1) <= b.len() { sourced_lacks(t, m, b[head(b, 1)..foot(b, 1)], d, n, t[HEAD]); }
+}
+
+spec fn clear(t: &[u64], m: &[u8], s: &[u8], g: usize, r: usize) -> bool {
+    if r == 0 && g < s.len() { vacant(t, m, s[g..s.len()]) == true } else { true }
+}
+
+lemma clear_none(t: &[u64], m: &[u8], s: &[u8], g: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, t[TAIL] == t[HEAD]
+    ensures clear(t, m, s, g, source(s, g, 0)) == true
+{
+    if g < s.len() { vacant_none(t, m, s[g..s.len()]); }
+}
+
+lemma clear_opens(t: &[u64], m: &[u8], s: &[u8], g: usize)
+    ensures clear(t, m, s, g, 0) == true && g < s.len() ==> vacant(t, m, s[g..s.len()]) == true
+{}
+
+lemma clear_builds(t: &[u64], m: &[u8], s: &[u8], g: usize, r: usize)
+    requires r == 0 && g < s.len() ==> vacant(t, m, s[g..s.len()]) == true
+    ensures clear(t, m, s, g, r) == true
+{}
+
+lemma clear_step(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], p: usize, i: usize, g: usize)
+    requires p < s.len(), p == place(s, i), i < FAR, clear(t, m, s, g, source(s, g, i)) == true,
+        asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true,
+        asks(s[p..s.len()], 2, GET) == true ==> rooted(t, m, u, w, u[HEAD]) == true,
+        asks(s[p..s.len()], 3, SET) == true ==> arising(t, m, u, w, s[p..s.len()]) == true
+    ensures clear(u, w, s, g, source(s, g, i + 1)) == true
+{
+    source_next(s, g, i);
+    writes_opens(s, p, g);
+    if source(s, g, i + 1) == 0 && g < s.len() {
+        clear_opens(t, m, s, g);
+        if asks(s[p..s.len()], 3, SET) == true { vacant_arises(t, u, m, w, s[p..s.len()], s[g..s.len()]); } else {
+            vacant_roots(t, u, m, w, s[g..s.len()]);
+        }
+    }
+    clear_builds(u, w, s, g, source(s, g, i + 1));
+}
+
+lemma clear_on(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], p: usize, i: usize, g: usize)
+    requires p < s.len(), i < FAR, place(s, i + 1) <= s.len() ==> p == place(s, i),
+        place(s, i + 1) <= s.len() ==> clear(t, m, s, g, source(s, g, i)) == true,
+        place(s, i + 1) <= s.len() && asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true,
+        asks(s[p..s.len()], 2, GET) == true ==> rooted(t, m, u, w, u[HEAD]) == true,
+        asks(s[p..s.len()], 3, SET) == true ==> arising(t, m, u, w, s[p..s.len()]) == true
+    ensures place(s, i + 1) <= s.len() ==> clear(u, w, s, g, source(s, g, i + 1)) == true
+{
+    if place(s, i + 1) <= s.len() { clear_step(t, u, m, w, s, p, i, g); }
+}
+
+lemma modest_reads(t: &[u64], u: &[u64], m: &[u8], w: &[u8], b: &[u8], room: usize)
+    requires asks(b, 2, GET) == true ==> rooted(t, m, u, w, u[HEAD]) == true
+    ensures asks(b, 2, GET) == true && modest(t, m, room, t[HEAD]) == true ==> modest(u, w, room, u[HEAD]) == true
+{
+    if modest(t, m, room, t[HEAD]) == true { modest_roots(t, u, m, w, room, u[HEAD]); }
+}
+
+lemma modest_writes(t: &[u64], u: &[u64], m: &[u8], w: &[u8], b: &[u8], room: usize)
+    requires asks(b, 3, SET) == true ==> arising(t, m, u, w, b) == true, b.len() + 32 <= room
+    ensures asks(b, 3, SET) == true && modest(t, m, room, t[HEAD]) == true ==> modest(u, w, room, u[HEAD]) == true
+{
+    if arising(t, m, u, w, b) == true && modest(t, m, room, t[HEAD]) == true { modest_arises(t, u, m, w, b, room); }
+}
+
+lemma modest_on(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], p: usize, i: usize, room: usize)
+    requires p < s.len(), place(s, i + 1) <= s.len() ==> modest(t, m, room, t[HEAD]) == true, s.len() + 32 <= room, s.len() < 1048576,
+        place(s, i + 1) <= s.len() && asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true,
+        asks(s[p..s.len()], 2, GET) == true ==> rooted(t, m, u, w, u[HEAD]) == true,
+        asks(s[p..s.len()], 3, SET) == true ==> arising(t, m, u, w, s[p..s.len()]) == true
+    ensures place(s, i + 1) <= s.len() ==> modest(u, w, room, u[HEAD]) == true
+{
+    if place(s, i + 1) <= s.len() {
+        modest_reads(t, u, m, w, s[p..s.len()], room);
+        modest_writes(t, u, m, w, s[p..s.len()], room);
+    }
+}
+
+spec fn tight(t: &[u64], cap: usize, p: usize) -> bool {
+    t[TAIL] == 8 && t[BASE] == 8 && t[CAP] == cap && t[HEAD] <= 8 + 2 * p
+}
+
+spec fn calm(n: usize, cap: usize, room: usize) -> bool { n <= cap / 128 && cap <= LIMIT / 4 && n + 1024 <= room }
+
+lemma argument_least(s: &[u8], k: usize)
+    requires fitting(s, begin(s, k)) == true, s.len() < FAR, k < FAR
+    ensures begin(s, k + 1) >= begin(s, k) + 6 + (foot(s, k) - head(s, k)), head(s, k) <= foot(s, k), foot(s, k) <= s.len(),
+        begin(s, k) < s.len(), begin(s, k + 1) <= s.len()
+{
+    fitting_opens(s, begin(s, k));
+    body_fits(s, begin(s, k));
+}
+
+lemma three_least(b: &[u8])
+    requires suits(b, 3) == true, 0 < b.len(), b.len() < FAR
+    ensures needs(b) <= 2 * begin(b, 3), 0 < begin(b, 3)
+{
+    begin_least(b);
+    suits_at(b, 0, 3);
+    suits_at(b, 1, 3);
+    suits_at(b, 2, 3);
+    argument_least(b, 0);
+    argument_least(b, 1);
+    argument_least(b, 2);
+}
+
+lemma needs_small(b: &[u8])
+    requires asks(b, 3, SET) == true
+    ensures needs(b) <= 2 * begin(b, 3), 0 < begin(b, 3)
+{
+    asks_opens(b, 3, SET);
+    three_least(b);
+}
+
+lemma two_least(b: &[u8])
+    requires suits(b, 2) == true, 0 < b.len(), b.len() < FAR
+    ensures 0 < begin(b, 2)
+{
+    begin_least(b);
+    suits_at(b, 0, 2);
+    suits_at(b, 1, 2);
+    argument_least(b, 0);
+    argument_least(b, 1);
+}
+
+lemma asked_moves(b: &[u8])
+    requires asks(b, 2, GET) == true
+    ensures 0 < begin(b, 2)
+{
+    asks_opens(b, 2, GET);
+    two_least(b);
+}
+
+lemma live_less(t: &[u64], m: &[u8])
+    requires store(t, m) == true, t[TAIL] == 8, t[BASE] == 8
+    ensures t[LIVE] + 8 <= t[HEAD]
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    counted_opens(t, m);
+    sum_bound(m, t[BASE], t[CAP], t[EDGE], t[HEAD], 0, t[TAIL], t[CAP]);
+}
+
+lemma room_left(t: &[u64], m: &[u8], cap: usize, room: usize, p: usize, used: usize, n: usize, size: usize)
+    requires store(t, m) == true, tight(t, cap, p) == true, size <= 2 * used, p + used <= n, calm(n, cap, room) == true
+    ensures ample(t, size) == true, t[HEAD] + size <= t[BASE] + t[CAP]
+{
+    live_less(t, m);
+}
+
+lemma tight_on(t: &[u64], u: &[u64], cap: usize, p: usize, used: usize, size: usize)
+    requires tight(t, cap, p) == true, grew(t, u, size) == true, size <= 2 * used, p <= FAR, used <= FAR
+    ensures tight(u, cap, p + used) == true
+{
+    grew_opens(t, u, size);
+}
+
+spec fn closes(s: &[u8], p: usize) -> bool {
+    if p < s.len() { if asks(s[p..s.len()], 2, GET) == true { next(s, p) == s.len() } else { false } } else { false }
+}
+
+spec fn returns(s: &[u8], r: usize, d: &[u8], n: usize) -> bool {
+    if 1 <= r && r <= s.len() && n != 0 { echoes(d, n, s[r - 1..s.len()]) == true } else { false }
+}
+
+spec fn right(s: &[u8], j: usize, d: &[u8], n: usize) -> bool {
+    if closes(s, place(s, j)) == true {
+        if source(s, place(s, j), j) == 0 { nil(d, n) == true } else { returns(s, source(s, place(s, j), j), d, n) == true }
+    } else { true }
+}
+
+lemma closes_opens(s: &[u8], p: usize)
+    ensures closes(s, p) == true ==> p < s.len() && asks(s[p..s.len()], 2, GET) == true && next(s, p) == s.len()
+{}
+
+lemma returns_builds(s: &[u8], r: usize, d: &[u8], n: usize)
+    requires 1 <= r, r <= s.len(), n != 0, echoes(d, n, s[r - 1..s.len()]) == true
+    ensures returns(s, r, d, n) == true
+{}
+
+lemma right_builds(s: &[u8], j: usize, d: &[u8], n: usize)
+    requires closes(s, place(s, j)) == true && source(s, place(s, j), j) == 0 ==> nil(d, n) == true,
+        closes(s, place(s, j)) == true && source(s, place(s, j), j) != 0 ==> returns(s, source(s, place(s, j), j), d, n) == true
+    ensures right(s, j, d, n) == true
+{}
+
+lemma only_last(s: &[u8], p: usize, i: usize, used: usize, j: usize)
+    requires p < s.len(), s.len() < FAR, i < FAR, j < FAR, place(s, i) <= s.len() ==> p == place(s, i), p + used == s.len(),
+        forall k in 0..i + 1: place(s, k) != s.len(), asks(s[p..s.len()], 2, GET) == true ==> used == begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 3, SET) == true ==> used == begin(s[p..s.len()], 3), closes(s, place(s, j)) == true
+    ensures j == i, p == place(s, i)
+{
+    closes_opens(s, place(s, j));
+    place_next(s, j);
+    if i < j {
+        place_down(s, i, j);
+        place_down(s, i + 1, j);
+        place_next(s, i);
+        next_is(s, p);
+        place_ends(s, i + 1, j);
+    }
+}
+
+lemma last_right(t: &[u64], m: &[u8], s: &[u8], p: usize, i: usize, used: usize, d: &[u8], n: usize, j: usize)
+    requires d.len() >= 1024, asks(s[p..s.len()], 2, GET) == true && d.len() >= 1024 && nil(d, n) == false ==> backed(t, m, s[p..s.len()], d, n) == true,
+        forall g in 0..s.len(): place(s, i) <= s.len() ==> clear(t, m, s, g, source(s, g, i)) == true,
+        store(t, m) == true, p < s.len(), s.len() < 1048576, i < FAR, place(s, i) <= s.len() ==> p == place(s, i),
+        p + used == s.len(), forall k in 0..i + 1: place(s, k) != s.len(), n != 0,
+        asks(s[p..s.len()], 2, GET) == true ==> used == begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 3, SET) == true ==> used == begin(s[p..s.len()], 3),
+        place(s, i) <= s.len() ==> t[MOST] == 2097152,
+        forall g in 0..s.len(): place(s, i) <= s.len() ==> keeps(t, m, s, source(s, g, i)) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s[p..s.len()], 2, GET) == true && wanted(t, m, s[p..s.len()], y) == true
+            && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST] ==> given(t, m, s[p..s.len()], d, n, y) == true
+    ensures j < s.len() ==> right(s, j, d, n) == true
+{
+    if j < s.len() {
+        if closes(s, place(s, j)) == true {
+            only_last(s, p, i, used, j);
+            closes_opens(s, p);
+            if source(s, p, i) == 0 {
+                clear_opens(t, m, s, p);
+                backed_vacant(t, m, s[p..s.len()], d, n);
+            } else {
+                store_opens(t, m);
+                source_is(s, p, i);
+                writes_opens(s, source(s, p, i) - 1, p);
+                keeps_opens(t, m, s, source(s, p, i));
+                value_fits(s[source(s, p, i) - 1..s.len()]);
+                echo_when(t, m, s[source(s, p, i) - 1..s.len()], s[p..s.len()], d, n);
+                returns_builds(s, source(s, p, i), d, n);
+            }
+        }
+        right_builds(s, j, d, n);
+    }
+}
+
+lemma next_far(s: &[u8], p: usize)
+    ensures p >= s.len() ==> next(s, p) == FAR
+{}
+
+lemma next_goes(s: &[u8], p: usize, used: usize)
+    requires p < s.len(), asks(s[p..s.len()], 2, GET) == true ==> used == begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 3, SET) == true ==> used == begin(s[p..s.len()], 3)
+    ensures next(s, p) == p + used || next(s, p) == FAR,
+        next(s, p) != FAR && asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true
+{
+    next_is(s, p);
+    if asks(s[p..s.len()], 2, GET) == true {} else {
+        if asks(s[p..s.len()], 3, SET) == true {}
+    }
+}
+
+lemma walks_on(s: &[u8], p: usize, i: usize, used: usize)
+    requires p < s.len(), s.len() < FAR, i < FAR, place(s, i) <= s.len() ==> p == place(s, i), p + used != s.len(),
+        asks(s[p..s.len()], 2, GET) == true ==> used == begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 3, SET) == true ==> used == begin(s[p..s.len()], 3)
+    ensures place(s, i + 1) <= s.len() ==> place(s, i + 1) == p + used, place(s, i + 1) != s.len(),
+        place(s, i + 1) <= s.len() ==> place(s, i) == p,
+        place(s, i + 1) <= s.len() && asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true
+{
+    place_next(s, i);
+    next_goes(s, p, used);
+    if place(s, i) < s.len() {
+        if p == place(s, i) {}
+    } else { next_far(s, place(s, i)); }
+}
+
+lemma keeps_on(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], p: usize, i: usize, g: usize)
+    requires store(t, m) == true, p < s.len(), i < FAR, place(s, i + 1) <= s.len() ==> t[EVICT] == 0 && p == place(s, i),
+        place(s, i + 1) <= s.len() ==> keeps(t, m, s, source(s, g, i)) == true,
+        place(s, i + 1) <= s.len() && asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true,
+        asks(s[p..s.len()], 3, SET) == true ==> holding(u, w, s[p..s.len()]) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s[p..s.len()], 2, GET) == true ==> survives(t, u, m, w, y) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s[p..s.len()], 3, SET) == true && t[EVICT] == 0
+            && named(t, m, s[p..s.len()], y) == false ==> survives(t, u, m, w, y) == true
+    ensures place(s, i + 1) <= s.len() ==> keeps(u, w, s, source(s, g, i + 1)) == true
+{
+    if place(s, i + 1) <= s.len() { keeps_step(t, u, m, w, s, p, i, g); }
+}
+
+lemma keeps_none(t: &[u64], m: &[u8], s: &[u8], g: usize)
+    ensures keeps(t, m, s, source(s, g, 0)) == true
+{}
+
+lemma next_asks(s: &[u8], p: usize)
+    requires p < s.len(), s.len() < FAR, next(s, p) <= s.len()
+    ensures asks(s[p..s.len()], 2, GET) == true ==> next(s, p) == p + begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true,
+        asks(s[p..s.len()], 2, GET) == false ==> next(s, p) == p + begin(s[p..s.len()], 3)
+{}
+
+lemma turned_down(d: &[u8], n: usize)
+    requires n == 0 || d[0] == 45
+    ensures nil(d, n) == false
+{}
+
+lemma asks_one(b: &[u8])
+    ensures asks(b, 2, GET) == true ==> asks(b, 3, SET) == false
+{
+    asks_opens(b, 2, GET);
+    asks_opens(b, 3, SET);
+}
+
+lemma reads_on(t: &[u64], m: &[u8], b: &[u8], d: &[u8], n: usize, size: usize, used: usize, e: usize)
+    requires n < 1048576, n + 32 <= d.len(), t[MOST] == 2097152, modest(t, m, n + 32, t[HEAD]) == true, 0 < e,
+        nil(d, size) == false ==> backed(t, m, b, d, size) == true, size != 0 ==> used == e
+    ensures size != 0, used != 0, d[0] != 45
+{
+    if size == 0 || d[0] == 45 {
+        turned_down(d, size);
+        backed_slight(t, m, b, d, size, n + 32);
+    }
+}
+
+lemma writes_on(t: &[u64], m: &[u8], d: &[u8], p: usize, n: usize, size: usize, used: usize, e: usize, record: usize)
+    requires store(t, m) == true, n < 1048576, calm(n, m.len(), d.len()) == true, tight(t, m.len(), p) == true,
+        p + e <= n, 0 < e, record <= 2 * e, size != 0 ==> used == e, ample(t, record) == true ==> thanked(d, size) == true
+    ensures size != 0, used != 0, d[0] != 45
+{
+    room_left(t, m, m.len(), d.len(), p, e, n, record);
+    thanks_opens(d, size);
+}
+
+lemma calm_opens(n: usize, cap: usize, room: usize)
+    ensures calm(n, cap, room) == true ==> n + 1024 <= room
+{}
+
+lemma reads_when(t: &[u64], m: &[u8], b: &[u8], d: &[u8], n: usize, size: usize, used: usize)
+    requires n < 1048576, n + 32 <= d.len(), d.len() >= 1024, t[MOST] == 2097152, modest(t, m, n + 32, t[HEAD]) == true,
+        asks(b, 2, GET) == true && d.len() >= 1024 && nil(d, size) == false ==> backed(t, m, b, d, size) == true,
+        asks(b, 2, GET) == true && size != 0 ==> used == begin(b, 2)
+    ensures asks(b, 2, GET) == true ==> size != 0 && used != 0 && d[0] != 45
+{
+    if asks(b, 2, GET) == true {
+        asked_moves(b);
+        reads_on(t, m, b, d, n, size, used, begin(b, 2));
+    }
+}
+
+lemma writes_when(t: &[u64], m: &[u8], b: &[u8], d: &[u8], p: usize, n: usize, size: usize, used: usize)
+    requires store(t, m) == true, n < 1048576, calm(n, m.len(), d.len()) == true, d.len() >= 1024, tight(t, m.len(), p) == true,
+        asks(b, 3, SET) == true && size != 0 ==> used == begin(b, 3),
+        asks(b, 3, SET) == true && ample(t, needs(b)) == true && d.len() >= 1024 ==> thanked(d, size) == true
+    ensures asks(b, 3, SET) == true && p + begin(b, 3) <= n ==> size != 0 && used != 0 && d[0] != 45
+{
+    if asks(b, 3, SET) == true && p + begin(b, 3) <= n {
+        needs_small(b);
+        writes_on(t, m, d, p, n, size, used, begin(b, 3), needs(b));
+    }
+}
+
+lemma stops_not(t: &[u64], m: &[u8], b: &[u8], d: &[u8], p: usize, n: usize, size: usize, used: usize)
+    requires store(t, m) == true, n < 1048576, calm(n, m.len(), d.len()) == true, d.len() >= 1024, t[MOST] == 2097152,
+        modest(t, m, n + 32, t[HEAD]) == true, tight(t, m.len(), p) == true,
+        asks(b, 2, GET) == false ==> asks(b, 3, SET) == true, asks(b, 2, GET) == false ==> p + begin(b, 3) <= n,
+        asks(b, 2, GET) == true && d.len() >= 1024 && nil(d, size) == false ==> backed(t, m, b, d, size) == true,
+        asks(b, 2, GET) == true && size != 0 ==> used == begin(b, 2),
+        asks(b, 3, SET) == true && size != 0 ==> used == begin(b, 3),
+        asks(b, 3, SET) == true && ample(t, needs(b)) == true && d.len() >= 1024 ==> thanked(d, size) == true
+    ensures size != 0, used != 0, d[0] != 45
+{
+    calm_opens(n, m.len(), d.len());
+    reads_when(t, m, b, d, n, size, used);
+    writes_when(t, m, b, d, p, n, size, used);
+}
+
+lemma stalls(t: &[u64], m: &[u8], s: &[u8], d: &[u8], p: usize, i: usize, size: usize, used: usize, j: usize)
+    requires store(t, m) == true, p < s.len(), s.len() < 1048576, i <= p, place(s, i) <= s.len() ==> p == place(s, i),
+        forall k in 0..i + 1: place(s, k) != s.len(), d.len() >= 1024, place(s, i) <= s.len() ==> t[MOST] == 2097152,
+        place(s, i) <= s.len() ==> modest(t, m, s.len() + 32, t[HEAD]) == true,
+        place(s, i) <= s.len() && calm(s.len(), m.len(), d.len()) == true ==> tight(t, m.len(), p) == true,
+        asks(s[p..s.len()], 2, GET) == true && d.len() >= 1024 && nil(d, size) == false ==> backed(t, m, s[p..s.len()], d, size) == true,
+        asks(s[p..s.len()], 2, GET) == true && size != 0 ==> used == begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 3, SET) == true && size != 0 ==> used == begin(s[p..s.len()], 3),
+        asks(s[p..s.len()], 3, SET) == true && ample(t, needs(s[p..s.len()])) == true && d.len() >= 1024 ==> thanked(d, size) == true,
+        size == 0 || used == 0 || d[0] == 45
+    ensures j <= s.len() && calm(s.len(), m.len(), d.len()) == true ==> place(s, j) != s.len()
+{
+    if j <= s.len() && calm(s.len(), m.len(), d.len()) == true {
+        if place(s, j) == s.len() {
+            if j <= i {} else {
+                place_down(s, i, j);
+                place_down(s, i + 1, j);
+                place_next(s, i);
+                next_asks(s, p);
+                stops_not(t, m, s[p..s.len()], d, p, s.len(), size, used);
+            }
+        }
+    }
+}
+
+lemma tight_next(t: &[u64], u: &[u64], m: &[u8], s: &[u8], room: usize, p: usize, i: usize, used: usize)
+    requires store(t, m) == true, p < s.len(), s.len() < 1048576, i < FAR, place(s, i + 1) <= s.len() ==> place(s, i) == p,
+        place(s, i + 1) <= s.len() ==> place(s, i + 1) == p + used,
+        place(s, i + 1) <= s.len() && calm(s.len(), m.len(), room) == true ==> tight(t, m.len(), p) == true,
+        asks(s[p..s.len()], 2, GET) == true ==> used == begin(s[p..s.len()], 2),
+        asks(s[p..s.len()], 3, SET) == true ==> used == begin(s[p..s.len()], 3),
+        asks(s[p..s.len()], 2, GET) == true ==> grew(t, u, 0) == true,
+        asks(s[p..s.len()], 3, SET) == true && ample(t, needs(s[p..s.len()])) == true && room >= 1024
+            && t[HEAD] + needs(s[p..s.len()]) <= t[BASE] + t[CAP] ==> grew(t, u, needs(s[p..s.len()])) == true
+    ensures place(s, i + 1) <= s.len() && calm(s.len(), m.len(), room) == true ==> tight(u, m.len(), p + used) == true
+{
+    if place(s, i + 1) <= s.len() && calm(s.len(), m.len(), room) == true {
+        place_next(s, i);
+        next_asks(s, p);
+        if asks(s[p..s.len()], 2, GET) == true { tight_on(t, u, m.len(), p, used, 0); } else {
+            needs_small(s[p..s.len()]);
+            room_left(t, m, m.len(), room, p, used, s.len(), needs(s[p..s.len()]));
+            tight_on(t, u, m.len(), p, used, needs(s[p..s.len()]));
+        }
+    }
+}
+
+spec fn lenient(t: &[u64]) -> bool { t[EVICT] == 0 && t[MOST] == 2097152 }
+
+lemma lenient_opens(t: &[u64])
+    ensures lenient(t) == true ==> t[EVICT] == 0 && t[MOST] == 2097152
+{}
+
+lemma lenient_kept(t: &[u64], u: &[u64], b: &[u8], count: usize, verb: usize)
+    requires asks(b, count, verb) == true ==> rules_kept(t, u) == true
+    ensures asks(b, count, verb) == true && lenient(t) == true ==> lenient(u) == true
+{
+    if rules_kept(t, u) == true && lenient(t) == true {
+        lenient_opens(t);
+        rules_opens(t, u);
+    }
+}
+
+lemma lenient_stays(t: &[u64], u: &[u64], s: &[u8], p: usize, i: usize)
+    requires p < s.len(), asks(s[p..s.len()], 2, GET) == true ==> rules_kept(t, u) == true,
+        asks(s[p..s.len()], 3, SET) == true ==> rules_kept(t, u) == true,
+        place(s, i + 1) <= s.len() ==> lenient(t) == true,
+        place(s, i + 1) <= s.len() && asks(s[p..s.len()], 2, GET) == false ==> asks(s[p..s.len()], 3, SET) == true
+    ensures place(s, i + 1) <= s.len() ==> lenient(u) == true
+{
+    if place(s, i + 1) <= s.len() {
+        lenient_kept(t, u, s[p..s.len()], 2, GET);
+        lenient_kept(t, u, s[p..s.len()], 3, SET);
+    }
+}
+
+pub fn serve_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+    stack 4096
+    requires t.len() >= 1056, 1 <= m.len(), m.len() <= LIMIT, s.len() < 1048576, d.len() >= 1024
+    ensures result.1 <= s.len(), forall j in 0..s.len(): result.1 == s.len() ==> right(s, j, d, result.0) == true,
+        forall j in 0..s.len() + 1: place(s, j) == s.len() && s.len() <= m.len() / 128 && m.len() <= LIMIT / 4
+            && s.len() + 1024 <= d.len() ==> result.1 == s.len()
+{
+    fresh(t, m);
+    if s.len() == 0 { return (0, 0); }
+    store_opens(t, m);
+    forall g in 0..s.len(): keeps_none(t, m, s, g);
+    forall g in 0..s.len(): clear_none(t, m, s, g);
+    modest_none(t, m, s.len() + 32, t[HEAD]);
+    let mut p = 0;
+    let mut i = 0;
+    while p < s.len()
+        invariant store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+            forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, i <= p, p < s.len(),
+            place(s, i) <= s.len() ==> p == place(s, i), forall k in 0..i + 1: place(s, k) != s.len(),
+            place(s, i) <= s.len() ==> lenient(t) == true,
+            forall g in 0..s.len(): place(s, i) <= s.len() ==> keeps(t, m, s, source(s, g, i)) == true,
+            forall g in 0..s.len(): place(s, i) <= s.len() ==> clear(t, m, s, g, source(s, g, i)) == true,
+            place(s, i) <= s.len() ==> modest(t, m, s.len() + 32, t[HEAD]) == true,
+            place(s, i) <= s.len() && calm(s.len(), m.len(), d.len()) == true ==> tight(t, m.len(), p) == true
+    {
+        store_opens(t, m);
+        frame_opens(t, m.len());
+        snapshot u = t;
+        snapshot w = m;
+        let (size, used) = cache_serve(t, m, s[p..s.len()], d);
+        lenient_opens(u);
+        granting_opens(d);
+        if size == 0 {
+            forall j in 0..s.len() + 1: stalls(u, w, s, d, p, i, size, used, j);
+            return (0, p);
+        }
+        if used == 0 {
+            forall j in 0..s.len() + 1: stalls(u, w, s, d, p, i, size, used, j);
+            return (0, p);
+        }
+        if d[0] == 45 {
+            forall j in 0..s.len() + 1: stalls(u, w, s, d, p, i, size, used, j);
+            return (size, p);
+        }
+        if used == s.len() - p {
+            forall j in 0..s.len(): last_right(u, w, s, p, i, used, d, size, j);
+            return (size, s.len());
+        }
+        walks_on(s, p, i, used);
+        forall g in 0..s.len(): keeps_on(u, t, w, m, s, p, i, g);
+        forall g in 0..s.len(): clear_on(u, t, w, m, s, p, i, g);
+        modest_on(u, t, w, m, s, p, i, s.len() + 32);
+        tight_next(u, t, w, s, d.len(), p, i, used);
+        lenient_stays(u, t, s, p, i);
+        p = p + used;
+        i = i + 1;
+    }
+    return (0, 0);
+}
+
+spec fn tidy(t: &[u64], m: &[u8], k: usize) -> bool {
+    if k == 0 { true } else { if t[TAIL] < k && fine(t, m, k - 1) == false { false } else { tidy(t, m, k - 1) } }
+}
+
+spec fn linked(t: &[u64], m: &[u8], k: usize) -> bool {
+    if k == 0 { true } else { if led(t, m, BUCKETS + k - 1) == true { linked(t, m, k - 1) } else { false } }
+}
+
+spec fn sound(t: &[u64], m: &[u8]) -> bool {
+    store(t, m) == true && staged(t, m) == true && tidy(t, m, t[HEAD]) == true && linked(t, m, t[COUNT]) == true
+}
+
+spec fn others(t: &[u64], m: &[u8], key: &[u8], value: &[u8], k: usize) -> bool {
+    if k == 0 { true } else {
+        if owns(t, m, key, k - 1) == true && dead(t, m, k - 1) == false {
+            if carries(m, at_seat(t, k - 1), key.len(), value) == true { others(t, m, key, value, k - 1) } else { false }
+        } else { others(t, m, key, value, k - 1) }
+    }
+}
+
+spec fn none(t: &[u64], m: &[u8], key: &[u8], k: usize) -> bool {
+    if k == 0 { true } else {
+        if owns(t, m, key, k - 1) == true && dead(t, m, k - 1) == false { false } else { none(t, m, key, k - 1) }
+    }
+}
+
+spec fn only(t: &[u64], m: &[u8], key: &[u8], value: &[u8]) -> bool { others(t, m, key, value, t[HEAD]) == true }
+
+spec fn gone(t: &[u64], m: &[u8], key: &[u8]) -> bool { none(t, m, key, t[HEAD]) == true }
+
+spec fn has(t: &[u64], m: &[u8], key: &[u8], value: &[u8], until: usize) -> bool {
+    stored(t, m, key, value, until, t[HEAD]) == true && (until == 0 || t[NOW] < until)
+}
+
+spec fn names(s: &[u8], key: &[u8]) -> bool {
+    if head(s, 1) <= foot(s, 1) && foot(s, 1) <= s.len() && foot(s, 1) - head(s, 1) == key.len() {
+        agree(s[head(s, 1)..foot(s, 1)], key, key.len()) == true
+    } else { false }
+}
+
+spec fn puts(s: &[u8], value: &[u8]) -> bool {
+    if head(s, 2) <= foot(s, 2) && foot(s, 2) <= s.len() && foot(s, 2) - head(s, 2) == value.len() {
+        agree(s[head(s, 2)..foot(s, 2)], value, value.len()) == true
+    } else { false }
+}
+
+spec fn leaves(s: &[u8], key: &[u8]) -> bool {
+    asks(s, 2, GET) == true || asks(s, 3, SET) == true && names(s, key) == false
+}
+
+lemma tidy_at(t: &[u64], m: &[u8], k: usize, y: usize)
+    ensures tidy(t, m, k) == true && t[TAIL] <= y && y < k ==> fine(t, m, y) == true
+{
+    induction k;
+}
+
+lemma tidy_all(t: &[u64], m: &[u8], k: usize)
+    requires forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true
+    ensures k <= t[HEAD] ==> tidy(t, m, k) == true
+{
+    induction k;
+}
+
+lemma linked_at(t: &[u64], m: &[u8], k: usize, b: usize)
+    ensures linked(t, m, k) == true && BUCKETS <= b && b < BUCKETS + k ==> led(t, m, b) == true
+{
+    induction k;
+}
+
+lemma linked_all(t: &[u64], m: &[u8], k: usize)
+    requires forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures k <= t[COUNT] ==> linked(t, m, k) == true
+{
+    induction k;
+}
+
+lemma sound_opens(t: &[u64], m: &[u8])
+    requires sound(t, m) == true
+    ensures store(t, m) == true, staged(t, m) == true, tidy(t, m, t[HEAD]) == true, linked(t, m, t[COUNT]) == true
+{}
+
+lemma sound_builds(t: &[u64], m: &[u8])
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures sound(t, m) == true
+{
+    tidy_all(t, m, t[HEAD]);
+    linked_all(t, m, t[COUNT]);
+}
+
+lemma none_at(t: &[u64], m: &[u8], key: &[u8], k: usize, y: usize)
+    ensures none(t, m, key, k) == true && y < k && owns(t, m, key, y) == true ==> dead(t, m, y) == true
+{
+    induction k;
+}
+
+lemma others_at(t: &[u64], m: &[u8], key: &[u8], value: &[u8], k: usize, y: usize)
+    ensures others(t, m, key, value, k) == true && y < k && owns(t, m, key, y) == true && dead(t, m, y) == false
+        ==> carries(m, at_seat(t, y), key.len(), value) == true
+{
+    induction k;
+}
+
+lemma dead_same(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
+    requires same(m, w, at_seat(t, x), at_seat(u, y)) == true, u[NOW] == t[NOW]
+    ensures dead(t, m, x) == true ==> dead(u, w, y) == true
+{
+    same_opens(m, w, at_seat(t, x), at_seat(u, y));
+}
+
+lemma found_none(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], x: usize, k: usize)
+    requires owns(u, w, key, x) == true, dead(u, w, x) == false, u[NOW] == t[NOW], none(t, m, key, t[HEAD]) == true
+    ensures k <= t[HEAD] ==> found(t, m, w, at_seat(u, x), k) == false
+{
+    induction k;
+    if 1 <= k && k <= t[HEAD] {
+        owns_opens(u, w, key, x);
+        if known(t, m, k - 1) == true && same(m, w, at_seat(t, k - 1), at_seat(u, x)) == true {
+            holds_same(m, w, at_seat(t, k - 1), at_seat(u, x), key);
+            owns_opens(t, m, key, k - 1);
+            none_at(t, m, key, t[HEAD], k - 1);
+            dead_same(t, u, m, w, k - 1, x);
+        }
+    }
+}
+
+lemma found_others(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], x: usize, k: usize)
+    requires owns(u, w, key, x) == true, dead(u, w, x) == false, u[NOW] == t[NOW], others(t, m, key, value, t[HEAD]) == true
+    ensures k <= t[HEAD] && found(t, m, w, at_seat(u, x), k) == true ==> carries(w, at_seat(u, x), key.len(), value) == true
+{
+    induction k;
+    if 1 <= k && k <= t[HEAD] {
+        owns_opens(u, w, key, x);
+        if known(t, m, k - 1) == true && same(m, w, at_seat(t, k - 1), at_seat(u, x)) == true
+            && worded(m, w, at_seat(t, k - 1), at_seat(u, x)) == true {
+            holds_same(m, w, at_seat(t, k - 1), at_seat(u, x), key);
+            owns_opens(t, m, key, k - 1);
+            dead_same(t, u, m, w, k - 1, x);
+            others_at(t, m, key, value, t[HEAD], k - 1);
+            carries_opens(m, at_seat(t, k - 1), key.len(), value);
+            worded_opens(m, w, at_seat(t, k - 1), at_seat(u, x));
+            holds_opens(m, at_seat(t, k - 1), key);
+            carries_same(m, w, at_seat(t, k - 1), at_seat(u, x), key.len(), value);
+        }
+    }
+}
+
+lemma none_roots(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], k: usize)
+    requires none(t, m, key, t[HEAD]) == true, u[NOW] == t[NOW]
+    ensures rooted(t, m, u, w, k) == true ==> none(u, w, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(u, w, key, k - 1);
+        stems_opens(t, m, u, w, k - 1);
+        if owns(u, w, key, k - 1) == true && dead(u, w, k - 1) == false { found_none(t, u, m, w, key, k - 1, t[HEAD]); }
+    }
+}
+
+lemma others_roots(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], k: usize)
+    requires others(t, m, key, value, t[HEAD]) == true, u[NOW] == t[NOW]
+    ensures rooted(t, m, u, w, k) == true ==> others(u, w, key, value, k) == true
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(u, w, key, k - 1);
+        stems_opens(t, m, u, w, k - 1);
+        if owns(u, w, key, k - 1) == true && dead(u, w, k - 1) == false { found_others(t, u, m, w, key, value, k - 1, t[HEAD]); }
+    }
+}
+
+lemma none_arose(t: &[u64], u: &[u64], m: &[u8], w: &[u8], mine: &[u8], given: &[u8], key: &[u8], k: usize)
+    requires none(t, m, key, t[HEAD]) == true, u[NOW] == t[NOW], mine.len() == key.len() ==> agree(mine, key, mine.len()) == false
+    ensures arose(t, m, u, w, mine, given, k) == true ==> none(u, w, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(u, w, key, k - 1);
+        owns_opens(u, w, mine, k - 1);
+        stems_opens(t, m, u, w, k - 1);
+        if owns(u, w, key, k - 1) == true && owns(u, w, mine, k - 1) == true { one_key(w, at_seat(u, k - 1), mine, key); }
+        if owns(u, w, key, k - 1) == true && dead(u, w, k - 1) == false { found_none(t, u, m, w, key, k - 1, t[HEAD]); }
+    }
+}
+
+lemma others_arose(t: &[u64], u: &[u64], m: &[u8], w: &[u8], mine: &[u8], given: &[u8], key: &[u8], value: &[u8], k: usize)
+    requires others(t, m, key, value, t[HEAD]) == true, u[NOW] == t[NOW],
+        mine.len() == key.len() ==> agree(mine, key, mine.len()) == false
+    ensures arose(t, m, u, w, mine, given, k) == true ==> others(u, w, key, value, k) == true
+{
+    induction k;
+    if 1 <= k {
+        owns_opens(u, w, key, k - 1);
+        owns_opens(u, w, mine, k - 1);
+        stems_opens(t, m, u, w, k - 1);
+        if owns(u, w, key, k - 1) == true && owns(u, w, mine, k - 1) == true { one_key(w, at_seat(u, k - 1), mine, key); }
+        if owns(u, w, key, k - 1) == true && dead(u, w, k - 1) == false { found_others(t, u, m, w, key, value, k - 1, t[HEAD]); }
+    }
+}
+
+lemma stays_until(u: &[u64], w: &[u8], m: &[u8], key: &[u8], value: &[u8], until: usize, p: usize, k: usize)
+    requires holds(m, p, key) == true, carries(m, p, key.len(), value) == true, m.read_u64_le(p + DEADLINE) == until
+    ensures stays(u, w, m, p, k) == true ==> stored(u, w, key, value, until, k) == true
+{
+    induction k;
+    if k != 0 && stays(u, w, m, p, k) == true {
+        if known(u, w, k - 1) == true && same(m, w, p, at_seat(u, k - 1)) == true && textual(w, at_seat(u, k - 1)) == true {
+            same_flips(m, w, p, at_seat(u, k - 1), key);
+            holds_opens(m, p, key);
+            carries_same(m, w, p, at_seat(u, k - 1), key.len(), value);
+            same_opens(m, w, p, at_seat(u, k - 1));
+            bears_builds(u, w, key, value, until, k - 1);
+        } else { stays_until(u, w, m, key, value, until, p, k - 1); }
+    }
+}
+
+lemma has_moves(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], until: usize, k: usize)
+    requires forall i in 0..k: owns(t, m, key, i) == true ==> survives(t, u, m, w, i) == true, until == 0 || t[NOW] < until
+    ensures stored(t, m, key, value, until, k) == true ==> stored(u, w, key, value, until, u[HEAD]) == true
+{
+    induction k;
+    if k != 0 && stored(t, m, key, value, until, k) == true {
+        if bears(t, m, key, value, until, k - 1) == true {
+            bears_opens(t, m, key, value, until, k - 1);
+            owns_opens(t, m, key, k - 1);
+            carries_opens(m, at_seat(t, k - 1), key.len(), value);
+            survives_opens(t, u, m, w, k - 1);
+            stays_until(u, w, m, key, value, until, at_seat(t, k - 1), u[HEAD]);
+        } else { has_moves(t, u, m, w, key, value, until, k - 1); }
+    }
+}
+
+lemma names_opens(s: &[u8], key: &[u8])
+    requires names(s, key) == true
+    ensures head(s, 1) <= foot(s, 1), foot(s, 1) <= s.len(), foot(s, 1) - head(s, 1) == key.len(),
+        agree(s[head(s, 1)..foot(s, 1)], key, key.len()) == true
+{}
+
+lemma names_not(s: &[u8], key: &[u8])
+    requires names(s, key) == false, head(s, 1) <= foot(s, 1), foot(s, 1) <= s.len()
+    ensures foot(s, 1) - head(s, 1) == key.len() ==> agree(s[head(s, 1)..foot(s, 1)], key, foot(s, 1) - head(s, 1)) == false
+{}
+
+lemma puts_opens(s: &[u8], value: &[u8])
+    requires puts(s, value) == true
+    ensures head(s, 2) <= foot(s, 2), foot(s, 2) <= s.len(), foot(s, 2) - head(s, 2) == value.len(),
+        agree(s[head(s, 2)..foot(s, 2)], value, value.len()) == true
+{}
+
+lemma owns_twin(t: &[u64], m: &[u8], a: &[u8], b: &[u8], x: usize)
+    requires b.len() == a.len(), agree(a, b, a.len()) == true
+    ensures owns(t, m, a, x) == true ==> owns(t, m, b, x) == true
+{
+    owns_opens(t, m, a, x);
+    owns_opens(t, m, b, x);
+    if owns(t, m, a, x) == true { holds_twin(m, at_seat(t, x), a, b); }
+}
+
+lemma carries_twin(m: &[u8], p: usize, n: usize, a: &[u8], b: &[u8])
+    requires b.len() == a.len(), agree(a, b, a.len()) == true
+    ensures carries(m, p, n, a) == true ==> carries(m, p, n, b) == true
+{
+    carries_opens(m, p, n, a);
+    agree_chain(m[p + NODE + n..m.len()], a, b, a.len());
+}
+
+lemma bears_twin(t: &[u64], m: &[u8], a: &[u8], b: &[u8], v: &[u8], c: &[u8], until: usize, x: usize)
+    requires b.len() == a.len(), agree(a, b, a.len()) == true, c.len() == v.len(), agree(v, c, v.len()) == true
+    ensures bears(t, m, a, v, until, x) == true ==> bears(t, m, b, c, until, x) == true
+{
+    if bears(t, m, a, v, until, x) == true {
+        bears_opens(t, m, a, v, until, x);
+        holds_twin(m, at_seat(t, x), a, b);
+        carries_twin(m, at_seat(t, x), a.len(), v, c);
+        bears_builds(t, m, b, c, until, x);
+    }
+}
+
+lemma stored_twin(t: &[u64], m: &[u8], a: &[u8], b: &[u8], v: &[u8], c: &[u8], until: usize, k: usize)
+    requires b.len() == a.len(), agree(a, b, a.len()) == true, c.len() == v.len(), agree(v, c, v.len()) == true
+    ensures stored(t, m, a, v, until, k) == true ==> stored(t, m, b, c, until, k) == true
+{
+    induction k;
+    if 1 <= k { bears_twin(t, m, a, b, v, c, until, k - 1); }
+}
+
+lemma others_set(t: &[u64], u: &[u64], m: &[u8], w: &[u8], a: &[u8], key: &[u8], v: &[u8], value: &[u8], k: usize)
+    requires key.len() == a.len(), agree(a, key, a.len()) == true, value.len() == v.len(), agree(v, value, v.len()) == true
+    ensures arose(t, m, u, w, a, v, k) == true ==> others(u, w, key, value, k) == true
+{
+    induction k;
+    if 1 <= k {
+        agree_swaps(a, key, a.len());
+        owns_twin(u, w, key, a, k - 1);
+        bears_twin(u, w, a, key, v, value, 0, k - 1);
+        bears_opens(u, w, key, value, 0, k - 1);
+    }
+}
+
+spec fn fair(d: &[u8], n: usize, value: &[u8], most: usize) -> bool {
+    if n == 0 { d.len() < value.len() + 32 } else {
+        if d[0] == 45 { most < value.len() + 32 } else { tells(d, n, value) == true }
+    }
+}
+
+lemma speaks_fair(t: &[u64], m: &[u8], d: &[u8], n: usize, key: &[u8], value: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, carries(m, at_seat(t, y), key.len(), value) == true,
+        owns(t, m, key, y) == true, speaks(t, m, d, n, key.len(), y) == true
+    ensures fair(d, n, value, t[MOST]) == true
+{
+    carries_opens(m, at_seat(t, y), key.len(), value);
+    owner_room(t, m, key, y);
+    if n == 0 { scant_opens(t, m, y, d.len()); } else {
+        if d[0] != 45 {
+            tells_moves(d, n, m[at_seat(t, y) + NODE + key.len()..at_seat(t, y) + NODE + key.len() + m.read_u32_le(at_seat(t, y) + VALUE)], value);
+        }
+    }
+}
+
+lemma sourced_fair(t: &[u64], m: &[u8], mine: &[u8], key: &[u8], value: &[u8], d: &[u8], n: usize, k: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, key.len() == mine.len(), agree(mine, key, mine.len()) == true,
+        others(t, m, key, value, t[HEAD]) == true
+    ensures k <= t[HEAD] && sourced(t, m, mine, d, n, k) == true ==> fair(d, n, value, t[MOST]) == true
+{
+    induction k;
+    if 1 <= k && k <= t[HEAD] {
+        owns_twin(t, m, mine, key, k - 1);
+        if owns(t, m, mine, k - 1) == true && dead(t, m, k - 1) == false {
+            others_at(t, m, key, value, t[HEAD], k - 1);
+            if speaks(t, m, d, n, mine.len(), k - 1) == true { speaks_fair(t, m, d, n, key, value, k - 1); }
+        }
+    }
+}
+
+lemma sourced_none(t: &[u64], m: &[u8], mine: &[u8], key: &[u8], d: &[u8], n: usize, k: usize)
+    requires key.len() == mine.len(), agree(mine, key, mine.len()) == true, none(t, m, key, t[HEAD]) == true
+    ensures k <= t[HEAD] ==> sourced(t, m, mine, d, n, k) == false
+{
+    induction k;
+    if 1 <= k && k <= t[HEAD] {
+        owns_twin(t, m, mine, key, k - 1);
+        none_at(t, m, key, t[HEAD], k - 1);
+    }
+}
+
+lemma has_told(t: &[u64], m: &[u8], mine: &[u8], key: &[u8], value: &[u8], until: usize, d: &[u8], n: usize, k: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, mine.len() == key.len(), agree(key, mine, key.len()) == true,
+        until == 0 || t[NOW] < until, value.len() + 32 <= t[MOST], value.len() + 32 <= d.len(),
+        forall y in t[TAIL]..t[HEAD]: n != 0 && live(t, m, mine, y) == true && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST]
+            ==> serves(t, m, d, n, mine.len(), y) == true,
+        forall y in t[TAIL]..t[HEAD]: n == 0 && live(t, m, mine, y) == true ==> scant(t, m, y, d.len()) == true
+    ensures k <= t[HEAD] && stored(t, m, key, value, until, k) == true ==> tells(d, n, value) == true
+{
+    induction k;
+    if 1 <= k && k <= t[HEAD] {
+        if bears(t, m, key, value, until, k - 1) == true {
+            bears_opens(t, m, key, value, until, k - 1);
+            outside(t, m, k - 1);
+            carries_opens(m, at_seat(t, k - 1), key.len(), value);
+            owns_opens(t, m, key, k - 1);
+            owns_twin(t, m, key, mine, k - 1);
+            live_makes(t, m, mine, k - 1);
+            scant_opens(t, m, k - 1, d.len());
+            owner_room(t, m, mine, k - 1);
+            tells_moves(d, n, m[at_seat(t, k - 1) + NODE + mine.len()..at_seat(t, k - 1) + NODE + mine.len() + m.read_u32_le(at_seat(t, k - 1) + VALUE)], value);
+        }
+    }
+}
+
+lemma clears(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8])
+    requires rooted(t, m, u, w, u[HEAD]) == true, u[NOW] == t[NOW]
+    ensures only(t, m, key, value) == true ==> only(u, w, key, value) == true, gone(t, m, key) == true ==> gone(u, w, key) == true
+{
+    if only(t, m, key, value) == true { others_roots(t, u, m, w, key, value, u[HEAD]); }
+    if gone(t, m, key) == true { none_roots(t, u, m, w, key, u[HEAD]); }
+}
+
+lemma clears_set(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], key: &[u8], value: &[u8])
+    requires arising(t, m, u, w, s) == true, names(s, key) == false, u[NOW] == t[NOW]
+    ensures only(t, m, key, value) == true ==> only(u, w, key, value) == true, gone(t, m, key) == true ==> gone(u, w, key) == true
+{
+    arising_opens(t, u, m, w, s);
+    names_not(s, key);
+    if only(t, m, key, value) == true {
+        others_arose(t, u, m, w, s[head(s, 1)..foot(s, 1)], s[head(s, 2)..foot(s, 2)], key, value, u[HEAD]);
+    }
+    if gone(t, m, key) == true { none_arose(t, u, m, w, s[head(s, 1)..foot(s, 1)], s[head(s, 2)..foot(s, 2)], key, u[HEAD]); }
+}
+
+lemma lands(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], key: &[u8], value: &[u8])
+    requires arising(t, m, u, w, s) == true, holding(u, w, s) == true, names(s, key) == true, puts(s, value) == true
+    ensures has(u, w, key, value, 0) == true, only(u, w, key, value) == true
+{
+    arising_opens(t, u, m, w, s);
+    holding_opens(u, w, s);
+    names_opens(s, key);
+    puts_opens(s, value);
+    stored_twin(u, w, s[head(s, 1)..foot(s, 1)], key, s[head(s, 2)..foot(s, 2)], value, 0, u[HEAD]);
+    others_set(t, u, m, w, s[head(s, 1)..foot(s, 1)], key, s[head(s, 2)..foot(s, 2)], value, u[HEAD]);
+}
+
+lemma owner_below(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true,
+        forall i in t[TAIL]..t[HEAD]: owns(t, m, key, i) == true ==> survives(t, u, m, w, i) == true
+    ensures owns(t, m, key, y) == true ==> survives(t, u, m, w, y) == true
+{
+    owns_opens(t, m, key, y);
+    outside(t, m, y);
+}
+
+lemma had(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], until: usize)
+    requires store(t, m) == true, u[NOW] == t[NOW],
+        forall y in t[TAIL]..t[HEAD]: owns(t, m, key, y) == true ==> survives(t, u, m, w, y) == true
+    ensures has(t, m, key, value, until) == true ==> has(u, w, key, value, until) == true
+{
+    if has(t, m, key, value, until) == true {
+        store_opens(t, m);
+        forall i in 0..t[HEAD]: owner_below(t, u, m, w, key, i);
+        has_moves(t, u, m, w, key, value, until, t[HEAD]);
+    }
+}
+
+lemma unnamed(t: &[u64], m: &[u8], s: &[u8], key: &[u8], y: usize)
+    requires names(s, key) == false
+    ensures owns(t, m, key, y) == true ==> named(t, m, s, y) == false
+{
+    if owns(t, m, key, y) == true && named(t, m, s, y) == true {
+        named_opens(t, m, s, y);
+        names_not(s, key);
+        owns_opens(t, m, key, y);
+        owns_opens(t, m, s[head(s, 1)..foot(s, 1)], y);
+        one_key(m, at_seat(t, y), s[head(s, 1)..foot(s, 1)], key);
+    }
+}
+
+lemma after_get(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], key: &[u8], value: &[u8], until: usize)
+    requires store(t, m) == true, asks(s, 2, GET) == true ==> rules_kept(t, u) == true,
+        asks(s, 2, GET) == true ==> rooted(t, m, u, w, u[HEAD]) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s, 2, GET) == true ==> survives(t, u, m, w, y) == true
+    ensures asks(s, 2, GET) == true && only(t, m, key, value) == true ==> only(u, w, key, value) == true,
+        asks(s, 2, GET) == true && gone(t, m, key) == true ==> gone(u, w, key) == true,
+        asks(s, 2, GET) == true && has(t, m, key, value, until) == true ==> has(u, w, key, value, until) == true
+{
+    if asks(s, 2, GET) == true {
+        rules_opens(t, u);
+        clears(t, u, m, w, key, value);
+        had(t, u, m, w, key, value, until);
+    }
+}
+
+lemma after_refusal(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], until: usize)
+    requires store(t, m) == true, u[NOW] == t[NOW], spotless(t, u, m, w) == true
+    ensures only(t, m, key, value) == true ==> only(u, w, key, value) == true,
+        gone(t, m, key) == true ==> gone(u, w, key) == true,
+        t[EVICT] == 0 && has(t, m, key, value, until) == true ==> has(u, w, key, value, until) == true
+{
+    clears(t, u, m, w, key, value);
+    if t[EVICT] == 0 {
+        forall y in t[TAIL]..t[HEAD]: intact_all_at(t, u, m, w, t[HEAD], y);
+        had(t, u, m, w, key, value, until);
+    }
+}
+
+lemma after_other(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], key: &[u8], value: &[u8], until: usize)
+    requires store(t, m) == true, u[NOW] == t[NOW], arising(t, m, u, w, s) == true, names(s, key) == false,
+        forall y in t[TAIL]..t[HEAD]: t[EVICT] == 0 && named(t, m, s, y) == false ==> survives(t, u, m, w, y) == true
+    ensures only(t, m, key, value) == true ==> only(u, w, key, value) == true,
+        gone(t, m, key) == true ==> gone(u, w, key) == true,
+        t[EVICT] == 0 && has(t, m, key, value, until) == true ==> has(u, w, key, value, until) == true
+{
+    clears_set(t, u, m, w, s, key, value);
+    if t[EVICT] == 0 {
+        forall y in t[TAIL]..t[HEAD]: unnamed(t, m, s, key, y);
+        had(t, u, m, w, key, value, until);
+    }
+}
+
+spec fn kept(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], until: usize) -> bool {
+    if only(t, m, key, value) == true && only(u, w, key, value) == false { false } else {
+        if gone(t, m, key) == true && gone(u, w, key) == false { false } else {
+            if t[EVICT] == 0 && has(t, m, key, value, until) == true { has(u, w, key, value, until) == true } else { true }
+        }
+    }
+}
+
+lemma after_set(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], d: &[u8], n: usize, key: &[u8], value: &[u8], until: usize)
+    requires store(t, m) == true, asks(s, 3, SET) == true ==> rules_kept(t, u) == true, asks(s, 3, SET) == true ==> n != 0,
+        asks(s, 3, SET) == true && n != 0 ==> granting(d) == true,
+        asks(s, 3, SET) == true && n != 0 && d[0] == 43 ==> arising(t, m, u, w, s) == true,
+        asks(s, 3, SET) == true && n != 0 && d[0] == 43 ==> holding(u, w, s) == true,
+        asks(s, 3, SET) == true && n != 0 && d[0] == 45 ==> spotless(t, u, m, w) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s, 3, SET) == true && t[EVICT] == 0 && named(t, m, s, y) == false
+            ==> survives(t, u, m, w, y) == true
+    ensures asks(s, 3, SET) == true && names(s, key) == false ==> kept(t, u, m, w, key, value, until) == true,
+        asks(s, 3, SET) == true && d[0] != 43 ==> kept(t, u, m, w, key, value, until) == true,
+        asks(s, 3, SET) == true && names(s, key) == true && puts(s, value) == true && d[0] == 43
+            ==> has(u, w, key, value, 0) == true && only(u, w, key, value) == true
+{
+    if asks(s, 3, SET) == true {
+        rules_opens(t, u);
+        granting_opens(d);
+        if d[0] == 43 {
+            if names(s, key) == true { if puts(s, value) == true { lands(t, u, m, w, s, key, value); } } else {
+                after_other(t, u, m, w, s, key, value, until);
+            }
+        } else { after_refusal(t, u, m, w, key, value, until); }
+    }
+}
+
+lemma told_only(t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, key: &[u8], value: &[u8])
+    requires store(t, m) == true, names(s, key) == true, nil(d, n) == false ==> backed(t, m, s, d, n) == true
+    ensures only(t, m, key, value) == true ==> nil(d, n) == true || fair(d, n, value, t[MOST]) == true,
+        gone(t, m, key) == true ==> nil(d, n) == true
+{
+    store_opens(t, m);
+    names_opens(s, key);
+    if only(t, m, key, value) == true {
+        sourced_fair(t, m, s[head(s, 1)..foot(s, 1)], key, value, d, n, t[HEAD]);
+    }
+    if gone(t, m, key) == true { sourced_none(t, m, s[head(s, 1)..foot(s, 1)], key, d, n, t[HEAD]); }
+}
+
+lemma told_has(t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, key: &[u8], value: &[u8], until: usize)
+    requires store(t, m) == true, names(s, key) == true, value.len() + 32 <= t[MOST], value.len() + 32 <= d.len(),
+        forall y in t[TAIL]..t[HEAD]: n != 0 && wanted(t, m, s, y) == true && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST]
+            ==> given(t, m, s, d, n, y) == true,
+        forall y in t[TAIL]..t[HEAD]: n == 0 && wanted(t, m, s, y) == true ==> scant(t, m, y, d.len()) == true
+    ensures has(t, m, key, value, until) == true ==> tells(d, n, value) == true
+{
+    if has(t, m, key, value, until) == true {
+        store_opens(t, m);
+        names_opens(s, key);
+        agree_swaps(s[head(s, 1)..foot(s, 1)], key, key.len());
+        forall y in t[TAIL]..t[HEAD]: wanted_same(t, m, s, y);
+        forall y in t[TAIL]..t[HEAD]: given_opens(t, m, s, d, n, y);
+        has_told(t, m, s[head(s, 1)..foot(s, 1)], key, value, until, d, n, t[HEAD]);
+    }
+}
+
+lemma none_starts(t: &[u64], m: &[u8], key: &[u8], k: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, t[TAIL] == t[HEAD]
+    ensures none(t, m, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        outside(t, m, k - 1);
+        owns_opens(t, m, key, k - 1);
+    }
+}
+
+lemma known_level(t: &[u64], u: &[u64], m: &[u8], x: usize)
+    requires steady(t, u) == true
+    ensures at_seat(u, x) == at_seat(t, x), known(u, m, x) == known(t, m, x)
+{
+    level_seat(t, u, x);
+}
+
+lemma owns_level(t: &[u64], u: &[u64], m: &[u8], key: &[u8], x: usize)
+    requires steady(t, u) == true
+    ensures owns(u, m, key, x) == owns(t, m, key, x)
+{
+    known_level(t, u, m, x);
+}
+
+lemma dead_later(t: &[u64], u: &[u64], m: &[u8], x: usize)
+    requires steady(t, u) == true, t[NOW] <= u[NOW]
+    ensures dead(t, m, x) == true ==> dead(u, m, x) == true
+{
+    level_seat(t, u, x);
+}
+
+lemma bears_level(t: &[u64], u: &[u64], m: &[u8], key: &[u8], value: &[u8], until: usize, x: usize)
+    requires steady(t, u) == true
+    ensures bears(u, m, key, value, until, x) == bears(t, m, key, value, until, x)
+{
+    known_level(t, u, m, x);
+}
+
+lemma later_none(t: &[u64], u: &[u64], m: &[u8], key: &[u8], k: usize)
+    requires steady(t, u) == true, t[NOW] <= u[NOW]
+    ensures none(t, m, key, k) == true ==> none(u, m, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        owns_level(t, u, m, key, k - 1);
+        dead_later(t, u, m, k - 1);
+    }
+}
+
+lemma later_others(t: &[u64], u: &[u64], m: &[u8], key: &[u8], value: &[u8], k: usize)
+    requires steady(t, u) == true, t[NOW] <= u[NOW]
+    ensures others(t, m, key, value, k) == true ==> others(u, m, key, value, k) == true
+{
+    induction k;
+    if 1 <= k {
+        level_seat(t, u, k - 1);
+        owns_level(t, u, m, key, k - 1);
+        dead_later(t, u, m, k - 1);
+    }
+}
+
+lemma later_stored(t: &[u64], u: &[u64], m: &[u8], key: &[u8], value: &[u8], until: usize, k: usize)
+    requires steady(t, u) == true
+    ensures stored(t, m, key, value, until, k) == true ==> stored(u, m, key, value, until, k) == true
+{
+    induction k;
+    if 1 <= k { bears_level(t, u, m, key, value, until, k - 1); }
+}
+
+lemma ended(t: &[u64], m: &[u8], key: &[u8], value: &[u8], until: usize, y: usize, k: usize)
+    requires store(t, m) == true, forall i in t[TAIL]..t[HEAD]: fine(t, m, i) == true, until != 0, until <= t[NOW],
+        bears(t, m, key, value, until, y) == true
+    ensures none(t, m, key, k) == true
+{
+    induction k;
+    if 1 <= k {
+        store_opens(t, m);
+        bears_opens(t, m, key, value, until, y);
+        outside(t, m, y);
+        outside(t, m, k - 1);
+        owns_opens(t, m, key, k - 1);
+        only_key(t, m, key, y, k - 1);
+    }
+}
+
+lemma ends_all(t: &[u64], m: &[u8], key: &[u8], value: &[u8], until: usize, k: usize)
+    requires store(t, m) == true, forall i in t[TAIL]..t[HEAD]: fine(t, m, i) == true, until != 0, until <= t[NOW]
+    ensures stored(t, m, key, value, until, k) == true ==> none(t, m, key, t[HEAD]) == true
+{
+    induction k;
+    if 1 <= k {
+        if bears(t, m, key, value, until, k - 1) == true { ended(t, m, key, value, until, k - 1, t[HEAD]); }
+    }
+}
+
+pub fn empty(t: &mut [u64], m: &mut [u8], key: &[u8], size: usize) -> usize
+    requires t.len() >= 1056, 1 <= m.len(), m.len() <= LIMIT
+    ensures sound(t, m) == true, gone(t, m, key) == true, t[EVICT] == 0, t[MOST] == 2097152, t[NOW] == 0,
+        t[BASE] == 8, t[HEAD] == 8, t[TAIL] == 8, t[CAP] == m.len(), t[LIVE] == 0,
+        size <= m.len() / 64 && m.len() <= LIMIT / 2 - 4 ==> ample(t, size) == true
+{
+    fresh(t, m);
+    store_opens(t, m);
+    none_starts(t, m, key, t[HEAD]);
+    ample_starts(t, m.len(), size);
+    sound_builds(t, m);
+    return 0;
+}
+
+fn later(t: &mut [u64], m: &[u8], key: &[u8], value: &[u8], until: usize, now: usize) -> usize
+    requires sound(t, m) == true, t[NOW] <= now
+    ensures sound(t, m) == true, t[NOW] == now, t[EVICT] == old(t[EVICT]), t[MOST] == old(t[MOST]),
+        grew(old(t), t, 0) == true,
+        old(only(t, m, key, value)) == true ==> only(t, m, key, value) == true,
+        old(gone(t, m, key)) == true ==> gone(t, m, key) == true,
+        old(has(t, m, key, value, until)) == true && (until == 0 || now < until) ==> has(t, m, key, value, until) == true,
+        old(has(t, m, key, value, until)) == true && until != 0 && until <= now ==> gone(t, m, key) == true
+{
+    sound_opens(t, m);
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    forall y in t[TAIL]..t[HEAD]: tidy_at(t, m, t[HEAD], y);
+    forall b in BUCKETS..t[COUNT] + BUCKETS: linked_at(t, m, t[COUNT], b);
+    snapshot u = t;
+    t[NOW] = now;
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, m, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, m, m, y) == true;
+    idle_store(u, t, m, m);
+    store_builds(t, m);
+    staged_kept(u, t, m, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, m, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, m, m, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, m, m, 0, y);
+    sound_builds(t, m);
+    later_others(u, t, m, key, value, u[HEAD]);
+    later_none(u, t, m, key, u[HEAD]);
+    later_stored(u, t, m, key, value, until, u[HEAD]);
+    if until != 0 { if until <= now { ends_all(t, m, key, value, until, t[HEAD]); } }
+    return 0;
+}
+
+lemma kept_opens(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], value: &[u8], until: usize)
+    ensures kept(t, u, m, w, key, value, until) == true && only(t, m, key, value) == true ==> only(u, w, key, value) == true,
+        kept(t, u, m, w, key, value, until) == true && gone(t, m, key) == true ==> gone(u, w, key) == true,
+        kept(t, u, m, w, key, value, until) == true && t[EVICT] == 0 && has(t, m, key, value, until) == true
+            ==> has(u, w, key, value, until) == true
+{}
+
+lemma told_when(t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, key: &[u8], value: &[u8], until: usize)
+    requires store(t, m) == true, d.len() >= 1024,
+        asks(s, 2, GET) == true && d.len() >= 1024 && nil(d, n) == false ==> backed(t, m, s, d, n) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s, 2, GET) == true && n != 0 && wanted(t, m, s, y) == true
+            && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST] ==> given(t, m, s, d, n, y) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s, 2, GET) == true && d.len() >= 1024 && n == 0 && wanted(t, m, s, y) == true
+            ==> scant(t, m, y, d.len()) == true
+    ensures asks(s, 2, GET) == true && names(s, key) == true && only(t, m, key, value) == true
+            ==> nil(d, n) == true || fair(d, n, value, t[MOST]) == true,
+        asks(s, 2, GET) == true && names(s, key) == true && gone(t, m, key) == true ==> nil(d, n) == true,
+        asks(s, 2, GET) == true && names(s, key) == true && has(t, m, key, value, until) == true
+            && value.len() + 32 <= t[MOST] && value.len() + 32 <= d.len() ==> tells(d, n, value) == true
+{
+    if asks(s, 2, GET) == true {
+        if names(s, key) == true {
+            told_only(t, m, s, d, n, key, value);
+            if value.len() + 32 <= t[MOST] { if value.len() + 32 <= d.len() { told_has(t, m, s, d, n, key, value, until); } }
+        }
+    }
+}
+
+lemma fair_opens(d: &[u8], n: usize, value: &[u8], most: usize)
+    ensures fair(d, n, value, most) == true && n == 0 ==> d.len() < value.len() + 32,
+        fair(d, n, value, most) == true && n != 0 ==> tells(d, n, value) == true || d[0] == 45 && most < value.len() + 32
+{}
+
+lemma room_known(t: &[u64], m: &[u8])
+    requires sound(t, m) == true
+    ensures t[LIVE] + t[TAIL] <= t[HEAD]
+{
+    sound_opens(t, m);
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    counted_opens(t, m);
+    sum_bound(m, t[BASE], t[CAP], t[EDGE], t[HEAD], 0, t[TAIL], t[CAP]);
+}
+
+fn next_call(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], key: &[u8], value: &[u8], until: usize) -> (usize, usize)
+    requires sound(t, m) == true, m.len() <= LIMIT, s.len() <= FAR, d.len() >= 1024
+    ensures sound(t, m) == true, t[LIVE] + t[TAIL] <= t[HEAD], result.1 <= s.len(),
+        result.0 == 0 || reply(d, result.0) == true,
+        asks(s, 2, GET) == true && result.0 != 0 ==> result.1 == begin(s, 2),
+        asks(s, 3, SET) == true ==> result.0 != 0 && result.1 == begin(s, 3),
+        leaves(s, key) == true && old(only(t, m, key, value)) == true ==> only(t, m, key, value) == true,
+        leaves(s, key) == true && old(gone(t, m, key)) == true ==> gone(t, m, key) == true,
+        leaves(s, key) == true && old(t[EVICT]) == 0 && old(has(t, m, key, value, until)) == true
+            ==> has(t, m, key, value, until) == true,
+        asks(s, 3, SET) == true && d[0] != 43 && old(only(t, m, key, value)) == true ==> only(t, m, key, value) == true,
+        asks(s, 3, SET) == true && d[0] != 43 && old(gone(t, m, key)) == true ==> gone(t, m, key) == true,
+        asks(s, 3, SET) == true && d[0] != 43 && old(t[EVICT]) == 0 && old(has(t, m, key, value, until)) == true
+            ==> has(t, m, key, value, until) == true,
+        asks(s, 3, SET) == true && names(s, key) == true && puts(s, value) == true && d[0] == 43
+            ==> has(t, m, key, value, 0) == true && only(t, m, key, value) == true,
+        asks(s, 3, SET) == true && old(ample(t, needs(s))) == true ==> d[0] == 43,
+        asks(s, 2, GET) == true || asks(s, 3, SET) == true ==> rules_kept(old(t), t) == true,
+        asks(s, 2, GET) == true ==> grew(old(t), t, 0) == true,
+        asks(s, 3, SET) == true && old(ample(t, needs(s))) == true && old(t[HEAD]) + needs(s) <= old(t[BASE]) + old(t[CAP])
+            ==> grew(old(t), t, needs(s)) == true,
+        asks(s, 2, GET) == true && names(s, key) == true && result.0 != 0 && old(only(t, m, key, value)) == true
+            ==> nil(d, result.0) == true || tells(d, result.0, value) == true
+                || d[0] == 45 && old(t[MOST]) < value.len() + 32,
+        asks(s, 2, GET) == true && names(s, key) == true && result.0 == 0 && old(only(t, m, key, value)) == true
+            ==> d.len() < value.len() + 32,
+        asks(s, 2, GET) == true && names(s, key) == true && old(gone(t, m, key)) == true ==> nil(d, result.0) == true,
+        asks(s, 2, GET) == true && names(s, key) == true && old(has(t, m, key, value, until)) == true
+            && value.len() + 32 <= old(t[MOST]) && value.len() + 32 <= d.len() ==> tells(d, result.0, value) == true
+{
+    sound_opens(t, m);
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    forall y in t[TAIL]..t[HEAD]: tidy_at(t, m, t[HEAD], y);
+    forall b in BUCKETS..t[COUNT] + BUCKETS: linked_at(t, m, t[COUNT], b);
+    snapshot u = t;
+    snapshot w = m;
+    let (size, used) = cache_serve(t, m, s, d);
+    sound_builds(t, m);
+    after_get(u, t, w, m, s, key, value, until);
+    after_set(u, t, w, m, s, d, size, key, value, until);
+    kept_opens(u, t, w, m, key, value, until);
+    thanks_opens(d, size);
+    told_when(u, w, s, d, size, key, value, until);
+    fair_opens(d, size, value, u[MOST]);
+    room_known(t, m);
+    return (size, used);
+}
+
+lemma sound_moves(t: &[u64], m: &[u8], w: &[u8])
+    requires sound(t, m) == true, w.len() == m.len(), forall j in 0..m.len(): w[j] == m[j]
+    ensures sound(t, w) == true
+{
+    sound_opens(t, m);
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    forall y in t[TAIL]..t[HEAD]: tidy_at(t, m, t[HEAD], y);
+    forall b in BUCKETS..t[COUNT] + BUCKETS: linked_at(t, m, t[COUNT], b);
+    steady_builds(t, t);
+    forall y in t[TAIL]..t[HEAD]: flat_echo(t, m, w, y);
+    idle_store(t, t, m, w);
+    store_builds(t, w);
+    staged_kept(t, t, m, w);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(t, t, m, w, c);
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(t, t, m, w, y);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(t, t, m, w, 0, y);
+    sound_builds(t, w);
+}
+
+pub fn call_about(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8]) -> (usize, usize)
+    stack 4096
+    requires t.len() >= 1056, 1 <= m.len(), m.len() <= LIMIT, p.len() <= FAR, d.len() >= 1024
+    ensures sound(t, m) == true, result.1 <= p.len(), result.0 == 0 || reply(d, result.0) == true
+{
+    empty(t, m, p[0..0], 0);
+    if p.len() < 32 { return (0, 0); }
+    let n = p.read_u64_le(0);
+    let k = p.read_u64_le(8);
+    let until = p.read_u64_le(16);
+    let now = p.read_u64_le(24);
+    let left = p.len() - 32;
+    if n > left { return (0, 0); }
+    if k > left - n { return (0, 0); }
+    let key = 32 + n;
+    let value = key + k;
+    snapshot w = m;
+    later(t, m, p[32..key], p[key..value], until, now);
+    assert forall j in 0..m.len(): m[j] == w[j];
+    sound_moves(t, w, m);
+    let mut at = value;
+    let mut size = 0;
+    while at < p.len()
+        invariant sound(t, m) == true, at <= p.len(), size == 0 || reply(d, size) == true
+    {
+        let (made, used) = next_call(t, m, p[at..p.len()], d, p[32..key], p[key..value], until);
+        size = made;
+        if used == 0 { return (size, at); }
+        at = at + used;
+    }
+    return (size, at);
 }

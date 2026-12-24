@@ -54,7 +54,7 @@ impl Flow {
         if paths.sum::<usize>() > 64 {
             return;
         }
-        self.specs.push(def.clone());
+        self.specs.push(def.clone().into());
         self.limited(this, def);
         self.meaning(def);
         let refused = |def: &Definition, kind: &str| {
@@ -71,7 +71,7 @@ impl Flow {
             def.descent.is_none() && ends.any(|x| self.loose(Fact(x, Cmp::Eq, x)))
         });
         if def.reach.is_none() {
-            self.specs[this] = def.clone();
+            self.specs[this] = def.clone().into();
             let mut fine = def.clone();
             if plain == 0 {
                 self.framed(this, &mut fine, false);
@@ -103,9 +103,9 @@ impl Flow {
             def.carry.same = None;
             def.carry.needs.clear();
         }
-        self.specs[this] = def.clone();
+        self.specs[this] = def.clone().into();
         self.parted(this, def);
-        self.specs[this] = def.clone();
+        self.specs[this] = def.clone().into();
         self.ranged(this, def);
         if refused(def, "near") > 0 {
             def.carry.near = None;
@@ -328,7 +328,7 @@ impl Flow {
         out
     }
 
-    fn gaps(&mut self, fact: Fact) -> Vec<Fact> {
+    pub(super) fn gaps(&mut self, fact: Fact) -> Vec<Fact> {
         let mut all = Vec::new();
         self.subterms(fact.0, &mut all);
         self.subterms(fact.2, &mut all);
@@ -611,7 +611,9 @@ impl Flow {
         let bases = def.bases();
         let lens = bases.iter().map(|w| w + 2).collect::<BTreeSet<_>>();
         def.lens.extend(&lens);
-        self.specs[this].lens = def.lens.clone();
+        std::sync::Arc::make_mut(&mut self.specs[this])
+            .lens
+            .clone_from(&def.lens);
         let mut walk = Walk {
             this,
             def,
@@ -1133,7 +1135,11 @@ impl Flow {
                     true => def.carry.ranges.clone(),
                     false => {
                         let zero = self.constant(0);
-                        def.reach?.into_iter().map(|(w, x)| (w, zero, x)).collect()
+                        def.reach
+                            .clone()?
+                            .into_iter()
+                            .map(|(w, x)| (w, zero, x))
+                            .collect()
                     }
                 };
                 for (word, low, high) in reach {

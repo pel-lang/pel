@@ -225,6 +225,8 @@ fn simulate(prog: &[u32], work: &mut [u32], text: &[u8], from: usize, until: usi
 
 pub fn regex_search(prog: &[u32], work: &mut [u32], text: &[u8], from: usize) -> (usize, usize)
     requires program(prog) == true, text.len() < 4294967295
+    example prog.len() == 1668, prog[0] == MAGIC, prog[SIZE] == 1668, prog[CLASSES] == 1, prog[BASE] == 1664, prog[COUNT] == 1,
+        prog[BACK_BASE] == 1666, prog[BACK_COUNT] == 1, prog[GROUPS] == 1
     ensures result.0 != ABSENT ==> from <= result.0 && result.0 <= result.1 && result.1 <= text.len(),
         result.0 != ABSENT ==> best(prog, text, result.0) == result.1 + 1,
         forall s in from..text.len() + 1: s < result.0 && (result.0 != ABSENT || result.1 == 0) ==>
@@ -242,6 +244,8 @@ pub fn regex_search(prog: &[u32], work: &mut [u32], text: &[u8], from: usize) ->
 
 pub fn regex_groups(prog: &[u32], work: &mut [u32], text: &[u8], slots: &mut [u64]) -> usize
     requires program(prog) == true, text.len() < 4294967295
+    example prog.len() == 1668, prog[0] == MAGIC, prog[SIZE] == 1668, prog[CLASSES] == 1, prog[BASE] == 1664, prog[COUNT] == 1,
+        prog[BACK_BASE] == 1666, prog[BACK_COUNT] == 1, prog[GROUPS] == 1
     ensures result <= 2
 {
     if slots.len() < 2 { return 2; }

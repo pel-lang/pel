@@ -1,0 +1,69 @@
+use net_wire;
+use net_bytes;
+use net_link;
+use tcp_state;
+use tcp;
+use tcp_input;
+
+fn deposit(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, body: usize, position: usize, fin: bool) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true, all_safe(t, t.len()) == true,
+        a_slot(t[TABLE], c, t[CONNS]) == true, t[CONNS] * t[SIDE] * 2 <= m.len(), position <= LOW32
+    ensures link_right(t) == true, table_right(t) == true, heads_right(t) == true, all_safe(t, t.len()) == true,
+        t[CONNS] == old(t[CONNS]), t[SIDE] == old(t[SIDE])
+{
+    if body > p.len() || p.len() - body > LOW16 { return 0; }
+    opened(t, c);
+    slot_receives(t, c);
+    heads_open(t);
+    snapshot a = t;
+    let news = store(t, m, p, c, body, p.len(), BASE + position, fin);
+    received(a, t, c);
+    heads_kept(a, t);
+    table_same(a, t);
+    return news;
+}
+
+fn table_act(t: &mut [u64], m: &mut [u8], p: &[u8], act: usize, key: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true, all_safe(t, t.len()) == true,
+        t[CONNS] * t[SIDE] * 2 <= m.len()
+    ensures link_right(t) == true, table_right(t) == true, heads_right(t) == true, all_safe(t, t.len()) == true,
+        t[CONNS] == old(t[CONNS]), t[SIDE] == old(t[SIDE])
+{
+    let kind = act & 7;
+    if kind == 0 {
+        tcp_new(t, key, SYN_SENT);
+        return 0;
+    }
+    let c = slot_find(t, key);
+    if c == 0 { return 0; }
+    if kind == 1 {
+        ready(t, c);
+        return 0;
+    }
+    if kind == 2 {
+        tell(t, c, act >> 3);
+        return 0;
+    }
+    if kind == 3 {
+        finish(t, c, BY_CLOSE);
+        return 0;
+    }
+    return deposit(t, m, p, c, act >> 3 & LOW16, act >> 19 & LOW32, act >> 63 == 1);
+}
+
+pub fn table_run(t: &mut [u64], m: &mut [u8], p: &[u8], acts: &[u64]) -> usize
+{
+    if acts.len() < SETTINGS { return 0; }
+    if !table_open(t, acts) { return 0; }
+    side_most(t[CONNS], t[SIDE]);
+    if t[CONNS] * t[SIDE] * 2 > m.len() { return 0; }
+    let mut i = 0;
+    while i < (acts.len() - SETTINGS) / 2
+        invariant SETTINGS <= acts.len(), i <= (acts.len() - SETTINGS) / 2, link_right(t) == true, table_right(t) == true, heads_right(t) == true, all_safe(t, t.len()) == true,
+            t[CONNS] * t[SIDE] * 2 <= m.len()
+    {
+        table_act(t, m, p, acts[SETTINGS + 2 * i], acts[SETTINGS + 2 * i + 1]);
+        i = i + 1;
+    }
+    return i;
+}

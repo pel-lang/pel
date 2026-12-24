@@ -196,7 +196,7 @@ def judge(scope, caches, t, whole, rng):
         return "agenda"
     seen = collections.Counter()
     call.uses(p, Probe(seen))
-    busy, at = set(), 1424
+    busy, at = set(), 1680
     while at < p.read(0, 8):
         if call.busy(p, at):
             busy.add(at // 16)
@@ -226,7 +226,7 @@ def verdict(local):
 def damage(local, rng, scope):
     base = local.table[27]
     p = View(bytes(local.memory[base : local.whole]))
-    starts, at = [], 1424
+    starts, at = [], 1680
     while at < p.read(0, 8):
         starts.append(at)
         at += 16 * scope["units"](p, at)

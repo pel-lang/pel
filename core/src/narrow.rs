@@ -1,5 +1,5 @@
 use crate::arm::{bytes, input, Insn, Reg};
-use crate::flow::Unit;
+use crate::flow::{File, Unit};
 use crate::model::{Signature, Width};
 use crate::parse::Function;
 use std::collections::HashMap;
@@ -45,7 +45,7 @@ impl Narrow {
     }
 
     pub(crate) fn arguments(signature: &Signature, data: bool) -> Option<Self> {
-        let scalars = signature.scalars.iter();
+        let scalars = signature.scalars.iter().filter(|v| !v.shade());
         let words = scalars.filter_map(|v| bits(v.width).map(|n| (input(v.slot), n)));
         let words = words.collect::<Vec<_>>();
         (!words.is_empty()).then_some(Self { words, data })
@@ -398,6 +398,15 @@ qed"#,
         out
     }
 
+    pub(crate) fn rename(files: &mut [File]) {
+        for file in files {
+            file.text = Self::inner(&file.text);
+            for name in file.proves.iter_mut().chain(&mut file.uses) {
+                *name = Self::inner(name);
+            }
+        }
+    }
+
     pub fn unit(&self, unit: Unit) -> Result<Unit, String> {
         let code = self.code();
         let mut image = bytes(&code);
@@ -415,12 +424,7 @@ qed"#,
         }
         if !out.candidate.is_empty() {
             out.candidate = self.candidate(&out.candidate);
-            for file in &mut out.files {
-                file.text = Self::inner(&file.text);
-                for name in file.proves.iter_mut().chain(&mut file.uses) {
-                    *name = Self::inner(name);
-                }
-            }
+            Self::rename(&mut out.files);
         }
         Ok(out)
     }

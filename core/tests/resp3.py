@@ -13,6 +13,16 @@ NAMES = [b"a", b"b", b"none", b"withscores"]
 PARTS = [b"", b"1", b"2", b"withscores", b"x" * 12, b"y" * 130, b"z" * 5000, b"\r\n", b"*2\r\n$-1\r\n", b"$-1", b"_"]
 SCORES = [b"1", b"-2.5", b"3e40", b"inf", b"-inf", b"0.1", b"17179869184", b"3.0000000000000004"]
 
+MOVING = {b"idle", b"inactive", b"seen-time", b"active-time", b"radix-tree-keys", b"radix-tree-nodes"}
+
+
+def steady(name, value):
+    if name[1] in MOVING:
+        return type(value)
+    if name[1] == b"pending" and value[0] == "*":
+        return [(kind, row[:-2], row[-1]) for kind, row in value[1]]
+    return value
+
 
 class Typed(Replies):
     def read(self):
@@ -27,7 +37,8 @@ class Typed(Replies):
             text, self.data = self.data[:n], self.data[n + 2 :]
             return kind.decode(), text
         if kind == b"%":
-            return "%", sorted((repr(self.read()), repr(self.read())) for _ in range(int(rest)))
+            pairs = [(self.read(), self.read()) for _ in range(int(rest))]
+            return "%", sorted((repr(k), repr(steady(k, v))) for k, v in pairs)
         if kind == b"~":
             return "~", sorted(repr(self.read()) for _ in range(int(rest)))
         if kind in b"*>":
@@ -99,6 +110,13 @@ def command(rng):
         lambda: (b"xrange", stream, b"-", b"+", b"count", b"3"),
         lambda: (b"xread", b"count", b"2", b"streams", stream, b"x:b", b"0", pick((b"0", b"$"))),
         lambda: (b"del", stream),
+        lambda: (b"xgroup", b"create", stream, pick((b"g", b"name")), pick((b"0", b"$")), *pick(((), (b"mkstream",)))),
+        lambda: (b"xgroup", b"createconsumer", stream, b"g", pick((b"c", b"groups"))),
+        lambda: (b"xreadgroup", b"group", pick((b"g", b"name")), pick((b"c", b"consumers")), b"count", b"2", b"streams", stream, b">"),
+        lambda: (b"xadd", stream, b"%d-*" % some(4000), b"name", b"groups", b"consumers", b"1"),
+        lambda: (b"xinfo", b"stream", stream, *pick(((), (b"full",), (b"FULL", b"count", b"1"), (b"full", b"count", b"0")))),
+        lambda: (b"xinfo", b"groups", stream),
+        lambda: (b"xinfo", b"consumers", stream, pick((b"g", b"name", b"none"))),
         lambda: (pick((b"blpop", b"brpop")), list, b"0.001"),
         lambda: (pick((b"bzpopmin", b"bzpopmax")), sort, b"0.001"),
         lambda: (b"bzmpop", b"0.001", *two, pick((b"min", b"max"))),

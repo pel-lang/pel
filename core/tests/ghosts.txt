@@ -1,0 +1,105 @@
+spec fn agree(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { a[n - 1] == b[n - 1] && agree(a, b, n - 1) }
+}
+
+lemma carry(a: &[u8], b: &[u8], c: &[u8], n: usize)
+    requires n <= a.len(), n <= b.len(), forall i in 0..a.len(): b[i] == a[i]
+    ensures n <= c.len() && agree(a, c, n) == true ==> agree(b, c, n) == true
+{
+    induction n;
+}
+
+fn copy(a: &[u8], out: &mut [u8]) -> usize
+    requires a.len() <= out.len()
+    ensures result == a.len(), forall k in 0..a.len(): out[k] == a[k]
+{
+    let mut i = 0;
+    while i < a.len()
+        invariant i <= a.len(), forall k in 0..i: out[k] == a[k]
+    {
+        out[i] = a[i];
+        i = i + 1;
+    }
+    return i;
+}
+
+spec fn shade(a: &[u8]) -> bool { a.len() < 1000 }
+
+pub fn same(a: &[u8], out: &mut [u8]«, ghost key: &[u8], ghost most: usize») -> bool
+    requires a.len() <= out.len(), shade(a) == true
+    ensures result == true ==> agree(a, out, a.len()) == true«,
+        result == true && a.len() <= key.len() && agree(a, key, a.len()) == true && most > 3
+            ==> agree(out, key, a.len()) == true»
+{
+    let mut i = 0;
+    while i < a.len()
+        invariant i <= a.len(), agree(a, out, i) == true«,
+            i <= key.len() && agree(a, key, i) == true ==> agree(out, key, i) == true»
+    {
+        if a[i] != out[i] { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+pub fn put(a: &[u8], out: &mut [u8]«, ghost key: &[u8], ghost at: usize») -> usize
+    stack 64
+    requires a.len() <= out.len()
+    ensures result == a.len()«,
+        at <= key.len() && key.len() - at == a.len() && agree(a, key[at..key.len()], a.len()) == true
+            ==> agree(out, key[at..key.len()], a.len()) == true»
+{
+    let mut room: [u8; 8];
+    room[0] = 1;
+    let n = copy(a, out);
+«    carry(a, out, key[at..key.len()], a.len());
+»    return n;
+}
+
+pub fn fill(out: &mut [u64], x: u64«, ghost key: &[u64], ghost n: usize, ghost small: u8») -> usize
+    ensures result == out.len()«, n < out.len() ==> out[n] == x,
+        n < key.len() && n < out.len() && key[n] == x ==> out[n] == key[n], small < 256»
+{
+    let mut i = 0;
+    while i < out.len()
+        invariant i <= out.len()«, n < i ==> out[n] == x»
+    {
+        out[i] = x;
+        i = i + 1;
+    }
+    return i;
+}
+
+pub fn first(a: &[u8], x: usize«, ghost key: &[u8], ghost p: usize») -> usize
+«    requires a.len() == key.len(), agree(a, key, a.len()) == true
+»    ensures result <= a.len()«, result <= key.len(), p < result ==> a[p] != x»
+{
+    let mut i = 0;
+    while i < a.len()
+        invariant i <= a.len()«, p < i ==> a[p] != x»
+    {
+        if a[i] == x { return i; }
+        i = i + 1;
+    }
+    return a.len();
+}
+
+const NEXT: [u8; 4] = [1, 2, 3, 4];
+
+pub fn look(i: usize«, ghost j: usize») -> usize
+    ensures i >= 4 ==> result == 0«, i == j && j < 4 ==> result == j + 1»
+{
+    if i >= 4 { return 0; }
+    assert NEXT[i] == i + 1;
+    return NEXT[i];
+}
+
+pub fn two(a: &mut [u8], x: usize«, ghost k: usize») -> (usize, usize)
+    requires a.len() > 1
+    ensures result.0 == x«, result.0 == k ==> result.1 == k + 1 || k == 18446744073709551615,
+        5 < k && k < a.len() ==> a[k] == old(a[k])»
+{
+    a[0] = 7;
+    if x == 18446744073709551615 { return (x, 0); }
+    return (x, x + 1);
+}

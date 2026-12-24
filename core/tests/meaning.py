@@ -2,8 +2,14 @@ import re
 
 from document import rebuilt
 
-TOKEN = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||.)", re.S)
-LEVELS = (("||",), ("&&",), ("==", "!=", "<", "<=", ">", ">="), ("+", "-"), ("*", "/", "%"))
+TOKEN = re.compile(r"\s*(\d+|[A-Za-z_]\w*|==|!=|<=|>=|&&|\|\||\.\.|.)", re.S)
+LEVELS = (
+    ("||",),
+    ("&&",),
+    ("==", "!=", "<", "<=", ">", ">="),
+    ("+", "-"),
+    ("*", "/", "%"),
+)
 PYTHON = {"||": "or", "&&": "and", "/": "//", "true": "True", "false": "False"}
 
 
@@ -77,11 +83,13 @@ class Reader:
             items = []
             while self.peek() != closed:
                 items.append(self.expression())
-                if self.peek() == ",":
+                if self.peek() in (",", ".."):
                     self.next()
             self.next()
             if opened == "(":
                 value += f"({', '.join(items)})"
+            elif len(items) == 2:
+                value = f"_part({value}, {items[0]}, {items[1]})"
             else:
                 value = f"_read({value}, {items[0]})"
         return value
@@ -99,9 +107,15 @@ def _read(items, k):
     return items[k]
 
 
+def _part(items, start, end):
+    if not 0 <= start <= end <= len(items):
+        raise ValueError("a specification takes a slice past the end")
+    return items[start:end]
+
+
 def climbing(name, call, known):
     def run(*args):
-        key = tuple(a if isinstance(a, int) else id(a) for a in args)
+        key = tuple(a if isinstance(a, (int, bytes)) else id(a) for a in args)
         found = known.get((name, key))
         if found is None:
             found = known[name, key] = call(*args)
@@ -111,10 +125,12 @@ def climbing(name, call, known):
 
 
 def load(source):
-    space, known = {"_minus": _minus, "_read": _read}, {}
+    space, known = {"_minus": _minus, "_read": _read, "_part": _part}, {}
     for name, value in re.findall(r"^const (\w+): usize = (\d+);", source, re.M):
         space[name] = int(value)
-    pattern = re.compile(r"^spec fn (\w+)\(([^)]*)\) -> \w+ (\{.*?\})\n(?=\n|\Z)", re.M | re.S)
+    pattern = re.compile(
+        r"^spec fn (\w+)\(([^)]*)\) -> \w+ (\{.*?\})\n(?=\n|\Z)", re.M | re.S
+    )
     for name, params, body in pattern.findall(source):
         names = [p.split(":")[0].strip() for p in params.split(", ")]
         text = f"lambda {', '.join(names)}: {Reader(body + ' ').block()}"
@@ -159,7 +175,9 @@ def survey(meaning, found):
                     same = check(meaning, text, code, at, words, data)
                 except ValueError:
                     same = False
-                if same and rebuilt(text, words, data, False) != rebuilt(text, tape, out):
+                if same and rebuilt(text, words, data, False) != rebuilt(
+                    text, tape, out
+                ):
                     raise AssertionError((text, words, data))
                 refused += not same
     return refused

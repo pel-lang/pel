@@ -129,6 +129,7 @@ func provedParameters(stack uint64, pair bool) (*functionParameters, resultWidth
 	}
 	need(params.outputs() == n && functionResult(params, stack, false, nil, -1, width, 0) == th,
 		"function ABI differs from program_machine_code")
+	compared["program_machine_code"] = true
 	if slices.Equal(params, (*functionParameters)(nil).types()) {
 		return nil, width
 	}
@@ -578,7 +579,7 @@ func provedStackWords(params functionParameters, frame uint64) uint64 {
 	}
 	count := natural(abiArgs(term, "sq_of", 2)[0])
 	need(count >= 3 && count <= 256 && def == stackArguments(count), "invalid stack argument order or width")
-	need(thaw(theorem("stackgate_machine_code"))[0] == functionResult(params, frame, false, nil, -1, 0, count-2),
+	needSame("stackgate_machine_code", functionResult(params, frame, false, nil, -1, 0, count-2),
 		"unexpected stack argument entry or frame")
 	return count - 2
 }
@@ -616,7 +617,7 @@ func (params *functionParameters) uniqueness(output, state string, observations 
 	var claims []string
 	check := func(name string, conclusion int) {
 		expected := abiBind("!", all, op("==>", pre, op("==>", left, op("==>", right, conclusion))))
-		need(thaw(theorem(name))[0] == expected, "unexpected uniqueness claim for "+name)
+		needSame(name, expected, "unexpected uniqueness claim for "+name)
 		claims = append(claims, name)
 	}
 	prefix := "pel_main_unique"
@@ -779,6 +780,67 @@ func streamEntry(stack, offset uint64) int {
 	initial := abstract(i, app(h, addr))
 	done := abiTerm("stream_told", abiTerm("program_allowed", initial), abiTerm("program_ensures", initial), t)
 	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf}, op("==>", pre, abiBind("!", []int{u, t}, op("==>", reaches, done))))
+}
+
+func programEntry(shape string, stack, offset uint64) int {
+	const room = uint64(1 << 20)
+	image, size := "linux", 2*room
+	switch shape {
+	case "once":
+	case "served":
+		image = "served"
+	case "kept":
+		image, size = "served", 3*room
+	case "file":
+		image, size = "file", 3*room
+	default:
+		need(false, "unknown program shape")
+	}
+	need(offset <= ^uint64(0)-size, "program buffer offset overflow")
+	num, log := ta("num"), "trace"
+	mem, perm := fun(num, num), fun(num, BOOL)
+	R, W := mkVar("R", perm), mkVar("W", perm)
+	h, p, r := mkVar("h", mem), mkVar("p", num), mkVar("r", mem)
+	z, c, nf, vf := mkVar("z", BOOL), mkVar("c", BOOL), mkVar("nf", BOOL), mkVar("vf", BOOL)
+	i, u := mkVar("i", num), mkVar("u", ta("mach"))
+	plus := func(a, b int) int { return abiTerm("+", a, b) }
+	below := func(n uint64, body int) int { return forall(i, op("==>", op("<", i, abiNumber(n)), body)) }
+	end, word, frame := plus(p, abiTerm(image+"_size")), abiTerm("WORD"), abiNumber(stack)
+	base, sp := plus(p, abiNumber(offset)), app(r, abiNumber(31))
+	addr := plus(base, i)
+	outside := op("~", abiAll(op("<=", sp, plus(addr, frame)), op("<", addr, sp)))
+	given := []int{abiTerm("loaded", abiTerm(image+"_machine"), h, p), abiTerm("aligned", p), op("<", end, word),
+		abiTerm("untouched", W, p, end), abiTerm("fine", r, h), abiTerm("stack", R, W, r, frame),
+		op("<", plus(base, abiNumber(size)), word), below(size, abiAll(app(R, addr), app(W, addr), outside))}
+	if size == 3*room {
+		given = append(given, below(room, mkEq(app(h, plus(plus(base, abiNumber(2*room)), i)), abiNumber(0))))
+	}
+	start := abiTerm("Mach", r, z, c, p, h, nf, vf)
+	reaches, first := "treaches", "Quiet"
+	if shape == "file" {
+		reaches, first, log = "fd_reaches", "Opened", "filetrace"
+	}
+	t := mkVar("t", ta(log))
+	a, b, k, y := mkVar("a", num), mkVar("b", mem), mkVar("k", num), mkVar("y", mem)
+	o, v := mkVar("o", mem), mkVar("v", mem)
+	same := func(x, y int) int { return below(room, mkEq(app(x, i), app(y, i))) }
+	var done int
+	switch shape {
+	case "once", "served":
+		held := abiAll(same(y, v), abiTerm("program_ensures", a, b, abiNumber(room), o, v, k))
+		name := map[string]string{"once": "told", "served": "kept_word"}[shape]
+		done = abiTerm(name, lams([]int{a, b, k, y}, abiBind("?", []int{o, v}, held)), t)
+	case "kept":
+		s, e, f, g := mkVar("s", mem), mkVar("e", mem), mkVar("f", mem), mkVar("g", mem)
+		held := abiAll(same(s, f), same(y, v), same(e, g),
+			abiTerm("program_ensures", a, b, abiNumber(room), o, abiNumber(room), f, v, g, k))
+		empty := abstract(s, below(room, mkEq(app(s, i), abiNumber(0))))
+		done = abiTerm("kept_state", lams([]int{a, b, s, k, y, e}, abiBind("?", []int{o, f, v, g}, held)), empty, t)
+	case "file":
+		done = abiTerm("fd_obeys", base, abiTerm("pel_main_ensures"), u, t)
+	}
+	reached := abiTerm(reaches, R, W, start, abiTerm(first), u, t)
+	return abiBind("!", []int{R, W, h, p, r, z, c, nf, vf}, op("==>", abiAll(given...), abiBind("!", []int{u, t}, op("==>", reached, done))))
 }
 
 func commandEntry(stack, offset uint64) int {
@@ -1063,7 +1125,7 @@ func (params *functionParameters) ownedUniqueness(output, state string, spare []
 	var claims []string
 	check := func(name string, conclusion int) {
 		expected := abiBind("!", all, op("==>", pre, op("==>", left, op("==>", right, conclusion))))
-		need(thaw(theorem(name))[0] == expected, "unexpected uniqueness claim for "+name)
+		needSame(name, expected, "unexpected uniqueness claim for "+name)
 		claims = append(claims, name)
 	}
 	check("pel_main_unique", mkEq(ra, rb))
@@ -1213,6 +1275,7 @@ func provedReadWindow(params functionParameters, owners []ownerRecord, records [
 	window, args := stripApp(abiArgs(allowed, "==>", 2)[0])
 	need(len(args) == 3 && items[window].kind == 'l', "expected a read window over registers, initial memory and byte address")
 	need(inner == permissionClaim(params, stack, false, nil, window), "unexpected program read permissions, frame or result")
+	compared["program_read_code"] = true
 	need(definition("pel_main_window") == window, "entry and proved read windows differ")
 	linked := thaw(theorem("program_read_window"))[0]
 	result := abiArgs(abiBinder(abiBinder(linked, "!"), "!"), "==>", 2)[1]
@@ -1221,6 +1284,7 @@ func provedReadWindow(params functionParameters, owners []ownerRecord, records [
 	if len(records) > 0 {
 		outer := thaw(theorem("buffer_read_code"))[0]
 		need(outer == permissionClaim(params, stack, true, records, window), "unexpected record read permissions, frame or result")
+		compared["buffer_read_code"] = true
 	}
 
 	num := ta("num")

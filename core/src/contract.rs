@@ -7,6 +7,7 @@ mod told;
 use crate::arm::{cell, input, word};
 use crate::model::*;
 use crate::narrow::Narrow;
+use crate::shade;
 use relations::Consequences;
 use std::collections::{BTreeSet, HashMap};
 
@@ -186,7 +187,7 @@ impl<'a, E> Terms<'a, E> {
             ),
             Value::Decide(t) => format!("(if {} then 1 else 0)", self.predicate(t)),
             Value::Find(v, needle) => {
-                let h = self.memory(v.version);
+                let h = shade::memory(v.region, self.memory(v.version));
                 let p = self.address(v.region.0, v.start);
                 let n = self.formula(v.length);
                 let x = self.formula(needle);
@@ -196,21 +197,22 @@ impl<'a, E> Terms<'a, E> {
             }
             Value::Same(a, b) => format!(
                 "(same_bytes {} {} {} {} {} {})",
-                self.memory(a.version),
+                shade::memory(a.region, self.memory(a.version)),
                 self.address(a.region.0, a.start),
                 self.formula(a.length),
-                self.memory(b.version),
+                shade::memory(b.region, self.memory(b.version)),
                 self.address(b.region.0, b.start),
                 self.formula(b.length)
             ),
             Value::Read(v, region, i, size) if size != Size::Byte => format!(
                 "(load {} {} {})",
                 size.bytes(),
-                self.memory(v),
+                shade::memory(region, self.memory(v)),
                 self.address(region.0, i)
             ),
             Value::Read(v, region, i, _) => {
-                format!("({} {})", self.memory(v), self.address(region.0, i))
+                let memory = shade::memory(region, self.memory(v));
+                format!("({memory} {})", self.address(region.0, i))
             }
             Value::Index => "i".into(),
             Value::Carried(k, _) => format!("(a {k})"),
@@ -373,7 +375,8 @@ impl<E> Graph<E> {
             let base = b.region.0;
             let rbase = word(base);
             let len = self.signature.room(b.region);
-            facts.push(format!("ordinary ({rbase}) ({len}) h"));
+            let memory = shade::memory(b.region, "h".into());
+            facts.push(format!("ordinary ({rbase}) ({len}) {memory}"));
             if b.fixed.is_none() {
                 facts.push(format!("{} < WORD", word(b.region.length())));
             }
@@ -381,7 +384,8 @@ impl<E> Graph<E> {
                 facts.push(format!("{len} < WORD"));
             }
             for prev in &self.signature.buffers[..pos] {
-                if b.access == Access::Write || prev.access == Access::Write {
+                let apart = !b.shade() && !prev.shade();
+                if apart && (b.access == Access::Write || prev.access == Access::Write) {
                     facts.push(format!(
                         "separate ({}) ({}) ({rbase}) ({len})",
                         word(prev.region.0),
@@ -411,13 +415,16 @@ impl<E> Graph<E> {
             pre.push(format!("permits R {base} {n}"));
             pre.push(format!("permits W {base} {n}"));
             pre.push(format!("ordinary {base} {n} h"));
-            for buffer in &self.signature.buffers {
+            for buffer in self.signature.placed() {
                 let len = self.signature.room(buffer.region);
                 pre.push(format!(
                     "separate ({}) ({len}) {base} {n}",
                     word(buffer.region.0)
                 ));
             }
+        }
+        if self.signature.cleared {
+            pre.push("r 30 < WORD".into());
         }
         pre.join(" /\\ ")
     }
@@ -430,6 +437,12 @@ impl<E> Graph<E> {
         let laws = crate::module::rename(&names, &laws);
         format!("?rest. (!x. ~byte_in (DIFF (r 31) {n}) {n} x ==> after x = rest x) /\\ {laws}")
     }
+    pub(crate) fn noted(&self, region: Region) -> String {
+        let (base, count) = (word(region.0), word(region.length()));
+        let place = format!("({base} + {}) 8", 8 * crate::SLOW);
+        let least = crate::SLOW + 1;
+        format!("{least} <= {count} ==> permits R {place} /\\ permits W {place}")
+    }
     pub(crate) fn entry(&self) -> String {
         let mut pre = self.domain();
         pre.extend(self.requires.iter().map(|&t| self.predicate(t)));
@@ -438,7 +451,10 @@ impl<E> Graph<E> {
             let base = buffer.region.0;
             let rbase = word(base);
             let len = self.signature.room(buffer.region);
-            if buffer.ghost {
+            if buffer.crew {
+                pre.push(format!("({})", self.noted(buffer.region)));
+            }
+            if buffer.stream() || buffer.shade() || buffer.crew {
                 continue;
             }
             pre.push(format!("permits R ({rbase}) ({len})"));
@@ -646,7 +662,7 @@ impl Model {
         let reference=format!("define admitted (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};\n\n{}\ndefine request image = conforms admitted expected image;\n",self.admitted(),self.meaning(saved));
         let mut seen = HashMap::new();
         let mut demands = "define possible = ?r h. admitted (\\i. T) (\\i. T) r h;\n".to_string();
-        let mut proof = self.witness("inhabited", "possible", "admitted")?;
+        let mut proof = self.witness("inhabited", "possible", "admitted", 0)?;
         let loop_facts = self.loop_facts(&mut demands, &mut proof)?;
         let mut properties = HashMap::new();
         let mut origins = String::new();
@@ -732,6 +748,9 @@ impl Declaration {
         abi: Abi,
         leaf: bool,
     ) -> Result<(String, Option<String>), String> {
+        if self.signature.crew().is_some() {
+            return Err("a function with threads cannot be handed on by its declaration".into());
+        }
         let own = |text: &str| {
             let names = crate::module::declared(&self.library.definitions)
                 .map(|name| (name, format!("policy_{name}")))
@@ -781,6 +800,7 @@ define available = ?r h. asked (\i. T) (\i. T) r h;
             "witness_request",
             "available",
             "asked",
+            0,
         )?));
         let all = crate::module::declared(&self.library.definitions)
             .map(|name| format!("policy_{name}_def, {name}_def"))

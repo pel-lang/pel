@@ -1,0 +1,18 @@
+use terms;
+use trace;
+use replay;
+use moved;
+use forget;
+
+pub fn forget_store(h: &mut [u32], a: &mut [u32], s: &mut [u32], told: &mut [u32]) -> bool
+    requires h.len() > 0, h.len() < 4294967296, s.len() >= WORDS, s[NODES] < NONE, s[AGE] < NONE, s[NODES] * 8 <= a.len(),
+        forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
+        forall i in 0..s[NODES]: fine(a, i) == true
+    ensures result == true ==> s[NODES] <= old(s[NODES]),
+        forall i in 0..s[NODES]: result == true ==> placed(h, a, i) == true,
+        forall i in 0..s[NODES]: result == true ==> new(a, i, i) == true,
+        forall i in 0..s[NODES]: result == true ==> fine(a, i) == true
+{
+    let kept = trace_forget(h, a, s, told);
+    return kept;
+}

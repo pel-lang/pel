@@ -1,0 +1,309 @@
+use log;
+use cache;
+use server;
+
+const TALLIES: usize = 131136;
+const TALLY_CELL: usize = 8;
+const TALLY_KINDS: usize = 512;
+const FAULTS: usize = 135232;
+const FAULT_CELL: usize = 4;
+const FAULT_KINDS: usize = 128;
+const FAULT_COUNT: usize = 135744;
+const FAULT_TOTAL: usize = 135745;
+const FAULT_INNER: usize = 135746;
+const NEAR: usize = 135752;
+const TALLY_END: usize = 135808;
+
+const T_CALLS: usize = 5;
+const T_REFUSED: usize = 6;
+const T_FAILED: usize = 7;
+const TALLY_LINE: usize = 160;
+
+const C_CLIENT: usize = b"client";
+const C_CONFIG: usize = b"config";
+const C_OBJECT: usize = b"object";
+const C_XGROUP: usize = b"xgroup";
+const C_XINFO: usize = b"xinfo";
+const C_MEMORY: usize = b"memory";
+const C_COMMAND: usize = b"command";
+const C_SCRIPT: usize = b"script";
+const C_FUNCTION: usize = b"function";
+const C_PUBSUB: usize = b"pubsub";
+const C_SLOWLOG: usize = b"slowlog";
+const C_UNKNOWN: usize = b"unknown";
+const C_WRONG: usize = b"wrong";
+const C_SUB: usize = b"sub";
+const C_NOT: usize = b"not";
+const C_CANT: usize = b"can't";
+const C_PLAIN_ERR: usize = b"ERR";
+const C_OOM: usize = b"OOM";
+const C_BUSY: usize = b"BUSY";
+const C_NOAUTH: usize = b"NOAUTH";
+const C_MISCONF: usize = b"MISCONF";
+
+fn tally_reset(x: &mut [u64]) -> usize
+    requires x.len() >= TALLY_END
+{
+    for i in TALLIES..TALLY_END { x[i] = 0; }
+    return 0;
+}
+
+fn tally_part(s: &[u8], a: usize, b: usize, k: usize) -> usize
+    requires b <= s.len()
+{
+    let from = a + 8 * k;
+    if from >= b { return 0; }
+    if b - from > 8 { return word(s, from, from + 8); }
+    return word(s, from, b);
+}
+
+fn tally_name(s: &[u8]) -> (usize, usize)
+{
+    if s.len() >= 14 && s[0] == 42 && s[2] == 13 && s[4] == 36 && s[6] == 13 {
+        let n = s[5] as usize - 48;
+        if n <= 9 && s.len() >= 8 + n { return (8, 8 + n); }
+    }
+    let (state, _, n, a, b, _, _, _) = parse(s);
+    if state != 1 || n == 0 { return (0, 0); }
+    return (a, b);
+}
+
+fn tally_family(w: usize) -> bool
+{
+    if w == C_CLIENT || w == C_CONFIG || w == C_OBJECT || w == C_XGROUP || w == C_XINFO || w == C_MEMORY { return true; }
+    return w == C_COMMAND || w == C_SCRIPT || w == C_FUNCTION || w == C_PUBSUB || w == C_SLOWLOG;
+}
+
+fn tally_cell(x: &mut [u64], n: usize, p: usize, q: usize, r: usize, u: usize, v: usize) -> usize
+    requires x.len() >= TALLY_END
+{
+    let h = (n ^ p.wrapping_mul(3) ^ q.wrapping_mul(5) ^ r.wrapping_mul(7) ^ u.wrapping_mul(11) ^ v.wrapping_mul(13)).wrapping_mul(11400714819323198485) >> 55;
+    for i in 0..TALLY_KINDS {
+        let at = TALLIES + TALLY_CELL * ((h + i) % TALLY_KINDS);
+        if x[at] == 0 {
+            x[at] = p;
+            x[at + 1] = q;
+            x[at + 2] = r;
+            x[at + 3] = u;
+            x[at + 4] = v;
+            return at;
+        }
+        if x[at] == p && x[at + 1] == q && x[at + 2] == r && x[at + 3] == u && x[at + 4] == v { return at; }
+    }
+    return 0;
+}
+
+fn fault_part(d: &[u8], a: usize, b: usize, k: usize) -> usize
+    requires b <= d.len()
+{
+    let from = a + 8 * k;
+    let mut w = 0;
+    let mut i = 0;
+    while i < 8 && from + i < b {
+        w = w | (d[from + i] as usize) << 8 * i;
+        i = i + 1;
+    }
+    return w;
+}
+
+fn fault_count(x: &mut [u64], p: usize, q: usize, r: usize) -> usize
+    requires x.len() >= TALLY_END
+{
+    x[FAULT_TOTAL] = x[FAULT_TOTAL].wrapping_add(1);
+    let n = x[FAULT_COUNT];
+    if n > FAULT_KINDS { return 0; }
+    for i in 0..n {
+        let at = FAULTS + FAULT_CELL * i;
+        if at + 3 < x.len() && x[at] == p && x[at + 1] == q && x[at + 2] == r {
+            x[at + 3] = x[at + 3].wrapping_add(1);
+            return 0;
+        }
+    }
+    if n == FAULT_KINDS {
+        x[FAULTS] = 1;
+        x[FAULTS + 3] = 1;
+        x[FAULT_COUNT] = n + 1;
+        return 0;
+    }
+    let at = FAULTS + FAULT_CELL * n;
+    x[at] = p;
+    x[at + 1] = q;
+    x[at + 2] = r;
+    x[at + 3] = 1;
+    x[FAULT_COUNT] = n + 1;
+    return 0;
+}
+
+fn fault_word(d: &[u8], from: usize) -> (usize, usize)
+{
+    let mut to = from;
+    while to < d.len() && d[to] > 32 { to = to + 1; }
+    if to - from > 8 { return (0, to); }
+    return (word(d, from, to), to);
+}
+
+fn fault_early(d: &[u8], first: usize, from: usize) -> (bool, bool)
+{
+    if first == C_OOM || first == C_NOAUTH || first == C_BUSY || first == C_MISCONF { return (true, true); }
+    if first != C_PLAIN_ERR { return (false, true); }
+    let (one, a) = fault_word(d, from + 1);
+    if one == C_UNKNOWN {
+        let (two, _) = fault_word(d, a + 1);
+        if two == C_COMMAND { return (true, false); }
+        if a + 11 < d.len() && word(d, a + 1, a + 4) == C_SUB { return (true, false); }
+        return (false, true);
+    }
+    if one == C_WRONG {
+        let mut quoted = false;
+        for i in a..d.len() {
+            if d[i] == 39 { quoted = true; }
+        }
+        return (quoted, true);
+    }
+    if one == C_COMMAND {
+        let (two, _) = fault_word(d, a + 1);
+        return (two == C_NOT, true);
+    }
+    return (one == C_CANT, true);
+}
+
+fn count_near(x: &mut [u64], a: &[u8], s: usize, used: usize, d: usize, size: usize) -> bool
+    requires x.len() >= TALLY_END
+{
+    if used < 16 || size == 0 || a[d] == 45 { return false; }
+    let head = a.read_u64_le(s);
+    if head & 18446463698244403455 != 724235269863964714 { return false; }
+    let n = head >> 40 & 255;
+    if n < 49 || n > 56 { return false; }
+    let cut = 64 - 8 * (n - 48);
+    let w = (a.read_u64_le(s + 8) | 2314885530818453536) & 18446744073709551615 >> cut;
+    let k = NEAR + 2 * (w.wrapping_mul(11400714819323198485) >> 60);
+    if x[k] != w { return false; }
+    let c = x[k + 1] + T_CALLS;
+    x[c] = x[c].wrapping_add(1);
+    x[FAULT_INNER] = 0;
+    return true;
+}
+
+fn count_reply(x: &mut [u64], s: &[u8], d: &[u8], inner: bool) -> usize
+    requires x.len() >= TALLY_END
+{
+    let (a, b) = tally_name(s);
+    if b <= a || b - a > 24 { return 0; }
+    let mut early = false;
+    let mut known = true;
+    let mut bad = false;
+    if d.len() > 1 && d[0] == 45 {
+        bad = true;
+        let mut to = 1;
+        while to < d.len() && to < 25 && d[to] > 32 { to = to + 1; }
+        let p = fault_part(d, 1, to, 0);
+        let (soon, named) = fault_early(d, p, to);
+        early = soon;
+        known = named;
+        if inner == true || x[FAULT_INNER] != p {
+            fault_count(x, p, fault_part(d, 1, to, 1), fault_part(d, 1, to, 2));
+        }
+        if inner == true { x[FAULT_INNER] = p; }
+    }
+    if inner == false { x[FAULT_INNER] = 0; }
+    if known == false { return 0; }
+    let p = tally_part(s, a, b, 0);
+    let mut u = 0;
+    let mut v = 0;
+    if b - a <= 8 && tally_family(p) == true {
+        let (_, _, n, _, _, y, z, _) = parse(s);
+        if n > 1 && z - y <= 16 {
+            u = tally_part(s, y, z, 0);
+            v = tally_part(s, y, z, 1);
+        }
+    }
+    let at = tally_cell(x, b - a, p, tally_part(s, a, b, 1), tally_part(s, a, b, 2), u, v);
+    if at == 0 { return 0; }
+    if b - a <= 8 && u == 0 && tally_family(p) == false {
+        let k = NEAR + 2 * (p.wrapping_mul(11400714819323198485) >> 60);
+        x[k] = p;
+        x[k + 1] = at;
+    }
+    if early == true {
+        x[at + T_REFUSED] = x[at + T_REFUSED].wrapping_add(1);
+        return 0;
+    }
+    x[at + T_CALLS] = x[at + T_CALLS].wrapping_add(1);
+    if bad == true { x[at + T_FAILED] = x[at + T_FAILED].wrapping_add(1); }
+    return 0;
+}
+
+fn put_name(d: &mut [u8], at: usize, packed: usize) -> usize
+{
+    let mut w = packed;
+    let mut p = at;
+    while w > 0 {
+        let c = w % 256;
+        if c == 127 { d[p] = b'_'; } else { d[p] = c; }
+        w = w / 256;
+        p = p + 1;
+    }
+    return p;
+}
+
+fn put_tallies(x: &[u64], d: &mut [u8], start: usize) -> usize
+    requires x.len() >= TALLY_END
+{
+    let mut at = start;
+    d.write(at, b"# Commandstats\r\n");
+    at = at + 16;
+    for i in 0..TALLY_KINDS {
+        let c = TALLIES + TALLY_CELL * i;
+        if x[c] != 0 {
+            d.write(at, b"cmdstat_");
+            at = put_name(d, put_name(d, put_name(d, at + 8, x[c]), x[c + 1]), x[c + 2]);
+            if x[c + 3] != 0 {
+                d[at] = b'|';
+                at = put_name(d, put_name(d, at + 1, x[c + 3]), x[c + 4]);
+            }
+            d.write(at, b":calls=");
+            at = digits(d, at + 7, x[c + T_CALLS]);
+            d.write(at, b",usec=0,usec_per_call=0.00,rejected_calls=");
+            at = digits(d, at + 42, x[c + T_REFUSED]);
+            d.write(at, b",failed_calls=");
+            at = digits(d, at + 14, x[c + T_FAILED]);
+            d.write(at, b"\r\n");
+            at = at + 2;
+        }
+    }
+    d.write(at, b"\r\n");
+    return at + 2;
+}
+
+fn put_faults(x: &[u64], d: &mut [u8], start: usize) -> usize
+    requires x.len() >= TALLY_END
+{
+    let mut at = start;
+    d.write(at, b"# Errorstats\r\n");
+    at = at + 14;
+    if x[FAULT_COUNT] > FAULT_KINDS {
+        d.write(at, b"errorstat_ERRORSTATS_DISABLED:count=1\r\n");
+        at = at + 39;
+    } else {
+        for i in 0..x[FAULT_COUNT] {
+            let c = FAULTS + FAULT_CELL * i;
+            d.write(at, b"errorstat_");
+            at = at + 10;
+            for k in 0..3 {
+                let mut w = x[c + k];
+                while w > 0 {
+                    d[at] = w % 256;
+                    w = w / 256;
+                    at = at + 1;
+                }
+            }
+            d.write(at, b":count=");
+            at = digits(d, at + 7, x[c + 3]);
+            d.write(at, b"\r\n");
+            at = at + 2;
+        }
+    }
+    d.write(at, b"\r\n");
+    return at + 2;
+}

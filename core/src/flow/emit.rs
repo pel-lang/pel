@@ -1,9 +1,10 @@
-use super::lane::{Act, Form, Make};
+use super::act::Act;
+use super::lane::{Form, Make};
 use super::merge::Turned;
 use super::signed::Side;
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
 use crate::arm::{input, Gate, Insn, Lanes, Trio, Vector, CELLS, FRAME, HIGH, SLOT};
-use crate::model::{Cmp, Size, DIRECT, INPUTS};
+use crate::model::{Cmp, Size, DIRECT, INPUTS, TABLES};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type Reg = u16;
@@ -18,6 +19,7 @@ pub(super) struct Segment {
     pub spared: BTreeMap<usize, Term>,
     pub twins: BTreeMap<usize, (Term, Term)>,
     pub turns: BTreeMap<usize, Turned>,
+    pub quads: BTreeMap<usize, Term>,
     pub back: BTreeMap<Term, (usize, Reg)>,
     pub chain: Option<Chain>,
     pub choice: Option<Choice>,
@@ -120,6 +122,7 @@ pub(super) const PRESSURE: &str =
     "register pressure exceeds the available registers without a stack bound";
 const CROWD: &str = "too many vectors are alive at once, a function has 24 registers for them";
 const ADDRESS: f64 = 3.0;
+const STRETCH: f64 = 16.0;
 const CHAIN: f64 = 6.0;
 const LOOP: f64 = 8.0;
 const MARGIN: f64 = 1.4;
@@ -216,6 +219,7 @@ struct Limits<'a> {
     reuse: &'a BTreeMap<Term, BTreeSet<Reg>>,
     parked: &'a BTreeSet<(Term, usize)>,
     apart: &'a BTreeSet<usize>,
+    waits: &'a BTreeSet<Term>,
     at: std::cell::Cell<usize>,
 }
 
@@ -225,7 +229,13 @@ impl Limits<'_> {
             |of: &BTreeMap<Term, BTreeSet<Reg>>, r| of.get(&x).is_some_and(|s| s.contains(&r));
         let mut out = self.slots.to_vec();
         out.retain(|&r| !self.lanes || r >= FRAME || r % 32 < VECTOR % 32);
-        out.sort_by_key(|&r| (!has(self.prefer, r), !has(self.reuse, r)));
+        let late = |r| match r {
+            HIGH..FRAME => 0,
+            FRAME.. => 1,
+            _ => 2,
+        };
+        let late = |r| if self.waits.contains(&x) { late(r) } else { 0 };
+        out.sort_by_key(|&r| (!has(self.prefer, r), !has(self.reuse, r), late(r)));
         out
     }
 }
@@ -258,6 +268,7 @@ struct Machine<'a> {
     spared: BTreeMap<usize, Term>,
     twins: BTreeMap<usize, (Term, Term)>,
     turns: BTreeMap<usize, Turned>,
+    quads: BTreeMap<usize, Term>,
 }
 
 impl Machine<'_> {
@@ -483,6 +494,12 @@ impl Flow {
         if let Some(all) = self.carried_sum(x) {
             return all.to_vec();
         }
+        if let Some(all) = self.whole.get(&x) {
+            return match self.plain {
+                true => vec![all.base, all.index, all.value],
+                false => vec![self.places[&x].0, all.value],
+            };
+        }
         match self.node(x) {
             Node::Num(_)
             | Node::Arg(_)
@@ -623,11 +640,23 @@ impl Flow {
         }
     }
 
+    fn table_at(&self, x: Term) -> Option<usize> {
+        match self.node(x) {
+            Node::Arg(slot) if slot >= TABLES => Some((slot - TABLES) / 2),
+            _ => None,
+        }
+    }
+
+    fn constant_like(&self, x: Term) -> bool {
+        self.number(x).is_some() || self.table_at(x).is_some()
+    }
+
     fn schedule(&self, x: Term, have: &BTreeSet<Term>, out: &mut Vec<Term>) {
         if out.contains(&x) || have.contains(&x) {
             return;
         }
-        if matches!(self.node(x), Node::Arg(_) | Node::Param(_) | Node::Link) {
+        let given = matches!(self.node(x), Node::Arg(_) | Node::Param(_) | Node::Link);
+        if given && self.table_at(x).is_none() {
             return;
         }
         for y in self.operands(x) {
@@ -896,6 +925,7 @@ impl Flow {
                 load_constant(&mut code, 0, n);
                 code.len() as f64
             }
+            Node::Arg(slot) if slot >= TABLES => 1.0,
             Node::Arg(_) | Node::Param(_) | Node::Link | Node::Load(..) => 0.0,
             _ => 1.0 + self.operands(x).iter().map(|&y| self.price(y)).sum::<f64>(),
         }
@@ -922,7 +952,7 @@ impl Flow {
                     plans[&j]
                         .computed
                         .iter()
-                        .filter(|&&x| self.number(x).is_none() || resting(k, &x)),
+                        .filter(|&&x| !self.constant_like(x) || resting(k, &x)),
                 );
                 at = self.blocks[j].above;
             }
@@ -978,7 +1008,7 @@ impl Flow {
                 for x in &plan.computed {
                     live.remove(x);
                 }
-                live.retain(|x| self.number(*x).is_none() || resting(k, x));
+                live.retain(|x| !self.constant_like(*x) || resting(k, x));
                 if live != plan.live {
                     plans.get_mut(&k).unwrap().live = live;
                     changed = true;
@@ -1042,6 +1072,25 @@ impl Flow {
             own.extend(0..self.answers.max(1) as Reg);
         }
         out
+    }
+
+    fn waits(
+        &self,
+        plans: &BTreeMap<usize, Plan>,
+        rates: &BTreeMap<usize, f64>,
+        weights: &BTreeMap<Term, f64>,
+    ) -> BTreeSet<Term> {
+        let mut across = BTreeMap::<Term, f64>::new();
+        for &k in &self.order {
+            if matches!(self.blocks[k].end, End::Call(..)) {
+                for x in self.leaving(k, plans) {
+                    *across.entry(x).or_default() += rates[&k];
+                }
+            }
+        }
+        let used = |x: &Term| weights.get(x).copied().unwrap_or(0.0);
+        across.retain(|x, calls| *calls * 2.0 > used(x));
+        across.into_keys().collect()
     }
 
     fn cold(&self) -> BTreeSet<usize> {
@@ -1313,6 +1362,9 @@ impl Flow {
         for region in (0..crate::model::INPUTS).map(crate::model::Region) {
             self.term(Node::Arg(region.0));
         }
+        for slot in self.fixed.clone().into_keys().filter(|&j| j >= TABLES) {
+            self.term(Node::Arg(slot));
+        }
         let linked = self.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
         if linked {
             self.term(Node::Link);
@@ -1345,7 +1397,8 @@ impl Flow {
             };
             let past = self.leaving(k, &plans);
             let kept = |x: &Term| past.contains(x) || returned(callees[*index], args, *x).is_some();
-            let own = |x: &Term| matches!(self.node(*x), Node::Arg(_));
+            let own =
+                |x: &Term| matches!(self.node(*x), Node::Arg(_)) && self.table_at(*x).is_none();
             out.extend(
                 past.iter()
                     .chain(args)
@@ -1385,6 +1438,10 @@ impl Flow {
         let rates = self.rates();
         loop {
             let avoid = self.hazards(&plans, callees, &saved);
+            let waits = match mode.deep {
+                true => self.waits(&plans, &rates, &weights),
+                false => BTreeSet::new(),
+            };
             let limits = Limits {
                 signs: self.signs(),
                 file: if private { 15 } else { 16 },
@@ -1396,6 +1453,7 @@ impl Flow {
                 reuse: &reuse,
                 parked: &parked,
                 apart: &apart,
+                waits: &waits,
                 at: std::cell::Cell::new(self.order[0]),
             };
             let found = match self.assign(callees, &plans, &avoid, &limits) {
@@ -1647,6 +1705,22 @@ impl Flow {
                 .any(|&k| calls(k) || uses(k))
     }
 
+    fn lengths(&self, k: usize, plan: &Plan) -> BTreeMap<Term, usize> {
+        let mut first = BTreeMap::<Term, usize>::new();
+        let mut out = BTreeMap::<Term, usize>::new();
+        for (i, &x) in plan.computed.iter().enumerate() {
+            first.entry(x).or_insert(i);
+            for y in self.operands(x) {
+                out.insert(y, i - first.get(&y).copied().unwrap_or(0));
+            }
+        }
+        for x in self.roots(k) {
+            let from = first.get(&x).copied().unwrap_or(0);
+            out.insert(x, plan.computed.len() - from);
+        }
+        out
+    }
+
     fn costs(
         &self,
         plans: &BTreeMap<usize, Plan>,
@@ -1679,11 +1753,14 @@ impl Flow {
                 *spans.entry(x).or_default() += weight;
                 uses.entry(x).or_default();
             }
+            for (x, length) in self.lengths(k, plan) {
+                *spans.entry(x).or_default() += weight * length as f64 / STRETCH;
+            }
         }
         let costs = uses
             .iter()
             .filter(|(&x, _)| {
-                self.number(x).is_none()
+                !self.constant_like(x)
                     && !self.wide.contains(&x)
                     && (private || self.node(x) != Node::Link)
             })
@@ -1828,6 +1905,7 @@ impl Flow {
                 spared: BTreeMap::new(),
                 twins: BTreeMap::new(),
                 turns: BTreeMap::new(),
+                quads: BTreeMap::new(),
             };
             let plan = &plans[&k];
             let read = self.drawn(&plan.computed, &plan.twins);
@@ -2017,6 +2095,7 @@ impl Flow {
                     spared: m.spared,
                     twins: m.twins,
                     turns: m.turns,
+                    quads: m.quads,
                     back,
                     chain,
                     choice,
@@ -2114,7 +2193,12 @@ impl Flow {
                 touched.extend(&callees[index].touched);
             }
         }
-        touched.extend(self.fixed.keys().map(|&slot| input(slot)));
+        touched.extend(
+            self.fixed
+                .keys()
+                .filter(|&&j| j < TABLES)
+                .map(|&slot| input(slot)),
+        );
         if !self.glides.is_empty() {
             touched.extend(VECTOR..HIGH);
             touched.extend((VECTOR..HIGH).filter_map(lost));
@@ -2149,7 +2233,7 @@ impl Flow {
         let own = size;
         let segment = segments.get_mut(&self.order[0]).unwrap();
         let mut open = Vec::new();
-        for (&slot, &count) in &self.fixed {
+        for (&slot, &count) in self.fixed.iter().filter(|x| *x.0 < TABLES) {
             spots.insert(slot, size as u16);
             let base = self.ids.get(&Node::Arg(slot));
             if base.is_some_and(|x| segment.entry.contains_key(x)) {
@@ -2174,6 +2258,8 @@ impl Flow {
         segment.twins = twins.map(|(i, pair)| (i + shift, pair)).collect();
         let turns = std::mem::take(&mut segment.turns).into_iter();
         segment.turns = turns.map(|(i, turned)| (i + shift, turned)).collect();
+        let quads = std::mem::take(&mut segment.quads).into_iter();
+        segment.quads = quads.map(|(i, x)| (i + shift, x)).collect();
         segment.code.splice(0..0, open);
         for segment in segments.values_mut() {
             if segment.code.last() == Some(&Insn::Ret) {
@@ -2206,6 +2292,9 @@ impl Flow {
             let op = Vector::Write(regs[1], regs[0], off);
             m.code.push(Insn::Vector(op));
             return Ok(());
+        }
+        if self.whole.contains_key(&x) {
+            return self.put_whole(m, x, &regs);
         }
         if let Some(form) = self.form(x) {
             return self.lanes(m, x, form, &regs);
@@ -2384,6 +2473,12 @@ impl Flow {
             Node::Scan(_, _, _, class, _) => {
                 self.sift(&mut m.code, d, &regs, class);
             }
+            Node::Arg(slot) if slot >= TABLES => {
+                m.code.push(Insn::Table(d, ((slot - TABLES) / 2) as u16, 0));
+                if self.tested {
+                    m.code.push(Insn::Word(0));
+                }
+            }
             Node::Arg(_) | Node::Param(_) => return Err("missing register for an input".into()),
             Node::Store(..) | Node::Memory | Node::After | Node::Link => {
                 return Err("memory has no register".into())
@@ -2396,6 +2491,16 @@ impl Flow {
         if m.limits.spilled.contains(&x) {
             m.stash(x, d)?;
         }
+        Ok(())
+    }
+
+    fn put_whole(&self, m: &mut Machine, x: Term, regs: &[Reg]) -> Result<(), Stop> {
+        let op = match self.plain {
+            true => Vector::Put(regs[2], regs[0], regs[1]),
+            false => Vector::Write(regs[1], regs[0], self.places[&x].1),
+        };
+        m.quads.insert(m.code.len(), x);
+        m.code.push(Insn::Vector(op));
         Ok(())
     }
 
@@ -2430,6 +2535,7 @@ impl Flow {
             }
             false => m.vector(x, &[])?,
         };
+        m.quads.insert(m.code.len(), x);
         m.code.push(Insn::Vector(form.make.code(d, regs)));
         m.hold(x, d);
         Ok(())
@@ -2893,6 +2999,10 @@ pub(super) fn layout(parts: &mut [super::Part], lead: usize, most: usize) -> Res
                         Some(off) => Insn::Call(off as u32),
                         None => Insn::Again((at - to) as u32),
                     };
+                }
+                if let Insn::Outer(k) = *op {
+                    let at = bases[index] + segment.offset + 4 * i;
+                    *op = Insn::Again((at + 8 - 4 * usize::from(k)) as u32);
                 }
             }
         }

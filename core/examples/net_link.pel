@@ -441,7 +441,8 @@ fn port_add(t: &mut [u64], from: usize, end: usize, port: usize) -> Answer
 }
 
 fn link_open(t: &mut [u64], k: &[u64]) -> bool
-    ensures result == true ==> link_right(t) == true
+    ensures result == true ==> link_right(t) == true && t[CONNS] == k[CONNS - 1] && t[SIDE] == k[SIDE - 1],
+        forall i in BUCKET_MASK..t.len(): result == true ==> t[i] == 0
 {
     if k.len() < SETTINGS || t.len() < ARP_END { return false; }
     let now = k[NOW];
@@ -456,7 +457,7 @@ fn link_open(t: &mut [u64], k: &[u64]) -> bool
     if local == 0 || local > LOW32 || mask > LOW32 || gate > LOW32 || mac > LOW48 { return false; }
     let mut i = 0;
     while i < t.len()
-        invariant i <= t.len()
+        invariant i <= t.len(), forall j in 0..i: t[j] == 0
     {
         t[i] = 0;
         i = i + 1;

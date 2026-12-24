@@ -821,6 +821,20 @@ impl Context {
     }
 }
 
+fn unmirrored(g: &Goal) -> Option<Goal> {
+    let mut seen = Vec::<(Term, Term)>::new();
+    let mut less = g.clone();
+    less.asms.retain(|(_, t)| {
+        let Some((l, r)) = t.dest_eq() else { return true };
+        let again = seen.iter().any(|(a, b)| a == r && b == l);
+        if !again {
+            seen.push((l.clone(), r.clone()));
+        }
+        !again
+    });
+    (less.asms.len() < g.asms.len()).then_some(less)
+}
+
 impl Goal {
     pub fn show(&self) -> String {
         let mut out = self.asms.display();
@@ -4131,6 +4145,9 @@ impl Context {
             ("reflect", args) => self.reflect(g, &list(args), k),
             ("apply_some", [Arg::Id(n)]) => self.apply_some(g, n, k),
             ("only", args) => {
+                if !matches!(args, [] | [Arg::List(_)]) {
+                    return Err("only: write the names in brackets, `only [a, b]`".into());
+                }
                 let keep = list(args);
                 let mut sub = g.clone();
                 sub.asms.retain(|(n, _)| keep.iter().any(|k| k == n));
@@ -4169,7 +4186,15 @@ impl Context {
                 let names = list(args);
                 let eq = match name == "simp" {
                     true => crate::cert::rewrote(g, &mut |g| {
-                        let result = self.simplifier(g, &names, true, true)?.conv(&g.concl);
+                        let mut result = self.simplifier(g, &names, true, true)?.conv(&g.concl);
+                        if result.as_ref().is_err_and(|e| Simp::cycle(e)) {
+                            if let Some(less) = unmirrored(g) {
+                                let again = self.simplifier(&less, &names, true, true).and_then(|s| s.conv(&g.concl));
+                                if again.as_ref().is_ok_and(|th| rhs(th).is_ok_and(|t| is_const(&t, "T"))) {
+                                    result = again;
+                                }
+                            }
+                        }
                         match result {
                             Err(e) if !names.is_empty() && Simp::cycle(&e) => {
                                 match self.simplifier(g, &names, true, false)?.conv(&g.concl) {

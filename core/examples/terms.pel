@@ -337,6 +337,7 @@ const ETA: usize = 13;
 const SELECT: usize = 14;
 const INJECT: usize = 15;
 const ABSURD: usize = 16;
+const RECALL: usize = 17;
 
 spec fn sort(a: &[u32], i: usize) -> bool { field(a, i, 0) <= FUN }
 
@@ -685,8 +686,11 @@ spec fn rule(a: &[u32], i: usize, h: usize, c: usize, u: usize, v: usize, w: usi
     else if u == SELECT { by_select(a, i, h, c, v) == true }
     else if u == INJECT { by_inject(a, i, h, c, v) == true }
     else if u == ABSURD { by_absurd(a, i, h, v) == true }
+    else if u == RECALL { true }
     else { false }
 }
+
+spec fn recalled(a: &[u32], i: usize) -> bool { field(a, i, 0) == THM && field(a, i, 5) == RECALL }
 
 spec fn proves(a: &[u32], i: usize, h: usize, c: usize, u: usize, v: usize, w: usize) -> bool {
     link(a, i, h) == true && c < i && term(a, c) == true && field(a, c, 5) == 0 && isbool(a, field(a, c, 3)) == true
@@ -1016,7 +1020,7 @@ lemma spans_on(a: &[u32], b: &[u32], n: usize, l: usize, but: usize, m: usize)
     span_on(a, b, n, l, NONE, but, m, l + 1);
 }
 
-lemma stated(a: &[u32], v: usize)
+lemma shown_type(a: &[u32], v: usize)
     ensures fine(a, v) == true && field(a, v, 0) == THM ==> field(a, v, 2) < v,
         fine(a, v) == true && field(a, v, 0) == THM ==> link(a, v, field(a, v, 1)) == true
 {}
@@ -1034,7 +1038,7 @@ lemma thm_in(a: &[u32], n: usize, i: usize, v: usize)
     ensures i <= n && thm(a, i, v) == true ==> v < n, i <= n && thm(a, i, v) == true ==> field(a, v, 2) < n,
         i <= n && thm(a, i, v) == true ==> link(a, n, field(a, v, 1)) == true
 {
-    stated(a, v);
+    shown_type(a, v);
     linked(a, v, n, field(a, v, 1));
 }
 
@@ -2180,6 +2184,27 @@ lemma carry(a: &[u32], m: usize, p: usize, ty: usize, t: usize, e: usize, d: usi
     carry(a, m, p, ty, field(a, t, 2), e + 1, d + 1, field(a, r, 2), k - 1, c);
 }
 
+lemma unrecalled(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize)
+    requires node(a, n, k, x, y, z) == true, back_by(a, n, u, v, w) == true, k == THM ==> u != RECALL
+    ensures recalled(a, n) == false
+{}
+
+lemma still_plain(o: &[u32], a: &[u32], c: usize, i: usize)
+    requires a.len() == o.len(), c * 8 <= a.len(), forall x in 0..c * 8: a[x] == o[x], i < c
+    ensures recalled(a, i) == recalled(o, i)
+{
+    even(o, a, c, i, 0);
+    even(o, a, c, i, 5);
+}
+
+lemma plain_more(o: &[u32], a: &[u32], n: usize, c: usize, e: usize, i: usize)
+    requires a.len() == o.len(), c * 8 <= a.len(), forall x in 0..c * 8: a[x] == o[x], forall x in n..c: recalled(o, x) == false,
+        forall x in c..e: recalled(a, x) == false, n <= i, i < e
+    ensures recalled(a, i) == false
+{
+    if i < c { still_plain(o, a, c, i); }
+}
+
 fn place(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize, at: usize, d: usize) -> (usize, usize)
     requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, k < 32, x <= NONE, y <= NONE, z <= NONE,
         u <= NONE, v <= NONE, w <= NONE, d < h.len(), at < h.len(), h[at] == 0,
@@ -2187,10 +2212,11 @@ fn place(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z
         full(h, mix(k, x, y, z, h.len() - 1), d) == true,
         forall e in 0..d: other(h, a, spot(h.len(), mix(k, x, y, z, h.len() - 1), e), k, x, y, z) == true,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true, forall i in 0..n: fine(a, i) == true,
-        shape(a, n, k, x, y, z, u, v, w) == true
+        shape(a, n, k, x, y, z, u, v, w) == true, k == THM ==> u != RECALL
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
         forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in n..result.1: recalled(a, i) == false,
         forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
         forall i in 0..result.1: fine(a, i) == true,
         result.0 != NONE ==> node(a, result.0, k, x, y, z) == true
@@ -2212,6 +2238,7 @@ fn place(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z
     forall i in 0..n: kept_shape(b, a, n, n, i);
     shaped(b, a, n, k, x, y, z, u, v, w);
     fresh(a, n, k, x, y, z, u, v, w);
+    unrecalled(a, n, k, x, y, z, u, v, w);
     return (n, n + 1);
 }
 
@@ -2219,10 +2246,11 @@ fn add(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: 
     requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE,
         forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
         forall i in 0..n: fine(a, i) == true, k < 32, x <= NONE, y <= NONE, z <= NONE, u <= NONE, v <= NONE, w <= NONE,
-        shape(a, n, k, x, y, z, u, v, w) == true
+        shape(a, n, k, x, y, z, u, v, w) == true, k == THM ==> u != RECALL
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
         forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in n..result.1: recalled(a, i) == false,
         forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
         forall i in 0..result.1: fine(a, i) == true,
         result.0 != NONE ==> node(a, result.0, k, x, y, z) == true
@@ -2233,6 +2261,7 @@ fn add(h: &mut [u32], a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: 
     if c == n { return (r, n); }
     shaped(b, a, n, k, x, y, z, u, v, w);
     fresh(a, n, k, x, y, z, u, v, w);
+    unrecalled(a, n, k, x, y, z, u, v, w);
     return (n, n + 1);
 }
 
@@ -2298,6 +2327,7 @@ fn join(h: &mut [u32], a: &mut [u32], n: usize, t: usize, x: usize, y: usize) ->
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
         forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in n..result.1: recalled(a, i) == false,
         forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
         forall i in 0..result.1: fine(a, i) == true,
         result.0 != NONE ==> node(a, result.0, APP, x, y, old(field(a, t, 3))) == true
@@ -2322,6 +2352,7 @@ fn cover(h: &mut [u32], a: &mut [u32], n: usize, t: usize, y: usize) -> (usize, 
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
         forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in n..result.1: recalled(a, i) == false,
         forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
         forall i in 0..result.1: fine(a, i) == true,
         result.0 != NONE ==> node(a, result.0, LAM, old(field(a, t, 1)), y, old(field(a, t, 3))) == true
@@ -2529,6 +2560,7 @@ fn leaves(h: &mut [u32], a: &mut [u32], n: usize, m: usize, p: usize, t: usize, 
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
         forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in n..result.1: recalled(a, i) == false,
         forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
         forall i in 0..result.1: fine(a, i) == true,
         result.0 != NONE ==> done(a, m, p, t, d, result.0) == true
@@ -2664,6 +2696,7 @@ fn step(h: &mut [u32], a: &mut [u32], n: usize, q: &[u32], g: usize, m: usize, p
     ensures result.1 < NONE, result.1 * 8 <= a.len(), n <= result.1,
         result.0 != NONE ==> result.0 < result.1,
         forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in n..result.1: recalled(a, i) == false,
         forall i in 0..result.1: placed(h, a, i) == true, forall i in 0..result.1: new(a, i, i) == true,
         forall i in 0..result.1: fine(a, i) == true,
         result.0 != NONE ==> done(a, m, p, t, d, result.0) == true,
@@ -2786,6 +2819,7 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
         result.0 != NONE ==> result.0 < result.1,
         result.0 != NONE ==> done(a, m, p, root, 0, result.0) == true,
         forall i in 0..n * 8: a[i] == old(a[i]),
+        forall i in n..result.1: recalled(a, i) == false,
         forall i in 0..result.1: placed(h, a, i) == true,
         forall i in 0..result.1: new(a, i, i) == true,
         forall i in 0..result.1: fine(a, i) == true,
@@ -2813,6 +2847,7 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
         invariant k * 2 <= s.len(), n <= c, c < NONE, c * 8 <= a.len(),
             forall i in 0..k: todo(s, c, i) == true,
             forall i in 0..n * 8: a[i] == b[i],
+            forall i in n..c: recalled(a, i) == false,
             forall i in 0..c: placed(h, a, i) == true,
             forall i in 0..c: new(a, i, i) == true,
             forall i in 0..c: fine(a, i) == true, role(a, m, p) == true,
@@ -2832,6 +2867,7 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
         forall i in 0..k: wider(s, c, e, i);
         cast(o, a, c, m, p);
         forall i in 0..n * 8: kept(o, a, c, i);
+        forall i in n..e: plain_more(o, a, n, c, e, i);
         if r == NONE {
             if w == NONE || k * 2 + 2 > s.len() { return (NONE, e); }
             snapshot v = s;
@@ -2846,6 +2882,7 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
             forall i in 0..e: rests(x, h, z, a, e, i);
             forall i in 0..e: solo(z, a, i, i, e);
             forall i in 0..e: kept_shape(z, a, e, e, i);
+            forall i in n..e: plain_more(z, a, n, e, e, i);
             cast(z, a, e, m, p);
             forall i in 0..q.len(): firm(z, a, e, qq, q, g, m, p, i);
             forall i in 0..q.len(): older(qq, q, g + 1, i);
@@ -2864,6 +2901,7 @@ fn rebuild(h: &mut [u32], a: &mut [u32], n: usize, q: &mut [u32], s: &mut [u32],
         forall i in 0..e: rests(x, h, z, a, e, i);
         forall i in 0..e: solo(z, a, i, i, e);
         forall i in 0..e: kept_shape(z, a, e, e, i);
+        forall i in n..e: plain_more(z, a, n, e, e, i);
         cast(z, a, e, m, p);
         forall i in 0..k: same(v, s, e, i);
         forall i in 0..q.len(): firm(z, a, e, q, q, g, m, p, i);
@@ -3172,7 +3210,7 @@ fn try_deduct(a: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize) -> bo
 
 fn judge(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
-    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true, result == true ==> u != RECALL
 {
     if u == REFL {
         let f = try_refl(a, n, c);
@@ -4074,7 +4112,7 @@ fn try_beta(a: &[u32], n: usize, c: usize, e: usize) -> bool
 
 fn axioms(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
-    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true, result == true ==> u != RECALL
 {
     if u == DEFN {
         let g = try_defn(a, n, c, d);
@@ -4111,7 +4149,7 @@ fn axioms(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize,
 
 fn shifts(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
-    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true, result == true ==> u != RECALL
 {
     let i = is_thm(a, n, v);
     if i == false { return false; }
@@ -4128,7 +4166,7 @@ fn shifts(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize,
 
 fn rules(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, c < n, link(a, n, h) == true
-    ensures result == true ==> rule(a, n, h, c, u, v, w) == true
+    ensures result == true ==> rule(a, n, h, c, u, v, w) == true, result == true ==> u != RECALL
 {
     if u == ABS {
         let g = try_abs(a, n, h, c, v, w, d, e, f);
@@ -4152,7 +4190,7 @@ fn rules(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, 
 
 fn try_thm(a: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
-    ensures result == true ==> proves(a, n, h, c, u, v, w) == true
+    ensures result == true ==> proves(a, n, h, c, u, v, w) == true, result == true ==> u != RECALL
 {
     let i = is_link(a, n, h);
     if i == false { return false; }
@@ -4437,7 +4475,8 @@ fn try_fact(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, d: usiz
 
 fn admit(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize, d: usize, e: usize, f: usize) -> (usize, usize)
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, x <= NONE, u <= NONE, v <= NONE
-    ensures result.0 <= NONE, result.1 <= NONE, result.0 != NONE ==> shape(a, n, k, x, y, z, result.0, result.1, w) == true
+    ensures result.0 <= NONE, result.1 <= NONE, result.0 != NONE ==> shape(a, n, k, x, y, z, result.0, result.1, w) == true,
+        k == THM ==> result.0 != RECALL
 {
     if k == THM {
         if z != 0 { return (NONE, 0); }
@@ -4541,7 +4580,7 @@ pub fn term_derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
         forall i in 0..s[0]: fine(a, i) == true,
         q.len() >= 4, q.len() < 4294967296, s[1] < NONE - 1, forall e in 0..q.len(): aged(q, s[1] + 1, e) == true
     ensures s[0] < NONE, s[0] * 8 <= a.len(), old(s[0]) <= s[0], s[1] < NONE,
-        forall i in 0..old(s[0]) * 8: a[i] == old(a[i]),
+        forall i in 0..old(s[0]) * 8: a[i] == old(a[i]), forall i in old(s[0])..s[0]: recalled(a, i) == false,
         forall i in 0..s[0]: placed(h, a, i) == true, forall i in 0..s[0]: new(a, i, i) == true,
         forall i in 0..s[0]: fine(a, i) == true,
         forall e in 0..q.len(): aged(q, s[1] + 1, e) == true,
@@ -4562,6 +4601,7 @@ pub fn term_derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
         snapshot d = a;
         let z = seal(h, a, q, s, e, g);
         forall j in 0..n * 8: kept(d, a, e, j);
+        forall j in n..e: plain_more(d, a, n, e, e, j);
         return NONE;
     }
     exhibits(a, e, DONE + m, p, t, r);
@@ -4569,11 +4609,13 @@ pub fn term_derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
     snapshot l = q;
     let (i, c) = add(h, a, e, DONE + m, p, t, r, 0, 0, 0);
     forall j in 0..n * 8: kept(o, a, e, j);
+    forall j in n..c: plain_more(o, a, n, e, c, j);
     assert forall j in 0..q.len(): q[j] == l[j];
     forall j in 0..q.len(): older(l, q, g + 1, j);
     snapshot d = a;
     let z = seal(h, a, q, s, c, g);
     forall j in 0..n * 8: kept(d, a, c, j);
+    forall j in n..c: plain_more(d, a, n, c, c, j);
     nodes(d, a, c, i, DONE + m, p, t, field(d, i, 3));
     alike(d, a, c, i);
     return i;
@@ -4585,7 +4627,7 @@ pub fn term_admit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) ->
         forall i in 0..s[0]: fine(a, i) == true,
         q.len() >= 4, q.len() < 4294967296, s[1] < NONE - 1, forall e in 0..q.len(): aged(q, s[1] + 1, e) == true
     ensures s[0] < NONE, s[0] * 8 <= a.len(), old(s[0]) <= s[0], s[1] < NONE,
-        forall i in 0..old(s[0]) * 8: a[i] == old(a[i]),
+        forall i in 0..old(s[0]) * 8: a[i] == old(a[i]), forall i in old(s[0])..s[0]: recalled(a, i) == false,
         forall i in 0..s[0]: placed(h, a, i) == true, forall i in 0..s[0]: new(a, i, i) == true,
         forall i in 0..s[0]: fine(a, i) == true,
         forall e in 0..q.len(): aged(q, s[1] + 1, e) == true,
@@ -4613,6 +4655,7 @@ pub fn term_admit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) ->
     snapshot b = a;
     let o = seal(h, a, q, s, c, g);
     forall j in 0..n * 8: kept(b, a, c, j);
+    forall j in n..c: plain_more(b, a, n, c, c, j);
     nodes(b, a, c, e, k, x, y, z);
     return e;
 }

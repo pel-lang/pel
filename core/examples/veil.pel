@@ -1,0 +1,218 @@
+use system: AGAIN;
+use cache;
+use server;
+use clients;
+use tls;
+
+const V_PHASE: usize = 8896;
+const V_IN_FROM: usize = 8904;
+const V_IN_TO: usize = 8912;
+const V_TEXT_FROM: usize = 8920;
+const V_TEXT_TO: usize = 8928;
+const V_OUT_FROM: usize = 8936;
+const V_OUT_TO: usize = 8944;
+const V_STATE: usize = 8896;
+const V_IN: usize = 8960;
+const V_IN_MOST: usize = 17408;
+const V_TEXT: usize = 26368;
+const V_OUT: usize = 43008;
+const V_OUT_MOST: usize = 34816;
+const VEIL: usize = 77824;
+const VEIL_NAME: usize = 8192;
+
+const SAFE_AT: usize = 17304;
+const SAFE_NAME: usize = 17312;
+const SAFE_DOOR: usize = 17328;
+
+const SHAKING: usize = 0;
+const TALKING: usize = 1;
+const HEARD_ALL: usize = 2;
+
+fn veil_of(a: &[u8], i: usize) -> usize {
+    return a.read_u64_le(SAFE_AT) + VEIL_NAME + i * VEIL;
+}
+
+fn veil_left(a: &[u8], i: usize) -> bool {
+    if field(a, i, F_SAFE) == 0 { return false; }
+    let v = veil_of(a, i);
+    return a.read_u64_le(v + V_OUT_FROM) < a.read_u64_le(v + V_OUT_TO);
+}
+
+fn veil_wipe(a: &mut [u8], from: usize, to: usize) -> usize {
+    let mut p = from;
+    while p < to {
+        a.write_u64_le(p, 0);
+        p = p + 8;
+    }
+    return 0;
+}
+
+fn veil_new(a: &mut [u8], i: usize) -> bool with io {
+    let v = veil_of(a, i);
+    let (_, dull) = random(a[0..64]);
+    if dull != 0 { return false; }
+    let told = tls_open(a[v..v + V_STATE], a[0..64]);
+    veil_wipe(a, 0, 64);
+    veil_wipe(a, v + V_PHASE, v + V_IN);
+    put_field(a, i, F_STUFFED, 0);
+    if told != Tls::Go { return false; }
+    put_field(a, i, F_SAFE, 1);
+    return true;
+}
+
+fn veil_queue(a: &mut [u8], v: usize, n: usize) -> bool {
+    let from = a.read_u64_le(v + V_OUT_FROM);
+    let mut to = a.read_u64_le(v + V_OUT_TO);
+    if to + n > V_OUT_MOST {
+        slide_down(a, v + V_OUT, v + V_OUT + from, v + V_OUT + to);
+        to = to - from;
+        a.write_u64_le(v + V_OUT_FROM, 0);
+    }
+    a.write_u64_le(v + V_OUT_TO, to);
+    if to + n > V_OUT_MOST { return false; }
+    let mut k = 0;
+    while k < n {
+        a[v + V_OUT + to + k] = a[v + V_TEXT + k];
+        k = k + 1;
+    }
+    a.write_u64_le(v + V_OUT_TO, to + n);
+    return true;
+}
+
+fn veil_flush(a: &mut [u8], v: usize, file: usize) -> bool with io {
+    let mut from = a.read_u64_le(v + V_OUT_FROM);
+    let to = a.read_u64_le(v + V_OUT_TO);
+    while from < to {
+        let (n, error) = send(file, a[v + V_OUT + from..v + V_OUT + to]);
+        if error == AGAIN { break; }
+        if error != 0 && error != INTERRUPTED || error == 0 && n == 0 { return false; }
+        if error == 0 { from = from + n; }
+    }
+    a.write_u64_le(v + V_OUT_FROM, from);
+    if from == to {
+        a.write_u64_le(v + V_OUT_FROM, 0);
+        a.write_u64_le(v + V_OUT_TO, 0);
+    }
+    return true;
+}
+
+fn veil_give(a: &mut [u8], i: usize, file: usize, from: usize, to: usize) -> (usize, bool) with io {
+    let v = veil_of(a, i);
+    let mut at = from;
+    let mut good = veil_flush(a, v, file);
+    while good == true && at < to && a.read_u64_le(v + V_OUT_TO) == 0 {
+        let (used, told) = tls_send(a[v..v + V_STATE], a[v + V_OUT..v + VEIL], a[at..to]);
+        if told != Tls::Send || used == 0 { return (at - from, false); }
+        a.write_u64_le(v + V_OUT_TO, tls_made(a[v..v + V_STATE]));
+        at = at + used;
+        good = veil_flush(a, v, file);
+    }
+    return (at - from, good);
+}
+
+fn veil_move(a: &mut [u8], b: Board, i: usize, v: usize) -> bool {
+    let p = a.read_u64_le(v + V_TEXT_FROM);
+    let q = a.read_u64_le(v + V_TEXT_TO);
+    if p == q { return true; }
+    let c = client_at(a, i);
+    let o = space(b, c, i);
+    let mut from = c.from;
+    let mut to = c.to;
+    if from == to {
+        from = 0;
+        to = 0;
+    }
+    if from > 0 && to + (q - p) > o.size {
+        to = slide_down(a, o.base, o.base + from, o.base + to) - o.base;
+        from = 0;
+    }
+    let mut n = q - p;
+    if n > o.size - to { n = o.size - to; }
+    copy(a[o.base + to..o.base + to + n], a[v + V_TEXT + p..v + V_TEXT + p + n]);
+    put_client(a, i, Client { from: from, to: to + n, ..c });
+    put_field(a, i, F_TAKEN, field(a, i, F_TAKEN) + n);
+    a.write_u64_le(NET_IN, a.read_u64_le(NET_IN) + n);
+    a.write_u64_le(v + V_TEXT_FROM, p + n);
+    if p + n < q { return false; }
+    a.write_u64_le(v + V_TEXT_FROM, 0);
+    a.write_u64_le(v + V_TEXT_TO, 0);
+    return true;
+}
+
+fn veil_in(a: &mut [u8], b: Board, i: usize) -> bool with io {
+    let v = veil_of(a, i);
+    let file = client_at(a, i).file;
+    let mut from = a.read_u64_le(v + V_IN_FROM);
+    let mut to = a.read_u64_le(v + V_IN_TO);
+    if from > 0 {
+        to = slide_down(a, v + V_IN, v + V_IN + from, v + V_IN + to) - (v + V_IN);
+        from = 0;
+    }
+    let mut over = false;
+    if to < V_IN_MOST {
+        let (n, error) = receive(file, a[v + V_IN + to..v + V_IN + V_IN_MOST]);
+        if error != 0 && error != AGAIN && error != INTERRUPTED { return false; }
+        if error == 0 && n == 0 { over = true; }
+        to = to + n;
+    }
+    a.write_u64_le(v + V_IN_TO, to);
+    a.write_u64_le(v + V_IN_FROM, from);
+    let name = a.read_u64_le(SAFE_AT);
+    let name_end = name + a.read_u64_le(SAFE_NAME);
+    let mut gained = false;
+    let mut more = true;
+    let mut turn = 0;
+    while turn <= V_IN_MOST && more == true {
+        turn = turn + 1;
+        if a.read_u64_le(v + V_TEXT_TO) != 0 { gained = true; }
+        if veil_move(a, b, i, v) == false {
+            put_field(a, i, F_STUFFED, 1);
+            return true;
+        }
+        let phase = a.read_u64_le(v + V_PHASE);
+        let mut used = 0;
+        let mut told = Tls::Need;
+        if phase == HEARD_ALL {
+            more = false;
+        } else if phase == SHAKING {
+            if from < to && (a[v + V_IN + from] < 20 || a[v + V_IN + from] > 23) { return false; }
+            let (x, y) = tls_accept(a[v..v + V_STATE], a[v + V_TEXT..v + V_OUT], a[v + V_IN + from..v + V_IN + to], a[name..name_end]);
+            used = x;
+            told = y;
+        } else {
+            let (x, y) = tls_receive(a[v..v + V_STATE], a[v + V_TEXT..v + V_OUT], a[v + V_IN + from..v + V_IN + to]);
+            used = x;
+            told = y;
+        }
+        let made = tls_made(a[v..v + V_STATE]);
+        from = from + used;
+        a.write_u64_le(v + V_IN_FROM, from);
+        if told == Tls::Need {
+            more = false;
+        } else if told == Tls::Data {
+            a.write_u64_le(v + V_TEXT_TO, made);
+        } else if told == Tls::Open {
+            a.write_u64_le(v + V_PHASE, TALKING);
+        } else if told == Tls::Send {
+            if veil_queue(a, v, made) == false { return false; }
+        } else if told == Tls::End {
+            a.write_u64_le(v + V_PHASE, HEARD_ALL);
+        } else if told != Tls::Go {
+            if told == Tls::Fail { veil_queue(a, v, made); }
+            return false;
+        }
+    }
+    put_field(a, i, F_STUFFED, 0);
+    if a.read_u64_le(v + V_PHASE) == HEARD_ALL { over = true; }
+    return over == false || gained;
+}
+
+fn veil_close(a: &mut [u8], i: usize, file: usize) -> usize with io {
+    let v = veil_of(a, i);
+    let (n, told) = tls_end(a[v..v + V_STATE], a[v + V_TEXT..v + V_OUT]);
+    if told == Tls::Send { veil_queue(a, v, n); }
+    let _ = veil_flush(a, v, file);
+    veil_wipe(a, v, v + V_OUT);
+    put_field(a, i, F_SAFE, 0);
+    return 0;
+}

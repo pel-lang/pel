@@ -326,13 +326,14 @@ impl Flow {
                     facts.extend(self.facts_after(from));
                     let wanted = self.blocks[k].inferred.clone();
                     let before = wanted.len();
-                    let kept = wanted
-                        .into_iter()
-                        .filter(|&f| {
-                            let goal = self.replace_fact(f, &args);
-                            self.entails(&facts, goal)
-                        })
-                        .collect::<Vec<_>>();
+                    let mut kept = Vec::new();
+                    for fact in wanted {
+                        let goal = self.replace_fact(fact, &args);
+                        let gaps = self.gaps(goal);
+                        if gaps.iter().chain([&goal]).all(|&f| self.entails(&facts, f)) {
+                            kept.push(fact);
+                        }
+                    }
                     changed |= kept.len() != before;
                     self.blocks[k].inferred = kept;
                 }

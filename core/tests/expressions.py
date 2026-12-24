@@ -16,6 +16,13 @@ HEAD = """#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 typedef unsigned __int128 wide;
+#if !defined(PLAIN)
+#define REFERENCE static
+#elif defined(__clang__)
+#define REFERENCE __attribute__((optnone, noinline)) static
+#else
+#define REFERENCE __attribute__((optimize("O0"), noinline)) static
+#endif
 typedef struct { uint64_t t[80]; uint64_t u[80]; uint32_t h[64]; uint16_t w[4200]; uint8_t s[256]; int32_t g[64]; int16_t r[64]; int8_t q[64]; uint8_t end[64]; } Memory;
 static inline uint64_t carry(uint64_t a, uint64_t b) { return (uint64_t)(((wide)a + b) >> 64); }
 static inline uint64_t high(uint64_t a, uint64_t b) { return (uint64_t)((wide)a * b >> 64); }
@@ -374,7 +381,7 @@ class Maker:
         mark = "inline fn" if rng.random() < 0.6 else "fn"
         pel = f"{mark} {name}(x: usize, y: usize) -> usize\n{{\n"
         pel += "".join(f"    let {n} = {v.pel};\n" for n, v in lets) + f"    return {end};\n}}\n\n"
-        c = f"static uint64_t {name}(uint64_t x, uint64_t y) {{ (void)x; (void)y;\n"
+        c = f"REFERENCE uint64_t {name}(uint64_t x, uint64_t y) {{ (void)x; (void)y;\n"
         c += "".join(f"    uint64_t {n} = {v.c};\n" for n, v in lets) + f"    return {end};\n}}\n"
         self.cells, self.values, self.near = cells, [], None
         return name, pel, c
@@ -409,7 +416,7 @@ class Maker:
         pel += f"    requires {', '.join(needs)}\n" if needs else ""
         pel += "{\n" + "\n".join(self.pel) + f"\n    return {end};\n}}\n"
         shape = [f"{CTYPES[SLICES[n][0]]} *{n}" for n in self.cells] + [f"uint64_t {a}" for a in words]
-        c += f"static uint64_t {self.name}_c({', '.join(shape)}) {{\n" + "\n".join(self.c) + f"\n    return {end};\n}}\n"
+        c += f"REFERENCE uint64_t {self.name}_c({', '.join(shape)}) {{\n" + "\n".join(self.c) + f"\n    return {end};\n}}\n"
         ours = [f"{CTYPES[SLICES[n][0]]} *, uint64_t" for n in self.cells] + ["uint64_t"] * len(words)
         c += f"uint64_t {self.name}({', '.join(ours)});\n"
         call = f"static uint64_t {self.name}_%s(Memory *m, uint64_t *x) {{ (void)m; return {self.name}%s(%s); }}\n"
@@ -455,8 +462,15 @@ def compare(folder, seed, count, rounds):
         objects = list(pool.map(lambda p: compiled(folder, p), made))
     driver, exe = folder / "driver.c", folder / "driver"
     driver.write_text(host(made, seed, rounds))
-    subprocess.run(["cc", "-O1", "-w", driver, *objects, "-o", exe], check=True)
-    run = subprocess.run([exe], capture_output=True, text=True, timeout=600)
+    first = None
+    for plain in ([], ["-DPLAIN"]):
+        subprocess.run(["cc", "-O1", "-w", *plain, driver, *objects, "-o", exe], check=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=600)
+        if run.returncode != 1:
+            break
+        first = first or run.stdout
+    if first and not run.returncode:
+        print(f"seed {seed}: the optimizer of the C compiler is wrong\n{first[:500]}", flush=True)
     if run.returncode or run.stdout:
         lines = run.stdout.splitlines()
         found = {line.split()[1] for line in lines[:3]}

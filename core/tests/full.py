@@ -1,5 +1,7 @@
 import argparse
+import os
 import random
+import shutil
 import sys
 import tempfile
 import time
@@ -9,6 +11,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import cache
 import storm
 from storm import Line, Side, Wrong
+
+LAST = Path(tempfile.gettempdir()) / f"full-{os.getpid()}.log"
 
 
 def picture(ask):
@@ -101,13 +105,27 @@ def work_on(line, had, kind, policy):
         time.sleep(0.01)
 
 
+def apart(changed, had, now):
+    told = [f"{len(changed)} keys changed, {len(had)} before, {len(now)} after"]
+    for name in changed[:3]:
+        a, b = had.get(name), now[name]
+        if a and type(a[1]) is type(b[1]) is list:
+            gone = [x for x in a[1] if x not in b[1]][:5]
+            new = [x for x in b[1] if x not in a[1]][:5]
+            told.append(f"{name}: gone {gone}, new {new}, times {a[2:]} {b[2:]}")
+        else:
+            told.append(f"{name}: {a} is now {b}")
+    return "\n".join(x[:1500] for x in told)
+
+
 def start(side, had, evicts):
     side.kill()
+    shutil.copy(side.command[side.command.index("--appendfilename") + 1], LAST)
     side.start()
     line = Line(side)
     now = picture(line.ask)
     changed = [name for name in now if now[name] != had.get(name)]
-    assert not changed, changed[:3]
+    assert not changed, apart(changed, had, now)
     assert evicts or len(now) == len(had), f"{len(now)} keys instead of {len(had)}"
     return line, now
 
@@ -165,8 +183,9 @@ def main():
                         once(options.server, seed, kind, count, size, policy, bytes)
                     except (AssertionError, Wrong) as e:
                         name = f"{policy}, {kind}, {count} of {size}, seed {seed}"
-                        sys.exit(f"{name}: {type(e).__name__} {e}")
+                        sys.exit(f"{name}: {type(e).__name__} {e}\nits log is {LAST}")
                     runs += 1
+    LAST.unlink()
     print(f"{runs} full servers started again with the same contents")
 
 

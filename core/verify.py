@@ -27,6 +27,7 @@ SCRIPTS = ("candidate.thy", "pieces.thy", "pieces.txt")
 ROLES = ("Reference", "Demands", "Source", "Candidate", "Delivery", "Policy", "Client")
 LAYER = ("Policy", "Caller", "Assembly")
 MODEL = ("base", "arm", "machine", "decoding", "bridge")
+CREW = "piece"
 BASE = ("bool", "num", "tree", "arith", "pel", "borrow")
 
 
@@ -389,6 +390,13 @@ def keep(shelf, place, proofs):
         shutil.rmtree(path, ignore_errors=True)
 
 
+def crew_files():
+    folder = HERE / "proof/threads"
+    names = (folder / "order.txt").read_text().split()
+    names = names[: names.index(CREW) + 1]
+    return [(folder / f"{name}.thy").read_bytes() for name in names]
+
+
 def theory_files(theories, model):
     for name in model:
         folder = HERE / "proof" if name == "bridge" else theories
@@ -507,7 +515,7 @@ def build_native(binary, records=False):
     system = "macos" if sys.platform == "darwin" else "linux"
     used = used_files(program, system)
     texts = {p: p.read_bytes() for p in (program, *used, HERE / "program.py", tool)}
-    sizes = NATIVE_ROOMS | ({"text": 1 << 26} if records else {})
+    sizes = NATIVE_ROOMS | (RECORD_ROOMS if records else {})
     key = digest(b"".join(map(bytes.fromhex, map(digest, texts.values()))))
     out = (binary / f"{name}-{key[:16]}").resolve()
     if not out.exists():
@@ -560,7 +568,8 @@ def check_native(checker, proofs, image, sha, claim=None):
         Path(claim).write_bytes(run.stdout)
 
 
-NATIVE_ROOMS = {"m": 6157243392, "text": 1 << 30}
+NATIVE_ROOMS = {"m": 6425678848, "text": 1 << 30}
+RECORD_ROOMS = {"text": 1 << 26, "told": 23072768}
 OUTPUT = object()
 LEAF, CALLER = "16", "18"
 
@@ -694,6 +703,7 @@ class Session(contextlib.ExitStack):
         self.division = "split" if apart else "prove"
         self.asked = ("frames",) if frames else ()
         self.weakened = []
+        self.chosen = False
         self.cache = shared_cache() if cache is OUTPUT else cache
         try:
             self.bin = binaries.resolve()
@@ -738,6 +748,11 @@ class Session(contextlib.ExitStack):
     def choose(self, source, name, used=()):
         request = ("select", source, name, OUTPUT, *used)
         return self.compiler.render(("chosen.pel",), *request)[0]
+
+    def lemmas(self, source, used=()):
+        files = ("chosen.pel", "idle.txt")
+        text, idle = self.compiler.render(files, "lemmas", source, OUTPUT, *used)
+        return text, idle.decode().split()
 
     def propose(self, source, image, destination, *again):
         again = (*self.asked, *again)
@@ -795,7 +810,7 @@ class Session(contextlib.ExitStack):
             again.append("*" if again or not found else found[1])
             return self.propose(source, image, destination, *frames, *again)[0]
 
-        return renew, goals
+        return renew, goals, again
 
     def authorize(self, common, folder):
         start = time.perf_counter()
@@ -903,7 +918,9 @@ class Session(contextlib.ExitStack):
 
     def refer(self, folder):
         text = (folder / "reference.thy").read_bytes()
-        return self.reference.build("reference", self.base, [text])
+        self.chosen = b"\ndefine ghosts_chosen " in text
+        crew = crew_files() if b" = conforms_crew " in text else []
+        return self.reference.build("reference", self.base, [*crew, text])
 
     def accept(
         self,
@@ -1169,7 +1186,7 @@ class Session(contextlib.ExitStack):
             if relation is not None:
                 (folder / "relation.pel").write_bytes(relation[1])
                 client = self.compiler.relation(relation, source)
-            renew, goals = self.generate(source, image, folder)
+            renew, goals, renewed = self.generate(source, image, folder)
             prepared = measure(start)
             reference, ref_hit = self.refer(folder)
             common = [*self.base, reference]
@@ -1252,6 +1269,7 @@ class Session(contextlib.ExitStack):
                 Units=self.candidate.asked + self.parts.asked,
                 ReusedGoals=goals[0],
                 Goals=goals[1],
+                RenewedGoals=len(renewed),
                 SourceMs=safety,
                 MachineMs=machine,
                 ReusedBuilds=int(ref_hit) + hits + int(hit),
@@ -1316,7 +1334,9 @@ def used_files(path, system=SYSTEM):
         for name in re.findall(r"^use (\w+)[;:]", source.read_text(), re.MULTILINE):
             if name not in found:
                 own = HERE / "system" / (system + ".pel")
-                found[name] = own if name == "system" else path.with_name(name + ".pel")
+                near = path.with_name(name + ".pel")
+                near = near if near.exists() else HERE / f"examples/{name}.pel"
+                found[name] = own if name == "system" else near
                 visit(found[name])
 
     visit(path)
@@ -1352,6 +1372,11 @@ def main():
         action="append",
         default=[],
         help="make a fold available to every source and declaration",
+    )
+    parser.add_argument(
+        "--lemmas",
+        action="store_true",
+        help="also prove the lemmas of the source that no function uses",
     )
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", action="store_true")
@@ -1399,6 +1424,9 @@ def main():
         native=choose_native(args),
         claim=args.claim,
     ) as session:
+        extra, idle = None, []
+        if args.source and not args.receive:
+            extra, idle = session.lemmas(source, imports(args.source))
         if args.function:
             source = session.choose(source, args.function, imports(args.source))
         if args.receive:
@@ -1427,8 +1455,17 @@ def main():
                 interface=interface,
                 callers=callers,
             )
+        if args.lemmas and extra:
+            session.check(extra)
+        elif idle:
+            names = ", ".join(idle)
+            text = f"no function uses these lemmas, they are not proved: {names}"
+            print(f"note: {text}; use --lemmas", file=sys.stderr)
         for note in session.weakened:
             print(f"note: {note}; this is a gap in the prover", file=sys.stderr)
+        if session.chosen:
+            text = "the claim holds only for starts with ghosts that meet 'requires'"
+            print(f"note: {text}, see ghosts_chosen in reference.thy", file=sys.stderr)
         print(json.dumps(receipt, indent=2))
 
 

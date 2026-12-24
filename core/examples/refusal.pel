@@ -40,7 +40,7 @@ fn say(out: &mut [u8], why: usize) -> usize
     if why == 28 { out.write(0, b"the logic file is not the known logic.trace"); return 43; }
     if why == 29 { out.write(0, b"cannot read the file"); return 20; }
     if why == 30 { out.write(0, b"this file states something else under the same name"); return 51; }
-    if why == FULL { out.write(0, b"the checker has no room for more terms and theorems"); return 51; }
+    if why == FULL { out.write(0, b"the store has no room for more terms and theorems; split the proof into smaller steps"); return 85; }
     if why == UNKEPT { out.write(0, b"cannot drop the evidence of this file"); return 37; }
     return 0;
 }

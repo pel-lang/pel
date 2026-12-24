@@ -1,0 +1,55 @@
+const PRIMES: [u64; 3] = [2, 3, 5];
+
+fn mixed(a: &[u64], b: &[u64], all: usize) -> usize
+{
+    let mut sum = all;
+    for i in 0..a.len() { sum = sum.wrapping_mul(31).wrapping_add(a[i]); }
+    for i in 0..b.len() { sum = sum.wrapping_mul(31).wrapping_add(b[i]); }
+    return sum;
+}
+
+pub fn nine(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: u64) -> usize
+{
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i;
+}
+
+pub fn five_slices(out: &mut [u64], a: &[u64], b: &[u64], c: &mut [u8], d: &[u64], n: usize) -> usize
+{
+    for i in 0..out.len() { out[i] = a[i] + b[i] * d[i] + n; }
+    for i in 0..c.len() { c[i] = (i + n) as u8; }
+    return n;
+}
+
+pub fn narrow_first(a: u8, b: &[u64], c: bool, d: u32, e: &[u64], f: usize, g: &[u64], h: usize, i: usize) -> usize
+{
+    let mut sum = mixed(b, e, a);
+    if c == true { sum = sum.wrapping_add(d); }
+    return mixed(g, b, sum.wrapping_mul(f).wrapping_add(h)).wrapping_mul(i);
+}
+
+pub fn twenty(a: &[u64], b: &[u64], c: &[u64], d: &[u64], e: &[u64], f: &[u64], g: &[u64], h: usize, i: &[u64], j: usize) -> usize
+    stack 4096
+{
+    let mut sum = 0;
+    sum = mixed(a, b, sum);
+    sum = mixed(c, d, sum);
+    sum = mixed(e, f, sum);
+    sum = mixed(g, i, sum);
+    return sum.wrapping_mul(h) ^ j;
+}
+
+pub fn with_table(a: &[u64], b: &[u64], out: &mut [u64], d: usize, e: usize, f: usize, g: usize, h: usize) -> usize
+{
+    for i in 0..8 { out[i] = a[i % a.len()] * PRIMES[i % 3] + d; }
+    return mixed(out, b, e) ^ f ^ g ^ h;
+}
+
+pub fn with_array(a: &[u64], b: &[u64], out: &mut [u64], d: usize, e: usize, f: usize, g: usize) -> usize
+    stack 8192
+{
+    let mut own: [u64; 8];
+    for i in 0..8 { own[i] = a[i % a.len()] * 3 + d; }
+    out[0] = mixed(own, b, e);
+    out[1] = f;
+    return g;
+}

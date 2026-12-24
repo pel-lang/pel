@@ -205,7 +205,7 @@ fn mark(extra: &[u8], text: &[u8], w: &[u64]) -> (usize, usize)
 }
 
 pub fn chacha20(out: &mut [u8], secret: &[u8], count: usize, text: &[u8]) -> Seal
-    stack 1024
+    stack 448 cleared
     ensures result == Seal::Ok ==> secret.len() == 44 && text.len() <= out.len(),
         forall i in 0..text.len(): result == Seal::Ok ==> out[i] == text[i] ^ stream_byte(secret, count, i)
 {
@@ -221,7 +221,7 @@ pub fn chacha20(out: &mut [u8], secret: &[u8], count: usize, text: &[u8]) -> Sea
 }
 
 pub fn chacha_seal(out: &mut [u8], secret: &[u8], extra: &[u8], text: &[u8]) -> Seal
-    stack 1024
+    stack 448 cleared
     ensures result == Seal::Ok ==> secret.len() == 44 && text.len() + 16 <= out.len(),
         forall i in 0..text.len(): result == Seal::Ok ==> out[i] == text[i] ^ stream_byte(secret, 1, i),
         result == Seal::Ok ==> seal_tag(out, text.len(), secret, extra, out, text.len()) == true
@@ -251,7 +251,7 @@ pub fn chacha_seal(out: &mut [u8], secret: &[u8], extra: &[u8], text: &[u8]) -> 
 }
 
 pub fn chacha_open(out: &mut [u8], secret: &[u8], extra: &[u8], text: &[u8]) -> Seal
-    stack 1024
+    stack 448 cleared
     ensures result == Seal::Ok ==> secret.len() == 44 && 16 <= text.len() && text.len() - 16 <= out.len(),
         forall i in 0..text.len() - 16: result == Seal::Ok ==> out[i] == text[i] ^ stream_byte(secret, 1, i),
         result == Seal::Ok ==> seal_tag(text, text.len() - 16, secret, extra, text, text.len() - 16) == true,

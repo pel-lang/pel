@@ -14,6 +14,7 @@ impl<R: Copy> Insn<R> {
         match self {
             Self::Movz(d, _)
             | Self::Adr(d, _)
+            | Self::Table(d, ..)
             | Self::Movk(d, _, _)
             | Self::Movn(d, _)
             | Self::Mov(d, _)
@@ -84,9 +85,10 @@ impl Insn<usize> {
             Back(_) | Repeat(_) | RepeatHs(_) => (0..=8).collect(),
             LoadPair(_, _, b) => vec![b],
             StorePair(t, u, b) => vec![t, u, b],
-            Movz(..) | Movn(..) | Adr(..) | Base(..) | Hole | Beq(_) | Jump(_) | Bhs(_)
-            | Blo(_) | Bne(_) | Bge(_) | Blt(_) | Recall(..) | Fill(..) | Lanes(_) | Vector(_)
-            | Trap(_) | Stop | Word(_) | Lower(_) | Raise(_) | Near(..) => vec![],
+            Movz(..) | Movn(..) | Adr(..) | Table(..) | Base(..) | Hole | Raw(_) | Outer(_)
+            | Beq(_) | Jump(_) | Bhs(_) | Blo(_) | Bne(_) | Bge(_) | Blt(_) | Recall(..)
+            | Fill(..) | Lanes(_) | Vector(_) | Trap(_) | Stop | Word(_) | Lower(_) | Raise(_)
+            | Near(..) => vec![],
         }
     }
     fn color(self, reg: &[Reg]) -> Insn {
@@ -94,6 +96,7 @@ impl Insn<usize> {
         match self {
             Movz(d, v) => Movz(reg[d], v),
             Adr(d, off) => Adr(reg[d], off),
+            Table(d, k, off) => Table(reg[d], k, off),
             Movk(d, lane, v) => Movk(reg[d], lane, v),
             Movn(d, v) => Movn(reg[d], v),
             Stash(d, n) => Stash(d, reg[n]),
@@ -158,6 +161,8 @@ impl Insn<usize> {
             Hop(d, n, m, s) => Hop(reg[d], reg[n], reg[m], s),
             Leap(n) => Leap(reg[n]),
             Hole => Hole,
+            Raw(word) => Raw(word),
+            Outer(k) => Outer(k),
             Trap(n) => Trap(n),
             Stop => Stop,
             Word(n) => Word(n),

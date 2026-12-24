@@ -1,0 +1,27 @@
+theorem two_writers: !f act words s u q. ~words q ==> uses_write f act s q ==> uses_write f act u q ==> ~alone_at f act words s u
+proof
+  intro; intro; have a "alone_at f act words s u" { assumption }; unfold_at a [alone_at_def]
+  have y "~uses_read f act u q /\ ~uses_write f act u q" { have z "!q. ~words q ==> uses_write f act s q ==> ~uses_read f act u q /\ ~uses_write f act u q" { assumption }; apply z >> assumption }; cases y; absurd
+qed
+
+theorem early_reader: !f act words (M:num -> note) n i a q t. ~words q ==> uses_read f act (core a) q ==> t <= n ==> spans (M t) q ==> ~(writer (M t) = i) ==> rfloor a < t ==> ~up_to_date f act words M n i a
+proof
+  intro; intro; have a "up_to_date f act words M n i a" { assumption }; unfold_at a [up_to_date_def]
+  have y "t <= rfloor a /\ t <= wfloor a" { have z "!q t. ~words q ==> uses_read f act (core a) q \/ uses_write f act (core a) q ==> t <= n ==> spans (M t) q ==> ~(writer (M t) = i) ==> t <= rfloor a /\ t <= wfloor a" { assumption }; apply z "q" { assumption } { left; assumption } { assumption } { assumption } { assumption } }; cases y; arith
+qed
+
+theorem plain_reader: !f act (words:num -> bool) start s q. words q ==> act (counter s) = Quiet ==> uses_read f act s q ==> ~by_words f act words start s
+proof
+  intro; intro; have a "by_words f act words start s" { assumption }; unfold_at a [by_words_def]
+  have y "(uses_read f act s q ==> ?d t x. act (counter s) = First 8 d t x /\ ~(d = 0) /\ start (bank s x)) /\ (uses_write f act s q ==> ?t x. act (counter s) = Last 8 T t x /\ start (bank s x))" { have z "!q. words q ==> (uses_read f act s q ==> ?d t x. act (counter s) = First 8 d t x /\ ~(d = 0) /\ start (bank s x)) /\ (uses_write f act s q ==> ?t x. act (counter s) = Last 8 T t x /\ start (bank s x))" { assumption }; apply z; assumption }; cases y
+  have w "?d t x. act (counter s) = First 8 d t x /\ ~(d = 0) /\ start (bank s x)" { have z "uses_read f act s q ==> ?d t x. act (counter s) = First 8 d t x /\ ~(d = 0) /\ start (bank s x)" { assumption }; apply z; assumption }; cases w
+  have k1 "sort (act (counter s)) = 1" { rewrite [h2, sort_def] }; have e "act (counter s) = First 8 d t x" { assumption }; have k3 "sort (act (counter s)) = 3" { rewrite [e, sort_def] }; arith
+qed
+
+theorem plain_writer: !f act (words:num -> bool) start s q. words q ==> act (counter s) = Quiet ==> uses_write f act s q ==> ~by_words f act words start s
+proof
+  intro; intro; have a "by_words f act words start s" { assumption }; unfold_at a [by_words_def]
+  have y "(uses_read f act s q ==> ?d t x. act (counter s) = First 8 d t x /\ ~(d = 0) /\ start (bank s x)) /\ (uses_write f act s q ==> ?t x. act (counter s) = Last 8 T t x /\ start (bank s x))" { have z "!q. words q ==> (uses_read f act s q ==> ?d t x. act (counter s) = First 8 d t x /\ ~(d = 0) /\ start (bank s x)) /\ (uses_write f act s q ==> ?t x. act (counter s) = Last 8 T t x /\ start (bank s x))" { assumption }; apply z; assumption }; cases y
+  have w "?t x. act (counter s) = Last 8 T t x /\ start (bank s x)" { have z "uses_write f act s q ==> ?t x. act (counter s) = Last 8 T t x /\ start (bank s x)" { assumption }; apply z; assumption }; cases w
+  have k1 "sort (act (counter s)) = 1" { rewrite [h2, sort_def] }; have e "act (counter s) = Last 8 T t x" { assumption }; have k3 "sort (act (counter s)) = 4" { rewrite [e, sort_def] }; arith
+qed

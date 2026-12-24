@@ -78,6 +78,8 @@ impl Parser<'_> {
             effects: false,
             outside: false,
             fails: false,
+            crew: None,
+            access: Vec::new(),
         });
         let requires = self.claims("requires")?;
         let ensures = self.claims("ensures")?;
@@ -250,6 +252,8 @@ impl Parser<'_> {
             effects: false,
             outside: false,
             fails: false,
+            crew: None,
+            access: Vec::new(),
         });
         self.specs.push(Arc::new(Spec {
             name,

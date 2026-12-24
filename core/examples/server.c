@@ -32,7 +32,7 @@ extern uint64_t cache_sweep(uint64_t *, uint64_t, uint8_t *, uint64_t,
 
 
 enum { NOW = 0, EVICT = 12, NEED = 14, ROOM = 15, MOST = 16, LOST = 26 };
-enum { OWN = 3, ANSWER = 3, LENGTH = 4, PLACE = 131136 };
+enum { OWN = 3, ANSWER = 3, LENGTH = 4, PLACE = 135808 };
 enum { ADD_QUEUE = 1, DROP_QUEUE = 2, READ_QUEUE = 3, ADD_WATCH = 4, HOLD = 5 };
 enum { LATE = 6, FILLED = 1032 };
 enum { CLIENTS = 4096, SMALL = 1 << 16, TICK = 100, SCAN = 20000 };

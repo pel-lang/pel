@@ -659,6 +659,16 @@ static void damage(long *counts) {
     }
 }
 
+static void bare(void) {
+    static const u8 text[] = {0, 'a', 's', 'm', 1, 0, 0, 0, 1, 8, 2, 0x60, 0, 0, 0x60, 1, 0x7f, 0, 10, 1, 0};
+    for (u32 n = 8; n <= sizeof text; n++) {
+        Two got = wasm_load(m, WORDS, work, WORK, memcpy(at(n), text, n), n);
+        u64 want = n == 8 || n == 18 || n == 21 ? OK : INVALID;
+        if (got.x != want) die("bare", got.x, want, n);
+        if (got.x == OK && wasm_open(m, WORDS, mem, 0, at(n), n).x != OK) die("bare open", 1, 0, n);
+    }
+}
+
 static void large(void) {
     made = 0;
     for (const char *c = "\0asm\1\0\0"; made < 8; c++) put(*c);
@@ -753,6 +763,7 @@ int main(int count, char **args) {
     u64 from = count > 2 ? strtoull(args[2], 0, 10) : 1;
     int trapped = 0;
     long counts[10] = {0};
+    bare();
     large();
     for (u64 k = from; k < from + (u64)rounds; k++) {
         seed = k * 0x9e3779b97f4a7c15ull | 1;

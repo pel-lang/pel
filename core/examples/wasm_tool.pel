@@ -197,8 +197,8 @@ fn work_off(m: &mut [u64], stack: &mut [u64], mem: &mut [u8]) -> usize with io
         if end == End::More || m[LEFT] >= left { return WEARY; }
         left = m[LEFT];
         let base = m[FRAME];
-        let at = stack[base];
-        let size = stack[base + 1];
+        let at = stack[base] & LOW;
+        let size = stack[base + 1] & LOW;
         if at + size > m[SIZE_NOW] { return FRACTIONS + OUTSIDE; }
         if write_all(OUTPUT, mem[at..at + size]) != 0 { return UNWRITTEN; }
     }

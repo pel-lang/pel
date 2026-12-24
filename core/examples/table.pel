@@ -26,6 +26,7 @@ const SCORES: usize = 2;
 const TIMES: usize = 3;
 const MEAN: usize = 16;
 const ALONE: usize = 32;
+const DUE_KEPT: usize = 18446744073709551615;
 
 spec fn entry_end(p: &[u8], at: usize, mode: usize) -> usize {
     if mode == PLAIN { text_end(p, at) } else {
@@ -319,11 +320,11 @@ fn table_direct(p: &mut [u8], r: usize, n: usize) -> bool
     return true;
 }
 
-fn table_grow(p: &mut [u8], r: usize, mode: usize) -> bool
+fn table_enlarge(p: &mut [u8], r: usize, mode: usize, total: usize) -> bool
 {
     let n = p.read_u32_le(r + SIZE);
-    if p.read_u32_le(r + TOTAL) <= n * MEAN { return false; }
-    if n == 1 && p.read_u32_le(r + TOTAL) <= ALONE { return false; }
+    if total <= n * MEAN { return false; }
+    if n == 1 && total <= ALONE { return false; }
     let half = table_half(n);
     let from = n - half;
     let mask = half * 2 - 1;
@@ -352,6 +353,11 @@ fn table_grow(p: &mut [u8], r: usize, mode: usize) -> bool
     let kept = table_trim(p, b);
     if kept != 0 { table_point(p, r, from, kept); }
     return true;
+}
+
+fn table_grow(p: &mut [u8], r: usize, mode: usize) -> bool
+{
+    return table_enlarge(p, r, mode, p.read_u32_le(r + TOTAL));
 }
 
 fn table_tally(p: &mut [u8], r: usize, count: usize, bytes: usize) -> usize
@@ -464,6 +470,138 @@ fn table_put(p: &mut [u8], r: usize, key: &[u8], value: &[u8], mode: usize, h: u
     table_tally(p, r, p.read_u32_le(r + TOTAL) + 1, p.read_u64_le(r + BYTES) + key.len() + value.len());
     table_grow(p, r, mode);
     return 1;
+}
+
+fn table_ready(p: &mut [u8], r: usize, len: usize, h: usize) -> (usize, usize)
+{
+    if p.read_u32_le(r + SIZE) == 0 {
+        p.write_u32_le(r + SIZE, 1);
+        p.write_u32_le(r + TABLE, 0);
+    }
+    if p.read_u32_le(r + TOTAL) == 4294967295 { return (0, 0); }
+    let i = table_slot(p.read_u32_le(r + SIZE), h);
+    let b = table_bucket(p, r, i);
+    let mut used = 0;
+    if b != 0 {
+        used = p.read_u32_le(b + USED);
+        if p.read_u16_le(b + HERE) == 65535 { return (0, 0); }
+    }
+    let mut held = 0;
+    if len > FAR_TEXT {
+        held = pool_take(p, len);
+        if held == 0 { return (0, 0); }
+    }
+    let to = table_widen(p, b, used, text_size(len));
+    if to == 0 {
+        if held != 0 { pool_give(p, held); }
+        return (0, 0);
+    }
+    if to != b { table_point(p, r, i, to); }
+    return (to, held);
+}
+
+fn table_fill(p: &mut [u8], r: usize, b: usize, key: &[u8], held: usize) -> bool
+{
+    if key.len() > FAR_TEXT {
+        if held == 0 { return false; }
+        copy(p[held + 4..held + 4 + key.len()], key);
+    }
+    let used = p.read_u32_le(b + USED);
+    text_put(p, b + BODY + used, key, held / UNIT);
+    p.write_u32_le(b + USED, used + text_size(key.len()));
+    p.write_u16_le(b + HERE, p.read_u16_le(b + HERE) + 1);
+    table_tally(p, r, p.read_u32_le(r + TOTAL) + 1, p.read_u64_le(r + BYTES) + key.len());
+    return true;
+}
+
+fn table_first(p: &mut [u8], r: usize) -> usize
+{
+    if p.read_u32_le(r + SIZE) != 0 { return 0; }
+    p.write_u32_le(r + SIZE, 1);
+    p.write_u32_le(r + TABLE, 0);
+    return 0;
+}
+
+fn table_need(p: &[u8], at: usize, tail: usize, key: usize, value: usize, mode: usize) -> usize
+{
+    let want = text_size(value);
+    if at != 0 {
+        let (_, _, next) = text_at(p, tail);
+        if want > next - tail { return want - (next - tail); }
+        return 0;
+    }
+    if mode == TIMES { return text_size(key) + want + 8; }
+    return text_size(key) + want;
+}
+
+fn table_lodge(p: &mut [u8], r: usize, i: usize, more: usize, count: usize) -> usize
+{
+    let b = table_bucket(p, r, i);
+    let mut used = 0;
+    if b != 0 {
+        used = p.read_u32_le(b + USED);
+        if p.read_u16_le(b + HERE) + count > 65535 { return 0; }
+    }
+    let to = table_widen(p, b, used, more);
+    if to != 0 && to != b { table_point(p, r, i, to); }
+    return to;
+}
+
+fn table_hold(p: &mut [u8], key: usize, value: usize) -> (bool, usize, usize)
+{
+    let mut a = 0;
+    if key > FAR_TEXT {
+        a = pool_take(p, key);
+        if a == 0 { return (false, 0, 0); }
+    }
+    let mut c = 0;
+    if value > FAR_TEXT {
+        c = pool_take(p, value);
+        if c == 0 {
+            if a != 0 { pool_give(p, a); }
+            return (false, 0, 0);
+        }
+    }
+    return (true, a, c);
+}
+
+fn table_set(p: &mut [u8], r: usize, b: usize, at: usize, tail: usize, key: &[u8], value: &[u8], mode: usize, due: usize, a: usize, c: usize) -> usize
+{
+    let used = p.read_u32_le(b + USED);
+    if at == 0 {
+        if a != 0 { copy(p[a + 4..a + 4 + key.len()], key); }
+        if c != 0 { copy(p[c + 4..c + 4 + value.len()], value); }
+        let mid = text_put(p, b + BODY + used, key, a / UNIT);
+        let mut end = text_put(p, mid, value, c / UNIT);
+        if mode == TIMES {
+            if due == DUE_KEPT { p.write_u64_le(end, 0); } else { p.write_u64_le(end, due); }
+            end = end + 8;
+        }
+        p.write_u32_le(b + USED, end - b - BODY);
+        p.write_u16_le(b + HERE, p.read_u16_le(b + HERE) + 1);
+        table_tally(p, r, p.read_u32_le(r + TOTAL) + 1, p.read_u64_le(r + BYTES) + key.len() + value.len());
+        return 1;
+    }
+    if a != 0 { pool_give(p, a); }
+    let (from, n, next) = text_at(p, tail);
+    if n == value.len() {
+        if c != 0 { pool_give(p, c); }
+        copy(p[from..from + n], value);
+        if mode == TIMES && due != DUE_KEPT { p.write_u64_le(next, due); }
+        return 2;
+    }
+    if c != 0 { copy(p[c + 4..c + 4 + value.len()], value); }
+    text_drop(p, tail);
+    let have = next - tail;
+    let want = text_size(value.len());
+    let end = b + BODY + used;
+    if want > have { pool_lift(p, next, end, want - have); }
+    if want < have { pool_copy(p, tail + want, next, end - next); }
+    p.write_u32_le(b + USED, used + want - have);
+    text_put(p, tail, value, c / UNIT);
+    p.write_u64_le(r + BYTES, p.read_u64_le(r + BYTES) + value.len() - n);
+    if mode == TIMES && due != DUE_KEPT { p.write_u64_le(tail + want, due); }
+    return 2;
 }
 
 fn table_place(p: &mut [u8], r: usize, n: usize, far: usize, score: usize, mode: usize, h: usize) -> bool

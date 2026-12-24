@@ -31,13 +31,30 @@ const HASHES: usize = 1;
 const SIZED: usize = 2;
 const WIDEST: usize = 2147483648;
 
+spec fn a_tree(at: usize) -> bool { at == 0 || at == TREE_OWN || at == BOOK_TREE }
+
 spec fn sound(t: &[u64], size: usize) -> bool {
-    t.len() >= CELLS && t[AT] <= size && t[FLOOR] <= t[AT] && t[HASHED] <= t[AT]
-        && t[FLOOR] <= t[HASHED] && t[MOST] <= BLOCK && t[PHASE] <= LAST && t[DICT] <= t[AT]
+    t.len() >= CELLS && t[AT] <= size && t[FLOOR] <= t[AT] && t[HASHED] <= t[AT] && t[FLOOR] <= t[HASHED]
+        && t[MOST] <= BLOCK && t[PHASE] <= LAST && t[DICT] <= t[AT] && a_tree(t[TREE]) == true
+}
+
+lemma sound_opens(t: &[u64], size: usize)
+    requires sound(t, size) == true
+    ensures t.len() >= CELLS, t[AT] <= size, t[FLOOR] <= t[AT], t[HASHED] <= t[AT], t[FLOOR] <= t[HASHED],
+        t[MOST] <= BLOCK, t[PHASE] <= LAST, t[DICT] <= t[AT], t[TREE] == 0 || t[TREE] == TREE_OWN || t[TREE] == BOOK_TREE
+{
+}
+
+lemma sound_builds(t: &[u64], size: usize)
+    requires t.len() >= CELLS, t[AT] <= size, t[FLOOR] <= t[AT], t[HASHED] <= t[AT], t[FLOOR] <= t[HASHED],
+        t[MOST] <= BLOCK, t[PHASE] <= LAST, t[DICT] <= t[AT], t[TREE] == 0 || t[TREE] == TREE_OWN || t[TREE] == BOOK_TREE
+    ensures sound(t, size) == true
+{
 }
 
 fn wait_for(t: &mut [u64], n: usize) -> (Reply, usize)
     requires t.len() >= CELLS
+    ensures result.0 != Reply::Ok, result.1 == 0, forall j in 0..t.len(): j != NEED ==> t[j] == old(t[j])
 {
     t[NEED] = n;
     return (Reply::More, 0);
@@ -45,7 +62,9 @@ fn wait_for(t: &mut [u64], n: usize) -> (Reply, usize)
 
 fn hash(t: &mut [u64], out: &[u8]) -> usize
     requires sound(t, out.len()) == true
+    ensures sound(t, out.len()) == true, forall j in 0..t.len(): j != HASHED && (j < LANES || LANES + 3 < j) ==> t[j] == old(t[j])
 {
+    sound_opens(t, out.len());
     let from = t[HASHED];
     let n = t[AT] - from;
     let end = t[AT] - n % 32;
@@ -55,12 +74,14 @@ fn hash(t: &mut [u64], out: &[u8]) -> usize
     t[LANES + 2] = c;
     t[LANES + 3] = d;
     t[HASHED] = end;
+    sound_builds(t, out.len());
     return 0;
 }
 
 fn total(t: &[u64], out: &[u8]) -> usize
     requires sound(t, out.len()) == true
 {
+    sound_opens(t, out.len());
     let mut h = P5;
     if t[TOTAL] >= 32 { h = mixed(t[LANES], t[LANES + 1], t[LANES + 2], t[LANES + 3]); }
     return finish(h.wrapping_add(t[TOTAL]), out[t[HASHED]..t[AT]]);
@@ -80,6 +101,7 @@ fn number(s: &[u8], at: usize, n: usize) -> usize
 
 fn recall(t: &mut [u64]) -> usize
     requires t.len() >= CELLS
+    ensures t[TREE] == BOOK_TREE, forall j in 0..t.len(): j < REP || LEFT <= j ==> t[j] == old(t[j])
 {
     t[TREE] = BOOK_TREE;
     t[LITS] = BOOK_LITS;
@@ -94,10 +116,43 @@ fn recall(t: &mut [u64]) -> usize
     return 0;
 }
 
-fn begin(t: &mut [u64], s: &[u8]) -> (Reply, usize)
-    requires t.len() >= CELLS, s.len() >= 4
-    ensures result.1 <= s.len()
+fn tables(t: &mut [u64]) -> usize
+    requires t.len() >= CELLS
+    ensures t[TREE] == 0 || t[TREE] == TREE_OWN || t[TREE] == BOOK_TREE, forall j in 0..t.len(): j < REP || LEFT <= j ==> t[j] == old(t[j])
 {
+    fresh(t);
+    if t[BOOKED] != 0 { return recall(t); }
+    return 0;
+}
+
+fn enter(t: &mut [u64], size: usize, content: usize, window: usize, flags: usize) -> Reply
+    requires sound(t, size) == true
+    ensures result != Reply::Ok, sound(t, size) == true, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
+{
+    sound_opens(t, size);
+    tables(t);
+    let at = t[AT];
+    t[FLOOR] = at - t[DICT];
+    t[HASHED] = at;
+    t[TOTAL] = 0;
+    t[CONTENT] = content;
+    t[WINDOW] = window;
+    t[MOST] = choose(window > BLOCK, BLOCK, window);
+    t[FLAGS] = flags;
+    t[LANES] = START1;
+    t[LANES + 1] = START2;
+    t[LANES + 2] = START3;
+    t[LANES + 3] = START4;
+    t[PHASE] = BLOCKS;
+    sound_builds(t, size);
+    return Reply::More;
+}
+
+fn begin(t: &mut [u64], s: &[u8], size: usize) -> (Reply, usize)
+    requires sound(t, size) == true, s.len() >= 4
+    ensures result.0 != Reply::Ok, result.1 <= s.len(), sound(t, size) == true, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
+{
+    sound_opens(t, size);
     let magic = s.read_u32_le(0);
     if magic >> 4 == PASS {
         if s.len() < 8 { return wait_for(t, 8); }
@@ -118,7 +173,7 @@ fn begin(t: &mut [u64], s: &[u8]) -> (Reply, usize)
     if shape & 8 != 0 { return (Reply::Header, 0); }
     let name = number(s, 6 - single, names);
     let mut content = number(s, 6 - single + names, sizes);
-    if sizes == 2 { content = content + 256; }
+    if sizes == 2 { content = content.wrapping_add(256); }
     let mut window = content;
     if single == 0 {
         let base = 1 << 10 + (s[5] >> 3);
@@ -130,29 +185,16 @@ fn begin(t: &mut [u64], s: &[u8]) -> (Reply, usize)
         return (Reply::Window, 0);
     }
     if name != 0 && name != t[NAME] { return (Reply::Book, 0); }
-    fresh(t);
-    if t[BOOKED] != 0 { recall(t); }
-    t[FLOOR] = t[AT] - t[DICT];
-    t[HASHED] = t[AT];
-    t[TOTAL] = 0;
-    t[CONTENT] = content;
-    t[WINDOW] = window;
-    t[MOST] = window;
-    if window > BLOCK { t[MOST] = BLOCK; }
-    t[FLAGS] = shape >> 2 & 1;
-    if sizes > 0 { t[FLAGS] = t[FLAGS] | SIZED; }
-    t[LANES] = START1;
-    t[LANES + 1] = START2;
-    t[LANES + 2] = START3;
-    t[LANES + 3] = START4;
-    t[PHASE] = BLOCKS;
-    return (Reply::More, used);
+    let mut flags = shape >> 2 & 1;
+    if sizes > 0 { flags = flags | SIZED; }
+    return (enter(t, size, content, window, flags), used);
 }
 
 fn closing(t: &mut [u64], out: &[u8], s: &[u8]) -> (Reply, usize)
     requires sound(t, out.len()) == true
-    ensures result.1 <= s.len()
+    ensures result.0 != Reply::Ok, result.1 <= s.len(), sound(t, out.len()) == true, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
 {
+    sound_opens(t, out.len());
     if t[FLAGS] & SIZED != 0 && t[CONTENT] != t[TOTAL] { return (Reply::Size, 0); }
     t[PHASE] = START;
     if t[FLAGS] & HASHES == 0 { return (Reply::More, 0); }
@@ -164,10 +206,51 @@ fn closing(t: &mut [u64], out: &[u8], s: &[u8]) -> (Reply, usize)
     return (Reply::More, 4);
 }
 
-fn part(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8]) -> (Reply, usize)
-    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < 281474976710656
-    ensures result.1 <= s.len()
+fn settle(t: &mut [u64], out: &[u8], at: usize, last: usize) -> usize
+    requires sound(t, out.len()) == true, at <= t[AT]
+    ensures sound(t, out.len()) == true, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
 {
+    sound_opens(t, out.len());
+    t[TOTAL] = t[TOTAL].wrapping_add(t[AT] - at);
+    if last != 0 { t[PHASE] = LAST; }
+    sound_builds(t, out.len());
+    if t[FLAGS] & HASHES != 0 { return hash(t, out); }
+    t[HASHED] = t[AT];
+    sound_builds(t, out.len());
+    return 0;
+}
+
+fn placed(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8], kind: usize, size: usize) -> Reply
+    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < FAR, s.len() <= BLOCK, kind == 0 ==> size <= s.len(), kind == 1 ==> 1 <= s.len(), kind < 3,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result != Reply::Ok, sound(t, out.len()) == true, old(t[AT]) <= t[AT],
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+{
+    sound_opens(t, out.len());
+    if kind == 2 {
+        let answer = block(t, room, out, s);
+        sound_builds(t, out.len());
+        if answer == Answer::Full { return Reply::Full; }
+        if answer != Answer::Ok { return Reply::Block; }
+        return Reply::More;
+    }
+    let at = t[AT];
+    if size > out.len() - at { return Reply::Full; }
+    if kind == 0 { copy(out[at..at + size], s[0..size]); } else { paint(out[at..at + size], s[0]); }
+    t[AT] = at + size;
+    sound_builds(t, out.len());
+    return Reply::More;
+}
+
+fn part(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8]) -> (Reply, usize)
+    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < 281474976710656,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true, forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result.0 != Reply::Ok, result.1 <= s.len(), sound(t, out.len()) == true,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true, forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+{
+    sound_opens(t, out.len());
     if s.len() < 3 { return wait_for(t, 3); }
     let head = s.read_u16_le(0) | s[2] << 16;
     let kind = head >> 1 & 3;
@@ -177,20 +260,10 @@ fn part(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8]) -> (Reply, usi
     if kind == 1 { used = 4; }
     if s.len() < used { return wait_for(t, used); }
     let at = t[AT];
-    let space = out.len() - at;
-    if t[WHOLE] == 0 && space < t[MOST] { return (Reply::Drain, 0); }
-    if kind == 2 {
-        let answer = block(t, room, out, s[3..used]);
-        if answer == Answer::Full { return (Reply::Full, 0); }
-        if answer != Answer::Ok { return (Reply::Block, 0); }
-    } else {
-        if size > space { return (Reply::Full, 0); }
-        if kind == 0 { copy(out[at..at + size], s[3..3 + size]); } else { paint(out[at..at + size], s[3]); }
-        t[AT] = at + size;
-    }
-    t[TOTAL] = t[TOTAL].wrapping_add(t[AT] - at);
-    if t[FLAGS] & HASHES != 0 { hash(t, out); } else { t[HASHED] = t[AT]; }
-    if head & 1 != 0 { t[PHASE] = LAST; }
+    if t[WHOLE] == 0 && out.len() - at < t[MOST] { return (Reply::Drain, 0); }
+    let answer = placed(t, room, out, s[3..used], kind, size);
+    if answer != Reply::More { return (answer, 0); }
+    settle(t, out, at, head & 1);
     return (Reply::More, used);
 }
 
@@ -201,7 +274,10 @@ fn moved(out: &mut [u8], to: usize, from: usize, end: usize) -> usize
 {
     let n = end - from;
     let mut k = 0;
-    while n - k >= 32 {
+    while n - k >= 32
+        invariant k <= n, forall j in 0..k: out[to + j] == old(out[from + j]), forall j in 0..to: out[j] == old(out[j]),
+            forall j in to + k..out.len(): out[j] == old(out[j])
+    {
         let a = out.read_u64_le(from + k);
         let b = out.read_u64_le(from + k + 8);
         let c = out.read_u64_le(from + k + 16);
@@ -212,7 +288,10 @@ fn moved(out: &mut [u8], to: usize, from: usize, end: usize) -> usize
         out.write_u64_le(to + k + 24, d);
         k = k + 32;
     }
-    while k < n {
+    while k < n
+        invariant k <= n, forall j in 0..k: out[to + j] == old(out[from + j]), forall j in 0..to: out[j] == old(out[j]),
+            forall j in to + k..out.len(): out[j] == old(out[j])
+    {
         out[to + k] = out[from + k];
         k = k + 1;
     }
@@ -221,167 +300,291 @@ fn moved(out: &mut [u8], to: usize, from: usize, end: usize) -> usize
 
 fn reset(t: &mut [u64], bound: usize) -> usize
     requires t.len() >= CELLS
+    ensures sound(t, 0) == true, t[AT] == 0, t[PHASE] == START, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
 {
     let mut k = 0;
-    while k < 64 {
+    while k < 64
+        invariant forall j in 0..k: t[j] == 0, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
+    {
         t[k] = 0;
         k = k + 1;
     }
     t[BOUND] = bound;
+    sound_builds(t, 0);
     return 0;
 }
 
 pub fn zstd_open(t: &mut [u64], bound: usize) -> usize
     requires t.len() >= CELLS
+    ensures sound(t, 0) == true, t[AT] == 0, t[PHASE] == START,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true, forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
 {
     prepare(t);
+    let mut k = 0;
+    while k < 2048
+        invariant forall j in TREE_OWN..TREE_OWN + k: t[j] == 0, forall j in BOOK_TREE..BOOK_TREE + k: t[j] == 0
+    {
+        t[TREE_OWN + k] = 0;
+        t[BOOK_TREE + k] = 0;
+        k = k + 1;
+    }
     return reset(t, bound);
 }
 
-fn kept(t: &mut [u64], s: &[u8]) -> usize
-    requires t.len() >= CELLS, s.len() >= 8
-    ensures result <= s.len()
+fn copied_tree(t: &mut [u64]) -> usize
+    requires t.len() >= CELLS, forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true
+    ensures forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true, forall j in 0..t.len(): j < 64 ==> t[j] == old(t[j])
 {
-    let used = tree(t, s[8..], BLOCK);
-    if used == 0 { return 0; }
     let mut k = 0;
-    while k < 2048 {
+    while k < 2048
+        invariant forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+            forall j in BOOK_TREE..BOOK_TREE + k: light(t[j]) == true, forall j in 0..t.len(): j < 64 ==> t[j] == old(t[j])
+    {
         t[BOOK_TREE + k] = t[TREE_OWN + k];
         k = k + 1;
     }
-    let mut at = 8 + used;
-    let (far, m, a) = counts(t, s[at..], 32, 8);
-    if far == 0 { return 0; }
-    spread_codes(t, BOOK_OFFS, far, m, OF_OFFS);
-    at = at + a;
-    let (long, n, b) = counts(t, s[at..], 53, 9);
-    if long == 0 { return 0; }
-    spread_codes(t, BOOK_SIZES, long, n, OF_SIZES);
-    at = at + b;
-    let (wide, r, c) = counts(t, s[at..], 36, 9);
-    if wide == 0 { return 0; }
-    spread_codes(t, BOOK_LITS, wide, r, OF_LITS);
-    at = at + c;
+    return 0;
+}
+
+fn code(t: &mut [u64], s: &[u8], to: usize, symbols: usize, most: usize, kind: usize, size: usize) -> (usize, usize)
+    requires sound(t, size) == true, s.len() < FAR, most <= 9, symbols <= 53, fits_kind(kind, symbols) == true, BOOK_LITS <= to, to + 512 <= BOOK_TREE || most <= 8 && to + 256 <= BOOK_TREE,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result.0 <= most, result.1 <= s.len(), sound(t, size) == true, t[AT] == old(t[AT]), t[PHASE] == old(t[PHASE]),
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+{
+    sound_opens(t, size);
+    let (log, n, used) = counts(t, s, symbols, most);
+    sound_builds(t, size);
+    if log == 0 { return (0, 0); }
+    spread_codes(t, to, log, n, kind);
+    sound_builds(t, size);
+    return (log, used);
+}
+
+fn planted(t: &mut [u64], s: &[u8], size: usize) -> usize
+    requires sound(t, size) == true, s.len() < FAR,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result <= s.len(), sound(t, size) == true, t[AT] == old(t[AT]), t[PHASE] == old(t[PHASE]),
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+{
+    sound_opens(t, size);
+    let used = tree(t, s, BLOCK);
+    sound_builds(t, size);
+    if used == 0 { return 0; }
+    copied_tree(t);
+    sound_builds(t, size);
+    return used;
+}
+
+fn noted(t: &mut [u64], s: &[u8], at: usize, logs: usize, size: usize) -> usize
+    requires sound(t, size) == true, 8 <= s.len(), at <= s.len()
+    ensures result <= s.len(), sound(t, size) == true, t[AT] == old(t[AT]), t[PHASE] == old(t[PHASE]), forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
+{
+    sound_opens(t, size);
     if s.len() - at < 12 { return 0; }
     let rest = s.len() - at - 12;
-    t[BOOKED + 1] = wide;
-    t[BOOKED + 2] = far;
-    t[BOOKED + 3] = long;
-    k = 0;
-    while k < 3 {
-        let back = s.read_u32_le(at + 4 * k);
-        if back == 0 || back > rest { return 0; }
-        t[BOOKED + 4 + k] = back;
-        k = k + 1;
-    }
+    let x = s.read_u32_le(at);
+    let y = s.read_u32_le(at + 4);
+    let z = s.read_u32_le(at + 8);
+    if x == 0 || x > rest || y == 0 || y > rest || z == 0 || z > rest { return 0; }
+    t[BOOKED + 1] = logs >> 8;
+    t[BOOKED + 2] = logs >> 4 & 15;
+    t[BOOKED + 3] = logs & 15;
+    t[BOOKED + 4] = x;
+    t[BOOKED + 5] = y;
+    t[BOOKED + 6] = z;
     t[NAME] = s.read_u32_le(4);
     t[BOOKED] = 1;
+    sound_builds(t, size);
     return at + 12;
 }
 
-pub fn zstd_book(t: &mut [u64], out: &mut [u8], book: &[u8]) -> Reply
-    stack 1024
-    requires t.len() >= CELLS, t[AT] == 0, t[PHASE] == START
+fn kept(t: &mut [u64], s: &[u8], size: usize) -> usize
+    requires sound(t, size) == true, 8 <= s.len(), s.len() < FAR,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result <= s.len(), sound(t, size) == true, t[AT] == old(t[AT]), t[PHASE] == old(t[PHASE]),
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
 {
-    let mut from = 0;
-    if book.len() >= 8 {
-        if book.read_u32_le(0) == BOOK {
-            from = kept(t, book);
-            if from == 0 { return Reply::Book; }
-        }
-    }
+    let used = planted(t, s[8..], size);
+    if used == 0 { return 0; }
+    let mut at = 8 + used;
+    let (far, a) = code(t, s[at..], BOOK_OFFS, 32, 8, OF_OFFS, size);
+    if far == 0 { return 0; }
+    at = at + a;
+    let (long, b) = code(t, s[at..], BOOK_SIZES, 53, 9, OF_SIZES, size);
+    if long == 0 { return 0; }
+    at = at + b;
+    let (wide, c) = code(t, s[at..], BOOK_LITS, 36, 9, OF_LITS, size);
+    if wide == 0 { return 0; }
+    return noted(t, s, at + c, wide << 8 | far << 4 | long, size);
+}
+
+fn keep(t: &mut [u64], out: &mut [u8], book: &[u8], from: usize) -> Reply
+    requires sound(t, out.len()) == true, from <= book.len()
+    ensures sound(t, out.len()) == true, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
+{
+    sound_opens(t, out.len());
     let n = book.len() - from;
     if n > out.len() { return Reply::Full; }
     copy(out[0..n], book[from..]);
     t[DICT] = n;
     t[AT] = n;
     t[HASHED] = n;
+    t[FLOOR] = 0;
+    sound_builds(t, out.len());
     return Reply::Ok;
+}
+
+pub fn zstd_book(t: &mut [u64], out: &mut [u8], book: &[u8]) -> Reply
+    stack 1024
+    requires sound(t, out.len()) == true, t[AT] == 0, t[PHASE] == START,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures sound(t, out.len()) == true,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+{
+    if book.len() >= 281474976710656 { return Reply::Book; }
+    sound_opens(t, out.len());
+    let mut from = 0;
+    if book.len() >= 8 {
+        if book.read_u32_le(0) == BOOK {
+            from = kept(t, book, out.len());
+            if from == 0 { return Reply::Book; }
+        }
+    }
+    return keep(t, out, book, from);
+}
+
+fn skip(t: &mut [u64], rest: usize, size: usize) -> (Reply, usize, bool)
+    requires sound(t, size) == true
+    ensures result.0 != Reply::Ok, result.1 <= rest, sound(t, size) == true, forall j in 0..t.len(): 64 <= j ==> t[j] == old(t[j])
+{
+    sound_opens(t, size);
+    let n = t[REST];
+    if rest < n {
+        t[REST] = n - rest;
+        sound_builds(t, size);
+        return (Reply::More, rest, false);
+    }
+    t[PHASE] = START;
+    sound_builds(t, size);
+    return (Reply::More, n, true);
+}
+
+fn turn(t: &mut [u64], room: &mut [u8], out: &mut [u8], s: &[u8]) -> (Reply, usize, bool)
+    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < FAR,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result.0 != Reply::Ok, result.1 <= s.len(), sound(t, out.len()) == true,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+{
+    sound_opens(t, out.len());
+    let phase = t[PHASE];
+    if phase == LAST {
+        let (third, c) = closing(t, out, s);
+        if third != Reply::More || t[PHASE] == LAST { return (third, 0, false); }
+        return (third, c, true);
+    }
+    if s.len() == 0 { return (Reply::More, 0, false); }
+    if phase == SKIP { return skip(t, s.len(), out.len()); }
+    if phase == START {
+        if s.len() < 4 {
+            t[NEED] = 4;
+            sound_builds(t, out.len());
+            return (Reply::More, 0, false);
+        }
+        if t[DICT] > 0 && t[AT] != t[DICT] { return (Reply::Drain, 0, false); }
+        let (first, a) = begin(t, s, out.len());
+        if first != Reply::More { return (first, 0, false); }
+        return (first, a, a != 0);
+    }
+    let (second, b) = part(t, room, out, s);
+    if second != Reply::More { return (second, 0, false); }
+    return (second, b, b != 0);
 }
 
 pub fn zstd_read(t: &mut [u64], room: &mut [u8], out: &mut [u8], src: &[u8]) -> (Reply, usize)
     stack 1024
-    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < 281474976710656
-    ensures result.1 <= src.len()
+    requires sound(t, out.len()) == true, room.len() >= LITERALS, out.len() < 281474976710656, src.len() < 281474976710656,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result.0 != Reply::Ok, result.1 <= src.len(), sound(t, out.len()) == true,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
 {
     let mut i = 0;
     let mut fuel = 2 * src.len() + 2;
+    sound_opens(t, out.len());
     t[NEED] = 1;
+    sound_builds(t, out.len());
     while fuel > 0
-        invariant i <= src.len(), sound(t, out.len()) == true
+        invariant i <= src.len(), sound(t, out.len()) == true,
+            forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
     {
         fuel = fuel - 1;
-        let phase = t[PHASE];
-        let rest = src.len() - i;
-        let mut answer = Reply::More;
-        let mut used = 0;
-        if phase == LAST {
-            let (third, c) = closing(t, out, src[i..]);
-            if third != Reply::More || t[PHASE] == LAST { return (third, i); }
-            i = i + c;
-            continue;
-        }
-        if rest == 0 { return (Reply::More, i); }
-        if phase == SKIP {
-            let skip = t[REST];
-            if rest < skip {
-                t[REST] = skip - rest;
-                return (Reply::More, src.len());
-            }
-            i = i + skip;
-            t[PHASE] = START;
-            continue;
-        }
-        if phase == START {
-            if rest < 4 {
-                t[NEED] = 4;
-                return (Reply::More, i);
-            }
-            if t[DICT] > 0 && t[AT] != t[DICT] { return (Reply::Drain, i); }
-            let (first, a) = begin(t, src[i..]);
-            answer = first;
-            used = a;
-        } else {
-            let (second, b) = part(t, room, out, src[i..]);
-            answer = second;
-            used = b;
-        }
-        if answer != Reply::More || used == 0 { return (answer, i); }
+        let (answer, used, on) = turn(t, room, out, src[i..]);
         i = i + used;
+        if !on { return (answer, i); }
     }
     return (Reply::More, i);
 }
 
 pub fn zstd_drop(t: &mut [u64], out: &mut [u8]) -> usize
-    requires sound(t, out.len()) == true
-    ensures result == t[AT]
+    requires sound(t, out.len()) == true,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result == t[AT], sound(t, out.len()) == true,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
 {
+    sound_opens(t, out.len());
     let at = t[AT];
     let first = t[DICT];
+    let hashed = t[HASHED];
+    let floor = t[FLOOR];
     let mut from = at;
     if t[PHASE] == BLOCKS || t[PHASE] == LAST {
         if at - first <= t[WINDOW] { return at; }
         from = at - t[WINDOW];
-        if t[HASHED] < from { from = t[HASHED]; }
+        if hashed < from { from = hashed; }
         if from <= first { return at; }
     }
     moved(out, first, from, at);
     let shift = from - first;
+    let ahead = choose(hashed < from, from, hashed);
+    let above = choose(floor < from, from, floor);
     t[AT] = at - shift;
-    if t[HASHED] >= shift { t[HASHED] = t[HASHED] - shift; }
-    if t[HASHED] < first || t[PHASE] == START { t[HASHED] = first; }
-    if t[FLOOR] > first + shift { t[FLOOR] = t[FLOOR] - shift; } else { t[FLOOR] = first; }
-    return t[AT];
+    t[HASHED] = ahead - shift;
+    t[FLOOR] = above - shift;
+    sound_builds(t, out.len());
+    return at - shift;
 }
 
 pub fn zstd_decompress(t: &mut [u64], room: &mut [u8], out: &mut [u8], src: &[u8]) -> (Reply, usize)
     stack 2048
-    requires t.len() >= CELLS, room.len() >= LITERALS, out.len() < 281474976710656
-    ensures result.0 == Reply::Ok ==> result.1 <= out.len()
+    requires t.len() >= CELLS, room.len() >= LITERALS, out.len() < 281474976710656, src.len() < 281474976710656,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
+    ensures result.0 == Reply::Ok ==> result.1 <= out.len(), sound(t, out.len()) == true,
+        forall j in TREE_OWN..TREE_OWN + 2048: light(t[j]) == true,
+        forall j in BOOK_TREE..BOOK_TREE + 2048: light(t[j]) == true
 {
     reset(t, WIDEST);
+    sound_opens(t, 0);
     t[WHOLE] = 1;
+    sound_builds(t, out.len());
     let (answer, used) = zstd_read(t, room, out, src);
+    sound_opens(t, out.len());
     if answer != Reply::More { return (answer, used); }
     if t[PHASE] != START || used != src.len() { return (Reply::More, used); }
     return (Reply::Ok, t[AT]);

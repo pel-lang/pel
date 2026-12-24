@@ -1,5 +1,7 @@
 use crate::flow::sample::Gap;
+use crate::flow::SPILL;
 use crate::model::*;
+use crate::shade;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -13,10 +15,13 @@ enum Slot {
     Memory(Region, u64),
 }
 
+const SEAT: usize = 32;
+
 #[derive(Default)]
 struct Point(BTreeMap<Slot, u64>, Option<Zeros>);
 
 struct Zeros {
+    fixed: bool,
     seen: RefCell<Vec<(Slot, u64)>>,
     work: Cell<usize>,
 }
@@ -153,7 +158,8 @@ impl Point {
         self.fill(m, choices, fuel, &slots)
     }
     fn repair<E>(&mut self, m: &Graph<E>, choices: &BTreeSet<u64>, fuel: &mut usize) -> bool {
-        let seen = self.1.as_ref().map(|zeros| zeros.seen.borrow().clone());
+        let zeros = self.1.as_ref().filter(|zeros| !zeros.fixed);
+        let seen = zeros.map(|zeros| zeros.seen.borrow().clone());
         seen.into_iter().flatten().rev().any(|(slot, size)| {
             let Slot::Memory(region, i) = slot else {
                 return false;
@@ -199,13 +205,15 @@ impl Point {
     }
     fn allocate<E>(&mut self, m: &Graph<E>) -> bool {
         let mut base = 0u64;
-        for b in &m.signature.buffers {
+        let far = |b: &Buffer| b.region.0 >= DIRECT && b.region.0 < INPUTS;
+        for b in m.signature.placed() {
             let n = self
                 .0
                 .get(&Slot::Register(b.region.length()))
                 .copied()
                 .unwrap_or(0);
-            self.0.insert(Slot::Register(b.region.0), base);
+            let own = if far(b) && n == 0 { 0 } else { base };
+            self.0.insert(Slot::Register(b.region.0), own);
             let size = n.checked_mul(b.unit.stride);
             let Some(next) = size.and_then(|n| base.checked_add(n)) else {
                 return false;
@@ -221,20 +229,97 @@ impl Point {
         }
         true
     }
-    fn function(&self, registers: bool) -> String {
-        let mut result = "0".to_string();
-        for (&slot, &v) in &self.0 {
-            if v == 0 {
-                continue;
+    fn seat(&mut self, words: usize) {
+        let ends = self.0.keys().filter_map(|slot| match *slot {
+            Slot::Memory(region, i) if !region.shade() => {
+                Some(self.0[&Slot::Register(region.0)] + i + 1)
             }
-            let i = match slot {
-                Slot::Register(r) if registers => r as u64,
-                Slot::Memory(region, i) if !registers => self.0[&Slot::Register(region.0)] + i,
-                _ => continue,
-            };
-            result = format!("(if j = {i} then {v} else {result})");
+            _ => None,
+        });
+        let end = ends.max().unwrap_or(0).next_multiple_of(16);
+        let top = *self.0.entry(Slot::Register(31)).or_insert(end);
+        self.0.insert(Slot::Register(SEAT), top);
+        for k in 0..words {
+            let value = self.0.get(&Slot::Register(REGISTERS + k)).copied();
+            let value = value.unwrap_or(0);
+            for (i, byte) in value.to_le_bytes().into_iter().enumerate() {
+                let slot = Slot::Memory(Region(SEAT), (8 * k + i) as u64);
+                self.0.insert(slot, byte.into());
+            }
+        }
+    }
+    fn function(&self, registers: bool) -> String {
+        let seated = self.0.contains_key(&Slot::Register(SEAT));
+        let mut result = "0".to_string();
+        let mut put = |i: u64, v: u64| {
+            if v > 0 {
+                result = format!("(if j = {i} then {v} else {result})");
+            }
+        };
+        for (&slot, &v) in &self.0 {
+            match slot {
+                Slot::Register(SEAT | SHADES..) => {}
+                Slot::Register(REGISTERS..INPUTS) if seated => {}
+                Slot::Register(r @ DIRECT..INPUTS) if registers => {
+                    let low = 64 + 16 * (r - DIRECT) as u64;
+                    let bytes = v.to_le_bytes().into_iter().zip(low..);
+                    bytes.for_each(|(byte, i)| put(i, byte.into()));
+                }
+                Slot::Register(r) if registers => put(r as u64, v),
+                Slot::Memory(region, i) if !registers && !region.shade() => {
+                    put(self.0[&Slot::Register(region.0)] + i, v);
+                }
+                _ => {}
+            }
         }
         result
+    }
+}
+
+impl Point {
+    fn given<E>(m: &Graph<E>) -> Self {
+        let buffers = m.signature.buffers.iter().map(|b| b.region.length());
+        let scalars = m.signature.scalars.iter().map(|s| s.slot);
+        let slots = buffers.chain(scalars).map(|k| (Slot::Register(k), 0));
+        let mut out = slots.collect::<BTreeMap<_, _>>();
+        for own in &m.library.example {
+            let Some((at, size)) = own.bytes else {
+                out.insert(Slot::Register(own.slot), own.value);
+                continue;
+            };
+            for k in 0..size.bytes() {
+                let byte = own.value >> (8 * k) & 255;
+                out.insert(Slot::Memory(Region(own.slot), at + k), byte);
+            }
+        }
+        let zeros = Zeros {
+            fixed: false,
+            seen: RefCell::default(),
+            work: Cell::new(1 << 25),
+        };
+        Self(out, Some(zeros))
+    }
+    fn ghosts(&self, signature: &Signature) -> Vec<String> {
+        let mut all = BTreeMap::new();
+        for b in signature.buffers.iter().filter(|b| b.shade()) {
+            let bytes = self.0.iter().filter_map(|(slot, &v)| match *slot {
+                Slot::Memory(region, i) if region == b.region && v > 0 => Some((i, v)),
+                _ => None,
+            });
+            let text = bytes.fold("0".to_string(), |rest, (i, v)| {
+                format!("(if j = {i} then {v} else {rest})")
+            });
+            all.insert(b.region.0, format!("\\j. {text}"));
+            all.insert(b.region.length(), self.word(b.region.length()));
+        }
+        for s in signature.scalars.iter().filter(|s| s.shade()) {
+            all.insert(s.slot, self.word(s.slot));
+        }
+        all.into_values().collect()
+    }
+    fn word(&self, slot: usize) -> String {
+        let found = self.0.get(&Slot::Register(slot));
+        found.copied().unwrap_or(0).to_string()
     }
 }
 
@@ -244,6 +329,7 @@ impl<E> Graph<E> {
         label: &str,
         premise: &str,
         inputs: &str,
+        words: usize,
     ) -> Result<String, String> {
         let mut choices = BTreeSet::from([0, 1, 255, u64::MAX]);
         let near = |most| {
@@ -312,19 +398,45 @@ impl<E> Graph<E> {
             }
         }
         let start = point.0.clone();
-        let found = point.explore(self, &choices, &mut 8192) || {
-            let zeros = Zeros {
-                seen: RefCell::default(),
-                work: Cell::new(1 << 25),
-            };
-            point = Point(start, Some(zeros));
-            choices.extend(near(usize::MAX));
-            point.explore(self, &choices, &mut (1 << 17))
+        let example = &self.library.example;
+        let mut found = if example.is_empty() {
+            point.explore(self, &choices, &mut 8192)
+        } else {
+            point = Point::given(self);
+            if point.next(self).is_err() || !point.allocate(self) {
+                let read = |gap: &Gap| point.read(gap);
+                let demand = self.library.demand.as_ref();
+                let missed = demand.and_then(|d| d.missed(&read));
+                return Err(match missed.and_then(|k| self.library.lines.get(k)) {
+                    Some(line) => format!("line {line}: the example does not meet this condition"),
+                    None => "the example does not meet the preconditions".into(),
+                });
+            }
+            true
         };
+        for (fixed, fuel) in [(true, 1 << 14), (false, 1 << 17)] {
+            if !found {
+                let zeros = Zeros {
+                    fixed,
+                    seen: RefCell::default(),
+                    work: Cell::new(1 << 25),
+                };
+                point = Point(start.clone(), Some(zeros));
+                choices.extend(near(usize::MAX));
+                found = point.explore(self, &choices, &mut fuel.clone());
+            }
+        }
         if !found {
             return Err("no entry witness found for the preconditions".into());
         }
-        let regs = point.function(true);
+        let far = self.signature.slots() > DIRECT;
+        let seated = match words {
+            0 if far => ", dget_def, lanes_def, slice_def".into(),
+            0 => String::new(),
+            _ => {
+                format!(", bounded_def, admitted_def, lowered_def, {SPILL}, read_number, load_def")
+            }
+        };
         let memory = point.function(false);
         let reads = if point.1.is_some() && memory != "0"
             || seen.iter().any(
@@ -343,7 +455,12 @@ impl<E> Graph<E> {
             ),
         };
         let demand = self.library.demand.as_ref();
-        let steps = match demand.map(|d| d.unrolled(&|gap| point.read(gap), &own)) {
+        let most = if self.library.example.is_empty() {
+            64
+        } else {
+            1024
+        };
+        let steps = match demand.map(|d| d.unrolled(&|gap| point.read(gap), &own, most)) {
             None => Default::default(),
             Some(steps) => steps.ok_or("the preconditions need too many steps of a recursive specification for an entry witness")?,
         };
@@ -386,14 +503,37 @@ impl<E> Graph<E> {
                 format!(" >> {{ conjs >> {{ assumption | arith | {{ simp{open} >> arith }} | {{ intro; {{ arith | absurd | {{ simp >> arith }} }} }}{tries} }} }}")
             }
         };
+        if words > 0 {
+            point.seat(words);
+        }
+        let (regs, memory) = (point.function(true), point.function(false));
+        let (mut ghosts, mut octets, mut bytes) = (String::new(), String::new(), String::new());
+        for (k, value) in point.ghosts(&self.signature).iter().enumerate() {
+            writeln!(ghosts, "  exists \"{value}\"").unwrap();
+            if let Some(text) = value.strip_prefix("\\j. ") {
+                writeln!(octets, "  have octets{k} \"!j. {text} < 256\" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}").unwrap();
+                write!(bytes, ", octets{k}").unwrap();
+            }
+        }
+        if !ghosts.is_empty() {
+            bytes.push_str(", plain_start_def, ghosts_typed_def");
+            let names = self.library.needs.iter().any(|n| shade::dark(n));
+            let tests = self
+                .requires
+                .iter()
+                .any(|&t| shade::dark(&self.predicate(t)));
+            if names || tests {
+                bytes.push_str(", ghosts_chosen_def");
+            }
+        }
         Ok(format!(
             r#"{empty}{theorems}theorem {label}: {premise}
 proof
 {notes}  unfold [{premise}_def]
-  exists "\j. {regs}"
+{ghosts}  exists "\j. {regs}"
   exists "\j. {memory}"
   have bytes_ok "!j. {memory} < 256" {{ intro; repeat {{ apply conditional_byte {{ simp }} }}; simp }}
-  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{blank}{reads}{rules}]{close}
+{octets}  simp [{inputs}_def, permits_def, ordinary_def, separate_def, WORD_def, bytes_ok{bytes}{seated}{blank}{reads}{rules}]{close}
 qed
 
 "#

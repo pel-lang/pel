@@ -28,6 +28,7 @@ class Words:
 
 def rules():
     text = "".join((Path(__file__).parent.parent / "examples" / f).read_text() for f in ("wasm.pel", "wasm_run.pel"))
+    text = re.sub(r"\bfrom\b", "start", text)
     scope, caches = {}, []
     for name, value in re.findall(r"^const (\w+): usize = ([^;]+);", text, re.M):
         value = re.sub(r'^b"(.*)"$', lambda x: str(int.from_bytes(x[1].encode(), "little")), value)
@@ -79,7 +80,7 @@ def run(options):
     scope, caches = rules()
     rng = random.Random(options.seed)
     files = sorted(Path(options.modules).glob("*.wasm"))
-    counts = {"modules": 0, "damaged": 0, "states": 0, "refused": 0, "accepted": 0}
+    counts = {"modules": 0, "damaged": 0, "states": 0, "refused": 0, "accepted": 0, "other": 0}
 
     def holds(name, *views):
         for cache in caches:
@@ -90,20 +91,31 @@ def run(options):
         text = path.read_bytes()
         machine = Machine(lib, 1 << 15)
         assert machine.load(text) == 0, path
-        assert holds("module_right", machine.used()), path
+        assert holds("module_safe", machine.used()), path
         counts["modules"] += 1
         for _ in range(4):
             other = bytearray(text)
             other[rng.randrange(8, len(text))] = rng.randrange(256)
             twin = Machine(lib, 1 << 15)
             if twin.load(bytes(other)) == 0:
-                assert holds("module_right", twin.used()), path
+                assert holds("module_safe", twin.used()), path
                 counts["damaged"] += 1
+        for _ in range(3):
+            other = bytearray(text)
+            for _ in range(rng.randrange(1, 5)):
+                other[rng.randrange(8, len(text))] = rng.randrange(256)
+            other = bytes(other[: rng.randrange(8, len(text) + 1)])
+            done = machine.call("wasm_open", machine.m, machine.mem, other)[0] == 0
+            assert holds("module_safe", machine.used()), path
+            assert not done or holds("ready", machine.used(), Words(bytes(machine.mem))), path
+            machine.call("wasm_find", machine.m, other, b"f")
+            counts["other"] += 1
         assert machine.call("wasm_open", machine.m, machine.mem, text)[0] == 0, path
+        assert holds("ready", machine.used(), Words(bytes(machine.mem))), path
         machine.call("wasm_call", machine.m, last=(machine.m[5] - 1,))
         for _ in range(6):
             state = machine.used(), Words(machine.stack[:]), Words(bytes(machine.mem))
-            assert holds("machine_right", *state), path
+            assert holds("machine_safe", *state), path
             counts["states"] += 1
             end = machine.call("wasm_run", machine.m, machine.stack, machine.mem, last=(rng.randrange(1, 300),))[0]
             if end != MORE:
@@ -113,7 +125,7 @@ def run(options):
             at = rng.choice(code)
             before = machine.m[at]
             machine.m[at] ^= 1 << rng.randrange(64)
-            good = holds("module_right", machine.used())
+            good = holds("module_safe", machine.used())
             counts["accepted" if good else "refused"] += 1
             if good:
                 machine.call("wasm_open", machine.m, machine.mem, text)

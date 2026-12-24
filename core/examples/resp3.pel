@@ -15,6 +15,7 @@ const THIRD_PUSH: usize = 9;
 const THIRD_KEYED: usize = 10;
 const THIRD_SAME: usize = 11;
 const THIRD_PLACED: usize = 12;
+const THIRD_NAMED: usize = 13;
 
 const Y_HGETALL: usize = b"hgetall";
 const Y_LCS: usize = b"lcs";
@@ -65,6 +66,10 @@ const Y_LRANGE: usize = b"lrange";
 const Y_HKEYS: usize = b"hkeys";
 const Y_HVALS: usize = b"hvals";
 const Y_KEYS: usize = b"keys";
+const Y_XINFO: usize = b"xinfo";
+const Y_STREAM: usize = b"stream";
+const Y_GROUPS: usize = b"groups";
+const Y_CONSUMER: usize = b"consumer";
 
 fn third_scored(s: &[u8], n: usize, from: usize, skip: usize) -> usize
     requires from <= s.len(), 0 < s.len(), s.len() <= FAR
@@ -136,6 +141,7 @@ fn third_shape(s: &[u8], first: usize) -> usize
     }
     if w == Y_BZPOPMIN || w == Y_BZPOPMAX || w == Y_ZMPOP || w == Y_BZMPOP { return THIRD_LATER; }
     if w == Y_XREAD { return THIRD_KEYED; }
+    if w == Y_XINFO && n > 2 { return THIRD_NAMED; }
     return THIRD_PLAIN;
 }
 
@@ -340,6 +346,110 @@ fn third_placed(d: &mut [u8], size: usize) -> usize
     return w;
 }
 
+fn third_value(d: &mut [u8], from: usize, to: usize, size: usize) -> (usize, usize)
+    requires to <= from, from < size, size <= d.len()
+{
+    let mut i = from;
+    let mut w = to;
+    let mut more = 1;
+    while more > 0 && i < size {
+        let mark = d[i];
+        let (n, after) = third_line(d, i);
+        more = more - 1;
+        let sized = mark == 36 || mark == 42;
+        if sized == true && d[i + 1] == 45 {
+            d.write(w, b"_\r\n");
+            w = w + 3;
+            i = after;
+        } else if mark == 36 {
+            w = third_move(d, w, i, after - i + n + 2);
+            i = after + n + 2;
+        } else {
+            if mark == 42 { more = more + n; }
+            w = third_move(d, w, i, after - i);
+            i = after;
+        }
+    }
+    return (i, w);
+}
+
+fn third_pairs(d: &mut [u8], from: usize, to: usize, size: usize, count: usize, stop: usize) -> (usize, usize, usize)
+    requires to <= from, from <= size, size <= d.len()
+{
+    let mut i = from;
+    let mut w = to;
+    let mut left = count;
+    while left > 0 && i < size {
+        let (n, name) = third_line(d, i);
+        let mut end = name + n;
+        if n > 8 { end = name + 8; }
+        let key = word(d, name, end);
+        let (value, a) = third_value(d, i, w, size);
+        if key == stop && d[value] == 42 { return (value, a, left); }
+        let (next, b) = third_value(d, value, a, size);
+        i = next;
+        w = b;
+        left = left - 1;
+    }
+    return (i, w, 0);
+}
+
+fn third_open(d: &mut [u8], i: usize, w: usize) -> (usize, usize, usize)
+    requires w <= i, i + 24 <= d.len()
+{
+    let (n, body) = third_line(d, i);
+    return (body, third_head(d, w, 37, n / 2), n / 2);
+}
+
+fn third_group(d: &mut [u8], from: usize, to: usize, size: usize) -> (usize, usize)
+    requires to <= from, from < size, size <= d.len()
+{
+    let (body, head, count) = third_open(d, from, to);
+    let (list, a, left) = third_pairs(d, body, head, size, count, Y_CONSUMER);
+    if left == 0 { return (list, a); }
+    let (n, first) = third_line(d, list);
+    let mut i = first;
+    let mut w = third_move(d, a, list, first - list);
+    let mut k = 0;
+    while k < n && i < size {
+        let (b, h, m) = third_open(d, i, w);
+        let (next, end, _) = third_pairs(d, b, h, size, m, 0);
+        i = next;
+        w = end;
+        k = k + 1;
+    }
+    let (next, end, _) = third_pairs(d, i, w, size, left - 1, 0);
+    return (next, end);
+}
+
+fn third_named(d: &mut [u8], size: usize, whole: bool) -> usize
+    requires size <= d.len(), 64 <= d.len()
+{
+    let mut list = 0;
+    let mut a = 0;
+    let mut left = 1;
+    if whole == true {
+        let (body, head, count) = third_open(d, 0, 0);
+        let (l, h, more) = third_pairs(d, body, head, size, count, Y_GROUPS);
+        list = l;
+        a = h;
+        left = more;
+    }
+    if left == 0 { return a; }
+    let (n, first) = third_line(d, list);
+    let mut i = first;
+    let mut w = third_move(d, a, list, first - list);
+    let mut k = 0;
+    while k < n && i < size {
+        let (next, end) = third_group(d, i, w, size);
+        i = next;
+        w = end;
+        k = k + 1;
+    }
+    let (_, end, _) = third_pairs(d, i, w, size, left - 1, 0);
+    return end;
+}
+
 fn third_room(size: usize) -> usize {
     return size - size / 4 - 64;
 }
@@ -360,5 +470,9 @@ fn third_form(s: &[u8], d: &mut [u8], size: usize) -> usize
     if shape == THIRD_TEXT { return third_text(d, size); }
     if shape == THIRD_KEYED { return third_keyed(d, size); }
     if shape == THIRD_PLACED { return third_placed(d, size); }
+    if shape == THIRD_NAMED {
+        let (_, _, _, _, _, c, e, _) = parse(s);
+        return third_named(d, size, word(s, c, e) == Y_STREAM);
+    }
     return third_items(d, size, shape);
 }

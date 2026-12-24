@@ -336,8 +336,11 @@ The search for a proof script is remembered on disk, goal by goal, in
 `~/.cache/pel` or in the directory named by `PEL_CACHE`. `PEL_CACHE=0` turns
 this off. Sessions and worktrees share the entries. A goal is found again by
 its facts, its claim and the definitions it uses, whatever its place in the
-file. An entry belongs to one version of the compiler's proof sources. Failed
-searches are remembered too. `ReusedGoals` and `Goals` count this work.
+file. A script that was found belongs to one version of the sources of the
+search, so it stays when only the code generation or the layout of the proof
+changes. Failed searches are remembered too, for one version of all proof
+sources. `ReusedGoals` and `Goals` count this work, and `RenewedGoals` counts
+how often a remembered script did not fit and the search began again.
 
 The finished proofs of the theorems about the machine code are kept in the
 same directory. A theorem is found again by its text, where the name of an
@@ -370,6 +373,26 @@ The proofs take up to about 2 GB. `PEL_CACHE_SIZE` sets another number of
 gigabytes, from 1 to 1024. The scripts take up to a sixteenth of that. The
 entries that nobody used for the longest time leave first.
 
+If a run is larger than the cache, the next run finds little of it again. All
+programs of the tests together need 6.6 GB, so `PEL_CACHE_SIZE=16` leaves room
+for two compilers. Processor time for 537 of these programs on Linux:
+
+| Second run | 2 GB | enough room |
+| --- | --- | --- |
+| nothing changed | 4503 s | 2495 s |
+| the compiler gives values other registers | 4567 s | 2776 s |
+
+The gain depends on the change. Each program with another image needs new
+proofs for the parts that changed. A larger change to the code generator, which
+gave 166 of 558 programs another image, cost 3920 s against 3064 s with nothing
+changed. Of these 856 s, 495 went into new proofs and 354 into 14 searches that
+find nothing. A failed search is remembered for one version of all proof
+sources only, so these run again after each such change.
+
+The 2495 s and the 3064 s are not the same measurement. The second one has 21
+more programs, which need 414 s, and a later compiler, which needs 2650 s for
+the same 537.
+
 ## Policies
 
 The [append decision](examples/append.pel) controls recovery and short writes.
@@ -401,8 +424,8 @@ for the complete native example and rejection tests on AArch64.
 The Go receiver checks every proof in these tests. The Python receiver checks
 only a few small ones there; run it on a proof of your own with `--python`.
 
-Run `python3 -IB core/tests/whole.py` on request. It proves two large programs,
-`term_admit` and `trace_check`, each as one linked image. This takes minutes
+Run `python3 -IB core/tests/whole.py` on request. It proves the kernel of the checker,
+six functions such as `trace_check`, each as one linked image. This takes minutes
 and up to 3 GB of memory. Add `--python` to replay the proofs with the Python
 receiver as well.
 
@@ -586,8 +609,8 @@ satisfies the contract.
 Each file defines one total function. Scalar arguments and results can be
 `usize` or `u64` (64 bits), `u32`, `u16`, `u8`, `bool` or an enum. Each byte slice occupies two consecutive
 words for its address and length. A scalar occupies one word. Arguments
-use up to eight words in declaration order, or twelve `with io`. C can pass only
-eight. The result is in x0. Enum
+use up to twenty words in declaration order, or twelve `with io`. The result is in
+x0. Enum
 tags start at zero in declaration order. A `bool` has two values, `false`
 and `true`, encoded as 0 and 1. Arithmetic requires a numeric type.
 
@@ -601,10 +624,25 @@ of x0, which is more than C asks for. An image from elsewhere must start with
 the same entry code. A separately proved caller and a public function with
 `io` take their numbers as `usize`.
 
+C passes the first eight words in registers and the others on its stack. The entry
+code loads them from there, one or two instructions for each word.
+
+- From the ninth word on a number must be `usize` or `u64`. macOS and Linux place
+  narrow numbers differently.
+- A slice is two arguments, address and length, never one struct. The caller needs the
+  prototype: without it C passes other values.
+- **The claim has three more conditions:** the stack pointer is a multiple of 16, the
+  words are bytes in the address space, and the function may read exactly these
+  `8 * (words - 8)` bytes. The values are those in memory at the call.
+- No proof yet if one of the first eight words is a narrow number. A separately proved
+  caller cannot call such a function.
+
 Shared slices may overlap. A mutable slice must be disjoint from every
-other argument's bytes. Empty slices own no bytes. A call preserves all
-memory outside its mutable slices. Within a mutable slice, specify any
-contents the caller needs to preserve.
+other argument's bytes. Two ranges of one buffer in a call must not
+overlap if one of them is written. The proof accepts either order. Between
+two written ranges it must know which one lies first. Empty slices own no
+bytes. A call preserves all memory outside its mutable slices. Within a
+mutable slice, specify any contents the caller needs to preserve.
 
 * [lookup](examples/lookup.pel) uses an input bound. The compiler can remove
   the fallback branch. The recipient checks the code under the chosen bound.
@@ -933,16 +971,183 @@ The second operand can be a number, then every lane uses it. `u64x2` has no
 `wrapping_mul`, `min`, `max`, `sum` and `largest`, because the processor has none. A
 multiplication followed by an addition becomes one instruction.
 
-- **There is no proof for a program with vectors yet.** `compile` works, every command
-  that would claim a proof stops with "no proof is available yet for vectors". This
-  holds for the whole program, also if only a helper uses them. Without a proof nobody
-  has checked that a read stays inside its slice.
+- **Only sums of `u32x4` have a proof.** A function whose vectors are only read, added
+  with `wrapping_add` and written, all `u32x4` and within one turn of a loop, is proved
+  like the same loop on four elements. `compile` accepts every other use of vectors too,
+  but every command that would claim a proof stops with "no proof is available yet for
+  vectors", also if only a helper uses them. Without a proof nobody has checked that a
+  read stays inside its slice.
 - A specification cannot use vectors. State it about elements.
 - Only an `inline fn` can take or return vectors. A struct can hold them.
 - At most 24 vectors can be alive at once. The compiler reports an error instead of
   moving some to the stack.
 - The processor must not be in streaming mode (`PSTATE.SM` is 0), as in every normal
   thread.
+
+## Threads
+
+`together` runs the parts of a block on several threads and waits for all of them.
+
+```pel
+fn sum_parts(a: &[u64], part: &mut [u64], threads: &mut Threads) -> u64
+{
+    together i in 0..part.len() {
+        part[i] = sum(a[i * a.len() / part.len()..(i + 1) * a.len() / part.len()]);
+    } stack 4096;
+    return sum(part);
+}
+```
+
+- A part is one call of a private function. It gives its result to one element, or the
+  call stands alone and the part writes into its slices.
+- **The compiler checks that the parts stay apart.** It refuses two parts that may write
+  one element, and a part that may read what another one writes. For this it must see
+  that the piece `x[low..high]` of a part ends before the piece of any later part begins,
+  or after it. It uses `+`, `-`, `*`, division, the conditions of `choose` and the range
+  of `i`, for instance for `x[i * n / 3..(i + 1) * n / 3]`. It refuses what it cannot see,
+  so it also refuses some right programs. It assumes that no formula overflows or goes
+  below zero.
+- Values that depend on `i` can stand before the call. Here the last piece is shorter:
+
+  ```pel
+  together i in 0..n {
+      let end = choose((i + 1) * size < x.len(), (i + 1) * size, x.len());
+      fill(x[i * size..end], i);
+  } stack 4096;
+  ```
+
+- These values and the arguments may read memory that no part writes. They may not call
+  a function.
+- **`apart` compares the pieces before the start**, for pieces whose bounds are not known to
+  the compiler, such as counts from an earlier block:
+
+  ```pel
+  together i in 0..n apart {
+      fill(x[at[i]..at[i + 1]], i);
+  } stack 4096;
+  ```
+
+  The caller computes the pieces of all parts first. Each must end inside its slice and before
+  the next begins, in the order of `i`. Empty pieces are allowed. If this holds, the threads
+  start. If not, the parts run one after the other in the caller, and the result is that of a
+  plain loop.
+  - The bounds may only come from numbers and from memory that no part writes. The compiler
+    refuses other blocks, and a part that writes a whole slice.
+  - A bound beyond the slice is the same error as without threads.
+  - The comparison does not see a rule that the caller broke: if a function gets two slices
+    that lie on one another, parts can still meet there. The language forbids such a call.
+- **Without `apart` the compiler adds the same comparison where a sum or product could
+  overflow:** if a bound multiplies or divides something that depends on `i` by more than a
+  small constant, as in `x[i * n..(i + 1) * n]`, or if a block names a written slice twice. A
+  block such as `x[i] = f(i);` or `fill(x[8 * i..8 * i + 8]);` needs no comparison.
+- A block whose comparison failed adds 1 to the word at byte 264 of the room, so you can see
+  why a program does not get faster. The word at byte
+  256 counts the blocks that could start threads.
+- `threads: &mut Threads` is a room that only `together` uses. A program takes it as a
+  parameter and hands it on. Each part but the last needs 128 KiB of it. The default of
+  16 MiB is enough for 129 parts, `--room threads=BYTES` changes it.
+- **If a thread cannot start, or the room is too small, the caller runs this part and all
+  later ones itself.** The result is the same. The last part always runs in the caller.
+- The block, the room and the names that the block uses may have at most 20 words.
+- `stack 4096` bounds the stack of a part, at most 65,536 bytes. The compiler refuses a
+  part that needs more. A page without access lies below each stack. The selected
+  function needs a stack bound too, which includes 8 KiB for the thread library.
+- Not possible yet: a part that makes system calls or takes vectors, and a block in a
+  library function. Only a program that [program.py](program.py) builds has the start
+  code for threads.
+- **A function with one block can be proved**, for example those in
+  [sums_apart](tests/sums_apart.pel) and [pieces](tests/pieces.pel). The claim covers the exact bytes, all orders in
+  which the threads can run, and writes that other threads see late:
+  - At every step each thread reads and writes only the slices, the stack and the room, and
+    never stops at an instruction that the processor does not know.
+  - No two threads are ever about to use the same byte while one of them writes it.
+  - When a thread uses a byte, it must already have seen every write of another thread to
+    that byte, also one that is only announced.
+  - The two rules above leave out two words of 8 bytes in each 128 KiB of the room, at bytes
+    0 and 128. They start and end a part. Threads use them only through loads with acquire
+    and stores with release.
+  - If the function returns, its result and its slices are as the contract says, and
+    no other byte has changed.
+- **`ensures` states what each part leaves**, and the contract can use it. The function
+  `sum_four` proves that its result is the sum:
+
+  ```pel
+  together i in 0..4
+      ensures part[i] == total(a[i * a.len() / 4..(i + 1) * a.len() / 4], (i + 1) * a.len() / 4 - i * a.len() / 4)
+  {
+      part[i] = add(a[i * a.len() / 4..(i + 1) * a.len() / 4]);
+  } stack 4096;
+  ```
+
+  Each part proves the clause from the `ensures` of its function. The clause speaks only about
+  the element that its part gives, and cannot use `old` yet. Without the clause the function
+  learns only that `part` may have changed.
+- **The claim does not say these things:**
+  - It does not say that the function returns. Each part is proved to end, but nothing
+    is proved about a run of all threads together.
+  - It trusts the start code of the threads, as listed below, and what the kernel reads
+    when a thread waits or starts.
+  - It does not say what a part leaves in a piece `x[a..b]`. The function learns only that
+    `x` may have changed. `ensures` works for the element `x[i]` that a part gives.
+- A proof needs: one block in the program, parts that give a `u64` to `x[i]` or nothing,
+  at most one piece of each written slice, no system call, no recursion and no import of
+  the function by its declaration. For everything else each command that would claim a
+  proof stops with "no proof is available yet for together" and the reason.
+- Conditions of the claim that only the caller can meet (`conforms_crew` in
+  [seat](proof/threads/seat.thy)): nobody writes to the code. All functions need this,
+  here it holds for the other threads too. The room lies apart from the code and begins
+  at a multiple of 16. No word in it that starts or ends a part holds a number that this
+  call will use. The start code gives a new room of zeros.
+- Assumed, not proven: `clone` and `futex` on Linux, `pthread_create` and `pthread_join`
+  on macOS start a thread at most once and wait until it has ended. The start code gives
+  the thread its stack, its number and its entry. It changes no register that a function
+  keeps and uses at most 8 KiB of the caller's stack. The processor follows the order
+  that the model allows for `ldapr` and `stlr`. It needs `ldapr` (Armv8.3).
+
+[team](examples/team.pel) adds numbers and multiplies matrices with as many threads as
+you ask for, and compares the result with that of one thread:
+
+```sh
+python3 core/program.py core/examples/team.pel team --out team
+./team sum 1000000 4
+./team product 1000 8
+```
+
+**Use it only for large work.** Every block starts new threads. The time to sum `u64`
+numbers in microseconds, median of 1,001 runs (41 for 64 MiB), the same loop without
+vectors in both languages. C uses `pthread_create`.
+
+| Mac (M4 Pro) | 1 thread | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- |
+| 4 KiB, Pel | under 1 | 21 | 43 | 46 |
+| 4 KiB, C | under 1 | 21 | 43 | 46 |
+| 64 KiB, Pel | 2 | 13 | 37 | 72 |
+| 64 KiB, C | 2 | 13 | 38 | 70 |
+| 1 MiB, Pel | 36 | 67 | 57 | 118 |
+| 1 MiB, C | 36 | 61 | 54 | 116 |
+| 64 MiB, Pel | 2,292 | 1,207 | 956 | 716 |
+| 64 MiB, C | 2,285 | 1,202 | 899 | 701 |
+
+| Linux (Graviton 4) | 1 thread | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- |
+| 4 KiB, Pel | 0.3 | 45 | 2,000 | 2,936 |
+| 4 KiB, C | 0.2 | 52 | 2,002 | 3,032 |
+| 64 KiB, Pel | 4 | 928 | 51 | 106 |
+| 64 KiB, C | 3 | 961 | 56 | 161 |
+| 1 MiB, Pel | 65 | 54 | 64 | 109 |
+| 1 MiB, C | 53 | 52 | 66 | 156 |
+| 64 MiB, Pel | 4,411 | 2,348 | 1,192 | 748 |
+| 64 MiB, C | 3,903 | 2,172 | 1,075 | 766 |
+
+- Both machines were busy with other work, the Linux machine with 100 tasks on 64 cores.
+- Four threads begin to win at about 4 MiB, 150 to 270 microseconds of work: 104 instead
+  of 144 on the Mac, 118 instead of 274 on Linux. Below 100 microseconds one thread is
+  better.
+- At best a start and its end cost about 20 microseconds for one more thread, 20 to 45
+  for three and 35 to 100 for seven. **On a busy machine a block can take 1 to 3
+  milliseconds longer**, because a thread waits for a free core. C has the same wait.
+- With one thread the loop of the Linux compiler (gcc) is 13 to 25 percent faster than
+  the loop of Pel.
 
 ## Calls inside expressions
 
@@ -1058,13 +1263,10 @@ for such a function has one more assumption: the image is readable as data
 (`readable_image` in [tables](proof/tables.thy)). Functions without a table
 keep the old claim.
 
-Each table takes two of the twenty argument words of a function. A public
-function with eight argument words can therefore use six tables, and a program
-with five rooms four. An interface
-file cannot offer a function that uses a table yet. With a `stack` bound the
-image needs one more instruction per table. A table beyond the twelfth word
-needs twice as many. A table has at most 65535
-entries.
+A function forms the address of a table itself, where it reads it. So a table takes
+no argument word, no room in a call and no register over a call, and a program can use
+as many as it needs, as long as the whole image stays below 1 MB. An interface file
+cannot offer a function that uses a table yet.
 
 ## Specification functions
 
@@ -1105,6 +1307,21 @@ and `==>`. [checksum](examples/checksum.pel) sums a slice.
 declaration carries the specification functions it uses, so a recipient
 can accept another implementation of the same contract.
 
+In a `for` loop, `ensures` states what one turn leaves:
+
+```
+for i in 0..n
+    ensures out[i] == f(a[i])
+{
+    out[i] = g(a[i]);
+}
+```
+
+After the loop `forall j in 0..n: out[j] == f(a[j])` is known. The clause stands for the
+invariant `forall j in 0..i: out[j] == f(a[j])`, so a later turn must not change what an
+earlier one left. It takes no `forall`, and the loop cannot leave with `break`. A block of
+[threads](#threads) takes the same clause, so the text stays when a loop becomes a block.
+
 `assert` accepts the same clauses as an invariant. After an `if` or a
 loop, it states what every path into that point must establish. A
 `const` names a number.
@@ -1127,6 +1344,12 @@ several `ensures` clauses, each step may use all clauses for the smaller
 lemma can call the lemmas before it, also over a range with
 `forall j in a..b: name(...)`. Lemmas are left out of the selected
 contract.
+
+A lemma that no function uses, directly or through other lemmas, is not
+proved. `verify.py` names such lemmas in a note, because a false one would
+otherwise stay unseen. With `--lemmas` it also proves all lemmas of the file.
+A lemma that is used by other functions than the chosen one is proved with
+those, and gets no note.
 
 A lemma with an induction can also call itself. The induction argument of
 such a call must be smaller. The other arguments are free, so one lemma can
@@ -1216,7 +1439,8 @@ missing there or the loop calls a function. A [stack bound](#stack-frames)
 allows more live values, recursion and local arrays. With such a bound the
 compiler uses the stack before the vector registers, because the way there and
 back takes 2.75 cycles on an M4 Pro, and 10 through a vector register. If the
-bound is too small for that, the vector registers come first. [packet](examples/packet.pel) builds a message with two
+bound is too small for that, the vector registers come first. They also come first
+for a value that only waits while other functions run. [packet](examples/packet.pel) builds a message with two
 helpers and proves its length, its checksum and its copy of the input.
 
 A `requires` clause has the same form as an `ensures` clause. It can use
@@ -1273,6 +1497,62 @@ against Python on random and changed documents.
 - `Full` means that the tape is too short. For a valid text of `n` bytes,
   `n + 200` words are enough. With that size, `Full` means that the text is not
   valid. `out` needs `n` bytes. There is no limit on depth.
+
+[get](examples/get.pel) is a program that uses the tape:
+`json_get FILE KEY KEY ...` prints the value that stands under these keys.
+
+```
+python3 -IB core/program.py core/examples/get.pel json_get --out json_get \
+    --room tape=134221824 --room out=16777216 --room room=16777216
+printf '%s' '{"user":{"name":"Zo\u00eb","age":41}}' > user.json
+./json_get user.json user name      # Zoë
+./json_get user.json user age       # 41
+./json_get user.json user mail      # nothing, status 1
+```
+
+These sizes are enough for a file below 16 MiB: `tape` needs eight bytes for each
+byte of the file and 1,600 more.
+
+It reads the file, calls `json_read` and follows the keys with `find` from
+[find](examples/find.pel). Its contract speaks only about the bytes that were read,
+the arguments and the output, and has no condition on the tape. **If
+`json_get` ends with status 0, the output is the value under the keys.** That the
+bytes come from the named file is not part of the contract. The start code and the
+program file that `program.py` puts around `json_get` are tested, not proved.
+
+| Status | What the contract says |
+| --- | --- |
+| 0 | the text is valid, and the output is the value under the keys and a line end |
+| 1 | the text is valid, and there is no value under the keys. An array has no keys |
+| 2 | the value is an array, an object, a number with a fraction or an exponent, or an integer beyond 64 bits |
+| 3 | the text is not valid JSON |
+| 4 | a system call failed, the file is missing or too long, or no file is named |
+| 5 | the text has a number that is too large for a double |
+
+- **What it does not do:** it prints no list, no object, no number with a fraction or
+  an exponent and no integer beyond 64 bits. It cannot reach an element of a list.
+- Without keys the value is the whole text: `7` gives `7`, `{}` gives status 2.
+- With status 4 the output can be cut off, if a write failed. A text that is too
+  long gives no output.
+- A string is printed decoded, without quotes, also if it has escapes. The output
+  can hold a line end or a zero byte if the string does. Integers are printed in
+  decimal, `-0` as `0`.
+- **Of two equal keys the last one counts**: `{"a":1,"a":2}` gives 2 for `a`. RFC
+  8259 leaves this open. JavaScript, Python and Go do the same, yyjson and
+  simdjson take the first one.
+- Keys are compared decoded and byte by byte, so `{"\u0061":1}` has the key `a`,
+  but the two ways to write `é` in Unicode differ. Each key is an argument of its
+  own, so a key can hold a dot.
+- `find(tape, out, text, entry, key)` returns `Value` and the entry of the value,
+  `Missing`, or `NoObject` if there is no object at `entry`. The caller has to keep
+  `represents`: tape, `out` and text are as `json_read` left them. The code does
+  not check this. With another tape there is no memory safety either.
+- `find` always looks at all keys of the object and jumps over the values. In
+  twitter.json one call takes 20 to 30 ns for a tweet with 24 keys, where
+  `json_read` takes about 2,000 ns for the tweet (Apple M4 Pro). Ten fields are ten
+  such walks.
+- [members](examples/members.pel) holds the words of the contract, `member`, `spells`
+  and `bearer`, and the lemmas about the walk from key to key.
 
 [value](examples/value.pel) states what the text and the tape mean, without any
 code of the parser.
@@ -1735,6 +2015,93 @@ refused, and with 2047 bytes for the replies the second one does not come. For
 other pairs the replies may come outside the conditions, too. The memory may have
 at most 2^61 - 4 bytes.
 
+`serve_all` in the same file is a claim about any number of requests. It opens an
+empty store and calls `cache_serve` once for each request in `s`, below 1 MiB
+together. Each request is a `GET` with one key or a `SET` with a key and a value, in
+the usual form of an array whose lengths have no leading zeros. The last one is a
+`GET`.
+
+> If all requests were served, the last reply is the value of the last `SET` with
+> the same key before it, byte for byte, or the nil reply if there is none.
+>
+> All requests are served if `s` has at most 1/128 of the memory, the reply buffer
+> has at least 1024 bytes more than `s`, and the memory has at most 2^60 bytes.
+
+An example: 8 KiB of requests are all served with 1 MiB of memory and 9 KiB for the
+replies. Each earlier `GET` is covered, too, because the claim also holds for the text
+that ends with it.
+
+The claim has no condition on the keys and values. So it covers a `SET` over an old
+value of another length, a key that comes back after many others, keys that share a
+place in the index, and an index that grows. Its first part also holds when old
+records are moved to make room.
+
+What it leaves out:
+
+- Every reply goes to the start of the buffer, so only the last one is there at the
+  end. `serve_all` stops at the first request without a reply and at the first error.
+- It says nothing if any other command stands in the text, such as `DEL` or `EXPIRE`,
+  not even about the requests before it.
+- All requests stand complete in one buffer. A real client sends them in pieces over
+  a connection, and requests of other clients come between them. The next claims are
+  about that.
+- The clock stands still, and nothing is evicted, because the store is opened with
+  `noeviction`.
+- The length in front of a value could have leading zeros, here and in the claim about
+  two requests. The server never writes them.
+
+Three more functions in the file say what stays true about a key from one call to the
+next, for any store that is in order (`sound`). They take a key and a value and use
+three statements about them:
+
+- `gone`: the store has nothing under the key.
+- `only`: if it has something under the key, it is the value.
+- `has`: it has exactly the value, until a given time.
+
+`empty` opens a store. The key handed to it is `gone` there, whatever its bytes are.
+`next_call` is one call of `cache_serve`:
+
+> The store is in order after every request, whatever its bytes are.
+>
+> `SET key value` answered with `+OK` makes `has` and `only` true. Refused, it keeps
+> `gone` and `only`, and `has` with the policy `noeviction`.
+>
+> A `GET`, and a `SET` of another key, keep `gone` and `only`, also when keys are evicted,
+> and `has` with the policy `noeviction`.
+>
+> A `GET` gives the value or the nil reply if `only` holds, the value if `has` holds,
+> and the nil reply if the key is `gone`.
+
+The second and the third can fail for one reason each: a value longer than the largest
+allowed reply gives an error, and with too little room in the reply buffer there is no
+reply. `later` moves the clock: `gone` and `only` stay, and `has` stays until its time
+and then becomes `gone`.
+
+`next_call` and `later` require a store in order. That holds after `empty` and after each
+of these calls, as long as nobody else writes into the two slices of the store. So the
+claims can be put together over any number of calls. With a policy that evicts, the server
+can forget a key, but it does not answer with a value other than the last one.
+
+Only a part of this is exported. A recipient without the source can check the claims of
+`empty` and `call_about`. The second is small: `call_about` serves any number of requests
+from an empty store, of any kind, and the store is in order after them and the last reply
+has a valid form. `next_call` and `later` are functions inside the image of
+`call_about`. The kernel checks their contracts in the same proof, but the exported
+theorem does not repeat them, because an exported function can have only four slices. To
+rely on the large claim, read the two contracts in the source and check the proof of the
+image.
+
+What they leave out:
+
+- They say nothing about a key after any other command than these two, only that the
+  store stays in order.
+- `has` with an end needs a command that sets one, such as `SETEX`. None has such a claim
+  yet.
+- They are about `cache_serve` alone. The server also calls `cache_sweep` between requests
+  to remove expired records, and that has no such claim yet.
+- If a `SET` is refused for lack of memory, keys that the policy removed before stay lost.
+  Redis does the same.
+
 The image contains `cache_serve` with every command it runs, and no function
 body is replaced. `set_then_get` is the general step inside the proof: it starts
 from any store with the invariant below, and the value plus 32 bytes must fit
@@ -1745,7 +2112,7 @@ What the claim does not say:
 - Outside the sizes above it does not promise that a reply comes, only what the
   second one is if both come. A record above 1/64 of the memory is refused. With
   1 MiB that is about 16 KB.
-- It speaks about two requests from an empty store, one directly after the other.
+- Both claims start from an empty store and know only `GET` and `SET key value`.
 - It says nothing about the other commands. Their contracts keep the store and
   the form of the replies. `SETEX` could store a wrong deadline and all proofs
   would still hold.
@@ -1824,9 +2191,10 @@ contract says what the log contains.
 - Transactions: `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`.
 - Connections: `PING`, `ECHO`, `SELECT 0`, `QUIT`, and what `redis-cli` and
   `redis-benchmark` need from `CLIENT`, `CONFIG GET` and `COMMAND`. `COMMAND` has
-  `COUNT`, `GETKEYS` and `LIST` without `ACLCAT`. `INFO` and `DOCS` answer an
-  empty list. `server.c` refuses `HELLO`, so its clients stay on RESP2.
-  `serve.pel` accepts it.
+  `COUNT`, `GETKEYS`, `LIST` without `ACLCAT`, and `INFO` with the flags and key
+  positions of each command. `INFO` leaves the ACL categories, tips and
+  subcommands empty. `DOCS` answers an empty list. `server.c` refuses `HELLO`,
+  so its clients stay on RESP2. `serve.pel` accepts it.
 
 `cache_serve` answers one request. It returns the length of the reply and the
 number of bytes it used.
@@ -1865,6 +2233,26 @@ its words and compares with Redis.
 changed and the log did not grow, it reports the command. After each sequence a
 second server loads the log and must show the same data.
 
+`SADD`, `SREM` and `SPOP` write their log entry before they change the set. `SADD`
+works in three steps. It takes all the memory that it can need: wider buckets, a
+block for each long member, the record of a new key. If that fails, it gives the
+memory back and answers `OOM`. Then it writes the entry. Then it changes the set and
+asks for no memory that it cannot do without. A command that changes nothing writes
+no entry. `SPOP` with a count goes in rounds of at most 64 members, each with its
+own entry.
+
+The commands that change hashes work in the same three steps. A small hash is changed
+in a copy, and the copy replaces it after the entry. In a large hash `HSET` first adds up
+how much each bucket grows and makes the buckets wide enough. The entry of a command
+with deadlines names the fields that it changes and the absolute time.
+
+`SMOVE`, `SINTERSTORE`, `SUNIONSTORE` and `SDIFFSTORE` still write their entry after the
+change. If they are refused, they change nothing. `RESTORE` of a container writes several
+entries instead of one.
+
+This order is tested, not proved: `tests/aside.py` refuses each request for memory once
+and compares with a second store that follows the log.
+
 The clock is a word in the store that the host sets, so the code itself reads
 no clock. An expired key is absent at once. `cache_sweep` removes a bounded
 number of expired records per call.
@@ -1878,8 +2266,29 @@ and its value share one record of at most 1/64 of the memory.
 
 ### Zstandard
 
-[zstd_tool](examples/zstd_tool.pel) decompresses Zstandard files (RFC 8878). **It has no
-proof yet, not even for memory safety.**
+[zstd_tool](examples/zstd_tool.pel) decompresses Zstandard files (RFC 8878). **The functions
+that read Zstandard are proved memory safe. The command around them has no proof yet.** For the
+machine code of `zstd_open`, `zstd_book`, `zstd_read`, `zstd_drop` and `zstd_decompress` this is
+proved, for every input, damaged or not:
+
+- They read and write only inside the slices that the caller gives them, and a stack of at most
+  2,048 bytes.
+- They end.
+- The place in the input that `zstd_read` returns lies inside the input, and the end of the data
+  that `zstd_drop` and, after `Ok`, `zstd_decompress` return lies inside `out`.
+
+The proof also shows that no calculation of the source overflows, except where the source asks
+for it. What the functions expect from the caller, beside slices that do not overlap:
+
+- `state` has at least 8,704 words and `room` at least 131,200 bytes. For `zstd_read` and
+  `zstd_decompress`, `out` and the input are shorter than 2^48 bytes.
+- Nothing but these functions writes into `state`. `zstd_open` accepts any words. The others need
+  the conditions `sound` and `light`, which `zstd_open` makes and all of them keep.
+- `zstd_book` comes directly after `zstd_open`. `zstd_read` and `zstd_drop` get an `out` that is
+  at least as long as `state[0]`.
+
+**That the decompressed bytes are right is tested, not proved.** The contracts say nothing about
+the bytes of `out`, and nothing about when input counts as damaged.
 
 ```sh
 python3 -IB core/program.py core/examples/zstd_tool.pel unzstd --room area=536870912 --out unzstd
@@ -1899,7 +2308,7 @@ zstd_open(state: &mut [u64], bound: usize) -> usize
 zstd_decompress(state: &mut [u64], room: &mut [u8], out: &mut [u8], src: &[u8]) -> (Reply, usize)
 ```
 
-- `state` has 8,192 words for the tables, `room` 131,200 bytes for the literals of a block.
+- `state` has 8,704 words for the tables, `room` 131,200 bytes for the literals of a block.
   `zstd_open` prepares `state` once. After that it can be used for any number of calls.
 - `src` holds complete frames, one after another, also skippable ones. `Ok` comes with the
   number of bytes in `out`. Every other reply comes with the place in `src` of the header or
@@ -1920,30 +2329,46 @@ Libzstd 1.5.5 also accepts reserved bits that are set and sequences that leave b
 1.6.0 refuses. With a library before 1.6.0 the test only counts such differences.
 
 [zstd](examples/zstd.pel) decodes one block, [xxh64](examples/xxh64.pel) computes the checksum.
-Specification functions state the conditions of the tables: `states_right` says that each state
-stays in its table, `codes_right` that all cells of a Huffman code agree, and `in_window` that a
-match begins inside the window. A test checks the first two after each frame.
+No condition says that the tables hold right numbers. A number from a table is cut to the size of
+the table before it is used as a place, so a wrong one could only lead to wrong bytes. `light`
+limits the bits and letters of one step with a Huffman table. A test evaluates `sound` and
+`light` after each call, and also checks the tables themselves: each state stays in its table,
+and all cells of a Huffman code agree.
 
 The tests use eight stored frames, with every cut, short rooms, random pieces, changed bytes and
 guard pages. If `zstd` is installed, they also compare random frames of all levels, changed
 frames and changed dictionaries with its library, and the command with `zstd`.
 
-Speed of decompression in GB/s of output on an M4 Pro, best of 25 runs on a machine with a load
-of 48, one frame for each file at level 3. The C version is `ZSTD_decompressDCtx` of libzstd
+Speed of decompression in GB/s of output on an M4 Pro, best of 40 runs on a machine with a load
+of 79, one frame for each file at level 3. The C version is `ZSTD_decompressDCtx` of libzstd
 1.6.0 from Homebrew.
 
-| Data | Ratio | Pel | C |
-| --- | ---: | ---: | ---: |
-| English text and manuals | 4.2 | 1.86 | 2.01 |
-| Source code | 4.9 | 1.91 | 2.03 |
-| JSON | 4.4 | 1.80 | 1.84 |
-| Program | 2.7 | 1.49 | 1.58 |
-| Table of integers | 3.7 | 1.32 | 1.99 |
-| Pictures | 1.4 | 22 | 34 |
-| Random bytes | 1.0 | 59 | 75 |
+| Data | MB | Ratio | Pel | C | Pel / C |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| English text and manuals | 8.0 | 4.2 | 2.38 | 2.06 | 1.16 |
+| Source code | 2.2 | 4.9 | 2.38 | 2.03 | 1.17 |
+| JSON | 3.9 | 4.4 | 2.23 | 1.87 | 1.19 |
+| Program | 5.4 | 2.7 | 1.74 | 1.62 | 1.07 |
+| Program (`zsh`) | 1.4 | 2.1 | 1.59 | 1.53 | 1.04 |
+| Table of integers | 4.0 | 3.7 | 1.76 | 1.93 | 0.91 |
+| Pictures | 2.4 | 1.4 | 25 | 34 | 0.74 |
+| `gzip` file | 0.4 | 1.0 | 61 | 71 | 0.86 |
+| Random bytes | 4.0 | 1.0 | 57 | 78 | 0.73 |
+| Zeros | 4.0 | 27972 | 62 | 167 | 0.37 |
 
-Small frames are slower: 0.72 of the speed of C with frames of 16 KiB and 0.61 with frames of
-1,000 bytes. Literals alone reach 0.96 and sequences alone 0.90 of C.
+All ten files together take C 1.08 times as long as Pel. The geometric mean of the last column
+is only 0.88: it counts each file the same, while in the total the pictures, the `gzip` file, the
+random bytes and the zeros hardly count, because both programs need almost no time for them.
+
+Small frames have the speed below, as the geometric mean over the first six files. Most of their
+time goes into building tables.
+
+| Size of a frame | Pel / C |
+| --- | ---: |
+| 1,000 bytes | 0.91 |
+| 4 KiB | 0.92 |
+| 16 KiB | 1.00 |
+| 64 KiB | 1.02 |
 
 ### Matrix product
 
@@ -1980,13 +2405,53 @@ thread, minimum of many runs, Apple clang 17.0.0:
 | 256 x 256 | 50 | 8.2 | 8.0 | 56 |
 | 512 x 512 | 50 | 7.5 | 7.5 | 57 |
 
+[matrix_threads](examples/matrix_threads.pel) gives each thread a range of rows
+([threads](#threads)). Each part copies its own strips of `b`. The command prints the least
+time of several runs and compares the result with that of one thread. **It has no proof.**
+
+```sh
+python3 core/program.py core/examples/matrix_threads.pel matrix_time --out matrix_time --room room=1100000000
+./matrix_time 4096 8 3
+```
+
+Billions of multiply-adds per second, elapsed time, best of the runs in 8 seconds. The
+server has 64 cores (Neoverse V2) and had a load of 112 to 133 from other work, so these
+are lower limits, above all with 8 threads. C is the version with NEON by hand (gcc), with the
+same rows for each thread and `pthread_create`:
+
+| Size | Threads | Pel | C, NEON by hand |
+| --- | ---: | ---: | ---: |
+| 256 x 256 | 1 | 19.6 | 17.0 |
+| | 4 | 58.1 | 44.4 |
+| | 8 | 40.0 | 24.7 |
+| 1024 x 1024 | 1 | 17.3 | 15.9 |
+| | 4 | 51.7 | 40.2 |
+| | 8 | 68.8 | 60.5 |
+| 4096 x 4096 | 1 | 16.8 | 15.5 |
+| | 2 | 33.5 | 30.4 |
+| | 4 | 65.5 | 61.5 |
+| | 8 | 97.1 | 87.5 |
+
+The same number on an M4 Pro with 10 fast cores and a load of 5 to 12, at 512 x 512:
+
+| Threads | Numbers | 1 | 2 | 4 | 8 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Pel | integers, 32 bits | 52 | 100 | 192 | 332 |
+| C, NEON by hand | integers, 32 bits | 60 | 116 | 222 | 365 |
+| OpenBLAS `sgemm` | floats, 32 bits | 746 | 754 | 767 | 776 |
+| OpenBLAS `dgemm` | floats, 64 bits | 124 | 137 | 124 | 125 |
+
+There is no library for integers to compare with. Floats are another task, and OpenBLAS uses the
+matrix unit of the M4 for them. So the distance to it says little about this code, only that
+the processor can do far more for a program that may use floats.
+
 ### A network stack
 
 [net](examples/net.pel) speaks ARP, ICMP echo, UDP and TCP over IPv4. It makes no
 system call, reads no clock and keeps no global state. The caller owns the state and
 moves the packets, so every run can be repeated exactly. **The stack with TCP has no
-proof yet, not even for memory safety.** The part below TCP has one, see
-[below](#the-stack-without-tcp).
+proof yet, not even for memory safety.** The part below TCP has one, and so has the
+table of connections, see [here](#the-stack-without-tcp) and [here](#the-table-of-connections).
 
 ```
 net_step(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8]) -> (usize, usize)
@@ -2036,8 +2501,8 @@ gives up. IPv6, fragments, SYN cookies, ECN and CUBIC are missing.
 functions: the order of the positions in the stream, the ranges, the lists, the states
 and their order, the timers, and that the buffers hold the bytes of the stream.
 `slot_safe` and `cell_safe` are the part that memory safety needs. They hold for free
-connections too. The contracts and lemmas in that file are written for a proof that does
-not exist yet.
+connections too. The functions for the table and for received bytes are proved to keep
+them, the others have contracts without a proof.
 
 The tests run two stacks over a simulated link that drops, repeats, delays, reorders and
 damages packets, evaluate these conditions after every call, and send segments made up
@@ -2108,6 +2573,23 @@ cd core/examples
 python3 -IB ../verify.py out/chosen.pel
 ```
 
+#### The table of connections
+
+[net_table](examples/net_table.pel) runs the functions that manage the connections of
+`net.pel`, without packets and without vectors. **`table_run(t, m, p, acts)` is proved
+memory safe** for every packet `p` and every list `acts`. The list holds the eleven numbers of `net_open`
+and then two numbers for each act: open a connection, find it, make it ready, report an
+event, end it, or store the bytes of `p` from any place at any position of its stream.
+
+- The proof covers the machine code: every access lies inside the slices of the caller,
+  and every call ends.
+- A change of one connection keeps `slot_safe` for all others. This is the lemma that a
+  proof of `net_step` needs as well.
+- Bytes can arrive in any order, twice, outside the window and after the end of the stream.
+- **It does not cover the rest of TCP:** headers, options, acknowledgements, timers,
+  states and sending. It does not say that the bytes are the right ones or that a
+  connection is found: the tests do.
+
 ### Transforms, convolution and large integers
 
 [fft_prime](examples/fft_prime.pel) is the discrete Fourier transform modulo a prime,
@@ -2169,8 +2651,20 @@ as the matrix product:
 ### Running WebAssembly
 
 [wasm](examples/wasm.pel) decodes, validates and translates a WebAssembly 1.0 module, and
-[wasm_run](examples/wasm_run.pel) runs it. A module can only reach its own memory, table,
-globals and stack. **Nothing in it is proven.**
+[wasm_run](examples/wasm_run.pel) runs it. **Proven for the machine code: whatever the bytes of the module are, the five functions read
+and write only the slices that the caller gave them and their own stack frame, and each call comes back.**
+
+- **An endless module is stopped.** `wasm_run` returns for every module and every `fuel`; this is part of the proof. Each
+  step takes one from `fuel`, which can be read in the loop `steps`, but no contract counts the steps.
+  The contract says that at most `fuel` is left.
+- **Not proven:** that a module computes the right result, that each valid module is accepted and
+  each invalid one refused, how long a step takes, and anything about the command `wasm_tool`.
+- **Trusted:** what [the trust boundary](#trust-boundary) lists for every proof, among it the model of the processor and
+  the kernel of the prover, and that the caller keeps the contracts. The translator is not trusted.
+- The proof of the full loop with its 137 instructions takes 21 minutes on a free server with 64
+  processors, and took 47 on a busy one. It is not part of the ordinary tests. They prove the other four functions and `wasm_run` with six instructions. The
+  daily run proves the full loop, and only it writes [proved.json](tests/proved.json): hash of source and image, commit and
+  date. If the present image is another one, the test run says so in a line with `proved for another`.
 
 ```sh
 python3 -IB core/program.py core/examples/wasm_tool.pel wasm --out wasm \
@@ -2189,8 +2683,10 @@ wasm_run(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> (End,
 - `wasm_load` checks the whole module and writes a compact form into `m`. It keeps nothing in
   `work`. `Invalid` and `Unsupported` come with the place of the section. `Full` means that a slice is too
   short.
-- `wasm_open` clears the memory and sets the globals, the table and the memory of the module. `Outside`
-  means that a segment does not fit. After `Ok` with 1 the start function is ready to run.
+- `wasm_open` clears the memory and sets the globals, the table and the memory of the module. It needs the
+  text that was loaded. Another text gives `Invalid`, `Outside` or a module with wrong contents, but no access
+  outside the slices. `Outside` means that a segment does not fit. After `Ok` with 1 the start function is
+  ready to run.
 - `wasm_find` gives the kind of an export (0 function, 1 table, 2 memory, 3 global, 4 none)
   and its number. `wasm_call` prepares a call and gives the number of parameters and the
   type of the result. The arguments go into the first cells of `stack`, and the result
@@ -2216,12 +2712,25 @@ wasm_run(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> (End,
 - Later additions to WebAssembly are refused, also the sign extension that compilers use by default.
   With clang, use `-mcpu=mvp`.
 
-The conditions of a loaded module and of a stopped machine are the specification functions
-`module_right` and `machine_right` in [wasm](examples/wasm.pel): each branch leads to an instruction of
-the same function, each cell lies in the frame and is not the return address, and the
-frames follow each other down to the first call. [A test](tests/wasm.py) evaluates them on
-random modules while they run. [Another](tests/wasm.c) compares random programs with a
-simple evaluation in C and loads damaged modules between guard pages.
+The translator is a compiler, and its result is not proven to be right. It does not have to be.
+`wasm_load` ends with one pass over the finished table, `finished`, which refuses every word that `wasm_run` could not run
+safely. This pass is proven, and `wasm_run` relies on nothing else:
+
+- each cell that an instruction names lies in the largest frame of the module, and every call needs
+  room for such a frame;
+- each jump leads into the code. Second words and rows of a jump table read as `unreachable`, so every
+  word of the code is safe to run;
+- return addresses grow down from the far end of `stack`, where no instruction can write.
+
+`module_safe` in [wasm](examples/wasm.pel) says this for a loaded module, `machine_safe` for a stopped machine. The
+caller has four duties: do not change `m` after `wasm_load`, except the value of an imported global (cell
+`m[GLOBALS] + 2 * k`); give the same `m`, `stack` and `mem` to every `wasm_run` of one call; write only
+the arguments and the answers of host functions into `stack`, inside the frame at `m[FRAME]`; and start
+with a call of `wasm_load`. A `stack` shorter than the largest frame gives `Trap` with 8.
+
+[A test](tests/wasm.py) evaluates the conditions on random modules while they run, and opens them with other
+texts. [Another](tests/wasm_table.c) runs random tables that `finished` accepts, between guard pages.
+[A third](tests/wasm.c) compares random programs with a simple evaluation in C and loads damaged modules.
 
 Time in ms on an M4 Pro for C programs compiled to WebAssembly with clang 22.1.8 `-O2 -mcpu=mvp`,
 minimum of 15 to 45 runs on a busy machine (load 63 to 78). wasm3 is commit 28ecb9a, built with `-O3`. Liftoff
@@ -2309,27 +2818,92 @@ chosen keys take as long as random ones. Without one, that is with 0, the hash i
 The command takes it from `random`, that is `getentropy` on macOS and `getrandom` on Linux,
 the same source as for the seed of the cache server's hash table.
 
-Speed in milliseconds of processor time, best of 9 runs on an M4 Pro shared with other
-work, one thread, tables in memory with the shape of TPC-H (6.0 million rows of lineitem,
-1.5 million orders). DuckDB is version 1.5.2 with one thread. The C code is a loop
-written for this one query, compiled by Apple clang.
+Elapsed time in milliseconds with one thread, best of 31 rounds, `column_run` and DuckDB in
+turn, on an M4 Pro with 10 fast cores and macOS 26.5. The load was 4 to 7, this test included.
+The tables lie in memory and have the shape of TPC-H (6.0 million rows of lineitem, 1.5 million
+orders). DuckDB is version 1.5.2 with `SET threads = 1` and all other settings as delivered. The
+C code is a loop written for this one query, compiled by Apple clang with `-O3`.
 
-| Query | `column_run` | DuckDB | C `-O3` | C, no vectors |
-| --- | ---: | ---: | ---: | ---: |
-| 1, without averages: 4 groups, 5 sums | 52 | 139 | 18 | 13 |
-| 3: two joins, groups, first 10 | 15 | 30 | 28 | 26 |
-| 6: three filters, sum of products | 4.1 | 14 | 8.0 | 7.9 |
-| sum of one column | 2.5 | 2.6 | 1.0 | 1.6 |
-| largest value | 3.1 | 4.9 | 0.8 | 3.1 |
-| one group for each order | 66 | 101 | 57 | 57 |
-| join of lineitem and orders | 64 | 140 | 109 | 108 |
-| sort orders by two columns | 33 | 65 | 131 | 134 |
-| the first 10 of them | 5.8 | 1.8 | | |
+| Query | `column_run` | DuckDB | C `-O3` |
+| --- | ---: | ---: | ---: |
+| 1, without averages: 4 groups, 5 sums | 48 | 126 | 17.0 |
+| 3: two joins, groups, first 10 | 14.0 | 30 | 23 |
+| 6: three filters, sum of products | 4.0 | 13.1 | 8.5 |
+| sum of one column | 2.1 | 2.6 | 0.91 |
+| largest value | 2.4 | 4.5 | 0.76 |
+| sum of products, checked for overflow | 5.4 | 5.3 | 2.4 |
+| 50 groups, sum | 8.5 | 24 | 4.4 |
+| one group for each order | 56 | 88 | 53 |
+| join of lineitem and orders | 48 | 124 | 88 |
+| sort orders by two columns | 28 | 63 | 125 |
+| the first 10 of them | 1.2 | 1.7 |  |
+| the first 10 if each row is better than the last | 7.4 | 1.1 |  |
 
 DuckDB takes its memory during the query. `column_run` and the C code use memory that was
 touched before. The C code sorts with `qsort`. The first query needs a plan with the
 groups in two packed keys, and the third one joins in the order that the plan gives:
 `column_run` has no optimizer.
+
+#### Several threads
+
+[column_threads](examples/column_threads.pel) runs the same plans with up to `count`
+[threads](#threads) and gives the same rows in the same order:
+
+```
+column_threads(out: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64], count: usize, threads: &mut Threads) -> (Answer, usize)
+```
+
+- A pass is divided into ranges of at least 65,536 rows if it ends in one `GROUP`, one `KEEP`
+  or one `EMIT` without a limit. Passes with `INTERN`, and an `EMIT` after a `PROBE` that can
+  give several rows, run in the caller.
+- **Rows of a join table and groups are joined by the hash of the key.** Each part sorts what
+  it found into one list for each thread. In a second [block](#threads) each thread takes its
+  list from all parts and joins only its own keys. A third block puts groups back into the
+  order in which one thread would have found them. Below 32,768 rows the caller joins alone.
+- A part empties its index when its groups no longer fit into 1 MiB, and stops looking
+  groups up when they rarely repeat. The second block joins the groups that then appear
+  twice. There are more lists than threads if a list would not fit the cache.
+- `SORT` takes a sample, finds the range of each row, and sorts the ranges side by side. Equal
+  rows keep their order.
+- **A `SORT` for the first `k` rows keeps only the best.** This holds for `column_run` too. If
+  one pass fills the store and nothing else reads it, the pass drops rows that cannot be among the first
+  `k`, in each part. Equal rows keep the order of the rows, so the answer does not depend on
+  the number of threads. It is used for `k` up to 1,024, and up to 65,536 if `k` is at most a
+  64th of the rows. Up to 1,024 it reads eight blocks of 1,024 rows first, spread over the
+  table, to find a value that the first `k` rows must reach. So rows that get better and
+  better cost no more than others.
+- Threads need more memory: `work` must have free room behind the stores, for the registers
+  and stores of all parts. With less room it takes fewer threads. The last 408 words of `out`
+  are used during the run, and words behind the last row can change.
+- If a query stops with an error, it can name another error than one thread would, because
+  the parts read on where one thread had stopped.
+- It is a function for programs, since it starts threads. **It has no proof.** The test
+  compares it with `column_run` on random plans, with up to eleven parts and with small rooms.
+
+Elapsed time in milliseconds, best of 31 rounds in turn, from the same run as the table above.
+DuckDB 1.5.2 had the same number of threads (`SET threads`). It does more: general SQL, more
+types, and tables larger than the memory.
+
+| Query | Pel, 1 thread | 2 | 4 | 8 | DuckDB, 1 thread | 2 | 4 | 8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 46 | 24 | 12.2 | 6.2 | 146 | 75 | 40 | 22 |
+| 3 | 13.8 | 7.8 | 4.7 | 3.0 | 30 | 17.5 | 11.3 | 8.1 |
+| 6 | 3.7 | 2.0 | 1.1 | 0.74 | 12.6 | 7.6 | 4.3 | 2.5 |
+| 50 groups | 8.5 | 4.3 | 2.2 | 1.2 | 24 | 12.6 | 7.5 | 4.6 |
+| 1.5 million groups, in the order of the key | 52 | 35 | 18.6 | 10.3 | 92 | 61 | 27 | 14.8 |
+| 400,000 groups in random order | 60 | 64 | 36 | 19.3 | 77 | 62 | 43 | 25 |
+| join of lineitem and orders | 47 | 32 | 16.9 | 11.1 | 123 | 65 | 33 | 21 |
+| sort of 3.2 million rows by two numbers | 61 | 53 | 31 | 20 | 180 | 96 | 52 | 29 |
+| first 10 of 1.5 million rows | 1.1 | 0.62 | 0.35 | 0.23 | 1.7 | 1.2 | 0.76 | 0.57 |
+| the same, each row better than the last | 7.2 | 3.5 | 1.8 | 0.96 | 1.1 | 1.1 | 1.1 | 1.1 |
+
+DuckDB is ahead in two places:
+
+- **The first 10 if each row is better than the last.** `column_run` can drop no row then. DuckDB
+  takes 1.1 ms with any number of threads, a seventh of the time of Pel with one.
+- Groups in random order with two threads. Rows are first sent to the thread that joins or sorts
+  them, which one thread need not do. So two threads gain little with many groups and with the
+  sort, and here they are slower than one.
 
 #### The command
 
@@ -2338,7 +2912,7 @@ groups in two packed keys, and the third one joins in the order that the plan gi
 ```sh
 python3 -IB core/program.py core/examples/column_tool.pel column \
   --room cells=67108864 --room area=1073741824 --out column
-./column sales.query
+./column sales.query 4
 ```
 
 ```
@@ -2382,8 +2956,17 @@ This prints the sum of the prices and the number of rows for each shop.
   missing values first, and an optional number of rows. `group s0 -` has no key.
 - `area` holds the text of a file, its columns and the memory of the query together.
   `cells` holds the result. A file must be smaller than `area` and cannot be a pipe.
+- The second argument is the number of threads, 1 to 128. Without it there is one.
 - Status 1 means a wrong line, a wrong value or a query that stopped, with the line. Status
   2 means that a file could not be read, the memory is too small or writing failed.
+
+**What is proved:** `read_script` in the command reads the query and loads its tables. For
+every text of a query and every content of the files, it stays inside its slices, never
+overflows, and ends if the system calls do not fail with an interruption forever. That the
+values and steps are right is only tested, against a Python model. `print_rows` in
+[column_print](examples/column_print.pel) writes the result. It is safe in the same sense for
+every number of rows and every value, right or wrong. Nothing is proved about running the
+query.
 
 ### ChaCha20-Poly1305 and X25519
 
@@ -2415,7 +2998,9 @@ x25519(out: &mut [u8], secret: &[u8], point: &[u8]) -> Curve
 - `x25519` takes 32 bytes for each input, the public point 9 included. `Zero` means
   that the shared secret is zero, which happens only for points of small order. A
   protocol should stop there.
-- Keys and intermediate values stay in the stack and in registers after the call.
+- After the call, no key and no intermediate value is left on the stack or in a
+  register: the functions are marked [`cleared`](#clearing-what-a-call-leaves-behind).
+  That section says what this does not cover.
 
 No branch and no address should depend on a key or a text, apart from the answers
 `Forged` and `Zero`. No contract can say this yet.
@@ -2426,7 +3011,8 @@ is set, which is up to the caller.
 
 In `chacha20`, `chacha_seal`, `chacha_open`, `poly1305` and `x25519`, every
 instruction that works on a secret is on this list. Values that do not fit into the
-general registers wait on the stack. The code does not clear this memory afterwards.
+general registers wait on the stack, or in vector registers while another function
+runs.
 
 [A check](tests/leaks.py) follows the secrets through the machine code. A test fails
 if there is another branch or an address that depends on a secret, or an instruction
@@ -2676,6 +3262,21 @@ With a deadline on one of five short fields a hash takes 340 bytes, in Redis 267
 a hash has left the small form. `HEXPIRE` takes 2050 ns against 2400 there, `HTTL`
 700 against 950, `HSETEX` 1150 against 2100, and `HGET` 500 against 700.
 
+To change all fields or none has a price. Instructions per command, before and now, in
+hashes of 500 fields for 100 fields and of 5000 for one:
+
+| Command | Before | Now | Change |
+| --- | --- | --- | --- |
+| `HSET`, 100 values that change their length | 185219 | 219508 | +19 % |
+| `HPEXPIREAT`, 100 fields | 219972 | 236183 | +7 % |
+| `HGETEX` with a deadline, 100 fields | 292081 | 308746 | +6 % |
+| `HSET`, one value that changes its length | 4883 | 5091 | +4 % |
+| `HSET`, 100 new fields | 264239 | 273467 | +3 % |
+| `HSET`, one new field | 5929 | 6052 | +2 % |
+| `HSET`, 100 values of the same length | 146113 | 146750 | +0.4 % |
+| `HSET`, 100 fields of a hash with deadlines | 209411 | 164437 | -21 % |
+| `HSETEX`, 100 fields | 410710 | 297396 | -28 % |
+
 The machine was busy, so single numbers vary by about a third.
 
 Differences from Redis:
@@ -2687,6 +3288,8 @@ Differences from Redis:
   and `ZINCRBY`.
 - Scores are always written as the shortest text that reads back the same.
   Redis writes up to 17 digits in some replies.
+- A field of a hash is gone at its deadline. Redis keeps it until its cleaner comes, and
+  until then `HLEN` and `HDEL` count it and `HEXPIRE` brings it back.
 - `HINCRBYFLOAT` adds decimal numbers exactly. Redis adds binary numbers, so its
   last digits can differ.
 - A radius of 0 finds the member it starts from. Redis finds it on macOS but not
@@ -2705,7 +3308,11 @@ Differences from Redis:
   key shrinks again.
 - A full pool answers the `OOM` error, or drops keys of containers if eviction is
   on. If memory ends in the middle of a command with many elements, the elements
-  before stay, the reply is the error, and the log holds what was applied.
+  before stay, the reply is the error, and the log holds what was applied. This is
+  not so for `SADD` and for hashes: they change all elements or none.
+- **`GEOSEARCHSTORE`, and `GEORADIUS` and `GEORADIUSBYMEMBER` with `STORE` or `STOREDIST`, can
+  lose the target.** If the pool is full and eviction is off, the reply is `OOM`, but the old target is gone and a
+  part of the new one may be there. Redis keeps the old target.
 - The pool does not move blocks. It uses at most 16 GiB, because the size of a free
   block has 30 bits. More memory than that stays unused.
 
@@ -2768,6 +3375,8 @@ Differences from Redis:
   it can notice that late.
 - `XREADGROUP` with `CLAIM` returns entries that were delivered in the same
   millisecond in the order of their IDs. Redis returns them in the order of delivery.
+- `XREADGROUP`, `XCLAIM` and `XAUTOCLAIM` do not answer `OOM` when the pool is full. They
+  hand out fewer messages. The rest stays undelivered or with its old consumer.
 - A client that waits in `XREADGROUP` for a key that expires gets the error with the
   next command that changes something.
 - A client that waits in `XREAD` with `$` for a key that is deleted, and then
@@ -2780,10 +3389,14 @@ Differences from Redis:
 - Trimming with `~` removes whole hundreds of entries, or all of them. Redis
   removes whole nodes, whose size also depends on the bytes, so the number of
   removed entries can differ.
+- `LPOP` and `RPOP` with a count and `LMPOP` are logged as `LTRIM`, `ZPOPMIN`,
+  `ZPOPMAX` and `ZMPOP` as `ZREMRANGEBYRANK`, so a load needs no room for the elements.
 - `XADD` with an ID that the server chose, or with trimming, is logged with the
   final ID, and trimming as its own `XTRIM` with the exact length.
 - Reading the own history with `XREADGROUP` raises the number of deliveries, as in
-  Redis, and this is not logged, as in Redis.
+  Redis. Here the log keeps it, as one entry with the first and the last ID, so a restart
+  does not lower the number. Redis does not log it and does not count it in
+  `rdb_changes_since_last_save`.
 
 ### An ordered store in one file
 
@@ -2877,6 +3490,13 @@ Differences from Redis:
   not look at the byte after CR, or at the two bytes after a string.
 - A request has at most 1048576 arguments. Redis allows 2147483647.
 - There is one database. `SELECT 0` works. `MOVE` and `SWAPDB` do not exist.
+  After a `SELECT` with another number the connection is blocked: it serves only `SELECT`,
+  `PING`, `INFO`, `AUTH`, `HELLO`, `RESET` and `QUIT`, and every other command gets an error, until
+  `SELECT 0` or `RESET`. This differs from Redis on purpose. A client that ignores the
+  error of `SELECT` goes on in database 0, which would mix the data of two databases or
+  empty the wrong one. In `MULTI` such a `SELECT` is refused at once and
+  `EXEC` runs nothing. A script that catches the error can call nothing but `SELECT` and
+  `PING` until it selects 0; its connection is not blocked.
 - `INCRBYFLOAT` calculates in decimal and rounds to 17 digits after the point, a
   tie to the even digit, so 1 plus 0.1 is 1.1. Redis uses the `long double` of its machine. Hexadecimal
   numbers are an error, and a value has less than 310 digits before the point.
@@ -2968,6 +3588,21 @@ frame that shows up in a reused block does not continue the log.
 One frame holds the changes of all requests that the host read in one round. The
 host writes it, syncs once and then sends the replies. If a write or a sync
 fails, the process stops without a reply.
+
+For the server without a C host, [serve](examples/serve.pel), the order is
+tested, not proved. On Linux, [order](tests/order.c) follows its system calls: no
+reply to a `SET` leaves before its entry is written, and with
+`appendfsync always` none before the sync. The parts below it are proved.
+`log_put` leaves no entry waiting when it succeeds, and `sync_bytes` and
+`log_swap` leave no write that is not synced. A small program made of them
+answers only after the sync, also when the log changes to a new file.
+
+`save` of the server is proved: when it succeeds and there is a log, no entry
+waits, and with `appendfsync always` nothing is left to sync. `send_ready`, which
+sends the replies of a round, asks for just this. That `cycle` calls the two in
+this order is tested, not proved. While a script runs, `busy_round` also sends
+replies. It must skip a client whose reply waits for that round, which bit 2 in
+`F_LISTED` marks and `released` checks. This is tested too, not proved.
 
 Recovery reads the header, takes the longest prefix of valid frames, applies
 it and cuts the file there. Nothing expires while the log is applied, because
@@ -3191,7 +3826,7 @@ theorems, the number of nodes and the reported names:
 
 ```sh
 python3 -IB core/program.py core/examples/holcheck.pel holcheck --out holcheck \
-  --room m=6157243392 --room text=1073741824
+  --room m=6425678848 --room text=1073741824
 ./holcheck --logic core/examples/checker/logic.trace base.holproof arm.holproof
 ```
 
@@ -3249,6 +3884,9 @@ python3 -IB core/verify.py core/examples/find_from.pel --pel
   of `holcheck` without a verdict.
 - It does not replace the Python receiver. The compiler whose proofs it checks
   also compiles the command, and neither the command nor the script is proved.
+- The hash table has 128 million cells. A new node lies about three cells after the
+  one before it, so the table has room for all 58 million nodes. With 64 million
+  cells the search became very slow after 43 million nodes.
 - Forgetting files saves nothing here: the last large file depends on all others.
   The proof of `term_admit`, 22 files with 47 million nodes, needs 2.2 GB.
 - `json_check` takes about 10 s of processor time. For `term_admit`, Python needed
@@ -3269,26 +3907,65 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
 --records` use it. It calls the same proved functions as `holcheck` and adds
 [parts.pel](examples/parts.pel) and [forget.pel](examples/forget.pel):
 
-- It reads a file in parts of about 8 MB and checks each part like a file. It
+- It reads a file in parts of about 1 MB and checks each part like a file. It
   cuts only before a `begin` line, because the lines of a block refer only to
   lines of the same block. A block must fit into the 64 MB of `text`. Sealed
   theorems stay usable in the later parts of the file.
-- After each part it drops the terms and proof steps that no later line can use.
-  An accepted theorem stays as a record: its statement and hypotheses without its
-  evidence.
-- A record is a fact about the past. The memory no longer shows why the theorem
-  holds. It only says that the checker accepted it earlier in the same run.
-- It is unproven. It is trusted like the Go and the Python receiver, which are
-  not proved either. `holcheck` stays the default, and the proved kernel is the
-  same in both.
-- In one file two `theorem` lines with the same name and different statements are
-  refused only if they are in the same part.
+- As soon as the parts have added about a million terms and theorems, it drops the
+  terms and proof steps that no later line can use. An accepted theorem stays as a
+  record: its statement and hypotheses without its evidence.
+- **What a record means.** A theorem of the last part holds because its evidence
+  is in memory. A record holds because the checker accepted its theorem earlier in
+  the same run. The memory no longer shows this. It follows by induction over the
+  calls, outside of any contract: `trace_check` accepts a part, `trace_forget`
+  copies its theorems, and nothing else writes a record. The loops in `parts.pel`
+  and `holrecords.pel` make these calls, so a reader has to trust their order too.
+  The same holds for the statements. While a part is in memory, each theorem line is
+  tied to its text. For the earlier parts of a file this rests on the same argument
+  on paper, so only the last part of each file is covered by contracts.
+- **The command is unproven.** It is trusted like the Go and the Python receiver,
+  which are not proved either. `holcheck` stays the default, and the proved kernel
+  is the same in both.
+- `trace_forget`, which drops terms, moves the rest and moves all tables that point
+  to them, is proved with everything that it calls (`test_forgetting`). If it
+  succeeds, the store is sound again: every kept term, type and definition still
+  follows from the rules, every kept theorem is a record with the same statement,
+  no term is there twice, and the hash table finds each one. Every node after the
+  move comes from a node before it, so no record can appear from nothing. Each entry of the
+  tables of constants, types, names and seals points to the moved form of the same
+  term or is empty, and every other cell is as before. The lemmas are in
+  [moved.pel](examples/moved.pel) and [forget.pel](examples/forget.pel). It checks
+  at run time that the places in the hash table are still reachable, and gives up
+  if not.
+- `term_admit`, `term_derive` and `trace_check` promise that they leave old nodes
+  alone and make no record. Each function of them was proved to keep this, one at a
+  time and with the Go receiver only. The proofs of the linked images follow.
+- Not proved: the reading in parts, and that the parts together are the file.
+- In one file all `theorem` and `lemma` lines with the same name must state the
+  same, also in different parts. The command keeps the statement of each name until
+  the end of the file and refuses the second line otherwise.
 - `trace_forget` has a contract. A test evaluates the text of every clause on
-  real memory after each of four files. It also runs eleven wrong versions of the
-  function and two wrong contracts, and all are found. Another test compares the
-  verdicts with those of `holcheck` on changed files, once with parts of 50,000
-  bytes. `last_begin`, `slide`, `keeps`, `keep_children` and `wipe` are proved
-  alone, outside the suite.
+  real memory after each of four files. It also runs 13 wrong versions of the
+  function and one wrong contract, and all are found. Another test compares the
+  verdicts with those of `holcheck` on changed files, once with a store of 400,000
+  terms and theorems. `last_begin`, `slide` and `wipe` are proved alone, outside
+  the suite.
+- If a part fills the store, `undo_part` takes it back. The command checks the part
+  again up to the block that filled the store, drops what it can and goes on with
+  that block alone. There is no verdict only if a single block needs more than the
+  whole store. A `COMPUTE` step needs much of it, because the checker builds a
+  theorem for each step of the evaluation.
+- A block without a `define`, `seal` or another ending line is allowed inside a file.
+  If a part ends right behind one, there is no verdict.
+- `undo_part` is not proved. A mistake in it could let a wrong file pass. A test
+  writes files with definitions, types, seals, lemmas and arithmetic, finds out
+  where a checker with a small store took a part back, and plants a mistake there:
+  in that part, in the block that filled the store or in the block after it. Each
+  one must be refused for the reason that fits, on the same line as in `holcheck`.
+- The same generator ran against 19 versions of `undo_part` that each lack one
+  piece, outside the suite. It finds 15 of them. For the other four the missing
+  piece should do no harm. A further test supports this for one of them. For the
+  other three it is only a reading of the source.
 - If too much must be kept, `trace_forget` returns `false`. The memory is then
   unusable and the command stops with status 2.
 - Measured for a proof of the JSON reader with 97 million lines, 38 million of
@@ -3301,7 +3978,37 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
   | Python | 473 s | 466 MB |
 
   `holcheck` had no verdict after 1,074 s.
+  The reader has a longer proof since then. For a version of it with 131 million lines
+  `holrecords` took 264 s of processor time and 3.0 GB, and Go 64 s and 0.65 GB. Both
+  accept it, and so does Python.
   The proof of SET and GET with 160 million lines takes 177 s and 983 MB.
+
+To repeat four of the proofs yourself, build the tools and give one command for each.
+Go replays every proof. `--python` adds the Python receiver and `--records` adds
+`holrecords`. The answer is a JSON report, and the status is 0 only if every
+receiver accepts. The first run also builds the base files.
+
+```sh
+sh core/build.sh
+export PEL_MEMORY_MB=16000
+
+# SET stores a value and GET returns it
+python3 -IB core/verify.py core/tests/set_get.pel --function store_then_ask --python --records
+
+# the JSON reader returns the values of the text
+python3 -IB core/verify.py core/examples/document.pel --function json_read --python --records
+
+# an LZ4 block
+python3 -IB core/verify.py core/examples/lz4.pel --function lz4_block --python --records
+
+# answers to ARP and UDP
+target/release/pel-core select core/examples/net_udp.pel udp_step target/udp \
+  core/examples/net_wire.pel core/examples/net_link.pel core/examples/net_plain.pel
+python3 -IB core/verify.py target/udp/chosen.pel --python --records
+```
+
+On a busy Linux server the LZ4 proof took about a minute, SET and GET 26 minutes and
+the JSON reader 36 minutes, with up to 2.7 GB of memory.
 
 A caller cannot import a contract with a specification function yet.
 
@@ -3313,6 +4020,77 @@ loop first.
 General alias reasoning between dynamic offsets is outside this subset.
 The compiler can reject valid programs outside its instruction, register
 or proof limits.
+
+### An example for `requires`
+
+If no input meets the preconditions, a claim says nothing. So each proof contains an input
+that meets them. The compiler searches for one, and for a prepared state, such as an open
+store or a compiled pattern, it often finds none. Then name one:
+
+```pel
+pub fn last(t: &[u64]) -> usize
+    requires t.len() == 4, chain(t, 3) == true, t[3] > 10
+    example t.len() == 4, t[0] == 20, t[1] == 17, t[2] == 14, t[3] == 11
+```
+
+An example is a list of numbers: a parameter, a length or an element at a fixed place, `==`,
+and a constant. Everything that it does not name is 0. The prover checks that this input
+meets every precondition, and a wrong example is refused. An element that is named must
+lie within the length that the example gives to its slice.
+
+**The example shows that `requires` can be met, and nothing else.** It does not say that the
+program is right, that the real program ever reaches this state, or that the preconditions
+are the ones you want. `reference.thy` does not contain it, because the claim is the same
+with every example.
+
+### Parameters for contracts only
+
+A claim often speaks about a value that the machine code never sees, such as "for any
+key that was stored before". `ghost` declares such a parameter:
+
+```pel
+pub fn first(a: &[u8], x: usize, ghost p: usize) -> usize
+    ensures result <= a.len(), p < result ==> a[p] != x
+{
+    let mut i = 0;
+    while i < a.len()
+        invariant i <= a.len(), p < i ==> a[p] != x
+    {
+        if a[i] == x { return i; }
+        i = i + 1;
+    }
+    return a.len();
+}
+```
+
+The machine code gets `a` and `x`, and a caller in C passes nothing else. The claim holds
+for **every** `p`. In `reference.thy` it reads:
+
+```text
+define request image = !(g_p:num). conforms (admitted g_p) (expected g_p) image;
+```
+
+A ghost is a number, a `bool`, an enum, a struct or a slice `&[T]` that is only read. A
+ghost slice is a sequence without a place in memory: any bytes, and any length whose size in
+bytes is below 2^64.
+The claim does not ask that it can be read or lies apart from other slices. Contracts,
+invariants, `assert` and the arguments of lemmas can name a ghost, and everything else is
+refused. A case split over a ghost, such as `if p < 4`, belongs in a lemma, because an `if`
+in the function is code. The compiler makes the machine code from the function without its ghosts and
+without the conditions that name one, and compares the bytes with those that the proof is
+about. A build with checks lists these conditions as not tested.
+
+**A ghost in `requires` can hollow out a claim.** For a start that no ghost fits, the claim
+then says nothing, not even that the function ends or stays inside its slices. So
+`requires stored(t, key)` is seldom what you want, and `old(stored(t, key)) ==>` in
+`ensures` is. If a ghost stands in `requires`, the reference shows these conditions apart
+as `ghosts_chosen`, `verify.py` prints a note, and a caller in C must know that such a
+value exists. An [example](#an-example-for-requires) can name ghosts too. It shows that one
+start and one value fit together, not that every start has a value.
+
+Each ghost must stand in an `ensures`. Not possible yet: a call from Pel, `with io`,
+threads, `inline`, an interface file, ghost results, and a proof if other parameters are
+narrower than `usize` or take more than eight words.
 
 ## Stack frames
 
@@ -3360,8 +4138,7 @@ fn height(t: &[u32]) -> usize
   forgets what other writable slices hold, as with any write, so its invariant
   must repeat the facts that are still needed. One frame holds at most 4080
   bytes. Each array must lie within the first twelve words of its function,
-  after its constant tables and parameters. Slices, tables and arrays take two
-  words each.
+  after its parameters. Slices and arrays take two words each.
 - Two functions cannot call each other in turn.
 
 [descent](examples/descent.pel) checks a JSON text by recursive descent. The
@@ -3372,6 +4149,58 @@ say which texts are valid. A native test compares its answers with
 [cover](examples/cover.pel) walks a table of terms with two recursive
 functions. Its contract gives the exact answer: every type variable of one
 term occurs in another. It follows at most 200 levels.
+
+## Clearing what a call leaves behind
+
+A function that works with a key leaves copies behind: in registers, and in the
+part of the stack that it used. With `cleared` after the stack bound, the code sets
+all of them to zero before it returns:
+
+```
+pub fn hmac_sha256(out: &mut [u8], key: &[u8], text: &[u8]) -> Hkdf
+    stack 896 cleared
+```
+
+This is a sentence of the public contract, and the proof covers it. At the return,
+
+- every register that a call may change is zero, except the results: `x0` to `x15`,
+  and `v0` to `v7` and `v16` to `v31` in full width,
+- the `N` bytes of `stack N` below the stack pointer are zero,
+- the condition flags say the same after every call.
+
+All other registers, `x16` and `x17` included, hold what they held before the call.
+All other memory is covered by the contract as before.
+
+The sentence does not cover
+
+- what the caller holds: the slices, the results, its own copies of the arguments,
+  and argument words on its own stack,
+- copies that the kernel makes, for example when it switches to another thread or
+  writes a core dump. A signal handler writes a copy of the registers below the
+  stack pointer, possibly deeper than `N` bytes,
+- the time before the return,
+- caches and other traces inside the processor, and the register FPSR. The compiler
+  emits no instruction that writes to FPSR.
+
+The mark is for public functions. A function that is used inside another program
+does not clear anything itself, the public function around it has to. A function with
+`io` cannot be marked: a program does not return, and threads have stacks of their
+own. A marked function takes at most
+eight argument words, `N` is a multiple of 32, and a function that is proved apart
+cannot be marked. The compiler refuses all of these.
+
+The code clears all `N` bytes, whether the call used them or not, so choose a small
+bound. If it is too small, the compiler keeps values in vector registers instead,
+which is slower and uses instructions outside of Arm's list for independent timing.
+The clearing takes 16 bytes of `N` itself and 204 bytes of code. The TLS functions became
+up to 30 percent slower for short records with a bound of 8,192 bytes, and 1 to 6
+percent with a bound that fits. X25519 and a handshake show no difference.
+
+The proofs of `hmac_sha256` and `hkdf_expand` contain this sentence. The other
+functions of [chacha](examples/chacha.pel), [curve](examples/curve.pel),
+[ed25519](examples/ed25519.pel) and [tls](examples/tls.pel) are marked, but have no
+proof yet. For them a check follows the secrets through the machine code and finds
+none left.
 
 ## Several functions in one file
 
@@ -3664,6 +4493,7 @@ system io {
     input: [u8], got: usize, ended: usize,
     output: [u8], sent: usize,
     faults: usize,
+    follow: usize, dirty: usize,
 }
 ```
 
@@ -3674,6 +4504,13 @@ system io {
   After `write_at` or `send` to descriptor 1 nothing is known about `io.sent`.
 - `io.faults` counts the calls that failed, except interrupted ones, and the
   calls of `write` that took no byte.
+- `io.dirty` speaks about the open file with the number `io.follow`. Every
+  `write`, `write_at` or `cut` on this number sets it to 1, whatever the call
+  returns. A `sync` or `sync_data` without an error sets it to 0. No call
+  changes `io.follow` and nothing is known about it, so a proof holds for every
+  file. If a number is closed and opened again for another file, `io.dirty`
+  stays as it is, which errs on the safe side. Bytes that reach the file through
+  another number are not counted.
 
 A number that the contract of a call does not name stays the same. The names
 exist only in contracts, invariants, assertions and lemma calls. They cost
@@ -3741,6 +4578,10 @@ These points are assumed, not proven:
 
 - The kernel follows the contracts in the system file. That they do not
   contradict each other is proven; that they describe the real kernel is not.
+- This includes what a write and a sync do to `io.dirty`: every `write`,
+  `write_at` and `cut` may leave something that is not synced, whatever it
+  returns, and after a `sync` or `sync_data` without an error nothing is left.
+  This rule was reviewed, not proved.
 - A call changes only its result registers, the flags and the slices that its
   contract names as `&mut`.
 - The call instruction itself behaves as `core/proof/effects.thy` states: the
@@ -3842,6 +4683,13 @@ until they refused or evicted, with each of these types and with keys and fields
 expire, killed, started again and compared. With `maxmemory` full and
 eviction allowed, the server may evict a few keys directly after the start.
 
+A log written by this version may hold entries that an older version cannot load. Keep a
+copy of the log from before the update if you may want to go back.
+
+Logs from versions before 24 December 2026 can hold a hash field without the deadline
+that `HSETEX` gave it, if the memory ran out at that moment. After a start the field is
+there and stays, and nothing marks it.
+
 New log entries wait in a buffer until they are written, at least a ninth of the memory. If the
 entries of one command or transaction do not fit, the server writes a new log of all
 data before it answers.
@@ -3856,6 +4704,49 @@ and `OBJECT ENCODING` answers with the default limits.
 
 `save` and `databases` exist with one possible value each. Without
 `requirepass` everybody who reaches the port can use the server.
+
+**TLS.** `tls-port` opens a second port on which the server speaks TLS 1.3 and nothing
+else. **Do not protect real data with it: nobody has reviewed this code for use in
+production, and nothing in it is proven.** The limits of [the library](#a-server-for-tls-13)
+hold: one suite, X25519, Ed25519 certificates.
+
+```sh
+openssl req -x509 -newkey ed25519 -nodes -keyout key.pem -out cert.pem -days 30 \
+    -subj /CN=localhost -addext subjectAltName=DNS:localhost
+./serve --port 0 --tls-port 6380 --tls-cert-file cert.pem --tls-key-file key.pem \
+    --tls-auth-clients no
+redis-cli --tls --cacert cert.pem -p 6380
+```
+
+- `port 0` closes the open port. Both ports can be used at the same time.
+- `tls-cert-file` holds the certificate of the server and then those above it, in PEM,
+  together up to 8,000 bytes. `tls-key-file` holds the Ed25519 key without a password.
+  The server does not start if the first certificate is for another key.
+- The server cannot check certificates of clients. Redis asks for them unless
+  `tls-auth-clients no` is set, so this server refuses to start without that line.
+- The four settings cannot be changed while the server runs, and other `tls-` settings
+  do not exist. A new certificate needs a new start.
+- Each connection takes 64 new random bytes from the system. A reply is encrypted only
+  after the log holds its command.
+- A connection takes up to 76 KiB more, and only with `tls-port` is this room kept.
+- A client that stops in the middle of the handshake keeps its place until it leaves or
+  `timeout` ends it.
+
+Processor cycles of the server for each command, 50 clients, Apple M4 Pro on a very busy
+machine, best of 4 runs:
+
+| Command | `serve` | `serve`, TLS | Redis 8.6.0 | Redis, TLS |
+| --- | ---: | ---: | ---: | ---: |
+| `SET`, 3 bytes, 16 at once | 1,345 | 2,045 | 2,836 | 3,222 |
+| `GET`, 3 bytes, one by one | 21,004 | 27,650 | 22,156 | 26,607 |
+| `SET`, 4 KiB, one by one | 23,127 | **52,687** | 22,611 | 31,057 |
+| `GET`, 4 KiB, one by one | 22,866 | **57,841** | 22,935 | 30,288 |
+
+Long values are slow over TLS, because the cipher works without vector instructions.
+OpenSSL chooses its own cipher here. The open port needs as many instructions as before.
+
+[pem](examples/pem.pel) reads the files and [veil](examples/veil.pel) lies between the
+socket and the buffers of a client.
 
 The host itself answers PUBLISH, SUBSCRIBE, UNSUBSCRIBE, PSUBSCRIBE,
 PUNSUBSCRIBE, PUBSUB, AUTH, HELLO, INFO, CLIENT, CONFIG, TIME, ROLE, RESET,
@@ -3876,16 +4767,18 @@ differ from Redis:
   short commands such as GET and SET are measured together with the next longer one, so
   a time can be too high by about the time of these. It keeps at most 1,024 entries in 1 MiB.
 - MONITOR shows no commands that scripts send.
+- `INFO commandstats` and `INFO errorstats` count calls, refused and failed
+  commands and errors like Redis, also inside transactions and scripts. The time
+  of a command is not measured: `usec` is always 0. `INFO` alone leaves
+  `commandstats` out, as in Redis. `KEYSIZES` and `latencystats` are missing.
 - After a restart from the log the `idle` time of consumers in `XINFO` is not exact, and a
   consumer without pending messages may show no last activity.
 - `SMOVE` of a member that the target already has counts as a change of the target
-  for WATCH, so EXEC may answer null where Redis runs the transaction. An unknown
-  subcommand of CLIENT, CONFIG, PUBSUB, SCRIPT or SLOWLOG fails at EXEC, not when it
-  is queued.
+  for WATCH, so EXEC may answer null where Redis runs the transaction.
 - `SORT`, `ZUNIONSTORE` and the like wake a waiting client if they replace a key of
   another type by the type it waits for. Redis wakes it at the next change.
-- After a script that fills several lists, the client that waits longest is served
-  first. Redis goes through the lists in the order in which they were filled.
+- After a script that fills keys more than 64 times, waiting clients may be served in the
+  order in which they began to wait. Redis goes by the order in which the keys were filled.
 - `CONFIG SET appendonly yes` writes all data to a new log, which replaces the
   file of that name. The server answers nobody meanwhile: 0.2 seconds for
   800,000 small keys. Redis writes in a child process.
@@ -3940,6 +4833,12 @@ None of these files has a proof, not even for memory safety.
   `KILL`, `FCALL` and `FCALL_RO` work ([library](examples/library.pel)). Redis reads the
   dumps of this server and the other way round. Differences: a call begins with the code
   of the library, so its local variables start anew each time, while Redis keeps them.
+  A counter `n = n + 1` therefore gives 1 in every call. For a function that writes to
+  such a variable, `FUNCTION LOAD` succeeds and the server writes a warning to its error
+  output, with the names of the library, the function and the variable (at most 16 KiB of
+  warnings while the server runs). A table that serves as a cache starts empty in every
+  call; the results stay right, only slower. There is no warning for tables, so a
+  counter inside a table is wrong too and not reported. Keep such numbers in keys.
   Loading may use `pcall`, `error` and `math`, which Redis refuses. The libraries have
   4 MB. With a log they are kept in a file of their own, `<appendfilename>.functions`,
   written before the reply to `FUNCTION LOAD`; without a log they are lost at the end.

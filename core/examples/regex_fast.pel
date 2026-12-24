@@ -884,6 +884,8 @@ fn prepare(prog: &[u32], d: &mut [u32], back: usize) -> usize
 
 pub fn regex_open(prog: &[u32], work: &mut [u32]) -> usize
     requires program(prog) == true
+    example prog.len() == 1668, prog[0] == MAGIC, prog[SIZE] == 1668, prog[CLASSES] == 1, prog[BASE] == 1664, prog[COUNT] == 1,
+        prog[BACK_BASE] == 1666, prog[BACK_COUNT] == 1, prog[GROUPS] == 1
 {
     let stride = prog[CLASSES] + 2;
     let one = cache_need(prog[COUNT], stride);

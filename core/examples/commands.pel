@@ -55,6 +55,32 @@ const RENAME: usize = b"rename";
 const RENAMENX: usize = b"renamenx";
 const COPY: usize = b"copy";
 const PURGE: usize = b"purge";
+const INNER_CLIENT: usize = b"client";
+const INNER_CONFIG: usize = b"config";
+const INNER_PUBSUB: usize = b"pubsub";
+const INNER_SLOWLOG: usize = b"slowlog";
+const IN_GETREDIR: usize = b"getredir";
+const IN_ID: usize = b"id";
+const IN_GETNAME: usize = b"getname";
+const IN_INFO: usize = b"info";
+const IN_UNPAUSE: usize = b"unpause";
+const IN_LIST: usize = b"list";
+const IN_SETNAME: usize = b"setname";
+const IN_NO_EVICT: usize = b"no-evict";
+const IN_NO_TOUCH: usize = b"no-touch";
+const IN_REPLY: usize = b"reply";
+const IN_SETINFO: usize = b"setinfo";
+const IN_PAUSE: usize = b"pause";
+const IN_UNBLOCK: usize = b"unblock";
+const IN_GET: usize = b"get";
+const IN_SET: usize = b"set";
+const IN_REWRITE: usize = b"rewrite";
+const IN_RESETSTA: usize = b"resetsta";
+const IN_CHANNELS: usize = b"channels";
+const IN_NUMSUB: usize = b"numsub";
+const IN_NUMPAT: usize = b"numpat";
+const IN_LEN: usize = b"len";
+const IN_RESET: usize = b"reset";
 const INNER_KILL: usize = b"kill";
 const INNER_FLUSH: usize = b"flush";
 const INNER_LOAD: usize = b"load";
@@ -159,6 +185,34 @@ fn misused(d: &mut [u8], s: &[u8]) -> usize
     return named(d, 36, s);
 }
 
+fn host_shape(verb: usize, s: &[u8], a: usize, b: usize) -> (usize, usize)
+{
+    let w = word(s, a, b);
+    if verb == INNER_CLIENT {
+        if w == IN_ID || w == IN_GETNAME || w == IN_INFO || w == IN_UNPAUSE || w == IN_GETREDIR { return (2, 2); }
+        if w == IN_LIST { return (2, FAR); }
+        if w == IN_SETNAME || w == IN_NO_EVICT || w == IN_NO_TOUCH || w == IN_REPLY { return (3, 3); }
+        if w == IN_SETINFO { return (4, 4); }
+        if w == INNER_KILL || w == IN_PAUSE || w == IN_UNBLOCK { return (3, FAR); }
+        return (0, 0);
+    }
+    if verb == INNER_CONFIG {
+        if w == IN_GET { return (3, FAR); }
+        if w == IN_SET { return (4, FAR); }
+        if w == IN_REWRITE { return (2, 2); }
+        if b - a == 9 && word(s, a, a + 8) == IN_RESETSTA && s[a + 8] | 32 == 116 { return (2, 2); }
+        return (0, 0);
+    }
+    if verb == INNER_PUBSUB {
+        if w == IN_CHANNELS || w == IN_NUMSUB { return (2, FAR); }
+        if w == IN_NUMPAT { return (2, 2); }
+        return (0, 0);
+    }
+    if w == IN_GET { return (2, FAR); }
+    if w == IN_LEN || w == IN_RESET { return (2, 2); }
+    return (0, 0);
+}
+
 fn inner_shape(verb: usize, s: &[u8], a: usize, b: usize) -> (usize, usize)
 {
     let w = word(s, a, b);
@@ -169,6 +223,7 @@ fn inner_shape(verb: usize, s: &[u8], a: usize, b: usize) -> (usize, usize)
         return (0, 0);
     }
     if w == X_HELP && n == 4 { return (2, 2); }
+    if verb == INNER_CLIENT || verb == INNER_CONFIG || verb == INNER_PUBSUB || verb == INNER_SLOWLOG { return host_shape(verb, s, a, b); }
     if verb == INNER_SCRIPT || verb == INNER_FUNCTION {
         if w == INNER_KILL && n == 4 { return (2, 2); }
         if w == INNER_FLUSH && n == 5 { return (2, FAR); }
@@ -205,7 +260,10 @@ fn inner_shape(verb: usize, s: &[u8], a: usize, b: usize) -> (usize, usize)
 fn inner_bad(verb: usize, s: &[u8], d: &mut [u8], n: usize, a: usize, b: usize, c: usize, e: usize) -> usize
     requires d.len() >= 1024
 {
-    if n < 2 || verb != MEMORY && verb != COMMAND && verb != XGROUP && verb != XINFO && verb != INNER_SCRIPT && verb != INNER_FUNCTION { return 0; }
+    if n < 2 || verb != MEMORY && verb != COMMAND && verb != XGROUP && verb != XINFO && verb != INNER_SCRIPT && verb != INNER_FUNCTION {
+        let known = verb == INNER_CLIENT || verb == INNER_CONFIG || verb == INNER_PUBSUB || verb == INNER_SLOWLOG;
+        if known == false { return 0; }
+    }
     let (least, most) = inner_shape(verb, s, c, e);
     if least != 0 && least <= n && n <= most { return 0; }
     if least == 0 {

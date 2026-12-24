@@ -13,6 +13,7 @@ extern struct pair order(int64_t, int64_t);
 extern struct pair answers(int64_t, int64_t);
 extern struct pair wraps(int64_t, int64_t);
 extern struct pair shifts(int64_t, uint64_t);
+extern int64_t spread(int64_t);
 extern struct pair casts(int64_t);
 extern int64_t clamp(int64_t);
 extern int64_t total(const int32_t *, size_t);
@@ -40,6 +41,7 @@ static int test(int64_t a, int64_t b) {
   if (differ(wraps(a, b), (int64_t)(ua + ub), (int64_t)(ua * ub - ub + ua)))
     return 7;
   if (differ(shifts(a, ub % 64), a >> ub % 64, a >> 7)) return 8;
+  if (spread(a) != (a < 0 ? -1 : 0)) return 11;
   if (differ(casts(a), (int8_t)a, (int16_t)a ^ (int32_t)a)) return 9;
   if (clamp(a) != (a < -500 ? -500 : a > 500 ? 500 : a)) return 10;
   return 0;

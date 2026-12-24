@@ -1,91 +1,56 @@
 use terms;
+use moved;
 use trace;
 use replay;
 
 const FLOOR: usize = 26;
-const RECALL: usize = 17;
+const OPEN: usize = 27;
 const FIXED: usize = 4;
 const SEAL_ROOM: usize = 16777216;
 
-spec fn record(a: &[u32], i: usize) -> bool { field(a, i, 0) == THM && field(a, i, 5) == RECALL }
+spec fn base(s: &[u32]) -> usize { if s[OPEN] == 1 { s[FLOOR] } else { FIXED } }
 
-spec fn first(k: usize, y: usize, z: usize) -> bool {
-    k == FUN || k == APP || k == LAM || k == TARG || k == LIST || k == THM || k == TYDEF || k == TAPP && z == 1 || k == CONST && y != 0
+spec fn led(m: &[u32], o: &[u32], w: &[u32], x: usize) -> bool { o[x] < m.len() && m[o[x]] == w[x] + 1 }
+
+spec fn led_up(m: &[u32], o: &[u32], w: &[u32], tag: usize, y: usize) -> bool { if o[y] == 0 { w[y] == 0 } else { o[y] <= m.len() && w[y] != 0 && m[o[y] - 1] == w[y] } }
+
+spec fn const_row(m: &[u32], o: &[u32], w: &[u32], x: usize) -> bool {
+    if w[CONSTS + x * 4] == o[CONSTS + x * 4] && w[CONSTS + x * 4 + 2] == o[CONSTS + x * 4 + 2] {
+        if o[CONSTS + x * 4] == 0 { w[CONSTS + x * 4 + 1] == o[CONSTS + x * 4 + 1] && w[CONSTS + x * 4 + 3] == o[CONSTS + x * 4 + 3] }
+        else if led(m, o, w, CONSTS + x * 4 + 3) == false { false }
+        else if o[CONSTS + x * 4 + 2] == 0 { w[CONSTS + x * 4 + 1] == o[CONSTS + x * 4 + 1] }
+        else { led(m, o, w, CONSTS + x * 4 + 1) }
+    } else { false }
 }
 
-spec fn second(k: usize) -> bool {
-    k == FUN || k == APP || k == LAM || k == TARG || k == LIST || k == THM || k == TYDEF || k == TAPP
+spec fn sort_row(m: &[u32], o: &[u32], w: &[u32], x: usize) -> bool {
+    if w[SORTS + x * 4] == o[SORTS + x * 4] && w[SORTS + x * 4 + 1] == o[SORTS + x * 4 + 1] && w[SORTS + x * 4 + 3] == o[SORTS + x * 4 + 3] {
+        if o[SORTS + x * 4] != 0 && o[SORTS + x * 4 + 1] == 1 { led(m, o, w, SORTS + x * 4 + 2) } else { w[SORTS + x * 4 + 2] == o[SORTS + x * 4 + 2] }
+    } else { false }
 }
 
-spec fn third(k: usize) -> bool { k == VAR || k == BOUND || k == CONST || k == APP || k == LAM }
-
-spec fn went(m: &[u32], i: usize, j: usize) -> bool { i < m.len() && m[i] == j + 1 }
-
-spec fn sent(m: &[u32], is: bool, i: usize, j: usize) -> bool { if is { went(m, i, j) == true } else { i == j } }
-
-spec fn highest(m: &[u32], v: usize, w: usize) -> bool {
-    if v == 0 { w == 0 } else { w != 0 && went(m, v - 1, w - 1) == true }
+spec fn book_row(m: &[u32], o: &[u32], w: &[u32], x: usize) -> bool {
+    if w[x * 4] == o[x * 4] && w[x * 4 + 2] == o[x * 4 + 2] && w[x * 4 + 3] == o[x * 4 + 3] {
+        if o[x * 4] != 0 { led(m, o, w, x * 4 + 1) } else { w[x * 4 + 1] == o[x * 4 + 1] }
+    } else { false }
 }
 
-spec fn depths(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize) -> bool {
-    if field(b, i, 0) == VAR || field(b, i, 0) == APP || field(b, i, 0) == LAM || field(b, i, 0) == BOUND {
-        field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true
-    } else { true }
+spec fn seal_row(m: &[u32], o: &[u32], w: &[u32], j: usize) -> bool {
+    if w[SEALS + j * 2] != o[SEALS + j * 2] { false }
+    else if o[OPEN] != 1 { w[SEALS + j * 2 + 1] == o[SEALS + j * 2 + 1] }
+    else if o[SEALS + j * 2] != o[FILE] { w[SEALS + j * 2 + 1] == o[SEALS + j * 2 + 1] }
+    else { led(m, o, w, SEALS + j * 2 + 1) }
 }
 
-spec fn copied(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize) -> bool {
-    field(a, j, 0) == field(b, i, 0)
-        && sent(m, first(field(b, i, 0), field(b, i, 2), field(b, i, 3)), field(b, i, 1), field(a, j, 1)) == true
-        && sent(m, second(field(b, i, 0)), field(b, i, 2), field(a, j, 2)) == true
-        && sent(m, third(field(b, i, 0)), field(b, i, 3), field(a, j, 3)) == true
-        && depths(b, a, m, i, j) == true
-}
+spec fn kept_at(o: &[u32], w: &[u32], tag: usize, k: usize) -> bool { w[k] == o[k] }
 
-spec fn earned(b: &[u32], a: &[u32], i: usize, j: usize) -> bool {
-    if field(a, j, 0) == THM { field(b, i, 0) == THM && record(a, j) == true } else { true }
-}
+spec fn const_same(o: &[u32], w: &[u32], x: usize) -> bool { w[CONSTS + x * 4] == o[CONSTS + x * 4] && w[CONSTS + x * 4 + 1] == o[CONSTS + x * 4 + 1] && w[CONSTS + x * 4 + 2] == o[CONSTS + x * 4 + 2] && w[CONSTS + x * 4 + 3] == o[CONSTS + x * 4 + 3] }
 
-spec fn moved(m: &[u32], off: usize, c: usize, d: usize) -> bool {
-    if c < off { d == c } else { d >= off && went(m, c - off, d - off) == true }
-}
+spec fn sort_same(o: &[u32], w: &[u32], x: usize) -> bool { w[SORTS + x * 4] == o[SORTS + x * 4] && w[SORTS + x * 4 + 1] == o[SORTS + x * 4 + 1] && w[SORTS + x * 4 + 2] == o[SORTS + x * 4 + 2] && w[SORTS + x * 4 + 3] == o[SORTS + x * 4 + 3] }
 
-spec fn recorded(a: &[u32], i: usize) -> bool {
-    field(a, i, 3) == 0 && link(a, i, field(a, i, 1)) == true && field(a, i, 2) < i
-        && term(a, field(a, i, 2)) == true && field(a, field(a, i, 2), 5) == 0
-        && isbool(a, field(a, field(a, i, 2), 3)) == true
-}
+spec fn book_same(o: &[u32], w: &[u32], x: usize) -> bool { w[x * 4] == o[x * 4] && w[x * 4 + 1] == o[x * 4 + 1] && w[x * 4 + 2] == o[x * 4 + 2] && w[x * 4 + 3] == o[x * 4 + 3] }
 
-spec fn upheld(a: &[u32], i: usize) -> bool {
-    if record(a, i) { recorded(a, i) == true } else { fine(a, i) }
-}
-
-spec fn single(c: usize) -> bool {
-    c == NODES || c == AGE || c == FLOOR || c == DIGITS || c == ANY || c == TRUTH || c == DETACH || c == LASTN || c == WITNESS
-}
-
-spec fn base(s: &[u32], open: usize) -> usize { if open == 1 { s[FLOOR] } else { FIXED } }
-
-spec fn sealed_here(s: &[u32], c: usize, open: usize) -> bool {
-    open == 1 && c >= SEALS && c < CASTS && (c - SEALS) % 2 == 1 && s[c - 1] == s[FILE]
-}
-
-spec fn names_node(s: &[u32], c: usize) -> bool {
-    if c < CONSTS { false } else { if c < SORTS {
-        s[c - (c - CONSTS) % 4] != 0 && ((c - CONSTS) % 4 == 3 || (c - CONSTS) % 4 == 1 && s[c + 1] != 0)
-    } else { if c < NAMED {
-        (c - SORTS) % 4 == 2 && s[c - 2] != 0 && s[c - 1] == 1
-    } else { if c < REPORT { true } else {
-        c >= BOOK && c < WORDS && (c - BOOK) % 4 == 1 && s[c - 1] != 0
-    } } } }
-}
-
-spec fn beyond(n: usize, c: usize) -> bool {
-    if c < CASTS || c >= LOG + NODE_ROOM { true } else { if c < LOG { (c - CASTS) % (NODE_ROOM * 2) >= n * 2 } else { c - LOG >= n } }
-}
-
-spec fn stays_put(s: &[u32], c: usize, open: usize) -> bool {
-    single(c) == false && sealed_here(s, c, open) == false && (c < LEAF || c >= SCRATCH) && beyond(s[NODES], c) == true && names_node(s, c) == false
-}
+spec fn seal_same(o: &[u32], w: &[u32], j: usize) -> bool { w[SEALS + j * 2] == o[SEALS + j * 2] && w[SEALS + j * 2 + 1] == o[SEALS + j * 2 + 1] && w[FILE] == o[FILE] && w[OPEN] == o[OPEN] }
 
 fn has_first(k: usize, y: usize, z: usize) -> bool
     ensures result == first(k, y, z)
@@ -112,9 +77,118 @@ fn has_third(k: usize) -> bool
     return false;
 }
 
+fn place_of(m: &[u32], i: usize, j: usize) -> usize
+    ensures result != NONE ==> went(m, i, result) == true && result < j
+{
+    if i >= m.len() { return NONE; }
+    let x = m[i];
+    if x == 0 || x > j { return NONE; }
+    return x - 1;
+}
+
+fn write_node(a: &mut [u32], n: usize, k: usize, x: usize, y: usize, z: usize, at: usize, u: usize, v: usize) -> usize
+    requires (n + 1) * 8 <= a.len(), n < NONE, k < 32, x <= NONE, y <= NONE, z <= NONE, at <= NONE, u <= NONE, v <= NONE
+    ensures node(a, n, k, x, y, z) == true, field(a, n, 4) == at, field(a, n, 5) == u, field(a, n, 6) == v,
+        forall c in 0..n * 8: a[c] == old(a[c]), forall c in n * 8 + 8..a.len(): a[c] == old(a[c])
+{
+    a[n * 8] = k;
+    a[n * 8 + 1] = x;
+    a[n * 8 + 2] = y;
+    a[n * 8 + 3] = z;
+    a[n * 8 + 4] = at;
+    a[n * 8 + 5] = u;
+    a[n * 8 + 6] = v;
+    a[n * 8 + 7] = 0;
+    return 0;
+}
+
+fn height_of(m: &[u32], k: usize, v: usize, j: usize) -> usize
+    requires j < NONE, v <= NONE
+    ensures result != NONE ==> result <= j + 1, result != NONE ==> highest(m, v, result) == true
+{
+    if v == 0 { return 0; }
+    let w = place_of(m, v - 1, j + 1);
+    if w == NONE { return NONE; }
+    return w + 1;
+}
+
+fn seat_node(h: &mut [u32], a: &mut [u32], j: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, j * 8 + 8 <= a.len(), j < NONE, k < 32, x <= NONE, y <= NONE, z <= NONE, u <= NONE, v <= NONE,
+        forall e in 0..j: placed(h, a, e) == true
+    ensures result == true ==> node(a, j, k, x, y, z) == true && field(a, j, 5) == u && field(a, j, 6) == v,
+        forall e in 0..j: placed(h, a, e) == true, result == true ==> placed(h, a, j) == true,
+        forall c in 0..j * 8: a[c] == old(a[c]), forall c in j * 8 + 8..a.len(): a[c] == old(a[c])
+{
+    let mask = h.len() - 1;
+    let from = digest(k, x, y, z, mask);
+    let mut at = from;
+    let mut d = 0;
+    while d <= mask && h[at] != 0
+        invariant d <= mask + 1, at <= mask, at == spot(mask + 1, from, d) || d == mask + 1, full(h, from, d) == true
+    {
+        at = at + 1;
+        if at > mask { at = 0; }
+        d = d + 1;
+    }
+    if d > mask { return false; }
+    snapshot g = h;
+    snapshot b = a;
+    let done = write_node(a, j, k, x, y, z, at, u, v);
+    h[at] = j + 1;
+    assert forall r in 0..h.len(): r != at ==> h[r] == g[r];
+    assert forall c in 0..j * 8: a[c] == b[c];
+    forall e in 0..j: stays(g, h, b, a, at, j, e);
+    seated(g, h, a, j, d, k, x, y, z);
+    return true;
+}
+
+fn moved_part(m: &[u32], is: bool, x: usize, j: usize) -> usize
+    requires x <= NONE
+    ensures result <= NONE, result != NONE ==> sent(m, is, x, result) == true, result != NONE && is ==> result < j
+{
+    if is { let r = place_of(m, x, j); return r; }
+    return x;
+}
+
+fn settle(h: &mut [u32], a: &mut [u32], m: &mut [u32], i: usize, j: usize) -> bool
+    requires j <= i, i * 8 + 8 <= a.len(), i < NONE - 1, h.len() > 0, h.len() < 4294967296, forall e in 0..j: placed(h, a, e) == true
+    ensures result == true ==> copied(old(a), a, m, i, j) == true && zeroed(a, j) == true, forall c in 0..m.len(): m[c] == old(m[c]),
+        forall e in 0..j: placed(h, a, e) == true, result == true ==> placed(h, a, j) == true,
+        forall c in 0..j * 8: a[c] == old(a[c]), forall c in j * 8 + 8..a.len(): a[c] == old(a[c])
+{
+    let k = a[i * 8];
+    let y0 = a[i * 8 + 2];
+    let z0 = a[i * 8 + 3];
+    if k > TYDEF || k > THM && k < TARG { return false; }
+    let one = has_first(k, y0, z0);
+    let two = has_second(k);
+    let three = has_third(k);
+    let x = moved_part(m, one, a[i * 8 + 1], j);
+    let y = moved_part(m, two, y0, j);
+    let z = moved_part(m, three, z0, j);
+    if x == NONE || y == NONE || z == NONE { return false; }
+    let mut u = 0;
+    let mut v = 0;
+    if k == VAR || k == APP || k == LAM || k == BOUND {
+        u = a[i * 8 + 5];
+        v = height_of(m, k, a[i * 8 + 6], j);
+        if v == NONE { return false; }
+    }
+    if k == THM { u = RECALL; }
+    snapshot b = a;
+    snapshot p = m;
+    let good = seat_node(h, a, j, k, x, y, z, u, v);
+    if good == false { return false; }
+    settled_by(b, a, p, i, j, k, x, y, z, u, v);
+    assert forall c in 0..m.len(): m[c] == p[c];
+    copied_map(b, a, p, m, i, j);
+    return true;
+}
+
 fn keeps(m: &mut [u32], i: usize, n: usize) -> bool
     requires n <= m.len()
-    ensures result == true ==> i < n && m[i] != 0, forall j in 0..m.len(): old(m[j]) != 0 ==> m[j] == old(m[j])
+    ensures result == true ==> i < n && m[i] != 0, forall j in 0..m.len(): old(m[j]) != 0 ==> m[j] == old(m[j]),
+        forall j in n..m.len(): m[j] == old(m[j])
 {
     if i >= n { return false; }
     if m[i] == 0 { m[i] = 1; }
@@ -123,7 +197,8 @@ fn keeps(m: &mut [u32], i: usize, n: usize) -> bool
 
 fn keep_children(a: &[u32], m: &mut [u32], i: usize) -> bool
     requires i * 8 + 8 <= a.len(), i <= m.len()
-    ensures forall j in 0..m.len(): old(m[j]) != 0 ==> m[j] == old(m[j])
+    ensures forall j in 0..m.len(): old(m[j]) != 0 ==> m[j] == old(m[j]),
+        forall j in i..m.len(): m[j] == old(m[j])
 {
     let k = a[i * 8];
     let y = a[i * 8 + 2];
@@ -138,175 +213,399 @@ fn keep_children(a: &[u32], m: &mut [u32], i: usize) -> bool
     return true;
 }
 
-fn went_to(m: &[u32], i: usize) -> usize
-    requires i < m.len(), m[i] != 0
-    ensures went(m, i, result) == true
-{
-    return m[i] - 1;
-}
-
-fn settle(h: &mut [u32], a: &mut [u32], m: &[u32], i: usize, j: usize) -> bool
-    requires j <= i, i * 8 + 8 <= a.len(), h.len() > 0, h.len() < 4294967296
+fn stands(h: &[u32], a: &[u32], i: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, i * 8 + 8 <= a.len(), i < NONE, homed(h, a, i) == true
+    ensures result == true ==> placed(h, a, i) == true, result == true ==> zeroed(a, i) == true
 {
     let k = a[i * 8];
-    let mut x = a[i * 8 + 1];
-    let mut y = a[i * 8 + 2];
-    let mut z = a[i * 8 + 3];
-    let mut u = a[i * 8 + 5];
-    let mut v = a[i * 8 + 6];
-    let one = has_first(k, y, z);
-    let two = has_second(k);
-    let three = has_third(k);
-    if one { x = went_to(m, x); }
-    if two { y = went_to(m, y); }
-    if three { z = went_to(m, z); }
-    if k == VAR || k == APP || k == LAM || k == BOUND {
-        if v != 0 { v = went_to(m, v - 1) + 1; }
-    } else {
-        u = 0;
-        v = 0;
-    }
-    if k == THM { u = RECALL; }
+    if k > TYDEF || k > THM && k < TARG { return false; }
+    if k == THM && a[i * 8 + 5] != RECALL { return false; }
+    if k == CONST && (a[i * 8 + 5] != 0 || a[i * 8 + 6] != 0) { return false; }
+    zero_by(a, i);
     let mask = h.len() - 1;
-    let mut at = digest(k, x, y, z, mask);
-    let mut left = h.len();
-    while left > 0 && h[at] != 0
-        invariant at < h.len(), left <= h.len()
+    let to = a[i * 8 + 4];
+    let from = digest(k, a[i * 8 + 1], a[i * 8 + 2], a[i * 8 + 3], mask);
+    let mut at = from;
+    let mut d = 0;
+    while d <= mask && at != to
+        invariant d <= mask + 1, at <= mask, at == spot(mask + 1, from, d) || d == mask + 1, full(h, from, d) == true
     {
+        if h[at] == 0 { return false; }
         at = at + 1;
         if at > mask { at = 0; }
-        left = left - 1;
+        d = d + 1;
     }
-    if left == 0 { return false; }
-    h[at] = j + 1;
-    a[j * 8] = k;
-    a[j * 8 + 1] = x;
-    a[j * 8 + 2] = y;
-    a[j * 8 + 3] = z;
-    a[j * 8 + 4] = at;
-    a[j * 8 + 5] = u;
-    a[j * 8 + 6] = v;
-    a[j * 8 + 7] = 0;
+    if d > mask { return false; }
+    stands_by(h, a, i, from, at, d);
     return true;
 }
 
-fn store_forget(h: &mut [u32], a: &mut [u32], m: &mut [u32], f: &mut [u32], n: usize, low: usize) -> usize
-    requires h.len() > 0, h.len() < 4294967296, low <= n, n < NONE, n * 8 <= a.len(), n <= m.len(), n <= f.len(),
-        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
-        forall i in 0..n: upheld(a, i) == true
-    ensures result != NONE ==> low <= result && result <= n,
-        forall i in 0..low * 8: a[i] == old(a[i]),
-        forall i in n..m.len(): m[i] == old(m[i]),
-        forall j in 0..f.len(): result != NONE && (j < low || j >= result) ==> f[j] == old(f[j]),
-        forall i in 0..low: result != NONE ==> m[i] == i + 1,
-        forall i in 0..n: result != NONE && old(m[i]) != 0 ==> m[i] != 0,
-        forall i in low..n: result != NONE && m[i] != 0 ==> m[i] > low && m[i] <= result && copied(old(a), a, m, i, m[i] - 1) == true,
-        forall j in low..result: result != NONE ==> low <= f[j] && f[j] < n && m[f[j]] == j + 1,
-        forall j in low + 1..result: result != NONE ==> f[j - 1] < f[j],
-        forall j in low..result: result != NONE ==> earned(old(a), a, f[j], j) == true,
-        forall i in 0..result: result != NONE ==> placed(h, a, i) == true, forall i in 0..result: result != NONE ==> new(a, i, i) == true,
-        forall i in 0..result: result != NONE ==> upheld(a, i) == true
+fn mark_children(a: &[u32], m: &mut [u32], n: usize, low: usize) -> bool
+    requires low <= n, n < NONE, n * 8 <= a.len(), n <= m.len()
+    ensures forall c in n..m.len(): m[c] == old(m[c]), forall c in 0..n: old(m[c]) != 0 ==> m[c] != 0
 {
     let mut i = n;
-    while i > low {
+    while i > low
+        invariant i <= n, forall c in n..m.len(): m[c] == old(m[c]), forall c in 0..n: old(m[c]) != 0 ==> m[c] != 0
+    {
         i = i - 1;
         if m[i] != 0 {
             let good = keep_children(a, m, i);
-            if good == false { return NONE; }
+            if good == false { return false; }
         }
     }
-    i = low;
+    return true;
+}
+
+fn number_kept(h: &mut [u32], a: &[u32], m: &mut [u32], f: &mut [u32], n: usize, low: usize) -> usize
+    requires h.len() > 0, h.len() < 4294967296, low <= n, n < NONE, n * 8 <= a.len(), n <= m.len(), n <= f.len(),
+        forall e in 0..n: homed(h, a, e) == true
+    ensures low <= result, result <= n,
+        forall c in n..m.len(): m[c] == old(m[c]), forall c in 0..low: m[c] == c + 1,
+        forall c in low..n: m[c] != 0 ==> low < m[c] && m[c] <= result && f[m[c] - 1] == c,
+        forall c in low..n: alive(old(m), m, c) == true,
+        forall r in low..result: r <= f[r] && f[r] < n && m[f[r]] == r + 1,
+        forall r in low..result: r + 1 < result ==> f[r] < f[r + 1],
+        forall r in 0..low: f[r] == old(f[r]), forall r in result..f.len(): f[r] == old(f[r]),
+        forall e in 0..low: homed(h, a, e) == true
+{
+    snapshot o = m;
+    let mut i = low;
     let mut j = low;
-    while i < n {
+    while i < n
+        invariant low <= i, i <= n, low <= j, j <= i,
+            forall c in i..m.len(): m[c] == old(m[c]),
+            forall c in low..i: m[c] != 0 ==> low < m[c] && m[c] <= j && f[m[c] - 1] == c,
+            forall c in low..i: alive(o, m, c) == true,
+            forall r in low..j: r <= f[r] && f[r] < i && m[f[r]] == r + 1,
+            forall r in low..j: r + 1 < j ==> f[r] < f[r + 1],
+            forall r in 0..low: f[r] == old(f[r]), forall r in j..f.len(): f[r] == old(f[r]),
+            forall e in 0..low: homed(h, a, e) == true, forall e in i..n: homed(h, a, e) == true
+    {
+        snapshot g = h;
         h[a[i * 8 + 4]] = 0;
-        if m[i] != 0 {
-            f[j] = i;
-            j = j + 1;
-            m[i] = j;
+        assert forall r in 0..h.len(): r != field(a, i, 4) ==> h[r] == g[r];
+        forall e in 0..low: homed_after(g, h, a, i, e);
+        forall e in i + 1..n: homed_after(g, h, a, i, e);
+        if m[i] == 0 {
+            alive_none(o, m, i);
+            forall c in low..i + 1: alive_wide(o, m, low, i, c);
+            i = i + 1;
+            continue;
         }
+        snapshot p = m;
+        snapshot q = f;
+        f[j] = i;
+        m[i] = j + 1;
+        assert forall r in low..j: f[r] == q[r];
+        assert forall r in low..j: f[r] < i;
+        assert forall r in low..j: m[f[r]] == p[f[r]];
+        assert forall r in low..j: m[f[r]] == r + 1;
+        assert forall c in low..i: m[c] == p[c];
+        assert forall c in low..i: m[c] != 0 ==> f[m[c] - 1] == q[m[c] - 1];
+        assert f[j] == i;
+        assert m[f[j]] == j + 1;
+        assert j <= f[j];
+        assert f[j] < i + 1;
+        assert forall r in low..j: f[r] < i + 1;
+        assert forall r in low..j: r <= f[r];
+        assert forall r in low..j: f[r] < f[j];
+        assert forall r in low..j: r + 1 < j ==> f[r] < f[r + 1];
+        assert forall r in low..j: r + 1 < j + 1 ==> f[r] < f[r + 1];
+        assert forall c in low..i: m[c] != 0 ==> f[m[c] - 1] == c;
+        assert m[i] != 0 ==> f[m[i] - 1] == i;
+        j = j + 1;
+        assert forall r in low..j: m[f[r]] == r + 1;
+        assert forall r in low..j: f[r] < i + 1;
+        assert forall r in low..j: r <= f[r];
+        assert forall r in low..j: r + 1 < j ==> f[r] < f[r + 1];
+        assert forall c in low..i + 1: m[c] != 0 ==> f[m[c] - 1] == c;
+        assert forall c in low..i: m[c] != 0 ==> low < m[c];
+        assert m[i] != 0 ==> low < m[i];
+        assert forall c in low..i + 1: m[c] != 0 ==> low < m[c];
+        assert forall c in low..i: m[c] != 0 ==> m[c] <= j;
+        assert m[i] != 0 ==> m[i] <= j;
+        assert forall c in low..i + 1: m[c] != 0 ==> m[c] <= j;
+        forall c in low..i: alive_step(o, p, m, c);
+        assert forall c in low..i: alive(o, m, c) == true;
+        alive_new(o, m, i);
+        forall c in low..i + 1: alive_wide(o, m, low, i, c);
         i = i + 1;
     }
     i = 0;
-    while i < low { m[i] = i + 1; i = i + 1; }
-    i = low;
-    while i < j {
-        let good = settle(h, a, m, f[i], i);
-        if good == false { return NONE; }
+    while i < low
+        invariant i <= low, forall c in 0..i: m[c] == c + 1, forall c in n..m.len(): m[c] == old(m[c]),
+            forall c in low..n: m[c] != 0 ==> low < m[c] && m[c] <= j && f[m[c] - 1] == c,
+            forall c in low..n: alive(o, m, c) == true,
+            forall r in low..j: r <= f[r] && f[r] < n && m[f[r]] == r + 1,
+            forall r in low..j: r + 1 < j ==> f[r] < f[r + 1],
+            forall r in 0..low: f[r] == old(f[r]), forall r in j..f.len(): f[r] == old(f[r]),
+            forall e in 0..low: homed(h, a, e) == true
+    {
+        m[i] = i + 1;
         i = i + 1;
     }
     return j;
 }
 
-fn cell(s: &mut [u32], c: usize, off: usize, n: usize, second_pass: bool) -> bool
-    requires c < CASTS, s.len() >= BOOK, n <= NODE_ROOM, off <= 1
+fn stand_all(h: &mut [u32], a: &mut [u32], low: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, low * 8 <= a.len(), low < NONE, forall e in 0..low: homed(h, a, e) == true
+    ensures forall e in 0..low: result == true ==> placed(h, a, e) == true, forall e in 0..low: result == true ==> zeroed(a, e) == true,
+        forall r in 0..h.len(): h[r] == old(h[r]), forall r in 0..a.len(): a[r] == old(a[r])
 {
-    if s[c] < off { return true; }
-    let i = s[c] - off;
-    if i >= n { return false; }
-    if second_pass == false { s[LOG + i] = 1; return true; }
-    s[c] = s[LOG + i] - 1 + off;
+    let mut i = 0;
+    while i < low
+        invariant i <= low, forall e in 0..i: placed(h, a, e) == true, forall e in 0..i: zeroed(a, e) == true
+    {
+        let firm = stands(h, a, i);
+        if firm == false { return false; }
+        i = i + 1;
+    }
     return true;
 }
 
-fn cells(s: &mut [u32], n: usize, second_pass: bool) -> bool
-    requires s.len() >= WORDS, n <= NODE_ROOM
+fn build_again(h: &mut [u32], a: &mut [u32], m: &mut [u32], f: &mut [u32], n: usize, low: usize, j: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, low <= j, j <= n, n < NONE - 1, n * 8 <= a.len(), n <= m.len(), n <= f.len(),
+        forall e in 0..low: placed(h, a, e) == true, forall r in low..j: r <= f[r], forall r in low..j: f[r] < n
+    ensures forall c in 0..m.len(): m[c] == old(m[c]), forall c in 0..f.len(): f[c] == old(f[c]),
+        forall c in 0..low * 8: a[c] == old(a[c]), forall c in n * 8..a.len(): a[c] == old(a[c]),
+        forall e in 0..j: result == true ==> placed(h, a, e) == true,
+        forall r in low..j: result == true ==> made(old(a), a, m, f[r], r) == true
 {
-    let mut good = true;
-    let mut g = cell(s, DIGITS, 0, n, second_pass);
-    if g == false { good = false; }
-    g = cell(s, ANY, 0, n, second_pass);
-    if g == false { good = false; }
-    g = cell(s, TRUTH, 0, n, second_pass);
-    if g == false { good = false; }
-    g = cell(s, DETACH, 0, n, second_pass);
-    if g == false { good = false; }
-    let mut i = 0;
-    while i < 32 {
-        g = cell(s, LEAF + i, 0, n, second_pass);
-        if g == false { good = false; }
-        g = cell(s, FORMS + i, 0, n, second_pass);
-        if g == false { good = false; }
-        g = cell(s, LAWS + i, 1, n, second_pass);
-        if g == false { good = false; }
+    snapshot o = a;
+    snapshot p = m;
+    snapshot q = f;
+    let mut i = low;
+    while i < j
+        invariant low <= i, i <= j, forall c in 0..m.len(): m[c] == old(m[c]), forall c in 0..f.len(): f[c] == old(f[c]), forall e in 0..i: placed(h, a, e) == true,
+            forall c in 0..low * 8: a[c] == o[c], forall c in i * 8..a.len(): a[c] == o[c],
+            forall r in low..i: made(o, a, p, q[r], r) == true
+    {
+        snapshot g = a;
+        let good = settle(h, a, m, f[i], i);
+        if good == false { return false; }
+        copied_map(g, a, m, p, f[i], i);
+        made_new(o, g, a, p, q[i], i);
+        forall r in low..i: made_still(o, g, a, p, q[r], r, i);
+        assert forall r in low..i: made(o, a, p, q[r], r) == true;
+        forall r in low..i + 1: made_wide(o, a, p, q, low, i, r);
         i = i + 1;
     }
-    let mut x = 0;
-    while x < NAMED_ROOM {
-        if s[CONSTS + x * 4] != 0 {
-            if s[CONSTS + x * 4 + 2] != 0 { g = cell(s, CONSTS + x * 4 + 1, 0, n, second_pass); if g == false { good = false; } }
-            g = cell(s, CONSTS + x * 4 + 3, 0, n, second_pass);
-            if g == false { good = false; }
-        }
-        if s[SORTS + x * 4] != 0 && s[SORTS + x * 4 + 1] == 1 { g = cell(s, SORTS + x * 4 + 2, 0, n, second_pass); if g == false { good = false; } }
-        g = cell(s, NAMED + x, 1, n, second_pass);
-        if g == false { good = false; }
-        x = x + 1;
-    }
-    let mut z = 0;
-    while z < 1048576 {
-        if s[BOOK + z * 4] != 0 {
-            let old_place = s[BOOK + z * 4 + 1];
-            if old_place >= n { return false; }
-            if second_pass { s[BOOK + z * 4 + 1] = s[LOG + old_place] - 1; } else { s[LOG + old_place] = 1; }
-        }
-        z = z + 1;
-    }
-    return good;
+    forall r in low..j: made_map(o, a, p, m, q[r], r);
+    assert forall r in low..j: f[r] == q[r];
+    return true;
 }
 
-fn seals(s: &mut [u32], n: usize, second_pass: bool) -> bool
-    requires s.len() >= WORDS, n <= NODE_ROOM
+fn store_forget(h: &mut [u32], a: &mut [u32], m: &mut [u32], f: &mut [u32], n: usize, low: usize) -> usize
+    requires h.len() > 0, h.len() < 4294967296, low <= n, n < NONE - 1, n * 8 <= a.len(), n <= m.len(), n <= f.len(),
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true,
+        forall i in 0..n: upheld(a, i) == true
+    ensures result != NONE ==> low <= result && result <= n,
+        forall i in 0..low * 8: a[i] == old(a[i]), forall i in n * 8..a.len(): a[i] == old(a[i]),
+        forall i in n..m.len(): m[i] == old(m[i]), forall i in n..f.len(): f[i] == old(f[i]),
+        forall i in 0..low: result != NONE ==> m[i] == i + 1,
+        forall i in low..n: result != NONE ==> alive(old(m), m, i) == true,
+        forall i in low..n: result != NONE && m[i] != 0 ==> m[i] > low && m[i] <= result,
+        forall i in low..n: result != NONE && m[i] != 0 ==> copied(old(a), a, m, i, m[i] - 1) == true,
+        forall j in low..result: result != NONE ==> f[j] < n && m[f[j]] == j + 1,
+        forall j in low..result: result != NONE && j + 1 < result ==> f[j] < f[j + 1],
+        forall j in low..result: result != NONE ==> earned(old(a), a, f[j], j) == true,
+        forall i in 0..result: result != NONE ==> placed(h, a, i) == true, forall i in 0..result: result != NONE ==> new(a, i, i) == true,
+        forall i in 0..result: result != NONE ==> upheld(a, i) == true
 {
-    let mut good = true;
-    let mut i = 0;
-    while i < SEAL_ROOM {
-        if s[SEALS + i * 2] == s[FILE] {
-            let g = cell(s, SEALS + i * 2 + 1, 0, n, second_pass);
-            if g == false { good = false; }
-        }
-        i = i + 1;
+    snapshot o = a;
+    forall e in 0..n: homed_by(h, a, e);
+    let good = mark_children(a, m, n, low);
+    if good == false { return NONE; }
+    let j = number_kept(h, a, m, f, n, low);
+    let firm = stand_all(h, a, low);
+    if firm == false { return NONE; }
+    snapshot p = a;
+    assert forall c in 0..a.len(): p[c] == o[c];
+    let done = build_again(h, a, m, f, n, low, j);
+    if done == false { return NONE; }
+    forall r in low..j: made_base(o, p, a, m, n, f[r], r);
+    assert forall r in low..j: made(o, a, m, f[r], r) == true;
+    forall e in 0..low: made_low(o, a, m, low, n, e);
+    forall c in 0..n: numbered_by(m, f, low, j, c);
+    forall r in 0..j: rooted_by(m, f, low, n, r);
+    forall r in 0..j: made_any(o, a, m, f, low, j, r);
+    settled_store(o, a, m, f, n, low, j);
+    forall c in 0..n: result_at(o, a, m, f, n, low, j, c);
+    forall r in 0..j: earned_at(o, a, m, f, n, low, j, r);
+    return j;
+}
+
+lemma keep_led_x(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires led(m, o, p, x) == true, kept_at(p, w, 6, x) == true
+    ensures led(m, o, w, x) == true
+{}
+
+lemma keep_led(m: &[u32], o: &[u32], p: &[u32], w: &[u32], lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: led(m, o, p, y) == true, forall y in lo..hi: kept_at(p, w, 6, y) == true
+    ensures lo <= x && x < hi ==> led(m, o, w, x) == true
+{
+    if lo <= x && x < hi { keep_led_x(m, o, p, w, x); }
+}
+
+lemma keep_up_x(m: &[u32], o: &[u32], p: &[u32], w: &[u32], tag: usize, x: usize)
+    requires led_up(m, o, p, tag, x) == true, kept_at(p, w, tag, x) == true
+    ensures led_up(m, o, w, tag, x) == true
+{}
+
+lemma keep_up(m: &[u32], o: &[u32], p: &[u32], w: &[u32], tag: usize, lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: led_up(m, o, p, tag, y) == true, forall y in lo..hi: kept_at(p, w, tag, y) == true
+    ensures lo <= x && x < hi ==> led_up(m, o, w, tag, x) == true
+{
+    if lo <= x && x < hi { keep_up_x(m, o, p, w, tag, x); }
+}
+
+lemma keep_const_x(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires const_row(m, o, p, x) == true, const_same(p, w, x) == true
+    ensures const_row(m, o, w, x) == true
+{}
+
+lemma keep_const(m: &[u32], o: &[u32], p: &[u32], w: &[u32], lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: const_row(m, o, p, y) == true, forall y in lo..hi: const_same(p, w, y) == true
+    ensures lo <= x && x < hi ==> const_row(m, o, w, x) == true
+{
+    if lo <= x && x < hi { keep_const_x(m, o, p, w, x); }
+}
+
+lemma keep_sort_x(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires sort_row(m, o, p, x) == true, sort_same(p, w, x) == true
+    ensures sort_row(m, o, w, x) == true
+{}
+
+lemma keep_sort(m: &[u32], o: &[u32], p: &[u32], w: &[u32], lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: sort_row(m, o, p, y) == true, forall y in lo..hi: sort_same(p, w, y) == true
+    ensures lo <= x && x < hi ==> sort_row(m, o, w, x) == true
+{
+    if lo <= x && x < hi { keep_sort_x(m, o, p, w, x); }
+}
+
+lemma keep_book_x(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires book_row(m, o, p, x) == true, book_same(p, w, x) == true
+    ensures book_row(m, o, w, x) == true
+{}
+
+lemma keep_book(m: &[u32], o: &[u32], p: &[u32], w: &[u32], lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: book_row(m, o, p, y) == true, forall y in lo..hi: book_same(p, w, y) == true
+    ensures lo <= x && x < hi ==> book_row(m, o, w, x) == true
+{
+    if lo <= x && x < hi { keep_book_x(m, o, p, w, x); }
+}
+
+lemma keep_same_x(o: &[u32], p: &[u32], w: &[u32], tag: usize, x: usize)
+    requires kept_at(o, p, tag, x) == true, kept_at(p, w, tag, x) == true
+    ensures kept_at(o, w, tag, x) == true
+{}
+
+lemma keep_same(o: &[u32], p: &[u32], w: &[u32], tag: usize, lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: kept_at(o, p, tag, y) == true, forall y in lo..hi: kept_at(p, w, tag, y) == true
+    ensures lo <= x && x < hi ==> kept_at(o, w, tag, x) == true
+{
+    if lo <= x && x < hi { keep_same_x(o, p, w, tag, x); }
+}
+
+lemma keep_one(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires led(m, p, w, x) == true, kept_at(o, p, 5, x) == true
+    ensures led(m, o, w, x) == true
+{}
+
+lemma keep_seal_x(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires seal_row(m, p, w, x) == true, kept_at(o, p, 10, SEALS + x * 2) == true, kept_at(o, p, 10, SEALS + x * 2 + 1) == true, kept_at(o, p, 5, FILE) == true, kept_at(o, p, 5, OPEN) == true
+    ensures seal_row(m, o, w, x) == true
+{}
+
+lemma keep_seal(m: &[u32], o: &[u32], p: &[u32], w: &[u32], lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: seal_row(m, p, w, y) == true, forall k in SEALS..CASTS: kept_at(o, p, 10, k) == true, kept_at(o, p, 5, FILE) == true, kept_at(o, p, 5, OPEN) == true, lo == 0, hi == SEAL_ROOM
+    ensures lo <= x && x < hi ==> seal_row(m, o, w, x) == true
+{
+    if lo <= x && x < hi { keep_seal_x(m, o, p, w, x); }
+}
+
+lemma stay_one(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires led(m, o, p, x) == true, kept_at(p, w, 5, x) == true
+    ensures led(m, o, w, x) == true
+{}
+
+lemma stay_seal_x(m: &[u32], o: &[u32], p: &[u32], w: &[u32], x: usize)
+    requires seal_row(m, o, p, x) == true, kept_at(p, w, 10, SEALS + x * 2) == true, kept_at(p, w, 10, SEALS + x * 2 + 1) == true
+    ensures seal_row(m, o, w, x) == true
+{}
+
+lemma stay_seal(m: &[u32], o: &[u32], p: &[u32], w: &[u32], lo: usize, hi: usize, x: usize)
+    requires forall y in lo..hi: seal_row(m, o, p, y) == true, forall k in SEALS..CASTS: kept_at(p, w, 10, k) == true, lo == 0, hi == SEAL_ROOM
+    ensures lo <= x && x < hi ==> seal_row(m, o, w, x) == true
+{
+    if lo <= x && x < hi { stay_seal_x(m, o, p, w, x); }
+}
+
+lemma seal_packed(m: &[u32], o: &[u32], w: &[u32], j: usize)
+    requires w[SEALS + j * 2] == o[SEALS + j * 2], o[OPEN] != 1 ==> w[SEALS + j * 2 + 1] == o[SEALS + j * 2 + 1],
+        o[SEALS + j * 2] != o[FILE] ==> w[SEALS + j * 2 + 1] == o[SEALS + j * 2 + 1],
+        o[OPEN] == 1 && o[SEALS + j * 2] == o[FILE] ==> o[SEALS + j * 2 + 1] < m.len() && m[o[SEALS + j * 2 + 1]] == w[SEALS + j * 2 + 1] + 1
+    ensures seal_row(m, o, w, j) == true
+{}
+
+lemma copied_to(b: &[u32], a: &[u32], c: &[u32], m: &[u32], i: usize, j: usize)
+    requires a.len() == c.len(), forall e in 0..a.len(): c[e] == a[e], j * 8 + 8 <= a.len()
+    ensures copied(b, a, m, i, j) == true ==> copied(b, c, m, i, j) == true
+{}
+
+spec fn hits(m: &[u32], i: usize, j: usize) -> bool {
+    if i < m.len() { m[i] == j + 1 } else { false }
+}
+
+spec fn came(m: &[u32], n: usize, j: usize) -> bool {
+    if n == 0 { false } else { hits(m, n - 1, j) == true || came(m, n - 1, j) == true }
+}
+
+lemma came_from(m: &[u32], n: usize, i: usize, j: usize)
+    requires i < m.len(), n <= m.len(), m[i] == j + 1
+    ensures i < n ==> came(m, n, j) == true
+{
+    induction n;
+}
+
+lemma came_by(m: &[u32], f: &[u32], n: usize, low: usize, to: usize, j: usize)
+    requires n <= m.len(), forall r in low..to: f[r] < n && m[f[r]] == r + 1
+    ensures low <= j && j < to ==> came(m, n, j) == true
+{
+    if low <= j && j < to { came_from(m, n, f[j], j); }
+}
+
+lemma came_carry(p: &[u32], m: &[u32], n: usize, j: usize)
+    requires n <= p.len(), p.len() == m.len(), forall e in 0..p.len(): m[e] == p[e]
+    ensures came(p, n, j) == true ==> came(m, n, j) == true
+{
+    induction n;
+}
+
+lemma earned_on(o: &[u32], a: &[u32], m: &[u32], f: &[u32], low: usize, to: usize, i: usize)
+    requires forall j in low..to: earned(o, a, f[j], j) == true, m[i] != 0 ==> m[i] > low && m[i] <= to
+    ensures m[i] != 0 && copied(o, a, m, i, m[i] - 1) == true ==> earned(o, a, i, m[i] - 1) == true
+{
+    if m[i] != 0 { moved_kind(o, a, m, i, m[i] - 1); }
+}
+
+lemma earned_carry(o: &[u32], b: &[u32], a: &[u32], c: &[u32], p: &[u32], m: &[u32], i: usize)
+    requires a.len() == c.len(), forall e in 0..a.len(): c[e] == a[e], m.len() == p.len(), forall e in 0..p.len(): m[e] == p[e],
+        o.len() == b.len(), forall e in 0..o.len(): b[e] == o[e], i * 8 + 8 <= o.len(), i < p.len(), p[i] != 0 ==> (p[i] - 1) * 8 + 8 <= a.len()
+    ensures p[i] != 0 && earned(b, a, i, p[i] - 1) == true ==> earned(o, c, i, m[i] - 1) == true
+{}
+
+lemma copied_carry(o: &[u32], b: &[u32], a: &[u32], c: &[u32], p: &[u32], m: &[u32], i: usize)
+    requires a.len() == c.len(), forall e in 0..a.len(): c[e] == a[e], m.len() == p.len(), forall e in 0..p.len(): m[e] == p[e],
+        o.len() == b.len(), forall e in 0..o.len(): b[e] == o[e], i * 8 + 8 <= o.len(), i < p.len(), p[i] != 0 ==> (p[i] - 1) * 8 + 8 <= a.len()
+    ensures p[i] != 0 && copied(b, a, p, i, p[i] - 1) == true ==> copied(o, c, m, i, m[i] - 1) == true
+{
+    if p[i] != 0 {
+        copied_to(b, a, c, p, i, p[i] - 1);
+        copied_map(b, c, p, m, i, p[i] - 1);
+        copied_from(o, b, c, m, i, p[i] - 1);
     }
-    return good;
 }
 
 fn wipe(s: &mut [u32], from: usize, n: usize) -> usize
@@ -325,67 +624,914 @@ fn wipe(s: &mut [u32], from: usize, n: usize) -> usize
     return 0;
 }
 
-fn trace_forget(h: &mut [u32], a: &mut [u32], s: &mut [u32], open: usize) -> bool
-    requires h.len() > 0, h.len() < 4294967296, s.len() > TABLE, s[NODES] < NONE, s[NODES] * 8 <= a.len(),
-        forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
-        forall i in 0..s[NODES]: upheld(a, i) == true
-    ensures result == true ==> s[NODES] <= old(s[NODES]) && s[FLOOR] == s[NODES],
-        forall c in 0..s.len(): result == true && s[FILE] <= 1 && c != FLOOR ==> s[c] == old(s[c]),
-        forall i in 0..old(s[NODES]) * 8: result == true && s[FILE] <= 1 ==> a[i] == old(a[i]),
-        forall i in 0..base(old(s), open) * 8: result == true ==> a[i] == old(a[i]),
+fn move_one(m: &[u32], w: &mut [u32], c: usize, n: usize) -> bool
+    requires n <= m.len(), c < w.len()
+    ensures forall k in 0..w.len(): k != c ==> w[k] == old(w[k]),
+        result == true ==> old(w[c]) < m.len() && m[old(w[c])] == w[c] + 1
+{
+    let v = w[c];
+    if v >= n { return false; }
+    let u = m[v];
+    if u == 0 { return false; }
+    w[c] = u - 1;
+    return true;
+}
+
+fn move_plain(m: &[u32], w: &mut [u32], n: usize) -> bool
+    requires n <= m.len()
+    ensures forall x in 0..w.len(): result == true ==> old(w[x]) < m.len() && m[old(w[x])] == w[x] + 1
+{
+    let mut i = 0;
+    while i < w.len()
+        invariant i <= w.len(), n <= m.len(), forall x in i..w.len(): w[x] == old(w[x]),
+            forall x in 0..i: old(w[x]) < m.len(), forall x in 0..i: m[old(w[x])] != 0, forall x in 0..i: w[x] == m[old(w[x])] - 1
+    {
+        let v = w[i];
+        if v >= n { return false; }
+        let u = m[v];
+        if u == 0 { return false; }
+        w[i] = u - 1;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn move_told(m: &[u32], told: &mut [u32], n: usize) -> bool
+    requires n <= m.len()
+    ensures forall y in 0..told.len(): result == true && old(told[y]) == 0 ==> told[y] == 0,
+        forall y in 0..told.len(): result == true && old(told[y]) != 0 ==> old(told[y]) <= m.len() && told[y] != 0 && m[old(told[y]) - 1] == told[y]
+{
+    let mut x = 0;
+    while x < told.len()
+        invariant x <= told.len(), n <= m.len(),
+            forall y in x..told.len(): told[y] == old(told[y]),
+            forall y in 0..x: old(told[y]) == 0 ==> told[y] == 0,
+            forall y in 0..x: old(told[y]) != 0 ==> old(told[y]) <= m.len(),
+            forall y in 0..x: old(told[y]) != 0 ==> told[y] != 0,
+            forall y in 0..x: old(told[y]) != 0 ==> m[old(told[y]) - 1] == told[y]
+    {
+        let v = told[x];
+        if v == 0 { x = x + 1; continue; }
+        if v - 1 >= n { return false; }
+        let w = m[v - 1];
+        if w == 0 { return false; }
+        told[x] = w;
+        x = x + 1;
+    }
+    return true;
+}
+
+fn move_consts(m: &[u32], w: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() >= NAMED_ROOM * 4
+    ensures forall x in 0..NAMED_ROOM: w[x * 4] == old(w[x * 4]),
+        forall x in 0..NAMED_ROOM: w[x * 4 + 2] == old(w[x * 4 + 2]),
+        forall x in 0..NAMED_ROOM: old(w[x * 4]) == 0 ==> w[x * 4 + 1] == old(w[x * 4 + 1]) && w[x * 4 + 3] == old(w[x * 4 + 3]),
+        forall x in 0..NAMED_ROOM: old(w[x * 4 + 2]) == 0 ==> w[x * 4 + 1] == old(w[x * 4 + 1]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[x * 4]) != 0 && old(w[x * 4 + 2]) != 0 ==> old(w[x * 4 + 1]) < m.len() && m[old(w[x * 4 + 1])] == w[x * 4 + 1] + 1,
+        forall x in 0..NAMED_ROOM: result == true && old(w[x * 4]) != 0 ==> old(w[x * 4 + 3]) < m.len() && m[old(w[x * 4 + 3])] == w[x * 4 + 3] + 1
+{
+    let mut i = 0;
+    while i < NAMED_ROOM
+        invariant i <= NAMED_ROOM, n <= m.len(), w.len() >= NAMED_ROOM * 4,
+            forall x in 0..NAMED_ROOM: w[x * 4] == old(w[x * 4]),
+            forall x in 0..NAMED_ROOM: w[x * 4 + 2] == old(w[x * 4 + 2]),
+            forall x in 0..NAMED_ROOM: old(w[x * 4]) == 0 ==> w[x * 4 + 1] == old(w[x * 4 + 1]),
+            forall x in 0..NAMED_ROOM: old(w[x * 4 + 2]) == 0 ==> w[x * 4 + 1] == old(w[x * 4 + 1]),
+            forall x in i..NAMED_ROOM: w[x * 4 + 1] == old(w[x * 4 + 1]),
+            forall x in 0..i: old(w[x * 4]) != 0 && old(w[x * 4 + 2]) != 0 ==> old(w[x * 4 + 1]) < m.len(),
+            forall x in 0..i: old(w[x * 4]) != 0 && old(w[x * 4 + 2]) != 0 ==> m[old(w[x * 4 + 1])] != 0,
+            forall x in 0..i: old(w[x * 4]) != 0 && old(w[x * 4 + 2]) != 0 ==> w[x * 4 + 1] == m[old(w[x * 4 + 1])] - 1,
+            forall x in 0..NAMED_ROOM: old(w[x * 4]) == 0 ==> w[x * 4 + 3] == old(w[x * 4 + 3]),
+            forall x in i..NAMED_ROOM: w[x * 4 + 3] == old(w[x * 4 + 3]),
+            forall x in 0..i: old(w[x * 4]) != 0 ==> old(w[x * 4 + 3]) < m.len(),
+            forall x in 0..i: old(w[x * 4]) != 0 ==> m[old(w[x * 4 + 3])] != 0,
+            forall x in 0..i: old(w[x * 4]) != 0 ==> w[x * 4 + 3] == m[old(w[x * 4 + 3])] - 1
+    {
+        if w[i * 4] == 0 { i = i + 1; continue; }
+        let z = w[i * 4 + 3];
+        if z >= n { return false; }
+        let t = m[z];
+        if t == 0 { return false; }
+        if w[i * 4 + 2] == 0 { w[i * 4 + 3] = t - 1; i = i + 1; continue; }
+        let v = w[i * 4 + 1];
+        if v >= n { return false; }
+        let u = m[v];
+        if u == 0 { return false; }
+        w[i * 4 + 3] = t - 1;
+        w[i * 4 + 1] = u - 1;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn move_sorts(m: &[u32], w: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() >= NAMED_ROOM * 4
+    ensures forall x in 0..NAMED_ROOM: w[x * 4] == old(w[x * 4]),
+        forall x in 0..NAMED_ROOM: w[x * 4 + 1] == old(w[x * 4 + 1]),
+        forall x in 0..NAMED_ROOM: w[x * 4 + 3] == old(w[x * 4 + 3]),
+        forall x in 0..NAMED_ROOM: old(w[x * 4]) == 0 ==> w[x * 4 + 2] == old(w[x * 4 + 2]),
+        forall x in 0..NAMED_ROOM: old(w[x * 4 + 1]) != 1 ==> w[x * 4 + 2] == old(w[x * 4 + 2]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[x * 4]) != 0 && old(w[x * 4 + 1]) == 1 ==> old(w[x * 4 + 2]) < m.len() && m[old(w[x * 4 + 2])] == w[x * 4 + 2] + 1
+{
+    let mut i = 0;
+    while i < NAMED_ROOM
+        invariant i <= NAMED_ROOM, n <= m.len(), w.len() >= NAMED_ROOM * 4,
+            forall x in 0..NAMED_ROOM: w[x * 4] == old(w[x * 4]),
+            forall x in 0..NAMED_ROOM: w[x * 4 + 1] == old(w[x * 4 + 1]),
+            forall x in 0..NAMED_ROOM: w[x * 4 + 3] == old(w[x * 4 + 3]),
+            forall x in 0..NAMED_ROOM: old(w[x * 4]) == 0 ==> w[x * 4 + 2] == old(w[x * 4 + 2]),
+            forall x in 0..NAMED_ROOM: old(w[x * 4 + 1]) != 1 ==> w[x * 4 + 2] == old(w[x * 4 + 2]),
+            forall x in i..NAMED_ROOM: w[x * 4 + 2] == old(w[x * 4 + 2]),
+            forall x in 0..i: old(w[x * 4]) != 0 && old(w[x * 4 + 1]) == 1 ==> old(w[x * 4 + 2]) < m.len(),
+            forall x in 0..i: old(w[x * 4]) != 0 && old(w[x * 4 + 1]) == 1 ==> m[old(w[x * 4 + 2])] != 0,
+            forall x in 0..i: old(w[x * 4]) != 0 && old(w[x * 4 + 1]) == 1 ==> w[x * 4 + 2] == m[old(w[x * 4 + 2])] - 1
+    {
+        if w[i * 4] == 0 { i = i + 1; continue; }
+        if w[i * 4 + 1] != 1 { i = i + 1; continue; }
+        let v = w[i * 4 + 2];
+        if v >= n { return false; }
+        let u = m[v];
+        if u == 0 { return false; }
+        w[i * 4 + 2] = u - 1;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn move_seals(m: &[u32], w: &mut [u32], f: usize, n: usize) -> bool
+    requires n <= m.len(), w.len() >= SEAL_ROOM * 2
+    ensures forall j in 0..SEAL_ROOM: w[j * 2] == old(w[j * 2]),
+        forall j in 0..SEAL_ROOM: old(w[j * 2]) != f ==> w[j * 2 + 1] == old(w[j * 2 + 1]),
+        forall j in 0..SEAL_ROOM: result == true && old(w[j * 2]) == f ==> old(w[j * 2 + 1]) < m.len() && m[old(w[j * 2 + 1])] == w[j * 2 + 1] + 1
+{
+    let mut i = 0;
+    while i < SEAL_ROOM
+        invariant i <= SEAL_ROOM, n <= m.len(), w.len() >= SEAL_ROOM * 2,
+            forall j in 0..SEAL_ROOM: w[j * 2] == old(w[j * 2]),
+            forall j in 0..SEAL_ROOM: old(w[j * 2]) != f ==> w[j * 2 + 1] == old(w[j * 2 + 1]),
+            forall j in i..SEAL_ROOM: w[j * 2 + 1] == old(w[j * 2 + 1]),
+            forall j in 0..i: old(w[j * 2]) == f ==> old(w[j * 2 + 1]) < m.len(),
+            forall j in 0..i: old(w[j * 2]) == f ==> m[old(w[j * 2 + 1])] != 0,
+            forall j in 0..i: old(w[j * 2]) == f ==> w[j * 2 + 1] == m[old(w[j * 2 + 1])] - 1
+    {
+        if w[i * 2] != f { i = i + 1; continue; }
+        let v = w[i * 2 + 1];
+        if v >= n { return false; }
+        let u = m[v];
+        if u == 0 { return false; }
+        w[i * 2 + 1] = u - 1;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn move_book(m: &[u32], w: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() >= 4194304
+    ensures forall x in 0..1048576: w[x * 4] == old(w[x * 4]),
+        forall x in 0..1048576: w[x * 4 + 2] == old(w[x * 4 + 2]),
+        forall x in 0..1048576: w[x * 4 + 3] == old(w[x * 4 + 3]),
+        forall x in 0..1048576: old(w[x * 4]) == 0 ==> w[x * 4 + 1] == old(w[x * 4 + 1]),
+        forall x in 0..1048576: result == true && old(w[x * 4]) != 0 ==> old(w[x * 4 + 1]) < m.len() && m[old(w[x * 4 + 1])] == w[x * 4 + 1] + 1
+{
+    let mut i = 0;
+    while i < 1048576
+        invariant i <= 1048576, n <= m.len(), w.len() >= 4194304,
+            forall x in 0..1048576: w[x * 4] == old(w[x * 4]), forall x in 0..1048576: w[x * 4 + 2] == old(w[x * 4 + 2]),
+            forall x in 0..1048576: w[x * 4 + 3] == old(w[x * 4 + 3]),
+            forall x in 0..1048576: old(w[x * 4]) == 0 ==> w[x * 4 + 1] == old(w[x * 4 + 1]),
+            forall x in i..1048576: w[x * 4 + 1] == old(w[x * 4 + 1]),
+            forall x in 0..i: old(w[x * 4]) != 0 ==> old(w[x * 4 + 1]) < m.len(),
+            forall x in 0..i: old(w[x * 4]) != 0 ==> m[old(w[x * 4 + 1])] != 0,
+            forall x in 0..i: old(w[x * 4]) != 0 ==> w[x * 4 + 1] == m[old(w[x * 4 + 1])] - 1
+    {
+        if w[i * 4] == 0 { i = i + 1; continue; }
+        let v = w[i * 4 + 1];
+        if v >= n { return false; }
+        let u = m[v];
+        if u == 0 { return false; }
+        w[i * 4 + 1] = u - 1;
+        i = i + 1;
+    }
+    return true;
+}
+
+fn move_tables(m: &[u32], w: &mut [u32], b: &mut [u32], told: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS, b.len() == WORDS - BOOK
+    ensures forall x in LEAF..LAWS: result == true ==> old(w[x]) < m.len() && m[old(w[x])] == w[x] + 1,
+        forall y in LAWS..XS: result == true && old(w[y]) == 0 ==> w[y] == 0,
+        forall y in LAWS..XS: result == true && old(w[y]) != 0 ==> old(w[y]) <= m.len() && w[y] != 0 && m[old(w[y]) - 1] == w[y],
+        forall x in 0..NAMED_ROOM: result == true ==> w[CONSTS + x * 4] == old(w[CONSTS + x * 4]),
+        forall x in 0..NAMED_ROOM: result == true ==> w[CONSTS + x * 4 + 2] == old(w[CONSTS + x * 4 + 2]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[CONSTS + x * 4]) == 0 ==> w[CONSTS + x * 4 + 1] == old(w[CONSTS + x * 4 + 1]) && w[CONSTS + x * 4 + 3] == old(w[CONSTS + x * 4 + 3]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[CONSTS + x * 4 + 2]) == 0 ==> w[CONSTS + x * 4 + 1] == old(w[CONSTS + x * 4 + 1]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[CONSTS + x * 4]) != 0 && old(w[CONSTS + x * 4 + 2]) != 0 ==> old(w[CONSTS + x * 4 + 1]) < m.len() && m[old(w[CONSTS + x * 4 + 1])] == w[CONSTS + x * 4 + 1] + 1,
+        forall x in 0..NAMED_ROOM: result == true && old(w[CONSTS + x * 4]) != 0 ==> old(w[CONSTS + x * 4 + 3]) < m.len() && m[old(w[CONSTS + x * 4 + 3])] == w[CONSTS + x * 4 + 3] + 1,
+        forall x in 0..NAMED_ROOM: result == true ==> w[SORTS + x * 4] == old(w[SORTS + x * 4]),
+        forall x in 0..NAMED_ROOM: result == true ==> w[SORTS + x * 4 + 1] == old(w[SORTS + x * 4 + 1]),
+        forall x in 0..NAMED_ROOM: result == true ==> w[SORTS + x * 4 + 3] == old(w[SORTS + x * 4 + 3]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[SORTS + x * 4]) == 0 ==> w[SORTS + x * 4 + 2] == old(w[SORTS + x * 4 + 2]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[SORTS + x * 4 + 1]) != 1 ==> w[SORTS + x * 4 + 2] == old(w[SORTS + x * 4 + 2]),
+        forall x in 0..NAMED_ROOM: result == true && old(w[SORTS + x * 4]) != 0 && old(w[SORTS + x * 4 + 1]) == 1 ==> old(w[SORTS + x * 4 + 2]) < m.len() && m[old(w[SORTS + x * 4 + 2])] == w[SORTS + x * 4 + 2] + 1,
+        forall y in NAMED..REPORT: result == true && old(w[y]) == 0 ==> w[y] == 0,
+        forall y in NAMED..REPORT: result == true && old(w[y]) != 0 ==> old(w[y]) <= m.len() && w[y] != 0 && m[old(w[y]) - 1] == w[y],
+        forall k in 0..LEAF: result == true ==> w[k] == old(w[k]),
+        forall k in XS..CONSTS: result == true ==> w[k] == old(w[k]),
+        forall k in REPORT..CASTS: result == true ==> w[k] == old(w[k]),
+        forall x in 0..1048576: result == true ==> b[x * 4] == old(b[x * 4]),
+        forall x in 0..1048576: result == true ==> b[x * 4 + 2] == old(b[x * 4 + 2]),
+        forall x in 0..1048576: result == true ==> b[x * 4 + 3] == old(b[x * 4 + 3]),
+        forall x in 0..1048576: result == true && old(b[x * 4]) == 0 ==> b[x * 4 + 1] == old(b[x * 4 + 1]),
+        forall x in 0..1048576: result == true && old(b[x * 4]) != 0 ==> old(b[x * 4 + 1]) < m.len() && m[old(b[x * 4 + 1])] == b[x * 4 + 1] + 1,
+        forall y in 0..told.len(): result == true && old(told[y]) == 0 ==> told[y] == 0,
+        forall y in 0..told.len(): result == true && old(told[y]) != 0 ==> old(told[y]) <= m.len() && told[y] != 0 && m[old(told[y]) - 1] == told[y]
+{
+    snapshot o = w;
+    snapshot d = b;
+    snapshot t = told;
+    let k2 = move_plain(m, w[LEAF..LEAF + 64], n);
+    if k2 == false { return false; }
+    snapshot p2 = w;
+    assert forall x in LEAF..LAWS: o[x] < m.len() && m[o[x]] == w[x] + 1;
+    assert forall c in LAWS..LAWS + 32: w[c] == o[c];
+    let k3 = move_told(m, w[LAWS..LAWS + 32], n);
+    if k3 == false { return false; }
+    assert forall c in LEAF..LAWS: w[c] == p2[c];
+    snapshot p3 = w;
+    assert forall y in LAWS..XS: o[y] == 0 ==> w[y] == 0;
+    assert forall y in LAWS..XS: o[y] != 0 ==> o[y] <= m.len() && w[y] != 0 && m[o[y] - 1] == w[y];
+    assert forall c in CONSTS..SORTS: w[c] == o[c];
+    let k4 = move_consts(m, w[CONSTS..SORTS], n);
+    if k4 == false { return false; }
+    assert forall c in LEAF..LAWS: w[c] == p2[c];
+    assert forall c in LAWS..XS: w[c] == p3[c];
+    snapshot p4 = w;
+    assert forall x in 0..NAMED_ROOM: w[CONSTS + x * 4] == o[CONSTS + x * 4];
+    assert forall x in 0..NAMED_ROOM: w[CONSTS + x * 4 + 2] == o[CONSTS + x * 4 + 2];
+    assert forall x in 0..NAMED_ROOM: o[CONSTS + x * 4] == 0 ==> w[CONSTS + x * 4 + 1] == o[CONSTS + x * 4 + 1] && w[CONSTS + x * 4 + 3] == o[CONSTS + x * 4 + 3];
+    assert forall x in 0..NAMED_ROOM: o[CONSTS + x * 4 + 2] == 0 ==> w[CONSTS + x * 4 + 1] == o[CONSTS + x * 4 + 1];
+    assert forall x in 0..NAMED_ROOM: o[CONSTS + x * 4] != 0 && o[CONSTS + x * 4 + 2] != 0 ==> o[CONSTS + x * 4 + 1] < m.len() && m[o[CONSTS + x * 4 + 1]] == w[CONSTS + x * 4 + 1] + 1;
+    assert forall x in 0..NAMED_ROOM: o[CONSTS + x * 4] != 0 ==> o[CONSTS + x * 4 + 3] < m.len() && m[o[CONSTS + x * 4 + 3]] == w[CONSTS + x * 4 + 3] + 1;
+    assert forall c in SORTS..NAMED: w[c] == o[c];
+    let k5 = move_sorts(m, w[SORTS..NAMED], n);
+    if k5 == false { return false; }
+    assert forall c in LEAF..LAWS: w[c] == p2[c];
+    assert forall c in LAWS..XS: w[c] == p3[c];
+    assert forall c in CONSTS..SORTS: w[c] == p4[c];
+    snapshot p5 = w;
+    assert forall x in 0..NAMED_ROOM: w[SORTS + x * 4] == o[SORTS + x * 4];
+    assert forall x in 0..NAMED_ROOM: w[SORTS + x * 4 + 1] == o[SORTS + x * 4 + 1];
+    assert forall x in 0..NAMED_ROOM: w[SORTS + x * 4 + 3] == o[SORTS + x * 4 + 3];
+    assert forall x in 0..NAMED_ROOM: o[SORTS + x * 4] == 0 ==> w[SORTS + x * 4 + 2] == o[SORTS + x * 4 + 2];
+    assert forall x in 0..NAMED_ROOM: o[SORTS + x * 4 + 1] != 1 ==> w[SORTS + x * 4 + 2] == o[SORTS + x * 4 + 2];
+    assert forall x in 0..NAMED_ROOM: o[SORTS + x * 4] != 0 && o[SORTS + x * 4 + 1] == 1 ==> o[SORTS + x * 4 + 2] < m.len() && m[o[SORTS + x * 4 + 2]] == w[SORTS + x * 4 + 2] + 1;
+    assert forall c in NAMED..NAMED + NAMED_ROOM: w[c] == o[c];
+    let k6 = move_told(m, w[NAMED..NAMED + NAMED_ROOM], n);
+    if k6 == false { return false; }
+    assert forall c in LEAF..LAWS: w[c] == p2[c];
+    assert forall c in LAWS..XS: w[c] == p3[c];
+    assert forall c in CONSTS..SORTS: w[c] == p4[c];
+    assert forall c in SORTS..NAMED: w[c] == p5[c];
+    snapshot p6 = w;
+    assert forall y in NAMED..REPORT: o[y] == 0 ==> w[y] == 0;
+    assert forall y in NAMED..REPORT: o[y] != 0 ==> o[y] <= m.len() && w[y] != 0 && m[o[y] - 1] == w[y];
+    assert forall c in 0..WORDS - BOOK: b[c] == d[c];
+    let k7 = move_book(m, b, n);
+    if k7 == false { return false; }
+    assert forall c in LEAF..LAWS: w[c] == p2[c];
+    assert forall c in LAWS..XS: w[c] == p3[c];
+    assert forall c in CONSTS..SORTS: w[c] == p4[c];
+    assert forall c in SORTS..NAMED: w[c] == p5[c];
+    assert forall c in NAMED..NAMED + NAMED_ROOM: w[c] == p6[c];
+    snapshot p7 = b;
+    assert forall x in 0..1048576: b[x * 4] == d[x * 4];
+    assert forall x in 0..1048576: b[x * 4 + 2] == d[x * 4 + 2];
+    assert forall x in 0..1048576: b[x * 4 + 3] == d[x * 4 + 3];
+    assert forall x in 0..1048576: d[x * 4] == 0 ==> b[x * 4 + 1] == d[x * 4 + 1];
+    assert forall x in 0..1048576: d[x * 4] != 0 ==> d[x * 4 + 1] < m.len() && m[d[x * 4 + 1]] == b[x * 4 + 1] + 1;
+    assert forall c in 0..told.len(): told[c] == t[c];
+    let k8 = move_told(m, told, n);
+    if k8 == false { return false; }
+    assert forall c in LEAF..LAWS: w[c] == p2[c];
+    assert forall c in LAWS..XS: w[c] == p3[c];
+    assert forall c in CONSTS..SORTS: w[c] == p4[c];
+    assert forall c in SORTS..NAMED: w[c] == p5[c];
+    assert forall c in NAMED..NAMED + NAMED_ROOM: w[c] == p6[c];
+    assert forall c in 0..WORDS - BOOK: b[c] == p7[c];
+    snapshot p8 = told;
+    assert forall y in 0..told.len(): t[y] == 0 ==> told[y] == 0;
+    assert forall y in 0..told.len(): t[y] != 0 ==> t[y] <= m.len() && told[y] != 0 && m[t[y] - 1] == told[y];
+    return true;
+}
+
+fn move_singles(m: &[u32], w: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS
+    ensures forall k in 0..DIGITS: w[k] == old(w[k]), forall k in MARK..CASTS: w[k] == old(w[k]),
+        result == true ==> old(w[DIGITS]) < m.len() && m[old(w[DIGITS])] == w[DIGITS] + 1,
+        result == true ==> old(w[ANY]) < m.len() && m[old(w[ANY])] == w[ANY] + 1,
+        result == true ==> old(w[TRUTH]) < m.len() && m[old(w[TRUTH])] == w[TRUTH] + 1,
+        result == true ==> old(w[DETACH]) < m.len() && m[old(w[DETACH])] == w[DETACH] + 1
+{
+    let c0 = move_one(m, w, DIGITS, n);
+    if c0 == false { return false; }
+    let c1 = move_one(m, w, ANY, n);
+    if c1 == false { return false; }
+    let c2 = move_one(m, w, TRUTH, n);
+    if c2 == false { return false; }
+    let c3 = move_one(m, w, DETACH, n);
+    if c3 == false { return false; }
+    return true;
+}
+
+fn move_open(m: &[u32], w: &mut [u32], f: usize, open: usize, n: usize) -> bool
+    requires n <= m.len(), w.len() == SEAL_ROOM * 2
+    ensures forall j in 0..SEAL_ROOM: result == true ==> w[j * 2] == old(w[j * 2]),
+        forall j in 0..SEAL_ROOM: result == true && old(w[j * 2]) != f ==> w[j * 2 + 1] == old(w[j * 2 + 1]),
+        forall j in 0..SEAL_ROOM: result == true && open == 1 && old(w[j * 2]) == f ==> old(w[j * 2 + 1]) < m.len() && m[old(w[j * 2 + 1])] == w[j * 2 + 1] + 1,
+        forall j in 0..SEAL_ROOM: result == true && open != 1 ==> w[j * 2 + 1] == old(w[j * 2 + 1])
+{
+    if open != 1 { return true; }
+    let g = move_seals(m, w, f, n);
+    return g;
+}
+
+fn move_rest(m: &[u32], w: &mut [u32], n: usize, open: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS
+    ensures result == true ==> old(w[DIGITS]) < m.len() && m[old(w[DIGITS])] == w[DIGITS] + 1,
+        result == true ==> old(w[ANY]) < m.len() && m[old(w[ANY])] == w[ANY] + 1,
+        result == true ==> old(w[TRUTH]) < m.len() && m[old(w[TRUTH])] == w[TRUTH] + 1,
+        result == true ==> old(w[DETACH]) < m.len() && m[old(w[DETACH])] == w[DETACH] + 1,
+        forall j in 0..SEAL_ROOM: result == true ==> w[SEALS + j * 2] == old(w[SEALS + j * 2]),
+        forall j in 0..SEAL_ROOM: result == true && old(w[SEALS + j * 2]) != old(w[FILE]) ==> w[SEALS + j * 2 + 1] == old(w[SEALS + j * 2 + 1]),
+        forall j in 0..SEAL_ROOM: result == true && open == 1 && old(w[SEALS + j * 2]) == old(w[FILE]) ==> old(w[SEALS + j * 2 + 1]) < m.len() && m[old(w[SEALS + j * 2 + 1])] == w[SEALS + j * 2 + 1] + 1,
+        forall j in 0..SEAL_ROOM: result == true && open != 1 ==> w[SEALS + j * 2 + 1] == old(w[SEALS + j * 2 + 1]),
+        forall k in 0..DIGITS: result == true ==> w[k] == old(w[k]),
+        forall k in MARK..SEALS: result == true ==> w[k] == old(w[k])
+{
+    snapshot o = w;
+    let g2 = move_singles(m, w, n);
+    if g2 == false { return false; }
+    assert forall c in SEALS..CASTS: w[c] == o[c];
+    assert forall c in MARK..SEALS: w[c] == o[c];
+    snapshot q = w;
+    let f = w[FILE];
+    let g3 = move_open(m, w[SEALS..CASTS], f, open, n);
+    if g3 == false { return false; }
+    assert forall c in 0..SEALS: w[c] == q[c];
+    return true;
+}
+
+fn pack_tables(m: &[u32], w: &mut [u32], b: &mut [u32], told: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS, b.len() == WORDS - BOOK
+    ensures forall x in LEAF..LAWS: result == true ==> led(m, old(w), w, x) == true,
+        forall x in LAWS..XS: result == true ==> led_up(m, old(w), w, 7, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> const_row(m, old(w), w, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> sort_row(m, old(w), w, x) == true,
+        forall x in NAMED..REPORT: result == true ==> led_up(m, old(w), w, 8, x) == true,
+        forall x in 0..1048576: result == true ==> book_row(m, old(b), b, x) == true,
+        forall x in 0..told.len(): result == true ==> led_up(m, old(told), told, 9, x) == true,
+        forall k in 0..DIGITS: result == true ==> kept_at(old(w), w, 1, k) == true,
+        forall k in MARK..LEAF: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in XS..CONSTS: result == true ==> kept_at(old(w), w, 3, k) == true,
+        forall k in REPORT..SEALS: result == true ==> kept_at(old(w), w, 4, k) == true,
+        result == true ==> kept_at(old(w), w, 5, DIGITS) == true,
+        result == true ==> kept_at(old(w), w, 5, ANY) == true,
+        result == true ==> kept_at(old(w), w, 5, TRUTH) == true,
+        result == true ==> kept_at(old(w), w, 5, DETACH) == true,
+        result == true ==> kept_at(old(w), w, 5, FILE) == true,
+        result == true ==> kept_at(old(w), w, 5, OPEN) == true,
+        forall k in SEALS..CASTS: result == true ==> kept_at(old(w), w, 10, k) == true
+{
+    let g = move_tables(m, w, b, told, n);
+    return g;
+}
+
+fn pack_rest(m: &[u32], w: &mut [u32], b: &mut [u32], told: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS, b.len() == WORDS - BOOK
+    ensures result == true ==> led(m, old(w), w, DIGITS) == true,
+        result == true ==> led(m, old(w), w, ANY) == true,
+        result == true ==> led(m, old(w), w, TRUTH) == true,
+        result == true ==> led(m, old(w), w, DETACH) == true,
+        forall j in 0..SEAL_ROOM: result == true ==> seal_row(m, old(w), w, j) == true,
+        forall k in 0..DIGITS: result == true ==> kept_at(old(w), w, 1, k) == true,
+        forall k in MARK..LEAF: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in XS..CONSTS: result == true ==> kept_at(old(w), w, 3, k) == true,
+        forall k in REPORT..SEALS: result == true ==> kept_at(old(w), w, 4, k) == true,
+        forall k in LEAF..LAWS: result == true ==> kept_at(old(w), w, 6, k) == true,
+        forall k in LAWS..XS: result == true ==> kept_at(old(w), w, 7, k) == true,
+        forall k in NAMED..REPORT: result == true ==> kept_at(old(w), w, 8, k) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> const_same(old(w), w, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> sort_same(old(w), w, x) == true,
+        forall x in 0..1048576: result == true ==> book_same(old(b), b, x) == true,
+        forall k in 0..told.len(): result == true ==> kept_at(old(told), told, 9, k) == true
+{
+    snapshot o = w;
+    let open = w[OPEN];
+    let g = move_rest(m, w, n, open);
+    if g == false { return false; }
+    forall j in 0..SEAL_ROOM: seal_packed(m, o, w, j);
+    return true;
+}
+
+fn move_all(m: &[u32], w: &mut [u32], b: &mut [u32], told: &mut [u32], n: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS, b.len() == WORDS - BOOK
+    ensures result == true ==> led(m, old(w), w, DIGITS) == true,
+        result == true ==> led(m, old(w), w, ANY) == true,
+        result == true ==> led(m, old(w), w, TRUTH) == true,
+        result == true ==> led(m, old(w), w, DETACH) == true,
+        forall j in 0..SEAL_ROOM: result == true ==> seal_row(m, old(w), w, j) == true,
+        forall x in LEAF..LAWS: result == true ==> led(m, old(w), w, x) == true,
+        forall x in LAWS..XS: result == true ==> led_up(m, old(w), w, 7, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> const_row(m, old(w), w, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> sort_row(m, old(w), w, x) == true,
+        forall x in NAMED..REPORT: result == true ==> led_up(m, old(w), w, 8, x) == true,
+        forall x in 0..1048576: result == true ==> book_row(m, old(b), b, x) == true,
+        forall x in 0..told.len(): result == true ==> led_up(m, old(told), told, 9, x) == true,
+        forall k in 0..DIGITS: result == true ==> kept_at(old(w), w, 1, k) == true,
+        forall k in MARK..LEAF: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in XS..CONSTS: result == true ==> kept_at(old(w), w, 3, k) == true,
+        forall k in REPORT..SEALS: result == true ==> kept_at(old(w), w, 4, k) == true
+{
+    snapshot o = w;
+    snapshot d = b;
+    snapshot t = told;
+    let g1 = pack_tables(m, w, b, told, n);
+    if g1 == false { return false; }
+    snapshot p = w;
+    snapshot e = b;
+    snapshot u = told;
+    let g2 = pack_rest(m, w, b, told, n);
+    if g2 == false { return false; }
+    keep_one(m, o, p, w, DIGITS);
+    keep_one(m, o, p, w, ANY);
+    keep_one(m, o, p, w, TRUTH);
+    keep_one(m, o, p, w, DETACH);
+    forall x in 0..SEAL_ROOM: keep_seal(m, o, p, w, 0, SEAL_ROOM, x);
+    forall x in LEAF..LAWS: keep_led(m, o, p, w, LEAF, LAWS, x);
+    forall x in LAWS..XS: keep_up(m, o, p, w, 7, LAWS, XS, x);
+    forall x in 0..NAMED_ROOM: keep_const(m, o, p, w, 0, NAMED_ROOM, x);
+    forall x in 0..NAMED_ROOM: keep_sort(m, o, p, w, 0, NAMED_ROOM, x);
+    forall x in NAMED..REPORT: keep_up(m, o, p, w, 8, NAMED, REPORT, x);
+    forall x in 0..1048576: keep_book(m, d, e, b, 0, 1048576, x);
+    forall x in 0..told.len(): keep_up(m, t, u, told, 9, 0, told.len(), x);
+    forall x in 0..DIGITS: keep_same(o, p, w, 1, 0, DIGITS, x);
+    forall x in MARK..LEAF: keep_same(o, p, w, 2, MARK, LEAF, x);
+    forall x in XS..CONSTS: keep_same(o, p, w, 3, XS, CONSTS, x);
+    forall x in REPORT..SEALS: keep_same(o, p, w, 4, REPORT, SEALS, x);
+    return true;
+}
+
+fn mark(m: &mut [u32], v: usize, n: usize) -> bool
+    requires n <= m.len()
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    if v >= n { return false; }
+    m[v] = 1;
+    return true;
+}
+
+fn mark_plain(m: &mut [u32], w: &[u32], n: usize) -> bool
+    requires n <= m.len()
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    let mut i = 0;
+    while i < w.len()
+        invariant n <= m.len(), forall c in n..m.len(): m[c] == old(m[c])
+    {
+        let g = mark(m, w[i], n);
+        if g == false { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mark_told(m: &mut [u32], w: &[u32], n: usize) -> bool
+    requires n <= m.len()
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    let mut i = 0;
+    while i < w.len()
+        invariant n <= m.len(), forall c in n..m.len(): m[c] == old(m[c])
+    {
+        if w[i] != 0 {
+            let g = mark(m, w[i] - 1, n);
+            if g == false { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mark_const(m: &mut [u32], name: usize, term: usize, has: usize, sort: usize, n: usize) -> bool
+    requires n <= m.len()
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    if name == 0 { return true; }
+    let g = mark(m, sort, n);
+    if g == false { return false; }
+    if has == 0 { return true; }
+    let k = mark(m, term, n);
+    return k;
+}
+
+fn mark_consts(m: &mut [u32], w: &[u32], n: usize) -> bool
+    requires n <= m.len(), w.len() >= NAMED_ROOM * 4
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    let mut i = 0;
+    while i < NAMED_ROOM
+        invariant n <= m.len(), forall c in n..m.len(): m[c] == old(m[c]), w.len() >= NAMED_ROOM * 4
+    {
+        let g = mark_const(m, w[i * 4], w[i * 4 + 1], w[i * 4 + 2], w[i * 4 + 3], n);
+        if g == false { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mark_sorts(m: &mut [u32], w: &[u32], n: usize) -> bool
+    requires n <= m.len(), w.len() >= NAMED_ROOM * 4
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    let mut i = 0;
+    while i < NAMED_ROOM
+        invariant n <= m.len(), forall c in n..m.len(): m[c] == old(m[c]), w.len() >= NAMED_ROOM * 4
+    {
+        if w[i * 4] != 0 && w[i * 4 + 1] == 1 {
+            let g = mark(m, w[i * 4 + 2], n);
+            if g == false { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mark_seals(m: &mut [u32], w: &[u32], f: usize, n: usize) -> bool
+    requires n <= m.len(), w.len() >= SEAL_ROOM * 2
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    let mut i = 0;
+    while i < SEAL_ROOM
+        invariant n <= m.len(), forall c in n..m.len(): m[c] == old(m[c]), w.len() >= SEAL_ROOM * 2
+    {
+        if w[i * 2] == f {
+            let g = mark(m, w[i * 2 + 1], n);
+            if g == false { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mark_book(m: &mut [u32], w: &[u32], n: usize) -> bool
+    requires n <= m.len(), w.len() >= 4194304
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    let mut i = 0;
+    while i < 1048576
+        invariant n <= m.len(), forall c in n..m.len(): m[c] == old(m[c]), w.len() >= 4194304
+    {
+        if w[i * 4] != 0 {
+            let g = mark(m, w[i * 4 + 1], n);
+            if g == false { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn mark_open(m: &mut [u32], w: &[u32], open: usize, f: usize, n: usize) -> bool
+    requires n <= m.len(), w.len() >= SEAL_ROOM * 2
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    if open != 1 { return true; }
+    let k = mark_seals(m, w, f, n);
+    return k;
+}
+
+fn mark_all(m: &mut [u32], w: &[u32], b: &[u32], told: &[u32], n: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS, b.len() == WORDS - BOOK
+    ensures forall c in n..m.len(): m[c] == old(m[c])
+{
+    let g1 = mark(m, w[DIGITS], n);
+    if g1 == false { return false; }
+    let g2 = mark(m, w[ANY], n);
+    if g2 == false { return false; }
+    let g3 = mark(m, w[TRUTH], n);
+    if g3 == false { return false; }
+    let g4 = mark(m, w[DETACH], n);
+    if g4 == false { return false; }
+    let g5 = mark_plain(m, w[LEAF..LAWS], n);
+    if g5 == false { return false; }
+    let g6 = mark_told(m, w[LAWS..XS], n);
+    if g6 == false { return false; }
+    let g7 = mark_consts(m, w[CONSTS..SORTS], n);
+    if g7 == false { return false; }
+    let g8 = mark_sorts(m, w[SORTS..NAMED], n);
+    if g8 == false { return false; }
+    let g9 = mark_told(m, w[NAMED..REPORT], n);
+    if g9 == false { return false; }
+    assert forall c in n..m.len(): m[c] == old(m[c]);
+    let k = mark_open(m, w[SEALS..CASTS], w[OPEN], w[FILE], n);
+    if k == false { return false; }
+    let g10 = mark_book(m, b, n);
+    if g10 == false { return false; }
+    let g = mark_told(m, told, n);
+    return g;
+}
+
+fn finish(w: &mut [u32], b: &mut [u32], told: &mut [u32], to: usize) -> usize
+    requires w.len() == CASTS, b.len() == WORDS - BOOK, to < NONE, w[AGE] < NONE - 1
+    ensures w[NODES] == to,
+        w[FLOOR] == to,
+        w[AGE] == old(w[AGE]) + 1,
+        w[LASTN] == NONE,
+        w[WITNESS] == 0,
+        forall k in XS..SCRATCH: w[k] == 0,
+        forall k in 2..DIGITS: kept_at(old(w), w, 1, k) == true,
+        forall k in MARK..LASTN: kept_at(old(w), w, 2, k) == true,
+        forall k in HIDDEN..WITNESS: kept_at(old(w), w, 2, k) == true,
+        forall k in BOUNDS..FLOOR: kept_at(old(w), w, 2, k) == true,
+        forall k in OPEN..LEAF: kept_at(old(w), w, 2, k) == true,
+        forall k in SCRATCH..CONSTS: kept_at(old(w), w, 3, k) == true,
+        forall k in REPORT..SEALS: kept_at(old(w), w, 4, k) == true,
+        kept_at(old(w), w, 5, DIGITS) == true,
+        kept_at(old(w), w, 5, ANY) == true,
+        kept_at(old(w), w, 5, TRUTH) == true,
+        kept_at(old(w), w, 5, DETACH) == true,
+        kept_at(old(w), w, 5, FILE) == true,
+        kept_at(old(w), w, 5, OPEN) == true,
+        forall k in LEAF..LAWS: kept_at(old(w), w, 6, k) == true,
+        forall k in LAWS..XS: kept_at(old(w), w, 7, k) == true,
+        forall k in NAMED..REPORT: kept_at(old(w), w, 8, k) == true,
+        forall x in 0..NAMED_ROOM: const_same(old(w), w, x) == true,
+        forall x in 0..NAMED_ROOM: sort_same(old(w), w, x) == true,
+        forall k in SEALS..CASTS: kept_at(old(w), w, 10, k) == true,
+        forall x in 0..1048576: book_same(old(b), b, x) == true,
+        forall k in 0..told.len(): kept_at(old(told), told, 9, k) == true
+{
+    let k = wipe(w, XS, SCRATCH - XS);
+    w[NODES] = to;
+    w[FLOOR] = to;
+    w[AGE] = w[AGE] + 1;
+    w[LASTN] = NONE;
+    w[WITNESS] = 0;
+    return k;
+}
+
+fn forget_tables(m: &[u32], w: &mut [u32], b: &mut [u32], told: &mut [u32], n: usize, to: usize) -> bool
+    requires n <= m.len(), w.len() == CASTS, b.len() == WORDS - BOOK, to < NONE, w[AGE] < NONE - 1
+    ensures result == true ==> w[NODES] == to,
+        result == true ==> w[FLOOR] == to,
+        result == true ==> w[AGE] == old(w[AGE]) + 1,
+        result == true ==> w[LASTN] == NONE,
+        result == true ==> w[WITNESS] == 0,
+        forall k in XS..SCRATCH: result == true ==> w[k] == 0,
+        forall k in 2..DIGITS: result == true ==> kept_at(old(w), w, 1, k) == true,
+        forall k in MARK..LASTN: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in HIDDEN..WITNESS: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in BOUNDS..FLOOR: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in OPEN..LEAF: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in SCRATCH..CONSTS: result == true ==> kept_at(old(w), w, 3, k) == true,
+        forall k in REPORT..SEALS: result == true ==> kept_at(old(w), w, 4, k) == true,
+        result == true ==> led(m, old(w), w, DIGITS) == true,
+        result == true ==> led(m, old(w), w, ANY) == true,
+        result == true ==> led(m, old(w), w, TRUTH) == true,
+        result == true ==> led(m, old(w), w, DETACH) == true,
+        forall j in 0..SEAL_ROOM: result == true ==> seal_row(m, old(w), w, j) == true,
+        forall x in LEAF..LAWS: result == true ==> led(m, old(w), w, x) == true,
+        forall x in LAWS..XS: result == true ==> led_up(m, old(w), w, 7, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> const_row(m, old(w), w, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> sort_row(m, old(w), w, x) == true,
+        forall x in NAMED..REPORT: result == true ==> led_up(m, old(w), w, 8, x) == true,
+        forall x in 0..1048576: result == true ==> book_row(m, old(b), b, x) == true,
+        forall x in 0..told.len(): result == true ==> led_up(m, old(told), told, 9, x) == true
+{
+    snapshot o = w;
+    snapshot d = b;
+    snapshot t = told;
+    let g = move_all(m, w, b, told, n);
+    if g == false { return false; }
+    assert kept_at(o, w, 1, AGE) == true;
+    assert w[AGE] == o[AGE];
+    snapshot p = w;
+    snapshot e = b;
+    snapshot u = told;
+    let k = finish(w, b, told, to);
+    stay_one(m, o, p, w, DIGITS);
+    stay_one(m, o, p, w, ANY);
+    stay_one(m, o, p, w, TRUTH);
+    stay_one(m, o, p, w, DETACH);
+    forall x in 0..SEAL_ROOM: stay_seal(m, o, p, w, 0, SEAL_ROOM, x);
+    forall x in LEAF..LAWS: keep_led(m, o, p, w, LEAF, LAWS, x);
+    forall x in LAWS..XS: keep_up(m, o, p, w, 7, LAWS, XS, x);
+    forall x in 0..NAMED_ROOM: keep_const(m, o, p, w, 0, NAMED_ROOM, x);
+    forall x in 0..NAMED_ROOM: keep_sort(m, o, p, w, 0, NAMED_ROOM, x);
+    forall x in NAMED..REPORT: keep_up(m, o, p, w, 8, NAMED, REPORT, x);
+    forall x in 0..1048576: keep_book(m, d, e, b, 0, 1048576, x);
+    forall x in 0..told.len(): keep_up(m, t, u, told, 9, 0, told.len(), x);
+    forall x in 2..DIGITS: keep_same(o, p, w, 1, 2, DIGITS, x);
+    forall x in MARK..LASTN: keep_same(o, p, w, 2, MARK, LASTN, x);
+    forall x in HIDDEN..WITNESS: keep_same(o, p, w, 2, HIDDEN, WITNESS, x);
+    forall x in BOUNDS..FLOOR: keep_same(o, p, w, 2, BOUNDS, FLOOR, x);
+    forall x in OPEN..LEAF: keep_same(o, p, w, 2, OPEN, LEAF, x);
+    forall x in SCRATCH..CONSTS: keep_same(o, p, w, 3, SCRATCH, CONSTS, x);
+    forall x in REPORT..SEALS: keep_same(o, p, w, 4, REPORT, SEALS, x);
+    return true;
+}
+
+fn clear(c: &mut [u32], n: usize) -> usize
+    requires c.len() == LOG - CASTS, n <= NODE_ROOM
+    ensures forall i in 0..n * 2: c[CASTS - CASTS + i] == 0,
+        forall i in 0..n * 2: c[COVERS - CASTS + i] == 0,
+        forall i in 0..n * 2: c[RESULTS - CASTS + i] == 0,
+        forall i in 0..n * 2: c[PARTS - CASTS + i] == 0,
+        forall i in 0..n * 2: c[CODES - CASTS + i] == 0,
+        forall i in n * 2..NODE_ROOM * 2: c[CASTS - CASTS + i] == old(c[CASTS - CASTS + i]),
+        forall i in n * 2..NODE_ROOM * 2: c[COVERS - CASTS + i] == old(c[COVERS - CASTS + i]),
+        forall i in n * 2..NODE_ROOM * 2: c[RESULTS - CASTS + i] == old(c[RESULTS - CASTS + i]),
+        forall i in n * 2..NODE_ROOM * 2: c[PARTS - CASTS + i] == old(c[PARTS - CASTS + i]),
+        forall i in n * 2..NODE_ROOM * 2: c[CODES - CASTS + i] == old(c[CODES - CASTS + i])
+{
+    let w0 = wipe(c[CASTS - CASTS..CASTS - CASTS + NODE_ROOM * 2], 0, n * 2);
+    let w1 = wipe(c[COVERS - CASTS..COVERS - CASTS + NODE_ROOM * 2], 0, n * 2);
+    let w2 = wipe(c[RESULTS - CASTS..RESULTS - CASTS + NODE_ROOM * 2], 0, n * 2);
+    let w3 = wipe(c[PARTS - CASTS..PARTS - CASTS + NODE_ROOM * 2], 0, n * 2);
+    let w4 = wipe(c[CODES - CASTS..CODES - CASTS + NODE_ROOM * 2], 0, n * 2);
+    return 0;
+}
+
+fn forget_all(h: &mut [u32], a: &mut [u32], m: &mut [u32], c: &mut [u32], w: &mut [u32], b: &mut [u32], told: &mut [u32], low: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, w.len() == CASTS, b.len() == WORDS - BOOK, low <= w[NODES], w[NODES] <= NODE_ROOM, w[NODES] * 8 <= a.len(), m.len() >= NODE_ROOM, c.len() == LOG - CASTS, w[AGE] < NONE - 1,
+        forall i in 0..w[NODES]: placed(h, a, i) == true, forall i in 0..w[NODES]: new(a, i, i) == true, forall i in 0..w[NODES]: fine(a, i) == true
+    ensures result == true ==> low <= w[NODES] && w[NODES] <= old(w[NODES]),
+        forall i in 0..low * 8: result == true ==> a[i] == old(a[i]),
+        forall i in 0..low: result == true ==> m[i] == i + 1,
+        forall i in low..old(w[NODES]): result == true && m[i] != 0 ==> m[i] > low && m[i] <= w[NODES],
+        forall i in low..old(w[NODES]): result == true && m[i] != 0 ==> copied(old(a), a, m, i, m[i] - 1) == true,
+        forall i in low..old(w[NODES]): result == true && m[i] != 0 ==> earned(old(a), a, i, m[i] - 1) == true,
+        forall i in 0..w[NODES]: result == true ==> placed(h, a, i) == true,
+        forall i in 0..w[NODES]: result == true ==> new(a, i, i) == true,
+        forall i in 0..w[NODES]: result == true ==> fine(a, i) == true,
+        forall i in 0..old(w[NODES]) * 2: result == true ==> c[CASTS - CASTS + i] == 0,
+        forall i in 0..old(w[NODES]) * 2: result == true ==> c[COVERS - CASTS + i] == 0,
+        forall i in 0..old(w[NODES]) * 2: result == true ==> c[RESULTS - CASTS + i] == 0,
+        forall i in 0..old(w[NODES]) * 2: result == true ==> c[PARTS - CASTS + i] == 0,
+        forall i in 0..old(w[NODES]) * 2: result == true ==> c[CODES - CASTS + i] == 0,
+        forall j in low..w[NODES]: result == true ==> came(m, old(w[NODES]), j) == true,
+        forall i in old(w[NODES])..m.len(): result == true ==> m[i] == old(m[i]),
+        forall i in old(w[NODES]) * 2..NODE_ROOM * 2: result == true ==> c[CASTS - CASTS + i] == old(c[CASTS - CASTS + i]),
+        forall i in old(w[NODES]) * 2..NODE_ROOM * 2: result == true ==> c[COVERS - CASTS + i] == old(c[COVERS - CASTS + i]),
+        forall i in old(w[NODES]) * 2..NODE_ROOM * 2: result == true ==> c[RESULTS - CASTS + i] == old(c[RESULTS - CASTS + i]),
+        forall i in old(w[NODES]) * 2..NODE_ROOM * 2: result == true ==> c[PARTS - CASTS + i] == old(c[PARTS - CASTS + i]),
+        forall i in old(w[NODES]) * 2..NODE_ROOM * 2: result == true ==> c[CODES - CASTS + i] == old(c[CODES - CASTS + i]),
+        result == true ==> w[FLOOR] == w[NODES],
+        result == true ==> w[AGE] == old(w[AGE]) + 1,
+        result == true ==> w[LASTN] == NONE,
+        result == true ==> w[WITNESS] == 0,
+        forall k in XS..SCRATCH: result == true ==> w[k] == 0,
+        forall k in 2..DIGITS: result == true ==> kept_at(old(w), w, 1, k) == true,
+        forall k in MARK..LASTN: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in HIDDEN..WITNESS: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in BOUNDS..FLOOR: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in OPEN..LEAF: result == true ==> kept_at(old(w), w, 2, k) == true,
+        forall k in SCRATCH..CONSTS: result == true ==> kept_at(old(w), w, 3, k) == true,
+        forall k in REPORT..SEALS: result == true ==> kept_at(old(w), w, 4, k) == true,
+        result == true ==> led(m, old(w), w, DIGITS) == true,
+        result == true ==> led(m, old(w), w, ANY) == true,
+        result == true ==> led(m, old(w), w, TRUTH) == true,
+        result == true ==> led(m, old(w), w, DETACH) == true,
+        forall j in 0..SEAL_ROOM: result == true ==> seal_row(m, old(w), w, j) == true,
+        forall x in LEAF..LAWS: result == true ==> led(m, old(w), w, x) == true,
+        forall x in LAWS..XS: result == true ==> led_up(m, old(w), w, 7, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> const_row(m, old(w), w, x) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> sort_row(m, old(w), w, x) == true,
+        forall x in NAMED..REPORT: result == true ==> led_up(m, old(w), w, 8, x) == true,
+        forall x in 0..1048576: result == true ==> book_row(m, old(b), b, x) == true,
+        forall x in 0..told.len(): result == true ==> led_up(m, old(told), told, 9, x) == true
+{
+    let n = w[NODES];
+    storing(h, a, n, n);
+    snapshot k = h;
+    snapshot o = a;
+    let v = wipe(m, 0, n);
+    let g1 = mark_all(m, w, b, told, n);
+    if g1 == false { return false; }
+    snapshot e = a;
+    assert forall x in 0..h.len(): h[x] == k[x];
+    assert forall x in 0..a.len(): a[x] == o[x];
+    store_same(k, h, o, a, n);
+    forall i in 0..n: member(h, a, n, i);
+    forall i in 0..n: upheld_fine(a, i);
+    let to = store_forget(h, a, m, c[PARTS - CASTS..PARTS - CASTS + NODE_ROOM], n, low);
+    if to == NONE { return false; }
+    forall i in low..n: earned_on(e, a, m, c[PARTS - CASTS..PARTS - CASTS + NODE_ROOM], low, to, i);
+    forall j in low..to: came_by(m, c[PARTS - CASTS..PARTS - CASTS + NODE_ROOM], n, low, to, j);
+    forall i in 0..to: upheld_fine(a, i);
+    storing(h, a, to, to);
+    snapshot g = h;
+    snapshot d = a;
+    snapshot p = m;
+    let z = clear(c, n);
+    let g2 = forget_tables(m, w, b, told, n, to);
+    if g2 == false { return false; }
+    assert forall x in 0..h.len(): h[x] == g[x];
+    assert forall x in 0..a.len(): a[x] == d[x];
+    store_same(g, h, d, a, to);
+    forall i in 0..to: member(h, a, to, i);
+    assert forall x in 0..m.len(): m[x] == p[x];
+    forall j in low..to: came_carry(p, m, n, j);
+    forall i in low..n: copied_carry(o, e, d, a, p, m, i);
+    forall i in low..n: earned_carry(o, e, d, a, p, m, i);
+    return true;
+}
+
+fn floor_of(s: &[u32]) -> usize
+    requires s.len() >= WORDS
+    ensures result == base(s)
+{
+    if s[OPEN] == 1 { return s[FLOOR]; }
+    return FIXED;
+}
+
+fn trace_forget(h: &mut [u32], a: &mut [u32], s: &mut [u32], told: &mut [u32]) -> bool
+    requires h.len() > 0, h.len() < 4294967296, s.len() >= WORDS, s[NODES] < NONE, s[AGE] < NONE, s[NODES] * 8 <= a.len(),
+        forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true, forall i in 0..s[NODES]: fine(a, i) == true
+    ensures result == true && old(s[FILE]) > 1 ==> base(old(s)) <= s[NODES] && s[NODES] <= old(s[NODES]),
+        forall i in 0..base(old(s)) * 8: result == true && old(s[FILE]) > 1 ==> a[i] == old(a[i]),
+        forall i in 0..base(old(s)): result == true && old(s[FILE]) > 1 ==> s[LOG + i] == i + 1,
+        forall i in base(old(s))..old(s[NODES]): result == true && old(s[FILE]) > 1 && s[LOG + i] != 0 ==> s[LOG + i] > base(old(s)) && s[LOG + i] <= s[NODES],
+        forall i in base(old(s))..old(s[NODES]): result == true && old(s[FILE]) > 1 && s[LOG + i] != 0 ==> copied(old(a), a, s[LOG..LOG + NODE_ROOM], i, s[LOG + i] - 1) == true,
+        forall i in base(old(s))..old(s[NODES]): result == true && old(s[FILE]) > 1 && s[LOG + i] != 0 ==> earned(old(a), a, i, s[LOG + i] - 1) == true,
+        forall j in base(old(s))..s[NODES]: result == true && old(s[FILE]) > 1 ==> came(s[LOG..LOG + NODE_ROOM], old(s[NODES]), j) == true,
         forall i in 0..s[NODES]: result == true ==> placed(h, a, i) == true,
         forall i in 0..s[NODES]: result == true ==> new(a, i, i) == true,
-        forall i in 0..s[NODES]: result == true ==> upheld(a, i) == true,
-        forall i in 0..base(old(s), open): result == true && s[FILE] > 1 ==> s[LOG + i] == i + 1,
-        forall i in base(old(s), open)..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> s[LOG + i] > base(old(s), open) && s[LOG + i] <= s[NODES],
-        forall i in base(old(s), open)..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> copied(old(a), a, s[LOG..BOOK], i, s[LOG + i] - 1) == true,
-        forall i in base(old(s), open)..old(s[NODES]): result == true && s[FILE] > 1 && s[LOG + i] != 0 ==> earned(old(a), a, i, s[LOG + i] - 1) == true,
-        result == true && s[FILE] > 1 ==> s[AGE] == old(s[AGE]) + 1 && s[WITNESS] == 0 && s[LASTN] == NONE,
-        result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[DIGITS]), s[DIGITS]) == true,
-        result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[ANY]), s[ANY]) == true,
-        result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[TRUTH]), s[TRUTH]) == true,
-        result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[DETACH]), s[DETACH]) == true,
-        forall i in 0..32: result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[LEAF + i]), s[LEAF + i]) == true,
-        forall i in 0..32: result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 0, old(s[FORMS + i]), s[FORMS + i]) == true,
-        forall i in 0..32: result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 1, old(s[LAWS + i]), s[LAWS + i]) == true,
-        forall x in 0..NAMED_ROOM: result == true && s[FILE] > 1 && s[CONSTS + x * 4] != 0 && s[CONSTS + x * 4 + 2] != 0 ==> moved(s[LOG..BOOK], 0, old(s[CONSTS + x * 4 + 1]), s[CONSTS + x * 4 + 1]) == true,
-        forall x in 0..NAMED_ROOM: result == true && s[FILE] > 1 && s[CONSTS + x * 4] != 0 ==> moved(s[LOG..BOOK], 0, old(s[CONSTS + x * 4 + 3]), s[CONSTS + x * 4 + 3]) == true,
-        forall x in 0..NAMED_ROOM: result == true && s[FILE] > 1 && s[SORTS + x * 4] != 0 && s[SORTS + x * 4 + 1] == 1 ==> moved(s[LOG..BOOK], 0, old(s[SORTS + x * 4 + 2]), s[SORTS + x * 4 + 2]) == true,
-        forall x in 0..NAMED_ROOM: result == true && s[FILE] > 1 ==> moved(s[LOG..BOOK], 1, old(s[NAMED + x]), s[NAMED + x]) == true,
-        forall x in 0..1048576: result == true && s[FILE] > 1 && s[BOOK + x * 4] != 0 ==> moved(s[LOG..BOOK], 0, old(s[BOOK + x * 4 + 1]), s[BOOK + x * 4 + 1]) == true,
-        forall i in 0..SEAL_ROOM: result == true && s[FILE] > 1 && open == 1 && s[SEALS + i * 2] == s[FILE] ==> moved(s[LOG..BOOK], 0, old(s[SEALS + i * 2 + 1]), s[SEALS + i * 2 + 1]) == true,
-        forall c in XS..SCRATCH: result == true && s[FILE] > 1 ==> s[c] == 0,
-        forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[CASTS + i] == 0,
-        forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[COVERS + i] == 0,
-        forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[RESULTS + i] == 0,
-        forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[PARTS + i] == 0,
-        forall i in 0..old(s[NODES]) * 2: result == true && s[FILE] > 1 ==> s[CODES + i] == 0,
-        forall c in 0..s.len(): result == true && s[FILE] > 1 && stays_put(old(s), c, open) == true ==> s[c] == old(s[c])
+        forall i in 0..s[NODES]: result == true ==> fine(a, i) == true,
+        forall i in 0..old(s[NODES]) * 2: result == true && old(s[FILE]) > 1 ==> s[CASTS + i] == 0,
+        forall i in 0..old(s[NODES]) * 2: result == true && old(s[FILE]) > 1 ==> s[COVERS + i] == 0,
+        forall i in 0..old(s[NODES]) * 2: result == true && old(s[FILE]) > 1 ==> s[RESULTS + i] == 0,
+        forall i in 0..old(s[NODES]) * 2: result == true && old(s[FILE]) > 1 ==> s[PARTS + i] == 0,
+        forall i in 0..old(s[NODES]) * 2: result == true && old(s[FILE]) > 1 ==> s[CODES + i] == 0,
+        forall i in old(s[NODES])..NODE_ROOM: result == true && old(s[FILE]) > 1 ==> s[LOG + i] == old(s[LOG + i]),
+        forall i in LOG + NODE_ROOM..BOOK: result == true && old(s[FILE]) > 1 ==> s[i] == old(s[i]),
+        forall i in old(s[NODES]) * 2..NODE_ROOM * 2: result == true && old(s[FILE]) > 1 ==> s[CASTS + i] == old(s[CASTS + i]),
+        forall i in old(s[NODES]) * 2..NODE_ROOM * 2: result == true && old(s[FILE]) > 1 ==> s[COVERS + i] == old(s[COVERS + i]),
+        forall i in old(s[NODES]) * 2..NODE_ROOM * 2: result == true && old(s[FILE]) > 1 ==> s[RESULTS + i] == old(s[RESULTS + i]),
+        forall i in old(s[NODES]) * 2..NODE_ROOM * 2: result == true && old(s[FILE]) > 1 ==> s[PARTS + i] == old(s[PARTS + i]),
+        forall i in old(s[NODES]) * 2..NODE_ROOM * 2: result == true && old(s[FILE]) > 1 ==> s[CODES + i] == old(s[CODES + i]),
+        result == true && old(s[FILE]) > 1 ==> s[FLOOR] == s[NODES],
+        result == true && old(s[FILE]) > 1 ==> s[AGE] == old(s[AGE]) + 1,
+        result == true && old(s[FILE]) > 1 ==> s[LASTN] == NONE,
+        result == true && old(s[FILE]) > 1 ==> s[WITNESS] == 0,
+        forall k in XS..SCRATCH: result == true && old(s[FILE]) > 1 ==> s[k] == 0,
+        forall k in 2..DIGITS: result == true && old(s[FILE]) > 1 ==> kept_at(old(s[0..CASTS]), s[0..CASTS], 1, k) == true,
+        forall k in MARK..LASTN: result == true && old(s[FILE]) > 1 ==> kept_at(old(s[0..CASTS]), s[0..CASTS], 2, k) == true,
+        forall k in HIDDEN..WITNESS: result == true && old(s[FILE]) > 1 ==> kept_at(old(s[0..CASTS]), s[0..CASTS], 2, k) == true,
+        forall k in BOUNDS..FLOOR: result == true && old(s[FILE]) > 1 ==> kept_at(old(s[0..CASTS]), s[0..CASTS], 2, k) == true,
+        forall k in OPEN..LEAF: result == true && old(s[FILE]) > 1 ==> kept_at(old(s[0..CASTS]), s[0..CASTS], 2, k) == true,
+        forall k in SCRATCH..CONSTS: result == true && old(s[FILE]) > 1 ==> kept_at(old(s[0..CASTS]), s[0..CASTS], 3, k) == true,
+        forall k in REPORT..SEALS: result == true && old(s[FILE]) > 1 ==> kept_at(old(s[0..CASTS]), s[0..CASTS], 4, k) == true,
+        result == true && old(s[FILE]) > 1 ==> led(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], DIGITS) == true,
+        result == true && old(s[FILE]) > 1 ==> led(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], ANY) == true,
+        result == true && old(s[FILE]) > 1 ==> led(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], TRUTH) == true,
+        result == true && old(s[FILE]) > 1 ==> led(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], DETACH) == true,
+        forall j in 0..SEAL_ROOM: result == true && old(s[FILE]) > 1 ==> seal_row(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], j) == true,
+        forall x in LEAF..LAWS: result == true && old(s[FILE]) > 1 ==> led(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], x) == true,
+        forall x in LAWS..XS: result == true && old(s[FILE]) > 1 ==> led_up(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], 7, x) == true,
+        forall x in 0..NAMED_ROOM: result == true && old(s[FILE]) > 1 ==> const_row(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], x) == true,
+        forall x in 0..NAMED_ROOM: result == true && old(s[FILE]) > 1 ==> sort_row(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], x) == true,
+        forall x in NAMED..REPORT: result == true && old(s[FILE]) > 1 ==> led_up(s[LOG..LOG + NODE_ROOM], old(s[0..CASTS]), s[0..CASTS], 8, x) == true,
+        forall x in 0..1048576: result == true && old(s[FILE]) > 1 ==> book_row(s[LOG..LOG + NODE_ROOM], old(s[BOOK..WORDS]), s[BOOK..WORDS], x) == true,
+        forall x in 0..told.len(): result == true && old(s[FILE]) > 1 ==> led_up(s[LOG..LOG + NODE_ROOM], old(told), told, 9, x) == true,
+        result == true ==> s[AGE] < NONE && old(s[AGE]) <= s[AGE] && s[NODES] <= old(s[NODES]),
+        result == true ==> s[SP] == old(s[SP]) && s[FILE] == old(s[FILE]),
+        old(s[FILE]) <= 1 ==> result == true && s[FLOOR] == FIXED,
+        forall c in 0..s.len(): old(s[FILE]) <= 1 && c != FLOOR ==> s[c] == old(s[c]),
+        forall c in 0..a.len(): old(s[FILE]) <= 1 ==> a[c] == old(a[c]),
+        forall c in 0..told.len(): old(s[FILE]) <= 1 ==> told[c] == old(told[c]),
+        forall c in WORDS..s.len(): s[c] == old(s[c])
 {
+    snapshot o = s;
     let n = s[NODES];
-    if s[FILE] <= 1 { s[FLOOR] = n; return true; }
-    let mut low = FIXED;
-    if open == 1 { low = s[FLOOR]; }
+    if s[FILE] <= 1 {
+        storing(h, a, n, n);
+        snapshot g = h;
+        snapshot b = a;
+        s[FLOOR] = FIXED;
+        assert forall x in 0..h.len(): h[x] == g[x];
+        assert forall x in 0..a.len(): a[x] == b[x];
+        store_same(g, h, b, a, n);
+        forall i in 0..n: member(h, a, n, i);
+        return true;
+    }
+    let low = floor_of(s);
     if low > n || n > NODE_ROOM || s[AGE] >= NONE - 1 { return false; }
-    let w0 = wipe(s, LOG, n);
-    let one = cells(s, n, false);
-    if one == false { return false; }
-    if open == 1 { let g = seals(s, n, false); if g == false { return false; } }
-    let to = store_forget(h, a, s[LOG..LOG + NODE_ROOM], s[PARTS..PARTS + NODE_ROOM], n, low);
-    if to == NONE { return false; }
-    let two = cells(s, n, true);
-    if two == false { return false; }
-    if open == 1 { let g = seals(s, n, true); if g == false { return false; } }
-    s[NODES] = to;
-    s[FLOOR] = to;
-    s[AGE] = s[AGE] + 1;
-    s[LASTN] = NONE;
-    s[WITNESS] = 0;
-    let w1 = wipe(s, XS, SCRATCH - XS);
-    let w2 = wipe(s, CASTS, n * 2);
-    let w3 = wipe(s, COVERS, n * 2);
-    let w4 = wipe(s, PARTS, n * 2);
-    let w5 = wipe(s, CODES, n * 2);
-    let w6 = wipe(s, RESULTS, n * 2);
+    let g = forget_all(h, a, s[LOG..LOG + NODE_ROOM], s[CASTS..LOG], s[0..CASTS], s[BOOK..WORDS], told, low);
+    if g == false { return false; }
+    assert forall i in low..n: s[LOG + i] != 0 ==> s[LOG + i] > low && s[LOG + i] <= s[NODES];
+    assert forall i in low..n: s[LOG + i] != 0 ==> copied(old(a), a, s[LOG..LOG + NODE_ROOM], i, s[LOG + i] - 1) == true;
+    assert forall i in low..n: s[LOG + i] != 0 ==> earned(old(a), a, i, s[LOG + i] - 1) == true;
+    assert kept_at(o[0..CASTS], s[0..CASTS], 1, SP) == true;
+    assert kept_at(o[0..CASTS], s[0..CASTS], 1, FILE) == true;
+    assert s[SP] == o[SP] && s[FILE] == o[FILE];
     return true;
 }

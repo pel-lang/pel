@@ -23,9 +23,11 @@ fn window(t: &mut [u64], c: usize) -> usize
 }
 
 fn sack_blocks(t: &[u64], d: &mut [u8], c: usize, at: usize) -> usize
-    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + HOLES] <= HOLES_MOST, at + 68 <= d.len()
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + HOLES] <= HOLES_MOST, at + 68 <= d.len(), t[c + IRS] < BASE, t[c + ADV] <= STREAM_END,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true
     ensures at + 4 <= result, result <= at + 68
 {
+    forall i in 0..t[c + HOLES]: ranges_at(t, c + HOLES, t[c + HOLES], i, t[c + RNXT], t[c + ADV]);
     let n = t[c + HOLES];
     let first = t[c + IRS];
     d.write_u32_le(at, 33882369 + (8 * n << 24));
@@ -38,6 +40,7 @@ fn sack_blocks(t: &[u64], d: &mut [u8], c: usize, at: usize) -> usize
         while i < n
             invariant i <= n, at + 4 <= to, to <= at + 4 + turn * 32 + 8 * i
         {
+            assert a_range(t, c + HOLES, i, t[c + RNXT], t[c + ADV]) == true;
             let lo = t[c + HOLES + 1 + 2 * i];
             let mut now = 1;
             if lo == t[c + LAST] { now = 0; }
@@ -57,13 +60,15 @@ fn syn_options(t: &[u64], d: &mut [u8], c: usize, at: usize, bits: usize) -> usi
     requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), at + 12 <= d.len(), t[SHIFT] <= 14
     ensures at + 4 <= result, result <= at + 12
 {
+    let selective = has(t, c, M_SACK);
+    let scaled = has(t, c, M_SCALED);
     d.write_u32_le(at, 1026 | swap16(t[MTU] - 40) << 16);
     let mut to = at + 4;
-    if bits & B_ACK == 0 || has(t, c, M_SACK) {
+    if bits & B_ACK == 0 || selective {
         d.write_u32_le(to, 33816833);
         to = to + 4;
     }
-    if bits & B_ACK == 0 || has(t, c, M_SCALED) {
+    if bits & B_ACK == 0 || scaled {
         d.write_u32_le(to, 197377 | t[SHIFT] << 24);
         to = to + 4;
     }
@@ -136,9 +141,10 @@ fn write_reset(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, body: usize, 
 fn lost_below(t: &[u64], c: usize) -> usize
     requires BUCKETS <= c, c + SLOT <= t.len(), t[c + MARKS] <= MARKS_MOST, t[c + MSS] <= LOW16, t[c + UNA] <= t[c + MAX],
         t[c + MAX] <= t[c + UNA] + LONGWAY, t[c + MAX] <= STREAM_END + 1,
-        forall i in 0..t[c + MARKS]: a_range(t, c + MARKS, i, t[c + UNA], t[c + MAX]) == true
+        ranges_safe(t, c + MARKS, t[c + MARKS], t[c + UNA], t[c + MAX]) == true
     ensures result == 0 || t[c + UNA] <= result && result <= t[c + MAX]
 {
+    forall i in 0..t[c + MARKS]: ranges_at(t, c + MARKS, t[c + MARKS], i, t[c + UNA], t[c + MAX]);
     let at = c + MARKS;
     let mut i = t[at];
     let mut above = 0;
@@ -159,9 +165,10 @@ fn lost_below(t: &[u64], c: usize) -> usize
 fn in_flight(t: &[u64], c: usize, lost: usize) -> usize
     requires BUCKETS <= c, c + SLOT <= t.len(), t[c + MARKS] <= MARKS_MOST, t[c + REDONE] <= t[c + MAX],
         t[c + UNA] <= t[c + MAX], t[c + MAX] <= t[c + UNA] + LONGWAY, t[c + MAX] <= STREAM_END + 1,
-        forall i in 0..t[c + MARKS]: a_range(t, c + MARKS, i, t[c + UNA], t[c + MAX]) == true
+        ranges_safe(t, c + MARKS, t[c + MARKS], t[c + UNA], t[c + MAX]) == true
     ensures result <= 18 * LONGWAY
 {
+    forall i in 0..t[c + MARKS]: ranges_at(t, c + MARKS, t[c + MARKS], i, t[c + UNA], t[c + MAX]);
     let at = c + MARKS;
     let n = t[at];
     let redone = t[c + REDONE];
@@ -176,11 +183,17 @@ fn in_flight(t: &[u64], c: usize, lost: usize) -> usize
             assert a_range(t, at, i, t[c + UNA], t[c + MAX]) == true;
             b = t[at + 1 + 2 * i];
         }
+        assert t[c + UNA] <= b && b <= t[c + MAX];
         if a < b {
             if a >= lost { pipe = pipe + (b - a); }
             if redone > a { pipe = pipe + (least(b, redone) - a); }
         }
-        if i < n { a = t[at + 2 + 2 * i]; }
+        assert pipe <= i * (2 * LONGWAY) + 2 * LONGWAY;
+        if i < n {
+            assert a_range(t, at, i, t[c + UNA], t[c + MAX]) == true;
+            a = t[at + 2 + 2 * i];
+        }
+        assert t[c + UNA] <= a && a <= t[c + MAX];
         i = i + 1;
     }
     return pipe;
@@ -188,9 +201,10 @@ fn in_flight(t: &[u64], c: usize, lost: usize) -> usize
 
 fn gap_from(t: &[u64], c: usize, from: usize) -> (usize, usize)
     requires BUCKETS <= c, c + SLOT <= t.len(), t[c + MARKS] <= MARKS_MOST, from <= t[c + MAX],
-        forall i in 0..t[c + MARKS]: a_range(t, c + MARKS, i, t[c + UNA], t[c + MAX]) == true
+        ranges_safe(t, c + MARKS, t[c + MARKS], t[c + UNA], t[c + MAX]) == true
     ensures from <= result.0, result.0 <= t[c + MAX], result.1 == 0 || result.0 < result.1 && result.1 <= t[c + MAX]
 {
+    forall i in 0..t[c + MARKS]: ranges_at(t, c + MARKS, t[c + MARKS], i, t[c + UNA], t[c + MAX]);
     let at = c + MARKS;
     let n = t[at];
     let mut a = from;
@@ -215,15 +229,17 @@ fn fresh_part(t: &[u64], c: usize, limit: usize) -> (usize, usize, usize)
     let from = t[c + NXT];
     let tail = t[c + TAIL];
     let ending = has(t, c, M_FIN);
+    let eager = has(t, c, M_NODELAY);
     if from > tail || from == tail && !ending { return (0, 0, 0); }
     let mss = t[c + MSS];
     let mut n = 0;
     if limit > from { n = least(least(tail - from, limit - from), mss); }
+    assert n <= mss && from + n <= tail;
     let last = from + n;
     if last == tail && ending && last < t[c + EDGE] { return (from, n, B_FIN); }
     if n == 0 { return (0, 0, 0); }
     if n == mss || from < t[c + MAX] { return (from, n, 0); }
-    if last == tail && (from == t[c + UNA] || has(t, c, M_NODELAY)) { return (from, n, 0); }
+    if last == tail && (from == t[c + UNA] || eager) { return (from, n, 0); }
     if last == t[c + EDGE] && 2 * n >= t[c + WIDEST] { return (from, n, 0); }
     return (0, 0, 0);
 }

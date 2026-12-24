@@ -1,0 +1,84 @@
+fn paint(out: &mut [u64], x: u64) -> usize
+{
+    for i in 0..out.len() {
+        out[i] = x;
+    }
+    return 0;
+}
+
+pub fn eight(out: &mut [u64], x: u64, threads: &mut Threads) -> usize with io stack 32768
+    requires out.len() >= 64
+{
+    together i in 0..8 {
+        paint(out[i * 8..(i + 1) * 8], x);
+    } stack 4096;
+    return 0;
+}
+
+pub fn fill(out: &mut [u64], x: u64, threads: &mut Threads) -> usize with io stack 32768
+{
+    together i in 0..8 {
+        paint(out[i * out.len() / 8..(i + 1) * out.len() / 8], x);
+    } stack 4096;
+    return 0;
+}
+
+pub fn overlap(out: &mut [u64], n: usize, x: u64, threads: &mut Threads) -> usize with io stack 32768
+    requires n <= 1000, 8 * n + 1 <= out.len()
+{
+    together i in 0..8 apart {
+        paint(out[i * n..(i + 1) * n + 1], x);
+    } stack 4096;
+    return 0;
+}
+
+pub fn chosen(out: &mut [u64], n: usize, x: u64, threads: &mut Threads) -> usize with io stack 32768
+    requires n <= 1000, 7 * n <= out.len()
+{
+    together i in 0..8 {
+        let end = choose((i + 1) * n < out.len(), (i + 1) * n, out.len());
+        paint(out[i * n..end], x);
+    } stack 4096;
+    return 0;
+}
+
+fn mix(out: &mut [u64], a: &[u32], x: usize, y: usize, z: usize, w: usize) -> u64
+    requires out.len() == a.len()
+{
+    for i in 0..out.len() {
+        out[i] = a[i].wrapping_add(x ^ y ^ z ^ w);
+    }
+    return x;
+}
+
+pub fn wide(out: &mut [u64], a: &[u32], sizes: &mut [u64], threads: &mut Threads) -> usize with io stack 32768
+    requires out.len() == a.len(), sizes.len() >= 4
+{
+    let n = a.len() / 4;
+    let first = a.len();
+    let p = sizes.len();
+    let q = sizes[0];
+    together i in 0..4 {
+        sizes[i] = mix(out[i * n..(i + 1) * n], a[i * n..(i + 1) * n], first, p, q, first);
+    } stack 4096;
+    return 0;
+}
+
+fn split(low: &mut [u8], high: &mut [u32], a: &[u64]) -> usize
+    requires low.len() == a.len(), high.len() == a.len()
+{
+    for i in 0..a.len() {
+        low[i] = a[i] & 255;
+        high[i] = a[i] >> 32;
+    }
+    return 0;
+}
+
+pub fn halves(low: &mut [u8], high: &mut [u32], a: &[u64], threads: &mut Threads) -> usize with io stack 32768
+    requires low.len() == a.len(), high.len() == a.len(), a.len() == 4096
+{
+    together i in 0..8 {
+        split(low[i * 512..(i + 1) * 512], high[i * 512..(i + 1) * 512], a[i * 512..(i + 1) * 512]);
+    } stack 4096;
+    return 0;
+}

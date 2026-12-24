@@ -170,17 +170,62 @@ fn time_note(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], verb: usize,
         d[at + i] = d[body + i];
         i = i + 1;
     }
+    t[CHANGES] = t[CHANGES] + 1;
     jot(t, m[0..t[POOL]], ENTRY, key[0..0], d[end..at + size], t[NOW]);
     return 0;
 }
 
-fn time_room(t: &mut [u64], m: &mut [u8], s: &[u8]) -> bool
+fn time_fits(only: usize, due: usize, when: usize) -> bool
+{
+    if only == 1 { return due == 0; }
+    if only == 2 { return due != 0; }
+    if only == 4 { return due != 0 && when > due; }
+    if only == 8 { return due == 0 || when < due; }
+    return true;
+}
+
+fn time_names(p: &[u8], r: usize, s: &[u8], d: &mut [u8], first: usize, count: usize, only: usize, when: usize, body: usize) -> (usize, usize)
+{
+    let seed = table_seed(p);
+    let mode = root_way(p, r);
+    let mut at = first;
+    let mut left = count;
+    let mut found = 0;
+    let mut end = body;
+    while left > 0 {
+        left = left - 1;
+        let (q, a, b) = item(s, at);
+        at = q;
+        let (_, hit, tail) = table_find(p, r, s[a..b], mode, hashed(s[a..b], seed));
+        if hit != 0 {
+            let good = time_fits(only, field_due(p, tail, mode), when);
+            if good == true {
+                end = bulk(d, end, s[a..b]);
+                found = found + 1;
+            }
+        }
+    }
+    return (found, end);
+}
+
+fn time_cut(p: &mut [u8], r: usize, v: &[u8], h: usize) -> bool
+{
+    let mode = root_way(p, r);
+    let (home, hit, tail) = table_find(p, r, v, mode, h);
+    if hit == 0 { return false; }
+    table_cut(p, r, table_slot(p.read_u32_le(r + SIZE), h), home, hit, tail, mode);
+    table_fold(p, r);
+    return true;
+}
+
+fn time_room(t: &mut [u64], m: &mut [u8], s: &[u8]) -> (bool, bool)
 {
     let base = t[POOL];
     let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
     let mut size = t[TAKEN] + 512;
     if state == 1 { size = size + root_bytes(m, base + r) + 32 * m.read_u32_le(base + r + TOTAL); }
-    return kinds_ready(t, m, size);
+    let (room, record) = kinds_room(t, m, size);
+    return (room, record);
 }
 
 fn time_ahead(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize, when: usize) -> usize
@@ -303,15 +348,21 @@ fn time_options(t: &[u64], s: &[u8], d: &mut [u8], verb: usize, x: &mut [u8]) ->
     return 0;
 }
 
-fn time_finish(t: &mut [u64], m: &mut [u8], s: &[u8], r: usize, gone: usize) -> bool
+fn time_done(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], r: usize, record: bool, gone: usize, body: usize, end: usize) -> usize
 {
-    if gone == 0 { return true; }
     let key = t[FROM];
-    let end = t[UPTO];
-    let kept = kind_keep(t, m, s[key..end], r);
-    if kept == false { return false; }
-    kind_end(t, m, s[key..end], r);
-    return true;
+    let stop = t[UPTO];
+    if gone == 0 { return 0; }
+    if r != DESK + 4 {
+        kind_end(t, m, s[key..stop], r);
+        return 0;
+    }
+    let how = desk_ready(t, m, s[key..stop], record);
+    if how == 0 { return exhausted(t, d); }
+    time_note(t, m, d, s[key..stop], HDEL, 0, gone, body, end);
+    let kept = desk_place(t, m, s[key..stop], how);
+    if kept == false { return kind_broken(t, d); }
+    return 0;
 }
 
 fn hash_expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
@@ -325,78 +376,63 @@ fn hash_expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize)
     if first_state == 2 { return mistyped(d); }
     let bad = time_options(t, s, d, verb, x[0..72]);
     if bad != 0 { return bad; }
-    let room = time_room(t, m, s);
+    let (room, record) = time_room(t, m, s);
     if room == false { return exhausted(t, d); }
     let (state, found) = kind_open(t, m, s[key..stop], HASH_KIND);
     let count = x.read_u64_le(O_COUNT);
     let when = x.read_u64_le(O_WHEN);
     let only = x.read_u64_le(O_ONLY);
-    let seed = table_seed(m[base..m.len()]);
+    let mut left = count;
+    let mut out = heading(d, 0, count);
+    if state == 0 {
+        while left > 0 {
+            left = left - 1;
+            d.write(out, b":-2\r\n");
+            out = out + 5;
+        }
+        return out;
+    }
     let mut r = found;
+    let seed = table_seed(m[base..m.len()]);
+    let body = 64 + 5 * count;
+    let (changed, end) = time_names(m[base..m.len()], r, s, d, x.read_u64_le(O_FIRST), count, only, when, body);
     let mut past = false;
     if when <= t[NOW] { past = true; }
-    let mut out = heading(d, 0, count);
-    let mut body = 64 + 5 * count;
-    let mut end = body;
-    let mut changed = 0;
-    let mut ready = false;
+    if changed != 0 && past == false {
+        r = time_ahead(t, m, s[key..stop], r, when);
+        if r == 0 { return exhausted(t, d); }
+        time_note(t, m, d, s[key..stop], HPEXPIREAT, when, changed, body, end);
+    }
+    if changed != 0 && past == true && r != DESK + 4 { time_note(t, m, d, s[key..stop], HDEL, 0, changed, body, end); }
+    let mode = root_way(m[base..m.len()], r);
     let mut p = x.read_u64_le(O_FIRST);
-    let mut left = count;
     while left > 0 {
         left = left - 1;
         let (q, a, b) = item(s, p);
         p = q;
         let h = hashed(s[a..b], seed);
-        let mut hit = 0;
-        let mut due = 0;
-        if state == 1 && m.read_u32_le(base + r + TOTAL) != 0 {
-            let mode = root_way(m[base..m.len()], r);
-            let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], mode, h);
-            hit = at;
-            if at != 0 { due = field_due(m[base..m.len()], tail, mode); }
-        }
+        let (_, hit, tail) = table_find(m[base..m.len()], r, s[a..b], mode, h);
         if hit == 0 {
             d.write(out, b":-2\r\n");
             out = out + 5;
         } else {
-            let mut good = true;
-            if only == 1 && due != 0 { good = false; }
-            if only == 2 && due == 0 { good = false; }
-            if only == 4 && (due == 0 || when <= due) { good = false; }
-            if only == 8 && due != 0 && when >= due { good = false; }
+            let good = time_fits(only, field_due(m[base..m.len()], tail, mode), when);
             if good == false {
                 d.write(out, b":0\r\n");
+            } else if past == true {
+                time_cut(m[base..m.len()], r, s[a..b], h);
+                d.write(out, b":2\r\n");
             } else {
-                if past == true {
-                    table_remove(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), h);
-                    d.write(out, b":2\r\n");
-                } else {
-                    if ready == false {
-                        let to = time_ahead(t, m, s[key..stop], r, when);
-                        if to == 0 { return exhausted(t, d); }
-                        r = to;
-                        ready = true;
-                    }
-                    let (_, _, tail) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
-                    let spot = table_past(m[base..m.len()], tail, TIMES) - 8;
-                    m.write_u64_le(base + spot, when);
-                    d.write(out, b":1\r\n");
-                }
-                end = bulk(d, end, s[a..b]);
-                changed = changed + 1;
+                m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, when);
+                d.write(out, b":1\r\n");
             }
             out = out + 4;
         }
     }
-    if changed == 0 { return out; }
     if past == true {
-        let done = time_finish(t, m, s, r, changed);
-        if done == false { return exhausted(t, d); }
-        time_note(t, m, d, s[key..stop], HDEL, 0, changed, body, end);
-    } else {
-        time_note(t, m, d, s[key..stop], HPEXPIREAT, when, changed, body, end);
+        let wrong = time_done(t, m, s, d, r, record, changed, body, end);
+        if wrong != 0 { return wrong; }
     }
-    t[CHANGES] = t[CHANGES] + 1;
     return out;
 }
 
@@ -510,13 +546,14 @@ fn hash_take(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -
         need = need + values_need(m, base, r, s, first, count);
     }
     if d.len() < need { return more(t, d, need); }
-    let room = time_room(t, m, s);
+    let (room, record) = time_room(t, m, s);
     if room == false { return exhausted(t, d); }
     let (state, found) = kind_open(t, m, s[key..stop], HASH_KIND);
     let mut out = heading(d, 0, count);
+    let mut left = count;
     if state == 0 {
-        while count > 0 {
-            count = count - 1;
+        while left > 0 {
+            left = left - 1;
             out = nothing(d, out);
         }
         return out;
@@ -524,65 +561,43 @@ fn hash_take(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -
     let mut r = found;
     let seed = table_seed(m[base..m.len()]);
     let body = need - 3 * t[TAKEN] - 1024;
-    let mut end = body;
     let mut changed = 0;
-    let mut ready = false;
+    let mut end = body;
+    let mut only = 0;
+    if persist == true { only = 2; }
+    if past == true || timed == true || persist == true {
+        let (n, stop_at) = time_names(m[base..m.len()], r, s, d, first, count, only, when, body);
+        changed = n;
+        end = stop_at;
+    }
+    if changed != 0 && timed == true {
+        r = time_ahead(t, m, s[key..stop], r, when);
+        if r == 0 { return exhausted(t, d); }
+        time_note(t, m, d, s[key..stop], HPEXPIREAT, when, changed, body, end);
+    }
+    if changed != 0 && persist == true { time_note(t, m, d, s[key..stop], HPERSIST, 0, changed, body, end); }
+    if changed != 0 && past == true && r != DESK + 4 { time_note(t, m, d, s[key..stop], HDEL, 0, changed, body, end); }
+    let mode = root_way(m[base..m.len()], r);
     let mut p = first;
-    while count > 0 {
-        count = count - 1;
+    while left > 0 {
+        left = left - 1;
         let (q, a, b) = item(s, p);
         p = q;
         let h = hashed(s[a..b], seed);
-        let mode = root_way(m[base..m.len()], r);
         let (_, hit, tail) = table_find(m[base..m.len()], r, s[a..b], mode, h);
         if hit == 0 {
             out = nothing(d, out);
         } else {
             let (from, n, _) = text_at(m[base..m.len()], tail);
             out = bulk(d, out, m[base + from..base + from + n]);
-            let mut touched = false;
-            if past == true {
-                table_remove(m[base..m.len()], r, s[a..b], mode, h);
-                touched = true;
-            } else if timed == true {
-                if ready == false {
-                    let to = time_ahead(t, m, s[key..stop], r, when);
-                    if to == 0 { return exhausted(t, d); }
-                    r = to;
-                    ready = true;
-                }
-                let (_, _, after) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
-                m.write_u64_le(base + table_past(m[base..m.len()], after, TIMES) - 8, when);
-                touched = true;
-            } else if persist == true && mode == TIMES {
-                let spot = table_past(m[base..m.len()], tail, TIMES) - 8;
-                if m.read_u64_le(base + spot) != 0 {
-                    m.write_u64_le(base + spot, 0);
-                    touched = true;
-                }
-            }
-            if touched == true {
-                end = bulk(d, end, s[a..b]);
-                changed = changed + 1;
-            }
-        }
-        if m.read_u32_le(base + r + TOTAL) == 0 {
-            while count > 0 {
-                count = count - 1;
-                out = nothing(d, out);
-            }
+            if past == true { time_cut(m[base..m.len()], r, s[a..b], h); }
+            if mode == TIMES && (timed == true || persist == true) { m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, when); }
         }
     }
-    if changed == 0 { return out; }
-    let mut wrote = HPEXPIREAT;
     if past == true {
-        wrote = HDEL;
-        let done = time_finish(t, m, s, r, changed);
-        if done == false { return exhausted(t, d); }
+        let wrong = time_done(t, m, s, d, r, record, changed, body, end);
+        if wrong != 0 { return wrong; }
     }
-    if persist == true { wrote = HPERSIST; }
-    time_note(t, m, d, s[key..stop], wrote, when, changed, body, end);
-    t[CHANGES] = t[CHANGES] + 1;
     return out;
 }
 
@@ -612,6 +627,7 @@ fn set_note(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], first: usize, c
         p = q;
         at = bulk(d, at, s[a..b]);
     }
+    t[CHANGES] = t[CHANGES] + 1;
     jot(t, m[0..t[POOL]], ENTRY, s[0..0], d[64..at], t[NOW]);
     return 0;
 }
@@ -625,13 +641,15 @@ fn hash_set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if d.len() < 4 * t[TAKEN] + 2048 { return more(t, d, 4 * t[TAKEN] + 2048); }
     let bad = time_options(t, s, d, HSETEX, x[0..72]);
     if bad != 0 { return bad; }
-    let (first_state, _) = kind_open(t, m, s[key..stop], HASH_KIND);
-    if first_state == 2 { return mistyped(d); }
-    let room = time_room(t, m, s);
-    if room == false { return exhausted(t, d); }
-    let (state, found) = kind_open(t, m, s[key..stop], HASH_KIND);
     let first = x.read_u64_le(O_FIRST);
     let count = x.read_u64_le(O_COUNT);
+    let work = pairs_room(count);
+    if d.len() < work + 4 * t[TAKEN] + 2048 { return more(t, d, work + 4 * t[TAKEN] + 2048); }
+    let (first_state, _) = kind_open(t, m, s[key..stop], HASH_KIND);
+    if first_state == 2 { return mistyped(d); }
+    let (room, record) = time_room(t, m, s);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..stop], HASH_KIND);
     let when = x.read_u64_le(O_WHEN);
     let only = x.read_u64_le(O_ONLY);
     let keep = x.read_u64_le(O_KEEP);
@@ -664,7 +682,8 @@ fn hash_set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             t[CHANGES] = t[CHANGES] + 1;
             return integral(d, 1);
         }
-        let mut end = 64;
+        let body = 64;
+        let mut end = body;
         let mut gone = 0;
         p = first;
         left = count;
@@ -672,81 +691,62 @@ fn hash_set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             left = left - 1;
             let (q, a, b) = item(s, p);
             p = skip_words(s, q, 1);
-            if m.read_u32_le(base + r + TOTAL) != 0 {
-                let hit = table_remove(m[base..m.len()], r, s[a..b], mode, hashed(s[a..b], seed));
-                if hit == true {
-                    end = bulk(d, end, s[a..b]);
-                    gone = gone + 1;
-                }
+            let (_, hit, _) = table_find(m[base..m.len()], r, s[a..b], mode, hashed(s[a..b], seed));
+            if hit != 0 {
+                end = bulk(d, end, s[a..b]);
+                gone = gone + 1;
             }
         }
-        if gone == 0 {
-            t[CHANGES] = t[CHANGES] + 1;
-            return integral(d, 1);
+        if gone != 0 && r != DESK + 4 { time_note(t, m, d, s[key..stop], HDEL, 0, gone, body, end); }
+        p = first;
+        left = count;
+        while left > 0 && gone != 0 {
+            left = left - 1;
+            let (q, a, b) = item(s, p);
+            p = skip_words(s, q, 1);
+            time_cut(m[base..m.len()], r, s[a..b], hashed(s[a..b], seed));
         }
-        let done = time_finish(t, m, s, r, gone);
-        if done == false { return exhausted(t, d); }
-        time_note(t, m, d, s[key..stop], HDEL, 0, gone, 64, end);
-        t[CHANGES] = t[CHANGES] + 1;
+        if gone == 0 { t[CHANGES] = t[CHANGES] + 1; }
+        let wrong = time_done(t, m, s, d, r, record, gone, body, end);
+        if wrong != 0 { return wrong; }
         return integral(d, 1);
     }
-    let mut to = 0;
+    if timed == false && (state == 0 || r == DESK + 4) {
+        if state == 0 { r = kind_make(t, m, s[key..stop], HASH_KIND); }
+        let (good, _) = desk_pairs(m[base..m.len()], s, first, count);
+        if good == false { return exhausted(t, d); }
+        let how = desk_ready(t, m, s[key..stop], record);
+        if how == 0 { return exhausted(t, d); }
+        set_note(t, m, s, d, first, count, 0, keep);
+        let kept = desk_place(t, m, s[key..stop], how);
+        if kept == false { return kind_broken(t, d); }
+        return integral(d, 1);
+    }
+    let mut due = when;
+    if timed == false {
+        due = 0;
+        if keep != 0 { due = DUE_KEPT; }
+    }
     if state == 0 {
-        r = kind_make(t, m, s[key..stop], HASH_KIND);
+        if record == false || span(stop - key, 8) > t[CAP] / 64 { return exhausted(t, d); }
+        r = root_timed(m[base..m.len()], hashed(s[key..stop], t[SEED]), when);
         if r == 0 { return exhausted(t, d); }
     } else if timed == true {
-        to = time_ahead(t, m, s[key..stop], r, when);
-        if to == 0 { return exhausted(t, d); }
-        r = to;
-        mode = TIMES;
+        r = time_ahead(t, m, s[key..stop], r, when);
+        if r == 0 { return exhausted(t, d); }
     }
-    let mut stored = 0;
-    p = first;
-    while stored < count {
-        let (q, a, b) = item(s, p);
-        let (next, c, e) = item(s, q);
-        p = next;
-        let h = hashed(s[a..b], seed);
-        let done = table_put(m[base..m.len()], r, s[a..b], s[c..e], mode, h);
-        if done == 0 { break; }
-        if done == 2 && mode == TIMES && keep == 0 {
-            let (_, _, tail) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
-            m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, 0);
-        }
-        stored = stored + 1;
-    }
-    if stored < count && (r == DESK + 4 || stored == 0) {
-        kind_end(t, m, s[key..stop], r);
+    mode = root_way(m[base..m.len()], r);
+    let (good, held, _) = prepare_pairs(m[base..m.len()], r, s, d, first, count, mode);
+    if good == false {
+        if state == 0 { root_drop(m[base..m.len()], r); }
         return exhausted(t, d);
     }
-    if timed == true && to == 0 {
-        to = time_ahead(t, m, s[key..stop], r, when);
-        if to == 0 {
-            kind_end(t, m, s[key..stop], r);
-            cache_drop(t, m[0..base], s[key..stop]);
-            return exhausted(t, d);
-        }
+    if timed == true { set_note(t, m, s, d[work..d.len()], first, count, when, 0); } else { set_note(t, m, s, d[work..d.len()], first, count, 0, keep); }
+    if state == 0 {
+        let known = kind_adopt(t, m, s[key..stop], r, HASH_KIND, 0);
+        if known == false { return kind_broken(t, d); }
     }
-    if to == 0 {
-        let kept = kind_keep(t, m, s[key..stop], r);
-        if kept == false { return exhausted(t, d); }
-        set_note(t, m, s, d, first, stored, 0, keep);
-        t[CHANGES] = t[CHANGES] + 1;
-        if stored < count { return exhausted(t, d); }
-        return integral(d, 1);
-    }
-    p = first;
-    left = stored;
-    while left > 0 {
-        left = left - 1;
-        let (q, a, b) = item(s, p);
-        p = skip_words(s, q, 1);
-        let (_, _, tail) = table_find(m[base..m.len()], to, s[a..b], TIMES, hashed(s[a..b], seed));
-        m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, when);
-    }
-    set_note(t, m, s, d, first, stored, when, 0);
-    t[CHANGES] = t[CHANGES] + 1;
-    if stored < count { return exhausted(t, d); }
+    apply_pairs(m[base..m.len()], r, s, d, count, mode, due, held);
     return integral(d, 1);
 }
 

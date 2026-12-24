@@ -329,7 +329,7 @@ impl Voice<'_> {
             },
         };
         let mark = match self.flow.node(memory) {
-            _ if Some(memory) == self.now => return (name, false),
+            _ if region.shade() || Some(memory) == self.now => return (name, false),
             Node::Memory => return (name, self.now.is_some()),
             Node::Param(p) => match titles.states.get(&p) {
                 Some((line, _)) => format!("@{line}"),

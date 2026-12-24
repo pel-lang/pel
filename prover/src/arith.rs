@@ -2351,8 +2351,9 @@ fn scan_bounds(lin: &mut Linear, lo: &[i128], hi: &[Option<i128>], eqs: &[Thm], 
                     least = least.checked_add(l.min(h)).ok_or_else(stop)?;
                     most = most.checked_add(l.max(h)).ok_or_else(stop)?;
                 }
-                let (m1, m2) = ((-most).div_euclid(g) + i128::from((-most).rem_euclid(g) != 0), (-least).div_euclid(g));
-                let width = (m2 - m1).max(0);
+                let (high, low) = (most.checked_neg().ok_or_else(stop)?, least.checked_neg().ok_or_else(stop)?);
+                let (m1, m2) = (high.div_euclid(g) + i128::from(high.rem_euclid(g) != 0), low.div_euclid(g));
+                let width = m2.checked_sub(m1).ok_or_else(stop)?.max(0);
                 if width <= 16 && cut.as_ref().map_or(true, |c| width < c.0) {
                     let mut parts: Vec<(usize, i128)> = row.iter().filter(|p| p.1 % g == 0).map(|(i, c)| (*i, c / g)).collect();
                     parts.sort();

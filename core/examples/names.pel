@@ -3,7 +3,7 @@ use cache;
 use server;
 use match;
 
-const NAMES_ROOM: usize = 4096;
+const NAMES_ROOM: usize = 8192;
 const GETKEYS: usize = b"getkeys";
 const LISTING: usize = b"list";
 const FILTERBY: usize = b"filterby";
@@ -27,82 +27,94 @@ fn names_text(d: &mut [u8]) -> usize
     requires d.len() >= NAMES_ROOM
 {
     let mut at = 0;
-    d.write(at, b"append:3=a auth:2+n bgrewriteaof:1=n bitcount:2+a bitfield:2+a bitfield_ro:2+a bitop:4+g ");
-    at = at + 89;
-    d.write(at, b"bitpos:3+a blmove:6=f blmpop:5+o blpop:3+e brpop:3+e brpoplpush:4=f bzmpop:5+o bzpopmax:3+e bzpopmin:3+e ");
-    at = at + 105;
-    d.write(at, b"client:2+x client|getname:2=n client|id:2=n client|info:2=n client|list:2+n client|setinfo:4=n ");
-    at = at + 95;
-    d.write(at, b"client|setname:3=n command:1+x command|count:2=n command|docs:2+n command|getkeys:3+n command|info:2+n ");
-    at = at + 103;
-    d.write(at, b"command|list:2+n config:2+x config|get:3+n config|resetstat:2=n config|set:4+n copy:3+f dbsize:1=n ");
-    at = at + 99;
-    d.write(at, b"debug:2+n decr:2=a decrby:3=a del:2+b delex:2+a digest:2=a discard:1=n dump:2=a echo:2=n eval:3+q ");
-    at = at + 98;
-    d.write(at, b"evalsha:3+q exec:1=n exists:2+b expire:3+a expireat:3+a expiretime:2=a flushall:1+n flushdb:1+n geoadd:5+a ");
-    at = at + 107;
-    d.write(at, b"geodist:4+a geohash:2+a geopos:2+a georadius:6+u georadius_ro:6+a georadiusbymember:5+v ");
-    at = at + 88;
-    d.write(at, b"georadiusbymember_ro:5+a geosearch:7+a geosearchstore:8+f get:2=a getbit:3=a getdel:2=a getex:2+a ");
-    at = at + 98;
-    d.write(at, b"getrange:4=a getset:3=a hdel:3+a hello:1+n hexists:3=a hget:3=a hgetall:2=a hincrby:4=a hincrbyfloat:4=a ");
-    at = at + 105;
-    d.write(at, b"hkeys:2=a hlen:2=a hmget:3+a hmset:4+a hrandfield:2+a hscan:3+a hset:4+a hsetnx:4=a hstrlen:3=a hvals:2=a ");
-    at = at + 106;
-    d.write(at, b"incr:2=a incrby:3=a incrbyfloat:3=a info:1+n keys:2=n lcs:3+f lindex:3=a linsert:5=a llen:2=a lmove:5=f ");
-    at = at + 104;
-    d.write(at, b"lmpop:4+p lpop:2+a lpos:3+a lpush:3+a lpushx:3+a lrange:4=a lrem:4=a lset:4=a ltrim:4=a mget:2+b ");
-    at = at + 97;
-    d.write(at, b"monitor:1=n mset:3+c msetex:4+s msetnx:3+c multi:1=n object:2+x object|encoding:3=h object|freq:3=h ");
-    at = at + 100;
-    d.write(at, b"object|help:2=n object|idletime:3=h object|refcount:3=h persist:2=a pexpire:3+a pexpireat:3+a ");
+    d.write(at, b"append:3=aACD auth:2+nDFGHLQ bgrewriteaof:1=nFJM bitcount:2+aB bitfield:2+aAC bitfield_ro:2+aBD ");
+    at = at + 96;
+    d.write(at, b"bitop:4+gAC bitpos:3+aB blmove:6=fACE blmpop:5+oAEI blpop:3+eAE brpop:3+eAE brpoplpush:4=fACE ");
     at = at + 94;
-    d.write(at, b"pexpiretime:2=a pfadd:2+a pfcount:2+b pfdebug:3=h pfmerge:2+y ping:1+n psetex:4=a psubscribe:2+n pttl:2=a ");
-    at = at + 106;
-    d.write(at, b"publish:3=n pubsub:2+x pubsub|channels:2+n pubsub|numpat:2=n pubsub|numsub:2+n punsubscribe:1+n quit:1+n ");
-    at = at + 105;
-    d.write(at, b"randomkey:1=n rename:3=f renamenx:3=f reset:1=n restore:4+a role:1=n rpop:2+a rpoplpush:3=f rpush:3+a ");
-    at = at + 102;
-    d.write(at, b"rpushx:3+a sadd:3+a scan:2+n scard:2=a script:2+x script|exists:3+n script|flush:2+n script|load:3=n ");
-    at = at + 101;
-    d.write(at, b"sdiff:2+b sdiffstore:3+b select:2=n set:3+a setbit:4=a setex:4=a setnx:3=a setrange:4=a shutdown:1+n ");
-    at = at + 101;
-    d.write(at, b"sinter:2+b sintercard:3+p sinterstore:3+b sismember:3=a smembers:2=a smismember:3+a smove:4=f sort:2+t ");
-    at = at + 103;
-    d.write(at, b"sort_ro:2+a spop:2+a srandmember:2+a srem:3+a sscan:3+a strlen:2=a subscribe:2+n substr:4=a sunion:2+b ");
-    at = at + 103;
-    d.write(at, b"sunionstore:3+b time:1=n touch:2+b ttl:2=a type:2=a unlink:2+b unsubscribe:1+n unwatch:1=n watch:2+b ");
-    at = at + 101;
-    d.write(at, b"xack:4+a xackdel:6+a xadd:5+a xautoclaim:6+a xclaim:6+a xdel:3+a xdelex:5+a xgroup:2+x xgroup|create:5+h ");
-    at = at + 105;
-    d.write(at, b"xgroup|createconsumer:5=h xgroup|delconsumer:5=h xgroup|destroy:4=h xgroup|help:2=n xgroup|setid:5+h ");
-    at = at + 101;
-    d.write(at, b"xinfo:2+x xinfo|consumers:4=h xinfo|groups:3=h xinfo|help:2=n xinfo|stream:3+h xlen:2=a xpending:3+a ");
-    at = at + 101;
-    d.write(at, b"xrange:4+a xread:4+w xreadgroup:7+z xrevrange:4+a xsetid:3+a xtrim:4+a zadd:4+a zcard:2=a zcount:4=a ");
-    at = at + 101;
-    d.write(at, b"zdiff:3+p zdiffstore:4+r zincrby:4=a zinter:3+p zintercard:3+p zinterstore:4+r zlexcount:4=a zmpop:4+p ");
-    at = at + 103;
-    d.write(at, b"zmscore:3+a zpopmax:2+a zpopmin:2+a zrandmember:2+a zrange:4+a zrangebylex:4+a zrangebyscore:4+a ");
+    d.write(at, b"bzmpop:5+oAEI bzpopmax:3+eADE bzpopmin:3+eADE client:2+x client|getname:2=nFGH client|id:2=nFGH ");
+    at = at + 96;
+    d.write(at, b"client|info:2=nFGH client|list:2+nFGHJ client|setinfo:4=nFGH client|setname:3=nFGH command:1+xGH ");
     at = at + 97;
-    d.write(at, b"zrangestore:5+f zrank:3+a zrem:3+a zremrangebylex:4=a zremrangebyrank:4=a zremrangebyscore:4=a ");
-    at = at + 95;
-    d.write(at, b"zrevrange:4+a zrevrangebylex:4+a zrevrangebyscore:4+a zrevrank:3+a zscan:3+a zscore:3=a zunion:3+p ");
+    d.write(at, b"command|count:2=nGH command|docs:2+nGH command|getkeys:3+nGH command|info:2+nGH command|list:2+nGH ");
     at = at + 99;
-    d.write(at, b"zunionstore:4+r ");
-    at = at + 16;
-    d.write(at, b"memory:2+x memory|usage:3+h xcfgset:2+a ");
-    at = at + 40;
-    d.write(at, b"eval_ro:3+q evalsha_ro:3+q ");
-    at = at + 27;
-    d.write(at, b"hexpire:6+a hpexpire:6+a hexpireat:6+a hpexpireat:6+a httl:5+a hpttl:5+a ");
-    at = at + 73;
-    d.write(at, b"hexpiretime:5+a hpexpiretime:5+a hpersist:5+a hgetdel:5+a hgetex:5+a hsetex:6+a ");
-    at = at + 80;
-    d.write(at, b"fcall:3+q fcall_ro:3+q function:2+x function|delete:3=n function|dump:2=n function|flush:2+n ");
-    at = at + 93;
-    d.write(at, b"function|help:2=n function|kill:2=n function|list:2+n function|load:3+n function|restore:3+n function|stats:2=n ");
-    at = at + 112;
+    d.write(at, b"config:2+x config|get:3+nFGHJ config|resetstat:2=nFGHJ config|set:4+nFGHJ copy:3+fAC dbsize:1=nBD ");
+    at = at + 98;
+    d.write(at, b"debug:2+nFGHJ decr:2=aACD decrby:3=aACD del:2+bA delex:2+aAD digest:2=aBD discard:1=nDFGHL dump:2=aB ");
+    at = at + 101;
+    d.write(at, b"echo:2=nDGH eval:3+qFGINO eval_ro:3+qBFGINO evalsha:3+qFGINO evalsha_ro:3+qBFGINO exec:1=nFGHR ");
+    at = at + 95;
+    d.write(at, b"exists:2+bBD expire:3+aAD expireat:3+aAD expiretime:2=aBD fcall:3+qFGINO fcall_ro:3+qBFGINO ");
+    at = at + 92;
+    d.write(at, b"flushall:1+nA flushdb:1+nA function:2+x function|delete:3=nAF function|dump:2=nF function|flush:2+nAF ");
+    at = at + 102;
+    d.write(at, b"function|help:2=nGH function|kill:2=nFL function|list:2+nF function|load:3+nACF function|restore:3+nACF ");
+    at = at + 104;
+    d.write(at, b"function|stats:2=nFL geoadd:5+aAC geodist:4+aB geohash:2+aB geopos:2+aB georadius:6+uACI ");
+    at = at + 89;
+    d.write(at, b"georadius_ro:6+aB georadiusbymember:5+vACI georadiusbymember_ro:5+aB geosearch:7+aB ");
+    at = at + 84;
+    d.write(at, b"geosearchstore:8+fAC get:2=aBD getbit:3=aBD getdel:2=aAD getex:2+aAD getrange:4=aB getset:3=aACD ");
+    at = at + 97;
+    d.write(at, b"hdel:3+aAD hello:1+nDFGHLQ hexists:3=aBD hexpire:6+aAD hexpireat:6+aAD hexpiretime:5+aBD hget:3=aBD ");
+    at = at + 100;
+    d.write(at, b"hgetall:2=aB hgetdel:5+aAD hgetex:5+aAD hincrby:4=aACD hincrbyfloat:4=aACD hkeys:2=aB hlen:2=aBD ");
+    at = at + 97;
+    d.write(at, b"hmget:3+aBD hmset:4+aACD hpersist:5+aAD hpexpire:6+aAD hpexpireat:6+aAD hpexpiretime:5+aBD hpttl:5+aBD ");
+    at = at + 103;
+    d.write(at, b"hrandfield:2+aB hscan:3+aB hset:4+aACD hsetex:6+aACD hsetnx:4=aACD hstrlen:3=aBD httl:5+aBD hvals:2=aB ");
+    at = at + 103;
+    d.write(at, b"incr:2=aACD incrby:3=aACD incrbyfloat:3=aACD info:1+nGH keys:2=nB lcs:3+fB lindex:3=aB linsert:5=aAC ");
+    at = at + 101;
+    d.write(at, b"llen:2=aBD lmove:5=fAC lmpop:4+pAI lpop:2+aAD lpos:3+aB lpush:3+aACD lpushx:3+aACD lrange:4=aB ");
+    at = at + 95;
+    d.write(at, b"lrem:4=aA lset:4=aAC ltrim:4=aA memory:2+x memory|usage:3+hB mget:2+bBD monitor:1=nFGHJ mset:3+cAC ");
+    at = at + 99;
+    d.write(at, b"msetex:4+sACI msetnx:3+cAC multi:1=nDFGHL object:2+x object|encoding:3=hB object|freq:3=hB ");
+    at = at + 91;
+    d.write(at, b"object|help:2=nGH object|idletime:3=hB object|refcount:3=hB persist:2=aAD pexpire:3+aAD pexpireat:3+aAD ");
+    at = at + 104;
+    d.write(at, b"pexpiretime:2=aBD pfadd:2+aACD pfcount:2+bB pfdebug:3=hACJ pfmerge:2+yAC ping:1+nD psetex:4=aAC ");
+    at = at + 96;
+    d.write(at, b"psubscribe:2+nFGHK pttl:2=aBD publish:3=nDGHK pubsub:2+x pubsub|channels:2+nGHK pubsub|numpat:2=nGHK ");
+    at = at + 101;
+    d.write(at, b"pubsub|numsub:2+nGHK punsubscribe:1+nFGHK quit:1+nDFGHLQ randomkey:1=nB rename:3=fA renamenx:3=fAD ");
+    at = at + 99;
+    d.write(at, b"reset:1=nDFGHLQ restore:4+aAC role:1=nDFGH rpop:2+aAD rpoplpush:3=fAC rpush:3+aACD rpushx:3+aACD ");
+    at = at + 97;
+    d.write(at, b"sadd:3+aACD scan:2+nB scard:2=aBD script:2+x script|exists:3+nF script|flush:2+nF script|load:3=nFG ");
+    at = at + 100;
+    d.write(at, b"sdiff:2+bB sdiffstore:3+bAC select:2=nDGH set:3+aAC setbit:4=aAC setex:4=aAC setnx:3=aACD ");
+    at = at + 90;
+    d.write(at, b"setrange:4=aAC shutdown:1+nFGHJLP sinter:2+bB sintercard:3+pBI sinterstore:3+bAC sismember:3=aBD ");
+    at = at + 97;
+    d.write(at, b"smembers:2=aB smismember:3+aBD smove:4=fAD sort:2+tACI sort_ro:2+aBI spop:2+aAD srandmember:2+aB ");
+    at = at + 97;
+    d.write(at, b"srem:3+aAD sscan:3+aB strlen:2=aBD subscribe:2+nFGHK substr:4=aB sunion:2+bB sunionstore:3+bAC ");
+    at = at + 95;
+    d.write(at, b"time:1=nDGH touch:2+bBD ttl:2=aBD type:2=aBD unlink:2+bAD unsubscribe:1+nFGHK unwatch:1=nDFGHL ");
+    at = at + 95;
+    d.write(at, b"watch:2+bDFGHL xack:4+aAD xackdel:6+aAD xadd:5+aACD xautoclaim:6+aAD xcfgset:2+aAD xclaim:6+aAD ");
+    at = at + 96;
+    d.write(at, b"xdel:3+aAD xdelex:5+aAD xgroup:2+x xgroup|create:5+hAC xgroup|createconsumer:5=hAC ");
+    at = at + 83;
+    d.write(at, b"xgroup|delconsumer:5=hA xgroup|destroy:4=hA xgroup|help:2=nGH xgroup|setid:5+hA xinfo:2+x ");
+    at = at + 90;
+    d.write(at, b"xinfo|consumers:4=hB xinfo|groups:3=hB xinfo|help:2=nGH xinfo|stream:3+hB xlen:2=aBD xpending:3+aB ");
+    at = at + 99;
+    d.write(at, b"xrange:4+aB xread:4+wBEI xreadgroup:7+zAEI xrevrange:4+aB xsetid:3+aACD xtrim:4+aA zadd:4+aACD ");
+    at = at + 95;
+    d.write(at, b"zcard:2=aBD zcount:4=aBD zdiff:3+pBI zdiffstore:4+rACI zincrby:4=aACD zinter:3+pBI zintercard:3+pBI ");
+    at = at + 100;
+    d.write(at, b"zinterstore:4+rACI zlexcount:4=aBD zmpop:4+pAI zmscore:3+aBD zpopmax:2+aAD zpopmin:2+aAD ");
+    at = at + 89;
+    d.write(at, b"zrandmember:2+aB zrange:4+aB zrangebylex:4+aB zrangebyscore:4+aB zrangestore:5+fAC zrank:3+aBD ");
+    at = at + 95;
+    d.write(at, b"zrem:3+aAD zremrangebylex:4=aA zremrangebyrank:4=aA zremrangebyscore:4=aA zrevrange:4+aB ");
+    at = at + 89;
+    d.write(at, b"zrevrangebylex:4+aB zrevrangebyscore:4+aB zrevrank:3+aBD zscan:3+aB zscore:3=aBD zunion:3+pBI ");
+    at = at + 94;
+    d.write(at, b"zunionstore:4+rACI ");
+    at = at + 19;
     return at;
 }
 
@@ -415,7 +427,132 @@ fn names_list(t: &[u64], names: &[u8], s: &[u8], d: &mut [u8]) -> usize
             out = out + 2;
             hits = hits + 1;
         }
-        at = to + 5;
+        at = to;
+        while names[at] != 32 { at = at + 1; }
+        at = at + 1;
+    }
+    return names_close(d, out, hits);
+}
+
+fn flag_put(d: &mut [u8], at: usize, k: usize) -> usize
+{
+    if k == 0 { d.write(at, b"+write\r\n"); return at + 8; }
+    if k == 1 { d.write(at, b"+readonly\r\n"); return at + 11; }
+    if k == 2 { d.write(at, b"+denyoom\r\n"); return at + 10; }
+    if k == 3 { d.write(at, b"+fast\r\n"); return at + 7; }
+    if k == 4 { d.write(at, b"+blocking\r\n"); return at + 11; }
+    if k == 5 { d.write(at, b"+noscript\r\n"); return at + 11; }
+    if k == 6 { d.write(at, b"+stale\r\n"); return at + 8; }
+    if k == 7 { d.write(at, b"+loading\r\n"); return at + 10; }
+    if k == 8 { d.write(at, b"+movablekeys\r\n"); return at + 14; }
+    if k == 9 { d.write(at, b"+admin\r\n"); return at + 8; }
+    if k == 10 { d.write(at, b"+pubsub\r\n"); return at + 9; }
+    if k == 11 { d.write(at, b"+allow_busy\r\n"); return at + 13; }
+    if k == 12 { d.write(at, b"+no_async_loading\r\n"); return at + 19; }
+    if k == 13 { d.write(at, b"+skip_monitor\r\n"); return at + 15; }
+    if k == 14 { d.write(at, b"+no_mandatory_keys\r\n"); return at + 20; }
+    if k == 15 { d.write(at, b"+no_multi\r\n"); return at + 11; }
+    if k == 16 { d.write(at, b"+no_auth\r\n"); return at + 10; }
+    if k == 17 { d.write(at, b"+skip_slowlog\r\n"); return at + 15; }
+    if k == 18 { d.write(at, b"+asking\r\n"); return at + 9; }
+    return at;
+}
+
+fn whole_put(d: &mut [u8], at: usize, minus: bool, n: usize) -> usize
+{
+    d[at] = b':';
+    let mut to = at + 1;
+    if minus == true {
+        d[to] = b'-';
+        to = to + 1;
+    }
+    to = digits(d, to, n);
+    d.write(to, b"\r\n");
+    return to + 2;
+}
+
+fn places_put(d: &mut [u8], start: usize, form: usize) -> usize
+{
+    let mut first = 1;
+    let mut last = 1;
+    let mut step = 1;
+    let mut back = false;
+    if form == b'n' || form == b'x' || form == b'o' || form == b'p' || form == b'q' || form == b's' || form == b'w' || form == b'z' {
+        first = 0;
+        last = 0;
+        step = 0;
+    }
+    if form == b'b' || form == b'c' || form == b'e' || form == b'g' || form == b'y' { back = true; }
+    if form == b'c' { step = 2; }
+    if form == b'e' || form == b'f' || form == b'h' { last = 2; }
+    if form == b'g' || form == b'h' { first = 2; }
+    let at = whole_put(d, start, false, first);
+    return whole_put(d, whole_put(d, at, back, last), false, step);
+}
+
+fn detail_put(names: &[u8], from: usize, colon: usize, d: &mut [u8], start: usize) -> usize
+{
+    d.write(start, b"*10\r\n$");
+    let mut at = digits(d, start + 6, colon - from);
+    d.write(at, b"\r\n");
+    at = at + 2;
+    for i in 0..colon - from { d[at + i] = names[from + i]; }
+    at = at + (colon - from);
+    d.write(at, b"\r\n");
+    let rule = name_rule(names, colon + 1);
+    at = whole_put(d, at + 2, rule.open, rule.least);
+    let mut end = colon + 4;
+    while names[end] != 32 { end = end + 1; }
+    d[at] = 42;
+    at = digits(d, at + 1, end - colon - 4);
+    d.write(at, b"\r\n");
+    at = at + 2;
+    for i in colon + 4..end { at = flag_put(d, at, names[i] as usize - 65); }
+    at = places_put(d, at, rule.form);
+    d.write(at, b"*0\r\n*0\r\n*0\r\n*0\r\n");
+    return at + 16;
+}
+
+fn names_told(t: &mut [u64], names: &[u8], s: &[u8], d: &mut [u8], all: bool) -> usize
+    requires d.len() >= 1024
+{
+    let mut out = 32;
+    let mut hits = 0;
+    if all == true {
+        let mut at = 0;
+        while at < names.len() {
+            let mut to = at;
+            let mut deep = false;
+            while names[to] != 58 {
+                if names[to] == 124 { deep = true; }
+                to = to + 1;
+            }
+            if deep == false {
+                if d.len() < out + 600 { return more(t, d, 2 * d.len()); }
+                out = detail_put(names, at, to, d, out);
+                hits = hits + 1;
+            }
+            at = to;
+            while names[at] != 32 { at = at + 1; }
+            at = at + 1;
+        }
+        return names_close(d, out, hits);
+    }
+    let mut at = t[REST];
+    let mut left = t[ARGC] - 2;
+    while left > 0 {
+        left = left - 1;
+        let (next, a, b) = item(s, at);
+        at = next;
+        if d.len() < out + 600 { return more(t, d, 2 * d.len()); }
+        let found = name_find(names, s[a..b], s[0..0]);
+        if found == 0 || b == a {
+            d.write(out, b"$-1\r\n");
+            out = out + 5;
+        } else {
+            out = detail_put(names, found - 1 - (b - a), found - 1, d, out);
+        }
+        hits = hits + 1;
     }
     return names_close(d, out, hits);
 }
@@ -423,18 +560,19 @@ fn names_list(t: &[u64], names: &[u8], s: &[u8], d: &mut [u8]) -> usize
 fn names_run(t: &mut [u64], s: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024
 {
-    if t[ARGC] < 2 { return empty(d); }
-    let need = 4 * NAMES_ROOM + 2 * t[TAKEN] + 1024;
+    let need = 8 * NAMES_ROOM + 2 * t[TAKEN] + 1024;
     if need > d.len() { return more(t, d, need); }
     let low = d.len() - NAMES_ROOM;
     let size = names_text(d[low..d.len()]);
+    if t[ARGC] < 2 { return names_told(t, d[low..low + size], s, d[0..low], true); }
     let from = t[FROM];
     let upto = t[UPTO];
     let mut w = 0;
     if upto - from <= 8 { w = word(s, from, upto); }
     if w == GETKEYS { return names_keys(t, d[low..low + size], s, d[0..low]); }
     if w == LISTING { return names_list(t, d[low..low + size], s, d[0..low]); }
-    if w == DOCS || w == DETAILS || w == ASSIST { return empty(d); }
+    if w == DETAILS { return names_told(t, d[low..low + size], s, d[0..low], t[ARGC] == 2); }
+    if w == DOCS || w == ASSIST { return empty(d); }
     if w == COUNTED {
         if t[ARGC] == 2 { return integral(d, names_count(d[low..low + size])); }
         d.write(0, b"-ERR wrong number of arguments for 'command|count' command\r\n");

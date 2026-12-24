@@ -5,11 +5,17 @@ use clients;
 use channels;
 use config;
 use phrases;
+use counts;
+use session;
+use library;
 
 const S_LOG_END: usize = 16736;
 const S_LOG_BASE: usize = 16744;
 const SCRIPTS_AT: usize = 17208;
 const SCRIPT_PEAK: usize = 24;
+const SCRIPT_CODE: usize = 208;
+const SCRIPT_NEXT: usize = 224;
+const SCRIPT_LIBRARY: usize = 8;
 
 const N_SERVER: usize = 0;
 const N_CLIENTS: usize = 1;
@@ -19,8 +25,13 @@ const N_STATS: usize = 4;
 const N_REPLICATION: usize = 5;
 const N_CPU: usize = 6;
 const N_KEYSPACE: usize = 7;
-const N_NONE: usize = 8;
-const N_ALL: usize = 255;
+const N_COMMANDS: usize = 8;
+const N_ERRORS: usize = 9;
+const N_CLUSTER: usize = 10;
+const N_ALL: usize = 2047;
+const N_DEFAULT: usize = 1791;
+const SWEPT: usize = 17272;
+const CLEARED: usize = 17264;
 
 const W_SERVER: usize = b"server";
 const W_CLIENTS: usize = b"clients";
@@ -32,6 +43,11 @@ const W_REPLICAT: usize = b"replicat";
 const W_ION: usize = b"ion";
 const W_CPU: usize = b"cpu";
 const W_KEYSPACE: usize = b"keyspace";
+const W_COMMANDS: usize = b"commands";
+const W_TATS: usize = b"tats";
+const W_ERRORSTA: usize = b"errorsta";
+const W_TS: usize = b"ts";
+const W_CLUSTER: usize = b"cluster";
 const W_DEFAULT: usize = b"default";
 const W_ALL: usize = b"all";
 const W_EVERYTHI: usize = b"everythi";
@@ -48,14 +64,18 @@ fn sections(s: &[u8], a: usize, b: usize) -> usize {
     if w == W_EVERYTHI && e == W_NG { return N_ALL; }
     if w == W_PERSISTE && e == W_NCE { return 1 << N_PERSISTENCE; }
     if w == W_REPLICAT && e == W_ION { return 1 << N_REPLICATION; }
+    if w == W_COMMANDS && e == W_TATS { return 1 << N_COMMANDS; }
+    if w == W_ERRORSTA && e == W_TS { return 1 << N_ERRORS; }
     if e != 0 { return 0; }
-    if w == W_ALL || w == W_DEFAULT { return N_ALL; }
+    if w == W_ALL { return N_ALL; }
+    if w == W_DEFAULT { return N_DEFAULT; }
     if w == W_SERVER { return 1 << N_SERVER; }
     if w == W_CLIENTS { return 1 << N_CLIENTS; }
     if w == W_MEMORY { return 1 << N_MEMORY; }
     if w == W_STATS { return 1 << N_STATS; }
     if w == W_CPU { return 1 << N_CPU; }
     if w == W_KEYSPACE { return 1 << N_KEYSPACE; }
+    if w == W_CLUSTER { return 1 << N_CLUSTER; }
     return 0;
 }
 
@@ -139,6 +159,16 @@ fn put_clients(a: &mut [u8], b: Board, start: usize) -> usize {
     return at;
 }
 
+fn scripts_kept(g: &[u8]) -> usize {
+    let mut n = 0;
+    let mut p = g.read_u64_le(SCRIPT_CODE);
+    while p < g.read_u64_le(SCRIPT_NEXT) {
+        if g.read_u32_le(p + 4) & SCRIPT_LIBRARY == 0 { n = n + 1; }
+        p = p + g.read_u32_le(p);
+    }
+    return n;
+}
+
 fn put_memory(t: &[u64], a: &mut [u8], start: usize) -> usize {
     let mut at = start;
     a.write(at, b"# Memory\r\nused_memory:");
@@ -149,10 +179,30 @@ fn put_memory(t: &[u64], a: &mut [u8], start: usize) -> usize {
     at = digits(a, at, a.read_u64_le(S_MEMORY));
     let area = a.read_u64_le(SCRIPTS_AT);
     let mut peak = 0;
-    if area != 0 { peak = a.read_u64_le(area + SCRIPT_PEAK); }
+    let mut known = 0;
+    let mut shelves = 0;
+    let mut functions = 0;
+    if area != 0 {
+        peak = a.read_u64_le(area + SCRIPT_PEAK);
+        known = scripts_kept(a[area..a.len()]);
+        let (count, inside) = library_counts(a[area..a.len()]);
+        shelves = count;
+        functions = inside;
+    }
     a.write(at, b"\r\nscript_memory_peak:");
     at = at + 21;
     at = digits(a, at, peak);
+    a.write(at, b"\r\nnumber_of_cached_scripts:");
+    at = at + 27;
+    at = digits(a, at, known);
+    a.write(at, b"\r\nnumber_of_functions:");
+    at = at + 22;
+    at = digits(a, at, functions);
+    a.write(at, b"\r\nnumber_of_libraries:");
+    at = at + 22;
+    at = digits(a, at, shelves);
+    a.write(at, b"\r\nlazyfree_pending_objects:0\r\nlazyfreed_objects:0");
+    at = at + 49;
     a.write(at, b"\r\nmaxmemory_policy:");
     at = at + 19;
     at = put_setting(a[0..HEAD_ROOM], a[HEAD_ROOM..at + 64], at - HEAD_ROOM, K_POLICY) + HEAD_ROOM;
@@ -161,10 +211,13 @@ fn put_memory(t: &[u64], a: &mut [u8], start: usize) -> usize {
     return at;
 }
 
-fn put_log_state(a: &mut [u8], start: usize) -> usize {
+fn put_log_state(t: &[u64], a: &mut [u8], start: usize) -> usize {
     let mut at = start;
-    a.write(at, b"# Persistence\r\nloading:0\r\naof_enabled:");
-    at = at + 38;
+    a.write(at, b"# Persistence\r\nloading:0\r\nrdb_changes_since_last_save:");
+    at = at + 54;
+    at = digits(a, at, t[CHANGES]);
+    a.write(at, b"\r\naof_enabled:");
+    at = at + 14;
     at = digits(a, at, a.read_u64_le(S_LOGGED));
     a.write(at, b"\r\naof_rewrite_in_progress:");
     at = at + 26;
@@ -180,7 +233,7 @@ fn put_log_state(a: &mut [u8], start: usize) -> usize {
     return at;
 }
 
-fn put_stats(t: &[u64], a: &mut [u8], start: usize) -> usize {
+fn put_stats(x: &[u64], a: &mut [u8], start: usize) -> usize {
     let mut at = start;
     a.write(at, b"# Stats\r\ntotal_connections_received:");
     at = at + 36;
@@ -199,10 +252,16 @@ fn put_stats(t: &[u64], a: &mut [u8], start: usize) -> usize {
     at = digits(a, at, a.read_u64_le(REFUSED));
     a.write(at, b"\r\nexpired_keys:");
     at = at + 15;
-    at = digits(a, at, t[EXPIRED]);
+    at = digits(a, at, x[PLACE + EXPIRED]);
+    a.write(at, b"\r\nexpired_keys_active:");
+    at = at + 22;
+    at = digits(a, at, a.read_u64_le(SWEPT));
     a.write(at, b"\r\nevicted_keys:");
     at = at + 15;
-    at = digits(a, at, t[EVICTED]);
+    at = digits(a, at, x[PLACE + EVICTED]);
+    a.write(at, b"\r\ntotal_error_replies:");
+    at = at + 22;
+    at = digits(a, at, x[FAULT_TOTAL]);
     a.write(at, b"\r\npubsub_channels:");
     at = at + 18;
     at = digits(a, at, a.read_u64_le(OPEN_CHANNELS));
@@ -230,28 +289,37 @@ fn put_keyspace(t: &[u64], a: &mut [u8], start: usize) -> usize {
     return at;
 }
 
-fn inform(t: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize with io {
-    if e - d < 4096 { return more(t, a[d..e], 4096); }
+fn inform(x: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize with io {
     let (_, _, n, _, _, v, w, p) = parse(a[s..u]);
-    let mut want = N_ALL;
+    let mut want = N_DEFAULT;
     if n > 1 { want = sections(a, s + v, s + w); }
     let mut next = p;
     for k in 2..n {
-        let (after, x, y) = item(a[s..u], next);
+        let (after, f, g) = item(a[s..u], next);
         next = after;
-        want = want | sections(a, s + x, s + y);
+        want = want | sections(a, s + f, s + g);
     }
+    let mut need = 4096;
+    if want >> N_COMMANDS & 1 == 1 { need = need + TALLY_KINDS * TALLY_LINE; }
+    if want >> N_ERRORS & 1 == 1 { need = need + 96 * x[FAULT_COUNT]; }
+    if e - d < need { return more(x[PLACE..x.len()], a[d..e], need); }
     let mut at = d + 24;
-    if want >> N_SERVER & 1 == 1 { at = put_server(t, a, at); }
+    if want >> N_SERVER & 1 == 1 { at = put_server(x[PLACE..x.len()], a, at); }
     if want >> N_CLIENTS & 1 == 1 { at = put_clients(a, b, at); }
-    if want >> N_MEMORY & 1 == 1 { at = put_memory(t, a, at); }
-    if want >> N_PERSISTENCE & 1 == 1 { at = put_log_state(a, at); }
-    if want >> N_STATS & 1 == 1 { at = put_stats(t, a, at); }
+    if want >> N_MEMORY & 1 == 1 { at = put_memory(x[PLACE..x.len()], a, at); }
+    if want >> N_PERSISTENCE & 1 == 1 { at = put_log_state(x[PLACE..x.len()], a, at); }
+    if want >> N_STATS & 1 == 1 { at = put_stats(x, a, at); }
     if want >> N_REPLICATION & 1 == 1 {
         a.write(at, b"# Replication\r\nrole:master\r\nconnected_slaves:0\r\nmaster_repl_offset:0\r\n\r\n");
         at = at + 72;
     }
     if want >> N_CPU & 1 == 1 { at = put_cpu(a, at, e / 8 * 8 - 160); }
-    if want >> N_KEYSPACE & 1 == 1 { at = put_keyspace(t, a, at); }
+    if want >> N_COMMANDS & 1 == 1 { at = put_tallies(x, a, at); }
+    if want >> N_ERRORS & 1 == 1 { at = put_faults(x, a, at); }
+    if want >> N_CLUSTER & 1 == 1 {
+        a.write(at, b"# Cluster\r\ncluster_enabled:0\r\n\r\n");
+        at = at + 32;
+    }
+    if want >> N_KEYSPACE & 1 == 1 { at = put_keyspace(x[PLACE..x.len()], a, at); }
     return sized_text(a, d, d + 24, at) - d;
 }

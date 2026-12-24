@@ -163,6 +163,26 @@ func theorem(name string) frozen {
 	return f
 }
 
+var compared = map[string]bool{}
+
+func needSame(name string, expected int, message string) {
+	need(thaw(theorem(name))[0] == expected, message)
+	compared[name] = true
+}
+
+func (p policy) unseen() []string {
+	shown := map[string]bool{"pel_main_steps": p.Counted != "", "program_step_limit": p.StepLimit != "",
+		"program_observations": p.Observations != "", "pel_public_law": p.Law != "", "pel_protocol": p.Protocol != ""}
+	var names []string
+	for name := range p.Claims {
+		if !compared[name] && !shown[name] {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 func definition(name string) int {
 	d, ok := defs[name]
 	need(ok && len(d.ends) == 1, "missing definition "+name)
@@ -310,6 +330,7 @@ func commandModel(base *delta) {
 
 func checkedPolicy(image []byte, output string, axioms map[string]bool, requested requirements, base *delta) policy {
 	clearTerms()
+	clear(compared)
 	checkLogic()
 	need(requested.function || requested.atomic || word.MatchString(output), "invalid mutable slice name")
 	need(requested.state == "" || (requested.serve || requested.file) && requested.state != output && word.MatchString(requested.state), "invalid state slice name")
@@ -328,6 +349,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 	_, pair := named["duo_machine_code"]
 	var stackWords uint64
 	streamOpen := false
+	shape := ""
 	var width resultWidth
 	if pair {
 		_, signed := named["program_i32"]
@@ -369,6 +391,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		} else {
 			need(contract == streamContract(stack), "unexpected stream calling convention")
 		}
+		compared["program_contract"] = true
 		claims = []string{"program_contract", "program_sized"}
 		if requested.command {
 			commandBindings()
@@ -417,7 +440,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 			natural(definition("program_size")) == uint64(len(image)-92), "unexpected atomic image size")
 		need(bytes.Equal(byteList("atomic_machine"), image) && bytes.Equal(byteList("program_machine"), image[92:]),
 			"atomic entry or transition differs from proved machine code")
-		need(thaw(theorem(entry))[0] == atomicEntry(stack), "unexpected atomic entry point or transition")
+		needSame(entry, atomicEntry(stack), "unexpected atomic entry point or transition")
 		modelNames = append(modelNames, "lse_owner", "lse_schedule", "lse_observe", "lse_commit", "lse_runs", "lse_post")
 		claims = append(claims, "lse_ldar_decode", "lse_casal_decode", "lse_finite", "lse_linked", "atomic_made", "atomic_sized", "atomic_requires", entry)
 	} else if requested.region {
@@ -457,10 +480,10 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		if words {
 			need(bytes.Equal(byteList("region_word_stub"), inner[276:prefix]), "word region adapter differs from proved machine code")
 		}
-		need(thaw(theorem("region_machine_code"))[0] == regionEntry(stack, words, false), "unexpected region entry point or callback")
+		needSame("region_machine_code", regionEntry(stack, words, false), "unexpected region entry point or callback")
 		if requested.scoped {
 			stack += 32
-			need(thaw(theorem(entry))[0] == regionEntry(stack, words, true), "unexpected scoped region entry or cleanup")
+			needSame(entry, regionEntry(stack, words, true), "unexpected scoped region entry or cleanup")
 		}
 		modelNames = append(modelNames, "vm_step", "vm_live", "vm_ends", "vm_post", "region_owner", "region_post", "region_limit")
 		claims = append(claims, "vm_machine_code", "region_made", "region_sized", "region_requires", "region_result", "region_machine_code")
@@ -475,7 +498,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 			result = source.signature()
 			length = 60
 		}
-		need(thaw(theorem(entry))[0] == resultEntry(public, stack, width, source), "unexpected Result entry or payload")
+		needSame(entry, resultEntry(public, stack, width, source), "unexpected Result entry or payload")
 		prefix, code := byteList("duo_stub"), byteList("program_machine")
 		need(len(prefix) == length && len(code) > 0 && len(code)%4 == 0 && natural(definition("program_size")) == uint64(len(code)) &&
 			natural(definition("duo_size")) == uint64(len(image)) && len(image) == len(prefix)+len(code) &&
@@ -517,14 +540,14 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 			need(bytes.Equal(head[:100], byteList("argv_machine")) && bytes.Equal(head[100:], byteList("start_machine")) &&
 				natural(definition("head_size")) == 240 && natural(definition("argv_size")) == 100 &&
 				natural(definition("start_size")) == 140, "unexpected command startup layout")
-			need(thaw(theorem(entry))[0] == commandEntry(stack, offset), "unexpected command entry point or buffer placement")
-			need(thaw(theorem("program_status"))[0] == commandStatus(stack, offset), "unexpected command status theorem")
+			needSame(entry, commandEntry(stack, offset), "unexpected command entry point or buffer placement")
+			needSame("program_status", commandStatus(stack, offset), "unexpected command status theorem")
 			modelNames = append(modelNames, "entry_args", "argseq", "command_status", "puts", "exit_code")
 			claims = append(claims, "argv_installed", "start_installed", "argv_sized", "start_sized", "head_made", "head_sized", "program_status")
 		} else {
 			format = streamFormat
 			checkImage(image, machine, "start", streamStartSize, 1<<20)
-			need(thaw(theorem(entry))[0] == streamEntry(stack, offset), "unexpected stream entry point or buffer placement")
+			needSame(entry, streamEntry(stack, offset), "unexpected stream entry point or buffer placement")
 		}
 		modelNames = append(modelNames, "treaches", "tlog", "sys_conv", "meets2", "stream_told", "rd_ok", "gread", "ecount", "io_ok", "gwrote", "wcount")
 		if streamOpen {
@@ -540,7 +563,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		claims = append(claims, "linux_made", "linux_sized", entry)
 	} else if requested.file {
 		need(requested.state != "", "expected file state owner")
-		machine, entry, format = "file", "program_file", fileFormat
+		machine, entry, format, shape = "file", "program_file", fileFormat, "file"
 		checkImage(image, machine, "fd", 260, 3<<20)
 		modelNames = append(modelNames, "fd_reaches", "fd_next", "fd_safe", "fd_obeys", "fd_flow", "fd_turn")
 		claims = append(claims, "file_ready", "file_made", "file_sized", entry)
@@ -550,22 +573,27 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		contractNames = append(contractNames, "program_ensures")
 		claims = append(claims, "program_again", "served_made", "served_sized", entry)
 		if requested.state == "" {
-			format = serviceFormat
+			format, shape = serviceFormat, "served"
 			checkImage(image, machine, "serve", 156, 2<<20)
 			modelNames = append(modelNames, "kept_word")
 			claims = append(claims, "program_start")
 		} else {
-			format = stateFormat
+			format, shape = stateFormat, "kept"
 			checkImage(image, machine, "keep", 168, 3<<20)
 			modelNames = append(modelNames, "kept_state")
 			contractNames = append(contractNames, "program_requires")
 			claims = append(claims, "program_first", "program_next")
 		}
 	} else {
+		shape = "once"
 		checkImage(image, machine, "start", 172, 2<<20)
 		modelNames = append(modelNames, "treaches", "told")
 		contractNames = append(contractNames, "program_ensures")
 		claims = append(claims, "program_start", "linux_made", "linux_sized", entry)
+	}
+	if shape != "" {
+		offset := (uint64(len(image))+65535)&^uint64(65535) - 256
+		needSame(entry, programEntry(shape, stack, offset), "unexpected "+entry+": extra premise, other result or buffer placement")
 	}
 	p := policy{Format: format, Output: output, Parameters: parameters, Result: result, Owners: owners, Records: records, Stack: stack, StackWords: stackWords, State: requested.state, Claims: map[string]string{}, Review: map[string]string{}}
 	_, inner := named["program_read_code"]
@@ -596,7 +624,7 @@ func checkedPolicy(image []byte, output string, axioms map[string]bool, requeste
 		need(natural(definition("xprogram_size")) == uint64(len(requested.x86)), "expected the proved x86-64 function size")
 		need(bytes.Equal(byteList("xprogram_machine"), requested.x86), "function bytes differ from xprogram_machine")
 		_, calls := defs["xprogram_stack"]
-		need(thaw(theorem("xprogram_machine_code"))[0] == x86Claim(parameters.types(), calls), "unexpected x86-64 calling convention or contract")
+		needSame("xprogram_machine_code", x86Claim(parameters.types(), calls), "unexpected x86-64 calling convention or contract")
 		x86 := newMeaning()
 		if calls {
 			stack := natural(definition("xprogram_stack"))

@@ -9,6 +9,8 @@ pub mod module;
 pub mod narrow;
 pub mod parse;
 pub mod prefix;
+mod shade;
+pub mod stacked;
 mod witness;
 
 pub fn declaration(src: &str) -> Result<model::Declaration, String> {
@@ -25,6 +27,15 @@ pub use flow::Goal;
 pub const VECTORS: &str =
     "no proof is available yet for vectors, compile this program without a proof";
 
+pub const SHADED: &str = "no proof is available yet for ghost parameters beside numbers narrower than usize or more than eight argument words";
+
+pub const THREADS: &str =
+    "no proof is available yet for together, compile this program without a proof";
+
+pub const SLOW: u64 = 33;
+
+pub const WORDS: &str = "no proof is available yet for more than eight argument words with narrow numbers among them, take them as usize";
+
 pub enum Route {
     Tree(Box<model::Model>),
     Graph(Box<flow::Unit>),
@@ -33,14 +44,33 @@ pub enum Route {
 pub const OPEN: &str = "no proof is available yet for system calls with a stack bound";
 
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
-    let (route, narrow) = (choose(src, goal)?, narrow::Narrow::of(&parse::parse(src)?)?);
-    let Route::Graph(unit) = route else {
-        return Ok(route);
+    let function = parse::parse(src)?;
+    let narrow = narrow::Narrow::of(&function)?;
+    let stacked = stacked::Stacked::of(&function);
+    let drafted = matches!(goal, Goal::Image | Goal::Scalar | Goal::Checked);
+    if stacked.is_some() && narrow.is_some() && !drafted {
+        return Err(WORDS.into());
+    }
+    let shade = shade::Shade::of(&function);
+    if shade.is_some() && (narrow.is_some() || stacked.is_some()) && !drafted {
+        return Err(SHADED.into());
+    }
+    let mut unit = match choose(src, goal)? {
+        Route::Graph(unit) => *unit,
+        tree => return Ok(tree),
     };
-    let mut unit = match narrow {
-        Some(narrow) => narrow.unit(*unit)?,
-        None => *unit,
-    };
+    if let Some(shade) = shade.filter(|_| !drafted) {
+        if !unit.candidate.is_empty() && flow::compile(src, Goal::Image)?.image != unit.image {
+            return Err("the machine code would depend on a ghost parameter".into());
+        }
+        unit = shade.unit(unit)?;
+    }
+    if let Some(stacked) = stacked {
+        unit = stacked.unit(unit)?;
+    }
+    if let Some(narrow) = narrow {
+        unit = narrow.unit(unit)?;
+    }
     let places = parse::place::Places::of(src);
     unit.origins = places.table(&unit.origins, '\t', 1);
     unit.reasons = places.table(&unit.reasons, '\u{1f}', 1);
@@ -78,6 +108,13 @@ fn choose(src: &str, goal: Goal) -> Result<Route, String> {
 
 pub fn reference(src: &str) -> Result<model::Model, String> {
     let function = parse::parse(src)?;
-    function.bare().signature.exported(function.effects)?;
+    let signature = function.bare().signature;
+    if signature.shaded() {
+        return Err("ghost parameters need a control graph".into());
+    }
+    signature.called(function.effects)?;
+    if !function.effects && signature.stacked() > 0 {
+        return Err("more than eight argument words need a control graph".into());
+    }
     model::elaborate(&function)
 }

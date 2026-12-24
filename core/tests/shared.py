@@ -7,6 +7,7 @@ import unittest
 
 waited = 0.0
 proved = []
+older = []
 
 
 def once(key, work, wait=True):

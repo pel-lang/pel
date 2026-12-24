@@ -46,7 +46,11 @@ class Follower(Local):
                 self.ask(encode([b"SET", key, value, *until]))
             else:
                 assert kind == 5, kind
+                at_load = self.store + self.room + 1052
+                replay = ctypes.c_uint32.from_buffer(self.memory, at_load)
+                replay.value = 1
                 reply = self.ask(value)
+                replay.value = 0
                 assert reply[:1] != b"-", (value[:200], reply)
 
 
@@ -99,12 +103,72 @@ def values(rng, name, n):
     )
 
 
+def fields(rng):
+    size = rng.choice((4, 40, 600))
+    have = [
+        b"%d" % x + b"n" * rng.choice((1, size))
+        for x in range(rng.choice((0, 1, 4, 30, 300)))
+    ]
+    pairs = [y for x in have for y in (x, b"v" * rng.randrange(size))]
+    first = [[b"HSET", b"old", *pairs]] if have else []
+    if have and rng.random() < 0.5:
+        some = rng.sample(have, max(1, len(have) // 3))
+        count = b"%d" % len(some)
+        first.append(
+            [b"HPEXPIREAT", b"old", b"%d" % (LATER + 9), b"FIELDS", count, *some]
+        )
+    names = [b"%d" % x + b"n" * rng.choice((1, size)) for x in range(400)]
+    many = rng.choice((1, 2, 9, 200, 1000))
+    chosen = [
+        rng.choice(have or names) if rng.random() < 0.5 else rng.choice(names)
+        for _ in range(many)
+    ]
+    count = b"%d" % many
+    given = [y for x in chosen for y in (x, b"w" * rng.randrange(size + 40))]
+    until = b"%d" % LATER
+    return first, rng.choice(
+        (
+            [b"HSET", b"old", *given],
+            [b"HMSET", b"old", *given],
+            [b"HSETNX", b"old", *given[:2]],
+            [b"HDEL", b"old", *chosen],
+            [b"HSETEX", b"old", b"PXAT", until, b"FIELDS", count, *given],
+            [b"HSETEX", b"old", b"KEEPTTL", b"FIELDS", count, *given],
+            [b"HSETEX", b"old", b"PXAT", b"5", b"FIELDS", count, *given],
+            [b"HGETDEL", b"old", b"FIELDS", count, *chosen],
+            [b"HGETEX", b"old", b"PXAT", until, b"FIELDS", count, *chosen],
+            [b"HGETEX", b"old", b"PERSIST", b"FIELDS", count, *chosen],
+            [
+                b"HPEXPIREAT",
+                b"old",
+                until,
+                rng.choice((b"NX", b"XX", b"GT", b"LT")),
+                b"FIELDS",
+                count,
+                *chosen,
+            ],
+            [
+                b"HPEXPIREAT",
+                b"old",
+                b"5",
+                rng.choice((b"NX", b"XX")),
+                b"FIELDS",
+                count,
+                *chosen,
+            ],
+            [b"HPERSIST", b"old", b"FIELDS", count, *chosen],
+        )
+    )
+
+
 def scene(rng, dumps):
     few = rng.choice((1, 3, 30))
     first = [values(rng, b"old", few)]
     if rng.random() < 0.3:
         first.append([b"PEXPIREAT", b"old", b"%d" % LATER])
-    form = rng.randrange(4)
+    form = rng.randrange(6)
+    if form > 3:
+        return fields(rng)
     if form == 0:
         late = [b"%d" % LATER, rng.choice(dumps), b"REPLACE", b"ABSTTL"]
         return first, [b"RESTORE", b"old", *rng.choice((late, [b"0", *late[1:3]]))]
@@ -139,7 +203,7 @@ def main():
     dumps = []
     for k in range(40):
         source.ask(encode(values(rng, b"d%d" % k, rng.choice((1, 3, 30, 300)))))
-        dumps.append(parsed(source.ask(encode([b"DUMP", b"d%d" % k]))))
+        dumps.append(parsed(source.ask(encode([b"DUMP", b"d%d" % k]))) or dumps[0])
     refused, kinds = 0, {}
     for turn in range(turns):
         first, last = scene(rng, dumps)
@@ -165,15 +229,7 @@ def main():
             if reply[:4] == b"-OOM":
                 refused += 1
                 kinds[last[0]] = kinds.get(last[0], 0) + 1
-                assert last[0] == b"HSETEX" or after == before, (told, before, after)
-                if last[0] == b"HSETEX" and after != before:
-                    fields = [f for f, _ in after[2]]
-                    ends = dict(zip(fields, after[3], strict=True))
-                    new = [f for f in fields if f[:1] == b"e"]
-                    assert all(ends[f] == b":%d" % LATER for f in new), (
-                        told,
-                        ends,
-                    )
+                assert after == before, (told, before, after)
             else:
                 assert reply[:1] != b"-", told
             fault = 0 if left else fault + 1
