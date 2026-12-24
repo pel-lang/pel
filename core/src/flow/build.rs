@@ -70,8 +70,11 @@ pub(super) struct Builder<'a> {
     line: usize,
     spent: Vec<bool>,
     brief: bool,
+    closing: bool,
     tested: bool,
     given: Option<Env>,
+    shown: Vec<(usize, Claim)>,
+    broken: Vec<usize>,
 }
 
 fn jumps(lines: &[Line]) -> bool {
@@ -185,7 +188,10 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
         spent: Vec::new(),
         brief: false,
         tested: false,
+        closing: false,
         given: None,
+        shown: Vec::new(),
+        broken: Vec::new(),
     }
 }
 
@@ -197,11 +203,31 @@ pub(super) fn build(
     (brief, tested): (bool, bool),
     stage: &mut Stage,
 ) -> Result<Flow, String> {
-    let mut b = builder(function, helpers, private);
-    b.brief = brief;
-    b.tested = tested;
+    let b = builder(function, helpers, private);
+    let b = Builder { brief, tested, ..b };
+    built(b, spent, stage)
+}
+
+pub(super) fn closed(
+    function: &Function,
+    helpers: &[Function],
+    private: bool,
+    spent: &[bool],
+    stage: &mut Stage,
+) -> Result<Flow, String> {
+    let b = builder(function, helpers, private);
+    let b = Builder {
+        brief: private,
+        closing: true,
+        ..b
+    };
+    built(b, spent, stage)
+}
+
+fn built(mut b: Builder, spent: &[bool], stage: &mut Stage) -> Result<Flow, String> {
+    let (function, tested) = (b.function, b.tested);
     b.flow.tested = tested;
-    b.flow.sources.part = helpers.len() - usize::from(function.decreases.is_some());
+    b.flow.sources.part = b.helpers.len() - usize::from(function.decreases.is_some());
     b.spent = spent.to_vec();
     b.run(stage).map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
@@ -358,7 +384,7 @@ impl<'a> Builder<'a> {
                 self.flow.blocks[entry].stated.push((*line, claim));
             }
         }
-        self.given = self.tested.then(|| env.clone());
+        self.given = (self.tested || self.closing).then(|| env.clone());
         let kinds = f.results();
         let answers = (0..kinds.len())
             .map(|k| self.flow.term(Node::Answer(k)))
@@ -1570,6 +1596,14 @@ impl<'a> Builder<'a> {
         path.facts.reverse();
         path.claims.reverse();
         path.inner.reverse();
+        if !self.tested && self.broken.contains(&from) {
+            let last = self.shown.iter().filter(|x| x.0 == from);
+            for (_, claim) in last.filter(|x| !x.1.is_plain()) {
+                if !path.claims.contains(claim) {
+                    path.claims.push(claim.clone());
+                }
+            }
+        }
         path
     }
 
@@ -1626,7 +1660,7 @@ impl<'a> Builder<'a> {
                 .flat_map(|f| self.flow.scope(f))
                 .collect::<Vec<_>>();
             used.retain(|&p| claim.bound.is_none_or(|b| b.0 != p));
-            used.iter().any(|p| own.contains(p))
+            (used.iter().any(|p| own.contains(p)) || self.shown.iter().any(|x| x.1 == *claim))
                 && used
                     .iter()
                     .all(|&p| own.contains(&p) || self.flow.reaches(block, p))
@@ -1735,6 +1769,15 @@ impl<'a> Builder<'a> {
         for ((path, map), equal) in paths.iter_mut().zip(&maps).zip(equal) {
             let found = self.renamed(path, map);
             *path = self.visible(&found, block);
+            for &fact in &equal {
+                for fact in self.flow.exact(fact) {
+                    let used = self.flow.scope(fact);
+                    let seen = used.iter().all(|&p| self.flow.reaches(block, p));
+                    if seen && !path.facts.contains(&fact) {
+                        path.facts.push(fact);
+                    }
+                }
+            }
             path.facts.extend(equal);
         }
         self.flow.blocks[block].cases = settled(paths);
@@ -1869,6 +1912,7 @@ impl<'a> Builder<'a> {
                     let env = self.environment(&s);
                     for claim in c.sought().iter().flatten() {
                         let claim = self.flow.claim(&env, claim)?;
+                        self.shown.push((s.block, claim.clone()));
                         self.require(s.block, *line, Reason::Assertion, claim);
                     }
                 }
@@ -1881,6 +1925,7 @@ impl<'a> Builder<'a> {
                     let env = self.environment(&s);
                     for claim in claims {
                         let claim = self.flow.claim(&env, claim)?;
+                        self.shown.push((s.block, claim.clone()));
                         self.require(s.block, *line, Reason::Assertion, claim);
                     }
                 }
@@ -2030,6 +2075,7 @@ impl<'a> Builder<'a> {
                     return Ok(Vec::new());
                 }
                 Stmt::Break => {
+                    self.broken.push(s.block);
                     let scope = self.loops.last_mut().ok_or("break outside a loop")?;
                     s.names.retain(|name, _| scope.outside.contains_key(name));
                     scope.exits.push(s);
@@ -2131,6 +2177,15 @@ impl<'a> Builder<'a> {
         if let Some(Line(_, Stmt::Invariant(claims))) = body.first() {
             let env = self.environment(&inside);
             for (line, claim) in claims {
+                if super::grow::marked(*line) {
+                    match self.flow.claim(&env, claim) {
+                        Ok(claim) => self.flow.blocks[header].stated.push((*line, claim)),
+                        Err(_) => {
+                            self.flow.refused.insert(*line);
+                        }
+                    }
+                    continue;
+                }
                 self.line = *line;
                 let claim = self.flow.claim(&env, claim)?;
                 self.flow.blocks[header].stated.push((*line, claim));

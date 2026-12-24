@@ -167,7 +167,9 @@ that start the program are not proved.
    A caller knows about it only what its `ensures` says, so a proof can also fail because
    a helper promises too little. For a file that has only private functions,
    `pel check FILE` checks each one.
-4. `pel run FILE --checks` tests the same conditions while the program runs, and
+4. While you change a proof, keep `pel check FILE FUNCTION --watch` open in a second
+   window. It checks again after every save and is faster than a new start.
+5. `pel run FILE --checks` tests the same conditions while the program runs, and
    names the line that breaks. A wrong contract shows up fast this way.
 
 ## Further

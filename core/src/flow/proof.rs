@@ -458,6 +458,7 @@ struct Writer<'a> {
     fields: BTreeSet<(u8, u8)>,
     shifts: BTreeSet<(bool, u8)>,
     solve: bool,
+    unsure: Vec<usize>,
     jobs: Vec<Job>,
     callees: &'a [Part],
     private: Option<usize>,
@@ -612,6 +613,8 @@ pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
         failed: Vec::new(),
         unsolved: 0,
         partial: false,
+        lacking: Vec::new(),
+        found: String::new(),
         checks: String::new(),
         left: String::new(),
     }
@@ -620,6 +623,7 @@ pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
 pub(super) struct Probe<'a> {
     pub typed: &'a BTreeSet<String>,
     pub limit: Option<usize>,
+    pub grown: Option<&'a super::grow::Asked>,
     pub memo: &'a cache::Memo,
     pub src: &'a str,
 }
@@ -665,6 +669,7 @@ pub(super) fn unit(
     (solve, apart): (bool, bool),
     probe: &Probe,
 ) -> Result<Unit, String> {
+    let mut missing = Vec::new();
     let mut out = String::new();
     let stack = parts.last().and_then(|p| p.law.signature.stack);
     let kernel = system::kernel(parts)?;
@@ -782,6 +787,7 @@ pub(super) fn unit(
             law,
             code,
             solve,
+            unsure: Vec::new(),
             jobs: Vec::new(),
             goals: Vec::new(),
             told: std::mem::take(&mut told),
@@ -904,10 +910,13 @@ pub(super) fn unit(
         fields = w.fields;
         shifts = w.shifts;
         told = w.told;
+        missing.append(&mut w.unsure);
         drafts.push((text, w.jobs, w.flow.clone(), w.goals));
         if turn == 0 {
+            let numbers = Numbers::of_all(&drafts);
             let (text, unsolved) = expand(std::mem::take(&mut drafts), &mut told, Some(probe.memo));
             out.push_str(&text);
+            missing.extend(numbers.of(&unsolved));
             let failed = failing(&parts[last].flow.lemmas, &spans, &unsolved);
             let fresh = failed.iter().any(|n| !probe.typed.contains(n));
             let limit = probe.limit.unwrap_or(usize::MAX);
@@ -921,7 +930,14 @@ pub(super) fn unit(
             }
         }
     }
-    out.push_str(&expand(drafts, &mut told, None).0);
+    let numbers = Numbers::of_all(&drafts);
+    let (rest, unsolved) = expand(drafts, &mut told, None);
+    missing.extend(numbers.of(&unsolved));
+    let text = |n: &usize| told.get(n).and_then(|t| t.split('\u{1f}').next());
+    let lacking = missing.iter();
+    let lacking = lacking.map(|n| (*n, text(n).unwrap_or_default().to_string()));
+    let lacking = lacking.collect();
+    out.push_str(&rest);
     let sifted = super::bytes::theorems(&out);
     out.insert_str(shared, &sifted);
     let row = |(n, text): (&usize, &String)| format!("{n}\u{1f}{text}\n");
@@ -1043,6 +1059,8 @@ proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid{sound}] q
         failed: Vec::new(),
         unsolved: 0,
         partial: false,
+        lacking,
+        found: String::new(),
         checks: String::new(),
         left: String::new(),
     };
@@ -1216,6 +1234,21 @@ fn solved(
         }
     }
     (texts, answers.into_inner().expect("solver").0)
+}
+
+struct Numbers(BTreeMap<(usize, usize), usize>);
+
+impl Numbers {
+    fn of_all(drafts: &[Draft]) -> Self {
+        let rows = drafts.iter().enumerate();
+        let rows = rows.flat_map(|(d, draft)| draft.3.iter().map(move |&(at, n)| ((d, at), n)));
+        Self(rows.collect())
+    }
+
+    fn of(&self, unsolved: &[(usize, usize)]) -> Vec<usize> {
+        let number = |at| self.0.get(at).copied().unwrap_or(0);
+        unsolved.iter().map(number).collect()
+    }
 }
 
 fn expand(
@@ -1650,6 +1683,34 @@ qed"#,
         parts.join(" ==> ")
     }
 
+    fn enter(lemma: &Proved, j: usize, outer: usize) -> String {
+        let claim = &lemma.ensures[j];
+        match claim.bound {
+            Some(_) if claim.goal.1 == crate::model::Cmp::Ne => {
+                let count = outer + lemma.requires.len();
+                vec!["intro1"; count].join("; ")
+            }
+            _ => "intro".into(),
+        }
+    }
+
+    fn binders(&self, index: usize, skip: Option<usize>, text: &str) -> String {
+        let kinds = &self.flow.lemmas[index].kinds;
+        let named = text
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .collect::<BTreeSet<_>>();
+        let words = super::spec::typed(kinds).into_iter().enumerate();
+        words
+            .filter(|(w, _)| Some(*w) != skip)
+            .map(
+                |(w, typed)| match named.contains(format!("a{w}").as_str()) {
+                    true => format!(" a{w}"),
+                    false => format!(" {typed}"),
+                },
+            )
+            .collect()
+    }
+
     fn joint(&mut self, index: usize, lemma: &Proved) {
         let n = self.count;
         self.count += 1;
@@ -1672,11 +1733,8 @@ qed"#,
             let parts = ends[k..].iter().map(|e| format!("({e})"));
             parts.collect::<Vec<_>>().join(" /\\ ")
         };
-        let all = (0..lemma.words)
-            .map(|w| format!(" a{w}"))
-            .collect::<String>();
         let rest = (0..lemma.words).filter(|w| *w != word);
-        let others = rest.clone().map(|w| format!(" a{w}")).collect::<String>();
+        let others = self.binders(index, Some(word), &format!("{needs}{}", tail(0)));
         let given = rest.map(|w| format!(" \"a{w}\"")).collect::<String>();
         let whole = format!("(!{}. {needs}({}))", others.trim_start(), tail(0));
         let at = |text: &str, value: &str| {
@@ -1691,6 +1749,7 @@ qed"#,
         let mut again = String::new();
         let open = if ends.len() > 1 { "cases tail0; " } else { "" };
         for (j, end) in ends.iter().enumerate() {
+            let others = self.binders(index, Some(word), &format!("{needs}{end}"));
             writeln!(
                 again,
                 "    have again_{j} \"!m0{others}. m0 <= a{word} ==> {}\"\n    {{ intro; have inner \"{}\" {{ apply past {{ assumption }} }}; have tail0 \"{}\" {{ apply inner{given} >> assumption }}; {open}have piece \"{}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} }}",
@@ -1727,6 +1786,7 @@ qed"#,
         )
         .unwrap();
         for (j, end) in ends.iter().enumerate() {
+            let all = self.binders(index, None, &format!("{needs}{end}"));
             writeln!(
                 self.out,
                 "theorem {name}_{j}: !(h:num -> num){all}. {needs}{end}\nproof intro; have tail0 \"{}\" {{ apply checked_{n} \"h\" \"a{word}\"{given} >> assumption }}; {open}have piece \"{end}\" {{ assumption }}; {{ assumption | {{ apply piece >> assumption }} }} qed",
@@ -1739,16 +1799,8 @@ qed"#,
     fn shared(&mut self, index: usize, lemma: &Proved) {
         let word = lemma.induction.expect("checked");
         let name = &lemma.name;
-        let all = (0..lemma.words)
-            .map(|w| format!(" a{w}"))
-            .collect::<String>();
         let rest = (0..lemma.words).filter(|w| *w != word);
-        let others = rest.clone().map(|w| format!(" a{w}")).collect::<String>();
         let given = rest.map(|w| format!(" \"a{w}\"")).collect::<String>();
-        let bound = match others.is_empty() {
-            true => String::new(),
-            false => format!("!{}. ", others.trim_start()),
-        };
         let at = |text: &str, value: &str| {
             let bindings = HashMap::from([(format!("a{word}"), value.to_string())]);
             let bindings = bindings.iter().map(|(k, v)| (k.as_str(), v.clone()));
@@ -1757,7 +1809,12 @@ qed"#,
         let count = lemma.ensures.len();
         let texts = (0..count).map(|j| self.statement(lemma, j));
         let texts = texts.collect::<Vec<_>>();
-        let wholes = texts.iter().map(|t| format!("({bound}{t})"));
+        let wholes = texts
+            .iter()
+            .map(|t| match self.binders(index, Some(word), t) {
+                others if others.is_empty() => format!("({t})"),
+                others => format!("(!{}. {t})", others.trim_start()),
+            });
         let wholes = wholes.collect::<Vec<_>>();
         let zero = self.flow.constant(0);
         let one = self.flow.constant(1);
@@ -1773,6 +1830,7 @@ qed"#,
             let n = self.count;
             self.count += 1;
             numbers.push(n);
+            let others = self.binders(index, Some(word), text);
             let end = self.flow.announce(&lemma.ensures[j], &plain);
             writeln!(self.origins, "{n}\t{}\tLemma\t{end}", lemma.line).unwrap();
             let known = Known {
@@ -1807,14 +1865,15 @@ qed"#,
         };
         let whole = join(&format!("a{word}"));
         let (mut zeros, mut steps) = (String::new(), String::new());
-        for (n, whole) in numbers.iter().zip(&wholes) {
+        for (j, (n, whole)) in numbers.iter().zip(&wholes).enumerate() {
+            let enter = Self::enter(lemma, j, lemma.words - 1);
             writeln!(
                 zeros,
-                "    have part \"{}\" {{ intro; apply extract_{n} \"h\"{given} >> assumption }}",
+                "    have part \"{}\" {{ {enter}; apply extract_{n} \"h\"{given} >> assumption }}",
                 at(whole, "0")
             )
             .unwrap();
-            writeln!(steps, "    have part \"{}\" {{ intro; apply checked_{n} \"h\" \"a{word}\"{given} >> assumption }}", at(whole, &more)).unwrap();
+            writeln!(steps, "    have part \"{}\" {{ {enter}; apply checked_{n} \"h\" \"a{word}\"{given} >> assumption }}", at(whole, &more)).unwrap();
         }
         let own = numbers[0];
         writeln!(
@@ -1825,9 +1884,11 @@ qed"#,
         )
         .unwrap();
         for (j, (text, whole)) in texts.iter().zip(&wholes).enumerate() {
+            let all = self.binders(index, None, text);
             writeln!(
                 self.out,
-                "theorem {name}_{j}: !(h:num -> num){all}. {text}\nproof intro; note both {name}_whole{own} \"h\" \"a{word}\"; cases both; have part \"{whole}\" {{ assumption }}; apply part{given} >> assumption qed"
+                "theorem {name}_{j}: !(h:num -> num){all}. {text}\nproof {}; note both {name}_whole{own} \"h\" \"a{word}\"; cases both; have part \"{whole}\" {{ assumption }}; apply part{given} >> assumption qed",
+                Self::enter(lemma, j, 1 + lemma.words)
             )
             .unwrap();
         }
@@ -1837,8 +1898,8 @@ qed"#,
         let n = self.count;
         self.count += 1;
         let Proved { name, words, .. } = lemma;
-        let all = (0..*words).map(|w| format!(" a{w}")).collect::<String>();
         let text = self.statement(lemma, j);
+        let all = self.binders(index, None, &text);
         writeln!(
             self.origins,
             "{n}\t{}\tLemma\t{}",
@@ -1860,13 +1921,10 @@ qed"#,
         let Some(word) = lemma.induction else {
             let given = (0..*words).map(quote).collect::<String>();
             let script = self.situation(index, lemma, j, None, false);
-            writeln!(self.out, "theorem checked_{n}: !(h:num -> num){all}. {text}\nproof\n  {}\n{script}qed\ntheorem {name}_{j}: !(h:num -> num){all}. {text}\nproof intro; apply checked_{n} \"h\"{given} >> assumption qed", "intro1; ".repeat(1 + words + lemma.requires.len())).unwrap();
+            writeln!(self.out, "theorem checked_{n}: !(h:num -> num){all}. {text}\nproof\n  {}\n{script}qed\ntheorem {name}_{j}: !(h:num -> num){all}. {text}\nproof {}; apply checked_{n} \"h\"{given} >> assumption qed", "intro1; ".repeat(1 + words + lemma.requires.len()), Self::enter(lemma, j, 1 + lemma.words)).unwrap();
             return;
         };
-        let others = (0..*words)
-            .filter(|w| *w != word)
-            .map(|w| format!(" a{w}"))
-            .collect::<String>();
+        let others = self.binders(index, Some(word), &text);
         let given = (0..*words)
             .filter(|w| *w != word)
             .map(quote)
@@ -1888,10 +1946,11 @@ qed"#,
         };
         writeln!(
             self.out,
-            "theorem checked_{n}: !(h:num -> num){others}. !a{word}. {text}\nproof\n  {}\n  have zero \"{}\"\n  {{ {enter}\n{first}  }}\n  have step \"!a{word}. ({text}) ==> ({})\"\n  {{ intro1; intro1; {enter}\n{step}  }}\n  apply count_up >> assumption\nqed\ntheorem {name}_{j}: !(h:num -> num){all}. {text}\nproof intro; apply checked_{n} \"h\"{given} \"a{word}\" >> assumption qed",
+            "theorem checked_{n}: !(h:num -> num){others}. !a{word}. {text}\nproof\n  {}\n  have zero \"{}\"\n  {{ {enter}\n{first}  }}\n  have step \"!a{word}. ({text}) ==> ({})\"\n  {{ intro1; intro1; {enter}\n{step}  }}\n  apply count_up >> assumption\nqed\ntheorem {name}_{j}: !(h:num -> num){all}. {text}\nproof {}; apply checked_{n} \"h\"{given} \"a{word}\" >> assumption qed",
             "intro1; ".repeat(*words).trim_end(),
             swap("0"),
             swap(&format!("(a{word} + 1)")),
+            Self::enter(lemma, j, 1 + lemma.words),
         )
         .unwrap();
     }
@@ -1950,9 +2009,17 @@ qed"#,
                 own.append(&mut claim.guards);
                 claim.guards = own;
                 let text = self.flow.announce(&claim, &plain);
+                let unlike = match claim.goal.1 {
+                    crate::model::Cmp::Ne => {
+                        let count = claim.guards.len() + if claim.bound.is_some() { 3 } else { 0 };
+                        let open = "intro1; ".repeat(count);
+                        format!(" | {{ {open}apply {past} >> {TRY} }}")
+                    }
+                    _ => String::new(),
+                };
                 writeln!(
                     out,
-                    "    have before \"{text}\" {{ assumption | {{ intro; apply {past} >> {TRY} }} | {{ apply {past} >> {TRY} }} }}"
+                    "    have before \"{text}\" {{ assumption | {{ intro; apply {past} >> {TRY} }} | {{ apply {past} >> {TRY} }}{unlike} }}"
                 )
                 .unwrap();
                 match i == j {
@@ -2164,6 +2231,11 @@ qed"#,
                 }
             }
         } else if let Some(claim) = claim {
+            let turns = self.flow.blocks.iter().any(|b| !b.loops.is_empty());
+            let base = &self.flow.globals;
+            if self.solve && turns && !Solver::quickly(self.flow, known, base, claim) {
+                self.unsure.push(n);
+            }
             let text = self
                 .flow
                 .warn(&self.doubtful, known, &self.flow.globals, claim);

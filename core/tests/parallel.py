@@ -18,6 +18,7 @@ from paused import checked
 import shared
 import submission
 import verification
+import switches
 import verify
 
 SUITES = {
@@ -169,6 +170,7 @@ def main():
     if args.worker:
         serve()
         return
+    switches.begin(args.bin.resolve(), verify.shared_cache())
     names = [
         (suite, name)
         for suite in args.suites
@@ -222,6 +224,7 @@ def main():
     if record:
         keep_times(record, times)
     print(f"{len(names)} tests, {len(failed)} failed, {skipped} skipped, {total:.0f} s")
+    print(switches.line(args.bin.resolve(), "allowed" if cache else "off"))
     print(f"{len(waiting)} paused")
     for name, reason in waiting.items():
         print("paused", name, "-", reason)

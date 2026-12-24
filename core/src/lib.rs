@@ -11,6 +11,7 @@ pub mod parse;
 pub mod prefix;
 mod shade;
 pub mod stacked;
+pub mod switch;
 mod witness;
 
 pub fn declaration(src: &str) -> Result<model::Declaration, String> {
@@ -74,6 +75,7 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
     let places = parse::place::Places::of(src);
     unit.origins = places.table(&unit.origins, '\t', 1);
     unit.reasons = places.table(&unit.reasons, '\u{1f}', 1);
+    unit.found = places.table(&unit.found, '\t', 0);
     Ok(Route::Graph(Box::new(unit)))
 }
 

@@ -2,6 +2,7 @@ use pel_hol::term::{Kind, Term};
 use pel_prover::{eprintln, library, println, units};
 mod protocol;
 mod service;
+mod switch;
 use pel_prover::script::Script;
 
 fn byte_list(t: &Term, reads: &mut std::collections::BTreeSet<(char, String)>) -> Result<Vec<u8>, String> {
@@ -268,6 +269,10 @@ fn execute(args: Vec<String>, cache: Option<&mut library::Cache>, prepared: Opti
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let stack = if cfg!(target_os = "linux") { 512 << 20 } else { 4 << 30 };
+    if args.first().is_some_and(|arg| arg == "--switches") {
+        std::print!("{}", switch::told());
+        return;
+    }
     if args.first().is_some_and(|arg| arg == "--worker") {
         use service::Mode;
         let mode = match &args[1..] {

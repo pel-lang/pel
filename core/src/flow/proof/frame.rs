@@ -564,7 +564,7 @@ qed"#,
         );
         let text = self.data.filled(&text);
         writeln!(self.out, "{text}").unwrap();
-        let tables = self.data.addresses();
+        let tables = self.data.filled(&self.addresses());
         writeln!(
             self.out,
             r#"

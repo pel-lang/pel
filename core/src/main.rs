@@ -72,7 +72,10 @@ fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
     let (line, text) = (function.line, excerpt(source, function.line));
     let line = Places::of(source).line(line);
     let reasons = format!("fn\u{1f}{line}\u{1f}{}\u{1f}{text}\n", function.name);
-    save(out, &[("reasons.txt", reasons.as_bytes())])?;
+    save(
+        out,
+        &[("reasons.txt", reasons.as_bytes()), ("found.tsv", b"")],
+    )?;
     if !out.join("origins.tsv").exists() {
         save(out, &[("origins.tsv", &[])])?;
     }
@@ -92,6 +95,7 @@ fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
     let files = [
         ("search.txt", found.as_bytes()),
         ("reasons.txt", unit.reasons.as_bytes()),
+        ("found.tsv", unit.found.as_bytes()),
         ("origins.tsv", unit.origins.as_bytes()),
         ("pieces.txt", rows.as_bytes()),
         ("candidate.thy", unit.candidate.as_bytes()),
@@ -106,6 +110,10 @@ fn certificate(unit: &Unit, out: &Path) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let argv = env::args().collect::<Vec<_>>();
+    if argv.get(1).is_some_and(|word| word == "switches") {
+        print!("{}", pel_core::switch::told());
+        return Ok(());
+    }
     if let [_, action, level, source, out, rest @ ..] = argv.as_slice() {
         if action == "caller" {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;

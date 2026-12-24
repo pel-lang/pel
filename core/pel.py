@@ -4,18 +4,21 @@ if sys.version_info < (3, 10):
     sys.exit("pel needs Python 3.10 or later")
 
 import argparse
+import contextlib
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import program
+import switches
 import unneeded as needless
 from contract import functions
-from verify import ROOT, SYSTEM, Rejected, Session, declare, digest, imports, used_files
+from verify import ROOT, SYSTEM, Rejected, Session, declare, digest, imports, shared_cache, used_files
 
 BIN = ROOT / "target/release"
 TOOLS = ("pel-core", "pel-prover", "pel-receive")
@@ -45,6 +48,7 @@ def version():
 
 
 def ready():
+    switches.check(BIN)
     missing = [name for name in TOOLS if not (BIN / name).exists()]
     if missing:
         raise Told(f"the tools are not built, run: sh {ROOT / 'core/build.sh'}")
@@ -128,8 +132,16 @@ def unneeded(args):
     if args.function or args.out or args.contract or args.python or args.lemmas:
         raise Told("--unneeded looks at the whole file, it goes with --seconds, --jobs and --json only")
     text = text_of(args.file)
+    claims = list(needless.Source(text).claims())
+    if not args.json:
+        for item, held in claims:
+            print(f"kept as the claim: {item.name}, {', '.join(f'{n} {word}' for word, n in held.items() if n)}")
+        if not claims:
+            print("nothing to keep as the claim: no public function and none that nobody calls has a contract")
+        sys.stdout.flush()
     made, failed, done = needless.search(text, imports(args.file), BIN, ROOT / "prover/theories", args.seconds, args.jobs)
     source = made.source
+    print(switches.line(BIN, "allowed" if shared_cache() else "off"), file=sys.stderr)
     if failed:
         why = made.why.get(failed)
         reason = f"'{failed}' is not proved. First: pel check {args.file}" if why else f"no proof within {args.seconds} s, give it more with --seconds"
@@ -142,7 +154,8 @@ def unneeded(args):
         def rows(pieces):
             return [{"line": source.line(p.start), "kind": p.kind, "function": p.item.name, "text": source.told(p)} for p in pieces]
 
-        answer = {"pieces": len(source.pieces), "tried": len(made.tried), "finished": done}
+        kept = [{"line": source.line(i.start), "function": i.name, **held} for i, held in claims]
+        answer = {"claims": kept, "pieces": len(source.pieces), "tried": len(made.tried), "finished": done}
         print(json.dumps(answer | {"unneeded": rows(made.gone), "alone": rows(alone), "unused_lemmas": idle}, indent=2))
         return 0
 
@@ -154,7 +167,7 @@ def unneeded(args):
 
     print(f"{args.file}: {len(source.pieces)} pieces of help, {len(made.tried)} tried")
     if made.gone:
-        print(f"{len(made.gone)} are not needed. Without all of them together, the public contracts are proved as before, for the same machine code:")
+        print(f"{len(made.gone)} are not needed. Without all of them together, the claims of the file are proved as before, for the same machine code:")
         show(made.gone)
     if not done:
         if alone:
@@ -169,10 +182,68 @@ def unneeded(args):
     return 0
 
 
+VALID = "A slice is valid if the caller gives a pointer and the number of elements behind it that may be read, for &mut also written. It has less than 2^63 bytes."
+
+
+def discovered(rows):
+    for line, name, text in rows:
+        print(f"  line {line}, {name}: found invariant {text}", flush=True)
+
+
 def check(args):
     ready()
+    if args.find is not None:
+        if args.find < 0:
+            raise Told("--find takes a number from 0 on")
+        os.environ["PEL_FIND"] = str(args.find)
     if args.unneeded:
         return unneeded(args)
+    if args.watch and (args.out or args.json):
+        raise Told("--watch goes on until Ctrl-C, use --out and --json without it")
+    checker = ROOT / "hol/check.py" if args.python else None
+    if args.watch:
+        with contextlib.suppress(KeyboardInterrupt), Session(BIN, ROOT / "prover/theories", checker) as session:
+            watch(args, session)
+        return 0
+    asked = wanted(args)
+    with Session(BIN, ROOT / "prover/theories", checker) as session:
+        failed = proofs(args, session, *asked)
+    if args.out and not failed and not args.json:
+        print(f"wrote {args.out}, check it with: pel verify {args.out} {args.contract or args.file}")
+    return 1 if failed else 0
+
+
+def contents(args):
+    files = [args.file, *([args.contract] if args.contract else [])]
+    try:
+        return [Path(f).read_bytes() for f in [*files, *used_files(args.file, SYSTEM)]]
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def watch(args, session):
+    seen = before = None
+    if contents(args) is None:
+        wanted(args)
+    while True:
+        now = contents(args)
+        if now is None or now == seen or now != before:
+            before = now
+            time.sleep(0.05)
+            continue
+        if seen is not None:
+            print(f"\n{time.strftime('%H:%M:%S')} changed", flush=True)
+        seen = now
+        try:
+            proofs(args, session, *wanted(args))
+        except Told as e:
+            print(e, flush=True)
+        except Rejected as e:
+            print(shorten(e, args.verbose), flush=True)
+        print("waiting for a change, Ctrl-C ends", file=sys.stderr, flush=True)
+
+
+def wanted(args):
     source = read(args.file)
     known = functions(text_of(args.file), private=True)
     used = imports(args.file)
@@ -190,62 +261,75 @@ def check(args):
     if args.contract and len(names) != 1:
         raise Told(f"--contract takes one function, choose: {', '.join(names)}")
     contract = declare([], read(args.contract)) if args.contract else None
+    return source, known, used, names, contract
+
+
+def proofs(args, session, source, known, used, names, contract):
     reports, failed = [], 0
-    checker = ROOT / "hol/check.py" if args.python else None
     contracts = told_by(args.file)
-    with Session(BIN, ROOT / "prover/theories", checker) as session:
-        extra, idle = session.lemmas(source, used)
-        for name in names:
-            label = name or next(iter(contracts), args.file.stem)
-            if sys.stderr.isatty() and not args.json:
-                print(f"{label} ...", end="\r", file=sys.stderr, flush=True)
-            try:
-                chosen = session.choose(source, name, used) if name else source
-                receipt = session.check(chosen, None, args.out, interface=contract, compact=bool(contract))
-            except Rejected as e:
-                failed += 1
-                reports.append({"function": label, "proved": False, "reason": str(e)})
-                if not args.json:
-                    print(f"{label}: not proved", flush=True)
-                    text = shorten(e, args.verbose)
-                    print(indent(text if e.internal else text + holder(args.file, text, name)), flush=True)
-                continue
-            if name and not known[name].public:
-                reports.append({"function": name, "proved": True, "private": True})
-                if not args.json:
-                    print(f"{name}: proved ({receipt['TotalMs'] / 1000:.1f} s)", flush=True)
-                continue
-            reports.append({"function": label, "proved": True, "receipt": receipt})
+    session.weakened, session.chosen, session.stored = [], False, [0, 0]
+    watched = sys.stderr.isatty() and not args.json
+
+    def show(text=""):
+        if watched:
+            print(f"\r\x1b[K{text}", end="", file=sys.stderr, flush=True)
+
+    session.heard = lambda seconds: show(f"the prover has a proof ({seconds:.1f} s), the checker reads it ...")
+    extra, idle = session.lemmas(source, used)
+    for name in names:
+        label = name or next(iter(contracts), args.file.stem)
+        show(f"{label} ...")
+        try:
+            chosen = session.choose(source, name, used) if name else source
+            receipt = session.check(chosen, None, args.out, interface=contract, compact=bool(contract))
+            show()
+        except Rejected as e:
+            show()
+            failed += 1
+            reports.append({"function": label, "proved": False, "reason": str(e)})
             if not args.json:
-                seconds = receipt["TotalMs"] / 1000
-                print(f"{label}: proved, {size(receipt['Bytes'])} of machine code ({seconds:.1f} s)", flush=True)
-                if args.python:
-                    print("  both checkers accepted the proof, the one in Go and the one in Python", flush=True)
-                if label in contracts:
-                    print(indent(contracts[label].told(args.verbose)), flush=True)
-        if not args.json and any("private" in r for r in reports):
-            print("A private function keeps its contract, but no claim names it: write 'pub fn' to hand its proof on.")
-        if not args.json and any("receipt" in r and contracts[r["function"]].slices for r in reports if r["function"] in contracts):
-            print("A slice is valid if the caller gives a pointer and the number of elements behind it that may be read, for &mut also written. It has less than 2^63 bytes.")
-        if idle and args.lemmas:
-            try:
-                session.check(extra)
-                print(f"lemmas: proved ({', '.join(idle)})", file=sys.stderr)
-            except Rejected as e:
-                failed += 1
-                print(f"lemmas: not proved\n{indent(shorten(e, args.verbose))}", file=sys.stderr)
-        elif idle:
-            print(f"note: no function uses these lemmas, so they are not proved: {', '.join(idle)}. Use --lemmas", file=sys.stderr)
-        for note in session.weakened:
-            print(f"note: {note}; this is a gap in the prover", file=sys.stderr)
-        if session.chosen:
-            print("note: the claim holds only for starts with ghosts that meet 'requires'", file=sys.stderr)
+                print(f"{label}: not proved", flush=True)
+                text = shorten(e, args.verbose)
+                print(indent(text if e.internal else text + holder(args.file, text, name)), flush=True)
+            continue
+        rows = session.found if args.found else []
+        more = {"found": [dict(zip(("line", "function", "invariant"), row)) for row in rows]} if args.found else {}
+        if name and not known[name].public:
+            reports.append({"function": name, "proved": True, "private": True} | more)
+            if not args.json:
+                print(f"{name}: proved ({receipt['TotalMs'] / 1000:.1f} s)", flush=True)
+                discovered(rows)
+            continue
+        reports.append({"function": label, "proved": True, "receipt": receipt} | more)
+        if not args.json:
+            seconds = receipt["TotalMs"] / 1000
+            print(f"{label}: proved, {size(receipt['Bytes'])} of machine code ({seconds:.1f} s)", flush=True)
+            discovered(rows)
+            if args.python:
+                print("  both checkers accepted the proof, the one in Go and the one in Python", flush=True)
+            if label in contracts:
+                print(indent(contracts[label].told(args.verbose)), flush=True)
+    if not args.json and any("private" in r for r in reports):
+        print("A private function keeps its contract, but no claim names it: write 'pub fn' to hand its proof on.")
+    if not args.json and any("receipt" in r and contracts[r["function"]].slices for r in reports if r["function"] in contracts):
+        print(VALID)
+    if idle and args.lemmas:
+        try:
+            session.check(extra)
+            print(f"lemmas: proved ({', '.join(idle)})", file=sys.stderr)
+        except Rejected as e:
+            failed += 1
+            print(f"lemmas: not proved\n{indent(shorten(e, args.verbose))}", file=sys.stderr)
+    elif idle:
+        print(f"note: no function uses these lemmas, so they are not proved: {', '.join(idle)}. Use --lemmas", file=sys.stderr)
+    for note in session.weakened:
+        print(f"note: {note}; this is a gap in the prover", file=sys.stderr)
+    if session.chosen:
+        print("note: the claim holds only for starts with ghosts that meet 'requires'", file=sys.stderr)
+    print(session.line(), file=sys.stderr)
     if args.json:
         print(json.dumps(reports, indent=2))
-    elif args.out and not failed:
-        against = args.contract or args.file
-        print(f"wrote {args.out}, check it with: pel verify {args.out} {against}")
-    return 1 if failed else 0
+    return failed
 
 
 def rooms(pairs):
@@ -403,6 +487,8 @@ def verify(args):
     chosen = told_by(args.file).get(name) if name else next(iter(told_by(args.file).values()), None)
     if chosen:
         print(indent(chosen.told(args.verbose)))
+        if chosen.slices:
+            print(VALID)
     if built:
         print(f"{args.program} contains exactly this code, once, at byte {built['at']}")
         print("  the rest of the file, with the code that starts the program, is not proved")
@@ -444,7 +530,10 @@ def parser():
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
     p.add_argument("--python", action="store_true", help="also check the proof with the second checker, written in Python")
     p.add_argument("--lemmas", action="store_true", help="also prove the lemmas that no function uses")
-    p.add_argument("--unneeded", action="store_true", help="find the help that the proofs do not need: asserts, invariants, lemma calls, clauses of private functions")
+    p.add_argument("--watch", action="store_true", help="stay open and check again each time the file is saved, which is faster than a new start")
+    p.add_argument("--unneeded", action="store_true", help="find the help that the proofs do not need: asserts, invariants, lemma calls, clauses of lemmas and of functions that others call")
+    p.add_argument("--found", action="store_true", help="show the invariants that the compiler found by itself")
+    p.add_argument("--find", type=int, metavar="N", help="look N times as long for invariants, 0 does not look for any")
     p.add_argument("--seconds", type=int, default=60, help="the time for --unneeded, 60 if not given")
     p.add_argument("--jobs", type=int, help="how many proofs --unneeded tries at the same time")
     p.add_argument("--verbose", action="store_true", help="show the step of the proof that failed")
@@ -487,7 +576,7 @@ if __name__ == "__main__":
         finally:
             sys.stdout.flush()
         sys.exit(code)
-    except Told as e:
+    except (Told, switches.Unknown) as e:
         sys.exit(f"pel: {e}")
     except Rejected as e:
         sys.exit("pel: " + shorten(e, False))

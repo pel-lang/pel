@@ -21,7 +21,8 @@ from shared import choose
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offer import pack
-from verify import OUTPUT, Rejected, Session, declare, imports
+import switches
+from verify import OUTPUT, Rejected, Session, declare, imports, shared_cache
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -1216,5 +1217,6 @@ if __name__ == "__main__":
     parser.add_argument("-k", action="append", default=[])
     args, other = parser.parse_known_args()
     BIN = args.bin.resolve()
+    switches.begin(BIN, shared_cache())
     other += choose(parser, Submission, args.k)
     unittest.main(argv=[sys.argv[0], *other], verbosity=2)

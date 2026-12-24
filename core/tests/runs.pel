@@ -1,0 +1,157 @@
+use bytes;
+
+spec fn want(p: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else {
+        let w = want(p, n - 1);
+        if w == 0 { p[n - 1] + 1 } else { if w <= 128 { w - 1 } else { 0 } }
+    }
+}
+
+spec fn gain(w: usize) -> usize {
+    if w == 0 { 0 } else { if w <= 128 { 1 } else { w - 126 } }
+}
+
+spec fn made(p: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { made(p, n - 1) + gain(want(p, n - 1)) }
+}
+
+spec fn meant(p: &[u8], n: usize, j: usize) -> usize {
+    if n == 0 { 0 } else { if j < made(p, n - 1) { meant(p, n - 1, j) } else { p[n - 1] } }
+}
+
+lemma grows(p: &[u8], n: usize, m: usize)
+    ensures n <= m ==> made(p, n) <= made(p, m)
+{
+    induction m;
+}
+
+lemma keeps(p: &[u8], n: usize, m: usize, j: usize)
+    ensures n <= m && j < made(p, n) ==> meant(p, m, j) == meant(p, n, j)
+{
+    induction m;
+    grows(p, n, m - 1);
+}
+
+lemma plain(p: &[u8], n: usize, k: usize)
+    requires want(p, n) == 0, p[n] < 128
+    ensures k <= p[n] + 1 ==> want(p, n + 1 + k) == p[n] + 1 - k && made(p, n + 1 + k) == made(p, n) + k
+{
+    induction k;
+}
+
+lemma plain_byte(p: &[u8], n: usize, k: usize, j: usize)
+    requires want(p, n) == 0, p[n] < 128
+    ensures j < k && k <= p[n] + 1 ==> meant(p, n + 1 + k, made(p, n) + j) == p[n + 1 + j]
+{
+    induction k;
+    plain(p, n, k - 1);
+}
+
+lemma repeated(p: &[u8], n: usize)
+    requires want(p, n) == 0, 128 <= p[n]
+    ensures want(p, n + 2) == 0, made(p, n + 2) == made(p, n) + p[n] - 125,
+        want(p, n + 1) == p[n] + 1, made(p, n + 1) == made(p, n)
+{}
+
+lemma repeated_byte(p: &[u8], n: usize, j: usize)
+    requires want(p, n) == 0, 128 <= p[n]
+    ensures made(p, n) <= j ==> meant(p, n + 2, j) == p[n + 1]
+{
+    repeated(p, n);
+}
+
+lemma alike_sizes(a: &[u8], b: &[u8], n: usize)
+    requires n <= a.len(), n <= b.len(), forall j in 0..n: a[j] == b[j]
+    ensures want(a, n) == want(b, n), made(a, n) == made(b, n)
+{
+    induction n;
+}
+
+lemma alike_bytes(a: &[u8], b: &[u8], n: usize, j: usize)
+    requires n <= a.len(), n <= b.len(), forall x in 0..n: a[x] == b[x]
+    ensures meant(a, n, j) == meant(b, n, j)
+{
+    induction n;
+    alike_sizes(a, b, n - 1);
+}
+
+fn run_at(s: &[u8], i: usize) -> usize
+    requires i < s.len()
+    ensures 1 <= result, result <= 130, i + result <= s.len(),
+        forall j in i..i + result: s[j] == s[i],
+        i + 2 < s.len() && s[i] == s[i + 1] && s[i] == s[i + 2] ==> 3 <= result
+{
+    let mut n = 1;
+    while n < 130 && i + n < s.len() && s[i + n] == s[i]
+        invariant 1 <= n, i + n <= s.len(), forall j in i..i + n: s[j] == s[i]
+    { n = n + 1; }
+    return n;
+}
+
+fn plain_at(s: &[u8], i: usize) -> usize
+    requires i < s.len()
+    ensures 1 <= result, result <= 128, i + result <= s.len(),
+        result < 128 && i + result < s.len() ==> i + result + 2 < s.len() && s[i + result] == s[i + result + 1] && s[i + result] == s[i + result + 2]
+{
+    let mut n = 1;
+    while n < 128 && i + n < s.len()
+        invariant i + n <= s.len()
+    {
+        if s.len() - i - n > 2 && s[i + n] == s[i + n + 1] && s[i + n] == s[i + n + 2] { return n; }
+        n = n + 1;
+    }
+    return n;
+}
+
+pub fn pack(out: &mut [u8], s: &[u8]) -> usize
+    requires s.len() + s.len() / 128 + 1 <= out.len()
+    ensures result <= s.len() + s.len() / 128 + 1,
+        want(out[0..result], result) == 0,
+        made(out[0..result], result) == s.len(),
+        forall j in 0..s.len(): meant(out[0..result], result, j) == s[j]
+{
+    let mut i = 0;
+    let mut w = 0;
+    while i < s.len()
+        invariant i <= s.len(), 128 * w <= 129 * i + 128,
+            i == s.len() || i + 2 < s.len() && s[i] == s[i + 1] && s[i] == s[i + 2] || 128 * w <= 129 * i, want(out, w) == 0, made(out, w) == i,
+            forall j in 0..i: meant(out, w, j) == s[j]
+    {
+        snapshot before = out;
+        let n = run_at(s, i);
+        if n >= 3 {
+            out[w] = n + 125;
+            out[w + 1] = s[i];
+            alike_sizes(before, out, w);
+            forall j in 0..i: alike_bytes(before, out, w, j);
+            repeated(out, w);
+            forall j in 0..i: keeps(out, w, w + 2, j);
+            forall j in i..i + n: repeated_byte(out, w, j);
+            w = w + 2;
+            i = i + n;
+        } else {
+            let k = plain_at(s, i);
+            out[w] = k - 1;
+            copy(out[w + 1..w + 1 + k], s[i..i + k]);
+            alike_sizes(before, out, w);
+            forall j in 0..i: alike_bytes(before, out, w, j);
+            plain(out, w, k);
+            forall j in 0..i: keeps(out, w, w + 1 + k, j);
+            forall j in 0..k: plain_byte(out, w, k, j);
+            w = w + 1 + k;
+            i = i + k;
+        }
+    }
+    alike_sizes(out, out[0..w], w);
+    forall j in 0..i: alike_bytes(out, out[0..w], w, j);
+    return w;
+}
+
+pub fn there_and_back(back: &mut [u8], text: &mut [u8], s: &[u8]) -> (usize, bool)
+    requires s.len() + s.len() / 128 + 1 <= text.len(), s.len() <= back.len()
+    ensures result.1 == true, result.0 == s.len(), forall j in 0..s.len(): back[j] == s[j]
+{
+    let n = pack(text, s);
+    let (size, good) = unpack(back, text[0..n]);
+    return (size, good);
+}

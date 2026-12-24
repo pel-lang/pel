@@ -2,7 +2,7 @@ use super::{Claim, Condition, Expr, Line, Parser, Stmt};
 
 type Claims = Vec<(usize, Claim)>;
 
-pub(super) fn visit(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
+pub(crate) fn visit(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
     match e {
         Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_) => {}
         Expr::Predicate(c) => {
@@ -27,20 +27,20 @@ pub(super) fn visit(e: &mut Expr, f: &mut impl FnMut(&mut Expr)) {
 }
 
 impl Claim {
-    pub(super) fn each(&mut self, f: &mut impl FnMut(&mut Expr)) {
+    pub(crate) fn each(&mut self, f: &mut impl FnMut(&mut Expr)) {
         for Condition(a, _, b) in self.guards.iter_mut().chain([&mut self.goal]) {
             visit(a, f);
             visit(b, f);
         }
     }
 
-    pub(super) fn any(&self, mut f: impl FnMut(&Expr) -> bool) -> bool {
+    pub(crate) fn any(&self, mut f: impl FnMut(&Expr) -> bool) -> bool {
         let mut found = false;
         self.clone().each(&mut |e| found |= f(e));
         found
     }
 
-    pub(super) fn rename(&mut self, from: &str, to: &str) {
+    pub(crate) fn rename(&mut self, from: &str, to: &str) {
         self.each(&mut |e| {
             if matches!(e, Expr::Name(own) if own == from) {
                 *e = Expr::Name(to.into());

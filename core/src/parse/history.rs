@@ -51,7 +51,7 @@ pub(super) fn found(e: &Expr, out: &mut BTreeSet<String>) {
 }
 
 impl Claim {
-    pub(super) fn names(&self) -> BTreeSet<String> {
+    pub(crate) fn names(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         if let Some((_, lo, hi)) = &self.range {
             found(lo, &mut out);

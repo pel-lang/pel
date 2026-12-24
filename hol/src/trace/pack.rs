@@ -1,10 +1,11 @@
+use crate::term::Name;
 use std::collections::HashMap;
 
 const OPS: [(&str, &str); 27] = [
     ("begin", "-"),
     ("tv", "y w"),
     ("ta", "y w y*"),
-    ("v", "t w y"),
+    ("v", "t x y"),
     ("c", "t w y"),
     ("b", "t n y"),
     ("a", "t t t"),
@@ -102,7 +103,12 @@ fn shape(op: usize) -> (u8, &'static str) {
     (kind.as_bytes()[0], args.trim_start())
 }
 
-pub fn pack(block: &str, names: &mut Names, mut uses: impl FnMut(usize) -> usize) -> Option<Vec<u8>> {
+pub fn pack<'a>(
+    block: &'a str,
+    names: &mut Names,
+    long: impl Fn(&'a str) -> Option<&'a str>,
+    mut uses: impl FnMut(usize) -> usize,
+) -> Option<Vec<u8>> {
     let ops: HashMap<&str, usize> = OPS.iter().enumerate().map(|(i, (name, _))| (*name, i)).collect();
     let mut out = Vec::with_capacity(block.len() / 4);
     let mut counts = [0usize; 3];
@@ -111,9 +117,9 @@ pub fn pack(block: &str, names: &mut Names, mut uses: impl FnMut(usize) -> usize
         let op = *ops.get(words.next()?)?;
         let (kind, args) = shape(op);
         out.push(op as u8);
-        let mut one = |out: &mut Vec<u8>, kind: u8, word: &str| -> Option<()> {
-            if kind == b'w' {
-                number(out, names.of(word));
+        let mut one = |out: &mut Vec<u8>, kind: u8, word: &'a str| -> Option<()> {
+            if matches!(kind, b'w' | b'x') {
+                number(out, names.of(if kind == b'x' { long(word)? } else { word }));
                 return Some(());
             }
             let n = word.parse::<usize>().ok().filter(|n| n.to_string() == word)?;
@@ -149,7 +155,14 @@ pub fn pack(block: &str, names: &mut Names, mut uses: impl FnMut(usize) -> usize
     Some(out)
 }
 
-pub fn unpack(body: &[u8], names: &[&str], uses: &[usize], id: usize, out: &mut String) -> Option<()> {
+pub fn unpack(
+    body: &[u8],
+    names: &[&str],
+    variables: &[Name],
+    uses: &[usize],
+    id: usize,
+    out: &mut String,
+) -> Option<()> {
     let mut read = Reader(body);
     let mut counts = [0usize; 3];
     while !read.0.is_empty() {
@@ -157,9 +170,10 @@ pub fn unpack(body: &[u8], names: &[&str], uses: &[usize], id: usize, out: &mut 
         let (kind, args) = OPS.get(op).map(|_| shape(op))?;
         out.push_str(OPS[op].0);
         let mut one = |read: &mut Reader, kind: u8| -> Option<()> {
-            if kind == b'w' {
+            if matches!(kind, b'w' | b'x') {
+                let n = read.number()?;
                 out.push(' ');
-                out.push_str(names.get(read.number()?)?);
+                out.push_str(if kind == b'x' { variables.get(n)? } else { names.get(n)? });
                 return Some(());
             }
             let n = match (kind, class(kind)) {
@@ -200,18 +214,19 @@ mod tests {
     fn a_moved_block_only_changes_its_references() {
         let mut names = Names::default();
         let mut old = vec![];
-        let body = pack(BLOCK, &mut names, |id| {
+        let body = pack(BLOCK, &mut names, Some, |id| {
             old.push(id);
             old.len() - 1
         })
         .unwrap();
         assert_eq!(old, [41, 7]);
         let list = names.list.iter().map(String::as_str).collect::<Vec<_>>();
+        let plain = list.iter().map(|&n| n.into()).collect::<Vec<Name>>();
         let mut same = String::new();
-        unpack(&body, &list, &[41, 7], 90, &mut same).unwrap();
+        unpack(&body, &list, &plain, &[41, 7], 90, &mut same).unwrap();
         assert_eq!(same, BLOCK);
         let mut moved = String::new();
-        unpack(&body, &list, &[3, 12], 100, &mut moved).unwrap();
+        unpack(&body, &list, &plain, &[3, 12], 100, &mut moved).unwrap();
         let expected = BLOCK.replace("SEALED 41", "SEALED 3").replace("SEALED 7", "SEALED 12");
         assert_eq!(moved, expected.replace("seal 90", "seal 100"));
         assert!(body.len() * 3 < BLOCK.len());
@@ -221,18 +236,19 @@ mod tests {
     fn unknown_or_damaged_blocks_are_refused() {
         let mut names = Names::default();
         for text in ["begin\nNEW 1\n", "begin\nREFL 0\n", "begin\ntv\n", "begin\ntv a b\n", "seal 01 0\n"] {
-            assert!(pack(text, &mut names, |id| id).is_none(), "{text}");
+            assert!(pack(text, &mut names, Some, |id| id).is_none(), "{text}");
         }
-        let body = pack(BLOCK, &mut names, |_| 0).unwrap();
+        let body = pack(BLOCK, &mut names, Some, |_| 0).unwrap();
         let list = names.list.iter().map(String::as_str).collect::<Vec<_>>();
+        let plain = list.iter().map(|&n| n.into()).collect::<Vec<Name>>();
         for at in 0..body.len() {
             for bit in 0..8 {
                 let mut bad = body.clone();
                 bad[at] ^= 1 << bit;
-                let _ = unpack(&bad, &list, &[1], 2, &mut String::new());
+                let _ = unpack(&bad, &list, &plain, &[1], 2, &mut String::new());
             }
-            let _ = unpack(&body[..at], &list, &[1], 2, &mut String::new());
+            let _ = unpack(&body[..at], &list, &plain, &[1], 2, &mut String::new());
         }
-        assert!(unpack(&body, &list, &[], 2, &mut String::new()).is_none());
+        assert!(unpack(&body, &list, &plain, &[], 2, &mut String::new()).is_none());
     }
 }

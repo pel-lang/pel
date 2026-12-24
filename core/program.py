@@ -9,10 +9,12 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import switches
 from verify import ROOT, SYSTEM, used_files
 
 TOOL = ROOT / "target/release/pel-core"
 CODE = 0x400000
+HEAD = 0x1000
 ROOMS = {"&mut [u8]": 1, "&mut [u16]": 2, "&mut [u32]": 4, "&mut [u64]": 8}
 THREADS = "&mut Threads"
 REGION = 131072
@@ -290,13 +292,13 @@ def linux(body, rooms, folder):
     text = start("linux", rooms)
     code = section(assemble(text, folder, "linux").read_bytes(), b".text") + body
     ident = b"\x7fELF\x02\x01\x01"
-    entry, size = CODE + 0x1000, 0x1000 + len(code)
+    entry, size = CODE + HEAD, HEAD + len(code)
     head = struct.pack(
         "<16sHHIQQQIHHHHHH", ident, 2, 183, 1, entry, 64, 0, 0, 64, 56, 2, 0, 0, 0
     )
     head += struct.pack("<IIQQQQQQ", 1, 5, 0, CODE, CODE, size, size, 0x10000)
     head += struct.pack("<IIQQQQQQ", 0x6474E551, 6, 0, 0, 0, 0, 0, 16)
-    return head.ljust(0x1000, b"\0") + code
+    return head.ljust(HEAD, b"\0") + code
 
 
 def hosted(body, rooms, folder, out, system, *more):
@@ -406,6 +408,7 @@ def fitting(folder, names, given, rooms, grow):
 def build(source, function, system, out, rooms, checks=None, grow=False):
     if checks and system != SYSTEM:
         raise ValueError("tests at run time need the system of this machine")
+    switches.check(TOOL.parent)
     text = Path(source).read_text()
     names = parameters(text, function)
     unknown = set(rooms) - {name for name, *_ in names}
@@ -482,5 +485,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as e:
+    except (ValueError, OSError, subprocess.CalledProcessError, switches.Unknown) as e:
         sys.exit(f"error: {e}")

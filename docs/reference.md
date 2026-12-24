@@ -439,13 +439,27 @@ while i < s.len()
 
 `invariant` states what is true before the first round and after each one. After the loop the
 proof knows the invariants and that the condition is false, and nothing else about the variables
-that the loop changes. The compiler finds many simple bounds itself. For everything about the
-contents of slices, write the invariant.
+that the loop changes. The compiler finds many simple bounds itself.
+
+If a proof fails without an invariant, the compiler also looks for the invariants that follow from
+the contract, and tries again:
+
+- a clause of the contract up to the counter: `out[j] == s[j]` for all `j` below `i`,
+- a variable that holds the value of a recursive `spec fn` so far: `h == hash(s, i)`,
+- what a called function, a lemma or an `assert` in the function asks for,
+- what the loop leaves as it was, such as `io.sent == old(io.sent)`.
+
+`pel check FILE --found` prints what it found and the proof needs, in the form in which you could write
+it. Only the prover decides whether it holds, as for your own invariants, and both work together. Write
+the invariant yourself if it says more than the contract, such as `sent <= used`.
+
+The search has a limit that does not depend on the speed of the computer. A refusal says if it
+stopped there. `--find 10` looks ten times as long, and `--find 0` does not look at all.
 
 After `break` the loop has two ends. The proof follows both, so after the loop it knows the invariants
 and either that the condition is false or what held at the `break`. That works by itself for facts
-about numbers and single elements. A `forall` that you showed before the `break` has to be stated once
-more behind the loop. The proof then looks at each end alone:
+about numbers and single elements, and for a `forall` that an `assert` states right before the
+`break`. You can also state it behind the loop. The proof then looks at each end alone:
 
 ```pel
 while at < s.len()
@@ -1000,9 +1014,13 @@ pel check largest.pel --unneeded
 ```
 
 It takes out one piece at a time: an `assert`, a clause of an `invariant`, a `snapshot`, a call of a
-lemma, an `induction`, a clause of a private function or a lemma. It then proves what depends on it.
-In the end it proves the file without all the listed pieces together: public functions keep their
-contracts, and the machine code is the same. The file itself is not changed.
+lemma, an `induction`, a clause of a lemma or of a private function that others call. It then proves
+what depends on it. In the end it proves the file without all the listed pieces together, for the same
+machine code. The file itself is not changed.
+
+Public functions and functions that nobody calls keep their contracts: these are the claim of the file.
+The output names them first, for example `kept as the claim: validate, 3 ensures`. If there is no such
+contract, it says that there is nothing to keep; the proof then shows only that the code is safe.
 
 - It stops after 60 seconds, or after `--seconds N`, and prints what is known by then. A program of 300
   lines can need two or three minutes for everything. `--jobs N` limits how many proofs run at once.
@@ -1053,7 +1071,8 @@ bytes of the program, with the call instructions in them. It says, for every
 sequence of answers that the contracts of the calls allow:
 
 - The program makes only calls that the system file lists, with arguments that
-  satisfy their `requires`.
+  satisfy their `requires`. If it names `io` and makes no call at all, its claim
+  still allows one: the shortest that the file declares, `close`.
 - It always reaches its next call or its end. It never faults or runs forever
   between two calls.
 - When it returns, its own `ensures` holds.

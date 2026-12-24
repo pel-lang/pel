@@ -489,7 +489,11 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
         .any(|w| (w[0].1, w[1].1) == ("with", "io"));
     Ok(format!(
         "{text}\nfn {name}_alone(x: usize{}) -> usize{} stack {}\n{{ return x; }}\n",
-        if threads { ", threads: &mut Threads" } else { "" },
+        if threads {
+            ", threads: &mut Threads"
+        } else {
+            ""
+        },
         if io || threads { " with io" } else { "" },
         1 << 20
     ))

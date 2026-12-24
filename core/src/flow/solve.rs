@@ -10,9 +10,16 @@ const CUT: usize = 60;
 const WORK: usize = 100_000_000;
 pub(super) const STOPPED: &str = "\u{6}";
 const LIGHT: usize = 30_000;
+const FAIR: usize = 1_000_000;
+const STEP: usize = 5000;
+
+thread_local! {
+    static PURSE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
 const BRIEF: usize = 400;
 const NEED: usize = 1_000_000;
 const VAIN: usize = 2;
+const UNLIKE: usize = 3;
 const DOMAIN: u64 = 64;
 const SPLITS: usize = 24;
 const DEPTH: usize = 3;
@@ -110,6 +117,7 @@ pub(super) struct Solver<'a> {
     steps: usize,
     lead: bool,
     limit: usize,
+    purse: usize,
     most: usize,
     vain: std::collections::HashMap<Fact, usize>,
     open: bool,
@@ -142,6 +150,7 @@ fn sources(tree: &Tree, out: &mut Vec<Term>) {
 impl<'a> Solver<'a> {
     pub fn new(flow: &'a mut Flow) -> Self {
         flow.work.set(0);
+        let most = flow.most.get().map_or(WORK, |most| most.min(WORK));
         Self {
             flow,
             out: String::new(),
@@ -149,7 +158,8 @@ impl<'a> Solver<'a> {
             steps: 0,
             lead: false,
             limit: STEPS,
-            most: WORK,
+            most,
+            purse: PURSE.with(|p| p.get()),
             vain: std::collections::HashMap::new(),
             open: false,
             focus: None,
@@ -198,7 +208,47 @@ impl<'a> Solver<'a> {
             })
             .or_else(|| Self::ended(flow, known, base, goal))
             .or_else(|| Self::roomy(flow, known, base, goal));
-        found.or_else(|| stopped.then(|| STOPPED.to_string()))
+        let halves = || stopped.then(|| Self::halved(flow, known, base, goal))?;
+        found
+            .or_else(halves)
+            .or_else(|| stopped.then(|| STOPPED.to_string()))
+    }
+
+    fn halved(flow: &Flow, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
+        let (p, low, high) = goal.bound?;
+        let mut facts = base.to_vec();
+        facts.extend(known.facts());
+        let within = |x: Term| {
+            let inside = [Fact(low, Cmp::Le, x), Fact(x, Cmp::Le, high)];
+            let ends = [Fact(x, Cmp::Le, low), Fact(high, Cmp::Le, x)];
+            inside.iter().all(|&f| flow.entails(&facts, f))
+                && !ends.iter().any(|&f| flow.entails(&facts, f))
+        };
+        let ends = known.claims.iter().filter_map(|c| c.bound);
+        let ends = ends.filter(|b| b.1 == low).map(|b| b.2);
+        let mut middles = Vec::new();
+        for x in ends.filter(|&x| within(x)) {
+            if !middles.contains(&x) {
+                middles.push(x);
+            }
+        }
+        let mut flow = flow.clone();
+        flow.halved = true;
+        let var = flow.term(Node::Param(p));
+        let part = |low: Term, high: Term| {
+            let claim = Claim {
+                bound: Some((p, low, high)),
+                ..goal.clone()
+            };
+            Self::fully(&flow, known, base, &claim).filter(|t| t != STOPPED)
+        };
+        middles.into_iter().take(2).find_map(|x| {
+            let first = part(low, x)?;
+            let second = part(x, high)?;
+            let [below, above] = [Fact(var, Cmp::Lt, x), Fact(x, Cmp::Le, var)];
+            let [below, above] = [below, above].map(|f| flow.state(f, &plain));
+            Some(format!("  by_cases \"{below}\"\n  {{\n  have before \"{below}\" {{ assumption }}\n{first}  }}\n  {{\n  have after \"{above}\" {ARITH}\n{second}  }}"))
+        })
     }
 
     fn roomy(flow: &Flow, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -235,7 +285,7 @@ impl<'a> Solver<'a> {
     }
 
     fn stopped(&self) -> bool {
-        self.steps > self.limit || self.flow.work.get() > self.most
+        self.steps > self.limit || self.flow.work.get() > self.most || self.cost() > self.purse
     }
 
     fn ended(flow: &Flow, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -301,6 +351,23 @@ impl<'a> Solver<'a> {
             ..Solver::new(&mut flow)
         };
         solver.prove(known, base, goal).is_some()
+    }
+
+    pub fn fairly(
+        flow: &Flow,
+        known: &Known,
+        base: &[Fact],
+        goal: &Claim,
+        purse: usize,
+    ) -> (bool, usize) {
+        PURSE.with(|p| p.set(purse));
+        let found = Self::quickly(flow, known, base, goal) || {
+            let flow = flow.clone();
+            flow.most.set(Some(FAIR));
+            Self::fully(&flow, known, base, goal).is_some_and(|text| text != STOPPED)
+        };
+        let left = PURSE.with(|p| p.replace(usize::MAX));
+        (found, purse - left)
     }
 
     pub fn directly(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -373,7 +440,18 @@ impl<'a> Solver<'a> {
         self.proved(known, base, goal)
     }
 
+    fn cost(&self) -> usize {
+        self.steps * STEP + self.flow.work.get()
+    }
+
     fn proved(&mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
+        let found = self.searched(known, base, goal);
+        let cost = self.cost();
+        PURSE.with(|p| p.set(p.get().saturating_sub(cost)));
+        found
+    }
+
+    fn searched(&mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
         let mut state = State {
             facts: base.to_vec(),
             rules: Vec::new(),
@@ -3433,6 +3511,10 @@ impl<'a> Solver<'a> {
         if s.facts.iter().any(known) || s.paired.contains(&(x, y, splits)) {
             return false;
         }
+        let same = Fact(x, Cmp::Eq, y);
+        if self.flow.halved && self.vain.get(&same).is_some_and(|&n| n >= UNLIKE) {
+            return false;
+        }
         let mut even = Vec::new();
         let mut moved = false;
         let mut word = 0;
@@ -3498,6 +3580,7 @@ impl<'a> Solver<'a> {
             Some((kind, names, needs))
         });
         let Some((kind, names, needs)) = found else {
+            *self.vain.entry(same).or_default() += 1;
             return false;
         };
         let own = self.flow.words(a, &plain);

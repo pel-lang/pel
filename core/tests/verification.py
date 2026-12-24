@@ -1,12 +1,13 @@
 import argparse
 import ast
 import contextlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import functools
 import json
 import os
 from pathlib import Path
 import platform
+import queue
 import random
 import re
 import resource
@@ -32,6 +33,7 @@ import key_paths
 import leaks
 import meaning
 import modular
+import page
 import signing
 import spelling
 import trees
@@ -48,6 +50,7 @@ import clauses
 import program
 import readings
 import rules
+import switches
 import verify
 from verify import (
     Compiler,
@@ -236,14 +239,6 @@ INNER = r"checked_\d|candidate\d*\.thy|source\d*\.thy|\bh\d+: |^/"
 PLACE = r"(caller \d+, )?line \d+( of \w+\.pel)?: |choose |supply |there is no |up to eight |compact "
 
 
-PROVABLE = """
-    rules store unfold kids parts props unique copy same copied cases inject lists equations
-    same_tree built moves steps recast rest typed cover made typing binders instances types three
-    whole text words opened alike keys kinds refs names spelling entries reads forms lines meant step
-    refer crown letters fixed cells told sorts order maker maketype typeline consts trees sorted back
-    backs backty backdef backcon only given said
-""".split()
-
 class Told(Session):
     """A session whose refusals name a line and no inner step of the proof."""
 
@@ -280,6 +275,29 @@ def unproved(test):
 
 
 WHOLE = CORE / "tests/proved.json"
+ALONE = """
+btree_store.draw_salt btree_store.oldest_reader btree_tool.say_number btree_tool.verdict cache.find
+column_load.date_value column_print.flushed column_run.bounds column_run.claim column_run.number
+column_script.find_name column_script.list_of column_script.plain_number column_script.print_line
+column_tool.draw_seed column_tool.tell_number column_tool.tell_row config.bytes_number cover.walk
+curve.times_low disk.log_put document.tagged dump.dump_check ed25519.begun ed25519.hashed
+forget.clear forget.mark forget.write_node hkdf.hmac hkdf.sha_begin json_check.give_up
+json_check.input_file limbs.compare limbs.wholly load.log_lock log.log_frame lz4.repeat lz4.rush
+lz4.spread lz4_frame.closing lz4_frame.opening lz4_frame.total lz4_tool.measured matrix.check
+nature.pledged net_link.ip_head net_link.link_open net_wire.copy_sum_words rdb.rdb_check
+redis.decimal refusal.renamed regex.has regex.mark_class regex.sign regex_fast.judge
+regex_fast.seek_two replay.chosen_for replay.ends replay.head server.moment server.odd
+sha256.sha_keys sha256.sha_rest sha256.sha_size sha512.sha512_close spelling.copy store.append
+store_set.seek tcp.fresh_part tcp.gap_from tcp_input.options tcp_state.near tcp_state.slot_zero
+terms.find terms.is_tydef terms.locate terms.save tls.certificates tls.resume tls.told_alert
+trace.literal trace.long_code trace.name trace.numeral trace.read_argument trace.seat trace.unlike
+undo.placed_again undo.put_rows undo.put_words verdict.next_file verdict.show_counts
+verdict.show_names verdict.usage wasm.hashed wasm.head_at wasm.is_zero wasm.label wasm.pop
+wasm.slot_of wasm.word_right wasm.words wasm_run.constant_value wasm_tool.message window.fill
+window.next_part zstd.counts zstd.entry zstd.fixed zstd.head zstd.prepare zstd.rank
+zstd.sorted_by_length zstd.spread_codes zstd_frame.skip zstd_frame.wait_for zstd_tool.chosen
+zstd_tool.started
+"""
 DAILY = "21 to 47 minutes and 3.9 GB, set PEL_DAILY=1 and PEL_MEMORY_MB=6000"
 
 
@@ -1223,8 +1241,12 @@ pub fn mixed(p: &mut [u8], t: usize, x: usize, y: usize) -> usize
                 self.assertTrue(self.session.check(source)["OK"])
         kept = b"    for k in 0..8 invariant out[0] == old(out[0]) {"
         self.assertIn(kept, sources["ledger"])
-        with self.assertRaises(Rejected):
-            self.session.check(sources["ledger"].replace(kept, b"    for k in 0..8 {"))
+        found = sources["ledger"].replace(kept, b"    for k in 0..8 {")
+        self.assertTrue(self.session.check(found)["OK"])
+        written = b"    out[1] = a & 65535;"
+        self.assertIn(written, found)
+        with self.assertRaisesRegex(Rejected, "postcondition"):
+            self.session.check(found.replace(written, b"    out[0] = a & 65535;"))
 
     def test_stack_tables(self):
         source = (CORE / "tests/frame/marks.pel").read_bytes()
@@ -2783,7 +2805,7 @@ pub fn last(t: &[u64], x: usize, ghost k: usize) -> usize
             path.write_text(before + new + after)
             reference, _ = self.session.refer(folder)
             common = [*self.session.base, reference]
-            self.session.certify(common, folder, lambda message: False)
+            self.session.certify(common, folder, lambda message: False, queue.SimpleQueue())
 
         claims = (
             ("both", "t 2 (r 31) 64;", "t 1 (r 31) 64;"),
@@ -4197,23 +4219,26 @@ pub fn start(e: &mut [u32], u: &[u8]) -> usize
                 with self.assertRaisesRegex(verify.Rejected, "cannot prove lemma"):
                     self.session.check(self.session.lemmas(text.replace(old, new), used)[0])
 
-    def conclude(self, extra, name, change=lambda used: used, lemmas=False, entry="planted_use"):
+    def conclude(self, extra, name, change=lambda used: used, lemmas=False, entry="tests/planted_use", after=None):
         """The proof of `name` from `extra`, after the definitions that the claim shows.
 
         With `lemmas` the proved lemmas of the program come before it too.
         """
 
         class Theory(Session):
-            def certify(self, common, folder, renew):
+            def certify(self, common, folder, renew, parts):
                 text, pieces = extra, ()
                 if lemmas:
                     text = (folder / "candidate.thy").read_bytes() + b"\n" + extra
-                    pieces = self.divide(common, folder)
-                node, _ = self.candidate.build("candidate", common, [text], name, pieces=pieces)
+                    pieces = self.divide(common, folder, parts)
+                whole = "provable" if after else "candidate"
+                node, _ = self.candidate.build(whole, common, [text], name, pieces=pieces)
                 self.files = [p.path.read_bytes() for p in verify.expand([*common, node])]
+                if after:
+                    after(self, common, folder, node)
                 raise verify.Rejected("proved")
 
-        path = CORE / f"tests/{entry}.pel"
+        path = CORE / f"{entry}.pel"
         used = change([f.read_bytes() for f in verify.used_files(path)])
         with Theory(BIN, ROOT / "prover/theories") as session:
             with self.assertRaises(verify.Rejected) as stopped:
@@ -4237,10 +4262,8 @@ pub fn start(e: &mut [u32], u: &[u8]) -> usize
         self.assertIn("derived_planted", self.concluded(extra, "derived_planted", lemmas=True))
 
     def provable(self, last="whole"):
-        folder = ROOT / "prover/theories/provable"
-        self.assertEqual({f.stem for f in folder.glob("*.thy")}, set(PROVABLE))
-        names = PROVABLE[: PROVABLE.index(last) + 1]
-        return b"\n".join((folder / f"{name}.thy").read_bytes() for name in names)
+        self.assertEqual({f.stem for f in page.FOLDER.glob("*.thy")}, set(page.PROVABLE))
+        return page.theories(page.PROVABLE[: page.PROVABLE.index(last) + 1])
 
     def test_every_derived_theorem_is_provable(self):
         """What the claim calls derived follows by the rules of the logic, written on trees."""
@@ -4252,12 +4275,41 @@ pub fn start(e: &mut [u32], u: &[u8]) -> usize
 
     def test_every_line_that_was_read_holds(self):
         """If the claim holds, each theorem line writes down a proposition that the rules prove."""
-        said = self.concluded(self.provable("said"), "every_line_holds", entry="shown_use")
+        said = self.concluded(self.provable("said"), "every_line_holds", entry="tests/shown_use")
         self.assertIn("axioms: eta, infinity, select\n", said)
         self.assertRegex(said, r"every_line_holds: .*spec_shown_files .* = 1\).* ==> \(+line_holds")
 
+    def follows(self, system, name, code=b""):
+        path = EXAMPLES / "holrecords.pel"
+        made, text = self.session, self.work / "input.pel"
+        text.write_bytes(made.choose(path.read_bytes(), "holrecords", imports(path, system)))
+        files = [*made.base, made.select(text)[0]]
+        demands = (self.work / "demands.thy").read_bytes()
+        files.append(made.demands.build("demands", files, [demands])[0])
+        files.append(made.policies.build("policy", made.base, [page.page(system, code)])[0])
+        files.append(made.clients.build("client", files, [page.proof(system, code)], name)[0])
+        command = [sys.executable, "-IB", ROOT / "hol/check.py", *(f.path for f in files)]
+        run = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        self.assertIn("axioms: eta, infinity, select\n", run.stdout)
+        return run.stdout
+
+    def test_the_page_follows_from_the_contract(self):
+        """The page for a stranger, from the contract of the checker's image, for every image."""
+        said = self.follows("macos", "fits")
+        self.assertRegex(said, r"fits: \(!x0\. \(\(guaranteed x0\) ==> \(policy x0\)\)\)")
+
+    def test_the_process_follows_from_the_contract(self):
+        """On Linux the page is about the process: the bytes before the image are proved too."""
+        file = self.work / "holrecords"
+        rooms = verify.NATIVE_ROOMS | verify.RECORD_ROOMS
+        program.build(EXAMPLES / "holrecords.pel", "holrecords", "linux", file, rooms)
+        code = file.read_bytes()[program.HEAD :][: page.STARTED]
+        said = self.follows("linux", "process_fits", code)
+        self.assertRegex(said, r"process_fits: \(!x0\. \(\(guaranteed x0\) ==> \(policy x0\)\)\)")
+
     def test_a_looser_rule_proves_everything(self):
-        """INST, ABS, INST_TYPE and DEFN need their conditions: without one, false follows."""
+        """Six rules without a condition, one at a time: each proves everything."""
         extra = b"\n".join(f.read_bytes() for f in (ROOT / "prover/theories/provable/rules.thy", CORE / "tests/false.thy"))
         for name in ("wrong_rules", "ours_plain"):
             self.assertIn(f"{name}: ", self.concluded(extra, name))
@@ -4290,6 +4342,51 @@ pub fn start(e: &mut [u32], u: &[u8]) -> usize
                 self.assertEqual(files, [])
                 self.assertIn(f": {step}: ", why)
                 self.assertRegex(why.rsplit("|-", 1)[1], goal)
+
+    def test_bad_lines_write_nothing(self):
+        """Words between two blanks, wrong digits, a name before its declaration and a wrong body."""
+        text = page.theories(("rules", "text", "words")) + (CORE / "tests/unread.thy").read_bytes()
+        self.assertIn("defined_before: ", self.concluded(text, "defined_before"))
+
+    def test_each_condition_on_the_text_is_needed(self):
+        """The gaps that the proof found in the claim: with one open, its step has no proof."""
+        others = "(!v11. 0 <= v11 ==> v11 < (load 4 a13 a14) ==> ((spec_others (load 4 a13 a14) a13 a14 a15 v11) = 1))"
+        new = "(!v10. 0 <= v10 ==> v10 < a12 ==> ((spec_new v10 a6 a7 a8 v10) = 1))"
+        letters = "((spec_all_letters a4 a0 a1 a2 (spec_begins_at a0 a1 a2 a3)) = 1)"
+        referred = "((spec_referred (spec_count a2 a0 a1 a2 a3 0) a0 a1 a2 a3) = 1)"
+        bare = "((spec_bare a0 a1 a2 a6 (spec_arg_in a0 a1 a2 a3 a4 a5 a6 1)) = 1)"
+        next_rule = "rule_next_shown", "rules_shown_files"
+        rows = (
+            ("the node of the empty list", next_rule, "((spec_at_cell a6 a7 a8 8) = 8)", "reached_rules", r"spec_at_cell a6 a7 a8 8 = 8"),
+            ("too few nodes", next_rule, "(1 < a12)", "reached_rules", r"1 < a12"),
+            ("a word twice", next_rule, others, "reached_rules", r"spec_others .* = 1"),
+            ("a node twice", next_rule, new, "reached_rules", r"spec_new .* = 1"),
+            ("the first header", ("rule_shown_logic", "rules_shown_files"), "((spec_topped a0 a1 a2 0) = 1)", "reached_rules", r"spec_topped a0 a1 a2 0 = 1"),
+            ("letters of fixed words", ("spec_reads_as", "spec_fixed_name_at"), letters, "name_letters", r"spec_all_letters .* = 1"),
+            ("a reference to nothing", ("spec_read_line",), referred, "read_rightly", r"spec_referred .* = 1"),
+            ("arguments of fixed types", ("spec_known_name",), bare, "bare_given", r"spec_ended .* = 1"),
+        )
+        found = {}
+
+        def variants(session, common, folder, node):
+            reference = (folder / "reference.thy").read_bytes()
+            for i, (name, names, old, step, _) in enumerate(rows):
+                proof = page.theorem(step)
+                for changed in (step, *names):
+                    proof = page.loose(proof, changed)
+                whole = page.loosened(reference, old, old, *names)
+                session.candidate.build(f"kept{i}", [*common, node], [whole + proof])
+                text = page.loosened(reference, old, "(a0 = a0)", *names)
+                try:
+                    session.candidate.build(f"gap{i}", [*common, node], [text + proof])
+                except verify.Rejected as e:
+                    found[name] = str(e.__cause__ or e)
+
+        self.concluded(self.provable("said"), "every_line_holds", entry="tests/shown_use", after=variants)
+        for name, _, _, step, goal in rows:
+            with self.subTest(open=name):
+                self.assertIn(f"loose_{step}: ", found[name])
+                self.assertRegex(found[name].rsplit("|-", 1)[1], goal)
 
     def claim_faults(self, rows, file):
         for name, entry, old, new in rows:
@@ -6790,9 +6887,9 @@ fn f(k: &[u64], a: usize, b: usize) -> usize
         with self.assertRaisesRegex(Rejected, "selected contract"):
             self.session.check(source, interface=weaker)
         reject(swap(source, b"n + s[i]", b"n + s[0]"), "line 9: cannot prove invariant")
-        reject(
-            swap(source, b"n == total(s, i), ", b""), "line 12: cannot prove postcond"
-        )
+        found = swap(source, b"n == total(s, i), ", b"")
+        self.session.check(found)
+        reject(swap(found, b"n + s[i]", b"n + s[0]"), "line 12: cannot prove postcond")
         reject(swap(source, b"return n;", b"return total(s, 0);"), "no machine code")
         reject(swap(source, b"total(s, n - 1)", b"total(s, n)"), "line 1: .* n - 1")
         reject(swap(source, b"total(s, n - 1)", b"total(s)"), "takes 2 arguments")
@@ -7350,6 +7447,47 @@ pub fn f(s: &[u8], n: usize) -> usize
             with self.subTest(source=source), self.assertRaisesRegex(Rejected, reason):
                 self.session.check(self.session.choose(source.encode(), "f"))
 
+    def test_answers_after_a_refusal(self):
+        """A check after a refused one does not read the answer to a preparation that is still open."""
+        good = b"fn f(n: usize) -> usize requires n < 9 ensures result == n + 1 { return n + 1; }"
+        wrong = b"fn g(n: usize) -> usize requires n < 7 ensures result == n + 2 { return n + 1; }"
+        with Session(BIN, ROOT / "prover/theories") as session:
+            session.check(good)
+            worker = session.receiver
+            plain = worker.request
+
+            def slow(request, prefix=b""):
+                if not prefix:
+                    return plain(request)
+                worker.process.stdin.write(prefix + json.dumps(request).encode() + b"\n")
+                worker.process.stdin.flush()
+                time.sleep(2)
+                return json.loads(worker.process.stdout.readline())
+
+            with mock.patch.object(worker, "request", slow):
+                with self.assertRaises(Rejected):
+                    session.check(wrong)
+                self.assertFalse(worker.last.done())
+                session.check(good)
+
+    def test_a_bound_name_differs_from_the_variables(self):
+        """A message does not call the bound variable j if the program has a variable j."""
+        source = b"""pub fn zeros(b: &mut [u8]) -> usize
+    ensures result == b.len(), forall r in 0..result: b[r] == 1
+{
+    let mut j = 0;
+    while j < b.len()
+        invariant j <= b.len(), forall r in 0..j: b[r] == 1
+    { b[j] = 0; j = j + 1; }
+    return j;
+}
+"""
+        for text, name in ((source, "k"), (source.replace(b"j", b"i"), "j")):
+            with self.assertRaises(Rejected) as told:
+                self.session.check(self.session.choose(text, "zeros"))
+            self.assertIn(f"forall {name} in 0..", str(told.exception))
+            self.assertIn(f"b[{name}] == 1", str(told.exception))
+
     def test_words_of_messages(self):
         """What newcomers wrote or did not understand."""
         start = "pub fn f(s: &mut [u8], a: usize) -> usize requires s.len() > 3 {\n"
@@ -7484,29 +7622,24 @@ pub fn r(args: &[u8], room: &mut [u8]) -> usize with io
         ):
             with self.subTest(wrong=name), self.assertRaisesRegex(Rejected, UNPROVED):
                 self.session.check(self.session.choose(source.replace(old, new), name))
+        path = self.work / "show.pel"
+        path.write_text("""use system;
+        const DIGITS: [u8; 4] = [48, 49, 50, 51];
+        const WIDE: [u64; 3] = [7, 8, 9];
+        fn digit(i: usize) -> u8 requires i < 4 ensures result == 48 + i { return DIGITS[i]; }
+        fn show(i: usize, out: &mut [u8]) -> usize with io requires i < 3, out.len() > 0
+        { out[0] = digit(i); let (n, e) = write(1, out[0..1]); if e != 0 { return 0; } return WIDE[i] - 7; }""")
+        text, used = path.read_bytes(), imports(path)
+        self.session.check(self.session.choose(text, "show", used))
+        with self.assertRaisesRegex(Rejected, UNPROVED):
+            self.session.check(self.session.choose(text.replace(b"i < 3", b"i < 4"), "show", used))
 
-    def test_examples_with_tables_alone(self):
-        table, jobs = re.compile(rb"^const \w+: \[", re.M), []
-        for path in sorted(EXAMPLES.glob("*.pel")):
-            text, used = path.read_bytes(), imports(path)
-            if not any(map(table.search, (text, *used))):
-                continue
-            for name in re.findall(r"^fn (\w+)", text.decode(), re.M):
-                chosen = self.session.choose(text, name, used)
-                if len(chosen) < 15000 and table.search(chosen):
-                    jobs.append((f"{path.name} {name}", chosen))
-        self.assertGreater(len(jobs), 40)
-
-        def search(job):
-            try:
-                self.session.compiler.render(("body.bin",), "whole", job[1], OUTPUT)
-            except Rejected as e:
-                return str(e)
-
-        with ThreadPoolExecutor(4) as pool:
-            for (name, _), said in zip(jobs, pool.map(search, jobs), strict=True):
-                with self.subTest(name=name):
-                    self.assertIsNone(said)
+    def test_private_functions_of_the_examples_alone(self):
+        for full in ALONE.split():
+            path, name = full.split(".")
+            path = EXAMPLES / f"{path}.pel"
+            with self.subTest(name=full):
+                self.session.check(self.session.choose(path.read_bytes(), name, imports(path)))
 
     def test_comma_after_the_last_clause(self):
         source = b"""lemma same(n: usize) requires n < 9, ensures n < 10, {}
@@ -7537,8 +7670,10 @@ pub fn r(args: &[u8], room: &mut [u8]) -> usize with io
             return 0;
         }"""
         self.session.check(source)
+        weaker = source.replace(b"0..i: s[k] == 7", b"0..i: s[k] > 6")
+        self.session.check(weaker)
         with self.assertRaisesRegex(Rejected, "line 9: cannot prove postcondition"):
-            self.session.check(source.replace(b"0..i: s[k] == 7", b"0..i: s[k] > 6"))
+            self.session.check(weaker.replace(b"s[i] = 7", b"s[i] = 8"))
         same = source.replace(b"forall k in 0..s.len(): s[k]", b"forall j in 0..s.len(): s[j]")
         self.session.check(same)
         for old, new, reason in (
@@ -7925,6 +8060,237 @@ pub fn run(s: &[u8]) -> KIND {
 }""".replace(b"KIND", kind).replace(b"FIRST", first).replace(b"OTHER", other)
             with self.subTest(kind=kind):
                 self.session.check(self.session.choose(text, "run"))
+
+    def test_a_difference_after_branches_join(self):
+        """Where branches join, a value `left - 1` still tells that `1 <= left`."""
+        text = b"""spec fn some(left: usize) -> bool { 1 <= left && left < 9 }
+spec fn count(s: &[u8], n: usize) -> usize { if n == 0 { 0 } else { count(s, n - 1) + s[n - 1] % 2 } }
+spec fn good(s: &[u8], n: usize, left: usize) -> bool { some(left) == true && (count(s, n) + left) % 3 < 3 }
+lemma next(s: &[u8], n: usize, left: usize)
+    requires n < s.len(), good(s, n, left) == true
+    ensures 1 < left ==> good(s, n + 1, left - 1) == true, left == 1 ==> good(s, n + 1, 8) == true
+{}
+pub fn run(s: &[u8]) -> usize
+{
+    let mut left = 3;
+    let mut n = 0;
+    while n < s.len()
+        invariant n <= s.len(), good(s, n, left) == true
+    {
+        next(s, n, left);
+        if left == 1 { left = 8; } else { left = left - 1; }
+        n = n + 1;
+    }
+    return left;
+}"""
+        source = self.session.choose(text, "run")
+        self.session.check(source)
+        with self.assertRaises(Rejected):
+            self.session.check(source.replace(b"left = 8", b"left = 9"))
+
+    def test_a_lemma_clause_may_leave_out_an_argument(self):
+        """Of several clauses in one lemma each may name other arguments."""
+        text = b"""spec fn small(s: &[u8], from: usize, n: usize) -> bool {
+    if n == 0 { true } else { n <= from || small(s, from, n - 1) == true && s[n - 1] < 9 }
+}
+spec fn sum(s: &[u8], n: usize) -> usize { if n == 0 { 0 } else { sum(s, n - 1) + s[n - 1] } }
+lemma keeps(a: &[u8], b: &[u8], from: usize, n: usize)
+    requires n <= a.len(), n <= b.len(), forall j in 0..n: a[j] == b[j]
+    ensures small(a, from, n) == true ==> small(b, from, n) == true, sum(a, n) == sum(b, n), sum(b, n) == sum(a, n)
+{
+    induction n;
+}
+pub fn f(a: &mut [u8], b: &[u8]) -> usize
+    requires a.len() == b.len(), 0 < a.len(), forall j in 0..a.len(): a[j] == b[j], small(b, 3, b.len()) == true
+    ensures small(a, 3, a.len()) == true, sum(a, a.len()) == sum(b, a.len())
+{
+    keeps(b, a, 3, a.len());
+    return 0;
+}"""
+        source = self.session.choose(text, "f")
+        self.session.check(source)
+        with self.assertRaises(Rejected):
+            self.session.check(source.replace(b"sum(b, n) == sum(a, n)", b"sum(b, n) == from"))
+
+    def test_a_range_in_two_halves(self):
+        """What an `assert` for each half would show is found without it."""
+        path = CORE / "tests/runs.pel"
+        source = self.session.choose(path.read_bytes(), "pack", verify.imports(path))
+        self.session.check(source)
+        with self.assertRaises(Rejected):
+            self.session.check(source.replace(b"out[w] = k - 1", b"out[w] = k"))
+
+    def test_a_lemma_about_what_never_holds(self):
+        """A clause `forall ..: a != b` keeps its variable, also by induction."""
+        text = b"""spec fn odd(s: &[u8], n: usize) -> usize { if n == 0 { 1 } else { odd(s, n - 1) } }
+lemma one(s: &[u8], n: usize)
+    requires n <= s.len(), forall j in 0..n: s[j] != 9
+    ensures forall j in 0..n: s[j] + 1 != 10
+{}
+lemma two(s: &[u8], n: usize)
+    requires n <= s.len(), forall j in 0..s.len(): s[j] != 9
+    ensures forall j in 0..n: s[j] + 1 != 10
+{ induction n; }
+lemma three(s: &[u8], n: usize)
+    requires n <= s.len(), forall j in 0..s.len(): s[j] != 9
+    ensures forall j in 0..n: s[j] + 1 != 10, odd(s, n) == 1, odd(s, n) != 0
+{ induction n; }
+pub fn f(s: &[u8]) -> usize
+    requires forall j in 0..s.len(): s[j] != 9
+    ensures forall j in 0..s.len(): s[j] + 1 != 10, result == 1
+{
+    one(s, s.len());
+    two(s, s.len());
+    three(s, s.len());
+    return 1;
+}"""
+        source = self.session.choose(text, "f")
+        self.session.check(source)
+        with self.assertRaises(Rejected):
+            self.session.check(source.replace(b"s[j] + 1 != 10", b"s[j] + 1 != 11"))
+
+    def found_in(self, text, session=None):
+        session = session or self.session
+        name = re.search(rb"pub fn (\w+)", text)[1].decode()
+        session.check(session.choose(text, name))
+        return [row[2] for row in session.found]
+
+    def test_invariants_from_the_contract(self):
+        """The compiler finds what the author would write, and shows only what is needed."""
+        count = b"""spec fn chars(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { chars(s, n - 1) + if s[n - 1] & 192 != 128 { 1 } else { 0 } }
+}
+pub fn count(s: &[u8]) -> usize
+    ensures result == chars(s, s.len())
+{
+    let mut n = 0;
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] & 192 != 128 { n = n.wrapping_add(1); }
+        i = i + 1;
+    }
+    return n;
+}
+"""
+        self.assertEqual(self.found_in(count), ["n == chars(s, i)", "n <= i"])
+        with self.assertRaisesRegex(Rejected, "no invariant that follows from the contract helps"):
+            self.found_in(count.replace(b"wrapping_add(1)", b"wrapping_add(2)"))
+        written = count.replace(b"i < s.len() {", b"i < s.len()\n        invariant n == chars(s, i), n <= i\n    {")
+        self.assertEqual(self.found_in(written), [])
+        with mock.patch.dict(os.environ, PEL_FIND="0"), Session(BIN, ROOT / "prover/theories") as session:
+            with self.assertRaisesRegex(Rejected, "cannot prove postcondition"):
+                self.found_in(count, session)
+            self.found_in(written, session)
+        copy = b"""pub fn copy_until(out: &mut [u8], s: &[u8], x: usize) -> usize
+    requires out.len() == s.len(), x < 256
+    ensures result <= s.len(), forall j in 0..result: out[j] == s[j],
+        forall j in 0..result: j + 1 < result ==> s[j] != x,
+        result < s.len() ==> result > 0 && s[result - 1] == x
+{
+    let mut i = 0;
+    while i < s.len() {
+        out[i] = s[i];
+        if s[i] == x { return i + 1; }
+        i = i + 1;
+    }
+    return i;
+}
+"""
+        half = copy.replace(b"i < s.len() {", b"i < s.len()\n        invariant forall j in 0..i: out[j] == s[j]\n    {")
+        found = self.found_in(half)
+        self.assertEqual(len(found), 1)
+        self.assertIn("s[j] != x", found[0])
+        for wrong in ((b"out[i] = s[i];", b"out[0] = s[i];"), (b"return i + 1", b"return i")):
+            with self.assertRaises(Rejected):
+                self.found_in(half.replace(*wrong))
+        bound = b"""lemma sorted(v: &[u32], i: usize, n: usize)
+    requires forall k in 0..v.len(): k == 0 || v[k - 1] <= v[k]
+    ensures i <= n && n < v.len() ==> v[i] <= v[n]
+{
+    induction n;
+}
+pub fn lower_bound(v: &[u32], x: u32) -> usize
+    requires forall i in 0..v.len(): i == 0 || v[i - 1] <= v[i]
+    ensures result <= v.len(), forall i in 0..result: v[i] < x, forall i in result..v.len(): v[i] >= x
+{
+    let mut low = 0;
+    let mut high = v.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        forall i in 0..middle: sorted(v, i, middle);
+        forall i in middle..v.len(): sorted(v, middle, i);
+        if v[middle] < x { low = middle + 1; } else { high = middle; }
+    }
+    return low;
+}
+"""
+        fill = b"""pub fn fill(bytes: &mut [u8], value: u8) -> usize
+    ensures result == bytes.len(), forall i in 0..result: bytes[i] == value
+{
+    for i in 0..bytes.len() { bytes[i] = value; }
+    return bytes.len();
+}
+"""
+        self.assertEqual(self.found_in(fill), [])
+        blocks = half.replace(b"        if s[i] == x { return i + 1; }\n", b"").replace(b"\n        invariant forall j in 0..i: out[j] == s[j]\n    ", b"")
+        blocks = blocks[: blocks.index(b",\n        forall")] + blocks[blocks.index(b"\n{") :]
+        (listing,) = self.session.compiler.render(("body.txt",), "compile", self.session.choose(blocks, "copy_until"), verify.OUTPUT)
+        self.assertIn(b"Ldp", listing)
+        called = fill.replace(b"pub fn fill(", b"fn fill(") + b"""pub fn whole(bytes: &mut [u8]) -> usize
+    ensures result == bytes.len(), forall i in 0..result: bytes[i] == 7
+{
+    return fill(bytes, 7);
+}
+"""
+        self.assertEqual(self.found_in(called), ["forall j in 0..i: bytes[j] == value"])
+        found = self.found_in(bound)
+        self.assertEqual(found, ["forall i in 0..low: v[i] < x", "forall i in high..v.len(): v[i] >= x"])
+
+    def test_a_range_shown_before_a_break(self):
+        """What an `assert` shows right before `break` is known after the loop."""
+        text = b"""const NONE: usize = 0;
+spec fn entry(s: &[u8], j: usize) -> bool { j + 1 < s.len() && s[j] == 61 && s[j + 1] != 10 }
+fn next(s: &[u8], from: usize) -> usize
+    requires from <= s.len()
+    ensures from <= result, result <= s.len(), result < s.len() ==> s[result] == 61, forall j in from..result: s[j] != 61
+{
+    let mut i = from;
+    while i < s.len() && s[i] != 61
+        invariant from <= i, i <= s.len(), forall j in from..i: s[j] != 61
+    { i = i + 1; }
+    return i;
+}
+pub fn find(s: &[u8]) -> usize
+    ensures result == NONE ==> forall_none(s, s.len()) == true
+{
+    let mut at = 0;
+    while at < s.len()
+        invariant at <= s.len(), forall j in 0..at: entry(s, j) == false
+    {
+        let end = next(s, at);
+        if end == s.len() {
+            assert forall j in 0..s.len(): entry(s, j) == false;
+            break;
+        }
+        if end + 1 == s.len() { return 1; }
+        if s[end + 1] != 10 { return end + 1; }
+        at = end + 1;
+    }
+    none(s, s.len());
+    return NONE;
+}
+spec fn forall_none(s: &[u8], n: usize) -> bool { if n == 0 { true } else { forall_none(s, n - 1) == true && entry(s, n - 1) == false } }
+lemma none(s: &[u8], n: usize)
+    requires n <= s.len(), forall j in 0..s.len(): entry(s, j) == false
+    ensures forall_none(s, n) == true
+{ induction n; }"""
+        source = self.session.choose(text, "find")
+        self.session.check(source)
+        shown = b"assert forall j in 0..s.len(): entry(s, j) == false;"
+        for new in (b"", b"assert forall j in 1..s.len(): entry(s, j) == false;"):
+            self.assertEqual(source.count(shown), 1)
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(shown, new))
 
     def test_bits_of_known_numbers(self):
         """A specification may combine the bits of two numbers that are known only here."""
@@ -13672,6 +14038,43 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
         command += ["--pieces", str(len(pieces) if count is None else count)]
         return subprocess.run([*command, *rows], capture_output=True, text=True)
 
+    def test_parts_are_read_while_others_are_made(self):
+        source, seen = example("cover"), []
+        with Session(BIN, ROOT / "prover/theories", apart=True) as session:
+            prepare = session.receiver.prepare
+
+            def watched(proofs):
+                reply = prepare(proofs)
+                seen.append((sum(p.piece for p in proofs), reply[0]["Replayed"]))
+                return reply
+
+            session.receiver.prepare = watched
+            self.assertTrue(session.check(source)["OK"])
+            self.assertEqual(max(seen)[0], 5)
+            self.assertGreater(sum(steps for n, steps in seen if n), 0)
+
+        part = functools.partial(verify.Proof, Path("x"), "", piece=True)
+        known, old, new = [verify.Proof(Path("k"), "", "k")], part("old"), part("new")
+
+        def done(proof=None, error=None):
+            job = Future()
+            job.set_exception(error) if error else job.set_result((proof, False))
+            return job
+
+        for last, expected in (
+            (done(new), (*known, new, new)),
+            (done(error=Rejected("no")), (*known, new)),
+        ):
+            worker = mock.Mock(last=None)
+            waiting = queue.SimpleQueue()
+            for item in ([done(old)], [done(new), last], None):
+                waiting.put(item)
+            with ThreadPoolExecutor(1) as pool, verify.Replay(pool, worker) as replay:
+                replay.start(known)
+                replay.follow(known, waiting)
+                prefixes = [prefix for prefix, _ in replay.pending]
+                self.assertEqual(prefixes, [tuple(known), expected])
+
     def test_proof_in_pieces(self):
         source = example("cover")
         plain = self.session.check(source)
@@ -14709,5 +15112,6 @@ if __name__ == "__main__":
     parser.add_argument("-k", action="append", default=[])
     args, other = parser.parse_known_args()
     BIN = args.bin.resolve()
+    switches.begin(BIN, verify.shared_cache())
     other += choose(parser, Verification, args.k)
     unittest.main(argv=[sys.argv[0], *other], verbosity=2)

@@ -7,7 +7,7 @@ import tempfile
 import time
 
 LITERAL = re.compile(r"//[^\n]*|b?\"(?:\\.|[^\"\\])*\"|b?'(?:\\.|[^'\\])'")
-WORDS = re.compile(r"\b(?:requires|ensures|invariant|decreases|example|stack|with|cleared)\b")
+WORDS = re.compile(r"\b(?:requires|ensures|invariant|decreases|example|stack|with|cleared)\b(?=\s*[\w(!])")
 ITEM = re.compile(
     r"^(pub fn|inline fn|system fn|spec fn|fn|lemma|pub const|const|pub enum|enum|pub struct|struct|layout|system|use)\b\s*(\w*)",
     re.M,
@@ -29,6 +29,11 @@ def closing(text, at):
     return len(text)
 
 
+def section(text, at):
+    before = text[:at].rstrip()[-1:]
+    return WORDS.match(text, at) and (before.isalnum() or before in "_)]},")
+
+
 def clauses(text, at, stop):
     parts, start, i = [], at, at
     while i < stop:
@@ -39,7 +44,7 @@ def clauses(text, at, stop):
         if fresh and re.match(r"(?:if|else)\b", text[i:]):
             i = closing(text, text.index("{", i)) + 1
             continue
-        if text[i] in "{;" or fresh and WORDS.match(text, i):
+        if text[i] in "{;" or fresh and section(text, i):
             break
         if text[i] == ",":
             parts.append((start, i))
@@ -88,13 +93,18 @@ class Source:
             for called in set(re.findall(r"\b(\w+)\s*\(", self.masked[item.body : item.stop])):
                 if called in self.items and called != name:
                     self.callers[called].add(name)
+        self.able = [n for n, i in self.items.items() if i.kind in ("pub fn", "fn")]
+        public = {n for n in self.able if self.items[n].public}
+        self.goals = [n for n in self.able if n in public or not self.reaching(n) & {*self.able}]
+        reached = {n for n in self.able if self.reaching(n) & public}
+        self.goals += [n for n in self.able if n not in self.goals and n not in reached and self.lost(n)]
         self.pieces = sorted((p for i in self.items.values() for p in self.found(i)), key=lambda p: p.start)
 
     def found(self, item):
         text, begin = self.masked, item.start
         for m in re.finditer(r"\b(requires|ensures|invariant)\b", text[begin : item.stop]):
             at = begin + m.end()
-            if item.public and at < item.body:
+            if item.name in self.goals and at < item.body:
                 continue
             for a, b in clauses(text, at, item.stop)[0]:
                 yield Piece(item, m[1], a, b, begin + m.start())
@@ -112,6 +122,18 @@ class Source:
             seen.add(caller)
             self.reaching(caller, seen)
         return seen
+
+    def claims(self):
+        for item in sorted((self.items[n] for n in self.goals), key=lambda i: i.start):
+            words = re.finditer(r"\b(requires|ensures)\b", self.masked[item.start : item.body])
+            held = {"requires": 0, "ensures": 0}
+            for m in words:
+                held[m[1]] += len(clauses(self.masked, item.start + m.end(), item.stop)[0])
+            if any(held.values()):
+                yield item, held
+
+    def lost(self, name):
+        return not self.reaching(name) & {*self.goals}
 
     def idle(self):
         able = {name for name, i in self.items.items() if i.kind != "lemma"}
@@ -267,16 +289,7 @@ class Search:
         self.longest = 600
         self.images, self.why, self.times = {}, {}, {}
         self.tried, self.alone, self.gone, self.sets = set(), [], [], {}
-        items = self.source.items
-        able = [n for n, i in items.items() if i.kind in ("pub fn", "fn")]
-        public = {n for n in able if items[n].public}
-        self.able = able
-        self.goals = [n for n in able if n in public or not self.source.reaching(n) & {*able}]
-        reached = {n for n in able if self.source.reaching(n) & public}
-        self.goals += [n for n in able if n not in self.goals and n not in reached and self.lost(n)]
-
-    def lost(self, name):
-        return not self.source.reaching(name) & {*self.goals}
+        self.able, self.goals = self.source.able, self.source.goals
 
     def run(self, *tasks, more=0):
         return self.workers.run(tasks, self.deadline + more, self.longest)

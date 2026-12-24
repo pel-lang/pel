@@ -116,6 +116,9 @@ that an earlier line made. The lines before the first `begin` form a block too.
 | `a function argument` | Application. The function has type `fun A B`, the argument `A`, the result `B` |
 | `l type body` | Abstraction. `type` is the whole type `fun A B`, `body` has type `B`, index 0 in it has type `A` |
 
+The prover calls the variables that it made itself `%0`, `%1` and so on, and starts again in
+each file. This keeps the tables of names small. To a checker they are names like any other.
+
 A proved entry is a set of hypotheses and a conclusion, all of type `bool`.
 Terms are compared as trees, without regard to entry numbers. `s = t` stands for
 `=` at the type `fun A (fun A bool)` applied to both. In the table `H` and `K`
