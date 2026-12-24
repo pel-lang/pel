@@ -56,7 +56,7 @@ static void fill(Column *c, Plan *p, int kind, uint64_t rows, int small, int nul
     uint32_t end = 0;
     if (nulls) memset(data + valid, 0, (rows + 7) / 8);
     for (uint64_t i = 0; i < rows; i++) {
-        c->known[i] = !nulls || draw(4) != 0;
+        c->known[i] = !nulls || (nulls == 2 ? draw(64) == 0 : draw(4) != 0);
         if (nulls) data[valid + i / 8] |= (uint8_t)(c->known[i] << i % 8);
         if (kind == TEXT) {
             uint64_t w = draw((uint64_t)small);
@@ -79,6 +79,10 @@ static void fill(Column *c, Plan *p, int kind, uint64_t rows, int small, int nul
 }
 
 static uint64_t *out;
+#ifdef THREADS
+Result column_threads(uint64_t *, uint64_t, uint8_t *, uint64_t, const uint8_t *, uint64_t, const uint64_t *, uint64_t,
+                      uint64_t, void *, uint64_t);
+#endif
 
 static Result run(const Plan *p, uint64_t outs, int exact) {
     uint64_t need = work_size(p);
@@ -94,6 +98,20 @@ static Result run(const Plan *p, uint64_t outs, int exact) {
     }
     Result r = column_run(out, outs, work_end - need, need, data_end - used, used, steps, p->n);
     if (memcmp(data_end - used, data, used)) fail("input changed", p, r);
+#ifdef THREADS
+    static uint64_t *most, *kept, most_words = 5 * 200 * ROWS + 408;
+    static uint8_t *threads;
+    if (!most) most = (uint64_t *)guarded(8 * most_words), kept = malloc(8 * most_words), threads = guarded(8 << 17) - (8 << 17);
+    uint64_t *whole = most - outs - 408, words = draw(9) << 14, room = need + draw(AREA - need + 1) / 8 * 8;
+    memset(whole, (int)draw(256), 8 * outs), memset(work_end - room, (int)draw(256), room), memcpy(kept, out, 8 * outs);
+    Result s = column_threads(whole, outs + 408, work_end - room, room, data_end - used, used, (uint64_t *)steps, 6 * p->n, draw(12), threads, words);
+    if (!r.answer != !s.answer) fail("threads answer differently", p, s);
+    uint64_t wide = 0;
+    for (size_t i = 0; i < p->n; i++) if (p->steps[i].op == EMIT) wide = p->steps[i].c + 1;
+    if (!r.answer && (r.value != s.value || memcmp(whole, kept, 8 * wide * r.value))) fail("threads give other rows", p, s);
+    if (memcmp(data_end - used, data, used)) fail("threads changed the input", p, s);
+    if (words && *(uint64_t *)(threads + 264)) fail("a block did not run on threads", p, s);
+#endif
     return r;
 }
 
@@ -279,7 +297,7 @@ static void joins(void) {
 }
 
 static Column first, second;
-static uint64_t flags;
+static uint64_t flags, half;
 
 static int order(const Column *c, uint64_t i, uint64_t j, uint64_t f) {
     if (c->known[i] != c->known[j]) return (c->known[i] < c->known[j]) == ((f & NULLS_FIRST) != 0) ? -1 : 1;
@@ -291,32 +309,38 @@ static int order(const Column *c, uint64_t i, uint64_t j, uint64_t f) {
 
 static int compare(const void *a, const void *b) {
     uint32_t i = *(const uint32_t *)a, j = *(const uint32_t *)b;
-    int d = order(&first, i, j, flags & 255);
-    if (!d) d = order(&second, i, j, flags >> 8);
+    int d = order(&first, i % half, j % half, flags & 255);
+    if (!d) d = order(&second, i % half, j % half, flags >> 8);
     return d ? d : (i > j) - (i < j);
 }
 
 static void sorts(void) {
-    static uint32_t want[ROWS];
+    static uint32_t want[2 * ROWS];
     Plan p;
     fresh(&p);
-    uint64_t rows = draw(3) ? draw(30) : draw(ROWS), limit = draw(2) ? 1 + draw(40) : 0;
+    uint64_t rows = draw(3) ? draw(30) : draw(ROWS), limit = draw(2) ? 1 + draw(40) : 0, times = 1 + !draw(3);
     int kinds[] = {(int)draw(8), (int)draw(8)}, sizes[] = {0, 3, 1000};
-    fill(&first, &p, kinds[0], rows, kinds[0] == TEXT ? CASES : sizes[draw(3)], (int)draw(2));
+    fill(&first, &p, kinds[0], rows, kinds[0] == TEXT ? CASES : sizes[draw(3)], (int)draw(3));
     fill(&second, &p, kinds[1], rows, kinds[1] == TEXT ? CASES : sizes[draw(3)], (int)draw(2));
-    static Column place;
-    fill(&place, &p, I16, rows, 1, 0);
-    for (uint64_t i = 0; i < rows; i++) {
-        want[i] = (uint32_t)i;
-        memcpy(data + p.steps[place.step].a + 2 * i, want + i, 2);
+    static Column place[2];
+    half = rows;
+    for (uint64_t k = 0; k < times; k++) {
+        fill(place + k, &p, I16, rows, 1, 0);
+        for (uint64_t i = k * rows; i < (k + 1) * rows; i++) {
+            want[i] = (uint32_t)i;
+            memcpy(data + p.steps[place[k].step].a + 2 * (i - k * rows), want + i, 2);
+        }
     }
     flags = LIST2(draw(4), draw(4));
-    put(&p, STORE, 0, rows + 1, 3, 0, 1);
-    put(&p, SCAN, 0, rows, 0, 0, 0);
-    put(&p, LOAD, 0, first.step, 0, 0, 0);
-    put(&p, LOAD, 1, second.step, 0, 0, 0);
-    put(&p, LOAD, 2, place.step, 0, 0, 0);
-    put(&p, KEEP, 0, LIST3(0, 2, 1), 0, 3, 0);
+    size_t store = put(&p, STORE, 0, times * rows + 1, 3, 0, 1);
+    for (uint64_t k = 0; k < times; k++) {
+        put(&p, SCAN, 0, rows, 0, 0, 0);
+        put(&p, LOAD, 0, first.step, 0, 0, 0);
+        put(&p, LOAD, 1, second.step, 0, 0, 0);
+        put(&p, LOAD, 2, place[k].step, 0, 0, 0);
+        put(&p, KEEP, 0, LIST3(0, 2, 1), 0, 3, 0);
+    }
+    rows *= times;
     put(&p, SORT, limit, 0, LIST2(0, 2), flags, 2);
     put(&p, WALK, 0, 0, 1, 0, 0);
     put(&p, FETCH, 9, 1, 0, 0, 0);
@@ -326,6 +350,41 @@ static void sorts(void) {
     if (r.answer != OK || r.value != made) fail("wrong size of a sort", &p, r);
     qsort(want, rows, sizeof *want, compare);
     for (uint64_t i = 0; i < made; i++) if (out[2 * i + 1] != want[i]) fail("wrong order", &p, r);
+    if (rows < 2) return;
+    p.steps[store].a = rows - 1;
+    r = run(&p, 2 * made, 0);
+    if (r.answer != FULL) fail("more rows than room", &p, r);
+}
+
+static void spread(void) {
+    Plan p;
+    fresh(&p);
+    uint64_t rows = 2 + draw(ROWS - 1), groups = draw(2) ? rows : 1 + draw(rows), mix = draw(1ull << 44) * 2 + 1;
+    size_t at = room(8 * rows);
+    for (uint64_t i = 0; i < rows; i++) {
+        uint64_t x = i % groups * mix;
+        memcpy(data + at + 8 * i, &x, 8);
+    }
+    put(&p, COLUMN, I64, at, 0, 0, rows);
+    size_t store = put(&p, STORE, 0, groups, 3, seeded(1 + draw(12)), 0);
+    put(&p, SCAN, 0, rows, 0, 0, 0);
+    put(&p, LOAD, 0, 0, 0, 0, 0);
+    put(&p, GROUP, 0, 0, 0, 1, 0);
+    put(&p, COUNT, 1, 0, 0, 0, 0);
+    put(&p, MOST, 2, 0, 0, 0, 0);
+    put(&p, WALK, 0, 0, 0, 0, 0);
+    for (int k = 0; k < 3; k++) put(&p, FETCH, k, k, 0, 0, 0);
+    put(&p, EMIT, 0, 0x020100, 0, 3, 0);
+    Result r = run(&p, 4 * groups, 1);
+    if (r.answer != OK || r.value != groups) fail("many groups", &p, r);
+    for (uint64_t g = 0; g < groups; g++) {
+        const uint64_t *row = out + 4 * g;
+        if (row[1] != g * mix || row[2] != rows / groups + (g < rows % groups) || row[3] != g * mix) fail("a group", &p, r);
+    }
+    if (groups < 2) return;
+    p.steps[store].a = groups - 1;
+    r = run(&p, 4 * groups, 0);
+    if (r.answer != FULL) fail("more groups than room", &p, r);
 }
 
 static void texts(void) {
@@ -488,6 +547,7 @@ int main(int argc, char **argv) {
         arithmetic();
         joins();
         sorts();
+        spread();
         texts();
         for (int k = 0; k < 8; k++) changed();
     }

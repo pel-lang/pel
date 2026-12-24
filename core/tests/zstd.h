@@ -7,7 +7,7 @@
 
 typedef struct { uint64_t code, at; } Reply;
 enum { OK, MORE, DRAIN, HEADER, WINDOW, BLOCK, SUM, SIZE, BOOK, FULL };
-enum { CELLS = 8192, LITERALS = 131200 };
+enum { CELLS = 8704, LITERALS = 131200 };
 
 uint64_t zstd_open(uint64_t *t, uint64_t words, uint64_t bound);
 Reply zstd_read(uint64_t *t, uint64_t words, uint8_t *room, uint64_t m, uint8_t *out, uint64_t n,
@@ -52,10 +52,23 @@ static void tables(const uint64_t *t) {
         }
     }
     const uint64_t *h = t + t[22];
-    for (uint64_t i = 0; t[22] && i < 2048; i++) {
-        uint64_t bits = h[i] >> 32 & 15, all = h[i] >> 58, first = i >> (11 - bits) << (11 - bits);
-        need(bits && bits <= 11 && all >= bits && all <= 11, "length of a code", "tables", i);
+    uint64_t width = t[22] == 5408 ? 11 : 64 - t[8200];
+    if (t[22]) need(width >= 1 && width <= 11, "width of the codes", "tables", width);
+    for (uint64_t i = 0; t[22] && i < 1u << width; i++) {
+        uint64_t bits = h[i] >> 32 & 15, all = h[i] >> 58, first = i >> (width - bits) << (width - bits);
+        need(bits && bits <= width && all >= bits && all <= 11, "length of a code", "tables", i);
         need(((h[first] ^ h[i]) & 0xf000000ff) == 0, "cells of a code", "tables", i);
+    }
+}
+
+static void sound(const uint64_t *t, uint64_t size, const char *name) {
+    enum { AT, MOST = 4, FLOOR, HASHED, PHASE = 2, DICT = 15, TREE = 22, OWN = 2080, BOOKED = 5408 };
+    int fine = t[FLOOR] <= t[HASHED] && t[HASHED] <= t[AT] && t[AT] <= size && t[DICT] <= t[AT];
+    fine = fine && t[MOST] <= 131072 && t[PHASE] <= 3 && (!t[TREE] || t[TREE] == OWN || t[TREE] == BOOKED);
+    need(fine, "sound does not hold", name, t[AT]);
+    for (uint64_t k = 0; k < 4096; k++) {
+        uint64_t e = t[k < 2048 ? OWN + k : BOOKED + k - 2048];
+        need(e >> 58 <= 11 && (e >> 40 & 262143) <= 4, "light does not hold", name, k);
     }
 }
 
@@ -70,6 +83,7 @@ static Reply pieces(const uint8_t *s, size_t size, size_t space, size_t most, ui
         memcpy(from, s + i, have - i);
         Reply r = zstd_read(t, CELLS, room.from, LITERALS, out.to - space, space, from, have - i);
         need(t[0] <= space && t[0] >= was && r.at <= have - i, "place", "pieces", i);
+        sound(t, space, "read");
         if (r.code == MORE && !draw(8)) tables(t);
         if (*made + t[0] - was > length) return (Reply){FULL, 0};
         if (t[0] > was) memcpy(text + *made, out.to - space + was, t[0] - was);
@@ -79,6 +93,7 @@ static Reply pieces(const uint8_t *s, size_t size, size_t space, size_t most, ui
             size_t before = t[0];
             zstd_drop(t, CELLS, out.to - space, space);
             need(t[0] < before, "drop", "pieces", i);
+            sound(t, space, "drop");
             continue;
         }
         if (r.code != MORE) return (Reply){r.code, i};

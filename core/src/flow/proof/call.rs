@@ -1,12 +1,19 @@
-use super::{answer, cell, same};
+use super::{answer, cell, crew, manner::Manner, same};
 use super::{place, Part, Simulation, Writer, TRY};
 use crate::arm::{input, word, Reg, FRAME, FUEL};
 use crate::flow::solve::{Known, Solver};
 use crate::flow::spec::Actual;
-use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot, Term};
-use crate::model::{Cmp, Region, Size, GHOST};
+use crate::flow::{plain, Claim, End, Fact, Item, Names, Node, Slot, Term};
+use crate::model::{Cmp, Reason, Region, Size, GHOST};
 use std::collections::BTreeMap;
 use std::fmt::Write;
+
+pub(super) fn turning(raw: &Claim, real: &Claim, count: usize) -> String {
+    match raw.goal == real.goal {
+        true => String::new(),
+        false => format!("rewrite [{}]; ", swapped(count)),
+    }
+}
 
 pub(super) fn swapped(count: usize) -> String {
     let names = (0..count).map(|i| format!("swap{i}"));
@@ -21,7 +28,7 @@ impl Writer<'_> {
         held: &[Claim],
         names: Names,
     ) -> Result<Vec<String>, String> {
-        let buffers = self.law.signature.buffers.iter();
+        let buffers = self.law.signature.placed();
         let steady = buffers.filter(|b| !self.law.signature.writes(b.region));
         let spots = steady.map(|b| format!("fixed{}", b.region.0));
         let spots = spots.collect::<Vec<_>>();
@@ -343,17 +350,18 @@ impl Writer<'_> {
         let state = self.flow.blocks[k].state.iter();
         let state = state.map(|&x| self.flow.show(x, &plain));
         let state = state.collect::<Vec<_>>();
-        let streams = self.law.signature.buffers.iter().filter(|b| b.ghost);
+        let streams = self.law.signature.placed().filter(|b| b.stream());
         let streams = streams.flat_map(|b| [b.region.0, b.region.length()]);
         let streams = streams.collect::<Vec<_>>();
-        let near_pure =
-            self.acting && callee.system.is_none() && callee.flow.blocks[0].state.is_empty();
+        let near_pure = self.manner.fueled()
+            && callee.system.is_none()
+            && callee.flow.blocks[0].state.is_empty();
         let mut told = words
             .iter()
             .cloned()
             .enumerate()
             .collect::<BTreeMap<_, _>>();
-        if self.acting && !near_pure {
+        if self.manner.fueled() && !near_pure {
             told.extend(
                 state
                     .iter()
@@ -471,24 +479,32 @@ impl Writer<'_> {
             _ => self
                 .law
                 .signature
-                .buffers
-                .iter()
+                .placed()
                 .map(|b| b.region)
                 .filter(|r| !self.law.signature.writes(*r))
                 .collect::<Vec<_>>(),
         };
         let mut views = Vec::<(usize, String, String, String, bool)>::new();
-        for buffer in &callee.law.signature.buffers {
+        for buffer in callee.law.signature.placed() {
             let (at, size) = (buffer.region.0, buffer.region.length());
             let rat = word(at);
             let rsize = word(size);
             if buffer.ghost {
-                let (first, count) = (&told[&at], &told[&size]);
-                line(format!("have view{at} \"ordinary {first} {count} {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"{rat}\" \"{rsize}\" \"h\" >> assumption }} }}"));
+                let extent = callee.law.signature.room(buffer.region);
+                let (first, count) = match buffer.table() {
+                    true => (&format!("({rat})"), &extent),
+                    false => (&told[&at], &told[&size]),
+                };
+                let rsize = match buffer.table() {
+                    true => extent.clone(),
+                    false => rsize.clone(),
+                };
+                let start = first;
+                line(format!("have view{at} \"ordinary {start} {count} {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"{rat}\" \"{rsize}\" \"h\" >> assumption }} }}"));
                 for (other, space, first, extent, _) in views.iter().filter(|v| v.4) {
                     let rother = word(*other);
                     line(format!("have gap \"separate ({rother}) ({space}) ({rat}) ({rsize})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
-                    line(format!("have gap \"separate {first} {extent} {} {count}\" {{ assumption | {{ apply separate_views \"{rother}\" \"{space}\" \"{rat}\" \"{rsize}\" >> {TRY} }} | {{ apply separate_views \"{rother}\" \"{space}\" \"{rat}\" \"{rsize}\" >> {{ simp | {TRY} }} }} }}", told[&at]));
+                    line(format!("have gap \"separate {first} {extent} {start} {count}\" {{ assumption | {{ apply separate_views \"{rother}\" \"{space}\" \"{rat}\" \"{rsize}\" >> {TRY} }} | {{ apply separate_views \"{rother}\" \"{space}\" \"{rat}\" \"{rsize}\" >> {{ simp | {TRY} }} }} }}"));
                 }
                 continue;
             }
@@ -517,13 +533,18 @@ impl Writer<'_> {
             };
             line(format!("have span \"ordinary ({rfrom}) ({len}) {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"{rfrom}\" \"{len}\" \"h\" >> assumption }} }}"));
             line(format!("have view{at} \"ordinary {first} {count} {before}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply ordinary_view \"{rfrom}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}"))));
-            let permits = if callee.law.signature.writes(buffer.region) {
+            let permits = if buffer.crew {
+                Vec::new()
+            } else if callee.law.signature.writes(buffer.region) {
                 vec!["R", "W"]
             } else {
                 vec!["R"]
             };
             for permit in permits {
-                line(format!("have view{at}{permit} \"permits {permit} {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply access_window \"{permit}\" \"{rfrom}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}{permit}"))));
+                let window = self.cutout(permit, from, &len).unwrap_or_else(|| {
+                    format!("apply access_window \"{permit}\" \"{rfrom}\" \"{len}\" >> {TRY}")
+                });
+                line(format!("have view{at}{permit} \"permits {permit} {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ {window} }} }}{}", settle(&format!("view{at}{permit}"))));
             }
             if self.tall {
                 line(format!("have away{at} \"clear H {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply clear_part \"H\" \"{rfrom}\" \"{len}\" >> {TRY} }} | {{ rewrite [add_zero]; apply clear_head \"H\" \"{rfrom}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("away{at}"))));
@@ -535,7 +556,12 @@ impl Writer<'_> {
                 }
                 if *other == from {
                     let side = |s: &str| format!("{{ unfold [separate_def]; {s} >> {TRY} }}");
+                    let loose = [format!("{{ unfold [separate_def]; cases \"{start} + {count} <= {first}\" >> {{ {{ right; right; right; assumption }} | {{ right; right; left; {TRY} }} }} }}")];
                     let sides = ["right; right; left", "right; right; right"].map(side);
+                    let mut items = self.flow.blocks[k].items.iter();
+                    let open = items
+                        .any(|i| matches!(i, Item::Need(_, Reason::Disjoint, c) if !c.is_plain()));
+                    let sides = [&sides[..], if open { &loose } else { &[] }].concat();
                     line(format!(
                         "have gap \"separate {first} {extent} {start} {count}\" {{ {} }}",
                         sides.join(" | ")
@@ -571,10 +597,10 @@ impl Writer<'_> {
                 true => "assumption".to_string(),
                 false => format!("apply flat{i}{given} >> {TRY}"),
             };
+            let rules = turning(raw, real, swaps.len());
             line(format!(
-                "have need{i} \"{goal}\" {{ intro; {}rewrite [{}]; {known} }}",
-                swaps.join(" "),
-                swapped(swaps.len())
+                "have need{i} \"{goal}\" {{ intro; {}{rules}{known} }}",
+                swaps.join(" ")
             ));
         }
         let entry = callee.flow.order.first().copied().unwrap_or(0);
@@ -595,7 +621,12 @@ impl Writer<'_> {
             if from == to {
                 continue;
             }
-            let flat = format!("{{ {TRY} | {{ simp [add_assoc] >> {TRY} }} }}");
+            let digit = |part: &str| part.starts_with(|c: char| c.is_ascii_digit());
+            let power = match to.split("(pow2 ").skip(1).any(digit) {
+                true => format!(" | {{ simp [pow2_num, pow2_zero] >> {TRY} }}"),
+                false => String::new(),
+            };
+            let flat = format!("{{ {TRY} | {{ simp [add_assoc] >> {TRY} }}{power} }}");
             let Some(bound) = bound else {
                 line(format!("have shaped{i} \"{to}\" {{ {flat} }}"));
                 continue;
@@ -622,9 +653,14 @@ impl Writer<'_> {
         } else {
             format!("rewrite [{rules}]; ")
         };
+        let tables = super::local::tables(&callee.law).into_iter();
+        let tables = tables.map(|k| format!(" table{k}")).collect::<String>();
         let (need, done) = match self.tall {
-            true => (format!("need{tag} H deep R W"), format!("done{tag} H deep")),
-            false => (format!("need{tag} R W"), format!("done{tag}")),
+            true => (
+                format!("need{tag} H deep{tables} R W"),
+                format!("done{tag} H deep"),
+            ),
+            false => (format!("need{tag}{tables} R W"), format!("done{tag}")),
         };
         let mut start = "apply meets >> assumption".to_string();
         if far.is_some() {
@@ -646,8 +682,13 @@ impl Writer<'_> {
                 "apply past >> {{ assumption | {{ {open}{{ assumption | arith }} }} | arith }}"
             );
         }
+        let part = !callee.flow.strips.is_empty() && callee.law.signature.crew().is_none();
+        let all = match part {
+            true => format!("{{ {TRY} | {{ apply opened_from; assumption }} }}"),
+            false => TRY.to_string(),
+        };
         line(format!(
-            "have ready \"{need} q {before}\" {{ unfold [need{tag}_def]; {open}conjs >> {TRY} }}"
+            "have ready \"{need} q {before}\" {{ unfold [need{tag}_def]; {open}conjs >> {all} }}"
         ));
         let state = format!("(Mach q z c {} {physical} nf vf) ({done} q {before})", to);
         if near_pure {
@@ -656,8 +697,21 @@ impl Writer<'_> {
             ));
             start = "apply acts_pure; assumption".into();
         }
+        let light = callee.manner() == Manner::Plain;
+        if self.woven() && light {
+            line(format!(
+                "have swift \"returns  f R W {state}\" {{ {start} }}"
+            ));
+            start = "apply weaves_pure; assumption".into();
+        }
+        if let (Some(manned), Some(own)) = (self.manned("r"), callee.law.signature.crew()) {
+            let room = self.law.signature.crew().map_or(0, |r| r.0);
+            line(format!("have filed \"filed q\" {{ have old \"{manned}\" {{ assumption }}; unfold_at old [manned_def]; have was \"filed r\" {{ assumption }}; unfold_at was [filed_def]; have link \"r 15 < WORD\" {{ apply filed_link; assumption }}; apply filed_same \"r\" {{ assumption }} {{ arith }} {{ arith }} {{ intro; apply calm >> assumption }} }}"));
+            let known = crew::manned(own.0, "q");
+            line(format!("have manned \"{known}\" {{ apply manned_same \"f\" \"act\" \"J\" \"Q\" \"{}\" \"{}\" \"r\" {{ assumption }} {{ assumption }} {{ arith }} {{ arith }} }}", word(room), word(room + 1)));
+        }
         line(format!("have ran \"returns f R W {state}\" {{ {start} }}"));
-        let follow = if self.acting { "acts_follow" } else { "follow" };
+        let follow = self.manner.follow();
         line(format!(
             "apply {follow} \"{done} q {before}\" {{ assumption }}"
         ));
@@ -675,7 +729,7 @@ impl Writer<'_> {
         let names = names.join(" ");
         ends.extend(callee.kept().map(|r| same("u", "q", r)));
         ends.extend(callee.left("u", "q"));
-        if self.acting && !near_pure {
+        if self.manner.fueled() && !near_pure {
             let less = if callee.spent { "<" } else { "<=" };
             ends.push(format!("u 1000 {less} q 1000"));
         }
@@ -886,7 +940,7 @@ impl Writer<'_> {
         line(close);
         text.push_str("qed\n");
         self.lemmas.push_str(&text);
-        if self.acting {
+        if self.manner.lift().is_some() {
             self.line("apply leave");
             for j in &streams {
                 self.line(format!("have s{j} \"u {j} = r {j}\" {{ apply saved{} >> {{ arith | simp [scratch_def] }} }}", m.tag()));
@@ -905,13 +959,17 @@ impl Writer<'_> {
         let mut close =
             self.basics() + &" { assumption }".repeat(links + known.len() + loops.len());
         let rules = m.rules();
-        let fuel = if self.acting {
+        let fuel = if self.manner.fueled() {
             m.fueled(&[30])
         } else {
             String::new()
         };
         close.push_str(&format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | simp | {{ simp [UPDATE_def{rules}] >> arith }} | {{ diffs; arith }}{fuel} }}").repeat(states.len() - if self.tall { 4 } else { 2 }));
-        close.push_str(&" { intro; { { apply saved >> assumption } | { ifs >> { arith | { apply saved >> assumption } } } | STILL | { simp [UPDATE_def]; ifs >> { arith | { apply saved >> assumption } } } } } { simp [UPDATE_def] }".replace("STILL", &m.still(&[30], self.acting)));
+        let soft = match self.manner.fueled() {
+            true => m.soft(),
+            false => String::new(),
+        };
+        close.push_str(&" { intro; { { apply saved >> assumption } | { ifs >> { arith | { apply saved >> assumption } } } | STILL | { simp [UPDATE_def]; ifs >> { arith | { apply saved >> assumption } } }SOFT } } { simp [UPDATE_def] }".replace("STILL", &m.still(&[30], self.manner.fueled())).replace("SOFT", &soft));
         if self.tall {
             close.push_str(&format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}]; {{ arith | simp | assumption }} }} | assumption | arith | {{ simp [UPDATE_def{rules}] >> arith }} }} {{ assumption }}"));
         }

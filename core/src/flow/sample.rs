@@ -17,6 +17,7 @@ enum Word {
     Memory,
     Place(Region, u64),
     Value(u64),
+    Unknown(usize),
 }
 
 #[derive(Clone, Default)]
@@ -24,6 +25,8 @@ struct Frame {
     params: BTreeMap<usize, u64>,
     words: Vec<Word>,
 }
+
+const DEPTH: usize = 1 << 13;
 
 type Look<'a> = &'a dyn Fn(&Gap) -> Option<u64>;
 
@@ -45,6 +48,7 @@ struct Sample<'a> {
     next: &'a dyn Fn(),
     most: u64,
     fuel: Cell<usize>,
+    depth: Cell<usize>,
     deep: RefCell<BTreeSet<(usize, u64)>>,
 }
 
@@ -59,6 +63,7 @@ pub(super) fn constant(flow: &Flow, spec: usize, at: u64) -> Option<u64> {
         next: &|| (),
         most: 64,
         fuel: Cell::new(1 << 16),
+        depth: Cell::new(0),
         deep: Default::default(),
     };
     sample.value(x, &Frame::default()).ok()
@@ -82,11 +87,16 @@ impl Demand {
         out
     }
 
-    pub fn unrolled(&self, look: Look<'_>, label: &str) -> Option<(String, String, Vec<String>)> {
+    pub fn unrolled(
+        &self,
+        look: Look<'_>,
+        label: &str,
+        most: usize,
+    ) -> Option<(String, String, Vec<String>)> {
         let sample = self.widely(look);
         let _ = self.claims.iter().try_for_each(|c| sample.claim(c));
         let reached = sample.deep.into_inner();
-        if reached.len() > 64 {
+        if reached.len() > most {
             return None;
         }
         let (mut theorems, mut notes, mut rules) = (String::new(), String::new(), Vec::new());
@@ -164,6 +174,7 @@ impl Demand {
             next: &|| (),
             most: 64,
             fuel: Cell::new(1 << 16),
+            depth: Cell::new(0),
             deep: Default::default(),
         }
     }
@@ -181,6 +192,14 @@ impl Demand {
         self.claims.iter().try_for_each(|c| sample.claim(c))
     }
 
+    pub fn missed(&self, look: Look<'_>) -> Option<usize> {
+        let sample = self.widely(look);
+        self.claims.iter().position(|c| {
+            sample.fuel.set(1 << 19);
+            sample.claim(c).is_err()
+        })
+    }
+
     pub fn fits(&self, look: Look<'_>, next: &dyn Fn(), work: &Cell<usize>) -> Result<(), Gap> {
         let most = work.get().min(1 << 19);
         let sample = Sample {
@@ -188,7 +207,16 @@ impl Demand {
             fuel: Cell::new(most),
             ..self.widely(look)
         };
-        let found = self.claims.iter().try_for_each(|c| sample.claim(c));
+        let mut found = Ok(());
+        for claim in &self.claims {
+            match sample.claim(claim) {
+                Err(Gap::Invalid) => {
+                    found = Err(Gap::Invalid);
+                    break;
+                }
+                gap => found = found.and(gap),
+            }
+        }
         work.set(work.get() - (most - sample.fuel.get()));
         found
     }
@@ -247,11 +275,23 @@ impl Sample<'_> {
     fn value(&self, x: Term, frame: &Frame) -> Result<u64, Gap> {
         self.fuel
             .set(self.fuel.get().checked_sub(1).ok_or(Gap::Invalid)?);
+        let depth = self.depth.get();
+        if depth == DEPTH {
+            return Err(Gap::Invalid);
+        }
+        self.depth.set(depth + 1);
+        let found = self.step(x, frame);
+        self.depth.set(depth);
+        found
+    }
+
+    fn step(&self, x: Term, frame: &Frame) -> Result<u64, Gap> {
         let pair = |a, b| Ok::<_, Gap>((self.value(a, frame)?, self.value(b, frame)?));
         let found = match self.flow.node(x) {
             Node::Num(n) => Some(n),
             Node::Arg(w) if w >= FORMAL => match frame.words.get(w - FORMAL) {
                 Some(&Word::Value(n)) => Some(n),
+                Some(&Word::Unknown(r)) => return Err(Gap::Argument(r)),
                 _ => None,
             },
             Node::Arg(r) => Some(self.get(Gap::Argument(r))?),
@@ -300,23 +340,28 @@ impl Sample<'_> {
     }
 
     fn spec(&self, k: usize, list: usize, frame: &Frame) -> Result<u64, Gap> {
+        let word = |x| match self.value(x, frame) {
+            Err(Gap::Argument(r)) => Ok(Word::Unknown(r)),
+            found => found.map(Word::Value),
+        };
         let mut next = Frame::default();
         for actual in &self.flow.lists[list] {
             match *actual {
                 Actual::Slice(_, region, start, len) => {
                     let (region, start) = self.slice(region, self.value(start, frame)?, frame)?;
-                    let len = self.value(len, frame)?;
-                    let words = [Word::Memory, Word::Place(region, start), Word::Value(len)];
+                    let words = [Word::Memory, Word::Place(region, start), word(len)?];
                     next.words.extend(words);
                 }
-                Actual::Scalar(x) => next.words.push(Word::Value(self.value(x, frame)?)),
+                Actual::Scalar(x) => next.words.push(word(x)?),
             }
         }
         let def = &self.flow.specs[k];
         let mut at = &def.step;
         if let (Some(w), Some(base)) = (def.descent, &def.base) {
-            let Word::Value(n) = next.words[w] else {
-                return Err(Gap::Invalid);
+            let n = match next.words[w] {
+                Word::Value(n) => n,
+                Word::Unknown(r) => return Err(Gap::Argument(r)),
+                _ => return Err(Gap::Invalid),
             };
             self.deep.borrow_mut().insert((k, n));
             match n.checked_sub(1) {

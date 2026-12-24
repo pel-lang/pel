@@ -19,6 +19,10 @@ pub(super) struct Rows {
 }
 
 impl Rows {
+    pub fn untested(&mut self, all: &[(usize, Reason)]) {
+        self.open.extend(all.iter().map(|x| (x.0, kind(x.1))));
+    }
+
     fn told(&mut self, text: String) -> u32 {
         let known = self.texts.last() == Some(&text);
         if !known {
@@ -27,7 +31,7 @@ impl Rows {
         self.texts.len() as u32 - 1
     }
 
-    pub fn add(&self, image: &mut Vec<u8>, code: &[Insn], lead: usize, places: &Places) {
+    pub fn add(&self, image: &mut Vec<u8>, code: &[Insn], places: &Places) {
         let told = self.texts.iter().map(|text| places.told(text));
         let told = told.collect::<Vec<_>>();
         let mut place = image.len();
@@ -36,8 +40,9 @@ impl Rows {
             starts.push(place);
             place += text.len() + 1;
         }
-        for (i, op) in code.iter().enumerate().skip(lead) {
-            if let Insn::Word(k) = op {
+        for (i, op) in code.iter().enumerate() {
+            let paired = i > 0 && matches!(code[i - 1], Insn::Table(..));
+            if let (Insn::Word(k), false) = (op, paired) {
                 let far = (starts[*k as usize] - 4 * i) as u32;
                 image[4 * i..4 * i + 4].copy_from_slice(&far.to_le_bytes());
             }

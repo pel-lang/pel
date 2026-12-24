@@ -1152,8 +1152,14 @@ lemma placed_make(s: &[u8], p: usize, a: usize)
 {
 }
 
-lemma represented_off(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
-    requires starts(s, n) == true, represented(t, o, s, used, n) == false || same(t, o, s, n, used) == false
+lemma represented_less(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
+    requires starts(s, n) == true, represented(t, o, s, used, n) == false
+    ensures represented(t, o, s, used, n + 1) == false
+{
+}
+
+lemma represented_gap(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
+    requires starts(s, n) == true, same(t, o, s, n, used) == false
     ensures represented(t, o, s, used, n + 1) == false
 {
 }
@@ -1162,8 +1168,8 @@ lemma represented_last(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
     requires represented(t, o, s, used, n + 1) == true, starts(s, n) == true
     ensures represented(t, o, s, used, n) == true, same(t, o, s, n, used) == true
 {
-    if represented(t, o, s, used, n) { if same(t, o, s, n, used) { } else { represented_off(t, o, s, used, n); } }
-    else { represented_off(t, o, s, used, n); }
+    if represented(t, o, s, used, n) { if same(t, o, s, n, used) { } else { represented_gap(t, o, s, used, n); } }
+    else { represented_less(t, o, s, used, n); }
 }
 
 lemma entry_least(s: &[u8], i: usize)

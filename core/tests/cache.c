@@ -28,7 +28,7 @@ extern struct pair cache_next(uint64_t *, uint64_t, uint8_t *, uint64_t,
 
 enum { NOW, BASE, HEAD, TAIL, EDGE, COUNT, HALF, KEYS, LIVE, CHANGES, TIMED };
 enum { EVICT = 12, NEED = 14, ROOM = 15, MOST = 16, EXPIRED, EVICTED, CAP = 25 };
-enum { PLACE = 131136, STAGE = 1 << 18, POOL = 1 << 18, WHOLE = STAGE + POOL };
+enum { PLACE = 135808, STAGE = 1 << 18, POOL = 1 << 18, WHOLE = STAGE + POOL };
 enum { NAMES = 6000, LONGEST = 900, REQUEST = 1 << 16, REPLY = 1 << 16 };
 
 struct entry {

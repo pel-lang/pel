@@ -171,7 +171,7 @@ fn copied(out: &mut [u8], to: usize, from: &[u8]) -> usize
 }
 
 pub fn hmac_sha256(out: &mut [u8], key: &[u8], text: &[u8]) -> Hkdf
-    stack 2048
+    stack 896 cleared
 {
     let mut short: [u8; 32];
     if out.len() < HASH { return Hkdf::Space; }
@@ -187,7 +187,7 @@ pub fn hmac_sha256(out: &mut [u8], key: &[u8], text: &[u8]) -> Hkdf
 }
 
 pub fn hkdf_expand(out: &mut [u8], key: &[u8], info: &[u8]) -> Hkdf
-    stack 2048
+    stack 1024 cleared
 {
     let mut w: [u32; 136];
     let mut b: [u8; 128];

@@ -439,9 +439,13 @@ fn pack_letters(to: &mut [u8], offsets: &[u8], rows: &[u8], data: &[u8], n: usiz
     return n;
 }
 
-fn fill64(to: &mut [u8], n: usize, value: u64) -> usize {
+fn fill64(to: &mut [u8], n: usize, value: u64) -> usize
+    requires n <= to.len() / 8
+{
     let mut i = 0;
-    while i + 3 < n {
+    while i + 3 < n
+        invariant i <= n
+    {
         to.write_u64_le(8 * i, value);
         let j = i + 1;
         to.write_u64_le(8 * j, value);
@@ -451,7 +455,9 @@ fn fill64(to: &mut [u8], n: usize, value: u64) -> usize {
         to.write_u64_le(8 * l, value);
         i = i + 4;
     }
-    while i < n {
+    while i < n
+        invariant i <= n
+    {
         to.write_u64_le(8 * i, value);
         i = i + 1;
     }
@@ -621,6 +627,19 @@ fn both(mask: &mut [u8], to: &mut [u8], a: &[u8], b: &[u8], n: usize) -> usize {
     return 0;
 }
 
+fn cleared(to: &mut [u8], mask: &[u8], n: usize) -> usize
+    requires n <= to.len() / 8, n <= mask.len() / 8
+{
+    let mut i = 0;
+    while i < n
+        invariant i <= n
+    {
+        to.write_u64_le(8 * i, to.read_u64_le(8 * i) & mask.read_u64_le(8 * i));
+        i = i + 1;
+    }
+    return 0;
+}
+
 fn equal(to: &mut [u8], a: &[u8], b: &[u8], n: usize, yes: u64, no: u64) -> usize {
     let good = u64x2::splat(yes);
     let other = u64x2::splat(no);
@@ -718,11 +737,15 @@ fn same_text(data: &[u8], a: usize, b: usize, n: usize) -> bool
     requires a + n <= data.len(), b + n <= data.len()
 {
     let mut k = 0;
-    while k + 8 <= n {
+    while n - k >= 8
+        invariant k <= n
+    {
         if data.read_u64_le(a + k) != data.read_u64_le(b + k) { return false; }
         k = k + 8;
     }
-    while k < n {
+    while k < n
+        invariant k <= n
+    {
         if data[a + k] != data[b + k] { return false; }
         k = k + 1;
     }

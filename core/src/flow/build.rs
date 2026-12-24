@@ -1,9 +1,10 @@
 use super::spec::{tag, Actual, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
 use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST, WORDS};
-use crate::parse::{Condition, Expr, Function, Guard, Line, Op, Stmt};
+use crate::parse::{Condition, Expr, Function, Guard, Lemma, Line, Op, Spec, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub(super) struct Slot {
@@ -142,6 +143,20 @@ struct Mixed {
     map: BTreeMap<usize, Term>,
 }
 
+#[derive(Default)]
+pub(super) struct Stage {
+    specs: Vec<Arc<Spec>>,
+    lemmas: Vec<Arc<Lemma>>,
+    brief: bool,
+    tested: bool,
+    defined: Option<Flow>,
+    proved: Option<Flow>,
+}
+
+fn extends<T>(known: &[Arc<T>], all: &[Arc<T>]) -> bool {
+    known.len() <= all.len() && known.iter().zip(all).all(|(a, b)| Arc::ptr_eq(a, b))
+}
+
 fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -> Builder<'a> {
     let mut signature = function.signature.clone();
     for (name, unit, count) in &function.locals {
@@ -157,42 +172,10 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
         private,
         signature,
         flow: Flow {
-            nodes: Vec::new(),
-            turned: false,
-            ids: Default::default(),
-            free: Vec::new(),
-            blocks: Vec::new(),
-            order: Vec::new(),
-            params: 0,
-            loose: BTreeSet::new(),
-            globals: Vec::new(),
-            duties: Vec::new(),
             units,
             fixed,
-            specs: Vec::new(),
-            lemmas: Vec::new(),
-            carry: std::collections::BTreeSet::new(),
-            idle: std::collections::BTreeSet::new(),
-            memory: Default::default(),
-            work: Default::default(),
-            lists: Vec::new(),
-            labels: BTreeMap::new(),
-            ensures: Vec::new(),
-            asked: Vec::new(),
-            found: BTreeMap::new(),
             answers: function.results().len(),
-            words: 0,
-            rich: false,
-            classes: Vec::new(),
-            glides: BTreeMap::new(),
-            measure: None,
-            swaps: Vec::new(),
-            checks: BTreeMap::new(),
-            titles: super::tell::Titles::default(),
-            wide: BTreeSet::new(),
-            places: BTreeMap::new(),
-            spots: BTreeMap::new(),
-            joints: BTreeMap::new(),
+            ..Flow::default()
         },
         loops: Vec::new(),
         frames: Vec::new(),
@@ -204,30 +187,33 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
     }
 }
 
-pub fn build(
+pub(super) fn build(
     function: &Function,
     helpers: &[Function],
     private: bool,
     spent: &[bool],
     (brief, tested): (bool, bool),
+    stage: &mut Stage,
 ) -> Result<Flow, String> {
     let mut b = builder(function, helpers, private);
     b.brief = brief;
     b.tested = tested;
+    b.flow.tested = tested;
     b.spent = spent.to_vec();
-    b.run().map_err(|e| format!("line {}: {e}", b.line))?;
+    b.run(stage).map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
 }
 
 pub(super) fn contract(function: &Function, private: bool) -> Result<Flow, String> {
     let mut b = builder(function, &[], private);
-    b.prepare().map_err(|e| format!("line {}: {e}", b.line))?;
+    b.prepare(&mut Stage::default())
+        .map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
 }
 
 impl<'a> Builder<'a> {
-    fn run(&mut self) -> Result<(), String> {
-        let cursor = self.prepare()?;
+    fn run(&mut self, stage: &mut Stage) -> Result<(), String> {
+        let cursor = self.prepare(stage)?;
         self.start(cursor.block);
         if !self.lines(cursor, &self.function.body)?.is_empty() {
             return Err("missing return on this path".into());
@@ -235,17 +221,55 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
-    fn prepare(&mut self) -> Result<Cursor, String> {
+    fn stand(&mut self, stage: &mut Stage) -> Result<(), String> {
+        let f = self.function;
+        let fresh = || Flow {
+            tested: self.tested,
+            ..Flow::default()
+        };
+        if stage.tested != self.tested || !extends(&stage.specs, &f.specs) {
+            *stage = Stage::default();
+        }
+        stage.tested = self.tested;
+        let defined = stage.defined.get_or_insert_with(fresh);
+        for (index, spec) in f.specs.iter().enumerate().skip(stage.specs.len()) {
+            self.line = spec.line;
+            stage.proved = None;
+            defined.define(index, spec)?;
+            stage.specs.push(spec.clone());
+        }
+        if stage.brief != self.brief || !extends(&stage.lemmas, &f.lemmas) {
+            stage.proved = None;
+        }
+        stage.brief = self.brief;
+        if stage.proved.is_none() {
+            stage.lemmas.clear();
+        }
+        let proved = stage.proved.get_or_insert_with(|| defined.clone());
+        for lemma in &f.lemmas[stage.lemmas.len()..] {
+            self.line = lemma.line;
+            proved.prove(lemma, self.brief)?;
+            stage.lemmas.push(lemma.clone());
+        }
+        let last = f.lemmas.last().map(|l| l.line);
+        if let Some(line) = last.or(f.specs.last().map(|s| s.line)) {
+            self.line = line;
+        }
+        let own = std::mem::take(&mut self.flow);
+        self.flow = Flow {
+            units: own.units,
+            fixed: own.fixed,
+            answers: own.answers,
+            ..proved.clone()
+        };
+        self.flow.units.extend(&proved.units);
+        Ok(())
+    }
+
+    fn prepare(&mut self, stage: &mut Stage) -> Result<Cursor, String> {
         let f = self.function;
         self.signature.validate()?;
-        for (index, spec) in f.specs.iter().enumerate() {
-            self.line = spec.line;
-            self.flow.define(index, spec)?;
-        }
-        for lemma in &f.lemmas {
-            self.line = lemma.line;
-            self.flow.prove(lemma, self.brief)?;
-        }
+        self.stand(stage)?;
         let max = self.flow.constant(u64::MAX);
         let mut names = BTreeMap::new();
         for buffer in self.signature.buffers.clone() {
@@ -827,11 +851,20 @@ impl<'a> Builder<'a> {
             if !first && !second && against == [true, true] {
                 return Err("two slices of this call overlap, and one of them is written".into());
             }
-            if first && !second {
+            if !first && !second && !(old.3 && new.3) {
+                let claim = Claim {
+                    bound: None,
+                    guards: vec![before.invert()],
+                    goal: after,
+                };
+                self.require(block, self.line, Reason::Disjoint, claim);
+            } else if first && !second {
                 self.need(block, Reason::Disjoint, before);
             } else {
                 self.need(block, Reason::Disjoint, after);
-                place = at + 1;
+                if old.3 {
+                    place = at + 1;
+                }
             }
         }
         windows.insert(place, new);
@@ -888,7 +921,7 @@ impl<'a> Builder<'a> {
         env
     }
 
-    fn current(&mut self, block: usize, region: Region) -> Term {
+    pub(super) fn current(&mut self, block: usize, region: Region) -> Term {
         match self.flow.blocks[block].left {
             Some(memory) if self.signature.writes(region) => memory,
             _ => self.flow.term(Node::Memory),
@@ -1057,6 +1090,9 @@ impl<'a> Builder<'a> {
                 if let Part::Lanes(lane) = *part {
                     self.flow.wide.insert(value);
                     self.made(s.block, value);
+                    if lane == Size::Word {
+                        self.parted(s.block, value, place);
+                    }
                     return Ok((value, Some(Width::Vector(lane))));
                 }
                 if let Ok(limit) = u64::try_from(size.limit() - 1) {
@@ -1170,8 +1206,8 @@ impl<'a> Builder<'a> {
             .ok()
             .filter(|&r| self.signature.writes(r))
             .ok_or_else(|| format!("'{name}' is not a writable range"))?;
-        let index = self.scalar(s, index)?;
-        let (index, size) = self.reach(s.block, region, index, part)?;
+        let place = self.scalar(s, index)?;
+        let (index, size) = self.reach(s.block, region, place, part)?;
         let value = match (self.expr(s, value)?, part) {
             ((x, None), part) if !matches!(part, Part::Lanes(_)) => x,
             ((x, Some(Width::Vector(own))), Part::Lanes(lane)) if own == lane => x,
@@ -1183,16 +1219,25 @@ impl<'a> Builder<'a> {
             self.need(s.block, size.reason(), Fact(value, Cmp::Le, limit));
         }
         let before = self.current(s.block, region);
-        let memory = self
-            .flow
-            .term(Node::Store(before, region, index, value, size));
+        let memory = match self.flow.quads.get(&value).filter(|_| size == Size::Quad) {
+            Some(&all) => self.whole(before, region, place, index, value, all),
+            None => self
+                .flow
+                .term(Node::Store(before, region, index, value, size)),
+        };
         let block = &mut self.flow.blocks[s.block];
         block.items.push(Item::Write(memory));
         block.left = Some(memory);
         Ok(())
     }
 
-    fn binary(&mut self, s: &Cursor, op: Op, a: Term, b: Term) -> Result<(Term, Tag), String> {
+    pub(super) fn binary(
+        &mut self,
+        s: &Cursor,
+        op: Op,
+        a: Term,
+        b: Term,
+    ) -> Result<(Term, Tag), String> {
         if let Some(found) = self.signed(s.block, op, a, b)? {
             return Ok((found, None));
         }

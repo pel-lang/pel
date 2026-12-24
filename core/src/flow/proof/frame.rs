@@ -70,27 +70,47 @@ impl Writer<'_> {
         }
     }
 
-    pub(super) fn ghosts(&self) -> &'static str {
-        match self.tall {
+    pub(super) fn tables(&self) -> Vec<usize> {
+        super::local::tables(self.outer)
+    }
+
+    pub(super) fn addresses(&self) -> String {
+        let all = self.tables().into_iter();
+        all.map(|k| format!(" table{k}")).collect()
+    }
+
+    pub(super) fn spots(&self) -> String {
+        let all = self.tables().into_iter();
+        all.map(|k| format!(" (table{k}:num)")).collect()
+    }
+
+    pub(super) fn ghosts(&self) -> String {
+        let first = match self.tall {
             true => " (H:num -> bool) (G:num -> num)",
+            false => "",
+        };
+        first.to_string() + &self.spots()
+    }
+
+    pub(super) fn frames(&self) -> &'static str {
+        match self.tall {
+            true => " H G",
             false => "",
         }
     }
 
-    pub(super) fn ghost(&self) -> &'static str {
-        if self.tall {
-            " H G"
-        } else {
-            ""
-        }
+    pub(super) fn ghost(&self) -> String {
+        self.frames().to_string() + &self.addresses()
     }
 
-    pub(super) fn given(&self) -> &'static str {
-        if self.tall {
-            " \"H\" \"G\""
-        } else {
-            ""
-        }
+    pub(super) fn given(&self) -> String {
+        let first = match self.tall {
+            true => " \"H\" \"G\"",
+            false => "",
+        };
+        let tables = self.tables().into_iter();
+        let tables = tables.map(|k| format!(" \"table{k}\""));
+        first.to_string() + &tables.collect::<String>()
     }
 
     pub(super) fn more(&self) -> &'static str {
@@ -108,11 +128,25 @@ impl Writer<'_> {
         }
     }
 
+    pub(super) fn accepted(&self) -> String {
+        match self.data.blocks.is_empty() {
+            true => "admitted".into(),
+            false => format!("granted{}", self.addresses()),
+        }
+    }
+
+    pub(super) fn unlocked(&self) -> &'static str {
+        match self.data.blocks.is_empty() {
+            true => "admitted_def",
+            false => "granted_def",
+        }
+    }
+
     pub(super) fn opened(&self) -> String {
         match self.private {
             Some(tag) if self.arrays => format!("hold{tag}_def"),
             Some(tag) => format!("need{tag}_def"),
-            None => format!("{}_def", self.admitted()),
+            None => self.unlocked().into(),
         }
     }
 
@@ -143,11 +177,12 @@ impl Writer<'_> {
     pub(super) fn past(&self) -> Option<String> {
         let (own, next) = (self.measured("r")?, self.measured("n")?);
         let tag = self.private?;
-        Some(format!("(!(I:num -> bool) (n:num -> num) z c (g:num -> num) (m:num -> num) nf vf. {next} < {own} ==> need{tag} I g R W n m ==> returns f R W (Mach n z c p (veil I g m) nf vf) (done{tag} I g n m))"))
+        Some(format!("(!(I:num -> bool) (n:num -> num) z c (g:num -> num) (m:num -> num) nf vf. {next} < {own} ==> need{tag} I g{} R W n m ==> returns f R W (Mach n z c p (veil I g m) nf vf) (done{tag} I g n m))", self.addresses()))
     }
 
     pub(super) fn basics(&self) -> String {
-        " { assumption }".repeat(3 + usize::from(self.flow.measure.is_some()))
+        let more = usize::from(self.flow.measure.is_some()) + usize::from(self.woven());
+        " { assumption }".repeat(3 + more)
     }
 
     pub(super) fn grounds(&self) -> Vec<String> {
@@ -214,6 +249,9 @@ impl Writer<'_> {
     ) {
         let rules = m.rules();
         let mut calm = "{ ifs >> { arith | { apply saved >> assumption } } } | { apply saved >> assumption } | { rewrite [AWAYselect_no]; apply saved >> assumption }".to_string();
+        if self.manner.fueled() {
+            calm.push_str(&m.soft());
+        }
         let mut away = String::new();
         for (r, on) in [(30, self.code.linked), (31, self.code.frame > 0)] {
             if on {
@@ -267,6 +305,9 @@ impl Writer<'_> {
         self.line(format!("apply enter \"{}\" {{ assumption }}", op.term()));
         self.advance(at, at + 4, &format!(", rest{i}"), m);
         m.regs[31] = value;
+        if matches!(op, Insn::Lower(_)) {
+            m.order.push(31);
+        }
     }
 
     fn reads(&self, m: &Simulation) -> String {
@@ -350,22 +391,23 @@ impl Writer<'_> {
         if self.arrays {
             self.hold(tag, ends, names, formals);
         }
-        let mut needs = vec![self.outer.entry()];
+        let mut needs = vec![self.guarded_entry()];
         if !self.top {
             needs.push("r 30 < WORD".into());
         }
         needs.push(format!("roomy H R W (r 31) {}", self.depth()));
         needs.push("tame H G".into());
-        for b in &self.outer.signature.buffers {
+        for b in self.outer.signature.placed() {
             let len = self.outer.signature.room(b.region);
             needs.push(format!("clear H ({}) ({len})", word(b.region.0)));
         }
         writeln!(
             self.out,
             r#"
-define need{tag} (H:num -> bool) (G:num -> num) (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
+define need{tag} (H:num -> bool) (G:num -> num){} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
 define give{tag} (r:num -> num) (h:num -> num) {formals}(after:num -> num) = {};
 define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s = ?{names} m (g:num -> num). settles s (\u. {ends}) (veil H g m) (r 30) /\ still H (r 31) g G /\ give{tag} r h {names} m;"#,
+            self.spots(),
             needs.join(" /\\ "),
             self.offered().join(" /\\ "),
         )
@@ -393,16 +435,19 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
     pub(super) fn start(&mut self, tag: usize) -> Result<(), String> {
         let first = self.flow.order[0];
         let size = self.code.own;
+        let (tables, spots) = (self.addresses(), self.spots());
         let open = format!(
-            "have allowed \"need{tag} H G R W r h\" {{ assumption }}\n  unfold_at allowed [need{tag}_def]"
+            "have allowed \"need{tag} H G{tables} R W r h\" {{ assumption }}\n  unfold_at allowed [need{tag}_def]"
         );
         let next = self.measured("i");
         let past = match &next {
             Some(next) => format!(" {{ intro_as \"I\" \"i\" \"z1\" \"c1\" \"g1\" \"m1\" \"nf1\" \"vf1\"; take \"less\"; take \"given\"; note next smaller \"{next}\"; apply next >> {{ arith | assumption | simp }} }}"),
             None => String::new(),
         };
+        let given = self.given().replace(" \"H\" \"G\"", "");
+        let held = " { assumption }".repeat(3 + usize::from(self.woven()));
         let go = |cover: &str, state: &str, memory: &str| {
-            format!("apply go{first} \"f\" \"R\" \"W\" \"{cover}\" \"G\" \"{state}\" \"{memory}\" \"p\" {{ assumption }} {{ assumption }} {{ assumption }}{past}")
+            format!("apply go{first} \"f\" \"R\" \"W\" \"{cover}\" \"G\"{given} \"{state}\" \"{memory}\" \"p\"{held}{past}")
         };
         let body = if self.arrays {
             let Wrapper {
@@ -423,10 +468,11 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             format!("{open}\n  {run}{given} {{ apply arrive{first}{arrive} {{ intro; simp }} {{ simp }} {{ apply still_same; assumption }} }}\n")
         };
         let whole = self.whole();
-        let turns = if self.acting { "intro1; " } else { "" };
-        let need = format!("need{tag} H G R W r h ==>");
+        let turns = self.manner.turns();
+        let more = "intro1; ".repeat(self.tables().len());
+        let need = format!("need{tag} H G{tables} R W r h ==>");
         let end = format!("returns f R W (Mach r z c p (veil H G h) nf vf) (done{tag} H G r h)");
-        let statement = format!("theorem run{tag}: !f R W (H:num -> bool) (G:num -> num) (r:num -> num) z c p (h:num -> num) nf vf.\n  {whole} ==> p + {size} < WORD ==> {need}\n  {end}");
+        let statement = format!("theorem run{tag}: !f R W (H:num -> bool) (G:num -> num){spots} (r:num -> num) z c p (h:num -> num) nf vf.\n  {whole} ==> p + {size} < WORD ==> {need}\n  {end}");
         let Some(own) = self.measured("r") else {
             writeln!(self.out, "\n{statement}\nproof\n  intro\n  {body}qed").unwrap();
             return Ok(());
@@ -434,16 +480,16 @@ define done{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         writeln!(
             self.out,
             r#"
-theorem deep{tag}: !f R W p. {whole} ==> p + {size} < WORD ==>
+theorem deep{tag}: !f R W{spots} p. {whole} ==> p + {size} < WORD ==>
   (!n (H:num -> bool) (r:num -> num) z c (G:num -> num) (h:num -> num) nf vf. {own} = n ==> {need} {end})
 proof
-  {turns}intro1; intro1; intro1; intro1; take "whole_f"; take "room_p"
+  {turns}{more}intro1; intro1; intro1; intro1; take "whole_f"; take "room_p"
   apply wf_induct; intro_as "n"; take "smaller"; intro
   {body}qed
 
 {statement}
 proof
-  intro; note all deep{tag} "f" "R" "W" "p"; apply all "{own}" >> {{ assumption | simp }}
+  intro; note all deep{tag} "f" "R" "W"{given} "p"; apply all "{own}" >> {{ assumption | simp }}
 qed"#
         )
         .unwrap();
@@ -456,7 +502,7 @@ qed"#
         let n = self.code.size;
         let area = format!("(byte_in (DIFF (r 31) {bound}) {bound})");
         let mut clears = String::new();
-        for b in &self.outer.signature.buffers {
+        for b in self.outer.signature.placed() {
             let (a, len) = (b.region.0, self.outer.signature.room(b.region));
             let ra = word(a);
             writeln!(clears, "  have clear{a} \"clear {area} ({ra}) ({len})\" {{ apply below_clear; assumption }}").unwrap();
@@ -472,26 +518,30 @@ qed"#
         let ended = super::system::ended(self.flow);
         let (formals, names) = (ended.formals, ended.names);
         let given_names = ended.given;
+        let (lead, tables) = (self.lead(), self.addresses());
         writeln!(
             self.out,
-            r#"
-define need0 (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {given};
-define give0 (r:num -> num) (h:num -> num) (answer:num) {formals}(after:num -> num) = {promise};
+            "\ndefine need0{} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {given};",
+            self.spots()
+        )
+        .unwrap();
+        let text = format!(
+            r#"define give0 (r:num -> num) (h:num -> num) (answer:num) {formals}(after:num -> num) = {promise};
 define done0 (r:num -> num) (h:num -> num) s = ?v {names} m. settles s (\u. {ends}) m (r 30) /\ give0 r h v {names} m;
 
 theorem settled: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need0 R W r h ==>
+  installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need0{tables} R W r h ==>
   returns f R W (Mach r z c {base} h nf vf) (done0 r h)
 proof
   intro
-  have allowed "need0 R W r h" {{ assumption }}
+  have allowed "need0{tables} R W r h" {{ assumption }}
   unfold_at allowed [need0_def]
 {clears}  have full "roomy {area} R W (r 31) {bound}"
   {{ unfold [roomy_def]; split {{ assumption }} {{ split {{ assumption }} {{ split {{ assumption }} {{ apply below_usable >> assumption }} }} }} }}
   have less "roomy {area} R W (r 31) {depth}" {{ apply roomy_less "{area}" "R"  "W" "r 31" "{bound}" {{ assumption }} {{ arith }} }}
   have mild "tame {area} h" {{ apply below_tame; assumption }}
-  have ready "need{tag} {area} h R W r h" {{ unfold [need{tag}_def]; conjs >> {TRY} }}
-  have ran "returns f R W (Mach r z c {base} (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ have face "meets{tag} Y f {base}" {{ apply placed{tag} >> assumption }}; unfold_last [meets{tag}_def]; apply face >> assumption }}
+  have ready "need{tag} {area} h{tables} R W r h" {{ unfold [need{tag}_def]; conjs >> {TRY} }}
+  have ran "returns f R W (Mach r z c {base} (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ have face "meets{tag} {lead}f {base}" {{ apply placed{tag} >> assumption }}; unfold_last [meets{tag}_def]; apply face >> assumption }}
   have plain "veil {area} h h = h" {{ apply veil_self }}
   unfold_at ran [plain]
   apply acts_follow "done{tag} {area} h r h" {{ assumption }}
@@ -511,30 +561,19 @@ proof
   conjs >> {{ assumption | arith | simp | {{ apply live_frame; assumption }} | {TRY} }}
 qed"#,
             depth = self.depth(),
-        )
-        .unwrap();
-        let (then, (_, steps)) = (self.data.given(), self.data.walk());
-        let lead = match self.data.blocks.is_empty() {
-            true => "  apply settled >> assumption",
-            false => {
-                r#"  note parts located1 "f" "p"
-  cases parts
-  have lead "stub f p" { assumption }
-  unfold_at lead [stub_def]
-  apply acts_lift
-STEPS  apply leave; apply settled >> assumption"#
-            }
-        };
-        let lead = lead.replace("STEPS", &steps);
+        );
+        let text = self.data.filled(&text);
+        writeln!(self.out, "{text}").unwrap();
+        let tables = self.data.addresses();
         writeln!(
             self.out,
             r#"
 theorem run0: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need0 R W {then} h ==>
-  returns f R W (Mach r z c p h nf vf) (done0 {then} h)
+  installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need0{tables} R W r h ==>
+  returns f R W (Mach r z c p h nf vf) (done0 r h)
 proof
   intro
-{lead}
+  apply settled >> assumption
 qed"#
         )
         .unwrap();
@@ -542,18 +581,15 @@ qed"#
 
     pub(super) fn settle(&mut self, bound: u64) {
         let tag = self.private.expect("a stack proof has a tag");
-        let tables = !self.data.blocks.is_empty();
-        let (name, given) = match tables {
-            true => ("settled", "granted"),
-            false => ("implements", "admitted"),
-        };
+        let (name, given) = ("implements", self.accepted());
+        let (lead, tables, opened) = (self.lead(), self.addresses(), self.unlocked());
         let base = place(self.code.base);
         let n = self.code.size;
         let area = format!("(byte_in (DIFF (r 31) {bound}) {bound})");
         let count = self.flow.answers;
         let names = (0..count).map(answer).collect::<Vec<_>>();
         let mut clears = String::new();
-        for b in &self.outer.signature.buffers {
+        for b in self.outer.signature.placed() {
             let (a, len) = (b.region.0, self.outer.signature.room(b.region));
             let ra = word(a);
             writeln!(clears, "  have clear{a} \"clear {area} ({ra}) ({len})\" {{ apply below_clear; assumption }}").unwrap();
@@ -573,8 +609,7 @@ qed"#
             1 => "expected_def, promises_def",
             _ => "expected_def",
         };
-        writeln!(
-            self.out,
+        let text = format!(
             r#"
 theorem {name}: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
   installed code_image f p ==> p + {n} < WORD ==> {given} R W r h ==>
@@ -582,13 +617,13 @@ theorem {name}: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
 proof
   intro
   have allowed "{given} R W r h" {{ assumption }}
-  unfold_at allowed [{given}_def]
+  unfold_at allowed [{opened}]
 {clears}  have full "roomy {area} R W (r 31) {bound}"
   {{ unfold [roomy_def]; split {{ assumption }} {{ split {{ assumption }} {{ split {{ assumption }} {{ apply below_usable >> assumption }} }} }} }}
   have less "roomy {area} R W (r 31) {}" {{ apply roomy_less "{area}" "R" "W" "r 31" "{bound}" {{ assumption }} {{ arith }} }}
   have mild "tame {area} h" {{ apply below_tame; assumption }}
-  have ready "need{tag} {area} h R W r h" {{ unfold [need{tag}_def]; conjs >> {TRY} }}
-  have parts "meets{tag} f {base}" {{ apply placed{tag} >> assumption }}
+  have ready "need{tag} {area} h{tables} R W r h" {{ unfold [need{tag}_def]; conjs >> {TRY} }}
+  have parts "meets{tag} {lead}f {base}" {{ apply placed{tag} >> assumption }}
   unfold_last [meets{tag}_def]
   have ran "returns f R W (Mach r z c {base} (veil {area} h h) nf vf) (done{tag} {area} h r h)" {{ apply parts >> assumption }}
   have plain "veil {area} h h = h" {{ apply veil_self }}
@@ -610,13 +645,17 @@ proof
   conjs >> {{ assumption | arith | simp | {{ apply live_frame; assumption }} | {TRY} }}
 qed"#,
             self.depth(),
-        )
-        .unwrap();
-        if tables {
-            let text = self.data.entry(0, 0, 0, n, 0, self.flow.answers > 1);
-            self.out.push_str(&text);
+        );
+        let text = self.data.filled(&text);
+        writeln!(self.out, "{text}").unwrap();
+        self.image_holds();
+    }
+
+    pub(super) fn image_holds(&mut self) {
+        if !self.data.blocks.is_empty() {
             return;
         }
+        let n = self.code.size;
         writeln!(
             self.out,
             r#"

@@ -19,7 +19,7 @@ pub(crate) fn past(name: &str) -> bool {
     name.starts_with("io.")
 }
 
-fn found(e: &Expr, out: &mut BTreeSet<String>) {
+pub(super) fn found(e: &Expr, out: &mut BTreeSet<String>) {
     match e {
         Expr::Num(_) | Expr::Variant(..) => {}
         Expr::Name(name) | Expr::Length(name) => {
@@ -51,7 +51,7 @@ fn found(e: &Expr, out: &mut BTreeSet<String>) {
 }
 
 impl Claim {
-    fn names(&self) -> BTreeSet<String> {
+    pub(super) fn names(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         if let Some((_, lo, hi)) = &self.range {
             found(lo, &mut out);

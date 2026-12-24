@@ -1,6 +1,3 @@
-use std::fmt::Write as _;
-
-use super::super::End;
 use super::{place, plain, Simulation, Table, Writer, TRY};
 use crate::arm::Insn;
 
@@ -88,13 +85,7 @@ impl Writer<'_> {
             .find(|(_, s)| holds(s))
             .ok_or("missing word of a room")?;
         let op = segment.code[(at - segment.offset) / 4];
-        let mut text = String::new();
-        let trap = self.trap();
-        match self.flow.blocks[j].end {
-            End::Call(..) => write!(text, "note linked pick{j}{trap} \"f\" \"p\"\n  cases linked\n  have mine \"part{j} f p dist\" {{ assumption }}"),
-            _ => write!(text, "have mine \"part{j} f p\" {{ apply pick{j}{trap}; assumption }}"),
-        }
-        .map_err(|e| e.to_string())?;
+        let text = self.picked(j);
         self.line(format!("{text}\n  unfold_at mine [part{j}_def]"));
         match op {
             Insn::Jump(d) => {

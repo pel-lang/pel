@@ -684,11 +684,33 @@ def visitors(server):
     out += [b.ask("SUBSCRIBE", "x"), a.ask("CLIENT", "KILL", "TYPE", "pubsub")]
     out += [b.closed(), a.ask("CLIENT", "KILL", "TYPE", "pubsub")]
     b = server.peer()
+
+    def now(number):
+        return re.findall(rb"cmd=(\S+)", a.ask("CLIENT", "LIST", "ID", number))
+
+    i = str(b.ask("CLIENT", "ID"))
+    for words in (
+        ("ZREVRANGEBYSCORE", "empty", "1", "0"),
+        ("GETRANGE", "empty", "0", "1"),
+        ("INCRBYFLOAT", "part", "1"),
+        ("SORT_RO", "empty"),
+        ("GEORADIUS_RO", "empty", "0", "0", "1", "m"),
+        ("EVAL_RO", "return 1", "0"),
+        ("HSETNX", "part_h", "a", "1"),
+        ("GET", "empty"),
+        ("BZPOPMIN", "empty", "0.05"),
+        ("BRPOPLPUSH", "empty", "other", "0.05"),
+        ("MULTI",),
+        ("ZRANGEBYSCORE", "empty", "0", "1"),
+        ("DISCARD",),
+        ("UNLINK", "part", "part_h"),
+    ):
+        out += [b.ask(*words), now(i)]
     for reason in ((), ("TIMEOUT",), ("ERROR",)):
         i = str(b.ask("CLIENT", "ID"))
         b.send("BLPOP", "empty", "0")
         b.quiet()
-        out += [a.ask("CLIENT", "UNBLOCK", i, *reason), b.read()]
+        out += [now(i), a.ask("CLIENT", "UNBLOCK", i, *reason), b.read()]
     out += [a.ask("CLIENT", "UNBLOCK", i)]
     i = str(b.ask("CLIENT", "ID"))
     out += [a.ask("CLIENT", "KILL", "ID", i), b.closed()]
@@ -896,6 +918,78 @@ def compare(name, run, pel, other):
     print(f"{name}: {len(mine)} replies agree")
 
 
+OTHER = (
+    b"-ERR this server has only database 0 and this connection asked for another one,"
+    b" SELECT 0 makes it usable again"
+)
+ABSENT = b"-ERR DB index is out of range"
+STRAYING = [
+    (
+        "SELECT 1|GET k|SET k one|FLUSHDB|FLUSHALL|DEL k|MULTI|EVAL return(1) 0|PING"
+        "|SELECT x|GET k|SELECT 0|GET k",
+        [ABSENT] + [OTHER] * 7 + [b"+PONG", b"-ERR value is not an integer or out of range", OTHER, b"+OK", b"zero"],
+    ),
+    (
+        "MULTI|SET k one|SELECT 1|SET k two|EXEC|GET k|EXEC|SELECT 0|GET k",
+        [b"+OK", b"+QUEUED", ABSENT, OTHER, b"-EXECABORT", OTHER, OTHER, b"+OK", b"zero"],
+    ),
+    (
+        "MULTI|SELECT 1|SELECT 0|SET k two|DISCARD|GET k|RESET|GET k",
+        [b"+OK", ABSENT, b"+QUEUED", OTHER, b"+OK", OTHER, b"+RESET", b"zero"],
+    ),
+    ("MULTI|SELECT 0|GET k|EXEC|GET k", [b"+OK", b"+QUEUED", b"+QUEUED", [b"+OK", b"zero"], b"zero"]),
+    ("SELECT -1|HELLO 2|FLUSHDB|SELECT 0|GET k", [ABSENT, None, OTHER, b"+OK", b"zero"]),
+    ("SELECT 1|INFO clients|GET k|SELECT 0|GET k", [ABSENT, None, OTHER, b"+OK", b"zero"]),
+    ("SELECT 16|BLPOP l 0|SUBSCRIBE c|SELECT 0|GET k", [ABSENT, OTHER, OTHER, b"+OK", b"zero"]),
+    ("CLIENT REPLY SKIP|SELECT 1|FLUSHDB|SELECT 0|GET k", [OTHER, b"+OK", b"zero"]),
+    ("select 0|GET k|SELECT 00|GET k", [b"+OK", b"zero", b"-ERR value is not an integer or out of range", b"zero"]),
+]
+
+
+def one_database(server):
+    a = server.peer()
+    a.ask("SET", "k", "zero")
+    for line, wanted in STRAYING:
+        for together in (False, True):
+            b = server.peer()
+            words = [w.split() for w in line.split("|")]
+            silent = 2 if words[0][0] == "CLIENT" else 0
+            got = []
+            for k, x in enumerate(words):
+                b.send(*x)
+                if not together and k >= silent:
+                    got += [b.read()]
+            if together:
+                got = [b.read() for _ in wanted]
+            for x, y in zip(got, wanted, strict=True):
+                if y is not None and x != y and not (y == b"-EXECABORT" and x.startswith(y)):
+                    raise SystemExit(f"{line}: {x!r} instead of {y!r}")
+    text = (
+        "local a = redis.pcall('SELECT', 1) local b = redis.pcall('SET', 'k', 'x') local c = redis.pcall('FLUSHDB')"
+        " local d = redis.pcall('SELECT', 0) return {a.err, b.err, c.err, d.ok, redis.call('GET', 'k')}"
+    )
+    shut = b"ERR this server has only database 0 and this script asked for another one"
+    if a.ask("EVAL", text, "0") != [ABSENT[1:], shut, shut, b"OK", b"zero"]:
+        raise SystemExit("a script goes on after a refused SELECT")
+    if not a.ask("EVAL", "redis.call('SELECT', 1) redis.call('FLUSHDB')", "0").startswith(ABSENT):
+        raise SystemExit("a script hides a refused SELECT")
+    if a.ask("GET", "k") != b"zero":
+        raise SystemExit("a refused SELECT has changed the data")
+    b = server.peer()
+    kept = a.ask("CONFIG", "GET", "busy-reply-threshold")[1]
+    a.ask("CONFIG", "SET", "busy-reply-threshold", "100")
+    a.send("EVAL", "local t = redis.call('TIME')[1] while redis.call('TIME')[1] - t < 3 do end return 1", "0")
+    time.sleep(1)
+    got = [b.ask(*x.split()) for x in ("SELECT 1", "MULTI", "SET k x")]
+    a.read()
+    got += [b.ask(*x.split()) for x in ("EXEC", "SELECT 0", "GET k")]
+    if got != [ABSENT, OTHER, OTHER, OTHER, b"+OK", b"zero"]:
+        raise SystemExit(f"SELECT beside a long script: {got}")
+    a.ask("CONFIG", "SET", "busy-reply-threshold", kept)
+    a.ask("FLUSHALL")
+    print("nothing but SELECT 0 works after a refused SELECT")
+
+
 def slow_readers(server):
     a, b = server.peer(), server.peer()
     value = bytes(range(256)) * 4096
@@ -994,6 +1088,12 @@ def alone(command, work):
     ):
         run = subprocess.run([command, *words], capture_output=True, timeout=5)
         assert run.returncode == 2 and run.stderr.startswith(b"serve: "), run
+    run = subprocess.run([command, work / "missing"], capture_output=True, timeout=5)
+    assert run.stderr.endswith(b": no such file or folder\n"), run
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        words = ["--port", str(taken.getsockname()[1])]
+        run = subprocess.run([command, *words], capture_output=True, timeout=5)
+        assert run.returncode == 2 and run.stderr.endswith(b": the address is in use\n"), run
     file.write_text("port 6379\nport x\n")
     run = subprocess.run([command, file], capture_output=True, timeout=5)
     assert run.stderr == b"serve: cannot use line 2 of the file\n", run
@@ -1159,6 +1259,7 @@ def main():
                     memory_limit,
                 ):
                     compare(run.__name__, run, pel, other)
+            one_database(pel)
             eviction(pel)
             whole_transactions(pel)
             deep_queues(pel)

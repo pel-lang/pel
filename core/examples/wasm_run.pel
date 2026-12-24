@@ -4,7 +4,7 @@ enum End { More, Done, Host, Trap, Float }
 
 const HALF: usize = 2147483648;
 const NEGATIVE: usize = 18446744071562067968;
-const TOP: usize = 9223372036854775808;
+const SIGN: usize = 9223372036854775808;
 const ALL: usize = 18446744073709551615;
 const PAGE: usize = 65536;
 
@@ -23,61 +23,167 @@ const UNINITIALIZED: usize = 6;
 const MISMATCH: usize = 7;
 const EXHAUSTED: usize = 8;
 
-fn constant_value(m: &[u64], s: &[u8], at: usize) -> (usize, usize)
-    requires m.len() >= HEAD, at < s.len()
+spec fn going(status: usize) -> bool { status == 0 || status == GROWING || status == HOST }
+
+lemma stack_stopped(m: &[u64], stack: &[u64], top: usize, status: usize)
+    requires top <= stack.len(), m[CODE_AT] <= m[PC], m[FRAME] + m[WIDEST] <= top, top == stack.len() ==> m[FRAME] == 0,
+        going(status) == true ==> m[PC] < m[USED], going(status) == true && m[CODE_AT] + 2 <= m[PC] ==> top < stack.len(),
+        forall k in top..stack.len(): back_good(m, stack[k], k, stack.len()) == true
+    ensures going(status) == true ==> stack_right(m, stack, top) == true
 {
-    let op = s[at];
-    if op == 65 {
-        let (value, next) = signed(s, at + 1, s.len(), 32);
-        return (value, next + 1);
-    }
-    if op == 66 {
-        let (value, next) = signed(s, at + 1, s.len(), 64);
-        return (value, next + 1);
-    }
-    if op == 67 { return (s.read_u32_le(at + 1), at + 6); }
-    if op == 68 { return (s.read_u64_le(at + 1), at + 10); }
-    let (x, next) = leb(s, at + 1, s.len());
-    return (m[m[GLOBALS] + 2 * x], next + 1);
+    backs_from(m, stack, top, stack.len() - top);
 }
 
-fn open_globals(m: &mut [u64], s: &[u8]) -> usize
-    requires m.len() >= HEAD
+inline fn back_to(pc: usize, base: usize) -> usize
+    requires pc < 16777216, base < 1099511627776
+    ensures result % 16777216 == pc, result / 16777216 == base
 {
-    if m[GLOBALS_POS] == 0 { return 0; }
-    let (n, start) = leb(s, m[GLOBALS_POS], s.len());
-    let mut at = start;
-    let first = m[GLOBALS] + 2 * m[GLOBALS_IMPORTED];
-    for k in 0..n {
-        let (value, next) = constant_value(m, s, at + 2);
-        m[first + 2 * k] = value;
-        at = next;
+    return pc + (base << 24);
+}
+
+fn constant_value(m: &[u64], s: &[u8], at: usize) -> (usize, usize)
+    requires m.len() >= HEAD, areas_right(m) == true, s.len() < 4294967296
+    ensures result.1 == BAD || at < result.1 && result.1 <= s.len()
+{
+    if at >= s.len() { return (0, BAD); }
+    let op = s[at];
+    let mut value = 0;
+    let mut next = BAD;
+    if op == 65 {
+        let (x, after) = signed(s, at + 1, s.len(), 32);
+        value = x;
+        next = after;
     }
+    if op == 66 {
+        let (x, after) = signed(s, at + 1, s.len(), 64);
+        value = x;
+        next = after;
+    }
+    if op == 67 && at + 5 <= s.len() { value = s.read_u32_le(at + 1); next = at + 5; }
+    if op == 68 && at + 9 <= s.len() { value = s.read_u64_le(at + 1); next = at + 9; }
+    if op == 35 {
+        let (x, after) = leb(s, at + 1, s.len());
+        if x >= m[GLOBAL_COUNT] { return (0, BAD); }
+        value = m[m[GLOBALS] + 2 * x];
+        next = after;
+    }
+    if next >= s.len() { return (0, BAD); }
+    return (value, next + 1);
+}
+
+fn mark(m: &mut [u64], cell: usize, value: usize) -> usize
+    requires m.len() >= HEAD, module_safe(m) == true,
+        PC <= cell && cell <= TOP || m[GLOBALS] <= cell && cell < m[TABLE_AT] || cell == PAGES_MOST && m[PAGES_LEAST] <= value && value <= 65536
+    ensures module_safe(m) == true, m[cell] == value,
+        forall j in 0..m.len(): j != cell ==> m[j] == old(m[j])
+{
+    snapshot first = m;
+    module_parts(first);
+    table_high(first);
+    m[cell] = value;
+    assert table_like(first, m) == true;
+    table_same(first, m);
+    module_same(first, m);
     return 0;
 }
 
+fn rest(m: &mut [u64]) -> usize
+    requires m.len() >= HEAD, module_safe(m) == true
+    ensures module_safe(m) == true, fresh(m) == true, m[TOP] == 0, m[FRAME] == 0,
+        m[PC] == m[CODE_AT] + 1, forall j in 0..m.len(): j != PC && j != FRAME && j != TOP ==> m[j] == old(m[j])
+{
+    mark(m, PC, m[CODE_AT] + 1);
+    mark(m, FRAME, 0);
+    mark(m, TOP, 0);
+    at_start(m);
+    return 0;
+}
+
+inline fn entry_of(kind: usize, place: usize) -> usize
+    requires place < 4294967296
+    ensures result % 4294967296 == place
+{
+    return ((kind + 1 & LOW) << 32) + place;
+}
+
+fn seat(m: &mut [u64], to: usize, word: usize) -> usize
+    requires m.len() >= HEAD, module_safe(m) == true, to < m[TABLE_LEN], word == 0 || entry_good(m, word % 4294967296) == true
+    ensures module_safe(m) == true, forall j in 0..m.len(): j != old(m[TABLE_AT]) + to ==> m[j] == old(m[j])
+{
+    snapshot first = m;
+    module_parts(first);
+    table_high(first);
+    m[m[TABLE_AT] + to] = word;
+    assert table_like(first, m) == true;
+    entry_kept(first, m, word % 4294967296);
+    assert m[m[TABLE_AT] + to] == word;
+    assert slot_good(m, to) == true;
+    table_set(first, m, to);
+    module_same(first, m);
+    return 0;
+}
+
+fn open_globals(m: &mut [u64], s: &[u8]) -> bool
+    requires m.len() >= HEAD, s.len() < 4294967296, module_safe(m) == true
+    ensures module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
+{
+    if m[GLOBALS_POS] == 0 { return true; }
+    table_high(m);
+    let (n, start) = leb(s, m[GLOBALS_POS], s.len());
+    if start > s.len() || n > m[GLOBAL_COUNT] - m[GLOBALS_IMPORTED] { return false; }
+    let mut at = start;
+    for k in 0..n
+        invariant module_safe(m) == true, at <= s.len(), forall j in 0..HEAD: m[j] == old(m[j])
+    {
+        let (value, next) = constant_value(m, s, at + 2);
+        if next > s.len() { return false; }
+        table_high(m);
+        mark(m, m[GLOBALS] + 2 * m[GLOBALS_IMPORTED] + 2 * k, value);
+        at = next;
+    }
+    return true;
+}
+
+fn seat_all(m: &mut [u64], s: &[u8], from: usize, value: usize, count: usize, write: bool) -> usize
+    requires m.len() >= HEAD, s.len() < 4294967296, module_safe(m) == true, from <= s.len(), value + count <= m[TABLE_LEN]
+    ensures module_safe(m) == true, result == BAD || result <= s.len(), forall j in 0..HEAD: m[j] == old(m[j])
+{
+    let mut at = from;
+    for j in 0..count
+        invariant module_safe(m) == true, at <= s.len(), forall i in 0..HEAD: m[i] == old(m[i])
+    {
+        let (f, after) = leb(s, at, s.len());
+        if after > s.len() || f >= m[FUNC_COUNT] { return BAD; }
+        at = after;
+        if write {
+            table_high(m);
+            entries_at(m, m[FUNC_COUNT], f);
+            let record = m[FUNCS] + 2 * f;
+            let word = m[m[TYPES] + 2 * m[record]];
+            seat(m, value + j, entry_of(word >> 32, m[record + 1]));
+        }
+    }
+    return at;
+}
+
 fn open_table(m: &mut [u64], s: &[u8], write: bool) -> bool
-    requires m.len() >= HEAD
+    requires m.len() >= HEAD, s.len() < 4294967296, module_safe(m) == true
+    ensures module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
 {
     if m[ELEMENTS_POS] == 0 { return true; }
     let long = m[TABLE_LEN];
     let (n, start) = leb(s, m[ELEMENTS_POS], s.len());
     let mut at = start;
-    for k in 0..n {
+    for k in 0..n
+        invariant module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
+    {
         let (_, place_of) = leb(s, at, s.len());
         let (value, next) = constant_value(m, s, place_of);
         let (count, first) = leb(s, next, s.len());
-        if value + count > long { return false; }
-        at = first;
-        for j in 0..count {
-            let (f, after) = leb(s, at, s.len());
-            at = after;
-            if write {
-                let record = m[FUNCS] + 2 * f;
-                let word = m[m[TYPES] + 2 * m[record]];
-                m[m[TABLE_AT] + value + j] = (word >> 32) + 1 << 32 | m[record + 1];
-            }
-        }
+        if first > s.len() || value > long { return false; }
+        if count > long - value { return false; }
+        at = seat_all(m, s, first, value, count, write);
+        if at > s.len() { return false; }
     }
     return true;
 }
@@ -86,11 +192,15 @@ fn copy_in(mem: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
     requires to + n <= mem.len(), from + n <= s.len()
 {
     let mut k = 0;
-    while k + 8 <= n {
+    while n - k >= 8
+        invariant k <= n
+    {
         mem.write_u64_le(to + k, s.read_u64_le(from + k));
         k = k + 8;
     }
-    while k < n {
+    while k < n
+        invariant k <= n
+    {
         mem[to + k] = s[from + k];
         k = k + 1;
     }
@@ -98,16 +208,18 @@ fn copy_in(mem: &mut [u8], to: usize, s: &[u8], from: usize, n: usize) -> usize
 }
 
 fn open_data(m: &[u64], mem: &mut [u8], s: &[u8], write: bool) -> bool
-    requires m.len() >= HEAD
+    requires m.len() >= HEAD, areas_right(m) == true, s.len() < 4294967296, m[SIZE_NOW] <= mem.len()
 {
     if m[DATA_POS] == 0 { return true; }
+    let size = m[SIZE_NOW];
     let (n, start) = leb(s, m[DATA_POS], s.len());
     let mut at = start;
     for k in 0..n {
         let (_, place_of) = leb(s, at, s.len());
         let (value, next) = constant_value(m, s, place_of);
         let (count, first) = leb(s, next, s.len());
-        if value + count > m[SIZE_NOW] { return false; }
+        if first > s.len() || value > size { return false; }
+        if count > s.len() - first || count > size - value { return false; }
         if write { copy_in(mem, value, s, first, count); }
         at = first + count;
     }
@@ -118,12 +230,16 @@ fn wipe(mem: &mut [u8], from: usize, to: usize) -> usize
     requires from <= to, to <= mem.len()
 {
     let mut k = from;
-    while k + 16 <= to {
+    while to - k >= 16
+        invariant k <= to
+    {
         mem.write_u64_le(k, 0);
         mem.write_u64_le(k + 8, 0);
         k = k + 16;
     }
-    while k < to {
+    while k < to
+        invariant k <= to
+    {
         mem[k] = 0;
         k = k + 1;
     }
@@ -131,45 +247,134 @@ fn wipe(mem: &mut [u8], from: usize, to: usize) -> usize
 }
 
 pub fn wasm_call(m: &mut [u64], f: usize) -> (usize, usize)
-    requires m.len() >= HEAD
+    requires m.len() >= HEAD, m[KIND] == FAMOUS ==> module_safe(m) == true
+    ensures m[KIND] == old(m[KIND]), m[KIND] == FAMOUS ==> module_safe(m) == true,
+        m[KIND] == FAMOUS ==> fresh(m) == true,
+        m[KIND] == FAMOUS ==> m[TOP] == 0,
+        forall j in 0..m.len(): j != PC && j != FRAME && j != TOP && j != old(m[CODE_AT]) ==> m[j] == old(m[j])
 {
-    m[PC] = STUB + 1;
-    m[FRAME] = 0;
-    m[DEEP] = 0;
-    if m[KIND] != FAMOUS || f >= m[FUNC_COUNT] { return (BAD, 0); }
+    if m[KIND] != FAMOUS { return (BAD, 0); }
+    rest(m);
+    if f >= m[FUNC_COUNT] { return (BAD, 0); }
+    snapshot first = m;
+    module_parts(first);
+    table_high(first);
+    entries_at(first, first[FUNC_COUNT], f);
     let record = m[FUNCS] + 2 * f;
     let word = m[m[TYPES] + 2 * m[record]];
-    m[STUB] = OP_CALL | m[record + 1] << 40;
-    m[PC] = STUB;
+    let place = m[record + 1];
+    entry_near(first, place);
+    let start = OP_CALL + (place << 40);
+    start_word(place, start);
+    m[m[CODE_AT]] = start;
+    m[PC] = m[CODE_AT];
+    assert table_like(first, m) == true;
+    areas_kept(first, m);
+    entry_kept(first, m, place);
+    call_made(m, first[CODE_AT], place, start);
+    table_same(first, m);
+    module_kept(first, m);
+    at_start(m);
     return (word & 65535, word >> 16 & 65535);
 }
 
-pub fn wasm_open(m: &mut [u64], mem: &mut [u8], s: &[u8]) -> (Reply, usize)
-    requires s.len() < 4294967296
-    ensures module_right(old(m)) == true ==> module_right(m) == true,
-        result.0 == Reply::Ok ==> table_right(m, m[TABLE_LEN]) == true
+fn clear_table(m: &mut [u64]) -> usize
+    requires m.len() >= HEAD, module_safe(m) == true
+    ensures module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
 {
-    if m.len() < HEAD { return (Reply::Full, 0); }
-    if m[KIND] != FAMOUS { return (Reply::Invalid, 0); }
-    let mut most = mem.len() / PAGE;
-    if m[PAGES_LEAST] > most { return (Reply::Full, m[PAGES_LEAST]); }
-    if m[PAGES_MOST] > most { m[PAGES_MOST] = most; }
-    m[SIZE_NOW] = m[PAGES_LEAST] * PAGE;
-    m[PC] = STUB + 1;
-    m[FRAME] = 0;
-    m[DEEP] = 0;
-    for k in 0..m[TABLE_LEN] { m[m[TABLE_AT] + k] = 0; }
-    open_globals(m, s);
-    if open_table(m, s, false) == false { return (Reply::Outside, 0); }
-    if open_data(m, mem, s, false) == false { return (Reply::Outside, 1); }
-    wipe(mem, 0, m[SIZE_NOW]);
-    open_table(m, s, true);
-    open_data(m, mem, s, true);
-    if m[START] != 0 {
-        wasm_call(m, m[START] - 1);
-        return (Reply::Ok, 1);
+    for k in 0..m[TABLE_LEN]
+        invariant module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
+    {
+        table_high(m);
+        seat(m, k, 0);
     }
+    return 0;
+}
+
+fn place_data(m: &mut [u64], mem: &mut [u8], s: &[u8], write: bool) -> bool
+    requires m.len() >= HEAD, s.len() < 4294967296, module_safe(m) == true, m[SIZE_NOW] <= mem.len()
+    ensures module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
+{
+    snapshot first = m;
+    module_parts(first);
+    if write { wipe(mem, 0, m[SIZE_NOW]); }
+    let good = open_data(m, mem, s, write);
+    table_high(first);
+    assert table_like(first, m) == true;
+    table_same(first, m);
+    module_same(first, m);
+    return good;
+}
+
+fn open_checked(m: &mut [u64], mem: &mut [u8], s: &[u8]) -> (Reply, usize)
+    requires m.len() >= HEAD, s.len() < 4294967296, module_safe(m) == true, m[SIZE_NOW] <= mem.len()
+    ensures module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
+{
+    snapshot first = m;
+    if open_globals(m, s) == false { return (Reply::Invalid, 0); }
+    if open_table(m, s, false) == false { return (Reply::Outside, 0); }
+    assert forall j in 0..HEAD: m[j] == first[j];
+    if place_data(m, mem, s, false) == false { return (Reply::Outside, 1); }
     return (Reply::Ok, 0);
+}
+
+fn open_areas(m: &mut [u64], mem: &mut [u8], s: &[u8]) -> (Reply, usize)
+    requires m.len() >= HEAD, s.len() < 4294967296, module_safe(m) == true, m[SIZE_NOW] <= mem.len()
+    ensures module_safe(m) == true, forall j in 0..HEAD: m[j] == old(m[j])
+{
+    snapshot first = m;
+    clear_table(m);
+    assert m[SIZE_NOW] == first[SIZE_NOW];
+    let (reply, part) = open_checked(m, mem, s);
+    assert forall j in 0..HEAD: m[j] == first[j];
+    if reply != Reply::Ok { return (reply, part); }
+    open_table(m, s, true);
+    assert forall j in 0..HEAD: m[j] == first[j];
+    place_data(m, mem, s, true);
+    return (Reply::Ok, 0);
+}
+
+fn open_pages(m: &mut [u64], mem: &[u8]) -> bool
+    requires m.len() >= HEAD, module_safe(m) == true
+    ensures m[KIND] == old(m[KIND]), module_safe(m) == true, fresh(m) == true, m[TOP] == 0,
+        result == true ==> size_right(m, mem) == true
+{
+    rest(m);
+    let most = mem.len() / PAGE;
+    if m[PAGES_LEAST] > most { return false; }
+    if m[PAGES_MOST] > most { mark(m, PAGES_MOST, most); }
+    mark(m, SIZE_NOW, m[PAGES_LEAST] * PAGE);
+    return true;
+}
+
+fn begin(m: &mut [u64], mem: &[u8]) -> usize
+    requires m.len() >= HEAD, m[KIND] == FAMOUS, m[START] >= 1, ready(m, mem) == true
+    ensures m[KIND] == FAMOUS, ready(m, mem) == true
+{
+    snapshot first = m;
+    table_high(first);
+    wasm_call(m, m[START] - 1);
+    assert m[SIZE_NOW] == first[SIZE_NOW];
+    assert m[PAGES_MOST] == first[PAGES_MOST];
+    size_kept(first, m, mem);
+    return 0;
+}
+
+pub fn wasm_open(m: &mut [u64], mem: &mut [u8], s: &[u8]) -> (Reply, usize)
+    requires m.len() >= HEAD, s.len() < 4294967296, m[KIND] == FAMOUS ==> module_safe(m) == true
+    ensures m[KIND] == old(m[KIND]), m[KIND] == FAMOUS ==> module_safe(m) == true, m[KIND] == FAMOUS ==> fresh(m) == true,
+        m[KIND] == FAMOUS ==> m[TOP] == 0, result.0 == Reply::Ok ==> ready(m, mem) == true
+{
+    if m[KIND] != FAMOUS { return (Reply::Invalid, 0); }
+    if open_pages(m, mem) == false { return (Reply::Full, m[PAGES_LEAST]); }
+    snapshot first = m;
+    let (reply, part) = open_areas(m, mem, s);
+    assert fresh(m) == true;
+    assert size_right(m, mem) == true;
+    if reply != Reply::Ok { return (reply, part); }
+    if m[START] == 0 { return (Reply::Ok, 0); }
+    begin(m, mem);
+    return (Reply::Ok, 1);
 }
 
 pub fn wasm_find(m: &[u64], s: &[u8], title: &[u8]) -> (usize, usize)
@@ -181,8 +386,11 @@ pub fn wasm_find(m: &[u64], s: &[u8], title: &[u8]) -> (usize, usize)
     let mut at = start;
     for k in 0..n {
         let (long, first) = leb(s, at, s.len());
+        if first > s.len() { return (4, 0); }
+        if long >= s.len() - first { return (4, 0); }
         let next = first + long;
         let (x, after) = leb(s, next + 1, s.len());
+        if after > s.len() { return (4, 0); }
         if long == title.len() {
             let mut j = 0;
             while j < long {
@@ -197,379 +405,486 @@ pub fn wasm_find(m: &[u64], s: &[u8], title: &[u8]) -> (usize, usize)
 }
 
 fn steps(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> usize
-    requires m.len() >= HEAD
+    requires m.len() >= HEAD, m.len() < WORDS_MOST, stack.len() < WORDS_MOST, areas_right(m) == true,
+        words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, table_good(m, m[TABLE_LEN]) == true,
+        m[SIZE_NOW] <= mem.len(), m[SIZE_NOW] <= LOW + 1, stack_right(m, stack, m[TOP]) == true
+    ensures going(result) == true ==> stack_right(m, stack, m[TOP]) == true, 1 <= m[TOP], m[LEFT] <= fuel,
+        forall j in 0..m.len(): (j < old(m[GLOBALS]) || old(m[TABLE_AT]) <= j) && j != PC && j != FRAME && j != TOP && j != LEFT
+            ==> m[j] == old(m[j])
 {
     let mut left = fuel;
     let mut pc = m[PC];
     let mut base = m[FRAME];
     let size = m[SIZE_NOW];
-    let most = stack.len();
+    let mut top = m[TOP];
     let mut status = 0;
-    while left > 0 {
+    snapshot first = m;
+    forall k in 0..stack.len() - top: backs_at(first, stack, top, stack.len() - top, k);
+    while left > 0
+        invariant top <= stack.len(), first[CODE_AT] <= pc, pc < first[USED], base + first[WIDEST] <= top, size <= mem.len(),
+            size <= LOW + 1, left <= fuel,
+            top == stack.len() ==> base == 0, first[CODE_AT] + 2 <= pc ==> top < stack.len(),
+            forall k in top..stack.len(): back_good(first, stack[k], k, stack.len()) == true,
+            forall j in 0..m.len(): j < first[GLOBALS] || first[TABLE_AT] <= j ==> m[j] == first[j]
+    {
         left = left - 1;
         let w = m[pc];
+        assert w == first[pc];
+        place_goes_on(first, pc);
         pc = pc + 1;
         let op = w & 255;
         if op == OP_ADD32I {
+            fits_1(first, pc - 1, w, OP_ADD32I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40) & LOW;
             continue;
         }
         if op == OP_ADD32 {
+            fits_3(first, pc - 1, w, OP_ADD32);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].wrapping_add(stack[base + (w >> 24 & 65535)]) & LOW;
             continue;
         }
         if op == OP_MOV {
+            fits_3(first, pc - 1, w, OP_MOV);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)];
             continue;
         }
         if op == OP_LOAD32 {
+            fits_1(first, pc - 1, w, OP_LOAD32);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem.read_u32_le(at);
             continue;
         }
         if op == OP_BNEI {
+            fits_4(first, pc - 1, w, OP_BNEI);
             if stack[base + (w >> 8 & 65535)] != (w >> 24 & 65535) { pc = w >> 40; }
             continue;
         }
         if op == OP_STORE32 {
+            fits_1(first, pc - 1, w, OP_STORE32);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             mem.write_u32_le(at, stack[base + (w >> 24 & 65535)] & LOW);
             continue;
         }
         if op == OP_LOAD8 {
+            fits_1(first, pc - 1, w, OP_LOAD8);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem[at];
             continue;
         }
         if op == OP_ADD64 {
+            fits_3(first, pc - 1, w, OP_ADD64);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].wrapping_add(stack[base + (w >> 24 & 65535)]);
             continue;
         }
         if op == OP_SHRI {
+            fits_1(first, pc - 1, w, OP_SHRI);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] >> ((w >> 40) & 63);
             continue;
         }
         if op == OP_LOAD32A {
+            fits_1(first, pc - 1, w, OP_LOAD32A);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40) & LOW;
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem.read_u32_le(at);
             continue;
         }
         if op == OP_XOR {
+            fits_3(first, pc - 1, w, OP_XOR);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] ^ stack[base + (w >> 24 & 65535)];
             continue;
         }
         if op == OP_LOAD8A {
+            fits_1(first, pc - 1, w, OP_LOAD8A);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40) & LOW;
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem[at];
             continue;
         }
         if op == OP_ROTL32I {
-            let k = (w >> 40) & 63;
+            fits_1(first, pc - 1, w, OP_ROTL32I);
+            let k = (w >> 40) & 31;
             let x = stack[base + (w >> 8 & 65535)];
             stack[base + (w >> 24 & 65535)] = (x << k | x >> (32 - k & 63)) & LOW;
             continue;
         }
         if op == OP_SHL32I {
+            fits_1(first, pc - 1, w, OP_SHL32I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] << ((w >> 40) & 63) & LOW;
             continue;
         }
         if op == OP_BUMPNEI {
-            let x = stack[base + (w >> 8 & 65535)].wrapping_add(m[pc]) & LOW;
+            fits_4(first, pc - 1, w, OP_BUMPNEI);
+            let x = stack[base + (w >> 8 & 65535)].wrapping_add(m[pc] >> 32) & LOW;
             stack[base + (w >> 8 & 65535)] = x;
+            assert pc + 1 < first[USED];
+            assert (w >> 40) < first[USED];
             pc = pc + 1;
             if x != (w >> 24 & 65535) { pc = w >> 40; }
             continue;
         }
         if op == OP_JUMP {
+            fits_4(first, pc - 1, w, OP_JUMP);
             pc = w >> 40;
             continue;
         }
         if op == OP_CALL {
+            call_goes(first, pc - 1, w, top, stack.len());
             let target = w >> 40;
             let head = m[target];
             let next = base + (w >> 8 & 65535);
-            let link = next + (head >> 8 & 65535);
-            if next + (head >> 24 & 65535) > most { status = TRAP + EXHAUSTED; break; }
-            let mut k = link - (head >> 40);
-            while k < link { stack[k] = 0; k = k + 1; }
-            stack[link] = pc | (w >> 8 & 65535) << 32;
+            if next + m[WIDEST] >= top { status = TRAP + EXHAUSTED; break; }
+            let end = next + (head >> 8 & 65535);
+            let mut k = end - (head >> 40);
+            while k < end
+                invariant end <= top, forall j in top..stack.len(): back_good(first, stack[j], j, stack.len()) == true,
+                    forall j in 0..m.len(): j < first[GLOBALS] || first[TABLE_AT] <= j ==> m[j] == first[j]
+            {
+                stack[k] = 0;
+                k = k + 1;
+            }
+            assert top != stack.len() || base == 0 && pc == first[CODE_AT] + 1;
+            top = top - 1;
+            stack[top] = back_to(pc, base);
+            back_made(first, stack[top], top, stack.len(), pc, base);
             base = next;
             pc = target + 1;
             continue;
         }
         if op == OP_SUB32I {
+            fits_1(first, pc - 1, w, OP_SUB32I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add(4294967296 - (w >> 40)) & LOW;
             continue;
         }
         if op == OP_BLTS32 {
+            fits_5(first, pc - 1, w, OP_BLTS32);
             if stack[base + (w >> 8 & 65535)] ^ HALF < stack[base + (w >> 24 & 65535)] ^ HALF { pc = w >> 40; }
             continue;
         }
         if op == OP_RET1 {
-            let back = stack[base + (w >> 8 & 65535)];
+            fits_1(first, pc - 1, w, OP_RET1);
+            assert back_good(first, stack[top], top, stack.len()) == true;
+            let back = stack[top];
+            top = top + 1;
             stack[base] = stack[base + (w >> 24 & 65535)];
-            pc = back & LOW;
-            base = base - (back >> 32);
+            pc = back & TARGETS - 1;
+            base = back >> 24;
             continue;
         }
         if op == OP_MUL64 {
+            fits_3(first, pc - 1, w, OP_MUL64);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].wrapping_mul(stack[base + (w >> 24 & 65535)]);
             continue;
         }
         if op == OP_BNE {
+            fits_5(first, pc - 1, w, OP_BNE);
             if stack[base + (w >> 8 & 65535)] != stack[base + (w >> 24 & 65535)] { pc = w >> 40; }
             continue;
         }
         if op == OP_SET {
+            fits_0(first, pc - 1, w, OP_SET);
             stack[base + (w >> 8 & 65535)] = w >> 24;
             continue;
         }
         if op == OP_ANDI {
+            fits_1(first, pc - 1, w, OP_ANDI);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] & (w >> 40);
             continue;
         }
         if op == OP_MUL32 {
+            fits_3(first, pc - 1, w, OP_MUL32);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].wrapping_mul(stack[base + (w >> 24 & 65535)]) & LOW;
             continue;
         }
         if op == OP_LOAD32X {
+            fits_3(first, pc - 1, w, OP_LOAD32X);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(stack[base + (w >> 24 & 65535)]) & LOW;
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 40)] = mem.read_u32_le(at);
             continue;
         }
         if op == OP_STORE8A {
+            fits_1(first, pc - 1, w, OP_STORE8A);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40) & LOW;
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             mem[at] = stack[base + (w >> 24 & 65535)] & 255;
             continue;
         }
         if op == OP_BEQI {
+            fits_4(first, pc - 1, w, OP_BEQI);
             if stack[base + (w >> 8 & 65535)] == (w >> 24 & 65535) { pc = w >> 40; }
             continue;
         }
         if op == OP_LOAD8X {
+            fits_3(first, pc - 1, w, OP_LOAD8X);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(stack[base + (w >> 24 & 65535)]) & LOW;
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 40)] = mem[at];
             continue;
         }
         if op == OP_TABLE {
+            fits_8(first, pc - 1, w, OP_TABLE);
             let i = stack[base + (w >> 8 & 65535)];
             let most_here = w >> 40;
             let to = choose(i < most_here, i, most_here);
+            row_goes(first, pc - 1, w, to);
             pc = m[pc + to] >> 40;
             continue;
         }
         if op == OP_AND {
+            fits_3(first, pc - 1, w, OP_AND);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] & stack[base + (w >> 24 & 65535)];
             continue;
         }
         if op == OP_REMUI {
+            fits_1(first, pc - 1, w, OP_REMUI);
             let y = (w >> 40);
             if y == 0 { status = TRAP + BY_ZERO; break; }
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] % y;
             continue;
         }
         if op == OP_BLES32 {
+            fits_5(first, pc - 1, w, OP_BLES32);
             if stack[base + (w >> 8 & 65535)] ^ HALF <= stack[base + (w >> 24 & 65535)] ^ HALF { pc = w >> 40; }
             continue;
         }
         if op == OP_BGEUI {
+            fits_4(first, pc - 1, w, OP_BGEUI);
             if stack[base + (w >> 8 & 65535)] >= (w >> 24 & 65535) { pc = w >> 40; }
             continue;
         }
         if op == OP_LOAD32S {
+            fits_1(first, pc - 1, w, OP_LOAD32S);
             let at = (stack[base + (w >> 8 & 65535)] << 2 & LOW) + (w >> 40);
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem.read_u32_le(at);
             continue;
         }
         if op == OP_LOAD64 {
+            fits_1(first, pc - 1, w, OP_LOAD64);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 8 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem.read_u64_le(at);
             continue;
         }
         if op == OP_SUB32 {
+            fits_3(first, pc - 1, w, OP_SUB32);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].wrapping_add(stack[base + (w >> 24 & 65535)] ^ ALL).wrapping_add(1) & LOW;
             continue;
         }
         if op == OP_NEI {
+            fits_1(first, pc - 1, w, OP_NEI);
             let hit = choose(stack[base + (w >> 8 & 65535)] != (w >> 40), 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_BLTU {
+            fits_5(first, pc - 1, w, OP_BLTU);
             if stack[base + (w >> 8 & 65535)] < stack[base + (w >> 24 & 65535)] { pc = w >> 40; }
             continue;
         }
         if op == OP_STORE8 {
+            fits_1(first, pc - 1, w, OP_STORE8);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             mem[at] = stack[base + (w >> 24 & 65535)] & 255;
             continue;
         }
         if op == OP_STORE32A {
+            fits_1(first, pc - 1, w, OP_STORE32A);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40) & LOW;
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             mem.write_u32_le(at, stack[base + (w >> 24 & 65535)] & LOW);
             continue;
         }
         if op == OP_ADD64I {
+            fits_1(first, pc - 1, w, OP_ADD64I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40);
             continue;
         }
         if op == OP_BLTUI {
+            fits_4(first, pc - 1, w, OP_BLTUI);
             if stack[base + (w >> 8 & 65535)] < (w >> 24 & 65535) { pc = w >> 40; }
             continue;
         }
         if op == OP_STORE64 {
+            fits_1(first, pc - 1, w, OP_STORE64);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 8 > size { status = TRAP + OUTSIDE; break; }
             mem.write_u64_le(at, stack[base + (w >> 24 & 65535)]);
             continue;
         }
         if op == OP_BLEU {
+            fits_5(first, pc - 1, w, OP_BLEU);
             if stack[base + (w >> 8 & 65535)] <= stack[base + (w >> 24 & 65535)] { pc = w >> 40; }
             continue;
         }
         if op == OP_BUMPNE {
-            let x = stack[base + (w >> 8 & 65535)].wrapping_add(m[pc]) & LOW;
+            fits_5(first, pc - 1, w, OP_BUMPNE);
+            let x = stack[base + (w >> 8 & 65535)].wrapping_add(m[pc] >> 32) & LOW;
             stack[base + (w >> 8 & 65535)] = x;
+            assert pc + 1 < first[USED];
+            assert (w >> 40) < first[USED];
             pc = pc + 1;
             if x != stack[base + (w >> 24 & 65535)] { pc = w >> 40; }
             continue;
         }
         if op == OP_OR {
+            fits_3(first, pc - 1, w, OP_OR);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] | stack[base + (w >> 24 & 65535)];
             continue;
         }
         if op == OP_MUL32I {
+            fits_1(first, pc - 1, w, OP_MUL32I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_mul(w >> 40) & LOW;
             continue;
         }
         if op == OP_BEQ {
+            fits_5(first, pc - 1, w, OP_BEQ);
             if stack[base + (w >> 8 & 65535)] == stack[base + (w >> 24 & 65535)] { pc = w >> 40; }
             continue;
         }
         if op == OP_RET {
-            let back = stack[base + (w >> 8 & 65535)];
-            pc = back & LOW;
-            base = base - (back >> 32);
+            fits_0(first, pc - 1, w, OP_RET);
+            assert back_good(first, stack[top], top, stack.len()) == true;
+            let back = stack[top];
+            top = top + 1;
+            pc = back & TARGETS - 1;
+            base = back >> 24;
             continue;
         }
         if op == OP_GET {
+            global_goes(first, pc - 1, w, OP_GET);
             stack[base + (w >> 8 & 65535)] = m[w >> 24];
             continue;
         }
         if op == OP_BANY {
+            fits_4(first, pc - 1, w, OP_BANY);
             if stack[base + (w >> 8 & 65535)] & (w >> 24 & 65535) != 0 { pc = w >> 40; }
             continue;
         }
         if op == OP_BNONE {
+            fits_4(first, pc - 1, w, OP_BNONE);
             if stack[base + (w >> 8 & 65535)] & (w >> 24 & 65535) == 0 { pc = w >> 40; }
             continue;
         }
         if op == OP_PUT {
+            global_goes(first, pc - 1, w, OP_PUT);
             m[w >> 24] = stack[base + (w >> 8 & 65535)];
             continue;
         }
         if op == OP_GEUI {
+            fits_1(first, pc - 1, w, OP_GEUI);
             let hit = choose(stack[base + (w >> 8 & 65535)] >= (w >> 40), 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_STORE32I {
+            fits_0(first, pc - 1, w, OP_STORE32I);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             mem.write_u32_le(at, (w >> 24 & 65535));
             continue;
         }
         if op == OP_ADD32W {
-            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add(m[pc]) & LOW;
+            fits_1(first, pc - 1, w, OP_ADD32W);
+            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add(m[pc] >> 32) & LOW;
             pc = pc + 1;
             continue;
         }
         if op == OP_LTUI {
+            fits_1(first, pc - 1, w, OP_LTUI);
             let hit = choose(stack[base + (w >> 8 & 65535)] < (w >> 40), 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_STORE64A {
+            fits_1(first, pc - 1, w, OP_STORE64A);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40) & LOW;
             if at + 8 > size { status = TRAP + OUTSIDE; break; }
             mem.write_u64_le(at, stack[base + (w >> 24 & 65535)]);
             continue;
         }
         if op == OP_BLTS32I {
+            fits_4(first, pc - 1, w, OP_BLTS32I);
             if stack[base + (w >> 8 & 65535)] ^ HALF < (w >> 24 & 65535) + HALF { pc = w >> 40; }
             continue;
         }
         if op == OP_BGES32I {
+            fits_4(first, pc - 1, w, OP_BGES32I);
             if stack[base + (w >> 8 & 65535)] ^ HALF >= (w >> 24 & 65535) + HALF { pc = w >> 40; }
             continue;
         }
         if op == OP_LOAD64A {
+            fits_1(first, pc - 1, w, OP_LOAD64A);
             let at = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40) & LOW;
             if at + 8 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem.read_u64_le(at);
             continue;
         }
         if op == OP_MUL32W {
-            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_mul(m[pc]) & LOW;
+            fits_1(first, pc - 1, w, OP_MUL32W);
+            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_mul(m[pc] >> 32) & LOW;
             pc = pc + 1;
             continue;
         }
         if op == OP_STORE8I {
+            fits_0(first, pc - 1, w, OP_STORE8I);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             mem[at] = (w >> 24 & 65535) & 255;
             continue;
         }
         if op == OP_SAR32I {
+            fits_1(first, pc - 1, w, OP_SAR32I);
             stack[base + (w >> 24 & 65535)] = (stack[base + (w >> 8 & 65535)] ^ HALF).wrapping_add(NEGATIVE) >> ((w >> 40) & 63) & LOW;
             continue;
         }
         if op == OP_SUB64 {
+            fits_3(first, pc - 1, w, OP_SUB64);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].wrapping_add(stack[base + (w >> 24 & 65535)] ^ ALL).wrapping_add(1);
             continue;
         }
         if op == OP_SUB64I {
+            fits_1(first, pc - 1, w, OP_SUB64I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add((w >> 40) ^ ALL).wrapping_add(1);
             continue;
         }
         if op == OP_SHL64I {
+            fits_1(first, pc - 1, w, OP_SHL64I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] << ((w >> 40) & 63);
             continue;
         }
         if op == OP_EQ {
+            fits_3(first, pc - 1, w, OP_EQ);
             let hit = choose(stack[base + (w >> 8 & 65535)] == stack[base + (w >> 24 & 65535)], 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_NE {
+            fits_3(first, pc - 1, w, OP_NE);
             let hit = choose(stack[base + (w >> 8 & 65535)] != stack[base + (w >> 24 & 65535)], 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_EQI {
+            fits_1(first, pc - 1, w, OP_EQI);
             let hit = choose(stack[base + (w >> 8 & 65535)] == (w >> 40), 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_LOAD16 {
+            fits_1(first, pc - 1, w, OP_LOAD16);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 2 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = mem.read_u16_le(at);
             continue;
         }
         if op == OP_CALLI {
+            fits_9(first, pc - 1, w, OP_CALLI);
+            through_goes(first, pc - 1, w);
             let i = stack[base + (w >> 24 & 65535)];
             if i >= m[TABLE_LEN] { status = TRAP + UNDEFINED; break; }
             let entry = m[m[TABLE_AT] + i];
@@ -578,44 +893,68 @@ fn steps(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> usize
                 status = TRAP + MISMATCH;
                 break;
             }
+            assert m[TABLE_AT] == first[TABLE_AT];
+            assert first[TABLE_AT] + i < first[CODE_AT];
+            assert entry == first[first[TABLE_AT] + i];
+            assert entry / 4294967296 >= 1;
             let target = entry & LOW;
+            assert target == entry % 4294967296;
+            entry_goes(first, i, entry, target);
             let head = m[target];
+            assert head == first[target];
+            head_goes(first, target, head);
             let next = base + (w >> 8 & 65535);
-            let link = next + (head >> 8 & 65535);
-            if next + (head >> 24 & 65535) > most { status = TRAP + EXHAUSTED; break; }
-            let mut k = link - (head >> 40);
-            while k < link { stack[k] = 0; k = k + 1; }
-            stack[link] = pc | (w >> 8 & 65535) << 32;
+            if next + m[WIDEST] >= top { status = TRAP + EXHAUSTED; break; }
+            let end = next + (head >> 8 & 65535);
+            let mut k = end - (head >> 40);
+            while k < end
+                invariant end <= top, forall j in top..stack.len(): back_good(first, stack[j], j, stack.len()) == true,
+                    forall j in 0..m.len(): j < first[GLOBALS] || first[TABLE_AT] <= j ==> m[j] == first[j]
+            {
+                stack[k] = 0;
+                k = k + 1;
+            }
+            assert top != stack.len() || base == 0 && pc == first[CODE_AT] + 1;
+            top = top - 1;
+            stack[top] = back_to(pc, base);
+            back_made(first, stack[top], top, stack.len(), pc, base);
             base = next;
             pc = target + 1;
             continue;
         }
         if op == OP_LTU {
+            fits_3(first, pc - 1, w, OP_LTU);
             let hit = choose(stack[base + (w >> 8 & 65535)] < stack[base + (w >> 24 & 65535)], 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_LTS32 {
+            fits_3(first, pc - 1, w, OP_LTS32);
             let hit = choose(stack[base + (w >> 8 & 65535)] ^ HALF < stack[base + (w >> 24 & 65535)] ^ HALF, 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_WRAP {
+            fits_3(first, pc - 1, w, OP_WRAP);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] & LOW;
             continue;
         }
         if op == OP_EXTEND {
+            fits_3(first, pc - 1, w, OP_EXTEND);
             stack[base + (w >> 40)] = (stack[base + (w >> 8 & 65535)] ^ HALF).wrapping_add(NEGATIVE);
             continue;
         }
         if op == OP_PICK {
+            fits_11(first, pc - 1, w, OP_PICK);
+            pick_goes(first, pc - 1, w);
             let mut x = stack[base + (w >> 8 & 65535)];
-            if stack[base + m[pc]] == 0 { x = stack[base + (w >> 24 & 65535)]; }
+            if stack[base + (m[pc] >> 40)] == 0 { x = stack[base + (w >> 24 & 65535)]; }
             pc = pc + 1;
             stack[base + (w >> 40)] = x;
             continue;
         }
         if op == OP_REMS32 {
+            fits_3(first, pc - 1, w, OP_REMS32);
             let mut x = stack[base + (w >> 8 & 65535)] & LOW;
             let mut y = stack[base + (w >> 24 & 65535)] & LOW;
             if y == 0 { status = TRAP + BY_ZERO; break; }
@@ -628,147 +967,177 @@ fn steps(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> usize
             continue;
         }
         if op == OP_LOAD8S32 {
+            fits_1(first, pc - 1, w, OP_LOAD8S32);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = (mem[at] ^ 128) + 4294967168 & LOW;
             continue;
         }
         if op == OP_XORI {
+            fits_1(first, pc - 1, w, OP_XORI);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] ^ (w >> 40);
             continue;
         }
         if op == OP_SHL32 {
+            fits_3(first, pc - 1, w, OP_SHL32);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] << (stack[base + (w >> 24 & 65535)] & 31) & LOW;
             continue;
         }
         if op == OP_SHR32 {
+            fits_3(first, pc - 1, w, OP_SHR32);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] >> (stack[base + (w >> 24 & 65535)] & 31);
             continue;
         }
         if op == OP_BLTS64 {
-            if stack[base + (w >> 8 & 65535)] ^ TOP < stack[base + (w >> 24 & 65535)] ^ TOP { pc = w >> 40; }
+            fits_5(first, pc - 1, w, OP_BLTS64);
+            if stack[base + (w >> 8 & 65535)] ^ SIGN < stack[base + (w >> 24 & 65535)] ^ SIGN { pc = w >> 40; }
             continue;
         }
         if op == OP_WIDE {
-            stack[base + (w >> 8 & 65535)] = m[pc];
+            fits_0(first, pc - 1, w, OP_WIDE);
+            stack[base + (w >> 8 & 65535)] = w >> 40 << 40 | m[pc] >> 24;
             pc = pc + 1;
             continue;
         }
         if op == OP_MUL64W {
-            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_mul(m[pc]);
+            fits_1(first, pc - 1, w, OP_MUL64W);
+            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_mul(w >> 40 << 40 | m[pc] >> 24);
             pc = pc + 1;
             continue;
         }
         if op == OP_ANDW {
-            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] & m[pc];
+            fits_1(first, pc - 1, w, OP_ANDW);
+            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] & (w >> 40 << 40 | m[pc] >> 24);
             pc = pc + 1;
             continue;
         }
         if op == OP_FROM32I {
+            fits_1(first, pc - 1, w, OP_FROM32I);
             stack[base + (w >> 24 & 65535)] = (w >> 40).wrapping_add(stack[base + (w >> 8 & 65535)] ^ ALL).wrapping_add(1) & LOW;
             continue;
         }
         if op == OP_MUL64I {
+            fits_1(first, pc - 1, w, OP_MUL64I);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_mul(w >> 40);
             continue;
         }
         if op == OP_ORI {
+            fits_1(first, pc - 1, w, OP_ORI);
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] | (w >> 40);
             continue;
         }
         if op == OP_SHL64 {
+            fits_3(first, pc - 1, w, OP_SHL64);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] << (stack[base + (w >> 24 & 65535)] & 63);
             continue;
         }
         if op == OP_SHR64 {
+            fits_3(first, pc - 1, w, OP_SHR64);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] >> (stack[base + (w >> 24 & 65535)] & 63);
             continue;
         }
         if op == OP_LTS32I {
+            fits_1(first, pc - 1, w, OP_LTS32I);
             let hit = choose(stack[base + (w >> 8 & 65535)] ^ HALF < (w >> 40) + HALF, 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_GES32I {
+            fits_1(first, pc - 1, w, OP_GES32I);
             let hit = choose(stack[base + (w >> 8 & 65535)] ^ HALF >= (w >> 40) + HALF, 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_STORE16 {
+            fits_1(first, pc - 1, w, OP_STORE16);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 2 > size { status = TRAP + OUTSIDE; break; }
             mem.write_u16_le(at, stack[base + (w >> 24 & 65535)] & 65535);
             continue;
         }
         if op == OP_ADD64W {
-            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add(m[pc]);
+            fits_1(first, pc - 1, w, OP_ADD64W);
+            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)].wrapping_add(w >> 40 << 40 | m[pc] >> 24);
             pc = pc + 1;
             continue;
         }
         if op == OP_XORW {
-            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] ^ m[pc];
+            fits_1(first, pc - 1, w, OP_XORW);
+            stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] ^ (w >> 40 << 40 | m[pc] >> 24);
             pc = pc + 1;
             continue;
         }
         if op == OP_ROTL64I {
+            fits_1(first, pc - 1, w, OP_ROTL64I);
             let k = (w >> 40) & 63;
             let x = stack[base + (w >> 8 & 65535)];
             stack[base + (w >> 24 & 65535)] = x << k | x >> (64 - k & 63);
             continue;
         }
         if op == OP_DIVU {
+            fits_3(first, pc - 1, w, OP_DIVU);
             let y = stack[base + (w >> 24 & 65535)];
             if y == 0 { status = TRAP + BY_ZERO; break; }
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] / y;
             continue;
         }
         if op == OP_REMU {
+            fits_3(first, pc - 1, w, OP_REMU);
             let y = stack[base + (w >> 24 & 65535)];
             if y == 0 { status = TRAP + BY_ZERO; break; }
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)] % y;
             continue;
         }
         if op == OP_DIVUI {
+            fits_1(first, pc - 1, w, OP_DIVUI);
             let y = (w >> 40);
             if y == 0 { status = TRAP + BY_ZERO; break; }
             stack[base + (w >> 24 & 65535)] = stack[base + (w >> 8 & 65535)] / y;
             continue;
         }
         if op == OP_LEU {
+            fits_3(first, pc - 1, w, OP_LEU);
             let hit = choose(stack[base + (w >> 8 & 65535)] <= stack[base + (w >> 24 & 65535)], 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_LES32 {
+            fits_3(first, pc - 1, w, OP_LES32);
             let hit = choose(stack[base + (w >> 8 & 65535)] ^ HALF <= stack[base + (w >> 24 & 65535)] ^ HALF, 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_BLES64 {
-            if stack[base + (w >> 8 & 65535)] ^ TOP <= stack[base + (w >> 24 & 65535)] ^ TOP { pc = w >> 40; }
+            fits_5(first, pc - 1, w, OP_BLES64);
+            if stack[base + (w >> 8 & 65535)] ^ SIGN <= stack[base + (w >> 24 & 65535)] ^ SIGN { pc = w >> 40; }
             continue;
         }
         if op == OP_BLTS64I {
-            if stack[base + (w >> 8 & 65535)] ^ TOP < (w >> 24 & 65535) + TOP { pc = w >> 40; }
+            fits_4(first, pc - 1, w, OP_BLTS64I);
+            if stack[base + (w >> 8 & 65535)] ^ SIGN < (w >> 24 & 65535) + SIGN { pc = w >> 40; }
             continue;
         }
         if op == OP_BGES64I {
-            if stack[base + (w >> 8 & 65535)] ^ TOP >= (w >> 24 & 65535) + TOP { pc = w >> 40; }
+            fits_4(first, pc - 1, w, OP_BGES64I);
+            if stack[base + (w >> 8 & 65535)] ^ SIGN >= (w >> 24 & 65535) + SIGN { pc = w >> 40; }
             continue;
         }
         if op == OP_LOAD16S32 {
+            fits_1(first, pc - 1, w, OP_LOAD16S32);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 2 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = (mem.read_u16_le(at) ^ 32768) + 4294934528 & LOW;
             continue;
         }
         if op == OP_LOAD32S64 {
+            fits_1(first, pc - 1, w, OP_LOAD32S64);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 4 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = (mem.read_u32_le(at) ^ HALF).wrapping_add(NEGATIVE);
             continue;
         }
         if op == OP_FROM64I {
+            fits_1(first, pc - 1, w, OP_FROM64I);
             stack[base + (w >> 24 & 65535)] = (w >> 40).wrapping_add(stack[base + (w >> 8 & 65535)] ^ ALL).wrapping_add(1);
             continue;
         }
@@ -777,46 +1146,54 @@ fn steps(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> usize
             break;
         }
         if op == OP_SAR32 {
+            fits_3(first, pc - 1, w, OP_SAR32);
             stack[base + (w >> 40)] = (stack[base + (w >> 8 & 65535)] ^ HALF).wrapping_add(NEGATIVE) >> (stack[base + (w >> 24 & 65535)] & 31) & LOW;
             continue;
         }
         if op == OP_SAR64 {
+            fits_3(first, pc - 1, w, OP_SAR64);
             let k = stack[base + (w >> 24 & 65535)] & 63;
-            let sign = TOP >> k;
+            let sign = SIGN >> k;
             stack[base + (w >> 40)] = (stack[base + (w >> 8 & 65535)] >> k ^ sign).wrapping_add(sign ^ ALL).wrapping_add(1);
             continue;
         }
         if op == OP_SAR64I {
+            fits_1(first, pc - 1, w, OP_SAR64I);
             let k = (w >> 40) & 63;
-            let sign = TOP >> k;
+            let sign = SIGN >> k;
             stack[base + (w >> 24 & 65535)] = (stack[base + (w >> 8 & 65535)] >> k ^ sign).wrapping_add(sign ^ ALL).wrapping_add(1);
             continue;
         }
         if op == OP_ROTL32 {
+            fits_3(first, pc - 1, w, OP_ROTL32);
             let k = stack[base + (w >> 24 & 65535)] & 31;
             let x = stack[base + (w >> 8 & 65535)];
             stack[base + (w >> 40)] = (x << k | x >> (32 - k & 63)) & LOW;
             continue;
         }
         if op == OP_ROTR32 {
+            fits_3(first, pc - 1, w, OP_ROTR32);
             let k = 32 - (stack[base + (w >> 24 & 65535)] & 31);
             let x = stack[base + (w >> 8 & 65535)];
             stack[base + (w >> 40)] = (x << k | x >> (32 - k & 63)) & LOW;
             continue;
         }
         if op == OP_ROTL64 {
+            fits_3(first, pc - 1, w, OP_ROTL64);
             let k = stack[base + (w >> 24 & 65535)] & 63;
             let x = stack[base + (w >> 8 & 65535)];
             stack[base + (w >> 40)] = x << k | x >> (64 - k & 63);
             continue;
         }
         if op == OP_ROTR64 {
+            fits_3(first, pc - 1, w, OP_ROTR64);
             let k = 64 - (stack[base + (w >> 24 & 65535)] & 63) & 63;
             let x = stack[base + (w >> 8 & 65535)];
             stack[base + (w >> 40)] = x << k | x >> (64 - k & 63);
             continue;
         }
         if op == OP_DIVS32 {
+            fits_3(first, pc - 1, w, OP_DIVS32);
             let mut x = stack[base + (w >> 8 & 65535)] & LOW;
             let mut y = stack[base + (w >> 24 & 65535)] & LOW;
             if y == 0 { status = TRAP + BY_ZERO; break; }
@@ -830,67 +1207,78 @@ fn steps(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> usize
             continue;
         }
         if op == OP_DIVS64 {
+            fits_3(first, pc - 1, w, OP_DIVS64);
             let mut x = stack[base + (w >> 8 & 65535)];
             let mut y = stack[base + (w >> 24 & 65535)];
             if y == 0 { status = TRAP + BY_ZERO; break; }
-            if x == TOP && y == ALL { status = TRAP + OVERFLOW; break; }
-            let turn = (x ^ y) & TOP;
-            if x >= TOP { x = (x ^ ALL).wrapping_add(1); }
-            if y >= TOP { y = (y ^ ALL).wrapping_add(1); }
+            if x == SIGN && y == ALL { status = TRAP + OVERFLOW; break; }
+            let turn = (x ^ y) & SIGN;
+            if x >= SIGN { x = (x ^ ALL).wrapping_add(1); }
+            if y >= SIGN { y = ALL - y + 1; }
             let mut z = x / y;
             if turn != 0 { z = (z ^ ALL).wrapping_add(1); }
             stack[base + (w >> 40)] = z;
             continue;
         }
         if op == OP_REMS64 {
+            fits_3(first, pc - 1, w, OP_REMS64);
             let mut x = stack[base + (w >> 8 & 65535)];
             let mut y = stack[base + (w >> 24 & 65535)];
             if y == 0 { status = TRAP + BY_ZERO; break; }
-            let turn = x & TOP;
-            if x >= TOP { x = (x ^ ALL).wrapping_add(1); }
-            if y >= TOP { y = (y ^ ALL).wrapping_add(1); }
+            let turn = x & SIGN;
+            if x >= SIGN { x = (x ^ ALL).wrapping_add(1); }
+            if y >= SIGN { y = ALL - y + 1; }
             let mut z = x % y;
             if turn != 0 { z = (z ^ ALL).wrapping_add(1); }
             stack[base + (w >> 40)] = z;
             continue;
         }
         if op == OP_LTS64 {
-            let hit = choose(stack[base + (w >> 8 & 65535)] ^ TOP < stack[base + (w >> 24 & 65535)] ^ TOP, 1, 0);
+            fits_3(first, pc - 1, w, OP_LTS64);
+            let hit = choose(stack[base + (w >> 8 & 65535)] ^ SIGN < stack[base + (w >> 24 & 65535)] ^ SIGN, 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_LES64 {
-            let hit = choose(stack[base + (w >> 8 & 65535)] ^ TOP <= stack[base + (w >> 24 & 65535)] ^ TOP, 1, 0);
+            fits_3(first, pc - 1, w, OP_LES64);
+            let hit = choose(stack[base + (w >> 8 & 65535)] ^ SIGN <= stack[base + (w >> 24 & 65535)] ^ SIGN, 1, 0);
             stack[base + (w >> 40)] = hit;
             continue;
         }
         if op == OP_LTS64I {
-            let hit = choose(stack[base + (w >> 8 & 65535)] ^ TOP < (w >> 40) + TOP, 1, 0);
+            fits_1(first, pc - 1, w, OP_LTS64I);
+            let hit = choose(stack[base + (w >> 8 & 65535)] ^ SIGN < (w >> 40) + SIGN, 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_GES64I {
-            let hit = choose(stack[base + (w >> 8 & 65535)] ^ TOP >= (w >> 40) + TOP, 1, 0);
+            fits_1(first, pc - 1, w, OP_GES64I);
+            let hit = choose(stack[base + (w >> 8 & 65535)] ^ SIGN >= (w >> 40) + SIGN, 1, 0);
             stack[base + (w >> 24 & 65535)] = hit;
             continue;
         }
         if op == OP_CLZ32 {
-            stack[base + (w >> 40)] = (stack[base + (w >> 8 & 65535)] & LOW).leading_zeros() - 32;
+            fits_3(first, pc - 1, w, OP_CLZ32);
+            stack[base + (w >> 40)] = (stack[base + (w >> 8 & 65535)] << 32 | HALF).leading_zeros();
             continue;
         }
         if op == OP_CLZ64 {
+            fits_3(first, pc - 1, w, OP_CLZ64);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].leading_zeros();
             continue;
         }
         if op == OP_CTZ32 {
+            fits_3(first, pc - 1, w, OP_CTZ32);
             stack[base + (w >> 40)] = (stack[base + (w >> 8 & 65535)] | 4294967296).trailing_zeros();
             continue;
         }
         if op == OP_CTZ64 {
+            fits_3(first, pc - 1, w, OP_CTZ64);
             stack[base + (w >> 40)] = stack[base + (w >> 8 & 65535)].trailing_zeros();
             continue;
         }
         if op == OP_COUNT {
+            fits_3(first, pc - 1, w, OP_COUNT);
             let x = stack[base + (w >> 8 & 65535)];
             let two = x - (x >> 1 & 6148914691236517205);
             let four = (two & 3689348814741910323) + (two >> 2 & 3689348814741910323);
@@ -898,35 +1286,48 @@ fn steps(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> usize
             continue;
         }
         if op == OP_FAR {
-            let at = (stack[base + (w >> 8 & 65535)] & LOW) + m[pc];
+            fits_1(first, pc - 1, w, OP_FAR);
+            let at = (stack[base + (w >> 8 & 65535)] & LOW) + (m[pc] >> 32);
             if at >= size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = at;
             pc = pc + 1;
             continue;
         }
         if op == OP_LOAD8S64 {
+            fits_1(first, pc - 1, w, OP_LOAD8S64);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
-            if at + 1 > size { status = TRAP + OUTSIDE; break; }
+            if at >= size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = (mem[at] ^ 128).wrapping_add(18446744073709551488);
             continue;
         }
         if op == OP_LOAD16S64 {
+            fits_1(first, pc - 1, w, OP_LOAD16S64);
             let at = (stack[base + (w >> 8 & 65535)] & LOW) + (w >> 40);
             if at + 2 > size { status = TRAP + OUTSIDE; break; }
             stack[base + (w >> 24 & 65535)] = (mem.read_u16_le(at) ^ 32768).wrapping_add(18446744073709518848);
             continue;
         }
         if op == OP_ZERO {
+            fits_8(first, pc - 1, w, OP_ZERO);
+            zero_goes(first, pc - 1, w);
             let mut k = base + (w >> 8 & 65535);
             let end = k + (w >> 40);
-            while k < end { stack[k] = 0; k = k + 1; }
+            while k < end
+                invariant end <= top, forall j in top..stack.len(): back_good(first, stack[j], j, stack.len()) == true,
+                    forall j in 0..m.len(): j < first[GLOBALS] || first[TABLE_AT] <= j ==> m[j] == first[j]
+            {
+                stack[k] = 0;
+                k = k + 1;
+            }
             continue;
         }
         if op == OP_PAGES {
+            fits_0(first, pc - 1, w, OP_PAGES);
             stack[base + (w >> 8 & 65535)] = size >> 16;
             continue;
         }
         if op == OP_GROW {
+            fits_1(first, pc - 1, w, OP_GROW);
             status = GROWING;
             break;
         }
@@ -941,49 +1342,136 @@ fn steps(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> usize
         status = FLOATING;
         break;
     }
+    assert top <= stack.len();
+    assert first[CODE_AT] <= pc;
+    assert base + first[WIDEST] <= top;
+    assert top == stack.len() ==> base == 0;
+    assert left <= fuel;
+    assert going(status) == true ==> pc < first[USED];
+    assert going(status) == true && first[CODE_AT] + 2 <= pc ==> top < stack.len();
+    assert forall k in top..stack.len(): back_good(first, stack[k], k, stack.len()) == true;
+    assert forall j in 0..m.len(): j < first[GLOBALS] || first[TABLE_AT] <= j ==> m[j] == first[j];
     m[PC] = pc;
     m[FRAME] = base;
+    m[TOP] = top;
     m[LEFT] = left;
+    table_high(first);
+    forall k in top..stack.len(): back_kept(first, m, stack[k], k, stack.len());
+    assert m[TOP] == top;
+    stack_stopped(m, stack, m[TOP], status);
     return status;
 }
 
-fn grow(m: &mut [u64], stack: &mut [u64], mem: &mut [u8]) -> usize
-    requires m.len() >= HEAD
+fn turn(m: &mut [u64], stack: &mut [u64], mem: &mut [u8]) -> usize
+    requires m.len() >= HEAD, m.len() < WORDS_MOST, stack.len() < WORDS_MOST, module_safe(m) == true, size_right(m, mem) == true,
+        stack_right(m, stack, m[TOP]) == true
+    ensures module_safe(m) == true, size_right(m, mem) == true, m[LEFT] <= old(m[LEFT]), 1 <= m[TOP],
+        going(result) == true ==> stack_right(m, stack, m[TOP]) == true
 {
-    let w = m[m[PC] - 1];
+    snapshot first = m;
+    module_parts(first);
+    table_high(first);
+    stack_parts(first, stack, first[TOP]);
+    let status = steps(m, stack, mem, m[LEFT]);
+    assert table_like(first, m) == true;
+    table_same(first, m);
+    module_same(first, m);
+    size_kept(first, m, mem);
+    return status;
+}
+
+fn put(stack: &mut [u64], at: usize, top: usize, value: usize) -> usize
+    requires at < top, top <= stack.len()
+    ensures forall k in top..stack.len(): stack[k] == old(stack[k])
+{
+    stack[at] = value;
+    return 0;
+}
+
+fn grow(m: &mut [u64], stack: &mut [u64], mem: &mut [u8]) -> usize
+    requires m.len() >= HEAD, m.len() < WORDS_MOST, stack.len() < WORDS_MOST, module_safe(m) == true, size_right(m, mem) == true,
+        stack_right(m, stack, m[TOP]) == true, 1 <= m[TOP]
+    ensures module_safe(m) == true, size_right(m, mem) == true, stack_right(m, stack, m[TOP]) == true, m[LEFT] == old(m[LEFT]),
+        1 <= m[TOP]
+{
+    snapshot first = m;
+    snapshot before = stack;
+    module_parts(first);
+    table_high(first);
     let base = m[FRAME];
-    let more = stack[base + (w >> 8 & 65535)];
+    let top = m[TOP];
+    stack_parts(first, stack, top);
+    let w = m[m[PC] - 1];
+    let from = w >> 8 & 65535;
+    let to = w >> 24 & 65535;
+    if from >= m[WIDEST] || to >= m[WIDEST] { return 0; }
+    let more = stack[base + from];
     let size = m[SIZE_NOW];
     let mut answer = LOW;
     if more <= m[PAGES_MOST] - size / PAGE {
         answer = size / PAGE;
-        m[SIZE_NOW] = size + more * PAGE;
+        mark(m, SIZE_NOW, size + more * PAGE);
         wipe(mem, size, size + more * PAGE);
     }
-    stack[base + (w >> 24 & 65535)] = answer;
+    assert size_right(m, mem) == true;
+    assert forall j in 0..m.len(): j != SIZE_NOW ==> m[j] == first[j];
+    assert forall k in 0..stack.len(): stack[k] == before[k];
+    put(stack, base + to, top, answer);
+    assert size_right(m, mem) == true;
+    assert forall j in 0..m.len(): j != SIZE_NOW ==> m[j] == first[j];
+    assert forall k in top..stack.len(): stack[k] == before[k];
+    assert table_like(first, m) == true;
+    table_same(first, m);
+    module_same(first, m);
+    stack_moved(first, m, before, stack, top);
     return 0;
 }
 
 pub fn wasm_run(m: &mut [u64], stack: &mut [u64], mem: &mut [u8], fuel: usize) -> (End, usize)
-    requires machine_right(m, stack, mem) == true
-    ensures machine_right(m, stack, mem) == true
+    requires m.len() >= HEAD, m.len() < WORDS_MOST, stack.len() < WORDS_MOST,
+        m[KIND] == FAMOUS ==> machine_safe(m, stack, mem) == true
+    ensures m[KIND] == old(m[KIND]), m[KIND] == FAMOUS ==> machine_safe(m, stack, mem) == true,
+        m[KIND] == FAMOUS ==> m[LEFT] <= fuel
 {
-    if m.len() < HEAD || stack.len() < 2 { return (End::Trap, EXHAUSTED); }
-    if m[KIND] != FAMOUS || m[SIZE_NOW] > mem.len() || m[DEEP] > stack.len() { return (End::Trap, EXHAUSTED); }
-    m[LEFT] = fuel;
-    m[DEEP] = stack.len();
+    if m[KIND] != FAMOUS { return (End::Trap, EXHAUSTED); }
+    snapshot first = m;
+    module_parts(first);
+    table_high(first);
+    if m[TOP] == 0 && m[WIDEST] > stack.len() {
+        mark(m, LEFT, 0);
+        size_kept(first, m, mem);
+        at_start(m);
+        stands(m, stack, mem);
+        return (End::Trap, EXHAUSTED);
+    }
+    mark(m, LEFT, fuel);
+    if m[TOP] == 0 { mark(m, TOP, stack.len()); }
+    size_kept(first, m, mem);
+    placed_right(first, m, stack);
     let mut rounds = fuel;
-    while rounds > 0 {
+    while rounds > 0
+        invariant module_safe(m) == true, size_right(m, mem) == true, stack_right(m, stack, m[TOP]) == true, 1 <= m[TOP],
+            m[LEFT] <= fuel
+    {
         rounds = rounds - 1;
-        let status = steps(m, stack, mem, m[LEFT]);
+        let status = turn(m, stack, mem);
         if status == GROWING { grow(m, stack, mem); continue; }
-        if status == 0 { return (End::More, 0); }
-        if status == HOST { return (End::Host, m[m[PC] - 1] >> 40); }
-        m[PC] = STUB + 1;
-        m[FRAME] = 0;
+        if status == 0 { runs_on(m, stack, mem); return (End::More, 0); }
+        if status == HOST {
+            runs_on(m, stack, mem);
+            module_parts(m);
+            table_high(m);
+            stack_parts(m, stack, m[TOP]);
+            return (End::Host, m[m[PC] - 1] >> 40);
+        }
+        snapshot last = m;
+        rest(m);
+        size_kept(last, m, mem);
+        stands(m, stack, mem);
         if status == DONE { return (End::Done, m[LEFT]); }
-        if status == FLOATING { return (End::Float, 0); }
+        if status < TRAP { return (End::Float, 0); }
         return (End::Trap, status - TRAP);
     }
+    runs_on(m, stack, mem);
     return (End::More, 0);
 }

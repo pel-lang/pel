@@ -1,4 +1,4 @@
-use super::call::swapped;
+use super::call::{swapped, turning};
 use super::{answer, cell, place, touched, Part, Simulation, Writer, TRY};
 use crate::arm::{word, Insn, HIGH, SLOT};
 use crate::flow::data::{literal, Data};
@@ -103,7 +103,7 @@ fn also(flow: &Flow, from: &str) -> String {
 
 fn ghosts(part: &Part) -> Vec<usize> {
     let own = (0..part.flow.words).map(|j| WORDS + j);
-    let streams = part.law.signature.buffers.iter().filter(|b| b.ghost);
+    let streams = part.law.signature.placed().filter(|b| b.stream());
     own.chain(streams.flat_map(|b| [b.region.0, b.region.length()]))
         .collect()
 }
@@ -207,7 +207,7 @@ fn values(part: &Part) -> Vec<String> {
 
 fn kept(part: &Part) -> String {
     let given = &part.law.signature;
-    let written = given.buffers.iter().filter(|b| given.writes(b.region));
+    let written = given.placed().filter(|b| given.writes(b.region));
     let arms = written.map(|b| {
         let (at, room) = (b.region.0, given.room(b.region).replace("r ", "b "));
         format!("{{ apply permitted \"W\" \"b {at}\" \"{room}\" \"q\" >> assumption }}")
@@ -617,7 +617,7 @@ qed
             }
             out
         };
-        let buffers = self.law.signature.buffers.iter();
+        let buffers = self.law.signature.placed();
         let buffers = buffers.map(|b| (b.region.0, self.law.signature.room(b.region)));
         let buffers = buffers.collect::<Vec<_>>();
         let mask = self.law.signature.write_set();
@@ -685,14 +685,14 @@ qed
                 true => "assumption".to_string(),
                 false => format!("apply flat{i}{} >> {TRY}", spot(raw)),
             };
+            let rules = turning(raw, &real, swaps.len());
             let real = self.flow.announce(&real, &names);
             line(given, format!("have flat{i} \"{real}\" {{ {TRY} }}"));
             let raw = self.flow.announce(raw, &names);
-            let rules = swapped(swaps.len());
             line(
                 given,
                 format!(
-                    "have need{i} \"{raw}\" {{ intro; {}rewrite [{rules}]; {known} }}",
+                    "have need{i} \"{raw}\" {{ intro; {}{rules}{known} }}",
                     swaps.join(" ")
                 ),
             );
@@ -762,7 +762,7 @@ qed
     }
 
     fn outside(&self) -> String {
-        let written = self.law.signature.buffers.iter();
+        let written = self.law.signature.placed();
         let written = written.filter(|b| self.law.signature.writes(b.region));
         let arms = written.map(|b| {
             let (a, n) = (b.region.0, self.law.signature.room(b.region));
@@ -779,65 +779,21 @@ qed
         }
     }
 
-    fn enter(&mut self, tag: usize) {
-        let first = self.flow.order[0];
-        let known = self.known(first).texts(self.flow, &plain).len();
-        let live = self.code.segments[&first].entry.len() + self.kept().len();
-        let (n, own) = (self.code.size, self.code.own);
-        let (then, (now, steps)) = (self.data.given(), self.data.walk());
-        let start = place(4 * self.data.lead());
-        let close = " { assumption | arith | simp | { simp [UPDATE_def] } }".repeat(known);
-        let ends = " { simp [UPDATE_def] }".repeat(live);
-        let basics = self.basics();
-        let soft = match self.data.far() {
-            true => {
-                r#"intro_as "j"; intro; have soft "~scratch  j" { apply not_passing; assumption }; "#
-            }
-            false => "intro; ",
-        };
-        let tank = match self.data.far() {
-            true => "  have tank \"~scratch  1000\" { simp [scratch _def] }\n",
-            false => "",
-        };
-        writeln!(self.out, r#"
-theorem entered: !f R W (r:num -> num) z c p (h:num -> num) nf vf.
-  installed code_image f p ==> p + {n} < WORD ==> bells Y p ==> need{tag} R W {then} h ==>
-  returns f R W (Mach r z c p h nf vf) (done{tag} {then} h)
-proof
-  intro
-  note parts located1 "f" "p"
-  cases parts
-  have lead "stub f p" {{ assumption }}
-  unfold_at lead [stub_def]
-  have all "ready{tag} Y f {start}" {{ apply placed{tag} >> assumption }}
-  have room "{start} + {own} < WORD" {{ arith }}
-  apply acts_lift
-{steps}  apply leave
-  have allowed "need{tag} R W {then} h" {{ assumption }}
-  unfold_at allowed [need{tag}_def]
-{tank}  apply go{first} "f" "R" "W" "{then}" "h" "{start}" "(Mach {now} z c {start} h nf vf)" {basics}{close} {{ apply arrive{first}{ends} {{ {soft}simp [UPDATE_def] >> {{ ifs >> {{ arith | simp }} }} }} }}
-qed"#).unwrap();
-    }
-
     pub(super) fn receive(&mut self, tag: usize, kernel: Kernel) {
         let n = self.code.size;
         let (ring, law) = (kernel.ring(), kernel.answer());
-        let then = self.data.given();
         let passing = |ends: Vec<String>| {
             let ends = ends.join(" /\\ ").replace("16 <= j", "19 <= j");
             ends.replace("~scratch", "~passing")
         };
-        let ends = passing(self.ended("u", &then));
+        let ends = passing(self.ended("u", "r"));
         let tabled = self.tabled();
         let (kind, views) = match tabled {
             true => ("_data", self.data.views(self.outer, n)),
             false => ("", "  have given \"admitted R W r h\" { assumption }\n  unfold_at given [admitted_def]\n".into()),
         };
         let need = match tabled {
-            true => format!(
-                "{}; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}",
-                self.data.open(&format!("need{tag}")).trim_start()
-            ),
+            true => format!("unfold [need{tag}_def]; conjs >> {{ assumption | arith | simp | {{ intro; close }} }}"),
             false => format!("unfold [need{tag}_def]; conjs >> assumption"),
         };
         let ended = ended(self.flow);
@@ -846,29 +802,11 @@ qed"#).unwrap();
             0 => format!("have equal \"give0 r h v {names} m = agreed r h v {names} m\" {{ rewrite [give0_def, agreed_def, reflexive] }}; unfold_at gave [equal]; assumption"),
             _ => format!("unfold_at gave [give{tag}_def]; unfold [agreed_def]; conjs >> assumption"),
         };
-        let back = match tabled {
-            true => format!("  have back \"{then} 30 = r 30\" {{ simp [UPDATE_def] }}\n  have seat \"settles t (\\u. {ends}) m ({then} 30)\" {{ assumption }}\n  unfold_at seat [back]\n"),
-            false => String::new(),
-        };
-        let gave = match tabled {
-            true => format!("have same \"give{tag} {then} h v {names} m = give{tag} r h v {names} m\" {{ simp [give{tag}_def, UPDATE_def] }}; unfold_at gave [same]; have gave \"give{tag} r h v {names} m\" {{ assumption }}; "),
-            false => String::new(),
-        };
-        let soft = match self.data.far() {
-            true => r#"have soft "~scratch  i" { apply not_passing; assumption }; rewrite [far]; "#,
-            false => "rewrite [far]; ",
-        };
-        let calm = match tabled {
-            true => "{ assumption | simp | { intro; have near \"!j. 19 <= j ==> ~passing j ==> u j = THEN j\" { assumption }; have far \"u i = THEN i\" { apply near >> assumption }; rewrite [far]; simp [UPDATE_def] >> { ifs >> { arith | simp } } } }".replace("THEN", &then).replace("rewrite [far]; ", soft),
-            false => "{ assumption | simp }".into(),
-        };
-        let ran = match tabled {
-            _ if self.tall => "apply run0 >> assumption".to_string(),
-            true => {
-                self.enter(tag);
-                "apply entered >> assumption".to_string()
-            }
-            false => format!("have face \"meets{tag} (places {ring} h p (p + {n})) (within p (p + {n}) (fetch h)) p\" {{ apply placed{tag} >> assumption }}; unfold_last [meets{tag}_def]; apply face >> assumption"),
+        let calm = "{ assumption | simp }";
+        let tables = self.data.addresses();
+        let ran = match self.tall {
+            true => "apply run0 >> assumption".to_string(),
+            false => format!("have face \"meets{tag} (places {ring} h p (p + {n})){tables} (within p (p + {n}) (fetch h)) p\" {{ apply placed{tag} >> assumption }}; unfold_last [meets{tag}_def]; apply face >> assumption"),
         };
         writeln!(self.out, r#"
 theorem exact_image: request body
@@ -877,16 +815,16 @@ proof
   unfold [request_def]; apply implements_io{kind} "{n}" {{ assumption }}
   intro
 {views}  have there "installed code_image (within p (p + {n}) (fetch h)) p" {{ apply install_image >> assumption }}
-  have ready "need{tag} R W {then} h" {{ {need} }}
+  have ready "need{tag}{tables} R W r h" {{ {need} }}
   have bells "bells (places {ring} h p (p + {n})) p" {{ apply install_bells; assumption }}
-  have ran "acts legal reply {law} (places {ring} h p (p + {n})) (within p (p + {n}) (fetch h)) R W (Mach r z c p h nf vf) (done{tag} {then} h)" {{ {ran} }}
-  apply acts_follow "done{tag} {then} h" {{ assumption }}
+  have ran "acts legal reply {law} (places {ring} h p (p + {n})) (within p (p + {n}) (fetch h)) R W (Mach r z c p h nf vf) (done{tag} r h)" {{ {ran} }}
+  apply acts_follow "done{tag} r h" {{ assumption }}
   intro; apply acts_leave
-  have over "done{tag} {then} h t" {{ assumption }}
+  have over "done{tag} r h t" {{ assumption }}
   unfold_at over [done{tag}_def]
-{back}  unfold [expected_def]; exists "v"; {given_names}exists "m"; split
+  unfold [expected_def]; exists "v"; {given_names}exists "m"; split
   {{ apply loosen "\u. {ends}" {{ assumption }} {{ intro; conjs >> {calm} }} }}
-  {{ have gave "give{tag} {then} h v {names} m" {{ assumption }}; {gave}{own} }}
+  {{ have gave "give{tag} r h v {names} m" {{ assumption }}; {own} }}
 qed"#).unwrap();
     }
 }

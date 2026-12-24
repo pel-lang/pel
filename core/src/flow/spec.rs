@@ -2,13 +2,15 @@ use super::carry::Carry;
 use super::{Claim, Fact, Flow, Logic, Names, Node, Slot, Term};
 use crate::arm::word;
 use crate::contract::comparison;
-use crate::model::{Cmp, Region, Size, Unit, Width};
+use crate::model::{Cmp, Region, Size, Unit, Width, LIT};
 use crate::parse::{self, Body, Condition, Expr, Guard, Kind, Spec, Step};
+use crate::shade;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::sync::Arc;
 
 pub(super) type Tag = Option<Width>;
-pub(super) const FORMAL: usize = 100;
+pub(super) const FORMAL: usize = LIT;
 
 pub(super) fn tag(width: Width) -> Tag {
     match width {
@@ -152,6 +154,79 @@ impl Tree {
     }
 }
 
+pub(super) struct Walk<'a> {
+    pub flow: &'a Flow,
+    pub every: String,
+    pub call: String,
+    pub open: String,
+}
+
+pub(super) struct Branch<'a> {
+    pub at: usize,
+    pub above: Option<usize>,
+    pub last: bool,
+    guards: Vec<(Fact, bool)>,
+    whole: &'a Tree,
+    tree: &'a Tree,
+}
+
+impl Walk<'_> {
+    pub fn steps<'t>(&self, tree: &'t Tree) -> Vec<Branch<'t>> {
+        let mut out = Vec::new();
+        let mut count = 0;
+        let mut open = vec![(tree, None, Vec::new())];
+        while let Some((tree, from, guards)) = open.pop() {
+            let at = count;
+            count += 1;
+            if let Tree::Test(fact, yes, no) = tree {
+                for (side, next) in [(false, no), (true, yes)] {
+                    let mut guards = guards.clone();
+                    guards.push((*fact, side));
+                    open.push((&**next, Some((at, tree)), guards));
+                }
+            }
+            if let Some((above, whole)) = from {
+                out.push(Branch {
+                    at,
+                    above: Some(above).filter(|&k| k > 0),
+                    last: matches!(tree, Tree::Leaf(_)),
+                    guards,
+                    whole,
+                    tree,
+                });
+            }
+        }
+        out
+    }
+
+    pub fn theorem(&self, name: &str, above: Option<&str>, step: &Branch) -> String {
+        let (flow, call, plain) = (self.flow, &self.call, &super::plain);
+        let premises = step
+            .guards
+            .iter()
+            .map(|(f, side)| flow.side(*f, *side, plain) + " ==> ")
+            .collect::<String>();
+        let open = match above {
+            None => self.open.clone(),
+            Some(above) => {
+                let whole = flow.formula(step.whole, plain);
+                format!(
+                    "have up \"{call} = {whole}\" {{ apply {above} >> assumption }}; rewrite [up]"
+                )
+            }
+        };
+        let rule = match step.guards.last() {
+            Some((_, true)) => "take_yes",
+            _ => "take_no",
+        };
+        format!(
+            "theorem {name}: {}{premises}{call} = {}\nproof intro; {open}; apply {rule} {{ assumption }}; rewrite [reflexive] qed\n",
+            self.every,
+            flow.formula(step.tree, plain)
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Definition {
     pub name: String,
@@ -288,7 +363,7 @@ fn recursive(body: &Body, name: usize) -> bool {
 impl Flow {
     pub(super) fn define(&mut self, index: usize, spec: &Spec) -> Result<(), String> {
         let found = self.definition(index, spec)?;
-        self.specs.push(found);
+        self.specs.push(Arc::new(found));
         Ok(())
     }
 
@@ -371,7 +446,7 @@ impl Flow {
         });
         let titles = titles.collect();
         let own = self.lemmas.len();
-        self.lemmas.push(Proved {
+        self.lemmas.push(Arc::new(Proved {
             name: format!("lemma_{}", lemma.name),
             kinds: lemma.params.iter().map(|p| p.1).collect(),
             words,
@@ -381,9 +456,10 @@ impl Flow {
             steps: Vec::new(),
             line: lemma.line,
             titles,
-        });
+        }));
         if !brief {
-            self.lemmas[own].steps = self.reasoning(&env, &lemma.steps)?;
+            let steps = self.reasoning(&env, &lemma.steps)?;
+            Arc::make_mut(&mut self.lemmas[own]).steps = steps;
         }
         Ok(())
     }
@@ -555,7 +631,7 @@ impl Flow {
         let before = self.term(Node::Arg(FORMAL + word));
         let whole = self.term(Node::Add(before, one));
         env.scalars.insert(n.clone(), (whole, None));
-        self.specs.push(found.clone());
+        self.specs.push(Arc::new(found.clone()));
         let scope = Scope {
             this: index,
             descent: Some(at),
@@ -1359,7 +1435,7 @@ impl Flow {
         for actual in &self.lists[list] {
             match *actual {
                 Actual::Slice(memory, region, start, len) => {
-                    out.push(self.show(memory, names));
+                    out.push(self.heap(memory, region, names));
                     out.push(self.place(region, start, names));
                     out.push(self.show(len, names));
                 }
@@ -1496,7 +1572,7 @@ impl Flow {
     pub(super) fn library(&self) -> String {
         let mut out = String::new();
         for def in &self.specs {
-            let Definition { name, .. } = def;
+            let name = &def.name;
             let step = self.formula(&def.step, &super::plain);
             let Some(w) = def.descent else {
                 writeln!(out, "define {name} {}= {step};", def.binders()).unwrap();
@@ -1522,7 +1598,7 @@ impl Flow {
 
     pub(super) fn recursion(&self, k: usize, label: &str) -> String {
         let def = &self.specs[k];
-        let Definition { name, .. } = def;
+        let name = &def.name;
         let mut out = String::new();
         let Some(w) = def.descent else {
             return out;
@@ -1591,7 +1667,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
     pub(super) fn rules(&self) -> String {
         let mut out = String::new();
         for (k, def) in self.specs.iter().enumerate() {
-            let Definition { name, .. } = def;
+            let name = &def.name;
             let formals = def.formals().join(" ");
             out.push_str(&self.recursion(k, ""));
             for (kind, tree) in [("zero", def.base.as_ref()), ("next", Some(&def.step))] {
@@ -1615,6 +1691,29 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                 } else {
                     format!("unfold [{name}_def]")
                 };
+                if tree.count() > super::closed::LARGE {
+                    let walk = Walk {
+                        flow: self,
+                        every: every(&vars),
+                        call,
+                        open,
+                    };
+                    let mut leaves = 0;
+                    for step in walk.steps(tree) {
+                        let name = match step.last {
+                            true => format!("{name}_{kind}_{leaves}"),
+                            false => format!("{name}_{kind}_at_{}", step.at),
+                        };
+                        leaves += usize::from(step.last);
+                        let above = step.above.map(|k| format!("{}_{kind}_at_{k}", def.name));
+                        spare(
+                            &mut out,
+                            &name,
+                            &walk.theorem(&name, above.as_deref(), &step),
+                        );
+                    }
+                    continue;
+                }
                 let paths = tree.paths();
                 for (i, (guards, leaf)) in paths.iter().enumerate() {
                     let premises = guards
@@ -1638,11 +1737,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                         every(&vars),
                         self.show(*leaf, &super::plain)
                     );
-                    if paths.len() > 64 {
-                        spare(&mut out, &format!("{name}_{kind}_{i}"), &text);
-                    } else {
-                        out.push_str(&text);
-                    }
+                    out.push_str(&text);
                 }
             }
             spare(&mut out, &format!("{name}_code"), &self.code(k));
@@ -1679,6 +1774,10 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
         }
     }
 
+    pub(super) fn heap(&self, memory: Term, region: Region, names: Names) -> String {
+        shade::memory(region, self.show(memory, names))
+    }
+
     pub(super) fn state(&self, f: Fact, names: Names) -> String {
         comparison(f.1, &self.show(f.0, names), &self.show(f.2, names))
     }
@@ -1700,7 +1799,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             Node::After => names(Slot::After),
             Node::Load(memory, region, index, size) => {
                 let at = self.place(region, index, names);
-                let memory = self.show(memory, names);
+                let memory = self.heap(memory, region, names);
                 if size == Size::Byte {
                     format!("({memory} {at})")
                 } else {
@@ -1709,7 +1808,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             }
             Node::Store(memory, region, index, value, size) => {
                 let at = self.place(region, index, names);
-                let memory = self.show(memory, names);
+                let memory = self.heap(memory, region, names);
                 let value = self.show(value, names);
                 if size == Size::Byte {
                     format!("(put {memory} {at} {value})")
@@ -1773,7 +1872,7 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             }
             Node::Scan(memory, region, index, class, key) => {
                 let at = self.place(region, index, names);
-                let memory = self.show(memory, names);
+                let memory = self.heap(memory, region, names);
                 let key = key.map(|k| self.show(k.byte, names));
                 let clean = self.classes[class].applied(key.as_deref());
                 format!("(run 16 (\\i. {clean} ({memory} ({at} + i))))")

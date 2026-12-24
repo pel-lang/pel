@@ -20,17 +20,6 @@ spec fn full(t: &[u64], cap: usize, from: usize, n: usize) -> bool {
     }
 }
 
-lemma held(t: &[u64], cap: usize, from: usize, d: usize, n: usize)
-    ensures d < n && full(t, cap, from, n) == true ==> key(t, spot(cap, from, d)) != 0
-{
-    induction n;
-}
-
-lemma back(cap: usize, from: usize, j: usize)
-    requires from < cap, j < cap
-    ensures spot(cap, from, gap(cap, from, j)) == j, gap(cap, from, j) < cap
-{}
-
 lemma keep(a: &[u64], b: &[u64], cap: usize, from: usize, n: usize)
     requires from < cap, n <= cap, forall j in 0..cap: key(a, j) != 0 ==> key(b, j) != 0
     ensures full(a, cap, from, n) == true ==> full(b, cap, from, n) == true

@@ -24,6 +24,8 @@ const H_LIBS_NEW: usize = 464;
 const H_REPLACING: usize = 472;
 const H_ASKED: usize = 480;
 const H_ASKED_N: usize = 488;
+const H_LASTING: usize = 920;
+const LASTING_ROOM: usize = 4096;
 const NAME_WORD: usize = 1701667182;
 const LUA_WORD: usize = 1635085345;
 const LOADS: usize = 1;
@@ -228,6 +230,75 @@ fn library_keep(g: &mut [u8], name: usize, text: usize, flags: usize) -> usize
     return 0;
 }
 
+fn library_writes(g: &[u8], call: usize) -> usize
+{
+    let mut queue: [u64; 64];
+    queue[0] = call & L_AT;
+    let mut count = 1;
+    let mut i = 0;
+    let entry = g.read_u64_le(H_ENTRY);
+    while i < count {
+        let f = queue[i];
+        i = i + 1;
+        let name = g.read_u32_le(entry + g.read_u32_le(entry + 40) + 32 * g.read_u32_le(f + 8) + 24);
+        if name != 0 { return g.read_u64_le(g.read_u64_le(H_K) + 8 * (name - 1 - RK)); }
+        let n = g.read_u32_le(f + 12);
+        let mut j = 0;
+        while j < n {
+            let v = g.read_u64_le((g.read_u64_le(f + 16 + 8 * j) & L_AT) + 8);
+            j = j + 1;
+            if v >> 48 == T_FUNCTION && count < 64 {
+                let mut known = false;
+                for k in 0..count {
+                    if queue[k] == v & L_AT { known = true; }
+                }
+                if known == false {
+                    queue[count] = v & L_AT;
+                    count = count + 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+fn library_said(g: &mut [u8], at: usize, from: usize, n: usize) -> usize
+{
+    let mut size = n;
+    if size > 128 { size = 128; }
+    lua_move(g, at, from, size);
+    return at + size;
+}
+
+fn library_warn(g: &mut [u8], name: usize, call: usize) -> usize
+{
+    let v = library_writes(g, call);
+    if v >> 48 != T_STRING { return 0; }
+    let mut p = g.read_u64_le(H_LASTING);
+    if p == 0 {
+        p = lua_alloc(g, 16 + LASTING_ROOM, KIND_ARRAY);
+        if p == 0 { return 0; }
+        g.write_u64_le(H_LASTING, p);
+        g.write_u64_le(p + 8, 0);
+    }
+    let used = g.read_u64_le(p + 8);
+    if used + 512 > LASTING_ROOM { return 0; }
+    let r = g.read_u64_le(H_LIBS_NEXT);
+    let mut at = p + 16 + used;
+    g.write(at, b"serve: library ");
+    at = library_said(g, at + 15, r + SHELF_TEXT, g.read_u32_le(r + SHELF_NAME));
+    g.write(at, b": the function ");
+    let (a, n) = lua_text_of(g, name);
+    at = library_said(g, at + 15, a, n);
+    g.write(at, b" writes to the variable ");
+    let (c, k) = lua_text_of(g, v);
+    at = library_said(g, at + 24, c, k);
+    g.write(at, b", which starts anew at each call\n");
+    at = at + 33;
+    g.write_u64_le(p + 8, at - p - 16);
+    return at;
+}
+
 fn library_register(g: &mut [u8], at: usize, n: usize) -> usize
 {
     let how = g.read_u64_le(H_LOADING);
@@ -313,7 +384,9 @@ fn library_register(g: &mut [u8], at: usize, n: usize) -> usize
     }
     let (good, flags) = library_flags(g, marks);
     if good == false { return 0; }
-    return library_keep(g, name, text, flags);
+    library_keep(g, name, text, flags);
+    if g.read_u64_le(H_ERR) == 0 { library_warn(g, name, call); }
+    return 0;
 }
 
 fn library_word(g: &[u8], from: usize, end: usize) -> (usize, usize)

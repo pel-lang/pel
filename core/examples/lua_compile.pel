@@ -1040,6 +1040,39 @@ fn lua_load(g: &mut [u8], mark: usize) -> usize
     return mark;
 }
 
+fn lua_lasting(g: &mut [u8], index: usize) -> usize
+{
+    let level = g.read_u64_le(C_LEVEL);
+    let levels = g.read_u64_le(C_LEVELS);
+    let mut own = level;
+    let mut want = 0;
+    let mut i = index;
+    while own > 0 {
+        want = g.read_u32_le(g.read_u64_le(C_WORK) + 1024 * own + 4 * i);
+        if want >> 16 == 1 { break; }
+        i = want & 65535;
+        own = own - 1;
+    }
+    if own != 2 { return 0; }
+    let mut k = g.read_u64_le(C_FIRST);
+    if level > 2 { k = g.read_u64_le(levels + 256 + 16); }
+    let mut name = 0;
+    while k > 0 && name == 0 {
+        k = k - 1;
+        let p = g.read_u64_le(C_LOCALS) + 32 * k;
+        if g.read_u32_le(p + 16) == want & 65535 { name = lua_constant(g, Q_STRING, g.read_u32_le(p + 8), g.read_u32_le(p + 12)) + 1; }
+    }
+    own = level;
+    while own > 1 {
+        let mut proto = g.read_u64_le(C_PROTO);
+        if own < level { proto = g.read_u64_le(levels + 128 * own + 32); }
+        let p = g.read_u64_le(C_PROTOS) + 32 * proto + 24;
+        if g.read_u32_le(p) == 0 { g.write_u32_le(p, name); }
+        own = own - 1;
+    }
+    return name;
+}
+
 fn lua_store(g: &mut [u8], kind: usize, x: usize, y: usize, v: usize) -> usize
 {
     if kind == V_LOCAL {
@@ -1056,7 +1089,10 @@ fn lua_store(g: &mut [u8], kind: usize, x: usize, y: usize, v: usize) -> usize
         return lua_emit(g, O_MOVE, x, v, 0, 0);
     }
     if kind == V_BOXED { return lua_emit(g, O_SETBOX, x, v, 0, 0); }
-    if kind == V_UP { return lua_emit(g, O_SETUP, x, v, 0, 0); }
+    if kind == V_UP {
+        if g.read_u64_le(C_LIBRARY) != 0 { lua_lasting(g, x); }
+        return lua_emit(g, O_SETUP, x, v, 0, 0);
+    }
     if kind == V_INDEX { return lua_emit(g, O_SET, x, y, v, 0); }
     if kind == V_CALL || kind == V_VALUE { return lua_bad(g, B_SYMBOL); }
     return lua_emit(g, O_FAILSET, 0, 0, 0, 0);
@@ -1167,6 +1203,7 @@ fn lua_enter(g: &mut [u8]) -> usize
     g.write_u64_le(C_LOOP, 0);
     g.write_u64_le(C_BREAKS, 0);
     g.write_u32_le(g.read_u64_le(C_PROTOS) + 32 * proto, g.read_u64_le(C_PC));
+    g.write_u32_le(g.read_u64_le(C_PROTOS) + 32 * proto + 24, 0);
     lua_here(g);
     return proto;
 }

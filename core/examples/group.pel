@@ -24,6 +24,7 @@ const XAUTOCLAIM: usize = 98;
 const X_CREATE: usize = b"create";
 const X_CREATECO: usize = b"createco";
 const X_NSUMER: usize = b"nsumer";
+const X_REREAD: usize = b"reread";
 const X_DELCONSU: usize = b"delconsu";
 const X_MER: usize = b"mer";
 const X_DESTROY: usize = b"destroy";
@@ -472,6 +473,23 @@ fn consumer_times(m: &mut [u8], c: usize, s: &[u8], from: usize) -> bool
     return false;
 }
 
+fn group_again(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], r: usize, g: usize, c: usize, at: usize) -> usize
+{
+    let base = t[POOL];
+    let (one, a, b) = item(s, at);
+    let (two, e, f) = item(s, one);
+    let (_, h, i) = item(s, two);
+    let (good, ms, seq, _) = stream_id(s[a..b], 0);
+    let (fine, last, mark, _) = stream_id(s[e..f], 0);
+    let (sound, time) = integer(s[h..i]);
+    if good == false || fine == false || sound == false || time < ZERO { return unfit(d); }
+    let from = mark_rank(m[base..m.len()], c, ms, seq);
+    let to = marks_until(m[base..m.len()], c, last, mark);
+    apply_again(m[base..m.len()], r, g, c, from, to, time - ZERO);
+    kind_log(t, m, s);
+    return okay(d);
+}
+
 fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 {
     let mut x: [u8; 32];
@@ -489,6 +507,7 @@ fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     }
     if w == X_CREATECO && more == X_NSUMER || w == X_DELCONSU && more == X_MER { least = 5; most = 5; }
     if w == X_CREATECO && n == 9 && m.read_u32_le(base + REPLAY) == 1 { most = 9; }
+    if w == X_REREAD && more == 0 && m.read_u32_le(base + REPLAY) == 1 { least = 8; most = 8; }
     if t[TAKEN] * 2 + 1024 > d.len() { return more(t, d, t[TAKEN] * 2 + 1024); }
     if least == 0 { return sub_wrong(d, XGROUP, s, a, b, 0); }
     if n < least || n > most { return sub_wrong(d, XGROUP, s, a, b, 2); }
@@ -569,6 +588,7 @@ fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         return integral(d, 1);
     }
     if had == 0 { return integral(d, 0); }
+    if w == X_REREAD { return group_again(t, m, s, d, r, g, had, rest); }
     let pending = m.read_u32_le(base + had + TOTAL);
     let mut left = pending;
     while left > 0 {
@@ -580,6 +600,68 @@ fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     peer_drop(m[base..m.len()], g + MEMBERS, place, had);
     kind_log(t, m, s);
     return integral(d, pending);
+}
+
+fn show_edge(p: &[u8], d: &mut [u8], at: usize, g: usize, k: usize) -> usize
+{
+    let (from, _) = row_get(p, g, k, SCORES);
+    let (ms, seq, _, _) = mark_at(p, from);
+    return stream_put_id(d, at, ms, seq);
+}
+
+fn note_again(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], g: usize, c: usize, from: usize, to: usize) -> usize
+{
+    t[CHANGES] = t[CHANGES] + 1;
+    let base = t[POOL];
+    if t[CAP] == base { return 0; }
+    let (a, b) = peer_name(m, base + g, G_NAME);
+    let (e, f) = peer_name(m, base + c, C_NAME);
+    d.write(out, b"*8\r\n$6\r\nXGROUP\r\n$6\r\nREREAD\r\n");
+    let mut at = bulk(d, out + 28, key);
+    at = bulk(d, at, m[a..b]);
+    at = bulk(d, at, m[e..f]);
+    at = show_edge(m[base..m.len()], d, at, c, from);
+    at = show_edge(m[base..m.len()], d, at, c, to - 1);
+    at = count_word(d, at, t[NOW]);
+    jot(t, m[0..base], ENTRY, key[0..0], d[out..at], t[NOW]);
+    return 0;
+}
+
+fn marks_until(p: &[u8], r: usize, ms: usize, seq: usize) -> usize
+{
+    if seq != UNKNOWN { return mark_rank(p, r, ms, seq + 1); }
+    if ms != UNKNOWN { return mark_rank(p, r, ms + 1, 0); }
+    return p.read_u32_le(r + TOTAL);
+}
+
+fn prepare_again(p: &[u8], r: usize, c: usize, from: usize, to: usize) -> bool
+{
+    let mut k = from;
+    while k < to {
+        let (spot, _) = row_get(p, c, k, SCORES);
+        let (ms, seq, _, _) = mark_at(p, spot);
+        let (_, body) = mark_find(p, r, ms, seq);
+        if body != 0 { return true; }
+        k = k + 1;
+    }
+    return false;
+}
+
+fn apply_again(p: &mut [u8], r: usize, g: usize, c: usize, from: usize, to: usize, now: usize) -> usize
+{
+    let mut k = from;
+    while k < to {
+        let (spot, _) = row_get(p, c, k, SCORES);
+        let (ms, seq, _, _) = mark_at(p, spot);
+        let (_, body) = mark_find(p, r, ms, seq);
+        if body != 0 {
+            let (_, held_at) = mark_find(p, g, ms, seq);
+            p.write_u64_le(held_at + P_TIME, now);
+            p.write_u64_le(held_at + P_COUNT, p.read_u64_le(held_at + P_COUNT) + 1);
+        }
+        k = k + 1;
+    }
+    return 0;
 }
 
 fn consumer_seen(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], g: usize, name: &[u8]) -> usize
@@ -758,13 +840,6 @@ fn group_erase(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], ack: bool) -
     return out;
 }
 
-fn show_edge(p: &[u8], d: &mut [u8], at: usize, g: usize, k: usize) -> usize
-{
-    let (from, _) = row_get(p, g, k, SCORES);
-    let (ms, seq, _, _) = mark_at(p, from);
-    return stream_put_id(d, at, ms, seq);
-}
-
 fn pending_brief(t: &mut [u64], m: &[u8], d: &mut [u8], g: usize) -> usize
 {
     let base = t[POOL];
@@ -810,13 +885,6 @@ fn past(now: usize, time: usize) -> usize
 {
     if time > now { return 0; }
     return now - time;
-}
-
-fn marks_until(p: &[u8], r: usize, ms: usize, seq: usize) -> usize
-{
-    if seq != UNKNOWN { return mark_rank(p, r, ms, seq + 1); }
-    if ms != UNKNOWN { return mark_rank(p, r, ms + 1, 0); }
-    return p.read_u32_le(r + TOTAL);
 }
 
 fn pending_list(t: &mut [u64], m: &[u8], d: &mut [u8], g: usize, list: usize, ms: usize, seq: usize, top: usize, mark: usize, idle: usize, most: usize) -> usize
@@ -1777,7 +1845,7 @@ fn group_delivers(t: &mut [u64], m: &mut [u8], d: &mut [u8], x: &[u8], at: usize
     return out;
 }
 
-fn show_mine(p: &mut [u8], d: &mut [u8], at: usize, r: usize, g: usize, c: usize, from: usize, to: usize, now: usize) -> usize
+fn show_mine(p: &[u8], d: &mut [u8], at: usize, r: usize, c: usize, from: usize, to: usize) -> usize
 {
     let meta = p.read_u32_le(r + TABLE) * UNIT + 4;
     let mut out = at;
@@ -1789,9 +1857,6 @@ fn show_mine(p: &mut [u8], d: &mut [u8], at: usize, r: usize, g: usize, c: usize
         if body != 0 {
             let (entry, _) = row_get(p, r, rank, SCORES);
             out = stream_show(p, meta, d, out, entry);
-            let (_, held_at) = mark_find(p, g, ms, seq);
-            p.write_u64_le(held_at + P_TIME, now);
-            p.write_u64_le(held_at + P_COUNT, p.read_u64_le(held_at + P_COUNT) + 1);
         } else {
             d.write(out, b"*2\r\n");
             out = stream_put_id(d, out + 4, ms, seq);
@@ -1837,7 +1902,11 @@ fn group_part(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], at: usize, x:
         let mut to = m.read_u32_le(base + c + TOTAL);
         if to - from > most { to = from + most; }
         out = heading(d, out, to - from);
-        return show_mine(m[base..m.len()], d, out, r, g, c, from, to, t[NOW]);
+        if prepare_again(m[base..m.len()], r, c, from, to) == true {
+            note_again(t, m, d, out, s[a..b], g, c, from, to);
+            apply_again(m[base..m.len()], r, g, c, from, to, t[NOW]);
+        }
+        return show_mine(m[base..m.len()], d, out, r, c, from, to);
     }
     let meta = stream_meta(m, base, r) - base;
     let mut open = most;

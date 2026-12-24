@@ -252,8 +252,6 @@ spec fn walked(t: &[u64], m: &[u8]) -> bool {
 
 spec fn at_seat(t: &[u64], x: usize) -> usize { seat(x, t[BASE], t[CAP]) }
 
-spec fn textual(m: &[u8], p: usize) -> bool { m.read_u32_le(p + STATE) < 256 }
-
 spec fn known(t: &[u64], m: &[u8], x: usize) -> bool {
     hit(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, t[CAP]) == true && m.read_u32_le(at_seat(t, x) + STATE) != 0
 }
@@ -1611,10 +1609,33 @@ lemma each_right(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p
     }
 }
 
-spec fn intact(m: &[u8], w: &[u8], s: usize) -> bool { body(m, w, s) == true && printed(m, w, s) == true }
+spec fn textual(m: &[u8], p: usize) -> bool { m.read_u32_le(p + STATE) < 256 }
+
+spec fn worded(m: &[u8], w: &[u8], p: usize, s: usize) -> bool { if textual(m, p) == true { textual(w, s) == true } else { true } }
+
+lemma worded_builds(m: &[u8], w: &[u8], p: usize, s: usize)
+    requires textual(m, p) == true ==> textual(w, s) == true
+    ensures worded(m, w, p, s) == true
+{}
+
+lemma worded_opens(m: &[u8], w: &[u8], p: usize, s: usize)
+    ensures worded(m, w, p, s) == true && textual(m, p) == true ==> textual(w, s) == true
+{}
+
+lemma worded_same(m: &[u8], w: &[u8], p: usize, s: usize)
+    ensures w.read_u32_le(s + STATE) == m.read_u32_le(p + STATE) ==> worded(m, w, p, s) == true
+{}
+
+lemma worded_chain(m: &[u8], w: &[u8], n: &[u8], p: usize, s: usize, r: usize)
+    ensures worded(m, w, p, s) == true && worded(w, n, s, r) == true ==> worded(m, n, p, r) == true
+{}
+
+spec fn intact(m: &[u8], w: &[u8], s: usize) -> bool {
+    if body(m, w, s) == true && printed(m, w, s) == true { worded(m, w, s, s) == true } else { false }
+}
 
 lemma intact_builds(m: &[u8], w: &[u8], s: usize)
-    requires body(m, w, s) == true, printed(m, w, s) == true
+    requires body(m, w, s) == true, printed(m, w, s) == true, worded(m, w, s, s) == true
     ensures intact(m, w, s) == true
 {}
 
@@ -1631,6 +1652,8 @@ lemma each_intact(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, 
         seat_kept(t, u, y);
         body_kept(t, m, w, q, r, p, x, z, y);
         text_kept(t, m, w, q, r, p, x, z, y);
+        state_kept(t, m, w, q, r, p, x, z, y);
+        worded_same(m, w, at_seat(t, y), at_seat(t, y));
         intact_builds(m, w, at_seat(t, y));
     }
 }
@@ -1671,7 +1694,7 @@ lemma flat_text(t: &[u64], m: &[u8], w: &[u8], y: usize)
 spec fn echo(t: &[u64], m: &[u8], w: &[u8], y: usize) -> bool {
     if record(t, m, y) == true {
         if body(m, w, at_seat(t, y)) == true && printed(m, w, at_seat(t, y)) == true {
-            if w.read_u64_le(at_seat(t, y)) == m.read_u64_le(at_seat(t, y)) {
+            if w.read_u64_le(at_seat(t, y)) == m.read_u64_le(at_seat(t, y)) && worded(m, w, at_seat(t, y), at_seat(t, y)) == true {
                 if m.read_u32_le(at_seat(t, y) + STATE) == 0 { w.read_u32_le(at_seat(t, y) + STATE) == 0 } else {
                     w.read_u32_le(at_seat(t, y) + STATE) != 0
                 }
@@ -1681,7 +1704,8 @@ spec fn echo(t: &[u64], m: &[u8], w: &[u8], y: usize) -> bool {
 }
 
 lemma echo_opens(t: &[u64], m: &[u8], w: &[u8], y: usize)
-    ensures echo(t, m, w, y) == true && record(t, m, y) == true ==> body(m, w, at_seat(t, y)) == true,
+    ensures echo(t, m, w, y) == true && record(t, m, y) == true ==> worded(m, w, at_seat(t, y), at_seat(t, y)) == true,
+        echo(t, m, w, y) == true && record(t, m, y) == true ==> body(m, w, at_seat(t, y)) == true,
         echo(t, m, w, y) == true && record(t, m, y) == true ==> printed(m, w, at_seat(t, y)) == true,
         echo(t, m, w, y) == true && record(t, m, y) == true ==> w.read_u64_le(at_seat(t, y)) == m.read_u64_le(at_seat(t, y)),
         echo(t, m, w, y) == true && record(t, m, y) == true && m.read_u32_le(at_seat(t, y) + STATE) == 0
@@ -1691,7 +1715,7 @@ lemma echo_opens(t: &[u64], m: &[u8], w: &[u8], y: usize)
 {}
 
 lemma echo_builds(t: &[u64], m: &[u8], w: &[u8], y: usize)
-    requires body(m, w, at_seat(t, y)) == true, printed(m, w, at_seat(t, y)) == true,
+    requires worded(m, w, at_seat(t, y), at_seat(t, y)) == true, body(m, w, at_seat(t, y)) == true, printed(m, w, at_seat(t, y)) == true,
         w.read_u64_le(at_seat(t, y)) == m.read_u64_le(at_seat(t, y)),
         m.read_u32_le(at_seat(t, y) + STATE) == 0 ==> w.read_u32_le(at_seat(t, y) + STATE) == 0,
         m.read_u32_le(at_seat(t, y) + STATE) != 0 ==> w.read_u32_le(at_seat(t, y) + STATE) != 0
@@ -1710,6 +1734,7 @@ lemma flat_echo(t: &[u64], m: &[u8], w: &[u8], y: usize)
     if record(t, m, y) == true {
         flat_body(t, m, w, y);
         flat_text(t, m, w, y);
+        worded_same(m, w, at_seat(t, y), at_seat(t, y));
         echo_builds(t, m, w, y);
     } else { echo_idle(t, m, w, y); }
 }
@@ -1717,7 +1742,7 @@ lemma flat_echo(t: &[u64], m: &[u8], w: &[u8], y: usize)
 lemma idle_body(t: &[u64], m: &[u8], w: &[u8], y: usize)
     requires frame(t, m.len()) == true, walked(t, m) == true, m.len() == w.len(),
         forall e in t[TAIL]..t[HEAD]: echo(t, m, w, e) == true, record(t, m, y) == true
-    ensures body(m, w, at_seat(t, y)) == true, printed(m, w, at_seat(t, y)) == true,
+    ensures worded(m, w, at_seat(t, y), at_seat(t, y)) == true, body(m, w, at_seat(t, y)) == true, printed(m, w, at_seat(t, y)) == true,
         w.read_u64_le(at_seat(t, y)) == m.read_u64_le(at_seat(t, y)),
         m.read_u32_le(at_seat(t, y) + STATE) == 0 ==> w.read_u32_le(at_seat(t, y) + STATE) == 0,
         m.read_u32_le(at_seat(t, y) + STATE) != 0 ==> w.read_u32_le(at_seat(t, y) + STATE) != 0
@@ -2411,7 +2436,7 @@ lemma holds_moves(m: &[u8], w: &[u8], s: usize, key: &[u8])
 
 lemma intact_opens(m: &[u8], w: &[u8], s: usize)
     requires intact(m, w, s) == true
-    ensures body(m, w, s) == true, printed(m, w, s) == true, width(w, s) == width(m, s), width(m, s) + NODE <= weight(m, s)
+    ensures worded(m, w, s, s) == true, body(m, w, s) == true, printed(m, w, s) == true, width(w, s) == width(m, s), width(m, s) + NODE <= weight(m, s)
 {
     weighs(m, s);
 }
@@ -2452,7 +2477,7 @@ lemma idle_lasts(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
 }
 
 lemma touch_echo(t: &[u64], m: &[u8], w: &[u8], p: usize, x: usize, y: usize)
-    requires frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
+    requires textual(m, p) == true ==> textual(w, p) == true, frame(t, m.len()) == true, walked(t, m) == true, record(t, m, x) == true, m.len() == w.len(),
         p == at_seat(t, x), m.read_u32_le(p + STATE) != 0, w.read_u32_le(p + STATE) != 0,
         forall j in 0..m.len(): j < p + STATE || p + NODE <= j ==> w[j] == m[j]
     ensures echo(t, m, w, y) == true
@@ -2462,6 +2487,8 @@ lemma touch_echo(t: &[u64], m: &[u8], w: &[u8], p: usize, x: usize, y: usize)
         text_kept(t, m, w, 0, 0, p, x, 0, y);
         next_kept(t, m, w, 0, 0, p, x, 0, y);
         state_kept(t, m, w, 0, 0, p, x, 0, y);
+        worded_same(m, w, at_seat(t, y), at_seat(t, y));
+        if y == x { worded_builds(m, w, at_seat(t, y), at_seat(t, y)); }
         echo_builds(t, m, w, y);
     } else { echo_idle(t, m, w, y); }
 }
@@ -2489,6 +2516,444 @@ lemma reread(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], x: usize)
     holds_kept(m, w, at_seat(t, x), key);
 }
 
+spec fn owns(t: &[u64], m: &[u8], key: &[u8], x: usize) -> bool {
+    known(t, m, x) == true && holds(m, at_seat(t, x), key) == true
+}
+
+spec fn same(m: &[u8], w: &[u8], p: usize, s: usize) -> bool {
+    if w.read_u32_le(s + KEY) == m.read_u32_le(p + KEY) && w.read_u32_le(s + VALUE) == m.read_u32_le(p + VALUE) {
+        if w.read_u32_le(s + HASH) == m.read_u32_le(p + HASH) && w.read_u64_le(s + DEADLINE) == m.read_u64_le(p + DEADLINE) {
+            agree(m[p + NODE..m.len()], w[s + NODE..w.len()], weight(m, p) - NODE) == true
+        } else { false }
+    } else { false }
+}
+
+spec fn stays(u: &[u64], w: &[u8], m: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        if known(u, w, n - 1) == true && same(m, w, p, at_seat(u, n - 1)) == true && textual(w, at_seat(u, n - 1)) == true { true } else {
+            stays(u, w, m, p, n - 1)
+        }
+    }
+}
+
+spec fn lasting(t: &[u64], m: &[u8], p: usize) -> bool {
+    textual(m, p) == true && (m.read_u64_le(p + DEADLINE) == 0 || t[NOW] < m.read_u64_le(p + DEADLINE))
+}
+
+spec fn survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize) -> bool {
+    if known(t, m, y) == true && lasting(t, m, at_seat(t, y)) == true {
+        if u[NOW] == t[NOW] { stays(u, w, m, at_seat(t, y), u[HEAD]) == true } else { false }
+    } else { true }
+}
+
+lemma agree_chain(a: &[u8], b: &[u8], c: &[u8], n: usize)
+    ensures agree(a, b, n) == true && agree(b, c, n) == true ==> agree(a, c, n) == true
+{
+    induction n;
+}
+
+lemma intact_self(m: &[u8], s: usize)
+    ensures intact(m, m, s) == true
+{
+    agree_all(m[s + NODE..m.len()], m[s + NODE..m.len()], weight(m, s) - NODE);
+}
+
+lemma lasts_fine(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
+    ensures lasts(t, u, m, w, x, y) == true ==> fine(u, w, y) == true
+{}
+
+lemma outside(t: &[u64], m: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true
+    ensures known(t, m, y) == true ==> t[TAIL] <= y && y < t[HEAD]
+{
+    known_parts(t, m, y);
+    if known(t, m, y) == true { record_fits(t, m, y, weight(m, at_seat(t, y))); }
+}
+
+lemma part_half(m: &[u8], w: &[u8], cap: usize, p: usize, size: usize, a: usize)
+    requires cap <= m.len(), m.len() == w.len(), forall j in 0..cap: j < p || p + size <= j ==> w[j] == m[j]
+    ensures a + 4 <= cap && (a + 4 <= p || p + size <= a) ==> w.read_u32_le(a) == m.read_u32_le(a)
+{}
+
+lemma level_seat(t: &[u64], u: &[u64], y: usize)
+    requires u[BASE] == t[BASE], u[CAP] == t[CAP]
+    ensures at_seat(u, y) == at_seat(t, y)
+{}
+
+lemma same_builds(m: &[u8], w: &[u8], p: usize, s: usize)
+    requires w.read_u32_le(s + KEY) == m.read_u32_le(p + KEY), w.read_u32_le(s + VALUE) == m.read_u32_le(p + VALUE),
+        w.read_u32_le(s + HASH) == m.read_u32_le(p + HASH), w.read_u64_le(s + DEADLINE) == m.read_u64_le(p + DEADLINE),
+        agree(m[p + NODE..m.len()], w[s + NODE..w.len()], weight(m, p) - NODE) == true
+    ensures same(m, w, p, s) == true
+{}
+
+lemma same_opens(m: &[u8], w: &[u8], p: usize, s: usize)
+    ensures same(m, w, p, s) == true ==> w.read_u32_le(s + KEY) == m.read_u32_le(p + KEY),
+        same(m, w, p, s) == true ==> w.read_u32_le(s + VALUE) == m.read_u32_le(p + VALUE),
+        same(m, w, p, s) == true ==> w.read_u32_le(s + HASH) == m.read_u32_le(p + HASH),
+        same(m, w, p, s) == true ==> w.read_u64_le(s + DEADLINE) == m.read_u64_le(p + DEADLINE),
+        same(m, w, p, s) == true ==> agree(m[p + NODE..m.len()], w[s + NODE..w.len()], weight(m, p) - NODE) == true
+{}
+
+lemma same_weighs(m: &[u8], w: &[u8], p: usize, s: usize)
+    ensures same(m, w, p, s) == true ==> weight(w, s) == weight(m, p)
+{
+    same_opens(m, w, p, s);
+}
+
+lemma same_chain(m: &[u8], w: &[u8], n: &[u8], p: usize, s: usize, r: usize)
+    ensures same(m, w, p, s) == true && same(w, n, s, r) == true ==> same(m, n, p, r) == true
+{
+    if same(m, w, p, s) == true && same(w, n, s, r) == true {
+        same_opens(m, w, p, s);
+        same_opens(w, n, s, r);
+        same_weighs(m, w, p, s);
+        agree_chain(m[p + NODE..m.len()], w[s + NODE..w.len()], n[r + NODE..n.len()], weight(m, p) - NODE);
+        same_builds(m, n, p, r);
+    }
+}
+
+lemma intact_same(m: &[u8], w: &[u8], s: usize)
+    ensures intact(m, w, s) == true ==> same(m, w, s, s) == true
+{
+    if intact(m, w, s) == true {
+        intact_opens(m, w, s);
+        same_builds(m, w, s, s);
+    }
+}
+
+lemma logged_store(u: &[u64], m: &[u8], w: &[u8])
+    requires store(u, m) == true, m.len() == w.len(), forall j in 0..u[CAP]: w[j] == m[j]
+    ensures store(u, w) == true
+{
+    store_opens(u, m);
+    frame_opens(u, m.len());
+    steady_builds(u, u);
+    forall e in u[TAIL]..u[HEAD]: flat_echo(u, m, w, e);
+    idle_store(u, u, m, w);
+    store_builds(u, w);
+}
+
+lemma survives_opens(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
+    ensures survives(t, u, m, w, y) == true && known(t, m, y) == true && lasting(t, m, at_seat(t, y)) == true
+        ==> stays(u, w, m, at_seat(t, y), u[HEAD]) == true && u[NOW] == t[NOW]
+{}
+
+lemma survives_builds(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
+    requires known(t, m, y) == true && lasting(t, m, at_seat(t, y)) == true ==> stays(u, w, m, at_seat(t, y), u[HEAD]) == true && u[NOW] == t[NOW]
+    ensures survives(t, u, m, w, y) == true
+{}
+
+lemma stays_at(u: &[u64], w: &[u8], m: &[u8], p: usize, i: usize, n: usize)
+    ensures i < n && known(u, w, i) == true && same(m, w, p, at_seat(u, i)) == true && textual(w, at_seat(u, i)) == true
+        ==> stays(u, w, m, p, n) == true
+{
+    induction n;
+}
+
+lemma stays_same(v: &[u64], n: &[u8], w: &[u8], m: &[u8], p: usize, s: usize, k: usize)
+    requires same(m, w, p, s) == true
+    ensures stays(v, n, w, s, k) == true ==> stays(v, n, m, p, k) == true
+{
+    induction k;
+    same_chain(m, w, n, p, s, at_seat(v, k - 1));
+}
+
+lemma lasting_same(t: &[u64], u: &[u64], m: &[u8], w: &[u8], p: usize, s: usize)
+    requires same(m, w, p, s) == true, textual(w, s) == true, u[NOW] == t[NOW], lasting(t, m, p) == true
+    ensures lasting(u, w, s) == true
+{
+    same_opens(m, w, p, s);
+}
+
+lemma stays_moves(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], p: usize, k: usize)
+    requires forall i in 0..k: survives(u, v, w, n, i) == true, lasting(t, m, p) == true, u[NOW] == t[NOW], stays(u, w, m, p, k) == true
+    ensures stays(v, n, m, p, v[HEAD]) == true, v[NOW] == t[NOW]
+{
+    induction k;
+    if known(u, w, k - 1) == true && same(m, w, p, at_seat(u, k - 1)) == true && textual(w, at_seat(u, k - 1)) == true {
+        lasting_same(t, u, m, w, p, at_seat(u, k - 1));
+        survives_opens(u, v, w, n, k - 1);
+        stays_same(v, n, w, m, p, at_seat(u, k - 1), v[HEAD]);
+    } else { stays_moves(t, u, v, m, w, n, p, k - 1); }
+}
+
+lemma survives_below(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, forall i in t[TAIL]..t[HEAD]: survives(t, u, m, w, i) == true
+    ensures survives(t, u, m, w, y) == true
+{
+    outside(t, m, y);
+    if known(t, m, y) == false { survives_builds(t, u, m, w, y); }
+}
+
+lemma survives_joins(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], y: usize)
+    requires frame(u, w.len()) == true, walked(u, w) == true, forall i in u[TAIL]..u[HEAD]: survives(u, v, w, n, i) == true
+    ensures survives(t, u, m, w, y) == true ==> survives(t, v, m, n, y) == true
+{
+    if survives(t, u, m, w, y) == true {
+        if known(t, m, y) == true && lasting(t, m, at_seat(t, y)) == true {
+            survives_opens(t, u, m, w, y);
+            forall i in 0..u[HEAD]: survives_below(u, v, w, n, i);
+            stays_moves(t, u, v, m, w, n, at_seat(t, y), u[HEAD]);
+        }
+        survives_builds(t, v, m, n, y);
+    }
+}
+
+lemma survives_self(t: &[u64], m: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true
+    ensures survives(t, t, m, m, y) == true
+{
+    if known(t, m, y) == true && lasting(t, m, at_seat(t, y)) == true {
+        outside(t, m, y);
+        intact_self(m, at_seat(t, y));
+        intact_same(m, m, at_seat(t, y));
+        stays_at(t, m, m, at_seat(t, y), y, t[HEAD]);
+    }
+    survives_builds(t, t, m, m, y);
+}
+
+lemma survives_lasts(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
+    requires u[NOW] == t[NOW], frame(u, w.len()) == true, walked(u, w) == true, at_seat(u, y) == at_seat(t, y), y != 0,
+        known(t, m, y) == true ==> lasts(t, u, m, w, 0, y) == true,
+        known(t, m, y) == true && textual(m, at_seat(t, y)) == true ==> textual(w, at_seat(t, y)) == true
+    ensures survives(t, u, m, w, y) == true
+{
+    if known(t, m, y) == true && lasting(t, m, at_seat(t, y)) == true {
+        lasts_opens(t, u, m, w, 0, y);
+        outside(u, w, y);
+        intact_same(m, w, at_seat(t, y));
+        stays_at(u, w, m, at_seat(t, y), y, u[HEAD]);
+    }
+    survives_builds(t, u, m, w, y);
+}
+
+lemma logged_survives(u: &[u64], m: &[u8], w: &[u8], y: usize)
+    requires store(u, m) == true, m.len() == w.len(), forall j in 0..u[CAP]: w[j] == m[j],
+        forall i in u[TAIL]..u[HEAD]: fine(u, m, i) == true
+    ensures survives(u, u, m, w, y) == true
+{
+    if known(u, m, y) == true {
+        store_opens(u, m);
+        frame_opens(u, m.len());
+        logged_store(u, m, w);
+        store_opens(u, w);
+        steady_builds(u, u);
+        forall e in u[TAIL]..u[HEAD]: flat_echo(u, m, w, e);
+        outside(u, m, y);
+        idle_lasts(u, u, m, w, y);
+        known_room(u, m, y);
+        part_half(m, w, u[CAP], u[CAP], 0, at_seat(u, y) + STATE);
+        survives_lasts(u, u, m, w, y);
+    }
+    survives_builds(u, u, m, w, y);
+}
+
+lemma lasts_past(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
+    ensures lasts(t, u, m, w, x, y) == true && y != x && y != 0 ==> lasts(t, u, m, w, 0, y) == true
+{
+    if lasts(t, u, m, w, x, y) == true && y != x && y != 0 {
+        lasts_opens(t, u, m, w, x, y);
+        lasts_builds(t, u, m, w, 0, y);
+    }
+}
+
+lemma drop_survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], q: usize, r: usize, p: usize, x: usize, z: usize, y: usize)
+    requires u[NOW] == t[NOW], store(t, m) == true, store(u, w) == true, record(t, m, x) == true, m.len() == w.len(), u[BASE] == t[BASE],
+        u[CAP] == t[CAP], r == 0 || r == 8, r != 0 ==> record(t, m, z) == true, r != 0 ==> q == at_seat(t, z),
+        p == at_seat(t, x), forall i in u[TAIL]..u[HEAD]: lasts(t, u, m, w, x, i) == true, u[TAIL] == t[TAIL],
+        u[HEAD] == t[HEAD],
+        forall j in 0..m.len(): (j < q || q + r <= j) && (j < p + STATE || p + NODE <= j) ==> w[j] == m[j]
+    ensures y != x ==> survives(t, u, m, w, y) == true
+{
+    if y != x {
+        if known(t, m, y) == true {
+            store_opens(t, m);
+            store_opens(u, w);
+            frame_opens(t, m.len());
+            frame_opens(u, w.len());
+            known_parts(t, m, y);
+            outside(t, m, y);
+            state_kept(t, m, w, q, r, p, x, z, y);
+            level_seat(t, u, y);
+            lasts_fine(t, u, m, w, x, y);
+            lasts_past(t, u, m, w, x, y);
+            survives_lasts(t, u, m, w, y);
+        }
+        survives_builds(t, u, m, w, y);
+    }
+}
+
+lemma stamp_survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], p: usize, x: usize, y: usize)
+    requires u[NOW] == t[NOW], store(t, m) == true, store(u, w) == true, record(t, m, x) == true, m.len() == w.len(), u[BASE] == t[BASE],
+        u[CAP] == t[CAP], p == at_seat(t, x), forall i in u[TAIL]..u[HEAD]: lasts(t, u, m, w, 0, i) == true,
+        u[TAIL] == t[TAIL], u[HEAD] == t[HEAD], textual(m, p) == true ==> textual(w, p) == true,
+        forall j in 0..m.len(): j < p + STATE || p + NODE <= j ==> w[j] == m[j]
+    ensures survives(t, u, m, w, y) == true
+{
+    if known(t, m, y) == true {
+        store_opens(t, m);
+        store_opens(u, w);
+        frame_opens(t, m.len());
+        frame_opens(u, w.len());
+        known_parts(t, m, y);
+        outside(t, m, y);
+        state_kept(t, m, w, 0, 0, p, x, 0, y);
+        level_seat(t, u, y);
+        survives_lasts(t, u, m, w, y);
+    }
+    survives_builds(t, u, m, w, y);
+}
+
+lemma apart_survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], p: usize, size: usize, x: usize, y: usize)
+    requires u[NOW] == t[NOW], store(t, m) == true, store(u, w) == true, record(t, m, x) == true, m.len() == w.len(), u[BASE] == t[BASE],
+        u[CAP] == t[CAP], p == at_seat(t, x), size == weight(m, p), u[TAIL] == t[TAIL], u[HEAD] == t[HEAD],
+        forall i in u[TAIL]..u[HEAD]: i != x ==> lasts(t, u, m, w, 0, i) == true,
+        forall j in 0..t[CAP]: j < p || p + size <= j ==> w[j] == m[j]
+    ensures y != x ==> survives(t, u, m, w, y) == true
+{
+    if y != x {
+        if known(t, m, y) == true {
+            store_opens(t, m);
+            store_opens(u, w);
+            frame_opens(t, m.len());
+            frame_opens(u, w.len());
+            known_parts(t, m, y);
+            outside(t, m, y);
+            record_fits(t, m, y, weight(m, at_seat(t, y)));
+            record_fits(t, m, x, size);
+            weight_floor(m, at_seat(t, y));
+            if x < y { records_apart(t, m, x, size, y, weight(m, at_seat(t, y))); } else {
+                records_apart(t, m, y, weight(m, at_seat(t, y)), x, size);
+            }
+            part_half(m, w, t[CAP], p, size, at_seat(t, y) + STATE);
+            level_seat(t, u, y);
+            survives_lasts(t, u, m, w, y);
+        }
+        survives_builds(t, u, m, w, y);
+    }
+}
+
+lemma flat_survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
+    requires u[NOW] == t[NOW], store(t, m) == true, store(u, w) == true, m.len() == w.len(), u[BASE] == t[BASE], u[CAP] == t[CAP],
+        forall i in u[TAIL]..u[HEAD]: lasts(t, u, m, w, 0, i) == true, u[TAIL] == t[TAIL], u[HEAD] == t[HEAD],
+        forall j in 0..t[CAP]: w[j] == m[j]
+    ensures survives(t, u, m, w, y) == true
+{
+    if known(t, m, y) == true {
+        store_opens(t, m);
+        store_opens(u, w);
+        frame_opens(t, m.len());
+        frame_opens(u, w.len());
+        outside(t, m, y);
+        known_room(t, m, y);
+        part_half(m, w, t[CAP], t[CAP], 0, at_seat(t, y) + STATE);
+        level_seat(t, u, y);
+        survives_lasts(t, u, m, w, y);
+    }
+    survives_builds(t, u, m, w, y);
+}
+
+lemma cut_survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], at: usize, prev: usize, y: usize)
+    requires u[NOW] == t[NOW], store(t, m) == true, store(u, w) == true, known(t, m, at) == true, m.len() == w.len(), u[BASE] == t[BASE],
+        u[CAP] == t[CAP], prev != 0 ==> known(t, m, prev) == true, u[TAIL] == t[TAIL], u[HEAD] == t[HEAD],
+        forall i in u[TAIL]..u[HEAD]: lasts(t, u, m, w, at, i) == true,
+        forall j in 0..m.len(): (prev == 0 || j < at_seat(t, prev) || at_seat(t, prev) + 8 <= j)
+            && (j < at_seat(t, at) + STATE || at_seat(t, at) + NODE <= j) ==> w[j] == m[j]
+    ensures y != at ==> survives(t, u, m, w, y) == true
+{
+    known_parts(t, m, at);
+    if prev == 0 { drop_survives(t, u, m, w, 0, 0, at_seat(t, at), at, 0, y); } else {
+        known_parts(t, m, prev);
+        drop_survives(t, u, m, w, at_seat(t, prev), 8, at_seat(t, at), at, prev, y);
+    }
+}
+
+lemma survives_but(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], x: usize, y: usize)
+    requires store(u, w) == true, y != x ==> survives(t, u, m, w, y) == true,
+        forall i in u[TAIL]..u[HEAD]: survives(u, v, w, n, i) == true
+    ensures y != x ==> survives(t, v, m, n, y) == true
+{
+    store_opens(u, w);
+    if y != x { survives_joins(t, u, v, m, w, n, y); }
+}
+
+lemma survives_free(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], x: usize, y: usize)
+    requires owns(t, m, key, x) == true, y != x ==> survives(t, u, m, w, y) == true
+    ensures owns(t, m, key, y) == false ==> survives(t, u, m, w, y) == true
+{
+    if y == x {}
+}
+
+lemma survives_then(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], key: &[u8], y: usize)
+    requires store(u, w) == true, owns(t, m, key, y) == false ==> survives(t, u, m, w, y) == true,
+        forall i in u[TAIL]..u[HEAD]: survives(u, v, w, n, i) == true
+    ensures owns(t, m, key, y) == false ==> survives(t, v, m, n, y) == true
+{
+    store_opens(u, w);
+    if owns(t, m, key, y) == false { survives_joins(t, u, v, m, w, n, y); }
+}
+
+lemma agree_less(a: &[u8], b: &[u8], k: usize, n: usize)
+    requires k <= n, agree(a, b, n) == true
+    ensures agree(a, b, k) == true
+{
+    induction n;
+    if k < n { agree_less(a, b, k, n - 1); }
+}
+
+lemma holds_same(m: &[u8], w: &[u8], p: usize, s: usize, key: &[u8])
+    requires same(m, w, p, s) == true
+    ensures holds(w, s, key) == true ==> holds(m, p, key) == true
+{
+    if holds(w, s, key) == true {
+        same_opens(m, w, p, s);
+        holds_opens(w, s, key);
+        agree_less(m[p + NODE..m.len()], w[s + NODE..w.len()], key.len(), weight(m, p) - NODE);
+        agree_chain(m[p + NODE..m.len()], w[s + NODE..w.len()], key, key.len());
+        holds_builds(m, p, key);
+    }
+}
+
+lemma stays_past(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], key: &[u8], p: usize, k: usize)
+    requires forall i in 0..k: owns(u, w, key, i) == false ==> survives(u, v, w, n, i) == true,
+        lasting(t, m, p) == true, u[NOW] == t[NOW], holds(m, p, key) == false, stays(u, w, m, p, k) == true
+    ensures stays(v, n, m, p, v[HEAD]) == true, v[NOW] == t[NOW]
+{
+    induction k;
+    if known(u, w, k - 1) == true && same(m, w, p, at_seat(u, k - 1)) == true && textual(w, at_seat(u, k - 1)) == true {
+        holds_same(m, w, p, at_seat(u, k - 1), key);
+        lasting_same(t, u, m, w, p, at_seat(u, k - 1));
+        survives_opens(u, v, w, n, k - 1);
+        stays_same(v, n, w, m, p, at_seat(u, k - 1), v[HEAD]);
+    } else { stays_past(t, u, v, m, w, n, key, p, k - 1); }
+}
+
+lemma spares_below(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true,
+        forall i in t[TAIL]..t[HEAD]: owns(t, m, key, i) == false ==> survives(t, u, m, w, i) == true
+    ensures owns(t, m, key, y) == false ==> survives(t, u, m, w, y) == true
+{
+    outside(t, m, y);
+    if known(t, m, y) == false { survives_builds(t, u, m, w, y); }
+}
+
+lemma survives_past(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], key: &[u8], y: usize)
+    requires store(u, w) == true, forall i in u[TAIL]..u[HEAD]: owns(u, w, key, i) == false ==> survives(u, v, w, n, i) == true
+    ensures owns(t, m, key, y) == false && survives(t, u, m, w, y) == true ==> survives(t, v, m, n, y) == true
+{
+    if owns(t, m, key, y) == false && survives(t, u, m, w, y) == true {
+        if known(t, m, y) == true && lasting(t, m, at_seat(t, y)) == true {
+            store_opens(u, w);
+            survives_opens(t, u, m, w, y);
+            forall i in 0..u[HEAD]: spares_below(u, v, w, n, key, i);
+            stays_past(t, u, v, m, w, n, key, at_seat(t, y), u[HEAD]);
+        }
+        survives_builds(t, v, m, n, y);
+    }
+}
+
+
 fn touch(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize) -> usize
     requires store(t, m) == true, staged(t, m) == true, known(t, m, at) == true, t[TAIL] <= at, at < t[HEAD],
         holds(m, at_seat(t, at), key) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -2499,7 +2964,8 @@ fn touch(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize) -> usize
         m.read_u64_le(at_seat(t, at) + DEADLINE) == old(m.read_u64_le(at_seat(t, at) + DEADLINE)),
         old(textual(m, at_seat(t, at))) == true ==> textual(m, at_seat(t, at)) == true,
         forall y in t[TAIL]..t[HEAD]: lasts(old(t), t, old(m), m, 0, y) == true,
-        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, forall i in 0..t.len(): t[i] == old(t[i])
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, forall i in 0..t.len(): t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -2525,6 +2991,7 @@ fn touch(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize) -> usize
     assert forall y in t[TAIL]..t[HEAD]: lasts(u, t, w, m, 0, y) == true;
     assert lasts(u, t, w, m, 0, at) == true;
     reread(u, t, w, m, key, at);
+    forall y in u[TAIL]..u[HEAD]: stamp_survives(u, t, w, m, p, at, y);
     return p;
 }
 
@@ -2536,7 +3003,8 @@ fn settle(t: &mut [u64], m: &mut [u8], kind: usize, key: &[u8], value: &[u8], ti
         forall y in t[TAIL]..t[HEAD]: lasts(old(t), t, old(m), m, 0, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..t.len(): i != LOST && i != CHANGES && i != EXPIRED ==> t[i] == old(t[i]),
-        forall j in 0..t[CAP]: m[j] == old(m[j])
+        forall j in 0..t[CAP]: m[j] == old(m[j]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -2557,13 +3025,8 @@ fn settle(t: &mut [u64], m: &mut [u8], kind: usize, key: &[u8], value: &[u8], ti
     forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
     assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
     forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in u[TAIL]..u[HEAD]: flat_survives(u, t, w, m, y);
     return 0;
-}
-
-lemma agree_chain(a: &[u8], b: &[u8], c: &[u8], n: usize)
-    ensures agree(a, b, n) == true && agree(b, c, n) == true ==> agree(a, c, n) == true
-{
-    induction n;
 }
 
 lemma intact_chain(m: &[u8], w: &[u8], n: &[u8], s: usize)
@@ -2618,12 +3081,6 @@ lemma each_erased(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], x: usize
         if known(t, m, y) == true && holds(m, at_seat(t, y), key) == true { one_key(t, m, key, x, y); }
         erased_builds(t, u, m, w, key, y);
     }
-}
-
-lemma intact_self(m: &[u8], s: usize)
-    ensures intact(m, m, s) == true
-{
-    agree_all(m[s + NODE..m.len()], m[s + NODE..m.len()], weight(m, s) - NODE);
 }
 
 lemma none_erased(t: &[u64], m: &[u8], key: &[u8], h: usize, y: usize)
@@ -2688,10 +3145,6 @@ fn passed(deadline: usize, now: usize) -> bool
     return deadline != 0 && deadline <= now;
 }
 
-lemma lasts_fine(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
-    ensures lasts(t, u, m, w, x, y) == true ==> fine(u, w, y) == true
-{}
-
 lemma chained(t: &[u64], m: &[u8], h: usize, at: usize, prev: usize)
     requires store(t, m) == true, t[TAIL] <= at, m.read_u32_le(at_seat(t, at) + HASH) == h,
         forall i in t[TAIL]..t[HEAD]: fine(t, m, i) == true, prev != 0 ==> prev >= t[TAIL],
@@ -2708,10 +3161,6 @@ lemma chained(t: &[u64], m: &[u8], h: usize, at: usize, prev: usize)
 
 spec fn dead(t: &[u64], m: &[u8], x: usize) -> bool {
     m.read_u64_le(at_seat(t, x) + DEADLINE) != 0 && m.read_u64_le(at_seat(t, x) + DEADLINE) <= t[NOW]
-}
-
-spec fn owns(t: &[u64], m: &[u8], key: &[u8], x: usize) -> bool {
-    known(t, m, x) == true && holds(m, at_seat(t, x), key) == true
 }
 
 lemma dead_builds(t: &[u64], m: &[u8], x: usize, deadline: usize, late: bool)
@@ -2759,7 +3208,8 @@ fn erase(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize, prev: usize, late: 
         forall y in t[TAIL]..t[HEAD]: erased(old(t), t, old(m), m, key, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != CHANGES && i != EXPIRED
-            ==> t[i] == old(t[i])
+            ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): old(owns(t, m, key, y)) == false ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -2781,6 +3231,9 @@ fn erase(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize, prev: usize, late: 
     assert t[HEAD] == u[HEAD];
     forall y in t[TAIL]..t[HEAD]: lasts_chain(u, v, t, w, n, m, at, y);
     forall y in t[TAIL]..t[HEAD]: each_erased(u, t, w, m, key, at, y);
+    forall y in u[TAIL]..u[HEAD]: cut_survives(u, v, w, n, at, prev, y);
+    forall y in u[TAIL]..u[HEAD]: survives_but(u, v, t, w, n, m, at, y);
+    forall y in u[TAIL]..u[HEAD]: survives_free(u, t, w, m, key, at, y);
     return 0;
 }
 
@@ -2850,7 +3303,8 @@ fn cache_drop(t: &mut [u64], m: &mut [u8], key: &[u8]) -> bool
         forall y in t[TAIL]..t[HEAD]: result == true && old(owns(t, m, key, y)) == true ==> old(dead(t, m, y)) == false,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != CHANGES && i != EXPIRED
-            ==> t[i] == old(t[i])
+            ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): old(owns(t, m, key, y)) == false ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -2861,6 +3315,7 @@ fn cache_drop(t: &mut [u64], m: &mut [u8], key: &[u8]) -> bool
     if at == 0 {
         forall y in t[TAIL]..t[HEAD]: none_erased(t, m, key, h, y);
         forall y in t[TAIL]..t[HEAD]: lacks_key(t, m, key, h, y);
+        forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
         return false;
     }
     known_room(t, m, at);
@@ -2883,6 +3338,14 @@ fn cache_drop(t: &mut [u64], m: &mut [u8], key: &[u8]) -> bool
     return true;
 }
 
+lemma late_survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize)
+    requires owns(t, m, key, y) == false ==> survives(t, u, m, w, y) == true,
+        owns(t, m, key, y) == true ==> dead(t, m, y) == true
+    ensures survives(t, u, m, w, y) == true
+{
+    if owns(t, m, key, y) == true { survives_builds(t, u, m, w, y); }
+}
+
 fn cache_find(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
     requires store(t, m) == true, staged(t, m) == true, key.len() < 4294967296,
         forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -2899,7 +3362,8 @@ fn cache_find(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
         forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != CHANGES && i != EXPIRED
-            ==> t[i] == old(t[i])
+            ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -2910,6 +3374,7 @@ fn cache_find(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
     if at == 0 {
         forall y in t[TAIL]..t[HEAD]: none_erased(t, m, key, h, y);
         forall y in t[TAIL]..t[HEAD]: lacks_key(t, m, key, h, y);
+        forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
         return m.len();
     }
     known_room(t, m, at);
@@ -2927,6 +3392,7 @@ fn cache_find(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
         snapshot w = m;
         erase(t, m, key, at, prev, late);
         forall y in t[TAIL]..t[HEAD]: erased_fine(u, t, w, m, key, y);
+        forall y in u[TAIL]..u[HEAD]: late_survives(u, t, w, m, key, y);
         return m.len();
     }
     snapshot u = t;
@@ -2939,6 +3405,7 @@ fn cache_find(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
         return p;
     }
     forall y in t[TAIL]..t[HEAD]: lasts_self(t, m, y);
+    forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
     forall y in t[TAIL]..t[HEAD]: only_seat(t, m, key, at, p, y);
     placed_at(t, m, p, at, t[HEAD]);
     return p;
@@ -3059,7 +3526,7 @@ lemma frame_starts(t: &[u64], cap: usize)
 pub fn cache_open(t: &mut [u64], seed: usize, cap: usize) -> usize
     requires t.len() >= 1056
     ensures t[BASE] == 8, t[HEAD] == 8, t[TAIL] == 8, t[EDGE] == 0, t[LIVE] == 0, t[KEYS] == 0, t[TIMED] == 0,
-        t[COUNT] == FIRST, t[HALF] == FIRST, t[SEED] == seed, t[CAP] == cap, t[NOW] == 0,
+        t[COUNT] == FIRST, t[HALF] == FIRST, t[SEED] == seed, t[CAP] == cap, t[NOW] == 0, t[EVICT] == 0,
         1 <= cap && cap <= LIMIT ==> frame(t, cap) == true,
         forall b in BUCKETS..FIRST + BUCKETS: t[b] == 0
 {
@@ -3474,14 +3941,6 @@ lemma mirror_lasts(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize, n: usize)
     }
 }
 
-lemma outside(t: &[u64], m: &[u8], y: usize)
-    requires frame(t, m.len()) == true, walked(t, m) == true
-    ensures known(t, m, y) == true ==> t[TAIL] <= y && y < t[HEAD]
-{
-    known_parts(t, m, y);
-    if known(t, m, y) == true { record_fits(t, m, y, weight(m, at_seat(t, y))); }
-}
-
 lemma fine_outside(t: &[u64], m: &[u8], y: usize)
     requires frame(t, m.len()) == true, walked(t, m) == true
     ensures y >= t[HEAD] ==> fine(t, m, y) == true
@@ -3553,11 +4012,6 @@ lemma part_word(m: &[u8], w: &[u8], cap: usize, p: usize, size: usize, a: usize)
     ensures a + 8 <= cap && (a + 8 <= p || p + size <= a) ==> w.read_u64_le(a) == m.read_u64_le(a)
 {}
 
-lemma part_half(m: &[u8], w: &[u8], cap: usize, p: usize, size: usize, a: usize)
-    requires cap <= m.len(), m.len() == w.len(), forall j in 0..cap: j < p || p + size <= j ==> w[j] == m[j]
-    ensures a + 4 <= cap && (a + 4 <= p || p + size <= a) ==> w.read_u32_le(a) == m.read_u32_le(a)
-{}
-
 lemma room_apart(tail: usize, base: usize, cap: usize, edge: usize, head: usize, size: usize, x: usize, v: usize)
     requires edge <= base, base <= head, head + size <= tail + cap, tail <= x, x + v <= head, x >= base || x + v <= edge
     ensures seat(x, base, cap) + v <= head - base || head - base + size <= seat(x, base, cap)
@@ -3580,6 +4034,7 @@ lemma grow_echo(t: &[u64], m: &[u8], w: &[u8], p: usize, size: usize, y: usize)
         part_half(m, w, t[CAP], p, size, at_seat(t, y) + HASH);
         part_half(m, w, t[CAP], p, size, at_seat(t, y) + STATE);
         prints(m, w, at_seat(t, y), weight(m, at_seat(t, y)) - NODE);
+        worded_same(m, w, at_seat(t, y), at_seat(t, y));
         echo_builds(t, m, w, y);
     } else { echo_idle(t, m, w, y); }
 }
@@ -3617,11 +4072,6 @@ lemma grow_total(t: &[u64], u: &[u64], m: &[u8], w: &[u8], p: usize, size: usize
     grow_sum(m, w, t[BASE], t[CAP], t[EDGE], t[HEAD], size, kind, t[TAIL], t[CAP]);
     sum_any(w, u[BASE], u[CAP], u[EDGE], u[HEAD], kind, u[TAIL], t[CAP] + 1, u[CAP]);
 }
-
-lemma level_seat(t: &[u64], u: &[u64], y: usize)
-    requires u[BASE] == t[BASE], u[CAP] == t[CAP]
-    ensures at_seat(u, y) == at_seat(t, y)
-{}
 
 lemma seat_moves(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
     requires at_seat(u, y) == at_seat(t, y), u[COUNT] == t[COUNT], u[HALF] == t[HALF], body(m, w, at_seat(t, y)) == true,
@@ -3887,28 +4337,6 @@ lemma append_right(t: &[u64], u: &[u64], m: &[u8], w: &[u8], p: usize, size: usi
     forall y in 0..t[HEAD]: append_other(t, u, m, w, p, size, key, y);
     lone_builds(u, w, t[HEAD], t[HEAD]);
     right_builds(u, w, t[HEAD]);
-}
-
-lemma append_store(t: &[u64], u: &[u64], m: &[u8], w: &[u8], p: usize, size: usize, deadline: usize)
-    requires store(t, m) == true, w.read_u32_le(p + STATE) != 0, w.read_u64_le(p + DEADLINE) == deadline,
-        u[LIVE] == t[LIVE] + size, u[KEYS] == t[KEYS] + 1, deadline != 0 ==> u[TIMED] == t[TIMED] + 1,
-        deadline == 0 ==> u[TIMED] == t[TIMED], u[HEAD] <= 4611686018427387904, u.len() == t.len(), u[COUNT] == t[COUNT], u[HALF] == t[HALF], u[CAP] == t[CAP], u[TAIL] == t[TAIL],
-        u[BASE] == t[BASE], u[EDGE] == t[EDGE], u[HEAD] == t[HEAD] + size, weight(w, p) == size,
-        frame(t, m.len()) == true, walked(t, m) == true, m.len() == w.len(), size >= NODE,
-        t[HEAD] + size <= t[TAIL] + t[CAP], t[HEAD] + size <= t[BASE] + t[CAP], p == t[HEAD] - t[BASE],
-        forall j in 0..t[CAP]: j < p || p + size <= j ==> w[j] == m[j]
-    ensures store(u, w) == true
-{
-    store_opens(t, m);
-    frame_opens(t, m.len());
-    counted_opens(t, m);
-    grow_records(t, u, m, w, p, size, 0);
-    grow_total(t, u, m, w, p, size, 0);
-    grow_total(t, u, m, w, p, size, 1);
-    grow_total(t, u, m, w, p, size, 2);
-    frame_builds(u, w.len());
-    counted_builds(u, w);
-    store_builds(u, w);
 }
 
 spec fn still(t: &[u64], u: &[u64], m: &[u8], y: usize) -> bool {
@@ -4482,47 +4910,6 @@ fn shift(m: &mut [u8], to: usize, from: usize, n: usize) -> usize
     return 0;
 }
 
-spec fn same(m: &[u8], w: &[u8], p: usize, s: usize) -> bool {
-    if w.read_u32_le(s + KEY) == m.read_u32_le(p + KEY) && w.read_u32_le(s + VALUE) == m.read_u32_le(p + VALUE) {
-        if w.read_u32_le(s + HASH) == m.read_u32_le(p + HASH) && w.read_u64_le(s + DEADLINE) == m.read_u64_le(p + DEADLINE) {
-            agree(m[p + NODE..m.len()], w[s + NODE..w.len()], weight(m, p) - NODE) == true
-        } else { false }
-    } else { false }
-}
-
-lemma same_builds(m: &[u8], w: &[u8], p: usize, s: usize)
-    requires w.read_u32_le(s + KEY) == m.read_u32_le(p + KEY), w.read_u32_le(s + VALUE) == m.read_u32_le(p + VALUE),
-        w.read_u32_le(s + HASH) == m.read_u32_le(p + HASH), w.read_u64_le(s + DEADLINE) == m.read_u64_le(p + DEADLINE),
-        agree(m[p + NODE..m.len()], w[s + NODE..w.len()], weight(m, p) - NODE) == true
-    ensures same(m, w, p, s) == true
-{}
-
-lemma same_opens(m: &[u8], w: &[u8], p: usize, s: usize)
-    ensures same(m, w, p, s) == true ==> w.read_u32_le(s + KEY) == m.read_u32_le(p + KEY),
-        same(m, w, p, s) == true ==> w.read_u32_le(s + VALUE) == m.read_u32_le(p + VALUE),
-        same(m, w, p, s) == true ==> w.read_u32_le(s + HASH) == m.read_u32_le(p + HASH),
-        same(m, w, p, s) == true ==> w.read_u64_le(s + DEADLINE) == m.read_u64_le(p + DEADLINE),
-        same(m, w, p, s) == true ==> agree(m[p + NODE..m.len()], w[s + NODE..w.len()], weight(m, p) - NODE) == true
-{}
-
-lemma same_weighs(m: &[u8], w: &[u8], p: usize, s: usize)
-    ensures same(m, w, p, s) == true ==> weight(w, s) == weight(m, p)
-{
-    same_opens(m, w, p, s);
-}
-
-lemma same_chain(m: &[u8], w: &[u8], n: &[u8], p: usize, s: usize, r: usize)
-    ensures same(m, w, p, s) == true && same(w, n, s, r) == true ==> same(m, n, p, r) == true
-{
-    if same(m, w, p, s) == true && same(w, n, s, r) == true {
-        same_opens(m, w, p, s);
-        same_opens(w, n, s, r);
-        same_weighs(m, w, p, s);
-        agree_chain(m[p + NODE..m.len()], w[s + NODE..w.len()], n[r + NODE..n.len()], weight(m, p) - NODE);
-        same_builds(m, n, p, r);
-    }
-}
-
 lemma moved_half(a: &[u8], b: &[u8], n: usize, i: usize)
     requires forall j in 0..n: b[j] == a[j], i + 4 <= n
     ensures b.read_u32_le(i) == a.read_u32_le(i)
@@ -4533,12 +4920,18 @@ lemma moved_word(a: &[u8], b: &[u8], n: usize, i: usize)
     ensures b.read_u64_le(i) == a.read_u64_le(i)
 {}
 
+lemma text_moves(m: &[u8], w: &[u8], p: usize, q: usize, a: usize, b: usize)
+    requires p == a, b == q, textual(m, p) == true ==> textual(w, q) == true
+    ensures textual(m, a) == true ==> textual(w, b) == true
+{}
+
 fn relay(m: &mut [u8], p: usize, q: usize, size: usize, next: usize) -> usize
     requires m.len() <= 4611686018427387904, p + size <= m.len(), q + size <= m.len(), q + size <= p || p + size <= q,
         size == weight(m, p)
     ensures same(old(m), m, p, q) == true, m.read_u32_le(q + STATE) != 0, m.read_u64_le(q) == next,
         forall j in 0..m.len(): j < q || q + size <= j ==> m[j] == old(m[j]),
-        forall j in 0..size - NODE: m[q + NODE + j] == old(m[p + NODE + j])
+        forall j in 0..size - NODE: m[q + NODE + j] == old(m[p + NODE + j]),
+        old(textual(m, p)) == true ==> textual(m, q) == true
 {
     weight_floor(m, p);
     snapshot w = m;
@@ -4625,14 +5018,6 @@ lemma no_owns(t: &[u64], m: &[u8], key: &[u8], y: usize)
     outside(t, m, y);
 }
 
-lemma past_owns(t: &[u64], u: &[u64], m: &[u8], key: &[u8], y: usize)
-    requires frame(t, m.len()) == true, walked(t, m) == true
-    ensures t[HEAD] <= y && lasts(t, u, m, m, 0, y) == true ==> owns(u, m, key, y) == false
-{
-    outside(t, m, y);
-    if t[HEAD] <= y && lasts(t, u, m, m, 0, y) == true { lasts_opens(t, u, m, m, 0, y); }
-}
-
 lemma late_lasts(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], y: usize)
     requires frame(t, m.len()) == true, walked(t, m) == true, frame(u, m.len()) == true, walked(u, m) == true,
         t[HEAD] <= u[HEAD], forall i in u[TAIL]..u[HEAD]: lasts(t, u, m, m, 0, i) == true,
@@ -4696,12 +5081,14 @@ lemma all_rival(t: &[u64], u: &[u64], m: &[u8], p: usize, n: usize, y: usize)
 
 spec fn found(t: &[u64], m: &[u8], w: &[u8], s: usize, n: usize) -> bool {
     if n == 0 { false } else {
-        if known(t, m, n - 1) == true && same(m, w, at_seat(t, n - 1), s) == true { true } else { found(t, m, w, s, n - 1) }
+        if known(t, m, n - 1) == true && same(m, w, at_seat(t, n - 1), s) == true && worded(m, w, at_seat(t, n - 1), s) == true { true } else {
+            found(t, m, w, s, n - 1)
+        }
     }
 }
 
 lemma found_at(t: &[u64], m: &[u8], w: &[u8], s: usize, i: usize, n: usize)
-    ensures i < n && known(t, m, i) == true && same(m, w, at_seat(t, i), s) == true ==> found(t, m, w, s, n) == true
+    ensures i < n && known(t, m, i) == true && same(m, w, at_seat(t, i), s) == true && worded(m, w, at_seat(t, i), s) == true ==> found(t, m, w, s, n) == true
 {
     induction n;
 }
@@ -4719,15 +5106,6 @@ lemma stems_opens(t: &[u64], m: &[u8], u: &[u64], w: &[u8], y: usize)
     ensures stems(t, m, u, w, y) == true && known(u, w, y) == true ==> found(t, m, w, at_seat(u, y), t[HEAD]) == true
 {}
 
-lemma intact_same(m: &[u8], w: &[u8], s: usize)
-    ensures intact(m, w, s) == true ==> same(m, w, s, s) == true
-{
-    if intact(m, w, s) == true {
-        intact_opens(m, w, s);
-        same_builds(m, w, s, s);
-    }
-}
-
 lemma stems_lasts(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
     requires frame(t, m.len()) == true, walked(t, m) == true
     ensures y != 0 && lasts(t, u, m, w, 0, y) == true && still(t, u, m, y) == true ==> stems(t, m, u, w, y) == true
@@ -4738,6 +5116,7 @@ lemma stems_lasts(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
         if known(u, w, y) == true {
             outside(t, m, y);
             intact_same(m, w, at_seat(t, y));
+            intact_opens(m, w, at_seat(t, y));
             found_at(t, m, w, at_seat(u, y), y, t[HEAD]);
         }
         stems_builds(t, m, u, w, y);
@@ -4745,10 +5124,11 @@ lemma stems_lasts(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
 }
 
 lemma found_same(t: &[u64], m: &[u8], w: &[u8], n: &[u8], p: usize, s: usize, k: usize)
-    requires same(w, n, p, s) == true
+    requires worded(w, n, p, s) == true, same(w, n, p, s) == true
     ensures found(t, m, w, p, k) == true ==> found(t, m, n, s, k) == true
 {
     induction k;
+    worded_chain(m, w, n, at_seat(t, k - 1), p, s);
     same_chain(m, w, n, at_seat(t, k - 1), p, s);
 }
 
@@ -4757,7 +5137,7 @@ lemma found_moves(t: &[u64], u: &[u64], m: &[u8], w: &[u8], n: &[u8], s: usize, 
     ensures found(t, m, n, s, t[HEAD]) == true
 {
     induction k;
-    if known(u, w, k - 1) == true && same(w, n, at_seat(u, k - 1), s) == true {
+    if known(u, w, k - 1) == true && same(w, n, at_seat(u, k - 1), s) == true && worded(w, n, at_seat(u, k - 1), s) == true {
         stems_opens(t, m, u, w, k - 1);
         found_same(t, m, w, n, at_seat(u, k - 1), s, t[HEAD]);
     } else { found_moves(t, u, m, w, n, s, k - 1); }
@@ -4793,6 +5173,7 @@ lemma stems_self(t: &[u64], m: &[u8], y: usize)
         outside(t, m, y);
         intact_self(m, at_seat(t, y));
         intact_same(m, m, at_seat(t, y));
+        intact_opens(m, m, at_seat(t, y));
         found_at(t, m, m, at_seat(t, y), y, t[HEAD]);
     }
     stems_builds(t, m, t, m, y);
@@ -4860,7 +5241,8 @@ lemma haul_rival(t: &[u64], u: &[u64], m: &[u8], p: usize, n: usize, y: usize)
 
 lemma haul_stems(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
     requires frame(t, m.len()) == true, walked(t, m) == true, known(t, m, t[TAIL]) == true, u[TAIL] <= x,
-        same(m, w, at_seat(t, t[TAIL]), at_seat(u, x)) == true, 8 <= u[TAIL],
+        same(m, w, at_seat(t, t[TAIL]), at_seat(u, x)) == true,
+        worded(m, w, at_seat(t, t[TAIL]), at_seat(u, x)) == true, 8 <= u[TAIL],
         forall i in u[TAIL]..u[HEAD]: i != x ==> lasts(t, u, m, w, 0, i) == true,
         forall i in u[TAIL]..u[HEAD]: i != x ==> still(t, u, m, i) == true
     ensures u[TAIL] <= y && y < u[HEAD] ==> stems(t, m, u, w, y) == true
@@ -4881,6 +5263,117 @@ lemma haul_fine(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
     if u[TAIL] <= y && y < u[HEAD] && y != x { lasts_fine(t, u, m, w, 0, y); }
 }
 
+lemma pop_survives(t: &[u64], u: &[u64], m: &[u8], y: usize)
+    requires u[NOW] == t[NOW], u[SEED] == t[SEED], forall i in t[TAIL]..t[HEAD]: fine(t, m, i) == true, u.len() == t.len(), u[COUNT] == t[COUNT], u[HALF] == t[HALF], u[CAP] == t[CAP], u[BASE] == t[BASE],
+        u[EDGE] == t[EDGE], u[HEAD] == t[HEAD], t[TAIL] != t[HEAD], frame(t, m.len()) == true, walked(t, m) == true,
+        t[TAIL] != t[EDGE] || t[TAIL] >= t[BASE], u[TAIL] == t[TAIL] + weight(m, at_seat(t, t[TAIL]))
+    ensures y != t[TAIL] ==> survives(t, u, m, m, y) == true
+{
+    if y != t[TAIL] {
+        if known(t, m, y) == true {
+            frame_opens(t, m.len());
+            pop_frame(t, u, m);
+            frame_opens(u, m.len());
+            pop_records(t, u, m, y);
+            known_parts(t, m, y);
+            outside(t, m, y);
+            below_tail(u, m, y);
+            pop_lasts(t, u, m, y);
+            level_seat(t, u, y);
+            survives_lasts(t, u, m, m, y);
+        }
+        survives_builds(t, u, m, m, y);
+    }
+}
+
+lemma grow_state(t: &[u64], m: &[u8], w: &[u8], p: usize, size: usize, y: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, m.len() == w.len(), size >= NODE,
+        t[HEAD] + size <= t[TAIL] + t[CAP], t[HEAD] + size <= t[BASE] + t[CAP], p == t[HEAD] - t[BASE],
+        forall j in 0..t[CAP]: j < p || p + size <= j ==> w[j] == m[j]
+    ensures known(t, m, y) == true ==> w.read_u32_le(at_seat(t, y) + STATE) == m.read_u32_le(at_seat(t, y) + STATE)
+{
+    if known(t, m, y) == true {
+        frame_opens(t, m.len());
+        known_parts(t, m, y);
+        record_fits(t, m, y, weight(m, at_seat(t, y)));
+        weight_floor(m, at_seat(t, y));
+        room_apart(t[TAIL], t[BASE], t[CAP], t[EDGE], t[HEAD], size, y, weight(m, at_seat(t, y)));
+        part_half(m, w, t[CAP], p, size, at_seat(t, y) + STATE);
+    }
+}
+
+lemma grow_survives(t: &[u64], u: &[u64], m: &[u8], w: &[u8], p: usize, size: usize, y: usize)
+    requires u[NOW] == t[NOW], u[SEED] == t[SEED], forall i in t[TAIL]..t[HEAD]: fine(t, m, i) == true, u.len() == t.len(), u[COUNT] == t[COUNT], u[HALF] == t[HALF], u[CAP] == t[CAP], u[TAIL] == t[TAIL],
+        u[BASE] == t[BASE], u[EDGE] == t[EDGE], u[HEAD] == t[HEAD] + size, weight(w, p) == size,
+        frame(t, m.len()) == true, walked(t, m) == true, m.len() == w.len(), size >= NODE,
+        t[HEAD] + size <= t[TAIL] + t[CAP], t[HEAD] + size <= t[BASE] + t[CAP], p == t[HEAD] - t[BASE],
+        forall j in 0..t[CAP]: j < p || p + size <= j ==> w[j] == m[j], u[HEAD] <= 4611686018427387904
+    ensures survives(t, u, m, w, y) == true
+{
+    if known(t, m, y) == true {
+        frame_opens(t, m.len());
+        append_frame(t, u, m, w, p, size);
+        outside(t, m, y);
+        append_each(t, u, m, w, p, size, y);
+        grow_state(t, m, w, p, size, y);
+        level_seat(t, u, y);
+        survives_lasts(t, u, m, w, y);
+    }
+    survives_builds(t, u, m, w, y);
+}
+
+lemma turn_survives(t: &[u64], u: &[u64], m: &[u8], y: usize)
+    requires u[NOW] == t[NOW], u[SEED] == t[SEED], forall i in t[TAIL]..t[HEAD]: fine(t, m, i) == true, u.len() == t.len(), t.len() >= 1056, u[COUNT] == t[COUNT], u[HALF] == t[HALF], u[CAP] == t[CAP],
+        u[TAIL] == t[TAIL], u[BASE] == t[BASE] + t[CAP], u[EDGE] == t[HEAD], u[HEAD] == t[BASE] + t[CAP],
+        t[BASE] <= t[TAIL], frame(t, m.len()) == true, walked(t, m) == true, u[HEAD] <= 4611686018427387904
+    ensures survives(t, u, m, m, y) == true
+{
+    if known(t, m, y) == true {
+        frame_opens(t, m.len());
+        turn_frame(t, u, m);
+        outside(t, m, y);
+        turn_each(t, u, m, y);
+        turn_still(t, u, m, y);
+        still_opens(t, u, m, y);
+        survives_lasts(t, u, m, m, y);
+    }
+    survives_builds(t, u, m, m, y);
+}
+
+lemma hop_survives(t: &[u64], u: &[u64], m: &[u8], y: usize)
+    requires u[NOW] == t[NOW], u[SEED] == t[SEED], u.len() == t.len(), u[COUNT] == t[COUNT], u[HALF] == t[HALF], u[CAP] == t[CAP], u[BASE] == t[BASE],
+        u[EDGE] == t[EDGE], u[HEAD] == t[HEAD], t[TAIL] != t[HEAD], frame(t, m.len()) == true, walked(t, m) == true,
+        t[TAIL] == t[EDGE], t[TAIL] < t[BASE], u[TAIL] == t[BASE], frame(u, m.len()) == true, walked(u, m) == true,
+        forall i in t[TAIL]..t[HEAD]: fine(t, m, i) == true
+    ensures survives(t, u, m, m, y) == true
+{
+    if known(t, m, y) == true {
+        frame_opens(t, m.len());
+        frame_opens(u, m.len());
+        hop_records(t, u, m, y);
+        below_tail(u, m, y);
+        known_parts(t, m, y);
+        outside(t, m, y);
+        hop_lasts(t, u, m, y);
+        level_seat(t, u, y);
+        survives_lasts(t, u, m, m, y);
+    }
+    survives_builds(t, u, m, m, y);
+}
+
+lemma haul_survives(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
+    requires v[NOW] == t[NOW], frame(u, m.len()) == true, walked(u, m) == true, y != t[TAIL] ==> survives(t, u, m, m, y) == true,
+        forall i in u[TAIL]..u[HEAD]: survives(u, v, m, w, i) == true, x < v[HEAD], known(v, w, x) == true,
+        same(m, w, at_seat(t, t[TAIL]), at_seat(v, x)) == true,
+        textual(m, at_seat(t, t[TAIL])) == true ==> textual(w, at_seat(v, x)) == true
+    ensures survives(t, v, m, w, y) == true
+{
+    if y == t[TAIL] {
+        stays_at(v, w, m, at_seat(t, y), x, v[HEAD]);
+        survives_builds(t, v, m, w, y);
+    } else { survives_joins(t, u, v, m, m, w, y); }
+}
+
 fn slide(t: &mut [u64], m: &mut [u8], p: usize, size: usize, n: usize) -> usize
     requires store(t, m) == true, m.len() <= 4611686018427387904, t[TAIL] != t[HEAD],
         t[TAIL] != t[EDGE] || t[TAIL] >= t[BASE], p == at_seat(t, t[TAIL]), size == weight(m, p),
@@ -4893,7 +5386,8 @@ fn slide(t: &mut [u64], m: &mut [u8], p: usize, size: usize, n: usize) -> usize
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL ==> t[i] == old(t[i]),
-        forall j in t[CAP]..m.len(): m[j] == old(m[j])
+        forall j in t[CAP]..m.len(): m[j] == old(m[j]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -4909,6 +5403,7 @@ fn slide(t: &mut [u64], m: &mut [u8], p: usize, size: usize, n: usize) -> usize
     snapshot u = t;
     snapshot w = m;
     relay(m, p, q, size, t[b]);
+    assert textual(w, p) == true ==> textual(m, q) == true;
     same_opens(w, m, p, q);
     assert m.read_u32_le(q + KEY) == w.read_u32_le(p + KEY);
     assert m.read_u32_le(q + VALUE) == w.read_u32_le(p + VALUE);
@@ -4959,8 +5454,15 @@ fn slide(t: &mut [u64], m: &mut [u8], p: usize, size: usize, n: usize) -> usize
     forall y in t[TAIL]..t[HEAD]: append_each(a, t, w, m, q, size, y);
     forall i in BUCKETS..t[COUNT] + BUCKETS: append_leds(a, t, w, m, q, size, b, i);
     forall y in t[TAIL]..t[HEAD]: late_lasts(u, a, t, w, m, y);
+    assert p == at_seat(u, u[TAIL]);
+    assert at_seat(t, head) == q;
+    text_moves(w, m, p, q, at_seat(u, u[TAIL]), at_seat(t, head));
+    worded_builds(w, m, at_seat(u, u[TAIL]), at_seat(t, head));
     forall y in t[TAIL]..t[HEAD]: haul_stems(u, t, w, m, head, y);
     forall y in t[TAIL]..t[HEAD]: haul_fine(u, t, w, m, head, y);
+    forall y in u[TAIL]..u[HEAD]: pop_survives(u, a, w, y);
+    forall y in a[TAIL]..a[HEAD]: grow_survives(a, t, w, m, q, size, y);
+    forall y in u[TAIL]..u[HEAD]: haul_survives(u, a, t, w, m, head, y);
     return 0;
 }
 
@@ -4976,7 +5478,8 @@ fn leap(t: &mut [u64], m: &mut [u8], p: usize, size: usize, n: usize) -> usize
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL ==> t[i] == old(t[i]),
-        forall j in t[CAP]..m.len(): m[j] == old(m[j])
+        forall j in t[CAP]..m.len(): m[j] == old(m[j]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -4991,6 +5494,7 @@ fn leap(t: &mut [u64], m: &mut [u8], p: usize, size: usize, n: usize) -> usize
     snapshot u = t;
     snapshot w = m;
     relay(m, p, 0, size, t[b]);
+    assert textual(w, p) == true ==> textual(m, 0) == true;
     same_opens(w, m, p, 0);
     assert m.read_u32_le(KEY) == w.read_u32_le(p + KEY);
     assert m.read_u32_le(VALUE) == w.read_u32_le(p + VALUE);
@@ -5058,8 +5562,17 @@ fn leap(t: &mut [u64], m: &mut [u8], p: usize, size: usize, n: usize) -> usize
     forall y in t[TAIL]..t[HEAD]: append_each(v, t, w, m, 0, size, y);
     forall i in BUCKETS..t[COUNT] + BUCKETS: append_leds(v, t, w, m, 0, size, b, i);
     forall y in t[TAIL]..t[HEAD]: late_lasts(u, v, t, w, m, y);
+    assert p == at_seat(u, u[TAIL]);
+    assert at_seat(t, next) == 0;
+    text_moves(w, m, p, 0, at_seat(u, u[TAIL]), at_seat(t, next));
+    worded_builds(w, m, at_seat(u, u[TAIL]), at_seat(t, next));
     forall y in t[TAIL]..t[HEAD]: haul_stems(u, t, w, m, next, y);
     forall y in t[TAIL]..t[HEAD]: haul_fine(u, t, w, m, next, y);
+    forall y in u[TAIL]..u[HEAD]: pop_survives(u, a, w, y);
+    forall y in a[TAIL]..a[HEAD]: turn_survives(a, v, w, y);
+    forall y in u[TAIL]..u[HEAD]: survives_joins(u, a, v, w, w, w, y);
+    forall y in v[TAIL]..v[HEAD]: grow_survives(v, t, w, m, 0, size, y);
+    forall y in u[TAIL]..u[HEAD]: haul_survives(u, v, t, w, m, next, y);
     return 0;
 }
 
@@ -5085,18 +5598,6 @@ lemma logged_fine(t: &[u64], u: &[u64], m: &[u8], w: &[u8], y: usize)
     }
 }
 
-lemma logged_store(u: &[u64], m: &[u8], w: &[u8])
-    requires store(u, m) == true, m.len() == w.len(), forall j in 0..u[CAP]: w[j] == m[j]
-    ensures store(u, w) == true
-{
-    store_opens(u, m);
-    frame_opens(u, m.len());
-    steady_builds(u, u);
-    forall e in u[TAIL]..u[HEAD]: flat_echo(u, m, w, e);
-    idle_store(u, u, m, w);
-    store_builds(u, w);
-}
-
 lemma logged_led(u: &[u64], m: &[u8], w: &[u8], b: usize)
     requires store(u, m) == true, m.len() == w.len(), forall j in 0..u[CAP]: w[j] == m[j]
     ensures b >= BUCKETS && b < u.len() && led(u, m, b) == true ==> led(u, w, b) == true
@@ -5120,6 +5621,25 @@ lemma pop_each(t: &[u64], u: &[u64], m: &[u8], y: usize)
     }
 }
 
+lemma pop_idle(t: &[u64], u: &[u64], m: &[u8], w: &[u8], mode: usize, y: usize)
+    requires mode == 0 && known(t, m, t[TAIL]) == true ==> lasting(t, m, at_seat(t, t[TAIL])) == false
+    ensures mode == 0 && y == t[TAIL] ==> survives(t, u, m, w, y) == true
+{
+    if mode == 0 && y == t[TAIL] { survives_builds(t, u, m, w, y); }
+}
+
+lemma first_byte(m: &[u8], p: usize)
+    ensures m.read_u32_le(p) != 0 && m.read_u32_le(p) < 256 ==> m[p] != 0
+{}
+
+lemma unlasting(t: &[u64], m: &[u8], p: usize, mode: usize, late: bool, deadline: usize)
+    requires deadline == m.read_u64_le(p + DEADLINE), late == true ==> deadline != 0 && deadline <= t[NOW],
+        late == true || mode + 1 > m[p + STATE], m.read_u32_le(p + STATE) != 0
+    ensures mode == 0 ==> lasting(t, m, p) == false
+{
+    first_byte(m, p + STATE);
+}
+
 fn hop(t: &mut [u64], m: &mut [u8]) -> usize
     requires store(t, m) == true, staged(t, m) == true, t[TAIL] == t[EDGE], t[TAIL] < t[BASE],
         forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -5127,7 +5647,8 @@ fn hop(t: &mut [u64], m: &mut [u8]) -> usize
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        forall i in 0..BUCKETS: i != TAIL ==> t[i] == old(t[i])
+        forall i in 0..BUCKETS: i != TAIL ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5139,6 +5660,11 @@ fn hop(t: &mut [u64], m: &mut [u8]) -> usize
     logged_store(t, w, m);
     forall y in t[TAIL]..t[HEAD]: hop_lasts(u, t, w, y);
     forall y in t[TAIL]..t[HEAD]: logged_fine(u, t, w, m, y);
+    store_opens(t, w);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, w, 0, y);
+    forall y in u[TAIL]..u[HEAD]: hop_survives(u, t, w, y);
+    forall y in t[TAIL]..t[HEAD]: logged_survives(t, w, m, y);
+    forall y in u[TAIL]..u[HEAD]: survives_joins(u, t, t, w, w, m, y);
     forall b in BUCKETS..t[COUNT] + BUCKETS: hop_led(u, t, w, b);
     forall b in BUCKETS..t[COUNT] + BUCKETS: logged_led(t, w, m, b);
     return 0;
@@ -5153,7 +5679,8 @@ fn skip(t: &mut [u64], m: &mut [u8], p: usize, size: usize) -> usize
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        forall i in 0..BUCKETS: i != TAIL ==> t[i] == old(t[i])
+        forall i in 0..BUCKETS: i != TAIL ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): y != old(t[TAIL]) ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5169,6 +5696,11 @@ fn skip(t: &mut [u64], m: &mut [u8], p: usize, size: usize) -> usize
     forall y in t[TAIL]..t[HEAD]: logged_fine(u, t, w, m, y);
     forall b in BUCKETS..t[COUNT] + BUCKETS: pop_led(u, t, w, b);
     forall b in BUCKETS..t[COUNT] + BUCKETS: logged_led(t, w, m, b);
+    store_opens(t, w);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, w, 0, y);
+    forall y in u[TAIL]..u[HEAD]: pop_survives(u, t, w, y);
+    forall y in t[TAIL]..t[HEAD]: logged_survives(t, w, m, y);
+    forall y in u[TAIL]..u[HEAD]: survives_joins(u, t, t, w, w, m, y);
     return 0;
 }
 
@@ -5194,7 +5726,8 @@ fn shed(t: &mut [u64], m: &mut [u8], p: usize, size: usize, deadline: usize, lat
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): y != old(t[TAIL]) ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5221,6 +5754,12 @@ fn shed(t: &mut [u64], m: &mut [u8], p: usize, size: usize, deadline: usize, lat
     forall y in t[TAIL]..t[HEAD]: logged_fine(u, t, w, m, y);
     forall b in BUCKETS..t[COUNT] + BUCKETS: pop_led(u, t, w, b);
     forall b in BUCKETS..t[COUNT] + BUCKETS: logged_led(t, w, m, b);
+    assert forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true;
+    store_opens(t, w);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, w, 0, y);
+    forall y in u[TAIL]..u[HEAD]: pop_survives(u, t, w, y);
+    forall y in t[TAIL]..t[HEAD]: logged_survives(t, w, m, y);
+    forall y in u[TAIL]..u[HEAD]: survives_joins(u, t, t, w, w, m, y);
     return 0;
 }
 
@@ -5233,7 +5772,8 @@ fn step(t: &mut [u64], m: &mut [u8], mode: usize) -> usize
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): mode == 0 ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5252,25 +5792,30 @@ fn step(t: &mut [u64], m: &mut [u8], mode: usize) -> usize
     let n = m.read_u32_le(p + KEY);
     let size = span(n, m.read_u32_le(p + VALUE));
     let state = m.read_u32_le(p + STATE);
+    snapshot u = t;
+    snapshot w = m;
     if state == 0 {
         skip(t, m, p, size);
+        forall y in u[TAIL]..u[HEAD]: pop_idle(u, t, w, m, mode, y);
         return 64;
     }
     let deadline = m.read_u64_le(p + DEADLINE);
     let late = passed(deadline, t[NOW]);
     if late == true || mode + 1 > m[p + STATE] {
+        unlasting(t, m, p, mode, late, deadline);
         shed(t, m, p, size, deadline, late);
+        forall y in u[TAIL]..u[HEAD]: pop_idle(u, t, w, m, mode, y);
         return 64;
     }
     if head + size > at + cap || head + 2 * cap > LIMIT {
         forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+        forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
         return 0;
     }
-    snapshot u = t;
-    snapshot w = m;
     if head - base + size > cap {
         if base + size > at {
             forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+            forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
             return 0;
         }
         leap(t, m, p, size, n);
@@ -5289,9 +5834,63 @@ fn spare(t: &[u64]) -> usize
     return t[CAP] - (t[HEAD] - t[TAIL]);
 }
 
+spec fn grew(t: &[u64], u: &[u64], n: usize) -> bool {
+    u[HEAD] <= t[HEAD] + n && u[TAIL] == t[TAIL] && u[BASE] == t[BASE] && u[CAP] == t[CAP]
+}
+
+lemma grew_builds(t: &[u64], u: &[u64], n: usize)
+    requires u[HEAD] <= t[HEAD] + n, u[TAIL] == t[TAIL], u[BASE] == t[BASE], u[CAP] == t[CAP]
+    ensures grew(t, u, n) == true
+{}
+
+lemma grew_opens(t: &[u64], u: &[u64], n: usize)
+    ensures grew(t, u, n) == true ==> u[HEAD] <= t[HEAD] + n && u[TAIL] == t[TAIL] && u[BASE] == t[BASE] && u[CAP] == t[CAP]
+{}
+
 spec fn ample(t: &[u64], size: usize) -> bool {
     size <= t[CAP] / 64 && t[LIVE] + size <= t[CAP] - t[CAP] / 8
         && t[HEAD] + 2 * size + t[CAP] / 32 + t[CAP] / 16 <= t[TAIL] + t[CAP] && t[HEAD] + 2 * t[CAP] <= LIMIT
+}
+
+lemma grew_same(t: &[u64], u: &[u64], v: &[u64], n: usize)
+    requires v[HEAD] == u[HEAD], v[TAIL] == u[TAIL], v[BASE] == u[BASE], v[CAP] == u[CAP],
+        t[HEAD] + n <= t[BASE] + t[CAP] ==> grew(t, u, n) == true
+    ensures t[HEAD] + n <= t[BASE] + t[CAP] ==> grew(t, v, n) == true
+{
+    if t[HEAD] + n <= t[BASE] + t[CAP] {
+        grew_opens(t, u, n);
+        grew_builds(t, v, n);
+    }
+}
+
+lemma grew_from(t: &[u64], u: &[u64], v: &[u64], n: usize)
+    requires u[HEAD] == t[HEAD], u[TAIL] == t[TAIL], u[BASE] == t[BASE], u[CAP] == t[CAP],
+        u[HEAD] + n <= u[BASE] + u[CAP] ==> grew(u, v, n) == true
+    ensures t[HEAD] + n <= t[BASE] + t[CAP] ==> grew(t, v, n) == true
+{
+    if t[HEAD] + n <= t[BASE] + t[CAP] {
+        grew_opens(u, v, n);
+        grew_builds(t, v, n);
+    }
+}
+
+lemma grew_on(t: &[u64], u: &[u64], v: &[u64], n: usize)
+    requires ample(t, n) == true ==> grew(t, u, 0) == true, u[HEAD] + n <= u[BASE] + u[CAP] ==> grew(u, v, n) == true
+    ensures ample(t, n) == true && t[HEAD] + n <= t[BASE] + t[CAP] ==> grew(t, v, n) == true
+{
+    if ample(t, n) == true && t[HEAD] + n <= t[BASE] + t[CAP] {
+        grew_opens(t, u, 0);
+        grew_opens(u, v, n);
+        grew_builds(t, v, n);
+    }
+}
+
+lemma survives_steps(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], mode: usize, y: usize)
+    requires frame(u, w.len()) == true, walked(u, w) == true, mode == 0 ==> survives(t, u, m, w, y) == true,
+        forall i in u[TAIL]..u[HEAD]: mode == 0 ==> survives(u, v, w, n, i) == true
+    ensures mode == 0 ==> survives(t, v, m, n, y) == true
+{
+    if mode == 0 { survives_joins(t, u, v, m, w, n, y); }
 }
 
 fn clean(t: &mut [u64], m: &mut [u8], size: usize, hard: usize) -> bool
@@ -5304,7 +5903,8 @@ fn clean(t: &mut [u64], m: &mut [u8], size: usize, hard: usize) -> bool
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
             && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i]),
-        old(t[HEAD]) + hard + old(t[CAP]) / 16 <= old(t[TAIL]) + old(t[CAP]) ==> result == true && t[HEAD] == old(t[HEAD]) && t[TAIL] == old(t[TAIL]) && t[LIVE] == old(t[LIVE])
+        old(t[HEAD]) + hard + old(t[CAP]) / 16 <= old(t[TAIL]) + old(t[CAP]) ==> result == true && t[HEAD] == old(t[HEAD]) && t[TAIL] == old(t[TAIL]) && t[LIVE] == old(t[LIVE]) && t[BASE] == old(t[BASE]),
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[EVICT]) == 0 ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5315,16 +5915,19 @@ fn clean(t: &mut [u64], m: &mut [u8], size: usize, hard: usize) -> bool
     snapshot u = t;
     snapshot w = m;
     forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+    forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
     let mut work = 0;
     let mut fuel = LIMIT;
     while fuel > 0
         invariant work <= cap * 2, mode <= 1, t[CAP] == cap, goal == hard + cap / 16, cap == old(t[CAP]),
             old(t[HEAD]) + goal <= old(t[TAIL]) + cap
-                ==> fuel == LIMIT && t[HEAD] == old(t[HEAD]) && t[TAIL] == old(t[TAIL]) && t[LIVE] == old(t[LIVE]),
+                ==> fuel == LIMIT && t[HEAD] == old(t[HEAD]) && t[TAIL] == old(t[TAIL]) && t[LIVE] == old(t[LIVE]) && t[BASE] == old(t[BASE]),
             store(t, m) == true, staged(t, m) == true,
             forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
             forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
             forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+            t[EVICT] == 0 ==> mode == 0,
+            forall y in old(t[TAIL])..old(t[HEAD]): mode == 0 ==> survives(old(t), t, old(m), m, y) == true,
             forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
                 && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i])
     {
@@ -5337,6 +5940,7 @@ fn clean(t: &mut [u64], m: &mut [u8], size: usize, hard: usize) -> bool
         snapshot n = m;
         let done = step(t, m, mode);
         forall y in t[TAIL]..t[HEAD]: stems_joins(u, a, t, w, n, m, y);
+        forall y in u[TAIL]..u[HEAD]: survives_steps(u, a, t, w, n, m, mode, y);
         if done == 0 || work + done > cap * 2 { return false; }
         work = work + done;
         fuel = fuel - 1;
@@ -5528,6 +6132,7 @@ lemma apart_echo(t: &[u64], m: &[u8], w: &[u8], p: usize, size: usize, x: usize,
             part_half(m, w, t[CAP], p, size, at_seat(t, y) + HASH);
             part_half(m, w, t[CAP], p, size, at_seat(t, y) + STATE);
             prints(m, w, at_seat(t, y), weight(m, at_seat(t, y)) - NODE);
+            worded_same(m, w, at_seat(t, y), at_seat(t, y));
             echo_builds(t, m, w, y);
         } else { echo_idle(t, m, w, y); }
     }
@@ -5585,7 +6190,8 @@ fn amend(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], at: usize, p: us
         forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall y in t[TAIL]..t[HEAD]: y != at ==> lasts(old(t), t, old(m), m, 0, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        forall i in 0..t.len(): i != TIMED ==> t[i] == old(t[i])
+        forall i in 0..t.len(): i != TIMED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): y != at ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5627,6 +6233,7 @@ fn amend(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], at: usize, p: us
     forall y in t[TAIL]..t[HEAD]: swap_fine(u, t, w, m, y);
     forall y in t[TAIL]..t[HEAD]: swap_lasts(u, t, w, m, at, y);
     forall b in BUCKETS..t[COUNT] + BUCKETS: tie_led(u, t, w, m, b);
+    forall y in u[TAIL]..u[HEAD]: apart_survives(u, t, w, m, p, weight(w, p), at, y);
     return 0;
 }
 
@@ -5672,7 +6279,9 @@ fn plant(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
         forall y in t[TAIL]..t[HEAD]: y != result ==> lasts(old(t), t, old(m), m, 0, y) == true,
         forall y in t[TAIL]..t[HEAD]: y != result ==> still(old(t), t, old(m), y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i])
+        forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true,
+        t[HEAD] == old(t[HEAD]) + size, t[BASE] == old(t[BASE])
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5717,6 +6326,7 @@ fn plant(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
     forall i in BUCKETS..t[COUNT] + BUCKETS: append_leds(u, t, w, m, q, size, b, i);
     forall y in t[TAIL]..t[HEAD]: still_level(u, t, w, y);
     forall y in t[TAIL]..t[HEAD]: haul_fine(u, t, w, m, head, y);
+    forall y in u[TAIL]..u[HEAD]: grow_survives(u, t, w, m, q, size, y);
     return head;
 }
 
@@ -5761,7 +6371,8 @@ fn wrap(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, 
         forall y in t[TAIL]..t[HEAD]: y != result ==> lasts(old(t), t, old(m), m, 0, y) == true,
         forall y in t[TAIL]..t[HEAD]: y != result ==> still(old(t), t, old(m), y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i])
+        forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5780,6 +6391,7 @@ fn wrap(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, 
     t[BASE] = next;
     t[HEAD] = next;
     snapshot v = t;
+    assert v[NOW] == u[NOW];
     t[HEAD] = next + size;
     t[b] = next;
     grown(t, size, deadline);
@@ -5793,6 +6405,8 @@ fn wrap(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, 
     assert deadline == 0 ==> t[TIMED] == u[TIMED];
     assert deadline != 0 ==> t[TIMED] == u[TIMED] + 1;
     assert forall i in BUCKETS..t[COUNT] + BUCKETS: v[i] == u[i];
+    assert v[b] == u[b];
+    assert m.read_u64_le(0) == v[b];
     assert forall i in BUCKETS..t[COUNT] + BUCKETS: i != b ==> t[i] == v[i];
     holds_first(m, key);
     carries_first(m, value, key.len());
@@ -5838,6 +6452,11 @@ fn wrap(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, 
     forall y in t[TAIL]..t[HEAD]: haul_fine(u, t, w, m, next, y);
     assert at_seat(t, next) == 0;
     due_reads(m, 0, deadline);
+    assert t[NOW] == u[NOW];
+    assert t[NOW] == v[NOW];
+    forall y in u[TAIL]..u[HEAD]: turn_survives(u, v, w, y);
+    forall y in v[TAIL]..v[HEAD]: grow_survives(v, t, w, m, 0, size, y);
+    forall y in u[TAIL]..u[HEAD]: survives_joins(u, v, t, w, w, m, y);
     return next;
 }
 
@@ -5857,6 +6476,7 @@ lemma stems_drop(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
         if known(u, w, y) == true {
             outside(t, m, y);
             intact_same(m, w, at_seat(t, y));
+            intact_opens(m, w, at_seat(t, y));
             found_at(t, m, w, at_seat(u, y), y, t[HEAD]);
         }
         stems_builds(t, m, u, w, y);
@@ -5948,7 +6568,8 @@ fn vacate(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize, prev: usize) -> us
         forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i])
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): old(owns(t, m, key, y)) == false ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5960,6 +6581,7 @@ fn vacate(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize, prev: usize) -> us
         assert forall y in 0..t[HEAD]: owns(t, m, key, y) == false;
         forall y in 0..t[HEAD]: unowned(t, m, key, y);
         forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+        forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
         return 0;
     }
     assert fine(t, m, at) == true;
@@ -5975,6 +6597,8 @@ fn vacate(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize, prev: usize) -> us
     forall y in 0..t[HEAD]: no_owns(t, m, key, y);
     assert forall y in 0..t[HEAD]: owns(t, m, key, y) == false;
     forall y in 0..t[HEAD]: unowned(t, m, key, y);
+    forall y in u[TAIL]..u[HEAD]: cut_survives(u, t, w, m, at, prev, y);
+    forall y in u[TAIL]..u[HEAD]: survives_free(u, t, w, m, key, at, y);
     return 0;
 }
 
@@ -5994,7 +6618,9 @@ fn enter(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
         forall y in t[TAIL]..t[HEAD]: y != result ==> lasts(old(t), t, old(m), m, 0, y) == true,
         forall y in t[TAIL]..t[HEAD]: y != result ==> still(old(t), t, old(m), y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
-        forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i])
+        forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != LIVE && i != KEYS && i != TIMED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true,
+        old(t[HEAD]) + size <= old(t[BASE]) + old(t[CAP]) ==> grew(old(t), t, size) == true
 {
     if t[HEAD] - t[BASE] + size > t[CAP] { return wrap(t, m, key, value, deadline, h, size); }
     return plant(t, m, key, value, deadline, h, size);
@@ -6031,6 +6657,7 @@ lemma settled_stems(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8
         if known(v, n, y) == false { stems_builds(t, m, v, n, y); } else {
             stems_opens(t, m, u, w, y);
             intact_same(w, n, at_seat(u, y));
+            intact_opens(w, n, at_seat(u, y));
             found_same(t, m, w, n, at_seat(u, y), at_seat(v, y), t[HEAD]);
             stems_builds(t, m, v, n, y);
         }
@@ -6062,7 +6689,9 @@ fn insert(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize
         forall y in t[TAIL]..t[HEAD]: y != result ==> stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true,
+        old(t[HEAD]) + size <= old(t[BASE]) + old(t[CAP]) ==> grew(old(t), t, size) == true
 {
     snapshot u = t;
     snapshot w = m;
@@ -6082,6 +6711,9 @@ fn insert(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize
     settled(c, t, z, m, key, value, x);
     forall y in t[TAIL]..t[HEAD]: lasts_fine(c, t, z, m, 0, y);
     forall y in t[TAIL]..t[HEAD]: settled_stems(u, c, t, w, z, m, x, y);
+    store_opens(c, z);
+    forall y in u[TAIL]..u[HEAD]: survives_joins(u, c, t, w, z, m, y);
+    grew_same(u, c, t, size);
     return x;
 }
 
@@ -6100,7 +6732,9 @@ fn rewrite(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usiz
         forall y in t[TAIL]..t[HEAD]: y != result ==> stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): y != at ==> survives(old(t), t, old(m), m, y) == true,
+        grew(old(t), t, 0) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -6119,6 +6753,7 @@ fn rewrite(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usiz
     settled(c, t, z, m, key, value, at);
     forall y in t[TAIL]..t[HEAD]: lasts_fine(c, t, z, m, 0, y);
     forall y in t[TAIL]..t[HEAD]: settled_stems(u, c, t, w, z, m, at, y);
+    forall y in u[TAIL]..u[HEAD]: survives_but(u, c, t, w, z, m, at, y);
     return at;
 }
 
@@ -6144,12 +6779,15 @@ fn ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
             && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i]),
-        old(ample(t, size)) == true ==> result == true && ample(t, size) == true
+        old(ample(t, size)) == true ==> result == true && ample(t, size) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[EVICT]) == 0 ==> survives(old(t), t, old(m), m, y) == true,
+        old(ample(t, size)) == true ==> grew(old(t), t, 0) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
     if size > t[CAP] / 64 {
         forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+        forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
         return false;
     }
     snapshot u = t;
@@ -6210,7 +6848,10 @@ fn lodge(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
             && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
-        room == true && old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result != 0
+        room == true && old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result != 0,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(owns(t, m, key, y)) == false ==> survives(old(t), t, old(m), m, y) == true,
+        old(t[HEAD]) + (key.len() + value.len() + 39) / 8 * 8 <= old(t[BASE]) + old(t[CAP]) ==> grew(old(t), t, (key.len() + value.len() + 39) / 8 * 8) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): result == 0 ==> survives(old(t), t, old(m), m, y) == true
 {
     let size = span(key.len(), value.len());
     store_opens(t, m);
@@ -6226,6 +6867,7 @@ fn lodge(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
     snapshot a = t;
     snapshot n = m;
     forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+    forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
     if at != 0 {
         known_room(t, m, at);
         reaches(t, m.len(), at);
@@ -6233,6 +6875,7 @@ fn lodge(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
         let have = m.read_u32_le(p + VALUE);
         if have == value.len() {
             rewrite(t, m, key, value, deadline, at, p);
+            forall y in a[TAIL]..a[HEAD]: survives_free(a, t, n, m, key, at, y);
             return at;
         }
         let past = span(key.len(), have);
@@ -6250,7 +6893,18 @@ fn lodge(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
     snapshot z = m;
     let x = insert(t, m, key, value, deadline, h, size);
     forall y in t[TAIL]..t[HEAD]: stems_joins(a, c, t, n, z, m, y);
+    forall y in a[TAIL]..a[HEAD]: survives_then(a, c, t, n, z, m, key, y);
+    grew_from(a, c, t, size);
     return x;
+}
+
+lemma survives_if(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], x: usize, y: usize)
+    requires store(u, w) == true, t[EVICT] == 0 ==> survives(t, u, m, w, y) == true,
+        forall i in u[TAIL]..u[HEAD]: x == 0 ==> survives(u, v, w, n, i) == true
+    ensures t[EVICT] == 0 && x == 0 ==> survives(t, v, m, n, y) == true
+{
+    store_opens(u, w);
+    if t[EVICT] == 0 && x == 0 { survives_joins(t, u, v, m, w, n, y); }
 }
 
 fn record_put(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize) -> usize
@@ -6267,7 +6921,12 @@ fn record_put(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: u
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
             && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
-        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result != 0
+        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result != 0,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[EVICT]) == 0 && old(owns(t, m, key, y)) == false
+            ==> survives(old(t), t, old(m), m, y) == true,
+        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true && old(t[HEAD]) + (key.len() + value.len() + 39) / 8 * 8 <= old(t[BASE]) + old(t[CAP])
+            ==> grew(old(t), t, (key.len() + value.len() + 39) / 8 * 8) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[EVICT]) == 0 && result == 0 ==> survives(old(t), t, old(m), m, y) == true
 {
     let size = span(key.len(), value.len());
     snapshot u = t;
@@ -6279,6 +6938,9 @@ fn record_put(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: u
     snapshot n = m;
     let x = lodge(t, m, key, value, deadline, room);
     forall y in t[TAIL]..t[HEAD]: stems_joins(u, a, t, w, n, m, y);
+    forall y in u[TAIL]..u[HEAD]: survives_past(u, a, t, w, n, m, key, y);
+    forall y in u[TAIL]..u[HEAD]: survives_if(u, a, t, w, n, m, x, y);
+    grew_on(u, a, t, size);
     return x;
 }
 
@@ -6350,7 +7012,12 @@ fn cache_put(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: us
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
             && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
-        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result == true
+        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[EVICT]) == 0 && old(owns(t, m, key, y)) == false
+            ==> survives(old(t), t, old(m), m, y) == true,
+        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true && old(t[HEAD]) + (key.len() + value.len() + 39) / 8 * 8 <= old(t[BASE]) + old(t[CAP])
+            ==> grew(old(t), t, (key.len() + value.len() + 39) / 8 * 8) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[EVICT]) == 0 && result == false ==> survives(old(t), t, old(m), m, y) == true
 {
     snapshot u = t;
     snapshot w = m;
@@ -6377,13 +7044,15 @@ fn cache_room(t: &mut [u64], m: &mut [u8], size: usize) -> bool
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[EVICT]) == 0 ==> survives(old(t), t, old(m), m, y) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
     counted_opens(t, m);
     total_bound(t, m, 0);
     let cap = t[CAP];
+    forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
     if size > cap / 4 { return false; }
     if t[LIVE] + size > cap - cap / 8 {
         if t[EVICT] == 0 { return false; }

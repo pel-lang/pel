@@ -4,18 +4,24 @@ const LETTERS: usize = 2097168;
 const NAMES: usize = 1048575;
 const BAD: usize = 4294967295;
 
+spec fn drawn(d: &[u32], i: usize) -> usize { if i < d.len() { d[i] } else { 0 } }
+
+spec fn letter(t: &[u8], i: usize) -> usize { if i < t.len() { t[i] } else { 0 } }
+
+spec fn last_byte(t: &[u8], x: usize) -> usize { if 1 <= x && x <= t.len() { t[x - 1] } else { 0 } }
+
 spec fn digit(c: usize) -> bool { c >= 48 && c <= 57 }
 
 spec fn digits(s: &[u8], n: usize) -> bool {
-    if n == 0 { true } else { digits(s, n - 1) && digit(s[n - 1]) == true }
+    if n == 0 { true } else { digits(s, n - 1) && digit(last_byte(s, n)) == true }
 }
 
 spec fn number(s: &[u8], n: usize) -> usize {
-    if n == 0 { 0 } else { number(s, n - 1) * 10 + (s[n - 1] - 48) }
+    if n == 0 { 0 } else { number(s, n - 1) * 10 + (last_byte(s, n) - 48) }
 }
 
 spec fn packed(s: &[u8], n: usize) -> usize {
-    if n == 0 { 0 } else { packed(s, n - 1) * 256 + s[n - 1] }
+    if n == 0 { 0 } else { packed(s, n - 1) * 256 + last_byte(s, n) }
 }
 
 spec fn breaks(t: &[u8], n: usize) -> usize {
@@ -36,8 +42,10 @@ lemma one_break(t: &[u8], from: usize, n: usize)
     unbroken(t, from, n);
 }
 
+spec fn prior(d: &[u32], x: usize) -> usize { if 1 <= x && x <= d.len() { d[x - 1] } else { 0 } }
+
 spec fn slot(d: &[u32], k: usize) -> usize {
-    if k == 0 { 1 } else { slot(d, k - 1) + 1 + d[slot(d, k - 1)] / 64 }
+    if k == 0 { 1 } else { slot(d, k - 1) + 1 + drawn(d, slot(d, k - 1)) / 64 }
 }
 
 lemma rising(d: &[u32], j: usize, k: usize)
@@ -55,7 +63,7 @@ lemma slot_same(d: &[u32], e: &[u32], k: usize, n: usize)
 }
 
 lemma following(d: &[u32], k: usize)
-    ensures slot(d, k + 1) == slot(d, k) + 1 + d[slot(d, k)] / 64
+    ensures slot(d, k + 1) == slot(d, k) + 1 + drawn(d, slot(d, k)) / 64
 {}
 
 fn numeral(t: &[u8], at: usize) -> (usize, usize)
@@ -261,7 +269,7 @@ spec fn width(s: &[u8], n: usize) -> usize {
     }
 }
 
-spec fn word(t: &[u8], p: usize) -> usize { width(t[p..t.len()], t.len() - p) }
+spec fn word(t: &[u8], p: usize) -> usize { if p <= t.len() { width(t[p..t.len()], t.len() - p) } else { 0 } }
 
 spec fn start_of(t: &[u8], p: usize, j: usize) -> usize {
     if j == 0 { p } else { start_of(t, p, j - 1) + word(t, start_of(t, p, j - 1)) + 1 }
@@ -299,27 +307,34 @@ spec fn first_shape(c: usize) -> usize { c / 64 % 1024 }
 spec fn form(c: usize, j: usize) -> usize { loaded(shape_at(first_shape(c), c / 65536, j), c / 65536) % 4 }
 
 spec fn counted_by(t: &[u8], p: usize, v: usize) -> bool {
-    digits(t[p..t.len()], word(t, p)) == true && v == number(t[p..t.len()], word(t, p))
+    p <= t.len() && digits(t[p..t.len()], word(t, p)) == true && v == number(t[p..t.len()], word(t, p))
+}
+
+spec fn read_so(t: &[u8], x: usize, f: usize, v: usize) -> bool {
+    last_byte(t, x) == 32 && word(t, x) >= 1 && (f == 1 || f == 2) && (f != 1 || counted_by(t, x, v) == true)
 }
 
 spec fn reads(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, j: usize) -> bool {
-    t[start_of(t, p, j + 1) - 1] == 32 && word(t, start_of(t, p, j + 1)) >= 1 && (form(c, j) == 1 || form(c, j) == 2)
-        && (form(c, j) != 1 || counted_by(t, start_of(t, p, j + 1), d[o + 1 + j]) == true)
+    read_so(t, start_of(t, p, j + 1), form(c, j), drawn(d, o + 1 + j)) == true
 }
 
 spec fn all_read(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, m: usize) -> bool {
     if m == 0 { true } else { all_read(t, p, c, d, o, m - 1) && reads(t, p, c, d, o, m - 1) == true }
 }
 
-spec fn key(t: &[u8], p: usize) -> usize { packed(t[p..t.len()], word(t, p)) }
+spec fn key(t: &[u8], p: usize) -> usize { if p <= t.len() { packed(t[p..t.len()], word(t, p)) } else { 0 } }
+
+spec fn laid(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, h: usize) -> bool {
+    c != 0 && h % 64 == c % 64 && shape_at(first_shape(c), c / 65536, h / 64) == 0
+        && last_byte(t, start_of(t, p, h / 64 + 1)) == 10 && all_read(t, p, c, d, o, h / 64) == true
+}
 
 spec fn described(t: &[u8], p: usize, c: usize, d: &[u32], o: usize) -> bool {
-    c != 0 && d[o] % 64 == c % 64 && shape_at(first_shape(c), c / 65536, d[o] / 64) == 0
-        && t[start_of(t, p, d[o] / 64 + 1) - 1] == 10 && all_read(t, p, c, d, o, d[o] / 64) == true
+    laid(t, p, c, d, o, drawn(d, o)) == true
 }
 
 spec fn line_start(t: &[u8], d: &[u32], k: usize) -> usize {
-    if k == 0 { 10 } else { start_of(t, line_start(t, d, k - 1), d[slot(d, k - 1)] / 64 + 1) }
+    if k == 0 { 10 } else { start_of(t, line_start(t, d, k - 1), drawn(d, slot(d, k - 1)) / 64 + 1) }
 }
 
 spec fn line_matches(t: &[u8], d: &[u32], k: usize) -> bool {
@@ -364,7 +379,7 @@ lemma same_description(t: &[u8], p: usize, c: usize, d: &[u32], e: &[u32], o: us
 
 lemma within_table(d: &[u32], k: usize, n: usize, i: usize)
     requires slot(d, k) <= n
-    ensures slot(d, i) >= 1, i < k ==> slot(d, i) + 1 + d[slot(d, i)] / 64 <= n
+    ensures slot(d, i) >= 1, i < k ==> slot(d, i) + 1 + drawn(d, slot(d, i)) / 64 <= n
 {
     rising(d, 0, i);
     rising(d, i + 1, k);
@@ -373,7 +388,7 @@ lemma within_table(d: &[u32], k: usize, n: usize, i: usize)
 
 lemma same_record(t: &[u8], d: &[u32], e: &[u32], n: usize, i: usize)
     requires e.len() == d.len(), n <= d.len(), forall j in 1..n: e[j] == d[j], slot(d, i) >= 1,
-        slot(d, i) + 1 + d[slot(d, i)] / 64 <= n, line_matches(t, d, i) == true
+        slot(d, i) + 1 + drawn(d, slot(d, i)) / 64 <= n, line_matches(t, d, i) == true
     ensures line_matches(t, e, i) == true
 {
     slot_same(d, e, i, n);
@@ -413,8 +428,15 @@ lemma formed(c: usize, m: usize, p: usize, q: usize)
         shape_at(first_shape(c), c / 65536, m + 1) <= q / 4, q / 4 <= shape_at(first_shape(c), c / 65536, m + 1)
 {}
 
+lemma laid_out(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, m: usize, q: usize)
+    requires c != 0, drawn(d, o) % 64 == c % 64, m <= drawn(d, o) / 64, drawn(d, o) / 64 <= m,
+        shape_at(first_shape(c), c / 65536, m) == 0, q <= start_of(t, p, m + 1), start_of(t, p, m + 1) <= q, last_byte(t, q) == 10,
+        all_read(t, p, c, d, o, m) == true
+    ensures described(t, p, c, d, o) == true
+{}
+
 lemma read_here(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, m: usize, x: usize, e: usize, f: usize, v: usize)
-    requires start_of(t, p, m + 1) == x, t[x - 1] == 32, word(t, x) == e - x, x < e, form(c, m) <= f, f <= form(c, m), d[o + 1 + m] == v,
+    requires start_of(t, p, m + 1) == x, last_byte(t, x) == 32, x <= t.len(), word(t, x) == e - x, x < e, form(c, m) <= f, f <= form(c, m), drawn(d, o + 1 + m) == v,
         f != 1 ==> f == 2, f == 1 ==> digits(t[x..t.len()], e - x) == true, f == 1 ==> v == number(t[x..t.len()], e - x)
     ensures reads(t, p, c, d, o, m) == true
 {}
@@ -556,7 +578,7 @@ fn prepare(w: &mut [u32]) -> usize
 }
 
 spec fn headed(t: &[u8]) -> bool {
-    t.len() >= 10 && t[0] == 112 && t[1] == 101 && t[2] == 108 && t[3] == 45 && t[4] == 104 && t[5] == 111 && t[6] == 108 && t[7] == 45 && t[8] == 51 && t[9] == 10
+    t.len() >= 10 && packed(t, 8) == 8098998447177165869 && last_byte(t, 9) == 51 && last_byte(t, 10) == 10
 }
 
 fn header(t: &[u8]) -> bool
@@ -584,6 +606,15 @@ fn header(t: &[u8]) -> bool
     assert breaks(t, 7) == 0;
     assert breaks(t, 8) == 0;
     assert breaks(t, 9) == 0;
+    assert packed(t, 0) == 0;
+    assert packed(t, 1) == 112;
+    assert packed(t, 2) == 28773;
+    assert packed(t, 3) == 7365996;
+    assert packed(t, 4) == 1885695021;
+    assert packed(t, 5) == 482737925480;
+    assert packed(t, 6) == 123580908922991;
+    assert packed(t, 7) == 31636712684285804;
+    assert packed(t, 8) == 8098998447177165869;
     return true;
 }
 
@@ -663,7 +694,10 @@ pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
         snapshot b = d;
         d[o] = c % 64 + m * 64;
         reread(t, from, c, b, d, o, m, m);
-        assert described(t, from, c, d, o) == true;
+        assert drawn(d, o) == c % 64 + m * 64;
+        assert drawn(d, o) % 64 == c % 64 && drawn(d, o) / 64 == m;
+        assert last_byte(t, at + 1) == 10;
+        laid_out(t, from, c, d, o, m, at + 1);
         assert forall j in 1..o: d[j] == a[j];
         slot_same(a, d, k, o);
         place_same(t, a, d, k, o);
@@ -687,21 +721,27 @@ pub fn trace_read(t: &[u8], w: &mut [u32], d: &mut [u32]) -> (usize, usize)
 }
 
 spec fn spells(t: &[u8], p: usize, w: &[u32], b: usize, n: usize) -> bool {
-    if n == 0 { true } else { spells(t, p, w, b, n - 1) && w[b + n - 1] == t[p + n - 1] }
+    if n == 0 { true } else { spells(t, p, w, b, n - 1) && prior(w, b + n) == last_byte(t, p + n) }
 }
 
-spec fn begins_at(w: &[u32], e: usize) -> usize { w[PLACES + e * 2] }
+spec fn begins_at(w: &[u32], e: usize) -> usize { drawn(w, PLACES + e * 2) }
 
-spec fn long_as(w: &[u32], e: usize) -> usize { w[PLACES + e * 2 + 1] }
+spec fn long_as(w: &[u32], e: usize) -> usize { drawn(w, PLACES + e * 2 + 1) }
+
+spec fn written(t: &[u8], p: usize, w: &[u32], e: usize, top: usize, b: usize, n: usize) -> bool {
+    e < top && n == word(t, p) && spells(t, p, w, b, n) == true
+}
 
 spec fn named(t: &[u8], p: usize, w: &[u32], e: usize) -> bool {
-    e < w[0] && long_as(w, e) == word(t, p) && spells(t, p, w, begins_at(w, e), word(t, p)) == true
+    written(t, p, w, e, drawn(w, 0), begins_at(w, e), long_as(w, e)) == true
 }
 
 spec fn line_code(t: &[u8], d: &[u32], k: usize) -> usize { code(key(t, line_start(t, d, k))) }
 
+spec fn spoken(t: &[u8], p: usize, w: &[u32], f: usize, e: usize) -> bool { f != 2 || named(t, p, w, e) == true }
+
 spec fn argument_named(t: &[u8], w: &[u32], d: &[u32], k: usize, j: usize) -> bool {
-    form(line_code(t, d, k), j) != 2 || named(t, start_of(t, line_start(t, d, k), j + 1), w, d[slot(d, k) + 1 + j]) == true
+    spoken(t, start_of(t, line_start(t, d, k), j + 1), w, form(line_code(t, d, k), j), drawn(d, slot(d, k) + 1 + j)) == true
 }
 
 spec fn line_named(t: &[u8], w: &[u32], d: &[u32], k: usize, m: usize) -> bool {
@@ -991,17 +1031,24 @@ fn argument_right(t: &[u8], w: &[u32], p: usize, f: usize, e: usize) -> usize
     return r;
 }
 
+lemma heard(t: &[u8], w: &[u32], d: &[u32], x: usize, f: usize, e: usize, g: usize, y: usize, z: usize)
+    requires f <= g, g <= f, x <= y, y <= x, z <= e, e <= z, spoken(t, x, w, f, drawn(d, e)) == true
+    ensures spoken(t, y, w, g, drawn(d, z)) == true
+{}
+
 lemma argument_holds(t: &[u8], w: &[u32], d: &[u32], k: usize, j: usize, c: usize, f: usize, p: usize, o: usize)
     requires c <= line_code(t, d, k), line_code(t, d, k) <= c, form(c, j) <= f, f <= form(c, j), o <= slot(d, k), slot(d, k) <= o,
-        start_of(t, line_start(t, d, k), j + 1) == p, named(t, p, w, d[o + 1 + j]) == true || f != 2
+        start_of(t, line_start(t, d, k), j + 1) == p, named(t, p, w, drawn(d, o + 1 + j)) == true || f != 2
     ensures argument_named(t, w, d, k, j) == true
-{}
+{
+    heard(t, w, d, p, f, o + 1 + j, form(line_code(t, d, k), j), start_of(t, line_start(t, d, k), j + 1), slot(d, k) + 1 + j);
+}
 
 fn line_right(t: &[u8], w: &[u32], d: &[u32], k: usize, from: usize, o: usize) -> usize
     requires w.len() >= LETTERS, w.len() < BAD, d.len() < BAD, from < t.len(), from <= line_start(t, d, k), line_start(t, d, k) <= from,
         o <= slot(d, k), slot(d, k) <= o, o < d.len()
     ensures result <= t.len(), result != 0 ==> result == line_start(t, d, k + 1),
-        result != 0 ==> line_named(t, w, d, k, d[slot(d, k)] / 64) == true
+        result != 0 ==> line_named(t, w, d, k, drawn(d, slot(d, k)) / 64) == true
 {
     let (word_key, start) = keyword(t, from);
     let c = kind(word_key);
@@ -1036,7 +1083,7 @@ fn line_right(t: &[u8], w: &[u32], d: &[u32], k: usize, from: usize, o: usize) -
 
 pub fn trace_names(t: &[u8], w: &[u32], d: &[u32], m: usize) -> bool
     requires w.len() >= LETTERS, w.len() < BAD, d.len() >= 1, d.len() < BAD, t.len() < BAD
-    ensures forall k in 0..m: result == true ==> line_named(t, w, d, k, d[slot(d, k)] / 64) == true,
+    ensures forall k in 0..m: result == true ==> line_named(t, w, d, k, drawn(d, slot(d, k)) / 64) == true,
         forall e in 0..w[0]: result == true ==> others(w, e, w[0]) == true,
         forall e in 0..w[0]: result == true ==> stored_name(w, e) == true,
         result == true ==> reads_as(w, 0, 4, 1651470188) == true, result == true ==> reads_as(w, 12, 3, 6909540) == true,
@@ -1065,7 +1112,7 @@ pub fn trace_names(t: &[u8], w: &[u32], d: &[u32], m: usize) -> bool
     let mut k = 0;
     while k < m
         invariant k <= m, from <= line_start(t, d, k), line_start(t, d, k) <= from, o <= slot(d, k), slot(d, k) <= o,
-            forall i in 0..k: line_named(t, w, d, i, d[slot(d, i)] / 64) == true
+            forall i in 0..k: line_named(t, w, d, i, drawn(d, slot(d, i)) / 64) == true
     {
         if from >= t.len() || o >= d.len() { return false; }
         let next = line_right(t, w, d, k, from, o);

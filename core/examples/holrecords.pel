@@ -6,12 +6,13 @@ use replay;
 use refusal;
 use sha256;
 use verdict;
+use moved;
 use forget;
 use parts;
 
-pub fn holrecords(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> usize with io
+pub fn holrecords(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32]) -> usize with io
     stack 4096
-    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE
+    requires told.len() == NAMED_ROOM + HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE
 {
     if args.len() >= NONE { return usage(out); }
     let (one, two) = first_file(args, m);
@@ -26,9 +27,12 @@ pub fn holrecords(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -
         let mut status = ACCEPTED;
         if m[0] == 0 {
             status = check_file(args[x..y + 1], m, text, out);
-            if status == ACCEPTED { let kept = drop_part(m, 0); }
+            if status == ACCEPTED {
+                let kept = drop_part(m, told[0..NAMED_ROOM], 0);
+                if kept == false { return FAILED; }
+            }
         } else {
-            status = check_parts(args[x..y + 1], m, text, out);
+            status = check_parts(args[x..y + 1], m, text, out, told[0..NAMED_ROOM], told[NAMED_ROOM..]);
         }
         if status != ACCEPTED { return status; }
         let shown = set_hidden(m, 1, m[0], 0);

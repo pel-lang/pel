@@ -7,50 +7,63 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-const SOURCES: [(&str, &str); 37] = [
-    ("build.rs", include_str!("build.rs")),
+const SEARCH: [(&str, &str); 17] = [
+    ("act.rs", include_str!("act.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
     ("cache.rs", include_str!("cache.rs")),
     ("carry.rs", include_str!("carry.rs")),
     ("carry/range.rs", include_str!("carry/range.rs")),
-    ("checks.rs", include_str!("checks.rs")),
     ("closed.rs", include_str!("closed.rs")),
+    ("infer.rs", include_str!("infer.rs")),
+    ("linear.rs", include_str!("linear.rs")),
+    ("ring.rs", include_str!("ring.rs")),
+    ("sample.rs", include_str!("sample.rs")),
+    ("scan.rs", include_str!("scan.rs")),
+    ("signed.rs", include_str!("signed.rs")),
+    ("solve.rs", include_str!("solve.rs")),
+    ("spec.rs", include_str!("spec.rs")),
+    ("tell.rs", include_str!("tell.rs")),
+    ("flow.rs", include_str!("../flow.rs")),
+    ("contract.rs", include_str!("../contract.rs")),
+];
+const REST: [(&str, &str); 30] = [
+    ("build.rs", include_str!("build.rs")),
+    ("checks.rs", include_str!("checks.rs")),
     ("data.rs", include_str!("data.rs")),
+    ("drive.rs", include_str!("drive.rs")),
     ("emit.rs", include_str!("emit.rs")),
     ("emit/rooms.rs", include_str!("emit/rooms.rs")),
-    ("flow.rs", include_str!("../flow.rs")),
-    ("infer.rs", include_str!("infer.rs")),
     ("inline.rs", include_str!("inline.rs")),
     ("lane.rs", include_str!("lane.rs")),
-    ("linear.rs", include_str!("linear.rs")),
     ("merge.rs", include_str!("merge.rs")),
     ("prefix.rs", include_str!("prefix.rs")),
     ("proof.rs", include_str!("proof.rs")),
     ("proof/array.rs", include_str!("proof/array.rs")),
     ("proof/blend.rs", include_str!("proof/blend.rs")),
     ("proof/call.rs", include_str!("proof/call.rs")),
-    ("proof/split.rs", include_str!("proof/split.rs")),
+    ("proof/crew.rs", include_str!("proof/crew.rs")),
     ("proof/frame.rs", include_str!("proof/frame.rs")),
     ("proof/glide.rs", include_str!("proof/glide.rs")),
+    ("proof/local.rs", include_str!("proof/local.rs")),
+    ("proof/manner.rs", include_str!("proof/manner.rs")),
+    ("proof/quad.rs", include_str!("proof/quad.rs")),
+    ("proof/rooms.rs", include_str!("proof/rooms.rs")),
+    ("proof/split.rs", include_str!("proof/split.rs")),
     ("proof/system.rs", include_str!("proof/system.rs")),
     ("proof/turn.rs", include_str!("proof/turn.rs")),
-    ("proof/local.rs", include_str!("proof/local.rs")),
-    ("proof/rooms.rs", include_str!("proof/rooms.rs")),
-    ("ring.rs", include_str!("ring.rs")),
-    ("signed.rs", include_str!("signed.rs")),
-    ("sample.rs", include_str!("sample.rs")),
-    ("scan.rs", include_str!("scan.rs")),
-    ("solve.rs", include_str!("solve.rs")),
-    ("spec.rs", include_str!("spec.rs")),
+    ("proof/wipe.rs", include_str!("proof/wipe.rs")),
     ("system.rs", include_str!("system.rs")),
-    ("tell.rs", include_str!("tell.rs")),
-    ("contract.rs", include_str!("../contract.rs")),
+    ("together.rs", include_str!("together.rs")),
+    ("wipe.rs", include_str!("wipe.rs")),
+    ("quads.thy", include_str!("../../proof/quads.thy")),
+    ("wipe.thy", include_str!("../../proof/wipe.thy")),
 ];
 pub(super) const FRAMES: &str = "frames";
 
 pub(super) struct Session {
     store: Store,
     salt: [u8; 32],
+    whole: [u8; 32],
     again: BTreeSet<String>,
     pub reused: Mutex<BTreeSet<String>>,
     pub counts: Mutex<(usize, usize)>,
@@ -58,6 +71,26 @@ pub(super) struct Session {
 
 static SESSION: OnceLock<Session> = OnceLock::new();
 static REFUSED: OnceLock<Vec<String>> = OnceLock::new();
+
+type Source = (&'static str, &'static str);
+
+fn salts(frames: &[String], search: &[Source], rest: &[Source]) -> ([u8; 32], [u8; 32]) {
+    let digest = |mut hash: Hash, sources: &[Source]| {
+        for (name, text) in sources {
+            hash.field(name.as_bytes());
+            hash.field(text.as_bytes());
+        }
+        hash.finish()
+    };
+    let mut first = Hash::new();
+    for name in frames {
+        first.field(name.as_bytes());
+    }
+    let salt = digest(first, search);
+    let mut second = Hash::new();
+    second.field(&salt);
+    (salt, digest(second, rest))
+}
 
 pub fn open(folder: &Path, again: &[String]) {
     let frames = again
@@ -67,17 +100,11 @@ pub fn open(folder: &Path, again: &[String]) {
     if folder == Path::new("-") {
         return;
     }
-    let mut hash = Hash::new();
-    for name in frames {
-        hash.field(name.as_bytes());
-    }
-    for (name, text) in SOURCES {
-        hash.field(name.as_bytes());
-        hash.field(text.as_bytes());
-    }
+    let (salt, whole) = salts(frames, &SEARCH, &REST);
     let _ = SESSION.set(Session {
         store: Store::open(folder, "goals", room() / 16),
-        salt: hash.finish(),
+        salt,
+        whole,
         again: again.iter().cloned().collect(),
         reused: Mutex::default(),
         counts: Mutex::default(),
@@ -134,6 +161,21 @@ pub(super) struct Question {
     key: Key,
     params: Vec<usize>,
     next: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Memo(Mutex<HashMap<[u8; 16], Vec<u8>>>);
+
+impl Memo {
+    pub(super) fn recall(&self, question: &Question) -> Option<Option<String>> {
+        question.decode(self.0.lock().expect("goals").get(&question.key)?)
+    }
+
+    pub(super) fn learn(&self, question: &Question, answer: Option<&str>) {
+        if let Some(body) = question.encode(answer) {
+            self.0.lock().expect("goals").insert(question.key, body);
+        }
+    }
 }
 
 impl Question {
@@ -264,16 +306,31 @@ impl Session {
         if self.again.contains(owner) || self.again.contains("*") {
             return None;
         }
-        let answer = question.decode(&self.store.get(&question.key)?)?;
+        let found = self.store.get(&question.key);
+        let found = found.or_else(|| self.store.get(&self.failed(question)));
+        let answer = question.decode(&found?)?;
         self.counts.lock().expect("goals").0 += 1;
         self.reused.lock().expect("goals").insert(owner.into());
         Some(answer)
     }
 
-    pub fn learn(&self, question: &Question, answer: Option<&str>) {
+    pub(super) fn learn(&self, question: &Question, answer: Option<&str>) {
         if let Some(body) = question.encode(answer) {
-            self.store.put(question.key, body);
+            let script = answer.is_some_and(|s| !s.starts_with('\u{6}'));
+            let key = if script {
+                question.key
+            } else {
+                self.failed(question)
+            };
+            self.store.put(key, body);
         }
+    }
+
+    fn failed(&self, question: &Question) -> Key {
+        let mut hash = Hash::new();
+        hash.field(&question.key);
+        hash.field(&self.whole);
+        hash.finish()[..16].try_into().expect("key")
     }
 }
 
@@ -282,9 +339,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_source_is_in_the_key() {
+    fn every_source_is_in_a_key() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/flow");
-        let mut found = BTreeSet::from(["flow.rs".to_string(), "contract.rs".to_string()]);
+        let outside = ["flow.rs", "contract.rs", "quads.thy", "wipe.thy"];
+        let mut found = BTreeSet::from(outside.map(String::from));
         let mut folders = vec![root.clone()];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
@@ -297,8 +355,138 @@ mod tests {
                 }
             }
         }
-        let known = SOURCES.iter().map(|s| s.0.to_string()).collect();
+        let known = SEARCH
+            .iter()
+            .chain(&REST)
+            .map(|s| s.0.to_string())
+            .collect();
         assert_eq!(found, known);
+    }
+
+    fn own(text: &str) -> &str {
+        text.split("#[cfg(test)]").next().unwrap()
+    }
+
+    fn words(text: &str) -> impl Iterator<Item = (&str, &str)> {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        text.split(move |c| !word(c))
+            .filter(|w| !w.is_empty())
+            .map(move |w| {
+                let at = w.as_ptr() as usize - text.as_ptr() as usize;
+                (&text[..at], w)
+            })
+    }
+
+    fn functions(text: &str) -> BTreeSet<&str> {
+        let named = words(own(text)).filter(|(before, _)| before.ends_with("fn "));
+        named.map(|(_, name)| name).collect()
+    }
+
+    #[test]
+    fn the_search_uses_only_files_of_its_key() {
+        let foreign = [
+            "all", "bytes", "entry", "field", "first", "insert", "lines", "push", "put", "repeat",
+        ];
+        let ours = SEARCH.iter().flat_map(|s| functions(s.1));
+        let ours = ours.collect::<BTreeSet<_>>();
+        for (left, text) in REST {
+            let theirs = functions(text);
+            let module = left.split(['/', '.']).next().unwrap();
+            let from = format!("use {module}::");
+            let lines = include_str!("../flow.rs").lines();
+            let handed = lines.filter_map(|line| line.split_once(&from));
+            let handed = handed
+                .flat_map(|(_, names)| words(names))
+                .map(|(_, name)| name);
+            let handed = handed.collect::<BTreeSet<_>>();
+            for (name, search) in SEARCH {
+                if name == "contract.rs" {
+                    assert!(!search.contains("flow"));
+                    continue;
+                }
+                let search = own(search);
+                for (before, word) in words(search) {
+                    let after = &search[before.len() + word.len()..];
+                    let line = before.rsplit('\n').next().unwrap();
+                    let path = word == module && after.starts_with("::");
+                    let known = name == "flow.rs" && line.contains("use ");
+                    let field = line.strip_prefix("    ").and_then(|l| l.split_once(": "));
+                    let field = field.filter(|f| name == "flow.rs" && !f.1.contains(['(', '=']));
+                    let field = field.map(|f| f.0.trim_start_matches("pub "));
+                    let field = field.filter(|f| words(f).count() == 1);
+                    if let Some(field) = field.filter(|&f| path && !known && f != "files") {
+                        let read = format!(".{field}");
+                        let mut others = SEARCH
+                            .iter()
+                            .filter(|s| !["flow.rs", "contract.rs"].contains(&s.0));
+                        let reader = others.find(|s| own(s.1).contains(&read)).map(|s| s.0);
+                        assert!(reader.is_none(), "{reader:?} reads {field} of {left}");
+                    }
+                    let fine = !path || known || field.is_some();
+                    assert!(fine, "{name} uses {left}: {line}{word}");
+                    let call = before.ends_with(['.', ':']) && after.starts_with('(');
+                    let call = call && theirs.contains(word) && !ours.contains(word);
+                    let own = ["flow.", "self.", "Flow::"]
+                        .iter()
+                        .any(|x| before.ends_with(x));
+                    let call = call && (own || !foreign.contains(&word));
+                    assert!(!call, "{name} calls {word} of {left}");
+                    let statement = before.rsplit(';').next().unwrap().trim_start();
+                    let named = |from: &str| {
+                        before.ends_with(from) || statement.starts_with(&format!("use {from}{{"))
+                    };
+                    let taken = named("super::") || named("crate::flow::");
+                    let named = taken && handed.contains(word);
+                    assert!(!named, "{name} names {word} of {left}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_found_scripts_outlive_a_change_of_the_rest() {
+        let path = std::env::temp_dir().join(format!("pel-goals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let session = |frames: &[String], search, rest| {
+            let (salt, whole) = salts(frames, &[("solve.rs", search)], &[("emit.rs", rest)]);
+            Session {
+                store: Store::open(&path, "goals", 1 << 20),
+                salt,
+                whole,
+                again: BTreeSet::new(),
+                reused: Mutex::default(),
+                counts: Mutex::default(),
+            }
+        };
+        let ask = |s: &Session, name: &str| {
+            let mut hash = Hash::new();
+            hash.field(s.salt());
+            hash.field(name.as_bytes());
+            Question {
+                key: hash.finish()[..16].try_into().unwrap(),
+                params: vec![],
+                next: 0,
+            }
+        };
+        let first = session(&[], "a", "b");
+        first.learn(&ask(&first, "found"), Some("arith"));
+        first.learn(&ask(&first, "failed"), None);
+        first.learn(&ask(&first, "stopped"), Some("\u{6}"));
+        first.store.save().unwrap();
+        let recall = |frames: &[String], search, rest| {
+            let s = session(frames, search, rest);
+            ["found", "failed", "stopped"].map(|name| s.recall(&ask(&s, name), "f"))
+        };
+        let found = Some(Some("arith".to_string()));
+        let stopped = Some(Some("\u{6}".to_string()));
+        assert_eq!(recall(&[], "a", "b"), [found.clone(), Some(None), stopped]);
+        assert_eq!(recall(&[], "a", "c"), [found, None, None]);
+        assert_eq!(recall(&[], "c", "b"), [None, None, None]);
+        assert_eq!(
+            recall(&["spec_f_same".into()], "a", "b"),
+            [None, None, None]
+        );
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

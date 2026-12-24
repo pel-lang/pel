@@ -1,0 +1,1562 @@
+use terms;
+
+
+spec fn first(k: usize, y: usize, z: usize) -> bool {
+    k == FUN || k == APP || k == LAM || k == TARG || k == LIST || k == THM || k == TYDEF || k == TAPP && z == 1 || k == CONST && y != 0
+}
+
+spec fn second(k: usize) -> bool {
+    k == FUN || k == APP || k == LAM || k == TARG || k == LIST || k == THM || k == TYDEF || k == TAPP
+}
+
+spec fn third(k: usize) -> bool { k == VAR || k == BOUND || k == CONST || k == APP || k == LAM }
+
+spec fn went(m: &[u32], i: usize, j: usize) -> bool { i < m.len() && m[i] == j + 1 }
+
+spec fn sent(m: &[u32], is: bool, i: usize, j: usize) -> bool { if is { went(m, i, j) == true } else { i == j } }
+
+spec fn highest(m: &[u32], v: usize, w: usize) -> bool {
+    if v == 0 { w == 0 } else { w != 0 && went(m, v - 1, w - 1) == true }
+}
+
+spec fn depths(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize) -> bool {
+    if field(b, i, 0) == VAR || field(b, i, 0) == APP || field(b, i, 0) == LAM || field(b, i, 0) == BOUND {
+        field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true
+    } else { true }
+}
+
+spec fn copied(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize) -> bool {
+    field(a, j, 0) == field(b, i, 0)
+        && sent(m, first(field(b, i, 0), field(b, i, 2), field(b, i, 3)), field(b, i, 1), field(a, j, 1)) == true
+        && sent(m, second(field(b, i, 0)), field(b, i, 2), field(a, j, 2)) == true
+        && sent(m, third(field(b, i, 0)), field(b, i, 3), field(a, j, 3)) == true
+        && depths(b, a, m, i, j) == true
+}
+
+spec fn earned(b: &[u32], a: &[u32], i: usize, j: usize) -> bool {
+    if field(a, j, 0) == THM { field(b, i, 0) == THM && recalled(a, j) == true } else { true }
+}
+
+spec fn recorded(a: &[u32], i: usize) -> bool {
+    field(a, i, 3) == 0 && link(a, i, field(a, i, 1)) == true && field(a, i, 2) < i
+        && term(a, field(a, i, 2)) == true && field(a, field(a, i, 2), 5) == 0
+        && isbool(a, field(a, field(a, i, 2), 3)) == true
+}
+
+spec fn upheld(a: &[u32], i: usize) -> bool {
+    if recalled(a, i) { recorded(a, i) == true } else { fine(a, i) }
+}
+
+spec fn ring(b: &[u32], i: usize) -> bool {
+    if field(b, i, 0) == TARG {
+        field(b, i, 1) < i && field(b, i, 2) < i && (field(b, field(b, i, 2), 0) == TARG || field(b, field(b, i, 2), 0) == NIL)
+    } else { true }
+}
+
+spec fn same_moved(b: &[u32], a: &[u32], m: &[u32], i: usize) -> bool {
+    if m[i] == 0 { true } else { copied(b, a, m, i, m[i] - 1) }
+}
+
+lemma moved_kind(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true ==> copied(b, a, m, i, j) == true,
+        same_moved(b, a, m, i) == true && went(m, i, j) == true ==> field(a, j, 0) == field(b, i, 0)
+{}
+
+lemma moved_ring(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) == TARG ==> field(a, j, 0) == TARG && went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma params_open(b: &[u32], l: usize, k: usize)
+    ensures k > 0 && field(b, l, 0) == TARG && params(b, l, k) == true ==> field(b, field(b, l, 1), 0) == TVAR && params(b, field(b, l, 2), k - 1) == true
+{}
+
+lemma params_shut(a: &[u32], j: usize, k: usize)
+    ensures k > 0 && field(a, field(a, j, 1), 0) == TVAR && params(a, field(a, j, 2), k - 1) == true ==> params(a, j, k) == true,
+        k > 0 && field(a, j, 0) == NIL ==> params(a, j, k) == true
+{}
+
+lemma params_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, l: usize, j: usize, k: usize)
+    requires n <= m.len(), forall i in 0..n: same_moved(b, a, m, i) == true, forall i in 0..n: ring(b, i) == true
+    ensures l < n && went(m, l, j) == true && field(b, l, 0) == TARG && params(b, l, k) == true ==> params(a, j, k) == true,
+        l < n && went(m, l, j) == true && field(b, l, 0) == NIL && params(b, l, k) == true ==> params(a, j, k) == true
+{
+    induction k;
+    moved_kind(b, a, m, l, j);
+    moved_ring(b, a, m, l, j);
+    moved_kind(b, a, m, field(b, l, 1), field(a, j, 1));
+    params_open(b, l, k);
+    params_moved(b, a, m, n, field(b, l, 2), field(a, j, 2), k - 1);
+    params_shut(a, j, k);
+}
+
+lemma moved_top(m: &[u32], x: usize, y: usize, u: usize, v: usize)
+    requires highest(m, x, u) == true, highest(m, y, v) == true, x < y ==> u < v, y < x ==> v < u
+    ensures highest(m, top(x, y), top(u, v)) == true
+{}
+
+spec fn kids_below(a: &[u32], t: usize) -> bool {
+    if field(a, t, 0) == TAPP { field(a, t, 2) < t }
+    else if forks(a, t) == true { field(a, t, 1) < t && field(a, t, 2) < t }
+    else if field(a, t, 0) == LAM { field(a, t, 3) < t && field(a, t, 2) < t }
+    else if field(a, t, 0) >= CONST && field(a, t, 0) <= BOUND { field(a, t, 3) < t }
+    else { true }
+}
+
+lemma covered_open(a: &[u32], t: usize, g: usize, k: usize)
+    ensures k > 0 && covered(a, t, g, k) == true && forks(a, t) == true ==> covered(a, field(a, t, 1), g, k - 1) == true && covered(a, field(a, t, 2), g, k - 1) == true,
+        k > 0 && covered(a, t, g, k) == true && field(a, t, 0) == LAM ==> covered(a, field(a, t, 3), g, k - 1) == true && covered(a, field(a, t, 2), g, k - 1) == true,
+        k > 0 && covered(a, t, g, k) == true && field(a, t, 0) == TAPP ==> covered(a, field(a, t, 2), g, k - 1) == true,
+        k > 0 && covered(a, t, g, k) == true && field(a, t, 0) >= CONST && field(a, t, 0) <= BOUND ==> covered(a, field(a, t, 3), g, k - 1) == true,
+        k > 0 && covered(a, t, g, k) == true && field(a, t, 0) == TVAR ==> occurs(a, t, g, g + 1) == true,
+        k > 0 && covered(a, t, g, k) == true ==> field(a, t, 0) == NIL || field(a, t, 0) == TVAR || field(a, t, 0) == TAPP || forks(a, t) == true || field(a, t, 0) == LAM || field(a, t, 0) >= CONST && field(a, t, 0) <= BOUND
+{}
+
+lemma lowered(a: &[u32], t: usize)
+    ensures kids_below(a, t) == true && forks(a, t) == true ==> field(a, t, 1) < t && field(a, t, 2) < t,
+        kids_below(a, t) == true && field(a, t, 0) == LAM ==> field(a, t, 3) < t && field(a, t, 2) < t,
+        kids_below(a, t) == true && field(a, t, 0) == TAPP ==> field(a, t, 2) < t,
+        kids_below(a, t) == true && field(a, t, 0) >= CONST && field(a, t, 0) <= BOUND ==> field(a, t, 3) < t
+{}
+
+lemma covered_enough(a: &[u32], n: usize, t: usize, g: usize, k: usize)
+    requires forall i in 0..n: kids_below(a, i) == true
+    ensures t < n && covered(a, t, g, k) == true ==> covered(a, t, g, t + 1) == true
+{
+    induction k;
+    covered_open(a, t, g, k);
+    lowered(a, t);
+    covered_enough(a, n, field(a, t, 1), g, k - 1);
+    covered_enough(a, n, field(a, t, 2), g, k - 1);
+    covered_enough(a, n, field(a, t, 3), g, k - 1);
+    covered_more(a, field(a, t, 1), g, field(a, t, 1) + 1, t);
+    covered_more(a, field(a, t, 2), g, field(a, t, 2) + 1, t);
+    covered_more(a, field(a, t, 3), g, field(a, t, 3) + 1, t);
+    covered_fork(a, t, g, t);
+}
+
+lemma moved_kids(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && forks(b, i) == true ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true,
+        same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) == LAM ==> went(m, field(b, i, 2), field(a, j, 2)) == true && went(m, field(b, i, 3), field(a, j, 3)) == true,
+        same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) == TAPP ==> went(m, field(b, i, 2), field(a, j, 2)) == true,
+        same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) >= CONST && field(b, i, 0) <= BOUND ==> went(m, field(b, i, 3), field(a, j, 3)) == true,
+        same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) == BOUND ==> field(a, j, 1) == field(b, i, 1)
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma occurs_open(b: &[u32], t: usize, g: usize, k: usize)
+    ensures k > 0 && occurs(b, t, g, k) == true && field(b, g, 0) == TAPP ==> t == g || occurs(b, t, field(b, g, 2), k - 1) == true,
+        k > 0 && occurs(b, t, g, k) == true && (field(b, g, 0) == TARG || field(b, g, 0) == FUN) ==> t == g || occurs(b, t, field(b, g, 1), k - 1) == true || occurs(b, t, field(b, g, 2), k - 1) == true,
+        k > 0 && occurs(b, t, g, k) == true ==> t == g || field(b, g, 0) == TAPP || field(b, g, 0) == TARG || field(b, g, 0) == FUN
+{}
+
+lemma occurs_shut(a: &[u32], t: usize, g: usize, k: usize)
+    ensures k > 0 && t == g ==> occurs(a, t, g, k) == true,
+        k > 0 && field(a, g, 0) == TAPP && occurs(a, t, field(a, g, 2), k - 1) == true ==> occurs(a, t, g, k) == true,
+        k > 0 && (field(a, g, 0) == TARG || field(a, g, 0) == FUN) && occurs(a, t, field(a, g, 1), k - 1) == true ==> occurs(a, t, g, k) == true,
+        k > 0 && (field(a, g, 0) == TARG || field(a, g, 0) == FUN) && occurs(a, t, field(a, g, 2), k - 1) == true ==> occurs(a, t, g, k) == true
+{}
+
+lemma occurs_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, g: usize, u: usize, v: usize, k: usize)
+    requires n <= m.len(), forall i in 0..n: same_moved(b, a, m, i) == true, forall i in 0..n: kids_below(b, i) == true
+    ensures t < n && g < n && went(m, t, u) == true && went(m, g, v) == true && occurs(b, t, g, k) == true ==> occurs(a, u, v, k) == true
+{
+    induction k;
+    moved_kind(b, a, m, g, v);
+    moved_kids(b, a, m, g, v);
+    lowered(b, g);
+    occurs_open(b, t, g, k);
+    occurs_moved(b, a, m, n, t, field(b, g, 1), u, field(a, v, 1), k - 1);
+    occurs_moved(b, a, m, n, t, field(b, g, 2), u, field(a, v, 2), k - 1);
+    occurs_shut(a, u, v, k);
+}
+
+lemma occurs_enough(a: &[u32], n: usize, t: usize, g: usize, k: usize)
+    requires forall i in 0..n: kids_below(a, i) == true
+    ensures g < n && occurs(a, t, g, k) == true ==> occurs(a, t, g, g + 1) == true
+{
+    induction k;
+    occurs_open(a, t, g, k);
+    lowered(a, g);
+    occurs_enough(a, n, t, field(a, g, 1), k - 1);
+    occurs_enough(a, n, t, field(a, g, 2), k - 1);
+    occurs_more(a, t, field(a, g, 1), field(a, g, 1) + 1, g);
+    occurs_more(a, t, field(a, g, 2), field(a, g, 2) + 1, g);
+    occurs_shut(a, t, g, g + 1);
+}
+
+lemma covered_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, e: usize, t: usize, g: usize, u: usize, v: usize, k: usize)
+    requires n <= m.len(), forall i in 0..n: same_moved(b, a, m, i) == true, forall i in 0..n: kids_below(b, i) == true, forall i in 0..e: kids_below(a, i) == true
+    ensures t < n && g < n && went(m, t, u) == true && went(m, g, v) == true && v < e && covered(b, t, g, k) == true ==> covered(a, u, v, k) == true
+{
+    induction k;
+    moved_kind(b, a, m, t, u);
+    moved_kids(b, a, m, t, u);
+    lowered(b, t);
+    covered_open(b, t, g, k);
+    occurs_moved(b, a, m, n, t, g, u, v, g + 1);
+    occurs_enough(a, e, u, v, g + 1);
+    covered_moved(b, a, m, n, e, field(b, t, 1), g, field(a, u, 1), v, k - 1);
+    covered_moved(b, a, m, n, e, field(b, t, 2), g, field(a, u, 2), v, k - 1);
+    covered_moved(b, a, m, n, e, field(b, t, 3), g, field(a, u, 3), v, k - 1);
+    covered_fork(a, u, v, k - 1);
+}
+
+lemma typed_open(b: &[u32], p: usize, t: usize, d: usize, k: usize)
+    ensures k > 0 && field(b, t, 0) == APP && built(b, 2, p, t, d, t, k) == true ==> built(b, 2, p, field(b, t, 1), d, field(b, t, 1), k - 1) == true && built(b, 2, p, field(b, t, 2), d, field(b, t, 2), k - 1) == true,
+        k > 0 && field(b, t, 0) == LAM && built(b, 2, p, t, d, t, k) == true ==> built(b, 2, p, field(b, t, 2), d + 1, field(b, t, 2), k - 1) == true,
+        k > 0 && field(b, t, 0) == BOUND && field(b, t, 1) == d && built(b, 2, p, t, d, t, k) == true ==> field(b, t, 3) == p
+{}
+
+lemma typed_shut(a: &[u32], p: usize, t: usize, d: usize, k: usize)
+    ensures k > 0 && field(a, t, 0) == APP && built(a, 2, p, field(a, t, 1), d, field(a, t, 1), k - 1) == true && built(a, 2, p, field(a, t, 2), d, field(a, t, 2), k - 1) == true ==> built(a, 2, p, t, d, t, k) == true,
+        k > 0 && field(a, t, 0) == LAM && built(a, 2, p, field(a, t, 2), d + 1, field(a, t, 2), k - 1) == true ==> built(a, 2, p, t, d, t, k) == true,
+        k > 0 && field(a, t, 0) == BOUND && (field(a, t, 1) != d || field(a, t, 3) == p) ==> built(a, 2, p, t, d, t, k) == true,
+        k > 0 && field(a, t, 0) != APP && field(a, t, 0) != LAM && field(a, t, 0) != BOUND ==> built(a, 2, p, t, d, t, k) == true
+{}
+
+lemma typed_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, p: usize, t: usize, d: usize, v: usize, u: usize, k: usize)
+    requires n <= m.len(), forall i in 0..n: same_moved(b, a, m, i) == true, forall i in 0..n: kids_below(b, i) == true
+    ensures t < n && went(m, t, u) == true && went(m, p, v) == true && built(b, 2, p, t, d, t, k) == true ==> built(a, 2, v, u, d, u, k) == true
+{
+    induction k;
+    moved_kind(b, a, m, t, u);
+    moved_kids(b, a, m, t, u);
+    lowered(b, t);
+    typed_open(b, p, t, d, k);
+    typed_moved(b, a, m, n, p, field(b, t, 1), d, v, field(a, u, 1), k - 1);
+    typed_moved(b, a, m, n, p, field(b, t, 2), d, v, field(a, u, 2), k - 1);
+    typed_moved(b, a, m, n, p, field(b, t, 2), d + 1, v, field(a, u, 2), k - 1);
+    typed_shut(a, v, u, d, k);
+}
+
+lemma typed_more(a: &[u32], p: usize, t: usize, d: usize, k: usize, m: usize)
+    ensures k <= m && built(a, 2, p, t, d, t, k) == true ==> built(a, 2, p, t, d, t, m) == true
+{
+    induction k;
+    typed_open(a, p, t, d, k);
+    typed_more(a, p, field(a, t, 1), d, k - 1, m - 1);
+    typed_more(a, p, field(a, t, 2), d, k - 1, m - 1);
+    typed_more(a, p, field(a, t, 2), d + 1, k - 1, m - 1);
+    typed_shut(a, p, t, d, m);
+}
+
+lemma typed_enough(a: &[u32], n: usize, p: usize, t: usize, d: usize, k: usize)
+    requires forall i in 0..n: kids_below(a, i) == true
+    ensures t < n && built(a, 2, p, t, d, t, k) == true ==> built(a, 2, p, t, d, t, t + 1) == true
+{
+    induction k;
+    typed_open(a, p, t, d, k);
+    lowered(a, t);
+    typed_enough(a, n, p, field(a, t, 1), d, k - 1);
+    typed_enough(a, n, p, field(a, t, 2), d, k - 1);
+    typed_enough(a, n, p, field(a, t, 2), d + 1, k - 1);
+    typed_more(a, p, field(a, t, 1), d, field(a, t, 1) + 1, t);
+    typed_more(a, p, field(a, t, 2), d, field(a, t, 2) + 1, t);
+    typed_more(a, p, field(a, t, 2), d + 1, field(a, t, 2) + 1, t);
+    typed_shut(a, p, t, d, t + 1);
+}
+
+spec fn placed_under(m: &[u32], c: usize, j: usize) -> bool { if m[c] == 0 { true } else { m[c] - 1 < j } }
+
+spec fn zeroed(a: &[u32], j: usize) -> bool {
+    if field(a, j, 0) == CONST { field(a, j, 5) == 0 && field(a, j, 6) == 0 }
+    else if field(a, j, 0) == THM { field(a, j, 5) == RECALL }
+    else { field(a, j, 0) < THM || field(a, j, 0) == TARG || field(a, j, 0) == TYDEF }
+}
+
+lemma upheld_lower(b: &[u32], i: usize)
+    ensures upheld(b, i) == true ==> kids_below(b, i) == true
+{}
+
+lemma upheld_ring(b: &[u32], i: usize)
+    ensures upheld(b, i) == true ==> ring(b, i) == true
+{}
+
+lemma under_open(m: &[u32], c: usize, d: usize, j: usize)
+    ensures placed_under(m, c, j) == true && went(m, c, d) == true ==> d < j
+{}
+
+lemma step_down(m: &[u32], i: usize, j: usize, c: usize, d: usize)
+    requires forall x in 0..i: placed_under(m, x, j) == true
+    ensures c < i && went(m, c, d) == true ==> d < j
+{
+    under_open(m, c, d, j);
+}
+
+lemma sort_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, c: usize, d: usize)
+    requires forall e in 0..n: same_moved(b, a, m, e) == true
+    ensures c < n && went(m, c, d) == true ==> field(a, d, 0) == field(b, c, 0)
+{
+    moved_kind(b, a, m, c, d);
+}
+
+lemma own_height(m: &[u32], i: usize, j: usize, w: usize)
+    ensures highest(m, i + 1, w) == true && went(m, i, j) == true ==> w == j + 1
+{}
+
+lemma parts_0(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TVAR ==> field(a, j, 1) == field(b, i, 1) && field(a, j, 2) == field(b, i, 2) && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == TVAR
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_1(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == NIL ==> field(a, j, 1) == field(b, i, 1) && field(a, j, 2) == field(b, i, 2) && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == NIL
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_2(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == FUN ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == FUN
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_3(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TARG ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == TARG
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_4(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == LIST ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == LIST
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_5(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == THM ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == THM
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_6(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TYDEF ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == TYDEF
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_7(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TAPP ==> went(m, field(b, i, 2), field(a, j, 2)) == true && field(a, j, 3) == field(b, i, 3) && field(a, j, 0) == TAPP
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_8(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TAPP && field(b, i, 3) == 1 ==> went(m, field(b, i, 1), field(a, j, 1)) == true
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_9(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TAPP && field(b, i, 3) == 0 ==> field(a, j, 1) == field(b, i, 1)
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_10(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == CONST ==> went(m, field(b, i, 3), field(a, j, 3)) == true && field(a, j, 2) == field(b, i, 2) && field(a, j, 5) == 0 && field(a, j, 6) == 0 && field(a, j, 0) == CONST
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_11(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == CONST && field(b, i, 2) != 0 ==> went(m, field(b, i, 1), field(a, j, 1)) == true
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_12(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == CONST && field(b, i, 2) == 0 ==> field(a, j, 1) == field(b, i, 1)
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_13(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == VAR ==> field(a, j, 1) == field(b, i, 1) && field(a, j, 2) == field(b, i, 2) && went(m, field(b, i, 3), field(a, j, 3)) == true && field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true && field(a, j, 0) == VAR
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_14(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == BOUND ==> field(a, j, 1) == field(b, i, 1) && field(a, j, 2) == field(b, i, 2) && went(m, field(b, i, 3), field(a, j, 3)) == true && field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true && field(a, j, 0) == BOUND
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_15(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == APP ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true && went(m, field(b, i, 3), field(a, j, 3)) == true && field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true && field(a, j, 0) == APP
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma parts_16(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == LAM ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true && went(m, field(b, i, 3), field(a, j, 3)) == true && field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true && field(a, j, 0) == LAM
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma open_tvar(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == TVAR ==> field(b, i, 2) == 0 && field(b, i, 3) == 0
+{}
+
+lemma shut_tvar(a: &[u32], j: usize)
+    ensures field(a, j, 0) == TVAR && field(a, j, 2) == 0 && field(a, j, 3) == 0 ==> upheld(a, j) == true
+{}
+
+lemma open_nil(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == NIL ==> field(b, i, 2) == 0 && field(b, i, 3) == 0
+{}
+
+lemma shut_nil(a: &[u32], j: usize)
+    ensures field(a, j, 0) == NIL && field(a, j, 2) == 0 && field(a, j, 3) == 0 ==> upheld(a, j) == true
+{}
+
+lemma open_fun(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == FUN ==> field(b, i, 1) < i && field(b, i, 2) < i && field(b, i, 3) == 0 && sort(b, field(b, i, 1)) == true && sort(b, field(b, i, 2)) == true
+{}
+
+lemma shut_fun(a: &[u32], j: usize)
+    ensures field(a, j, 0) == FUN && field(a, j, 1) < j && field(a, j, 2) < j && field(a, j, 3) == 0 && sort(a, field(a, j, 1)) == true && sort(a, field(a, j, 2)) == true ==> upheld(a, j) == true
+{}
+
+lemma open_targ(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == TARG ==> field(b, i, 1) < i && sort(b, field(b, i, 1)) == true && chained(b, i, field(b, i, 2), TARG) == true && field(b, i, 3) == 0
+{}
+
+lemma shut_targ(a: &[u32], j: usize)
+    ensures field(a, j, 0) == TARG && field(a, j, 1) < j && sort(a, field(a, j, 1)) == true && chained(a, j, field(a, j, 2), TARG) == true && field(a, j, 3) == 0 ==> upheld(a, j) == true
+{}
+
+lemma open_bound(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == BOUND ==> field(b, i, 2) == 0 && field(b, i, 3) < i && sort(b, field(b, i, 3)) == true && field(b, i, 5) == field(b, i, 1) + 1 && field(b, i, 6) == 0
+{}
+
+lemma shut_bound(a: &[u32], j: usize)
+    ensures field(a, j, 0) == BOUND && field(a, j, 2) == 0 && field(a, j, 3) < j && sort(a, field(a, j, 3)) == true && field(a, j, 5) == field(a, j, 1) + 1 && field(a, j, 6) == 0 ==> upheld(a, j) == true
+{}
+
+lemma open_var(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == VAR ==> field(b, i, 2) == 0 && field(b, i, 3) < i && sort(b, field(b, i, 3)) == true && field(b, i, 5) == 0 && field(b, i, 6) == i + 1
+{}
+
+lemma shut_var(a: &[u32], j: usize)
+    ensures field(a, j, 0) == VAR && field(a, j, 2) == 0 && field(a, j, 3) < j && sort(a, field(a, j, 3)) == true && field(a, j, 5) == 0 && field(a, j, 6) == j + 1 ==> upheld(a, j) == true
+{}
+
+lemma open_list(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == LIST ==> field(b, i, 1) < i && link(b, i, field(b, i, 2)) == true && field(b, i, 3) == 0 && term(b, field(b, i, 1)) == true
+{}
+
+lemma shut_list(a: &[u32], j: usize)
+    ensures field(a, j, 0) == LIST && field(a, j, 1) < j && link(a, j, field(a, j, 2)) == true && field(a, j, 3) == 0 && term(a, field(a, j, 1)) == true ==> upheld(a, j) == true
+{}
+
+lemma keep_tvar(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TVAR ==> upheld(a, j) == true
+{
+    open_tvar(b, i);
+    parts_0(b, a, m, i, j);
+    shut_tvar(a, j);
+}
+
+lemma keep_nil(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == NIL ==> upheld(a, j) == true
+{
+    open_nil(b, i);
+    parts_1(b, a, m, i, j);
+    shut_nil(a, j);
+}
+
+lemma keep_fun(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == FUN ==> upheld(a, j) == true
+{
+    open_fun(b, i);
+    parts_2(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    shut_fun(a, j);
+}
+
+lemma keep_targ(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TARG ==> upheld(a, j) == true
+{
+    open_targ(b, i);
+    parts_3(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    shut_targ(a, j);
+}
+
+lemma keep_bound(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == BOUND ==> upheld(a, j) == true
+{
+    open_bound(b, i);
+    parts_14(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 3), field(a, j, 3));
+    sort_moved(b, a, m, n, field(b, i, 3), field(a, j, 3));
+    shut_bound(a, j);
+}
+
+lemma keep_var(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == VAR ==> upheld(a, j) == true
+{
+    open_var(b, i);
+    parts_13(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 3), field(a, j, 3));
+    sort_moved(b, a, m, n, field(b, i, 3), field(a, j, 3));
+    own_height(m, i, j, field(a, j, 6));
+    shut_var(a, j);
+}
+
+lemma keep_list(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == LIST ==> upheld(a, j) == true
+{
+    open_list(b, i);
+    parts_4(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    shut_list(a, j);
+}
+
+lemma open_tapp(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == TAPP ==> chained(b, i, field(b, i, 2), TARG) == true,
+        upheld(b, i) == true && field(b, i, 0) == TAPP ==> (field(b, i, 3) == 0 || field(b, i, 3) == 1 && field(b, i, 1) < i && field(b, field(b, i, 1), 0) == TYDEF)
+{}
+
+lemma shut_tapp(a: &[u32], j: usize)
+    ensures field(a, j, 0) == TAPP && chained(a, j, field(a, j, 2), TARG) == true && (field(a, j, 3) == 0 || field(a, j, 3) == 1 && field(a, j, 1) < j && field(a, field(a, j, 1), 0) == TYDEF) ==> upheld(a, j) == true
+{}
+
+lemma open_thm(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == THM ==> field(b, i, 3) == 0,
+        upheld(b, i) == true && field(b, i, 0) == THM ==> link(b, i, field(b, i, 1)) == true,
+        upheld(b, i) == true && field(b, i, 0) == THM ==> field(b, i, 2) < i,
+        upheld(b, i) == true && field(b, i, 0) == THM ==> term(b, field(b, i, 2)) == true,
+        upheld(b, i) == true && field(b, i, 0) == THM ==> field(b, field(b, i, 2), 5) == 0,
+        upheld(b, i) == true && field(b, i, 0) == THM ==> isbool(b, field(b, field(b, i, 2), 3)) == true
+{}
+
+lemma shut_thm(a: &[u32], j: usize)
+    ensures field(a, j, 0) == THM && field(a, j, 5) == RECALL && field(a, j, 3) == 0 && link(a, j, field(a, j, 1)) == true && field(a, j, 2) < j && term(a, field(a, j, 2)) == true && field(a, field(a, j, 2), 5) == 0 && isbool(a, field(a, field(a, j, 2), 3)) == true ==> upheld(a, j) == true
+{}
+
+lemma open_app(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == APP ==> field(b, i, 1) < i,
+        upheld(b, i) == true && field(b, i, 0) == APP ==> field(b, i, 2) < i,
+        upheld(b, i) == true && field(b, i, 0) == APP ==> field(b, i, 3) < i,
+        upheld(b, i) == true && field(b, i, 0) == APP ==> term(b, field(b, i, 1)) == true,
+        upheld(b, i) == true && field(b, i, 0) == APP ==> term(b, field(b, i, 2)) == true,
+        upheld(b, i) == true && field(b, i, 0) == APP ==> sort(b, field(b, i, 3)) == true,
+        upheld(b, i) == true && field(b, i, 0) == APP ==> arrow(b, field(b, field(b, i, 1), 3), field(b, field(b, i, 2), 3), field(b, i, 3)) == true,
+        upheld(b, i) == true && field(b, i, 0) == APP ==> field(b, i, 5) == top(field(b, field(b, i, 1), 5), field(b, field(b, i, 2), 5)),
+        upheld(b, i) == true && field(b, i, 0) == APP ==> field(b, i, 6) == top(field(b, field(b, i, 1), 6), field(b, field(b, i, 2), 6))
+{}
+
+lemma shut_app(a: &[u32], j: usize)
+    ensures field(a, j, 0) == APP && field(a, j, 1) < j && field(a, j, 2) < j && field(a, j, 3) < j && term(a, field(a, j, 1)) == true && term(a, field(a, j, 2)) == true && sort(a, field(a, j, 3)) == true && arrow(a, field(a, field(a, j, 1), 3), field(a, field(a, j, 2), 3), field(a, j, 3)) == true && field(a, j, 5) == top(field(a, field(a, j, 1), 5), field(a, field(a, j, 2), 5)) && field(a, j, 6) == top(field(a, field(a, j, 1), 6), field(a, field(a, j, 2), 6)) ==> upheld(a, j) == true
+{}
+
+lemma open_lam(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == LAM ==> field(b, i, 1) < i,
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> field(b, i, 2) < i,
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> field(b, i, 3) < i,
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> term(b, field(b, i, 2)) == true,
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> sort(b, field(b, i, 3)) == true,
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> arrow(b, field(b, i, 3), field(b, i, 1), field(b, field(b, i, 2), 3)) == true,
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> field(b, i, 5) == less(field(b, field(b, i, 2), 5)),
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> field(b, i, 6) == field(b, field(b, i, 2), 6),
+        upheld(b, i) == true && field(b, i, 0) == LAM ==> built(b, 2, field(b, i, 1), field(b, i, 2), 0, field(b, i, 2), field(b, i, 2) + 1) == true
+{}
+
+lemma shut_lam(a: &[u32], j: usize)
+    ensures field(a, j, 0) == LAM && field(a, j, 1) < j && field(a, j, 2) < j && field(a, j, 3) < j && term(a, field(a, j, 2)) == true && sort(a, field(a, j, 3)) == true && arrow(a, field(a, j, 3), field(a, j, 1), field(a, field(a, j, 2), 3)) == true && field(a, j, 5) == less(field(a, field(a, j, 2), 5)) && field(a, j, 6) == field(a, field(a, j, 2), 6) && built(a, 2, field(a, j, 1), field(a, j, 2), 0, field(a, j, 2), field(a, j, 2) + 1) == true ==> upheld(a, j) == true
+{}
+
+lemma open_const(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == CONST ==> field(b, i, 3) < i,
+        upheld(b, i) == true && field(b, i, 0) == CONST ==> sort(b, field(b, i, 3)) == true,
+        upheld(b, i) == true && field(b, i, 0) == CONST ==> field(b, i, 2) <= 3,
+        upheld(b, i) == true && field(b, i, 0) == CONST ==> (field(b, i, 2) != 0 || field(b, i, 1) != 0 || equality(b, field(b, i, 3)) == true),
+        upheld(b, i) == true && field(b, i, 0) == CONST ==> (field(b, i, 2) != 1 || field(b, i, 1) < i && term(b, field(b, i, 1)) == true),
+        upheld(b, i) == true && field(b, i, 0) == CONST ==> (field(b, i, 2) < 2 || field(b, i, 1) < i && field(b, field(b, i, 1), 0) == TYDEF)
+{}
+
+lemma shut_const(a: &[u32], j: usize)
+    ensures field(a, j, 0) == CONST && field(a, j, 5) == 0 && field(a, j, 6) == 0 && field(a, j, 3) < j && sort(a, field(a, j, 3)) == true && field(a, j, 2) <= 3 && (field(a, j, 2) != 0 || field(a, j, 1) != 0 || equality(a, field(a, j, 3)) == true) && (field(a, j, 2) != 1 || field(a, j, 1) < j && term(a, field(a, j, 1)) == true) && (field(a, j, 2) < 2 || field(a, j, 1) < j && field(a, field(a, j, 1), 0) == TYDEF) ==> upheld(a, j) == true
+{}
+
+lemma open_tydef(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == TYDEF ==> field(b, i, 1) < i,
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> field(b, field(b, i, 1), 0) == THM,
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> field(b, field(b, field(b, i, 1), 1), 0) == NIL,
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> field(b, field(b, field(b, i, 1), 2), 0) == APP,
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> chained(b, i, field(b, i, 2), TARG) == true,
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> params(b, field(b, i, 2), field(b, i, 2) + 1) == true,
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> covered(b, field(b, field(b, field(b, i, 1), 2), 1), field(b, i, 2), field(b, field(b, field(b, i, 1), 2), 1) + 1) == true
+{}
+
+lemma shut_tydef(a: &[u32], j: usize)
+    ensures field(a, j, 0) == TYDEF && field(a, j, 1) < j && field(a, field(a, j, 1), 0) == THM && field(a, field(a, field(a, j, 1), 1), 0) == NIL && field(a, field(a, field(a, j, 1), 2), 0) == APP && chained(a, j, field(a, j, 2), TARG) == true && params(a, field(a, j, 2), field(a, j, 2) + 1) == true && covered(a, field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2), field(a, field(a, field(a, j, 1), 2), 1) + 1) == true ==> upheld(a, j) == true
+{}
+
+lemma same_place(m: &[u32], i: usize, u: usize, v: usize)
+    ensures went(m, i, u) == true && went(m, i, v) == true ==> u == v
+{}
+
+lemma kind_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true
+    ensures i < n && went(m, i, j) == true ==> field(a, j, 0) == field(b, i, 0)
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma term_moved(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && term(b, i) == true ==> went(m, field(b, i, 3), field(a, j, 3)) == true
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma heights_moved(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && term(b, i) == true && field(b, i, 0) != CONST ==> field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true,
+        same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) == CONST && zeroed(a, j) == true && upheld(b, i) == true ==> field(a, j, 5) == field(b, i, 5) && highest(m, field(b, i, 6), field(a, j, 6)) == true
+{
+    moved_kind(b, a, m, i, j);
+}
+
+lemma term_low(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && term(b, i) == true ==> field(b, i, 3) < i
+{}
+
+lemma arrow_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, f: usize, x: usize, y: usize, g: usize, u: usize, v: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true
+    ensures f < n && went(m, f, g) == true && went(m, x, u) == true && went(m, y, v) == true && arrow(b, f, x, y) == true ==> arrow(a, g, u, v) == true
+{
+    moved_kind(b, a, m, f, g);
+    moved_kids(b, a, m, f, g);
+    same_place(m, x, u, field(a, g, 1));
+    same_place(m, y, v, field(a, g, 2));
+}
+
+lemma basic_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, z: usize, w: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true
+    ensures z < n && field(b, z, 2) < n && went(m, z, w) == true && isbool(b, z) == true ==> isbool(a, w) == true
+{
+    moved_kind(b, a, m, z, w);
+    moved_kids(b, a, m, z, w);
+    kind_moved(b, a, m, n, field(b, z, 2), field(a, w, 2));
+}
+
+lemma sort_low(b: &[u32], z: usize)
+    ensures upheld(b, z) == true && field(b, z, 0) == TAPP ==> field(b, z, 2) < z,
+        upheld(b, z) == true && field(b, z, 0) == FUN ==> field(b, z, 1) < z && field(b, z, 2) < z
+{}
+
+lemma bool_type(b: &[u32], z: usize)
+    ensures isbool(b, z) == true ==> field(b, z, 0) == TAPP
+{}
+
+lemma link_moved(b: &[u32], a: &[u32], i: usize, j: usize, x: usize, u: usize)
+    ensures link(b, i, x) == true && u < j && field(a, u, 0) == field(b, x, 0) ==> link(a, j, u) == true,
+        link(b, i, x) == true ==> x < i
+{}
+
+lemma closed_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true
+    ensures i < n && j < t && went(m, i, j) == true && term(b, i) == true ==> term(a, j) == true && field(a, j, 5) == field(b, i, 5),
+        i < n && j < t && went(m, i, j) == true && term(b, i) == true && isbool(b, field(b, i, 3)) == true ==> isbool(a, field(a, j, 3)) == true
+{
+    kind_moved(b, a, m, n, i, j);
+    term_moved(b, a, m, i, j);
+    heights_moved(b, a, m, i, j);
+    term_low(b, i);
+    bool_type(b, field(b, i, 3));
+    sort_low(b, field(b, i, 3));
+    basic_moved(b, a, m, n, field(b, i, 3), field(a, j, 3));
+}
+
+lemma equality_open(b: &[u32], z: usize)
+    ensures equality(b, z) == true ==> field(b, z, 0) == FUN,
+        equality(b, z) == true ==> field(b, field(b, z, 2), 0) == FUN,
+        equality(b, z) == true ==> field(b, field(b, z, 2), 1) == field(b, z, 1),
+        equality(b, z) == true ==> isbool(b, field(b, field(b, z, 2), 2)) == true
+{}
+
+lemma equality_shut(a: &[u32], w: usize)
+    ensures field(a, w, 0) == FUN && field(a, field(a, w, 2), 0) == FUN && field(a, field(a, w, 2), 1) == field(a, w, 1) && isbool(a, field(a, field(a, w, 2), 2)) == true ==> equality(a, w) == true
+{}
+
+lemma equality_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, z: usize, w: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..n: upheld(b, e) == true
+    ensures z < n && went(m, z, w) == true && equality(b, z) == true ==> equality(a, w) == true
+{
+    moved_kind(b, a, m, z, w);
+    moved_kids(b, a, m, z, w);
+    equality_open(b, z);
+    sort_low(b, z);
+    moved_kind(b, a, m, field(b, z, 2), field(a, w, 2));
+    moved_kids(b, a, m, field(b, z, 2), field(a, w, 2));
+    sort_low(b, field(b, z, 2));
+    same_place(m, field(b, z, 1), field(a, w, 1), field(a, field(a, w, 2), 1));
+    sort_low(b, field(b, field(b, z, 2), 2));
+    basic_moved(b, a, m, n, field(b, field(b, z, 2), 2), field(a, field(a, w, 2), 2));
+    equality_shut(a, w);
+}
+
+lemma keep_tapp(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TAPP ==> upheld(a, j) == true
+{
+    open_tapp(b, i);
+    parts_7(b, a, m, i, j);
+    parts_8(b, a, m, i, j);
+    parts_9(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+        shut_tapp(a, j);
+}
+
+lemma keep_const(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == CONST ==> upheld(a, j) == true
+{
+    open_const(b, i);
+    parts_10(b, a, m, i, j);
+    parts_11(b, a, m, i, j);
+    parts_12(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 3), field(a, j, 3));
+    sort_moved(b, a, m, n, field(b, i, 3), field(a, j, 3));
+    equality_moved(b, a, m, n, field(b, i, 3), field(a, j, 3));
+        shut_const(a, j);
+}
+
+lemma keep_thm(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == THM ==> upheld(a, j) == true
+{
+    open_thm(b, i);
+    parts_5(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    link_moved(b, a, i, j, field(b, i, 1), field(a, j, 1));
+    closed_moved(b, a, m, n, t, field(b, i, 2), field(a, j, 2));
+        shut_thm(a, j);
+}
+
+lemma height_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true
+    ensures i < n && j < t && went(m, i, j) == true && term(b, i) == true ==> field(a, j, 5) == field(b, i, 5),
+        i < n && j < t && went(m, i, j) == true && term(b, i) == true ==> highest(m, field(b, i, 6), field(a, j, 6)) == true,
+        i < n && j < t && went(m, i, j) == true && term(b, i) == true ==> field(b, i, 3) < n && went(m, field(b, i, 3), field(a, j, 3)) == true
+{
+    heights_moved(b, a, m, i, j);
+    term_moved(b, a, m, i, j);
+    term_low(b, i);
+}
+
+lemma top_moved(m: &[u32], x: usize, y: usize, u: usize, v: usize, w: usize)
+    ensures highest(m, x, u) == true && highest(m, y, v) == true && highest(m, top(x, y), w) == true && (x >= y || u < v) && (y >= x || v < u) ==> w == top(u, v)
+{}
+
+lemma highest_place(m: &[u32], x: usize, u: usize, v: usize)
+    ensures highest(m, x, u) == true && highest(m, x, v) == true ==> u == v
+{}
+
+lemma keep_app(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t, (field(b, field(b, i, 1), 6) >= field(b, field(b, i, 2), 6) || field(a, field(a, j, 1), 6) < field(a, field(a, j, 2), 6)), (field(b, field(b, i, 2), 6) >= field(b, field(b, i, 1), 6) || field(a, field(a, j, 2), 6) < field(a, field(a, j, 1), 6))
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == APP ==> upheld(a, j) == true
+{
+    open_app(b, i);
+    parts_15(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    step_down(m, i, j, field(b, i, 3), field(a, j, 3));
+    sort_moved(b, a, m, n, field(b, i, 3), field(a, j, 3));
+    height_moved(b, a, m, n, t, field(b, i, 1), field(a, j, 1));
+    height_moved(b, a, m, n, t, field(b, i, 2), field(a, j, 2));
+    arrow_moved(b, a, m, n, field(b, field(b, i, 1), 3), field(b, field(b, i, 2), 3), field(b, i, 3), field(a, field(a, j, 1), 3), field(a, field(a, j, 2), 3), field(a, j, 3));
+    top_moved(m, field(b, field(b, i, 1), 6), field(b, field(b, i, 2), 6), field(a, field(a, j, 1), 6), field(a, field(a, j, 2), 6), field(a, j, 6));
+        shut_app(a, j);
+}
+
+lemma keep_lam(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t, forall e in 0..n: kids_below(b, e) == true, forall e in 0..j: kids_below(a, e) == true
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == LAM ==> upheld(a, j) == true
+{
+    open_lam(b, i);
+    parts_16(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    step_down(m, i, j, field(b, i, 3), field(a, j, 3));
+    sort_moved(b, a, m, n, field(b, i, 3), field(a, j, 3));
+    height_moved(b, a, m, n, t, field(b, i, 2), field(a, j, 2));
+    arrow_moved(b, a, m, n, field(b, i, 3), field(b, i, 1), field(b, field(b, i, 2), 3), field(a, j, 3), field(a, j, 1), field(a, field(a, j, 2), 3));
+    highest_place(m, field(b, i, 6), field(a, j, 6), field(a, field(a, j, 2), 6));
+    typed_moved(b, a, m, n, field(b, i, 1), field(b, i, 2), 0, field(a, j, 1), field(a, j, 2), field(b, i, 2) + 1);
+    typed_enough(a, j, field(a, j, 1), field(a, j, 2), 0, field(b, i, 2) + 1);
+        shut_lam(a, j);
+}
+
+lemma ringed_by(a: &[u32], l: usize)
+    ensures ring(a, l) == true && field(a, l, 0) == TARG ==> field(a, l, 2) < l,
+        ring(a, l) == true && field(a, l, 0) == TARG ==> field(a, field(a, l, 2), 0) == TARG || field(a, field(a, l, 2), 0) == NIL
+{}
+
+lemma params_enough(a: &[u32], n: usize, l: usize, k: usize)
+    requires forall i in 0..n: kids_below(a, i) == true, forall i in 0..n: ring(a, i) == true
+    ensures l < n && field(a, l, 0) == TARG && params(a, l, k) == true ==> params(a, l, l + 1) == true,
+        l < n && field(a, l, 0) == NIL && params(a, l, k) == true ==> params(a, l, l + 1) == true
+{
+    induction k;
+    ringed_by(a, l);
+    params_open(a, l, k);
+    params_enough(a, n, field(a, l, 2), k - 1);
+    params_more(a, field(a, l, 2), field(a, l, 2) + 1, l);
+    params_shut(a, l, l + 1);
+}
+
+lemma pair_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..n: upheld(b, e) == true
+    ensures i < n && went(m, i, j) == true && (field(b, i, 0) == THM || field(b, i, 0) == APP) ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true,
+        i < n && (field(b, i, 0) == THM || field(b, i, 0) == APP) ==> field(b, i, 1) < i && field(b, i, 2) < i
+{
+    moved_kind(b, a, m, i, j);
+    open_thm(b, i);
+    link_moved(b, a, i, j, field(b, i, 1), field(a, j, 1));
+    open_app(b, i);
+}
+
+lemma keep_tydef(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t, forall e in 0..n: kids_below(b, e) == true, forall e in 0..n: ring(b, e) == true, forall e in 0..j: kids_below(a, e) == true, forall e in 0..j: ring(a, e) == true
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TYDEF ==> upheld(a, j) == true
+{
+    open_tydef(b, i);
+    parts_6(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    pair_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    pair_moved(b, a, m, n, field(b, field(b, i, 1), 2), field(a, field(a, j, 1), 2));
+    kind_moved(b, a, m, n, field(b, field(b, i, 1), 2), field(a, field(a, j, 1), 2));
+    kind_moved(b, a, m, n, field(b, field(b, i, 1), 1), field(a, field(a, j, 1), 1));
+    step_down(m, i, j, field(b, field(b, field(b, i, 1), 2), 1), field(a, field(a, field(a, j, 1), 2), 1));
+    params_moved(b, a, m, n, field(b, i, 2), field(a, j, 2), field(b, i, 2) + 1);
+    params_enough(a, j, field(a, j, 2), field(b, i, 2) + 1);
+    covered_moved(b, a, m, n, j, field(b, field(b, field(b, i, 1), 2), 1), field(b, i, 2), field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2), field(b, field(b, field(b, i, 1), 2), 1) + 1);
+    covered_enough(a, j, field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2), field(b, field(b, field(b, i, 1), 2), 1) + 1);
+        shut_tydef(a, j);
+}
+
+lemma kept_at(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), i < n, j < t, forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true,
+        forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true,
+        forall e in 0..n: kids_below(b, e) == true, forall e in 0..n: ring(b, e) == true,
+        forall e in 0..j: kids_below(a, e) == true, forall e in 0..j: ring(a, e) == true,
+        upheld(b, i) == true, same_moved(b, a, m, i) == true, went(m, i, j) == true, zeroed(a, j) == true,
+        field(b, i, 0) == APP ==> (field(b, field(b, i, 1), 6) >= field(b, field(b, i, 2), 6) || field(a, field(a, j, 1), 6) < field(a, field(a, j, 2), 6)), field(b, i, 0) == APP ==> (field(b, field(b, i, 2), 6) >= field(b, field(b, i, 1), 6) || field(a, field(a, j, 2), 6) < field(a, field(a, j, 1), 6))
+    ensures upheld(a, j) == true
+{
+    moved_kind(b, a, m, i, j);
+    if field(b, i, 0) == TVAR { keep_tvar(b, a, m, n, i, j); } else if field(b, i, 0) == NIL { keep_nil(b, a, m, n, i, j); } else if field(b, i, 0) == FUN { keep_fun(b, a, m, n, i, j); } else if field(b, i, 0) == TARG { keep_targ(b, a, m, n, i, j); } else if field(b, i, 0) == BOUND { keep_bound(b, a, m, n, i, j); } else if field(b, i, 0) == VAR { keep_var(b, a, m, n, i, j); } else if field(b, i, 0) == LIST { keep_list(b, a, m, n, i, j); } else if field(b, i, 0) == TAPP { keep_tapp(b, a, m, n, t, i, j); } else if field(b, i, 0) == CONST { keep_const(b, a, m, n, t, i, j); } else if field(b, i, 0) == THM { keep_thm(b, a, m, n, t, i, j); } else if field(b, i, 0) == APP { keep_app(b, a, m, n, t, i, j); } else if field(b, i, 0) == LAM { keep_lam(b, a, m, n, t, i, j); } else if field(b, i, 0) == TYDEF { keep_tydef(b, a, m, n, t, i, j); }
+}
+
+lemma copied_from(b: &[u32], c: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    requires forall e in i * 8..i * 8 + 8: c[e] == b[e]
+    ensures copied(c, a, m, i, j) == true ==> copied(b, a, m, i, j) == true
+{}
+
+lemma copied_still(b: &[u32], a: &[u32], c: &[u32], m: &[u32], i: usize, j: usize)
+    requires forall e in j * 8..j * 8 + 8: c[e] == a[e]
+    ensures copied(b, a, m, i, j) == true && zeroed(a, j) == true ==> copied(b, c, m, i, j) == true && zeroed(c, j) == true
+{}
+
+lemma went_same(p: &[u32], m: &[u32], i: usize, j: usize)
+    requires m.len() == p.len(), forall c in 0..p.len(): m[c] == p[c]
+    ensures went(p, i, j) == true ==> went(m, i, j) == true
+{}
+
+lemma sent_same(p: &[u32], m: &[u32], is: bool, i: usize, j: usize)
+    requires m.len() == p.len(), forall c in 0..p.len(): m[c] == p[c]
+    ensures sent(p, is, i, j) == true ==> sent(m, is, i, j) == true
+{
+    went_same(p, m, i, j);
+}
+
+lemma highest_none(m: &[u32], v: usize, w: usize)
+    ensures v == 0 && highest(m, v, w) == true ==> w == 0, v == 0 && w == 0 ==> highest(m, v, w) == true
+{}
+
+lemma highest_some(m: &[u32], v: usize, w: usize)
+    ensures v != 0 && highest(m, v, w) == true ==> w != 0 && went(m, v - 1, w - 1) == true,
+        v != 0 && w != 0 && went(m, v - 1, w - 1) == true ==> highest(m, v, w) == true
+{}
+
+lemma highest_same(p: &[u32], m: &[u32], v: usize, w: usize)
+    requires m.len() == p.len(), forall c in 0..p.len(): m[c] == p[c]
+    ensures highest(p, v, w) == true ==> highest(m, v, w) == true
+{
+    if v == 0 {
+        highest_none(p, v, w);
+        highest_none(m, v, w);
+    } else {
+        highest_some(p, v, w);
+        went_same(p, m, v - 1, w - 1);
+        highest_some(m, v, w);
+    }
+}
+
+lemma copied_map(b: &[u32], a: &[u32], p: &[u32], m: &[u32], i: usize, j: usize)
+    requires m.len() == p.len(), forall c in 0..p.len(): m[c] == p[c]
+    ensures copied(b, a, p, i, j) == true ==> copied(b, a, m, i, j) == true
+{
+    sent_same(p, m, first(field(b, i, 0), field(b, i, 2), field(b, i, 3)), field(b, i, 1), field(a, j, 1));
+    sent_same(p, m, second(field(b, i, 0)), field(b, i, 2), field(a, j, 2));
+    sent_same(p, m, third(field(b, i, 0)), field(b, i, 3), field(a, j, 3));
+    highest_same(p, m, field(b, i, 6), field(a, j, 6));
+}
+
+spec fn made(o: &[u32], a: &[u32], m: &[u32], i: usize, r: usize) -> bool { copied(o, a, m, i, r) && zeroed(a, r) }
+
+lemma made_new(o: &[u32], g: &[u32], a: &[u32], m: &[u32], i: usize, r: usize)
+    requires forall e in i * 8..i * 8 + 8: g[e] == o[e], copied(g, a, m, i, r) == true, zeroed(a, r) == true
+    ensures made(o, a, m, i, r) == true
+{
+    copied_from(o, g, a, m, i, r);
+}
+
+lemma made_still(o: &[u32], g: &[u32], a: &[u32], m: &[u32], i: usize, r: usize, j: usize)
+    requires forall e in 0..j * 8: a[e] == g[e], r < j
+    ensures made(o, g, m, i, r) == true ==> made(o, a, m, i, r) == true
+{
+    copied_still(o, g, a, m, i, r);
+}
+
+lemma made_wide(o: &[u32], a: &[u32], p: &[u32], q: &[u32], low: usize, i: usize, r: usize)
+    requires forall e in low..i: made(o, a, p, q[e], e) == true, made(o, a, p, q[i], i) == true, low <= r, r <= i
+    ensures made(o, a, p, q[r], r) == true
+{
+    if r == i {}
+}
+
+lemma made_map(o: &[u32], a: &[u32], p: &[u32], m: &[u32], i: usize, r: usize)
+    requires m.len() == p.len(), forall c in 0..p.len(): m[c] == p[c]
+    ensures made(o, a, p, i, r) == true ==> made(o, a, m, i, r) == true
+{
+    copied_map(o, a, p, m, i, r);
+}
+
+spec fn numbered(m: &[u32], f: &[u32], low: usize, j: usize, c: usize) -> bool {
+    if c < low { m[c] == c + 1 } else { if m[c] == 0 { true } else { low < m[c] && m[c] <= j && f[m[c] - 1] == c } }
+}
+
+spec fn source(f: &[u32], low: usize, r: usize) -> usize { if r < low { r } else { f[r] } }
+
+lemma high_numbered(m: &[u32], f: &[u32], low: usize, j: usize, c: usize)
+    ensures numbered(m, f, low, j, c) == true && c >= low && m[c] != 0 ==> low < m[c] && m[c] <= j && f[m[c] - 1] == c,
+        numbered(m, f, low, j, c) == true && c < low ==> m[c] == c + 1
+{}
+
+spec fn rises(f: &[u32], r: usize, s: usize) -> bool { f[r] < f[s] }
+
+lemma next_up(f: &[u32], low: usize, j: usize, r: usize, s: usize)
+    requires forall x in low..j: x + 1 < j ==> f[x] < f[x + 1]
+    ensures low <= r && r < s && s < j && r + 1 == s ==> rises(f, r, s) == true,
+        low <= r && r < s && s < j && r + 1 != s && rises(f, r, s - 1) == true ==> rises(f, r, s) == true
+{}
+
+lemma rising_by(f: &[u32], low: usize, j: usize, r: usize, s: usize)
+    requires forall x in low..j: x + 1 < j ==> f[x] < f[x + 1]
+    ensures low <= r && r < s && s < j ==> rises(f, r, s) == true
+{
+    induction s;
+    rising_by(f, low, j, r, s - 1);
+    next_up(f, low, j, r, s);
+}
+
+lemma rises_open(f: &[u32], r: usize, s: usize)
+    ensures rises(f, r, s) == true ==> f[r] < f[s]
+{}
+
+lemma own_place(m: &[u32], f: &[u32], low: usize, j: usize, c: usize, x: usize)
+    ensures numbered(m, f, low, j, c) == true && c >= low && x != 0 && m[c] == x ==> f[x - 1] == c
+{}
+
+lemma one_place(m: &[u32], f: &[u32], low: usize, j: usize, c: usize, d: usize, x: usize)
+    ensures numbered(m, f, low, j, c) == true && numbered(m, f, low, j, d) == true && c >= low && d >= low && x != 0 && m[c] == x && m[d] == x ==> c == d
+{
+    own_place(m, f, low, j, c, x);
+    own_place(m, f, low, j, d, x);
+}
+
+lemma placed_at(m: &[u32], f: &[u32], low: usize, j: usize, c: usize, x: usize)
+    ensures numbered(m, f, low, j, c) == true && c >= low && x != 0 && m[c] == x ==> low < x && x <= j,
+        numbered(m, f, low, j, c) == true && c < low && m[c] == x ==> x == c + 1
+{}
+
+lemma turned_by(f: &[u32], x: usize, y: usize, c: usize, d: usize)
+    ensures rises(f, y - 1, x - 1) == true && f[x - 1] == c && f[y - 1] == d ==> d < c
+{}
+
+lemma ordered_at(m: &[u32], f: &[u32], low: usize, j: usize, c: usize, d: usize, x: usize, y: usize)
+    requires forall e in low..j: e + 1 < j ==> f[e] < f[e + 1], numbered(m, f, low, j, c) == true, numbered(m, f, low, j, d) == true,
+        c < d, m[c] == x, m[d] == y, x != 0, y != 0
+    ensures x < y
+{
+    placed_at(m, f, low, j, c, x);
+    placed_at(m, f, low, j, d, y);
+    if c < low {
+        if d < low {} else {}
+    } else {
+        own_place(m, f, low, j, c, x);
+        own_place(m, f, low, j, d, y);
+        if x < y {} else {
+            if x == y { one_place(m, f, low, j, c, d, x); } else {
+                rising_by(f, low, j, y - 1, x - 1);
+                turned_by(f, x, y, c, d);
+            }
+        }
+    }
+}
+
+lemma ordered(m: &[u32], f: &[u32], n: usize, low: usize, j: usize, c: usize, d: usize)
+    requires forall e in low..j: e + 1 < j ==> f[e] < f[e + 1], forall e in 0..n: numbered(m, f, low, j, e) == true, low <= n
+    ensures c < d && d < n && m[c] != 0 && m[d] != 0 ==> m[c] < m[d]
+{
+    if c < d {
+        if d < n {
+            if m[c] != 0 {
+                if m[d] != 0 { ordered_at(m, f, low, j, c, d, m[c], m[d]); }
+            }
+        }
+    }
+}
+
+lemma const_flat(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == CONST ==> field(b, i, 6) == 0
+{}
+
+lemma top_below(x: usize, y: usize, z: usize)
+    ensures x <= z && y <= z ==> top(x, y) <= z
+{}
+
+lemma app_height(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == APP ==> field(b, i, 1) < i && field(b, i, 2) < i && term(b, field(b, i, 1)) == true && term(b, field(b, i, 2)) == true && field(b, i, 6) == top(field(b, field(b, i, 1), 6), field(b, field(b, i, 2), 6))
+{
+    open_app(b, i);
+}
+
+lemma lam_height(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == LAM ==> field(b, i, 2) < i && term(b, field(b, i, 2)) == true && field(b, i, 6) == field(b, field(b, i, 2), 6)
+{
+    open_lam(b, i);
+}
+
+lemma flat_height(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && term(b, i) == true && field(b, i, 0) != APP && field(b, i, 0) != LAM ==> field(b, i, 6) <= i + 1
+{
+    const_flat(b, i);
+    open_var(b, i);
+    open_bound(b, i);
+}
+
+lemma height_join(b: &[u32], i: usize)
+    ensures upheld(b, i) == true && field(b, i, 0) == APP && field(b, field(b, i, 1), 6) <= field(b, i, 1) + 1 && field(b, field(b, i, 2), 6) <= field(b, i, 2) + 1 ==> field(b, i, 6) <= i + 1,
+        upheld(b, i) == true && field(b, i, 0) == LAM && field(b, field(b, i, 2), 6) <= field(b, i, 2) + 1 ==> field(b, i, 6) <= i + 1
+{
+    app_height(b, i);
+    lam_height(b, i);
+    top_below(field(b, field(b, i, 1), 6), field(b, field(b, i, 2), 6), i + 1);
+}
+
+lemma heights(b: &[u32], n: usize, i: usize, k: usize)
+    requires forall e in 0..n: upheld(b, e) == true
+    ensures i < k && i < n && term(b, i) == true ==> field(b, i, 6) <= i + 1
+{
+    induction k;
+    flat_height(b, i);
+    app_height(b, i);
+    lam_height(b, i);
+    heights(b, n, field(b, i, 1), k - 1);
+    heights(b, n, field(b, i, 2), k - 1);
+    height_join(b, i);
+}
+
+lemma kids_low(b: &[u32], e: usize)
+    ensures upheld(b, e) == true && first(field(b, e, 0), field(b, e, 2), field(b, e, 3)) == true ==> field(b, e, 1) < e,
+        upheld(b, e) == true && second(field(b, e, 0)) == true ==> field(b, e, 2) < e,
+        upheld(b, e) == true && third(field(b, e, 0)) == true ==> field(b, e, 3) < e
+{
+    open_fun(b, e);
+    open_app(b, e);
+    open_lam(b, e);
+    open_targ(b, e);
+    open_list(b, e);
+    open_thm(b, e);
+    open_tydef(b, e);
+    open_tapp(b, e);
+    open_const(b, e);
+    open_var(b, e);
+    open_bound(b, e);
+}
+
+lemma went_own(m: &[u32], c: usize)
+    requires c < m.len(), m[c] == c + 1
+    ensures went(m, c, c) == true
+{}
+
+lemma went_low(m: &[u32], low: usize, c: usize)
+    requires low <= m.len(), forall e in 0..low: m[e] == e + 1
+    ensures c < low ==> went(m, c, c) == true
+{
+    if c < low { went_own(m, c); }
+}
+
+lemma sent_own(m: &[u32], is: bool, x: usize)
+    ensures is == false ==> sent(m, is, x, x) == true, is == true && went(m, x, x) == true ==> sent(m, is, x, x) == true
+{}
+
+lemma low_copied(o: &[u32], m: &[u32], e: usize)
+    requires sent(m, first(field(o, e, 0), field(o, e, 2), field(o, e, 3)), field(o, e, 1), field(o, e, 1)) == true,
+        sent(m, second(field(o, e, 0)), field(o, e, 2), field(o, e, 2)) == true, sent(m, third(field(o, e, 0)), field(o, e, 3), field(o, e, 3)) == true,
+        term(o, e) == true ==> highest(m, field(o, e, 6), field(o, e, 6)) == true
+    ensures copied(o, o, m, e, e) == true
+{}
+
+lemma made_low_by(o: &[u32], a: &[u32], m: &[u32], e: usize)
+    requires forall c in e * 8..e * 8 + 8: a[c] == o[c], zeroed(o, e) == true,
+        first(field(o, e, 0), field(o, e, 2), field(o, e, 3)) == true ==> went(m, field(o, e, 1), field(o, e, 1)) == true,
+        second(field(o, e, 0)) == true ==> went(m, field(o, e, 2), field(o, e, 2)) == true,
+        third(field(o, e, 0)) == true ==> went(m, field(o, e, 3), field(o, e, 3)) == true,
+        term(o, e) == true ==> highest(m, field(o, e, 6), field(o, e, 6)) == true
+    ensures made(o, a, m, e, e) == true
+{
+    sent_own(m, first(field(o, e, 0), field(o, e, 2), field(o, e, 3)), field(o, e, 1));
+    sent_own(m, second(field(o, e, 0)), field(o, e, 2));
+    sent_own(m, third(field(o, e, 0)), field(o, e, 3));
+    low_copied(o, m, e);
+    copied_still(o, o, a, m, e, e);
+}
+
+lemma height_low(m: &[u32], low: usize, v: usize)
+    requires low <= m.len(), forall e in 0..low: m[e] == e + 1
+    ensures v <= low ==> highest(m, v, v) == true
+{
+    if v <= low {
+        if v == 0 { highest_none(m, v, v); } else {
+            highest_some(m, v, v);
+            went_low(m, low, v - 1);
+        }
+    }
+}
+
+lemma made_low(o: &[u32], a: &[u32], m: &[u32], low: usize, n: usize, e: usize)
+    requires low <= n, low <= m.len(), n * 8 <= o.len(), a.len() == o.len(), forall c in 0..low: m[c] == c + 1, forall c in 0..low * 8: a[c] == o[c],
+        forall c in 0..n: upheld(o, c) == true, forall c in 0..low: zeroed(o, c) == true, e < low
+    ensures made(o, a, m, e, e) == true
+{
+    kids_low(o, e);
+    heights(o, n, e, e + 1);
+    height_low(m, low, field(o, e, 6));
+    went_low(m, low, field(o, e, 1));
+    went_low(m, low, field(o, e, 2));
+    went_low(m, low, field(o, e, 3));
+    made_low_by(o, a, m, e);
+}
+
+spec fn rooted_at(m: &[u32], f: &[u32], low: usize, n: usize, r: usize) -> bool { source(f, low, r) < n && m[source(f, low, r)] == r + 1 }
+
+lemma rooted_open(m: &[u32], f: &[u32], low: usize, n: usize, r: usize)
+    requires n <= m.len()
+    ensures rooted_at(m, f, low, n, r) == true ==> source(f, low, r) < n && m[source(f, low, r)] == r + 1 && went(m, source(f, low, r), r) == true
+{}
+
+lemma made_open(o: &[u32], a: &[u32], m: &[u32], i: usize, r: usize)
+    ensures made(o, a, m, i, r) == true ==> copied(o, a, m, i, r) == true && zeroed(a, r) == true
+{}
+
+lemma source_back(m: &[u32], f: &[u32], low: usize, j: usize, c: usize)
+    requires low <= j
+    ensures numbered(m, f, low, j, c) == true && m[c] != 0 ==> source(f, low, m[c] - 1) == c && m[c] - 1 < j
+{}
+
+lemma same_none(o: &[u32], a: &[u32], m: &[u32], c: usize)
+    ensures m[c] == 0 ==> same_moved(o, a, m, c) == true, m[c] != 0 && copied(o, a, m, c, m[c] - 1) == true ==> same_moved(o, a, m, c) == true
+{}
+
+lemma same_at(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, c: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true
+    ensures c < n ==> same_moved(o, a, m, c) == true
+{
+    source_back(m, f, low, j, c);
+    same_none(o, a, m, c);
+    made_open(o, a, m, source(f, low, m[c] - 1), m[c] - 1);
+}
+
+lemma under_by(m: &[u32], e: usize, r: usize)
+    ensures m[e] < r + 1 ==> placed_under(m, e, r) == true, m[e] == 0 ==> placed_under(m, e, r) == true
+{}
+
+lemma under_at(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, r: usize, e: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true
+    ensures r < j && e < source(f, low, r) ==> placed_under(m, e, r) == true
+{
+    rooted_open(m, f, low, n, r);
+    under_by(m, e, r);
+    if m[e] != 0 { ordered(m, f, n, low, j, e, source(f, low, r)); }
+}
+
+lemma taller(m: &[u32], v: usize, w: usize, x: usize, y: usize)
+    ensures highest(m, v, x) == true && highest(m, w, y) == true && v < w && (v == 0 || m[v - 1] < m[w - 1]) ==> x < y
+{}
+
+lemma app_parts(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) == APP ==> went(m, field(b, i, 1), field(a, j, 1)) == true && went(m, field(b, i, 2), field(a, j, 2)) == true
+{
+    moved_kids(b, a, m, i, j);
+}
+
+lemma highest_went(m: &[u32], v: usize, w: usize)
+    ensures v != 0 && highest(m, v, w) == true ==> m[v - 1] != 0
+{}
+
+lemma pair_order(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, p: usize, q: usize, u: usize, v: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true, forall c in 0..j: zeroed(a, c) == true, forall c in 0..n: same_moved(o, a, m, c) == true, p < n, q < n, u < j, v < j,
+        went(m, p, u) == true, went(m, q, v) == true, term(o, p) == true, term(o, q) == true
+    ensures field(o, p, 6) >= field(o, q, 6) || field(a, u, 6) < field(a, v, 6)
+{
+    height_moved(o, a, m, n, j, p, u);
+    height_moved(o, a, m, n, j, q, v);
+    heights(o, n, q, q + 1);
+    highest_went(m, field(o, p, 6), field(a, u, 6));
+    highest_went(m, field(o, q, 6), field(a, v, 6));
+    if field(o, p, 6) < field(o, q, 6) {
+        if field(o, p, 6) != 0 { ordered(m, f, n, low, j, field(o, p, 6) - 1, field(o, q, 6) - 1); }
+        taller(m, field(o, p, 6), field(o, q, 6), field(a, u, 6), field(a, v, 6));
+    }
+}
+
+lemma step_in(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, r: usize, i: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true, forall c in 0..r: upheld(a, c) == true, r < j, i < n, i == source(f, low, r), went(m, i, r) == true, zeroed(a, r) == true,
+        forall c in 0..n: same_moved(o, a, m, c) == true, forall c in 0..i: placed_under(m, c, r) == true, forall c in 0..j: zeroed(a, c) == true
+    ensures upheld(a, r) == true
+{
+    forall c in 0..n: upheld_lower(o, c);
+    forall c in 0..n: upheld_ring(o, c);
+    forall c in 0..r: upheld_lower(a, c);
+    forall c in 0..r: upheld_ring(a, c);
+    if field(o, i, 0) == APP {
+        app_parts(o, a, m, i, r);
+        app_height(o, i);
+        step_down(m, i, r, field(o, i, 1), field(a, r, 1));
+        step_down(m, i, r, field(o, i, 2), field(a, r, 2));
+        pair_order(o, a, m, f, n, low, j, field(o, i, 1), field(o, i, 2), field(a, r, 1), field(a, r, 2));
+        pair_order(o, a, m, f, n, low, j, field(o, i, 2), field(o, i, 1), field(a, r, 2), field(a, r, 1));
+    }
+    kept_at(o, a, m, n, j, i, r);
+}
+
+lemma step_at(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, r: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true, forall c in 0..r: upheld(a, c) == true, r < j
+    ensures upheld(a, r) == true
+{
+    forall c in 0..n: same_at(o, a, m, f, n, low, j, c);
+    forall c in 0..source(f, low, r): under_at(o, a, m, f, n, low, j, r, c);
+    forall c in 0..j: made_open(o, a, m, source(f, low, c), c);
+    rooted_open(m, f, low, n, r);
+    step_in(o, a, m, f, n, low, j, r, source(f, low, r));
+}
+
+spec fn upheld_to(a: &[u32], n: usize) -> bool { if n == 0 { true } else { upheld_to(a, n - 1) && upheld(a, n - 1) == true } }
+
+lemma sound_at(a: &[u32], n: usize, c: usize)
+    ensures c < n && upheld_to(a, n) == true ==> upheld(a, c) == true
+{
+    induction n;
+}
+
+lemma sound_more(a: &[u32], n: usize)
+    ensures n > 0 && upheld_to(a, n - 1) == true && upheld(a, n - 1) == true ==> upheld_to(a, n) == true
+{}
+
+lemma sound_to(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, r: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true
+    ensures r <= j ==> upheld_to(a, r) == true
+{
+    induction r;
+    if r > 0 {
+        if r <= j {
+            sound_to(o, a, m, f, n, low, j, r - 1);
+            forall c in 0..r - 1: sound_at(a, r - 1, c);
+            step_at(o, a, m, f, n, low, j, r - 1);
+            sound_more(a, r);
+        }
+    }
+}
+
+lemma went_value(m: &[u32], c: usize, u: usize)
+    ensures went(m, c, u) == true ==> m[c] == u + 1 && m[c] != 0
+{}
+
+lemma injective(m: &[u32], f: &[u32], n: usize, low: usize, j: usize, c: usize, d: usize, u: usize)
+    requires low <= n, forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true
+    ensures c < n && d < n && went(m, c, u) == true && went(m, d, u) == true ==> c == d
+{
+    went_value(m, c, u);
+    went_value(m, d, u);
+    ordered(m, f, n, low, j, c, d);
+    ordered(m, f, n, low, j, d, c);
+}
+
+lemma sent_value(m: &[u32], is: bool, c: usize, u: usize)
+    ensures sent(m, is, c, u) == true && is == true ==> went(m, c, u) == true, sent(m, is, c, u) == true && is == false ==> c == u
+{}
+
+lemma sent_back(m: &[u32], f: &[u32], n: usize, low: usize, j: usize, is: bool, c: usize, d: usize, u: usize)
+    requires low <= n, forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true, is == true ==> c < n, is == true ==> d < n
+    ensures sent(m, is, c, u) == true && sent(m, is, d, u) == true ==> c == d
+{
+    sent_value(m, is, c, u);
+    sent_value(m, is, d, u);
+    injective(m, f, n, low, j, c, d, u);
+}
+
+lemma copied_open(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
+    ensures copied(b, a, m, i, j) == true ==> field(a, j, 0) == field(b, i, 0),
+        copied(b, a, m, i, j) == true ==> sent(m, first(field(b, i, 0), field(b, i, 2), field(b, i, 3)), field(b, i, 1), field(a, j, 1)) == true,
+        copied(b, a, m, i, j) == true ==> sent(m, second(field(b, i, 0)), field(b, i, 2), field(a, j, 2)) == true,
+        copied(b, a, m, i, j) == true ==> sent(m, third(field(b, i, 0)), field(b, i, 3), field(a, j, 3)) == true
+{}
+
+lemma twin_open(a: &[u32], s: usize, r: usize)
+    ensures twin(a, s, r) == true ==> field(a, s, 0) == field(a, r, 0) && field(a, s, 1) == field(a, r, 1) && field(a, s, 2) == field(a, r, 2) && field(a, s, 3) == field(a, r, 3),
+        field(a, s, 0) == field(a, r, 0) && field(a, s, 1) == field(a, r, 1) && field(a, s, 2) == field(a, r, 2) && field(a, s, 3) == field(a, r, 3) ==> twin(a, s, r) == true
+{}
+
+lemma twin_back(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, c: usize, d: usize, s: usize, r: usize)
+    requires low <= n, forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true, upheld(o, c) == true, upheld(o, d) == true, c < n, d < n, copied(o, a, m, c, s) == true, copied(o, a, m, d, r) == true, twin(a, s, r) == true
+    ensures twin(o, c, d) == true
+{
+    twin_open(a, s, r);
+    copied_open(o, a, m, c, s);
+    copied_open(o, a, m, d, r);
+    kids_low(o, c);
+    kids_low(o, d);
+    sent_back(m, f, n, low, j, second(field(o, c, 0)), field(o, c, 2), field(o, d, 2), field(a, s, 2));
+    sent_back(m, f, n, low, j, third(field(o, c, 0)), field(o, c, 3), field(o, d, 3), field(a, s, 3));
+    sent_back(m, f, n, low, j, first(field(o, c, 0), field(o, c, 2), field(o, c, 3)), field(o, c, 1), field(o, d, 1), field(a, s, 1));
+    twin_open(o, c, d);
+}
+
+lemma new_at(a: &[u32], i: usize, n: usize, c: usize)
+    ensures c < n && new(a, i, n) == true ==> twin(a, c, i) == false
+{
+    induction n;
+}
+
+lemma alone_at(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, r: usize, s: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true, new(o, source(f, low, r), source(f, low, r)) == true, r < j, s < r
+    ensures twin(a, s, r) == false
+{
+    rooted_open(m, f, low, n, r);
+    rooted_open(m, f, low, n, s);
+    ordered(m, f, n, low, j, source(f, low, r), source(f, low, s));
+    made_open(o, a, m, source(f, low, r), r);
+    made_open(o, a, m, source(f, low, s), s);
+    new_at(o, source(f, low, r), source(f, low, r), source(f, low, s));
+    if twin(a, s, r) == true { twin_back(o, a, m, f, n, low, j, source(f, low, s), source(f, low, r), s, r); }
+}
+
+lemma new_kept(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, r: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true, new(o, source(f, low, r), source(f, low, r)) == true, r < j
+    ensures new(a, r, r) == true
+{
+    forall s in 0..r: alone_at(o, a, m, f, n, low, j, r, s);
+    alone(a, r, r);
+}
+
+lemma numbered_by(m: &[u32], f: &[u32], low: usize, j: usize, c: usize)
+    requires c < low ==> m[c] == c + 1, c >= low && m[c] != 0 ==> low < m[c], c >= low && m[c] != 0 ==> m[c] <= j, c >= low && m[c] != 0 ==> f[m[c] - 1] == c
+    ensures numbered(m, f, low, j, c) == true
+{}
+
+lemma rooted_by(m: &[u32], f: &[u32], low: usize, n: usize, r: usize)
+    requires low <= n, r < low ==> m[r] == r + 1, r >= low ==> f[r] < n, r >= low ==> m[f[r]] == r + 1
+    ensures rooted_at(m, f, low, n, r) == true
+{
+    if r < low {} else {}
+}
+
+lemma made_base(o: &[u32], p: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, r: usize)
+    requires p.len() == o.len(), forall c in 0..o.len(): p[c] == o[c], n * 8 <= o.len(), i < n
+    ensures made(p, a, m, i, r) == true ==> made(o, a, m, i, r) == true
+{
+    copied_from(o, p, a, m, i, r);
+}
+
+lemma made_any(o: &[u32], a: &[u32], m: &[u32], f: &[u32], low: usize, j: usize, r: usize)
+    requires forall e in 0..low: made(o, a, m, e, e) == true, forall e in low..j: made(o, a, m, f[e], e) == true, r < j
+    ensures made(o, a, m, source(f, low, r), r) == true
+{
+    if r < low {} else {}
+}
+
+lemma result_at(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, c: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true
+    ensures c < n && m[c] != 0 ==> copied(o, a, m, c, m[c] - 1) == true
+{
+    source_back(m, f, low, j, c);
+    made_open(o, a, m, source(f, low, m[c] - 1), m[c] - 1);
+}
+
+lemma moved_theorem(o: &[u32], a: &[u32], m: &[u32], i: usize, r: usize)
+    ensures copied(o, a, m, i, r) == true && zeroed(a, r) == true ==> earned(o, a, i, r) == true
+{}
+
+lemma earned_at(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize, r: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true
+    ensures low <= r && r < j ==> earned(o, a, f[r], r) == true
+{
+    made_open(o, a, m, source(f, low, r), r);
+    moved_theorem(o, a, m, source(f, low, r), r);
+}
+
+lemma settled_store(o: &[u32], a: &[u32], m: &[u32], f: &[u32], n: usize, low: usize, j: usize)
+    requires n <= m.len(), low <= n, low <= j, j <= n,
+        forall x in low..j: x + 1 < j ==> f[x] < f[x + 1], forall x in 0..n: numbered(m, f, low, j, x) == true,
+        forall x in 0..j: made(o, a, m, source(f, low, x), x) == true, forall x in 0..j: rooted_at(m, f, low, n, x) == true,
+        forall x in 0..n: upheld(o, x) == true, forall x in 0..n: new(o, x, x) == true
+    ensures forall r in 0..j: upheld(a, r) == true, forall r in 0..j: new(a, r, r) == true
+{
+    sound_to(o, a, m, f, n, low, j, j);
+    forall r in 0..j: sound_at(a, j, r);
+    forall r in 0..j: rooted_open(m, f, low, n, r);
+    forall r in 0..j: new_kept(o, a, m, f, n, low, j, r);
+}
+
+lemma settled_by(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
+    requires k == field(b, i, 0), node(a, j, k, x, y, z) == true,
+        sent(m, first(k, field(b, i, 2), field(b, i, 3)), field(b, i, 1), x) == true,
+        sent(m, second(k), field(b, i, 2), y) == true, sent(m, third(k), field(b, i, 3), z) == true,
+        field(a, j, 5) == u, field(a, j, 6) == v,
+        k == VAR || k == APP || k == LAM || k == BOUND ==> u == field(b, i, 5) && highest(m, field(b, i, 6), v) == true,
+        k != VAR && k != APP && k != LAM && k != BOUND ==> v == 0,
+        k <= THM || k == TARG || k == TYDEF, k == THM ==> u == RECALL, k != VAR && k != APP && k != LAM && k != BOUND && k != THM ==> u == 0
+    ensures copied(b, a, m, i, j) == true, zeroed(a, j) == true
+{}
+
+spec fn homed(h: &[u32], a: &[u32], i: usize) -> bool { field(a, i, 4) < h.len() && h[field(a, i, 4)] == i + 1 }
+
+lemma homed_by(h: &[u32], a: &[u32], i: usize)
+    ensures placed(h, a, i) == true ==> homed(h, a, i) == true
+{}
+
+lemma homed_after(g: &[u32], h: &[u32], a: &[u32], i: usize, e: usize)
+    requires h.len() == g.len(), homed(g, a, i) == true, homed(g, a, e) == true, i != e,
+        forall r in 0..g.len(): r != field(a, i, 4) ==> h[r] == g[r]
+    ensures homed(h, a, e) == true
+{}
+
+lemma stands_by(h: &[u32], a: &[u32], i: usize, from: usize, at: usize, d: usize)
+    requires homed(h, a, i) == true, d < h.len(), from < h.len(), from == home(a, i, h.len() - 1), at == field(a, i, 4),
+        at == spot(h.len(), from, d), full(h, from, d) == true
+    ensures placed(h, a, i) == true
+{
+    measure(h.len(), from, d);
+}
+
+lemma zero_by(a: &[u32], i: usize)
+    ensures (field(a, i, 0) <= THM || field(a, i, 0) == TARG || field(a, i, 0) == TYDEF) && (field(a, i, 0) != THM || field(a, i, 5) == RECALL)
+            && (field(a, i, 0) != CONST || field(a, i, 5) == 0 && field(a, i, 6) == 0) ==> zeroed(a, i) == true
+{}
+
+spec fn alive(o: &[u32], m: &[u32], c: usize) -> bool { if o[c] == 0 { true } else { m[c] != 0 } }
+
+lemma alive_step(o: &[u32], p: &[u32], m: &[u32], c: usize)
+    requires m[c] == p[c]
+    ensures alive(o, p, c) == true ==> alive(o, m, c) == true
+{}
+
+lemma alive_new(o: &[u32], m: &[u32], c: usize)
+    requires m[c] != 0
+    ensures alive(o, m, c) == true
+{}
+
+lemma alive_wide(o: &[u32], m: &[u32], low: usize, i: usize, c: usize)
+    requires forall e in low..i: alive(o, m, e) == true, alive(o, m, i) == true, low <= c, c <= i
+    ensures alive(o, m, c) == true
+{
+    if c == i {}
+}
+
+lemma alive_none(o: &[u32], m: &[u32], c: usize)
+    requires m[c] == o[c]
+    ensures alive(o, m, c) == true
+{}
+
+lemma record_fine(a: &[u32], i: usize)
+    requires recalled(a, i) == true
+    ensures recorded(a, i) == true ==> fine(a, i) == true, fine(a, i) == true ==> recorded(a, i) == true
+{}
+
+lemma upheld_fine(a: &[u32], i: usize)
+    ensures upheld(a, i) == true ==> fine(a, i) == true, fine(a, i) == true ==> upheld(a, i) == true
+{
+    if recalled(a, i) == true { record_fine(a, i); }
+}

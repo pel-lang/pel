@@ -6,11 +6,17 @@ use replay;
 use refusal;
 use sha256;
 use verdict;
+use moved;
 use forget;
 
-const PART: usize = 8388608;
+const PART: usize = 1048576;
+const SPARE: usize = 1048576;
+const CELLS: usize = 10;
+const HELD: usize = 5243904;
 const HEADER: usize = 10;
+const UNCLOSED: usize = 25;
 const UNFINISHED: usize = 26;
+const RENAMED: usize = 30;
 
 spec fn starts(text: &[u8], p: usize) -> bool {
     p > 0 && text[p - 1] == 10 && text[p] == 98 && text[p + 1] == 101 && text[p + 2] == 103 && text[p + 3] == 105
@@ -67,27 +73,30 @@ fn slide(text: &mut [u8], cut: usize, size: usize) -> usize
     return HEADER + (size - cut);
 }
 
-fn next_part(file: usize, m: &mut [u32], text: &mut [u8], size: usize, hashed: usize) -> (usize, usize, usize, usize) with io
+fn next_part(file: usize, m: &mut [u32], text: &mut [u8], size: usize, hashed: usize, part: usize) -> (usize, usize, usize, usize) with io
     requires m.len() >= HEAD, hashed <= size, size <= text.len()
     ensures result.0 <= result.1, result.2 <= result.1, result.1 <= text.len()
 {
     let mut end = size;
     let mut at = hashed;
-    let mut goal = PART;
+    let mut goal = part;
     let mut tries = 64;
     while tries > 0
         invariant m.len() >= HEAD, at <= end, end <= text.len()
     {
         tries = tries - 1;
         if goal > text.len() { goal = text.len(); }
-        if goal < end { goal = end; }
-        let (now, state) = fill(file, text, end, goal);
+        let mut want = goal;
+        if want < end { want = end; }
+        let (now, state) = fill(file, text, end, want);
         end = now;
         if state > 1 { return (0, end, at, state); }
         at = sha_on(text, at, end, m[SUM..HEAD]);
         if state == 1 { return (end, end, at, 1); }
         if at >= 6 {
-            let p = last_begin(text, at - 6);
+            let mut last = at - 6;
+            if goal < last { last = goal; }
+            let p = last_begin(text, last);
             if p != 0 { return (p, end, at, 0); }
         }
         if goal == text.len() { return (0, end, at, LARGE); }
@@ -106,11 +115,68 @@ fn finish(path: &[u8], m: &mut [u32], out: &mut [u8], theorems: usize, nodes: us
     return ACCEPTED;
 }
 
-fn drop_part(m: &mut [u32], open: usize) -> bool
-    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE
+spec fn noted(a: &[u32], s: &[u32], told: &[u32], i: usize) -> bool {
+    s[REPORT + i * 2] < NAMED_ROOM && s[REPORT + i * 2 + 1] < s[NODES] && told[s[REPORT + i * 2]] == a[s[REPORT + i * 2 + 1] * 8 + 2] + 1
+}
+
+lemma noted_kept(a: &[u32], s: &[u32], p: &[u32], told: &[u32], n: usize, j: usize)
+    requires forall x in 0..NAMED_ROOM: p[x] != 0 ==> told[x] == p[x], forall i in 0..n: noted(a, s, p, i) == true
+    ensures j < n ==> noted(a, s, told, j) == true
+{}
+
+fn remember(a: &[u32], s: &[u32], told: &mut [u32]) -> usize
+    requires s.len() >= LOG, s[NODES] * 8 <= a.len(), told.len() == NAMED_ROOM, s[REPORTED] <= 1048576
+    ensures result <= s[REPORTED], forall i in 0..result: noted(a, s, told, i) == true,
+        forall x in 0..NAMED_ROOM: old(told[x]) != 0 ==> told[x] == old(told[x])
+{
+    let n = s[REPORTED];
+    let mut i = 0;
+    while i < n
+        invariant i <= n, n == s[REPORTED], n <= 1048576, s.len() >= LOG, s[NODES] * 8 <= a.len(), told.len() == NAMED_ROOM,
+            forall j in 0..i: noted(a, s, told, j) == true, forall x in 0..NAMED_ROOM: old(told[x]) != 0 ==> told[x] == old(told[x])
+    {
+        let x = s[REPORT + i * 2];
+        let t = s[REPORT + i * 2 + 1];
+        if x >= NAMED_ROOM || t >= s[NODES] { return i; }
+        let c = a[t * 8 + 2];
+        if c >= NONE { return i; }
+        snapshot p = told;
+        if told[x] == 0 { told[x] = c + 1; }
+        assert forall y in 0..NAMED_ROOM: p[y] != 0 ==> told[y] == p[y];
+        forall j in 0..i: noted_kept(a, s, p, told, i, j);
+        if told[x] != c + 1 { return i; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn report_line(d: &[u32], n: usize, w: usize) -> usize
+    requires d.len() >= 1, d.len() < NONE, n < NONE
+    ensures result <= n + 1
+{
+    let mut o = 1;
+    let mut k = 0;
+    let mut seen = 0;
+    while k < n && o < d.len()
+        invariant k <= n, n < NONE, o <= d.len() + 67108864, d.len() < NONE, seen <= k
+    {
+        let c = d[o] % 64;
+        if c == 12 || c == 13 {
+            if seen == w { return k + 2; }
+            seen = seen + 1;
+        }
+        o = o + 1 + d[o] / 64;
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn drop_part(m: &mut [u32], told: &mut [u32], open: usize) -> bool
+    requires open <= 1, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE
     ensures m[0] == old(m[0])
 {
-    let kept = trace_forget(m[HEAD..STORE], m[STORE..MEMO], m[STATE..m.len()], open);
+    m[STATE + OPEN] = open;
+    let kept = trace_forget(m[HEAD..STORE], m[STORE..MEMO], m[STATE..m.len()], told);
     if kept == false { return false; }
     if open == 1 {
         if m[STATE + FILE] <= 1 { return false; }
@@ -119,8 +185,146 @@ fn drop_part(m: &mut [u32], open: usize) -> bool
     return true;
 }
 
-fn check_parts(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> usize with io
-    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0,
+fn known_names(s: &[u32]) -> usize
+    requires s.len() > TABLE
+    ensures result <= NAMED_ROOM
+{
+    if s[WORDS] > NAMED_ROOM { return NAMED_ROOM; }
+    return s[WORDS];
+}
+
+fn hold_part(s: &[u32], held: &mut [u32]) -> usize
+    requires s.len() > TABLE, held.len() == HELD
+    ensures result <= NAMED_ROOM
+{
+    let n = known_names(s);
+    let mut i = 0;
+    while i < SCRATCH { held[i] = s[i]; i = i + 1; }
+    let mut x = 0;
+    while x < n
+        invariant n <= NAMED_ROOM, s.len() > TABLE, held.len() == HELD
+    {
+        let o = SCRATCH + x * CELLS;
+        held[o] = s[CONSTS + x * 4];
+        held[o + 1] = s[CONSTS + x * 4 + 1];
+        held[o + 2] = s[CONSTS + x * 4 + 2];
+        held[o + 3] = s[CONSTS + x * 4 + 3];
+        held[o + 4] = s[SORTS + x * 4];
+        held[o + 5] = s[SORTS + x * 4 + 1];
+        held[o + 6] = s[SORTS + x * 4 + 2];
+        held[o + 7] = s[SORTS + x * 4 + 3];
+        held[o + 8] = s[NAMED + x];
+        held[o + 9] = s[LOG + OWNERS + x];
+        x = x + 1;
+    }
+    return n;
+}
+
+fn undo_seals(s: &mut [u32], line: usize, low: usize) -> usize
+    requires s.len() > TABLE
+{
+    let mut o = 1;
+    let mut k = 2;
+    while o < s[TABLE] && o + 1 < s.len() - TABLE
+        invariant s.len() > TABLE
+    {
+        let c = s[TABLE + o];
+        if c % 64 == 9 {
+            let x = s[TABLE + o + 1];
+            if x < SEAL_ROOM && (k < line || s[SEALS + x * 2 + 1] >= low) { s[SEALS + x * 2] = 0; }
+        }
+        o = o + 1 + c / 64;
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn undo_part(h: &mut [u32], a: &[u32], s: &mut [u32], held: &[u32], names: usize, line: usize) -> bool
+    requires s.len() > TABLE, held.len() == HELD, names <= NAMED_ROOM
+{
+    let n = s[NODES];
+    let age = s[AGE];
+    let epoch = s[EPOCH];
+    let epochs = s[EPOCHS];
+    if n * 8 > a.len() || n > NODE_ROOM || age >= NONE - 1 { return false; }
+    let mut i = held[NODES];
+    while i < n
+        invariant n * 8 <= a.len()
+    {
+        let c = a[i * 8 + 4];
+        if c < h.len() { h[c] = 0; }
+        i = i + 1;
+    }
+    let w1 = wipe(s, CASTS, n * 2);
+    let w2 = wipe(s, COVERS, n * 2);
+    let w3 = wipe(s, RESULTS, n * 2);
+    let w4 = wipe(s, PARTS, n * 2);
+    let w5 = wipe(s, CODES, n * 2);
+    let gone = undo_seals(s, line, held[NODES]);
+    let now = known_names(s);
+    let mut x = 0;
+    while x < now
+        invariant now <= NAMED_ROOM, s.len() > TABLE, held.len() == HELD
+    {
+        let mut j = 0;
+        while j < CELLS
+            invariant x < NAMED_ROOM, s.len() > TABLE, held.len() == HELD
+        {
+            let mut v = 0;
+            if x < names { v = held[SCRATCH + x * CELLS + j]; }
+            if j < 4 { s[CONSTS + x * 4 + j] = v; }
+            if j >= 4 && j < 8 { s[SORTS + x * 4 + (j - 4)] = v; }
+            if j == 8 { s[NAMED + x] = v; }
+            if j == 9 { s[LOG + OWNERS + x] = v; }
+            j = j + 1;
+        }
+        x = x + 1;
+    }
+    i = 0;
+    while i < SCRATCH { s[i] = held[i]; i = i + 1; }
+    s[AGE] = age + 1;
+    s[EPOCH] = epoch;
+    s[EPOCHS] = epochs;
+    s[LASTN] = NONE;
+    s[WITNESS] = 0;
+    return true;
+}
+
+fn check_part(m: &mut [u32], text: &[u8], held: &mut [u32], hashed: usize) -> (usize, usize, usize)
+    requires held.len() == HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, text.len() < NONE, m[0] < NONE
+    ensures result.2 <= text.len(), result.0 == 0 ==> m[0] == old(m[0]) + 1, result.0 != 0 ==> m[0] == old(m[0])
+{
+    let names = hold_part(m[STATE..m.len()], held);
+    let clean = m[STATE + NODES] == m[STATE + FLOOR];
+    let (why, line) = check_text(m, text);
+    if why != FULL { return (why, line, text.len()); }
+    let from = line_at(text, line);
+    let mut last = from;
+    if hashed < last { last = hashed; }
+    let mut less = 0;
+    if last + 6 <= text.len() { less = last_begin(text, last); }
+    if less >= text.len() || less == 0 && clean == true { return (why, line, text.len()); }
+    let undone = undo_part(m[HEAD..STORE], m[STORE..MEMO], m[STATE..m.len()], held, names, line);
+    if undone == false { return (why, line, text.len()); }
+    if less == 0 { return (why, line, 0); }
+    let (next_why, next_line) = check_text(m, text[0..less]);
+    return (next_why, next_line, less);
+}
+
+fn keep_part(m: &mut [u32], told: &mut [u32], open: usize) -> bool
+    requires open <= 1, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE
+    ensures m[0] == old(m[0])
+{
+    if open == 1 && m[STATE + FILE] > 1 && m[STATE + NODES] < m[STATE + FLOOR] + SPARE {
+        m[STATE + FILE] = m[STATE + FILE] - 1;
+        return true;
+    }
+    let kept = drop_part(m, told, open);
+    return kept;
+}
+
+fn check_parts(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32], held: &mut [u32]) -> usize with io
+    requires told.len() == NAMED_ROOM, held.len() == HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0,
         m[0] < NONE, HEADER + 6 <= text.len(), text.len() < NONE
     ensures result <= FAILED, result == ACCEPTED ==> m[0] == old(m[0]) + 1
 {
@@ -129,37 +333,62 @@ fn check_parts(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> u
     if missing != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return FAILED; }
     let files = m[0];
     let keys = sha_keys(m[SUM..HEAD]);
+    let fresh = wipe(told, 0, NAMED_ROOM);
     let mut size = 0;
     let mut hashed = 0;
     let mut total = 0;
     let mut before = 0;
     let mut theorems = 0;
     let mut nodes = 0;
+    let mut part = PART;
     let mut left = NONE;
     while left > 0
-        invariant m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0,
+        invariant told.len() == NAMED_ROOM, held.len() == HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0,
             m[0] == files, files < NONE, hashed <= size, size <= text.len(), text.len() < NONE, name == path.len() - 1
     {
         left = left - 1;
-        let (cut, end, at, state) = next_part(file, m, text, size, hashed);
-        if state > 1 { let e = refuse(path[0..name], out, text[0..0], 0, state); return FAILED; }
+        let (full, end, at, read) = next_part(file, m, text, size, hashed, part);
+        if read > 1 { let e = refuse(path[0..name], out, text[0..0], 0, read); return FAILED; }
         total = total + (end - size);
-        if state == 1 {
-            let (_, open) = close(file);
-            if open != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return FAILED; }
-            let last = sha_end(text, at, end, total, m[SUM..HEAD], out);
+        let low = m[STATE + NODES];
+        let (why, line, cut) = check_part(m, text[0..full], held, at);
+        if why == FULL && cut == 0 {
+            m[STATE + FILE] = m[STATE + FILE] + 1;
+            let freed = drop_part(m, told, 1);
+            if freed == false { let e = refuse(path[0..name], out, text[0..0], 0, UNKEPT); return FAILED; }
+            m[0] = files;
+            part = 1;
+            size = end;
+            hashed = at;
+            continue;
         }
-        let (why, line) = check_text(m, text[0..cut]);
+        let mut state = read;
+        if cut < full { state = 0; }
         if why != 0 {
             let e = refuse_after(path[0..name], out, text[0..cut], line, why, before);
-            if e != 0 || why == FULL || why == LARGE || why == UNFINISHED && state == 0 { return FAILED; }
+            if e != 0 || why == FULL || why == LARGE || (why == UNCLOSED || why == UNFINISHED) && state == 0 { return FAILED; }
+            return REJECTED;
+        }
+        let same = remember(m[STORE..MEMO], m[STATE..m.len()], told);
+        if same != m[STATE + REPORTED] {
+            let at_line = report_line(m[STATE + TABLE..m.len()], line - 2, same);
+            let e = refuse_after(path[0..name], out, text[0..cut], at_line, RENAMED, before);
+            if e != 0 { return FAILED; }
             return REJECTED;
         }
         theorems = theorems + m[STATE + REPORTED];
         if m[STATE + NODES] > nodes { nodes = m[STATE + NODES]; }
         let e5 = show_names(m[STATE..m.len()], out);
         if e5 != 0 { return FAILED; }
-        let kept = drop_part(m, 1 - state);
+        if m[STATE + NODES] > low + SPARE || cut < full { part = 1; } else { part = part * 2; }
+        if part > PART { part = PART; }
+        if state == 1 {
+            let gone = wipe(told, 0, NAMED_ROOM);
+            let (_, open) = close(file);
+            if open != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return FAILED; }
+            let last = sha_end(text, at, end, total, m[SUM..HEAD], out);
+        }
+        let kept = keep_part(m, told, 1 - state);
         if kept == false { let e = refuse(path[0..name], out, text[0..0], 0, UNKEPT); return FAILED; }
         if state == 1 { return finish(path[0..name], m, out, theorems, nodes); }
         m[0] = files;

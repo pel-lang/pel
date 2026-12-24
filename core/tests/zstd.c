@@ -9,16 +9,27 @@ static Reply whole(const uint8_t *s, size_t size, size_t space, int low) {
     Reply r = zstd_decompress((uint64_t *)state.from, CELLS, room.from, LITERALS,
                               low ? out.from : out.to - space, space, from, size);
     if (r.code == OK) tables((uint64_t *)state.from);
+    sound((uint64_t *)state.from, space, "decompress");
     return r;
 }
 
 static uint64_t turned(uint64_t x, int n) { return x << n | x >> (64 - n); }
 
-static uint32_t short_sum(const uint8_t *s, size_t n) {
+static uint32_t sum_of(const uint8_t *s, size_t n) {
     const uint64_t a = 0x9e3779b185ebca87u, b = 0xc2b2ae3d27d4eb4fu, c = 0x165667b19e3779f9u;
     const uint64_t d = 0x85ebca77c2b2ae63u, e = 0x27d4eb2f165667c5u;
-    uint64_t h = e + n, x;
+    uint64_t h = e, x, lane[4] = {a + b, b, 0, 0 - a}, all = n;
     uint32_t y;
+    for (; n >= 32; n -= 32)
+        for (int k = 0; k < 4; k++, s += 8) {
+            memcpy(&x, s, 8);
+            lane[k] = turned(lane[k] + x * b, 31) * a;
+        }
+    if (all >= 32) {
+        h = turned(lane[0], 1) + turned(lane[1], 7) + turned(lane[2], 12) + turned(lane[3], 18);
+        for (int k = 0; k < 4; k++) h = (h ^ turned(lane[k] * b, 31) * a) * a + d;
+    }
+    h += all;
     for (; n >= 8; s += 8, n -= 8) {
         memcpy(&x, s, 8);
         h = turned(h ^ turned(x * b, 31) * a, 27) * a + d;
@@ -45,7 +56,7 @@ static size_t frame(uint8_t *to, const uint8_t *s, size_t n, size_t told, size_t
         memcpy(p, &head, 3);
         memcpy(p + 3, s, n);
     }
-    uint32_t sum = short_sum(s, n);
+    uint32_t sum = sum_of(s, n);
     memcpy(p, &sum, 4);
     return (size_t)(p + 4 - to);
 }
@@ -69,7 +80,7 @@ static void dropped(void) {
                     size_t i = r.at;
                     if (r.code == MORE) {
                         zstd_drop(t, CELLS, to, SPACE);
-                        need(t[5] <= t[6] && t[6] <= t[0], "place after a drop", "dropped", cut);
+                        sound(t, SPACE, "dropped");
                         from = in.to - (size - i);
                         memcpy(from, file + i, size - i);
                         r = zstd_read(t, CELLS, room.from, LITERALS, to, SPACE, from, size - i);
@@ -107,12 +118,42 @@ static void emptied(void) {
     }
 }
 
+static void skipped(void) {
+    static const uint8_t hollow[] = {0x50, 0x2a, 0x4d, 0x18, 9, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+    enum { SPACE = 4096 };
+    uint64_t *t = (uint64_t *)state.from;
+    uint8_t *to = out.to - SPACE;
+    for (int k = 0; k < 256; k++) text[k] = (uint8_t)(k * 7 + 1);
+    for (size_t a = 0; a < 200; a += 7) {
+        size_t first = frame(file, text, a, a, 1), next = first + sizeof hollow;
+        memcpy(file + first, hollow, sizeof hollow);
+        size_t all = next + frame(file + next, text + a, 5, 5, 1);
+        for (size_t cut = first; cut <= next; cut++) {
+            uint8_t *from = in.to - cut;
+            memcpy(from, file, cut);
+            zstd_open(t, CELLS, 1 << 20);
+            Reply r = zstd_read(t, CELLS, room.from, LITERALS, to, SPACE, from, cut);
+            size_t i = r.at;
+            need(r.code == MORE && t[0] == a, "before a drop", "skipped", cut);
+            zstd_drop(t, CELLS, to, SPACE);
+            sound(t, SPACE, "skipped");
+            size_t was = t[0];
+            from = in.to - (all - i);
+            memcpy(from, file + i, all - i);
+            r = zstd_read(t, CELLS, room.from, LITERALS, to, SPACE, from, all - i);
+            need(r.code == MORE && i + r.at == all && !t[2] && t[0] == was + 5 && !memcmp(to + was, text + a, 5),
+                 "after a drop", "skipped", cut);
+        }
+    }
+}
+
 int main(int count, char **names) {
     seed = 88172645463325252u;
     state = edge(CELLS * 8), room = edge(LITERALS), in = edge(INPUT), out = edge(ROOM);
     room.from = room.to - LITERALS;
     emptied();
     dropped();
+    skipped();
     zstd_open((uint64_t *)state.from, CELLS, 0);
     for (int a = 1; a < count; a++) {
         const char *name = names[a];

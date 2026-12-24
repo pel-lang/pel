@@ -58,6 +58,8 @@ struct Row {
     constant: i128,
 }
 
+const FAR: u128 = i128::MAX as u128 - 65535;
+
 impl Row {
     fn atom(x: Term) -> Self {
         Self {
@@ -77,15 +79,17 @@ impl Row {
     }
 
     fn join(&self, times: i128, other: &Self, by: i128) -> Option<Self> {
-        let scale = |c: i128, by: i128| c.checked_mul(by);
-        let constant = scale(self.constant, times)?.checked_add(scale(other.constant, by)?)?;
+        let near = |c: i128| (c.unsigned_abs() <= FAR).then_some(c);
+        let scale = |c: i128, by: i128| c.checked_mul(by).and_then(near);
+        let sum = |a: i128, b: i128| a.checked_add(b).and_then(near);
+        let constant = sum(scale(self.constant, times)?, scale(other.constant, by)?)?;
         let mut atoms = Vec::with_capacity(self.atoms.len() + other.atoms.len());
         let (mut i, mut j) = (0, 0);
         loop {
             let (x, c) = match (self.atoms.get(i), other.atoms.get(j)) {
                 (Some(a), Some(b)) if a.0 == b.0 => {
                     (i, j) = (i + 1, j + 1);
-                    (a.0, scale(a.1, times)?.checked_add(scale(b.1, by)?)?)
+                    (a.0, sum(scale(a.1, times)?, scale(b.1, by)?)?)
                 }
                 (Some(a), b) if b.is_none_or(|b| a.0 < b.0) => {
                     i += 1;
@@ -287,6 +291,16 @@ impl Flow {
         Some(model)
     }
 
+    pub(super) fn within_sum(&self, part: Term, x: Term) -> bool {
+        x == part
+            || match self.node(x) {
+                Node::Add(a, b) | Node::Sub(a, b) | Node::Mul(a, b) => {
+                    self.within_sum(part, a) || self.within_sum(part, b)
+                }
+                _ => false,
+            }
+    }
+
     fn row(&self, x: Term) -> Option<Row> {
         let mut out = Row::default();
         match self.node(x) {
@@ -441,6 +455,25 @@ impl Flow {
             out.extend(self.divided(&row, |c| (c / n, c % n), n));
         }
         out
+    }
+
+    pub(super) fn pooled(&mut self, x: Term, n: Term) -> Option<(Term, Term)> {
+        let row = self.row(x)?;
+        if row.constant < 0 || row.atoms.len() + usize::from(row.constant > 0) < 2 {
+            return None;
+        }
+        let whole = i128::from(self.number(n)?);
+        let mut high = self.constant(u64::try_from(row.constant / whole).ok()?);
+        let mut low = self.constant(u64::try_from(row.constant % whole).ok()?);
+        for (x, c) in row.atoms {
+            let times = self.constant(u64::try_from(c).ok()?);
+            for (sum, part) in [(&mut high, Node::Div(x, n)), (&mut low, Node::Mod(x, n))] {
+                let part = self.term(part);
+                let part = self.term(Node::Mul(part, times));
+                *sum = self.term(Node::Add(*sum, part));
+            }
+        }
+        Some((high, low))
     }
 
     fn divided(

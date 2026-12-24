@@ -37,6 +37,13 @@ axioms, output name, approved theorems and stack bounds. Keep a trusted copy
 away from the producer. Anyone who can silently replace your policy can
 change what you accept.
 
+The policy shows theorem statements as hashes. For the statement about a whole
+program (`program_traces`, `program_serves` or `program_file`) the verifier
+builds the expected formula itself and compares it. An extra condition in the
+proof is refused, also when you make the policy from that proof.
+`pel policy` names the statements that it did not compare. They are steps of the
+proof, and only their hashes are in the policy.
+
 ## Verify the delivered bytes
 
 The producer bundles the Linux ELF and its proofs. In this exercise a new

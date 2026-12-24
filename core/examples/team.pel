@@ -1,0 +1,132 @@
+use system;
+use files;
+
+const FAILED: usize = 2;
+const SUM: usize = b"sum";
+const PRODUCT: usize = b"product";
+const MOST: usize = 256;
+const TEXT: [u8; 15] = b"same\ndifferent\n";
+
+fn number(s: &[u8]) -> usize
+{
+    let mut n = 0;
+    for i in 0..s.len() {
+        if s[i] < b'0' || s[i] > b'9' || i > 8 { return 0; }
+        n = n * 10 + s[i] - b'0';
+    }
+    return n;
+}
+
+fn word(s: &[u8]) -> usize
+{
+    let mut w = 0;
+    for i in 0..s.len() {
+        if i > 7 { return 0; }
+        w = w | s[i] << 8 * i;
+    }
+    return w;
+}
+
+fn sum(a: &[u64]) -> u64
+{
+    let mut all = 0;
+    for i in 0..a.len() {
+        all = all.wrapping_add(a[i]);
+    }
+    return all;
+}
+
+fn sum_parts(a: &[u64], n: usize, part: &mut [u64], count: usize, threads: &mut Threads) -> u64
+    requires count <= part.len(), n <= a.len()
+{
+    together i in 0..count {
+        part[i] = sum(a[i * n / count..(i + 1) * n / count]);
+    } stack 4096;
+    return sum(part[0..count]);
+}
+
+fn multiply_rows(out: &mut [u32], a: &[u32], b: &[u32], n: usize) -> usize
+{
+    let mut at = 0;
+    while at < out.len() {
+        for j in 0..n {
+            out[at + j] = 0;
+        }
+        for k in 0..n {
+            let x = a[at + k];
+            for j in 0..n {
+                out[at + j] = out[at + j].wrapping_add(x.wrapping_mul(b[k * n + j])) as u32;
+            }
+        }
+        at = at + n;
+    }
+    return 0;
+}
+
+fn multiply(out: &mut [u32], a: &[u32], b: &[u32], n: usize, count: usize, threads: &mut Threads) -> usize
+{
+    together i in 0..count {
+        multiply_rows(out[i * n / count * n..(i + 1) * n / count * n], a[i * n / count * n..(i + 1) * n / count * n], b, n);
+    } stack 4096;
+    return 0;
+}
+
+fn fill(a: &mut [u64], n: usize) -> usize
+{
+    for i in 0..n {
+        a[i] = i.wrapping_mul(11400714819323198485) >> 7;
+    }
+    return 0;
+}
+
+fn cells(a: &mut [u32], n: usize, seed: usize) -> usize
+{
+    for i in 0..n {
+        a[i] = i.wrapping_add(seed).wrapping_mul(2654435761) >> 3 & 65535;
+    }
+    return 0;
+}
+
+fn equal(a: &[u32], b: &[u32], n: usize) -> bool
+{
+    for i in 0..n {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn said(good: bool) -> usize with io
+{
+    if good {
+        if write_all(OUTPUT, TEXT[0..5]) != 0 { return FAILED; }
+        return 0;
+    }
+    if write_all(OUTPUT, TEXT[5..15]) != 0 { return FAILED; }
+    return 1;
+}
+
+pub fn team(args: &[u8], numbers: &mut [u64], room: &mut [u32], threads: &mut Threads) -> usize with io stack 65536
+    requires numbers.len() >= 512
+{
+    let (a, a_end) = argument(args, 1);
+    let (b, b_end) = argument(args, 2);
+    let (c, c_end) = argument(args, 3);
+    let what = word(args[a..a_end]);
+    let n = number(args[b..b_end]);
+    let count = number(args[c..c_end]);
+    if count == 0 || count > MOST { return FAILED; }
+    if what == SUM && n <= numbers.len() - MOST {
+        let data = numbers.len() - MOST;
+        if fill(numbers, n) != 0 { return FAILED; }
+        let many = sum_parts(numbers[0..data], n, numbers[data..data + count], count, threads);
+        return said(many == sum(numbers[0..n]));
+    }
+    if what == PRODUCT && n > 0 && n <= 4096 && 4 * n * n <= room.len() {
+        let size = n * n;
+        if cells(room[0..size], size, 1) + cells(room[size..2 * size], size, 7) != 0 { return FAILED; }
+        if multiply(room[2 * size..3 * size], room[0..size], room[size..2 * size], n, count, threads) != 0 { return FAILED; }
+        if multiply_rows(room[3 * size..4 * size], room[0..size], room[size..2 * size], n) != 0 { return FAILED; }
+        return said(equal(room[2 * size..3 * size], room[3 * size..4 * size], size));
+    }
+    return FAILED;
+}

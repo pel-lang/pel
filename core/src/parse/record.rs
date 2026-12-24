@@ -47,6 +47,8 @@ pub(super) struct Form {
     pub effects: bool,
     pub outside: bool,
     pub fails: bool,
+    pub crew: Option<usize>,
+    pub access: Vec<bool>,
 }
 
 pub(super) fn form<'a>(forms: &'a [Form], name: &str) -> Option<&'a Form> {
@@ -359,6 +361,7 @@ impl Parser<'_> {
             None => {}
         }
         let all = self.spread(args);
+        self.handed(form, &all)?;
         match form {
             Some(form) => self.fitted(all, &self.widths(&form.params)),
             None => Ok(all),

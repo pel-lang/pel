@@ -42,6 +42,7 @@ def serve():
         setup = time.perf_counter() - start
         before = shared.waited
         shared.proved.clear()
+        shared.older.clear()
         result = runner.run(case(name))
         idle = shared.waited - before
         reply = {
@@ -51,6 +52,7 @@ def serve():
             "setup": setup,
             "text": text.getvalue(),
             "proved": shared.proved,
+            "older": shared.older,
         }
         print(REPLY + json.dumps(reply), flush=True)
     for suite in ready:
@@ -190,10 +192,12 @@ def main():
     command += ["--bin", str(args.bin.resolve())]
     command += ["--resume"] * args.resume
     failed, skipped, times, start = [], 0, {}, time.perf_counter()
+    older = []
 
     def report(suite, name, reply):
         nonlocal skipped
         skipped += reply["skipped"]
+        older.extend(reply.get("older", ()))
         state = "ok" if reply["ok"] else "FAILED"
         print(f"{state:<6} {reply['seconds']:7.1f} s  {suite}.{name}", flush=True)
         for key in reply.get("proved", ()):
@@ -217,6 +221,8 @@ def main():
     print(f"{len(waiting)} paused")
     for name, reason in waiting.items():
         print("paused", name, "-", reason)
+    for line in older:
+        print(line)
     for name in failed:
         print("FAILED", name)
     sys.exit(bool(failed) or not names and not args.resume)

@@ -49,6 +49,9 @@ def evidence(number=8, tree=TREE):
             "linux-installer",
             "programs-second",
             "programs-third",
+            "programs-fourth",
+            "programs-fifth",
+            "programs-sixth",
         ]
     ]
     jobs += [
@@ -279,6 +282,9 @@ class Verification(unittest.TestCase):
             "programs",
             "programs-second",
             "programs-third",
+            "programs-fourth",
+            "programs-fifth",
+            "programs-sixth",
             "compiler",
             "linux-installer",
         ):

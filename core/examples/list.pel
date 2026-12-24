@@ -218,19 +218,20 @@ fn list_pop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) ->
     let total = m.read_u32_le(base + r + TOTAL);
     if want > total { want = total; }
     let right = is(verb, RPOP);
-    let need = list_span(m[base..m.len()], r, want, right) + 64;
+    let need = list_span(m[base..m.len()], r, want, right) + t[UPTO] - t[FROM] + 192;
     if need > d.len() { return more(t, d, need); }
     let mut out = 0;
     if n == 3 {
         out = list_take(t, m, d, 0, r, want, right);
+        kind_log_cut(t, m, d[out..d.len()], true, s[t[FROM]..t[UPTO]], want, right);
     } else {
         let mut index = 0;
         if right == true { index = total - 1; }
         let (from, k) = list_text(m, base, r, index);
         out = bulk(d, 0, m[from..from + k]);
         row_delete(m[base..m.len()], r, index, 1, PLAIN);
+        kind_log(t, m, s);
     }
-    kind_log(t, m, s);
     kind_end(t, m, s[t[FROM]..t[UPTO]], r);
     return out;
 }
@@ -628,12 +629,12 @@ fn list_first(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if state == 1 {
             let total = m.read_u32_le(base + r + TOTAL);
             if want > total { want = total; }
-            let need = list_span(m[base..m.len()], r, want, last) + e - c + 128;
+            let need = list_span(m[base..m.len()], r, want, last) + 2 * (e - c) + 256;
             if need > d.len() { return more(t, d, need); }
             let head = heading(d, 0, 2);
             let named = bulk(d, head, s[c..e]);
             let out = list_take(t, m, d, named, r, want, last);
-            kind_log(t, m, s);
+            kind_log_cut(t, m, d[out..d.len()], true, s[c..e], want, last);
             kind_end(t, m, s[c..e], r);
             return out;
         }

@@ -4,6 +4,7 @@ const ERRORS: usize = 2;
 const MISSING: usize = 2;
 const INTERRUPTED: usize = 4;
 const AGAIN: usize = 11;
+const IN_USE: usize = 98;
 const INTERNET: usize = 2;
 const FRACTIONS: usize = 1000000;
 const HERE: usize = 18446744073709551516;
@@ -12,10 +13,19 @@ system io {
     input: [u8], got: usize, ended: usize,
     output: [u8], sent: usize,
     faults: usize,
+    follow: usize, dirty: usize,
 }
 
 spec fn failures(before: usize, error: usize) -> usize {
     if error == 0 || error == INTERRUPTED { before } else { before + 1 }
+}
+
+spec fn soiled(before: usize, follow: usize, file: usize) -> usize {
+    if file == follow { 1 } else { before }
+}
+
+spec fn washed(before: usize, follow: usize, file: usize, error: usize) -> usize {
+    if file == follow && error == 0 { 0 } else { before }
 }
 
 system fn read(file: usize, buf: &mut [u8]) -> (usize, error) with io
@@ -39,7 +49,8 @@ system fn write(file: usize, buf: &[u8]) -> (usize, error) with io
         file != OUTPUT ==> io.sent == old(io.sent),
         result.1 != 0 || result.0 > 0 || buf.len() == 0 ==>
             io.faults == failures(old(io.faults), result.1),
-        result.1 == 0 && result.0 == 0 && buf.len() > 0 ==> io.faults == old(io.faults) + 1
+        result.1 == 0 && result.0 == 0 && buf.len() > 0 ==> io.faults == old(io.faults) + 1,
+        io.follow == old(io.follow), io.dirty == soiled(old(io.dirty), old(io.follow), file)
     = linux 64(file, buf, buf.len());
 
 system fn read_at(file: usize, buf: &mut [u8], at: usize) -> (usize, error) with io
@@ -52,7 +63,8 @@ system fn write_at(file: usize, buf: &[u8], at: usize) -> (usize, error) with io
     requires file < 4294967296
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
         file != OUTPUT ==> io.sent == old(io.sent),
-        io.faults == failures(old(io.faults), result.1)
+        io.faults == failures(old(io.faults), result.1),
+        io.follow == old(io.follow), io.dirty == soiled(old(io.dirty), old(io.follow), file)
     = linux 68(file, buf, buf.len(), at);
 
 system fn open_read(path: &[u8]) -> (usize, error) with io
@@ -92,7 +104,8 @@ system fn file_size(file: usize) -> (usize, error) with io
 
 system fn cut(file: usize, size: usize) -> (usize, error) with io
     ensures result.1 != 0 ==> result.0 == 0,
-        io.faults == failures(old(io.faults), result.1)
+        io.faults == failures(old(io.faults), result.1),
+        io.follow == old(io.follow), io.dirty == soiled(old(io.dirty), old(io.follow), file)
     = linux 46(file, size);
 
 system fn lock(file: usize) -> (usize, error) with io
@@ -102,12 +115,14 @@ system fn lock(file: usize) -> (usize, error) with io
 
 system fn sync(file: usize) -> (usize, error) with io
     ensures result.1 != 0 ==> result.0 == 0,
-        io.faults == failures(old(io.faults), result.1)
+        io.faults == failures(old(io.faults), result.1),
+        io.follow == old(io.follow), io.dirty == washed(old(io.dirty), old(io.follow), file, result.1)
     = linux 82(file);
 
 system fn sync_data(file: usize) -> (usize, error) with io
     ensures result.1 != 0 ==> result.0 == 0,
-        io.faults == failures(old(io.faults), result.1)
+        io.faults == failures(old(io.faults), result.1),
+        io.follow == old(io.follow), io.dirty == washed(old(io.dirty), old(io.follow), file, result.1)
     = linux 83(file);
 
 system fn write_out(file: usize, from: usize, size: usize) -> (usize, error) with io

@@ -5,6 +5,7 @@ const BAD: usize = 4611686018427387904;
 const MAGIC: usize = 1836278016;
 const FAMOUS: usize = b"pel wasm";
 const TARGETS: usize = 16777216;
+const WORDS_MOST: usize = 1099511627776;
 
 const KIND: usize = 0;
 const USED: usize = 1;
@@ -33,8 +34,8 @@ const PC: usize = 24;
 const FRAME: usize = 25;
 const SIZE_NOW: usize = 26;
 const LEFT: usize = 27;
-const DEEP: usize = 28;
-const STUB: usize = 30;
+const TOP: usize = 28;
+const WIDEST: usize = 29;
 const HEAD: usize = 32;
 
 const WHY: usize = 0;
@@ -228,6 +229,12 @@ const EITHER: usize = 4;
 const TURN: usize = 8;
 const NONZERO: usize = 16;
 
+const SECOND: usize = 1;
+const THIRD: usize = 2;
+const PLACE: usize = 4;
+const SPECIAL: usize = 8;
+const FREELY: usize = 16;
+
 spec fn plan_of(rr: usize, ri: usize, alt: usize, wide: usize, flags: usize) -> usize {
     rr + 256 * ri + 65536 * alt + 16777216 * wide + 4294967296 * flags
 }
@@ -318,244 +325,835 @@ spec fn fused(op: usize) -> usize {
 
 const FUSED: [u32; 256] = [for op in 0..256: fused(op)];
 
-spec fn op_at(m: &[u64], pc: usize) -> usize { m[pc] % 256 }
-
-spec fn first_field(m: &[u64], pc: usize) -> usize { m[pc] / 256 % 65536 }
-
-spec fn second_field(m: &[u64], pc: usize) -> usize { m[pc] / 16777216 % 65536 }
-
-spec fn far_field(m: &[u64], pc: usize) -> usize { m[pc] / 1099511627776 }
-
-spec fn with_number(op: usize) -> bool {
-    op == OP_ADD32W || op == OP_MUL32W || op == OP_ADD64W || op == OP_MUL64W || op == OP_ANDW || op == OP_XORW
-        || op == OP_FAR
-}
-
-spec fn length_at(m: &[u64], pc: usize) -> usize {
-    if op_at(m, pc) == OP_TABLE { 2 + far_field(m, pc) }
-    else { if op_at(m, pc) == OP_WIDE || op_at(m, pc) == OP_PICK || with_number(op_at(m, pc)) == true
-        || op_at(m, pc) == OP_BUMPNE || op_at(m, pc) == OP_BUMPNEI { 2 } else { 1 } }
-}
-
-spec fn begins(m: &[u64], first: usize, pc: usize, n: usize) -> bool {
-    if n == 0 { false } else {
-        first == pc || first < pc && begins(m, first + length_at(m, first), pc, n - 1) == true
-    }
-}
-
-spec fn is_branch(op: usize) -> bool {
+spec fn jumps(op: usize) -> bool {
     op == OP_JUMP || op == OP_BEQ || op == OP_BNE || op == OP_BLTU || op == OP_BLEU || op == OP_BLTS32
         || op == OP_BLES32 || op == OP_BLTS64 || op == OP_BLES64 || op == OP_BEQI || op == OP_BNEI
         || op == OP_BLTUI || op == OP_BGEUI || op == OP_BLTS32I || op == OP_BGES32I || op == OP_BLTS64I
         || op == OP_BGES64I || op == OP_BANY || op == OP_BNONE || op == OP_BUMPNE || op == OP_BUMPNEI
 }
 
-spec fn stops(op: usize) -> bool {
-    op == OP_JUMP || op == OP_TABLE || op == OP_RET || op == OP_RET1 || op == OP_UNREACHABLE
-}
-
-spec fn loads(op: usize) -> bool {
-    op == OP_LOAD8 || op == OP_LOAD16 || op == OP_LOAD32 || op == OP_LOAD64 || op == OP_LOAD8S32
-        || op == OP_LOAD16S32 || op == OP_LOAD8S64 || op == OP_LOAD16S64 || op == OP_LOAD32S64
-        || op == OP_STORE8 || op == OP_STORE16 || op == OP_STORE32 || op == OP_STORE64
-        || op == OP_LOAD8A || op == OP_LOAD32A || op == OP_LOAD64A || op == OP_LOAD32S
-        || op == OP_STORE8A || op == OP_STORE32A || op == OP_STORE64A
-}
-
-spec fn short_forms(op: usize) -> bool {
-    op == OP_ADD32I || op == OP_SUB32I || op == OP_MUL32I || op == OP_ADD64I || op == OP_SUB64I || op == OP_MUL64I
-        || op == OP_ANDI || op == OP_ORI || op == OP_XORI || op == OP_SHL32I || op == OP_SHL64I || op == OP_SHRI
-        || op == OP_SAR32I || op == OP_SAR64I || op == OP_ROTL32I || op == OP_ROTL64I || op == OP_DIVUI
-        || op == OP_REMUI || op == OP_EQI || op == OP_NEI || op == OP_LTUI || op == OP_GEUI || op == OP_LTS32I
-        || op == OP_GES32I || op == OP_LTS64I || op == OP_GES64I || op == OP_GROW
-        || op == OP_FROM32I || op == OP_FROM64I || with_number(op) == true
-}
-
-spec fn one_slot(op: usize) -> bool {
-    op == OP_SET || op == OP_WIDE || op == OP_GET || op == OP_PUT || op == OP_PAGES || op == OP_TABLE
-        || op == OP_BEQI || op == OP_BNEI || op == OP_BLTUI || op == OP_BGEUI || op == OP_BLTS32I
+spec fn without_second(op: usize) -> bool {
+    op == OP_JUMP || op == OP_BEQI || op == OP_BNEI || op == OP_BLTUI || op == OP_BGEUI || op == OP_BLTS32I
         || op == OP_BGES32I || op == OP_BLTS64I || op == OP_BGES64I || op == OP_BANY || op == OP_BNONE
-        || op == OP_BUMPNEI || op == OP_STORE8I || op == OP_STORE32I
+        || op == OP_BUMPNEI || op == OP_SET || op == OP_WIDE || op == OP_GET || op == OP_PUT || op == OP_PAGES
+        || op == OP_TABLE || op == OP_STORE8I || op == OP_STORE32I || op == OP_RET || op == OP_FLOAT || op == OP_HOST
+        || op == OP_ZERO || op == OP_CALL || op == OP_HALT || op == OP_UNREACHABLE
 }
 
-spec fn no_slot(op: usize) -> bool {
-    op == OP_JUMP || op == OP_RET || op == OP_UNREACHABLE || op == OP_FLOAT || op == OP_HOST || op == OP_ZERO
-        || op == OP_CALL || op == OP_CALLI || op == OP_RET1
-}
-
-spec fn one_and_far(op: usize) -> bool {
+spec fn with_third(op: usize) -> bool {
     op == OP_MOV || op == OP_WRAP || op == OP_EXTEND || op == OP_CLZ32 || op == OP_CLZ64 || op == OP_CTZ32
-        || op == OP_CTZ64 || op == OP_COUNT
+        || op == OP_CTZ64 || op == OP_COUNT || op == OP_ADD32 || op == OP_ADD64 || op == OP_SUB32 || op == OP_SUB64
+        || op == OP_MUL32 || op == OP_MUL64 || op == OP_DIVU || op == OP_REMU || op == OP_DIVS32 || op == OP_DIVS64
+        || op == OP_REMS32 || op == OP_REMS64 || op == OP_AND || op == OP_OR || op == OP_XOR || op == OP_SHL32
+        || op == OP_SHL64 || op == OP_SHR32 || op == OP_SHR64 || op == OP_SAR32 || op == OP_SAR64 || op == OP_ROTL32
+        || op == OP_ROTL64 || op == OP_ROTR32 || op == OP_ROTR64 || op == OP_EQ || op == OP_NE || op == OP_LTU
+        || op == OP_LEU || op == OP_LTS32 || op == OP_LES32 || op == OP_LTS64 || op == OP_LES64 || op == OP_LOAD32X
+        || op == OP_LOAD8X || op == OP_PICK
 }
 
-spec fn slot_right(x: usize, link: usize, frame: usize) -> bool { x < frame && x != link }
-
-spec fn slots_right(m: &[u64], pc: usize, link: usize, frame: usize) -> bool {
-    if no_slot(op_at(m, pc)) == true { true }
-    else { if one_slot(op_at(m, pc)) == true { slot_right(first_field(m, pc), link, frame) == true }
-    else { if one_and_far(op_at(m, pc)) == true {
-        slot_right(first_field(m, pc), link, frame) == true && slot_right(far_field(m, pc), link, frame) == true
-    } else {
-        slot_right(first_field(m, pc), link, frame) == true && slot_right(second_field(m, pc), link, frame) == true
-            && (loads(op_at(m, pc)) == true || short_forms(op_at(m, pc)) == true || is_branch(op_at(m, pc)) == true
-                || slot_right(far_field(m, pc), link, frame) == true)
-    } } }
+spec fn shape(op: usize) -> usize {
+    if op >= OPERATIONS { 0 }
+    else { if jumps(op) == true { if without_second(op) == true { PLACE } else { PLACE + SECOND } }
+    else { if op == OP_CALLI { SECOND + SPECIAL }
+    else { if op == OP_CALL || op == OP_TABLE || op == OP_GET || op == OP_PUT || op == OP_ZERO { SPECIAL }
+    else { if op == OP_PICK { SECOND + THIRD + SPECIAL }
+    else { if op == OP_UNREACHABLE { FREELY }
+    else { if with_third(op) == true { SECOND + THIRD }
+    else { if without_second(op) == true { 0 } else { SECOND } } } } } } } }
 }
 
-spec fn entry_of(m: &[u64], f: usize) -> usize { m[m[FUNCS] + 2 * f + 1] }
+const CLASSES: [u8; 256] = [for op in 0..256: shape(op)];
 
-spec fn is_entry(m: &[u64], pc: usize, n: usize) -> bool {
-    if n == 0 { false } else { entry_of(m, n - 1) == pc || is_entry(m, pc, n - 1) == true }
+spec fn field_op(w: usize) -> usize { w % 256 }
+
+spec fn field_a(w: usize) -> usize { w / 256 % 65536 }
+
+spec fn field_b(w: usize) -> usize { w / 16777216 % 65536 }
+
+spec fn field_d(w: usize) -> usize { w / 1099511627776 }
+
+spec fn good_head(w: usize, wide: usize) -> bool {
+    field_op(w) == OP_RET && field_d(w) <= field_a(w) && field_a(w) < wide
 }
 
-spec fn targets_right(m: &[u64], first: usize, last: usize, table: usize, n: usize) -> bool {
+spec fn rows_good(m: &[u64], at: usize, code: usize, end: usize, n: usize) -> bool {
     if n == 0 { true } else {
-        targets_right(m, first, last, table, n - 1) == true && far_field(m, table + (n - 1)) < last
-            && begins(m, first, far_field(m, table + (n - 1)), last - first) == true
+        rows_good(m, at, code, end, n - 1) == true && code <= field_d(m[at + (n - 1)]) && field_d(m[at + (n - 1)]) < end
     }
 }
 
-spec fn special_right(m: &[u64], first: usize, last: usize, pc: usize, link: usize, frame: usize) -> bool {
-    if op_at(m, pc) == OP_TABLE { targets_right(m, first, last, pc + 1, far_field(m, pc) + 1) == true }
-    else { if op_at(m, pc) == OP_PICK { slot_right(m[pc + 1], link, frame) == true }
-    else { if op_at(m, pc) == OP_RET { first_field(m, pc) == link }
-    else { if op_at(m, pc) == OP_RET1 {
-        first_field(m, pc) == link && slot_right(second_field(m, pc), link, frame) == true
+spec fn special_good(m: &[u64], j: usize, w: usize) -> bool {
+    if field_op(w) == OP_CALL { m[CODE_AT] + 2 <= field_d(w) && field_d(w) < m[USED] && good_head(m[field_d(w)], m[WIDEST]) == true }
+    else { if field_op(w) == OP_TABLE {
+        j + field_d(w) + 1 < m[USED] && rows_good(m, j + 1, m[CODE_AT], m[USED], field_d(w) + 1) == true
     }
-    else { if op_at(m, pc) == OP_CALL {
-        link < first_field(m, pc) && first_field(m, pc) <= frame
-            && is_entry(m, far_field(m, pc), m[FUNC_COUNT]) == true
-    }
-    else { if op_at(m, pc) == OP_CALLI {
-        link < first_field(m, pc) && first_field(m, pc) <= frame && far_field(m, pc) <= m[TYPE_COUNT]
-            && slot_right(second_field(m, pc), link, frame) == true
-    }
-    else { if op_at(m, pc) == OP_GET || op_at(m, pc) == OP_PUT {
-        m[GLOBALS] <= m[pc] / 16777216 && m[pc] / 16777216 < m[GLOBALS] + 2 * m[GLOBAL_COUNT]
-            && (m[pc] / 16777216 - m[GLOBALS]) % 2 == 0
-    }
-    else { if op_at(m, pc) == OP_ZERO { first_field(m, pc) + far_field(m, pc) <= link }
-    else { if op_at(m, pc) == OP_HOST { far_field(m, pc) < m[IMPORTED] }
-    else { op_at(m, pc) < OPERATIONS && op_at(m, pc) != OP_HALT } } } } } } } } }
+    else { if field_op(w) == OP_PICK { j + 1 < m[USED] && field_d(m[j + 1]) < m[WIDEST] }
+    else { if field_op(w) == OP_ZERO { field_a(w) + field_d(w) <= m[WIDEST] }
+    else { if field_op(w) == OP_CALLI { 1 <= field_d(w) }
+    else { m[GLOBALS] <= w / 16777216 && w / 16777216 < m[TABLE_AT] } } } } }
 }
 
-spec fn step_right(m: &[u64], first: usize, last: usize, pc: usize, link: usize, frame: usize) -> bool {
-    slots_right(m, pc, link, frame) == true && special_right(m, first, last, pc, link, frame) == true
-        && (is_branch(op_at(m, pc)) == false
-            || far_field(m, pc) < last && begins(m, first, far_field(m, pc), last - first) == true)
+spec fn has(shape: usize, bit: usize) -> bool { shape / bit % 2 == 1 }
+
+spec fn cells_fit(w: usize, shape: usize, wide: usize) -> bool {
+    shape < 256 && (has(shape, FREELY) == true || field_a(w) < wide) && (has(shape, SECOND) == false || field_b(w) < wide)
+        && (has(shape, THIRD) == false || field_d(w) < wide)
 }
 
-spec fn steps_right(m: &[u64], first: usize, last: usize, pc: usize, link: usize, frame: usize, n: usize) -> bool {
-    if n == 0 { false } else {
-        pc < last && step_right(m, first, last, pc, link, frame) == true
-            && (pc + length_at(m, pc) == last && stops(op_at(m, pc)) == true
-                || steps_right(m, first, last, pc + length_at(m, pc), link, frame, n - 1) == true)
-    }
+spec fn place_fits(m: &[u64], w: usize, shape: usize) -> bool {
+    if has(shape, PLACE) == true { m[CODE_AT] <= field_d(w) && field_d(w) < m[USED] } else { true }
 }
 
-spec fn last_of(m: &[u64], f: usize) -> usize {
-    if f + 1 < m[FUNC_COUNT] { entry_of(m, f + 1) } else { m[USED] }
+spec fn special_fits(m: &[u64], j: usize, w: usize, shape: usize) -> bool {
+    if has(shape, SPECIAL) == true { special_good(m, j, w) == true } else { true }
 }
 
-spec fn function_right(m: &[u64], f: usize) -> bool {
-    m[CODE_AT] <= entry_of(m, f) && entry_of(m, f) + 1 < last_of(m, f) && last_of(m, f) <= m[USED]
-        && m[m[FUNCS] + 2 * f] < m[TYPE_COUNT]
-        && first_field(m, entry_of(m, f)) < second_field(m, entry_of(m, f))
-        && far_field(m, entry_of(m, f)) <= first_field(m, entry_of(m, f))
-        && steps_right(m, entry_of(m, f) + 1, last_of(m, f), entry_of(m, f) + 1,
-            first_field(m, entry_of(m, f)), second_field(m, entry_of(m, f)), last_of(m, f) - entry_of(m, f)) == true
+spec fn word_fits(m: &[u64], j: usize, w: usize, shape: usize) -> bool {
+    cells_fit(w, shape, m[WIDEST]) == true && place_fits(m, w, shape) == true && special_fits(m, j, w, shape) == true
 }
 
-spec fn functions_right(m: &[u64], n: usize) -> bool {
-    if n == 0 { true } else { functions_right(m, n - 1) == true && function_right(m, n - 1) == true }
+spec fn word_safe(m: &[u64], j: usize) -> bool { word_fits(m, j, m[j], shape(field_op(m[j]))) == true }
+
+spec fn words_safe(m: &[u64], from: usize, n: usize) -> bool {
+    if n == 0 { true } else { words_safe(m, from, n - 1) == true && word_safe(m, from + (n - 1)) == true }
 }
 
-spec fn module_right(m: &[u64]) -> bool {
-    m[KIND] == FAMOUS && m[USED] <= m.len() && m[USED] <= TARGETS && HEAD <= m[TYPES]
-        && m[TYPES] + 2 * m[TYPE_COUNT] <= m[FUNCS] && m[FUNCS] + 2 * m[FUNC_COUNT] <= m[GLOBALS]
-        && m[GLOBALS] + 2 * m[GLOBAL_COUNT] == m[TABLE_AT] && m[TABLE_AT] + m[TABLE_LEN] == m[CODE_AT]
-        && m[CODE_AT] <= m[USED] && m[STUB + 1] == OP_HALT && functions_right(m, m[FUNC_COUNT]) == true
+lemma words_at(m: &[u64], from: usize, n: usize, k: usize)
+    ensures words_safe(m, from, n) == true && k < n ==> word_safe(m, from + k) == true
+{
+    induction n;
 }
 
-spec fn entry_with_type(m: &[u64], word: usize, n: usize) -> bool {
-    if n == 0 { false } else {
-        word == (m[m[TYPES] + 2 * m[m[FUNCS] + 2 * (n - 1)]] / 4294967296 + 1) * 4294967296 + entry_of(m, n - 1)
-            || entry_with_type(m, word, n - 1) == true
-    }
+spec fn entry_good(m: &[u64], place: usize) -> bool {
+    m[CODE_AT] + 2 <= place && place < m[USED] && good_head(m[place], m[WIDEST]) == true
 }
 
-spec fn table_right(m: &[u64], n: usize) -> bool {
+spec fn entries_good(m: &[u64], n: usize) -> bool {
     if n == 0 { true } else {
-        table_right(m, n - 1) == true
-            && (m[m[TABLE_AT] + (n - 1)] == 0 || entry_with_type(m, m[m[TABLE_AT] + (n - 1)], m[FUNC_COUNT]) == true)
+        entries_good(m, n - 1) == true && m[m[FUNCS] + 2 * (n - 1)] < m[TYPE_COUNT]
+            && entry_good(m, m[m[FUNCS] + 2 * (n - 1) + 1]) == true
     }
 }
 
-spec fn running(m: &[u64], stack: &[u64], pc: usize, base: usize, f: usize) -> bool {
-    entry_of(m, f) < pc && pc < last_of(m, f)
-        && begins(m, entry_of(m, f) + 1, pc, last_of(m, f) - entry_of(m, f)) == true
-        && base + second_field(m, entry_of(m, f)) <= stack.len()
+spec fn areas_right(m: &[u64]) -> bool {
+    m[USED] <= m.len() && m[USED] <= TARGETS && HEAD <= m[TYPES] && m[TYPES] + 2 * m[TYPE_COUNT] <= m[FUNCS]
+        && m[FUNCS] + 2 * m[FUNC_COUNT] <= m[GLOBALS] && m[GLOBALS] + 2 * m[GLOBAL_COUNT] == m[TABLE_AT]
+        && m[TABLE_AT] + m[TABLE_LEN] == m[CODE_AT] && m[CODE_AT] + 4 <= m[USED]
+        && m[GLOBALS_IMPORTED] <= m[GLOBAL_COUNT] && m[PAGES_LEAST] <= m[PAGES_MOST] && m[PAGES_MOST] <= 65536 && 1 <= m[WIDEST] && m[WIDEST] <= FRAME_MOST
+        && (field_op(m[m[CODE_AT]]) == OP_HALT || field_op(m[m[CODE_AT]]) == OP_CALL)
+        && m[m[CODE_AT] + 1] == OP_HALT && field_op(m[m[USED] - 2]) == OP_UNREACHABLE
+        && field_op(m[m[USED] - 1]) == OP_UNREACHABLE
 }
 
-spec fn runs_somewhere(m: &[u64], stack: &[u64], pc: usize, base: usize, n: usize) -> bool {
-    if n == 0 { false } else {
-        running(m, stack, pc, base, n - 1) == true || runs_somewhere(m, stack, pc, base, n - 1) == true
+spec fn part(pc: usize, code: usize, end: usize) -> usize {
+    if pc == code { 0 } else { if pc == code + 1 { 1 } else { if pc + 2 == end { 2 } else { if pc + 1 == end { 3 } else { 4 } } } }
+}
+
+lemma place_known(m: &[u64], pc: usize)
+    requires areas_right(m) == true
+    ensures pc == m[CODE_AT] ==> field_op(m[pc]) == OP_HALT || field_op(m[pc]) == OP_CALL, pc == m[CODE_AT] + 1 ==> m[pc] == OP_HALT,
+        pc + 2 == m[USED] ==> field_op(m[pc]) == OP_UNREACHABLE, pc + 1 == m[USED] ==> field_op(m[pc]) == OP_UNREACHABLE
+{
+}
+
+lemma halt_known(w: usize)
+    ensures w == OP_HALT ==> field_op(w) == OP_HALT
+{
+}
+
+lemma place_parts(m: &[u64], pc: usize)
+    requires areas_right(m) == true, m[CODE_AT] <= pc, pc < m[USED]
+    ensures part(pc, m[CODE_AT], m[USED]) <= 4 && field_op(m[pc]) != OP_UNREACHABLE ==> pc + 2 < m[USED],
+        part(pc, m[CODE_AT], m[USED]) <= 4 && field_op(m[pc]) != OP_HALT && field_op(m[pc]) != OP_CALL ==> m[CODE_AT] + 2 <= pc,
+        part(pc, m[CODE_AT], m[USED]) <= 4 && field_op(m[pc]) == OP_CALL ==> pc != m[CODE_AT] + 1
+{
+    place_known(m, pc);
+    halt_known(m[pc]);
+}
+
+lemma place_goes_on(m: &[u64], pc: usize)
+    requires areas_right(m) == true, m[CODE_AT] <= pc, pc < m[USED]
+    ensures field_op(m[pc]) != OP_UNREACHABLE ==> pc + 2 < m[USED],
+        field_op(m[pc]) != OP_HALT && field_op(m[pc]) != OP_CALL ==> m[CODE_AT] + 2 <= pc,
+        field_op(m[pc]) == OP_CALL ==> pc != m[CODE_AT] + 1
+{
+    place_parts(m, pc);
+}
+
+lemma fits(m: &[u64], pc: usize, op: usize, kind: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], field_op(m[pc]) == op,
+        shape(op) == kind
+    ensures word_fits(m, pc, m[pc], kind) == true
+{
+    words_at(m, m[CODE_AT], m[USED] - m[CODE_AT], pc - m[CODE_AT]);
+}
+
+lemma fits_0(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 0
+    ensures field_a(w) < m[WIDEST]
+{
+    fits(m, pc, op, 0);
+}
+
+lemma fits_1(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 1
+    ensures field_a(w) < m[WIDEST], field_b(w) < m[WIDEST]
+{
+    fits(m, pc, op, 1);
+}
+
+lemma fits_3(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 3
+    ensures field_a(w) < m[WIDEST], field_b(w) < m[WIDEST], field_d(w) < m[WIDEST]
+{
+    fits(m, pc, op, 3);
+}
+
+lemma fits_4(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 4
+    ensures field_a(w) < m[WIDEST], m[CODE_AT] <= field_d(w), field_d(w) < m[USED]
+{
+    fits(m, pc, op, 4);
+}
+
+lemma fits_5(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 5
+    ensures field_a(w) < m[WIDEST], field_b(w) < m[WIDEST], m[CODE_AT] <= field_d(w), field_d(w) < m[USED]
+{
+    fits(m, pc, op, 5);
+}
+
+lemma fits_8(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 8
+    ensures field_a(w) < m[WIDEST], special_good(m, pc, w) == true
+{
+    fits(m, pc, op, 8);
+}
+
+lemma fits_9(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 9
+    ensures field_a(w) < m[WIDEST], field_b(w) < m[WIDEST], special_good(m, pc, w) == true
+{
+    fits(m, pc, op, 9);
+}
+
+lemma fits_11(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op,
+        shape(op) == 11
+    ensures field_a(w) < m[WIDEST], field_b(w) < m[WIDEST], field_d(w) < m[WIDEST], special_good(m, pc, w) == true
+{
+    fits(m, pc, op, 11);
+}
+
+spec fn slot_word(m: &[u64], w: usize) -> bool {
+    if w == 0 { true } else { entry_good(m, w % 4294967296) == true }
+}
+
+spec fn slot_good(m: &[u64], k: usize) -> bool { slot_word(m, m[m[TABLE_AT] + k]) == true }
+
+spec fn table_good(m: &[u64], n: usize) -> bool {
+    if n == 0 { true } else { table_good(m, n - 1) == true && slot_good(m, n - 1) == true }
+}
+
+spec fn module_safe(m: &[u64]) -> bool {
+    m[CODE_AT] <= m[USED] && m[KIND] == FAMOUS && areas_right(m) == true && entries_good(m, m[FUNC_COUNT]) == true
+        && words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true && table_good(m, m[TABLE_LEN]) == true
+}
+
+spec fn back_good(m: &[u64], word: usize, k: usize, end: usize) -> bool {
+    m[CODE_AT] <= word % 16777216 && word % 16777216 < m[USED] && word / 16777216 + m[WIDEST] <= k
+        && (k + 1 != end || word == m[CODE_AT] + 1)
+}
+
+lemma rows_at(m: &[u64], at: usize, code: usize, end: usize, n: usize, k: usize)
+    ensures rows_good(m, at, code, end, n) == true && k < n ==> code <= field_d(m[at + k]) && field_d(m[at + k]) < end
+{
+    induction n;
+}
+
+lemma table_moved(m: &[u64], n: usize)
+    requires n == m[TABLE_LEN], table_good(m, n) == true
+    ensures table_good(m, m[TABLE_LEN]) == true
+{
+}
+
+lemma table_at(m: &[u64], n: usize, k: usize)
+    ensures table_good(m, n) == true && k < n ==> slot_good(m, k) == true
+{
+    induction n;
+}
+
+lemma call_goes(m: &[u64], pc: usize, w: usize, top: usize, end: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == OP_CALL, areas_right(m) == true,
+        m[CODE_AT] + 2 <= pc ==> top < end
+    ensures field_a(w) < m[WIDEST], m[CODE_AT] <= field_d(w), field_d(w) + 1 < m[USED],
+        good_head(m[field_d(w)], m[WIDEST]) == true, pc + 1 < 16777216, top == end ==> pc == m[CODE_AT]
+{
+    place_goes_on(m, pc);
+    fits(m, pc, OP_CALL, 8);
+    place_goes_on(m, field_d(w));
+}
+
+lemma table_goes(m: &[u64], k: usize)
+    requires areas_right(m) == true, table_good(m, m[TABLE_LEN]) == true, k < m[TABLE_LEN], m[m[TABLE_AT] + k] != 0
+    ensures m[CODE_AT] <= m[m[TABLE_AT] + k] % 4294967296, m[m[TABLE_AT] + k] % 4294967296 + 1 < m[USED],
+        good_head(m[m[m[TABLE_AT] + k] % 4294967296], m[WIDEST]) == true
+{
+    table_at(m, m[TABLE_LEN], k);
+    place_goes_on(m, m[m[TABLE_AT] + k] % 4294967296);
+}
+
+lemma head_goes(m: &[u64], target: usize, head: usize)
+    requires good_head(m[target], m[WIDEST]) == true, m[target] == head
+    ensures (head >> 8 & 65535) < m[WIDEST], head >> 40 <= (head >> 8 & 65535)
+{
+}
+
+lemma entry_goes(m: &[u64], k: usize, entry: usize, target: usize)
+    requires areas_right(m) == true, table_good(m, m[TABLE_LEN]) == true, k < m[TABLE_LEN], m[m[TABLE_AT] + k] == entry,
+        entry != 0, target == entry % 4294967296
+    ensures m[CODE_AT] <= target, target + 1 < m[USED], good_head(m[target], m[WIDEST]) == true
+{
+    table_goes(m, k);
+}
+
+lemma row_goes(m: &[u64], pc: usize, w: usize, k: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == OP_TABLE, k <= field_d(w)
+    ensures pc + 1 + k < m[USED], m[CODE_AT] <= field_d(m[pc + 1 + k]), field_d(m[pc + 1 + k]) < m[USED]
+{
+    fits(m, pc, OP_TABLE, 8);
+    rows_at(m, pc + 1, m[CODE_AT], m[USED], field_d(w) + 1, k);
+}
+
+lemma zero_goes(m: &[u64], pc: usize, w: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == OP_ZERO
+    ensures field_a(w) + field_d(w) <= m[WIDEST]
+{
+    fits(m, pc, OP_ZERO, 8);
+}
+
+lemma global_goes(m: &[u64], pc: usize, w: usize, op: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == op, op == OP_GET || op == OP_PUT
+    ensures field_a(w) < m[WIDEST], m[GLOBALS] <= w / 16777216, w / 16777216 < m[TABLE_AT]
+{
+    fits(m, pc, op, 8);
+}
+
+lemma pick_goes(m: &[u64], pc: usize, w: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == OP_PICK
+    ensures field_d(m[pc + 1]) < m[WIDEST]
+{
+    fits(m, pc, OP_PICK, 11);
+}
+
+lemma through_goes(m: &[u64], pc: usize, w: usize)
+    requires words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, m[CODE_AT] <= pc, pc < m[USED], m[pc] == w, field_op(w) == OP_CALLI, areas_right(m) == true
+    ensures 1 <= field_d(w), pc + 1 < 16777216, m[CODE_AT] + 2 <= pc
+{
+    place_goes_on(m, pc);
+    fits(m, pc, OP_CALLI, 9);
+}
+
+lemma back_kept(a: &[u64], b: &[u64], word: usize, k: usize, end: usize)
+    requires a[CODE_AT] == b[CODE_AT], a[USED] == b[USED], a[WIDEST] == b[WIDEST]
+    ensures back_good(a, word, k, end) == true ==> back_good(b, word, k, end) == true
+{
+}
+
+lemma back_made(m: &[u64], word: usize, k: usize, end: usize, pc: usize, base: usize)
+    requires word % 16777216 == pc, word / 16777216 == base, m[CODE_AT] <= pc, pc < m[USED], base + m[WIDEST] <= k,
+        k + 1 == end ==> pc == m[CODE_AT] + 1, k + 1 == end ==> base == 0
+    ensures back_good(m, word, k, end) == true
+{
+}
+
+spec fn backs_good(m: &[u64], stack: &[u64], top: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        backs_good(m, stack, top, n - 1) == true && back_good(m, stack[top + (n - 1)], top + (n - 1), stack.len()) == true
     }
 }
 
-spec fn link_of(m: &[u64], pc: usize, n: usize) -> usize {
-    if n == 0 { 0 } else {
-        if entry_of(m, n - 1) <= pc { first_field(m, entry_of(m, n - 1)) } else { link_of(m, pc, n - 1) }
-    }
+lemma backs_at(m: &[u64], stack: &[u64], top: usize, n: usize, k: usize)
+    ensures backs_good(m, stack, top, n) == true && k < n ==> back_good(m, stack[top + k], top + k, stack.len()) == true
+{
+    induction n;
 }
 
-spec fn frames_right(m: &[u64], stack: &[u64], pc: usize, base: usize, n: usize) -> bool {
-    if n == 0 { false } else {
-        if pc == STUB + 1 { base == 0 } else {
-            runs_somewhere(m, stack, pc, base, m[FUNC_COUNT]) == true
-                && stack[base + link_of(m, pc, m[FUNC_COUNT])] / 4294967296 <= base
-                && frames_right(m, stack, stack[base + link_of(m, pc, m[FUNC_COUNT])] % 4294967296,
-                    base - stack[base + link_of(m, pc, m[FUNC_COUNT])] / 4294967296, n - 1) == true
-        }
-    }
+lemma backs_from(m: &[u64], stack: &[u64], top: usize, n: usize)
+    requires forall k in 0..n: back_good(m, stack[top + k], top + k, stack.len()) == true
+    ensures backs_good(m, stack, top, n) == true
+{
+    induction n;
 }
 
-spec fn machine_right(m: &[u64], stack: &[u64], mem: &[u8]) -> bool {
-    module_right(m) == true && table_right(m, m[TABLE_LEN]) == true && m[SIZE_NOW] <= mem.len()
-        && m[SIZE_NOW] % 65536 == 0 && m[PAGES_MOST] * 65536 <= mem.len()
-        && (m[PC] == STUB && m[FRAME] == 0 && op_at(m, STUB) == OP_CALL && first_field(m, STUB) == 0
-                && is_entry(m, far_field(m, STUB), m[FUNC_COUNT]) == true
-            || frames_right(m, stack, m[PC], m[FRAME], stack.len() + 1) == true)
+spec fn size_right(m: &[u64], mem: &[u8]) -> bool {
+    m[SIZE_NOW] % 65536 == 0 && m[SIZE_NOW] <= m[PAGES_MOST] * 65536 && m[PAGES_MOST] * 65536 <= mem.len()
+}
+
+spec fn fresh(m: &[u64]) -> bool {
+    m[FRAME] == 0 && (m[PC] == m[CODE_AT] || m[PC] == m[CODE_AT] + 1)
+}
+
+spec fn stack_right(m: &[u64], stack: &[u64], top: usize) -> bool {
+    top <= stack.len() && m[CODE_AT] <= m[PC] && m[PC] < m[USED] && m[FRAME] + m[WIDEST] <= top
+        && (top < stack.len() || fresh(m) == true)
+        && backs_good(m, stack, top, stack.len() - top) == true
+}
+
+spec fn placed(m: &[u64], stack: &[u64]) -> bool {
+    if m[TOP] == 0 { fresh(m) == true } else { stack_right(m, stack, m[TOP]) == true }
+}
+
+spec fn machine_safe(m: &[u64], stack: &[u64], mem: &[u8]) -> bool {
+    module_safe(m) == true && size_right(m, mem) == true
+        && placed(m, stack) == true
+}
+
+spec fn ready(m: &[u64], mem: &[u8]) -> bool {
+    module_safe(m) == true && size_right(m, mem) == true && fresh(m) == true
+        && m[TOP] == 0
+}
+
+spec fn table_like(a: &[u64], b: &[u64]) -> bool {
+    a.len() == b.len() && a[USED] == b[USED] && a[TYPES] == b[TYPES] && a[TYPE_COUNT] == b[TYPE_COUNT]
+        && a[FUNCS] == b[FUNCS] && a[FUNC_COUNT] == b[FUNC_COUNT] && a[GLOBALS] == b[GLOBALS]
+        && a[GLOBAL_COUNT] == b[GLOBAL_COUNT] && a[GLOBALS_IMPORTED] == b[GLOBALS_IMPORTED]
+        && a[TABLE_AT] == b[TABLE_AT] && a[TABLE_LEN] == b[TABLE_LEN] && a[CODE_AT] == b[CODE_AT] && a[WIDEST] == b[WIDEST]
+}
+
+lemma table_high(m: &[u64])
+    requires areas_right(m) == true
+    ensures HEAD <= m[FUNCS], HEAD <= m[GLOBALS], m[GLOBALS] <= m[TABLE_AT], m[TABLE_AT] <= m[CODE_AT], m[CODE_AT] + 4 <= m[USED],
+        m[USED] <= m.len(), m[USED] <= 16777216, m[PAGES_LEAST] <= m[PAGES_MOST], m[PAGES_MOST] <= 65536,
+        1 <= m[WIDEST], m[WIDEST] <= FRAME_MOST,
+        m[FUNCS] + 2 * m[FUNC_COUNT] <= m[GLOBALS], m[TABLE_AT] + m[TABLE_LEN] == m[CODE_AT],
+        m[TYPES] + 2 * m[TYPE_COUNT] <= m[FUNCS], HEAD <= m[TYPES], m[GLOBALS] + 2 * m[GLOBAL_COUNT] == m[TABLE_AT],
+        m[GLOBALS_IMPORTED] <= m[GLOBAL_COUNT]
+{
+}
+
+lemma rows_kept(a: &[u64], b: &[u64], at: usize, n: usize)
+    requires a[CODE_AT] == b[CODE_AT], a[USED] == b[USED], a[CODE_AT] < at, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures at + n <= a[USED] && rows_good(a, at, a[CODE_AT], a[USED], n) == true
+        ==> rows_good(b, at, b[CODE_AT], b[USED], n) == true
+{
+    induction n;
+}
+
+lemma row_kept(a: &[u64], b: &[u64], j: usize, w: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures field_op(w) == OP_TABLE && special_good(a, j, w) == true ==> special_good(b, j, w) == true
+{
+    rows_kept(a, b, j + 1, field_d(w) + 1);
+}
+
+lemma call_kept(a: &[u64], b: &[u64], j: usize, w: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures field_op(w) == OP_CALL && special_good(a, j, w) == true ==> special_good(b, j, w) == true
+{
+}
+
+lemma pick_kept(a: &[u64], b: &[u64], j: usize, w: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures field_op(w) == OP_PICK && special_good(a, j, w) == true ==> special_good(b, j, w) == true
+{
+}
+
+lemma other_kept(a: &[u64], b: &[u64], j: usize, w: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures field_op(w) != OP_TABLE && field_op(w) != OP_CALL && field_op(w) != OP_PICK && special_good(a, j, w) == true ==> special_good(b, j, w) == true
+{
+}
+
+lemma special_kept(a: &[u64], b: &[u64], j: usize, w: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures special_good(a, j, w) == true ==> special_good(b, j, w) == true
+{
+    row_kept(a, b, j, w);
+    call_kept(a, b, j, w);
+    pick_kept(a, b, j, w);
+    other_kept(a, b, j, w);
+}
+
+lemma place_fits_kept(a: &[u64], b: &[u64], w: usize, c: usize)
+    requires table_like(a, b) == true
+    ensures place_fits(a, w, c) == true ==> place_fits(b, w, c) == true
+{
+}
+
+lemma cells_fit_kept(a: &[u64], b: &[u64], w: usize, c: usize)
+    requires table_like(a, b) == true
+    ensures cells_fit(w, c, a[WIDEST]) == true ==> cells_fit(w, c, b[WIDEST]) == true
+{
+}
+
+lemma special_fits_kept(a: &[u64], b: &[u64], j: usize, w: usize, c: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures special_fits(a, j, w, c) == true ==> special_fits(b, j, w, c) == true
+{
+    special_kept(a, b, j, w);
+}
+
+lemma fits_kept(a: &[u64], b: &[u64], j: usize, w: usize, c: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures word_fits(a, j, w, c) == true ==> word_fits(b, j, w, c) == true
+{
+    cells_fit_kept(a, b, w, c);
+    place_fits_kept(a, b, w, c);
+    special_fits_kept(a, b, j, w, c);
+}
+
+lemma word_is(m: &[u64], j: usize, w: usize)
+    ensures m[j] == w && word_fits(m, j, w, shape(field_op(w))) == true ==> word_safe(m, j) == true
+{
+}
+
+lemma word_kept(a: &[u64], b: &[u64], j: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures a[j] == b[j] && word_safe(a, j) == true ==> word_safe(b, j) == true
+{
+    fits_kept(a, b, j, a[j], shape(field_op(a[j])));
+    word_is(b, j, a[j]);
+}
+
+lemma words_from(m: &[u64], from: usize, n: usize)
+    requires forall k in 0..n: word_safe(m, from + k) == true
+    ensures words_safe(m, from, n) == true
+{
+    induction n;
+}
+
+spec fn side(j: usize, first: usize) -> usize { if j <= first { 0 } else { 1 } }
+
+lemma word_same(a: &[u64], b: &[u64], j: usize)
+    requires table_like(a, b) == true, a[CODE_AT] <= j, j < a[USED], forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k],
+        word_safe(b, a[CODE_AT]) == true
+    ensures side(j, a[CODE_AT]) <= 1 && word_safe(a, j) == true ==> word_safe(b, j) == true
+{
+    word_kept(a, b, j);
+}
+
+lemma word_there(a: &[u64], b: &[u64], n: usize, k: usize)
+    requires table_like(a, b) == true, forall i in a[CODE_AT] + 1..a[USED]: a[i] == b[i], a[CODE_AT] + n <= a[USED], k < n,
+        word_safe(b, a[CODE_AT]) == true, words_safe(a, a[CODE_AT], n) == true
+    ensures word_safe(b, a[CODE_AT] + k) == true
+{
+    words_at(a, a[CODE_AT], n, k);
+    word_same(a, b, a[CODE_AT] + k);
+}
+
+lemma words_kept(a: &[u64], b: &[u64], n: usize)
+    requires table_like(a, b) == true, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k], a[CODE_AT] + n <= a[USED],
+        word_safe(b, a[CODE_AT]) == true, words_safe(a, a[CODE_AT], n) == true
+    ensures words_safe(b, a[CODE_AT], n) == true
+{
+    forall k in 0..n: word_there(a, b, n, k);
+    words_from(b, a[CODE_AT], n);
+}
+
+lemma entry_kept(a: &[u64], b: &[u64], place: usize)
+    requires table_like(a, b) == true, forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures entry_good(a, place) == true ==> entry_good(b, place) == true
+{
+}
+
+lemma entries_kept(a: &[u64], b: &[u64], n: usize)
+    requires table_like(a, b) == true, areas_right(a) == true, n <= a[FUNC_COUNT],
+        forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k], forall k in HEAD..a[GLOBALS]: a[k] == b[k]
+    ensures entries_good(a, n) == true ==> entries_good(b, n) == true
+{
+    induction n;
+    entry_kept(a, b, a[a[FUNCS] + 2 * (n - 1) + 1]);
+}
+
+lemma table_kept(a: &[u64], b: &[u64], n: usize)
+    requires table_like(a, b) == true, areas_right(a) == true, n <= a[TABLE_LEN],
+        forall k in a[TABLE_AT]..a[CODE_AT]: a[k] == b[k], forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures table_good(a, n) == true ==> table_good(b, n) == true
+{
+    induction n;
+    entry_kept(a, b, a[a[TABLE_AT] + (n - 1)] % 4294967296);
+}
+
+lemma entries_at(m: &[u64], n: usize, f: usize)
+    ensures entries_good(m, n) == true && f < n ==> m[m[FUNCS] + 2 * f] < m[TYPE_COUNT]
+        && entry_good(m, m[m[FUNCS] + 2 * f + 1]) == true
+{
+    induction n;
+}
+
+lemma words_moved(m: &[u64], from: usize, n: usize)
+    requires words_safe(m, from, n) == true, from == m[CODE_AT], n == m[USED] - m[CODE_AT]
+    ensures words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true
+{
+}
+
+lemma areas_kept(a: &[u64], b: &[u64])
+    requires table_like(a, b) == true, areas_right(a) == true, b[PAGES_LEAST] <= b[PAGES_MOST], b[PAGES_MOST] <= 65536,
+        forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k],
+        field_op(b[a[CODE_AT]]) == OP_HALT || field_op(b[a[CODE_AT]]) == OP_CALL
+    ensures areas_right(b) == true
+{
+}
+
+lemma table_same(a: &[u64], b: &[u64])
+    requires table_like(a, b) == true, areas_right(a) == true, table_good(a, a[TABLE_LEN]) == true,
+        forall k in a[TABLE_AT]..a[CODE_AT]: a[k] == b[k], forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k]
+    ensures table_good(b, b[TABLE_LEN]) == true
+{
+    table_kept(a, b, a[TABLE_LEN]);
+    table_moved(b, a[TABLE_LEN]);
+}
+
+lemma at_start(m: &[u64])
+    requires m[FRAME] == 0, m[PC] == m[CODE_AT] || m[PC] == m[CODE_AT] + 1
+    ensures fresh(m) == true
+{
+}
+
+lemma module_parts(m: &[u64])
+    requires module_safe(m) == true
+    ensures areas_right(m) == true, entries_good(m, m[FUNC_COUNT]) == true, m[KIND] == FAMOUS,
+        words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, table_good(m, m[TABLE_LEN]) == true, m[CODE_AT] <= m[USED]
+{
+}
+
+lemma module_whole(m: &[u64], funcs: usize)
+    requires areas_right(m) == true, funcs == m[FUNC_COUNT], entries_good(m, funcs) == true, m[KIND] == FAMOUS,
+        words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true, table_good(m, m[TABLE_LEN]) == true
+    ensures module_safe(m) == true
+{
+    table_high(m);
+}
+
+lemma module_kept(a: &[u64], b: &[u64])
+    requires table_like(a, b) == true, module_safe(a) == true, a[KIND] == b[KIND], b[PAGES_LEAST] <= b[PAGES_MOST], b[PAGES_MOST] <= 65536,
+        forall k in HEAD..a[GLOBALS]: a[k] == b[k], forall k in a[CODE_AT] + 1..a[USED]: a[k] == b[k],
+        word_safe(b, a[CODE_AT]) == true, table_good(b, b[TABLE_LEN]) == true,
+        field_op(b[a[CODE_AT]]) == OP_HALT || field_op(b[a[CODE_AT]]) == OP_CALL
+    ensures module_safe(b) == true
+{
+    module_parts(a);
+    table_high(a);
+    areas_kept(a, b);
+    entries_kept(a, b, a[FUNC_COUNT]);
+    words_kept(a, b, a[USED] - a[CODE_AT]);
+    words_moved(b, a[CODE_AT], a[USED] - a[CODE_AT]);
+    module_whole(b, a[FUNC_COUNT]);
+}
+
+lemma module_same(a: &[u64], b: &[u64])
+    requires table_like(a, b) == true, module_safe(a) == true, a[KIND] == b[KIND], b[PAGES_LEAST] <= b[PAGES_MOST], b[PAGES_MOST] <= 65536,
+        forall k in HEAD..a[GLOBALS]: a[k] == b[k], forall k in a[CODE_AT]..a[USED]: a[k] == b[k],
+        table_good(b, b[TABLE_LEN]) == true
+    ensures module_safe(b) == true
+{
+    module_parts(a);
+    table_high(a);
+    words_at(a, a[CODE_AT], a[USED] - a[CODE_AT], 0);
+    word_kept(a, b, a[CODE_AT]);
+    module_kept(a, b);
+}
+
+lemma stack_made(m: &[u64], stack: &[u64], top: usize)
+    requires top <= stack.len(), m[CODE_AT] <= m[PC], m[PC] < m[USED], m[FRAME] + m[WIDEST] <= top,
+        top == stack.len() ==> m[FRAME] == 0, top == stack.len() ==> m[PC] < m[CODE_AT] + 2,
+        forall k in top..stack.len(): back_good(m, stack[k], k, stack.len()) == true
+    ensures stack_right(m, stack, top) == true
+{
+    backs_from(m, stack, top, stack.len() - top);
+}
+
+lemma stack_parts(m: &[u64], stack: &[u64], top: usize)
+    requires stack_right(m, stack, top) == true
+    ensures top <= stack.len(), m[CODE_AT] <= m[PC], m[PC] < m[USED], m[FRAME] + m[WIDEST] <= top,
+        top == stack.len() ==> m[FRAME] == 0, top == stack.len() ==> m[PC] < m[CODE_AT] + 2,
+        backs_good(m, stack, top, stack.len() - top) == true
+{
+}
+
+lemma size_kept(a: &[u64], b: &[u64], mem: &[u8])
+    requires size_right(a, mem) == true, a[SIZE_NOW] == b[SIZE_NOW], a[PAGES_MOST] == b[PAGES_MOST]
+    ensures size_right(b, mem) == true
+{
+}
+
+lemma stack_kept(a: &[u64], b: &[u64], stack: &[u64], top: usize)
+    requires stack_right(a, stack, top) == true, a[CODE_AT] == b[CODE_AT], a[USED] == b[USED], a[WIDEST] == b[WIDEST],
+        a[PC] == b[PC], a[FRAME] == b[FRAME]
+    ensures stack_right(b, stack, top) == true
+{
+    stack_parts(a, stack, top);
+    forall k in 0..stack.len() - top: backs_at(a, stack, top, stack.len() - top, k);
+    forall k in top..stack.len(): back_kept(a, b, stack[k], k, stack.len());
+    stack_made(b, stack, top);
+}
+
+lemma stack_moved(m: &[u64], n: &[u64], a: &[u64], b: &[u64], top: usize)
+    requires stack_right(m, a, top) == true, a.len() == b.len(), forall k in top..a.len(): a[k] == b[k],
+        m[CODE_AT] == n[CODE_AT], m[USED] == n[USED], m[WIDEST] == n[WIDEST], m[PC] == n[PC], m[FRAME] == n[FRAME]
+    ensures stack_right(n, b, top) == true
+{
+    stack_parts(m, a, top);
+    forall k in 0..a.len() - top: backs_at(m, a, top, a.len() - top, k);
+    forall k in top..a.len(): back_kept(m, n, a[k], k, a.len());
+    stack_made(n, b, top);
+}
+
+lemma runs_on(m: &[u64], stack: &[u64], mem: &[u8])
+    requires module_safe(m) == true, size_right(m, mem) == true, 1 <= m[TOP], stack_right(m, stack, m[TOP]) == true
+    ensures machine_safe(m, stack, mem) == true, m[KIND] == FAMOUS
+{
+}
+
+lemma stands(m: &[u64], stack: &[u64], mem: &[u8])
+    requires module_safe(m) == true, size_right(m, mem) == true, m[TOP] == 0, fresh(m) == true
+    ensures machine_safe(m, stack, mem) == true, m[KIND] == FAMOUS
+{
+}
+
+lemma start_word(place: usize, w: usize)
+    requires w == OP_CALL + place * 1099511627776
+    ensures field_op(w) == OP_CALL, field_a(w) == 0, field_d(w) == place
+{
+}
+
+lemma entry_near(m: &[u64], place: usize)
+    requires areas_right(m) == true, entry_good(m, place) == true
+    ensures place < 16777216
+{
+}
+
+lemma call_made(m: &[u64], j: usize, place: usize, w: usize)
+    requires areas_right(m) == true, entry_good(m, place) == true, field_op(w) == OP_CALL, field_a(w) == 0, field_d(w) == place,
+        m[j] == w
+    ensures word_safe(m, j) == true
+{
+}
+
+spec fn same_place(k: usize, to: usize) -> usize { if k == to { 0 } else { 1 } }
+
+lemma slot_word_kept(a: &[u64], b: &[u64], w: usize)
+    requires table_like(a, b) == true, forall i in a[CODE_AT] + 1..a[USED]: a[i] == b[i]
+    ensures slot_word(a, w) == true ==> slot_word(b, w) == true
+{
+    entry_kept(a, b, w % 4294967296);
+}
+
+lemma slot_is(m: &[u64], k: usize, w: usize)
+    ensures m[m[TABLE_AT] + k] == w && slot_word(m, w) == true ==> slot_good(m, k) == true
+{
+}
+
+lemma slot_other(a: &[u64], b: &[u64], k: usize)
+    requires table_like(a, b) == true, forall i in a[CODE_AT] + 1..a[USED]: a[i] == b[i]
+    ensures b[b[TABLE_AT] + k] == a[a[TABLE_AT] + k] && slot_good(a, k) == true ==> slot_good(b, k) == true
+{
+    slot_word_kept(a, b, a[a[TABLE_AT] + k]);
+    slot_is(b, k, a[a[TABLE_AT] + k]);
+}
+
+lemma slot_set(a: &[u64], b: &[u64], k: usize, to: usize)
+    requires table_like(a, b) == true, a[TABLE_AT] == b[TABLE_AT], forall i in a[CODE_AT] + 1..a[USED]: a[i] == b[i], k < a[TABLE_LEN],
+        forall i in 0..a[TABLE_LEN]: i != to ==> a[a[TABLE_AT] + i] == b[a[TABLE_AT] + i], slot_good(b, to) == true
+    ensures same_place(k, to) <= 1 && slot_good(a, k) == true ==> slot_good(b, k) == true
+{
+    slot_other(a, b, k);
+}
+
+lemma slot_there(a: &[u64], b: &[u64], k: usize, to: usize)
+    requires table_like(a, b) == true, a[TABLE_AT] == b[TABLE_AT], forall i in a[CODE_AT] + 1..a[USED]: a[i] == b[i], k < a[TABLE_LEN],
+        forall i in 0..a[TABLE_LEN]: i != to ==> a[a[TABLE_AT] + i] == b[a[TABLE_AT] + i], slot_good(b, to) == true,
+        table_good(a, a[TABLE_LEN]) == true
+    ensures slot_good(b, k) == true
+{
+    table_at(a, a[TABLE_LEN], k);
+    slot_set(a, b, k, to);
+}
+
+lemma table_from(m: &[u64], n: usize)
+    requires forall k in 0..n: slot_good(m, k) == true
+    ensures table_good(m, n) == true
+{
+    induction n;
+}
+
+lemma table_set(a: &[u64], b: &[u64], to: usize)
+    requires table_like(a, b) == true, forall i in a[CODE_AT] + 1..a[USED]: a[i] == b[i], table_good(a, a[TABLE_LEN]) == true,
+        forall i in 0..a[TABLE_LEN]: i != to ==> a[a[TABLE_AT] + i] == b[a[TABLE_AT] + i], slot_good(b, to) == true
+    ensures table_good(b, b[TABLE_LEN]) == true
+{
+    forall k in 0..a[TABLE_LEN]: slot_there(a, b, k, to);
+    table_from(b, a[TABLE_LEN]);
+    table_moved(b, a[TABLE_LEN]);
+}
+
+lemma zeros_good(m: &[u64], n: usize)
+    requires forall k in 0..n: m[m[TABLE_AT] + k] == 0
+    ensures table_good(m, n) == true
+{
+    induction n;
+}
+
+lemma placed_right(a: &[u64], b: &[u64], stack: &[u64])
+    requires placed(a, stack) == true, a[CODE_AT] == b[CODE_AT], a[USED] == b[USED], a[WIDEST] == b[WIDEST],
+        a[PC] == b[PC], a[FRAME] == b[FRAME], a[TOP] != 0 ==> b[TOP] == a[TOP], a[TOP] == 0 ==> b[TOP] == stack.len(),
+        a[TOP] == 0 ==> b[WIDEST] <= stack.len(), b[CODE_AT] + 4 <= b[USED]
+    ensures stack_right(b, stack, b[TOP]) == true
+{
+    forall k in 0..stack.len() - a[TOP]: backs_at(a, stack, a[TOP], stack.len() - a[TOP], k);
+    forall k in a[TOP]..stack.len(): back_kept(a, b, stack[k], k, stack.len());
+    stack_made(b, stack, b[TOP]);
+}
+
+lemma ready_runs(m: &[u64], stack: &[u64], mem: &[u8])
+    requires ready(m, mem) == true
+    ensures machine_safe(m, stack, mem) == true
+{
 }
 
 fn leb(s: &[u8], at: usize, end: usize) -> (usize, usize)
-    requires end <= s.len()
+    requires end <= s.len(), s.len() < 4294967296
+    ensures result.0 < 4294967296, result.1 == BAD || at < result.1 && result.1 <= end
 {
     let mut i = at;
     let mut shift = 0;
     let mut v = 0;
-    while i < end {
+    while i < end
+        invariant at <= i, i <= end || i == at, shift == 7 * (i - at), shift <= 28
+    {
         let c = s[i];
         i = i + 1;
         if shift == 28 {
             if c > 15 { return (0, BAD); }
-            return (v | c << 28, i);
+            return ((v | c << 28) & LOW, i);
         }
         v = v | (c & 127) << shift;
-        if c < 128 { return (v, i); }
+        if c < 128 { return (v & LOW, i); }
         shift = shift + 7;
     }
     return (0, BAD);
 }
 
 fn signed(s: &[u8], at: usize, end: usize, bits: usize) -> (usize, usize)
-    requires end <= s.len(), bits == 32 || bits == 64
+    requires end <= s.len(), s.len() < 4294967296, bits == 32 || bits == 64
+    ensures bits == 32 ==> result.0 < 4294967296, result.1 == BAD || at < result.1 && result.1 <= end
 {
     let mut i = at;
     let mut shift = 0;
     let mut v = 0;
-    let last = bits / 7 * 7;
-    while i < end {
+    let mut last = 63;
+    if bits == 32 { last = 28; }
+    while i < end
+        invariant at <= i, i <= end || i == at, shift == 7 * (i - at), shift <= last, last == 28 || last == 63
+    {
         let c = s[i];
         i = i + 1;
         v = v | (c & 127) << shift;
@@ -581,7 +1179,9 @@ fn letters(s: &[u8], from: usize, end: usize) -> bool
     requires from <= end, end <= s.len()
 {
     let mut i = from;
-    while i < end {
+    while i < end
+        invariant i <= end
+    {
         let c = s[i];
         i = i + 1;
         if c < 128 { continue; }
@@ -605,7 +1205,8 @@ fn letters(s: &[u8], from: usize, end: usize) -> bool
 }
 
 fn name(s: &[u8], at: usize, end: usize) -> usize
-    requires end <= s.len()
+    requires end <= s.len(), s.len() < 4294967296
+    ensures result == BAD || at < result && result <= end
 {
     let (n, i) = leb(s, at, end);
     if i > end { return BAD; }
@@ -629,25 +1230,68 @@ fn value_type(byte: usize) -> usize
     return 128 - byte;
 }
 
-fn append(m: &mut [u64], work: &mut [u64], value: usize) -> usize
-    requires work.len() >= WORK_LEAST
+inline fn read(a: &[u64], i: usize) -> usize
 {
-    let at = m[USED];
-    if at >= work[CODE_ROOM] { return fail(work, 3); }
-    m[at] = value;
+    if i < a.len() { return a[i]; }
+    return 0;
+}
+
+inline fn write(a: &mut [u64], i: usize, value: usize) -> usize
+{
+    if i < a.len() { a[i] = value; }
+    return 0;
+}
+
+inline fn low(a: &[u64], cell: usize) -> usize
+    requires cell < a.len()
+    ensures result <= LOW
+{
+    return a[cell] & LOW;
+}
+
+inline fn low_at(a: &[u64], i: usize) -> usize
+    ensures result <= LOW
+{
+    if i < a.len() { return a[i] & LOW; }
+    return 0;
+}
+
+inline fn byte(s: &[u8], i: usize) -> usize
+    ensures result <= 255
+{
+    if i < s.len() { return s[i]; }
+    return 0;
+}
+
+inline fn spot(work: &[u64], entry: usize) -> usize
+    requires work.len() >= WORK_LEAST
+    ensures result <= 3 * LOW
+{
+    return (work[VALUES] & LOW) + 2 * (entry & LOW);
+}
+
+fn append(m: &mut [u64], work: &mut [u64], value: usize) -> usize
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
+{
+    let at = low(m, USED);
+    if at >= low(work, CODE_ROOM) { return fail(work, 3); }
+    write(m, at, value);
     m[USED] = at + 1;
     return at;
 }
 
 fn same_bytes(s: &[u8], a: usize, b: usize, n: usize) -> bool
-    requires a + n <= s.len(), b + n <= s.len()
+    requires a + n <= s.len()
 {
+    if b > s.len() { return false; }
+    if n > s.len() - b { return false; }
     for k in 0..n { if s[a + k] != s[b + k] { return false; } }
     return true;
 }
 
 fn hashed(s: &[u8], at: usize, n: usize, seed: usize) -> usize
-    requires at + n <= s.len()
+    requires seed <= LOW, at + n <= s.len()
+    ensures result < BUCKETS
 {
     let mut h = seed + 1;
     for k in 0..n { h = (h ^ s[at + k]).wrapping_mul(1099511628211); }
@@ -657,12 +1301,12 @@ fn hashed(s: &[u8], at: usize, n: usize, seed: usize) -> usize
 fn clear_buckets(work: &mut [u64]) -> usize
     requires work.len() >= WORK_LEAST
 {
-    for k in 0..BUCKETS { work[FREE + k] = 0; }
+    for k in 0..BUCKETS { write(work, FREE + k, 0); }
     return 0;
 }
 
 fn types(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     let (n, start) = leb(s, from, end);
     let mut at = start;
@@ -670,7 +1314,7 @@ fn types(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> 
     if n > end - at { return BAD; }
     if FREE + BUCKETS + n > work.len() { return fail(work, 3); }
     clear_buckets(work);
-    m[TYPES] = m[USED];
+    m[TYPES] = low(m, USED);
     m[TYPE_COUNT] = n;
     for i in 0..n {
         if at >= end { return BAD; }
@@ -690,33 +1334,32 @@ fn types(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> 
         }
         at = next + results;
         let h = hashed(s, first, params, answer);
-        let mut twin = work[FREE + h];
+        let mut twin = read(work, FREE + h);
         let mut same = i;
-        let mut fuel = i + 1;
-        while fuel > 0 {
-            fuel = fuel - 1;
+        for step in 0..i + 1 {
             if twin == 0 { break; }
-            let word = m[m[TYPES] + 2 * (twin - 1)];
+            let word = read(m, low(m, TYPES) + 2 * (twin - 1 & LOW));
             if word & LOW == params + (answer << 16) {
-                if same_bytes(s, first, m[m[TYPES] + 2 * (twin - 1) + 1], params) {
+                if same_bytes(s, first, read(m, low(m, TYPES) + 2 * (twin - 1 & LOW) + 1), params) {
                     same = twin - 1;
                     break;
                 }
             }
-            twin = work[FREE + BUCKETS + twin - 1];
+            twin = read(work, FREE + BUCKETS + (twin - 1 & LOW));
         }
         if same == i {
-            work[FREE + BUCKETS + i] = work[FREE + h];
-            work[FREE + h] = i + 1;
+            write(work, FREE + BUCKETS + i, read(work, FREE + h));
+            write(work, FREE + h, i + 1);
         }
         append(m, work, params | answer << 16 | same << 32);
         if append(m, work, first) == BAD { return BAD; }
     }
+    m[FUNCS] = low(m, USED);
     return at;
 }
 
 fn limits(s: &[u8], from: usize, end: usize, most: usize) -> (usize, usize, usize)
-    requires end <= s.len()
+    requires end <= s.len(), s.len() < 4294967296
 {
     if from >= end { return (0, 0, BAD); }
     let flag = s[from];
@@ -730,7 +1373,7 @@ fn limits(s: &[u8], from: usize, end: usize, most: usize) -> (usize, usize, usiz
 }
 
 fn table_type(m: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, end <= s.len()
+    requires m.len() >= HEAD, end <= s.len(), s.len() < 4294967296
 {
     if from >= end || m[HAS_TABLE] != 0 { return BAD; }
     if s[from] != 112 { return BAD; }
@@ -741,7 +1384,7 @@ fn table_type(m: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
 }
 
 fn memory_type(m: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, end <= s.len()
+    requires m.len() >= HEAD, end <= s.len(), s.len() < 4294967296
 {
     if m[HAS_MEMORY] != 0 { return BAD; }
     let (least, most, next) = limits(s, from, end, 65536);
@@ -752,34 +1395,35 @@ fn memory_type(m: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
 }
 
 fn global_type(m: &mut [u64], work: &mut [u64], s: &[u8], at: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires at <= end, m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
+    ensures result == BAD || at < result && result <= end
 {
     if at + 2 > end { return BAD; }
     let kind = value_type(s[at]);
     if kind == 0 || s[at + 1] > 1 { return BAD; }
-    let n = m[GLOBAL_COUNT];
+    let n = low(m, GLOBAL_COUNT);
     if FREE + n >= work.len() { return fail(work, 3); }
-    work[FREE + n] = kind | s[at + 1] << 8;
+    write(work, FREE + n, kind | s[at + 1] << 8);
     m[GLOBAL_COUNT] = n + 1;
     return at + 2;
 }
 
 fn function(m: &mut [u64], work: &mut [u64], s: &[u8], at: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     let (t, next) = leb(s, at, end);
-    if next > end || t >= m[TYPE_COUNT] { return BAD; }
+    if next > end || t >= low(m, TYPE_COUNT) { return BAD; }
     append(m, work, t);
     if append(m, work, 0) == BAD { return BAD; }
-    m[FUNC_COUNT] = m[FUNC_COUNT] + 1;
+    m[FUNC_COUNT] = low(m, FUNC_COUNT) + 1;
     return next;
 }
 
 fn imports(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     m[IMPORTS_POS] = from;
-    m[FUNCS] = m[USED];
+    m[FUNCS] = low(m, USED);
     let (n, start) = leb(s, from, end);
     if start > end { return BAD; }
     let mut at = start;
@@ -799,15 +1443,15 @@ fn imports(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -
         else { return BAD; }
         if at > end { return BAD; }
     }
-    m[IMPORTED] = m[FUNC_COUNT];
-    m[GLOBALS_IMPORTED] = m[GLOBAL_COUNT];
+    m[IMPORTED] = low(m, FUNC_COUNT);
+    m[GLOBALS_IMPORTED] = low(m, GLOBAL_COUNT);
     return at;
 }
 
 fn functions(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
-    if m[FUNC_COUNT] == 0 { m[FUNCS] = m[USED]; }
+    if low(m, FUNC_COUNT) == 0 { m[FUNCS] = low(m, USED); }
     let (n, start) = leb(s, from, end);
     if start > end { return BAD; }
     let mut at = start;
@@ -821,7 +1465,8 @@ fn functions(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize)
 }
 
 fn constant(m: &mut [u64], work: &mut [u64], s: &[u8], at: usize, end: usize, kind: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires at <= end, m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
+    ensures result == BAD || at < result && result <= end
 {
     if at >= end { return BAD; }
     let op = s[at];
@@ -841,10 +1486,10 @@ fn constant(m: &mut [u64], work: &mut [u64], s: &[u8], at: usize, end: usize, ki
     if op == 68 { next = at + 9; got = F64; }
     if op == 35 {
         let (x, after) = leb(s, at + 1, end);
-        if after > end || x >= m[GLOBALS_IMPORTED] { return BAD; }
+        if after > end || x >= low(m, GLOBALS_IMPORTED) { return BAD; }
         next = after;
         let mut word = 0;
-        if work[SEALED] == 0 { word = work[FREE + x]; } else { word = m[m[GLOBALS] + 2 * x + 1]; }
+        if work[SEALED] == 0 { word = read(work, FREE + (x & LOW)); } else { word = read(m, low(m, GLOBALS) + 2 * x + 1); }
         if word >= 256 { return BAD; }
         got = word;
     }
@@ -854,7 +1499,7 @@ fn constant(m: &mut [u64], work: &mut [u64], s: &[u8], at: usize, end: usize, ki
 }
 
 fn globals(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     m[GLOBALS_POS] = from;
     let (n, start) = leb(s, from, end);
@@ -879,37 +1524,50 @@ fn seal(m: &mut [u64], work: &mut [u64]) -> usize
     requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     work[SEALED] = 1;
-    let n = m[GLOBAL_COUNT];
-    let at = m[USED];
-    let room = work[CODE_ROOM];
-    if 2 * n > room - at { return fail(work, 3); }
+    let n = low(m, GLOBAL_COUNT);
+    let at = low(m, USED);
+    let room = low(work, CODE_ROOM);
+    if at + 2 * n > room { return fail(work, 3); }
     m[GLOBALS] = at;
     for k in 0..n {
-        m[at + 2 * k] = 0;
-        m[at + 2 * k + 1] = work[FREE + k];
+        write(m, at + 2 * k, 0);
+        write(m, at + 2 * k + 1, read(work, FREE + k));
     }
     let table = at + 2 * n;
-    let long = m[TABLE_LEN];
-    if long > room - table { return fail(work, 3); }
+    let long = low(m, TABLE_LEN);
+    if table + long > room { return fail(work, 3); }
     m[TABLE_AT] = table;
-    for k in 0..long { m[table + k] = 0; }
+    for k in 0..long { write(m, table + k, 0); }
     m[USED] = table + long;
     m[CODE_AT] = table + long;
-    for f in 0..m[IMPORTED] {
-        let word = m[m[TYPES] + 2 * m[m[FUNCS] + 2 * f]];
+    append(m, work, OP_HALT);
+    append(m, work, OP_HALT);
+    for f in 0..low(m, IMPORTED) {
+        let word = read(m, low(m, TYPES) + 2 * low_at(m, low(m, FUNCS) + 2 * f));
         let params = word & 65535;
         let mut link = params;
         if link == 0 { link = 1; }
+        if link + 2 > m[WIDEST] { m[WIDEST] = link + 2; }
         let pc = append(m, work, word_of(OP_RET, link, link + 1, 0));
         append(m, work, word_of(OP_HOST, 0, 0, f));
         if append(m, work, word_of(OP_RET, link, 0, 0)) == BAD { return BAD; }
-        m[m[FUNCS] + 2 * f + 1] = pc;
+        write(m, low(m, FUNCS) + 2 * f + 1, pc);
     }
     return 0;
 }
 
+fn count_of(m: &[u64], kind: usize) -> usize
+    requires m.len() >= HEAD
+{
+    if kind == 0 { return low(m, FUNC_COUNT); }
+    if kind == 1 { return m[HAS_TABLE]; }
+    if kind == 2 { return m[HAS_MEMORY]; }
+    if kind == 3 { return low(m, GLOBAL_COUNT); }
+    return 0;
+}
+
 fn exports(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     m[EXPORTS_POS] = from;
     let (n, start) = leb(s, from, end);
@@ -922,45 +1580,40 @@ fn exports(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -
         let next = name(s, at, end);
         if next >= end { return BAD; }
         let (long, first) = leb(s, at, end);
+        if first > end { return BAD; }
+        if long > end - first { return BAD; }
         let h = hashed(s, first, long, 0);
-        let mut twin = work[FREE + h];
-        let mut fuel = i + 1;
-        while fuel > 0 {
-            fuel = fuel - 1;
+        let mut twin = read(work, FREE + h);
+        for step in 0..i + 1 {
             if twin == 0 { break; }
-            let place = work[FREE + BUCKETS + 2 * twin - 1];
+            let place = read(work, FREE + BUCKETS + 2 * (twin & LOW) - 1);
             if place >> 32 == long { if same_bytes(s, first, place & LOW, long) { return BAD; } }
-            twin = work[FREE + BUCKETS + 2 * twin - 2];
+            twin = read(work, FREE + BUCKETS + 2 * (twin & LOW) - 2);
         }
-        work[FREE + BUCKETS + 2 * i] = work[FREE + h];
-        work[FREE + BUCKETS + 2 * i + 1] = first | long << 32;
-        work[FREE + h] = i + 1;
+        write(work, FREE + BUCKETS + 2 * i, read(work, FREE + h));
+        write(work, FREE + BUCKETS + 2 * i + 1, first | long << 32);
+        write(work, FREE + h, i + 1);
         let kind = s[next];
         let (x, after) = leb(s, next + 1, end);
         if after > end { return BAD; }
-        let mut count = 0;
-        if kind == 0 { count = m[FUNC_COUNT]; }
-        if kind == 1 { count = m[HAS_TABLE]; }
-        if kind == 2 { count = m[HAS_MEMORY]; }
-        if kind == 3 { count = m[GLOBAL_COUNT]; }
-        if x >= count { return BAD; }
+        if x >= count_of(m, kind) { return BAD; }
         at = after;
     }
     return at;
 }
 
 fn start_function(m: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, end <= s.len()
+    requires m.len() >= HEAD, end <= s.len(), s.len() < 4294967296
 {
     let (f, next) = leb(s, from, end);
-    if next > end || f >= m[FUNC_COUNT] { return BAD; }
-    if m[m[TYPES] + 2 * m[m[FUNCS] + 2 * f]] & LOW != 0 { return BAD; }
+    if next > end || f >= low(m, FUNC_COUNT) { return BAD; }
+    if read(m, low(m, TYPES) + 2 * low_at(m, low(m, FUNCS) + 2 * f)) & LOW != 0 { return BAD; }
     m[START] = f + 1;
     return next;
 }
 
 fn elements(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     m[ELEMENTS_POS] = from;
     let (n, start) = leb(s, from, end);
@@ -980,7 +1633,7 @@ fn elements(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) 
         while more > 0 {
             more = more - 1;
             let (f, then) = leb(s, at, end);
-            if then > end || f >= m[FUNC_COUNT] { return BAD; }
+            if then > end || f >= low(m, FUNC_COUNT) { return BAD; }
             at = then;
         }
     }
@@ -988,7 +1641,7 @@ fn elements(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) 
 }
 
 fn datas(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     m[DATA_POS] = from;
     let (n, start) = leb(s, from, end);
@@ -1010,21 +1663,23 @@ fn datas(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> 
 }
 
 fn emit(m: &mut [u64], work: &mut [u64], word: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
+    ensures result <= LOW
 {
     if work[DEAD] != 0 { return 0; }
-    let pc = m[USED];
-    if pc >= work[CODE_ROOM] { fail(work, 3); return 0; }
-    m[pc] = word;
+    let pc = low(m, USED);
+    if pc >= low(work, CODE_ROOM) { fail(work, 3); return 0; }
+    write(m, pc, word);
     m[USED] = pc + 1;
     work[LAST] = 0;
     return pc;
 }
 
 fn emit_value(m: &mut [u64], work: &mut [u64], word: usize, shift: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
+    ensures result <= LOW
 {
-    let before = work[LAST];
+    let before = low(work, LAST);
     let pc = emit(m, work, word);
     work[LAST] = pc;
     work[BEFORE] = before;
@@ -1033,9 +1688,10 @@ fn emit_value(m: &mut [u64], work: &mut [u64], word: usize, shift: usize) -> usi
 }
 
 fn emit_pair(m: &mut [u64], work: &mut [u64], word: usize, second: usize, shift: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
+    ensures result <= LOW
 {
-    let before = work[LAST];
+    let before = low(work, LAST);
     let pc = emit(m, work, word);
     emit(m, work, second);
     work[LAST] = pc;
@@ -1044,11 +1700,20 @@ fn emit_pair(m: &mut [u64], work: &mut [u64], word: usize, second: usize, shift:
     return pc;
 }
 
+fn low_part(value: usize) -> usize {
+    return OP_UNREACHABLE | value << 24;
+}
+
+fn narrow_part(value: usize) -> usize {
+    return OP_UNREACHABLE | value << 32;
+}
+
 fn emit_constant(m: &mut [u64], work: &mut [u64], slot: usize, value: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
+    ensures result <= LOW
 {
     if value < 1099511627776 { return emit_value(m, work, OP_SET | slot << 8 | value << 24, 8); }
-    return emit_pair(m, work, OP_WIDE | slot << 8, value, 8);
+    return emit_pair(m, work, OP_WIDE | slot << 8 | value >> 40 << 40, low_part(value), 8);
 }
 
 fn take_back(m: &mut [u64], work: &mut [u64], pc: usize) -> usize
@@ -1057,63 +1722,67 @@ fn take_back(m: &mut [u64], work: &mut [u64], pc: usize) -> usize
     m[USED] = pc;
     work[LAST] = 0;
     work[BEFORE] = 0;
-    return m[pc];
+    return read(m, pc);
 }
 
 fn emit_far(m: &mut [u64], work: &mut [u64], op: usize, slot: usize, d: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
+    ensures result <= LOW
 {
     return emit(m, work, word_of(op, slot, 0, d));
 }
 
 fn push_entry(work: &mut [u64], kind: usize, word: usize, value: usize) -> usize
     requires work.len() >= WORK_LEAST
+    ensures result == BAD || result <= LOW
 {
-    let h = work[HEIGHT];
-    let at = work[VALUES] + 2 * h;
-    if at + 2 > work[CONTROL] { return fail(work, 3); }
-    if work[LOCALS] + h + 16 > FRAME_MOST { return fail(work, 2); }
-    work[at] = kind | word;
-    work[at + 1] = value;
+    let h = low(work, HEIGHT);
+    let at = spot(work, h);
+    if at + 2 > low(work, CONTROL) { return fail(work, 3); }
+    if low(work, LOCALS) + h + 16 > FRAME_MOST { return fail(work, 2); }
+    write(work, at, kind | word);
+    write(work, at + 1, value);
     work[HEIGHT] = h + 1;
-    if h + 1 > work[HIGHEST] { work[HIGHEST] = h + 1; }
+    if h + 1 > low(work, HIGHEST) { work[HIGHEST] = h + 1; }
     return h;
 }
 
 fn push(work: &mut [u64], kind: usize) -> usize
     requires work.len() >= WORK_LEAST
+    ensures result == BAD || result <= LOW
 {
     return push_entry(work, kind, 0, 0);
 }
 
 fn push_local(work: &mut [u64], x: usize) -> usize
     requires work.len() >= WORK_LEAST
+    ensures result == BAD || result <= LOW
 {
-    let word = work[FREE + x];
+    let word = read(work, FREE + (x & LOW));
     let h = push_entry(work, word & 255, LOCAL << 8 | x << 16 | word >> 8 << 32, 0);
-    if h != BAD { work[FREE + x] = word & 255 | h + 1 << 8; }
+    if h != BAD { write(work, FREE + (x & LOW), word & 255 | h + 1 << 8); }
     return h;
 }
 
 fn pop(work: &mut [u64], want: usize) -> (usize, usize)
     requires work.len() >= WORK_LEAST
 {
-    let h = work[HEIGHT];
-    let c = work[CONTROL];
-    if h == work[c + 1] {
-        if work[c] >> 24 == 0 { fail(work, 1); }
+    let h = low(work, HEIGHT);
+    let c = low(work, CONTROL);
+    if h == 0 || h == read(work, c + 1) {
+        if read(work, c) >> 24 == 0 { fail(work, 1); }
         return (h, want);
     }
-    let at = work[VALUES] + 2 * h - 2;
-    let word = work[at];
+    let at = low(work, VALUES) + 2 * h - 2;
+    let word = read(work, at);
     let kind = word & 255;
     if want != 0 && kind != 0 && kind != want { fail(work, 1); }
     if word >> 8 & 255 == LOCAL || word >> 8 & 255 == NEAR {
         let x = word >> 16 & 65535;
-        work[FREE + x] = work[FREE + x] & 255 | word >> 32 << 8;
+        write(work, FREE + (x & LOW), read(work, FREE + (x & LOW)) & 255 | word >> 32 << 8);
     }
     work[HEIGHT] = h - 1;
-    if work[SETTLED] >= h { work[SETTLED] = h - 1; }
+    if low(work, SETTLED) >= h { work[SETTLED] = h - 1; }
     if kind == 0 { return (h - 1, want); }
     return (h - 1, kind);
 }
@@ -1121,40 +1790,40 @@ fn pop(work: &mut [u64], want: usize) -> (usize, usize)
 fn peek(work: &mut [u64], want: usize) -> usize
     requires work.len() >= WORK_LEAST
 {
-    let h = work[HEIGHT];
-    let c = work[CONTROL];
-    if h == work[c + 1] {
-        if work[c] >> 24 == 0 { fail(work, 1); }
+    let h = low(work, HEIGHT);
+    let c = low(work, CONTROL);
+    if h == 0 || h == read(work, c + 1) {
+        if read(work, c) >> 24 == 0 { fail(work, 1); }
         return push(work, want);
     }
-    let at = work[VALUES] + 2 * h - 2;
-    let word = work[at];
+    let at = low(work, VALUES) + 2 * h - 2;
+    let word = read(work, at);
     let kind = word & 255;
     if kind != 0 && kind != want { fail(work, 1); }
-    work[at] = word >> 8 << 8 | want;
+    write(work, at, word >> 8 << 8 | want);
     return h - 1;
 }
 
 fn slot_of(work: &[u64], entry: usize) -> usize
     requires work.len() >= WORK_LEAST
 {
-    return work[LOCALS] + 1 + entry;
+    return low(work, LOCALS) + 1 + (entry & LOW);
 }
 
 fn raise(m: &mut [u64], work: &mut [u64], from: usize, k: usize, slot: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     if k < TARGETS { return emit_value(m, work, word_of(OP_ADD32I, from, slot, k), 24); }
-    return emit_value(m, work, word_of(OP_SUB32I, from, slot, 4294967296 - k), 24);
+    return emit_value(m, work, word_of(OP_SUB32I, from, slot, 4294967296 - (k & LOW)), 24);
 }
 
 fn render(m: &mut [u64], work: &mut [u64], entry: usize, slot: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let at = work[VALUES] + 2 * entry;
-    if at >= work[CONTROL] { return 0; }
-    let word = work[at];
-    let k = work[at + 1];
+    let at = spot(work, entry);
+    if at >= low(work, CONTROL) { return 0; }
+    let word = read(work, at);
+    let k = read(work, at + 1);
     let how = word >> 8 & 255;
     if how == CONSTANT { return emit_constant(m, work, slot, k); }
     let mut from = slot_of(work, entry);
@@ -1165,66 +1834,66 @@ fn render(m: &mut [u64], work: &mut [u64], entry: usize, slot: usize) -> usize
 }
 
 fn place(m: &mut [u64], work: &mut [u64], entry: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let at = work[VALUES] + 2 * entry;
-    if at >= work[CONTROL] { return 0; }
-    let word = work[at];
+    let at = spot(work, entry);
+    if at >= low(work, CONTROL) { return 0; }
+    let word = read(work, at);
     let how = word >> 8 & 255;
     if how == LOCAL { return word >> 16 & 65535; }
     let slot = slot_of(work, entry);
     if how != HELD {
         render(m, work, entry, slot);
-        work[at] = word & 255;
+        write(work, at, word & 255);
     }
     return slot;
 }
 
 fn settle(m: &mut [u64], work: &mut [u64], from: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let known = work[SETTLED];
-    let mut low = from;
-    if low <= known { low = known; work[SETTLED] = work[HEIGHT]; }
-    let mut i = work[HEIGHT];
-    while i > low {
+    let known = low(work, SETTLED);
+    let mut floor = from;
+    if floor <= known { floor = known; work[SETTLED] = low(work, HEIGHT); }
+    let mut i = low(work, HEIGHT);
+    while i > floor {
         i = i - 1;
-        let at = work[VALUES] + 2 * i;
-        let word = work[at];
+        let at = spot(work, i);
+        let word = read(work, at);
         let how = word >> 8 & 255;
         if how == HELD { continue; }
         if how == LOCAL || how == NEAR {
             let x = word >> 16 & 65535;
-            work[FREE + x] = work[FREE + x] & 255 | word >> 32 << 8;
+            write(work, FREE + (x & LOW), read(work, FREE + (x & LOW)) & 255 | word >> 32 << 8);
         }
         render(m, work, i, slot_of(work, i));
-        work[at] = word & 255;
+        write(work, at, word & 255);
     }
     return 0;
 }
 
 fn made_last(m: &[u64], work: &[u64], entry: usize) -> bool
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let last = work[LAST];
+    let last = low(work, LAST);
     if last == 0 { return false; }
-    let at = work[VALUES] + 2 * entry;
-    if at >= work[CONTROL] { return false; }
-    if work[at] >> 8 != 0 { return false; }
-    let mut slot = m[last] >> work[SHIFT];
+    let at = spot(work, entry);
+    if at >= low(work, CONTROL) { return false; }
+    if read(work, at) >> 8 != 0 { return false; }
+    let mut slot = read(m, last) >> (work[SHIFT] & 63);
     if work[SHIFT] != 40 { slot = slot & 65535; }
     return slot == slot_of(work, entry);
 }
 
 fn bring(m: &mut [u64], work: &mut [u64], entry: usize, slot: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     if made_last(m, work, entry) {
-        let last = work[LAST];
-        let shift = work[SHIFT];
-        let word = m[last];
-        if shift == 40 { m[last] = word & 1099511627775 | slot << 40; }
-        else { m[last] = word & (65535 << shift ^ 18446744073709551615) | slot << shift; }
+        let last = low(work, LAST);
+        let shift = work[SHIFT] & 63;
+        let word = read(m, last);
+        if shift == 40 { write(m, last, word & 1099511627775 | slot << 40); }
+        else { write(m, last, word & (65535 << shift ^ 18446744073709551615) | slot << shift); }
         return slot;
     }
     render(m, work, entry, slot);
@@ -1232,33 +1901,33 @@ fn bring(m: &mut [u64], work: &mut [u64], entry: usize, slot: usize) -> usize
 }
 
 fn set_local(m: &mut [u64], work: &mut [u64], x: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let (entry, _) = pop(work, work[FREE + x] & 255);
-    let mut next = work[FREE + x] >> 8;
-    let mut fuel = work[HEIGHT] + 1;
-    while fuel > 0 {
-        fuel = fuel - 1;
+    let (entry, _) = pop(work, read(work, FREE + (x & LOW)) & 255);
+    let mut next = read(work, FREE + (x & LOW)) >> 8;
+    for step in 0..low(work, HEIGHT) + 1 {
         if next == 0 { break; }
-        let at = work[VALUES] + 2 * next - 2;
-        let word = work[at];
+        let at = low(work, VALUES) + 2 * next - 2;
+        let word = read(work, at);
         render(m, work, next - 1, slot_of(work, next - 1));
-        work[at] = word & 255;
+        write(work, at, word & 255);
         next = word >> 32;
     }
-    work[FREE + x] = work[FREE + x] & 255;
+    write(work, FREE + (x & LOW), read(work, FREE + (x & LOW)) & 255);
     return bring(m, work, entry, x);
 }
 
 fn begin(work: &mut [u64], kind: usize, answer: usize, target: usize) -> usize
     requires work.len() >= WORK_LEAST
+    ensures result == BAD || result <= LOW
 {
-    let c = work[CONTROL] - 4;
-    if c < work[VALUES] + 2 * work[HEIGHT] + 2 { return fail(work, 3); }
-    work[c] = kind | answer << 8 | work[DEAD] << 16;
-    work[c + 1] = work[HEIGHT];
-    work[c + 2] = target;
-    work[c + 3] = 0;
+    if low(work, CONTROL) < 4 { return fail(work, 3); }
+    let c = low(work, CONTROL) - 4;
+    if c < low(work, VALUES) + 2 * low(work, HEIGHT) + 2 { return fail(work, 3); }
+    write(work, c, kind | answer << 8 | work[DEAD] << 16);
+    write(work, c + 1, low(work, HEIGHT));
+    write(work, c + 2, target);
+    write(work, c + 3, 0);
     work[CONTROL] = c;
     return c;
 }
@@ -1266,38 +1935,33 @@ fn begin(work: &mut [u64], kind: usize, answer: usize, target: usize) -> usize
 fn cut_off(work: &mut [u64]) -> usize
     requires work.len() >= WORK_LEAST
 {
-    let c = work[CONTROL];
-    let from = work[c + 1];
-    let mut fuel = work[HEIGHT];
-    while fuel > 0 {
-        fuel = fuel - 1;
-        if work[HEIGHT] == from { break; }
+    let c = low(work, CONTROL);
+    let from = read(work, c + 1);
+    for step in 0..low(work, HEIGHT) {
+        if low(work, HEIGHT) == from { break; }
         pop(work, 0);
     }
-    work[c] = work[c] | 1 << 24;
+    write(work, c, read(work, c) | 1 << 24);
     work[DEAD] = 1;
     return 0;
 }
 
 fn aim(m: &mut [u64], work: &mut [u64], c: usize, site: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    if site == 0 { return 0; }
-    m[site] = m[site] & 1099511627775 | work[c + 2] << 40;
-    if work[c] & 255 != LOOP { work[c + 2] = site; }
+    if site == 0 || c > LOW { return 0; }
+    write(m, site, read(m, site) & 1099511627775 | read(work, c + 2) << 40);
+    if read(work, c) & 255 != LOOP { write(work, c + 2, site); }
     return 0;
 }
 
 fn land(m: &mut [u64], first: usize, target: usize) -> usize
-    requires target <= m.len()
 {
     let mut site = first;
-    let mut fuel = m.len();
-    while fuel > 0 {
-        fuel = fuel - 1;
+    for step in 0..m.len() {
         if site == 0 { break; }
-        let word = m[site];
-        m[site] = word & 1099511627775 | target << 40;
+        let word = read(m, site);
+        write(m, site, word & 1099511627775 | target << 40);
         site = word >> 40;
     }
     return 0;
@@ -1307,10 +1971,10 @@ fn counted(m: &mut [u64], work: &mut [u64], pc: usize, op: usize, a: usize, b: u
     requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     if pc == 0 { return 0; }
-    let word = m[pc];
+    let word = read(m, pc);
     let x = word >> 24 & 65535;
     let number = word >> 40;
-    if word & 255 == OP_ANDI && x == a && a > work[LOCALS] && b == 0 && number < 65536 {
+    if word & 255 == OP_ANDI && x == a && a > low(work, LOCALS) && b == 0 && number < 65536 {
         if op != OP_BEQI && op != OP_BNEI { return 0; }
         take_back(m, work, pc);
         if op == OP_BEQI { return emit(m, work, word_of(OP_BNONE, word >> 8 & 65535, number, 0)); }
@@ -1328,7 +1992,7 @@ fn counted(m: &mut [u64], work: &mut [u64], pc: usize, op: usize, a: usize, b: u
     let mut form = OP_BUMPNE;
     if op == OP_BNEI { form = OP_BUMPNEI; }
     let site = emit(m, work, word_of(form, x, other, 0));
-    emit(m, work, step);
+    emit(m, work, narrow_part(step));
     return site;
 }
 
@@ -1338,12 +2002,12 @@ fn test(m: &mut [u64], work: &mut [u64], entry: usize, sense: bool) -> usize
     let mut op = OP_BEQI;
     if sense { op = OP_BNEI; }
     if made_last(m, work, entry) {
-        let last = work[LAST];
-        let word = m[last];
+        let last = low(work, LAST);
+        let word = read(m, last);
         let f = FUSED[word & 255];
         let how = f >> 24;
         if f != 0 && (how != 2 || word >> 40 < 65536) {
-            let before = work[BEFORE];
+            let before = low(work, BEFORE);
             let mut a = word >> 8 & 65535;
             let mut b = word >> 24 & 65535;
             if how == 2 { b = word >> 40; }
@@ -1363,34 +2027,35 @@ fn test(m: &mut [u64], work: &mut [u64], entry: usize, sense: bool) -> usize
         }
     }
     let slot = place(m, work, entry);
-    let site = counted(m, work, work[LAST], op, slot, 0);
+    let site = counted(m, work, low(work, LAST), op, slot, 0);
     if site != 0 { return site; }
     return emit(m, work, word_of(op, slot, 0, 0));
 }
 
 fn label(work: &mut [u64], d: usize) -> usize
     requires work.len() >= WORK_LEAST
+    ensures result <= LOW
 {
-    let c = work[CONTROL] + 4 * d;
-    if c >= work[ROOF] { fail(work, 1); return work[CONTROL]; }
+    let c = low(work, CONTROL) + 4 * (d & LOW);
+    if c >= low(work, ROOF) { fail(work, 1); return low(work, CONTROL); }
     return c;
 }
 
 fn carried(work: &[u64], c: usize) -> usize
-    requires c < work.len()
+    ensures result <= 255
 {
-    if work[c] & 255 == LOOP { return 0; }
-    return work[c] >> 8 & 255;
+    if read(work, c) & 255 == LOOP { return 0; }
+    return read(work, c) >> 8 & 255;
 }
 
 fn branch(m: &mut [u64], work: &mut [u64], d: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let c = label(work, d);
     let kind = carried(work, c);
     if kind != 0 {
         let (entry, _) = pop(work, kind);
-        bring(m, work, entry, slot_of(work, work[c + 1]));
+        bring(m, work, entry, slot_of(work, read(work, c + 1)));
     }
     aim(m, work, c, emit_far(m, work, OP_JUMP, 0, 0));
     cut_off(work);
@@ -1398,7 +2063,7 @@ fn branch(m: &mut [u64], work: &mut [u64], d: usize) -> usize
 }
 
 fn maybe_branch(m: &mut [u64], work: &mut [u64], d: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let c = label(work, d);
     let kind = carried(work, c);
@@ -1406,13 +2071,13 @@ fn maybe_branch(m: &mut [u64], work: &mut [u64], d: usize) -> usize
     if kind != 0 {
         let value = peek(work, kind);
         if value == BAD { return 0; }
-        let word = work[work[VALUES] + 2 * value];
-        if value != work[c + 1] || word >> 8 != 0 {
+        let word = read(work, spot(work, value));
+        if value != read(work, c + 1) || word >> 8 != 0 {
             let from = place(m, work, value);
             let over = test(m, work, entry, false);
-            emit(m, work, word_of(OP_MOV, from, 0, slot_of(work, work[c + 1])));
+            emit(m, work, word_of(OP_MOV, from, 0, slot_of(work, read(work, c + 1))));
             aim(m, work, c, emit_far(m, work, OP_JUMP, 0, 0));
-            if over != 0 { m[over] = m[over] & 1099511627775 | m[USED] << 40; }
+            if over != 0 { write(m, over, read(m, over) & 1099511627775 | low(m, USED) << 40); }
             work[LAST] = 0;
             return 0;
         }
@@ -1422,7 +2087,8 @@ fn maybe_branch(m: &mut [u64], work: &mut [u64], d: usize) -> usize
 }
 
 fn branches(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
+    ensures result == BAD || from < result && result <= end
 {
     let (n, start) = leb(s, from, end);
     if start > end { return BAD; }
@@ -1430,15 +2096,19 @@ fn branches(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) 
     let mut at = start;
     let (choice, _) = pop(work, I32);
     let slot = place(m, work, choice);
-    let c = work[CONTROL];
+    let c = low(work, CONTROL);
     let mut skip = at;
-    for k in 0..n {
+    for k in 0..n
+        invariant start <= skip, skip <= end
+    {
         let (_, after) = leb(s, skip, end);
         if after > end { return BAD; }
         skip = after;
     }
     let (last, _) = leb(s, skip, end);
-    if last >= (work[ROOF] - c) / 4 { return BAD; }
+    let mut depth = 0;
+    if low(work, ROOF) > c { depth = (low(work, ROOF) - c) / 4; }
+    if last >= depth { return BAD; }
     let kind = carried(work, c + 4 * last);
     let mut value = 0;
     let mut source = 0;
@@ -1448,20 +2118,22 @@ fn branches(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) 
         source = place(m, work, entry);
     }
     let table = emit(m, work, word_of(OP_TABLE, slot, 0, n));
-    for k in 0..n + 1 { if emit(m, work, 0) == 0 && work[DEAD] == 0 { return BAD; } }
-    for k in 0..n + 1 {
+    for k in 0..n + 1 { if emit(m, work, OP_UNREACHABLE) == 0 && work[DEAD] == 0 { return BAD; } }
+    for k in 0..n + 1
+        invariant start <= at, at <= end
+    {
         let (d, after) = leb(s, at, end);
         if after > end { return BAD; }
         at = after;
-        if d >= (work[ROOF] - c) / 4 { return BAD; }
+        if d >= depth { return BAD; }
         let to = c + 4 * d;
         if carried(work, to) != kind { return BAD; }
         if table == 0 { continue; }
-        let goal = slot_of(work, work[to + 1]);
+        let goal = slot_of(work, read(work, to + 1));
         if kind == 0 || goal == source {
             aim(m, work, to, table + 1 + k);
         } else {
-            m[table + 1 + k] = m[USED] << 40;
+            write(m, table + 1 + k, OP_UNREACHABLE | low(m, USED) << 40);
             emit(m, work, word_of(OP_MOV, source, 0, goal));
             aim(m, work, to, emit_far(m, work, OP_JUMP, 0, 0));
         }
@@ -1471,69 +2143,69 @@ fn branches(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) 
 }
 
 fn give_back(m: &mut [u64], work: &mut [u64], kind: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    if kind == 0 { return emit(m, work, word_of(OP_RET, work[LOCALS], 0, 0)); }
+    if kind == 0 { return emit(m, work, word_of(OP_RET, low(work, LOCALS), 0, 0)); }
     let (entry, _) = pop(work, kind);
     let slot = place(m, work, entry);
-    return emit(m, work, word_of(OP_RET1, work[LOCALS], slot, 0));
+    return emit(m, work, word_of(OP_RET1, low(work, LOCALS), slot, 0));
 }
 
 fn otherwise(m: &mut [u64], work: &mut [u64]) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let c = work[CONTROL];
-    let word = work[c];
+    let c = low(work, CONTROL);
+    let word = read(work, c);
     if word & 255 != IF { return fail(work, 1); }
     let kind = word >> 8 & 255;
     if kind != 0 {
         let (entry, _) = pop(work, kind);
-        bring(m, work, entry, slot_of(work, work[c + 1]));
+        bring(m, work, entry, slot_of(work, read(work, c + 1)));
     }
-    if work[HEIGHT] != work[c + 1] { return fail(work, 1); }
+    if low(work, HEIGHT) != read(work, c + 1) { return fail(work, 1); }
     aim(m, work, c, emit_far(m, work, OP_JUMP, 0, 0));
-    if work[c + 3] != 0 { land(m, work[c + 3], m[USED]); }
-    work[c + 3] = 0;
-    work[c] = ELSE | word & 16776960;
+    if read(work, c + 3) != 0 { land(m, read(work, c + 3), low(m, USED)); }
+    write(work, c + 3, 0);
+    write(work, c, ELSE | word & 16776960);
     work[DEAD] = word >> 16 & 255;
     work[LAST] = 0;
     return 0;
 }
 
 fn finish(m: &mut [u64], work: &mut [u64]) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let c = work[CONTROL];
-    let word = work[c];
+    let c = low(work, CONTROL);
+    let word = read(work, c);
     let what = word & 255;
     let kind = word >> 8 & 255;
     if what == IF && kind != 0 { return fail(work, 1); }
     let mut joined = false;
-    if what != LOOP && work[c + 2] != 0 { joined = true; }
+    if what != LOOP && read(work, c + 2) != 0 { joined = true; }
     if kind != 0 {
         let (entry, _) = pop(work, kind);
         if what == BODY && joined == false {
             let slot = place(m, work, entry);
-            emit(m, work, word_of(OP_RET1, work[LOCALS], slot, 0));
-        } else { bring(m, work, entry, slot_of(work, work[c + 1])); }
+            emit(m, work, word_of(OP_RET1, low(work, LOCALS), slot, 0));
+        } else { bring(m, work, entry, slot_of(work, read(work, c + 1))); }
     }
-    if work[HEIGHT] != work[c + 1] { return fail(work, 1); }
+    if low(work, HEIGHT) != read(work, c + 1) { return fail(work, 1); }
     if joined || what == IF { work[LAST] = 0; }
-    if joined { land(m, work[c + 2], m[USED]); }
-    if what == IF && work[c + 3] != 0 { land(m, work[c + 3], m[USED]); }
+    if joined { land(m, read(work, c + 2), low(m, USED)); }
+    if what == IF && read(work, c + 3) != 0 { land(m, read(work, c + 3), low(m, USED)); }
     work[DEAD] = word >> 16 & 255;
     if what == BODY {
-        if kind == 0 { emit(m, work, word_of(OP_RET, work[LOCALS], 0, 0)); }
-        else if joined { emit(m, work, word_of(OP_RET1, work[LOCALS], slot_of(work, 0), 0)); }
+        if kind == 0 { emit(m, work, word_of(OP_RET, low(work, LOCALS), 0, 0)); }
+        else if joined { emit(m, work, word_of(OP_RET1, low(work, LOCALS), slot_of(work, 0), 0)); }
     }
     work[CONTROL] = c + 4;
-    if work[SETTLED] > work[HEIGHT] { work[SETTLED] = work[HEIGHT]; }
+    if low(work, SETTLED) > low(work, HEIGHT) { work[SETTLED] = low(work, HEIGHT); }
     if kind != 0 { push(work, kind); }
     return 0;
 }
 
 fn opens(m: &mut [u64], work: &mut [u64], op: usize, byte: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let mut answer = 0;
     if byte != 64 {
@@ -1545,41 +2217,46 @@ fn opens(m: &mut [u64], work: &mut [u64], op: usize, byte: usize) -> usize
         settle(m, work, 0);
         let site = test(m, work, entry, false);
         let c = begin(work, IF, answer, 0);
-        if c != BAD { work[c + 3] = site; }
+        if c != BAD { write(work, c + 3, site); }
         return 0;
     }
     settle(m, work, 0);
     if op == 2 { return begin(work, BLOCK, answer, 0); }
     work[LAST] = 0;
-    return begin(work, LOOP, answer, m[USED]);
+    return begin(work, LOOP, answer, low(m, USED));
+}
+
+fn first_kept(from: usize, high: usize, left: usize) -> usize
+    requires left <= LOW, from <= LOW
+{
+    if from + left < high { return high - left; }
+    return from;
 }
 
 fn take(m: &mut [u64], work: &mut [u64], s: &[u8], t: usize) -> usize
     requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    let word = m[m[TYPES] + 2 * t];
-    let first = m[m[TYPES] + 2 * t + 1];
+    let word = read(m, low(m, TYPES) + 2 * (t & LOW));
+    let first = low_at(m, low(m, TYPES) + 2 * (t & LOW) + 1);
     let mut left = word & 65535;
-    let mut from = work[work[CONTROL] + 1];
-    if work[HEIGHT] - from > left { from = work[HEIGHT] - left; }
-    settle(m, work, from);
+    settle(m, work, first_kept(low_at(work, low(work, CONTROL) + 1), low(work, HEIGHT), left));
     while left > 0 {
         left = left - 1;
-        pop(work, value_type(s[first + left]));
+        pop(work, value_type(byte(s, first + left)));
     }
-    return slot_of(work, work[HEIGHT]);
+    return slot_of(work, low(work, HEIGHT));
 }
 
 fn call(m: &mut [u64], work: &mut [u64], s: &[u8], f: usize) -> usize
     requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    if f >= m[FUNC_COUNT] { return fail(work, 1); }
-    let record = m[FUNCS] + 2 * f;
-    let t = m[record];
+    if f >= low(m, FUNC_COUNT) { return fail(work, 1); }
+    let record = low(m, FUNCS) + 2 * f;
+    let t = read(m, record);
     let slot = take(m, work, s, t);
-    let site = emit_far(m, work, OP_CALL, slot, m[record + 1]);
-    if site != 0 && f > work[CURRENT] { m[record + 1] = site; }
-    let answer = m[m[TYPES] + 2 * t] >> 16 & 65535;
+    let site = emit_far(m, work, OP_CALL, slot, read(m, record + 1));
+    if site != 0 && f > work[CURRENT] { write(m, record + 1, site); }
+    let answer = read(m, low(m, TYPES) + 2 * (t & LOW)) >> 16 & 65535;
     if answer != 0 { push(work, answer); }
     return 0;
 }
@@ -1587,11 +2264,11 @@ fn call(m: &mut [u64], work: &mut [u64], s: &[u8], f: usize) -> usize
 fn call_through(m: &mut [u64], work: &mut [u64], s: &[u8], t: usize) -> usize
     requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
-    if t >= m[TYPE_COUNT] || m[HAS_TABLE] == 0 { return fail(work, 1); }
+    if t >= low(m, TYPE_COUNT) || m[HAS_TABLE] == 0 { return fail(work, 1); }
     let (entry, _) = pop(work, I32);
     let index = place(m, work, entry);
     let slot = take(m, work, s, t);
-    let word = m[m[TYPES] + 2 * t];
+    let word = read(m, low(m, TYPES) + 2 * (t & LOW));
     emit(m, work, word_of(OP_CALLI, slot, index, (word >> 32) + 1));
     let answer = word >> 16 & 65535;
     if answer != 0 { push(work, answer); }
@@ -1599,7 +2276,7 @@ fn call_through(m: &mut [u64], work: &mut [u64], s: &[u8], t: usize) -> usize
 }
 
 fn unary(m: &mut [u64], work: &mut [u64], op: usize, from: usize, to: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let (entry, _) = pop(work, from);
     let slot = place(m, work, entry);
@@ -1609,17 +2286,17 @@ fn unary(m: &mut [u64], work: &mut [u64], op: usize, from: usize, to: usize) -> 
 }
 
 fn is_zero(m: &mut [u64], work: &mut [u64], from: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let (entry, _) = pop(work, from);
     if made_last(m, work, entry) {
-        let last = work[LAST];
-        let word = m[last];
+        let last = low(work, LAST);
+        let word = read(m, last);
         let f = FUSED[word & 255];
         if f != 0 {
             let mut fresh = word >> 8 << 8 | f >> 16 & 255;
             if f >> 24 == 1 { fresh = word_of(f >> 16 & 255, word >> 24 & 65535, word >> 8 & 65535, word >> 40); }
-            m[last] = fresh;
+            write(m, last, fresh);
             push(work, I32);
             return 0;
         }
@@ -1650,28 +2327,27 @@ fn small(value: usize, bits: usize, plan: usize) -> (usize, usize) {
 }
 
 fn binary(m: &mut [u64], work: &mut [u64], op: usize, bits: usize, to: usize) -> usize
-    requires work.len() >= WORK_LEAST, op < 139
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, op < 139
 {
     let plan = PLANS[op];
     let flags = plan >> 32;
     let (right, _) = pop(work, bits);
     let (left, _) = pop(work, bits);
-    let values = work[VALUES];
-    if values + 2 * right + 2 > work[CONTROL] { return fail(work, 3); }
+    if spot(work, right) + 2 > low(work, CONTROL) { return fail(work, 3); }
     let mut x = left;
     let mut y = right;
-    if flags & EITHER != 0 && work[values + 2 * left] >> 8 & 255 == CONSTANT { x = right; y = left; }
+    if flags & EITHER != 0 && read(work, spot(work, left)) >> 8 & 255 == CONSTANT { x = right; y = left; }
     let mut form = NONE;
     let mut number = 0;
     let mut wide = NONE;
-    let constant_there = work[values + 2 * y] >> 8 & 255;
+    let constant_there = read(work, spot(work, y)) >> 8 & 255;
     if constant_there == CONSTANT {
-        let (chosen, imm) = small(work[values + 2 * y + 1], bits, plan);
+        let (chosen, imm) = small(read(work, spot(work, y) + 1), bits, plan);
         form = chosen;
         number = imm;
-        if chosen == NONE { wide = plan >> 24 & 255; number = work[values + 2 * y + 1]; }
-    } else if (op == 107 || op == 125) && work[values + 2 * x] >> 8 & 255 == CONSTANT {
-        number = work[values + 2 * x + 1];
+        if chosen == NONE { wide = plan >> 24 & 255; number = read(work, spot(work, y) + 1); }
+    } else if (op == 107 || op == 125) && read(work, spot(work, x)) >> 8 & 255 == CONSTANT {
+        number = read(work, spot(work, x) + 1);
         if number < SHORT {
             x = right;
             form = OP_FROM32I;
@@ -1682,7 +2358,8 @@ fn binary(m: &mut [u64], work: &mut [u64], op: usize, bits: usize, to: usize) ->
     if wide != NONE {
         let h = push(work, to);
         if h == BAD { return BAD; }
-        return emit_pair(m, work, word_of(wide, a, slot_of(work, h), 0), number, 24);
+        if wide == OP_ADD32W || wide == OP_MUL32W { return emit_pair(m, work, word_of(wide, a, slot_of(work, h), 0), narrow_part(number), 24); }
+        return emit_pair(m, work, word_of(wide, a, slot_of(work, h), number >> 40), low_part(number), 24);
     }
     if form != NONE {
         let h = push(work, to);
@@ -1699,26 +2376,26 @@ fn binary(m: &mut [u64], work: &mut [u64], op: usize, bits: usize, to: usize) ->
 fn shifted(work: &mut [u64], op: usize) -> bool
     requires work.len() >= WORK_LEAST
 {
-    let h = work[HEIGHT];
-    if h < work[work[CONTROL] + 1] + 2 { return false; }
-    let top = work[VALUES] + 2 * h - 2;
-    if work[top] >> 8 & 255 != CONSTANT || work[top] & 255 != I32 || work[top - 2] & 255 != I32 { return false; }
-    let mut k = work[top + 1];
-    if op == 107 { k = 4294967296 - k & LOW; }
-    let word = work[top - 2];
+    let h = low(work, HEIGHT);
+    if h < low_at(work, low(work, CONTROL) + 1) + 2 { return false; }
+    let top = low(work, VALUES) + 2 * h - 2;
+    if read(work, top) >> 8 & 255 != CONSTANT || read(work, top) & 255 != I32 || read(work, top - 2) & 255 != I32 { return false; }
+    let mut k = low_at(work, top + 1);
+    if op == 107 { k = 4294967296 - (k & LOW) & LOW; }
+    let word = read(work, top - 2);
     let how = word >> 8 & 255;
-    if how >= CONSTANT { k = k + work[top - 1] & LOW; }
+    if how >= CONSTANT { k = k + low_at(work, top - 1) & LOW; }
     if how != CONSTANT && k >= SHORT && k < 4294967296 - SHORT { return false; }
     pop(work, I32);
-    work[top - 1] = k;
-    if how == HELD { work[top - 2] = word | RAISED << 8; }
-    if how == LOCAL { work[top - 2] = word + (NEAR - LOCAL << 8); }
-    if work[SETTLED] > h - 2 { work[SETTLED] = h - 2; }
+    write(work, top - 1, k);
+    if how == HELD { write(work, top - 2, word | RAISED << 8); }
+    if how == LOCAL { write(work, top - 2, word.wrapping_add(NEAR - LOCAL << 8)); }
+    if low(work, SETTLED) > h - 2 { work[SETTLED] = h - 2; }
     return true;
 }
 
 fn floating(m: &mut [u64], work: &mut [u64], count: usize, from: usize, to: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     for k in 0..count { pop(work, from); }
     emit(m, work, OP_FLOAT);
@@ -1730,8 +2407,8 @@ fn retype(work: &mut [u64], from: usize, to: usize) -> usize
 {
     let h = peek(work, from);
     if h == BAD { return BAD; }
-    let at = work[VALUES] + 2 * h;
-    work[at] = work[at] >> 8 << 8 | to;
+    let at = spot(work, h);
+    write(work, at, read(work, at) >> 8 << 8 | to);
     return 0;
 }
 
@@ -1741,7 +2418,7 @@ fn wide_or_narrow(op: usize) -> usize {
 }
 
 fn convert(m: &mut [u64], work: &mut [u64], op: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     if op == 167 { return unary(m, work, OP_WRAP, I64, I32); }
     if op < 170 { return floating(m, work, 1, F32, I32); }
@@ -1763,7 +2440,7 @@ fn convert(m: &mut [u64], work: &mut [u64], op: usize) -> usize
 }
 
 fn numeric(m: &mut [u64], work: &mut [u64], op: usize) -> usize
-    requires work.len() >= WORK_LEAST, op < 192
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, op < 192
 {
     if op < 91 {
         if op == 69 { return is_zero(m, work, I32); }
@@ -1838,25 +2515,25 @@ fn joined_form(form: usize, op: usize, number: usize, offset: usize) -> usize {
 }
 
 fn address(m: &mut [u64], work: &mut [u64], entry: usize, offset: usize) -> (usize, usize)
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let slot = place(m, work, entry);
     if offset < TARGETS { return (slot, offset); }
-    let mut spare = work[HEIGHT] + 2;
-    if spare + 2 > work[HIGHEST] { work[HIGHEST] = spare + 2; }
+    let mut spare = low(work, HEIGHT) + 2;
+    if spare + 2 > low(work, HIGHEST) { work[HIGHEST] = spare + 2; }
     spare = slot_of(work, spare);
-    emit_pair(m, work, word_of(OP_FAR, slot, spare, 0), offset, 24);
+    emit_pair(m, work, word_of(OP_FAR, slot, spare, 0), narrow_part(offset), 24);
     return (spare, 0);
 }
 
 fn near(work: &[u64], entry: usize) -> (usize, usize)
     requires work.len() >= WORK_LEAST
 {
-    let at = work[VALUES] + 2 * entry;
-    if at >= work[CONTROL] { return (NONE, TARGETS); }
-    let how = work[at] >> 8 & 255;
-    if how == RAISED { return (slot_of(work, entry), work[at + 1]); }
-    if how == NEAR { return (work[at] >> 16 & 65535, work[at + 1]); }
+    let at = spot(work, entry);
+    if at >= low(work, CONTROL) { return (NONE, TARGETS); }
+    let how = read(work, at) >> 8 & 255;
+    if how == RAISED { return (slot_of(work, entry), read(work, at + 1)); }
+    if how == NEAR { return (read(work, at) >> 16 & 65535, read(work, at + 1)); }
     return (NONE, TARGETS);
 }
 
@@ -1871,8 +2548,8 @@ fn load(m: &mut [u64], work: &mut [u64], form: usize, kind: usize, offset: usize
         return emit_value(m, work, word_of(raised_form(form), from, slot_of(work, h), k), 24);
     }
     if made_last(m, work, entry) && offset < TARGETS {
-        let last = work[LAST];
-        let word = m[last];
+        let last = low(work, LAST);
+        let word = read(m, last);
         let joined = joined_form(form, word & 255, word >> 40, offset);
         if joined != NONE {
             let h = push(work, kind);
@@ -1890,14 +2567,14 @@ fn load(m: &mut [u64], work: &mut [u64], form: usize, kind: usize, offset: usize
 }
 
 fn store(m: &mut [u64], work: &mut [u64], form: usize, kind: usize, offset: usize) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let (value, _) = pop(work, kind);
     let (entry, _) = pop(work, I32);
-    let at = work[VALUES] + 2 * value;
-    if at >= work[CONTROL] { return 0; }
-    if work[at] >> 8 & 255 == CONSTANT && work[at + 1] < 65536 && (form == OP_STORE8 || form == OP_STORE32) {
-        let number = work[at + 1];
+    let at = spot(work, value);
+    if at >= low(work, CONTROL) { return 0; }
+    if read(work, at) >> 8 & 255 == CONSTANT && read(work, at + 1) < 65536 && (form == OP_STORE8 || form == OP_STORE32) {
+        let number = read(work, at + 1);
         let (slot, d) = address(m, work, entry, offset);
         let mut short = OP_STORE32I;
         if form == OP_STORE8 { short = OP_STORE8I; }
@@ -1913,7 +2590,8 @@ fn store(m: &mut [u64], work: &mut [u64], form: usize, kind: usize, offset: usiz
 }
 
 fn memory(m: &mut [u64], work: &mut [u64], s: &[u8], op: usize, at: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
+    ensures result == BAD || at < result && result <= end
 {
     if m[HAS_MEMORY] == 0 { return BAD; }
     let (form, kind, size) = load_form(op);
@@ -1926,7 +2604,7 @@ fn memory(m: &mut [u64], work: &mut [u64], s: &[u8], op: usize, at: usize, end: 
 }
 
 fn pick(m: &mut [u64], work: &mut [u64]) -> usize
-    requires work.len() >= WORK_LEAST
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     let (test_entry, _) = pop(work, I32);
     let (second, kind) = pop(work, 0);
@@ -1938,22 +2616,22 @@ fn pick(m: &mut [u64], work: &mut [u64]) -> usize
     if answer == 0 { answer = first_kind; }
     let h = push(work, answer);
     if h == BAD { return BAD; }
-    return emit_pair(m, work, word_of(OP_PICK, a, b, slot_of(work, h)), c, 40);
+    return emit_pair(m, work, word_of(OP_PICK, a, b, slot_of(work, h)), OP_UNREACHABLE | c << 40, 40);
 }
 
 fn variable(m: &mut [u64], work: &mut [u64], op: usize, x: usize) -> usize
     requires m.len() >= HEAD, work.len() >= WORK_LEAST
 {
     if op < 35 {
-        if x >= work[LOCALS] { return fail(work, 1); }
+        if x >= low(work, LOCALS) { return fail(work, 1); }
         if op == 32 { return push_local(work, x); }
         set_local(m, work, x);
         if op == 34 { return push_local(work, x); }
         return 0;
     }
-    if x >= m[GLOBAL_COUNT] { return fail(work, 1); }
-    let at = m[GLOBALS] + 2 * x;
-    let kind = m[at + 1];
+    if x >= low(m, GLOBAL_COUNT) { return fail(work, 1); }
+    let at = low(m, GLOBALS) + 2 * x;
+    let kind = read(m, at + 1);
     if op == 35 {
         let h = push(work, kind & 255);
         if h == BAD { return BAD; }
@@ -1966,7 +2644,8 @@ fn variable(m: &mut [u64], work: &mut [u64], op: usize, x: usize) -> usize
 }
 
 fn fixed_number(work: &mut [u64], s: &[u8], op: usize, at: usize, end: usize) -> usize
-    requires work.len() >= WORK_LEAST, end <= s.len()
+    requires at <= end, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
+    ensures result == BAD || at < result && result <= end
 {
     if op == 65 {
         let (value, next) = signed(s, at, end, 32);
@@ -1989,16 +2668,19 @@ fn fixed_number(work: &mut [u64], s: &[u8], op: usize, at: usize, end: usize) ->
 }
 
 fn local_types(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize, t: usize) -> (usize, usize)
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
+    ensures result.0 <= LOCALS_MOST, result.1 == BAD || from < result.1 && result.1 <= end
 {
-    let params = m[m[TYPES] + 2 * t] & 65535;
-    let first = m[m[TYPES] + 2 * t + 1];
+    let params = read(m, low(m, TYPES) + 2 * (t & LOW)) & 65535;
+    let first = low_at(m, low(m, TYPES) + 2 * (t & LOW) + 1);
     let (groups, start) = leb(s, from, end);
     if start > end { return (0, BAD); }
     let mut n = params;
     let mut at = start;
     let mut left = groups;
-    while left > 0 {
+    while left > 0
+        invariant start <= at, at <= end, n <= LOW
+    {
         left = left - 1;
         let (count, next) = leb(s, at, end);
         if next >= end { return (0, BAD); }
@@ -2009,29 +2691,39 @@ fn local_types(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usiz
     }
     if n > LOCALS_MOST { return (0, fail(work, 2)); }
     if FREE + n + 64 > work.len() { return (0, fail(work, 3)); }
-    for k in 0..params { work[FREE + k] = value_type(s[first + k]); }
+    for k in 0..params { write(work, FREE + k, value_type(byte(s, first + k))); }
     n = params;
     let mut again = start;
     left = groups;
-    while left > 0 {
+    while left > 0
+        invariant start <= again, again <= end, n <= LOCALS_MOST
+    {
         left = left - 1;
         let (count, next) = leb(s, again, end);
+        if next >= end || count > LOCALS_MOST - n { return (0, BAD); }
         let kind = value_type(s[next]);
-        for k in 0..count { work[FREE + n + k] = kind; }
+        for k in 0..count { write(work, FREE + n + k, kind); }
         n = n + count;
         again = next + 1;
     }
     return (n, at);
 }
 
-fn body(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize, f: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+fn above(n: usize, least: usize) -> usize
+    ensures result <= n
 {
-    let record = m[FUNCS] + 2 * f;
-    let t = m[record];
+    if n > least { return n - least; }
+    return 0;
+}
+
+fn body(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize, f: usize) -> usize
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
+{
+    let record = low(m, FUNCS) + 2 * (f & LOW);
+    let t = read(m, record);
     let (n, start) = local_types(m, work, s, from, end, t);
     if start > end { return start; }
-    let word = m[m[TYPES] + 2 * t];
+    let word = read(m, low(m, TYPES) + 2 * (t & LOW));
     let params = word & 65535;
     let mut at = start;
     work[LOCALS] = n;
@@ -2045,20 +2737,23 @@ fn body(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize, f: u
     work[CURRENT] = f;
     let entry = emit(m, work, 0);
     if entry == 0 { return BAD; }
-    land(m, m[record + 1], entry);
-    m[record + 1] = entry;
-    let mut zeros = n - params;
+    land(m, read(m, record + 1), entry);
+    write(m, record + 1, entry);
+    let mut zeros = above(n, params);
     let mut clear = params;
-    let mut fuel = n;
-    while fuel > 0 {
-        fuel = fuel - 1;
+    for step in 0..n
+        invariant zeros <= n, clear + zeros <= LOW
+    {
         if zeros <= CLEARED { break; }
         emit_far(m, work, OP_ZERO, clear, CLEARED);
         clear = clear + CLEARED;
         zeros = zeros - CLEARED;
     }
     begin(work, BODY, word >> 16 & 65535, 0);
-    while at < end {
+    while at < end
+        invariant start <= at, at <= end, zeros <= n
+    {
+        let here = at;
         let op = s[at];
         at = at + 1;
         if op >= 69 {
@@ -2088,13 +2783,13 @@ fn body(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize, f: u
             variable(m, work, op, x);
         } else if op == 11 {
             finish(m, work);
-            if work[CONTROL] == work[ROOF] { break; }
+            if low(work, CONTROL) == low(work, ROOF) { break; }
         } else if op == 5 { otherwise(m, work); }
         else if op == 0 { emit(m, work, OP_UNREACHABLE); cut_off(work); }
         else if op == 1 { continue; }
         else if op == 14 { at = branches(m, work, s, at, end); }
         else if op == 15 {
-            give_back(m, work, work[work[ROOF] - 4] >> 8 & 255);
+            give_back(m, work, read(work, work.len() - 8) >> 8 & 255);
             cut_off(work);
         } else if op >= 2 && op <= 4 {
             if at >= end { return BAD; }
@@ -2116,22 +2811,23 @@ fn body(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize, f: u
                 call_through(m, work, s, x);
             } else { return BAD; }
         }
-        if work[WHY] != 0 || at > end { return at; }
+        if work[WHY] != 0 || at > end || at <= here { return BAD; }
     }
-    if work[WHY] != 0 || at != end || work[CONTROL] != work[ROOF] { return BAD; }
-    let frame = n + 1 + work[HIGHEST];
+    if work[WHY] != 0 || at != end || low(work, CONTROL) != low(work, ROOF) { return BAD; }
+    let frame = n + 2 + low(work, HIGHEST);
     if frame > FRAME_MOST { return fail(work, 2); }
-    m[entry] = word_of(OP_RET, n, frame, zeros);
+    if frame > m[WIDEST] { m[WIDEST] = frame; }
+    write(m, entry, word_of(OP_RET, n, frame, zeros));
     return at;
 }
 
 fn code(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     let (n, start) = leb(s, from, end);
     if start > end { return BAD; }
-    let first = m[IMPORTED];
-    if n != m[FUNC_COUNT] - first { return BAD; }
+    let first = low(m, IMPORTED);
+    if first + n != low(m, FUNC_COUNT) { return BAD; }
     let mut at = start;
     for k in 0..n {
         let (size, next) = leb(s, at, end);
@@ -2144,7 +2840,7 @@ fn code(m: &mut [u64], work: &mut [u64], s: &[u8], from: usize, end: usize) -> u
 }
 
 fn section(m: &mut [u64], work: &mut [u64], s: &[u8], id: usize, at: usize, end: usize) -> usize
-    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len()
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, end <= s.len(), s.len() < 4294967296
 {
     if id == 1 { return types(m, work, s, at, end); }
     if id == 2 { return imports(m, work, s, at, end); }
@@ -2164,17 +2860,142 @@ fn section(m: &mut [u64], work: &mut [u64], s: &[u8], id: usize, at: usize, end:
 
 fn refused(work: &[u64]) -> Reply
     requires work.len() >= WORK_LEAST
+    ensures result != Reply::Ok
 {
     if work[WHY] == 2 { return Reply::Unsupported; }
     if work[WHY] == 3 { return Reply::Full; }
     return Reply::Invalid;
 }
 
-pub fn wasm_load(m: &mut [u64], work: &mut [u64], s: &[u8]) -> (Reply, usize)
-    requires s.len() < 4294967296, work.len() < 4294967296
-    ensures result.0 == Reply::Ok ==> module_right(m) == true
+fn rows(m: &[u64], at: usize, n: usize, code_at: usize, end: usize) -> bool
+    requires at + n <= m.len(), m.len() < WORDS_MOST
+    ensures result == true ==> rows_good(m, at, code_at, end, n) == true
 {
-    if m.len() < HEAD || work.len() < WORK_LEAST { return (Reply::Full, 0); }
+    for k in 0..n
+        invariant rows_good(m, at, code_at, end, k) == true
+    {
+        let to = m[at + k] >> 40;
+        if to < code_at || to >= end { return false; }
+    }
+    return true;
+}
+
+fn head_at(m: &[u64], at: usize, code_at: usize, end: usize, wide: usize) -> bool
+    requires end <= m.len()
+    ensures result == true ==> code_at + 2 <= at && at < end && good_head(m[at], wide) == true
+{
+    if at < 2 || at >= end { return false; }
+    if at - 2 < code_at { return false; }
+    let w = m[at];
+    return w & 255 == OP_RET && w >> 40 <= (w >> 8 & 65535) && (w >> 8 & 65535) < wide;
+}
+
+fn special(m: &[u64], j: usize, code_at: usize, end: usize, wide: usize) -> bool
+    requires m.len() >= HEAD, m.len() < WORDS_MOST, j < end, end <= m.len(), code_at == m[CODE_AT], end == m[USED],
+        wide == m[WIDEST]
+    ensures result == true ==> special_good(m, j, m[j]) == true
+{
+    let w = m[j];
+    let op = w & 255;
+    let d = w >> 40;
+    if op == OP_CALL { return head_at(m, d, code_at, end, wide); }
+    if op == OP_TABLE {
+        if d + 1 >= end - j { return false; }
+        return rows(m, j + 1, d + 1, code_at, end);
+    }
+    if op == OP_PICK {
+        if j + 1 >= end { return false; }
+        return m[j + 1] >> 40 < wide;
+    }
+    if op == OP_ZERO { return (w >> 8 & 65535) + d <= wide; }
+    if op == OP_CALLI { return d >= 1; }
+    return m[GLOBALS] <= w >> 24 && w >> 24 < m[TABLE_AT];
+}
+
+fn word_right(m: &[u64], j: usize, code_at: usize, end: usize, wide: usize) -> bool
+    requires m.len() >= HEAD, m.len() < WORDS_MOST, j < end, end <= m.len(), code_at == m[CODE_AT], end == m[USED],
+        wide == m[WIDEST]
+    ensures result == true ==> word_safe(m, j) == true
+{
+    let w = m[j];
+    let kind = CLASSES[w & 255];
+    assert kind == shape(field_op(m[j]));
+    if kind >> 4 & 1 == 0 && (w >> 8 & 65535) >= wide { return false; }
+    if kind & 1 == 1 && (w >> 24 & 65535) >= wide { return false; }
+    if kind >> 1 & 1 == 1 && w >> 40 >= wide { return false; }
+    if kind >> 2 & 1 == 1 && (w >> 40 < code_at || w >> 40 >= end) { return false; }
+    if kind >> 3 & 1 == 1 { if special(m, j, code_at, end, wide) == false { return false; } }
+    assert word_fits(m, j, w, kind) == true;
+    return true;
+}
+
+fn words(m: &[u64], code_at: usize, end: usize, wide: usize) -> bool
+    requires m.len() >= HEAD, m.len() < WORDS_MOST, code_at <= end, end <= m.len(), code_at == m[CODE_AT], end == m[USED],
+        wide == m[WIDEST]
+    ensures result == true ==> words_safe(m, code_at, end - code_at) == true
+{
+    for k in 0..end - code_at
+        invariant words_safe(m, code_at, k) == true
+    {
+        if word_right(m, code_at + k, code_at, end, wide) == false { return false; }
+    }
+    return true;
+}
+
+fn areas(m: &[u64]) -> bool
+    requires m.len() >= HEAD
+    ensures result == true ==> areas_right(m) == true
+{
+    let end = m[USED];
+    if end > m.len() || end > TARGETS || m[WIDEST] < 1 || m[WIDEST] > FRAME_MOST { return false; }
+    if m[TYPES] < HEAD || m[TYPES] > end || m[TYPE_COUNT] > end || m[FUNCS] > end || m[FUNC_COUNT] > end { return false; }
+    if m[GLOBALS] > end || m[GLOBAL_COUNT] > end || m[TABLE_AT] > end || m[TABLE_LEN] > end { return false; }
+    if m[TYPES] + 2 * m[TYPE_COUNT] > m[FUNCS] || m[FUNCS] + 2 * m[FUNC_COUNT] > m[GLOBALS] { return false; }
+    if m[GLOBALS] + 2 * m[GLOBAL_COUNT] != m[TABLE_AT] || m[TABLE_AT] + m[TABLE_LEN] != m[CODE_AT] { return false; }
+    if m[GLOBALS_IMPORTED] > m[GLOBAL_COUNT] || m[PAGES_LEAST] > m[PAGES_MOST] || m[PAGES_MOST] > 65536 { return false; }
+    let code_at = m[CODE_AT];
+    if code_at + 4 > end { return false; }
+    let first = m[code_at] & 255;
+    if first != OP_HALT && first != OP_CALL { return false; }
+    return m[code_at + 1] == OP_HALT && m[end - 2] & 255 == OP_UNREACHABLE && m[end - 1] & 255 == OP_UNREACHABLE;
+}
+
+fn table_empty(m: &[u64], at: usize, n: usize) -> bool
+    requires m.len() >= HEAD, at == m[TABLE_AT], n == m[TABLE_LEN], at <= m.len(), n <= m.len() - at
+    ensures result == true ==> table_good(m, m[TABLE_LEN]) == true
+{
+    for k in 0..n
+        invariant forall j in 0..k: m[m[TABLE_AT] + j] == 0
+    {
+        if m[at + k] != 0 { return false; }
+    }
+    zeros_good(m, m[TABLE_LEN]);
+    return true;
+}
+
+fn finished(m: &[u64]) -> bool
+    requires m.len() >= HEAD, m.len() < WORDS_MOST
+    ensures result == true ==> areas_right(m) == true && entries_good(m, m[FUNC_COUNT]) == true
+        && words_safe(m, m[CODE_AT], m[USED] - m[CODE_AT]) == true && table_good(m, m[TABLE_LEN]) == true
+{
+    if areas(m) == false { return false; }
+    let code_at = m[CODE_AT];
+    let end = m[USED];
+    let wide = m[WIDEST];
+    let funcs = m[FUNCS];
+    for f in 0..m[FUNC_COUNT]
+        invariant entries_good(m, f) == true
+    {
+        if m[funcs + 2 * f] >= m[TYPE_COUNT] { return false; }
+        if head_at(m, m[funcs + 2 * f + 1], code_at, end, wide) == false { return false; }
+    }
+    if table_empty(m, m[TABLE_AT], m[TABLE_LEN]) == false { return false; }
+    return words(m, code_at, end, wide);
+}
+
+fn translate(m: &mut [u64], work: &mut [u64], s: &[u8]) -> (Reply, usize)
+    requires m.len() >= HEAD, work.len() >= WORK_LEAST, s.len() < 4294967296
+{
     if s.len() < 8 { return (Reply::Invalid, 0); }
     if s.read_u32_le(0) != MAGIC || s.read_u32_le(4) != 1 { return (Reply::Invalid, 0); }
     for k in 0..HEAD { m[k] = 0; }
@@ -2185,6 +3006,7 @@ pub fn wasm_load(m: &mut [u64], work: &mut [u64], s: &[u8]) -> (Reply, usize)
     m[USED] = HEAD;
     m[TYPES] = HEAD;
     m[FUNCS] = HEAD;
+    m[WIDEST] = 1;
     let mut at = 8;
     let mut before = 0;
     while at < s.len() {
@@ -2210,7 +3032,25 @@ pub fn wasm_load(m: &mut [u64], work: &mut [u64], s: &[u8]) -> (Reply, usize)
     if work[SEALED] == 0 { seal(m, work); }
     if work[WHY] != 0 { return (refused(work), at); }
     if m[KIND] == 0 && m[FUNC_COUNT] != m[IMPORTED] { return (Reply::Invalid, at); }
-    m[STUB + 1] = OP_HALT;
-    m[KIND] = FAMOUS;
+    append(m, work, OP_UNREACHABLE);
+    append(m, work, OP_UNREACHABLE);
+    if work[WHY] != 0 { return (refused(work), at); }
     return (Reply::Ok, m[USED]);
+}
+
+pub fn wasm_load(m: &mut [u64], work: &mut [u64], s: &[u8]) -> (Reply, usize)
+    requires s.len() < 4294967296, work.len() < 4294967296, m.len() < WORDS_MOST
+    ensures result.0 == Reply::Ok ==> module_safe(m) == true,
+        m.len() >= HEAD && m[KIND] == FAMOUS ==> module_safe(m) == true
+{
+    if m.len() < HEAD { return (Reply::Full, 0); }
+    m[KIND] = 0;
+    if work.len() < WORK_LEAST { return (Reply::Full, 0); }
+    let (reply, at) = translate(m, work, s);
+    m[KIND] = 0;
+    if reply != Reply::Ok { return (reply, at); }
+    m[KIND] = FAMOUS;
+    if finished(m) { return (Reply::Ok, at); }
+    m[KIND] = 0;
+    return (Reply::Unsupported, at);
 }

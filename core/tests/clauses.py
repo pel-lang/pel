@@ -3,6 +3,7 @@ import re
 TOKEN = re.compile(
     r"\s*(\d+|\w+|\.\.|==>|&&|\|\||==|!=|<=|>=|<<|>>|[-+*/%<>&|^!(){}\[\],.:])"
 )
+ROOMS = "h", "a", "s", "told"
 ORDER = ["||"], ["&&"], ["==", "!=", "<", ">", "<=", ">="], ["|"], ["^"], ["&"]
 ORDER += ["<<", ">>"], ["+", "-"], ["*", "/", "%"]
 
@@ -124,6 +125,10 @@ def specs(source):
         yield found[1], ", ".join(given), found[3]
 
 
+def idle(given):
+    return "".join(f"(void){x.split()[-1]}; " for x in given.split(", "))
+
+
 def header(sources, name):
     text = "\n".join(sources)
     out = ["typedef struct { const u32 *data; u64 size; } View;"]
@@ -152,21 +157,28 @@ def header(sources, name):
     chosen = [(n, *made[n]) for n in made if n in wanted]
     out += [f"MAYBE u64 spec_{n}({given});" for n, given, _ in chosen]
     out += [
-        f"MAYBE u64 spec_{n}({given}) {{ return {body}; }}" for n, given, body in chosen
+        f"MAYBE u64 spec_{n}({given}) {{ {idle(given)}return {body}; }}"
+        for n, given, body in chosen
     ]
-    out.append("static u64 failed(View h, View a, View a_old, View s, View s_old,")
-    out.append("  u64 open, u64 result, u64 *place) {")
-    out.append("  (void)h; (void)a; (void)a_old; (void)s; (void)s_old; (void)open;")
+    out.append(
+        "static u64 failed(View h, View a, View a_old, View s, View s_old, View told, View told_old,"
+    )
+    out.append("  u64 result, u64 *place) {")
+    out.append(
+        "  (void)h; (void)a; (void)a_old; (void)s; (void)s_old; (void)told; (void)told_old;"
+    )
     for i, rule in enumerate(rules):
         loop = re.match(r"forall (\w+) in (.*?): (.*)", rule)
         body = loop[3] if loop else rule
-        test = Reader(body, "has").rule()
+        test = Reader(body, ROOMS).rule()
         if loop:
-            low, high = (Reader(x, "has").expression() for x in loop[2].split(".."))
-            deep = any(f"{x}(" in body for x in ("new", "upheld"))
+            low, high = (Reader(x, ROOMS).expression() for x in loop[2].split(".."))
+            deep = any(f"{x}(" in body for x in ("new", "fine", "came"))
             step = f"steps({low}, {high})" if deep else "1"
-            out.append(f"  for (u64 {loop[1]} = {low}, e = {high}, k = {step};")
-            out.append(f"       {loop[1]} < e; {loop[1]} += k)")
+            out.append(f"  for (u64 {loop[1]} = {low}, to_ = {high}, by_ = {step};")
+            out.append(f"       {loop[1]} < to_;")
+            last = f"{loop[1]} + 1 < to_ && {loop[1]} + by_ >= to_"
+            out.append(f"       {loop[1]} = {last} ? to_ - 1 : {loop[1]} + by_)")
             out.append(f"    if (!{test}) {{ *place = {loop[1]}; return {i + 1}; }}")
         else:
             out.append(f"  if (!{test}) return {i + 1};")

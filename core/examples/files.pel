@@ -9,11 +9,12 @@ spec fn failed(before: usize, error: usize) -> usize {
 fn open_input(path: &[u8]) -> (usize, error) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
     ensures result.0 < 4294967296, io.got == old(io.got), io.ended == old(io.ended),
-        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1)
+        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1),
+        io.follow == old(io.follow), io.dirty == old(io.dirty)
 {
     loop
         invariant io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent),
-            io.faults == old(io.faults)
+            io.faults == old(io.faults), io.follow == old(io.follow), io.dirty == old(io.dirty)
     {
         let (file, error) = open_read(path);
         if error != INTERRUPTED {
@@ -25,11 +26,12 @@ fn open_input(path: &[u8]) -> (usize, error) with io
 fn open_both(path: &[u8]) -> (usize, error) with io
     requires 0 < path.len(), path[path.len() - 1] == 0
     ensures result.0 < 4294967296, io.got == old(io.got), io.ended == old(io.ended),
-        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1)
+        io.sent == old(io.sent), io.faults == failed(old(io.faults), result.1),
+        io.follow == old(io.follow), io.dirty == old(io.dirty)
 {
     loop
         invariant io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent),
-            io.faults == old(io.faults)
+            io.faults == old(io.faults), io.follow == old(io.follow), io.dirty == old(io.dirty)
     {
         let (file, error) = open_write(path);
         if error != INTERRUPTED {
@@ -140,10 +142,11 @@ fn read_from(file: usize, room: &mut [u8], from: usize) -> error with io
 
 fn write_to(file: usize, text: &[u8], from: usize) -> error with io
     requires file < 4294967296, from <= 9223372036854775807 - text.len(), text.len() < 9223372036854775808
+    ensures io.follow == old(io.follow), file != io.follow ==> io.dirty == old(io.dirty)
 {
     let mut at = 0;
     while at < text.len()
-        invariant at <= text.len()
+        invariant at <= text.len(), io.follow == old(io.follow), file != io.follow ==> io.dirty == old(io.dirty)
     {
         let (sent, error) = write_at(file, text[at..text.len()], from + at);
         if error == 0 {
@@ -158,8 +161,12 @@ fn write_to(file: usize, text: &[u8], from: usize) -> error with io
     return 0;
 }
 
-fn sync_file(file: usize) -> error with io {
-    loop {
+fn sync_file(file: usize) -> error with io
+    ensures io.follow == old(io.follow), io.dirty == washed(old(io.dirty), io.follow, file, result)
+{
+    loop
+        invariant io.follow == old(io.follow), io.dirty == old(io.dirty)
+    {
         let (_, error) = sync(file);
         if error != INTERRUPTED {
             return error;
@@ -167,8 +174,12 @@ fn sync_file(file: usize) -> error with io {
     }
 }
 
-fn sync_bytes(file: usize) -> error with io {
-    loop {
+fn sync_bytes(file: usize) -> error with io
+    ensures io.follow == old(io.follow), io.dirty == washed(old(io.dirty), io.follow, file, result)
+{
+    loop
+        invariant io.follow == old(io.follow), io.dirty == old(io.dirty)
+    {
         let (_, error) = sync_data(file);
         if error != INTERRUPTED {
             return error;
@@ -178,6 +189,7 @@ fn sync_bytes(file: usize) -> error with io {
 
 fn sync_folder(path: &[u8]) -> error with io
     requires 0 < path.len(), path[path.len() - 1] == 0
+    ensures io.follow == old(io.follow), io.dirty == old(io.dirty) || io.dirty == 0
 {
     let (folder, missing) = open_input(path);
     if missing != 0 {

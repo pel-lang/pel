@@ -186,7 +186,8 @@ fn poke(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, v:
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true, s[NODES] == old(s[NODES])
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false, s[NODES] == old(s[NODES])
 {
     if i < 3 || i >= s.len() || v > NONE { return NONE; }
     snapshot x = h;
@@ -203,7 +204,8 @@ fn hold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], v: usize) ->
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true, s[NODES] == old(s[NODES])
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false, s[NODES] == old(s[NODES])
 {
     if v > ROOM { return NONE; }
     let r = seal_store(h, a, q, s, s[NODES], s[AGE], v);
@@ -216,6 +218,7 @@ fn mk(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, x: u
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result < s[NODES],
         result != NONE ==> node(a, result, k, x, y, z) == true
 {
@@ -242,6 +245,7 @@ fn node_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result < s[NODES],
         result != NONE ==> node(a, result, k, x, y, z) == true
 {
@@ -255,6 +259,7 @@ fn proof(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize, c
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result < s[NODES],
         result != NONE ==> node(a, result, THM, l, c, 0) == true
 {
@@ -268,6 +273,7 @@ fn derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result < s[NODES],
         result != NONE ==> node(a, result, DONE + m, p, t, field(a, result, 3)) == true
 {
@@ -288,12 +294,15 @@ fn derive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, 
     }
     exhibits(a, e, DONE + m, p, t, r);
     snapshot l = q;
+    snapshot o = a;
     let (i, c) = add(h, a, e, DONE + m, p, t, r, 0, 0, 0);
+    forall j in n..c: plain_more(o, a, n, e, c, j);
     storing(h, a, c, c);
     calm_same(l, q, g + 1, q.len());
     snapshot b = a;
     let set2 = seal_store(h, a, q, s, c, g, s[SP]);
     assert forall cell in 0..c * 8: a[cell] == b[cell];
+    forall j in n..c: plain_more(b, a, n, c, c, j);
     nodes(b, a, c, i, DONE + m, p, t, field(b, i, 3));
     alike(b, a, c, i);
     return i;
@@ -304,7 +313,8 @@ fn maps_from(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let r = mk(h, a, q, s, FUN, x, y, 0, 0, 0, 0, 0, 0, 0);
     return r;
@@ -315,7 +325,8 @@ fn apply(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usize, x
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     let t = fld(a, n, f, 3);
@@ -331,7 +342,8 @@ fn abstraction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let x = fld(a, s[NODES], t, 1);
     let d = derive(h, a, q, s, 2, x, b);
@@ -344,7 +356,8 @@ fn equate(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let t = fld(a, s[NODES], x, 3);
     let i = maps_from(h, a, q, s, t, BOOL);
@@ -388,14 +401,16 @@ fn unwind(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize, 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         b <= TYPES, n <= ROOM
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let mut i = n;
     let mut r = l;
     while i > 0
         invariant i <= ROOM,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         r = node_of(h, a, q, s, LIST, s[b + i], r, 0);
@@ -408,7 +423,8 @@ fn insert(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     let b = DEPTH + s[SP];
@@ -418,7 +434,8 @@ fn insert(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, 
     while fuel > 0
         invariant b >= DEPTH, b + i <= TYPES,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let (y, t) = head(a, n, r);
         if y == x { return l; }
@@ -439,7 +456,8 @@ fn merge(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if left == right && no == NONE && not == NONE { return left; }
     let n = s[NODES];
@@ -452,7 +470,8 @@ fn merge(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usize
     while fuel > 0
         invariant b >= DEPTH, b + i <= TYPES,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let (u, v) = head(a, n, x);
         let (t, w) = head(a, n, y);
@@ -481,6 +500,7 @@ fn cells(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize) -
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result <= ROOM
 {
     let n = s[NODES];
@@ -490,7 +510,8 @@ fn cells(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize) -
     while b + i < TYPES
         invariant b >= DEPTH, b + i <= TYPES,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let (x, t) = head(a, n, r);
         if x == NONE { return i; }
@@ -506,23 +527,45 @@ fn absent_from(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
+    snapshot p1 = a;
+    snapshot t1 = s;
     let m = cells(h, a, q, s, l);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if m == NONE { return NONE; }
     let mut i = m;
+    snapshot p2 = a;
+    snapshot t2 = s;
     let mut r = node_of(h, a, q, s, CLEAR, x, EMPTY, 0);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     while i > 0
         invariant b <= TYPES, i <= ROOM,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         let c = s[b + i];
         let y = fld(a, s[NODES], c, 1);
+        snapshot p3 = a;
+        snapshot t3 = s;
         let d = derive(h, a, q, s, 0, x, y);
+        assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p4 = a;
+        snapshot t4 = s;
         r = mk(h, a, q, s, CLEAR, x, c, 0, 0, 0, 0, d, r, 0);
+        assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     }
     return r;
 }
@@ -559,7 +602,8 @@ fn remake(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     let k = fld(a, n, t, 0);
@@ -604,7 +648,8 @@ fn retype(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
     let mut i = 1;
@@ -614,7 +659,8 @@ fn retype(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, 
     while fuel > 0 && i > 0
         invariant b >= DEPTH, b + i <= TYPES,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         let u = s[b + i - 1];
@@ -644,7 +690,8 @@ fn shift(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, e
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if m == 4 {
         let r = retype(h, a, q, s, e, t);
@@ -659,14 +706,16 @@ fn move_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let mut r = EMPTY;
     let mut t = l;
     let mut fuel = s[NODES];
     while fuel > 0
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let (x, y) = head(a, s[NODES], t);
         if x == NONE { return r; }
@@ -685,27 +734,54 @@ fn map_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
+    snapshot p1 = a;
+    snapshot t1 = s;
     let mut i = cells(h, a, q, s, l);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if i == NONE { return NONE; }
     let mut f = 0;
     let mut k = MAPPED;
     if m == 4 { k = MAPPED + 1; }
+    snapshot p2 = a;
+    snapshot t2 = s;
     let set1 = hold(h, a, q, s, b + i - DEPTH);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     while i > 0
         invariant b >= DEPTH, b <= TYPES, i <= ROOM,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         let c = s[b + i];
         let x = fld(a, s[NODES], c, 1);
+        snapshot p3 = a;
+        snapshot t3 = s;
         let d = shift(h, a, q, s, m, e, x);
+        assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p4 = a;
+        snapshot t4 = s;
         f = mk(h, a, q, s, k, e, c, to, 0, 0, 0, d, f, 0);
+        assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     }
+    snapshot p5 = a;
+    snapshot t5 = s;
     let set2 = hold(h, a, q, s, b - DEPTH);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return f;
 }
 
@@ -714,7 +790,8 @@ fn moving(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let (l, c) = parts_of(a, s[NODES], t);
     let d = shift(h, a, q, s, m, e, c);
@@ -737,14 +814,16 @@ fn path_to(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         b + n * 2 <= TYPES
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let mut i = n;
     let mut d = 0;
     while i > 0
         invariant b + i * 2 <= TYPES,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         d = mk(h, a, q, s, OCCURS, t, s[b + i * 2], 0, 0, 0, 0, d, 0, 0);
@@ -757,7 +836,8 @@ fn within_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     let b = DEPTH + s[SP];
@@ -769,7 +849,8 @@ fn within_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: us
     while fuel > 0 && i > 0
         invariant n * 8 <= a.len(), b >= DEPTH, b + i * 2 <= TYPES,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         let u = s[b + i * 2 - 2];
@@ -801,7 +882,8 @@ fn cover_leaf(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], u: usi
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let k = fld(a, s[NODES], u, 0);
     if k != TVAR { return v; }
@@ -817,7 +899,8 @@ fn cover_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
     let mut i = 1;
@@ -827,7 +910,8 @@ fn cover_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
     while fuel > 0 && i > 0
         invariant b >= DEPTH, b + i <= TYPES,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         let u = s[b + i - 1];
@@ -947,6 +1031,7 @@ fn place_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u3
         b <= TYPES, n <= 1000
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result <= n + 1
 {
     if b + n >= TYPES { return NONE; }
@@ -955,7 +1040,8 @@ fn place_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u3
     while i > 0
         invariant i <= n,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let y = fld(a, s[NODES], s[b + i - 1], 1);
         if x >= NAMED_ROOM || y >= NAMED_ROOM { return NONE; }
@@ -975,6 +1061,7 @@ fn note_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32
         b <= TYPES, n <= 1000
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result <= n + 1
 {
     let k = fld(a, s[NODES], t, 0);
@@ -989,6 +1076,7 @@ fn type_vars(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u3
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result <= 1001
 {
     let m = s[MARK] + 1;
@@ -1005,7 +1093,8 @@ fn type_vars(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u3
     while fuel > 0 && i > 0
         invariant c <= TYPES, b <= TYPES, i <= ROOM, n <= 1001,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         i = i - 1;
@@ -1032,12 +1121,14 @@ fn bind_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usiz
         n <= 64
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result != NONE ==> result <= 64
 {
     let mut i = 0;
     while i < n
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         if s[BINDS + i * 2] == p {
             if s[BINDS + i * 2 + 1] == t { return n; }
@@ -1056,7 +1147,8 @@ fn instance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     let b = DEPTH + s[SP];
@@ -1064,12 +1156,23 @@ fn instance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize
     let mut i = 1;
     let mut fuel = 1099511627776;
     if b + 1 >= TYPES { return false; }
+    snapshot p1 = a;
+    snapshot t1 = s;
     let set1 = poke(h, a, q, s, b, p);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let set2 = poke(h, a, q, s, b + 1, t);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     while fuel > 0 && i > 0
         invariant n * 8 <= a.len(), b >= DEPTH, b + i * 2 <= TYPES, m <= 64,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         i = i - 1;
@@ -1079,7 +1182,12 @@ fn instance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize
         if b + i * 2 + 3 >= TYPES { return false; }
         let k = a[u * 8];
         if k == TVAR {
+            snapshot p3 = a;
+            snapshot t3 = s;
             m = bind_type(h, a, q, s, m, u, v);
+            assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+            forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+            assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
             if m == NONE { return false; }
             continue;
         }
@@ -1095,19 +1203,44 @@ fn instance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize
         let f = a[v * 8 + 1];
         let c = a[u * 8 + 3];
         let d = a[v * 8 + 3];
+        snapshot p4 = a;
+        snapshot t4 = s;
         let set3 = poke(h, a, q, s, w, x);
+        assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p5 = a;
+        snapshot t5 = s;
         let set4 = poke(h, a, q, s, w + 1, y);
+        assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         i = i + 1;
         if k == TAPP {
             if e != f || c != d { return false; }
             continue;
         }
         if k != TARG && k != FUN { return false; }
+        snapshot p6 = a;
+        snapshot t6 = s;
         let set5 = poke(h, a, q, s, w + 2, e);
+        assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p7 = a;
+        snapshot t7 = s;
         let set6 = poke(h, a, q, s, w + 3, f);
+        assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         i = i + 1;
     }
+    snapshot p8 = a;
+    snapshot t8 = s;
     let kept = poke(h, a, q, s, BOUNDS, m);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return i == 0;
 }
 
@@ -1134,7 +1267,8 @@ fn witness(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize)
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let m = s[BOUNDS];
     if m > 64 { return NONE; }
@@ -1143,7 +1277,8 @@ fn witness(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize)
     while i < m
         invariant m <= 64, i <= m,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         e = node_of(h, a, q, s, ENV, s[BINDS + i * 2], s[BINDS + i * 2 + 1], e);
         if e == NONE { return NONE; }
@@ -1158,7 +1293,8 @@ fn typed_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], p: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let g = instance(h, a, q, s, p, t);
     if g == false { return false; }
@@ -1174,7 +1310,8 @@ fn named_constant(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x:
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if x >= NAMED_ROOM { return NONE; }
     let seen = visible(s, x);
@@ -1191,7 +1328,8 @@ fn record(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], base: usiz
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         base <= LOG
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if x >= NAMED_ROOM { return NONE; }
     let set1 = poke(h, a, q, s, base + x * 4, s[FILE] + 1);
@@ -1206,7 +1344,8 @@ fn define(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     if x >= NAMED_ROOM || t >= n { return NONE; }
@@ -1234,17 +1373,38 @@ fn definition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usi
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if x >= NAMED_ROOM { return NONE; }
     let seen = visible(s, x);
     if seen == false || s[CONSTS + x * 4 + 2] != 1 { return NONE; }
     let t = s[CONSTS + x * 4 + 1];
     let y = s[CONSTS + x * 4 + 3];
+    snapshot p1 = a;
+    snapshot t1 = s;
     let c = node_of(h, a, q, s, CONST, t, 1, y);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let e = equate(h, a, q, s, c, t);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let d = cover_all(h, a, q, s, t, y);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let r = proof(h, a, q, s, EMPTY, e, DEFN, 0, 0, d, 0, 0);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -1253,7 +1413,8 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if x >= NAMED_ROOM || ab >= NAMED_ROOM || rep >= NAMED_ROOM || ab == rep { return NONE; }
     if s[SORTS + x * 4] != 0 || s[CONSTS + ab * 4] != 0 || s[CONSTS + rep * 4] != 0 { return NONE; }
@@ -1263,7 +1424,12 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32
     if k != APP { return NONE; }
     let p = a[c * 8 + 1];
     let old_type = fld(a, s[NODES], a[c * 8 + 2], 3);
+    snapshot p1 = a;
+    snapshot t1 = s;
     let m = type_vars(h, a, q, s, w, p);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if m == NONE { return NONE; }
     let b = DEPTH + s[SP];
     let mut g = EMPTY;
@@ -1271,20 +1437,66 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32
     while i > 0
         invariant b <= TYPES, i <= 1001,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
+        snapshot p2 = a;
+        snapshot t2 = s;
         g = node_of(h, a, q, s, TARG, s[b + i], g, 0);
+        assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     }
+    snapshot p3 = a;
+    snapshot t3 = s;
     let d = cover_all(h, a, q, s, p, g);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let y = mk(h, a, q, s, TYDEF, t, g, x, 0, 0, 0, d, 0, 0);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let z = node_of(h, a, q, s, TAPP, y, g, 1);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let to = maps_from(h, a, q, s, old_type, z);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p7 = a;
+    snapshot t7 = s;
     let from = maps_from(h, a, q, s, z, old_type);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if y == NONE || to == NONE || from == NONE { return NONE; }
+    snapshot p8 = a;
+    snapshot t8 = s;
     let set1 = record(h, a, q, s, SORTS, x, 1, y, m);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p9 = a;
+    snapshot t9 = s;
     let set2 = record(h, a, q, s, CONSTS, ab, y, 2, to);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p10 = a;
+    snapshot t10 = s;
     let set3 = record(h, a, q, s, CONSTS, rep, y, 3, from);
+    assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return 0;
 }
 
@@ -1293,7 +1505,8 @@ fn variable(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let r = mk(h, a, q, s, VAR, x, 0, t, 0, 0, 0, 0, 0, 0);
     return r;
@@ -1304,7 +1517,8 @@ fn bijection(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if x >= NAMED_ROOM { return NONE; }
     if s[SORTS + x * 4] == 0 || s[SORTS + x * 4 + 1] != 1 { return NONE; }
@@ -1317,26 +1531,111 @@ fn bijection(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
     let p = fld(a, s[NODES], c, 1);
     let i = fld(a, s[NODES], c, 2);
     let w = fld(a, s[NODES], i, 3);
+    snapshot p1 = a;
+    snapshot t1 = s;
     let z = node_of(h, a, q, s, TAPP, y, g, 1);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let to = maps_from(h, a, q, s, w, z);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let ab = node_of(h, a, q, s, CONST, y, 2, to);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let from = maps_from(h, a, q, s, z, w);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let rep = node_of(h, a, q, s, CONST, y, 3, from);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if second == 1 {
+        snapshot p6 = a;
+        snapshot t6 = s;
         let r = variable(h, a, q, s, 10, w);
+        assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p7 = a;
+        snapshot t7 = s;
         let u = apply(h, a, q, s, ab, r);
+        assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p8 = a;
+        snapshot t8 = s;
         let v = apply(h, a, q, s, rep, u);
+        assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p9 = a;
+        snapshot t9 = s;
         let e = equate(h, a, q, s, v, r);
+        assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p10 = a;
+        snapshot t10 = s;
         let f = apply(h, a, q, s, p, r);
+        assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p11 = a;
+        snapshot t11 = s;
         let o = equate(h, a, q, s, f, e);
+        assert forall cell in 0..t11[NODES] * 8: a[cell] == p11[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p11, a, old(s[NODES]), t11[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p12 = a;
+        snapshot t12 = s;
         let j = proof(h, a, q, s, EMPTY, o, REPABS, 0, 0, 0, 0, 0);
+        assert forall cell in 0..t12[NODES] * 8: a[cell] == p12[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p12, a, old(s[NODES]), t12[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return j;
     }
+    snapshot p13 = a;
+    snapshot t13 = s;
     let v = variable(h, a, q, s, 4, z);
+    assert forall cell in 0..t13[NODES] * 8: a[cell] == p13[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p13, a, old(s[NODES]), t13[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p14 = a;
+    snapshot t14 = s;
     let u = apply(h, a, q, s, rep, v);
+    assert forall cell in 0..t14[NODES] * 8: a[cell] == p14[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p14, a, old(s[NODES]), t14[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p15 = a;
+    snapshot t15 = s;
     let f = apply(h, a, q, s, ab, u);
+    assert forall cell in 0..t15[NODES] * 8: a[cell] == p15[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p15, a, old(s[NODES]), t15[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p16 = a;
+    snapshot t16 = s;
     let o = equate(h, a, q, s, f, v);
+    assert forall cell in 0..t16[NODES] * 8: a[cell] == p16[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p16, a, old(s[NODES]), t16[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p17 = a;
+    snapshot t17 = s;
     let j = proof(h, a, q, s, EMPTY, o, ABSREP, 0, 0, 0, 0, 0);
+    assert forall cell in 0..t17[NODES] * 8: a[cell] == p17[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p17, a, old(s[NODES]), t17[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return j;
 }
 
@@ -1381,7 +1680,8 @@ fn law_form(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let (u, v) = law_text(i);
     let b = DEPTH + s[SP];
@@ -1393,7 +1693,8 @@ fn law_form(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize
     while fuel > 0 && w > 0 && n <= 24
         invariant b <= TYPES, n <= 25,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         let c = w % 32;
@@ -1443,7 +1744,8 @@ fn leaf_const(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usi
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if c >= 32 { return NONE; }
     let seen = visible(s, c);
@@ -1458,7 +1760,8 @@ fn leaf_var(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if c >= 32 { return NONE; }
     let r = variable(h, a, q, s, x, t);
@@ -1483,22 +1786,43 @@ fn leaf_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if c >= 4 && c < 11 {
+        snapshot p1 = a;
+        snapshot t1 = s;
         let r = leaf_var(h, a, q, s, c, c, t);
+        assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return r;
     }
     if c == 11 {
+        snapshot p2 = a;
+        snapshot t2 = s;
         let r = leaf_var(h, a, q, s, c, 11, BOOL);
+        assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return r;
     }
     if c == 12 || c == 13 {
+        snapshot p3 = a;
+        snapshot t3 = s;
         let r = leaf_var(h, a, q, s, c, c - 8, v);
+        assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return r;
     }
     let y = leaf_type(s, c, one, two, test, flip, logic);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let r = leaf_const(h, a, q, s, c, y);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -1507,34 +1831,121 @@ fn vocabulary(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usi
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if s[SORTS + 52] == 0 { return NONE; }
+    snapshot p1 = a;
+    snapshot t1 = s;
     let t = node_of(h, a, q, s, TAPP, s[SORTS + 54], EMPTY, s[SORTS + 53]);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let set1 = poke(h, a, q, s, DIGITS, t);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let v = node_of(h, a, q, s, TVAR, 34, 0, 0);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let one = maps_from(h, a, q, s, t, t);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let two = maps_from(h, a, q, s, t, one);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let half = maps_from(h, a, q, s, t, BOOL);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p7 = a;
+    snapshot t7 = s;
     let test = maps_from(h, a, q, s, t, half);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let flip = maps_from(h, a, q, s, BOOL, BOOL);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p9 = a;
+    snapshot t9 = s;
     let logic = maps_from(h, a, q, s, BOOL, flip);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let mut c = 1;
     while c < 28
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
+        snapshot p10 = a;
+        snapshot t10 = s;
         let x = leaf_of(h, a, q, s, c, t, one, two, test, flip, logic, v);
+        assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         if x == NONE { return NONE; }
         c = c + 1;
     }
+    snapshot p11 = a;
+    snapshot t11 = s;
     let e = node_of(h, a, q, s, CONST, 0, 0, test);
+    assert forall cell in 0..t11[NODES] * 8: a[cell] == p11[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p11, a, old(s[NODES]), t11[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p12 = a;
+    snapshot t12 = s;
     let set2 = poke(h, a, q, s, LEAF + 28, e);
+    assert forall cell in 0..t12[NODES] * 8: a[cell] == p12[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p12, a, old(s[NODES]), t12[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p13 = a;
+    snapshot t13 = s;
     let set3 = poke(h, a, q, s, ANY, v);
+    assert forall cell in 0..t13[NODES] * 8: a[cell] == p13[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p13, a, old(s[NODES]), t13[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p14 = a;
+    snapshot t14 = s;
     let i = maps_from(h, a, q, s, v, v);
+    assert forall cell in 0..t14[NODES] * 8: a[cell] == p14[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p14, a, old(s[NODES]), t14[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p15 = a;
+    snapshot t15 = s;
     let j = maps_from(h, a, q, s, v, i);
+    assert forall cell in 0..t15[NODES] * 8: a[cell] == p15[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p15, a, old(s[NODES]), t15[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p16 = a;
+    snapshot t16 = s;
     let k = maps_from(h, a, q, s, BOOL, j);
+    assert forall cell in 0..t16[NODES] * 8: a[cell] == p16[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p16, a, old(s[NODES]), t16[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p17 = a;
+    snapshot t17 = s;
     let x = leaf_const(h, a, q, s, 29, k);
+    assert forall cell in 0..t17[NODES] * 8: a[cell] == p17[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p17, a, old(s[NODES]), t17[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return x;
 }
 
@@ -1554,7 +1965,8 @@ fn prepared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if s[READY] == 1 { return 1; }
     let v = vocabulary(h, a, q, s);
@@ -1562,7 +1974,8 @@ fn prepared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
     let mut i = 0;
     while i < 31
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let x = law_form(h, a, q, s, i);
         let set1 = poke(h, a, q, s, FORMS + i, x);
@@ -1584,7 +1997,8 @@ fn grant(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if t >= s[NODES] { return NONE; }
     let (l, c) = parts_of(a, s[NODES], t);
@@ -1592,7 +2006,8 @@ fn grant(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
     let mut i = 0;
     while i < 31
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         if s[FORMS + i] == c {
             let set1 = poke(h, a, q, s, LAWS + i, t + 1);
@@ -1631,7 +2046,8 @@ fn reflexive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let e = equate(h, a, q, s, t, t);
     let r = proof(h, a, q, s, EMPTY, e, REFL, 0, 0, 0, 0, 0);
@@ -1643,7 +2059,8 @@ fn chained_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usi
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if x == 0 { return y; }
     if y == 0 { return x; }
@@ -1659,7 +2076,8 @@ fn or_same(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if e != 0 { return e; }
     let r = reflexive(h, a, q, s, x);
@@ -1671,7 +2089,8 @@ fn congruent(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if u == 0 && v == 0 { return 0; }
     let g = or_same(h, a, q, s, f, u);
@@ -1690,7 +2109,8 @@ fn turned(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], e: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let c = result_of(a, s[NODES], e);
     let r = proof(h, a, q, s, EMPTY, c, EQMP, e, t, 0, 0, 0);
@@ -1702,7 +2122,8 @@ fn put(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize, v: 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if c >= 32 { return NONE; }
     let r = node_of(h, a, q, s, ENV, s[LEAF + c], v, e);
@@ -1714,7 +2135,8 @@ fn law_at(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let t = law(s, i);
     if t == NONE { return NONE; }
@@ -1727,7 +2149,8 @@ fn law_one(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let e = put(h, a, q, s, c, v, EMPTY);
     let r = law_at(h, a, q, s, i, e);
@@ -1739,7 +2162,8 @@ fn law_two(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let d = put(h, a, q, s, 8, n, EMPTY);
     let e = put(h, a, q, s, 7, m, d);
@@ -1752,7 +2176,8 @@ fn law_three(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let d = put(h, a, q, s, 6, z, EMPTY);
     let e = put(h, a, q, s, 5, y, d);
@@ -1766,7 +2191,8 @@ fn detached(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     let i = fld(a, n, t, 2);
@@ -1774,13 +2200,48 @@ fn detached(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
     let j = fld(a, n, i, 1);
     let p = fld(a, n, j, 1);
     let o = fld(a, n, j, 2);
+    snapshot p1 = a;
+    snapshot t1 = s;
     let l = congruent(h, a, q, s, p, 0, o, e);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let m = congruent(h, a, q, s, j, l, c, 0);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let u = turned(h, a, q, s, m, t);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let v = variable(h, a, q, s, 9, BOOL);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let g = node_of(h, a, q, s, ENV, v, c, EMPTY);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let d = moving(h, a, q, s, 3, g, s[DETACH]);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p7 = a;
+    snapshot t7 = s;
     let r = turned(h, a, q, s, d, u);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -1789,7 +2250,8 @@ fn as_true(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize)
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let c = fld(a, s[NODES], t, 2);
     let e = equate(h, a, q, s, c, s[LEAF + 2]);
@@ -1811,7 +2273,8 @@ fn keep_result(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if r == NONE || t >= NODE_ROOM { return NONE; }
     let set1 = poke(h, a, q, s, RESULTS + t * 2, r);
@@ -1861,14 +2324,16 @@ fn numeral_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], hi: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let zero = s[LEAF + 1];
     let mut i = 128;
     let mut t = zero;
     while i > 0
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         let b = bit_of(hi, lo, i);
@@ -1926,7 +2391,8 @@ fn call_term(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if c >= 32 { return NONE; }
     let f = apply(h, a, q, s, s[LEAF + c], x);
@@ -1939,7 +2405,8 @@ fn next_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let known = done_already(s, t);
     if known != NONE { return known; }
@@ -1961,7 +2428,8 @@ fn next_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let k = fld(a, s[NODES], m, 2);
     let u = law_one(h, a, q, s, 2, 8, k);
@@ -1977,7 +2445,8 @@ fn successor(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
     let mut m = x;
@@ -1987,7 +2456,8 @@ fn successor(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
     while fuel > 0 && r == NONE
         invariant b + i <= TYPES, b <= TYPES, i <= 200,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         if i >= 200 || b + i >= TYPES { return NONE; }
@@ -2002,7 +2472,8 @@ fn successor(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usiz
     while i > 0 && r != NONE
         invariant b + i <= TYPES, b <= TYPES, i <= 200,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         r = next_step(h, a, q, s, s[b + i], r);
@@ -2015,7 +2486,8 @@ fn sum_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let known = done_already(s, t);
     if known != NONE { return known; }
@@ -2037,7 +2509,8 @@ fn carried(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], below: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let d = congruent(h, a, q, s, s[LEAF + 14], 0, 0, below);
     let m = result_of(a, s[NODES], below);
@@ -2051,7 +2524,8 @@ fn carry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize, b
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if k != 9 { return below; }
     let r = carried(h, a, q, s, below);
@@ -2063,23 +2537,54 @@ fn sum_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let i = fld(a, s[NODES], x, 1);
     let j = fld(a, s[NODES], y, 1);
     let mut k = 6;
     if i == s[LEAF + 16] { k = k + 2; }
     if j == s[LEAF + 16] { k = k + 1; }
+    snapshot p1 = a;
+    snapshot t1 = s;
     let c = carry(h, a, q, s, k, below);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let mut f = 15;
     if k == 7 || k == 8 { f = 16; }
+    snapshot p2 = a;
+    snapshot t2 = s;
     let o = congruent(h, a, q, s, s[LEAF + f], 0, 0, c);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let u = fld(a, s[NODES], x, 2);
     let v = fld(a, s[NODES], y, 2);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let g = law_two(h, a, q, s, k, u, v);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let w = chained_by(h, a, q, s, g, o);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let t = call_term(h, a, q, s, 18, x, y);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let r = keep_result(h, a, q, s, t, w, ALWAYS);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -2088,7 +2593,8 @@ fn addition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
     let mut x = left;
@@ -2099,7 +2605,8 @@ fn addition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: us
     while fuel > 0 && r == NONE
         invariant b >= DEPTH, b + i * 2 <= TYPES, i <= 200,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         if i >= 200 || b + i * 2 + 1 >= TYPES { return NONE; }
@@ -2117,7 +2624,8 @@ fn addition(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: us
     while i > 0 && r != NONE
         invariant b >= DEPTH, b + i * 2 <= TYPES, i <= 200,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         r = sum_step(h, a, q, s, s[b + i * 2], s[b + i * 2 + 1], r);
@@ -2131,7 +2639,8 @@ fn without_zero(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], z: u
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if z != s[LEAF + 1] { return d; }
     let o = law(s, 3);
@@ -2144,28 +2653,94 @@ fn product_step(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: u
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
+    snapshot p1 = a;
+    snapshot t1 = s;
     let c = congruent(h, a, q, s, s[LEAF + 15], 0, 0, below);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let z = result_of(a, s[NODES], below);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let d = without_zero(h, a, q, s, z, c);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let t = call_term(h, a, q, s, 19, x, y);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let f = fld(a, s[NODES], x, 1);
     let k = fld(a, s[NODES], x, 2);
     if f != s[LEAF + 16] {
+        snapshot p4 = a;
+        snapshot t4 = s;
         let u = law_two(h, a, q, s, 11, k, y);
+        assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p5 = a;
+        snapshot t5 = s;
         let v = chained_by(h, a, q, s, u, d);
+        assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p6 = a;
+        snapshot t6 = s;
         let r = keep_result(h, a, q, s, t, v, ALWAYS);
+        assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return r;
     }
+    snapshot p7 = a;
+    snapshot t7 = s;
     let u = law_two(h, a, q, s, 12, k, y);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let g = apply(h, a, q, s, s[LEAF + 18], y);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p9 = a;
+    snapshot t9 = s;
     let v = congruent(h, a, q, s, g, 0, 0, d);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p10 = a;
+    snapshot t10 = s;
     let w = chained_by(h, a, q, s, u, v);
+    assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let e = result_of(a, s[NODES], d);
+    snapshot p11 = a;
+    snapshot t11 = s;
     let o = addition(h, a, q, s, y, e);
+    assert forall cell in 0..t11[NODES] * 8: a[cell] == p11[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p11, a, old(s[NODES]), t11[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p12 = a;
+    snapshot t12 = s;
     let p = chained_by(h, a, q, s, w, o);
+    assert forall cell in 0..t12[NODES] * 8: a[cell] == p12[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p12, a, old(s[NODES]), t12[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p13 = a;
+    snapshot t13 = s;
     let r = keep_result(h, a, q, s, t, p, ALWAYS);
+    assert forall cell in 0..t13[NODES] * 8: a[cell] == p13[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p13, a, old(s[NODES]), t13[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -2174,7 +2749,8 @@ fn product_base(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: u
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let known = done_already(s, t);
     if known != NONE || x != s[LEAF + 1] { return known; }
@@ -2188,7 +2764,8 @@ fn product(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usi
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
     let mut x = left;
@@ -2198,7 +2775,8 @@ fn product(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usi
     while fuel > 0 && r == NONE
         invariant b >= DEPTH, b <= TYPES, b + i <= TYPES, i <= 200,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         if i >= 200 || b + i >= TYPES { return NONE; }
@@ -2214,7 +2792,8 @@ fn product(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], left: usi
     while i > 0 && r != NONE
         invariant b >= DEPTH, b <= TYPES, b + i <= TYPES, i <= 200,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         r = product_step(h, a, q, s, s[b + i], y, r);
@@ -2228,7 +2807,8 @@ fn distance(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let u = successor(h, a, q, s, n);
     let f = apply(h, a, q, s, s[LEAF + 18], x);
@@ -2259,7 +2839,8 @@ fn below_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], strict: 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if strict == 1 {
         let r = distance(h, a, q, s, low, d);
@@ -2275,7 +2856,8 @@ fn measured(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         strict <= 1
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let (u, v) = minus(dh, dl, 0, strict);
     let d = numeral_of(h, a, q, s, u, v);
@@ -2291,7 +2873,8 @@ fn compared(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let t = call_term(h, a, q, s, c, x, y);
     let known = done_already(s, t);
@@ -2324,25 +2907,101 @@ fn quotient(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if c < 2 || c > 32 { return NONE; }
+    snapshot p1 = a;
+    snapshot t1 = s;
     let p = product(h, a, q, s, u, y);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let m = result_of(a, s[NODES], p);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let g = apply(h, a, q, s, s[LEAF + 18], m);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let i = congruent(h, a, q, s, s[LEAF + 18], 0, 0, p);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let j = congruent(h, a, q, s, g, i, v, 0);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let k = addition(h, a, q, s, m, v);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let o = chained_by(h, a, q, s, j, k);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p7 = a;
+    snapshot t7 = s;
     let e1 = put(h, a, q, s, 10, v, EMPTY);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let e2 = put(h, a, q, s, 9, u, e1);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p9 = a;
+    snapshot t9 = s;
     let e3 = put(h, a, q, s, 5, y, e2);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p10 = a;
+    snapshot t10 = s;
     let e4 = put(h, a, q, s, 4, x, e3);
+    assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p11 = a;
+    snapshot t11 = s;
     let l = law_at(h, a, q, s, c - 2, e4);
+    assert forall cell in 0..t11[NODES] * 8: a[cell] == p11[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p11, a, old(s[NODES]), t11[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p12 = a;
+    snapshot t12 = s;
     let f = as_true(h, a, q, s, o);
+    assert forall cell in 0..t12[NODES] * 8: a[cell] == p12[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p12, a, old(s[NODES]), t12[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p13 = a;
+    snapshot t13 = s;
     let w = detached(h, a, q, s, l, f);
+    assert forall cell in 0..t13[NODES] * 8: a[cell] == p13[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p13, a, old(s[NODES]), t13[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p14 = a;
+    snapshot t14 = s;
     let z = compared(h, a, q, s, 20, v, y);
+    assert forall cell in 0..t14[NODES] * 8: a[cell] == p14[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p14, a, old(s[NODES]), t14[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p15 = a;
+    snapshot t15 = s;
     let r = detached(h, a, q, s, w, z);
+    assert forall cell in 0..t15[NODES] * 8: a[cell] == p15[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p15, a, old(s[NODES]), t15[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -2351,7 +3010,8 @@ fn divided(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], c: usize,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let t = call_term(h, a, q, s, c, x, y);
     let known = done_already(s, t);
@@ -2381,7 +3041,8 @@ fn suspend(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if r == NONE || t >= NODE_ROOM { return NONE; }
     if r == 0 { return NONE; }
@@ -2397,7 +3058,8 @@ fn resume(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         t < NODE_ROOM
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let r = s[PARTS + t * 2];
     let u = result_of(a, s[NODES], r);
@@ -2414,7 +3076,8 @@ fn finished(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let k = keep_result(h, a, q, s, t, r, s[EPOCH]);
     if k == NONE { return NONE; }
@@ -2427,6 +3090,7 @@ fn spine(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result.0 != NONE ==> result.0 < s[NODES], result.1 <= 64
 {
     let n = s[NODES];
@@ -2436,7 +3100,8 @@ fn spine(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
     while m <= 64
         invariant n == s[NODES],
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         if f >= n { return (NONE, 0, 0); }
         if a[f * 8] == CONST { return (f, m, open); }
@@ -2456,7 +3121,8 @@ fn first_value(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: us
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let e = done_already(s, x);
     let r = congruent(h, a, q, s, f, 0, x, e);
@@ -2470,32 +3136,103 @@ fn choice(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let x = s[XS + 61];
     let y = s[XS + 62];
     let z = s[XS + 63];
     let e = done_already(s, x);
     if e == NONE { return x; }
+    snapshot p1 = a;
+    snapshot t1 = s;
     let (r1, c) = first_value(h, a, q, s, f, x);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let g = apply(h, a, q, s, f, x);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let r2 = congruent(h, a, q, s, g, r1, y, 0);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let i = apply(h, a, q, s, g, y);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let r3 = congruent(h, a, q, s, i, r2, z, 0);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let mut k = 24;
     if c == s[LEAF + 2] { k = 23; } else if c != s[LEAF + 3] { return NONE; }
     let o = law(s, k);
     if o == NONE { return NONE; }
     let ty = fld(a, s[NODES], y, 3);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let e1 = node_of(h, a, q, s, ENV, s[ANY], ty, EMPTY);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p7 = a;
+    snapshot t7 = s;
     let l = moving(h, a, q, s, 4, e1, o);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let v2 = variable(h, a, q, s, 5, ty);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p9 = a;
+    snapshot t9 = s;
     let e2 = node_of(h, a, q, s, ENV, v2, z, EMPTY);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p10 = a;
+    snapshot t10 = s;
     let v1 = variable(h, a, q, s, 4, ty);
+    assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p11 = a;
+    snapshot t11 = s;
     let e3 = node_of(h, a, q, s, ENV, v1, y, e2);
+    assert forall cell in 0..t11[NODES] * 8: a[cell] == p11[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p11, a, old(s[NODES]), t11[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p12 = a;
+    snapshot t12 = s;
     let m = moving(h, a, q, s, 3, e3, l);
+    assert forall cell in 0..t12[NODES] * 8: a[cell] == p12[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p12, a, old(s[NODES]), t12[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p13 = a;
+    snapshot t13 = s;
     let r4 = chained_by(h, a, q, s, r3, m);
+    assert forall cell in 0..t13[NODES] * 8: a[cell] == p13[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p13, a, old(s[NODES]), t13[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p14 = a;
+    snapshot t14 = s;
     let r = suspend(h, a, q, s, t, r4);
+    assert forall cell in 0..t14[NODES] * 8: a[cell] == p14[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p14, a, old(s[NODES]), t14[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -2504,7 +3241,8 @@ fn junction(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let x = s[XS + 62];
     let y = s[XS + 63];
@@ -2528,7 +3266,8 @@ fn arguments(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         m <= 64
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let mut g = f;
     let mut r = 0;
@@ -2536,7 +3275,8 @@ fn arguments(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
     while i < 64
         invariant i <= 64,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let x = s[XS + i];
         let e = done_already(s, x);
@@ -2567,7 +3307,8 @@ fn moved_by(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], m: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if m == 0 { return t; }
     let r = moving(h, a, q, s, 3, e, t);
@@ -2580,7 +3321,8 @@ fn unfold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         m <= 64, f < NODE_ROOM
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let k = s[CODES + f * 2];
     let (left, right) = ends(a, s[NODES], k);
@@ -2590,7 +3332,8 @@ fn unfold(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, 
     while i > 64 - m
         invariant i <= 64, i >= 64 - m,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         i = i - 1;
         let v = fld(a, s[NODES], l, 2);
@@ -2609,7 +3352,8 @@ fn operation(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let y = s[XS + 63];
     if m == 1 {
@@ -2645,12 +3389,26 @@ fn operation(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], f: usiz
     return e;
 }
 
+lemma still_plain(a: &[u32], b: &[u32], n: usize, j: usize)
+    requires forall cell in 0..n * 8: b[cell] == a[cell]
+    ensures j < n && recalled(a, j) == false ==> recalled(b, j) == false
+{}
+
+lemma plain_after(a: &[u32], b: &[u32], o: usize, n: usize, m: usize)
+    requires forall cell in 0..n * 8: b[cell] == a[cell], forall late in o..n: recalled(a, late) == false,
+        forall late in n..m: recalled(b, late) == false
+    ensures forall late in o..m: recalled(b, late) == false
+{
+    forall late in o..n: still_plain(a, b, n, late);
+}
+
 fn visit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -> usize
     requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if t >= s[NODES] || t >= NODE_ROOM { return NONE; }
     if s[PARTS + t * 2 + 1] == s[EPOCH] {
@@ -2666,13 +3424,19 @@ fn visit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
     if f >= NODE_ROOM || f >= s[NODES] { return NONE; }
     if m == 3 && s[CONSTS + 116] != 0 {
         if a[f * 8 + 1] == s[CONSTS + 117] && a[f * 8 + 2] == s[CONSTS + 118] {
+            snapshot plain = a;
+            snapshot count = s;
             let r = choice(h, a, q, s, t, f);
+            plain_after(plain, a, old(s[NODES]), count[NODES], s[NODES]);
             return r;
         }
     }
     if m == 2 {
         if f == s[LEAF + 25] || f == s[LEAF + 26] {
+            snapshot plain = a;
+            snapshot count = s;
             let r = junction(h, a, q, s, t, f);
+            plain_after(plain, a, old(s[NODES]), count[NODES], s[NODES]);
             return r;
         }
     }
@@ -2682,14 +3446,23 @@ fn visit(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize) -
     let e = operation(h, a, q, s, f, m);
     if e != 0 {
         let u = chained_by(h, a, q, s, r, e);
+        snapshot plain = a;
+        snapshot count = s;
         let v = finished(h, a, q, s, t, u);
+        plain_after(plain, a, old(s[NODES]), count[NODES], s[NODES]);
         return v;
     }
     if s[CODES + f * 2 + 1] == s[EPOCH] {
+        snapshot plain = a;
+        snapshot count = s;
         let v = unfold(h, a, q, s, t, f, m, r);
+        plain_after(plain, a, old(s[NODES]), count[NODES], s[NODES]);
         return v;
     }
+    snapshot plain = a;
+    snapshot count = s;
     let v = finished(h, a, q, s, t, r);
+    plain_after(plain, a, old(s[NODES]), count[NODES], s[NODES]);
     return v;
 }
 
@@ -2698,7 +3471,8 @@ fn evaluate(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let b = DEPTH + s[SP];
     let mut i = 1;
@@ -2708,7 +3482,8 @@ fn evaluate(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize
     while fuel > 0 && i > 0
         invariant b >= DEPTH, b + i <= TYPES, i <= 1000001,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         fuel = fuel - 1;
         let u = s[b + i - 1];
@@ -2749,7 +3524,8 @@ fn keep_item(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], count: 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         count < 32, base <= THMS
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[count];
     if x == NONE || n >= ROOM { return NONE; }
@@ -2764,14 +3540,16 @@ fn same_codes(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input:
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= 17179869184, n <= 400
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let mut same = 1;
     if n != s[LASTN] { same = 0; }
     let mut i = 0;
     while i < n
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let t = pick(s, input, NTHMS, THMS, o + i);
         if t == NONE { return NONE; }
@@ -2805,7 +3583,8 @@ fn install(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize)
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         n <= 400
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let m = s[NODES];
     let e = s[EPOCH] + 1;
@@ -2815,7 +3594,8 @@ fn install(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize)
     while i < n
         invariant m * 8 <= a.len(), n <= 400,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let t = s[LASTS + i];
         let (l, r) = ends(a, m, t);
@@ -2834,7 +3614,8 @@ fn refresh(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], same: usi
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         c <= 400
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if same != 0 { return 0; }
     let e = install(h, a, q, s, c);
@@ -2849,7 +3630,8 @@ fn compute(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let ready = prepared(h, a, q, s);
     if ready == NONE || m < 4 { return NONE; }
@@ -2861,33 +3643,60 @@ fn compute(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[
     let mut i = 0;
     while i < n
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let x = pick(s, input, NTHMS, THMS, o + 3 + i);
+        snapshot p1 = a;
+        snapshot t1 = s;
         let g = grant(h, a, q, s, x);
+        assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         if g == NONE { return NONE; }
         i = i + 1;
     }
     let c = number_at(input, o + 3 + n);
     if c > m - 4 - n || c > 400 { return NONE; }
+    snapshot p2 = a;
+    snapshot t2 = s;
     let same = same_codes(h, a, q, s, input, o + 4 + n, c);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if same == NONE { return NONE; }
+    snapshot p3 = a;
+    snapshot t3 = s;
     let ready_now = refresh(h, a, q, s, same, c);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if ready_now == NONE { return NONE; }
     let d = number_at(input, o + 4 + n + c);
     if d != m - 4 - n - c { return NONE; }
     i = 0;
     while i < d
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let x = pick(s, input, NTERMS, TERMS, o + 5 + n + c + i);
         if x == NONE { return NONE; }
         i = i + 1;
     }
+    snapshot p4 = a;
+    snapshot t4 = s;
     let r = evaluate(h, a, q, s, t);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if r == 0 {
+        snapshot p5 = a;
+        snapshot t5 = s;
         let e = reflexive(h, a, q, s, t);
+        assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return e;
     }
     return r;
@@ -2898,7 +3707,8 @@ fn pair_rule(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let (i, c) = parts_of(a, s[NODES], v);
     let (j, d) = parts_of(a, s[NODES], w);
@@ -2933,7 +3743,8 @@ fn reduce(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let n = s[NODES];
     let f = fld(a, n, x, 1);
@@ -2942,10 +3753,25 @@ fn reduce(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: usize) 
     let j = fld(a, n, f, 0);
     if k != APP || j != LAM { return NONE; }
     let b = fld(a, n, f, 2);
+    snapshot p1 = a;
+    snapshot t1 = s;
     let d = derive(h, a, q, s, 1, y, b);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let c = fld(a, s[NODES], d, 3);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let e = equate(h, a, q, s, x, c);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let r = proof(h, a, q, s, EMPTY, e, BETA, 0, 0, d, 0, 0);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -2954,22 +3780,63 @@ fn abstract_both(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], x: 
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let (l, c) = parts_of(a, s[NODES], w);
     let (i, j) = halves(a, s[NODES], c);
+    snapshot p1 = a;
+    snapshot t1 = s;
     let d = derive(h, a, q, s, 0, x, i);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let e = derive(h, a, q, s, 0, x, j);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let f = absent_from(h, a, q, s, x, l);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let tx = fld(a, s[NODES], x, 3);
     let ti = fld(a, s[NODES], i, 3);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let ty = maps_from(h, a, q, s, tx, ti);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let u = fld(a, s[NODES], d, 3);
     let v = fld(a, s[NODES], e, 3);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let y = abstraction(h, a, q, s, ty, u);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let z = abstraction(h, a, q, s, ty, v);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p7 = a;
+    snapshot t7 = s;
     let o = equate(h, a, q, s, y, z);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let r = proof(h, a, q, s, l, o, ABS, x, w, d, e, f);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -2978,7 +3845,8 @@ fn pair_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if o == 0 { return NONE; }
     if k == 22 {
@@ -3000,14 +3868,16 @@ fn substitution(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], inpu
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if m % 2 == 0 { return NONE; }
     let mut e = EMPTY;
     let mut i = m;
     while i > 1
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         e = pair_of(h, a, q, s, input, k, o + i, e);
         i = i - 2;
@@ -3036,6 +3906,15 @@ fn known_theorem(s: &[u32], x: usize) -> usize
     return s[NAMED + x] - 1;
 }
 
+fn own_lemma(s: &[u32], x: usize) -> bool
+    requires s.len() >= LOG
+{
+    if x >= NAMED_ROOM { return false; }
+    let i = LOG + OWNERS + x;
+    if i >= s.len() { return false; }
+    return s[i] == s[FILE] + 1;
+}
+
 fn axiom(s: &[u32], x: usize) -> usize
     requires s.len() >= LOG
 {
@@ -3052,39 +3931,90 @@ fn primitive(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if k == 34 {
         let x = pick(s, input, NTERMS, TERMS, o + 1);
         let i = fld(a, s[NODES], x, 2);
         let j = fld(a, s[NODES], i, 1);
+        snapshot p1 = a;
+        snapshot t1 = s;
         let e = equate(h, a, q, s, x, j);
+        assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p2 = a;
+        snapshot t2 = s;
         let r = proof(h, a, q, s, EMPTY, e, ETA, 0, 0, 0, 0, 0);
+        assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return r;
     }
     let v = pick(s, input, NTHMS, THMS, o + 1);
     let (l, c) = parts_of(a, s[NODES], v);
     if k == 33 {
         let x = pick(s, input, NTERMS, TERMS, o + 2);
+        snapshot p3 = a;
+        snapshot t3 = s;
         let r = proof(h, a, q, s, l, x, ABSURD, v, 0, 0, 0, 0);
+        assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return r;
     }
     if k == 32 {
         let (x, y) = halves(a, s[NODES], c);
         let i = fld(a, s[NODES], x, 2);
         let j = fld(a, s[NODES], y, 2);
+        snapshot p4 = a;
+        snapshot t4 = s;
         let e = equate(h, a, q, s, i, j);
+        assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p5 = a;
+        snapshot t5 = s;
         let r = proof(h, a, q, s, l, e, INJECT, v, 0, 0, 0, 0);
+        assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
         return r;
     }
     let x = fld(a, s[NODES], c, 1);
     let ty = fld(a, s[NODES], x, 3);
     let i = fld(a, s[NODES], ty, 1);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let t = maps_from(h, a, q, s, ty, i);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p7 = a;
+    snapshot t7 = s;
     let g = node_of(h, a, q, s, CONST, 1, 0, t);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let w = apply(h, a, q, s, g, x);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p9 = a;
+    snapshot t9 = s;
     let e = apply(h, a, q, s, x, w);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p10 = a;
+    snapshot t10 = s;
     let r = proof(h, a, q, s, l, e, SELECT, v, 0, 0, 0, 0);
+    assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return r;
 }
 
@@ -3094,7 +4024,8 @@ fn single_rule(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let x = pick(s, input, NTERMS, TERMS, o + 1);
     if k == 14 {
@@ -3121,7 +4052,8 @@ fn infer(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if k >= 17 && k <= 20 {
         let v = pick(s, input, NTHMS, THMS, o + 1);
@@ -3156,6 +4088,8 @@ fn infer(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
     }
     if k == 25 {
         if s[FILE] != 1 && x >= 35 && x <= 39 { return NONE; }
+        let own = own_lemma(s, x);
+        if own { return NONE; }
         let r = known_theorem(s, x);
         return r;
     }
@@ -3177,7 +4111,8 @@ fn type_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let x = number_at(input, o + 1);
     if x == 30 {
@@ -3195,7 +4130,8 @@ fn type_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
     let mut i = m;
     while i > 1
         invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let u = pick(s, input, NTYPES, TYPES, o + i);
         l = node_of(h, a, q, s, TARG, u, l, 0);
@@ -3211,7 +4147,8 @@ fn term_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if k == 1 {
         let f = pick(s, input, NTERMS, TERMS, o + 1);
@@ -3245,7 +4182,8 @@ fn seal_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let x = number_at(input, o + 1);
     let t = pick(s, input, NTHMS, THMS, o + 2);
@@ -3262,7 +4200,8 @@ fn report(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let x = number_at(input, o + 1);
     let t = pick(s, input, NTHMS, THMS, o + 2);
@@ -3290,7 +4229,8 @@ fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         o <= NONE, m <= NONE
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if k <= 5 {
         let x = term_line(h, a, q, s, input, k, o);
@@ -3345,26 +4285,112 @@ fn begin(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
+    snapshot p1 = a;
+    snapshot t1 = s;
     let set1 = hold(h, a, q, s, 0);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let set2 = poke(h, a, q, s, EPOCH, 1);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let i = node_of(h, a, q, s, NIL, 1, 0, 0);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let e = node_of(h, a, q, s, NIL, 0, 0, 0);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let b = node_of(h, a, q, s, TAPP, 0, EMPTY, 0);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let d = node_of(h, a, q, s, TAPP, 1, EMPTY, 0);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if i != 0 || e != EMPTY || b != BOOL || d != IND { return NONE; }
+    snapshot p7 = a;
+    snapshot t7 = s;
     let v = node_of(h, a, q, s, TVAR, 34, 0, 0);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let t = maps_from(h, a, q, s, v, BOOL);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p9 = a;
+    snapshot t9 = s;
     let u = maps_from(h, a, q, s, v, t);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p10 = a;
+    snapshot t10 = s;
     let w = maps_from(h, a, q, s, t, v);
+    assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p11 = a;
+    snapshot t11 = s;
     let set3 = record(h, a, q, s, SORTS, 0, 0, 0, 0);
+    assert forall cell in 0..t11[NODES] * 8: a[cell] == p11[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p11, a, old(s[NODES]), t11[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p12 = a;
+    snapshot t12 = s;
     let set4 = record(h, a, q, s, SORTS, 12, 0, 1, 0);
+    assert forall cell in 0..t12[NODES] * 8: a[cell] == p12[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p12, a, old(s[NODES]), t12[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p13 = a;
+    snapshot t13 = s;
     let set5 = record(h, a, q, s, CONSTS, 28, 0, 0, u);
+    assert forall cell in 0..t13[NODES] * 8: a[cell] == p13[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p13, a, old(s[NODES]), t13[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p14 = a;
+    snapshot t14 = s;
     let set6 = record(h, a, q, s, CONSTS, 31, 1, 0, w);
+    assert forall cell in 0..t14[NODES] * 8: a[cell] == p14[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p14, a, old(s[NODES]), t14[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p15 = a;
+    snapshot t15 = s;
     let f = maps_from(h, a, q, s, IND, IND);
+    assert forall cell in 0..t15[NODES] * 8: a[cell] == p15[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p15, a, old(s[NODES]), t15[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p16 = a;
+    snapshot t16 = s;
     let set7 = record(h, a, q, s, CONSTS, 32, 2, 0, f);
+    assert forall cell in 0..t16[NODES] * 8: a[cell] == p16[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p16, a, old(s[NODES]), t16[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p17 = a;
+    snapshot t17 = s;
     let set8 = record(h, a, q, s, CONSTS, 33, 3, 0, IND);
+    assert forall cell in 0..t17[NODES] * 8: a[cell] == p17[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p17, a, old(s[NODES]), t17[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return 0;
 }
 
@@ -3373,7 +4399,8 @@ fn begun(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if s[NODES] != 0 { return 0; }
     let r = begin(h, a, q, s);
@@ -3385,20 +4412,61 @@ fn open_file(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usiz
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let ready = begun(h, a, q, s);
     if ready == NONE { return NONE; }
     if s[FILE] >= 1048576 { return NONE; }
+    snapshot p1 = a;
+    snapshot t1 = s;
     let set1 = poke(h, a, q, s, FILE, s[FILE] + 1);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p2 = a;
+    snapshot t2 = s;
     let set2 = poke(h, a, q, s, NTYPES, 0);
+    assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p3 = a;
+    snapshot t3 = s;
     let set3 = poke(h, a, q, s, NTERMS, 0);
+    assert forall cell in 0..t3[NODES] * 8: a[cell] == p3[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p3, a, old(s[NODES]), t3[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p4 = a;
+    snapshot t4 = s;
     let set4 = poke(h, a, q, s, NTHMS, 0);
+    assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p5 = a;
+    snapshot t5 = s;
     let set5 = poke(h, a, q, s, REPORTED, 0);
+    assert forall cell in 0..t5[NODES] * 8: a[cell] == p5[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p5, a, old(s[NODES]), t5[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p6 = a;
+    snapshot t6 = s;
     let set6 = poke(h, a, q, s, LOOSE, 0);
+    assert forall cell in 0..t6[NODES] * 8: a[cell] == p6[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p6, a, old(s[NODES]), t6[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     if s[FILE] == 1 { let set7 = poke(h, a, q, s, LOOSE, 1); return 0; }
+    snapshot p7 = a;
+    snapshot t7 = s;
     let set8 = poke(h, a, q, s, CONSTS + 128, 0);
+    assert forall cell in 0..t7[NODES] * 8: a[cell] == p7[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p7, a, old(s[NODES]), t7[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+    snapshot p8 = a;
+    snapshot t8 = s;
     let set9 = poke(h, a, q, s, CONSTS + 132, 0);
+    assert forall cell in 0..t8[NODES] * 8: a[cell] == p8[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p8, a, old(s[NODES]), t8[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     return 0;
 }
 
@@ -3994,12 +5062,13 @@ fn mark(l: usize) -> usize
 }
 
 fn enter(b: &mut [u32], z: usize, u: usize, v: usize, l: usize, k: usize) -> bool
-    requires b.len() == 4194304, u <= NONE, v <= NONE, k < LOGGED
+    requires z < NAMED_ROOM ==> v != 0, b.len() == 4194304, u <= NONE, v <= NONE, k < LOGGED
     ensures forall i in 0..1048576: i != z ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
         forall i in 0..1048576: b[i * 4 + 3] != old(b[i * 4 + 3]) ==> i == z && b[i * 4 + 3] == k + 1,
-        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..NAMED_ROOM: b[i * 4] != 0 && b[i * 4 + 2] == 0 ==> old(b[i * 4]) != 0 && old(b[i * 4 + 2]) == 0
 {
     if z >= 1048576 { return false; }
     let e = b[z * 4];
@@ -4028,12 +5097,13 @@ lemma type_names(d: &[u32], k: usize)
 {}
 
 fn enter_named(b: &mut [u32], d: &[u32], k: usize, z: usize, u: usize, v: usize, l: usize) -> bool
-    requires b.len() == 4194304, u <= NONE, v <= NONE, k < LOGGED, z < 1048576 ==> names(d, k + 1, z) == true
+    requires z < NAMED_ROOM ==> v != 0, b.len() == 4194304, u <= NONE, v <= NONE, k < LOGGED, z < 1048576 ==> names(d, k + 1, z) == true
     ensures forall i in 0..1048576: names(d, k + 1, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
         forall i in 0..1048576: b[i * 4 + 3] != old(b[i * 4 + 3]) ==> names(d, k + 1, i) == true && b[i * 4 + 3] == k + 1,
-        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..NAMED_ROOM: b[i * 4] != 0 && b[i * 4 + 2] == 0 ==> old(b[i * 4]) != 0 && old(b[i * 4 + 2]) == 0
 {
     let r = enter(b, z, u, v, l, k);
     return r;
@@ -4045,7 +5115,8 @@ fn enter_maps(b: &mut [u32], d: &[u32], k: usize, y: usize, z: usize, i: usize, 
         forall c in 0..1048576: old(b[c * 4]) != 0 ==> b[c * 4] != 0 && b[c * 4 + 1] == old(b[c * 4 + 1]) && b[c * 4 + 2] == old(b[c * 4 + 2]),
         forall c in 0..1048576: old(b[c * 4]) == 2 ==> b[c * 4] == 2,
         forall c in 0..1048576: b[c * 4 + 3] != old(b[c * 4 + 3]) ==> names(d, k + 1, c) == true && b[c * 4 + 3] == k + 1,
-        forall c in 0..1048576: b[c * 4 + 3] == 0 ==> old(b[c * 4 + 3]) == 0 && b[c * 4] == old(b[c * 4]) && b[c * 4 + 1] == old(b[c * 4 + 1]) && b[c * 4 + 2] == old(b[c * 4 + 2])
+        forall c in 0..1048576: b[c * 4 + 3] == 0 ==> old(b[c * 4 + 3]) == 0 && b[c * 4] == old(b[c * 4]) && b[c * 4 + 1] == old(b[c * 4 + 1]) && b[c * 4 + 2] == old(b[c * 4 + 2]),
+        forall i in 0..NAMED_ROOM: b[i * 4] != 0 && b[i * 4 + 2] == 0 ==> old(b[i * 4]) != 0 && old(b[i * 4 + 2]) == 0
 {
     let u = enter_named(b, d, k, y, i, 2, l);
     let v = enter_named(b, d, k, z, i, 3, l);
@@ -4058,7 +5129,8 @@ fn learn(b: &mut [u32], s: &[u32], d: &[u32], k: usize, o: usize, l: usize) -> b
         forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
         forall i in 0..1048576: b[i * 4 + 3] != old(b[i * 4 + 3]) ==> names(d, k + 1, i) == true && b[i * 4 + 3] == k + 1,
-        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> old(b[i * 4 + 3]) == 0 && b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..NAMED_ROOM: b[i * 4] != 0 && b[i * 4 + 2] == 0 ==> old(b[i * 4]) != 0 && old(b[i * 4 + 2]) == 0
 {
     let c = d[o] % 64;
     if c != 10 && c != 11 { return true; }
@@ -4108,7 +5180,8 @@ fn learned(b: &mut [u32], s: &[u32], d: &[u32], m: usize, l: usize) -> bool
         forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
         forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
         forall i in 0..1048576: result == true && b[i * 4 + 3] != 0 ==> names(d, b[i * 4 + 3], i) == true,
-        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
+        forall i in 0..1048576: b[i * 4 + 3] == 0 ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+        forall i in 0..NAMED_ROOM: b[i * 4] != 0 && b[i * 4 + 2] == 0 ==> old(b[i * 4]) != 0 && old(b[i * 4 + 2]) == 0
 {
     let clean = unstamp(b);
     let mut k = 0;
@@ -4117,6 +5190,7 @@ fn learned(b: &mut [u32], s: &[u32], d: &[u32], m: usize, l: usize) -> bool
         invariant k <= m, o == start_at(d, k),
             forall i in 0..1048576: names(d, k, i) == false ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
             forall i in 0..1048576: old(b[i * 4]) != 0 ==> b[i * 4] != 0 && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2]),
+            forall i in 0..NAMED_ROOM: b[i * 4] != 0 && b[i * 4 + 2] == 0 ==> old(b[i * 4]) != 0 && old(b[i * 4 + 2]) == 0,
             forall i in 0..1048576: old(b[i * 4]) == 2 ==> b[i * 4] == 2,
             forall i in 0..1048576: b[i * 4 + 3] != 0 ==> names(d, b[i * 4 + 3], i) == true && b[i * 4 + 3] <= k,
             forall i in 0..1048576: b[i * 4 + 3] == 0 ==> b[i * 4] == old(b[i * 4]) && b[i * 4 + 1] == old(b[i * 4 + 1]) && b[i * 4 + 2] == old(b[i * 4 + 2])
@@ -4139,7 +5213,8 @@ fn log_as(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], i: usize, 
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
         i < LOGGED, c <= 4
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let set1 = poke(h, a, q, s, LOG + i, r);
     let set2 = poke(h, a, q, s, LOG + LOGGED + i, x);
@@ -4171,7 +5246,8 @@ fn log_line(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], k: usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     if i >= LOGGED { return NONE; }
     let c = classify(k);
@@ -4218,7 +5294,8 @@ fn new_log(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usize
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
 {
     let set1 = poke(h, a, q, s, OTHERS, 0);
     let set2 = poke(h, a, q, s, EPOCHS, 0);
@@ -4261,6 +5338,7 @@ fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32]
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
     ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result.0 == 1 ==> result.1 >= 2 && result.1 - 2 <= LOGGED && slot(input, result.1 - 2) == input[0] && input[0] <= input.len()
 {
     let ready = open_file(h, a, q, s);
@@ -4274,7 +5352,8 @@ fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32]
     while o < end
         invariant end <= input.len(), o <= end, n >= 2, n <= o + 1, n - 2 <= LOGGED, o == slot(input, n - 2),
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
-            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+            store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
         let v = input[o];
         let m = v / 64;
@@ -4316,7 +5395,9 @@ fn booked(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], n: usize, 
         forall i in 0..1048576: old(s[BOOK + i * 4]) != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
         forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2,
         forall i in 0..1048576: result == true && s[BOOK + i * 4 + 3] != 0 ==> names(s[TABLE..s.len()], s[BOOK + i * 4 + 3], i) == true,
-        forall i in 0..1048576: result == true && s[BOOK + i * 4 + 3] == 0 ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2])
+        forall i in 0..1048576: result == true && s[BOOK + i * 4 + 3] == 0 ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
+        forall j in BOOK..WORDS: r != 1 ==> s[j] == old(s[j]),
+        forall i in 0..NAMED_ROOM: s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 2] == 0 ==> old(s[BOOK + i * 4]) != 0 && old(s[BOOK + i * 4 + 2]) == 0
 {
     if r != 1 { return false; }
     snapshot x = h;
@@ -4339,6 +5420,8 @@ pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
         forall i in 0..s[NODES]: placed(h, a, i) == true, forall i in 0..s[NODES]: new(a, i, i) == true,
         forall i in 0..s[NODES]: fine(a, i) == true, forall i in 0..q.len(): aged(q, s[AGE] + 1, i) == true,
         forall j in WORDS..s.len(): s[j] == old(s[j]),
+        forall j in BOOK..WORDS: result.0 == 0 && result.1 >= 2 && slot(s[TABLE..s.len()], result.1 - 2) != s[TABLE] ==> s[j] == old(s[j]),
+        old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false,
         result.0 <= 1, result.0 == 1 ==> s[FILE] == old(s[FILE]) + 1, result.0 == 1 && s[LOOSE] != 0 ==> s[FILE] == 1,
         forall i in 0..s[REPORTED]: result.0 == 1 ==> stated(a, s, i) == true,
         result.0 == 1 ==> result.1 >= 2 && slot(s[TABLE..s.len()], result.1 - 2) == s[TABLE],
@@ -4349,7 +5432,8 @@ pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
         forall i in 0..1048576: old(s[BOOK + i * 4]) != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
         forall i in 0..1048576: old(s[BOOK + i * 4]) == 2 ==> s[BOOK + i * 4] == 2,
         forall i in 0..1048576: result.0 == 1 && s[BOOK + i * 4 + 3] != 0 ==> names(s[TABLE..s.len()], s[BOOK + i * 4 + 3], i) == true,
-        forall i in 0..1048576: result.0 == 1 && s[BOOK + i * 4 + 3] == 0 ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2])
+        forall i in 0..1048576: result.0 == 1 && s[BOOK + i * 4 + 3] == 0 ==> s[BOOK + i * 4] == old(s[BOOK + i * 4]) && s[BOOK + i * 4 + 1] == old(s[BOOK + i * 4 + 1]) && s[BOOK + i * 4 + 2] == old(s[BOOK + i * 4 + 2]),
+        forall i in 0..NAMED_ROOM: s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 2] == 0 ==> old(s[BOOK + i * 4]) != 0 && old(s[BOOK + i * 4 + 2]) == 0
 {
     storing(h, a, s[NODES], s[NODES]);
     calming(q, s[AGE] + 1, q.len());
@@ -4357,7 +5441,11 @@ pub fn trace_check(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -
     snapshot t = s;
     let (r, n) = run(h, a, q, s[0..BOOK], s[TABLE..], s[WORDS..TABLE]);
     assert forall j in BOOK..s.len(): s[j] == t[j];
+    snapshot p1 = a;
+    snapshot t1 = s;
     let more = booked(h, a, q, s, n, r);
+    assert forall cell in 0..t1[NODES] * 8: a[cell] == p1[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p1, a, old(s[NODES]), t1[NODES], s[NODES], late);
     assert forall j in WORDS..s.len(): s[j] == t[j];
     table_same(t[TABLE..s.len()], s[TABLE..s.len()], n - 2);
     forall i in 0..s[NODES]: member(h, a, s[NODES], i);

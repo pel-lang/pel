@@ -3,7 +3,7 @@ use super::{
     constant, literal, Body, Claim, Condition, Expr, Function, Guard, Kind, Line, Parser, Spec,
     Stmt,
 };
-use crate::model::{Access, Cmp, Part, Region, Signature, Size, Unit, Width};
+use crate::model::{Cmp, Part, Region, Size, Unit, Width};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -78,42 +78,6 @@ fn tests(guard: &Guard, forms: &[Form], out: &mut BTreeSet<String>) {
     }
 }
 
-fn within(guard: &mut Guard, tables: &impl Fn(&str) -> Vec<String>) {
-    match guard {
-        Guard::Test(..) => {}
-        Guard::Not(a) => within(a, tables),
-        Guard::And(a, b) | Guard::Or(a, b) => {
-            within(a, tables);
-            within(b, tables);
-        }
-        Guard::Do(lines, a) => {
-            pass(lines, tables);
-            within(a, tables);
-        }
-    }
-}
-
-fn pass(lines: &mut [Line], tables: &impl Fn(&str) -> Vec<String>) {
-    for Line(_, stmt) in lines {
-        match stmt {
-            Stmt::Call(name, args)
-            | Stmt::BindCall(_, name, args, _)
-            | Stmt::Unpack(_, name, args) => {
-                args.splice(0..0, tables(name).into_iter().map(Expr::Name));
-            }
-            Stmt::For(_, _, _, body) | Stmt::While(_, body) | Stmt::Loop(body) => {
-                pass(body, tables)
-            }
-            Stmt::If(guard, yes, no) => {
-                within(guard, tables);
-                pass(yes, tables);
-                pass(no, tables);
-            }
-            _ => {}
-        }
-    }
-}
-
 fn names(lines: &[Line], forms: &[Form], out: &mut BTreeSet<String>) {
     for Line(_, stmt) in lines {
         match stmt {
@@ -180,11 +144,13 @@ impl Function {
             effects: self.effects,
             inline: self.inline,
             system: None,
+            team: None,
             decreases: None,
             locals: Vec::new(),
             name: self.name.clone(),
             signature,
-            requires: self.requires[2 * self.tables.len()..].to_vec(),
+            requires: self.requires[self.tables.len()..].to_vec(),
+            example: self.example.clone(),
             ensures: self.ensures.clone(),
             body: Vec::new(),
             helpers: self.outside(),
@@ -200,7 +166,7 @@ impl Function {
         self.tables.iter().find(|t| t.name == buffer.name)
     }
 
-    pub(super) fn furnish(&mut self, all: &[Table], forms: &[Form], last: bool) {
+    pub(super) fn furnish(&mut self, all: &[Table], forms: &[Form]) {
         let mut found = BTreeSet::new();
         names(&self.body, forms, &mut found);
         self.tables = all
@@ -211,62 +177,25 @@ impl Function {
         if self.tables.is_empty() {
             return;
         }
-        let mine: Vec<String> = self.tables.iter().map(|t| t.name.clone()).collect();
-        let own_name = self.name.clone();
-        pass(&mut self.body, &|name| match form(forms, name) {
-            _ if name == own_name => mine.clone(),
-            Some(form) => form.tables.clone(),
-            None => Vec::new(),
-        });
-        let own = std::mem::take(&mut self.signature);
-        let mut order = Vec::new();
-        for buffer in own.buffers {
-            order.push((
-                buffer.region.0,
-                buffer.name,
-                Ok((buffer.access, buffer.unit)),
-            ));
-        }
-        for scalar in own.scalars {
-            order.push((scalar.slot, scalar.name, Err(scalar.width)));
-        }
-        order.sort_by_key(|o| o.0);
-        let hidden = self.tables.iter();
-        let hidden = hidden.map(|t| (0, t.name.clone(), Ok((Access::Read, Unit::of(t.size)))));
-        let at = if last { order.len() } else { 0 };
-        order.splice(at..at, hidden.collect::<Vec<_>>());
-        let mut signature = Signature {
-            stack: own.stack,
-            words: own.words,
-            ..Signature::default()
-        };
-        for (_, name, kind) in order {
-            match kind {
-                Ok((access, unit)) => signature.add_buffer(name, access, unit),
-                Err(width) => signature.add_scalar(name, width),
+        for (k, table) in all.iter().enumerate() {
+            if found.contains(&table.name) {
+                let unit = Unit::of(table.size);
+                self.signature
+                    .add_table(k, table.name.clone(), unit, table.count);
             }
         }
-        self.signature = signature;
         let mut given = Vec::new();
         for table in &self.tables {
             let i = || Expr::Name("#i".into());
             let count = Expr::Num(table.count);
-            let size = Condition(Expr::Length(table.name.clone()), Cmp::Eq, count.clone());
             let read = Expr::At(table.name.clone(), Box::new(i()), Part::Element);
-            for (range, goal) in [
-                (None, size),
-                (
-                    Some(("#i".to_string(), Expr::Num(0), count)),
-                    Condition(read, Cmp::Eq, Expr::Spec(table.spec, vec![i()])),
-                ),
-            ] {
-                let claim = Claim {
-                    range,
-                    guards: Vec::new(),
-                    goal,
-                };
-                given.push((1, claim));
-            }
+            let goal = Condition(read, Cmp::Eq, Expr::Spec(table.spec, vec![i()]));
+            let claim = Claim {
+                range: Some(("#i".to_string(), Expr::Num(0), count)),
+                guards: Vec::new(),
+                goal,
+            };
+            given.push((1, claim));
         }
         self.requires.splice(0..0, given);
     }

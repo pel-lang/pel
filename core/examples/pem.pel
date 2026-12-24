@@ -1,0 +1,135 @@
+use ed25519;
+
+const BEGIN_A: usize = b"-----BEG";
+const BEGIN_B: usize = b"IN ";
+const END_A: usize = b"-----END";
+const CERT_A: usize = b"CERTIFIC";
+const CERT_B: usize = b"ATE-----";
+const KEY_A: usize = b"PRIVATE ";
+const KEY_B: usize = b"KEY-----";
+
+const KEY_KIND: usize = 31636432800318768;
+const KEY_HEAD: usize = 537141764;
+const CERT_KEY: usize = 141791618347;
+
+const NO_KEY: usize = 1;
+const OTHER_KEY: usize = 2;
+const NO_CERT: usize = 3;
+const NOT_OURS: usize = 4;
+const TOO_LONG: usize = 5;
+const CHAIN_MOST: usize = 8000;
+
+fn pem_digit(c: usize) -> usize
+{
+    if c >= 65 && c <= 90 { return c - 65; }
+    if c >= 97 && c <= 122 { return c - 71; }
+    if c >= 48 && c <= 57 { return c + 4; }
+    if c == 43 { return 62; }
+    if c == 47 { return 63; }
+    return 64;
+}
+
+fn pem_find(s: &[u8], start: usize, x: usize, y: usize) -> usize
+{
+    let mut p = start;
+    while p + 27 <= s.len() {
+        if s[p] == 45 {
+            if s.read_u64_le(p) == BEGIN_A && s.read_u64_le(p + 8) % 16777216 == BEGIN_B {
+                if s.read_u64_le(p + 11) == x && s.read_u64_le(p + 19) == y { return p + 27; }
+            }
+        }
+        p = p + 1;
+    }
+    return 0;
+}
+
+fn pem_bytes(out: &mut [u8], to: usize, s: &[u8], start: usize) -> (usize, usize)
+{
+    let mut p = start;
+    let mut at = to;
+    let mut held = 0;
+    let mut bits = 0;
+    let mut closed = false;
+    while p < s.len() {
+        let c = s[p];
+        if c == 45 {
+            if p + 8 > s.len() || bits >= 6 { return (0, 0); }
+            if s.read_u64_le(p) != END_A || held % (1 << bits) != 0 { return (0, 0); }
+            return (p, at - to);
+        }
+        if c == 61 { closed = true; } else if c > 32 {
+            let v = pem_digit(c);
+            if v == 64 || closed == true { return (0, 0); }
+            held = held % 256 * 64 + v;
+            bits = bits + 6;
+            if bits >= 8 {
+                if at >= out.len() { return (0, 0); }
+                bits = bits - 8;
+                out[at] = (held >> bits) % 256;
+                at = at + 1;
+            }
+        }
+        p = p + 1;
+    }
+    return (0, 0);
+}
+
+fn pem_holds(s: &[u8], a: usize, b: usize, k: &[u8]) -> bool
+    requires k.len() == 32
+{
+    let mut p = a;
+    while p + 38 <= b {
+        if s[p] == 43 {
+            if s.read_u64_le(p) % 281474976710656 == CERT_KEY {
+                let mut i = 0;
+                while i < 32 && s[p + 6 + i] == k[i] { i = i + 1; }
+                if i == 32 { return true; }
+            }
+        }
+        p = p + 1;
+    }
+    return false;
+}
+
+pub fn tls_identity(out: &mut [u8], keys: &[u8], certs: &[u8]) -> (usize, usize)
+    stack 8192
+{
+    let mut k: [u8; 32];
+    if out.len() < 512 { return (0, TOO_LONG); }
+    let start = pem_find(keys, 0, KEY_A, KEY_B);
+    if start == 0 { return (0, NO_KEY); }
+    let (ended, n) = pem_bytes(out[0..256], 0, keys, start);
+    if ended == 0 { return (0, NO_KEY); }
+    if n < 48 { return (0, OTHER_KEY); }
+    if out[0] != 48 || out[1] + 2 != n || out[2] != 2 || out[3] != 1 { return (0, OTHER_KEY); }
+    if out.read_u64_le(5) % 72057594037927936 != KEY_KIND { return (0, OTHER_KEY); }
+    if out.read_u32_le(12) != KEY_HEAD { return (0, OTHER_KEY); }
+    let mut i = 0;
+    while i < 32 {
+        out[i] = out[i + 16];
+        i = i + 1;
+    }
+    while i < 256 {
+        out[i] = 0;
+        i = i + 1;
+    }
+    ed25519_public(k, out[0..32]);
+    let mut at = 32;
+    let mut next = pem_find(certs, 0, CERT_A, CERT_B);
+    while next != 0 {
+        if at + 3 > out.len() { return (0, TOO_LONG); }
+        let (stop, size) = pem_bytes(out, at + 3, certs, next);
+        if stop == 0 || size == 0 { return (0, NO_CERT); }
+        if at + size > CHAIN_MOST { return (0, TOO_LONG); }
+        out[at] = size / 65536;
+        out[at + 1] = size / 256 % 256;
+        out[at + 2] = size % 256;
+        if at == 32 {
+            if pem_holds(out, 35, 35 + size, k) == false { return (0, NOT_OURS); }
+        }
+        at = at + 3 + size;
+        next = pem_find(certs, stop, CERT_A, CERT_B);
+    }
+    if at == 32 { return (0, NO_CERT); }
+    return (at, 0);
+}

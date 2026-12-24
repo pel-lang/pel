@@ -19,6 +19,9 @@ const REAPED: usize = 6;
 const SEARCHES: usize = 32;
 const SMALL: usize = 128;
 const RECORD_ROOM: usize = 192;
+const DROPPED: usize = 1;
+const IN_PLACE: usize = 2;
+const ANEW: usize = 3;
 const SMALL_AT: usize = 1 << 62;
 const MAXLEN: usize = b"maxlen";
 
@@ -308,6 +311,14 @@ spec fn records_differ(m: &[u8], s: usize, r: usize) -> bool {
         || record_ref(m, s) != record_ref(m, r)
 }
 
+fn fill_mark(p: &mut [u8], owner: usize) -> usize
+{
+    let n = p.read_u32_le(FILLED) + 1 & 4294967295;
+    p.write_u32_le(FILLED, n);
+    p.write_u32_le(FILLED_KEYS + 4 * (n % FILLS), owner & 4294967295);
+    return n;
+}
+
 fn root_sized(p: &mut [u8], kind: usize, owner: usize, size: usize) -> usize
 {
     let b = pool_take(p, size);
@@ -326,9 +337,8 @@ fn root_sized(p: &mut [u8], kind: usize, owner: usize, size: usize) -> usize
         p.write_u32_le(seen * UNIT + 4 + NEXT, me);
     }
     p.write_u32_le(ROOTS, p.read_u32_le(ROOTS) + 1);
-    p.write_u32_le(FILLED, p.read_u32_le(FILLED) + 1 & 4294967295);
-    if kind == LIST_KIND && p.read_u64_le(PACE) % 2 == 1 { p.write_u32_le(r + TABLE, p.read_u32_le(FILLED)); }
-    p.write_u32_le(FILLED_KEY, owner & 4294967295);
+    let n = fill_mark(p, owner);
+    if kind == LIST_KIND && p.read_u64_le(PACE) % 2 == 1 { p.write_u32_le(r + TABLE, n); }
     return r;
 }
 
@@ -339,7 +349,7 @@ fn root_new(p: &mut [u8], kind: usize, owner: usize) -> usize
 
 fn kind_stir(m: &mut [u8], base: usize) -> usize
 {
-    m.write_u32_le(base + FILLED, m.read_u32_le(base + FILLED) + 1 & 4294967295);
+    fill_mark(m[base..m.len()], 0);
     return 0;
 }
 
@@ -352,8 +362,7 @@ fn root_named(m: &mut [u8], base: usize, r: usize, owner: usize, ms: usize, seq:
         m.write_u64_le(meta + BEFORE_MS, ms);
         m.write_u64_le(meta + BEFORE_SEQ, seq);
     }
-    m.write_u32_le(base + FILLED, m.read_u32_le(base + FILLED) + 1 & 4294967295);
-    m.write_u32_le(base + FILLED_KEY, owner & 4294967295);
+    fill_mark(m[base..m.len()], owner);
     return 0;
 }
 
@@ -621,13 +630,13 @@ fn kinds_fence(m: &mut [u8], base: usize, share: usize) -> usize
     return base + share;
 }
 
-fn kinds_ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
+fn kinds_room(t: &mut [u64], m: &mut [u8], size: usize) -> (bool, bool)
 {
     let base = t[POOL];
-    if base == m.len() { return false; }
+    if base == m.len() { return (false, false); }
     let need = size * 2 + 4096;
-    if need > m.len() - base { return false; }
-    record_room(t, m);
+    if need > m.len() - base { return (false, false); }
+    let record = record_room(t, m);
     root_mourn(m[base..m.len()], 8);
     if m.read_u32_le(base + REPLAY) == 1 && m.read_u64_le(base + FENCE) == 0 && m.read_u64_le(base + HELD) > (m.len() - base) / 2 {
         roots_sweep(t, m, 32);
@@ -641,11 +650,11 @@ fn kinds_ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
         let enough = pool_loose_space(m[base..m.len()], need);
         if enough == true {
             let whole = pool_one_piece(m[base..m.len()], size + 4096);
-            if whole == true { return true; }
+            if whole == true { return (true, record); }
             if turns == SEARCHES + size / 16 {
                 if t[EVICT] != 0 { root_evict(t, m); }
                 root_mourn(m[base..m.len()], 256);
-                return true;
+                return (true, record);
             }
             turns = turns + 1;
         }
@@ -655,14 +664,20 @@ fn kinds_ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
                 roots_sweep(t, m, 1);
                 swept = swept + 1;
             } else {
-                if enough == true { return true; }
-                if t[EVICT] == 0 { return false; }
+                if enough == true { return (true, record); }
+                if t[EVICT] == 0 { return (false, false); }
                 let made = root_evict(t, m);
-                if made == false { return false; }
+                if made == false { return (false, false); }
             }
         }
     }
-    return false;
+    return (false, false);
+}
+
+fn kinds_ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
+{
+    let (room, _) = kinds_room(t, m, size);
+    return room;
 }
 
 fn desk_clear(p: &mut [u8], kind: usize, count: usize, used: usize, bytes: usize) -> usize
@@ -829,6 +844,18 @@ fn kind_adopt(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize, kind: usize, la
     return good;
 }
 
+fn root_timed(p: &mut [u8], owner: usize, when: usize) -> usize
+{
+    let to = root_sized(p, HASH_KIND, owner, TIMED_ROOT);
+    if to == 0 { return 0; }
+    p[to + DEEP] = 1;
+    p.write_u64_le(to + SOON, 0);
+    let good = agenda_set(p, to, when);
+    if good == true { return to; }
+    root_drop(p, to);
+    return 0;
+}
+
 fn kind_timed(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> usize
 {
     let base = t[POOL];
@@ -892,56 +919,51 @@ fn kind_ripe(t: &mut [u64], m: &mut [u8], key: &[u8], kind: usize) -> bool
     return mark == 0 || mark + 4294967296 - m.read_u32_le(base + SEEN) - 1 & 4294967295 > 65536;
 }
 
-fn kind_keep(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> bool
+fn desk_small(m: &[u8], base: usize) -> usize
 {
-    let mut v: [u8; 136];
+    let r = base + DESK + 4;
+    let size = m.read_u32_le(r + SIZE);
+    if size != 1 { return 0; }
+    let b = m.read_u32_le(r + TABLE) * UNIT;
+    let used = m.read_u32_le(base + b + USED);
+    let mut plain = root_bytes(m, r) + m.read_u32_le(r + TOTAL);
+    if m[r + KIND] == HASH_KIND { plain = plain + m.read_u32_le(r + TOTAL); }
+    if used > SMALL || used != plain { return 0; }
+    if used == 7 { return 9; }
+    return used + 1;
+}
+
+fn desk_ready(t: &mut [u64], m: &mut [u8], key: &[u8], record: bool) -> usize
+{
     let base = t[POOL];
-    if r != DESK + 4 { return true; }
-    let kind = m[base + r + KIND];
-    if m.read_u32_le(base + r + TOTAL) == 0 {
-        cache_drop(t, m[0..base], key);
-        return true;
-    }
-    let late = m.read_u64_le(base + DESK_LATE);
-    let size = m.read_u32_le(base + r + SIZE);
-    let mut b = m.read_u32_le(base + r + TABLE) * UNIT;
-    let mut used = 0;
-    if size == 1 { used = m.read_u32_le(base + b + USED); }
-    let mut plain = root_bytes(m, base + r) + m.read_u32_le(base + r + TOTAL);
-    if kind == HASH_KIND { plain = plain + m.read_u32_le(base + r + TOTAL); }
-    if size == 1 && used <= SMALL && used == plain {
-        let mut n = used + 1;
-        v[0] = m.read_u16_le(base + b + HERE);
-        if n == 8 {
-            v[0] = v[0] | 128;
-            v[8] = 0;
-            n = 9;
-        }
-        copy(v[1..1 + used], m[base + b + BODY..base + b + BODY + used]);
-        if b != SPARE { pool_give(m[base..m.len()], b); }
-        m.write_u32_le(base + r + SIZE, 0);
+    let r = DESK + 4;
+    if m.read_u32_le(base + r + TOTAL) == 0 { return DROPPED; }
+    let small = desk_small(m, base);
+    let mut n = 8;
+    if small != 0 {
+        n = small;
         let from = m.read_u64_le(base + DESK_FROM);
-        if from != 0 && span(key.len(), n) == span(key.len(), m.read_u32_le(from - 1 + VALUE)) {
-            m.write_u32_le(from - 1 + VALUE, n);
-            copy(m[from - 1 + NODE + key.len()..from - 1 + NODE + key.len() + n], v[0..n]);
-            t[CHANGES] = t[CHANGES] + 1;
-            return true;
-        }
-        return record_store(t, m, key, v[0..n], late, kind);
+        if from != 0 && span(key.len(), n) == span(key.len(), m.read_u32_le(from - 1 + VALUE)) { return IN_PLACE; }
     }
-    let first = table_bucket(m[base..m.len()], r, 0);
-    if first == SPARE { used = m.read_u32_le(base + SPARE + USED); }
-    let to = root_new(m[base..m.len()], kind, hashed(key, t[SEED]));
+    if record == false || span(key.len(), n) > t[CAP] / 64 {
+        desk_wipe(m[base..m.len()]);
+        return 0;
+    }
+    if small != 0 { return ANEW; }
+    let to = root_new(m[base..m.len()], m[base + r + KIND], hashed(key, t[SEED]));
     if to == 0 {
         desk_wipe(m[base..m.len()]);
-        return false;
+        return 0;
     }
+    let size = m.read_u32_le(base + r + SIZE);
+    let first = table_bucket(m[base..m.len()], r, 0);
     if first == SPARE {
-        b = pool_take(m[base..m.len()], BODY - 4 + used);
+        let used = m.read_u32_le(base + SPARE + USED);
+        let b = pool_take(m[base..m.len()], BODY - 4 + used);
         if b == 0 {
             root_drop(m[base..m.len()], to);
             desk_wipe(m[base..m.len()]);
-            return false;
+            return 0;
         }
         pool_copy(m[base..m.len()], b + 4, SPARE + 4, BODY - 4 + used);
         table_point(m[base..m.len()], r, 0, b);
@@ -951,7 +973,54 @@ fn kind_keep(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> bool
     m.write_u32_le(base + to + TOTAL, m.read_u32_le(base + r + TOTAL));
     m.write_u64_le(base + to + BYTES, m.read_u64_le(base + r + BYTES));
     m.write_u32_le(base + r + SIZE, 0);
-    return kind_adopt(t, m, key, to, kind, late);
+    return to;
+}
+
+fn desk_place(t: &mut [u64], m: &mut [u8], key: &[u8], how: usize) -> bool
+{
+    let mut v: [u8; 136];
+    let base = t[POOL];
+    let r = DESK + 4;
+    if how == DROPPED {
+        cache_drop(t, m[0..base], key);
+        return true;
+    }
+    let kind = m[base + r + KIND];
+    let late = m.read_u64_le(base + DESK_LATE);
+    if how != IN_PLACE && how != ANEW { return kind_adopt(t, m, key, how, kind, late); }
+    let b = m.read_u32_le(base + r + TABLE) * UNIT;
+    let used = m.read_u32_le(base + b + USED);
+    let mut n = used + 1;
+    v[0] = m.read_u16_le(base + b + HERE);
+    if n == 8 {
+        v[0] = v[0] | 128;
+        v[8] = 0;
+        n = 9;
+    }
+    copy(v[1..1 + used], m[base + b + BODY..base + b + BODY + used]);
+    if b != SPARE { pool_give(m[base..m.len()], b); }
+    m.write_u32_le(base + r + SIZE, 0);
+    if how == ANEW { return record_store(t, m, key, v[0..n], late, kind); }
+    let from = m.read_u64_le(base + DESK_FROM);
+    m.write_u32_le(from - 1 + VALUE, n);
+    copy(m[from - 1 + NODE + key.len()..from - 1 + NODE + key.len() + n], v[0..n]);
+    t[CHANGES] = t[CHANGES] + 1;
+    return true;
+}
+
+fn kind_keep(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> bool
+{
+    if r != DESK + 4 { return true; }
+    let how = desk_ready(t, m, key, true);
+    if how == 0 { return false; }
+    let kept = desk_place(t, m, key, how);
+    return kept;
+}
+
+fn kind_broken(t: &mut [u64], d: &mut [u8]) -> usize
+{
+    t[LOST] = 1;
+    return exhausted(t, d);
 }
 
 fn kind_make(t: &mut [u64], m: &mut [u8], key: &[u8], kind: usize) -> usize
@@ -989,6 +1058,54 @@ fn kind_end(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize) -> bool
 fn exhausted(t: &mut [u64], d: &mut [u8]) -> usize
 {
     return full(d, 8192, 0);
+}
+
+fn put_index(d: &mut [u8], at: usize, n: usize, below: bool) -> usize
+{
+    let mut width = 1;
+    if below == true { width = 2; }
+    let mut x = n;
+    while x > 9 {
+        x = x / 10;
+        width = width + 1;
+    }
+    d[at] = 36;
+    let mut to = digits(d, at + 1, width);
+    d.write(to, b"\r\n");
+    to = to + 2;
+    if below == true {
+        d[to] = 45;
+        to = to + 1;
+    }
+    to = digits(d, to, n);
+    d.write(to, b"\r\n");
+    return to + 2;
+}
+
+fn kind_log_cut(t: &mut [u64], m: &mut [u8], d: &mut [u8], keep: bool, key: &[u8], n: usize, last: bool) -> usize
+{
+    t[CHANGES] = t[CHANGES] + 1;
+    let mut at = 15;
+    if keep == true { d.write(0, b"*4\r\n$5\r\nLTRIM\r\n"); } else {
+        d.write(0, b"*4\r\n$15\r\nZREMRANGEBYRANK\r\n");
+        at = 26;
+    }
+    at = bulk(d, at, key);
+    if keep == true && last == true {
+        at = put_index(d, at, 0, false);
+        at = put_index(d, at, n + 1, true);
+    } else if keep == true {
+        at = put_index(d, at, n, false);
+        at = put_index(d, at, 1, true);
+    } else if last == true {
+        at = put_index(d, at, n, true);
+        at = put_index(d, at, 1, true);
+    } else {
+        at = put_index(d, at, 0, false);
+        at = put_index(d, at, n - 1, false);
+    }
+    jot(t, m[0..t[POOL]], ENTRY, key[0..0], d[0..at], t[NOW]);
+    return 0;
 }
 
 fn kind_partly(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], n: usize, end: usize) -> usize

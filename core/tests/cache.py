@@ -30,9 +30,9 @@ SPOTS = [b"0", b"1", b"-1", b"3", b"-3", b"7", b"8", b"9", b"40", b"-40", b"100"
 
 
 class Server:
-    def __init__(self, command, port):
+    def __init__(self, command, port, errors=subprocess.DEVNULL):
         self.port = port
-        self.process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=errors)
         for _ in range(1200):
             try:
                 self.connect().close()
@@ -260,7 +260,7 @@ def command(rng):
     elif verb == b"MSET":
         args += [x for _ in range(rng.randrange(1, 4)) for x in (key(), value(rng))]
     elif verb == b"SELECT":
-        args += [rng.choice((b"0", b"0", b"99", b"x"))]
+        args += [rng.choice((b"0", b"0", b"x"))]
     elif verb == b"NOPE":
         args += [value(rng).replace(b"\0", b"") for _ in range(rng.randrange(4))]
     elif verb in (b"DBSIZE", b"FLUSHDB", b"FLUSHALL"):
@@ -315,6 +315,8 @@ def same_streams(ours, theirs, options):
         for _ in range(rng.choice((1, 3, 20, 100))):
             if rng.random() < 0.05:
                 batch.append((None, inline(rng)))
+            elif rng.random() < 0.01:
+                batch += [([b"SELECT", x], encode([b"SELECT", x])) for x in (b"99", b"0")]
             else:
                 args = command(rng)
                 batch.append((args, encode(args)))

@@ -75,7 +75,13 @@ impl<'a> Pass<'a, '_> {
         let mut at = from + 2;
         let mut names = Vec::new();
         while !matches!(self.word(at), ")" | "") {
-            if matches!(self.word(at), "(" | ",") && self.word(at + 2) == ":" {
+            if matches!(self.word(at), "(" | ",")
+                && self.word(at + 1) == "ghost"
+                && self.word(at + 2) != ":"
+            {
+                at += 1;
+            }
+            if matches!(self.word(at), "(" | "," | "ghost") && self.word(at + 2) == ":" {
                 if self.word(at + 1) == "old" {
                     names.push(self.bind(at + 1));
                 } else {
@@ -137,13 +143,14 @@ impl<'a> Pass<'a, '_> {
                     }
                     waiting.push((self.literals.len(), names));
                 }
-                "for" => {
+                "for" | "together" if word == "for" || self.word(at + 2) == "in" => {
                     at += 1;
                     round.push(self.bind(at));
                 }
                 "requires" | "ensures" | "decreases" | "stack" | "invariant" => {
                     self.close(depth);
-                    if word == "invariant" && !round.is_empty() {
+                    let held = self.frames.last().is_some_and(|f| f.end == End::Head);
+                    if matches!(word, "invariant" | "ensures") && !round.is_empty() && !held {
                         self.open(round.clone(), End::Head);
                     }
                 }

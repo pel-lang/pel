@@ -1,0 +1,1035 @@
+use system;
+use files;
+use column;
+use column_store;
+use column_run;
+
+const COUNTS: usize = 64;
+const PLACES: usize = 1088;
+const MARKED: usize = 2128;
+const LISTED_AT: usize = 3152;
+const HEAD: usize = 1088;
+const GIVEN: usize = 3392;
+const ENOUGH: usize = 32768;
+const ROW_MASK: usize = 1073741823;
+const FEWEST: usize = 65536;
+const SAMPLE: usize = 16;
+const FITS: usize = 49152;
+const CACHED: usize = 1048576;
+const OTHER: usize = 6616326155028234028;
+
+fn code_of(a: Answer) -> usize {
+    if a == Answer::Ok { return 0; }
+    if a == Answer::Plan { return 1; }
+    if a == Answer::Space { return 2; }
+    if a == Answer::Full { return 3; }
+    if a == Answer::Overflow { return 4; }
+    return 5;
+}
+
+fn answer_of(n: usize) -> Answer {
+    if n == 0 { return Answer::Ok; }
+    if n == 1 { return Answer::Plan; }
+    if n == 2 { return Answer::Space; }
+    if n == 3 { return Answer::Full; }
+    if n == 4 { return Answer::Overflow; }
+    return Answer::Damaged;
+}
+
+fn divisible(plan: &[u64], first: usize) -> usize {
+    let mut found = 0;
+    let mut i = first + 1;
+    while i < plan.len() / STEP {
+        let op = plan[STEP * i + OP];
+        if op <= SORT { break; }
+        if op == EMIT || op == INTERN { return 0; }
+        if op == GROUP || op == KEEP {
+            if found != 0 { return 0; }
+            found = i;
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+fn written(plan: &[u64], i: usize) -> usize {
+    if plan[STEP * i + OP] == KEEP { return META + META_SIZE * plan[STEP * i + TO]; }
+    return META + META_SIZE * plan[STEP * i + A];
+}
+
+fn copy_words(to: &mut [u8], from: &[u8]) -> usize {
+    for i in 0..from.len() / 8 { to.write_u64_le(8 * i, from.read_u64_le(8 * i)); }
+    return 0;
+}
+
+fn share_of(entry: u64, count: usize, bits: usize) -> usize {
+    return (entry >> ROW_BITS + 4) * count >> bits;
+}
+
+fn share_out(counts: &mut [u8], list: &[u8], to: &mut [u8], n: usize, count: usize, bits: usize) -> usize {
+    let mut places: [usize; 129];
+    for q in 0..129 { places[q] = 0; }
+    for i in 0..n {
+        let q = share_of(list.read_u64_le(8 * i), count, bits);
+        places[q + 1] = places[q + 1] + 1;
+    }
+    for q in 0..count {
+        counts.write_u64_le(8 * q, places[q + 1]);
+        places[q + 1] = places[q + 1] + places[q];
+    }
+    for i in 0..n {
+        let entry = list.read_u64_le(8 * i);
+        let q = share_of(entry, count, bits);
+        to.write_u64_le(8 * places[q], entry);
+        places[q] = places[q] + 1;
+    }
+    return 0;
+}
+
+fn first_slot(q: usize, count: usize, bits: usize) -> usize {
+    return ((q << bits) + count - 1) / count;
+}
+
+fn link_share(index: &mut [u8], rows: &mut [u8], parts: &[u8], c: &[u64], q: usize, before: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * c[TARGET];
+    let stride = c[m + STRIDE];
+    let count = c[PARTS];
+    let slot = first_slot(q, count, c[m + INDEX]);
+    let keys = (1 << c[m + KEYS]) - 1;
+    let mut p = c[m + FIRST] + before * stride;
+    let mut to = 0;
+    for i in 0..count {
+        let own = i * c[EACH];
+        let first = own + HEAD + registers_end(c) + parts.read_u64_le(own + 32);
+        let mut at = own + c[EACH] - 8 * (c[PART_ROOM] + BATCH);
+        for j in 0..q { at = at + 8 * parts.read_u64_le(own + COUNTS + 8 * j); }
+        for j in 0..parts.read_u64_le(own + COUNTS + 8 * q) {
+            let entry = parts.read_u64_le(at + 8 * j);
+            let from = first + (entry & ROW_MASK) * stride;
+            copy_words(rows[to..to + stride], parts[from..from + stride]);
+            if parts.read_u64_le(from) >> 40 & keys == 0 {
+                let h = entry >> ROW_BITS;
+                let place = 8 * ((h >> 4) - slot);
+                let head = index.read_u64_le(place);
+                rows.write_u64_le(to, rows.read_u64_le(to) | head & LINK);
+                index.write_u64_le(place, head >> 40 << 40 | p | 1 << 40 + (h & 15));
+            }
+            to = to + stride;
+            p = p + stride;
+        }
+    }
+    return 0;
+}
+
+fn join_blocks(index: &mut [u8], rows: &mut [u8], at: &[u8], parts: &[u8], c: &[u64], count: usize, bits: usize,
+    stride: usize, threads: &mut Threads) -> usize
+    requires c.len() >= CONTROL
+{
+    together q in 0..count apart {
+        let low = ((q << bits) + count - 1) / count;
+        let high = ((q + 1 << bits) + count - 1) / count;
+        let from = at.read_u64_le(8 * q);
+        let to = at.read_u64_le(8 * q + 8);
+        link_share(index[8 * low..8 * high], rows[from * stride..to * stride], parts, c, q, from);
+    } stack 16384;
+    return 0;
+}
+
+fn join_shares(work: &mut [u8], store: &mut [u8], parts: &[u8], c: &mut [u64], m: usize, threads: &mut Threads) -> Answer
+    requires c.len() >= CONTROL
+{
+    let count = c[PARTS];
+    let bits = c[m + INDEX];
+    let stride = c[m + STRIDE];
+    let mut have = c[m + HAVE];
+    for q in 0..count {
+        work.write_u64_le(SLOTS + 8 * q, have);
+        for i in 0..count { have = have + parts.read_u64_le(i * c[EACH] + COUNTS + 8 * q); }
+    }
+    work.write_u64_le(SLOTS + 8 * count, have);
+    if have > c[m + ROOM] { return Answer::Full; }
+    let step = c[TARGET];
+    c[TARGET] = (m - META) / META_SIZE;
+    let first = c[m + FIRST];
+    join_blocks(store[0..first], store[first..store.len()], work[SLOTS..SLOTS + REG], parts, c, count, bits, stride,
+        threads);
+    c[TARGET] = step;
+    c[m + HAVE] = have;
+    return Answer::Ok;
+}
+
+fn never_probed(plan: &[u64], s: usize) -> bool {
+    for i in 0..plan.len() / STEP {
+        if plan[STEP * i + OP] == PROBE && plan[STEP * i + A] == s { return false; }
+    }
+    return true;
+}
+
+fn only_probed(plan: &[u64], s: usize) -> bool {
+    for i in 0..plan.len() / STEP {
+        let op = plan[STEP * i + OP];
+        if op == WALK || op == SORT {
+            if plan[STEP * i + A] == s { return false; }
+        }
+    }
+    return true;
+}
+
+fn take_keys(work: &mut [u8], from: &[u8], c: &mut [u64], m: usize, keys: u64, n: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    for k in 0..c[m + KEYS] {
+        let r = keys >> 8 * k & 255;
+        let v = value_at(r);
+        take_cells(work[v..v + REG], from, work[HITS..HITS + REG], n, 8 + 8 * k);
+        c[r] = c[m + KINDS + k] >> 12 & 1;
+        if c[r] != 0 {
+            let q = mask_at(c, r);
+            take_nulls(work[q..q + REG], work[v..v + REG], from, work[HITS..HITS + REG], n, 40 + k);
+        }
+    }
+    return 0;
+}
+
+fn note_groups(work: &mut [u8], open: &mut [u8], c: &mut [u64], m: usize, keys: u64) -> usize
+    requires c.len() >= CONTROL
+{
+    let end = c[m + END];
+    let have = c[m + HAVE];
+    let mut at = 0;
+    while at < have {
+        let mut n = BATCH;
+        if have - at < BATCH { n = have - at; }
+        fill_steps(work[HITS..HITS + REG], n, c[m + FIRST] + at * c[m + STRIDE], c[m + STRIDE]);
+        take_keys(work, open[0..end], c, m, keys, n);
+        hash_keys(work, keys, c[m + KEYS], n, HASHES, c[m + FACTOR]);
+        note_rows(open[end + 8 * at..end + 8 * at + 8 * n], work[HASHES..HASHES + REG], at, n, 60 - c[m + SLOT_BITS]);
+        at = at + n;
+    }
+    return 0;
+}
+
+fn run_part(own: &mut [u8], kept: &[u8], data: &[u8], plan: &[u64], given: &[u64]) -> usize
+    requires given.len() >= CONTROL, own.len() >= HEAD + VALUES
+{
+    let mut c: [u64; 408];
+    for k in 0..CONTROL { c[k] = given[k]; }
+    for r in 0..REGISTERS { c[r] = 0; }
+    let low = HEAD + registers_end(given);
+    let m = written(plan, given[TARGET]);
+    c[m + BASE] = 0;
+    c[m + HAVE] = 0;
+    c[m + READY] = 0;
+    c[m + LOADS] = 0;
+    c[m + INDEX] = given[m + INDEX] - given[SHORTER];
+    c[m + LOOSE] = 1;
+    c[m + SLOT_BITS] = given[m + INDEX];
+    if given[m + LOOSE] == 2 { c[m + LOOSE] = 2; }
+    c[m + FIRST] = 8 << c[m + INDEX];
+    c[m + ROOM] = given[PART_ROOM];
+    c[m + CUT] = given[CUT_STEP];
+    c[SEEN] = 0;
+    c[BLIND] = 0;
+    c[m + END] = own.len() - low;
+    if c[m + LOOSE] == 2 { c[m + END] = own.len() - low - 16 * c[m + ROOM] - 16 * BATCH; }
+    fill64(own[low..own.len()], c[m + FIRST] / 8, 0);
+    fill64(own[HEAD + LANES..HEAD + LANES + 4 * LANE], LANE / 2, 0);
+    c[DIRTY] = 1;
+    if c[m + KIND] == GROUPER && c[m + KEYS] == 0 { blank_group(own[low..own.len()], c, m); }
+    c[TOP_ROOM] = ONES;
+    if c[TOP_STEP] != 0 { c[m + END] = c[m + END] - (c[m + ROOM] + 1 >> 1 << 1) * 24; }
+    let first = given[SCANNED];
+    let rows = rows_of(given, plan, first);
+    let blocks = rows + BATCH - 1 >> 10;
+    let part = own.read_u64_le(0);
+    let from = part * blocks / given[PARTS] << 10;
+    let mut to = (part + 1) * blocks / given[PARTS] << 10;
+    if to > rows { to = rows; }
+    guess_best(c[CONTROL..CONTROL], own[HEAD..low], own[low..own.len()], kept, data, plan, c[0..CONTROL], first, from, to);
+    let (answer, step) = run_pipe(c[CONTROL..CONTROL], own[HEAD..low], own[low..own.len()], kept, data, plan,
+        c[0..CONTROL], first, from, to);
+    if c[m + KIND] == GROUPER { carry_all(own[low..own.len()], c, m); }
+    if c[m + LOOSE] == 2 && answer == Answer::Ok {
+        if c[m + KIND] == GROUPER {
+            note_groups(own[HEAD..low], own[low..own.len()], c[0..CONTROL], m, plan[STEP * c[TARGET] + B]);
+        }
+        let list = low + c[m + END];
+        let middle = list + (own.len() - list) / 2;
+        share_out(own[COUNTS..HEAD], own[list..middle], own[middle..own.len()], c[m + HAVE], given[SPREAD],
+            given[m + INDEX]);
+    }
+    own.write_u64_le(8, code_of(answer));
+    own.write_u64_le(16, step);
+    if c[TOP_STEP] != 0 && answer == Answer::Ok {
+        prune(own[HEAD..low], own[low..own.len()], data, plan, c[0..CONTROL], m);
+    }
+    own.write_u64_le(24, c[m + HAVE]);
+    own.write_u64_le(32, c[m + FIRST]);
+    own.write_u64_le(48, c[TOP_SEEN]);
+    return 0;
+}
+
+fn join_cells(store: &mut [u8], from: &[u8], slots: &[u8], hits: &[u8], n: usize, cell: usize, kind: u64) -> usize {
+    for i in 0..n {
+        let p = slots.read_u64_le(8 * i) + cell;
+        let x = from.read_u64_le(hits.read_u64_le(8 * i) + cell);
+        let y = store.read_u64_le(p);
+        let mut z = x.wrapping_add(y);
+        if kind == MINIMUM {
+            z = y;
+            if (x as i64) < y as i64 { z = x; }
+        }
+        if kind == MAXIMUM {
+            z = y;
+            if x as i64 > y as i64 { z = x; }
+        }
+        store.write_u64_le(p, z);
+    }
+    return 0;
+}
+
+fn join_nulls(store: &mut [u8], from: &[u8], slots: &[u8], hits: &[u8], n: usize, bits: u64) -> usize {
+    for i in 0..n {
+        let p = slots.read_u64_le(8 * i);
+        store.write_u64_le(p, store.read_u64_le(p) & (from.read_u64_le(hits.read_u64_le(8 * i)) | !bits));
+    }
+    return 0;
+}
+
+fn join_groups(work: &mut [u8], open: &mut [u8], from: &[u8], plan: &[u64], c: &mut [u64]) -> Answer
+    requires c.len() >= CONTROL
+{
+    let g = c[TARGET];
+    let m = written(plan, g);
+    let base = c[m + BASE];
+    let end = c[m + END];
+    let n = c[N];
+    if c[m + KEYS] == 0 { work.write_u64_le(SLOTS, c[m + FIRST]); } else {
+        take_keys(work, from, c, m, plan[STEP * g + B], n);
+        let answer = run_group(work, open, plan, c, g);
+        if answer != Answer::Ok { return answer; }
+    }
+    let mut bits = 0;
+    for k in c[m + KEYS]..c[m + WIDTH] {
+        let kind = c[m + KINDS + k] & 15;
+        bits = bits | 1 << 40 + k;
+        if kind != 0 {
+            join_cells(open[base..end], from, work[SLOTS..SLOTS + REG], work[HITS..HITS + REG], n, 8 + 8 * k, kind);
+        }
+    }
+    join_nulls(open[base..end], from, work[SLOTS..SLOTS + REG], work[HITS..HITS + REG], n, bits);
+    return Answer::Ok;
+}
+
+fn join_rows(work: &mut [u8], open: &mut [u8], from: &[u8], plan: &[u64], c: &mut [u64], first: usize) -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = written(plan, c[TARGET]);
+    let list = plan[STEP * c[TARGET] + A];
+    let n = c[N];
+    let have = c[m + HAVE];
+    if n > c[m + ROOM] - have { return Answer::Full; }
+    let size = n * c[m + STRIDE];
+    let to = c[m + FIRST] + have * c[m + STRIDE];
+    copy_words(open[c[m + BASE] + to..c[m + BASE] + to + size], from[first..first + size]);
+    if c[m + KEYS] > 0 {
+        fill_steps(work[HITS..HITS + REG], n, first, c[m + STRIDE]);
+        take_keys(work, from, c, m, list, n);
+        link_batch(work, open, c, m, list, to, n);
+    }
+    c[m + HAVE] = have + n;
+    return Answer::Ok;
+}
+
+fn join_part(work: &mut [u8], open: &mut [u8], from: &[u8], plan: &[u64], c: &mut [u64], have: usize, begin: usize)
+    -> Answer
+    requires c.len() >= CONTROL
+{
+    let m = written(plan, c[TARGET]);
+    let mut at = 0;
+    while at < have {
+        c[N] = BATCH;
+        if have - at < BATCH { c[N] = have - at; }
+        let first = begin + at * c[m + STRIDE];
+        at = at + c[N];
+        let mut answer = Answer::Ok;
+        if c[m + KIND] == GROUPER {
+            fill_steps(work[HITS..HITS + REG], c[N], first, c[m + STRIDE]);
+            answer = join_groups(work, open, from, plan, c);
+        } else {
+            answer = join_rows(work, open, from, plan, c, first);
+        }
+        if answer != Answer::Ok { return answer; }
+    }
+    return Answer::Ok;
+}
+
+fn share_groups(own: &mut [u8], parts: &[u8], plan: &[u64], given: &[u64], q: usize, rows: usize) -> usize
+    requires given.len() >= CONTROL, own.len() >= HEAD + VALUES
+{
+    let mut c: [u64; 408];
+    for k in 0..CONTROL { c[k] = given[k]; }
+    for r in 0..REGISTERS { c[r] = 0; }
+    let low = HEAD + registers_end(given);
+    let m = written(plan, given[TARGET]);
+    let stride = c[m + STRIDE];
+    let list = own.len() - 8 * rows;
+    c[m + BASE] = 0;
+    c[m + HAVE] = 0;
+    c[m + READY] = 0;
+    c[m + LOADS] = 0;
+    c[m + ROOM] = rows;
+    c[m + CUT] = 0;
+    c[m + INDEX] = given[m + INDEX] - given[SHARED];
+    c[m + FACTOR] = given[m + FACTOR] ^ OTHER;
+    c[m + FIRST] = 8 << c[m + INDEX];
+    c[m + END] = list - low;
+    fill64(own[low..list], c[m + FIRST] / 8, 0);
+    let mut answer = Answer::Ok;
+    let mut before = 0;
+    for i in 0..c[PARTS] {
+        let part = i * c[EACH];
+        let first = part + low + parts.read_u64_le(part + 32);
+        let mut at = part + c[EACH] - 8 * (given[PART_ROOM] + BATCH);
+        for j in 0..q { at = at + 8 * parts.read_u64_le(part + COUNTS + 8 * j); }
+        let end = at + 8 * parts.read_u64_le(part + COUNTS + 8 * q);
+        while at < end && answer == Answer::Ok {
+            let mut n = BATCH;
+            if end - at < 8 * BATCH { n = (end - at) / 8; }
+            for j in 0..n {
+                own.write_u64_le(HEAD + HITS + 8 * j, first + (parts.read_u64_le(at + 8 * j) & ROW_MASK) * stride);
+            }
+            c[N] = n;
+            let have = c[m + HAVE];
+            answer = join_groups(own[HEAD..low], own[low..list], parts, plan, c[0..CONTROL]);
+            let mut next = have;
+            for j in 0..n {
+                if own.read_u64_le(HEAD + SLOTS + 8 * j) == c[m + FIRST] + next * stride {
+                    own.write_u64_le(list + 8 * next, before + (parts.read_u64_le(at + 8 * j) & ROW_MASK));
+                    next = next + 1;
+                }
+            }
+            at = at + 8 * n;
+        }
+        before = before + parts.read_u64_le(part + 24);
+    }
+    own.write_u64_le(8, code_of(answer));
+    own.write_u64_le(24, c[m + HAVE]);
+    own.write_u64_le(32, low + c[m + FIRST]);
+    own.write_u64_le(40, list);
+    return 0;
+}
+
+fn share_some(own: &mut [u8], at: &[u8], parts: &[u8], plan: &[u64], c: &[u64], p: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let first = p * c[SPREAD] / c[PARTS];
+    let begin = at.read_u64_le(8 * first);
+    for q in first..(p + 1) * c[SPREAD] / c[PARTS] {
+        let from = at.read_u64_le(8 * q) - begin;
+        let to = at.read_u64_le(8 * q + 8) - begin;
+        share_groups(own[from..to], parts, plan, c, q, at.read_u64_le(2048 + 8 * q));
+    }
+    return 0;
+}
+
+fn share_blocks(free: &mut [u8], at: &[u8], parts: &[u8], plan: &[u64], c: &[u64], count: usize, wide: usize,
+    threads: &mut Threads) -> usize
+    requires c.len() >= CONTROL
+{
+    together p in 0..count apart {
+        let from = at.read_u64_le(8 * (p * wide / count));
+        let to = at.read_u64_le(8 * ((p + 1) * wide / count));
+        share_some(free[from..to], at, parts, plan, c, p);
+    } stack 16384;
+    return 0;
+}
+
+fn sooner(places: &[u8], n: usize, x: usize) -> usize {
+    let mut low = 0;
+    let mut high = n;
+    while low < high {
+        let middle = (low + high) / 2;
+        if places.read_u64_le(8 * middle) < x { low = middle + 1; } else { high = middle; }
+    }
+    return low;
+}
+
+fn place_groups(rows: &mut [u8], found: &mut [u8], shares: &[u8], at: &[u8], count: usize, stride: usize, first: usize)
+    -> usize
+{
+    let n = found.len() / 8;
+    fill64(found, n, 0);
+    for q in 0..count {
+        let own = at.read_u64_le(8 * q);
+        let have = shares.read_u64_le(own + 24);
+        let list = own + shares.read_u64_le(own + 40);
+        let mut g = sooner(shares[list..list + 8 * have], have, first);
+        let mut p = own + shares.read_u64_le(own + 32) + g * stride;
+        while g < have {
+            let x = shares.read_u64_le(list + 8 * g) - first;
+            if x >= n { break; }
+            found.write_u64_le(8 * x, p);
+            p = p + stride;
+            g = g + 1;
+        }
+    }
+    let mut to = 0;
+    for i in 0..n {
+        let p = found.read_u64_le(8 * i);
+        if p != 0 {
+            copy_words(rows[to..to + stride], shares[p..p + stride]);
+            to = to + stride;
+        }
+    }
+    return 0;
+}
+
+fn place_blocks(rows: &mut [u8], found: &mut [u8], shares: &[u8], at: &[u8], count: usize, wide: usize, stride: usize,
+    all: usize, threads: &mut Threads) -> usize
+{
+    together r in 0..count apart {
+        let from = at.read_u64_le(4096 + 8 * r);
+        let to = at.read_u64_le(4096 + 8 * r + 8);
+        let first = r * all / count;
+        let last = (r + 1) * all / count;
+        place_groups(rows[from * stride..to * stride], found[8 * first..8 * last], shares, at, wide, stride, first);
+    } stack 4096;
+    return 0;
+}
+
+fn group_shares(work: &mut [u8], rows: &mut [u8], parts: &[u8], free: &mut [u8], plan: &[u64], c: &mut [u64], m: usize,
+    all: usize, threads: &mut Threads) -> (Answer, bool)
+    requires c.len() >= CONTROL
+{
+    let count = c[PARTS];
+    let wide = c[SPREAD];
+    let stride = c[m + STRIDE];
+    let head = HEAD + registers_end(c) + (c[m + FIRST] >> c[SHARED]);
+    let mut at = 0;
+    for q in 0..wide {
+        let mut n = 0;
+        for i in 0..count { n = n + parts.read_u64_le(i * c[EACH] + COUNTS + 8 * q); }
+        work.write_u64_le(SLOTS + 8 * q, at);
+        work.write_u64_le(SLOTS + 2048 + 8 * q, n);
+        at = at + (head + (n + BATCH) * stride + 8 * n + 63 >> 6 << 6);
+    }
+    work.write_u64_le(SLOTS + 8 * wide, at);
+    if at + 8 * all > free.len() { return (Answer::Ok, false); }
+    share_blocks(free[0..at], work[SLOTS..SLOTS + REG], parts, plan, c, count, wide, threads);
+    let mut have = 0;
+    for q in 0..wide {
+        let own = work.read_u64_le(SLOTS + 8 * q);
+        let answer = answer_of(free.read_u64_le(own + 8));
+        if answer != Answer::Ok { return (answer, true); }
+        have = have + free.read_u64_le(own + 24);
+    }
+    if have > c[m + ROOM] { return (Answer::Full, true); }
+    for r in 0..count + 1 {
+        let mut n = 0;
+        for q in 0..wide {
+            let own = work.read_u64_le(SLOTS + 8 * q);
+            let list = own + free.read_u64_le(own + 40);
+            let some = free.read_u64_le(own + 24);
+            n = n + sooner(free[list..list + 8 * some], some, r * all / count);
+        }
+        work.write_u64_le(SLOTS + 4096 + 8 * r, n);
+    }
+    place_blocks(rows[0..have * stride], free[at..at + 8 * all], free[0..at], work[SLOTS..SLOTS + REG], count, wide, stride,
+        all, threads);
+    c[m + HAVE] = have;
+    c[m + LOADS] = 0;
+    c[m + PLACE] = 0;
+    return (Answer::Ok, true);
+}
+
+fn multiplied(plan: &[u64], first: usize) -> bool {
+    let mut i = first + 1;
+    while i < plan.len() / STEP {
+        if plan[STEP * i + OP] <= SORT { return false; }
+        if plan[STEP * i + OP] == PROBE && plan[STEP * i + D] == 0 { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn part_size(c: &mut [u64], plan: &[u64], first: usize, g: usize, count: usize) -> usize
+    requires c.len() >= CONTROL
+{
+    let m = written(plan, g);
+    let keeps = c[m + KIND] == KEEPER;
+    let mut less = 0;
+    c[SPREAD] = count;
+    if keeps { less = c[m + INDEX]; } else {
+        let mut wide = c[m + ROOM] / (CACHED / c[m + STRIDE]);
+        if wide > 128 { wide = 128; }
+        if wide > count { c[SPREAD] = wide; }
+    }
+    c[SHARED] = 0;
+    while 2 << c[SHARED] <= c[SPREAD] { c[SHARED] = c[SHARED] + 1; }
+    if c[m + INDEX] < 4 + c[SHARED] { c[SHARED] = 0; }
+    let mut good = c[m + KEYS] > 0 && count <= 128;
+    if good {
+        if keeps { good = only_probed(plan, plan[STEP * g + TO]); } else {
+            good = never_probed(plan, plan[STEP * g + A]);
+        }
+    }
+    let mut room = c[m + ROOM];
+    let each = CACHED / c[m + STRIDE];
+    c[CUT_STEP] = 0;
+    let most = ((rows_of(c, plan, first) + BATCH - 1 >> 10) / count + 1) * BATCH;
+    c[CUT_LAST] = most;
+    if good && !keeps && room > each {
+        let mut bits = 4;
+        while 1 << bits < each { bits = bits + 1; }
+        if c[m + INDEX] > bits { less = c[m + INDEX] - bits; }
+        c[CUT_STEP] = each;
+        room = room + most + each + BATCH;
+    }
+    if most < room && !multiplied(plan, first) { room = most; }
+    if room > ROW_MASK { good = false; }
+    c[SHORTER] = less;
+    c[PART_ROOM] = room;
+    c[m + LOOSE] = 0;
+    let mut lists = 0;
+    if good {
+        c[m + LOOSE] = 2;
+        lists = 16 * room + 16 * BATCH;
+    }
+    if choose_best(c, plan, first) != 0 {
+        room = c[TOP_AT] + BATCH;
+        c[PART_ROOM] = room;
+        lists = (room + 1 >> 1 << 1) * 24;
+    }
+    c[TARGET] = g;
+    c[SCANNED] = first;
+    return HEAD + registers_end(c) + (c[m + FIRST] >> less) + (room + BATCH) * c[m + STRIDE] + lists + 63 >> 6 << 6;
+}
+
+fn run_split(work: &mut [u8], stores: &mut [u8], parts: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64],
+    size: usize, threads: &mut Threads) -> (Answer, usize)
+    requires c.len() >= CONTROL
+{
+    let count = c[PARTS];
+    let kept = kept_to(c, plan, c[SCANNED]);
+    for p in 0..count { parts.write_u64_le(p * size, p); }
+    together p in 0..count {
+        run_part(parts[p * size..(p + 1) * size], stores[0..kept], data, plan, c);
+    } stack 16384;
+    slide(c, kept);
+    let low = HEAD + registers_end(c);
+    let m = written(plan, c[TARGET]);
+    c[EACH] = size;
+    let mut state = Answer::Ok;
+    let mut step = 0;
+    let mut rows = 0;
+    let mut seen = 0;
+    for p in 0..count {
+        if state == Answer::Ok {
+            state = answer_of(parts.read_u64_le(p * size + 8));
+            step = parts.read_u64_le(p * size + 16);
+            rows = rows + parts.read_u64_le(p * size + 24);
+            seen = seen + parts.read_u64_le(p * size + 48);
+        }
+    }
+    if state == Answer::Ok && c[TOP_STEP] != 0 && seen > c[m + ROOM] { state = Answer::Full; }
+    c[TOP_STEP] = 0;
+    if state == Answer::Ok {
+        step = c[TARGET];
+        let mut done = false;
+        if c[m + LOOSE] == 2 && rows >= ENOUGH {
+            let first = kept + c[m + BASE];
+            if c[m + KIND] == KEEPER {
+                state = join_shares(work, stores[first..kept + c[m + END]], parts, c, m, threads);
+                done = true;
+            } else {
+                let split = count * size;
+                let (answer, shared) = group_shares(work, stores[first + c[m + FIRST]..kept + c[m + END]], parts[0..split],
+                    parts[split..parts.len()], plan, c, m, rows, threads);
+                state = answer;
+                done = shared;
+            }
+        }
+        if !done {
+            for p in 0..count {
+                let at = p * size;
+                if state == Answer::Ok {
+                    c[m + LOOSE] = 0;
+                    state = join_part(work, stores[kept..stores.len()], parts[at + low..at + size], plan, c,
+                        parts.read_u64_le(at + 24), parts.read_u64_le(at + 32));
+                }
+            }
+        }
+    }
+    c[m + LOOSE] = 0;
+    slide_back(c);
+    if state == Answer::Ok { step = 0; }
+    return (state, step);
+}
+
+fn earlier(store: &[u8], data: &[u8], hows: &[u8], keys: usize, stride: usize, a: usize, b: usize) -> bool {
+    let p = a * stride;
+    let q = b * stride;
+    let mut k = keys;
+    while k > 0 {
+        k = k - 1;
+        let how = hows.read_u64_le(8 * k);
+        let cell = how & 255;
+        if how >> 17 & 1 == 1 {
+            let mut last = 1;
+            if how >> 8 & NULLS_FIRST != 0 { last = 0; }
+            let x = store.read_u64_le(p) >> 40 + cell & 1 ^ last ^ 1;
+            let y = store.read_u64_le(q) >> 40 + cell & 1 ^ last ^ 1;
+            if x != y { return x < y; }
+        }
+        let x = store.read_u64_le(p + 8 + 8 * cell);
+        let y = store.read_u64_le(q + 8 + 8 * cell);
+        if how >> 16 & 1 == 1 {
+            let mut order = text_order(data, x >> 24, x & 16777215, y >> 24, y & 16777215);
+            if how >> 8 & DESCENDING != 0 { order = 2 - order; }
+            if order != 1 { return order == 0; }
+        } else {
+            let flip = flip_of(how);
+            if x != y { return x ^ flip < y ^ flip; }
+        }
+    }
+    return a < b;
+}
+
+fn sort_share(own: &mut [u8], index: &[u8], store: &[u8], data: &[u8], marks: &[u8], hows: &[u8], from: usize,
+    to: usize) -> usize
+{
+    let keys = hows.read_u64_le(64);
+    let stride = hows.read_u64_le(72);
+    let count = hows.read_u64_le(96);
+    fill64(own[PLACES..MARKED], 130, 0);
+    let n = to - from;
+    let list = LISTED_AT;
+    let bucket = list + 4 * n;
+    let how = hows.read_u64_le(8 * keys - 8);
+    let simple = how >> 16 & 3 == 0;
+    let cell = 8 + 8 * (how & 255);
+    let flip = flip_of(how);
+    let mut half = 1;
+    while 2 * half < count { half = 2 * half; }
+    for q in 0..128 {
+        let mut x = ONES;
+        if simple && q < count - 1 { x = store.read_u64_le(marks.read_u32_le(4 * q) * stride + cell) ^ flip; }
+        own.write_u64_le(MARKED + 8 * q, x);
+    }
+    for i in 0..n {
+        let row = index.read_u32_le(4 * (from + i));
+        let mut low = 0;
+        let mut high = count - 1;
+        if simple {
+            let x = store.read_u64_le(row * stride + cell) ^ flip;
+            let mut step = half;
+            while step > 0 {
+                low = choose(own.read_u64_le(MARKED + 8 * (low + step) - 8) < x, low + step, low);
+                step = step >> 1;
+            }
+            if own.read_u64_le(MARKED + 8 * low) != x { high = low; }
+        }
+        while low < high {
+            let middle = (low + high) / 2;
+            if earlier(store, data, hows, keys, stride, row, marks.read_u32_le(4 * middle)) { high = middle; } else {
+                low = middle + 1;
+            }
+        }
+        own[bucket + i] = low as u8;
+        let place = PLACES + 8 * low + 8;
+        own.write_u64_le(place, own.read_u64_le(place) + 1);
+    }
+    for q in 0..count {
+        let some = own.read_u64_le(PLACES + 8 * q + 8);
+        own.write_u64_le(COUNTS + 8 * q, some);
+        own.write_u64_le(PLACES + 8 * q + 8, some + own.read_u64_le(PLACES + 8 * q));
+    }
+    for i in 0..n {
+        let place = PLACES + 8 * own[bucket + i];
+        let next = own.read_u64_le(place);
+        own.write_u32_le(list + 4 * next, index.read_u32_le(4 * (from + i)));
+        own.write_u64_le(place, next + 1);
+    }
+    return 0;
+}
+
+fn sort_bucket(to: &mut [u8], own: &mut [u8], shares: &[u8], store: &[u8], data: &[u8], hows: &[u8], q: usize) -> usize
+{
+    let keys = hows.read_u64_le(64);
+    let stride = hows.read_u64_le(72);
+    let count = hows.read_u64_le(80);
+    let size = hows.read_u64_le(88);
+    let n = to.len() / 4;
+    let half = (n + 1) / 2 * 24;
+    let wide = half / 12 * 8;
+    let mut at = 0;
+    for i in 0..count {
+        let part = i * size;
+        let mut p = part + LISTED_AT;
+        for j in 0..q { p = p + 4 * shares.read_u64_le(part + COUNTS + 8 * j); }
+        let more = shares.read_u64_le(part + COUNTS + 8 * q);
+        copy32(own[REG + wide + 4 * at..REG + wide + 4 * at + 4 * more], shares[p..p + 4 * more], more);
+        at = at + more;
+    }
+    let mut side = 0;
+    for k in 0..keys {
+        side = sort_rows(own[REG..REG + 2 * half], own[0..REG], store, data, n, 0, stride,
+            side << 32 | hows.read_u64_le(8 * k));
+    }
+    let from = REG + half * side + wide;
+    copy32(to, own[from..from + 4 * n], n);
+    return 0;
+}
+
+fn sort_some(to: &mut [u8], own: &mut [u8], at: &[u8], shares: &[u8], store: &[u8], data: &[u8], hows: &[u8], p: usize)
+    -> usize
+{
+    let count = hows.read_u64_le(80);
+    let buckets = hows.read_u64_le(96);
+    let first = p * buckets / count;
+    let begin = at.read_u64_le(8 * first);
+    for q in first..(p + 1) * buckets / count {
+        let from = at.read_u64_le(8 * q) - begin;
+        let end = at.read_u64_le(8 * q + 8) - begin;
+        sort_bucket(to[4 * from..4 * end], own, shares, store, data, hows, q);
+    }
+    return 0;
+}
+
+fn sort_shares(free: &mut [u8], index: &[u8], store: &[u8], data: &[u8], marks: &[u8], hows: &[u8],
+    count: usize, size: usize, n: usize, threads: &mut Threads) -> usize
+{
+    together i in 0..count {
+        let from = i * n / count;
+        let to = (i + 1) * n / count;
+        sort_share(free[i * size..(i + 1) * size], index, store, data, marks, hows, from, to);
+    } stack 8192;
+    return 0;
+}
+
+fn sort_buckets(index: &mut [u8], free: &mut [u8], at: &[u8], shares: &[u8], store: &[u8], data: &[u8], hows: &[u8],
+    buckets: usize, count: usize, threads: &mut Threads) -> usize
+{
+    together p in 0..count apart {
+        let from = at.read_u64_le(8 * (p * buckets / count));
+        let to = at.read_u64_le(8 * ((p + 1) * buckets / count));
+        let low = 24 * from + p * (REG + 48);
+        let high = low + REG + (to - from + 1) / 2 * 48;
+        sort_some(index[4 * from..4 * to], free[low..high], at, shares, store, data, hows, p);
+    } stack 8192;
+    return 0;
+}
+
+fn split_sort(work: &mut [u8], stores: &mut [u8], free: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], i: usize,
+    count: usize, threads: &mut Threads) -> bool
+    requires c.len() >= CONTROL
+{
+    let m = META + META_SIZE * plan[STEP * i + A];
+    let half = 12 * (c[m + ROOM] + 1 >> 1 << 1);
+    let area = c[m + END];
+    let mut n = c[m + HAVE];
+    let index = area + half / 12 * 8;
+    let want = plan[STEP * i + TO];
+    let keys = plan[STEP * i + D];
+    let stride = c[m + STRIDE];
+    let mut most = n / FEWEST;
+    if most > count { most = count; }
+    if most > 128 { most = 128; }
+    if most < 2 || keys > 8 { return false; }
+    if want != 0 && want < n / 4 && sort_cell(plan, c, m, i, 0) >> 16 & 3 == 0 { return false; }
+    let mut buckets = n / FITS;
+    if buckets > 128 { buckets = 128; }
+    if buckets < most { buckets = most; }
+    let some = SAMPLE * buckets;
+    let size = LISTED_AT + 5 * (n / most + 1) + 7 >> 3 << 3;
+    let lists = most * size;
+    if n < some || some > REG / 4 || free.len() < lists + 24 * n + most * (REG + 48) { return false; }
+    for j in 0..some { stores.write_u32_le(index + 4 * j, j * n / some); }
+    work.write_u64_le(SLOTS + 64, keys);
+    work.write_u64_le(SLOTS + 72, stride);
+    work.write_u64_le(SLOTS + 80, most);
+    work.write_u64_le(SLOTS + 88, size);
+    work.write_u64_le(SLOTS + 96, buckets);
+    let first = c[m + BASE] + c[m + FIRST];
+    let mut side = 0;
+    for k in 0..keys {
+        let how = sort_cell(plan, c, m, i, keys - 1 - k);
+        work.write_u64_le(SLOTS + 8 * k, how);
+        side = sort_rows(stores[area..area + 2 * half], work[SCRATCH..SCRATCH + REG], stores[first..area], data, some, 0,
+            stride, side << 32 | how);
+    }
+    for q in 0..buckets - 1 {
+        work.write_u32_le(HASHES + 4 * q, stores.read_u32_le(index + half * side + 4 * SAMPLE * (q + 1)));
+    }
+    number_rows(stores[index..index + 4 * n], n);
+    sort_shares(free[0..lists], stores[index..index + 4 * n], stores[first..area], data, work[HASHES..HASHES + 1024],
+        work[SLOTS..SLOTS + 104], most, size, n, threads);
+    let mut at = 0;
+    for q in 0..buckets {
+        work.write_u64_le(HITS + 8 * q, at);
+        for p in 0..most { at = at + free.read_u64_le(p * size + COUNTS + 8 * q); }
+    }
+    work.write_u64_le(HITS + 8 * buckets, at);
+    sort_buckets(stores[index..index + 4 * n], free[lists..free.len()], work[HITS..HITS + REG], free[0..lists],
+        stores[first..area], data, work[SLOTS..SLOTS + 104], buckets, most, threads);
+    c[m + SIDE] = 0;
+    if want != 0 && want < n { n = want; }
+    c[m + ROWS] = n;
+    return true;
+}
+
+fn emitting(plan: &[u64], first: usize) -> usize {
+    let mut found = 0;
+    let mut i = first + 1;
+    while i < plan.len() / STEP {
+        let op = plan[STEP * i + OP];
+        if op <= SORT { break; }
+        if op == GROUP || op == KEEP || op == INTERN { return 0; }
+        if op == PROBE && plan[STEP * i + D] == 0 { return 0; }
+        if op == EMIT {
+            if found != 0 || plan[STEP * i + D] != 0 { return 0; }
+            found = i;
+        }
+        i = i + 1;
+    }
+    return found;
+}
+
+fn emit_part(out: &mut [u64], own: &mut [u8], kept: &[u8], data: &[u8], plan: &[u64]) -> usize
+    requires own.len() >= GIVEN + VALUES
+{
+    let mut c: [u64; 408];
+    for k in 0..CONTROL { c[k] = own.read_u64_le(COUNTS + 8 * k); }
+    for r in 0..REGISTERS { c[r] = 0; }
+    c[MADE] = 0;
+    c[DIRTY] = 1;
+    let end = own.len();
+    let from = own.read_u64_le(0);
+    let to = own.read_u64_le(8);
+    let (answer, step) = run_pipe(out, own[GIVEN..end], own[end..end], kept, data, plan, c[0..CONTROL], c[SCANNED], from, to);
+    own.write_u64_le(8, code_of(answer));
+    own.write_u64_le(16, step);
+    own.write_u64_le(24, c[MADE]);
+    return 0;
+}
+
+fn emit_parts(out: &mut [u64], free: &mut [u8], kept: &[u8], data: &[u8], plan: &[u64], c: &[u64], wide: usize,
+    size: usize, rows: usize, threads: &mut Threads) -> usize
+    requires c.len() >= CONTROL
+{
+    let count = c[PARTS];
+    let blocks = rows + BATCH - 1 >> 10;
+    for p in 0..count {
+        let mut end = (p + 1) * blocks / count * 1024;
+        if end > rows { end = rows; }
+        free.write_u64_le(p * size, p * blocks / count * 1024);
+        free.write_u64_le(p * size + 8, end);
+        for k in 0..CONTROL { free.write_u64_le(p * size + COUNTS + 8 * k, c[k]); }
+    }
+    together p in 0..count {
+        let from = p * blocks / count * 1024;
+        let to = choose((p + 1) * blocks / count * 1024 < rows, (p + 1) * blocks / count * 1024, rows);
+        emit_part(out[from * wide..to * wide], free[p * size..(p + 1) * size], kept, data, plan);
+    } stack 16384;
+    return 0;
+}
+
+fn move_words(all: &mut [u64], to: usize, from: usize, n: usize) -> usize {
+    if to == from { return 0; }
+    for k in 0..n { all[to + k] = all[from + k]; }
+    return 0;
+}
+
+fn split_rows(out: &mut [u64], stores: &[u8], free: &mut [u8], data: &[u8], plan: &[u64], c: &mut [u64], first: usize,
+    count: usize, wide: usize, threads: &mut Threads) -> (Answer, usize, bool)
+    requires c.len() >= CONTROL
+{
+    let rows = rows_of(c, plan, first);
+    let made = c[MADE];
+    let size = GIVEN + registers_end(c);
+    let mut parts = free.len() / size;
+    if parts > count { parts = count; }
+    if parts < 2 || out.len() / wide < made + rows { return (Answer::Ok, 0, false); }
+    c[PARTS] = parts;
+    c[SCANNED] = first;
+    let kept = kept_to(c, plan, first);
+    let begin = made * wide;
+    emit_parts(out[begin..begin + rows * wide], free, stores[0..kept], data, plan, c, wide, size, rows, threads);
+    let blocks = rows + BATCH - 1 >> 10;
+    for p in 0..parts {
+        let at = p * size;
+        let answer = answer_of(free.read_u64_le(at + 8));
+        if answer != Answer::Ok { return (answer, free.read_u64_le(at + 16), true); }
+        let some = free.read_u64_le(at + 24);
+        move_words(out, c[MADE] * wide, (made + p * blocks / parts * 1024) * wide, some * wide);
+        c[MADE] = c[MADE] + some;
+    }
+    return (Answer::Ok, 0, true);
+}
+
+fn run_all(out: &mut [u64], c: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64], count: usize, threads: &mut Threads)
+    -> (Answer, usize)
+    requires c.len() >= CONTROL
+{
+    let (answer, low, high) = prepare(c, work, data, plan);
+    if answer != Answer::Ok { return (answer, low); }
+    for i in 0..plan.len() / STEP {
+        let op = plan[STEP * i + OP];
+        if op == SCAN || op == WALK {
+            let g = divisible(plan, i);
+            let mut parts = 0;
+            let mut size = 1;
+            let mut most = rows_of(c, plan, i) / FEWEST;
+            if most > count { most = count; }
+            if g != 0 && most > 1 {
+                size = part_size(c, plan, i, g, most);
+                parts = (work.len() - high) / size;
+                while parts > 1 && parts < most {
+                    most = parts;
+                    size = part_size(c, plan, i, g, most);
+                    parts = (work.len() - high) / size;
+                }
+                if parts > most { parts = most; }
+                if parts < 2 { c[written(plan, g) + LOOSE] = 0; }
+            }
+            c[PARTS] = parts;
+            if parts > 1 {
+                let (state, step) = run_split(work[0..low], work[low..high], work[high..work.len()], data, plan, c,
+                    size, threads);
+                if state != Answer::Ok { return (state, step); }
+            } else {
+                let mut done = false;
+                let e = emitting(plan, i);
+                if e != 0 && most > 1 {
+                    let (state, step, shared) = split_rows(out, work[low..high], work[high..work.len()], data, plan, c, i,
+                        most, plan[STEP * e + C] + 1, threads);
+                    if state != Answer::Ok { return (state, step); }
+                    done = shared;
+                }
+                if !done {
+                    let (state, step) = run_whole(out, work[0..low], work[low..high], data, plan, c, i);
+                    if state != Answer::Ok { return (state, step); }
+                    if c[DONE] != 0 { return (Answer::Ok, c[MADE]); }
+                }
+            }
+        }
+        if op == SORT {
+            let done = split_sort(work[0..low], work[low..high], work[high..work.len()], data, plan, c, i, count, threads);
+            if !done { run_sort(work[0..low], work[low..high], data, plan, c, i); }
+        }
+    }
+    return (Answer::Ok, c[MADE]);
+}
+
+pub fn column_threads(out: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64], count: usize, threads: &mut Threads)
+    -> (Answer, usize) with io
+    stack 65536
+{
+    if out.len() < CONTROL { return (Answer::Space, 0); }
+    let free = out.len() - CONTROL;
+    let (answer, value) = run_all(out[0..free], out[free..out.len()], work, data, plan, count, threads);
+    return (answer, value);
+}

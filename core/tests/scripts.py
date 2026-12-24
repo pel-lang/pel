@@ -512,6 +512,46 @@ def confirmed(server, start, port):
         server.close()
 
 
+COUNTERS = """#!lua name=counters
+local n, cache, deep = 0, {}, 0
+local function bump() n = n + 1 return n end
+local function quiet() local x = 1 local function y() x = x + 1 end y() return x end
+redis.register_function('direct', function() n = n + 1 return n end)
+redis.register_function('helped', function() return bump() end)
+redis.register_function('inner', function() local g = function() deep = 2 end g() return deep end)
+redis.register_function{function_name='named', callback=function() deep, n = 1, 2 end}
+redis.register_function('table', function() cache.n = 1 return cache.n end)
+redis.register_function('own', function() local z = 0 z = z + 1 return z + quiet() end)
+redis.register_function('reads', function(n) n = n[1] return deep end)
+redis.register_function('last', function() bump = nil end)"""
+WARNED = [("direct", "n"), ("helped", "n"), ("inner", "deep"), ("named", "deep n"), ("last", "bump")]
+
+
+def warnings(command):
+    port = unused()
+    with tempfile.TemporaryFile() as said:
+        ours = Server([command, "--port", str(port)], port, said)
+        try:
+            s = ours.connect()
+            read = Replies(s)
+            for text in ("return 1", COUNTERS.replace("'last'", "'direct'"), COUNTERS):
+                got = reply(read, s, "function", "load", text)
+            if bare(got) != b"counters":
+                sys.exit(f"the library is refused: {got}")
+            reply(read, s, "function", "load", "replace", COUNTERS)
+            reply(read, s, "eval", "local n = 0 local function f() n = n + 1 end f() return n", "0")
+        finally:
+            ours.close()
+        said.seek(0)
+        lines = said.read().decode().splitlines()
+    wanted = [
+        [f"serve: library counters: the function {f} writes to the variable {v}, which starts anew at each call" for v in vs.split()]
+        for f, vs in WARNED * 2
+    ]
+    if len(lines) != len(wanted) or any(x not in y for x, y in zip(lines, wanted)):
+        sys.exit(f"other warnings than expected: {lines}")
+
+
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("server")
@@ -522,6 +562,7 @@ def main():
     redis = shutil.which("redis-server")
     if not redis:
         sys.exit("redis-server is not installed")
+    warnings(options.server)
     with tempfile.TemporaryDirectory() as work:
         port, other = unused(), unused()
         start = [options.server, "--port", str(port), "--appendonly", "yes", "--appendfilename", work + "/log"]

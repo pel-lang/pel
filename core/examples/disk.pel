@@ -67,7 +67,12 @@ fn log_new(names: &[u8], n: Names) -> (usize, usize) with io {
     return (file, held);
 }
 
-fn file_swap(names: &[u8], n: Names, file: usize) -> usize with io {
+fn file_swap(names: &[u8], n: Names, file: usize) -> usize with io
+    requires file < 4294967296, 0 < n.path, n.path < n.next, n.next < n.folder, n.folder <= names.len(),
+        names[n.path - 1] == 0, names[n.next - 1] == 0, names[n.folder - 1] == 0
+    ensures io.follow == old(io.follow), result == 0 && file == io.follow ==> io.dirty == 0,
+        old(io.dirty) == 0 && file != io.follow ==> io.dirty == 0
+{
     let error = sync_file(file);
     if error != 0 {
         return error;
@@ -80,7 +85,11 @@ fn file_swap(names: &[u8], n: Names, file: usize) -> usize with io {
 }
 
 fn log_swap(names: &[u8], n: Names, file: usize, head: &mut [u8], generation: usize, base: usize) -> usize with io
-    requires head.len() == LOG_HEAD
+    requires head.len() == LOG_HEAD, file < 4294967296, generation < 4294967296, 0 < n.path, n.path < n.next,
+        n.next < n.folder, n.folder <= names.len(), names[n.path - 1] == 0, names[n.next - 1] == 0,
+        names[n.folder - 1] == 0
+    ensures io.follow == old(io.follow), result == 0 && file == io.follow ==> io.dirty == 0,
+        old(io.dirty) == 0 && file != io.follow ==> io.dirty == 0
 {
     log_open(head, generation, base);
     let error = write_to(file, head, 0);
@@ -170,8 +179,11 @@ fn log_start(names: &[u8], n: Names, room: &mut [u8]) -> (usize, Place, usize) w
 }
 
 fn log_put(file: usize, stage: &mut [u8], p: Place, time: usize) -> (Place, usize) with io
-    requires stage.len() >= 40, stage.len() < 9223372036854775808,
-        stage.read_u64_le(0) <= stage.len() - 40
+    requires file < 4294967296, stage.len() >= 40, stage.len() < 4611686018427387904,
+        p.end < 4611686018427387904, p.seq < 4611686018427387904, stage.read_u64_le(0) <= stage.len() - 40
+    ensures io.follow == old(io.follow), file != io.follow ==> io.dirty == old(io.dirty),
+        result.1 == 0 ==> stage.read_u64_le(0) == 0,
+        p.end <= result.0.end, result.0.end <= p.end + stage.len()
 {
     let size = log_seal(stage, p.seq, p.prev, time);
     let error = write_to(file, stage[0..size], p.end);

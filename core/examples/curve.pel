@@ -72,7 +72,7 @@ spec fn curve_right(out: &[u8], secret: &[u8], point: &[u8]) -> bool {
     word(out) < prime() && word(out) * z % prime() == either(z, 0, x) && (z != 0 || word(out) == 0)
 }
 
-fn plus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
+inline fn plus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
     requires w.len() == ROOM, o <= 65, x <= 65, y <= 65, brief(w, x) == true, brief(w, y) == true
     ensures tame(w, o) == true, value(w, o) == old(value(w, x) + value(w, y))
 {
@@ -89,7 +89,7 @@ fn plus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
     return 0;
 }
 
-fn minus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
+inline fn minus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
     requires w.len() == ROOM, o <= 65, x <= 65, y <= 65, brief(w, x) == true, brief(w, y) == true
     ensures tame(w, o) == true, value(w, o) + old(value(w, y)) == old(value(w, x)) + 2 * prime()
 {
@@ -106,7 +106,7 @@ fn minus(w: &mut [u64], o: usize, x: usize, y: usize) -> usize
     return 0;
 }
 
-fn scaled(w: &mut [u64], o: usize, x: usize) -> usize
+inline fn scaled(w: &mut [u64], o: usize, x: usize) -> usize
     requires w.len() == ROOM, o <= 65, x <= 65, tame(w, x) == true
     ensures brief(w, o) == true, value(w, o) % prime() == old(value(w, x)) * 121665 % prime()
 {
@@ -138,7 +138,7 @@ fn scaled(w: &mut [u64], o: usize, x: usize) -> usize
     return 0;
 }
 
-fn exchange(w: &mut [u64], x: usize, y: usize, mask: u64) -> usize
+inline fn exchange(w: &mut [u64], x: usize, y: usize, mask: u64) -> usize
     requires w.len() == ROOM, x + 5 <= y, y <= 65, mask == 0 || mask == FULL
     ensures value(w, x) == either(mask, old(value(w, x)), old(value(w, y))),
         value(w, y) == either(mask, old(value(w, y)), old(value(w, x)))
@@ -435,7 +435,7 @@ fn finish(out: &mut [u8], w: &[u64], x: usize) -> u64
 }
 
 pub fn x25519(out: &mut [u8], secret: &[u8], point: &[u8]) -> Curve
-    stack 2048
+    stack 896 cleared
     ensures result == Curve::Ok || result == Curve::Zero ==> out.len() >= 32 && curve_right(out, secret, point) == true,
         result == Curve::Zero ==> word(out) == 0,
         forall i in 0..out.len(): result == Curve::Shape || result == Curve::Space || i >= 32 ==> out[i] == old(out[i])

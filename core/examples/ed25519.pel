@@ -409,7 +409,7 @@ fn cleared(w: &mut [u64]) -> usize {
 }
 
 pub fn ed25519_public(out: &mut [u8], seed: &[u8]) -> Ed
-    stack 4096
+    stack 2560 cleared
 {
     let mut a: [u64; 161];
     if seed.len() != 32 { return Ed::Shape; }
@@ -447,7 +447,7 @@ fn answer(z: &mut [u64]) -> usize
 }
 
 pub fn ed25519_sign(out: &mut [u8], seed: &[u8], text: &[u8]) -> Ed
-    stack 4096
+    stack 2560 cleared
 {
     let mut a: [u64; 161];
     if seed.len() != 32 { return Ed::Shape; }

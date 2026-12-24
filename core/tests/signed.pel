@@ -71,6 +71,12 @@ pub fn shifts(a: i64, k: u64) -> (i64, i64)
     return (a >> k, a >> 7);
 }
 
+pub fn spread(a: i64) -> i64
+    ensures a >= 0 ==> result >= 0, a < 0 ==> result < 0, result <= 0, result >= -1
+{
+    return a >> 63;
+}
+
 pub fn casts(a: i64) -> (i64, i64) {
     return (a as i8, a as i16 ^ a as i32);
 }

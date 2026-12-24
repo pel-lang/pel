@@ -38,7 +38,7 @@ fn options(p: &[u8], from: usize, body: usize) -> (usize, usize, bool, usize, us
         }
         if i + 1 >= body { break; }
         let n = p[i + 1];
-        if n < 2 || i + n > body { break; }
+        if n < 2 || n > body - i { break; }
         if kind == 2 && n == 4 { mss = swap16(p.read_u16_le(i + 2)); }
         if kind == 3 && n == 3 { shift = least(p[i + 2], 14); }
         if kind == 4 && n == 2 { sack = true; }
@@ -52,6 +52,12 @@ fn options(p: &[u8], from: usize, body: usize) -> (usize, usize, bool, usize, us
 }
 
 fn agree(t: &mut [u64], p: &[u8], c: usize, from: usize, body: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), TABLE < c, t[SHIFT] <= 14, from + 20 <= body,
+        body <= p.len()
+    ensures link_right(t) == true, t[c + MSS] + 40 <= t[MTU], 64 <= t[c + MSS], t[c + IRS] < BASE,
+        t[c + OUT_SHIFT] <= 14 || t[c + OUT_SHIFT] == old(t[c + OUT_SHIFT]),
+        t[c + IN_SHIFT] <= 14 || t[c + IN_SHIFT] == old(t[c + IN_SHIFT]),
+        forall i in 0..t.len(): i != c + MSS && i != c + MARK && i != c + OUT_SHIFT && i != c + IN_SHIFT && i != c + IRS ==> t[i] == old(t[i])
 {
     let (mss, shift, sack, _, _) = options(p, from, body);
     t[c + MSS] = least(most(mss, 64), t[MTU] - 40);
@@ -60,7 +66,9 @@ fn agree(t: &mut [u64], p: &[u8], c: usize, from: usize, body: usize) -> usize
         t[c + OUT_SHIFT] = shift;
         t[c + IN_SHIFT] = t[SHIFT];
     }
+    assert link_right(t) == true;
     if sack { mark(t, c, M_SACK); }
+    assert link_right(t) == true;
     t[c + IRS] = swap32(p.read_u32_le(from + 4));
     return 0;
 }
@@ -81,6 +89,8 @@ fn measured(t: &mut [u64], c: usize, r: usize) -> usize
         var = var - var / 4 + gap / 4;
         srtt = most(srtt - srtt / 8 + r / 8, 1);
     }
+    assert srtt < TIME_END;
+    assert var < TIME_END;
     t[c + SRTT] = srtt;
     t[c + VAR] = var;
     t[c + RTO] = least(most(srtt + most(4 * var, 1), t[LEAST]), LONGEST);
@@ -172,7 +182,7 @@ fn advanced(t: &mut [u64], c: usize, ack: usize) -> usize
     let acked = ack - una;
     let top = t[c + MAX];
     let flight = top - una;
-    range_cut(t, c + MARKS, MARKS_MOST, ack, top);
+    range_cut(t, c + MARKS, MARKS_MOST, una, ack, top);
     if t[c + MARKS] > 0 && t[c + MARKS + 1] <= ack { t[c + MARKS] = 0; }
     t[c + UNA] = ack;
     t[c + NXT] = most(t[c + NXT], ack);
@@ -302,62 +312,347 @@ fn take_fin(t: &mut [u64], c: usize) -> usize
     return 0;
 }
 
-fn take_bytes(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, body: usize, end: usize, position: usize, fin: bool) -> usize
+fn step_to(t: &mut [u64], c: usize, top: usize, waiting: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], top, t[c + ADV]) == true, t[c + RNXT] <= top, top <= t[c + ADV],
+        t[c + RFIN] == 0 || top <= t[c + RFIN], waiting <= LONG
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i != c + RNXT && i != c + UNACKED ==> t[i] == old(t[i])
+{
+    let adv = t[c + ADV];
+    let holes = c + HOLES;
+    snapshot b = t;
+    t[c + RNXT] = top;
+    t[c + UNACKED] = waiting;
+    link_same(b, t);
+    receive_moves(b, t, c);
+    ranges_kept(b, t, holes, t[holes], top, adv);
+    return 0;
+}
+
+fn advance(t: &mut [u64], c: usize, top: usize, waiting: usize, when: usize, news: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], top, t[c + ADV]) == true, t[c + RNXT] <= top, top <= t[c + ADV],
+        t[c + RFIN] == 0 || top <= t[c + RFIN], waiting <= LONG
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i != c + RNXT && i != c + UNACKED && i != c + ACK_AT && i != c + MARK && i != WAKE ==> t[i] == old(t[i])
+{
+    let adv = t[c + ADV];
+    let holes = c + HOLES;
+    snapshot a = t;
+    t[c + ACK_AT] = when;
+    t[c + MARK] = t[c + MARK] | news;
+    t[WAKE] = least(t[WAKE], when);
+    link_same(a, t);
+    receive_same(a, t, c);
+    ranges_kept(a, t, holes, t[holes], top, adv);
+    step_to(t, c, top, waiting);
+    return 0;
+}
+
+fn gather(t: &mut [u64], c: usize, b: usize) -> (usize, usize)
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true, t[c + RNXT] <= b, b <= t[c + ADV],
+        t[c + RFIN] == 0 || b <= t[c + RFIN]
+    ensures link_right(t) == true, receive_safe(t, c) == true, b <= result.0, result.0 <= t[c + ADV],
+        t[c + RFIN] == 0 || result.0 <= t[c + RFIN], ranges_safe(t, c + HOLES, t[c + HOLES], result.0, t[c + ADV]) == true,
+        forall i in 0..t.len(): i < c + HOLES || c + MARKS <= i ==> t[i] == old(t[i])
 {
     let next = t[c + RNXT];
     let adv = t[c + ADV];
-    let mut a = position;
-    let mut b = position + (end - body);
-    let mut last = fin;
-    if b > adv || b == adv && fin {
-        b = least(b, adv);
-        last = false;
-        mark(t, c, M_ACK);
-    }
-    if t[c + RFIN] != 0 { b = least(b, t[c + RFIN]); }
+    let fin = t[c + RFIN];
     let holes = c + HOLES;
+    snapshot f = t;
     let n = t[holes];
-    if last && t[c + RFIN] == 0 && b >= next {
-        if n == 0 || t[holes + 2 * n] <= b { t[c + RFIN] = b; }
+    if n == 0 {
+        ranges_none(t, holes, b, adv);
+        return (b, 0);
     }
-    a = most(a, next);
-    if a < b {
-        let size = b - a;
-        t[c + SEEN] = least(most(t[c + SEEN], end - body), t[MTU] - 40);
-        if a > next {
-            let (lo, kept) = range_add(t, holes, HOLES_MOST, a, b, next, adv);
-            mark(t, c, M_ACK);
-            if !kept {
-                count(t, NO_RANGE);
-                return 0;
-            }
-            t[c + LAST] = lo;
+    forall i in 0..n: ranges_at(t, holes, n, i, next, adv);
+    let mut top = b;
+    assert a_range(t, holes, 0, next, adv) == true;
+    if t[holes + 1] <= b {
+        top = most(b, t[holes + 2]);
+        let mut i = 1;
+        while i < n
+            invariant i <= n, b <= top, top <= adv
+        {
+            assert a_range(t, holes, i, next, adv) == true;
+            if t[holes + 1 + 2 * i] > top { break; }
+            top = most(top, t[holes + 2 + 2 * i]);
+            i = i + 1;
         }
-        ring_put(m, t[c + PLACE] + t[SIDE], t[SIDE], a, p, body + (a - position), size);
-        if a == next {
-            let mut top = b;
-            if n > 0 {
-                mark(t, c, M_ACK);
-                if t[holes + 1] <= b {
-                    top = most(b, t[holes + 2]);
-                    let mut i = 1;
-                    while i < n {
-                        if t[holes + 1 + 2 * i] > top { break; }
-                        top = most(top, t[holes + 2 + 2 * i]);
-                        i = i + 1;
-                    }
-                }
-                range_cut(t, holes, HOLES_MOST, top, adv);
-            }
-            t[c + RNXT] = top;
-            t[c + UNACKED] = least(t[c + UNACKED] + size, LONG);
-            tell(t, c, READABLE);
-            if t[c + UNACKED] >= 2 * t[c + SEEN] { mark(t, c, M_ACK); }
-            if t[c + ACK_AT] == 0 { arm(t, c + ACK_AT, t[NOW] + t[DELAY]); }
-        }
-    } else {
-        mark(t, c, M_ACK);
     }
+    if fin != 0 { top = least(top, fin); }
+    range_cut(t, holes, HOLES_MOST, next, top, adv);
+    assert b <= top && top <= adv;
+    assert fin != 0 ==> top <= fin;
+    assert t[holes] <= HOLES_MOST;
+    assert ranges_safe(t, holes, t[holes], top, adv) == true;
+    assert forall i in 0..t.len(): i < holes || c + MARKS <= i ==> t[i] == old(t[i]);
+    assert t[c + RNXT] == next && t[c + ADV] == adv && t[c + RFIN] == fin;
+    link_same(f, t);
+    receive_same(f, t, c);
+    return (top, M_ACK);
+}
+
+fn follow(t: &mut [u64], c: usize, b: usize, size: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), t[DELAY] <= LONGEST, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        t[c + RNXT] <= b, b <= t[c + ADV], t[c + RFIN] == 0 || b <= t[c + RFIN], size <= WINDOW_MOST
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i < c + RNXT || c + ROUTE <= i && i < c + LAST || i == c + PLACE || c + MARKS <= i ==> i == WAKE || i == c + MARK || t[i] == old(t[i])
+{
+    let soon = t[NOW] + t[DELAY];
+    let enough = 2 * t[c + SEEN];
+    let waiting = least(t[c + UNACKED] + size, LONG);
+    let mut news = 0;
+    if waiting >= enough { news = M_ACK; }
+    let (top, more) = gather(t, c, b);
+    let mut when = t[c + ACK_AT];
+    if when == 0 { when = soon; }
+    advance(t, c, top, waiting, when, news | more);
+    return 0;
+}
+
+fn trim(t: &mut [u64], c: usize, limit: usize, fin: bool) -> (usize, usize)
+    requires BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true
+    ensures receive_safe(t, c) == true, result.0 <= limit, result.0 <= t[c + ADV],
+        t[c + RFIN] == 0 || result.0 <= t[c + RFIN], result.1 <= M_ACK,
+        forall i in 0..t.len(): i != c + RFIN ==> t[i] == old(t[i])
+{
+    let next = t[c + RNXT];
+    let adv = t[c + ADV];
+    let ending = t[c + RFIN];
+    let mut b = least(limit, adv);
+    let mut last = fin;
+    let mut news = 0;
+    if limit > adv || limit == adv && fin {
+        last = false;
+        news = M_ACK;
+    }
+    if ending != 0 { b = least(b, ending); }
+    assert b <= limit && b <= adv;
+    assert ending != 0 ==> b <= ending;
+    if last && ending == 0 && b >= next {
+        let n = t[c + HOLES];
+        let mut top = 0;
+        if n != 0 { top = t[c + HOLES + 2 * n]; }
+        if top <= b {
+            assert b < adv && t[c + READ] <= b;
+            t[c + RFIN] = b;
+            assert receive_right(t, c) == true;
+            assert fin_safe(t, c) == true;
+        }
+    }
+    return (b, news);
+}
+
+fn owe_ack(t: &mut [u64], c: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        t[c + RNXT] == old(t[c + RNXT]), t[c + ADV] == old(t[c + ADV]),
+        forall i in 0..t.len(): i != c + MARK ==> t[i] == old(t[i])
+{
+    let next = t[c + RNXT];
+    let adv = t[c + ADV];
+    let holes = c + HOLES;
+    snapshot w = t;
+    t[c + MARK] = t[c + MARK] | M_ACK;
+    assert t[holes] == w[holes] && t[c + RNXT] == next && t[c + ADV] == adv;
+    link_same(w, t);
+    receive_same(w, t, c);
+    ranges_kept(w, t, holes, t[holes], next, adv);
+    return 0;
+}
+
+fn keep_range(t: &mut [u64], c: usize, a: usize, b: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        t[c + RNXT] <= a, a <= b, b <= t[c + ADV]
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i < c + RNXT || c + ROUTE <= i && i < c + LAST || i == c + PLACE || c + MARKS <= i ==> i == NO_RANGE || t[i] == old(t[i])
+{
+    let next = t[c + RNXT];
+    let adv = t[c + ADV];
+    let holes = c + HOLES;
+    snapshot h = t;
+    let (lo, kept) = range_add(t, holes, HOLES_MOST, a, b, next, adv);
+    assert t[LINK] == h[LINK] && t[MTU] == h[MTU] && t[NOW] == h[NOW] && t[LOCAL] == h[LOCAL];
+    assert t[MASK] == h[MASK] && t[GATE] == h[GATE] && t[MAC] == h[MAC] && t[SIDE] == h[SIDE];
+    assert t[c + RNXT] == next && t[c + READ] == h[c + READ] && t[c + ADV] == adv;
+    assert t[c + RFIN] == h[c + RFIN] && t[c + UNACKED] == h[c + UNACKED] && t[c + SEEN] == h[c + SEEN];
+    link_same(h, t);
+    receive_same(h, t, c);
+    assert forall i in 0..t.len(): i < c + RNXT || c + ROUTE <= i && i < c + LAST || i == c + PLACE || c + MARKS <= i ==> i == NO_RANGE || i == c + MARK || t[i] == old(t[i]);
+    snapshot g = t;
+    if !kept {
+        count(t, NO_RANGE);
+        assert t[holes] == g[holes] && t[c + RNXT] == next && t[c + ADV] == adv;
+        link_same(g, t);
+        receive_same(g, t, c);
+        ranges_kept(g, t, holes, t[holes], next, adv);
+        return 0;
+    }
+    t[c + LAST] = lo;
+    assert t[holes] == g[holes] && t[c + RNXT] == next && t[c + ADV] == adv;
+    link_same(g, t);
+    receive_same(g, t, c);
+    ranges_kept(g, t, holes, t[holes], next, adv);
+    return 0;
+}
+
+fn set_aside(t: &mut [u64], c: usize, a: usize, b: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        t[c + RNXT] <= a, a <= b, b <= t[c + ADV]
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i < c + RNXT || c + ROUTE <= i && i < c + LAST || i == c + PLACE || c + MARKS <= i ==> i == NO_RANGE || i == c + MARK || t[i] == old(t[i])
+{
+    owe_ack(t, c);
+    keep_range(t, c, a, b);
+    return 0;
+}
+
+fn copy_in(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, a: usize, from: usize, n: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true, 2048 <= t[SIDE], t[SIDE] <= WINDOW_MOST,
+        t[DELAY] <= LONGEST, t[c + PLACE] + 2 * t[SIDE] <= m.len(), n <= t[SIDE], from <= p.len(), n <= p.len() - from,
+        a <= STREAM_END
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): t[i] == old(t[i])
+{
+    let next = t[c + RNXT];
+    let adv = t[c + ADV];
+    let holes = c + HOLES;
+    snapshot q = t;
+    ring_put(m, t[c + PLACE] + t[SIDE], t[SIDE], a, p, from, n);
+    assert t[LINK] == q[LINK] && t[MTU] == q[MTU] && t[NOW] == q[NOW] && t[LOCAL] == q[LOCAL];
+    assert t[MASK] == q[MASK] && t[GATE] == q[GATE] && t[MAC] == q[MAC] && t[SIDE] == q[SIDE];
+    assert t[c + RNXT] == q[c + RNXT] && t[c + READ] == q[c + READ] && t[c + ADV] == q[c + ADV];
+    assert t[c + RFIN] == q[c + RFIN] && t[c + UNACKED] == q[c + UNACKED] && t[c + SEEN] == q[c + SEEN];
+    assert t[holes] == q[holes];
+    link_same(q, t);
+    receive_same(q, t, c);
+    ranges_kept(q, t, holes, t[holes], next, adv);
+    return 0;
+}
+
+fn note_size(t: &mut [u64], c: usize, size: usize, news: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true, t[c + RNXT] == old(t[c + RNXT]),
+        t[c + ADV] == old(t[c + ADV]), t[c + RFIN] == old(t[c + RFIN]),
+        forall i in 0..t.len(): i != c + MARK && i != c + SEEN ==> t[i] == old(t[i])
+{
+    let next = t[c + RNXT];
+    let adv = t[c + ADV];
+    let holes = c + HOLES;
+    snapshot e = t;
+    t[c + MARK] = t[c + MARK] | news;
+    t[c + SEEN] = least(most(t[c + SEEN], size), t[MTU] - 40);
+    let seen = t[c + SEEN];
+    assert 64 <= seen && seen + 40 <= t[MTU];
+    link_same(e, t);
+    receive_same(e, t, c);
+    assert t[holes] == e[holes];
+    ranges_kept(e, t, holes, t[holes], next, adv);
+    return 0;
+}
+
+fn take_in(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, a: usize, from: usize, n: usize, size: usize, news: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true, 2048 <= t[SIDE], t[SIDE] <= WINDOW_MOST,
+        t[DELAY] <= LONGEST, t[c + PLACE] + 2 * t[SIDE] <= m.len(), n <= t[SIDE], from <= p.len(), n <= p.len() - from,
+        a <= STREAM_END
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true, t[c + RNXT] == old(t[c + RNXT]),
+        t[c + ADV] == old(t[c + ADV]), t[c + RFIN] == old(t[c + RFIN]),
+        forall i in 0..t.len(): i != c + MARK && i != c + SEEN ==> t[i] == old(t[i])
+{
+    copy_in(t, m, p, c, a, from, n);
+    note_size(t, c, size, news);
+    return 0;
+}
+
+fn arrange(t: &mut [u64], c: usize, a: usize, n: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true, 2048 <= t[SIDE], t[SIDE] <= WINDOW_MOST,
+        t[DELAY] <= LONGEST, t[c + RNXT] <= a, a + n <= t[c + ADV], t[c + RFIN] == 0 || a + n <= t[c + RFIN],
+        n <= WINDOW_MOST
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i < c + RNXT || c + ROUTE <= i && i < c + LAST || i == c + PLACE || c + MARKS <= i ==> i == WAKE || i == NO_RANGE || i == c + MARK || t[i] == old(t[i])
+{
+    if a > t[c + RNXT] {
+        set_aside(t, c, a, a + n);
+        return 0;
+    }
+    follow(t, c, a + n, n);
+    return 1;
+}
+
+fn lay(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, a: usize, from: usize, n: usize, size: usize, news: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true, 2048 <= t[SIDE], t[SIDE] <= WINDOW_MOST,
+        t[DELAY] <= LONGEST, t[c + PLACE] + 2 * t[SIDE] <= m.len(), n <= t[SIDE], from <= p.len(), n <= p.len() - from,
+        a <= STREAM_END, t[c + RNXT] <= a, a + n <= t[c + ADV], t[c + RFIN] == 0 || a + n <= t[c + RFIN]
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i < c + RNXT || c + ROUTE <= i && i < c + LAST || i == c + PLACE || c + MARKS <= i ==> i == WAKE || i == NO_RANGE || i == c + MARK || t[i] == old(t[i])
+{
+    take_in(t, m, p, c, a, from, n, size, news);
+    return arrange(t, c, a, n);
+}
+
+fn store(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, body: usize, end: usize, position: usize, fin: bool) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), 2048 <= t[SIDE], t[SIDE] <= WINDOW_MOST,
+        t[DELAY] <= LONGEST, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        t[c + PLACE] + 2 * t[SIDE] <= m.len(), body <= end, end <= p.len(), end <= body + LOW16, BASE <= position,
+        position <= STREAM_END + BASE
+    ensures link_right(t) == true, receive_safe(t, c) == true,
+        ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true,
+        forall i in 0..t.len(): i < c + RNXT || c + ROUTE <= i && i < c + LAST || i == c + PLACE || c + MARKS <= i ==> i == WAKE || i == NO_RANGE || i == c + MARK || t[i] == old(t[i])
+{
+    let next = t[c + RNXT];
+    let adv = t[c + ADV];
+    let holes = c + HOLES;
+    let size = end - body;
+    snapshot o = t;
+    let (b, news) = trim(t, c, position + size, fin);
+    assert link_right(t) == true;
+    assert t[holes] == o[holes] && t[holes] <= HOLES_MOST;
+    ranges_kept(o, t, holes, t[holes], next, adv);
+    assert ranges_safe(t, holes, t[holes], next, adv) == true;
+    assert receive_safe(t, c) == true;
+    assert t[c + RFIN] == 0 || b <= t[c + RFIN];
+    let a = most(position, next);
+    if a >= b {
+        owe_ack(t, c);
+        return 0;
+    }
+    receive_opens(t, c);
+    assert a <= STREAM_END;
+    let skip = a - position;
+    let n = b - a;
+    assert skip + n <= size && n <= t[SIDE];
+    return lay(t, m, p, c, a, body + skip, n, size, news);
+}
+
+fn take_bytes(t: &mut [u64], m: &mut [u8], p: &[u8], c: usize, body: usize, end: usize, position: usize, fin: bool) -> usize
+{
+    let news = store(t, m, p, c, body, end, position, fin);
+    if news != 0 { tell(t, c, READABLE); }
     if t[c + RFIN] != 0 && t[c + RNXT] == t[c + RFIN] { take_fin(t, c); }
     return 0;
 }

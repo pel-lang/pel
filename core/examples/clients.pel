@@ -93,6 +93,8 @@ const F_GLOBS: usize = 160;
 const F_LISTED: usize = 168;
 const F_WATCHES: usize = 176;
 const F_EARS: usize = 184;
+const F_SAFE: usize = 192;
+const F_STUFFED: usize = 200;
 const F_HELD: usize = 256;
 const F_UNTIL: usize = 264;
 const F_DEEP: usize = 272;
@@ -119,6 +121,7 @@ const SKIPS: usize = 8;
 const STAYS: usize = 16;
 const UNSEEN: usize = 32;
 const SEES: usize = 64;
+const ASTRAY: usize = 128;
 
 const PAUSE_WRITES: usize = 1;
 const PAUSE_ALL: usize = 2;

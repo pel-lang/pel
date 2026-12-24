@@ -7,11 +7,25 @@ use xxhash;
 const KEPT: usize = CELLS;
 const ROOM: usize = CELLS + SLOTS;
 
+fn starting(t: &mut [u64], flags: usize, most: usize, content: usize) -> usize
+    requires t.len() >= STATE
+{
+    t[FLAGS] = flags;
+    t[MOST] = most;
+    t[TOTAL] = 0;
+    t[CONTENT] = content;
+    t[LANES] = START1;
+    t[LANES + 1] = START2;
+    t[LANES + 2] = START3;
+    t[LANES + 3] = START4;
+    return 0;
+}
+
 pub fn lz4_head(t: &mut [u64], out: &mut [u8], flags: usize, shape: usize, content: usize) -> usize
     requires t.len() >= STATE, out.len() >= 19, 4 <= shape, shape <= 7, flags < 64
     ensures 7 <= result, result <= 19
 {
-    opening(t, flags, 1 << 8 + 2 * shape, content);
+    starting(t, flags, 1 << 8 + 2 * shape, content);
     out.write_u32_le(0, FRAME);
     out[4] = 64 + flags;
     out[5] = shape << 4;
@@ -66,6 +80,7 @@ pub fn lz4_put(t: &mut [u64], table: &mut [u16], out: &mut [u8], src: &[u8]) -> 
     requires t.len() >= STATE, table.len() >= ROOM, t[AT] < src.len(),
         src.len() < 4294967296, out.len() < 281474976710656,
         out.len() >= bound(src.len() - t[AT]) + 8
+    example t.len() == 24, table.len() == ROOM, src.len() == 1, out.len() == 25
     ensures 4 < result, result <= src.len() - old(t[AT]) + 8
 {
     let start = t[AT];

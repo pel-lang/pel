@@ -9,8 +9,10 @@ CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
 PROGRAMS = {
     "term_admit": ("terms", ()),
+    "term_derive": ("terms", ()),
     "trace_read": ("trace", ()),
     "trace_names": ("trace", ()),
+    "trace_begin": ("replay", ("terms", "trace")),
     "trace_check": ("replay", ("terms", "trace")),
 }
 

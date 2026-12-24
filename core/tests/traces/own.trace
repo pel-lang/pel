@@ -1,0 +1,25 @@
+pel-hol-3
+begin
+ta bool
+b 0 0
+ta fun 0 0
+l 1 0
+REFL 1
+ta fun 1 0
+ta fun 1 2
+c = 3
+a 2 1
+a 3 1
+lemma same 0 4
+begin
+NAMED same
+ta bool
+b 0 0
+ta fun 0 0
+l 1 0
+ta fun 1 0
+ta fun 1 2
+c = 3
+a 2 1
+a 3 1
+theorem used 0 4

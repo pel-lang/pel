@@ -15,6 +15,9 @@ JOBS = {
     "programs",
     "programs-second",
     "programs-third",
+    "programs-fourth",
+    "programs-fifth",
+    "programs-sixth",
     "preview",
     "linux-installer",
 }

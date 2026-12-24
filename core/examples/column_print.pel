@@ -1,0 +1,292 @@
+use system;
+use files;
+use column;
+use column_run;
+use column_load;
+use column_script;
+
+const BUFFER: usize = 131072;
+const NEARLY: usize = 65536;
+const MOST_WIDTH: usize = 16;
+const MOST_ROW: usize = 34000;
+const MOST_TEXT: usize = 2050;
+const SHORT: usize = 1024;
+
+fn put_digits(out: &mut [u8], at: usize, low: u64, high: u64, places: usize) -> usize
+    requires out.len() < LIMIT, at + 61 <= out.len(), places < 64
+    ensures at <= result, result <= at + 61
+{
+    let mut a = low;
+    let mut b = high;
+    let mut o = at;
+    if high >= TOP {
+        a = 0.wrapping_sub(low);
+        b = !high;
+        if a == 0 { b = b.wrapping_add(1); }
+        out[o] = b'-';
+        o = o + 1;
+    }
+    let mut p0 = a & WORD;
+    let mut p1 = a >> 32;
+    let mut p2 = b & WORD;
+    let mut p3 = b >> 32;
+    let mut n = 0;
+    let end = at + 60;
+    let mut turn = 0;
+    while turn < 45
+        invariant turn <= 45, n <= turn + 1, n <= places ==> n <= turn
+    {
+        turn = turn + 1;
+        let q3 = p3 / 10;
+        let r3 = (p3 - 10 * q3) << 32 | p2;
+        let q2 = r3 / 10;
+        let r2 = (r3 - 10 * q2) << 32 | p1;
+        let q1 = r2 / 10;
+        let r1 = (r2 - 10 * q1) << 32 | p0;
+        let q0 = r1 / 10;
+        if n == places && places > 0 {
+            out[end - n - 1] = b'.';
+            n = n + 1;
+        }
+        out[end - n - 1] = b'0' + (r1 - 10 * q0);
+        n = n + 1;
+        p3 = q3;
+        p2 = q2;
+        p1 = q1;
+        p0 = q0;
+        assert n <= 46;
+        if p0 | p1 | p2 | p3 == 0 && n > places + 1 { break; }
+        if p0 | p1 | p2 | p3 == 0 && places == 0 { break; }
+    }
+    let mut k = 0;
+    while k < n
+        invariant k <= n
+    {
+        out[o + k] = out[end - n + k];
+        k = k + 1;
+    }
+    return o + n;
+}
+
+inline fn put_pair(out: &mut [u8], at: usize, value: usize) -> usize
+    requires at + 2 <= out.len()
+{
+    out[at] = b'0' + value / 10 % 10;
+    out[at + 1] = b'0' + value % 10;
+    return 0;
+}
+
+fn put_day(out: &mut [u8], at: usize, year: usize, month: usize, day: usize) -> usize
+    requires at + 10 <= out.len(), out.len() < LIMIT
+    ensures result == at + 10
+{
+    put_pair(out, at, year / 100);
+    put_pair(out, at + 2, year % 100);
+    out[at + 4] = b'-';
+    put_pair(out, at + 5, month);
+    out[at + 7] = b'-';
+    put_pair(out, at + 8, day);
+    return at + 10;
+}
+
+fn put_date(out: &mut [u8], at: usize, value: u64) -> usize
+    requires out.len() < LIMIT, at + 61 <= out.len()
+    ensures at <= result, result <= at + 61
+{
+    let z = value.wrapping_add(719468 + 146097 * 5);
+    if z >= 146097 * 40 { return put_digits(out, at, value, (value as i64 >> 63) as u64, 0); }
+    let era = z / 146097;
+    let doe = z % 146097;
+    let yoe = (doe + doe / 36524).wrapping_sub(doe / 1460 + doe / 146096) / 365 % 400;
+    let doy = (doe + yoe / 100).wrapping_sub(365 * yoe + yoe / 4) % 366;
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy + 1).wrapping_sub((153 * mp + 2) / 5);
+    let year = yoe + era * 400;
+    if year + mp / 10 < 2000 || year + mp / 10 > 11999 {
+        return put_digits(out, at, value, (value as i64 >> 63) as u64, 0);
+    }
+    return put_day(out, at, year + mp / 10 - 2000, (mp + 2) % 12 + 1, day);
+}
+
+fn put_letters(out: &mut [u8], at: usize, value: u64) -> usize
+    requires out.len() < LIMIT, at + 7 <= out.len()
+    ensures at <= result, result <= at + 7
+{
+    let x = value ^ TOP;
+    let mut n = x & 255;
+    if n > 7 { n = 7; }
+    let mut k = 0;
+    while k < n
+        invariant k <= n
+    {
+        out[at + k] = x >> 56 - 8 * k & 255;
+        k = k + 1;
+    }
+    return at + n;
+}
+
+fn flushed(area: &[u8], base: usize, o: usize, most: usize) -> usize with io
+    requires base + BUFFER <= area.len(), o <= BUFFER, area.len() < LIMIT
+    ensures result == ONES || result == 0 || result == o && o < most
+{
+    if o < most { return o; }
+    if write_all(OUTPUT, area[base..base + o]) != 0 { return ONES; }
+    return 0;
+}
+
+fn quoted(area: &[u8], from: usize, size: usize, divider: usize) -> bool
+    requires from + size <= area.len(), area.len() < LIMIT
+{
+    if size == 0 { return true; }
+    let mut k = 0;
+    while k < size
+        invariant k <= size
+    {
+        let x = area[from + k];
+        if x == b'"' || x == divider || x == b'\n' || x == b'\r' { return true; }
+        k = k + 1;
+    }
+    return false;
+}
+
+inline fn put_byte(area: &mut [u8], at: usize, x: usize) -> usize
+    requires at + 2 <= area.len(), area.len() < LIMIT, x < 256
+    ensures at <= result, result <= at + 2
+{
+    area[at] = x;
+    if x != b'"' { return at + 1; }
+    area[at + 1] = x;
+    return at + 2;
+}
+
+fn put_run(area: &mut [u8], to: usize, from: usize, size: usize) -> usize
+    requires from + size <= area.len(), to + 2 * size <= area.len(), area.len() < LIMIT
+    ensures to <= result, result <= to + 2 * size
+{
+    let mut o = to;
+    let mut j = 0;
+    while j < size
+        invariant j <= size, to <= o, o <= to + 2 * j
+    {
+        let x = area[from + j];
+        j = j + 1;
+        o = put_byte(area, o, x);
+    }
+    return o;
+}
+
+fn put_parts(area: &mut [u8], base: usize, at: usize, from: usize, size: usize) -> usize with io
+    requires base + BUFFER <= area.len(), from + size <= area.len(), area.len() < LIMIT, at <= NEARLY + MOST_ROW + 1
+    ensures result == ONES || result <= at + 2 * SHORT || result < NEARLY
+{
+    if size <= SHORT { return put_run(area, base + at, from, size) - base; }
+    let mut o = at;
+    let mut i = 0;
+    while i < size
+        invariant i <= size, o <= at || o < NEARLY
+    {
+        let mut n = size - i;
+        if n > SHORT { n = SHORT; }
+        let to = put_run(area, base + o, from + i, n);
+        i = i + n;
+        o = flushed(area, base, to - base, NEARLY);
+        if o == ONES { return ONES; }
+    }
+    return o;
+}
+
+fn put_text(area: &mut [u8], base: usize, at: usize, from: usize, size: usize, divider: usize) -> usize with io
+    requires base + BUFFER <= area.len(), from + size <= area.len(), area.len() < LIMIT, at <= NEARLY + MOST_ROW
+    ensures result == ONES || result <= at + MOST_TEXT || result <= NEARLY
+{
+    if !quoted(area, from, size, divider) { return put_parts(area, base, at, from, size); }
+    area[base + at] = b'"';
+    let o = put_parts(area, base, at + 1, from, size);
+    if o == ONES { return ONES; }
+    area[base + o] = b'"';
+    return o + 1;
+}
+
+fn put_value(cells: &[u64], area: &mut [u8], base: usize, o: usize, form: u64, p: usize) -> usize
+    requires p < cells.len(), form & 255 == S_WIDE ==> p + 1 < cells.len(), base + BUFFER <= area.len(),
+        area.len() < LIMIT, o + 61 <= BUFFER
+    ensures o <= result, result <= o + 61
+{
+    let x = cells[p];
+    let kind = form & 255;
+    if kind == S_DATE { return put_date(area[base..], o, x); }
+    if kind == S_LETTERS { return put_letters(area[base..], o, x); }
+    if kind == S_WIDE { return put_digits(area[base..], o, x, cells[p + 1], form >> 8 & 63); }
+    return put_digits(area[base..], o, x, (x as i64 >> 63) as u64, form >> 8 & 63);
+}
+
+fn put_field(cells: &[u64], area: &mut [u8], base: usize, o: usize, form: u64, p: usize) -> usize with io
+    requires p < cells.len(), form & 255 == S_WIDE ==> p + 1 < cells.len(), base + BUFFER <= area.len(),
+        area.len() < LIMIT, o + 61 <= NEARLY + MOST_ROW
+    ensures result == ONES || result <= o + MOST_TEXT || result <= NEARLY
+{
+    if form & 255 != S_TEXT { return put_value(cells, area, base, o, form, p); }
+    let x = cells[p];
+    if (x >> 24) + (x & 16777215) > base { return ONES; }
+    return put_text(area, base, o, x >> 24, x & 16777215, b',');
+}
+
+inline fn form_of(cells: &[u64], shape: usize, last: bool) -> u64
+    requires counted(cells) == true
+    ensures last ==> result & 255 != S_WIDE
+{
+    if shape >= cells[SHAPES_MADE] { return S_NUMBER; }
+    let form = cells[SHAPES_AT + shape];
+    if form & 255 == S_WIDE && last { return S_NUMBER; }
+    return form;
+}
+
+fn print_row(cells: &[u64], area: &mut [u8], base: usize, start: usize, at: usize, width: usize) -> usize with io
+    requires counted(cells) == true, base + BUFFER <= area.len(), area.len() < LIMIT, start < NEARLY,
+        width <= MOST_WIDTH, at + width < cells.len()
+    ensures result == ONES || result < NEARLY
+{
+    let nulls = cells[at];
+    let mut o = start;
+    let mut k = 0;
+    let mut shape = 0;
+    while k < width
+        invariant shape <= k, k <= width + 1, o <= NEARLY + (MOST_TEXT + 1) * k
+    {
+        let form = form_of(cells, shape, k + 1 >= width);
+        if k > 0 {
+            area[base + o] = b',';
+            o = o + 1;
+        }
+        if nulls >> k & 1 == 0 {
+            o = put_field(cells, area, base, o, form, at + 1 + k);
+            if o == ONES { return ONES; }
+        }
+        k = k + 1;
+        if form & 255 == S_WIDE { k = k + 1; }
+        shape = shape + 1;
+    }
+    area[base + o] = b'\n';
+    return flushed(area, base, o + 1, NEARLY);
+}
+
+pub fn print_rows(cells: &[u64], area: &mut [u8], base: usize, rows: usize, width: usize) -> usize with io
+    requires counted(cells) == true, base + BUFFER <= area.len(), area.len() < LIMIT
+{
+    if width > MOST_WIDTH { return ONES; }
+    let mut o = 0;
+    let mut row = 0;
+    let mut at = RESULT_AT;
+    while row < rows
+        invariant row <= rows, o < NEARLY
+    {
+        if cells.len() - width <= at { return ONES; }
+        o = print_row(cells, area, base, o, at, width);
+        if o == ONES { return ONES; }
+        row = row + 1;
+        at = at + width + 1;
+    }
+    if o == 0 { return 0; }
+    if flushed(area, base, o, 0) != 0 { return ONES; }
+    return 0;
+}

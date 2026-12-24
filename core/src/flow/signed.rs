@@ -676,7 +676,7 @@ fn elect(small: bool, test: u8) -> String {
         r#"theorem {name}: !{args} a b d x y v p q t f R W r z c h nf vf P.
   f p = {op} ==> f q = Ext (Csel 1 0 0 d x y {test}) ==> WADD p 4 = q ==> WADD q 4 = t ==> r n = a ==> {other}a <= 18446744073709551615 ==> {fits} ==>
   (if up b <= up a then r {yes} else r {no}) = v ==> v <= 18446744073709551615 ==> d < 31 ==> x < 31 ==> y < 31 ==>
-  (!k j i o. returns f R W (Mach (\e. if e = d then v else r e) k j t h i o) P) ==> returns f R W (Mach r z c p h nf vf) P
+  (!k j i o. returns f R W (Mach (UPDATE r d v) k j t h i o) P) ==> returns f R W (Mach r z c p h nf vf) P
 proof
   intro
   have near "WADD p 4 = q" {{ assumption }}
@@ -698,10 +698,10 @@ proof
   cases "up b <= up a"
   {{ have yes "(aneg 1 (MOD (asum 1 1 a b T) (alim 1)) <=> aov 1 1 a b T)" {{ rewrite [flags]; assumption }}
     have to "r {yes} = v" {{ simp_at pick; assumption }}
-    simp [yes]; simp [to, aput_def, aget_def, acs_def, alim_def, WORD_def, dd, xx, yy, whole, UPDATE_def]; assumption }}
+    simp [yes]; simp [to, aput_def, aget_def, acs_def, alim_def, WORD_def, dd, xx, yy, whole]; assumption }}
   {{ have no "~(aneg 1 (MOD (asum 1 1 a b T) (alim 1)) <=> aov 1 1 a b T)" {{ rewrite [flags]; assumption }}
     have to "r {no} = v" {{ simp_at pick; assumption }}
-    simp [no]; simp [to, aput_def, aget_def, acs_def, alim_def, WORD_def, dd, xx, yy, whole, UPDATE_def]; assumption }}
+    simp [no]; simp [to, aput_def, aget_def, acs_def, alim_def, WORD_def, dd, xx, yy, whole]; assumption }}
 qed
 "#
     )
@@ -1215,12 +1215,20 @@ qed
 pub(super) fn slide(k: u64) -> String {
     let (power, rest) = (1u64 << k, TOP - (1 << (63 - k)));
     let clear = u64::MAX >> k;
+    let sides = match k {
+        63 => {
+            r#"
+  { simp; diffs; have none "DIV (DIFF 18446744073709551615 a) 9223372036854775808 = 0" { arith }; simp [none]; arith }
+  { simp; have none "DIV a 9223372036854775808 = 0" { arith }; have one "DIV (MOD (a + 9223372036854775808) 18446744073709551616) 9223372036854775808 = 1" { arith }; simp [none, one] }"#
+        }
+        _ => ">> { simp; diffs; arith }",
+    };
     format!(
         r#"
 theorem slide_{k}: !a. a <= 18446744073709551615 ==> MOD (aasr 1 a {k} + 9223372036854775808) 18446744073709551616 = DIV (MOD (a + 9223372036854775808) 18446744073709551616) {power} + {rest}
 proof
   intro; simp [aasr_def, aneg_def, alim_def, WORD_def, pow2_num]
-  cases "9223372036854775808 <= a" >> {{ simp; diffs; arith }}
+  cases "9223372036854775808 <= a" {sides}
 qed
 theorem slide_word_{k}: !a y. a <= 18446744073709551615 ==> MOD (abfm 1 0 {k} 63 y (MOD a WORD)) WORD = aasr 1 a {k}
 proof

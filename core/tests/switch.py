@@ -233,7 +233,9 @@ class Round:
             code = self.server.process.wait(20)
             said = self.server.said.read_bytes()
             self.counts[f"full, ended {code} {said.decode().strip()[:80]}"] += 1
-            assert code == 2 and said, f"ended with {code} {said!r}"
+            assert code == 2, f"ended with {code} {said!r}"
+            texts = (b": the disk is full\n", b": the file is too large\n")
+            assert said.endswith(texts), f"ended with {code} {said!r}"
         writer.stop()
         self.line.close()
         self.line = self.server.start()

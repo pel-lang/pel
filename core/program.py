@@ -12,6 +12,9 @@ from verify import ROOT, SYSTEM, used_files
 TOOL = ROOT / "target/release/pel-core"
 CODE = 0x400000
 ROOMS = {"&mut [u8]": 1, "&mut [u16]": 2, "&mut [u32]": 4, "&mut [u64]": 8}
+THREADS = "&mut Threads"
+REGION = 131072
+GUARD = 16384
 SYSTEMS = {
     "linux": {
         "name": "_start",
@@ -19,6 +22,7 @@ SYSTEMS = {
         "map": "mov x3, #0x4022\n    mov x8, #222\n    svc #0\n    cmn x0, #4095\n    b.hs",
         "say": "mov x8, #64\n    svc #0",
         "leave": "mov x8, #94\n    svc #0",
+        "shut": "mov x8, #226\n    svc #0",
     },
     "macos": {
         "name": "_main",
@@ -28,6 +32,7 @@ SYSTEMS = {
         "    mov x19, x0\n    mov x20, x1",
         "map": "mov x3, #0x1042\n    mov x16, #197\n    svc #0x80\n    b.hs",
         "say": "mov x16, #4\n    svc #0x80",
+        "shut": "mov x16, #74\n    svc #0x80",
         "leave": "ldr x25, [sp, #64]\n    ldp x23, x24, [sp, #48]\n"
         "    ldp x21, x22, [sp, #32]\n    ldp x19, x20, [sp, #16]\n"
         "    ldp x29, x30, [sp], #80\n    ret",
@@ -38,6 +43,7 @@ SYSTEMS["hosted"] = SYSTEMS["macos"] | {
     "name": "main",
     "map": SYSTEMS["linux"]["map"],
     "say": SYSTEMS["linux"]["say"],
+    "shut": SYSTEMS["linux"]["shut"],
 }
 
 START = """.text
@@ -70,6 +76,115 @@ START = """.text
 """
 
 
+STUBS = {
+    "macos": """spawn:
+    stp x29, x30, [sp, #-160]!
+    stp x16, x17, [sp, #16]
+    stp q8, q9, [sp, #32]
+    stp q10, q11, [sp, #64]
+    stp q12, q13, [sp, #96]
+    stp q14, q15, [sp, #128]
+    stp x1, x2, [x0, #80]
+    mov x3, x0
+    add x0, x0, #64
+    mov x1, #0
+    adr x2, 1f
+    bl _pthread_create
+    ldp q14, q15, [sp, #128]
+    ldp q12, q13, [sp, #96]
+    ldp q10, q11, [sp, #64]
+    ldp q8, q9, [sp, #32]
+    ldp x16, x17, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+1:  stp x29, x30, [sp, #-32]!
+    str x19, [sp, #16]
+    mov x19, sp
+    mov x1, x0
+    ldp x0, x2, [x1, #80]
+    add x8, x1, #32, lsl #12
+    mov sp, x8
+    blr x2
+    mov sp, x19
+    mov x0, #0
+    ldr x19, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+finish:
+    stp x29, x30, [sp, #-160]!
+    stp x16, x17, [sp, #16]
+    stp q8, q9, [sp, #32]
+    stp q10, q11, [sp, #64]
+    stp q12, q13, [sp, #96]
+    stp q14, q15, [sp, #128]
+    ldr x0, [x0, #64]
+    mov x1, #0
+    bl _pthread_join
+    ldp q14, q15, [sp, #128]
+    ldp q12, q13, [sp, #96]
+    ldp q10, q11, [sp, #64]
+    ldp q8, q9, [sp, #32]
+    ldp x16, x17, [sp, #16]
+    ldp x29, x30, [sp], #160
+    ret
+""",
+    "linux": """spawn:
+    mov x9, x0
+    mov x10, x1
+    mov x11, x2
+    movz x0, #0x0f00
+    movk x0, #0x0035, lsl #16
+    add x1, x9, #32, lsl #12
+    add x2, x9, #64
+    mov x3, #0
+    mov x4, x2
+    mov x8, #220
+    svc #0
+    cbz x0, 1f
+    asr x0, x0, #63
+    ret
+1:  mov x0, x10
+    mov x1, x9
+    blr x11
+    mov x0, #0
+    mov x8, #93
+    svc #0
+finish:
+    add x9, x0, #64
+1:  ldar w2, [x9]
+    cbz w2, 2f
+    mov x0, x9
+    mov x1, #0
+    mov x3, #0
+    mov x8, #98
+    svc #0
+    b 1b
+2:  ret
+""",
+}
+STUBS["hosted"] = STUBS["macos"].replace("_pthread", "pthread")
+ENTRY = """    .p2align 4
+    nop
+    nop
+    b spawn
+    b finish
+8:
+"""
+
+
+def guards(system, k, size):
+    if size < REGION:
+        return []
+    return [
+        f"    add x29, x{21 + k}, #{GUARD // 4096}, lsl #12",
+        number(30, size // REGION),
+        f"1:  mov x0, x29\n    mov x1, #{GUARD}\n    mov x2, #0",
+        f"    {SYSTEMS[system]['shut']}\n    cbnz x0, {30 + k}f",
+        f"    add x29, x29, #{REGION // 4096}, lsl #12",
+        "    subs x30, x30, #1\n    b.ne 1b",
+    ]
+
+
 def parameters(text, function):
     found = re.search(rf"\bpub fn {function}\(([^)]*)\) -> usize with io\b", text)
     if not found:
@@ -77,9 +192,14 @@ def parameters(text, function):
     parts = [p.strip() for p in found[1].split(",") if p.strip()]
     kinds = [re.sub(r"\s+", " ", p.split(":", 1)[1].strip()) for p in parts]
     names = [p.split(":", 1)[0].strip() for p in parts]
-    if kinds[:1] != ["&[u8]"] or any(k not in ROOMS for k in kinds[1:]):
+    if kinds[:1] != ["&[u8]"] or any(
+        k not in ROOMS and k != THREADS for k in kinds[1:]
+    ):
         raise ValueError("a program takes its arguments as &[u8], then &mut rooms")
-    return [(name, ROOMS[kind]) for name, kind in zip(names[1:], kinds[1:])]
+    return [
+        (name, ROOMS.get(kind, 8), kind == THREADS)
+        for name, kind in zip(names[1:], kinds[1:])
+    ]
 
 
 def number(register, value):
@@ -121,7 +241,7 @@ def section(data, wanted):
 def start(system, rooms):
     own = SYSTEMS[system]
     lines, given, refused, texts = [], [], [], []
-    for k, (name, size, width) in enumerate(rooms):
+    for k, (name, size, width, _) in enumerate(rooms):
         lines += [
             "    mov x0, #0",
             number(1, size),
@@ -139,7 +259,10 @@ def start(system, rooms):
         ]
         texts += [f'{40 + k}: .ascii "{text}\\n"']
         given += [f"    mov x{2 * k + 2}, x{21 + k}", number(2 * k + 3, size // width)]
-    return START.format(
+    crew = [k for k, room in enumerate(rooms) if room[3]]
+    for k in crew:
+        lines += guards(system, k, rooms[k][1])
+    text = START.format(
         name=own["name"],
         entry=own["entry"],
         leave=own["leave"],
@@ -149,6 +272,7 @@ def start(system, rooms):
         say=own["say"],
         texts="\n".join(texts),
     )
+    return text.replace("    .p2align 4\n8:\n", "    .p2align 2\n" + STUBS[system] + ENTRY) if crew else text
 
 
 def linux(body, rooms, folder):
@@ -168,7 +292,7 @@ def hosted(body, rooms, folder, out, system, *more):
     words = struct.iter_unpack("<I", body)
     text = start(system, rooms) + "".join(f".long {w:#x}\n" for (w,) in words)
     made = assemble(text, folder, system)
-    subprocess.run(["cc", made, *more, "-o", out], check=True)
+    subprocess.run(["cc", "-pthread", made, *more, "-o", out], check=True)
 
 
 def told(text):
@@ -186,7 +310,7 @@ def build(source, function, system, out, rooms, checks=False):
         raise ValueError("tests at run time need the system of this machine")
     text = Path(source).read_text()
     names = parameters(text, function)
-    unknown = set(rooms) - {name for name, _ in names}
+    unknown = set(rooms) - {name for name, *_ in names}
     if unknown:
         raise ValueError(f"unknown room '{min(unknown)}'")
     if len(names) > 5:
@@ -200,12 +324,12 @@ def build(source, function, system, out, rooms, checks=False):
         given = subprocess.run(given, check=True, stdout=subprocess.PIPE, text=True)
         given = given.stdout.split()
         sizes = [
-            (rooms.get(name, 1 << 24 if n == "-" else int(n) * width), width)
-            for (name, width), n in zip(names, given, strict=True)
+            (rooms.get(name, 1 << 24 if n == "-" else int(n) * width), width, crew)
+            for (name, width, crew), n in zip(names, given, strict=True)
         ]
-        if any(not 0 < n <= 1 << 40 for n, _ in sizes):
+        if any(not 0 < n <= 1 << 40 for n, *_ in sizes):
             raise ValueError("a room has 1 to 2^40 bytes")
-        counts = [str(size // width) for size, width in sizes]
+        counts = [str(size // width) for size, width, _ in sizes]
         met = [TOOL, "rooms", folder / "chosen.pel", *counts]
         met = subprocess.run(met, capture_output=True, text=True)
         if met.returncode:
@@ -213,7 +337,7 @@ def build(source, function, system, out, rooms, checks=False):
         mode = "compile-checked" if checks else "compile"
         subprocess.run([TOOL, mode, folder / "chosen.pel", folder], check=True)
         body = (folder / "body.bin").read_bytes()
-        sizes = [(name, *size) for (name, _), size in zip(names, sizes, strict=True)]
+        sizes = [(name, *size) for (name, *_), size in zip(names, sizes, strict=True)]
         if checks:
             found = (folder / "checks.txt").read_text()
             own = "macos" if system == "macos" else "hosted"

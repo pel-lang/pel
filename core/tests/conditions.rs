@@ -85,3 +85,18 @@ fn values_and_code_keep_their_rules() {
         assert!(found.contains(message), "{source}: {found}");
     }
 }
+
+#[test]
+fn a_value_in_parentheses_begins_a_condition() {
+    for form in [
+        "(a + 1) as i64 < 5",
+        "(a ^ b).leading_zeros() == 64",
+        "(a ^ b).wrapping_add(1) == b || (a ^ b) as u8 == 3",
+        "!((a ^ b) as i64 < 0)",
+    ] {
+        let source = format!(
+            "fn h(a: usize, b: usize) -> usize requires a < 9 {{ if {form} {{ return 1; }} return 0; }}"
+        );
+        assert!(image(&source).is_ok(), "{form}: {:?}", image(&source));
+    }
+}

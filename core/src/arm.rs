@@ -21,7 +21,13 @@ pub const CELLS: Reg = 510;
 pub const FUEL: Reg = FRAME + CELLS;
 pub const TOP: Reg = FUEL + (GHOSTS - GHOST) as Reg;
 
+pub const PLACED: Reg = TOP + 1;
+pub const SHADED: Reg = PLACED + (SHADES - TABLES) as Reg;
+
 pub fn input(slot: usize) -> Reg {
+    if slot >= TABLES {
+        return PLACED + (slot - TABLES) as Reg;
+    }
     if slot >= GHOST {
         return FUEL + (slot - GHOST) as Reg;
     }
@@ -34,6 +40,8 @@ pub fn input(slot: usize) -> Reg {
 pub fn cell(state: &str, r: Reg) -> String {
     match r {
         FUEL => format!("{state} 1000"),
+        SHADED.. => crate::shade::cell(usize::from(r - SHADED)),
+        PLACED.. => format!("table{}", (r - PLACED) / 2),
         _ if r > FUEL => format!("{state} {}", GHOST + usize::from(r - FUEL)),
         HIGH.. => format!("hget {state} {}", r - HIGH),
         SLOT.. => format!("dget {state} {}", r - SLOT),
@@ -49,6 +57,7 @@ pub fn word(slot: usize) -> String {
 pub enum Insn<R = Reg> {
     Movz(R, u16),
     Adr(R, u32),
+    Table(R, u16, u32),
     Movk(R, u8, u16),
     Movn(R, u16),
     Mov(R, R),
@@ -125,6 +134,8 @@ pub enum Insn<R = Reg> {
     Base(R, u32),
     Hop(R, R, R, u8),
     Leap(R),
+    Raw(u32),
+    Outer(u16),
     Hole,
     Ret,
 }
@@ -205,7 +216,13 @@ impl Insn {
     fn first(self) -> Option<Reg> {
         use Insn::*;
         match self {
-            Movz(d, _) | Adr(d, _) | Movk(d, ..) | Movn(d, _) | Mov(d, _) | Field(d, ..) => Some(d),
+            Movz(d, _)
+            | Adr(d, _)
+            | Table(d, ..)
+            | Movk(d, ..)
+            | Movn(d, _)
+            | Mov(d, _)
+            | Field(d, ..) => Some(d),
             Add(d, ..) | Mul(d, ..) | Div(d, ..) | And(d, ..) | Or(d, ..) | Xor(d, ..) => Some(d),
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
             Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) | Near(d, _) => Some(d),
@@ -236,10 +253,11 @@ impl Insn {
         let rm = |m: Reg| (m as u32) << 16;
         match self {
             Movz(d, n) => 0xd2800000 | (n as u32) << 5 | rd(d),
-            Adr(d, off) | Base(d, off) => 0x10000000 | (off / 4) << 5 | rd(d),
+            Adr(d, off) | Base(d, off) | Table(d, _, off) => 0x10000000 | (off / 4) << 5 | rd(d),
             Hop(d, n, m, s) => 0x8b000000 | rm(m) | u32::from(s) << 10 | rn(n) | rd(d),
             Leap(n) => 0xd61f0000 | rn(n),
-            Hole => 0,
+            Raw(word) => word,
+            Hole | Outer(_) => 0,
             Movn(d, n) => 0x92800000 | (n as u32) << 5 | rd(d),
             Movk(d, lane, n) => 0xf2800000 | (lane as u32) << 21 | (n as u32) << 5 | rd(d),
             Mov(d, n) => 0xaa0003e0 | rm(n) | rd(d),
@@ -347,10 +365,11 @@ impl Insn {
         use Insn::*;
         match self {
             Movz(d, n) => format!("Movz {d} {n}"),
-            Adr(d, off) | Base(d, off) => format!("Adr {d} {off}"),
+            Adr(d, off) | Base(d, off) | Table(d, _, off) => format!("Adr {d} {off}"),
             Hop(d, n, m, s) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {s})"),
             Leap(n) => format!("Ext (Breg 0 {n})"),
-            Hole => "Undefined".into(),
+            Raw(word) => raw(word),
+            Hole | Outer(_) => "Undefined".into(),
             Movn(d, n) => format!("Ext (Movw 1 0 {d} 0 {n})"),
             Movk(d, lane, n) => format!("Ext (Movw 1 3 {d} {lane} {n})"),
             Mov(d, n) => format!("Mov {d} {n}"),
@@ -866,4 +885,55 @@ pub fn inspect(data: &[u8]) -> Result<Vec<Insn>, String> {
             .ok_or_else(|| format!("unsupported instruction at byte {}", 4 * i))
         })
         .collect()
+}
+
+fn raw(w: u32) -> String {
+    let (d, n, m) = (w & 31, w >> 5 & 31, w >> 16 & 31);
+    let (at, i) = (8 * (w >> 10 & 0xfff), w >> 10 & 0xfff);
+    let far = |bits: u32, from: u32| {
+        let all = i64::from(w >> from & ((1 << bits) - 1));
+        let below = if all >> (bits - 1) == 1 { 1 << bits } else { 0 };
+        (4 * (all - below)).cast_unsigned()
+    };
+    let two = |mode: u32| {
+        let all = i64::from(w >> 15 & 127);
+        let by = (8 * if all > 63 { all - 128 } else { all }).cast_unsigned();
+        let (load, u) = (w >> 22 & 1, w >> 10 & 31);
+        format!("Ext (Ldp 2 {load} {d} {u} {n} {mode} {by})")
+    };
+    match (w >> 22, w >> 24) {
+        (0x3e5, _) if n == 31 => format!("Ldrx {d} {at}"),
+        (0x3e4, _) if n == 31 => format!("Strx {d} {at}"),
+        (0x3e5, _) => format!("Ext (Ldst 3 1 {d} {n} 0 {at})"),
+        (0x3e4, _) => format!("Ext (Ldst 3 0 {d} {n} 0 {at})"),
+        (0x3f4, _) => format!("Wide (Ws 3 0 {d} {n} {i})"),
+        (0x3f5, _) => format!("Wide (Ws 3 1 {d} {n} {i})"),
+        (0x2a4 | 0x2a5, _) => two(0),
+        (0x2b4, _) => format!(
+            "Wide (Wtwin 2 0 {d} {} {n} {})",
+            w >> 10 & 31,
+            w >> 15 & 127
+        ),
+        (0x2a6 | 0x2a7, _) => two(1),
+        (0x2a2 | 0x2a3, _) => two(2),
+        (_, 0xcb) => format!("Sub {d} {n} {m}"),
+        (_, 0xaa) => format!("Mov {d} {m}"),
+        (_, 0xd2) => format!("Movz {d} {}", w >> 5 & 0xffff),
+        (_, 0x91) if d == 31 => format!("Addsp {i}"),
+        (_, 0x91) if n == 31 => format!("Spadd {d} {i}"),
+        (_, 0x91) => format!("Addi {d} {n} {i}"),
+        (_, 0xd1) if d == 31 => format!("Subsp {i}"),
+        (_, 0xd1) => format!("Subi {d} {n} {i}"),
+        (_, 0xeb) => format!("Cmp {n} {m}"),
+        (_, 0x8b) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {})", w >> 10 & 63),
+        (_, 0xd3) => format!("Ext (Bfm 1 2 {d} {n} {} {})", w >> 16 & 63, w >> 10 & 63),
+        (_, 0xd6) => "Ret".into(),
+        (_, 0x14..=0x17) => format!("Branch {}", far(26, 0)),
+        (_, 0x94..=0x97) => format!("Ext (Bl {})", far(26, 0)),
+        (_, 0x54) => format!("Bhs {}", far(19, 5)),
+        (_, 0xb4) => format!("Cbz {d} {}", far(19, 5)),
+        (_, 0xb5) => format!("Ext (Cbr 1 1 {d} {})", far(19, 5)),
+        (_, 0x10) => format!("Adr {d} {}", far(19, 5)),
+        _ => "Undefined".into(),
+    }
 }

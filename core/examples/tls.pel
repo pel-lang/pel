@@ -665,7 +665,9 @@ fn uncovered(out: &mut [u8], t: &mut [u8], record: &[u8]) -> (usize, usize)
     return (end, 0);
 }
 
-pub fn tls_open(t: &mut [u8], fresh: &[u8]) -> Tls {
+pub fn tls_open(t: &mut [u8], fresh: &[u8]) -> Tls
+    stack 64 cleared
+{
     if t.len() != ROOM || fresh.len() != 64 { return Tls::Wrong; }
     if fresh.read_u64_le(0) | fresh.read_u64_le(8) | fresh.read_u64_le(16) | fresh.read_u64_le(24) == 0 { return Tls::Wrong; }
     wipe(t, 0, ROOM);
@@ -783,7 +785,7 @@ fn covered(t: &mut [u8], out: &mut [u8], text: &[u8]) -> (usize, usize, Tls)
 }
 
 pub fn tls_accept(t: &mut [u8], out: &mut [u8], input: &[u8], id: &[u8]) -> (usize, Tls)
-    stack 8192
+    stack 4608 cleared
 {
     if t.len() != ROOM || id.len() < 32 { return (0, Tls::Wrong); }
     let (used, made, told) = accepted(t, out, input, id);
@@ -792,7 +794,7 @@ pub fn tls_accept(t: &mut [u8], out: &mut [u8], input: &[u8], id: &[u8]) -> (usi
 }
 
 pub fn tls_receive(t: &mut [u8], out: &mut [u8], input: &[u8]) -> (usize, Tls)
-    stack 8192
+    stack 1472 cleared
 {
     if t.len() != ROOM { return (0, Tls::Wrong); }
     let (used, made, told) = received(t, out, input);
@@ -801,7 +803,7 @@ pub fn tls_receive(t: &mut [u8], out: &mut [u8], input: &[u8]) -> (usize, Tls)
 }
 
 pub fn tls_send(t: &mut [u8], out: &mut [u8], text: &[u8]) -> (usize, Tls)
-    stack 8192
+    stack 1408 cleared
 {
     if t.len() != ROOM { return (0, Tls::Wrong); }
     let (used, made, told) = covered(t, out, text);
@@ -810,7 +812,7 @@ pub fn tls_send(t: &mut [u8], out: &mut [u8], text: &[u8]) -> (usize, Tls)
 }
 
 pub fn tls_end(t: &mut [u8], out: &mut [u8]) -> (usize, Tls)
-    stack 8192
+    stack 1408 cleared
 {
     if t.len() != ROOM { return (0, Tls::Wrong); }
     if out.len() < OUT { return (0, Tls::Space); }

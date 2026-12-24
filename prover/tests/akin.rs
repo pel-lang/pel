@@ -171,3 +171,29 @@ fn a_fact_with_the_left_side_of_the_goal_leaves_its_right_side() {
     assert!(run(s, "via4", "!(a:num) (b:num) (n:num). (!j. j < n ==> f a j = g b j) ==> n = 2 ==> f a 2 = g b 2", "via").unwrap_err().contains("via"));
     assert!(run(s, "via5", "!(a:num) (b:num). f b 1 = 7 ==> f a 1 = 7", "via").unwrap_err().contains("via"));
 }
+
+#[test]
+fn only_takes_its_names_in_brackets() {
+    let s = &mut script();
+    let mut tried = |name: &str, step: &str| {
+        let text = format!("theorem {name}: !a b. a < b ==> b < 9 ==> a < 8\nproof\n  intro\n  {step}; arith\nqed");
+        s.load(&text).map(|_| ()).map_err(|e| e.to_string())
+    };
+    tried("listed", "only [h1, h2]").unwrap();
+    assert!(tried("fewer", "only [h1]").is_err());
+    assert!(tried("none", "only").is_err());
+    assert!(tried("plain", "only h1 h2").unwrap_err().contains("in brackets"));
+}
+
+#[test]
+fn an_equation_and_its_mirror_image_do_not_stop_simp() {
+    let s = &mut script();
+    let mut tried = |name: &str, statement: &str| {
+        let text = format!("theorem {name}: {statement}\nproof\n  intro\n  simp\nqed");
+        s.load(&text).map(|_| ()).map_err(|e| e.to_string())
+    };
+    tried("mirrored", "!(h:num -> num) a b. h a = h b ==> h b = h a ==> f (h a) 0 = f (h b) 0").unwrap();
+    assert!(tried("other", "!(h:num -> num) a b. h a = h b ==> h b = h a ==> f (h a) 0 = f (h b) 1").is_err());
+    let named = "theorem named: !w t. w = t + 1 ==> t + 1 = w ==> (if t + 1 = w then 1 else 2) = 1\nproof\n  intro\n  simp [h2]\nqed";
+    s.load(named).unwrap();
+}

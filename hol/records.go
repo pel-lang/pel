@@ -264,7 +264,7 @@ func checkRecordImage(data []byte, types functionParameters, records []bufferRec
 	need(len(data) == len(prefix)+len(body) && bytes.Equal(data[:len(prefix)], prefix) && bytes.Equal(data[len(prefix):], body) &&
 		bytes.Equal(data, byteList("buffer_machine")), "entry or body differs from the proved owner function")
 	need(definition("buffer_regs") == recordRegisters(types, records), "unexpected header addresses, offsets or capacities")
-	need(thaw(theorem("buffer_machine_code"))[0] == entryClaim(types, stack, true), "unexpected record entry, return or frame")
+	needSame("buffer_machine_code", entryClaim(types, stack, true), "unexpected record entry, return or frame")
 }
 
 func contractParts(name string, args []int) map[int]bool {
@@ -335,7 +335,7 @@ func recordUniqueness(params functionParameters, output string, records []buffer
 	var claims []string
 	check := func(label string, post int) {
 		goal := abiBind("!", slices.Concat(args, a, b), op("==>", pre, op("==>", left, op("==>", right, post))))
-		need(thaw(theorem(label))[0] == goal, "unexpected record uniqueness theorem "+label)
+		needSame(label, goal, "unexpected record uniqueness theorem "+label)
 		claims = append(claims, label)
 	}
 	check("pel_main_unique", mkEq(ra, rb))

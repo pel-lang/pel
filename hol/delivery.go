@@ -918,6 +918,9 @@ func delivery(args []string) {
 			data := encoded(p)
 			writeData(args[3], 0o644, data)
 			fmt.Printf("Wrote %s for independent review. SHA256 %s\n", args[3], sum(data))
+			if names := p.unseen(); len(names) > 0 {
+				fmt.Printf("Only a hash of these statements is in the policy. They were not compared: %s\n", strings.Join(names, ", "))
+			}
 			return
 		}
 		only := args[0] == "--model-only"

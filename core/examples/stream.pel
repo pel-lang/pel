@@ -1060,8 +1060,8 @@ fn stream_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         m.write_u64_le(meta + BEFORE_MS, m.read_u64_le(meta + LAST_MS));
         m.write_u64_le(meta + BEFORE_SEQ, m.read_u64_le(meta + LAST_SEQ));
     }
-    kind_stir(m, base);
-    m.write_u32_le(base + FILLED_KEY, m.read_u32_le(base + r + OWNER));
+    let owner = m.read_u32_le(base + r + OWNER);
+    fill_mark(m[base..m.len()], owner);
     m.write_u64_le(meta + LAST_MS, ms);
     m.write_u64_le(meta + LAST_SEQ, seq);
     m.write_u64_le(meta + ADDED, m.read_u64_le(meta + ADDED) + 1);

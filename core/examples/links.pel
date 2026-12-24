@@ -44,10 +44,6 @@ const Z_DEFAULT: usize = b"default";
 const Z_LIB_NAME: usize = b"lib-name";
 const Z_LIB_VER: usize = b"lib-ver";
 
-const Z_SUBSCRIB: usize = b"subscrib";
-const Z_PSUBSCRI: usize = b"psubscri";
-const Z_UNSUBSCR: usize = b"unsubscr";
-const Z_PUNSUBSC: usize = b"punsubsc";
 
 const LIB_NAMED: usize = 96;
 const LIB_DATED: usize = 32;
@@ -70,6 +66,7 @@ fn put_packed(d: &mut [u8], at: usize, packed: usize) -> usize {
     let mut p = at;
     while w > 0 {
         d[p] = w % 256;
+        if d[p] == 127 { d[p] = 95; }
         w = w / 256;
         p = p + 1;
     }
@@ -108,6 +105,24 @@ fn put_flags(a: &mut [u8], start: usize, i: usize) -> usize {
         at = at + 1;
     }
     return at;
+}
+
+fn remember(a: &mut [u8], i: usize, s: usize, u: usize, verb: usize) -> usize {
+    if verb >= 256 && verb >> 56 == 0 {
+        put_field(a, i, F_VERB, verb);
+        return 0;
+    }
+    let (state, _, n, x, y, _, _, _) = parse(a[s..u]);
+    if state != 1 || n == 0 || y - x > 16 { return 0; }
+    let mut end = y;
+    let mut rest = 0;
+    if y - x > 8 {
+        end = x + 8;
+        rest = word(a, s + end, s + y);
+    }
+    put_field(a, i, F_VERB, word(a, s + x, s + end));
+    put_field(a, i, F_REST, rest);
+    return 0;
 }
 
 fn client_row(a: &mut [u8], b: Board, i: usize, d: usize, now: usize) -> usize {
@@ -199,7 +214,7 @@ fn client_row(a: &mut [u8], b: Board, i: usize, d: usize, now: usize) -> usize {
             a[at] = b'|';
             at = put_packed(a, at + 1, field(a, i, F_PART));
         }
-        if verb == Z_SUBSCRIB || verb == Z_PSUBSCRI || verb == Z_UNSUBSCR || verb == Z_PUNSUBSC {
+        if verb >> 56 != 0 {
             at = put_packed(a, at, field(a, i, F_REST));
         }
     }

@@ -239,11 +239,10 @@ impl Proof<'_> {
                 | Along(..) | Lower(_) | Raise(_) | Near(..) | Spot(..) | StoreTwo(..)
                 | Take(..) | Give(..) | Blend(..) | LoadTwo(..) | Again(_) | Trap(_) | Stop
                 | Word(_) | Cmni(..) | Choose(..) | Fill(..) | Empty(..) | Filled(..)
-                | Masked(..) | Pick(..) | Select(..) | High(..) | Spin(..) | Not(..)
-                | Spread(..) | Slide(..) | Share(..) | Bge(_) | Blt(_) | Cmn(..) | Carry(..)
-                | Orelse(..) | OrelseSame(..) | Base(..) | Hop(..) | Leap(_) | Hole => {
-                    return Err("unsupported instruction".into())
-                }
+                | Masked(..) | Pick(..) | Select(..) | Table(..) | High(..) | Spin(..)
+                | Not(..) | Spread(..) | Slide(..) | Share(..) | Bge(_) | Blt(_) | Cmn(..)
+                | Carry(..) | Orelse(..) | OrelseSame(..) | Base(..) | Hop(..) | Leap(_) | Hole
+                | Raw(_) | Outer(_) => return Err("unsupported instruction".into()),
                 Load(..) | Store(..) => {
                     self.access(i, &mut s)?;
                     i += 1;

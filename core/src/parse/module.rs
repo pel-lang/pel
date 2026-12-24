@@ -179,6 +179,18 @@ impl<'a> Text<'a> {
         out + &self.source[at..last.2 + last.1.len()]
     }
 
+    fn mark(&self, item: &Item) -> Option<usize> {
+        let head = item.tokens.clone().take_while(|&at| self.word(at) != "{");
+        let mut rest = head.skip_while(|&at| self.word(at) != "stack").skip(1);
+        let found = rest.find(|&at| {
+            matches!(
+                self.word(at),
+                "cleared" | "requires" | "ensures" | "decreases"
+            )
+        });
+        found.filter(|&at| item.kind == "fn" && self.word(at) == "cleared")
+    }
+
     fn word(&self, at: usize) -> &'a str {
         self.tokens.get(at).map_or("", |t| t.1)
     }
@@ -203,8 +215,10 @@ impl<'a> Text<'a> {
         let mut out = BTreeSet::new();
         for at in item.tokens.start + 1..item.tokens.end {
             let (before, next) = (self.word(at - 1), self.word(at + 1));
-            let bound = matches!(before, "let" | "mut" | "for" | "forall" | "snapshot")
-                || matches!(before, "(" | "," | "{") && next == ":";
+            let bound = matches!(
+                before,
+                "let" | "mut" | "for" | "forall" | "snapshot" | "together"
+            ) || matches!(before, "(" | "," | "{") && next == ":";
             if bound {
                 out.insert(self.word(at));
             }
@@ -395,7 +409,34 @@ fn sorted(
     Ok(Some(sorter.done))
 }
 
+const DRIVER: &str = "
+spec fn same_as_lemmas(x: usize) -> usize { x }
+fn after_lemmas(x: usize) -> usize ensures result == same_as_lemmas(x) { return x; }
+";
+
 pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
+    let root = |items: &[Item]| {
+        let root = items.iter().position(|i| i.public && i.name == name);
+        let root = root.ok_or_else(|| format!("no public function '{name}'"))?;
+        Ok((vec![root], Some(root)))
+    };
+    Ok(gather(src, used, &root)?.0)
+}
+
+pub fn lemmas(src: &str, used: &[&str]) -> Result<(String, Vec<String>), String> {
+    let of = |items: &[Item], kind: &str| {
+        let all = 0..items.len();
+        all.filter(|&k| items[k].kind == kind).collect::<Vec<_>>()
+    };
+    let (text, all) = gather(src, used, &|items: &[Item]| Ok((of(items, "lemma"), None)))?;
+    let (_, reached) = gather(src, used, &|items: &[Item]| Ok((of(items, "fn"), None)))?;
+    let idle = all.into_iter().filter(|name| !reached.contains(name));
+    Ok((text + DRIVER, idle.collect()))
+}
+
+type Roots<'a> = &'a dyn Fn(&[Item]) -> Result<(Vec<usize>, Option<usize>), String>;
+
+fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>), String> {
     let mut loader = Loader {
         given: used.iter(),
         known: BTreeMap::new(),
@@ -410,12 +451,23 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
     }
     let texts = loader.texts;
     let main = &texts[last];
-    let root = main.items.iter().position(|i| i.public && i.name == name);
-    let Some(root) = root else {
-        return Err(format!("no public function '{name}'"));
-    };
-    let mut kept = BTreeSet::from([(last, root)]);
-    let mut open = vec![(last, root)];
+    let (roots, root) = roots(&main.items)?;
+    let mut marks = BTreeSet::new();
+    for (t, text) in texts.iter().enumerate() {
+        for (k, item) in text.items.iter().enumerate() {
+            let Some(at) = text.mark(item) else { continue };
+            if !item.public {
+                let line = text.tokens[at].0;
+                let e = format!("line {line}: only a public function can be cleared");
+                return Err(titled(text.name, e));
+            }
+            if t < last || root != Some(k) {
+                marks.insert((t, at));
+            }
+        }
+    }
+    let mut open = roots.into_iter().map(|k| (last, k)).collect::<Vec<_>>();
+    let mut kept = open.iter().copied().collect::<BTreeSet<_>>();
     let mut links = BTreeMap::<Place, Place>::new();
     let mut loose = BTreeMap::<&str, bool>::new();
     while let Some((t, k)) = open.pop() {
@@ -469,6 +521,9 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
                 })?;
                 Some((t, item))
             };
+            if marks.contains(&(t, at)) {
+                return Some("");
+            }
             let place = links.get(&(t, at)).copied().or_else(own)?;
             fresh.get(&place).map(String::as_str)
         };
@@ -483,7 +538,7 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
             "" => ".",
             name => name,
         };
-        let sorted = sorted(text, &own, (t == last).then_some(root), needs.collect());
+        let sorted = sorted(text, &own, root.filter(|_| t == last), needs.collect());
         if let Some(order) = sorted.map_err(|e| titled(text.name, e))? {
             for k in order {
                 let line = text.tokens[text.items[k].tokens.start].0;
@@ -503,5 +558,7 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
         }
         out.push_str(&part);
     }
-    Ok(out)
+    let own = main.items.iter().enumerate();
+    let own = own.filter(|(k, i)| i.kind == "lemma" && kept.contains(&(last, *k)));
+    Ok((out, own.map(|(_, i)| i.name.to_string()).collect()))
 }

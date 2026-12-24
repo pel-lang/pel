@@ -6,7 +6,8 @@ mod signature;
 mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 pub use signature::{
-    Buffer, Region, Scalar, Signature, DIRECT, GHOST, GHOSTS, INPUTS, STREAMS, WORDS,
+    Buffer, Region, Scalar, Signature, DIRECT, GHOST, GHOSTS, INPUTS, LIT, REGISTERS, SHADES,
+    STREAMS, TABLES, WORDS,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -387,8 +388,17 @@ pub struct Graph<E> {
     pub effect: E,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct Given {
+    pub slot: usize,
+    pub bytes: Option<(u64, Size)>,
+    pub value: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Library {
+    pub example: Vec<Given>,
+    pub lines: Vec<usize>,
     pub definitions: String,
     pub functions: Vec<(String, String)>,
     pub clauses: Vec<String>,

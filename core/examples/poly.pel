@@ -193,7 +193,7 @@ fn poly_padded(a: usize, b: usize, c: usize, d: usize, e: usize, p: &[u64], s: &
 }
 
 pub fn poly1305(tag: &mut [u8], key: &[u8], text: &[u8]) -> Poly
-    stack 512
+    stack 384 cleared
     ensures result == Poly::Ok ==> tag.len() >= 16 && poly_tag(tag, key, text) == true
 {
     let mut p: [u64; 9];

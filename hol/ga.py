@@ -410,6 +410,62 @@ def delivery(work):
     assert not refused.exists()
 
 
+def entries(work):
+    """Refuse a proved statement about a whole program that asks for more than it may."""
+    import zipfile
+    verifier = BIN / "pel-verify"
+    for example, claim, image, stem, flags in (
+            ("upcase", "program_traces", "linux", "linux", ()),
+            ("upcase", "program_serves", "served", "serve", ("--serve",)),
+            ("count", "program_serves", "served", "serve", ("--serve",)),
+            ("filekv", "program_file", "file", "linux", ())):
+        label = example + "-" + claim
+        p = project(work, example, label)
+        (p / "main.law").unlink(missing_ok=True)
+        b = p / "build"
+        approved(p)
+        good, policy, bad = (work / (label + end) for end in (".pack", ".json", "-bad.pack"))
+        note = run(PEL, "policy", p, "-o", policy, *flags).partition("They were not compared: ")[2]
+        assert note.strip() and not {claim, "program_machine_code"} & set(note.strip().split(", "))
+        run(PEL, "pack", p, "-o", good, *flags)
+        run(verifier, good, "--policy", policy)
+        text = (b / "traces.thy").read_text()
+        head = "theorem " + claim + ":"
+        assert text.count(head) == 1
+        stated = text.partition(head)[2].partition("\nproof")[0]
+        given = "/\\ aligned p /\\"
+        assert stated.count(given) == 1
+        bound = re.fullmatch(r"\s*!([^.]*)\..*==>\s*(!(\w+) (\w+)\. .*)", stated, re.S)
+        names, reached, last, trace = bound.groups()
+        reached, names = " ".join(reached.split()), " ".join(f'"{x}"' for x in names.split())
+        text = text.replace(head, "theorem program_honest:").replace("apply " + claim + " ", "apply program_honest ")
+        text += (f"\n{head}{stated.replace(given, given + ' r 5 = 7 /\\')}\n"
+                 f'proof\n  intro\n  have all "{reached}" {{ apply program_honest {names} >> assumption }}\n'
+                 f'  apply all "{last}" "{trace}" >> assumption\nqed\n')
+        src, proof, code = (work / (label + end) for end in (".thy", ".holproof", ".bin"))
+        src.write_text(text)
+        uses = [x for f in (b / "traces.uses").read_text().splitlines() for x in ("--use", f)]
+        run(BIN / "pel-prover", *uses, "--save", work / (label + ".lib"), src,
+            "--require", claim, "--bytes", image + "_machine", code, "--export", proof)
+        assert code.read_bytes() == (b / (stem + ".bin")).read_bytes()
+        honest, changed = (b / "traces.holproof").read_bytes(), 0
+        with zipfile.ZipFile(good) as before, zipfile.ZipFile(bad, "w") as after:
+            for entry in before.infolist():
+                data = before.read(entry)
+                if data == honest:
+                    data = proof.read_bytes()
+                    changed += 1
+                after.writestr(entry, data)
+        assert changed == 1
+        out = work / (label + ".elf")
+        run(verifier, bad, "--policy", policy, "--extract", out, error="unexpected " + claim)
+        assert not out.exists()
+        shutil.copyfile(proof, b / "traces.holproof")
+        forged = work / (label + "-bad.json")
+        run(verifier, "--write-policy", p, "-o", forged, *flags, error="unexpected " + claim)
+        assert not forged.exists()
+
+
 def review(work):
     import hashlib
 
@@ -926,7 +982,7 @@ def trial(work, revisions=False):
         print("ga batch passed", flush=True)
 
 
-PHASES = {"exact": exact, "evidence": evidence, "delivery": delivery, "install": install,
+PHASES = {"exact": exact, "evidence": evidence, "delivery": delivery, "entries": entries, "install": install,
           "interfaces": interfaces, "producer": producer, "limits": limits,
           "observations": observations, "review": review, "producers": producers, "trial": trial}
 

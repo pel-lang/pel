@@ -1,0 +1,695 @@
+use value;
+use nesting;
+use events;
+use refusals;
+
+spec fn at(s: &[u8], n: usize, e: usize) -> usize {
+    if n == 0 { 0 } else if starts(s, n - 1) && entry(s, n - 1) == e { n - 1 } else { at(s, n - 1, e) }
+}
+
+spec fn member(s: &[u8], p: usize, q: usize) -> bool {
+    p < q && q < shut(s, p, s.len()) && starts(s, q) && (mode(s, q) == FIRST || mode(s, q) == KEY) && depth(s, q) == depth(s, p) + 1
+}
+
+spec fn letters(s: &[u8], q: usize, key: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { letters(s, q, key, n - 1) && letter(s, q, quoted(s, q, s.len()), n - 1) == key[n - 1] }
+}
+
+spec fn spells(s: &[u8], q: usize, key: &[u8]) -> bool {
+    if length(s, q, quoted(s, q, s.len())) == key.len() { letters(s, q, key, key.len()) } else { false }
+}
+
+spec fn bearer(s: &[u8], p: usize, key: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if member(s, p, n - 1) && spells(s, n - 1, key) { n - 1 } else { bearer(s, p, key, n - 1) }
+}
+
+spec fn resting(s: &[u8], p: usize, k: usize) -> bool {
+    p < k && depth(s, k) == depth(s, p) + 1 && mode(s, k) < NAME && mode(s, k) != VALUE && mode(s, k) != COLON && mode(s, k) != ITEM
+}
+
+spec fn naming(s: &[u8], q: usize, k: usize) -> bool {
+    depth(s, k) == depth(s, q) && (mode(s, k) >= NAME || mode(s, k) == COLON || mode(s, k) == VALUE)
+}
+
+spec fn noted(s: &[u8], h: usize, found: usize) -> bool {
+    if h == 0 { found == 0 } else { found == entry(s, h) + 2 && found + 1 < entry(s, s.len()) }
+}
+
+spec fn paused(s: &[u8], p: usize, key: &[u8], k: usize, found: usize) -> bool {
+    resting(s, p, k) && k <= s.len() && shut(s, p, k) == 0 && noted(s, bearer(s, p, key, k), found)
+}
+
+spec fn walked(s: &[u8], p: usize, key: &[u8], i: usize, found: usize) -> bool {
+    if i < entry(s, shut(s, p, s.len())) { member(s, p, at(s, s.len(), i)) && noted(s, bearer(s, p, key, at(s, s.len(), i)), found) }
+    else { i == entry(s, shut(s, p, s.len())) && noted(s, bearer(s, p, key, s.len()), found) }
+}
+
+lemma entry_count(s: &[u8], k: usize)
+    ensures entry(s, k) == 2 + 2 * count(s, k)
+{
+}
+
+lemma evenly(e: usize)
+    requires e % 2 == 0
+    ensures e == 2 * (e / 2)
+{
+}
+
+lemma half_between(h: usize, c: usize)
+    requires 2 * h >= 2 + 2 * c, 2 * h < 4 + 2 * c
+    ensures h == c + 1
+{
+    if h <= c { } else if h >= c + 2 { }
+}
+
+lemma even_between(e: usize, c: usize)
+    requires e % 2 == 0, e >= 2 + 2 * c, e < 4 + 2 * c
+    ensures e == 2 + 2 * c
+{
+    evenly(e);
+    half_between(e / 2, c);
+}
+
+lemma at_here(s: &[u8], n: usize, e: usize)
+    requires n > 0, starts(s, n - 1) == true, entry(s, n - 1) == e
+    ensures at(s, n, e) == n - 1
+{
+}
+
+lemma at_before(s: &[u8], n: usize, e: usize)
+    requires n > 0, starts(s, n - 1) == false || entry(s, n - 1) != e
+    ensures at(s, n, e) == at(s, n - 1, e)
+{
+}
+
+lemma at_found(s: &[u8], n: usize, e: usize)
+    ensures e >= 2 && e % 2 == 0 && e < entry(s, n) ==> starts(s, at(s, n, e)) == true && at(s, n, e) < n && entry(s, at(s, n, e)) == e
+{
+    induction n;
+    if n > 0 {
+        entry_count(s, n);
+        entry_count(s, n - 1);
+        count_step(s, n - 1);
+        if e >= 2 && e % 2 == 0 && e < entry(s, n) {
+            if starts(s, n - 1) { if e >= entry(s, n - 1) { even_between(e, count(s, n - 1)); at_here(s, n, e); } else { at_before(s, n, e); } }
+            else { at_before(s, n, e); }
+        }
+    }
+}
+
+lemma shut_facts(s: &[u8], p: usize, n: usize)
+    ensures shut(s, p, n) > 0 ==> shut(s, p, n) <= n && shut(s, p, n) <= s.len() && shut(s, p, n) > p + 1 && closes(s, shut(s, p, n) - 1) == true
+        && depth(s, shut(s, p, n)) == depth(s, p) && shut(s, p, shut(s, p, n) - 1) == 0
+{
+    induction n;
+}
+
+lemma shut_again(s: &[u8], p: usize, n: usize)
+    ensures shut(s, p, n) > 0 ==> shut(s, p, shut(s, p, n)) == shut(s, p, n)
+{
+    induction n;
+}
+
+lemma shut_later(s: &[u8], p: usize, k: usize, n: usize)
+    requires shut(s, p, k) == 0, shut(s, p, n) > 0
+    ensures k < shut(s, p, n)
+{
+    shut_facts(s, p, n);
+    if shut(s, p, n) <= k { shut_again(s, p, n); shut_stays(s, p, shut(s, p, n), k); }
+}
+
+lemma shut_early(s: &[u8], p: usize, k: usize, n: usize)
+    requires k < shut(s, p, n)
+    ensures shut(s, p, k) == 0
+{
+    shut_facts(s, p, n);
+    if shut(s, p, k) > 0 { shut_facts(s, p, k); shut_stays(s, p, k, n); }
+}
+
+lemma object_even(s: &[u8], p: usize, k: usize)
+    requires valid(s) == true, k <= s.len(), p < k, opens(s, p) == true, s[p] == 123, shut(s, p, k) == 0, depth(s, k) == depth(s, p) + 1
+    ensures state(s, k) != BAD, state(s, k) / 128 % 2 == 0, state(s, k) / 128 > 1
+{
+    alive(s, k);
+    held(s, p, k);
+    stack_some(s, k);
+}
+
+lemma settled_goes(k: usize, c: usize)
+    requires k > 1, k % 2 == 0, ended(k, c) != BAD, c != 125
+    ensures ended(k, c) % 128 == AFTER || ended(k, c) % 128 == KEY
+{
+}
+
+lemma mode_wait(m: usize, k: usize, c: usize)
+    requires m == FIRST || m == KEY, step(m, k, c) != BAD, blank(c) == true
+    ensures step(m, k, c) % 128 == m
+{
+}
+
+lemma mode_name(m: usize, k: usize, c: usize)
+    requires m == FIRST || m == KEY, step(m, k, c) != BAD, blank(c) == false, c != 125
+    ensures c == 34, step(m, k, c) % 128 == NAME
+{
+}
+
+lemma mode_after(k: usize, c: usize)
+    requires k > 1, k % 2 == 0, step(AFTER, k, c) != BAD, c != 125
+    ensures step(AFTER, k, c) % 128 == AFTER || step(AFTER, k, c) % 128 == KEY
+{
+    settled_goes(k, c);
+}
+
+lemma numeric_goes(m: usize, k: usize, c: usize)
+    requires m >= MINUS, m <= POWER, k > 1, k % 2 == 0, numeric(m, k, c) != BAD, c != 125
+    ensures numeral(numeric(m, k, c) % 128) == true || numeric(m, k, c) % 128 == AFTER || numeric(m, k, c) % 128 == KEY
+{
+    if ended(k, c) != BAD { settled_goes(k, c); }
+}
+
+lemma mode_number(m: usize, k: usize, c: usize)
+    requires m >= MINUS, m <= POWER, k > 1, k % 2 == 0, step(m, k, c) != BAD, c != 125
+    ensures step(m, k, c) % 128 >= MINUS && step(m, k, c) % 128 <= POWER || step(m, k, c) % 128 == AFTER || step(m, k, c) % 128 == KEY
+{
+    numeric_goes(m, k, c);
+}
+
+lemma mode_letter(m: usize, k: usize, c: usize)
+    requires m >= T1, m < BAD, step(m, k, c) != BAD
+    ensures step(m, k, c) % 128 == AFTER || step(m, k, c) % 128 > T1 && step(m, k, c) % 128 < BAD
+{
+}
+
+lemma spell_small(m: usize, c: usize)
+    requires m < 32
+    ensures spell(m, c) < 32
+{
+}
+
+lemma mode_word(m: usize, k: usize, c: usize)
+    requires m >= WORD, m < NAME, step(m, k, c) != BAD
+    ensures step(m, k, c) % 128 == AFTER || step(m, k, c) % 128 >= WORD && step(m, k, c) % 128 < NAME
+{
+    spell_small(m - WORD, c);
+}
+
+lemma mode_spelled(m: usize, k: usize, c: usize)
+    requires m >= NAME, m < 96, step(m, k, c) != BAD
+    ensures step(m, k, c) % 128 == COLON || step(m, k, c) % 128 >= NAME
+{
+    spell_small(m - NAME, c);
+}
+
+lemma mode_colon(k: usize, c: usize)
+    requires step(COLON, k, c) != BAD
+    ensures step(COLON, k, c) % 128 == COLON || step(COLON, k, c) % 128 == VALUE, c != 93, c != 125
+{
+}
+
+lemma mode_value(k: usize, c: usize)
+    requires step(VALUE, k, c) != BAD, blank(c) == true
+    ensures step(VALUE, k, c) % 128 == VALUE
+{
+}
+
+lemma mode_begin(k: usize, c: usize)
+    requires begin(k, c) != BAD, c != 91, c != 123
+    ensures begin(k, c) % 128 >= MINUS, begin(k, c) % 128 < NAME
+{
+}
+
+lemma object_quiet(s: &[u8], p: usize, k: usize)
+    requires valid(s) == true, k < s.len(), opens(s, p) == true, s[p] == 123, resting(s, p, k) == true, shut(s, p, k) == 0,
+        shut(s, p, k + 1) == 0, starts(s, k) == false
+    ensures closes(s, k) == false, opens(s, k) == false, depth(s, k + 1) == depth(s, k)
+{
+    opens_starts(s, k);
+    if closes(s, k) { closed_depth(s, k); shuts(s, p, k); }
+    depth_step(s, k);
+}
+
+lemma object_open(s: &[u8], k: usize)
+    requires mode(s, k) < BAD, closes(s, k) == false
+    ensures s[k] != 93, s[k] != 125
+{
+}
+
+lemma object_waits(s: &[u8], k: usize)
+    requires waiting(mode(s, k)) == true, closes(s, k) == false, mode(s, k) < BAD, starts(s, k) == false
+    ensures blank(s[k]) == true
+{
+}
+
+lemma mode_dead(m: usize, k: usize, c: usize)
+    requires m >= BAD, m < WORD
+    ensures step(m, k, c) == BAD
+{
+}
+
+lemma rest_step(s: &[u8], p: usize, k: usize)
+    requires valid(s) == true, k < s.len(), opens(s, p) == true, s[p] == 123, resting(s, p, k) == true, shut(s, p, k) == 0,
+        shut(s, p, k + 1) == 0, starts(s, k) == false
+    ensures resting(s, p, k + 1) == true
+{
+    object_quiet(s, p, k);
+    object_even(s, p, k);
+    alive(s, k + 1);
+    advance(s, k);
+    narrow(s, k);
+    if mode(s, k) < BAD { object_open(s, k); }
+    if mode(s, k) == FIRST { object_waits(s, k); mode_wait(FIRST, state(s, k) / 128, s[k]); }
+    else if mode(s, k) == KEY { object_waits(s, k); mode_wait(KEY, state(s, k) / 128, s[k]); }
+    else if mode(s, k) == AFTER { mode_after(state(s, k) / 128, s[k]); }
+    else if mode(s, k) <= POWER { mode_number(mode(s, k), state(s, k) / 128, s[k]); }
+    else if mode(s, k) < BAD { mode_letter(mode(s, k), state(s, k) / 128, s[k]); }
+    else if mode(s, k) >= WORD { mode_word(mode(s, k), state(s, k) / 128, s[k]); }
+    else { mode_dead(mode(s, k), state(s, k) / 128, s[k]); }
+}
+
+lemma no_start(s: &[u8], k: usize, n: usize)
+    requires k < n, count(s, n) == count(s, k)
+    ensures starts(s, n - 1) == false, count(s, n - 1) == count(s, k)
+{
+    rises(s, k, n - 1);
+    count_step(s, n - 1);
+}
+
+lemma shut_zero(s: &[u8], p: usize, n: usize)
+    requires n > 0, shut(s, p, n) == 0
+    ensures shut(s, p, n - 1) == 0
+{
+}
+
+lemma rest_run(s: &[u8], p: usize, k: usize, n: usize)
+    requires valid(s) == true, opens(s, p) == true, s[p] == 123, resting(s, p, k) == true
+    ensures k <= n && n <= s.len() && count(s, n) == count(s, k) && shut(s, p, n) == 0 ==> resting(s, p, n) == true
+{
+    induction n;
+    if k < n && n <= s.len() && count(s, n) == count(s, k) && shut(s, p, n) == 0 {
+        no_start(s, k, n);
+        shut_zero(s, p, n);
+        rest_step(s, p, n - 1);
+    }
+}
+
+lemma rest_member(s: &[u8], p: usize, q: usize)
+    requires valid(s) == true, q < s.len(), resting(s, p, q) == true, starts(s, q) == true, q < shut(s, p, s.len())
+    ensures member(s, p, q) == true, s[q] == 34
+{
+    opens_starts(s, q);
+    alive(s, q + 1);
+    advance(s, q);
+    if mode(s, q) == FIRST { mode_name(FIRST, state(s, q) / 128, s[q]); }
+    else { mode_name(KEY, state(s, q) / 128, s[q]); }
+}
+
+lemma member_parts(s: &[u8], p: usize, q: usize)
+    requires member(s, p, q) == true
+    ensures p < q, q < shut(s, p, s.len()), starts(s, q) == true, mode(s, q) == FIRST || mode(s, q) == KEY, depth(s, q) == depth(s, p) + 1
+{
+}
+
+lemma member_off(s: &[u8], p: usize, q: usize)
+    ensures starts(s, q) == false ==> member(s, p, q) == false, depth(s, q) != depth(s, p) + 1 ==> member(s, p, q) == false,
+        mode(s, q) == VALUE ==> member(s, p, q) == false, q >= shut(s, p, s.len()) ==> member(s, p, q) == false,
+        q <= p ==> member(s, p, q) == false
+{
+}
+
+lemma opened_not_quote(s: &[u8], q: usize)
+    requires s[q] == 34
+    ensures opens(s, q) == false
+{
+}
+
+lemma name_first(s: &[u8], p: usize, q: usize)
+    requires valid(s) == true, q < s.len(), member(s, p, q) == true
+    ensures s[q] == 34, naming(s, q, q + 1) == true
+{
+    member_parts(s, p, q);
+    opens_starts(s, q);
+    alive(s, q + 1);
+    advance(s, q);
+    if mode(s, q) == FIRST { mode_name(FIRST, state(s, q) / 128, s[q]); }
+    else { mode_name(KEY, state(s, q) / 128, s[q]); }
+    no_close(s, q);
+    opened_not_quote(s, q);
+    depth_step(s, q);
+}
+
+lemma closes_not(s: &[u8], k: usize)
+    requires mode(s, k) >= BAD || s[k] != 93 && s[k] != 125
+    ensures closes(s, k) == false
+{
+}
+
+lemma value_open(k: usize, c: usize)
+    requires step(VALUE, k, c) != BAD
+    ensures c != 93, c != 125
+{
+}
+
+lemma name_step(s: &[u8], q: usize, k: usize)
+    requires valid(s) == true, k < s.len(), naming(s, q, k) == true, starts(s, k) == false
+    ensures naming(s, q, k + 1) == true, closes(s, k) == false
+{
+    opens_starts(s, k);
+    alive(s, k + 1);
+    advance(s, k);
+    narrow(s, k);
+    if mode(s, k) >= NAME { mode_spelled(mode(s, k), state(s, k) / 128, s[k]); closes_not(s, k); }
+    else if mode(s, k) == COLON { mode_colon(state(s, k) / 128, s[k]); closes_not(s, k); }
+    else { value_open(state(s, k) / 128, s[k]); closes_not(s, k); object_waits(s, k); mode_value(state(s, k) / 128, s[k]); }
+    depth_step(s, k);
+}
+
+lemma name_run(s: &[u8], p: usize, q: usize, n: usize)
+    requires valid(s) == true, member(s, p, q) == true, shut(s, p, q + 1) == 0
+    ensures q < n && n <= s.len() && count(s, n) == count(s, q + 1) ==> naming(s, q, n) == true && shut(s, p, n) == 0
+{
+    induction n;
+    if q < n && n <= s.len() && count(s, n) == count(s, q + 1) {
+        if n == q + 1 { name_first(s, p, q); }
+        else {
+            no_start(s, q + 1, n);
+            name_step(s, q, n - 1);
+            shut_same(s, p, n - 1);
+        }
+    }
+}
+
+lemma naming_starts(s: &[u8], q: usize, v: usize)
+    requires naming(s, q, v) == true, starts(s, v) == true
+    ensures mode(s, v) == VALUE, depth(s, v) == depth(s, q)
+{
+    opens_starts(s, v);
+}
+
+lemma names_end(s: &[u8], p: usize, q: usize)
+    requires valid(s) == true, q < s.len(), member(s, p, q) == true, shut(s, p, q + 1) == 0
+    ensures count(s, s.len()) > count(s, q + 1)
+{
+    rises(s, q + 1, s.len());
+    if count(s, s.len()) == count(s, q + 1) {
+        name_run(s, p, q, s.len());
+        flat_end(s);
+        member_parts(s, p, q);
+    }
+}
+
+lemma value_after(s: &[u8], p: usize, q: usize, v: usize)
+    requires valid(s) == true, q < s.len(), member(s, p, q) == true, v == at(s, s.len(), entry(s, q) + 2)
+    ensures q < v, v < s.len(), starts(s, v) == true, entry(s, v) == entry(s, q) + 2, count(s, v) == count(s, q + 1),
+        mode(s, v) == VALUE, depth(s, v) == depth(s, p) + 1, shut(s, p, v) == 0
+{
+    member_parts(s, p, q);
+    shut_early(s, p, q, s.len());
+    no_close(s, q);
+    shut_same(s, p, q);
+    names_end(s, p, q);
+    entry_count(s, q);
+    entry_count(s, q + 1);
+    entry_count(s, s.len());
+    entry_next(s, q);
+    at_found(s, s.len(), entry(s, q) + 2);
+    entry_count(s, v);
+    if v <= q { rises(s, v, q); }
+    name_run(s, p, q, v);
+    naming_starts(s, q, v);
+}
+
+lemma bearer_quiet(s: &[u8], p: usize, key: &[u8], k: usize, n: usize)
+    ensures k <= n && count(s, n) == count(s, k) ==> bearer(s, p, key, n) == bearer(s, p, key, k)
+{
+    induction n;
+    if k < n && count(s, n) == count(s, k) {
+        no_start(s, k, n);
+        member_off(s, p, n - 1);
+    }
+}
+
+lemma bearer_past(s: &[u8], p: usize, key: &[u8], n: usize)
+    ensures shut(s, p, s.len()) <= n ==> bearer(s, p, key, n) == bearer(s, p, key, shut(s, p, s.len()))
+{
+    induction n;
+    if shut(s, p, s.len()) < n { member_off(s, p, n - 1); }
+}
+
+lemma bearer_none(s: &[u8], p: usize, key: &[u8], n: usize)
+    ensures n <= p + 1 ==> bearer(s, p, key, n) == 0
+{
+    induction n;
+    if n > 0 && n <= p + 1 { member_off(s, p, n - 1); }
+}
+
+lemma bearer_inside(s: &[u8], p: usize, key: &[u8], v: usize, n: usize)
+    requires opens(s, v) == true, depth(s, v) == depth(s, p) + 1
+    ensures v < n && n <= s.len() && shut(s, v, n - 1) == 0 ==> bearer(s, p, key, n) == bearer(s, p, key, v + 1)
+{
+    induction n;
+    if v + 1 < n && n <= s.len() && shut(s, v, n - 1) == 0 {
+        shut_zero(s, v, n - 1);
+        covers(s, v, n - 1);
+        member_off(s, p, n - 1);
+    }
+}
+
+lemma shut_inside(s: &[u8], p: usize, v: usize, n: usize)
+    requires opens(s, v) == true, depth(s, v) == depth(s, p) + 1, p < v, shut(s, p, v) == 0
+    ensures v < n && n <= s.len() && shut(s, v, n) == 0 ==> shut(s, p, n) == 0
+{
+    induction n;
+    if v < n && n <= s.len() && shut(s, v, n) == 0 {
+        shut_zero(s, v, n);
+        covers(s, v, n);
+        shut_level(s, p, n - 1);
+    }
+}
+
+lemma noted_on(s: &[u8], p: usize, key: &[u8], a: usize, b: usize, found: usize)
+    requires noted(s, bearer(s, p, key, a), found) == true, bearer(s, p, key, b) == bearer(s, p, key, a)
+    ensures noted(s, bearer(s, p, key, b), found) == true
+{
+}
+
+lemma paused_parts(s: &[u8], p: usize, key: &[u8], k: usize, found: usize)
+    requires paused(s, p, key, k, found) == true
+    ensures resting(s, p, k) == true, p < k, k <= s.len(), shut(s, p, k) == 0, noted(s, bearer(s, p, key, k), found) == true
+{
+}
+
+lemma paused_make(s: &[u8], p: usize, key: &[u8], k: usize, found: usize)
+    requires resting(s, p, k) == true, k <= s.len(), shut(s, p, k) == 0, noted(s, bearer(s, p, key, k), found) == true
+    ensures paused(s, p, key, k, found) == true
+{
+}
+
+lemma walked_next(s: &[u8], p: usize, key: &[u8], i: usize, found: usize)
+    requires i < entry(s, shut(s, p, s.len())), member(s, p, at(s, s.len(), i)) == true, noted(s, bearer(s, p, key, at(s, s.len(), i)), found) == true
+    ensures walked(s, p, key, i, found) == true
+{
+}
+
+lemma walked_last(s: &[u8], p: usize, key: &[u8], i: usize, found: usize)
+    requires i == entry(s, shut(s, p, s.len())), noted(s, bearer(s, p, key, s.len()), found) == true
+    ensures walked(s, p, key, i, found) == true
+{
+}
+
+lemma walked_inner(s: &[u8], p: usize, key: &[u8], i: usize, found: usize)
+    requires walked(s, p, key, i, found) == true, i < entry(s, shut(s, p, s.len()))
+    ensures member(s, p, at(s, s.len(), i)) == true, noted(s, bearer(s, p, key, at(s, s.len(), i)), found) == true
+{
+}
+
+lemma walked_outer(s: &[u8], p: usize, key: &[u8], i: usize, found: usize)
+    requires walked(s, p, key, i, found) == true, i >= entry(s, shut(s, p, s.len()))
+    ensures noted(s, bearer(s, p, key, s.len()), found) == true
+{
+}
+
+lemma arrive_next(s: &[u8], p: usize, key: &[u8], k: usize, found: usize, q: usize)
+    requires valid(s) == true, opens(s, p) == true, s[p] == 123, paused(s, p, key, k, found) == true, shut(s, p, s.len()) > 0,
+        entry(s, k) < entry(s, shut(s, p, s.len())), q == at(s, s.len(), entry(s, k))
+    ensures walked(s, p, key, entry(s, k), found) == true
+{
+    paused_parts(s, p, key, k, found);
+    shut_facts(s, p, s.len());
+    entry_count(s, k);
+    entry_count(s, shut(s, p, s.len()));
+    entry_count(s, s.len());
+    rises(s, shut(s, p, s.len()), s.len());
+    at_found(s, s.len(), entry(s, k));
+    entry_count(s, q);
+    if q < k { apart(s, q, k); }
+    if q >= shut(s, p, s.len()) { rises(s, shut(s, p, s.len()), q); }
+    shut_early(s, p, q, s.len());
+    rest_run(s, p, k, q);
+    rest_member(s, p, q);
+    bearer_quiet(s, p, key, k, q);
+    noted_on(s, p, key, k, q, found);
+    walked_next(s, p, key, entry(s, k), found);
+}
+
+lemma arrive(s: &[u8], p: usize, key: &[u8], k: usize, found: usize)
+    requires valid(s) == true, opens(s, p) == true, s[p] == 123, paused(s, p, key, k, found) == true, shut(s, p, s.len()) > 0
+    ensures walked(s, p, key, entry(s, k), found) == true
+{
+    paused_parts(s, p, key, k, found);
+    shut_later(s, p, k, s.len());
+    shut_facts(s, p, s.len());
+    rises(s, k, shut(s, p, s.len()));
+    entry_count(s, k);
+    entry_count(s, shut(s, p, s.len()));
+    if entry(s, k) < entry(s, shut(s, p, s.len())) { arrive_next(s, p, key, k, found, at(s, s.len(), entry(s, k))); }
+    else {
+        bearer_quiet(s, p, key, k, shut(s, p, s.len()));
+        bearer_past(s, p, key, s.len());
+        noted_on(s, p, key, k, s.len(), found);
+        walked_last(s, p, key, entry(s, k), found);
+    }
+}
+
+lemma value_begins(k: usize, c: usize)
+    requires blank(c) == false
+    ensures step(VALUE, k, c) == begin(k, c)
+{
+}
+
+lemma scalar_rests(s: &[u8], p: usize, v: usize)
+    requires valid(s) == true, v < s.len(), p < v, starts(s, v) == true, opens(s, v) == false, mode(s, v) == VALUE, depth(s, v) == depth(s, p) + 1
+    ensures resting(s, p, v + 1) == true
+{
+    opens_starts(s, v);
+    alive(s, v + 1);
+    advance(s, v);
+    value_begins(state(s, v) / 128, s[v]);
+    mode_begin(state(s, v) / 128, s[v]);
+    no_close(s, v);
+    depth_step(s, v);
+}
+
+lemma mode_closed(m: usize, k: usize, c: usize)
+    requires m < BAD, c == 93 || c == 125, step(m, k, c) != BAD
+    ensures step(m, k, c) % 128 == AFTER
+{
+}
+
+lemma rest_after(s: &[u8], p: usize, k: usize)
+    requires p < k, depth(s, k) == depth(s, p) + 1, mode(s, k) == AFTER
+    ensures resting(s, p, k) == true
+{
+}
+
+lemma container_rests(s: &[u8], p: usize, v: usize, z: usize)
+    requires valid(s) == true, v < s.len(), p < v, opens(s, v) == true, depth(s, v) == depth(s, p) + 1, z == shut(s, v, s.len()), z > 0
+    ensures resting(s, p, z) == true, z <= s.len(), z > v + 1
+{
+    shut_facts(s, v, s.len());
+    closes_low(s, z - 1);
+    alive(s, z);
+    advance(s, z - 1);
+    mode_closed(mode(s, z - 1), state(s, z - 1) / 128, s[z - 1]);
+    mode_parts(s, z);
+    rest_after(s, p, z);
+}
+
+lemma container_open(s: &[u8], p: usize, v: usize, z: usize)
+    requires v < s.len(), p < v, opens(s, v) == true, depth(s, v) == depth(s, p) + 1, z == shut(s, v, s.len()), z > 0, shut(s, p, v) == 0
+    ensures shut(s, p, z) == 0
+{
+    shut_facts(s, v, s.len());
+    shut_inside(s, p, v, z - 1);
+    shut_level(s, p, z - 1);
+}
+
+lemma container_shut(s: &[u8], v: usize)
+    requires valid(s) == true, v < s.len(), opens(s, v) == true
+    ensures shut(s, v, s.len()) > 0
+{
+    flat_end(s);
+    open_deeper(s, v, s.len());
+}
+
+lemma bearer_value(s: &[u8], p: usize, key: &[u8], q: usize, v: usize)
+    requires q < v, count(s, v) == count(s, q + 1), mode(s, v) == VALUE
+    ensures bearer(s, p, key, v + 1) == bearer(s, p, key, q + 1)
+{
+    bearer_quiet(s, p, key, q + 1, v);
+    member_off(s, p, v);
+}
+
+lemma step_scalar(s: &[u8], p: usize, key: &[u8], q: usize, v: usize, found: usize)
+    requires valid(s) == true, opens(s, p) == true, s[p] == 123, q < s.len(), member(s, p, q) == true, v == at(s, s.len(), entry(s, q) + 2), opens(s, v) == false,
+        noted(s, bearer(s, p, key, q + 1), found) == true, shut(s, p, s.len()) > 0
+    ensures walked(s, p, key, entry(s, q) + 4, found) == true
+{
+    member_parts(s, p, q);
+    value_after(s, p, q, v);
+    scalar_rests(s, p, v);
+    no_close(s, v);
+    shut_same(s, p, v);
+    bearer_value(s, p, key, q, v);
+    noted_on(s, p, key, q + 1, v + 1, found);
+    paused_make(s, p, key, v + 1, found);
+    arrive(s, p, key, v + 1, found);
+    entry_next(s, v);
+}
+
+lemma step_container(s: &[u8], p: usize, key: &[u8], q: usize, v: usize, z: usize, found: usize)
+    requires valid(s) == true, opens(s, p) == true, s[p] == 123, q < s.len(), member(s, p, q) == true, v == at(s, s.len(), entry(s, q) + 2), opens(s, v) == true,
+        noted(s, bearer(s, p, key, q + 1), found) == true, shut(s, p, s.len()) > 0, z == shut(s, v, s.len())
+    ensures walked(s, p, key, entry(s, z), found) == true, entry(s, z) > entry(s, q) + 2
+{
+    member_parts(s, p, q);
+    value_after(s, p, q, v);
+    container_shut(s, v);
+    container_rests(s, p, v, z);
+    container_open(s, p, v, z);
+    bearer_value(s, p, key, q, v);
+    shut_facts(s, v, s.len());
+    bearer_inside(s, p, key, v, z);
+    noted_on(s, p, key, q + 1, z, found);
+    paused_make(s, p, key, z, found);
+    arrive(s, p, key, z, found);
+    opened(s, v);
+    apart(s, v, z);
+    entry_count(s, v);
+    entry_count(s, z);
+}
+
+lemma mode_object(m: usize, k: usize)
+    requires waiting(m) == true, step(m, k, 123) != BAD
+    ensures step(m, k, 123) % 128 == FIRST
+{
+}
+
+lemma begins_object(s: &[u8], p: usize, key: &[u8])
+    requires valid(s) == true, opens(s, p) == true, s[p] == 123, p < s.len()
+    ensures shut(s, p, s.len()) > 0, walked(s, p, key, entry(s, p) + 2, 0) == true
+{
+    container_shut(s, p);
+    newest(s, p);
+    alive(s, p + 1);
+    advance(s, p);
+    seen(s, p);
+    mode_object(mode(s, p), state(s, p) / 128);
+    shut_none(s, p, p + 1);
+    bearer_none(s, p, key, p + 1);
+    paused_make(s, p, key, p + 1, 0);
+    arrive(s, p, key, p + 1, 0);
+    opened(s, p);
+    entry_next(s, p);
+}
+
+lemma bearer_hit(s: &[u8], p: usize, key: &[u8], q: usize)
+    requires q < s.len(), member(s, p, q) == true, valid(s) == true
+    ensures spells(s, q, key) == true ==> noted(s, bearer(s, p, key, q + 1), entry(s, q) + 2) == true,
+        spells(s, q, key) == false ==> bearer(s, p, key, q + 1) == bearer(s, p, key, q)
+{
+    member_parts(s, p, q);
+    value_after(s, p, q, at(s, s.len(), entry(s, q) + 2));
+    apart(s, at(s, s.len(), entry(s, q) + 2), s.len());
+    entry_count(s, at(s, s.len(), entry(s, q) + 2));
+    entry_count(s, s.len());
+}

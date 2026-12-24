@@ -29,12 +29,15 @@ use dump;
 use geo;
 use commands;
 use session;
+use counts;
 use limit;
 use restore;
 use trouble;
 use load;
 use rewrite;
 use clients;
+use pem: NO_KEY;
+use veil;
 use config;
 use channels;
 use phrases;
@@ -83,11 +86,15 @@ const X_LOG: usize = b"log-";
 const X_REPAIR: usize = b"repair";
 const BUSY_FOR: usize = 17256;
 const LOAD_TIME: usize = 500;
+const WARNED: usize = 17264;
+const MOST_WARNED: usize = 16384;
 const BUSY_AT: usize = 36864;
 const Z_KILL: usize = b"kill";
 const Z_APPEND: usize = b"append";
 const LIBRARY_MARK: usize = 3558522569133679984;
 const Z_NOSAVE: usize = b"nosave";
+const Z_INFO: usize = b"info";
+const Z_EXEC: usize = b"exec";
 
 fn micros(a: &mut [u8]) -> usize with io {
     a.write_u64_le(8, 0);
@@ -294,6 +301,7 @@ fn limited(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, 
 }
 
 fn collect(a: &mut [u8], b: Board, i: usize) -> bool with io {
+    if field(a, i, F_SAFE) != 0 { return veil_in(a, b, i); }
     let c = client_at(a, i);
     let o = space(b, c, i);
     let mut from = c.from;
@@ -346,6 +354,7 @@ fn leave_client(a: &mut [u8], b: Board, i: usize) -> usize with io {
     chain_drop(a, i);
     a.write_u64_le(COUNT_OPEN, a.read_u64_le(COUNT_OPEN) - 1);
     put_field(a, i, F_ID, 0);
+    if field(a, i, F_SAFE) != 0 { let _ = veil_close(a, i, c.file); }
     let n = a.read_u64_le(FREE_SLOTS);
     a.write_u32_le(free_list(b) + 4 * n, i);
     a.write_u64_le(FREE_SLOTS, n + 1);
@@ -370,6 +379,11 @@ fn send_all(a: &[u8], file: usize, from: usize, to: usize) -> (usize, bool) with
     return (at - from, true);
 }
 
+fn give(a: &mut [u8], i: usize, file: usize, from: usize, to: usize) -> (usize, bool) with io {
+    if field(a, i, F_SAFE) != 0 { return veil_give(a, i, file, from, to); }
+    return send_all(a, file, from, to);
+}
+
 fn send_out(a: &mut [u8], b: Board, i: usize) -> usize with io {
     if is_open(a, i) == false {
         return 0;
@@ -380,13 +394,17 @@ fn send_out(a: &mut [u8], b: Board, i: usize) -> usize with io {
     }
     let o = space(b, c, i);
     let out = o.base + o.size;
-    let (n, good) = send_all(a, c.file, out + c.sent, out + c.made);
+    let (n, good) = give(a, i, c.file, out + c.sent, out + c.made);
     if n > 0 {
         put_field(a, i, F_GIVEN, field(a, i, F_GIVEN) + n);
         a.write_u64_le(NET_OUT, a.read_u64_le(NET_OUT) + n);
         put_field(a, i, F_MOVED, a.read_u64_le(CLOCK_NOW));
     }
     let chain = field(a, i, F_CHAIN);
+    if good == true && veil_left(a, i) == true {
+        put_client(a, i, Client { sent: c.sent + n, ..c });
+        return watch(a, i, LEAVES);
+    }
     if good == false || c.sent + n == c.made && c.mode == LAST && chain == 0 {
         return leave_client(a, b, i);
     }
@@ -399,7 +417,7 @@ fn send_out(a: &mut [u8], b: Board, i: usize) -> usize with io {
         let base = chain_base(b, chain & 15);
         let whole = a.read_u64_le(CHAINED + 8 * (chain & 15));
         let along = field(a, i, F_ALONG);
-        let (more_sent, fine) = send_all(a, c.file, base + along, base + whole);
+        let (more_sent, fine) = give(a, i, c.file, base + along, base + whole);
         if fine == false { return leave_client(a, b, i); }
         put_field(a, i, F_GIVEN, field(a, i, F_GIVEN) + more_sent);
         a.write_u64_le(NET_OUT, a.read_u64_le(NET_OUT) + more_sent);
@@ -415,14 +433,15 @@ fn send_out(a: &mut [u8], b: Board, i: usize) -> usize with io {
     if field(a, i, F_HELD) != 0 {
         return watch(a, i, COMES);
     }
-    if c.mode == HOST_WIDE || c.from < c.to && c.to - c.from >= c.need {
+    if c.mode == HOST_WIDE || c.from < c.to && c.to - c.from >= c.need || field(a, i, F_STUFFED) != 0 {
         serve_again(a, b, i);
     }
     return watch(a, i, COMES);
 }
 
-fn turn_away(a: &mut [u8], file: usize) -> usize with io {
+fn turn_away(a: &mut [u8], file: usize, safe: bool) -> usize with io {
     a.write_u64_le(REFUSED, a.read_u64_le(REFUSED) + 1);
+    if safe == true { return shut(a, file); }
     a.write(0, b"-ERR max number of clients reached\r\n");
     let (_, lost) = send(file, a[0..36]);
     if lost == 0 {
@@ -432,6 +451,7 @@ fn turn_away(a: &mut [u8], file: usize) -> usize with io {
 }
 
 fn welcome(a: &mut [u8], b: Board, door: usize, now: usize) -> usize with io {
+    let safe = door == a.read_u64_le(SAFE_DOOR);
     for k in 0..256 {
         a.write_u64_le(0, 0);
         a.write_u64_le(16, 16);
@@ -446,7 +466,7 @@ fn welcome(a: &mut [u8], b: Board, door: usize, now: usize) -> usize with io {
         let peer = a.read_u64_le(0);
         let free = a.read_u64_le(FREE_SLOTS);
         if free == 0 || a.read_u64_le(COUNT_OPEN) >= a.read_u64_le(S_CLIENTS) {
-            if turn_away(a, file) != 0 {
+            if turn_away(a, file, safe) != 0 {
                 break;
             }
             continue;
@@ -494,6 +514,14 @@ fn welcome(a: &mut [u8], b: Board, door: usize, now: usize) -> usize with io {
         put_field(a, i, F_ALONG, 0);
         put_field(a, i, F_LIB_SIZE, 0);
         put_field(a, i, F_VER_SIZE, 0);
+        put_field(a, i, F_SAFE, 0);
+        put_field(a, i, F_STUFFED, 0);
+        if safe == true {
+            if veil_new(a, i) == false {
+                doom(a, b, i);
+                continue;
+            }
+        }
         if a.read_u64_le(S_PASS) == 0 {
             put_field(a, i, F_FLAGS, KNOWN);
         }
@@ -632,6 +660,35 @@ fn busy_host(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize
     return turned;
 }
 
+fn wants_other(s: &[u8]) -> bool {
+    let (state, _, n, x, y, v, w, _) = parse(s);
+    if state != 1 || n != 2 || y - x != 6 { return false; }
+    if word(s, x, y) != SELECT { return false; }
+    let (good, number) = integer(s[v..w]);
+    return good == true && number != ZERO;
+}
+
+fn go_astray(a: &mut [u8], i: usize, d: usize) -> usize {
+    put_field(a, i, F_FLAGS, field(a, i, F_FLAGS) | ASTRAY);
+    a.write(d, b"-ERR DB index is out of range\r\n");
+    return 31;
+}
+
+fn turned_away(a: &mut [u8], i: usize, s: usize, u: usize, d: usize, mode: usize) -> (usize, usize) {
+    if field(a, i, F_FLAGS) & ASTRAY == 0 { return (0, 0); }
+    let (state, used, n, x, y, _, _, _) = parse(a[s..u]);
+    if state != 1 || n == 0 { return (0, 0); }
+    let verb = naming(a[s..u], x, y);
+    if verb == SELECT || verb == PING || verb == QUIT || verb == HELLO { return (0, 0); }
+    let (called, _) = host_verb(a, s, u);
+    if called == V_AUTH || called == V_HELLO || called == V_RESET || verb == Z_INFO { return (0, 0); }
+    if mode != 0 {
+        if verb == EXEC || verb == DISCARD { return (0, 0); }
+    }
+    a.write(d, b"-ERR this server has only database 0 and this connection asked for another one, SELECT 0 makes it usable again\r\n");
+    return (112, used);
+}
+
 fn busy_request(x: &mut [u64], a: &mut [u8], b: Board, i: usize, g: usize, s: usize, u: usize, d: usize, e: usize) -> usize with io {
     let (_, _, n, p, q, v, w, _) = parse(a[s..u]);
     let verb = naming(a[s..u], p, q);
@@ -646,6 +703,14 @@ fn busy_request(x: &mut [u64], a: &mut [u8], b: Board, i: usize, g: usize, s: us
     }
     if field(a, i, F_FLAGS) & KNOWN == 0 {
         return answer_with(a[d..e], E_NOAUTH);
+    }
+    if wants_other(a[s..u]) == true {
+        if field(a, i, F_MODE) == GATHER { put_field(a, i, F_MODE, SPOILT); }
+        return go_astray(a, i, d);
+    }
+    let (refused, _) = turned_away(a, i, s, u, d, field(a, i, F_MODE));
+    if refused != 0 {
+        return refused;
     }
     if verb == MULTI && n == 1 || verb == DISCARD && n == 1 {
         return busy_control(a, i, d, verb);
@@ -723,6 +788,10 @@ fn busy_answer(x: &mut [u64], a: &mut [u8], b: Board, i: usize, g: usize) -> boo
     return some;
 }
 
+fn released(a: &[u8], i: usize) -> bool {
+    return field(a, i, F_LISTED) & 2 == 0;
+}
+
 fn busy_round(x: &mut [u64], a: &mut [u8], b: Board, me: usize, g: usize) -> usize with io {
     let list = g + BUSY_AT;
     let (ready, error) = find_events(a.read_u64_le(EVENT_QUEUE), a[list..list + 28672], 512, 0, a[0..32]);
@@ -737,10 +806,14 @@ fn busy_round(x: &mut [u64], a: &mut [u8], b: Board, me: usize, g: usize) -> usi
             if welcome(a, b, a.read_u64_le(DOOR), x[PLACE + NOW]) != 0 {
                 return 0;
             }
+        } else if i == b.slots {
+            if welcome(a, b, a.read_u64_le(SAFE_DOOR), x[PLACE + NOW]) != 0 {
+                return 0;
+            }
         } else if i < b.slots && i != me && is_open(a, i) == true {
             let c = client_at(a, i);
-            if c.made > 0 || field(a, i, F_CHAIN) != 0 {
-                if field(a, i, F_LISTED) & 2 == 0 {
+            if c.made > 0 || field(a, i, F_CHAIN) != 0 || veil_left(a, i) == true {
+                if released(a, i) == true {
                     if send_out(a, b, i) != 0 {
                         return 0;
                     }
@@ -749,6 +822,11 @@ fn busy_round(x: &mut [u64], a: &mut [u8], b: Board, me: usize, g: usize) -> usi
                 let mut there = true;
                 if input == true {
                     there = collect(a, b, i);
+                }
+                if veil_left(a, i) == true {
+                    if send_out(a, b, i) != 0 {
+                        return 0;
+                    }
                 }
                 if there == false {
                     doom(a, b, i);
@@ -795,13 +873,28 @@ fn script_tight(x: &mut [u64], m: &mut [u8], limit: usize) -> usize {
     return 1;
 }
 
+fn hosted(x: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize) -> usize with io {
+    let (verb, _) = host_verb(a, s, u);
+    if verb == V_INFO && e - d >= 1024 {
+        put_field(a, i, F_VERB, Z_INFO);
+        return inform(x, a, b, s, u, d, e);
+    }
+    let size = host(x[PLACE..x.len()], a, b, i, s, u, d, e);
+    if a.read_u64_le(CLEARED) != 0 {
+        a.write_u64_le(CLEARED, 0);
+        tally_reset(x);
+    }
+    return size;
+}
+
 fn script_ask(x: &mut [u64], a: &mut [u8], b: Board, i: usize, g: usize) -> usize with io {
     let s = g + a.read_u64_le(g + H_ASK);
     let u = g + a.read_u64_le(g + H_ASK_END);
     let e = g + a.read_u64_le(g + H_END);
     x[PLACE + ROOM] = 0;
-    let made = host(x[PLACE..x.len()], a, b, i, s, u, u, e);
+    let made = hosted(x, a, b, i, s, u, u, e);
     if made != 0 {
+        count_reply(x, a[s..u], a[u..u + made], true);
         return made;
     }
     return answer_with(a[u..e], E_SYNTAX);
@@ -1180,6 +1273,22 @@ fn library_replay(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize,
     return 5;
 }
 
+fn library_warnings(a: &mut [u8], g: usize, verb: usize) -> usize with io {
+    let p = a.read_u64_le(g + H_LASTING);
+    let out = g + a.read_u64_le(g + H_OUT);
+    if verb != Z_FUNCTION || p == 0 || a[out] != b'$' {
+        return 0;
+    }
+    let n = a.read_u64_le(g + p + 8);
+    let told = a.read_u64_le(WARNED);
+    if told + n > MOST_WARNED {
+        return 0;
+    }
+    a.write_u64_le(WARNED, told + n);
+    let _ = write_all(ERRORS, a[g + p + 16..g + p + 16 + n]);
+    return n;
+}
+
 fn script_turn(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize, verb: usize) -> usize with io {
     let g = a.read_u64_le(SCRIPTS_AT);
     if g == 0 {
@@ -1287,7 +1396,8 @@ fn script_turn(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s:
     a.write_u64_le(g + H_ASKED, s);
     a.write_u64_le(g + H_ASKED_N, u - s);
     let before = x[PLACE + CHANGES];
-    let _ = script_run(x, m, a, b, i, g);
+    let ran = script_run(x, m, a, b, i, g);
+    let _ = library_warnings(a, g, verb);
     session_stir(x, m, before);
     let given = script_hand(x, a, b, i, g, d, e);
     if library_save(a, g) == false {
@@ -1329,7 +1439,15 @@ fn one_request(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s:
         let (verb, end) = host_verb(a, s, u);
         if verb == V_RESET && end > 0 && e - d >= 1024 {
             x[ANSWER] = 0;
-            return (host(x[PLACE..x.len()], a, b, i, s, s + end, d, e), end);
+            return (hosted(x, a, b, i, s, s + end, d, e), end);
+        }
+        if before == GATHER && e - d >= 1024 {
+            if wants_other(a[s..u]) == true {
+                let (_, whole, _, _, _, _, _, _) = parse(a[s..u]);
+                x[ANSWER] = 0;
+                x[MODE] = SPOILT;
+                return (go_astray(a, i, d), whole);
+            }
         }
     }
     let (size, used) = session_serve(x, m, a[s..u], a[d..e]);
@@ -1338,12 +1456,19 @@ fn one_request(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s:
     }
     let verb = x[PLACE + VERB];
     if verb != MOVED && verb != CLIENT && verb != CONFIG && verb != HELLO {
+        if verb == SELECT && size != 0 {
+            if a[d] == b'+' {
+                put_field(a, i, F_FLAGS, field(a, i, F_FLAGS) & 18446744073709551615 - ASTRAY);
+            } else if wants_other(a[s..s + used]) == true {
+                return (go_astray(a, i, d), used);
+            }
+        }
         return (size, used);
     }
     if before == 0 && x[ANSWER] != 0 {
         return (size, used);
     }
-    put_field(a, i, F_VERB, verb);
+    remember(a, i, s, s + used, verb);
     a.write_u64_le(TURNED_BY, i);
     if verb == MOVED {
         let (_, _, _, p, q, _, _, _) = parse(a[s..s + used]);
@@ -1358,7 +1483,6 @@ fn one_request(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s:
             return (okay(a[d..e]), used);
         }
         if w == EVAL || w == EVALSHA || w == SCRIPT || w == Z_EVAL_RO || w == Z_EVALSHA_ || w == FCALL || w == FCALL_RO || w == Z_FUNCTION {
-            put_field(a, i, F_VERB, w);
             let told = script_request_turn(x, m, a, b, i, s, s + used, d, e, w);
             if told == 0 {
                 return (0, 0);
@@ -1366,7 +1490,7 @@ fn one_request(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s:
             return (told, used);
         }
     }
-    let made = host(x[PLACE..x.len()], a, b, i, s, s + used, d, e);
+    let made = hosted(x, a, b, i, s, s + used, d, e);
     if verb == CLIENT && a.read_u64_le(VOICED) == HUSHED {
         a.write_u64_le(VOICED, 0);
         return (0, used);
@@ -1408,12 +1532,31 @@ fn special_request(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize
         used = taken;
         done = enough;
     }
+    if flags & ASTRAY != 0 && done == false {
+        if top < d + 1024 {
+            x[ANSWER] = 0;
+            x[PLACE + NEED] = 0;
+            x[PLACE + ROOM] = 1024;
+            a.write_u64_le(SELF, 0);
+            put_field(a, i, F_FLAGS, flags);
+            return (0, 0);
+        }
+        let (told, end) = turned_away(a, i, s, u, d, x[MODE]);
+        if told != 0 {
+            size = told;
+            used = end;
+            done = true;
+        }
+    }
     if done == true {
         x[ANSWER] = 0;
+        if used != 0 { count_reply(x, a[s..s + used], a[d..d + size], false); }
     } else {
+        let before = x[MODE];
         let (made, taken) = one_request(x, m, a, b, i, s, u, d, top);
         size = made;
         used = taken;
+        if used != 0 && before != CHECK && x[ANSWER] != ADD_QUEUE { count_reply(x, a[s..s + used], a[d..d + size], false); }
     }
     a.write_u64_le(SELF, 0);
     let mut hushed = false;
@@ -1440,24 +1583,7 @@ fn filled(m: &[u8], pool: usize) -> usize {
     return m.read_u32_le(pool + FILLED);
 }
 
-fn note_filled(m: &mut [u8], a: &mut [u8], pool: usize) -> usize {
-    let now = filled(m, pool);
-    let seen = a.read_u64_le(HELD_SEEN);
-    if now == seen {
-        return 0;
-    }
-    a.write_u64_le(HELD_SEEN, now);
-    let key = m.read_u32_le(pool + FILLED_KEY);
-    m.write_u32_le(pool + FILLED_KEY, 0);
-    if a.read_u64_le(HELD_COUNT) == 0 {
-        return 0;
-    }
-    if now != (seen + 1 & 4294967295) || key == 0 {
-        a.write_u64_le(FRESH_LOST, 1);
-        if key == 0 {
-            return 0;
-        }
-    }
+fn note_fresh(a: &mut [u8], key: usize) -> usize {
     let n = a.read_u64_le(FRESH_COUNT);
     let mut k = a.read_u64_le(FRESH_DONE);
     while k < n {
@@ -1466,12 +1592,35 @@ fn note_filled(m: &mut [u8], a: &mut [u8], pool: usize) -> usize {
         }
         k = k + 1;
     }
-    if n == MOST_FRESH {
+    if n == MOST_FRESH || key == 0 {
         a.write_u64_le(FRESH_LOST, 1);
         return 0;
     }
     a.write_u32_le(FRESH + 4 * n, key);
     a.write_u64_le(FRESH_COUNT, n + 1);
+    return 0;
+}
+
+fn note_filled(m: &[u8], a: &mut [u8], pool: usize) -> usize {
+    let now = filled(m, pool);
+    let mut seen = a.read_u64_le(HELD_SEEN);
+    if now == seen {
+        return 0;
+    }
+    a.write_u64_le(HELD_SEEN, now);
+    if a.read_u64_le(HELD_COUNT) == 0 {
+        return 0;
+    }
+    if now + 4294967296 - seen & 4294967295 > FILLS {
+        a.write_u64_le(FRESH_LOST, 1);
+        seen = now + 4294967296 - FILLS & 4294967295;
+    }
+    for _ in 0..FILLS {
+        if seen != now {
+            seen = seen + 1 & 4294967295;
+            note_fresh(a, m.read_u32_le(pool + FILLED_KEYS + 4 * (seen % FILLS)));
+        }
+    }
     return 0;
 }
 
@@ -1612,6 +1761,7 @@ fn resume(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, late: b
         size = 48;
     }
     if used != 0 {
+        count_reply(x, a[o.base + c.from..o.base + c.from + used], a[out + c.made..out + c.made + size], false);
         let _ = timed(a, b, i, o.base + c.from, o.base + c.from + used, 0, size);
         put_field(a, i, F_DONE, field(a, i, F_DONE) + 1);
         put_field(a, i, F_SHOWN, 0);
@@ -1640,7 +1790,6 @@ fn resume(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, late: b
 }
 
 fn waits_for(x: &mut [u64], m: &mut [u8], s: &[u8], key: usize) -> bool {
-    let base = below_pool(x, m);
     let seed = x[PLACE + SEED];
     let (_, _, n, from, to, a, e, p) = parse(s);
     let mut left = n - 1;
@@ -1652,7 +1801,11 @@ fn waits_for(x: &mut [u64], m: &mut [u8], s: &[u8], key: usize) -> bool {
     let mut at = p;
     while left > 0 {
         if hashed(s[c..d], seed) & 4294967295 == key {
-            return s[from] | 32 == 120 || cache_find(x[PLACE..x.len()], m[0..base], s[c..d]) != base;
+            if s[from] | 32 == 120 { return true; }
+            let mut kind = LIST_KIND;
+            if s[from + 1] | 32 == 122 { kind = SORTED_KIND; }
+            let (state, _) = kind_open(x[PLACE..x.len()], m, s[c..d], kind);
+            return state == 1;
         }
         left = left - 1;
         if left > 0 {
@@ -1677,12 +1830,15 @@ fn wake_all(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, key: usize, eve
         }
         if mine == true {
             let _ = resume(x, m, a, b, i, false);
-            note_filled(m, a, x[PLACE + POOL]);
+            if every == false {
+                note_filled(m, a, x[PLACE + POOL]);
+            }
         }
         if field(a, i, F_HELD) != 0 {
             k = k + 1;
         }
     }
+    note_filled(m, a, x[PLACE + POOL]);
     return 0;
 }
 
@@ -1801,6 +1957,7 @@ fn answer(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usiz
         let stage = x[MODE];
         let mut size = 0;
         let mut used = 0;
+        x[PLACE + VERB] = 0;
         if special(a, i) == true {
             let (new, taken) = special_request(x, m, a, b, i, o.base + c.from, o.base + c.to, d, e);
             size = new;
@@ -1809,6 +1966,10 @@ fn answer(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usiz
             let (made, taken) = one_request(x, m, a, b, i, o.base + c.from, o.base + c.to, d, e);
             size = made;
             used = taken;
+            if used != 0 && x[ANSWER] != ADD_QUEUE {
+                let near = count_near(x, a, o.base + c.from, used, d, size);
+                if near == false { count_reply(x, a[o.base + c.from..o.base + c.from + used], a[d..d + size], false); }
+            }
         }
         let ask = x[ANSWER];
         if used == 0 && ask == READ_QUEUE {
@@ -1821,6 +1982,8 @@ fn answer(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usiz
             put_client(a, i, Client { from: c.from + n, need: 0, ..c });
             let asked = o.base + c.from;
             let _ = execute(x, m, a, b, i);
+            put_field(a, i, F_VERB, Z_EXEC);
+            count_reply(x, a[asked..asked + n], a[0..0], false);
             if a.read_u64_le(SEEING) != 0 { show_all(a, b, i, asked, asked + n, a.read_u64_le(CLOCK_NOW) * 1000); }
             c = client_at(a, i);
             o = space(b, c, i);
@@ -1836,6 +1999,7 @@ fn answer(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usiz
             c = Client { need: 0, ..c };
             if a.read_u64_le(SEEING) != 0 { show_all(a, b, i, o.base + c.from, o.base + c.to, a.read_u64_le(CLOCK_NOW) * 1000); }
             put_field(a, i, F_SHOWN, 1);
+            remember(a, i, o.base + c.from, o.base + c.to, 0);
             hold(a, b, i, until);
             break;
         }
@@ -1871,6 +2035,9 @@ fn answer(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usiz
             }
             put_field(a, i, F_SHOWN, 0);
         }
+        if used > 0 && x[PLACE + VERB] != MOVED {
+            remember(a, i, o.base + c.from, o.base + c.from + used, x[PLACE + VERB]);
+        }
         let mode = client_at(a, i).mode;
         c = Client { from: c.from + used, made: c.made + more_made, need: 0, mode: mode, ..c };
         if a.read_u64_le(SELF_SIZE) != 0 {
@@ -1881,9 +2048,6 @@ fn answer(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usiz
         }
         if used > 0 {
             done = done + 1;
-            if x[PLACE + VERB] != MOVED {
-                put_field(a, i, F_VERB, x[PLACE + VERB]);
-            }
             let _ = wake(x, m, a, b);
         }
         if used == 0 {
@@ -1923,7 +2087,7 @@ fn attend(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, input: 
         return 0;
     }
     let c = client_at(a, i);
-    if c.made > 0 || c.mode == DEAD || c.mode == LAST || field(a, i, F_CHAIN) != 0 {
+    if c.made > 0 || c.mode == DEAD || c.mode == LAST || field(a, i, F_CHAIN) != 0 || veil_left(a, i) == true {
         return send_soon(a, b, i);
     }
     if c.mode == HOST_WIDE {
@@ -1938,7 +2102,7 @@ fn attend(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, input: 
             return lost;
         }
     }
-    if input == true {
+    if input == true || field(a, i, F_STUFFED) != 0 {
         if collect(a, b, i) == false {
             return doom(a, b, i);
         }
@@ -1959,40 +2123,70 @@ fn attend(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, input: 
         give_back(a, b, i);
     }
     let after = client_at(a, i);
-    if after.made > 0 || after.mode >= LAST {
+    if after.made > 0 || after.mode >= LAST || veil_left(a, i) == true {
         return send_soon(a, b, i);
     }
-    if after.mode == HOST_WIDE {
+    if after.mode == HOST_WIDE || field(a, i, F_STUFFED) != 0 {
         return serve_again(a, b, i);
     }
     return 0;
 }
 
-fn save(m: &mut [u8], l: Log, now: usize, a: &mut [u8]) -> (Log, usize) with io {
+fn save_entries(m: &mut [u8], l: Log, now: usize, a: &mut [u8]) -> (Log, usize) with io
+    requires a.len() >= 65536, a.len() < 4611686018427387904, l.file < 4294967296,
+        l.end < 4611686018427387904, l.seq < 4611686018427387904,
+        l.cap + 40 <= m.len(), m.len() < 4611686018427387904, m.read_u64_le(l.cap) <= m.len() - l.cap - 40,
+        l.file == io.follow && io.dirty != 0 ==> a.read_u64_le(UNSYNCED) != 0
+    ensures io.follow == old(io.follow), result.0.file == l.file, result.0.cap == l.cap,
+        result.1 == 0 ==> m.read_u64_le(l.cap) == 0,
+        result.1 == 0 && l.file == io.follow && io.dirty != 0 ==> a.read_u64_le(UNSYNCED) != 0,
+        a.read_u64_le(S_LOGGED) == old(a.read_u64_le(S_LOGGED)), a.read_u64_le(S_SYNC) == old(a.read_u64_le(S_SYNC)),
+        a.read_u64_le(SYNCED) == old(a.read_u64_le(SYNCED))
+{
+    if m.read_u64_le(l.cap) == 0 { return (l, 0); }
+    let p = Place { end: l.end, seq: l.seq, prev: l.prev };
+    let (q, error) = log_put(l.file, m[l.cap..m.len()], p, now);
+    if error != 0 { return (l, error); }
+    a.write_u64_le(UNSYNCED, 1);
+    a.write_u64_le(S_LOG_END, q.end);
+    return (Log { end: q.end, seq: q.seq, prev: q.prev, ..l }, 0);
+}
+
+fn save_sync(file: usize, now: usize, a: &mut [u8]) -> usize with io
+    requires a.len() >= 65536, a.len() < 4611686018427387904, file < 4294967296,
+        a.read_u64_le(SYNCED) <= now, now <= 4611686018427387904,
+        file == io.follow && io.dirty != 0 ==> a.read_u64_le(UNSYNCED) != 0
+    ensures io.follow == old(io.follow),
+        result == 0 && a.read_u64_le(S_SYNC) == EACH_TIME && file == io.follow ==> io.dirty == 0,
+        result == 0 && file == io.follow && io.dirty != 0 ==> a.read_u64_le(UNSYNCED) != 0,
+        a.read_u64_le(S_LOGGED) == old(a.read_u64_le(S_LOGGED)), a.read_u64_le(S_SYNC) == old(a.read_u64_le(S_SYNC))
+{
     let how = a.read_u64_le(S_SYNC);
-    if a.read_u64_le(S_LOGGED) == 0 {
-        return (l, 0);
-    }
-    let mut next = l;
-    if m.read_u64_le(l.cap) > 0 {
-        let p = Place { end: l.end, seq: l.seq, prev: l.prev };
-        let (q, error) = log_put(l.file, m[l.cap..m.len()], p, now);
-        if error != 0 {
-            return (l, error);
-        }
-        next = Log { end: q.end, seq: q.seq, prev: q.prev, ..l };
-        a.write_u64_le(UNSYNCED, 1);
-        a.write_u64_le(S_LOG_END, next.end);
-    }
-    if a.read_u64_le(UNSYNCED) == 0 || how == NEVER {
-        return (next, 0);
-    }
-    if how == EACH_SECOND && now < a.read_u64_le(SYNCED) + 1000 && a.read_u64_le(STOPPING) == 0 {
-        return (next, 0);
-    }
+    if a.read_u64_le(UNSYNCED) == 0 || how == NEVER { return 0; }
+    if how == EACH_SECOND && now < a.read_u64_le(SYNCED) + 1000 && a.read_u64_le(STOPPING) == 0 { return 0; }
     a.write_u64_le(UNSYNCED, 0);
     a.write_u64_le(SYNCED, now);
-    return (next, sync_bytes(l.file));
+    return sync_bytes(file);
+}
+
+fn save(m: &mut [u8], l: Log, now: usize, a: &mut [u8]) -> (Log, usize) with io
+    requires a.len() >= 65536, a.len() < 4611686018427387904, l.file < 4294967296,
+        l.end < 4611686018427387904, l.seq < 4611686018427387904,
+        l.cap + 40 <= m.len(), m.len() < 4611686018427387904, m.read_u64_le(l.cap) <= m.len() - l.cap - 40,
+        a.read_u64_le(SYNCED) <= now, now <= 4611686018427387904,
+        l.file == io.follow && io.dirty != 0 ==> a.read_u64_le(UNSYNCED) != 0
+    ensures io.follow == old(io.follow), result.0.file == l.file, result.0.cap == l.cap,
+        result.1 == 0 && a.read_u64_le(S_LOGGED) != 0 ==> m.read_u64_le(l.cap) == 0,
+        result.1 == 0 && a.read_u64_le(S_LOGGED) != 0 && a.read_u64_le(S_SYNC) == EACH_TIME && l.file == io.follow
+            ==> io.dirty == 0,
+        result.1 == 0 && l.file == io.follow && io.dirty != 0 ==> a.read_u64_le(UNSYNCED) != 0,
+        a.read_u64_le(S_LOGGED) == old(a.read_u64_le(S_LOGGED)), a.read_u64_le(S_SYNC) == old(a.read_u64_le(S_SYNC))
+{
+    if a.read_u64_le(S_LOGGED) == 0 { return (l, 0); }
+    let (next, bad) = save_entries(m, l, now, a);
+    if bad != 0 { return (l, bad); }
+    let late = save_sync(l.file, now, a);
+    return (next, late);
 }
 
 fn staging_off(t: &[u64], m: &mut [u8]) -> usize {
@@ -2219,6 +2413,21 @@ fn serve_waiting(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board) -> usize w
     return 0;
 }
 
+fn send_ready(m: &[u8], l: Log, a: &mut [u8], b: Board) -> usize with io
+    requires a.len() >= 65536, l.cap + 40 <= m.len(),
+        a.read_u64_le(S_LOGGED) != 0 ==> m.read_u64_le(l.cap) == 0,
+        a.read_u64_le(S_LOGGED) != 0 && a.read_u64_le(S_SYNC) == EACH_TIME && l.file == io.follow ==> io.dirty == 0
+{
+    while a.read_u64_le(READY_COUNT) > 0 {
+        let i = take_one(a, ready_list(b), READY_COUNT, 2);
+        let odd_one = send_out(a, b, i);
+        if odd_one != 0 {
+            return odd_one;
+        }
+    }
+    return 0;
+}
+
 fn cycle(x: &mut [u64], m: &mut [u8], spare: &mut [u64], r: &mut [u8], a: &mut [u8], b: Board, door: usize) -> usize with io {
     let mut l = log_at(r);
     a.write_u64_le(DOOR, door);
@@ -2271,7 +2480,9 @@ fn cycle(x: &mut [u64], m: &mut [u8], spare: &mut [u64], r: &mut [u8], a: &mut [
         if ready == 0 || busy == true {
             busy = false;
             if x[RESTING] == 0 && a.read_u64_le(PAUSE_KIND) == 0 {
-                if cache_sweep(x[PLACE..x.len()], m[0..pool], BUDGET) > BUDGET / 4 {
+                let gone = cache_sweep(x[PLACE..x.len()], m[0..pool], BUDGET);
+                a.write_u64_le(SWEPT, a.read_u64_le(SWEPT) + gone);
+                if gone > BUDGET / 4 {
                     busy = true;
                 }
             }
@@ -2280,6 +2491,7 @@ fn cycle(x: &mut [u64], m: &mut [u8], spare: &mut [u64], r: &mut [u8], a: &mut [
         let late = end_waits(x, m, a, b, now);
         if late != 0 { return late; }
         let mut knock = false;
+        let mut safe_knock = false;
         if a.read_u64_le(AGAIN_COUNT) > 0 {
             let lost = serve_waiting(x, m, a, b);
             if lost != 0 {
@@ -2294,6 +2506,8 @@ fn cycle(x: &mut [u64], m: &mut [u8], spare: &mut [u64], r: &mut [u8], a: &mut [
             let (i, input) = event_of(a[EVENTS..CLIENTS], k);
             if i == 0 {
                 knock = true;
+            } else if i == b.slots {
+                safe_knock = true;
             } else if i < b.slots {
                 let odd_one = attend(x, m, a, b, i, input);
                 if odd_one != 0 {
@@ -2353,12 +2567,9 @@ fn cycle(x: &mut [u64], m: &mut [u8], spare: &mut [u64], r: &mut [u8], a: &mut [
             return lost;
         }
         l = saved;
-        while a.read_u64_le(READY_COUNT) > 0 {
-            let i = take_one(a, ready_list(b), READY_COUNT, 2);
-            let odd_one = send_out(a, b, i);
-            if odd_one != 0 {
-                return odd_one;
-            }
+        let odd_one = send_ready(m[0..pool], l, a, b);
+        if odd_one != 0 {
+            return odd_one;
         }
         if a.read_u64_le(STOPPING) != 0 {
             return 0;
@@ -2368,13 +2579,17 @@ fn cycle(x: &mut [u64], m: &mut [u8], spare: &mut [u64], r: &mut [u8], a: &mut [
                 return LARGE;
             }
         }
+        if safe_knock == true {
+            if welcome(a, b, a.read_u64_le(SAFE_DOOR), now) != 0 {
+                return LARGE;
+            }
+        }
     }
 }
 
-fn open_door(a: &mut [u8]) -> (usize, usize) with io
+fn open_door(a: &mut [u8], port: usize) -> (usize, usize) with io
     requires 64 <= a.len()
 {
-    let port = a.read_u64_le(S_PORT);
     let (door, none) = socket();
     if none != 0 {
         return (0, none);
@@ -2398,11 +2613,40 @@ fn open_door(a: &mut [u8]) -> (usize, usize) with io
     return (door, slow);
 }
 
+fn explain(a: &mut [u8], at: usize, error: usize) -> usize {
+    if error == MISSING {
+        a.write(at, b": no such file or folder");
+        return at + 24;
+    }
+    if error == IN_USE {
+        a.write(at, b": the address is in use");
+        return at + 23;
+    }
+    if error == 5 {
+        a.write(at, b": the disk does not work");
+        return at + 24;
+    }
+    if error == 13 {
+        a.write(at, b": not permitted");
+        return at + 15;
+    }
+    if error == 27 {
+        a.write(at, b": the file is too large");
+        return at + 23;
+    }
+    if error == 28 {
+        a.write(at, b": the disk is full");
+        return at + 18;
+    }
+    return at;
+}
+
 fn fail(a: &mut [u8], error: usize) -> usize with io
     requires 64 <= a.len()
 {
     a.write(0, b"serve: error ");
-    let end = digits(a, 13, error);
+    let mut end = digits(a, 13, error);
+    end = explain(a, end, error);
     a[end] = 10;
     if write_all(ERRORS, a[0..end + 1]) != 0 {
         return FAILED + 1;
@@ -2431,17 +2675,29 @@ fn refuse_line(a: &mut [u8], row: usize) -> usize with io {
     return FAILED;
 }
 
-fn read_file(a: &mut [u8], path: &[u8]) -> (usize, usize) with io {
-    let (file, none) = open_input(path);
-    if none != 0 {
-        return (0, none);
-    }
+fn read_opened(a: &mut [u8], file: usize) -> (usize, usize) with io {
     let (n, error) = read_all(file, a[CLIENTS..CLIENTS + 1048576]);
     if error != 0 {
         return (0, error);
     }
     let (_, open) = close(file);
     return (n, open);
+}
+
+fn read_file(a: &mut [u8], path: &[u8]) -> (usize, usize) with io {
+    let (file, none) = open_input(path);
+    if none != 0 {
+        return (0, none);
+    }
+    return read_opened(a, file);
+}
+
+fn read_named(a: &mut [u8], at: usize, n: usize) -> (usize, usize) with io {
+    let (file, none) = open_input(a[at..at + n + 1]);
+    if none != 0 {
+        return (0, none);
+    }
+    return read_opened(a, file);
 }
 
 fn log_duty(name: &[u8], value: &[u8]) -> usize {
@@ -2514,8 +2770,13 @@ fn prepare(args: &[u8], a: &mut [u8]) -> usize with io {
 
 fn plan(a: &mut [u8]) -> Board {
     let big = a.len() / (16 * BUFFERS) * 8;
-    let room = a.len() - BUFFERS * big - CLIENTS - INDEX - SLOW - 64;
-    let mut slots = room / (RECORD + 16 + LONGEST_NAME + 2 * PART + SIDE);
+    let mut room = a.len() - BUFFERS * big - CLIENTS - INDEX - SLOW - 64;
+    let mut each = RECORD + 16 + LONGEST_NAME + 2 * PART + SIDE;
+    if a.read_u64_le(S_TLS_PORT) != 0 {
+        room = room - VEIL_NAME - 64;
+        each = each + VEIL;
+    }
+    let mut slots = room / each;
     let want = a.read_u64_le(S_CLIENTS) + 1;
     if slots > want {
         slots = want;
@@ -2524,6 +2785,7 @@ fn plan(a: &mut [u8]) -> Board {
     }
     let parts = CLIENTS + slots * (RECORD + 16 + LONGEST_NAME) + SLOW + INDEX;
     let b = Board { slots: slots, parts: parts, big: big, loans: a.len() - BUFFERS * big };
+    a.write_u64_le(SAFE_AT, (part_of(b, slots) + 63) / 64 * 64);
     let mut at = CLIENTS;
     let names = name_of(b, 0);
     while at < names {
@@ -2547,8 +2809,55 @@ fn plan(a: &mut [u8]) -> Board {
     return b;
 }
 
-pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8]) -> usize with io
-    stack 32768
+fn complain(a: &mut [u8], n: usize) -> usize with io {
+    if write_all(ERRORS, a[0..n]) != 0 { return FAILED + 1; }
+    return FAILED;
+}
+
+fn name_read(a: &mut [u8]) -> usize with io {
+    if a.read_u64_le(S_TLS_ASK) != 0 {
+        a.write(0, b"serve: tls-port needs tls-auth-clients no, certificates of clients are not checked\n");
+        return complain(a, 83);
+    }
+    if a.read_u64_le(S_TLS_CERT) == 0 || a.read_u64_le(S_TLS_KEY) == 0 {
+        a.write(0, b"serve: tls-port needs tls-cert-file and tls-key-file\n");
+        return complain(a, 53);
+    }
+    let key = CLIENTS + 1114112;
+    let name = CLIENTS + 1048576;
+    let (n, none) = read_named(a, KEY_AT, a.read_u64_le(S_TLS_KEY));
+    if none != 0 || n > 65536 {
+        a.write(0, b"serve: cannot read the tls-key-file\n");
+        return complain(a, 36);
+    }
+    copy(a[key..key + n], a[CLIENTS..CLIENTS + n]);
+    veil_wipe(a, CLIENTS, CLIENTS + 65536);
+    let (m, lost) = read_named(a, CERT_AT, a.read_u64_le(S_TLS_CERT));
+    if lost != 0 || m > 1048568 {
+        a.write(0, b"serve: cannot read the tls-cert-file\n");
+        return complain(a, 37);
+    }
+    let (size, odd) = tls_identity(a[name..name + VEIL_NAME], a[key..key + n], a[CLIENTS..CLIENTS + m]);
+    veil_wipe(a, key, key + 65536);
+    a.write_u64_le(SAFE_NAME, size);
+    if odd == 0 { return 0; }
+    if odd == NO_KEY || odd == OTHER_KEY {
+        a.write(0, b"serve: the tls-key-file has no Ed25519 key\n");
+        return complain(a, 43);
+    }
+    if odd == NOT_OURS {
+        a.write(0, b"serve: the first certificate in tls-cert-file is for another key\n");
+        return complain(a, 65);
+    }
+    if odd == TOO_LONG {
+        a.write(0, b"serve: the certificates in tls-cert-file are longer than 8000 bytes\n");
+        return complain(a, 68);
+    }
+    a.write(0, b"serve: the tls-cert-file has no certificate\n");
+    return complain(a, 44);
+}
+
+fn started(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8]) -> usize with io
     requires 262144 <= table.len(), 1048576 <= memory.len(), 33554432 <= area.len()
 {
     let mut marks: [u64; 104];
@@ -2574,6 +2883,10 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
             return FAILED + 1;
         }
         return FAILED;
+    }
+    if area.read_u64_le(S_PORT) == 0 && area.read_u64_le(S_TLS_PORT) == 0 {
+        area.write(0, b"serve: port 0 without tls-port leaves nothing to listen on\n");
+        return complain(area, 59);
     }
     let most = area.read_u64_le(S_MEMORY);
     if most > 0 && most < 65536 {
@@ -2676,7 +2989,23 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
             }
         }
     }
+    let safe = area.read_u64_le(S_TLS_PORT);
+    if safe != 0 {
+        let odd = name_read(area);
+        if odd != 0 { return odd; }
+        for k in 0..VEIL_NAME / 8 {
+            memory.write_u64_le(memory.len() - VEIL_NAME + 8 * k, area.read_u64_le(CLIENTS + 1048576 + 8 * k));
+        }
+        veil_wipe(area, CLIENTS, CLIENTS + 1114112);
+    }
     let b = plan(area[0..rest]);
+    if safe != 0 {
+        let to = area.read_u64_le(SAFE_AT);
+        for k in 0..VEIL_NAME / 8 {
+            area.write_u64_le(to + 8 * k, memory.read_u64_le(memory.len() - VEIL_NAME + 8 * k));
+            memory.write_u64_le(memory.len() - VEIL_NAME + 8 * k, 0);
+        }
+    }
     table[PLACE + MOST] = b.big / 2;
     table[PLACE + EVICT] = area.read_u64_le(S_POLICY);
     let now = set_time(table[PLACE..table.len()], area);
@@ -2687,17 +3016,39 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
         return fail(area, none);
     }
     area.write_u64_le(EVENT_QUEUE, queue_file);
-    let (door, closed) = open_door(area);
-    if closed != 0 {
-        return fail(area, closed);
+    let mut door = 0;
+    if area.read_u64_le(S_PORT) != 0 {
+        let (plain, closed) = open_door(area, area.read_u64_le(S_PORT));
+        if closed != 0 {
+            return fail(area, closed);
+        }
+        let deaf = watch_file(queue_file, plain, 0, COMES, area[0..64]);
+        if deaf != 0 {
+            return fail(area, deaf);
+        }
+        door = plain;
     }
-    let deaf = watch_file(queue_file, door, 0, COMES, area[0..64]);
-    if deaf != 0 {
-        return fail(area, deaf);
+    if safe != 0 {
+        let (second, closed) = open_door(area, safe);
+        if closed != 0 {
+            return fail(area, closed);
+        }
+        area.write_u64_le(SAFE_DOOR, second);
+        let deaf = watch_file(queue_file, second, b.slots, COMES, area[0..64]);
+        if deaf != 0 {
+            return fail(area, deaf);
+        }
     }
     let error = cycle(table[0..half], memory[0..part], table[half..table.len()], memory[part..memory.len()], area, b, door);
     if error == 0 {
         return 0;
     }
     return fail(area, error);
+}
+
+pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8]) -> usize with io
+    stack 32768
+    requires 262144 <= table.len(), 1048576 <= memory.len(), 33554432 <= area.len()
+{
+    return started(args, table, memory, area);
 }

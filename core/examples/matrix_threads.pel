@@ -1,0 +1,124 @@
+use system;
+use files;
+use matrix;
+
+const FAILED: usize = 2;
+const MOST: usize = 32;
+const SAID: [u8; 20] = b" microseconds\nwrong\n";
+
+fn number(s: &[u8]) -> usize
+{
+    let mut n = 0;
+    for i in 0..s.len() {
+        if s[i] < b'0' || s[i] > b'9' || i > 8 { return 0; }
+        n = n * 10 + s[i] - b'0';
+    }
+    return n;
+}
+
+fn divide(parts: &mut [View], v: &[View], groups: usize, count: usize) -> usize
+    requires 3 * count <= parts.len(), v.len() == 3
+{
+    for i in 0..count {
+        let from = i * groups / count * 4;
+        let mut to = (i + 1) * groups / count * 4;
+        if to > v[0].rows { to = v[0].rows; }
+        parts[3 * i] = View { rows: to - from, columns: v[0].columns, stride: v[0].stride };
+        parts[3 * i + 1] = View { rows: to - from, columns: v[1].columns, stride: v[1].stride };
+        parts[3 * i + 2] = v[2];
+    }
+    return 0;
+}
+
+pub fn matrix_threads(out: &mut [u32], a: &[u32], b: &[u32], v: &[View], parts: &mut [View], threads: &mut Threads) -> Answer with io
+    stack 65536
+{
+    let answer = check(out.len(), a.len(), b.len(), v);
+    if answer != Answer::Ok { return answer; }
+    let count = parts.len() / 3;
+    if count < 2 || v[0].rows < 5 { return matrix_multiply(out, a, b, v); }
+    let groups = (v[0].rows + 3) / 4;
+    let row = v[0].stride;
+    let left = v[1].stride;
+    divide(parts, v, groups, count);
+    together i in 0..count {
+        let from = i * groups / count * 4;
+        let to = (i + 1) * groups / count * 4;
+        let end = choose(to * row < out.len(), to * row, out.len());
+        matrix_multiply(out[from * row..end], a[from * left..a.len()], b, parts[3 * i..3 * i + 3]);
+    } stack 16384;
+    return Answer::Ok;
+}
+
+fn cells(a: &mut [u32], seed: usize) -> usize
+{
+    for i in 0..a.len() {
+        a[i] = i.wrapping_add(seed).wrapping_mul(2654435761) / 128 % 4294967296;
+    }
+    return 0;
+}
+
+fn micros(a: &mut [u8]) -> usize with io
+    requires a.len() >= 16
+{
+    a.write_u64_le(8, 0);
+    let (_, error) = real_time(a[0..16]);
+    if error != 0 { return 0; }
+    return a.read_u64_le(0) * 1000000 + a.read_u64_le(8) / (FRACTIONS / 1000);
+}
+
+fn show(text: &mut [u8], value: usize) -> usize with io
+    requires text.len() >= 40
+{
+    let mut at = 19;
+    let mut left = value / 10;
+    text[19] = b'0' + value % 10;
+    while left > 0 {
+        at = at - 1;
+        text[at] = b'0' + left % 10;
+        left = left / 10;
+    }
+    for i in 0..14 { text[20 + i] = SAID[i]; }
+    if write_all(OUTPUT, text[at..34]) != 0 { return FAILED; }
+    return 0;
+}
+
+pub fn matrix_time(args: &[u8], text: &mut [u8], room: &mut [u32], threads: &mut Threads) -> usize with io
+    stack 98304
+    requires text.len() >= 40
+{
+    let mut views: [View; 99];
+    let (a, a_end) = argument(args, 1);
+    let (b, b_end) = argument(args, 2);
+    let (c, c_end) = argument(args, 3);
+    let n = number(args[a..a_end]);
+    let count = number(args[b..b_end]);
+    let times = number(args[c..c_end]);
+    let (d, d_end) = argument(args, 4);
+    let gap = number(args[d..d_end]);
+    if n == 0 || n > 8192 || count == 0 || count > MOST || times == 0 || gap > 8192 { return FAILED; }
+    let size = n * (n + gap);
+    if 4 * size > room.len() { return FAILED; }
+    for i in 0..3 {
+        views[i] = View { rows: n, columns: n, stride: n + gap };
+    }
+    cells(room[0..size], 1);
+    cells(room[size..2 * size], 7);
+    let mut least = 0;
+    for i in 0..times {
+        let start = micros(text);
+        let answer = matrix_threads(room[2 * size..3 * size], room[0..size], room[size..2 * size],
+            views[0..3], views[3..3 + 3 * count], threads);
+        let end = micros(text);
+        if answer != Answer::Ok || end < start { return FAILED; }
+        if i == 0 || end - start < least { least = end - start; }
+    }
+    if matrix_multiply(room[3 * size..4 * size], room[0..size], room[size..2 * size], views[0..3]) != Answer::Ok { return FAILED; }
+    for i in 0..size {
+        if room[2 * size + i] != room[3 * size + i] {
+            if write_all(OUTPUT, SAID[14..20]) != 0 { return FAILED; }
+            return 1;
+        }
+    }
+    return show(text, least);
+}

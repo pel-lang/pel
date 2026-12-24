@@ -1,0 +1,73 @@
+const TABLE: [u8; 4] = [3, 5, 7, 11];
+const WIDE: [u64; 3] = [2, 3, 5];
+
+pub fn nine(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: u64) -> usize
+    ensures i > 0 ==> result == i, i == 0 ==> result == h
+{
+    if i > 0 { return i; }
+    return h;
+}
+
+pub fn fill(a: &[u8], b: &[u8], c: &[u8], n: usize, out: &mut [u64], at: usize) -> usize
+    requires at < out.len()
+    ensures result == at, out[at] == n
+{
+    out[at] = n;
+    return at;
+}
+
+pub fn far(a: &[u8], b: &[u8], c: &[u8], d: &[u8], e: &[u8], f: &[u8], out: &mut [u64], at: usize) -> usize
+    stack 64
+    requires at < out.len(), 3 < at
+    ensures result == at, out[at] == a.len()
+{
+    out[at] = a.len();
+    return at;
+}
+
+pub fn table(a: &[u8], b: &[u8], c: &[u8], n: usize, d: &mut [u8], at: usize) -> usize
+    requires at < d.len(), n < 4
+    ensures result == TABLE[n]
+{
+    d[at] = TABLE[n];
+    return TABLE[n];
+}
+
+pub fn wide(a: &[u8], b: &[u8], c: &[u8], n: usize, d: &mut [u8], at: usize) -> usize
+    stack 256
+    requires at < d.len(), n < 3
+    ensures result == WIDE[n]
+{
+    d[at] = 1;
+    return WIDE[n];
+}
+
+fn total(a: &[u64]) -> usize
+{
+    let mut n = 0;
+    for i in 0..a.len() { n = n.wrapping_add(a[i]); }
+    return n;
+}
+
+pub fn twenty(a: &[u64], b: &[u64], c: &[u64], d: &[u64], e: &[u64], f: &[u64], g: &[u64], h: usize, i: &[u64], j: usize) -> usize
+    stack 4096
+    requires i.len() == 2, i[0] == 7, i[1] > 300, j == 5
+    ensures result == j
+{
+    let x = total(g).wrapping_add(total(i)).wrapping_add(total(a));
+    if x == h { return 5; }
+    return j;
+}
+
+pub fn array(a: &[u64], b: &[u64], out: &mut [u64], d: usize, e: usize, f: usize, g: usize) -> usize
+    stack 8192
+    requires out.len() == 4, d < 8, e == 300
+    ensures result == g, out[1] == f
+{
+    let mut own: [u64; 8];
+    for i in 0..8 { own[i] = 0; }
+    own[d] = total(a);
+    out[0] = total(own);
+    out[1] = f;
+    return g;
+}

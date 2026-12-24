@@ -28,6 +28,20 @@ const NOVALUES: usize = b"novalues";
 const MATCH: usize = b"match";
 const HRANDFIELD: usize = 16;
 const HINCRBYFLOAT: usize = 17;
+const ENTRY_SIZE: usize = 56;
+const E_NAME: usize = 8;
+const E_NAME_END: usize = 12;
+const E_TEXT: usize = 16;
+const E_TEXT_END: usize = 20;
+const E_PLACE: usize = 24;
+const E_REST: usize = 28;
+const E_LAST: usize = 32;
+const E_FIRST: usize = 36;
+const E_HAVE: usize = 40;
+const E_SPOT: usize = 48;
+const NEAR_MOVES: usize = 16;
+const LOOK_AGAIN: usize = 4294967295;
+const SHIFTED: usize = 2147483648;
 
 fn hash_limits(verb: usize) -> (usize, usize)
 {
@@ -41,54 +55,420 @@ fn hash_limits(verb: usize) -> (usize, usize)
     return (0, 0);
 }
 
-fn hash_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+fn cells_of(n: usize) -> usize
 {
-    let n = t[ARGC];
-    if n % 2 == 1 { return arity(d, verb); }
+    return 2 << 63 - n.leading_zeros();
+}
+
+fn pairs_room(n: usize) -> usize
+{
+    return ENTRY_SIZE * n + 16 * cells_of(n);
+}
+
+fn pairs_read(p: &[u8], r: usize, s: &[u8], d: &mut [u8], first: usize, n: usize, mode: usize) -> (usize, bool, bool)
+{
+    let seed = table_seed(p);
+    let mut at = first;
+    let mut e = 0;
+    let mut fresh = 0;
+    let mut far = false;
+    let mut sized = false;
+    while e < ENTRY_SIZE * n {
+        let (x, a, b) = item(s, at);
+        let (y, c, f) = item(s, x);
+        at = y;
+        let h = hashed(s[a..b], seed);
+        d.write_u64_le(e, h);
+        d.write_u64_le(e + E_NAME, b << 32 | a);
+        d.write_u64_le(e + E_TEXT, f << 32 | c);
+        let (home, hit, tail) = table_find(p, r, s[a..b], mode, h);
+        if hit == 0 {
+            d.write_u32_le(e + E_PLACE, 0);
+            d.write_u32_le(e + E_FIRST, 0);
+            fresh = fresh + 1;
+        } else {
+            d.write_u64_le(e + E_PLACE, tail - home << 32 | hit - home);
+            let (from, have, next) = text_at(p, tail);
+            d.write_u64_le(e + E_SPOT, from);
+            d.write_u64_le(e + E_FIRST, next - tail << 32 | hit - home);
+            if have != f - c { sized = true; }
+        }
+        if b - a > FAR_TEXT || f - c > FAR_TEXT { far = true; }
+        e = e + ENTRY_SIZE;
+    }
+    return (fresh, far, sized);
+}
+
+fn pairs_twice(d: &[u8], h: usize, last: usize) -> bool
+{
+    let mut j = last;
+    while j != 0 {
+        let e = ENTRY_SIZE * (j - 1);
+        if d.read_u64_le(e) == h { return true; }
+        j = d.read_u32_le(e + E_LAST);
+    }
+    return false;
+}
+
+fn pairs_moved(d: &mut [u8], e: usize, last: usize) -> bool
+{
+    let h = d.read_u64_le(e);
+    let place = d.read_u32_le(e + E_FIRST);
+    let mut more = 0;
+    let mut less = 0;
+    let mut turns = 0;
+    let mut j = last;
+    while j != 0 {
+        let at = ENTRY_SIZE * (j - 1);
+        if turns == NEAR_MOVES || d.read_u64_le(at) == h { return false; }
+        turns = turns + 1;
+        let first = d.read_u32_le(at + E_FIRST);
+        if first != 0 && first < place {
+            more = more + text_size(d.read_u32_le(at + E_TEXT_END) - d.read_u32_le(at + E_TEXT));
+            less = less + d.read_u32_le(at + E_HAVE);
+        }
+        j = d.read_u32_le(at + E_LAST);
+    }
+    d.write_u32_le(e + E_PLACE, place + more - less);
+    d.write_u32_le(e + E_REST, d.read_u32_le(e + E_REST) + more - less);
+    return true;
+}
+
+fn pairs_sums(p: &[u8], r: usize, s: &[u8], d: &mut [u8], n: usize, mode: usize, moved: bool) -> usize
+{
+    let top = ENTRY_SIZE * n;
+    let mask = cells_of(n) - 1;
+    let mut k = 0;
+    while k <= mask {
+        d.write_u64_le(top + 16 * k, 0);
+        d.write_u64_le(top + 16 * k + 8, 0);
+        k = k + 1;
+    }
+    let size = p.read_u32_le(r + SIZE);
+    let mut i = 0;
+    while i < n {
+        let e = ENTRY_SIZE * i;
+        i = i + 1;
+        let h = d.read_u64_le(e);
+        let slot = table_slot(size, h);
+        k = slot & mask;
+        let mut cell = top + 16 * k;
+        let mut word = d.read_u64_le(cell);
+        let mut left = mask;
+        while left > 0 && word != 0 && (word & 4294967295) != slot + 1 {
+            k = k + 1 & mask;
+            cell = top + 16 * k;
+            word = d.read_u64_le(cell);
+            left = left - 1;
+        }
+        let mut count = word >> 32;
+        let sums = d.read_u64_le(cell + 8);
+        let mut more = sums & 4294967295;
+        let mut last = sums >> 32;
+        let long = d.read_u32_le(e + E_TEXT_END) - d.read_u32_le(e + E_TEXT);
+        if d.read_u32_le(e + E_FIRST) == 0 {
+            let name = d.read_u32_le(e + E_NAME_END) - d.read_u32_le(e + E_NAME);
+            if last != 0 {
+                let twice = pairs_twice(d, h, last);
+                if twice == true { d.write_u32_le(e + E_PLACE, LOOK_AGAIN); }
+            }
+            d.write_u32_le(e + E_LAST, last);
+            last = i;
+            count = count + 1;
+            more = more + table_need(p, 0, 0, name, long, mode);
+        } else {
+            if moved == true {
+                let (home, hit, tail) = table_find(p, r, s[d.read_u32_le(e + E_NAME)..d.read_u32_le(e + E_NAME_END)], mode, h);
+                d.write_u64_le(e + E_PLACE, tail - home << 32 | hit - home);
+                d.write_u32_le(e + E_FIRST, hit - home);
+            }
+            let want = text_size(long);
+            let have = d.read_u32_le(e + E_HAVE);
+            if want > have { more = more + want - have; }
+            let mut known = count < SHIFTED;
+            if known == true && last != 0 { known = pairs_moved(d, e, last); }
+            if known == false {
+                d.write_u32_le(e + E_PLACE, LOOK_AGAIN);
+                count = count | SHIFTED;
+            } else if want != have {
+                d.write_u32_le(e + E_LAST, last);
+                last = i;
+            }
+        }
+        d.write_u64_le(cell, count << 32 | slot + 1);
+        d.write_u64_le(cell + 8, last << 32 | more);
+    }
+    return 0;
+}
+
+fn pairs_hold(p: &mut [u8], d: &[u8], n: usize) -> (usize, bool)
+{
+    let mut held = 0;
+    let mut last = 0;
+    let mut i = 0;
+    while i < 2 * n {
+        let e = ENTRY_SIZE * (i / 2) + E_NAME + 8 * (i % 2);
+        i = i + 1;
+        let long = d.read_u32_le(e + 4) - d.read_u32_le(e);
+        if long > FAR_TEXT {
+            let piece = pool_take(p, long);
+            if piece == 0 { return (held, false); }
+            p.write_u32_le(piece + 4, 0);
+            if last == 0 { held = piece / UNIT; } else { p.write_u32_le(last + 4, piece / UNIT); }
+            last = piece;
+        }
+    }
+    return (held, true);
+}
+
+fn pairs_free(p: &mut [u8], r: usize, d: &[u8], n: usize, held: usize) -> usize
+{
+    let mut piece = held;
+    while piece != 0 {
+        let next = p.read_u32_le(piece * UNIT + 4);
+        pool_give(p, piece * UNIT);
+        piece = next;
+    }
+    let mut k = ENTRY_SIZE * n;
+    let stop = pairs_room(n);
+    while k < stop {
+        let slot = d.read_u32_le(k);
+        k = k + 16;
+        if slot != 0 {
+            let b = table_bucket(p, r, slot - 1);
+            if b != 0 {
+                if p.read_u16_le(b + HERE) == 0 {
+                    pool_give(p, b);
+                    table_point(p, r, slot - 1, 0);
+                } else {
+                    let kept = table_trim(p, b);
+                    if kept != 0 && kept != b { table_point(p, r, slot - 1, kept); }
+                }
+            }
+        }
+    }
+    let mut left = p.read_u32_le(r + SIZE);
+    while left > 0 {
+        left = left - 1;
+        let folded = table_fold(p, r);
+        if folded == false { return 0; }
+    }
+    return 0;
+}
+
+fn prepare_pairs(p: &mut [u8], r: usize, s: &[u8], d: &mut [u8], first: usize, n: usize, mode: usize) -> (bool, usize, bool)
+{
+    table_first(p, r);
+    let (fresh, far, sized) = pairs_read(p, r, s, d, first, n, mode);
+    if fresh == 0 && sized == false { return (true, 0, mode != TIMES); }
+    let total = p.read_u32_le(r + TOTAL) + fresh;
+    if total > 4294967295 { return (false, 0, false); }
+    let mut left = fresh;
+    let mut moved = false;
+    while left > 0 {
+        left = left - 1;
+        let larger = table_enlarge(p, r, mode, total);
+        if larger == false { break; }
+        moved = true;
+    }
+    pairs_sums(p, r, s, d, n, mode, moved);
+    let mut held = 0;
+    let mut whole = true;
+    if far == true {
+        let (chain, good) = pairs_hold(p, d, n);
+        held = chain;
+        whole = good;
+    }
+    let mut k = ENTRY_SIZE * n;
+    let stop = pairs_room(n);
+    while k < stop && whole == true {
+        let slot = d.read_u32_le(k);
+        if slot != 0 && d.read_u32_le(k + 8) != 0 {
+            let b = table_lodge(p, r, slot - 1, d.read_u32_le(k + 8), d.read_u32_le(k + 4) & SHIFTED - 1);
+            if b == 0 { whole = false; }
+        }
+        k = k + 16;
+    }
+    if whole == false {
+        pairs_free(p, r, d, n, held);
+        return (false, 0, false);
+    }
+    return (true, held, false);
+}
+
+fn pairs_same(p: &mut [u8], s: &[u8], d: &[u8], n: usize) -> usize
+{
+    let mut e = 0;
+    while e < ENTRY_SIZE * n {
+        let c = d.read_u32_le(e + E_TEXT);
+        let f = d.read_u32_le(e + E_TEXT_END);
+        let to = d.read_u64_le(e + E_SPOT);
+        copy(p[to..to + (f - c)], s[c..f]);
+        e = e + ENTRY_SIZE;
+    }
+    return 0;
+}
+
+fn apply_pairs(p: &mut [u8], r: usize, s: &[u8], d: &[u8], n: usize, mode: usize, due: usize, pieces: usize) -> usize
+{
+    let size = p.read_u32_le(r + SIZE);
+    let mut held = pieces;
+    let mut e = 0;
+    let mut fresh = 0;
+    while e < ENTRY_SIZE * n {
+        let h = d.read_u64_le(e);
+        let a = d.read_u32_le(e + E_NAME);
+        let b = d.read_u32_le(e + E_NAME_END);
+        let c = d.read_u32_le(e + E_TEXT);
+        let f = d.read_u32_le(e + E_TEXT_END);
+        let place = d.read_u32_le(e + E_PLACE);
+        let home = table_bucket(p, r, table_slot(size, h));
+        let mut hit = 0;
+        let mut tail = 0;
+        if place == LOOK_AGAIN {
+            let (_, found, rest) = table_find(p, r, s[a..b], mode, h);
+            hit = found;
+            tail = rest;
+        } else if place != 0 {
+            hit = home + place;
+            tail = home + d.read_u32_le(e + E_REST);
+        }
+        e = e + ENTRY_SIZE;
+        let mut one = 0;
+        let mut two = 0;
+        if held != 0 && b - a > FAR_TEXT {
+            one = held * UNIT;
+            held = p.read_u32_le(one + 4);
+        }
+        if held != 0 && f - c > FAR_TEXT {
+            two = held * UNIT;
+            held = p.read_u32_le(two + 4);
+        }
+        let done = table_set(p, r, home, hit, tail, s[a..b], s[c..f], mode, due, one, two);
+        if done == 1 { fresh = fresh + 1; }
+    }
+    return fresh;
+}
+
+fn desk_pairs(p: &mut [u8], s: &[u8], first: usize, n: usize) -> (bool, usize)
+{
+    let seed = table_seed(p);
+    let mut at = first;
+    let mut left = n;
+    let mut fresh = 0;
+    while left > 0 {
+        left = left - 1;
+        let (x, a, b) = item(s, at);
+        let (y, c, e) = item(s, x);
+        at = y;
+        let done = table_put(p, DESK + 4, s[a..b], s[c..e], PAIRS, hashed(s[a..b], seed));
+        if done == 0 {
+            desk_wipe(p);
+            return (false, 0);
+        }
+        if done == 1 { fresh = fresh + 1; }
+    }
+    return (true, fresh);
+}
+
+fn hash_write(t: &mut [u64], m: &mut [u8], s: &[u8], r: usize, record: bool, a: usize, b: usize, value: &[u8], h: usize, due: usize) -> usize
+{
     let base = t[POOL];
     let key = t[FROM];
     let end = t[UPTO];
-    if n > 4 && t[TAKEN] + 64 > d.len() { return more(t, d, t[TAKEN] + 64); }
-    let room = kinds_ready(t, m, t[TAKEN]);
+    if r == DESK + 4 {
+        let done = table_put(m[base..m.len()], r, s[a..b], value, PAIRS, h);
+        if done == 0 {
+            desk_wipe(m[base..m.len()]);
+            return 0;
+        }
+        let how = desk_ready(t, m, s[key..end], record);
+        if how == 0 { return 0; }
+        kind_log(t, m, s);
+        let kept = desk_place(t, m, s[key..end], how);
+        if kept == false {
+            t[LOST] = 1;
+            return 0;
+        }
+        return done;
+    }
+    let mode = root_way(m[base..m.len()], r);
+    let (home, at, tail) = table_find(m[base..m.len()], r, s[a..b], mode, h);
+    let mut new = b - a;
+    let mut count = 1;
+    if at != 0 {
+        new = 0;
+        count = 0;
+        let (_, n, _) = text_at(m[base..m.len()], tail);
+        if n == value.len() {
+            kind_log(t, m, s);
+            table_set(m[base..m.len()], r, home, at, tail, s[a..b], value, mode, due, 0, 0);
+            return 2;
+        }
+    }
+    let (good, one, two) = table_hold(m[base..m.len()], new, value.len());
+    if good == false || m.read_u32_le(base + r + TOTAL) + count > 4294967295 { return 0; }
+    let more = table_need(m[base..m.len()], at, tail, b - a, value.len(), mode);
+    let to = table_lodge(m[base..m.len()], r, table_slot(m.read_u32_le(base + r + SIZE), h), more, count);
+    if to == 0 {
+        if one != 0 { pool_give(m[base..m.len()], one); }
+        if two != 0 { pool_give(m[base..m.len()], two); }
+        return 0;
+    }
+    kind_log(t, m, s);
+    let mut spot = 0;
+    let mut rest = 0;
+    if at != 0 {
+        spot = to + (at - home);
+        rest = to + (tail - home);
+    }
+    let done = table_set(m[base..m.len()], r, to, spot, rest, s[a..b], value, mode, due, one, two);
+    if done == 1 { table_grow(m[base..m.len()], r, mode); }
+    return done;
+}
+
+fn hash_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    if t[ARGC] % 2 == 1 { return arity(d, verb); }
+    let n = (t[ARGC] - 2) / 2;
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    if n > 1 && pairs_room(n) > d.len() { return more(t, d, pairs_room(n)); }
+    let (room, record) = kinds_room(t, m, t[TAKEN]);
     if room == false { return exhausted(t, d); }
     let (state, found) = kind_open(t, m, s[key..end], HASH_KIND);
     if state == 2 { return mistyped(d); }
     let mut r = found;
-    if state == 0 {
-        r = kind_make(t, m, s[key..end], HASH_KIND);
-        if r == 0 { return exhausted(t, d); }
-    }
-    let seed = table_seed(m[base..m.len()]);
-    let mut at = t[REST];
-    let mut left = (n - 2) / 2;
+    if state == 0 { r = kind_make(t, m, s[key..end], HASH_KIND); }
     let mut fresh = 0;
-    let mode = root_way(m[base..m.len()], r);
-    while left > 0 {
-        left = left - 1;
-        let before = at;
-        let (x, a, b) = item(s, at);
-        let (y, c, e) = item(s, x);
-        at = y;
-        let h = hashed(s[a..b], seed);
+    if n == 1 {
+        let (x, a, b) = item(s, t[REST]);
+        let (_, c, e) = item(s, x);
+        let h = hashed(s[a..b], table_seed(m[base..m.len()]));
         if verb == HSETNX {
-            let (_, have, _) = table_find(m[base..m.len()], r, s[a..b], mode, h);
+            let (_, have, _) = table_find(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), h);
             if have != 0 { return integral(d, 0); }
         }
-        let done = table_put(m[base..m.len()], r, s[a..b], s[c..e], mode, h);
-        if done == 2 && mode == TIMES {
-            let (_, _, tail) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
-            m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, 0);
-        }
-        if done == 0 {
-            let ended = kind_end(t, m, s[key..end], r);
-            if ended == true || before == t[REST] { return exhausted(t, d); }
-            return kind_partly(t, m, s, d, n - 2 * left - 2, before);
-        }
-        if done == 1 { fresh = fresh + 1; }
+        let done = hash_write(t, m, s, r, record, a, b, s[c..e], h, 0);
+        if done == 0 { return exhausted(t, d); }
+        fresh = done & 1;
+    } else if r == DESK + 4 {
+        let (good, count) = desk_pairs(m[base..m.len()], s, t[REST], n);
+        if good == false { return exhausted(t, d); }
+        let how = desk_ready(t, m, s[key..end], record);
+        if how == 0 { return exhausted(t, d); }
+        kind_log(t, m, s);
+        let kept = desk_place(t, m, s[key..end], how);
+        if kept == false { return kind_broken(t, d); }
+        fresh = count;
+    } else {
+        let mode = root_way(m[base..m.len()], r);
+        let (good, held, same) = prepare_pairs(m[base..m.len()], r, s, d, t[REST], n, mode);
+        if good == false { return exhausted(t, d); }
+        kind_log(t, m, s);
+        if same == true { pairs_same(m[base..m.len()], s, d, n); } else { fresh = apply_pairs(m[base..m.len()], r, s, d, n, mode, 0, held); }
     }
-    let kept = kind_keep(t, m, s[key..end], r);
-    if kept == false { return exhausted(t, d); }
-    kind_log(t, m, s);
     if verb == HMSET { return okay(d); }
     return integral(d, fresh);
 }
@@ -176,12 +556,15 @@ fn hash_many(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 
 fn hash_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 {
-    record_room(t, m);
-    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
+    let record = record_room(t, m);
+    let key = t[FROM];
+    let end = t[UPTO];
+    let (state, r) = kind_open(t, m, s[key..end], HASH_KIND);
     if state == 2 { return mistyped(d); }
     if state == 0 { return integral(d, 0); }
     let base = t[POOL];
     let seed = table_seed(m[base..m.len()]);
+    let mode = root_way(m[base..m.len()], r);
     let mut at = t[REST];
     let mut left = t[ARGC] - 2;
     let mut gone = 0;
@@ -189,15 +572,25 @@ fn hash_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         left = left - 1;
         let (next, a, b) = item(s, at);
         at = next;
-        let hit = table_remove(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), hashed(s[a..b], seed));
-        if hit == true { gone = gone + 1; }
+        let h = hashed(s[a..b], seed);
+        let (home, hit, tail) = table_find(m[base..m.len()], r, s[a..b], mode, h);
+        if hit != 0 {
+            if gone == 0 && r != DESK + 4 { kind_log(t, m, s); }
+            gone = gone + 1;
+            table_cut(m[base..m.len()], r, table_slot(m.read_u32_le(base + r + SIZE), h), home, hit, tail, mode);
+            table_fold(m[base..m.len()], r);
+        }
     }
-    if gone != 0 {
-        let kept = kind_keep(t, m, s[t[FROM]..t[UPTO]], r);
-        if kept == false { return exhausted(t, d); }
-        kind_log(t, m, s);
-        kind_end(t, m, s[t[FROM]..t[UPTO]], r);
+    if gone == 0 { return integral(d, 0); }
+    if r != DESK + 4 {
+        kind_end(t, m, s[key..end], r);
+        return integral(d, gone);
     }
+    let how = desk_ready(t, m, s[key..end], record);
+    if how == 0 { return exhausted(t, d); }
+    kind_log(t, m, s);
+    let kept = desk_place(t, m, s[key..end], how);
+    if kept == false { return kind_broken(t, d); }
     return integral(d, gone);
 }
 
@@ -252,7 +645,7 @@ fn hash_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let (_, c, e) = item(s, x);
     let (good, by) = integer(s[c..e]);
     if good == false { return unfit(d); }
-    let room = kinds_ready(t, m, t[TAKEN]);
+    let (room, record) = kinds_room(t, m, t[TAKEN]);
     if room == false { return exhausted(t, d); }
     let (state, found) = kind_open(t, m, s[key..end], HASH_KIND);
     if state == 2 { return mistyped(d); }
@@ -275,17 +668,10 @@ fn hash_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if fits == false { return overflown(d); }
     if state == 0 {
         r = kind_make(t, m, s[key..end], HASH_KIND);
-        if r == 0 { return exhausted(t, d); }
     }
     let size = signed(v[0..32], 0, now);
-    let done = table_put(m[base..m.len()], r, s[a..b], v[0..size], root_way(m[base..m.len()], r), h);
-    if done == 0 {
-        kind_end(t, m, s[key..end], r);
-        return exhausted(t, d);
-    }
-    let kept = kind_keep(t, m, s[key..end], r);
-    if kept == false { return exhausted(t, d); }
-    kind_log(t, m, s);
+    let done = hash_write(t, m, s, r, record, a, b, v[0..size], h, DUE_KEPT);
+    if done == 0 { return exhausted(t, d); }
     d[0] = 58;
     copy(d[1..1 + size], v[0..size]);
     d.write(1 + size, b"\r\n");
@@ -308,7 +694,7 @@ fn hash_add_real(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         d.write(0, b"-ERR value is NaN or Infinity\r\n");
         return 31;
     }
-    let room = kinds_ready(t, m, t[TAKEN] + 400);
+    let (room, record) = kinds_room(t, m, t[TAKEN] + 400);
     if room == false { return exhausted(t, d); }
     let (state, found) = kind_open(t, m, s[key..end], HASH_KIND);
     if state == 2 { return mistyped(d); }
@@ -339,16 +725,9 @@ fn hash_add_real(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     }
     if state == 0 {
         r = kind_make(t, m, s[key..end], HASH_KIND);
-        if r == 0 { return exhausted(t, d); }
     }
-    let done = table_put(m[base..m.len()], r, s[a..b], d[PLACES + 8..stop], root_way(m[base..m.len()], r), h);
-    if done == 0 {
-        kind_end(t, m, s[key..end], r);
-        return exhausted(t, d);
-    }
-    let kept = kind_keep(t, m, s[key..end], r);
-    if kept == false { return exhausted(t, d); }
-    kind_log(t, m, s);
+    let done = hash_write(t, m, s, r, record, a, b, d[PLACES + 8..stop], h, DUE_KEPT);
+    if done == 0 { return exhausted(t, d); }
     let size = stop - PLACES - 8;
     d[0] = 36;
     let to = digits(d, 1, size) + 2;

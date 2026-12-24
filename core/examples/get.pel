@@ -1,0 +1,739 @@
+use document;
+use find;
+use members;
+use halfway;
+use value;
+use nesting;
+use events;
+use refusals;
+use system;
+use files;
+
+spec fn rank(a: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if a[n - 1] == 0 { rank(a, n - 1) + 1 } else { rank(a, n - 1) }
+}
+
+spec fn halt(a: &[u8], k: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if a[n - 1] == 0 && rank(a, n - 1) == k { n - 1 } else { halt(a, k, n - 1) }
+}
+
+spec fn follow(s: &[u8], p: usize, key: &[u8]) -> usize {
+    if p >= s.len() { s.len() } else if s[p] != 123 { s.len() } else if bearer(s, p, key, s.len()) == 0 { s.len() }
+    else { at(s, s.len(), entry(s, bearer(s, p, key, s.len())) + 2) }
+}
+
+spec fn descend(s: &[u8], a: &[u8], p: usize, k: usize) -> usize {
+    if halt(a, k - 1, a.len()) < halt(a, k, a.len()) && halt(a, k, a.len()) <= a.len() { follow(s, p, a[halt(a, k - 1, a.len()) + 1..halt(a, k, a.len())]) }
+    else { s.len() }
+}
+
+spec fn reached(s: &[u8], a: &[u8], k: usize) -> usize {
+    if k == 0 { at(s, s.len(), 2) } else { descend(s, a, reached(s, a, k - 1), k + 1) }
+}
+
+spec fn four_are(o: &[u8], a: usize, b: usize, c: usize, d: usize) -> bool {
+    if o.len() < 4 { false } else { o[0] == a && o[1] == b && o[2] == c && o[3] == d }
+}
+
+spec fn at_place(o: &[u8], k: usize, n: usize) -> usize { if n == 0 { 0 } else if n == k + 1 { o[n - 1] } else { at_place(o, k, n - 1) } }
+
+spec fn signed_text(o: &[u8], first: usize, m: usize) -> bool {
+    if first == 45 && m > 0 {
+        o.len() >= 2 && at_place(o, 0, o.len()) == 45 && row(o, 1, o.len()) && decimal(o, 1, o.len()) == m && (o.len() == 2 || at_place(o, 1, o.len()) != 48)
+    } else { o.len() >= 1 && row(o, 0, o.len()) && decimal(o, 0, o.len()) == m && (o.len() == 1 || at_place(o, 0, o.len()) != 48) }
+}
+
+spec fn beyond_word(first: usize, m: usize) -> bool { if first == 45 { m > 9223372036854775808 } else { m > 18446744073709551615 } }
+
+spec fn figured(o: &[u8], s: &[u8], v: usize) -> bool {
+    whole(s, v, extent(s, v, s.len())) && signed_text(o, s[v], decimal(s, v, extent(s, v, s.len())))
+}
+
+spec fn content(o: &[u8], s: &[u8], v: usize) -> bool {
+    if v >= s.len() { false }
+    else if s[v] == 34 { spells(s, v, o) }
+    else if s[v] == 116 { o.len() == 4 && four_are(o, 116, 114, 117, 101) }
+    else if s[v] == 110 { o.len() == 4 && four_are(o, 110, 117, 108, 108) }
+    else if s[v] == 102 { if o.len() == 5 { four_are(o, 102, 97, 108, 115) && o[4] == 101 } else { false } }
+    else { figured(o, s, v) }
+}
+
+spec fn unprinted(s: &[u8], v: usize) -> bool {
+    if v >= s.len() { false } else if s[v] == 91 || s[v] == 123 { true }
+    else if s[v] == 34 || s[v] == 116 || s[v] == 110 || s[v] == 102 { false }
+    else { whole(s, v, extent(s, v, s.len())) == false || beyond_word(s[v], decimal(s, v, extent(s, v, s.len()))) }
+}
+
+spec fn any_large(s: &[u8], n: usize) -> bool { if n == 0 { false } else if too_large(s, n - 1) { true } else { any_large(s, n - 1) } }
+
+lemma valid_same(a: &[u8], b: &[u8])
+    requires b.len() == a.len(), forall j in 0..a.len(): a[j] == b[j]
+    ensures valid(a) == valid(b)
+{
+}
+
+lemma beyond_same(a: &[u8], b: &[u8], v: usize)
+    requires b.len() == a.len(), forall j in 0..a.len(): a[j] == b[j]
+    ensures unprinted(a, v) == unprinted(b, v)
+{
+}
+
+lemma content_same(o: &[u8], q: &[u8], a: &[u8], b: &[u8], v: usize)
+    requires b.len() == a.len(), forall j in 0..a.len(): a[j] == b[j], o.len() == q.len(), forall j in 0..o.len(): o[j] == q[j]
+    ensures content(o, a, v) == content(q, b, v)
+{
+}
+
+lemma reached_same(a: &[u8], b: &[u8], g: &[u8], k: usize)
+    requires b.len() == a.len(), forall j in 0..a.len(): a[j] == b[j]
+    ensures reached(a, g, k) == reached(b, g, k)
+{
+}
+
+lemma rank_grows(a: &[u8], m: usize, n: usize)
+    ensures m <= n ==> rank(a, m) <= rank(a, n)
+{
+    induction n;
+}
+
+lemma halt_found(a: &[u8], k: usize, e: usize, n: usize)
+    requires a[e] == 0, rank(a, e) == k
+    ensures e < n ==> halt(a, k, n) == e
+{
+    induction n;
+    if e < n - 1 { rank_grows(a, e + 1, n - 1); }
+}
+
+lemma lost_step(s: &[u8], a: &[u8], k: usize)
+    ensures descend(s, a, s.len(), k) == s.len()
+{
+}
+
+lemma lost(s: &[u8], a: &[u8], k: usize, m: usize)
+    requires reached(s, a, k) == s.len()
+    ensures k <= m ==> reached(s, a, m) == s.len()
+{
+    induction m;
+    if k < m { lost_step(s, a, m + 1); }
+}
+
+lemma key_follows(s: &[u8], a: &[u8], k: usize, from: usize, end: usize, e: usize)
+    requires reached(s, a, k) == at(s, s.len(), e), from == halt(a, k + 1, a.len()) + 1, end == halt(a, k + 2, a.len()), from <= end, end <= a.len()
+    ensures reached(s, a, k + 1) == follow(s, at(s, s.len(), e), a[from..end])
+{
+}
+
+lemma follow_on(s: &[u8], p: usize, key: &[u8], e: usize)
+    requires p < s.len(), s[p] == 123, bearer(s, p, key, s.len()) > 0, e == entry(s, bearer(s, p, key, s.len())) + 2
+    ensures follow(s, p, key) == at(s, s.len(), e)
+{
+}
+
+lemma follow_off(s: &[u8], p: usize, key: &[u8])
+    requires s[p] != 123 || bearer(s, p, key, s.len()) == 0
+    ensures follow(s, p, key) == s.len()
+{
+}
+
+lemma decimal_same(a: &[u8], b: &[u8], p: usize, n: usize)
+    requires forall j in p..n: a[j] == b[j]
+    ensures decimal(a, p, n) == decimal(b, p, n)
+{
+    induction n;
+}
+
+lemma rank_small(a: &[u8], n: usize)
+    ensures rank(a, n) <= n
+{
+    induction n;
+}
+
+lemma row_same(a: &[u8], b: &[u8], p: usize, n: usize)
+    requires forall j in p..n: a[j] == b[j]
+    ensures row(a, p, n) == row(b, p, n)
+{
+    induction n;
+}
+
+lemma row_empty(s: &[u8], k: usize, n: usize)
+    ensures n <= k ==> row(s, k, n) == true && decimal(s, k, n) == 0
+{
+    induction n;
+}
+
+lemma decimal_shift(a: &[u8], b: &[u8], p: usize, m: usize)
+    requires forall j in 0..m: b[j] == a[p + j]
+    ensures decimal(b, 0, m) == decimal(a, p, p + m), row(b, 0, m) == row(a, p, p + m)
+{
+    induction m;
+    row_empty(a, p, p);
+}
+
+lemma decimal_part(a: &[u8], b: &[u8], p: usize, m: usize, n: usize)
+    requires n == p + m, forall j in 0..m: b[j] == a[p + j]
+    ensures decimal(b, 0, m) == decimal(a, p, n), row(b, 0, m) == row(a, p, n)
+{
+    decimal_shift(a, b, p, m);
+}
+
+lemma integral_tag(tape: &[u64], e: usize, first: usize, m: usize)
+    requires integral(tape, e, first, m) == true
+    ensures tape[e] != 100
+{
+}
+
+lemma integral_large(tape: &[u64], e: usize, first: usize, m: usize)
+    requires integral(tape, e, first, m) == true, tape[e] == 68
+    ensures beyond_word(first, m) == true
+{
+}
+
+lemma integral_natural(tape: &[u64], e: usize, first: usize, m: usize)
+    requires integral(tape, e, first, m) == true, tape[e] == 117
+    ensures m == tape[e + 1], first == 45 ==> m == 0
+{
+}
+
+lemma integral_negative(tape: &[u64], e: usize, first: usize, m: usize)
+    requires integral(tape, e, first, m) == true, tape[e] == 105
+    ensures first == 45, m > 0, m == 18446744073709551615 - tape[e + 1] + 1
+{
+}
+
+lemma natural_tag(tape: &[u64], s: &[u8], v: usize, e: usize)
+    requires same_number(tape, s, v, e) == true, tape[e] == 117
+    ensures whole(s, v, extent(s, v, s.len())) == true, decimal(s, v, extent(s, v, s.len())) == tape[e + 1],
+        s[v] == 45 ==> decimal(s, v, extent(s, v, s.len())) == 0
+{
+    if whole(s, v, extent(s, v, s.len())) {
+        number_whole(tape, s, v, e);
+        integral_natural(tape, e, s[v], decimal(s, v, extent(s, v, s.len())));
+    } else { number_part(tape, s, v, e); }
+}
+
+lemma negative_tag(tape: &[u64], s: &[u8], v: usize, e: usize)
+    requires same_number(tape, s, v, e) == true, tape[e] == 105
+    ensures s[v] == 45, whole(s, v, extent(s, v, s.len())) == true, decimal(s, v, extent(s, v, s.len())) > 0,
+        decimal(s, v, extent(s, v, s.len())) == 18446744073709551615 - tape[e + 1] + 1
+{
+    if whole(s, v, extent(s, v, s.len())) {
+        number_whole(tape, s, v, e);
+        integral_negative(tape, e, s[v], decimal(s, v, extent(s, v, s.len())));
+    } else { number_part(tape, s, v, e); }
+}
+
+lemma fraction_tag(tape: &[u64], s: &[u8], v: usize, e: usize)
+    requires same_number(tape, s, v, e) == true, tape[e] == 100
+    ensures whole(s, v, extent(s, v, s.len())) == false
+{
+    if whole(s, v, extent(s, v, s.len())) {
+        number_whole(tape, s, v, e);
+        integral_tag(tape, e, s[v], decimal(s, v, extent(s, v, s.len())));
+    }
+}
+
+lemma large_tag(tape: &[u64], s: &[u8], v: usize, e: usize)
+    requires same_number(tape, s, v, e) == true, tape[e] == 68
+    ensures beyond_word(s[v], decimal(s, v, extent(s, v, s.len()))) == true
+{
+    if whole(s, v, extent(s, v, s.len())) {
+        number_whole(tape, s, v, e);
+        integral_large(tape, e, s[v], decimal(s, v, extent(s, v, s.len())));
+    } else { number_part(tape, s, v, e); }
+}
+
+lemma content_word(o: &[u8], s: &[u8], v: usize)
+    requires v < s.len(), s[v] == 116 && o.len() == 4 && four_are(o, 116, 114, 117, 101) == true
+        || s[v] == 110 && o.len() == 4 && four_are(o, 110, 117, 108, 108) == true
+        || s[v] == 102 && o.len() == 5 && four_are(o, 102, 97, 108, 115) == true && o[4] == 101
+    ensures content(o, s, v) == true
+{
+}
+
+lemma content_text(o: &[u8], s: &[u8], v: usize)
+    requires v < s.len(), s[v] == 34, spells(s, v, o) == true
+    ensures content(o, s, v) == true
+{
+}
+
+lemma content_number(o: &[u8], s: &[u8], v: usize)
+    requires v < s.len(), s[v] != 34, s[v] != 116, s[v] != 110, s[v] != 102, whole(s, v, extent(s, v, s.len())) == true,
+        signed_text(o, s[v], decimal(s, v, extent(s, v, s.len()))) == true
+    ensures content(o, s, v) == true
+{
+}
+
+lemma beyond_number(s: &[u8], v: usize)
+    requires v < s.len(), s[v] != 34, s[v] != 116, s[v] != 110, s[v] != 102,
+        whole(s, v, extent(s, v, s.len())) == false || beyond_word(s[v], decimal(s, v, extent(s, v, s.len()))) == true
+    ensures unprinted(s, v) == true
+{
+}
+
+lemma beyond_container(s: &[u8], v: usize)
+    requires v < s.len(), s[v] == 91 || s[v] == 123
+    ensures unprinted(s, v) == true
+{
+}
+
+lemma ten_two()
+    ensures power(10, 2) == 100, power(10, 3) == 1000
+{
+}
+
+lemma ten_five()
+    ensures power(10, 5) == 100000
+{
+    ten_two();
+}
+
+lemma ten_twenty()
+    ensures power(10, 20) > 18446744073709551615
+{
+    ten_five();
+    powers_joined(10, 5, 5);
+    powers_joined(10, 10, 10);
+}
+
+lemma digits_end(x: usize, rest: usize, value: usize)
+    requires x > 0, x * power(10, 20) + rest == value
+    ensures value > 18446744073709551615
+{
+    ten_twenty();
+}
+
+lemma digit_step(x: usize, u: usize, rest: usize, old_rest: usize)
+    requires rest == x % 10 * u + old_rest
+    ensures x * u + old_rest == x / 10 * (u * 10) + rest
+{
+}
+
+lemma power_more(k: usize)
+    ensures power(10, k + 1) == power(10, k) * 10
+{
+}
+
+lemma row_front(s: &[u8], k: usize, n: usize)
+    requires digit(s[k]) == true
+    ensures k < n && row(s, k + 1, n) == true ==> row(s, k, n) == true
+{
+    induction n;
+    if k < n && row(s, k + 1, n) {
+        if n == k + 1 { row_empty(s, k, k); }
+    }
+}
+
+lemma decimal_last(s: &[u8], k: usize, n: usize)
+    requires n > k, digit(s[n - 1]) == true
+    ensures decimal(s, k, n) == decimal(s, k, n - 1) * 10 + (s[n - 1] - 48)
+{
+}
+
+lemma row_end(s: &[u8], k: usize, n: usize)
+    requires n > k, row(s, k, n) == true
+    ensures digit(s[n - 1]) == true, row(s, k, n - 1) == true
+{
+}
+
+lemma shifted(c: usize, u: usize, x: usize, r: usize, w: usize)
+    requires w == u * 10
+    ensures (c * u + x) * 10 + r == c * w + (x * 10 + r)
+{
+}
+
+lemma decimal_front(s: &[u8], k: usize, n: usize, c: usize)
+    requires s[k] == 48 + c, c < 10
+    ensures k < n && row(s, k + 1, n) == true ==> decimal(s, k, n) == c * power(10, n - 1 - k) + decimal(s, k + 1, n)
+{
+    induction n;
+    if k < n && row(s, k + 1, n) {
+        if n == k + 1 { row_empty(s, k, k); row_empty(s, k + 1, n); decimal_last(s, k, n); }
+        else {
+            row_end(s, k + 1, n);
+            decimal_last(s, k, n);
+            decimal_last(s, k + 1, n);
+            power_more(n - 2 - k);
+            shifted(c, power(10, n - 2 - k), decimal(s, k + 1, n - 1), s[n - 1] - 48, power(10, n - 1 - k));
+        }
+    }
+}
+
+lemma large_found(s: &[u8], p: usize, n: usize)
+    requires too_large(s, p) == true
+    ensures p < n ==> any_large(s, n) == true
+{
+    induction n;
+}
+
+lemma large_same(a: &[u8], b: &[u8], n: usize)
+    requires b.len() == a.len(), forall j in 0..a.len(): a[j] == b[j], n <= a.len()
+    ensures any_large(a, n) == any_large(b, n)
+{
+}
+
+lemma large_inside(s: &[u8], p: usize)
+    requires too_large(s, p) == true
+    ensures p < s.len()
+{
+}
+
+lemma opening_mode(s: &[u8], i: usize)
+    requires state(s, i) == 128
+    ensures mode(s, i) == VALUE, waiting(mode(s, i)) == true
+{
+}
+
+lemma first_blank(s: &[u8], i: usize)
+    requires state(s, i) == 128, starts(s, i) == false, state(s, i + 1) != BAD
+    ensures state(s, i + 1) == 128
+{
+    advance(s, i);
+    opening_mode(s, i);
+    value_open(1, s[i]);
+    object_waits(s, i);
+    mode_value(1, s[i]);
+}
+
+lemma bare_text(s: &[u8], n: usize)
+    ensures state(s, n) != BAD && count(s, n) == 0 ==> state(s, n) == 128
+{
+    induction n;
+    if n > 0 && state(s, n) != BAD && count(s, n) == 0 {
+        advance(s, n - 1);
+        stuck(s, n - 1);
+        count_step(s, n - 1);
+        if state(s, n - 1) == 128 { first_blank(s, n - 1); }
+    }
+}
+
+lemma some_value(s: &[u8])
+    requires valid(s) == true
+    ensures entry(s, s.len()) >= 4
+{
+    alive(s, s.len());
+    bare_text(s, s.len());
+    if state(s, s.len()) == 128 { open_end(s); }
+    entry_count(s, s.len());
+}
+
+lemma tag_kind(tape: &[u64], out: &[u8], s: &[u8], v: usize, used: usize)
+    requires same(tape, out, s, v, used) == true
+    ensures v < s.len(), tag(tape, entry(s, v)) == 34 || tag(tape, entry(s, v)) == 115 ==> s[v] == 34,
+        tag(tape, entry(s, v)) == 116 ==> s[v] == 116, tag(tape, entry(s, v)) == 110 ==> s[v] == 110, tag(tape, entry(s, v)) == 102 ==> s[v] == 102,
+        tag(tape, entry(s, v)) == 117 || tag(tape, entry(s, v)) == 105 || tag(tape, entry(s, v)) == 68 || tag(tape, entry(s, v)) == 100 ==>
+            same_number(tape, s, v, entry(s, v)) == true && s[v] != 34 && s[v] != 116 && s[v] != 110 && s[v] != 102 && s[v] != 91 && s[v] != 123
+                && tape[entry(s, v)] == tag(tape, entry(s, v)),
+        tag(tape, entry(s, v)) != 34 && tag(tape, entry(s, v)) != 115 && tag(tape, entry(s, v)) != 116 && tag(tape, entry(s, v)) != 110 && tag(tape, entry(s, v)) != 102
+            && tag(tape, entry(s, v)) != 117 && tag(tape, entry(s, v)) != 105 && tag(tape, entry(s, v)) != 68 && tag(tape, entry(s, v)) != 100 ==> s[v] == 91 || s[v] == 123
+{
+    if s[v] == 34 { string_parts(tape, out, s, v, entry(s, v), used); }
+    else if s[v] == 91 || s[v] == 123 { container_parts(tape, s, v, entry(s, v)); }
+    else if s[v] == 116 || s[v] == 102 || s[v] == 110 { word_tag(tape, s, v, entry(s, v)); }
+    else { number_tag(tape, s, v, entry(s, v)); }
+}
+
+lemma placed_letter(o: &[u8], k: usize, n: usize)
+    ensures k < n ==> at_place(o, k, n) == o[k]
+{
+    induction n;
+}
+
+lemma signed_plain(o: &[u8], first: usize, m: usize)
+    requires first != 45 || m == 0, o.len() >= 1, row(o, 0, o.len()) == true, decimal(o, 0, o.len()) == m, o.len() == 1 || o[0] != 48
+    ensures signed_text(o, first, m) == true
+{
+    placed_letter(o, 0, o.len());
+}
+
+lemma signed_minus(o: &[u8], m: usize)
+    requires m > 0, o.len() >= 2, o[0] == 45, row(o, 1, o.len()) == true, decimal(o, 1, o.len()) == m, o.len() == 2 || o[1] != 48
+    ensures signed_text(o, 45, m) == true
+{
+    placed_letter(o, 0, o.len());
+    placed_letter(o, 1, o.len());
+}
+
+lemma printed_plain(d: &[u8], o: &[u8], at: usize, s: &[u8], v: usize)
+    requires at < 21, d.len() == 21, o.len() == 21 - at, forall j in 0..21 - at: o[j] == d[at + j], row(d, at, 21) == true,
+        v < s.len(), s[v] != 34, s[v] != 116, s[v] != 110, s[v] != 102, whole(s, v, extent(s, v, s.len())) == true,
+        decimal(d, at, 21) == decimal(s, v, extent(s, v, s.len())), s[v] != 45 || decimal(d, at, 21) == 0, at == 20 || d[at] != 48
+    ensures content(o, s, v) == true
+{
+    decimal_part(d, o, at, 21 - at, 21);
+    signed_plain(o, s[v], decimal(d, at, 21));
+    content_number(o, s, v);
+}
+
+lemma printed_minus(d: &[u8], o: &[u8], at: usize, s: &[u8], v: usize)
+    requires 1 <= at, at < 21, d.len() == 21, o.len() == 22 - at, forall j in 0..22 - at: o[j] == d[at - 1 + j], row(d, at, 21) == true, d[at - 1] == 45,
+        v < s.len(), s[v] == 45, whole(s, v, extent(s, v, s.len())) == true,
+        decimal(d, at, 21) == decimal(s, v, extent(s, v, s.len())), decimal(d, at, 21) > 0, at == 20 || d[at] != 48
+    ensures content(o, s, v) == true
+{
+    decimal_part(d, o[1..o.len()], at, 21 - at, 21);
+    decimal_part(o, o[1..o.len()], 1, 21 - at, 22 - at);
+    signed_minus(o, decimal(d, at, 21));
+    content_number(o, s, v);
+}
+
+lemma shown_text(tape: &[u64], out: &[u8], s: &[u8], v: usize, e: usize, o: &[u8], used: usize)
+    requires same(tape, out, s, v, used) == true, e == entry(s, v), s[v] == 34, tag(tape, e) == 34, o.len() == size(tape, e), forall j in 0..o.len(): s[tape[e + 1] + j] == o[j]
+    ensures content(o, s, v) == true
+{
+    same_quote(tape, out, s, v, used);
+    string_parts(tape, out, s, v, e, used);
+    key_plain(tape, out, s, v, e, o, o.len());
+    spells_open(s, v, o);
+    content_text(o, s, v);
+}
+
+lemma shown_copy(tape: &[u64], out: &[u8], s: &[u8], v: usize, e: usize, o: &[u8], used: usize)
+    requires same(tape, out, s, v, used) == true, e == entry(s, v), s[v] == 34, tag(tape, e) == 115, used <= out.len(), o.len() == size(tape, e),
+        forall j in 0..o.len(): out[tape[e + 1] + j] == o[j]
+    ensures content(o, s, v) == true
+{
+    same_quote(tape, out, s, v, used);
+    string_parts(tape, out, s, v, e, used);
+    key_copied(tape, out, s, v, e, o, o.len());
+    spells_open(s, v, o);
+    content_text(o, s, v);
+}
+
+lemma zeros_two(a: &[u8], z: usize)
+    requires z < a.len(), a[z] == 0, rank(a, z) == 1
+    ensures rank(a, z + 1) == 2, halt(a, 1, a.len()) == z
+{
+    halt_found(a, 1, z, a.len());
+}
+
+lemma failed_more(before: usize, error: usize)
+    requires error != 0
+    ensures failed(before, error) == before + 1, failed(before, 0) == before
+{
+}
+
+const SHOWN: usize = 0;
+const ABSENT: usize = 1;
+const BEYOND: usize = 2;
+const NO_JSON: usize = 3;
+const STOPPED: usize = 4;
+const TOO_LARGE: usize = 5;
+
+const LITERALS: [u8; 15] = b"true\nfalse\nnull";
+
+const COMPLAINT: [u8; 33] = b"usage: json_get FILE KEY KEY ...\n";
+
+fn word_end(a: &[u8], from: usize, k: usize) -> usize
+    requires from <= a.len(), rank(a, from) == k
+    ensures from <= result, result <= a.len(), rank(a, result) == k, result < a.len() ==> a[result] == 0
+{
+    let mut at = from;
+    while at < a.len()
+        invariant from <= at, at <= a.len(), rank(a, at) == k
+    {
+        if a[at] == 0 { return at; }
+        at = at + 1;
+    }
+    return at;
+}
+
+fn seek(tape: &[u64], out: &[u8], s: &[u8], a: &[u8], start: usize) -> (bool, usize)
+    requires tape.len() >= 2, represents(tape, out, s, tape[0]) == true, 2 < tape[0], start <= a.len(), rank(a, start) == 2, start == halt(a, 1, a.len()) + 1
+    ensures rank(a, a.len()) >= 2, result.0 == true ==> result.1 >= 2 && result.1 % 2 == 0 && result.1 < tape[0],
+        result.0 == true ==> reached(s, a, rank(a, a.len()) - 2) == at(s, s.len(), result.1),
+        result.0 == false ==> reached(s, a, rank(a, a.len()) - 2) == s.len()
+{
+    rank_small(a, start);
+    let mut e = 2;
+    let mut from = start;
+    let mut k = 0;
+    while from < a.len()
+        invariant from <= a.len(), rank(a, from) == k + 2, from == halt(a, k + 1, a.len()) + 1, e >= 2, e % 2 == 0, e < tape[0],
+            reached(s, a, k) == at(s, s.len(), e), k + 2 <= from
+    {
+        let end = word_end(a, from, k + 2);
+        if end >= a.len() { return (true, e); }
+        halt_found(a, k + 2, end, a.len());
+        key_follows(s, a, k, from, end, e);
+        placed_same(tape, out, s, tape[0], e);
+        let (code, next) = find(tape, out, s, e, a[from..end]);
+        if code != Found::Value {
+            follow_off(s, at(s, s.len(), e), a[from..end]);
+            rank_grows(a, end + 1, a.len());
+            lost(s, a, k + 1, rank(a, a.len()) - 2);
+            return (false, 0);
+        }
+        follow_on(s, at(s, s.len(), e), a[from..end], next);
+        e = next;
+        from = end + 1;
+        k = k + 1;
+    }
+    return (true, e);
+}
+
+fn put_decimal(d: &mut [u8], value: u64) -> usize
+    requires d.len() == 21
+    ensures 1 <= result, result < 21, row(d, result, 21) == true, decimal(d, result, 21) == value, result == 20 || d[result] != 48
+{
+    let mut x = value;
+    let mut at = 21;
+    while at > 1
+        invariant 1 <= at, at <= 21, row(d, at, 21) == true, x * power(10, 21 - at) + decimal(d, at, 21) == value, at < 21 ==> x > 0, d.len() == 21
+    {
+        snapshot before = d;
+        at = at - 1;
+        d[at] = b'0' + (x % 10);
+        decimal_same(before, d, at + 1, 21);
+        row_same(before, d, at + 1, 21);
+        row_front(d, at, 21);
+        decimal_front(d, at, 21, x % 10);
+        digit_step(x, power(10, 20 - at), decimal(d, at, 21), decimal(d, at + 1, 21));
+        power_more(20 - at);
+        x = x / 10;
+        if x == 0 { return at; }
+    }
+    digits_end(x, decimal(d, 1, 21), value);
+    return 1;
+}
+
+fn write_line(text: &[u8]) -> usize with io
+    requires io.sent == 0
+    ensures io.got == old(io.got), io.ended == old(io.ended), result == SHOWN || result == STOPPED, result == STOPPED ==> io.faults > 0,
+        result == SHOWN ==> io.sent >= 1 && io.sent == text.len() + 1 && io.sent <= io.output.len() && io.output[text.len()] == 10,
+        forall j in 0..text.len(): result == SHOWN ==> io.output[j] == text[j]
+{
+    let lost = write_all(OUTPUT, text);
+    if lost != 0 { failed_more(old(io.faults), lost); return STOPPED; }
+    let more = write_all(OUTPUT, LITERALS[4..5]);
+    if more != 0 { failed_more(old(io.faults), more); return STOPPED; }
+    return SHOWN;
+}
+
+fn show(tape: &[u64], out: &[u8], s: &[u8], n: usize, e: usize) -> usize with io
+    requires represents(tape, out, s, n) == true, e >= 2, e % 2 == 0, e < n, io.sent == 0
+    ensures io.got == old(io.got), io.ended == old(io.ended), result == SHOWN || result == STOPPED || result == BEYOND, result == STOPPED ==> io.faults > 0,
+        result == SHOWN ==> io.sent >= 1 && io.sent <= io.output.len() && io.output[io.sent - 1] == 10 && content(io.output[0..io.sent - 1], s, at(s, s.len(), e)) == true,
+        result == BEYOND ==> io.sent == 0 && unprinted(s, at(s, s.len(), e)) == true
+{
+    let mut d: [u8; 21];
+    represents_parts(tape, out, s, n);
+    placed_same(tape, out, s, n, e);
+    tag_low(tape, e);
+    tag_kind(tape, out, s, at(s, s.len(), e), tape[1]);
+    let tag = tape[e] & 255;
+    let value = tape[e + 1];
+    let size = tape[e] >> 8;
+    if tag == b'"' {
+        same_quote(tape, out, s, at(s, s.len(), e), tape[1]);
+        string_parts(tape, out, s, at(s, s.len(), e), e, tape[1]);
+        if write_line(s[value..value + size]) != SHOWN { return STOPPED; }
+        assert io.sent >= 1;
+        shown_text(tape, out, s, at(s, s.len(), e), e, io.output[0..io.sent - 1], tape[1]);
+        return SHOWN;
+    }
+    if tag == b's' {
+        same_quote(tape, out, s, at(s, s.len(), e), tape[1]);
+        string_parts(tape, out, s, at(s, s.len(), e), e, tape[1]);
+        if write_line(out[value..value + size]) != SHOWN { return STOPPED; }
+        assert io.sent >= 1;
+        shown_copy(tape, out, s, at(s, s.len(), e), e, io.output[0..io.sent - 1], tape[1]);
+        return SHOWN;
+    }
+    if tag == b't' {
+        if write_line(LITERALS[0..4]) != SHOWN { return STOPPED; }
+        content_word(io.output[0..io.sent - 1], s, at(s, s.len(), e));
+        return SHOWN;
+    }
+    if tag == b'f' {
+        if write_line(LITERALS[5..10]) != SHOWN { return STOPPED; }
+        content_word(io.output[0..io.sent - 1], s, at(s, s.len(), e));
+        return SHOWN;
+    }
+    if tag == b'n' {
+        if write_line(LITERALS[11..15]) != SHOWN { return STOPPED; }
+        content_word(io.output[0..io.sent - 1], s, at(s, s.len(), e));
+        return SHOWN;
+    }
+    if tag == b'u' {
+        natural_tag(tape, s, at(s, s.len(), e), e);
+        let from = put_decimal(d, value);
+        if write_line(d[from..21]) != SHOWN { return STOPPED; }
+        assert io.sent >= 1;
+        printed_plain(d, io.output[0..io.sent - 1], from, s, at(s, s.len(), e));
+        return SHOWN;
+    }
+    if tag == b'i' {
+        negative_tag(tape, s, at(s, s.len(), e), e);
+        let from = put_decimal(d, 18446744073709551615 - value + 1);
+        snapshot digits = d;
+        d[from - 1] = b'-';
+        decimal_same(digits, d, from, 21);
+        row_same(digits, d, from, 21);
+        if write_line(d[from - 1..21]) != SHOWN { return STOPPED; }
+        assert io.sent >= 1;
+        printed_minus(d, io.output[0..io.sent - 1], from, s, at(s, s.len(), e));
+        return SHOWN;
+    }
+    if tag == b'd' {
+        fraction_tag(tape, s, at(s, s.len(), e), e);
+        beyond_number(s, at(s, s.len(), e));
+        return BEYOND;
+    }
+    if tag == b'D' {
+        large_tag(tape, s, at(s, s.len(), e), e);
+        beyond_number(s, at(s, s.len(), e));
+        return BEYOND;
+    }
+    beyond_container(s, at(s, s.len(), e));
+    return BEYOND;
+}
+
+fn stop() -> usize with io
+    ensures result == STOPPED, io.got == old(io.got), io.ended == old(io.ended), io.sent == old(io.sent), old(io.faults) <= io.faults
+{
+    if write_all(ERRORS, COMPLAINT) != 0 { return STOPPED; }
+    return STOPPED;
+}
+
+pub fn json_get(args: &[u8], tape: &mut [u64], out: &mut [u8], room: &mut [u8]) -> usize with io
+    stack 1024
+    requires io.got == 0, io.sent == 0, io.faults == 0, room.len() < 36028797018963968, tape.len() < 36028797018963968, room.len() <= out.len()
+    ensures result <= TOO_LARGE, result == SHOWN || result == ABSENT || result == BEYOND ==> io.ended == 1 && valid(io.input[0..io.got]) == true && rank(args, args.len()) >= 2,
+        result == SHOWN ==> io.sent >= 1 && io.output[io.sent - 1] == 10
+            && content(io.output[0..io.sent - 1], io.input[0..io.got], reached(io.input[0..io.got], args, rank(args, args.len()) - 2)) == true,
+        result == ABSENT ==> reached(io.input[0..io.got], args, rank(args, args.len()) - 2) == io.got,
+        result == BEYOND ==> unprinted(io.input[0..io.got], reached(io.input[0..io.got], args, rank(args, args.len()) - 2)) == true,
+        result == NO_JSON ==> io.ended == 1 && valid(io.input[0..io.got]) == false,
+        result == TOO_LARGE ==> io.ended == 1 && any_large(io.input[0..io.got], io.got) == true,
+        result == STOPPED ==> io.faults > 0 || io.got >= room.len() || rank(args, args.len()) < 2 || tape.len() < room.len() + 200,
+        result != SHOWN && result != STOPPED ==> io.sent == 0, result == STOPPED && io.sent > 0 ==> io.faults > 0
+{
+    if tape.len() < room.len() + 200 { return stop(); }
+    let first = word_end(args, 0, 0);
+    if first >= args.len() { return stop(); }
+    let second = word_end(args, first + 1, 1);
+    if second >= args.len() { return stop(); }
+    zeros_two(args, second);
+    let (file, missing) = open_input(args[first + 1..second + 1]);
+    if missing != 0 { return stop(); }
+    let (size, failure) = read_all(file, room);
+    if failure != 0 || size == room.len() { return stop(); }
+    let (reply, at) = json_read(tape, out, room[0..size]);
+    valid_same(room[0..size], io.input[0..io.got]);
+    if reply == Reply::Invalid || reply == Reply::Full { return NO_JSON; }
+    if reply == Reply::Range {
+        large_inside(room[0..size], at);
+        large_found(room[0..size], at, size);
+        large_same(room[0..size], io.input[0..io.got], size);
+        return TOO_LARGE;
+    }
+    represents_parts(tape, out, room[0..size], at);
+    some_value(room[0..size]);
+    let (there, e) = seek(tape, out, room[0..size], args, second + 1);
+    reached_same(room[0..size], io.input[0..io.got], args, rank(args, args.len()) - 2);
+    if there == false { return ABSENT; }
+    let done = show(tape, out, room[0..size], at, e);
+    if done == SHOWN { content_same(io.output[0..io.sent - 1], io.output[0..io.sent - 1], room[0..size], io.input[0..io.got], at(room[0..size], size, e)); }
+    if done == BEYOND { beyond_same(room[0..size], io.input[0..io.got], at(room[0..size], size, e)); }
+    return done;
+}

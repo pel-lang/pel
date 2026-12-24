@@ -237,6 +237,21 @@ fn run() -> Result<(), String> {
             return fs::write(Path::new(out).join("chosen.pel"), chosen).map_err(|e| e.to_string());
         }
     }
+    if let [_, action, source, out, used @ ..] = argv.as_slice() {
+        if action == "lemmas" {
+            let read = |path: &String| fs::read_to_string(path).map_err(|e| e.to_string());
+            let source = read(source)?;
+            let used = used.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+            let used = used.iter().map(String::as_str).collect::<Vec<_>>();
+            let (text, idle) = pel_core::parse::module::lemmas(&source, &used)?;
+            let out = Path::new(out);
+            fs::create_dir_all(out).map_err(|e| e.to_string())?;
+            fs::write(out.join("chosen.pel"), text).map_err(|e| e.to_string())?;
+            let idle = idle.iter().map(|name| format!("{name}\n"));
+            return fs::write(out.join("idle.txt"), idle.collect::<String>())
+                .map_err(|e| e.to_string());
+        }
+    }
     if let [_, action, source] = argv.as_slice() {
         if action == "sizes" {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;

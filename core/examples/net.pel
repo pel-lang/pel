@@ -9,34 +9,13 @@ pub fn net_open(t: &mut [u64], m: &mut [u8], k: &[u64]) -> Answer
 {
     if k.len() < SETTINGS || t.len() < BUCKETS { return Answer::Refused; }
     let conns = k[CONNS - 1];
-    let side = k[SIDE - 1];
-    let mut wide = 1;
     if conns > 0 {
-        if conns > 65536 || side < 2048 || side > WINDOW_MOST || side & side - 1 != 0 { return Answer::Refused; }
-        if m.len() / side / 2 < conns { return Answer::Refused; }
-        while wide < conns { wide = 2 * wide; }
-        if t.len() < BUCKETS + wide + conns * SLOT { return Answer::Refused; }
+        let side = k[SIDE - 1];
+        if side == 0 || m.len() / side / 2 < conns { return Answer::Refused; }
+        if !table_open(t, k) { return Answer::Refused; }
+        return Answer::Ok;
     }
     if !link_open(t, k) { return Answer::Refused; }
-    let mut shift = 0;
-    while shift < 14 && side >> shift > 65535 { shift = shift + 1; }
-    t[SHIFT] = shift;
-    t[BUCKET_MASK] = wide - 1;
-    t[TABLE] = BUCKETS + wide;
-    t[LEAST] = 200000;
-    t[LINGER] = 60000000;
-    t[DELAY] = 40000;
-    t[TRIES_MOST] = 15;
-    t[SYNS_MOST] = 6;
-    t[PORT_NEXT] = t[KEY1] & 16383;
-    let mut j = conns;
-    while j > 0 {
-        j = j - 1;
-        let c = t[TABLE] + j * SLOT;
-        slot_clear(t, c, j);
-        t[c + NEXT] = t[FREE];
-        t[FREE] = c;
-    }
     return Answer::Ok;
 }
 
@@ -81,7 +60,7 @@ pub fn net_send(t: &mut [u64], m: &mut [u8], s: &[u8], id: usize) -> (usize, Ans
     if state == CLOSED { return (0, Answer::Ended); }
     if has(t, c, M_FIN) { return (0, Answer::Refused); }
     let tail = t[c + TAIL];
-    let used = tail - most(t[c + UNA], BASE + 1);
+    let used = tail - least(tail, most(t[c + UNA], BASE + 1));
     let n = least(least(s.len(), t[SIDE] - used), STREAM_END - tail);
     if n < s.len() { mark(t, c, M_WANT); }
     if n == 0 { return (0, Answer::Again); }

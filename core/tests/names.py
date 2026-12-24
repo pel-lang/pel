@@ -55,6 +55,17 @@ def main():
         for args in ([], [b"x"], [b"FILTERBY", b"x", b"y"], [b"FILTERBY", b"PATTERN"], [b"FILTERBY", b"MODULE", b"x"]):
             if args:
                 both(b"COMMAND", b"LIST", *args)
+        def details(which, *names):
+            rows = ask(which, b"COMMAND", b"INFO", *names)
+            return [[row[0], row[1], sorted(row[2]), *row[3:6]] if type(row) is list else row for row in rows]
+
+        for some in (sorted(known), [b"GET", b"nope", b"", b"Object|Encoding", b"get|x"], [b"x" * 300]):
+            some = [x if isinstance(x, bytes) else x.encode() for x in some]
+            for x, y in zip(details(0, *some), details(1, *some), strict=True):
+                assert x == y, (x, y)
+        rows = {row[0][1].decode(): row for row in ask(0, b"COMMAND")}
+        assert rows.keys() == top and [rows[x] for x in sorted(top)] == ask(0, b"COMMAND", b"INFO", *(x.encode() for x in sorted(top)))
+        assert len(ask(0, b"COMMAND", b"INFO")) == len(top)
         both(b"COMMAND", b"nothing")
         both(b"COMMAND", b"COUNT", b"x")
         both(b"COMMAND", b"GETKEYS")

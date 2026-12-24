@@ -1,0 +1,412 @@
+use value;
+use nesting;
+use events;
+use refusals;
+use members;
+
+enum Found { Value, Missing, NoObject }
+
+lemma same_here(tape: &[u64], out: &[u8], s: &[u8], used: usize, q: usize, n: usize)
+    ensures q < n && starts(s, q) == true && represented(tape, out, s, used, n) == true ==> same(tape, out, s, q, used) == true
+{
+    induction n;
+}
+
+lemma represents_parts(tape: &[u64], out: &[u8], s: &[u8], n: usize)
+    requires represents(tape, out, s, n) == true
+    ensures tape.len() >= 2, valid(s) == true, n == entry(s, s.len()), tape[0] == n, tape[1] <= out.len(),
+        represented(tape, out, s, tape[1], s.len()) == true
+{
+}
+
+lemma number_whole(tape: &[u64], s: &[u8], v: usize, e: usize)
+    requires same_number(tape, s, v, e) == true, whole(s, v, extent(s, v, s.len())) == true
+    ensures integral(tape, e, s[v], decimal(s, v, extent(s, v, s.len()))) == true
+{
+}
+
+lemma number_part(tape: &[u64], s: &[u8], v: usize, e: usize)
+    requires same_number(tape, s, v, e) == true, whole(s, v, extent(s, v, s.len())) == false
+    ensures tape[e] == 100
+{
+}
+
+lemma integral_kinds(tape: &[u64], e: usize, first: usize, m: usize)
+    requires integral(tape, e, first, m) == true
+    ensures tape[e] == 117 || tape[e] == 105 || tape[e] == 68
+{
+}
+
+lemma number_inside(tape: &[u64], s: &[u8], p: usize, e: usize)
+    requires same_number(tape, s, p, e) == true
+    ensures e + 1 < tape.len()
+{
+}
+
+lemma number_tag(tape: &[u64], s: &[u8], p: usize, e: usize)
+    requires same_number(tape, s, p, e) == true
+    ensures e + 1 < tape.len(), tape[e] == 117 || tape[e] == 105 || tape[e] == 68 || tape[e] == 100
+{
+    number_inside(tape, s, p, e);
+    if whole(s, p, extent(s, p, s.len())) {
+        number_whole(tape, s, p, e);
+        integral_kinds(tape, e, s[p], decimal(s, p, extent(s, p, s.len())));
+    } else { number_part(tape, s, p, e); }
+}
+
+lemma word_tag(tape: &[u64], s: &[u8], p: usize, e: usize)
+    requires same_word(tape, s, p, e) == true
+    ensures tape[e] == s[p]
+{
+}
+
+lemma string_parts(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, used: usize)
+    requires same_string(tape, out, s, p, e, used) == true
+    ensures e + 1 < tape.len(), tag(tape, e) == 34 || tag(tape, e) == 115, size(tape, e) == length(s, p, quoted(s, p, s.len())),
+        tag(tape, e) == 34 ==> tape[e + 1] + size(tape, e) <= s.len(), tag(tape, e) == 115 ==> tape[e + 1] + size(tape, e) <= used,
+        spelled(tape, out, s, p, e, size(tape, e)) == true
+{
+}
+
+lemma container_parts(tape: &[u64], s: &[u8], p: usize, e: usize)
+    requires same_container(tape, s, p, e) == true
+    ensures e + 1 < tape.len(), tag(tape, e) == s[p], tape[e + 1] == entry(s, shut(s, p, s.len()))
+{
+}
+
+lemma same_tag(tape: &[u64], out: &[u8], s: &[u8], p: usize, used: usize)
+    requires same(tape, out, s, p, used) == true
+    ensures p < s.len(), entry(s, p) + 1 < tape.len(),
+        s[p] == 91 || s[p] == 123 ==> tag(tape, entry(s, p)) == s[p] && tape[entry(s, p) + 1] == entry(s, shut(s, p, s.len())),
+        s[p] != 91 && s[p] != 123 ==> tag(tape, entry(s, p)) != 91 && tag(tape, entry(s, p)) != 123
+{
+    if s[p] == 34 { string_parts(tape, out, s, p, entry(s, p), used); }
+    else if s[p] == 91 || s[p] == 123 { container_parts(tape, s, p, entry(s, p)); }
+    else if s[p] == 116 || s[p] == 102 || s[p] == 110 { word_tag(tape, s, p, entry(s, p)); }
+    else { number_tag(tape, s, p, entry(s, p)); }
+}
+
+lemma same_quote(tape: &[u64], out: &[u8], s: &[u8], p: usize, used: usize)
+    requires same(tape, out, s, p, used) == true, s[p] == 34
+    ensures same_string(tape, out, s, p, entry(s, p), used) == true
+{
+}
+
+lemma placed_same(tape: &[u64], out: &[u8], s: &[u8], n: usize, e: usize)
+    requires represents(tape, out, s, n) == true, e >= 2, e % 2 == 0, e < n
+    ensures same(tape, out, s, at(s, s.len(), e), tape[1]) == true, starts(s, at(s, s.len(), e)) == true, at(s, s.len(), e) < s.len(),
+        entry(s, at(s, s.len(), e)) == e, e + 1 < tape.len()
+{
+    represents_parts(tape, out, s, n);
+    at_found(s, s.len(), e);
+    same_here(tape, out, s, tape[1], at(s, s.len(), e), s.len());
+    same_tag(tape, out, s, at(s, s.len(), e), tape[1]);
+}
+
+lemma spelled_byte(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, j: usize, n: usize)
+    ensures j < n && spelled(tape, out, s, p, e, n) == true ==> byte(tape, out, s, e, j) == letter(s, p, quoted(s, p, s.len()), j)
+{
+    induction n;
+}
+
+lemma letters_off(s: &[u8], q: usize, key: &[u8], j: usize, n: usize)
+    requires letter(s, q, quoted(s, q, s.len()), j) != key[j]
+    ensures j < n ==> letters(s, q, key, n) == false
+{
+    induction n;
+}
+
+lemma spells_size(s: &[u8], q: usize, key: &[u8])
+    requires length(s, q, quoted(s, q, s.len())) != key.len()
+    ensures spells(s, q, key) == false
+{
+}
+
+lemma spells_open(s: &[u8], q: usize, key: &[u8])
+    requires length(s, q, quoted(s, q, s.len())) == key.len()
+    ensures spells(s, q, key) == letters(s, q, key, key.len())
+{
+}
+
+lemma byte_plain(tape: &[u64], out: &[u8], s: &[u8], e: usize, j: usize)
+    requires e + 1 < tape.len(), tag(tape, e) == 34, tape[e + 1] + j < s.len()
+    ensures byte(tape, out, s, e, j) == s[tape[e + 1] + j]
+{
+}
+
+lemma byte_copied(tape: &[u64], out: &[u8], s: &[u8], e: usize, j: usize)
+    requires e + 1 < tape.len(), tag(tape, e) != 34, tape[e + 1] + j < out.len()
+    ensures byte(tape, out, s, e, j) == out[tape[e + 1] + j]
+{
+}
+
+lemma letter_plain(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, j: usize)
+    requires e + 1 < tape.len(), tag(tape, e) == 34, spelled(tape, out, s, p, e, size(tape, e)) == true, tape[e + 1] + size(tape, e) <= s.len(), j < size(tape, e)
+    ensures letter(s, p, quoted(s, p, s.len()), j) == s[tape[e + 1] + j]
+{
+    spelled_byte(tape, out, s, p, e, j, size(tape, e));
+    byte_plain(tape, out, s, e, j);
+}
+
+lemma key_plain(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, key: &[u8], n: usize)
+    requires e + 1 < tape.len(), tag(tape, e) == 34, spelled(tape, out, s, p, e, size(tape, e)) == true, tape[e + 1] + size(tape, e) <= s.len(),
+        n <= size(tape, e), size(tape, e) == key.len(), forall j in 0..n: s[tape[e + 1] + j] == key[j]
+    ensures letters(s, p, key, n) == true
+{
+    induction n;
+    if n > 0 { letter_plain(tape, out, s, p, e, n - 1); }
+}
+
+lemma letter_copied(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, j: usize)
+    requires e + 1 < tape.len(), tag(tape, e) != 34, spelled(tape, out, s, p, e, size(tape, e)) == true, tape[e + 1] + size(tape, e) <= out.len(), j < size(tape, e)
+    ensures letter(s, p, quoted(s, p, s.len()), j) == out[tape[e + 1] + j]
+{
+    spelled_byte(tape, out, s, p, e, j, size(tape, e));
+    byte_copied(tape, out, s, e, j);
+}
+
+lemma key_copied(tape: &[u64], out: &[u8], s: &[u8], p: usize, e: usize, key: &[u8], n: usize)
+    requires e + 1 < tape.len(), tag(tape, e) != 34, spelled(tape, out, s, p, e, size(tape, e)) == true, tape[e + 1] + size(tape, e) <= out.len(),
+        n <= size(tape, e), size(tape, e) == key.len(), forall j in 0..n: out[tape[e + 1] + j] == key[j]
+    ensures letters(s, p, key, n) == true
+{
+    induction n;
+    if n > 0 { letter_copied(tape, out, s, p, e, n - 1); }
+}
+
+lemma picked_on(s: &[u8], q: usize, key: &[u8], i: usize, last: usize, found: usize)
+    requires decided(s, q, key, i, last, found) == true, spells(s, q, key) == true
+    ensures found == i + 2
+{
+}
+
+lemma picked_off(s: &[u8], q: usize, key: &[u8], i: usize, last: usize, found: usize)
+    requires decided(s, q, key, i, last, found) == true, spells(s, q, key) == false
+    ensures found == last
+{
+}
+
+lemma pick_on(s: &[u8], q: usize, key: &[u8], i: usize, last: usize)
+    requires length(s, q, quoted(s, q, s.len())) == key.len(), letters(s, q, key, key.len()) == true
+    ensures decided(s, q, key, i, last, i + 2) == true
+{
+    spells_open(s, q, key);
+}
+
+lemma pick_off(s: &[u8], q: usize, key: &[u8], i: usize, last: usize)
+    requires length(s, q, quoted(s, q, s.len())) != key.len() || letters(s, q, key, key.len()) == false
+    ensures decided(s, q, key, i, last, last) == true
+{
+    if length(s, q, quoted(s, q, s.len())) != key.len() { spells_size(s, q, key); } else { spells_open(s, q, key); }
+}
+
+lemma place_opens(s: &[u8], p: usize)
+    requires starts(s, p) == true, s[p] == 123 || s[p] == 91
+    ensures opens(s, p) == true
+{
+}
+
+lemma place_closed(s: &[u8], p: usize)
+    requires s[p] != 123, s[p] != 91
+    ensures opens(s, p) == false
+{
+}
+
+lemma walk_begin(tape: &[u64], out: &[u8], s: &[u8], n: usize, e: usize, key: &[u8])
+    requires represents(tape, out, s, n) == true, e >= 2, e % 2 == 0, e < n, s[at(s, s.len(), e)] == 123
+    ensures walked(s, at(s, s.len(), e), key, e + 2, 0) == true, tape[e + 1] == entry(s, shut(s, at(s, s.len(), e), s.len())),
+        opens(s, at(s, s.len(), e)) == true, shut(s, at(s, s.len(), e), s.len()) > 0, tape[e + 1] <= n, tape[e + 1] % 2 == 0
+{
+    represents_parts(tape, out, s, n);
+    placed_same(tape, out, s, n, e);
+    same_tag(tape, out, s, at(s, s.len(), e), tape[1]);
+    place_opens(s, at(s, s.len(), e));
+    begins_object(s, at(s, s.len(), e), key);
+    shut_facts(s, at(s, s.len(), e), s.len());
+    entry_count(s, shut(s, at(s, s.len(), e), s.len()));
+    entry_count(s, s.len());
+    rises(s, shut(s, at(s, s.len(), e), s.len()), s.len());
+}
+
+lemma pair_below(a: usize, b: usize, i: usize, n: usize)
+    requires i + 2 == 2 + 2 * a, n == 2 + 2 * b, a < b
+    ensures i + 3 < n
+{
+}
+
+lemma tag_low(tape: &[u64], e: usize)
+    ensures tag(tape, e) == tape[e] % 256
+{
+}
+
+lemma hit(s: &[u8], p: usize, key: &[u8], i: usize)
+    requires valid(s) == true, at(s, s.len(), i) < s.len(), member(s, p, at(s, s.len(), i)) == true, entry(s, at(s, s.len(), i)) == i,
+        spells(s, at(s, s.len(), i), key) == true
+    ensures noted(s, bearer(s, p, key, at(s, s.len(), i) + 1), i + 2) == true
+{
+    bearer_hit(s, p, key, at(s, s.len(), i));
+}
+
+lemma miss(s: &[u8], p: usize, key: &[u8], i: usize, found: usize)
+    requires valid(s) == true, at(s, s.len(), i) < s.len(), member(s, p, at(s, s.len(), i)) == true,
+        spells(s, at(s, s.len(), i), key) == false, noted(s, bearer(s, p, key, at(s, s.len(), i)), found) == true
+    ensures noted(s, bearer(s, p, key, at(s, s.len(), i) + 1), found) == true
+{
+    bearer_hit(s, p, key, at(s, s.len(), i));
+    noted_on(s, p, key, at(s, s.len(), i), at(s, s.len(), i) + 1, found);
+}
+
+lemma turned(s: &[u8], p: usize, key: &[u8], i: usize, last: usize, found: usize)
+    requires valid(s) == true, at(s, s.len(), i) < s.len(), member(s, p, at(s, s.len(), i)) == true, entry(s, at(s, s.len(), i)) == i,
+        noted(s, bearer(s, p, key, at(s, s.len(), i)), last) == true,
+        decided(s, at(s, s.len(), i), key, i, last, found) == true
+    ensures noted(s, bearer(s, p, key, at(s, s.len(), i) + 1), found) == true
+{
+    if spells(s, at(s, s.len(), i), key) { picked_on(s, at(s, s.len(), i), key, i, last, found); hit(s, p, key, i); } else { picked_off(s, at(s, s.len(), i), key, i, last, found); miss(s, p, key, i, last); }
+}
+
+lemma walk_key(tape: &[u64], out: &[u8], s: &[u8], n: usize, p: usize, key: &[u8], i: usize, found: usize)
+    requires represents(tape, out, s, n) == true, i < entry(s, shut(s, p, s.len())), i >= 2, i % 2 == 0, i < n, walked(s, p, key, i, found) == true
+    ensures i + 3 < n, i + 3 < tape.len(), s[at(s, s.len(), i)] == 34, at(s, s.len(), i) < s.len(), member(s, p, at(s, s.len(), i)) == true,
+        entry(s, at(s, s.len(), i)) == i, noted(s, bearer(s, p, key, at(s, s.len(), i)), found) == true
+{
+    represents_parts(tape, out, s, n);
+    walked_inner(s, p, key, i, found);
+    placed_same(tape, out, s, n, i);
+    name_first(s, p, at(s, s.len(), i));
+    value_after(s, p, at(s, s.len(), i), at(s, s.len(), i + 2));
+    apart(s, at(s, s.len(), i + 2), s.len());
+    entry_count(s, at(s, s.len(), i + 2));
+    entry_count(s, s.len());
+    placed_same(tape, out, s, n, i + 2);
+    pair_below(count(s, at(s, s.len(), i + 2)), count(s, s.len()), i, n);
+}
+
+lemma walk_scalar(tape: &[u64], out: &[u8], s: &[u8], n: usize, p: usize, key: &[u8], i: usize, found: usize)
+    requires represents(tape, out, s, n) == true, i >= 2, i % 2 == 0, i + 2 < n, member(s, p, at(s, s.len(), i)) == true,
+        opens(s, p) == true, s[p] == 123, shut(s, p, s.len()) > 0,
+        noted(s, bearer(s, p, key, at(s, s.len(), i) + 1), found) == true, tag(tape, i + 2) != 123, tag(tape, i + 2) != 91
+    ensures walked(s, p, key, i + 4, found) == true, (i + 4) % 2 == 0
+{
+    represents_parts(tape, out, s, n);
+    placed_same(tape, out, s, n, i);
+    placed_same(tape, out, s, n, i + 2);
+    same_tag(tape, out, s, at(s, s.len(), i + 2), tape[1]);
+    place_closed(s, at(s, s.len(), i + 2));
+    step_scalar(s, p, key, at(s, s.len(), i), at(s, s.len(), i + 2), found);
+}
+
+lemma walk_container(tape: &[u64], out: &[u8], s: &[u8], n: usize, p: usize, key: &[u8], i: usize, found: usize)
+    requires represents(tape, out, s, n) == true, i >= 2, i % 2 == 0, i + 2 < n, member(s, p, at(s, s.len(), i)) == true,
+        opens(s, p) == true, s[p] == 123, shut(s, p, s.len()) > 0,
+        noted(s, bearer(s, p, key, at(s, s.len(), i) + 1), found) == true, tag(tape, i + 2) == 123 || tag(tape, i + 2) == 91
+    ensures walked(s, p, key, tape[i + 3], found) == true, tape[i + 3] > i + 2, tape[i + 3] % 2 == 0
+{
+    represents_parts(tape, out, s, n);
+    placed_same(tape, out, s, n, i);
+    placed_same(tape, out, s, n, i + 2);
+    same_tag(tape, out, s, at(s, s.len(), i + 2), tape[1]);
+    place_opens(s, at(s, s.len(), i + 2));
+    step_container(s, p, key, at(s, s.len(), i), at(s, s.len(), i + 2), shut(s, at(s, s.len(), i + 2), s.len()), found);
+    entry_count(s, shut(s, at(s, s.len(), i + 2), s.len()));
+}
+
+lemma answer_some(s: &[u8], h: usize, found: usize)
+    requires noted(s, h, found) == true, found > 0
+    ensures h > 0, found == entry(s, h) + 2, found % 2 == 0, found + 1 < entry(s, s.len())
+{
+    entry_count(s, h);
+}
+
+lemma answer_none(s: &[u8], h: usize)
+    requires noted(s, h, 0) == true
+    ensures h == 0
+{
+}
+
+spec fn decided(s: &[u8], q: usize, key: &[u8], i: usize, last: usize, found: usize) -> bool {
+    if spells(s, q, key) { found == i + 2 } else { found == last }
+}
+
+fn parting(a: &[u8], b: &[u8]) -> usize
+    requires a.len() == b.len()
+    ensures result <= a.len(), forall j in 0..result: a[j] == b[j], result < a.len() ==> a[result] != b[result]
+{
+    let mut i = 0;
+    while i < a.len()
+        invariant i <= a.len(), forall j in 0..i: a[j] == b[j]
+    {
+        if a[i] != b[i] { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+fn key_of(tape: &[u64], out: &[u8], s: &[u8], i: usize, key: &[u8], last: usize) -> usize
+    requires tape.len() >= 2, represents(tape, out, s, tape[0]) == true, i >= 2, i % 2 == 0, i < tape[0], s[at(s, s.len(), i)] == 34
+    ensures decided(s, at(s, s.len(), i), key, i, last, result) == true
+{
+    represents_parts(tape, out, s, tape[0]);
+    placed_same(tape, out, s, tape[0], i);
+    same_quote(tape, out, s, at(s, s.len(), i), tape[1]);
+    string_parts(tape, out, s, at(s, s.len(), i), i, tape[1]);
+    let size = tape[i] >> 8;
+    if size != key.len() { pick_off(s, at(s, s.len(), i), key, i, last); return last; }
+    let from = tape[i + 1];
+    if tape[i] & 255 == b'"' {
+        let r = parting(s[from..from + size], key);
+        if r == size { key_plain(tape, out, s, at(s, s.len(), i), i, key, size); pick_on(s, at(s, s.len(), i), key, i, last); return i + 2; }
+        letter_plain(tape, out, s, at(s, s.len(), i), i, r);
+        letters_off(s, at(s, s.len(), i), key, r, size);
+        pick_off(s, at(s, s.len(), i), key, i, last);
+        return last;
+    }
+    let r = parting(out[from..from + size], key);
+    if r == size { key_copied(tape, out, s, at(s, s.len(), i), i, key, size); pick_on(s, at(s, s.len(), i), key, i, last); return i + 2; }
+    letter_copied(tape, out, s, at(s, s.len(), i), i, r);
+    letters_off(s, at(s, s.len(), i), key, r, size);
+    pick_off(s, at(s, s.len(), i), key, i, last);
+    return last;
+}
+
+fn find(tape: &[u64], out: &[u8], s: &[u8], e: usize, key: &[u8]) -> (Found, usize)
+    requires tape.len() >= 2, represents(tape, out, s, tape[0]) == true, e >= 2, e % 2 == 0, e < tape[0]
+    ensures result.0 == Found::Value ==> s[at(s, s.len(), e)] == 123 && bearer(s, at(s, s.len(), e), key, s.len()) > 0,
+        result.0 == Found::Value ==> result.1 == entry(s, bearer(s, at(s, s.len(), e), key, s.len())) + 2,
+        result.0 == Found::Value ==> result.1 % 2 == 0 && result.1 + 1 < tape[0],
+        result.0 == Found::Missing ==> s[at(s, s.len(), e)] == 123 && bearer(s, at(s, s.len(), e), key, s.len()) == 0,
+        result.0 == Found::NoObject ==> s[at(s, s.len(), e)] != 123
+{
+    represents_parts(tape, out, s, tape[0]);
+    placed_same(tape, out, s, tape[0], e);
+    same_tag(tape, out, s, at(s, s.len(), e), tape[1]);
+    if tape[e] & 255 != b'{' { return (Found::NoObject, 0); }
+    walk_begin(tape, out, s, tape[0], e, key);
+    let end = tape[e + 1];
+    let mut found = 0;
+    let mut i = e + 2;
+    while i < end
+        invariant i >= 2, i % 2 == 0, walked(s, at(s, s.len(), e), key, i, found) == true
+    {
+        walk_key(tape, out, s, tape[0], at(s, s.len(), e), key, i, found);
+        let last = found;
+        found = key_of(tape, out, s, i, key, last);
+        turned(s, at(s, s.len(), e), key, i, last, found);
+        tag_low(tape, i + 2);
+        let tag = tape[i + 2] & 255;
+        if tag == b'{' {
+            walk_container(tape, out, s, tape[0], at(s, s.len(), e), key, i, found);
+            i = tape[i + 3];
+        } else if tag == b'[' {
+            walk_container(tape, out, s, tape[0], at(s, s.len(), e), key, i, found);
+            i = tape[i + 3];
+        } else {
+            walk_scalar(tape, out, s, tape[0], at(s, s.len(), e), key, i, found);
+            i = i + 4;
+        }
+    }
+    walked_outer(s, at(s, s.len(), e), key, i, found);
+    if found == 0 { answer_none(s, bearer(s, at(s, s.len(), e), key, s.len())); return (Found::Missing, 0); }
+    answer_some(s, bearer(s, at(s, s.len(), e), key, s.len()), found);
+    return (Found::Value, found);
+}

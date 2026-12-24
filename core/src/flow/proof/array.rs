@@ -1,4 +1,4 @@
-use super::call::swapped;
+use super::call::{swapped, turning};
 use super::{answer, cell, plain, touched, Writer, TRY};
 use crate::arm::{input, word, Reg, FUEL};
 use crate::flow::{Claim, Node, Slot};
@@ -36,7 +36,7 @@ fn mask(spans: &[String]) -> Option<String> {
 impl Writer<'_> {
     fn arrayed(&self) -> Vec<Array> {
         let base = self.base();
-        let buffers = self.law.signature.buffers.iter();
+        let buffers = self.law.signature.placed();
         let own = buffers.filter_map(|b| {
             let slot = b.region.0;
             let at = match self.code.spots.get(&slot)? {
@@ -66,16 +66,17 @@ impl Writer<'_> {
                 .iter()
                 .map(|a| format!("placed ({}) {}", word(a.slot), a.at)),
         );
-        for b in &self.law.signature.buffers {
+        for b in self.law.signature.placed() {
             let len = self.law.signature.room(b.region);
             needs.push(format!("clear H ({}) ({len})", word(b.region.0)));
         }
         writeln!(
             self.out,
             r#"
-define hold{tag} (H:num -> bool) (G:num -> num) (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
+define hold{tag} (H:num -> bool) (G:num -> num){} (R:num -> bool) (W:num -> bool) (r:num -> num) (h:num -> num) = {};
 define yield{tag} (r:num -> num) (h:num -> num) {formals}(after:num -> num) = {};
 define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s = ?{names} m (g:num -> num). settles s (\u. {ends}) (veil H g m) (r 30) /\ still H (r 31) g G /\ yield{tag} r h {names} m;"#,
+            self.spots(),
             needs.join(" /\\ "),
             self.promised().join(" /\\ "),
         )
@@ -148,10 +149,10 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
             .collect::<Vec<_>>();
         same.extend(self.kept());
         same.extend([30, 31]);
-        if self.acting {
+        if self.manner.fueled() {
             let words = self.flow.words as Reg;
             same.extend(FUEL..=FUEL + words);
-            let streams = self.outer.signature.buffers.iter().filter(|b| b.ghost);
+            let streams = self.outer.signature.placed().filter(|b| b.stream());
             let streams = streams.flat_map(|b| [b.region.0, b.region.length()]);
             same.extend(streams.map(input));
         }
@@ -175,7 +176,7 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         let gone = arrays.iter().map(|a| format!("o{}, ", a.slot));
         let gone = gone.collect::<String>();
         line(format!("have calm \"!j. 16 <= j ==> q j = r j\" {{ intro_as \"j\"; take \"p\"; {away}rewrite [made, UPDATE_def, {gone}select_no] }}"));
-        let buffers = self.outer.signature.buffers.iter();
+        let buffers = self.outer.signature.placed();
         let buffers = buffers.map(|b| (b.region.0, self.outer.signature.room(b.region)));
         let buffers = buffers.collect::<Vec<_>>();
         for (a, n) in &buffers {
@@ -231,8 +232,11 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         };
         let mut held = self.known(first).claims;
         held.retain(Claim::is_plain);
-        let stated = self.flow.blocks[first].stated.clone();
-        for (i, (_, raw)) in stated.iter().enumerate() {
+        let globals = self.flow.globals.iter().map(|&f| f.into());
+        let mut stated = globals.collect::<Vec<Claim>>();
+        let later = self.flow.blocks[first].stated.iter();
+        stated.extend(later.map(|c| c.1.clone()));
+        for (i, raw) in stated.iter().enumerate() {
             let real = self.flow.recall_claim(raw, ends.0, ends.1);
             let swaps = self.swaps_by(raw, &real, &held, &names, &facts)?;
             if swaps.is_empty() {
@@ -247,19 +251,27 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
                 self.flow.announce(&real, &names)
             ));
             line(format!(
-                "have need{i} \"{}\" {{ intro; {}rewrite [{}]; {known} }}",
+                "have need{i} \"{}\" {{ intro; {}{}{known} }}",
                 self.flow.announce(raw, &names),
                 swaps.join(" "),
-                swapped(swaps.len())
+                turning(raw, &real, swaps.len())
             ));
         }
-        line(format!("have ready \"hold{tag} K G R W q e\" {{ unfold [hold{tag}_def]; rewrite [{rules}]; conjs >> {TRY} }}"));
+        let tables = self.addresses();
+        line(format!("have ready \"hold{tag} K G{tables} R W q e\" {{ unfold [hold{tag}_def]; rewrite [{rules}]; conjs >> {TRY} }}"));
         line(format!(
-            "have allowed \"hold{tag} K G R W q e\" {{ assumption }}"
+            "have allowed \"hold{tag} K G{tables} R W q e\" {{ assumption }}"
         ));
         line(format!("unfold_at allowed [hold{tag}_def]"));
+        if let (Some(was), Some(now)) = (self.manned("r"), self.manned("q")) {
+            let room = word(self.law.signature.crew().map_or(0, |r| r.0));
+            let next = word(self.law.signature.crew().map_or(0, |r| r.0) + 1);
+            line(format!("have e15 \"q 15 = r 15\" {{ {{ {put} }} | {{ rewrite [made]; simp [UPDATE_def] }} }}"));
+            line(format!("have filed \"filed q\" {{ have old \"{was}\" {{ assumption }}; unfold_at old [manned_def]; have link \"r 15 < WORD\" {{ apply filed_link; assumption }}; have back \"r 30 < WORD\" {{ apply filed_back; assumption }}; apply filed_same \"r\" {{ assumption }} {{ arith }} {{ arith }} {{ intro; apply calm >> assumption }} }}"));
+            line(format!("have manned \"{now}\" {{ apply manned_same \"f\" \"act\" \"J\" \"Q\" \"{room}\" \"{next}\" \"r\" {{ assumption }} {{ assumption }} {{ arith }} {{ arith }} }}"));
+        }
         line("rewrite [turned]".into());
-        let follow = if self.acting { "acts_follow" } else { "follow" };
+        let follow = self.manner.follow();
         line(format!("apply {follow} \"over{tag} K G q e\""));
         let before = std::mem::take(&mut out);
         let known = self.known(first).texts(self.flow, &plain).len();
@@ -296,7 +308,7 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         line(format!("unfold_at gave [yield{tag}_def, {rules}]"));
         let writes = |outer: bool| {
             let law = if outer { self.outer } else { self.law };
-            let buffers = law.signature.buffers.iter();
+            let buffers = law.signature.placed();
             let written = buffers.filter(|b| law.signature.writes(b.region));
             let spans = written.map(|b| {
                 let slot = b.region.0;
@@ -396,7 +408,7 @@ define over{tag} (H:num -> bool) (G:num -> num) (r:num -> num) (h:num -> num) s 
         }
         line("have joined \"veil K g m = veil H (veil A m g) w\" { rewrite [hide, last]; have s \"veil H (veil A m g) (veil A h m) = veil (minus H A) g m\" { apply veil_join; assumption }; rewrite [s] }".into());
         line("have quiet \"still H (r 31) (veil A m g) G\" { have s \"still K (q 31) g G\" { assumption }; unfold_at s [hide, e31]; apply still_join >> assumption }".into());
-        let leave = if self.acting { "acts_leave" } else { "leave" };
+        let leave = self.manner.leave();
         line(format!("rewrite [shape, joined]; apply {leave}"));
         let mut exists = String::new();
         for v in &answers {

@@ -1,0 +1,171 @@
+spec fn total(s: &[u64], n: usize) -> usize {
+    if n == 0 { 0 } else { total(s, n - 1).wrapping_add(s[n - 1]) }
+}
+
+lemma assoc(a: usize, b: usize, c: usize)
+    ensures a.wrapping_add(b).wrapping_add(c) == a.wrapping_add(b.wrapping_add(c))
+{
+}
+
+lemma small(s: &[u64], n: usize)
+    ensures total(s, n) <= 18446744073709551615
+{
+    induction n;
+}
+
+lemma joined(s: &[u64], p: usize, n: usize)
+    requires p + n <= s.len()
+    ensures total(s, p + n) == total(s, p).wrapping_add(total(s[p..], n))
+{
+    small(s, p);
+    induction n;
+    assoc(total(s, p), total(s[p..], n - 1), s[p + n - 1]);
+}
+
+lemma view(s: &[u64], p: usize, m: usize, n: usize)
+    requires p + n <= m, m <= s.len()
+    ensures total(s[p..m], n) == total(s[p..], n)
+{
+    induction n;
+}
+
+lemma piece(s: &[u64], p: usize, m: usize)
+    requires p <= m, m <= s.len()
+    ensures total(s, m) == total(s, p).wrapping_add(total(s[p..m], m - p))
+{
+    view(s, p, m, m - p);
+    joined(s, p, m - p);
+}
+
+lemma parts(s: &[u64], part: &[u64], k: usize)
+    requires k <= 4, part.len() == 4,
+        forall i in 0..4: part[i] == total(s[i * s.len() / 4..(i + 1) * s.len() / 4], (i + 1) * s.len() / 4 - i * s.len() / 4)
+    ensures total(part, k) == total(s, k * s.len() / 4)
+{
+    induction k;
+    piece(s, (k - 1) * s.len() / 4, k * s.len() / 4);
+}
+
+fn add(a: &[u64]) -> u64
+    ensures result == total(a, a.len())
+{
+    let mut all = 0;
+    for i in 0..a.len()
+        invariant all == total(a, i)
+    {
+        all = all.wrapping_add(a[i]);
+    }
+    return all;
+}
+
+pub fn sum_four(a: &[u64], threads: &mut Threads) -> u64 with io stack 32768
+    ensures result == total(a, a.len())
+{
+    let mut part: [u64; 4];
+    together i in 0..4
+        ensures part[i] == total(a[i * a.len() / 4..(i + 1) * a.len() / 4], (i + 1) * a.len() / 4 - i * a.len() / 4)
+    {
+        part[i] = add(a[i * a.len() / 4..(i + 1) * a.len() / 4]);
+    } stack 4096;
+    parts(a, part, 4);
+    return add(part);
+}
+
+fn number(i: usize) -> u64
+    ensures result == i
+{
+    return i;
+}
+
+pub fn numbers(threads: &mut Threads) -> u64 with io stack 32768
+    ensures result == 3
+{
+    let mut part: [u64; 8];
+    together i in 0..8
+        ensures part[i] == i
+    {
+        part[i] = number(i);
+    } stack 4096;
+    return part[3];
+}
+
+fn multiple(x: u64, i: usize) -> u64
+    ensures result == x.wrapping_mul(i)
+{
+    return x.wrapping_mul(i);
+}
+
+pub fn multiples(out: &mut [u64], x: u64, threads: &mut Threads) -> u64 with io stack 32768
+    ensures forall i in 0..out.len(): out[i] == x.wrapping_mul(i)
+{
+    together i in 0..out.len()
+        ensures out[i] == x.wrapping_mul(i)
+    {
+        out[i] = multiple(x, i);
+    } stack 4096;
+    return x;
+}
+
+pub fn first_sums(out: &mut [u64], a: &[u64], n: usize, threads: &mut Threads) -> usize with io stack 32768
+    requires n <= a.len(), out.len() >= 8
+    ensures forall i in 0..8: out[i] == total(a[i * n / 8..(i + 1) * n / 8], (i + 1) * n / 8 - i * n / 8)
+{
+    together i in 0..8
+        ensures out[i] == total(a[i * n / 8..(i + 1) * n / 8], (i + 1) * n / 8 - i * n / 8)
+    {
+        out[i] = add(a[i * n / 8..(i + 1) * n / 8]);
+    } stack 4096;
+    return n;
+}
+
+fn deep(a: &[u64], x: usize) -> u64
+{
+    let mut own: [u64; 16];
+    for i in 0..16 {
+        own[i] = x;
+    }
+    if x < a.len() { own[x % 16] = a[x]; }
+    return add(own);
+}
+
+fn round(out: &mut [u64], a: &[u64], threads: &mut Threads) -> usize
+{
+    together i in 0..out.len() {
+        out[i] = deep(a, i);
+    } stack 8192;
+    return 0;
+}
+
+pub fn rounds(out: &mut [u64], a: &[u64], threads: &mut Threads) -> u64 with io stack 65536
+{
+    let mut all = 0;
+    for k in 0..3 {
+        all = all.wrapping_add(round(out, a, threads));
+    }
+    return add(out);
+}
+
+fn mixed(a: &[u32], n: usize, i: usize) -> u64
+    ensures a.len() == 0 ==> result == n.wrapping_add(i)
+{
+    let mut all = n.wrapping_add(i);
+    for k in 0..a.len()
+        invariant k <= a.len(), k == 0 ==> all == n.wrapping_add(i)
+    {
+        all = all.wrapping_add(a[k]);
+    }
+    return all;
+}
+
+pub fn some(out: &mut [u64], a: &[u32], n: usize, threads: &mut Threads) -> usize with io stack 32768
+    ensures forall i in 1..result: a.len() == 0 ==> out[i] == n.wrapping_add(i)
+{
+    if n > out.len() || n > 1000 { return 0; }
+    together i in 0..n
+        ensures a.len() == 0 ==> out[i] == n.wrapping_add(i)
+    {
+        out[i] = mixed(a, n, i);
+    } stack 4096;
+    if n > 0 { out[0] = out[0] ^ 1; }
+    return n;
+}

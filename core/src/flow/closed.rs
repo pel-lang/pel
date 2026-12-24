@@ -6,6 +6,8 @@ use std::fmt::Write;
 
 const FUEL: usize = 4_000_000;
 const DEPTH: usize = 900;
+const CELL: usize = 32;
+pub(super) const LARGE: usize = 64;
 
 struct Run<'a> {
     flow: &'a Flow,
@@ -115,8 +117,70 @@ impl Flow {
     pub(super) fn codes(&self, k: usize) -> Option<Vec<String>> {
         let mut out = BTreeSet::from([k]);
         self.uses(k, &mut out).then_some(())?;
-        let names = out.iter().map(|k| format!("{}_code", self.specs[*k].name));
+        let names = out.iter().flat_map(|&k| {
+            let name = &self.specs[k].name;
+            let cells = self.blocks(k).len();
+            let cells = (0..cells).map(move |i| format!("cell_{i}_{name}_code"));
+            cells.chain([format!("{name}_code")])
+        });
         Some(names.collect())
+    }
+
+    fn blocks(&self, k: usize) -> Vec<&Tree> {
+        let def = &self.specs[k];
+        let mut out = Vec::new();
+        if def.descent.is_none() && def.step.count() > LARGE {
+            let mut open = vec![&def.step];
+            while let Some(tree) = open.pop() {
+                match tree {
+                    Tree::Test(_, yes, no) if tree.count() > CELL => {
+                        open.extend([&**no, &**yes]);
+                    }
+                    tree => out.push(tree),
+                }
+            }
+        }
+        out
+    }
+
+    fn outline(&self, tree: &Tree, name: &str, formals: &str, at: &mut usize) -> String {
+        match tree {
+            Tree::Test(fact, yes, no) if tree.count() > CELL => {
+                let yes = self.outline(yes, name, formals, at);
+                let no = self.outline(no, name, formals, at);
+                format!(
+                    "(if {} then {yes} else {no})",
+                    self.state(*fact, &super::plain)
+                )
+            }
+            _ => {
+                *at += 1;
+                format!("(cell_{}_{name} {formals})", *at - 1)
+            }
+        }
+    }
+
+    fn block_codes(&self, k: usize) -> String {
+        let def = &self.specs[k];
+        let (name, binders, formals) = (&def.name, def.binders(), def.formals().join(" "));
+        let mut out = String::new();
+        let mut opened = format!("{name}_def");
+        for (i, tree) in self.blocks(k).into_iter().enumerate() {
+            let text = self.formula(tree, &super::plain);
+            writeln!(
+                out,
+                "define cell_{i}_{name} {binders} = {text};\ntheorem cell_{i}_{name}_code: !{binders}. cell_{i}_{name} {formals} = {text}\nproof intro; unfold [cell_{i}_{name}_def]; rewrite [reflexive] qed"
+            )
+            .unwrap();
+            write!(opened, ", cell_{i}_{name}_def").unwrap();
+        }
+        let upper = self.outline(&def.step, name, &formals, &mut 0);
+        writeln!(
+            out,
+            "theorem {name}_code: !{binders}. {name} {formals} = {upper}\nproof intro; unfold [{opened}]; rewrite [reflexive] qed"
+        )
+        .unwrap();
+        out
     }
 
     pub(super) fn code(&self, k: usize) -> String {
@@ -127,6 +191,9 @@ impl Flow {
         let formals = def.formals().join(" ");
         if def.words == 0 {
             return String::new();
+        }
+        if !self.blocks(k).is_empty() {
+            return self.block_codes(k);
         }
         let (Some(w), Some(base)) = (def.descent, &def.base) else {
             return format!("theorem {name}_code: !{binders}. {name} {formals} = {step}\nproof intro; unfold [{name}_def]; rewrite [reflexive] qed\n");

@@ -330,7 +330,7 @@ fn called(lines: &[Line], out: &mut Vec<String>) {
 }
 
 fn plain(signature: &Signature) -> bool {
-    signature.words.is_empty() && signature.buffers.iter().all(|b| !b.ghost)
+    signature.words.is_empty() && signature.buffers.iter().all(|b| !b.stream())
 }
 
 fn openable(f: &Function) -> Result<(), String> {
@@ -352,7 +352,7 @@ fn opened(
 ) -> Option<Inline> {
     let given = &callee.signature;
     let kinds = callee.results();
-    if args.len() != given.buffers.len() + given.scalars.len() || names.len() != kinds.len() {
+    if args.len() != given.real().count() + given.scalars.len() || names.len() != kinds.len() {
         return None;
     }
     let prefix = callee.name.clone();
@@ -369,8 +369,7 @@ fn opened(
         prefix,
     };
     let mut slots = given
-        .buffers
-        .iter()
+        .real()
         .map(|b| (b.region.0, &b.name, Err(b)))
         .chain(given.scalars.iter().map(|v| (v.slot, &v.name, Ok(v.width))))
         .collect::<Vec<_>>();
@@ -419,6 +418,21 @@ fn opened(
             scope.before.insert(own.clone(), saved);
         }
         scope.slices.insert(own.clone(), view);
+    }
+    for table in given.buffers.iter().filter(|b| b.table()) {
+        if given.has_writes() {
+            let saved = format!("{}.old", scope.own(&table.name));
+            head.push(Line(
+                line,
+                Stmt::Snapshot(saved.clone(), table.name.clone()),
+            ));
+            scope.before.insert(table.name.clone(), saved);
+        }
+        let view = View {
+            name: table.name.clone(),
+            part: None,
+        };
+        scope.slices.insert(table.name.clone(), view);
     }
     scope.saves(&callee.body);
     let results = names.into_iter().zip(kinds);
@@ -476,6 +490,9 @@ pub(super) fn expand(function: &mut Function) -> Result<(), String> {
     let mut live = BTreeSet::new();
     let mut next = Vec::new();
     called(&function.body, &mut next);
+    for h in helpers.iter().filter(|h| !h.inline) {
+        called(&h.body, &mut next);
+    }
     while let Some(f) = next.pop() {
         if let Some(h) = helpers.iter().find(|h| h.name == f) {
             if live.insert(f) {

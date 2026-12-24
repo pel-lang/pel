@@ -13,10 +13,10 @@ EPOCH = datetime.date(1970, 1, 1)
 NAMES = ["", "a", "ab", "O", "say \"hi\"", "one, two", "two\nlines", "ünï", "abcdefghijklmnopq", " x "]
 
 
-def run(query, **given):
+def run(query, *threads, **given):
     file = work / "query"
     file.write_text(query)
-    return subprocess.run([tool, file], capture_output=True, timeout=300, **given)
+    return subprocess.run([tool, file, *threads], capture_output=True, timeout=300, **given)
 
 
 def rows(query):
@@ -141,7 +141,7 @@ def refused():
         assert (done.returncode, done.stderr) == (1, b"wrong value in row 2 of table u\n"), (text, done)
     assert run(columns("none", "t") + "scan t\n").returncode == 2
     assert subprocess.run([tool, work / "none"], capture_output=True).returncode == 2
-    assert subprocess.run([tool], capture_output=True).stderr == b"usage: column FILE\n"
+    assert subprocess.run([tool], capture_output=True).stderr == b"usage: column FILE [THREADS]\n"
 
 
 def changed():
@@ -162,7 +162,36 @@ def changed():
         assert done.returncode in (0, 1, 2), (bytes(query), bytes(data), done)
 
 
+def threads():
+    many = [(rng.randrange(-9, 90), rng.randrange(10**6), rng.choice(NAMES)) for _ in range(150000)]
+    with (work / "many").open("w", newline="") as file:
+        csv.writer(file, lineterminator="\n").writerows(many)
+    query = f"table m {work / 'many'}\ncolumn a i64\ncolumn b i64\ncolumn c text\nstore s0 200 5 6 1\nstore s1 100000 2 14\n"
+    query += "scan m\nrange a 7 60\nrange b 0 9000\nload r0 b\nload r1 a\nkeep s1 r0,r1 1\n"
+    query += "scan m\nload r2 b\nload r3 a\njoin s1 r2\ntake r4 r3\nfetch r5 1\ngroup s0 r5\nsum 1 r4\ncount 3\nmin 4 r4\n"
+    query += "sort s0 3,0 desc,asc\nsorted s0\nfetch r0 0\ntotal r1 1\nfetch r2 3\nfetch r3 4\nemit r0,r1,r2,r3\nprint int int int int\n"
+    whole = run(query)
+    assert whole.returncode == 0 and whole.stdout.count(b"\n") == 54, whole
+    for count in ("1", "2", "5", "128"):
+        done = run(query, count)
+        assert (done.returncode, done.stdout) == (0, whole.stdout), (count, done)
+    for wrong in ("0", "x", "129", "-1"):
+        assert run(query, wrong).returncode == 2, wrong
+    partners = {}
+    for a, b, _ in many:
+        if 7 <= a <= 60 and b <= 9000:
+            partners.setdefault(b, []).append(a)
+    cells = {}
+    for a, b, _ in many:
+        for key in partners.get(b, ()):
+            total, count, least = cells.get(key, (0, 0, a))
+            cells[key] = total + a, count + 1, min(least, a)
+    wanted = sorted(((k, *v) for k, v in cells.items()), key=lambda x: (-x[2], x[0]))
+    assert whole.stdout.decode() == "".join(",".join(map(str, row)) + "\n" for row in wanted)
+
+
 copies()
+threads()
 groups()
 joins()
 refused()

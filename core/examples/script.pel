@@ -25,6 +25,7 @@ use containers;
 use twin;
 use commands;
 use session;
+use counts;
 use limit;
 use lua_compile;
 use lua_run;
@@ -105,6 +106,8 @@ const E_ARITY: usize = 3;
 const E_ARGUMENTS: usize = 4;
 const E_ONE: usize = 5;
 const E_FULLNESS: usize = 6;
+const E_ASTRAY: usize = 9;
+const H_ASTRAY: usize = 928;
 const E_LOG: usize = 7;
 
 fn script_park(g: &[u8]) -> usize
@@ -374,6 +377,8 @@ fn script_ready(g: &mut [u8], entry: usize, s: &[u8], at: usize, keys: usize, ar
     g.write_u64_le(H_ERR, 0);
     g.write_u64_le(M_ON, 0);
     g.write_u64_le(H_LOADING, 0);
+    g.write_u64_le(H_LASTING, 0);
+    g.write_u64_le(H_ASTRAY, 0);
     g.write_u64_le(H_LIBRARY, g.read_u32_le(entry + 4) & F_LIBRARY);
     g.write_u64_le(C_LIBRARY, g.read_u32_le(entry + 4) & F_LIBRARY);
     g.write_u64_le(H_SORT, L_NIL);
@@ -432,6 +437,9 @@ fn script_error(g: &mut [u8], what: usize) -> usize
     if what == E_FORBIDDEN {
         g.write(d, b"ERR This Redis command is not allowed from script");
         n = 49;
+    } else if what == E_ASTRAY {
+        g.write(d, b"ERR this server has only database 0 and this script asked for another one");
+        n = 73;
     } else if what == E_ABSENT {
         g.write(d, b"ERR Unknown Redis command called from script");
         n = 44;
@@ -699,7 +707,9 @@ fn script_call(x: &mut [u64], m: &mut [u8], g: &mut [u8], at: usize, n: usize, i
         } else {
             let (state, _, _, a, b, _, _, _) = parse(g[from..end]);
             let verb = naming(g[from..end], a, b);
-            if state == 1 {
+            if g.read_u64_le(H_ASTRAY) != 0 && verb != SELECT && verb != PING {
+                v = script_error(g, E_ASTRAY);
+            } else if state == 1 {
                 let reads = script_reads(verb, first);
                 if reads == false && g.read_u64_le(H_READS) != 0 { v = script_error(g, E_READONLY); } else { v = script_roomy(x, m, g, verb, end - from); }
             }
@@ -713,9 +723,13 @@ fn script_call(x: &mut [u64], m: &mut [u8], g: &mut [u8], at: usize, n: usize, i
             if stuck == true { size = wait_late(g[end..to], x[PLACE + VERB]); }
             if x[PLACE + CHANGES] != before { g.write_u64_le(H_WROTE, 1); }
             let verb = x[PLACE + VERB];
+            if verb != MOVED && size != 0 { count_reply(x, g[from..end], g[end..end + size], true); }
             if size == 0 {
                 lua_say(g, S_LONG, 0, 0);
                 return 0;
+            }
+            if verb == SELECT {
+                if g[end] == b'+' { g.write_u64_le(H_ASTRAY, 0); } else if g.read_u64_le(end) == b"-ERR DB " { g.write_u64_le(H_ASTRAY, 1); }
             }
             if verb == MOVED {
                 v = script_moved(g, first);

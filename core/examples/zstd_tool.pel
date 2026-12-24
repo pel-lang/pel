@@ -6,18 +6,18 @@ const DAMAGED: usize = 1;
 const FAILED: usize = 2;
 const PIECE: usize = 1048576;
 const SPACE: usize = 134217728;
-const NEEDS: usize = 8208;
+const NEEDS: usize = 8720;
 const HOLDS: usize = 131200;
 const USUAL: usize = 134217728;
 
 const NOW: usize = 0;
-const FORCE: usize = 8192;
-const NAMES: usize = 8193;
-const SOURCE: usize = 8194;
-const TARGET: usize = 8196;
-const PAGES: usize = 8198;
-const LIMIT: usize = 8200;
-const WANTS: usize = 8201;
+const FORCE: usize = 8704;
+const NAMES: usize = 8705;
+const SOURCE: usize = 8706;
+const TARGET: usize = 8708;
+const PAGES: usize = 8710;
+const LIMIT: usize = 8712;
+const WANTS: usize = 8713;
 
 const WINDOWED: usize = b"--long=";
 

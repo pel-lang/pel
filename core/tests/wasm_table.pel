@@ -1,0 +1,7 @@
+use wasm;
+
+pub fn table_ok(m: &[u64]) -> bool
+{
+    if m.len() < HEAD { return false; }
+    return finished(m);
+}

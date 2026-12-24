@@ -56,11 +56,41 @@ const S_TEXT: usize = 3;
 const S_WIDE: usize = 4;
 const S_LETTERS: usize = 5;
 
-fn word_at(s: &[u8], from: usize, end: usize) -> u64 {
+spec fn counted(c: &[u64]) -> bool {
+    if RESULT_AT + 2 * STEP <= c.len() {
+        c[STEPS_MADE] <= MOST_STEPS && c[TABLES_MADE] <= MOST_TABLES && c[COLUMNS_MADE] <= MOST_COLUMNS
+            && c[SHAPES_MADE] <= MOST_SHAPES && c[DATA_END] < LIMIT + 8
+    } else { false }
+}
+
+spec fn owned(c: &[u64], k: usize) -> bool {
+    if k < MOST_TABLES && COLUMNS_AT <= c.len() {
+        c[TABLES_AT + TABLE_SIZE * k + FIRST_COLUMN] + c[TABLES_AT + TABLE_SIZE * k + COUNTED] <= c[COLUMNS_MADE]
+    } else { false }
+}
+
+lemma counted_builds(c: &[u64])
+    requires RESULT_AT + 2 * STEP <= c.len(), c[STEPS_MADE] <= MOST_STEPS, c[TABLES_MADE] <= MOST_TABLES,
+        c[COLUMNS_MADE] <= MOST_COLUMNS, c[SHAPES_MADE] <= MOST_SHAPES, c[DATA_END] < LIMIT + 8
+    ensures counted(c) == true
+{}
+
+lemma owned_kept(a: &[u64], b: &[u64], k: usize)
+    requires owned(a, k) == true, a.len() == b.len(), a[COLUMNS_MADE] <= b[COLUMNS_MADE],
+        b[TABLES_AT + TABLE_SIZE * k + FIRST_COLUMN] == a[TABLES_AT + TABLE_SIZE * k + FIRST_COLUMN],
+        b[TABLES_AT + TABLE_SIZE * k + COUNTED] == a[TABLES_AT + TABLE_SIZE * k + COUNTED]
+    ensures owned(b, k) == true
+{}
+
+fn word_at(s: &[u8], from: usize, end: usize) -> u64
+    requires from <= end, end <= s.len()
+{
     if end - from > 8 { return 0; }
     let mut x = 0;
     let mut i = end;
-    while i > from {
+    while i > from
+        invariant from <= i, i <= end
+    {
         i = i - 1;
         x = x << 8 | s[i];
     }
@@ -130,21 +160,43 @@ fn store_word(w: u64) -> u64 {
     return 0;
 }
 
-fn next_word(s: &[u8], at: usize, end: usize) -> (usize, usize) {
+fn next_word(s: &[u8], at: usize, end: usize) -> (usize, usize)
+    requires at <= end, end <= s.len()
+    ensures at <= result.0, result.0 <= result.1, result.1 <= end
+{
     let mut i = at;
-    while i < end {
+    while i < end
+        invariant at <= i, i <= end
+    {
         if s[i] > 32 { break; }
         i = i + 1;
     }
     let from = i;
-    while i < end {
+    while i < end
+        invariant from <= i, i <= end
+    {
         if s[i] <= 32 { break; }
         i = i + 1;
     }
     return (from, i);
 }
 
-fn plain_number(s: &[u8], from: usize, end: usize) -> (u64, bool) {
+fn places_of(s: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= s.len()
+{
+    let mut i = from;
+    while i < end
+        invariant i <= end
+    {
+        i = i + 1;
+        if s[i - 1] == b'.' { return end - i; }
+    }
+    return 0;
+}
+
+fn plain_number(s: &[u8], from: usize, end: usize) -> (u64, bool)
+    requires from <= end, end <= s.len()
+{
     if from == end { return (0, false); }
     let w = word_at(s, from, end);
     if w == W_MIN { return (TOP, true); }
@@ -155,21 +207,16 @@ fn plain_number(s: &[u8], from: usize, end: usize) -> (u64, bool) {
             return (d, good);
         }
     }
-    let mut places = 0;
-    let mut i = from;
-    while i < end {
-        if s[i] == b'.' {
-            places = end - i - 1;
-            break;
-        }
-        i = i + 1;
-    }
+    let places = places_of(s, from, end);
     if places > 18 { return (0, false); }
     let (x, fine) = number_value(s, from, end, places);
     return (x, fine);
 }
 
-fn small_number(s: &[u8], from: usize, end: usize, letter: usize, most: usize) -> usize {
+fn small_number(s: &[u8], from: usize, end: usize, letter: usize, most: usize) -> usize
+    requires from <= end, end <= s.len()
+    ensures result == ONES || result <= most
+{
     let mut i = from;
     if letter != 0 {
         if from >= end { return ONES; }
@@ -182,43 +229,60 @@ fn small_number(s: &[u8], from: usize, end: usize, letter: usize, most: usize) -
     return x;
 }
 
-fn find_name(cells: &[u64], s: &[u8], base: usize, size: usize, count: usize, from: usize, end: usize) -> usize {
+fn find_name(cells: &[u64], s: &[u8], base: usize, count: usize, from: usize, end: usize) -> usize
+    requires count <= MOST_COLUMNS, base + COLUMN_SIZE * count <= cells.len(), from <= end, end <= s.len()
+    ensures result == ONES || result < count
+{
+    let n = end - from;
     let mut k = count;
-    while k > 0 {
+    while k > 0
+        invariant k <= count
+    {
         k = k - 1;
-        let at = base + size * k;
-        if cells[at + NAME_SIZE] == end - from {
-            if same_text(s, cells[at + NAME], from, end - from) { return k; }
+        let at = base + COLUMN_SIZE * k;
+        let name = cells[at + NAME];
+        if cells[at + NAME_SIZE] == n && name <= s.len() - n {
+            if same_text(s, name, from, n) { return k; }
         }
     }
     return ONES;
 }
 
-fn list_part(s: &[u8], at: usize, end: usize) -> usize {
+fn list_part(s: &[u8], at: usize, end: usize) -> usize
+    requires at <= end, end <= s.len()
+    ensures at <= result, result <= end
+{
     let mut i = at;
-    while i < end {
+    while i < end
+        invariant at <= i, i <= end
+    {
         if s[i] == b',' { return i; }
         i = i + 1;
     }
     return end;
 }
 
-fn order_of(s: &[u8], from: usize, end: usize) -> usize {
-    let mut flags = 0;
-    let mut stop = end;
-    if end - from > 6 {
-        if s[end - 6] == b'-' && word_at(s, end - 5, end) == b"first" {
-            flags = 2;
-            stop = end - 6;
-        }
-    }
-    let w = word_at(s, from, stop);
+fn order_word(s: &[u8], from: usize, end: usize, flags: usize) -> usize
+    requires from <= end, end <= s.len(), flags <= 2
+{
+    let w = word_at(s, from, end);
     if w == b"asc" { return flags; }
     if w == b"desc" { return flags + 1; }
     return ONES;
 }
 
-fn list_of(s: &[u8], from: usize, end: usize, how: usize) -> (u64, u64, usize) {
+fn order_of(s: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= s.len()
+{
+    if end - from > 6 {
+        if s[end - 6] == b'-' && word_at(s, end - 5, end) == b"first" { return order_word(s, from, end - 6, 2); }
+    }
+    return order_word(s, from, end, 0);
+}
+
+fn list_of(s: &[u8], from: usize, end: usize, how: usize) -> (u64, u64, usize)
+    requires from <= end, end <= s.len(), s.len() < LIMIT
+{
     let mut at = from;
     let mut low = 0;
     let mut high = 0;
@@ -228,7 +292,9 @@ fn list_of(s: &[u8], from: usize, end: usize, how: usize) -> (u64, u64, usize) {
     if how == KEY_LIST && end - from == 1 {
         if s[from] == b'-' { return (0, 0, 0); }
     }
-    while at < end {
+    while at < end
+        invariant n <= most, most <= 16
+    {
         let stop = list_part(s, at, end);
         let mut x = 0;
         if how == ORDER_LIST { x = order_of(s, at, stop); } else {
@@ -237,7 +303,8 @@ fn list_of(s: &[u8], from: usize, end: usize, how: usize) -> (u64, u64, usize) {
             }
         }
         if x == ONES || n == most { return (0, 0, 99); }
-        if n < 8 { low = low | x << 8 * n; } else { high = high | x << 8 * (n - 8); }
+        let part = x << (8 * n & 63);
+        if n < 8 { low = low | part; } else { high = high | part; }
         n = n + 1;
         at = stop + 1;
     }
@@ -245,7 +312,10 @@ fn list_of(s: &[u8], from: usize, end: usize, how: usize) -> (u64, u64, usize) {
     return (low, high, n);
 }
 
-fn put_list(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end: usize) -> bool {
+fn put_list(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end: usize) -> bool
+    requires p + STEP <= cells.len(), p < LIMIT, from <= end, end <= s.len(), s.len() < LIMIT
+    ensures forall j in 0..cells.len(): j < p ==> cells[j] == old(cells[j])
+{
     let (low, high, n) = list_of(s, from, end, how);
     if n > 16 { return false; }
     if how == VALUES_LIST {
@@ -259,100 +329,119 @@ fn put_list(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end:
         return n == cells[p + D];
     }
     cells[p + B] = low;
-    if how == CELL_LIST { cells[p + D] = n; } else { cells[p + C] = n; }
+    let mut field = C;
+    if how == CELL_LIST { field = D; }
+    cells[p + field] = n;
     return true;
 }
 
-fn put_operand(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end: usize) -> bool {
+fn named(cells: &[u64], s: &[u8], how: usize, from: usize, end: usize) -> usize
+    requires counted(cells) == true, from <= end, end <= s.len()
+{
+    if how <= B_REGISTER { return small_number(s, from, end, b'r', 31); }
+    if how <= B_STORE { return small_number(s, from, end, b's', 5); }
+    if how == A_COLUMN { return find_name(cells, s, COLUMNS_AT, cells[COLUMNS_MADE], from, end); }
+    let x = find_name(cells, s, TABLES_AT, cells[TABLES_MADE], from, end);
+    if x == ONES { return x; }
+    return cells[TABLES_AT + TABLE_SIZE * x + COUNTED];
+}
+
+fn put_operand(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end: usize) -> bool
+    requires counted(cells) == true, p + STEP <= cells.len(), p < LIMIT, from <= end, end <= s.len(), s.len() < LIMIT
+    ensures forall j in 0..cells.len(): j < p ==> cells[j] == old(cells[j])
+{
     if how == VALUES_LIST || how == KEY_LIST || how == CELL_LIST || how == ORDER_LIST {
         return put_list(cells, s, p, how, from, end);
     }
     let mut field = TO;
-    let mut x = ONES;
-    if how <= B_REGISTER {
-        field = how;
-        x = small_number(s, from, end, b'r', 31);
-    } else {
-        if how <= B_STORE {
-            field = how - 3;
-            x = small_number(s, from, end, b's', 5);
-        } else {
-            if how == A_COLUMN {
-                field = A;
-                x = find_name(cells, s, COLUMNS_AT, COLUMN_SIZE, cells[COLUMNS_MADE], from, end);
-            }
-            if how == A_TABLE {
-                field = A;
-                x = find_name(cells, s, TABLES_AT, TABLE_SIZE, cells[TABLES_MADE], from, end);
-                if x != ONES { x = cells[TABLES_AT + TABLE_SIZE * x + COUNTED]; }
-            }
-        }
-    }
+    if how == A_COLUMN || how == A_TABLE || how == A_REGISTER || how == A_STORE || how == A_NUMBER { field = A; }
+    if how == B_REGISTER || how == B_STORE || how == B_NUMBER { field = B; }
+    if how == C_NUMBER { field = C; }
+    if how == D_NUMBER || how == D_MAYBE { field = D; }
     if how <= A_COLUMN || how == A_TABLE {
+        let x = named(cells, s, how, from, end);
         if x == ONES { return false; }
         cells[p + field] = x;
         return true;
     }
-    if how == C_NUMBER { field = C; }
-    if how == D_NUMBER || how == D_MAYBE { field = D; }
-    if how == A_NUMBER { field = A; }
-    if how == B_NUMBER { field = B; }
     let (y, good) = plain_number(s, from, end);
     cells[p + field] = y;
     return good;
 }
 
-fn quoted_text(s: &[u8], from: usize, end: usize) -> usize {
+fn quoted_text(s: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= s.len()
+    ensures result == ONES || from < result && result < end
+{
     if from >= end { return ONES; }
     if s[from] != b'\'' { return ONES; }
     let mut i = from + 1;
-    while i < end {
+    while i < end
+        invariant from < i, i <= end
+    {
         if s[i] == b'\'' { return i; }
         i = i + 1;
     }
     return ONES;
 }
 
-fn step_line(cells: &mut [u64], s: &[u8], w: u64, at: usize, end: usize, line: usize) -> bool {
+fn put_part(cells: &mut [u64], s: &[u8], p: usize, how: usize, from: usize, end: usize) -> usize
+    requires counted(cells) == true, p + STEP <= cells.len(), p < LIMIT, from <= end, end <= s.len(), s.len() < LIMIT
+    ensures forall j in 0..cells.len(): j < p ==> cells[j] == old(cells[j]), result == ONES || result <= end
+{
+    let (a, b) = next_word(s, from, end);
+    if how == WORDING {
+        let stop = quoted_text(s, a, end);
+        if stop == ONES { return ONES; }
+        cells[p + C] = a + 1;
+        cells[p + D] = stop - a - 1;
+        return stop + 1;
+    }
+    let mut form = how;
+    if how == 20 { form = TO_NUMBER; }
+    if a == b {
+        if how != D_MAYBE && how != 20 { return ONES; }
+        return b;
+    }
+    if !put_operand(cells, s, p, form, a, b) { return ONES; }
+    return b;
+}
+
+fn step_line(cells: &mut [u64], s: &[u8], w: u64, at: usize, end: usize, line: usize) -> bool
+    requires counted(cells) == true, at <= end, end <= s.len(), s.len() < LIMIT
+    ensures counted(cells) == true, forall j in 0..LINES_AT: j != STEPS_MADE ==> cells[j] == old(cells[j])
+{
     let mut code = pass_word(w);
     if code == 0 { code = store_word(w); }
-    if code == 0 || cells[STEPS_MADE] >= MOST_STEPS { return false; }
-    let p = PLAN_AT + STEP * cells[STEPS_MADE];
-    let mut k = 0;
-    while k < STEP {
-        cells[p + k] = 0;
-        k = k + 1;
-    }
+    let made = cells[STEPS_MADE];
+    if code == 0 || made >= MOST_STEPS { return false; }
+    let p = PLAN_AT + STEP * made;
+    cells[p + OP] = 0;
+    cells[p + TO] = 0;
+    cells[p + A] = 0;
+    cells[p + B] = 0;
+    cells[p + C] = 0;
+    cells[p + D] = 0;
     cells[p + OP] = code & 31;
     cells[p + (code >> 9 & 7)] = code >> 5 & 15;
     let mut shape = code >> 12;
     let mut from = at;
-    while shape != 0 {
+    let mut turn = 0;
+    counted_builds(cells);
+    while turn < 11
+        invariant from <= end, counted(cells) == true, forall j in 0..p: cells[j] == old(cells[j])
+    {
+        turn = turn + 1;
         let how = shape & 31;
-        let (a, b) = next_word(s, from, end);
-        let mut stop = b;
-        if how == WORDING {
-            stop = quoted_text(s, a, end);
-            if stop == ONES { return false; }
-            cells[p + C] = a + 1;
-            cells[p + D] = stop - a - 1;
-            stop = stop + 1;
-        } else {
-            if a == b {
-                if how != D_MAYBE && how != 20 { return false; }
-            } else {
-                let mut form = how;
-                if how == 20 { form = TO_NUMBER; }
-                if !put_operand(cells, s, p, form, a, b) { return false; }
-            }
-        }
-        from = stop;
+        if how == 0 { break; }
+        from = put_part(cells, s, p, how, from, end);
+        if from == ONES { return false; }
         shape = shape >> 5;
     }
     let (rest, over) = next_word(s, from, end);
     if rest != over { return false; }
-    cells[LINES_AT + cells[STEPS_MADE]] = line;
-    cells[STEPS_MADE] = cells[STEPS_MADE] + 1;
+    cells[LINES_AT + made] = line;
+    cells[STEPS_MADE] = made + 1;
     return true;
 }
 
@@ -369,79 +458,113 @@ fn type_of(w: u64) -> usize {
     return ONES;
 }
 
-fn column_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
+fn column_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool
+    requires counted(cells) == true, at <= end, end <= s.len(), s.len() < LIMIT,
+        forall k in 0..cells[TABLES_MADE]: owned(cells, k) == true
+    ensures counted(cells) == true, forall k in 0..cells[TABLES_MADE]: owned(cells, k) == true,
+        forall j in 0..TABLES_AT: j != COLUMNS_MADE ==> cells[j] == old(cells[j])
+{
     let count = cells[COLUMNS_MADE];
-    if cells[TABLES_MADE] == 0 || count >= MOST_COLUMNS { return false; }
+    let tables = cells[TABLES_MADE];
+    if tables == 0 || count >= MOST_COLUMNS { return false; }
     let (a, b) = next_word(s, at, end);
     let (p, q) = next_word(s, b, end);
     if a == b || p == q { return false; }
-    if find_name(cells, s, COLUMNS_AT, COLUMN_SIZE, count, a, b) != ONES { return false; }
+    if find_name(cells, s, COLUMNS_AT, count, a, b) != ONES { return false; }
     let w = word_at(s, p, q);
     let form = type_of(w);
     if form == ONES { return false; }
-    let k = COLUMNS_AT + COLUMN_SIZE * count;
-    cells[k + NAME] = a;
-    cells[k + NAME_SIZE] = b - a;
-    cells[k + TYPE] = form;
-    cells[k + DIGITS] = 0;
-    cells[k + BYTES] = 0;
-    cells[k + GAPS] = 0;
-    if w == W_DATE { cells[k + DIGITS] = DATE; }
+    let mut places = 0;
     let mut last = q;
+    if w == W_DATE { places = DATE; }
     if w == W_DECIMAL {
         let (x, y) = next_word(s, q, end);
-        let places = small_number(s, x, y, 0, 18);
+        places = small_number(s, x, y, 0, 18);
         if places == ONES { return false; }
-        cells[k + DIGITS] = places;
         last = y;
     }
     let (rest, over) = next_word(s, last, end);
     if rest != over { return false; }
-    let t = TABLES_AT + TABLE_SIZE * (cells[TABLES_MADE] - 1);
-    cells[t + COUNTED] = cells[t + COUNTED] + 1;
+    let k = COLUMNS_AT + COLUMN_SIZE * count;
+    let t = TABLES_AT + TABLE_SIZE * (tables - 1);
+    let have = cells[t + COUNTED];
+    snapshot before = cells;
+    cells[k + NAME] = a;
+    cells[k + NAME_SIZE] = b - a;
+    cells[k + TYPE] = form;
+    cells[k + DIGITS] = places;
+    cells[k + BYTES] = 0;
+    cells[k + GAPS] = 0;
+    cells[t + COUNTED] = have + 1;
     cells[COLUMNS_MADE] = count + 1;
+    forall c in 0..tables - 1: owned_kept(before, cells, c);
     return true;
 }
 
-fn table_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
+fn table_options(s: &[u8], at: usize, end: usize) -> (usize, usize)
+    requires at <= end, end <= s.len()
+{
+    let mut from = at;
+    let mut divider = b',';
+    let mut headed = 0;
+    let mut turn = 0;
+    while turn < 3
+        invariant from <= end
+    {
+        turn = turn + 1;
+        let (x, y) = next_word(s, from, end);
+        if x == y { return (divider, headed); }
+        from = y;
+        if y - x == 1 { divider = s[x]; } else {
+            if word_at(s, x, y) != b"header" { return (0, ONES); }
+            headed = 1;
+        }
+    }
+    return (0, ONES);
+}
+
+fn table_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool
+    requires counted(cells) == true, at <= end, end <= s.len(), s.len() < LIMIT,
+        forall k in 0..cells[TABLES_MADE]: owned(cells, k) == true
+    ensures counted(cells) == true, forall k in 0..cells[TABLES_MADE]: owned(cells, k) == true,
+        forall j in 0..TABLES_AT: j != TABLES_MADE ==> cells[j] == old(cells[j])
+{
     let count = cells[TABLES_MADE];
     if count >= MOST_TABLES { return false; }
     let (a, b) = next_word(s, at, end);
     let (p, q) = next_word(s, b, end);
     if a == b || p == q { return false; }
-    if find_name(cells, s, TABLES_AT, TABLE_SIZE, count, a, b) != ONES { return false; }
+    if find_name(cells, s, TABLES_AT, count, a, b) != ONES { return false; }
+    let (divider, headed) = table_options(s, q, end);
+    if headed == ONES { return false; }
     let t = TABLES_AT + TABLE_SIZE * count;
+    let first = cells[COLUMNS_MADE];
+    snapshot before = cells;
     cells[t + NAME] = a;
     cells[t + NAME_SIZE] = b - a;
     cells[t + PATH] = p;
     cells[t + PATH_SIZE] = q - p;
-    cells[t + DIVIDER] = b',';
-    cells[t + HEADED] = 0;
-    cells[t + FIRST_COLUMN] = cells[COLUMNS_MADE];
+    cells[t + DIVIDER] = divider;
+    cells[t + HEADED] = headed;
+    cells[t + FIRST_COLUMN] = first;
     cells[t + COUNTED] = 0;
-    let mut from = q;
-    let mut fuel = 3;
-    while fuel > 0 {
-        fuel = fuel - 1;
-        let (x, y) = next_word(s, from, end);
-        if x == y {
-            cells[TABLES_MADE] = count + 1;
-            return true;
-        }
-        from = y;
-        if y - x == 1 { cells[t + DIVIDER] = s[x]; } else {
-            if word_at(s, x, y) != b"header" { return false; }
-            cells[t + HEADED] = 1;
-        }
-    }
-    return false;
+    cells[TABLES_MADE] = count + 1;
+    forall c in 0..count: owned_kept(before, cells, c);
+    return true;
 }
 
-fn print_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
+fn print_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool
+    requires counted(cells) == true, at <= end, end <= s.len(), s.len() < LIMIT
+    ensures counted(cells) == true, forall j in 0..SHAPES_MADE: cells[j] == old(cells[j]),
+        forall j in TABLES_AT..cells.len(): cells[j] == old(cells[j])
+{
     let mut from = at;
-    let mut fuel = 40;
-    while fuel > 0 {
-        fuel = fuel - 1;
+    let mut turn = 0;
+    while turn < 40
+        invariant from <= end, counted(cells) == true, forall j in 0..SHAPES_MADE: cells[j] == old(cells[j]),
+            forall j in TABLES_AT..cells.len(): cells[j] == old(cells[j])
+    {
+        turn = turn + 1;
         let (a, b) = next_word(s, from, end);
         if a == b { return true; }
         let w = word_at(s, a, b);
@@ -452,7 +575,8 @@ fn print_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
         if w == W_TEXT { form = S_TEXT; }
         if w == W_WIDE { form = S_WIDE; }
         if w == b"letters" { form = S_LETTERS; }
-        if form == 0 || cells[SHAPES_MADE] >= MOST_SHAPES { return false; }
+        let made = cells[SHAPES_MADE];
+        if form == 0 || made >= MOST_SHAPES { return false; }
         if w == W_DECIMAL || w == W_WIDE {
             let (x, y) = next_word(s, from, end);
             let places = small_number(s, x, y, 0, 18);
@@ -460,100 +584,8 @@ fn print_line(cells: &mut [u64], s: &[u8], at: usize, end: usize) -> bool {
             form = form | places << 8;
             from = y;
         }
-        cells[SHAPES_AT + cells[SHAPES_MADE]] = form;
-        cells[SHAPES_MADE] = cells[SHAPES_MADE] + 1;
+        cells[SHAPES_AT + made] = form;
+        cells[SHAPES_MADE] = made + 1;
     }
     return false;
-}
-
-fn put_digits(out: &mut [u8], at: usize, low: u64, high: u64, places: usize) -> usize {
-    let mut a = low;
-    let mut b = high;
-    let mut o = at;
-    if high >= TOP {
-        a = 0.wrapping_sub(low);
-        b = !high;
-        if a == 0 { b = b.wrapping_add(1); }
-        out[o] = b'-';
-        o = o + 1;
-    }
-    let mut p0 = a & WORD;
-    let mut p1 = a >> 32;
-    let mut p2 = b & WORD;
-    let mut p3 = b >> 32;
-    let mut n = 0;
-    let end = at + 60;
-    let mut fuel = 60;
-    while fuel > 0 {
-        fuel = fuel - 1;
-        let q3 = p3 / 10;
-        let r3 = (p3 - 10 * q3) << 32 | p2;
-        let q2 = r3 / 10;
-        let r2 = (r3 - 10 * q2) << 32 | p1;
-        let q1 = r2 / 10;
-        let r1 = (r2 - 10 * q1) << 32 | p0;
-        let q0 = r1 / 10;
-        if n == places && places > 0 {
-            out[end - n - 1] = b'.';
-            n = n + 1;
-        }
-        out[end - n - 1] = b'0' + (r1 - 10 * q0);
-        n = n + 1;
-        p3 = q3;
-        p2 = q2;
-        p1 = q1;
-        p0 = q0;
-        if p0 | p1 | p2 | p3 == 0 && n > places + 1 { break; }
-        if p0 | p1 | p2 | p3 == 0 && places == 0 { break; }
-    }
-    let mut k = 0;
-    while k < n {
-        out[o + k] = out[end - n + k];
-        k = k + 1;
-    }
-    return o + n;
-}
-
-fn put_date(out: &mut [u8], at: usize, value: u64) -> usize {
-    let z = value.wrapping_add(719468 + 146097 * 5);
-    if z >= 146097 * 40 { return put_digits(out, at, value, (value as i64 >> 63) as u64, 0); }
-    let era = z / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let mut month = mp + 3;
-    let mut year = yoe + era * 400;
-    if mp >= 10 {
-        month = mp - 9;
-        year = year + 1;
-    }
-    if year < 2000 || year > 11999 {
-        return put_digits(out, at, value, (value as i64 >> 63) as u64, 0);
-    }
-    year = year - 2000;
-    out[at] = b'0' + year / 1000;
-    out[at + 1] = b'0' + year / 100 % 10;
-    out[at + 2] = b'0' + year / 10 % 10;
-    out[at + 3] = b'0' + year % 10;
-    out[at + 4] = b'-';
-    out[at + 5] = b'0' + month / 10;
-    out[at + 6] = b'0' + month % 10;
-    out[at + 7] = b'-';
-    out[at + 8] = b'0' + day / 10;
-    out[at + 9] = b'0' + day % 10;
-    return at + 10;
-}
-
-fn put_letters(out: &mut [u8], at: usize, value: u64) -> usize {
-    let x = value ^ TOP;
-    let mut n = x & 255;
-    if n > 7 { n = 7; }
-    let mut k = 0;
-    while k < n {
-        out[at + k] = x >> 56 - 8 * k & 255;
-        k = k + 1;
-    }
-    return at + n;
 }
