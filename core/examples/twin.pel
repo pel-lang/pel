@@ -204,7 +204,7 @@ fn container_copy(t: &mut [u64], m: &mut [u8], s: &[u8], a: usize, b: usize, c: 
         m.write_u64_le(meta + BEFORE_MS, ms);
         m.write_u64_le(meta + BEFORE_SEQ, seq);
     }
-    let good = cache_store(t, m[0..base], s[c..e], v[0..8], deadline, kind);
+    let good = record_store(t, m, s[c..e], v[0..8], deadline, kind);
     if good == false {
         root_drop(m[base..m.len()], to);
         return false;

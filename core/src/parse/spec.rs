@@ -77,6 +77,7 @@ impl Parser<'_> {
             writes: false,
             effects: false,
             outside: false,
+            fails: false,
         });
         let requires = self.claims("requires")?;
         let ensures = self.claims("ensures")?;
@@ -248,6 +249,7 @@ impl Parser<'_> {
             writes: false,
             effects: false,
             outside: false,
+            fails: false,
         });
         self.specs.push(Arc::new(Spec {
             name,
@@ -305,14 +307,52 @@ impl Parser<'_> {
             return Ok(Body::If(guard, Box::new(yes), Box::new(no)));
         }
         let start = self.pos;
-        let value = self.expr(0)?;
-        if result == Width::Bool && (self.token() != "}" || matches!(value, Expr::Predicate(_))) {
-            self.pos = start;
-            let guard = self.guard(0, 0)?;
-            let answer = |v| Box::new(Body::Leaf(Expr::Variant(Width::Bool, v)));
-            return Ok(Body::If(guard, answer(1), answer(0)));
+        let mut ahead = self.tokens[self.pos..].iter().map(|t| t.1);
+        let truth = ahead.find(|&t| t != "(") == Some("!");
+        let value = self.expr(0);
+        if result != Width::Bool {
+            return Ok(Body::Leaf(value?));
         }
-        Ok(Body::Leaf(value))
+        if let (Ok(value), "}") = (value, self.token()) {
+            if !truth && !matches!(value, Expr::Predicate(_)) {
+                return Ok(Body::Leaf(value));
+            }
+        }
+        self.pos = start;
+        let guard = self.implied(0)?;
+        let answer = |v| Box::new(Body::Leaf(Expr::Variant(Width::Bool, v)));
+        Ok(Body::If(guard, answer(1), answer(0)))
+    }
+
+    pub(super) fn implied(&mut self, depth: usize) -> Result<Guard, String> {
+        let left = self.guard(0, depth)?;
+        if !self.ghost || !self.eat("==>") {
+            return Ok(left);
+        }
+        let right = self.implied(depth + 1)?;
+        let none = Box::new(Guard::Not(Box::new(left)));
+        Ok(Guard::Or(none, Box::new(right)))
+    }
+
+    pub(super) fn either(&mut self, depth: usize) -> Result<Guard, String> {
+        let test = Box::new(self.guard(0, depth + 1)?);
+        self.expect("{")?;
+        let yes = Box::new(self.implied(depth + 1)?);
+        self.expect("}")?;
+        self.expect("else")?;
+        let no = if self.eat("if") {
+            self.either(depth + 1)?
+        } else {
+            self.expect("{")?;
+            let no = self.implied(depth + 1)?;
+            self.expect("}")?;
+            no
+        };
+        let other = Box::new(Guard::Not(test.clone()));
+        Ok(Guard::Or(
+            Box::new(Guard::And(test, yes)),
+            Box::new(Guard::And(other, Box::new(no))),
+        ))
     }
 
     pub(super) fn apply(&mut self, index: usize, depth: usize) -> Result<Expr, String> {

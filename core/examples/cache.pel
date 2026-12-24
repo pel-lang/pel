@@ -252,6 +252,8 @@ spec fn walked(t: &[u64], m: &[u8]) -> bool {
 
 spec fn at_seat(t: &[u64], x: usize) -> usize { seat(x, t[BASE], t[CAP]) }
 
+spec fn textual(m: &[u8], p: usize) -> bool { m.read_u32_le(p + STATE) < 256 }
+
 spec fn known(t: &[u64], m: &[u8], x: usize) -> bool {
     hit(m, t[BASE], t[CAP], t[EDGE], t[HEAD], t[TAIL], x, t[CAP]) == true && m.read_u32_le(at_seat(t, x) + STATE) != 0
 }
@@ -2495,7 +2497,7 @@ fn touch(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize) -> usize
         known(t, m, at) == true, fine(t, m, at) == true, holds(m, at_seat(t, at), key) == true,
         weight(m, at_seat(t, at)) == old(weight(m, at_seat(t, at))),
         m.read_u64_le(at_seat(t, at) + DEADLINE) == old(m.read_u64_le(at_seat(t, at) + DEADLINE)),
-        old(m.read_u32_le(at_seat(t, at) + STATE)) < 256 ==> m.read_u32_le(at_seat(t, at) + STATE) < 256,
+        old(textual(m, at_seat(t, at))) == true ==> textual(m, at_seat(t, at)) == true,
         forall y in t[TAIL]..t[HEAD]: lasts(old(t), t, old(m), m, 0, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, forall i in 0..t.len(): t[i] == old(t[i])
 {
@@ -2889,7 +2891,7 @@ fn cache_find(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
         result != m.len() ==> holds(m, result, key) == true && result + weight(m, result) <= t[CAP],
         result != m.len() ==> placed(t, m, result, t[HEAD]) == true,
         result != m.len() ==> m.read_u64_le(result + DEADLINE) == 0 || t[NOW] < m.read_u64_le(result + DEADLINE),
-        result != m.len() && old(m.read_u32_le(result + STATE)) < 256 ==> m.read_u32_le(result + STATE) < 256,
+        result != m.len() && old(textual(m, result)) == true ==> textual(m, result) == true,
         forall y in t[TAIL]..t[HEAD]: result != m.len() ==> lasts(old(t), t, old(m), m, 0, y) == true,
         forall y in t[TAIL]..t[HEAD]: result != m.len() && owns(t, m, key, y) == true ==> at_seat(t, y) == result,
         forall y in t[TAIL]..t[HEAD]: result == m.len() ==> erased(old(t), t, old(m), m, key, y) == true,
@@ -4064,12 +4066,12 @@ fn pour(m: &mut [u8], p: usize, key: &[u8], value: &[u8], next: usize, deadline:
 
 spec fn carries(m: &[u8], p: usize, n: usize, value: &[u8]) -> bool {
     if m.read_u32_le(p + VALUE) == value.len() && agree(m[p + NODE + n..m.len()], value, value.len()) == true {
-        m.read_u32_le(p + STATE) < 256
+        textual(m, p) == true
     } else { false }
 }
 
 lemma carries_builds(m: &[u8], p: usize, value: &[u8], n: usize)
-    requires m.read_u32_le(p + STATE) < 256, m.read_u32_le(p + VALUE) == value.len(), forall j in 0..value.len(): m[p + NODE + n + j] == value[j]
+    requires textual(m, p) == true, m.read_u32_le(p + VALUE) == value.len(), forall j in 0..value.len(): m[p + NODE + n + j] == value[j]
     ensures carries(m, p, n, value) == true
 {
     agree_all(m[p + NODE + n..m.len()], value, value.len());
@@ -5287,6 +5289,11 @@ fn spare(t: &[u64]) -> usize
     return t[CAP] - (t[HEAD] - t[TAIL]);
 }
 
+spec fn ample(t: &[u64], size: usize) -> bool {
+    size <= t[CAP] / 64 && t[LIVE] + size <= t[CAP] - t[CAP] / 8
+        && t[HEAD] + 2 * size + t[CAP] / 32 + t[CAP] / 16 <= t[TAIL] + t[CAP] && t[HEAD] + 2 * t[CAP] <= LIMIT
+}
+
 fn clean(t: &mut [u64], m: &mut [u8], size: usize, hard: usize) -> bool
     requires store(t, m) == true, staged(t, m) == true, m.len() <= LIMIT, size <= LIMIT / 256, hard <= LIMIT,
         forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -5296,7 +5303,8 @@ fn clean(t: &mut [u64], m: &mut [u8], size: usize, hard: usize) -> bool
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i]),
+        old(t[HEAD]) + hard + old(t[CAP]) / 16 <= old(t[TAIL]) + old(t[CAP]) ==> result == true && t[HEAD] == old(t[HEAD]) && t[TAIL] == old(t[TAIL]) && t[LIVE] == old(t[LIVE])
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -5310,7 +5318,10 @@ fn clean(t: &mut [u64], m: &mut [u8], size: usize, hard: usize) -> bool
     let mut work = 0;
     let mut fuel = LIMIT;
     while fuel > 0
-        invariant work <= cap * 2, mode <= 1, t[CAP] == cap, store(t, m) == true, staged(t, m) == true,
+        invariant work <= cap * 2, mode <= 1, t[CAP] == cap, goal == hard + cap / 16, cap == old(t[CAP]),
+            old(t[HEAD]) + goal <= old(t[TAIL]) + cap
+                ==> fuel == LIMIT && t[HEAD] == old(t[HEAD]) && t[TAIL] == old(t[TAIL]) && t[LIVE] == old(t[LIVE]),
+            store(t, m) == true, staged(t, m) == true,
             forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
             forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
             forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
@@ -5729,7 +5740,7 @@ lemma holds_first(m: &[u8], key: &[u8])
 }
 
 lemma carries_first(m: &[u8], value: &[u8], n: usize)
-    requires m.read_u32_le(STATE) < 256, m.read_u32_le(VALUE) == value.len(), forall j in 0..value.len(): m[n + NODE + j] == value[j]
+    requires textual(m, 0) == true, m.read_u32_le(VALUE) == value.len(), forall j in 0..value.len(): m[n + NODE + j] == value[j]
     ensures carries(m, 0, n, value) == true
 {
     agree_all(m[n + NODE..m.len()], value, value.len());
@@ -5869,7 +5880,7 @@ lemma erased_gone(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], y: usize
 }
 
 lemma carries_opens(m: &[u8], s: usize, n: usize, value: &[u8])
-    ensures carries(m, s, n, value) == true ==> m.read_u32_le(s + STATE) < 256,
+    ensures carries(m, s, n, value) == true ==> textual(m, s) == true,
         carries(m, s, n, value) == true ==> m.read_u32_le(s + VALUE) == value.len(),
         carries(m, s, n, value) == true ==> agree(m[s + NODE + n..m.len()], value, value.len()) == true
 {}
@@ -6114,7 +6125,9 @@ fn rewrite(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usiz
 fn fits(t: &[u64], size: usize) -> bool
     requires t.len() >= 1056, t[TAIL] <= t[HEAD], t[BASE] <= t[HEAD], t[HEAD] <= LIMIT, t[CAP] <= LIMIT, size <= LIMIT
     ensures result == true ==> t[HEAD] + size <= t[TAIL] + t[CAP], result == true ==> t[HEAD] + 2 * t[CAP] <= LIMIT,
-        result == true && t[HEAD] - t[BASE] + size > t[CAP] ==> t[BASE] + size <= t[TAIL]
+        result == true && t[HEAD] - t[BASE] + size > t[CAP] ==> t[BASE] + size <= t[TAIL],
+        t[HEAD] + size <= t[TAIL] + t[CAP] && t[HEAD] + 2 * t[CAP] <= LIMIT
+            && (t[HEAD] - t[BASE] + size <= t[CAP] || t[BASE] + size <= t[TAIL]) ==> result == true
 {
     if t[HEAD] + size > t[TAIL] + t[CAP] { return false; }
     if t[HEAD] + 2 * t[CAP] > LIMIT { return false; }
@@ -6130,7 +6143,8 @@ fn ready(t: &mut [u64], m: &mut [u8], size: usize) -> bool
         forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i]),
+        old(ample(t, size)) == true ==> result == true && ample(t, size) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -6195,7 +6209,8 @@ fn lodge(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize,
         forall y in t[TAIL]..t[HEAD]: y != result ==> stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
+        room == true && old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result != 0
 {
     let size = span(key.len(), value.len());
     store_opens(t, m);
@@ -6251,7 +6266,8 @@ fn record_put(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: u
         forall y in t[TAIL]..t[HEAD]: y != result ==> stems(old(t), old(m), t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
+        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result != 0
 {
     let size = span(key.len(), value.len());
     snapshot u = t;
@@ -6333,7 +6349,8 @@ fn cache_put(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: us
         forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
-            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i])
+            && i != EXPIRED && i != EVICTED && i != LOST && i != CHANGES ==> t[i] == old(t[i]),
+        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> result == true
 {
     snapshot u = t;
     snapshot w = m;

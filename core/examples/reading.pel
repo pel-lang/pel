@@ -1,0 +1,623 @@
+use halfway;
+use powers;
+use nearest;
+use scan;
+use exact;
+use value;
+
+spec fn front(q: usize) -> bool { q >= MINUS && q <= FRAC }
+
+spec fn letter_e(c: usize) -> bool { c == 69 || c == 101 }
+
+lemma mode_split(k: usize, m: usize)
+    requires m < 128
+    ensures (k * 128 + m) % 128 == m, (k * 128 + m) / 128 == k
+{
+}
+
+lemma state_next(s: &[u8], i: usize)
+    ensures state(s, i + 1) == step(mode(s, i), state(s, i) / 128, s[i])
+{
+}
+
+lemma mode_ended(k: usize, c: usize)
+    ensures numeral(ended(k, c) % 128) == false
+{
+    mode_split(k, AFTER);
+    mode_split(k, VALUE);
+    mode_split(k, KEY);
+    mode_split(k / 2, AFTER);
+}
+
+lemma mode_of(x: usize, k: usize, m: usize)
+    requires x == k * 128 + m, m < 128
+    ensures x % 128 == m
+{
+}
+
+lemma mode_bad(x: usize)
+    requires x == BAD
+    ensures numeral(x % 128) == false
+{
+}
+
+lemma numeric_minus(k: usize, c: usize)
+    ensures c == 48 ==> numeric(MINUS, k, c) % 128 == ZERO, digit(c) && c != 48 ==> numeric(MINUS, k, c) % 128 == INT, digit(c) == false ==> numeral(numeric(MINUS, k, c) % 128) == false
+{
+    if c == 48 { mode_of(numeric(MINUS, k, c), k, ZERO); } else {
+        if digit(c) { mode_of(numeric(MINUS, k, c), k, INT); } else { mode_bad(numeric(MINUS, k, c)); }
+    }
+}
+
+lemma numeric_dot(k: usize, c: usize)
+    ensures digit(c) ==> numeric(DOT, k, c) % 128 == FRAC, digit(c) == false ==> numeral(numeric(DOT, k, c) % 128) == false
+{
+    if digit(c) { mode_of(numeric(DOT, k, c), k, FRAC); } else { mode_bad(numeric(DOT, k, c)); }
+}
+
+lemma numeric_sign(k: usize, c: usize)
+    ensures digit(c) ==> numeric(SIGN, k, c) % 128 == POWER, digit(c) == false ==> numeral(numeric(SIGN, k, c) % 128) == false
+{
+    if digit(c) { mode_of(numeric(SIGN, k, c), k, POWER); } else { mode_bad(numeric(SIGN, k, c)); }
+}
+
+lemma numeric_letter(k: usize, c: usize)
+    ensures c == 43 || c == 45 ==> numeric(EXP, k, c) % 128 == SIGN, digit(c) ==> numeric(EXP, k, c) % 128 == POWER,
+        digit(c) == false && c != 43 && c != 45 ==> numeral(numeric(EXP, k, c) % 128) == false
+{
+    if c == 43 || c == 45 { mode_of(numeric(EXP, k, c), k, SIGN); } else {
+        if digit(c) { mode_of(numeric(EXP, k, c), k, POWER); } else { mode_bad(numeric(EXP, k, c)); }
+    }
+}
+
+lemma numeric_digit(q: usize, k: usize, c: usize)
+    requires q == ZERO || q == INT || q == FRAC || q == POWER, digit(c) == true
+    ensures q == ZERO ==> numeral(numeric(q, k, c) % 128) == false, q != ZERO ==> numeric(q, k, c) % 128 == q
+{
+    if q == ZERO { mode_bad(numeric(q, k, c)); } else { mode_of(numeric(q, k, c), k, q); }
+}
+
+lemma numeric_point(q: usize, k: usize)
+    requires q == ZERO || q == INT || q == FRAC || q == POWER
+    ensures q == ZERO || q == INT ==> numeric(q, k, 46) % 128 == DOT, q != ZERO && q != INT ==> numeral(numeric(q, k, 46) % 128) == false
+{
+    if q == ZERO || q == INT { mode_of(numeric(q, k, 46), k, DOT); } else { mode_bad(numeric(q, k, 46)); }
+}
+
+lemma numeric_power(q: usize, k: usize, c: usize)
+    requires q == ZERO || q == INT || q == FRAC || q == POWER, c == 69 || c == 101
+    ensures q != POWER ==> numeric(q, k, c) % 128 == EXP, q == POWER ==> numeral(numeric(q, k, c) % 128) == false
+{
+    if q == POWER { mode_bad(numeric(q, k, c)); } else { mode_of(numeric(q, k, c), k, EXP); }
+}
+
+lemma numeric_other(q: usize, k: usize, c: usize)
+    requires q == ZERO || q == INT || q == FRAC || q == POWER, digit(c) == false, c != 46, letter_e(c) == false
+    ensures numeral(numeric(q, k, c) % 128) == false
+{
+    mode_ended(k, c);
+    if numeric(q, k, c) == ended(k, c) { }
+}
+
+lemma numeric_rest(q: usize, k: usize, c: usize)
+    requires q == ZERO || q == INT || q == FRAC || q == POWER, numeral(numeric(q, k, c) % 128) == true
+    ensures digit(c) || c == 46 || letter_e(c), digit(c) ==> q != ZERO && numeric(q, k, c) % 128 == q,
+        c == 46 ==> (q == ZERO || q == INT) && numeric(q, k, c) % 128 == DOT, letter_e(c) ==> q != POWER && numeric(q, k, c) % 128 == EXP
+{
+    if digit(c) { numeric_digit(q, k, c); } else {
+        if c == 46 { numeric_point(q, k); } else {
+            if letter_e(c) { numeric_power(q, k, c); } else { numeric_other(q, k, c); }
+        }
+    }
+}
+
+lemma numeric_mode(q: usize, k: usize, c: usize)
+    requires numeral(q) == true, numeral(numeric(q, k, c) % 128) == true
+    ensures digit(c) || c == 46 || letter_e(c) || c == 43 || c == 45,
+        digit(c) && q == MINUS ==> numeric(q, k, c) % 128 == ZERO || numeric(q, k, c) % 128 == INT,
+        digit(c) ==> q != ZERO, digit(c) && (q == INT || q == FRAC || q == POWER) ==> numeric(q, k, c) % 128 == q,
+        digit(c) && q == DOT ==> numeric(q, k, c) % 128 == FRAC, digit(c) && (q == EXP || q == SIGN) ==> numeric(q, k, c) % 128 == POWER,
+        c == 46 ==> (q == ZERO || q == INT) && numeric(q, k, c) % 128 == DOT,
+        letter_e(c) ==> (q == ZERO || q == INT || q == FRAC) && numeric(q, k, c) % 128 == EXP,
+        c == 43 || c == 45 ==> q == EXP && numeric(q, k, c) % 128 == SIGN
+{
+    if q == MINUS { numeric_minus(k, c); } else {
+        if q == DOT { numeric_dot(k, c); } else {
+            if q == SIGN { numeric_sign(k, c); } else {
+                if q == EXP { numeric_letter(k, c); } else { numeric_rest(q, k, c); }
+            }
+        }
+    }
+}
+
+lemma numeral_step(q: usize, k: usize, c: usize)
+    requires numeral(q) == true
+    ensures step(q, k, c) == numeric(q, k, c)
+{
+}
+
+spec fn pointed(s: &[u8], p: usize, a: usize, n: usize) -> bool {
+    if places(s, p, n) == 0 { dotted(s, a, n) == false && fractional_digits(s, a, n) == 0 } else { dotted(s, a, n) && places(s, p, n) == fractional_digits(s, a, n) + 1 }
+}
+
+spec fn ahead(s: &[u8], p: usize, a: usize, n: usize) -> bool { mark(s, p, n) == n && figures_end(s, a, n) == n && pointed(s, p, a, n) }
+
+spec fn beyond(s: &[u8], p: usize, a: usize, n: usize) -> bool {
+    mark(s, p, n) < n && figures_end(s, a, n) == mark(s, p, n) && letter_e(s[mark(s, p, n)])
+        && fractional_digits(s, a, mark(s, p, n)) == less(places(s, p, mark(s, p, n)))
+}
+
+spec fn sign_read(s: &[u8], m: usize, n: usize) -> bool {
+    if n >= m + 2 && s[m + 1] == 45 { minus(s, m + 1, n) } else { minus(s, m + 1, n) == false }
+}
+
+lemma ahead_means(s: &[u8], p: usize, a: usize, n: usize)
+    requires ahead(s, p, a, n) == true
+    ensures mark(s, p, n) == n, figures_end(s, a, n) == n, places(s, p, n) == 0 ==> dotted(s, a, n) == false, places(s, p, n) == 0 ==> fractional_digits(s, a, n) == 0,
+        places(s, p, n) > 0 ==> dotted(s, a, n) == true, places(s, p, n) > 0 ==> places(s, p, n) == fractional_digits(s, a, n) + 1
+{
+}
+
+lemma ahead_from(s: &[u8], p: usize, a: usize, n: usize)
+    requires mark(s, p, n) == n, figures_end(s, a, n) == n, places(s, p, n) == 0 ==> dotted(s, a, n) == false, places(s, p, n) == 0 ==> fractional_digits(s, a, n) == 0,
+        places(s, p, n) > 0 ==> dotted(s, a, n) == true, places(s, p, n) > 0 ==> places(s, p, n) == fractional_digits(s, a, n) + 1
+    ensures ahead(s, p, a, n) == true
+{
+}
+
+lemma beyond_means(s: &[u8], p: usize, a: usize, n: usize)
+    requires beyond(s, p, a, n) == true
+    ensures mark(s, p, n) < n, figures_end(s, a, n) == mark(s, p, n), letter_e(s[mark(s, p, n)]) == true, fractional_digits(s, a, mark(s, p, n)) == less(places(s, p, mark(s, p, n)))
+{
+}
+
+lemma beyond_from(s: &[u8], p: usize, a: usize, n: usize, m: usize)
+    requires mark(s, p, n) == m, m < n, figures_end(s, a, n) == m, letter_e(s[m]) == true, fractional_digits(s, a, m) == less(places(s, p, m))
+    ensures beyond(s, p, a, n) == true
+{
+}
+
+lemma mark_on(s: &[u8], p: usize, i: usize)
+    requires p <= i, mark(s, p, i) == i, letter_e(s[i]) == false
+    ensures mark(s, p, i + 1) == i + 1
+{
+}
+
+lemma mark_ends(s: &[u8], p: usize, i: usize)
+    requires p <= i, mark(s, p, i) == i, letter_e(s[i]) == true
+    ensures mark(s, p, i + 1) == i
+{
+}
+
+lemma mark_begin(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> mark(s, p, n) == n, n <= p ==> places(s, p, n) == 0
+{
+    induction n;
+}
+
+lemma mark_over(s: &[u8], p: usize, i: usize)
+    requires mark(s, p, i) < i
+    ensures mark(s, p, i + 1) == mark(s, p, i)
+{
+    mark_begin(s, p, i);
+    mark_begin(s, p, i + 1);
+}
+
+lemma places_on(s: &[u8], p: usize, i: usize)
+    requires p <= i, s[i] != 46
+    ensures places(s, p, i) == 0 ==> places(s, p, i + 1) == 0, places(s, p, i) > 0 ==> places(s, p, i + 1) == places(s, p, i) + 1
+{
+}
+
+lemma places_dot(s: &[u8], p: usize, i: usize)
+    requires p <= i, s[i] == 46
+    ensures places(s, p, i + 1) == 1
+{
+}
+
+lemma front_digit(s: &[u8], p: usize, a: usize, i: usize)
+    requires ahead(s, p, a, i) == true, p <= a, a <= i, a_digit(s[i]) == true
+    ensures ahead(s, p, a, i + 1) == true
+{
+    ahead_means(s, p, a, i);
+    mark_on(s, p, i);
+    run_over(s, a, i);
+    places_on(s, p, i);
+    part_digit(s, a, i);
+    ahead_from(s, p, a, i + 1);
+}
+
+lemma front_dot(s: &[u8], p: usize, a: usize, i: usize)
+    requires ahead(s, p, a, i) == true, p <= a, a <= i, s[i] == 46, places(s, p, i) == 0
+    ensures ahead(s, p, a, i + 1) == true, places(s, p, i + 1) == 1
+{
+    ahead_means(s, p, a, i);
+    mark_on(s, p, i);
+    run_over(s, a, i);
+    places_dot(s, p, i);
+    part_point(s, a, i);
+    ahead_from(s, p, a, i + 1);
+}
+
+lemma front_ends(s: &[u8], p: usize, a: usize, i: usize)
+    requires ahead(s, p, a, i) == true, p <= a, a <= i, letter_e(s[i]) == true
+    ensures beyond(s, p, a, i + 1) == true, mark(s, p, i + 1) == i, sign_read(s, i, i + 1) == true
+{
+    ahead_means(s, p, a, i);
+    mark_ends(s, p, i);
+    run_ends(s, a, i, i + 1);
+    beyond_from(s, p, a, i + 1, i);
+    parts_none(s, i + 1, i + 1);
+}
+
+lemma stays_beyond(s: &[u8], p: usize, a: usize, i: usize)
+    requires beyond(s, p, a, i) == true
+    ensures beyond(s, p, a, i + 1) == true, mark(s, p, i + 1) == mark(s, p, i)
+{
+    beyond_means(s, p, a, i);
+    mark_over(s, p, i);
+    run_stays(s, a, i, i + 1);
+    beyond_from(s, p, a, i + 1, mark(s, p, i));
+}
+
+lemma sign_opens(s: &[u8], m: usize)
+    requires sign_read(s, m, m + 1) == true
+    ensures sign_read(s, m, m + 2) == true
+{
+    minus_next(s, m + 1, m + 1);
+}
+
+lemma sign_later(s: &[u8], m: usize, i: usize)
+    requires i >= m + 2, sign_read(s, m, i) == true, s[i] != 45
+    ensures sign_read(s, m, i + 1) == true
+{
+    minus_next(s, m + 1, i);
+}
+
+spec fn spot(q: usize, m: usize, n: usize) -> bool {
+    if q == EXP { n == m + 1 } else { n >= m + 2 }
+}
+
+spec fn front_state(s: &[u8], p: usize, a: usize, n: usize, q: usize) -> bool { ahead(s, p, a, n) && (q >= DOT || places(s, p, n) == 0) }
+
+spec fn late(s: &[u8], p: usize, a: usize, n: usize, q: usize) -> bool { beyond(s, p, a, n) && sign_read(s, mark(s, p, n), n) && spot(q, mark(s, p, n), n) }
+
+spec fn progress(s: &[u8], p: usize, a: usize, n: usize, q: usize) -> bool {
+    if front(q) { front_state(s, p, a, n, q) } else { late(s, p, a, n, q) }
+}
+
+lemma early_from(s: &[u8], p: usize, a: usize, n: usize, q: usize)
+    requires ahead(s, p, a, n) == true, front(q) == true, q >= DOT || places(s, p, n) == 0
+    ensures progress(s, p, a, n, q) == true
+{
+}
+
+lemma early_means(s: &[u8], p: usize, a: usize, n: usize, q: usize)
+    requires progress(s, p, a, n, q) == true, front(q) == true
+    ensures ahead(s, p, a, n) == true, q >= DOT || places(s, p, n) == 0
+{
+}
+
+lemma late_from(s: &[u8], p: usize, a: usize, n: usize, q: usize, m: usize)
+    requires beyond(s, p, a, n) == true, front(q) == false, mark(s, p, n) == m, sign_read(s, m, n) == true, q == EXP ==> n == m + 1, q != EXP ==> n >= m + 2
+    ensures progress(s, p, a, n, q) == true
+{
+}
+
+lemma late_means(s: &[u8], p: usize, a: usize, n: usize, q: usize)
+    requires progress(s, p, a, n, q) == true, front(q) == false
+    ensures beyond(s, p, a, n) == true, sign_read(s, mark(s, p, n), n) == true, q == EXP ==> n == mark(s, p, n) + 1, q != EXP ==> n >= mark(s, p, n) + 2
+{
+}
+
+lemma late_step(s: &[u8], p: usize, a: usize, i: usize, q: usize, r: usize)
+    requires progress(s, p, a, i, q) == true, front(q) == false, front(r) == false, r != EXP, s[i] == 45 ==> q == EXP
+    ensures progress(s, p, a, i + 1, r) == true
+{
+    late_means(s, p, a, i, q);
+    stays_beyond(s, p, a, i);
+    if q == EXP { sign_opens(s, mark(s, p, i)); }
+    if q != EXP { sign_later(s, mark(s, p, i), i); }
+    late_from(s, p, a, i + 1, r, mark(s, p, i));
+}
+
+lemma early_step(s: &[u8], p: usize, a: usize, i: usize, q: usize, r: usize)
+    requires progress(s, p, a, i, q) == true, front(q) == true, p <= a, a <= i,
+        a_digit(s[i]) && front(r) && (r >= DOT || q < DOT) || s[i] == 46 && q < DOT && r == DOT || letter_e(s[i]) && r == EXP
+    ensures progress(s, p, a, i + 1, r) == true
+{
+    early_means(s, p, a, i, q);
+    ahead_means(s, p, a, i);
+    if a_digit(s[i]) {
+        front_digit(s, p, a, i);
+        places_on(s, p, i);
+        early_from(s, p, a, i + 1, r);
+    }
+    if s[i] == 46 {
+        front_dot(s, p, a, i);
+        early_from(s, p, a, i + 1, r);
+    }
+    if letter_e(s[i]) {
+        front_ends(s, p, a, i);
+        late_from(s, p, a, i + 1, r, i);
+    }
+}
+
+lemma same_digit(c: usize)
+    ensures digit(c) == a_digit(c), letter_e(c) ==> digit(c) == false, digit(c) ==> letter_e(c) == false
+{
+}
+
+lemma taken_step(s: &[u8], p: usize, a: usize, i: usize)
+    requires progress(s, p, a, i, mode(s, i)) == true, p <= a, a <= i, numeral(mode(s, i)) == true, numeral(mode(s, i + 1)) == true
+    ensures progress(s, p, a, i + 1, mode(s, i + 1)) == true
+{
+    state_next(s, i);
+    numeral_step(mode(s, i), state(s, i) / 128, s[i]);
+    numeric_mode(mode(s, i), state(s, i) / 128, s[i]);
+    same_digit(s[i]);
+    if front(mode(s, i)) { early_step(s, p, a, i, mode(s, i), mode(s, i + 1)); }
+    if front(mode(s, i)) == false { late_step(s, p, a, i, mode(s, i), mode(s, i + 1)); }
+}
+
+spec fn numerals(s: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { true } else if n <= p + 1 { true } else if numeral(mode(s, n)) { numerals(s, p, n - 1) } else { false }
+}
+
+lemma numerals_off(s: &[u8], p: usize, n: usize)
+    requires n > p + 1, numeral(mode(s, n)) == false
+    ensures numerals(s, p, n) == false
+{
+}
+
+lemma numerals_down(s: &[u8], p: usize, n: usize)
+    requires n > p + 1, numeral(mode(s, n)) == true
+    ensures numerals(s, p, n) == numerals(s, p, n - 1)
+{
+}
+
+lemma numeral_is(q: usize)
+    ensures numeral(q) == true || numeral(q) == false
+{
+}
+
+lemma numerals_last(s: &[u8], p: usize, n: usize)
+    requires numerals(s, p, n) == true, n > p + 1
+    ensures numerals(s, p, n - 1) == true, numeral(mode(s, n)) == true
+{
+    numeral_is(mode(s, n));
+    if numeral(mode(s, n)) { numerals_down(s, p, n); } else { numerals_off(s, p, n); }
+}
+
+lemma numeral_begins(s: &[u8], p: usize, a: usize, q: usize)
+    requires a == p && a_digit(s[p]) && (q == ZERO || q == INT) || a == p + 1 && s[p] == 45 && q == MINUS
+    ensures progress(s, p, a, p + 1, q) == true
+{
+    mark_begin(s, p, p);
+    mark_on(s, p, p);
+    places_on(s, p, p);
+    run_none(s, a, a);
+    parts_none(s, a, a);
+    if a == p {
+        ahead_from(s, p, a, p);
+        front_digit(s, p, a, p);
+    }
+    if a == p + 1 { ahead_from(s, p, a, p + 1); }
+    early_from(s, p, a, p + 1, q);
+}
+
+lemma read_through(s: &[u8], p: usize, a: usize, n: usize)
+    ensures numerals(s, p, n) && p < n && p <= a && a <= p + 1 && numeral(mode(s, p + 1)) && progress(s, p, a, p + 1, mode(s, p + 1)) ==> progress(s, p, a, n, mode(s, n)) == true
+{
+    induction n;
+    if n > p + 1 && numerals(s, p, n) && p <= a && a <= p + 1 && numeral(mode(s, p + 1)) && progress(s, p, a, p + 1, mode(s, p + 1)) {
+        numerals_last(s, p, n);
+        if n > p + 2 { numerals_last(s, p, n - 1); }
+        taken_step(s, p, a, n - 1);
+    }
+}
+
+lemma text_value(s: &[u8], p: usize, a: usize, n: usize)
+    requires a == p || a == p + 1 && digit(s[p]) == false
+    ensures decimal(s, p, n) == digits_value(s, a, n)
+{
+    induction n;
+}
+
+lemma sign_value(s: &[u8], m: usize, n: usize)
+    requires sign_read(s, m, n) == true
+    ensures n >= m + 2 && s[m + 1] == 45 ==> minus(s, m + 1, n) == true, n < m + 2 || s[m + 1] != 45 ==> minus(s, m + 1, n) == false
+{
+}
+
+lemma tens_when(s: &[u8], p: usize, n: usize, m: usize)
+    requires figures_end(s, p, n) == m
+    ensures minus(s, m + 1, n) ==> tens_above(s, p, n) == 0, minus(s, m + 1, n) ==> tens_below(s, p, n) == fractional_digits(s, p, m) + digits_value(s, m + 1, n),
+        minus(s, m + 1, n) == false ==> tens_above(s, p, n) == digits_value(s, m + 1, n), minus(s, m + 1, n) == false ==> tens_below(s, p, n) == fractional_digits(s, p, m)
+{
+}
+
+lemma scale_when(s: &[u8], p: usize, z: usize, m: usize)
+    requires mark(s, p, z) == m, m == z || m + 2 <= z
+    ensures m < z && s[m + 1] == 45 ==> above(s, p, z) == 0, m < z && s[m + 1] == 45 ==> below(s, p, z) == decimal(s, m, z) + less(places(s, p, m)),
+        m < z && s[m + 1] != 45 ==> above(s, p, z) == decimal(s, m, z), m < z && s[m + 1] != 45 ==> below(s, p, z) == less(places(s, p, m)),
+        m == z ==> above(s, p, z) == 0, m == z ==> below(s, p, z) == less(places(s, p, m))
+{
+}
+
+lemma less_is(n: usize)
+    ensures n == 0 ==> less(n) == 0, n > 0 ==> less(n) == n - 1
+{
+}
+
+lemma read_early(s: &[u8], p: usize, a: usize, z: usize, q: usize)
+    requires progress(s, p, a, z, q) == true, front(q) == true, a == p || a == p + 1 && digit(s[p]) == false
+    ensures digits_value(s, a, figures_end(s, a, z)) == decimal(s, p, mark(s, p, z)), tens_above(s, a, z) == above(s, p, z), tens_below(s, a, z) == below(s, p, z)
+{
+    early_means(s, p, a, z, q);
+    ahead_means(s, p, a, z);
+    text_value(s, p, a, z);
+    tens_when(s, a, z, z);
+    scale_when(s, p, z, z);
+    less_is(places(s, p, z));
+    run_none(s, z + 1, z);
+    parts_none(s, z + 1, z);
+}
+
+lemma read_late(s: &[u8], p: usize, a: usize, z: usize, q: usize)
+    requires progress(s, p, a, z, q) == true, front(q) == false, q != EXP, a == p || a == p + 1 && digit(s[p]) == false
+    ensures digits_value(s, a, figures_end(s, a, z)) == decimal(s, p, mark(s, p, z)), tens_above(s, a, z) == above(s, p, z), tens_below(s, a, z) == below(s, p, z)
+{
+    late_means(s, p, a, z, q);
+    beyond_means(s, p, a, z);
+    text_value(s, p, a, mark(s, p, z));
+    same_digit(s[mark(s, p, z)]);
+    text_value(s, mark(s, p, z), mark(s, p, z) + 1, z);
+    sign_value(s, mark(s, p, z), z);
+    tens_when(s, a, z, mark(s, p, z));
+    scale_when(s, p, z, mark(s, p, z));
+}
+
+lemma first_mode(s: &[u8], p: usize)
+    requires state(s, p + 1) == begin(state(s, p) / 128, s[p]), s[p] == 45 || digit(s[p])
+    ensures s[p] == 45 ==> mode(s, p + 1) == MINUS, s[p] != 45 ==> mode(s, p + 1) == ZERO || mode(s, p + 1) == INT, numeral(mode(s, p + 1)) == true
+{
+    if s[p] == 45 { mode_of(state(s, p + 1), state(s, p) / 128, MINUS); } else {
+        if s[p] == 48 { mode_of(state(s, p + 1), state(s, p) / 128, ZERO); } else { mode_of(state(s, p + 1), state(s, p) / 128, INT); }
+    }
+}
+
+lemma front_is(q: usize)
+    ensures front(q) == true || front(q) == false
+{
+}
+
+lemma text_parts(s: &[u8], p: usize, a: usize, z: usize)
+    requires p < z, a == p && s[p] != 45 || a == p + 1 && s[p] == 45, state(s, p + 1) == begin(state(s, p) / 128, s[p]), s[p] == 45 || digit(s[p]),
+        numerals(s, p, z) == true, mode(s, z) != EXP
+    ensures digits_value(s, a, figures_end(s, a, z)) == decimal(s, p, mark(s, p, z)), tens_above(s, a, z) == above(s, p, z), tens_below(s, a, z) == below(s, p, z)
+{
+    first_mode(s, p);
+    same_digit(s[p]);
+    numeral_begins(s, p, a, mode(s, p + 1));
+    read_through(s, p, a, z);
+    front_is(mode(s, z));
+    if front(mode(s, z)) { read_early(s, p, a, z, mode(s, z)); }
+    if front(mode(s, z)) == false { read_late(s, p, a, z, mode(s, z)); }
+}
+
+lemma extent_least(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> extent(s, p, n) == n, n > p ==> extent(s, p, n) <= n
+{
+    induction n;
+}
+
+lemma extent_off(s: &[u8], p: usize, n: usize)
+    requires n > p, numeral(mode(s, n)) == false || extent(s, p, n - 1) != n - 1
+    ensures extent(s, p, n) == extent(s, p, n - 1)
+{
+}
+
+lemma extent_drop(s: &[u8], p: usize, n: usize)
+    requires n > p, extent(s, p, n) == n
+    ensures extent(s, p, n - 1) == n - 1, numeral(mode(s, n)) == true
+{
+    extent_least(s, p, n - 1);
+    numeral_is(mode(s, n));
+    if numeral(mode(s, n)) == false { extent_off(s, p, n); }
+    if extent(s, p, n - 1) != n - 1 { extent_off(s, p, n); }
+}
+
+lemma extent_numerals(s: &[u8], p: usize, n: usize)
+    ensures n > p && extent(s, p, n) == n ==> numerals(s, p, n) == true
+{
+    induction n;
+    if n > p && extent(s, p, n) == n {
+        extent_drop(s, p, n);
+        if n > p + 1 { numerals_down(s, p, n); }
+    }
+}
+
+lemma nearest_when(s: &[u8], p: usize, z: usize, bits: usize)
+    requires rounded_to(decimal(s, p, mark(s, p, z)) * power(10, above(s, p, z)), power(10, below(s, p, z)), bits) == true
+    ensures bits < 9218868437227405312 ==> nearest_double(s, p, z, bits) == true,
+        bits >= 9218868437227405312 ==> before(decimal(s, p, mark(s, p, z)) * power(10, above(s, p, z)), power(10, below(s, p, z)), 9218868437227405311) == false
+{
+}
+
+lemma huge_when(s: &[u8], p: usize, z: usize)
+    requires extent(s, p, s.len()) == z, before(decimal(s, p, mark(s, p, z)) * power(10, above(s, p, z)), power(10, below(s, p, z)), 9218868437227405311) == false
+    ensures huge(s, p) == true
+{
+}
+
+lemma same_fraction(d: usize, u: usize, v: usize, c: usize, x: usize, y: usize, bits: usize)
+    requires d == c, u == x, v == y, rounded_to(d * power(10, u), power(10, v), bits) == true
+    ensures rounded_to(c * power(10, x), power(10, y), bits) == true
+{
+}
+
+lemma moved_any(d: usize, p: usize, b: usize, bits: usize, q: usize, c: usize)
+    requires p + c == q + b, rounded_to(d * power(10, p), power(10, b), bits) == true
+    ensures rounded_to(d * power(10, q), power(10, c), bits) == true
+{
+    if b >= c { moved_by(d, p, b, bits, q, c); }
+    if b < c {
+        sum_powers(10, p, c - b, q);
+        sum_powers(10, b, c - b, c);
+        positive(10, c - b);
+        factor_moved(d, power(10, p), power(10, c - b), power(10, q));
+        rescaled(d * power(10, p), power(10, b), power(10, c - b), bits);
+        rounded_at(d * power(10, p) * power(10, c - b), power(10, b) * power(10, c - b), d * power(10, q), power(10, c), bits);
+    }
+}
+
+lemma text_nearest(s: &[u8], p: usize, a: usize, z: usize, bits: usize)
+    requires p < z, a == p && s[p] != 45 || a == p + 1 && s[p] == 45, state(s, p + 1) == begin(state(s, p) / 128, s[p]), s[p] == 45 || digit(s[p]),
+        extent(s, p, z) == z, extent(s, p, s.len()) == z, mode(s, z) != EXP,
+        rounded_to(digits_value(s, a, figures_end(s, a, z)) * power(10, tens_above(s, a, z)), power(10, tens_below(s, a, z)), bits) == true
+    ensures bits < 9218868437227405312 ==> nearest_double(s, p, z, bits) == true, bits >= 9218868437227405312 ==> huge(s, p) == true
+{
+    extent_numerals(s, p, z);
+    text_parts(s, p, a, z);
+    same_fraction(digits_value(s, a, figures_end(s, a, z)), tens_above(s, a, z), tens_below(s, a, z), decimal(s, p, mark(s, p, z)), above(s, p, z), below(s, p, z), bits);
+    nearest_when(s, p, z, bits);
+    if bits >= 9218868437227405312 { huge_when(s, p, z); }
+}
+
+lemma row_nearest(s: &[u8], p: usize, z: usize, w: usize, x: usize, b: usize, bits: usize)
+    requires w == decimal(s, p, mark(s, p, z)), x + below(s, p, z) == b + above(s, p, z), extent(s, p, s.len()) == z,
+        rounded_to(w * power(10, x), power(10, b), bits) == true
+    ensures bits < 9218868437227405312 ==> nearest_double(s, p, z, bits) == true, bits >= 9218868437227405312 ==> huge(s, p) == true
+{
+    moved_any(w, x, b, bits, above(s, p, z), below(s, p, z));
+    same_fraction(w, above(s, p, z), below(s, p, z), decimal(s, p, mark(s, p, z)), above(s, p, z), below(s, p, z), bits);
+    nearest_when(s, p, z, bits);
+    if bits >= 9218868437227405312 { huge_when(s, p, z); }
+}
+
+lemma twenty(i: usize)
+    ensures power(10, 20) > 10000000000000000000
+{
+    next_is(10, 19, 20);
+}
+
+lemma size_nearest(s: &[u8], p: usize, z: usize, w: usize, x: usize, b: usize, bits: usize)
+    requires w == decimal(s, p, mark(s, p, z)), w <= 10000000000000000000, extent(s, p, s.len()) == z,
+        x + below(s, p, z) == b + above(s, p, z) || above(s, p, z) >= below(s, p, z) + 309 && x >= b + 309 || x + 400 <= b && above(s, p, z) + 400 <= below(s, p, z),
+        rounded_to(w * power(10, x), power(10, b), bits) == true
+    ensures bits < 9218868437227405312 ==> nearest_double(s, p, z, bits) == true, bits >= 9218868437227405312 ==> huge(s, p) == true
+{
+    if x + below(s, p, z) == b + above(s, p, z) { moved_any(w, x, b, bits, above(s, p, z), below(s, p, z)); }
+    if x + below(s, p, z) != b + above(s, p, z) {
+        if w == 0 { zero_amount(w, x, b, bits, above(s, p, z), below(s, p, z)); }
+        if w > 0 && x >= b + 309 { far_up(w, x, b, bits, above(s, p, z), below(s, p, z)); }
+        if w > 0 && x < b + 309 {
+            twenty(0);
+            far_down(w, 20, x, b, bits, above(s, p, z), below(s, p, z));
+        }
+    }
+    same_fraction(w, above(s, p, z), below(s, p, z), decimal(s, p, mark(s, p, z)), above(s, p, z), below(s, p, z), bits);
+    nearest_when(s, p, z, bits);
+    if bits >= 9218868437227405312 { huge_when(s, p, z); }
+}

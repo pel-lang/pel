@@ -50,6 +50,7 @@ pub enum Insn<R = Reg> {
     Movz(R, u16),
     Adr(R, u32),
     Movk(R, u8, u16),
+    Movn(R, u16),
     Mov(R, R),
     Add(R, R, R),
     Mul(R, R, R),
@@ -67,13 +68,16 @@ pub enum Insn<R = Reg> {
     Store(R, R, R, Size),
     Fetch(R, R, R, Size),
     Place(R, R, R, Size),
+    Take(R, R, u16, Size),
+    Give(R, R, u16, Size),
     Stash(Reg, R),
     Recall(R, Reg),
     Lower(u16),
     Raise(u16),
     Near(R, u16),
     Spot(R, R, R),
-    StoreTwo(R, R, R),
+    StoreTwo(R, R, R, u8),
+    LoadTwo(R, R, R, u8),
     LoadPair(R, R, R),
     StorePair(R, R, R),
     Cmp(R, R),
@@ -93,17 +97,29 @@ pub enum Insn<R = Reg> {
     Reverse(R, R),
     Mirror(R, R),
     Zeros(R, R),
+    Not(R, R),
+    Cmn(R, R),
+    Carry(R, R),
+    Spread(R, R, u8, u8),
+    Slide(R, R, R),
+    Share(R, R, R),
+    Bge(u32),
+    Blt(u32),
     Orelse(R, u8),
     OrelseSame(R, R),
     Pick(R, R, R),
     High(R, R, R),
-    Select(R, R, R, u8),
+    Spin(R, R, u8),
+    Select(R, R, R, u8, bool),
     Fill(R, u64),
     Masked(Gate, R, R, u64),
+    Blend(Mesh, R, R, R, bool, u8),
     Lanes(Lanes),
     Vector(Vector),
     Along(R, R, R, u8),
     Trap(u16),
+    Stop,
+    Word(u32),
     Cmni(R, u16),
     Choose(R, R, R, bool, bool),
     Base(R, u32),
@@ -118,6 +134,12 @@ pub enum Gate {
     And,
     Or,
     Xor,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mesh {
+    Add,
+    Gate(Gate),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,16 +194,34 @@ impl Lanes {
 }
 
 impl Insn {
-    pub fn written(self) -> Option<Reg> {
+    pub fn written(self) -> impl Iterator<Item = Reg> {
+        let second = match self {
+            Insn::LoadTwo(_, u, ..) => Some(u),
+            _ => None,
+        };
+        [self.first(), second].into_iter().flatten()
+    }
+
+    fn first(self) -> Option<Reg> {
         use Insn::*;
         match self {
-            Movz(d, _) | Adr(d, _) | Movk(d, ..) | Mov(d, _) | Field(d, ..) => Some(d),
+            Movz(d, _) | Adr(d, _) | Movk(d, ..) | Movn(d, _) | Mov(d, _) | Field(d, ..) => Some(d),
             Add(d, ..) | Mul(d, ..) | Div(d, ..) | And(d, ..) | Or(d, ..) | Xor(d, ..) => Some(d),
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
             Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) | Near(d, _) => Some(d),
             Mirror(d, _) | Reverse(d, _) | Zeros(d, _) | Pick(d, ..) | Choose(d, ..) => Some(d),
-            Select(d, ..) | High(d, ..) | Base(d, _) | Hop(d, ..) => Some(d),
-            Fill(d, _) | Masked(_, d, ..) | Spot(d, ..) => Some(d),
+            Select(d, ..)
+            | High(d, ..)
+            | Spin(d, ..)
+            | Base(d, _)
+            | Hop(d, ..)
+            | Not(d, _)
+            | Spread(d, ..)
+            | Slide(d, ..)
+            | Share(d, ..)
+            | Carry(d, _) => Some(d),
+            Fill(d, _) | Masked(_, d, ..) | Spot(d, ..) | Take(d, ..) => Some(d),
+            Blend(_, d, ..) | LoadTwo(d, ..) => Some(d),
             Lanes(op) => Some(op.written()),
             Vector(op) => op.written(),
             Along(d, ..) => Some(d),
@@ -200,6 +240,7 @@ impl Insn {
             Hop(d, n, m, s) => 0x8b000000 | rm(m) | u32::from(s) << 10 | rn(n) | rd(d),
             Leap(n) => 0xd61f0000 | rn(n),
             Hole => 0,
+            Movn(d, n) => 0x92800000 | (n as u32) << 5 | rd(d),
             Movk(d, lane, n) => 0xf2800000 | (lane as u32) << 21 | (n as u32) << 5 | rd(d),
             Mov(d, n) => 0xaa0003e0 | rm(n) | rd(d),
             Mul(d, n, m) => 0x9b007c00 | rm(m) | rn(n) | rd(d),
@@ -210,7 +251,8 @@ impl Insn {
             Lslv(d, n, m) => 0x9ac02000 | rm(m) | rn(n) | rd(d),
             Lsrv(d, n, m) => 0x9ac02400 | rm(m) | rn(n) | rd(d),
             Field(d, n, r, s) => 0xd3400000 | (r as u32) << 16 | (s as u32) << 10 | rn(n) | rd(d),
-            StoreTwo(t, u, b) => 0xa9000000 | rd(u) << 10 | rn(b) | rd(t),
+            LoadTwo(t, u, b, k) => 0xa9400000 | u32::from(k) << 15 | rd(u) << 10 | rn(b) | rd(t),
+            StoreTwo(t, u, b, k) => 0xa9000000 | u32::from(k) << 15 | rd(u) << 10 | rn(b) | rd(t),
             Spot(d, n, m) => 0x8b000000 | rm(m) | rn(n) | rd(d),
             Add(d, n, m) => 0x8b000000 | rm(m) | rn(n) | rd(d),
             Sub(d, n, m) => 0xcb000000 | rm(m) | rn(n) | rd(d),
@@ -220,6 +262,12 @@ impl Insn {
             Store(t, n, m, size) => 0x38206800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Fetch(t, n, m, size) => 0x38607800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
             Place(t, n, m, size) => 0x38207800 | ((size as u32) << 30) | rm(m) | rn(n) | rd(t),
+            Take(t, n, k, size) => {
+                0x39400000 | (size as u32) << 30 | u32::from(k) << 10 | rn(n) | rd(t)
+            }
+            Give(t, n, k, size) => {
+                0x39000000 | (size as u32) << 30 | u32::from(k) << 10 | rn(n) | rd(t)
+            }
             Stash(d @ FRAME.., n) => 0xf90003e0 | ((d - FRAME) as u32) << 10 | rd(n),
             Recall(d, n @ FRAME..) => 0xf94003e0 | ((n - FRAME) as u32) << 10 | rd(d),
             Lower(n) => 0xd10003ff | (n as u32) << 10,
@@ -248,10 +296,22 @@ impl Insn {
             Mirror(d, n) => 0xdac00000 | rn(n) | rd(d),
             Reverse(d, n) => 0xdac00c00 | rn(n) | rd(d),
             Zeros(d, n) => 0xdac01000 | rn(n) | rd(d),
+            Not(d, m) => 0xaa2003e0 | rm(m) | rd(d),
+            Spread(d, n, r, s) => 0x93400000 | (r as u32) << 16 | (s as u32) << 10 | rn(n) | rd(d),
+            Slide(d, n, m) => 0x9ac02800 | rm(m) | rn(n) | rd(d),
+            Share(d, n, m) => 0x9ac00c00 | rm(m) | rn(n) | rd(d),
+            Bge(off) => 0x5400000a | (off / 4) << 5,
+            Blt(off) => 0x5400000b | (off / 4) << 5,
+            Cmn(n, m) => 0xab00001f | rm(m) | rn(n),
+            Carry(d, n) => 0x9a803400 | rm(n) | rn(n) | rd(d),
             Orelse(n, i) => 0xfa401804 | (i as u32) << 16 | rn(n),
             Pick(d, n, m) => 0x9a800000 | rm(m) | rn(n) | rd(d),
             High(d, n, m) => 0x9bc07c00 | rm(m) | rn(n) | rd(d),
-            Select(d, n, m, c) => 0x9a800000 | u32::from(c) << 12 | rm(m) | rn(n) | rd(d),
+            Spin(d, n, by) => 0x13800000 | rm(n) | u32::from(by) << 10 | rn(n) | rd(d),
+            Select(d, n, m, c, next) => {
+                let form = 0x9a800000 | u32::from(next) << 10;
+                form | u32::from(c) << 12 | rm(m) | rn(n) | rd(d)
+            }
             OrelseSame(n, m) => 0xfa401004 | rm(m) | rn(n),
             Fill(d, v) => Masked(Gate::Or, d, 31, v).encode(),
             Masked(op, d, n, v) => {
@@ -260,10 +320,21 @@ impl Insn {
                 let shape = shape | u32::from(m.ones) << 10;
                 0x92000000 | (op as u32) << 29 | shape | rn(n) | rd(d)
             }
+            Blend(mesh, d, n, m, right, k) => {
+                let form = match mesh {
+                    Mesh::Add => 0x8b000000,
+                    Mesh::Gate(Gate::And) => 0x8a000000,
+                    Mesh::Gate(Gate::Or) => 0xaa000000,
+                    Mesh::Gate(Gate::Xor) => 0xca000000,
+                };
+                form | u32::from(right) << 22 | rm(m) | u32::from(k) << 10 | rn(n) | rd(d)
+            }
             Lanes(op) => op.encode(),
             Vector(op) => op.encode(),
             Along(d, n, m, k) => 0x8b000000 | rm(m) | u32::from(k) << 10 | rn(n) | rd(d),
             Trap(n) => 0xd4000001 | (n as u32) << 5,
+            Stop => 0xd42cad80,
+            Word(n) => n,
             Cmni(n, i) => 0xb100001f | (i as u32) << 10 | rn(n),
             Choose(d, n, m, high, minus) => {
                 let form = if minus { 0xda800400 } else { 0x9a800000 };
@@ -280,6 +351,7 @@ impl Insn {
             Hop(d, n, m, s) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {s})"),
             Leap(n) => format!("Ext (Breg 0 {n})"),
             Hole => "Undefined".into(),
+            Movn(d, n) => format!("Ext (Movw 1 0 {d} 0 {n})"),
             Movk(d, lane, n) => format!("Ext (Movw 1 3 {d} {lane} {n})"),
             Mov(d, n) => format!("Mov {d} {n}"),
             Mul(d, n, m) => format!("Mul {d} {n} {m}"),
@@ -292,7 +364,8 @@ impl Insn {
             Field(d, n, 8, 63) => format!("Lsr8 {d} {n}"),
             Field(d, n, r, s) => format!("Ext (Bfm 1 2 {d} {n} {r} {s})"),
             Add(d, n, m) | Spot(d, n, m) => format!("Add {d} {n} {m}"),
-            StoreTwo(t, u, b) => format!("Ext (Ldp 2 0 {t} {u} {b} 0 0)"),
+            LoadTwo(t, u, b, k) => format!("Ext (Ldp 2 1 {t} {u} {b} 0 {})", 8 * u16::from(k)),
+            StoreTwo(t, u, b, k) => format!("Ext (Ldp 2 0 {t} {u} {b} 0 {})", 8 * u16::from(k)),
             Sub(d, n, m) => format!("Sub {d} {n} {m}"),
             Subi(d, n, i) => format!("Subi {d} {n} {i}"),
             Addi(d, n, i) => format!("Addi {d} {n} {i}"),
@@ -304,6 +377,14 @@ impl Insn {
             Place(d, n, m, Size::Double) => format!("Strq {d} {n} {m}"),
             Fetch(d, n, m, size) => format!("Ext (Ldsr {} 1 {d} {n} {m} 3 1)", size as u8),
             Place(d, n, m, size) => format!("Ext (Ldsr {} 0 {d} {n} {m} 3 1)", size as u8),
+            Take(d, n, k, size) => {
+                let off = u64::from(k) * size.bytes();
+                format!("Ext (Ldst {} 1 {d} {n} 0 {off})", size as u8)
+            }
+            Give(d, n, k, size) => {
+                let off = u64::from(k) * size.bytes();
+                format!("Ext (Ldst {} 0 {d} {n} 0 {off})", size as u8)
+            }
             Stash(d @ FRAME.., n) => format!("Strx {n} {}", 8 * (d - FRAME)),
             Recall(d, n @ FRAME..) => format!("Ldrx {d} {}", 8 * (n - FRAME)),
             Lower(n) => format!("Subsp {n}"),
@@ -332,10 +413,23 @@ impl Insn {
             Mirror(d, n) => format!("Ext (Dp1 1 0 {d} {n})"),
             Reverse(d, n) => format!("Ext (Dp1 1 3 {d} {n})"),
             Zeros(d, n) => format!("Ext (Dp1 1 4 {d} {n})"),
+            Not(d, m) => format!("Ext (LogR 1 1 1 0 {d} 31 {m} 0)"),
+            Spread(d, n, r, s) => format!("Ext (Bfm 1 0 {d} {n} {r} {s})"),
+            Slide(d, n, m) => format!("Ext (Dp2 1 10 {d} {n} {m})"),
+            Share(d, n, m) => format!("Ext (Dp2 1 3 {d} {n} {m})"),
+            Bge(off) => format!("Ext (Bcond 10 {off})"),
+            Blt(off) => format!("Ext (Bcond 11 {off})"),
+            Cmn(n, m) => format!("Ext (AddR 1 0 1 0 31 {n} {m} 0)"),
+            Carry(d, n) => format!("Ext (Csel 1 0 1 {d} {n} {n} 3)"),
             Orelse(n, i) => format!("Ext (Ccmp 1 1 1 {n} {i} 1 4)"),
             Pick(d, n, m) => format!("Ext (Csel 1 0 0 {d} {n} {m} 0)"),
             High(d, n, m) => format!("Ext (Dp3 1 6 0 {d} {n} {m} 31)"),
-            Select(d, n, m, c) => format!("Ext (Csel 1 0 0 {d} {n} {m} {c})"),
+            Spin(d, n, by) => format!("Ext (Extr 0 {d} {n} {n} {by})"),
+            Select(d, 31, 31, 1, true) => format!("CsetEq {d}"),
+            Select(d, 31, 31, 2, true) => format!("CsetLo {d}"),
+            Select(d, n, m, c, next) => {
+                format!("Ext (Csel 1 0 {} {d} {n} {m} {c})", u8::from(next))
+            }
             OrelseSame(n, m) => format!("Ext (Ccmp 1 1 0 {n} {m} 1 4)"),
             Fill(d, v) => Masked(Gate::Or, d, 31, v).term(),
             Masked(op, d, n, v) => {
@@ -345,10 +439,17 @@ impl Insn {
                     op as u8, m.wide, m.turn, m.ones
                 )
             }
+            Blend(mesh, d, n, m, right, k) => {
+                let (form, right) = match mesh {
+                    Mesh::Add => ("AddR 1 0 0".to_string(), u8::from(right)),
+                    Mesh::Gate(gate) => (format!("LogR 1 {} 0", gate as u8), u8::from(right)),
+                };
+                format!("Ext ({form} {right} {d} {n} {m} {k})")
+            }
             Lanes(op) => op.term(),
             Vector(op) => op.term(),
             Along(d, n, m, k) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {k})"),
-            Trap(_) => "Undefined".into(),
+            Trap(_) | Stop | Word(_) => "Undefined".into(),
             Cmni(n, i) => format!("Ext (AddI 1 0 1 31 {n} {i})"),
             Choose(d, n, m, high, minus) => {
                 let (minus, high) = (u8::from(minus), if high { 2 } else { 3 });

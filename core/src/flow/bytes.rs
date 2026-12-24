@@ -73,7 +73,7 @@ fn operator(op: Logic) -> Option<(char, &'static str, &'static str)> {
         Logic::And => Some(('a', "BAND", "and")),
         Logic::Or => Some(('o', "BOR", "or")),
         Logic::Xor => Some(('x', "BXOR", "xor")),
-        Logic::Leading | Logic::Trailing => None,
+        _ => None,
     }
 }
 
@@ -103,7 +103,7 @@ impl Shape {
                 Logic::And => join(a, b, &|a, b| a & b),
                 Logic::Or => join(a, b, &|a, b| a | b),
                 Logic::Xor => join(a, b, &|a, b| a ^ b),
-                Logic::Leading | Logic::Trailing => None,
+                _ => None,
             },
             Self::Plus(a, b) => {
                 let sum = join(a, b, &|a, b| a + b)?;

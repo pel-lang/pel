@@ -6,6 +6,10 @@ const MOST: usize = 8;
 impl<E> Graph<E> {
     pub(super) fn told(&self, c: &Obligation) -> String {
         let goal = self.say(c.goal);
+        let goal = match self.fields.get(&c.goal) {
+            Some(field) => format!("{field} needs {goal}"),
+            None => goal,
+        };
         let mut own = BTreeSet::new();
         self.leaves(c.goal, &mut own);
         let mut out = vec![goal];

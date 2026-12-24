@@ -3,7 +3,10 @@ use net_bytes;
 use net_link;
 use tcp_state;
 
-fn first_window(mss: usize) -> usize {
+fn first_window(mss: usize) -> usize
+    requires mss <= LOW16
+    ensures result <= 10 * LOW16
+{
     return least(10 * mss, most(2 * mss, 14600));
 }
 
@@ -20,15 +23,21 @@ fn window(t: &mut [u64], c: usize) -> usize
 }
 
 fn sack_blocks(t: &[u64], d: &mut [u8], c: usize, at: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + HOLES] <= HOLES_MOST, at + 68 <= d.len()
+    ensures at + 4 <= result, result <= at + 68
 {
     let n = t[c + HOLES];
     let first = t[c + IRS];
     d.write_u32_le(at, 33882369 + (8 * n << 24));
     let mut to = at + 4;
     let mut turn = 0;
-    while turn < 2 {
+    while turn < 2
+        invariant n <= HOLES_MOST, at + 4 <= to, to <= at + 4 + turn * 32, turn <= 2
+    {
         let mut i = 0;
-        while i < n {
+        while i < n
+            invariant i <= n, at + 4 <= to, to <= at + 4 + turn * 32 + 8 * i
+        {
             let lo = t[c + HOLES + 1 + 2 * i];
             let mut now = 1;
             if lo == t[c + LAST] { now = 0; }
@@ -45,6 +54,8 @@ fn sack_blocks(t: &[u64], d: &mut [u8], c: usize, at: usize) -> usize
 }
 
 fn syn_options(t: &[u64], d: &mut [u8], c: usize, at: usize, bits: usize) -> usize
+    requires link_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), at + 12 <= d.len(), t[SHIFT] <= 14
+    ensures at + 4 <= result, result <= at + 12
 {
     d.write_u32_le(at, 1026 | swap16(t[MTU] - 40) << 16);
     let mut to = at + 4;
@@ -123,22 +134,33 @@ fn write_reset(t: &mut [u64], p: &[u8], d: &mut [u8], from: usize, body: usize, 
 }
 
 fn lost_below(t: &[u64], c: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + MARKS] <= MARKS_MOST, t[c + MSS] <= LOW16, t[c + UNA] <= t[c + MAX],
+        t[c + MAX] <= t[c + UNA] + LONGWAY, t[c + MAX] <= STREAM_END + 1,
+        forall i in 0..t[c + MARKS]: a_range(t, c + MARKS, i, t[c + UNA], t[c + MAX]) == true
+    ensures result == 0 || t[c + UNA] <= result && result <= t[c + MAX]
 {
     let at = c + MARKS;
     let mut i = t[at];
     let mut above = 0;
     let mut sum = 0;
-    while i > 0 {
+    while i > 0
+        invariant i <= t[at], above + i == t[at], sum <= above * LONGWAY
+    {
         i = i - 1;
         above = above + 1;
+        assert a_range(t, at, i, t[c + UNA], t[c + MAX]) == true;
         let lo = t[at + 1 + 2 * i];
-        sum = sum + t[at + 2 + 2 * i] - lo;
+        sum = sum + (t[at + 2 + 2 * i] - lo);
         if above >= 3 || sum > 2 * t[c + MSS] { return lo; }
     }
     return 0;
 }
 
 fn in_flight(t: &[u64], c: usize, lost: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + MARKS] <= MARKS_MOST, t[c + REDONE] <= t[c + MAX],
+        t[c + UNA] <= t[c + MAX], t[c + MAX] <= t[c + UNA] + LONGWAY, t[c + MAX] <= STREAM_END + 1,
+        forall i in 0..t[c + MARKS]: a_range(t, c + MARKS, i, t[c + UNA], t[c + MAX]) == true
+    ensures result <= 18 * LONGWAY
 {
     let at = c + MARKS;
     let n = t[at];
@@ -146,9 +168,14 @@ fn in_flight(t: &[u64], c: usize, lost: usize) -> usize
     let mut pipe = 0;
     let mut a = t[c + UNA];
     let mut i = 0;
-    while i <= n {
+    while i <= n
+        invariant i <= n + 1, t[c + UNA] <= a, a <= t[c + MAX], pipe <= i * (2 * LONGWAY)
+    {
         let mut b = t[c + MAX];
-        if i < n { b = t[at + 1 + 2 * i]; }
+        if i < n {
+            assert a_range(t, at, i, t[c + UNA], t[c + MAX]) == true;
+            b = t[at + 1 + 2 * i];
+        }
         if a < b {
             if a >= lost { pipe = pipe + (b - a); }
             if redone > a { pipe = pipe + (least(b, redone) - a); }
@@ -160,12 +187,18 @@ fn in_flight(t: &[u64], c: usize, lost: usize) -> usize
 }
 
 fn gap_from(t: &[u64], c: usize, from: usize) -> (usize, usize)
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + MARKS] <= MARKS_MOST, from <= t[c + MAX],
+        forall i in 0..t[c + MARKS]: a_range(t, c + MARKS, i, t[c + UNA], t[c + MAX]) == true
+    ensures from <= result.0, result.0 <= t[c + MAX], result.1 == 0 || result.0 < result.1 && result.1 <= t[c + MAX]
 {
     let at = c + MARKS;
     let n = t[at];
     let mut a = from;
     let mut i = 0;
-    while i < n {
+    while i < n
+        invariant i <= n, from <= a, a <= t[c + MAX]
+    {
+        assert a_range(t, at, i, t[c + UNA], t[c + MAX]) == true;
         if a < t[at + 1 + 2 * i] { return (a, t[at + 1 + 2 * i]); }
         a = most(a, t[at + 2 + 2 * i]);
         i = i + 1;
@@ -174,6 +207,10 @@ fn gap_from(t: &[u64], c: usize, from: usize) -> (usize, usize)
 }
 
 fn fresh_part(t: &[u64], c: usize, limit: usize) -> (usize, usize, usize)
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + UNA] <= t[c + NXT], t[c + NXT] <= t[c + MAX],
+        t[c + MAX] <= t[c + TAIL] + 1, t[c + TAIL] <= STREAM_END, t[c + MSS] <= LOW16, t[c + WIDEST] <= WIDE_MOST
+    ensures result.1 <= t[c + MSS], result.1 > 0 || result.2 != 0 ==> result.0 == t[c + NXT],
+        result.1 > 0 || result.2 != 0 ==> result.0 + result.1 <= t[c + TAIL]
 {
     let from = t[c + NXT];
     let tail = t[c + TAIL];
@@ -250,13 +287,19 @@ fn sent(t: &mut [u64], c: usize, from: usize, end: usize) -> usize
     return 0;
 }
 
-fn fin_sent(t: &mut [u64], c: usize) -> usize {
+fn fin_sent(t: &mut [u64], c: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len()
+    ensures forall i in 0..t.len(): i != c + STATE ==> t[i] == old(t[i])
+{
     if t[c + STATE] == ESTABLISHED { t[c + STATE] = FIN_WAIT_1; }
     if t[c + STATE] == CLOSE_WAIT { t[c + STATE] = LAST_ACK; }
     return 0;
 }
 
-fn patience(t: &[u64], c: usize) -> usize {
+fn patience(t: &[u64], c: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len(), t[c + BACKOFF] <= BACKOFF_MOST
+    ensures result <= LONGEST
+{
     return least(t[c + RTO] << t[c + BACKOFF], LONGEST);
 }
 
@@ -288,7 +331,10 @@ fn probe(t: &mut [u64], m: &[u8], d: &mut [u8], c: usize) -> usize
     return 0;
 }
 
-fn bare_place(t: &[u64], c: usize) -> usize {
+fn bare_place(t: &[u64], c: usize) -> usize
+    requires BUCKETS <= c, c + SLOT <= t.len()
+    ensures result <= t[c + MAX]
+{
     return least(t[c + MAX], most(t[c + EDGE], t[c + UNA]));
 }
 

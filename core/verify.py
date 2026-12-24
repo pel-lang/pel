@@ -507,11 +507,7 @@ def build_native(binary, records=False):
     system = "macos" if sys.platform == "darwin" else "linux"
     used = used_files(program, system)
     texts = {p: p.read_bytes() for p in (program, *used, HERE / "program.py", tool)}
-    sizes = NATIVE_ROOMS
-    if records:
-        places = [program.with_name(f"{x}.pel") for x in ("replay", "verdict")]
-        *made, sizes = enlarged(*(texts[p].decode() for p in places))
-        texts.update(zip(places, (x.encode() for x in made), strict=True))
+    sizes = NATIVE_ROOMS | ({"text": 1 << 26} if records else {})
     key = digest(b"".join(map(bytes.fromhex, map(digest, texts.values()))))
     out = (binary / f"{name}-{key[:16]}").resolve()
     if not out.exists():
@@ -565,37 +561,6 @@ def check_native(checker, proofs, image, sha, claim=None):
 
 
 NATIVE_ROOMS = {"m": 6157243392, "text": 1 << 30}
-LOG_PARTS = {
-    "LOGGED": 1,
-    "TAGS": 2,
-    "HEADS": 3,
-    "HOMES": 6,
-    "PROOFS": 6,
-    **dict.fromkeys(("OWNERS", "SHUT", "LOGS", "BOOK", "WORDS", "TABLE"), 7),
-}
-
-
-def size_of(source, name):
-    return int(re.search(rf"\bconst {name}: usize = (\d+);", source)[1])
-
-
-def moved(source, name, more):
-    old = size_of(source, name)
-    text = f"const {name}: usize = "
-    return source.replace(f"{text}{old};", f"{text}{old + more};")
-
-
-def enlarged(kernel, layout, lines=1 << 26, cells=1 << 27):
-    longer = lines - size_of(kernel, "LOGGED")
-    wider = cells + size_of(layout, "HEAD") - size_of(layout, "STORE")
-    for name, parts in LOG_PARTS.items():
-        kernel = moved(kernel, name, parts * longer)
-    for name in ("STORE", "MEMO", "STATE"):
-        layout = moved(layout, name, wider)
-    room = NATIVE_ROOMS["m"] + 4 * (wider + 15 * longer)
-    return kernel, layout, {**NATIVE_ROOMS, "m": room}
-
-
 OUTPUT = object()
 LEAF, CALLER = "16", "18"
 
@@ -1348,7 +1313,7 @@ def used_files(path, system=SYSTEM):
     found = {}
 
     def visit(source):
-        for name in re.findall(r"^use (\w+);", source.read_text(), re.MULTILINE):
+        for name in re.findall(r"^use (\w+)[;:]", source.read_text(), re.MULTILINE):
             if name not in found:
                 own = HERE / "system" / (system + ".pel")
                 found[name] = own if name == "system" else path.with_name(name + ".pel")

@@ -45,6 +45,45 @@ datatype ainstr =
   | Ldlit num num num num
   | Ldp num num num num num num num;
 
+datatype winstr =
+    Wthree num num num num num num
+  | Wlogic num num num num num
+  | Wlong num num num num num num num
+  | Wpart num num num num num num num
+  | Wpartl num num num num num num num num
+  | Wnot num num
+  | Wcnt num num
+  | Wrev num num num num num
+  | Wsign num num num num
+  | Wpairs num num num num num
+  | Wcut num num num num
+  | Wsum num num num num
+  | Wadds num num num
+  | Wmost num num num num num
+  | Wmix num num num num num
+  | Wtable num num num
+  | Wshift num num num num num
+  | Wtake num num num num num
+  | Wgrow num num num num num
+  | Wcopy num num num
+  | Wdup num num num
+  | Wput num num num
+  | Wget num num num num
+  | Wtwo num num num num
+  | Wone num num num
+  | Wfuse num num num num num num
+  | Wtest num num
+  | Wreal num num num
+  | Wwhole num num num
+  | Wq num num num num
+  | Ws num num num num num
+  | Wqnear num num num num
+  | Wsnear num num num num num
+  | Wqfar num num num num num
+  | Wsfar num num num num num num
+  | Wtwin num num num num num num
+  | Wmany num num num num num;
+
 datatype instr =
     Movz num num
   | Mov num num
@@ -80,7 +119,8 @@ datatype instr =
   | Ldrq num num num
   | Strq num num num
   | Bhs num
-  | Ext ainstr;
+  | Ext ainstr
+  | Wide winstr;
 
 datatype mach = Mach (num -> num) bool bool num (num -> num) bool bool;
 
@@ -629,6 +669,318 @@ primrec ago:
   (!opc l t u n am off R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp opc l t u n am off) R W r z c p h nf vf =
     apair (if opc = 2 then 8 else 4) (if opc = 1 then 2 else 1) l t u n (aaddr r n am off) r (awb r n am off) R W z c p h nf vf);
 
+define wbyte z = pow2 z;
+
+define wlane k (f:num -> num) i = load k (\j. MOD (f j) 256) (k * i);
+
+define wput k (g:num -> num) = \i. MOD (DIV (g (DIV i k)) (pow2 (8 * MOD i k))) 256;
+
+define wtop b x = pow2 (DIFF b 1) <= x;
+
+define wsx b e x = if wtop b x then x + DIFF (pow2 e) (pow2 b) else x;
+
+define wex u b x = if u = 1 then x else wsx b (2 * b) x;
+
+define wup b x = MOD (x + pow2 (DIFF b 1)) (pow2 b);
+
+define wmask b t = if t then DIFF (pow2 b) 1 else 0;
+
+define wless u b x y = if u = 1 then x < y else wup b x < wup b y;
+
+define wthree u c b a x y =
+  if c = 16 then (if u = 0 then x + y else x + DIFF (pow2 b) y)
+  else if c = 19 then x * y
+  else if c = 18 then (if u = 0 then a + x * y else a + DIFF (pow2 (2 * b)) (x * y))
+  else if c = 17 then wmask b (x = y)
+  else if c = 6 then wmask b (wless u b y x)
+  else if c = 7 then wmask b (~wless u b x y)
+  else if c = 12 then (if wless u b x y then y else x)
+  else if wless u b x y then x else y;
+
+define wlogic u z a x y =
+  if u = 0 then
+    (if z = 0 then BAND x y else if z = 1 then BAND x (DIFF 255 y) else if z = 2 then BOR x y else BOR x (DIFF 255 y))
+  else if z = 0 then BXOR x y
+  else if z = 1 then BOR (BAND a x) (BAND (DIFF 255 a) y)
+  else if z = 2 then BOR (BAND y x) (BAND (DIFF 255 y) a)
+  else BOR (BAND (DIFF 255 y) x) (BAND y a);
+
+define wlong u c b a s x y =
+  if c = 0 then wex u b x + wex u b y
+  else if c = 1 then s + wex u b y
+  else if c = 2 then wex u b x + DIFF (pow2 (2 * b)) (wex u b y)
+  else if c = 3 then s + DIFF (pow2 (2 * b)) (wex u b y)
+  else if c = 8 then a + wex u b x * wex u b y
+  else if c = 10 then a + DIFF (pow2 (4 * b)) (wex u b x * wex u b y)
+  else wex u b x * wex u b y;
+
+define wbits x =
+  MOD x 2 + MOD (DIV x 2) 2 + MOD (DIV x 4) 2 + MOD (DIV x 8) 2 +
+  MOD (DIV x 16) 2 + MOD (DIV x 32) 2 + MOD (DIV x 64) 2 + MOD (DIV x 128) 2;
+
+define wrev g i = DIV i g * g + DIFF (DIFF g 1) (MOD i g);
+
+define wfour (o:num -> num -> num) (g:num -> num) = o (o (g 0) (g 1)) (o (g 2) (g 3));
+
+define wall k (o:num -> num -> num) (g:num -> num) =
+  if k = 4 then wfour o g
+  else if k = 2 then o (wfour o g) (wfour o (\i. g (4 + i)))
+  else o (o (wfour o g) (wfour o (\i. g (4 + i)))) (o (wfour o (\i. g (8 + i))) (wfour o (\i. g (12 + i))));
+
+define wsize v = if v < 16 then 1 else if v < 32 then 2 else if v < 64 then 4 else 8;
+
+define wunit v = if MOD v 2 = 1 then 1 else if MOD v 4 = 2 then 2 else if MOD v 8 = 4 then 4 else 8;
+
+define whalf q (o:num -> num) (g:num -> num) =
+  \i. if q = 0 then (if i < 8 then g i else 0) else if i < 8 then o i else g (DIFF i 8);
+
+define wshr u b x s = if u = 1 then DIV x (pow2 s) else DIV (wsx b (2 * b) x) (pow2 s);
+
+define wshift u c b a x v =
+  if c = 0 then wshr u b x (DIFF (2 * b) v)
+  else if c = 2 then a + wshr u b x (DIFF (2 * b) v)
+  else if c = 8 then DIV a (pow2 (DIFF v b)) * pow2 (DIFF v b) + DIV x (pow2 (DIFF (2 * b) v))
+  else if u = 0 then x * pow2 (DIFF v b)
+  else MOD a (pow2 (DIFF v b)) + x * pow2 (DIFF v b);
+
+define wmix c k (x:num -> num) (y:num -> num) i =
+  if MOD c 4 = 1 then
+    (if 2 * i + DIV c 4 < DIV 16 k then x (2 * i + DIV c 4) else y (DIFF (2 * i + DIV c 4) (DIV 16 k)))
+  else if MOD c 4 = 2 then
+    (if MOD i 2 = 0 then x (2 * DIV i 2 + DIV c 4) else y (2 * DIV i 2 + DIV c 4))
+  else if MOD i 2 = 0 then x (DIV c 4 * DIV 8 k + DIV i 2) else y (DIV c 4 * DIV 8 k + DIV i 2);
+
+define wsign b v = if wtop b v then v + DIFF WORD (pow2 b) else v;
+
+define wbytes s = pow2 s;
+
+define fneg a = if fsign a = 1 then DIFF a 9223372036854775808 else a + 9223372036854775808;
+
+define fabs a = fmag a;
+
+define fsub a b = if fnan a \/ fnan b then fnans a b else fadd a (fneg b);
+
+define frnx n k =
+  if pow2 k < 2 * MOD n (pow2 k) \/ (2 * MOD n (pow2 k) = pow2 k /\ MOD (DIV n (pow2 k)) 2 = 1)
+  then DIV n (pow2 k) + 1 else DIV n (pow2 k);
+
+define fpax n p g e = if g + e <= p then n * pow2 (DIFF p (g + e)) else frnx n (DIFF (g + e) p);
+
+define fpkx n p g = if n = 0 then 0 else MIN (fpex n p g * 4503599627370496 + fpax n p g (fpex n p g)) 9218868437227405312;
+
+define fput s v = s * 9223372036854775808 + v;
+
+define fwide a b = DIFF (fbits (fman b) + 56) (fbits (fman a));
+
+define fquot a b k =
+  2 * DIV (fman a * pow2 k) (fman b) + (if MOD (fman a * pow2 k) (fman b) = 0 then 0 else 1);
+
+define fdiv a b =
+  if fnan a \/ fnan b then fnans a b
+  else if (fexp a = 2047 /\ fexp b = 2047) \/ (fmag a = 0 /\ fmag b = 0) then 9221120237041090560
+  else if fexp a = 2047 \/ fmag b = 0 then fput (MOD (fsign a + fsign b) 2) 9218868437227405312
+  else if fexp b = 2047 \/ fmag a = 0 then fput (MOD (fsign a + fsign b) 2) 0
+  else fput (MOD (fsign a + fsign b) 2) (fpkx (fquot a b (fwide a b)) (fpos a + 1074) (fpos b + fwide a b + 1));
+
+define fisq n = (@k. k * k <= n /\ n < (k + 1) * (k + 1));
+
+define frest n = 2 * fisq n + (if fisq n * fisq n = n then 0 else 1);
+
+define fsqrt a =
+  if fnan a then fquiet a
+  else if fmag a = 0 then a
+  else if fsign a = 1 then 9221120237041090560
+  else if fexp a = 2047 then a
+  else fpkx (frest (fman a * pow2 (110 + MOD (fpos a) 2))) (DIV (fpos a + 1074) 2) 56;
+
+define fstep c s q rest half =
+  if c = 8 then half < 2 * rest \/ (2 * rest = half /\ MOD q 2 = 1)
+  else if c = 9 then s = 0 /\ ~(rest = 0)
+  else if c = 10 then s = 1 /\ ~(rest = 0)
+  else if c = 11 then F
+  else half <= 2 * rest;
+
+define frint c a =
+  if fnan a then fquiet a
+  else if fexp a = 2047 \/ 1074 <= fpos a then a
+  else fput (fsign a) (fpkx (DIV (fman a) (pow2 (DIFF 1074 (fpos a))) +
+    (if fstep c (fsign a) (DIV (fman a) (pow2 (DIFF 1074 (fpos a)))) (MOD (fman a) (pow2 (DIFF 1074 (fpos a)))) (pow2 (DIFF 1074 (fpos a)))
+     then 1 else 0)) 1074 0);
+
+define fless a b =
+  if fmag a = 0 /\ fmag b = 0 then F
+  else if fsign a = 1 then (fsign b = 0 \/ fmag b < fmag a)
+  else (fsign b = 0 /\ fmag a < fmag b);
+
+define fsame a b = (a = b \/ (fmag a = 0 /\ fmag b = 0));
+
+define funder a b = if fsign a = 1 then (fsign b = 0 \/ fmag b <= fmag a) else (fsign b = 0 /\ fmag a <= fmag b);
+
+define ftwo c a b =
+  if c = 0 then fmul a b
+  else if c = 1 then fdiv a b
+  else if c = 2 then fadd a b
+  else if c = 3 then fsub a b
+  else if fnan a \/ fnan b then fnans a b
+  else if c = 4 then (if funder a b then b else a)
+  else if funder a b then a else b;
+
+define fone c a = if c = 0 then a else if c = 1 then fabs a else if c = 2 then fneg a else if c = 3 then fsqrt a else frint c a;
+
+define fcut a = if 1074 <= fpos a then fman a * pow2 (DIFF (fpos a) 1074) else DIV (fman a) (pow2 (DIFF 1074 (fpos a)));
+
+define fnat a =
+  if fnan a \/ fsign a = 1 then 0
+  else if fexp a = 2047 then DIFF WORD 1
+  else MIN (fcut a) (DIFF WORD 1);
+
+define fint a =
+  if fnan a then 0
+  else if fsign a = 0 then (if fexp a = 2047 then 9223372036854775807 else MIN (fcut a) 9223372036854775807)
+  else MOD (DIFF WORD (if fexp a = 2047 then 9223372036854775808 else MIN (fcut a) 9223372036854775808)) WORD;
+
+define fofn x = fpkx x 1074 0;
+
+define fofi x = if x < 9223372036854775808 then fofn x else fput 1 (fofn (DIFF WORD x));
+
+define ffmas s x t y =
+  if s = t then (if x + y = 0 then fput s 0 else fput s (fpkx (x + y) 0 1074))
+  else if x = y then 0
+  else if y < x then fput s (fpkx (DIFF x y) 0 1074) else fput t (fpkx (DIFF y x) 0 1074);
+
+define ffma a n m =
+  if fsnan a then fquiet a
+  else if fsnan n then fquiet n
+  else if fsnan m then fquiet m
+  else if (fmag n = 9218868437227405312 /\ fmag m = 0) \/ (fmag n = 0 /\ fmag m = 9218868437227405312) then 9221120237041090560
+  else if fnan a then a
+  else if fnan n then n
+  else if fnan m then m
+  else if fexp n = 2047 \/ fexp m = 2047 then
+    (if fexp a = 2047 /\ ~(fsign a = MOD (fsign n + fsign m) 2) then 9221120237041090560
+     else fput (MOD (fsign n + fsign m) 2) 9218868437227405312)
+  else if fexp a = 2047 then a
+  else ffmas (MOD (fsign n + fsign m) 2) (fman n * fman m * pow2 (fpos n + fpos m)) (fsign a) (fman a * pow2 (fpos a + 1074));
+
+define wfused o q a n m =
+  ffma (if o = 1 then fneg a else a) (if o = q then n else fneg n) m;
+
+define wload k t n a R (r:num -> num) z c p (h:num -> num) nf vf =
+  if aok R r n a k then Mach (setv r t (\i. if i < k then h (a + i) else 0)) z c (WADD p 4) h nf vf
+  else Mach r z c p h nf vf;
+
+define wstore k t n a W (r:num -> num) z c p (h:num -> num) nf vf =
+  if aok W r n a k then Mach r z c (WADD p 4) (store k h a (wlane k (lanes r t) 0)) nf vf
+  else Mach r z c p h nf vf;
+
+define wmem l k t n a R W (r:num -> num) z c p (h:num -> num) nf vf =
+  if l = 1 then wload k t n a R r z c p h nf vf else wstore k t n a W r z c p h nf vf;
+
+define wpair l k t u n a R W (r:num -> num) z c p (h:num -> num) nf vf =
+  if l = 1 then
+    (if aok R r n a (2 * k)
+     then Mach (setv (setv r t (\i. if i < k then h (a + i) else 0)) u (\i. if i < k then h (a + (k + i)) else 0)) z c (WADD p 4) h nf vf
+     else Mach r z c p h nf vf)
+  else if aok W r n a (2 * k)
+  then Mach r z c (WADD p 4) (store k (store k h a (wlane k (lanes r t) 0)) (a + k) (wlane k (lanes r u) 0)) nf vf
+  else Mach r z c p h nf vf;
+
+define wpick g k (h:num -> num) a j = \i. h (a + ((DIV i k * g + j) * k + MOD i k));
+
+define wfill g k t a (h:num -> num) (r:num -> num) =
+  if g = 2 then setv (setv r t (wpick g k h a 0)) (MOD (t + 1) 32) (wpick g k h a 1)
+  else if g = 3 then setv (setv (setv r t (wpick g k h a 0)) (MOD (t + 1) 32) (wpick g k h a 1)) (MOD (t + 2) 32) (wpick g k h a 2)
+  else setv (setv (setv (setv r t (wpick g k h a 0)) (MOD (t + 1) 32) (wpick g k h a 1)) (MOD (t + 2) 32) (wpick g k h a 2)) (MOD (t + 3) 32) (wpick g k h a 3);
+
+define wblend g k t (r:num -> num) = \q. MOD (lanes r (MOD (t + MOD (DIV q k) g) 32) (DIV q (g * k) * k + MOD q k)) 256;
+
+define wmany l g k t n a R W (r:num -> num) z c p (h:num -> num) nf vf =
+  if l = 1 then
+    (if aok R r n a (16 * g) then Mach (wfill g k t a h r) z c (WADD p 4) h nf vf else Mach r z c p h nf vf)
+  else if aok W r n a (16 * g)
+  then Mach r z c (WADD p 4) (store (16 * g) h a (load (16 * g) (wblend g k t r) 0)) nf vf
+  else Mach r z c p h nf vf;
+
+define wregs c = if c = 8 then 2 else if c = 4 then 3 else 4;
+
+define wset (r:num -> num) d g z c p (h:num -> num) nf vf = Mach (setv r d (\i. MOD (g i) 256)) z c (WADD p 4) h nf vf;
+
+primrec wgo:
+  (!u o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wthree u o e d n m) R W r z c p h nf vf =
+    wset r d (wput (wbyte e) (\i. wthree u o (8 * wbyte e) (wlane (wbyte e) (lanes r d) i) (wlane (wbyte e) (lanes r n) i) (wlane (wbyte e) (lanes r m) i))) z c p h nf vf) /\
+  (!u e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wlogic u e d n m) R W r z c p h nf vf =
+    wset r d (\i. wlogic u e (MOD (lanes r d i) 256) (MOD (lanes r n i) 256) (MOD (lanes r m i) 256)) z c p h nf vf) /\
+  (!q u o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wlong q u o e d n m) R W r z c p h nf vf =
+    wset r d (wput (2 * wbyte e) (\i. wlong u o (8 * wbyte e) (wlane (2 * wbyte e) (lanes r d) i) (wlane (2 * wbyte e) (lanes r n) i) (wlane (wbyte e) (lanes r n) (q * DIV 8 (wbyte e) + i)) (wlane (wbyte e) (lanes r m) (q * DIV 8 (wbyte e) + i)))) z c p h nf vf) /\
+  (!u o l g d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wpart u o l g d n m) R W r z c p h nf vf =
+    wset r d (wput 4 (\i. wthree (if o = 4 then 1 else 0) (if o = 8 then 19 else 18) 32 (wlane 4 (lanes r d) i) (wlane 4 (lanes r n) i) (wlane 4 (lanes r m) (2 * g + l)))) z c p h nf vf) /\
+  (!q u o l g d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wpartl q u o l g d n m) R W r z c p h nf vf =
+    wset r d (wput 8 (\i. wlong u (if o = 2 then 8 else if o = 6 then 10 else 12) 32 (wlane 8 (lanes r d) i) 0 (wlane 4 (lanes r n) (2 * q + i)) (wlane 4 (lanes r m) (2 * g + l)))) z c p h nf vf) /\
+  (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wnot d n) R W r z c p h nf vf =
+    wset r d (\i. DIFF 255 (MOD (lanes r n i) 256)) z c p h nf vf) /\
+  (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wcnt d n) R W r z c p h nf vf =
+    wset r d (\i. wbits (MOD (lanes r n i) 256)) z c p h nf vf) /\
+  (!u o e d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wrev u o e d n) R W r z c p h nf vf =
+    wset r d (wput (wbyte e) (\i. wlane (wbyte e) (lanes r n) (wrev (DIV (if o = 1 then 2 else if u = 1 then 4 else 8) (wbyte e)) i))) z c p h nf vf) /\
+  (!u e d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wsign u e d n) R W r z c p h nf vf =
+    wset r d (wput (wbyte e) (\i. if u = 1 \/ wtop (8 * wbyte e) (wlane (wbyte e) (lanes r n) i) then DIFF (pow2 (8 * wbyte e)) (wlane (wbyte e) (lanes r n) i) else wlane (wbyte e) (lanes r n) i)) z c p h nf vf) /\
+  (!u o e d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wpairs u o e d n) R W r z c p h nf vf =
+    wset r d (wput (2 * wbyte e) (\i. o * wlane (2 * wbyte e) (lanes r d) i + (wex u (8 * wbyte e) (wlane (wbyte e) (lanes r n) (2 * i)) + wex u (8 * wbyte e) (wlane (wbyte e) (lanes r n) (2 * i + 1))))) z c p h nf vf) /\
+  (!q e d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wcut q e d n) R W r z c p h nf vf =
+    wset r d (whalf q (lanes r d) (wput (wbyte e) (wlane (2 * wbyte e) (lanes r n)))) z c p h nf vf) /\
+  (!u e d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wsum u e d n) R W r z c p h nf vf =
+    wset r d (dput (MOD (wall (wbyte e) (\x y. x + y) (\i. wex u (8 * wbyte e) (wlane (wbyte e) (lanes r n) i))) (pow2 (2 * (8 * wbyte e))))) z c p h nf vf) /\
+  (!e d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wadds e d n) R W r z c p h nf vf =
+    wset r d (dput (MOD (wall (wbyte e) (\x y. x + y) (wlane (wbyte e) (lanes r n))) (pow2 (8 * wbyte e)))) z c p h nf vf) /\
+  (!u o e d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmost u o e d n) R W r z c p h nf vf =
+    wset r d (dput (wall (wbyte e) (\x y. wthree u (12 + o) (8 * wbyte e) 0 x y) (wlane (wbyte e) (lanes r n)))) z c p h nf vf) /\
+  (!o e d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmix o e d n m) R W r z c p h nf vf =
+    wset r d (wput (wbyte e) (wmix o (wbyte e) (wlane (wbyte e) (lanes r n)) (wlane (wbyte e) (lanes r m)))) z c p h nf vf) /\
+  (!d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtable d n m) R W r z c p h nf vf =
+    wset r d (\i. if MOD (lanes r m i) 256 < 16 then MOD (lanes r n (MOD (lanes r m i) 256)) 256 else 0) z c p h nf vf) /\
+  (!u o v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wshift u o v d n) R W r z c p h nf vf =
+    wset r d (wput (wsize v) (\i. wshift u o (8 * wsize v) (wlane (wsize v) (lanes r d) i) (wlane (wsize v) (lanes r n) i) v)) z c p h nf vf) /\
+  (!q o v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtake q o v d n) R W r z c p h nf vf =
+    wset r d (whalf q (lanes r d) (wput (wsize v) (\i. DIV (wlane (2 * wsize v) (lanes r n) i + o * pow2 (DIFF (DIFF (16 * wsize v) v) 1)) (pow2 (DIFF (16 * wsize v) v))))) z c p h nf vf) /\
+  (!q u v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wgrow q u v d n) R W r z c p h nf vf =
+    wset r d (wput (2 * wsize v) (\i. wex u (8 * wsize v) (wlane (wsize v) (lanes r n) (q * DIV 8 (wsize v) + i)) * pow2 (DIFF v (8 * wsize v)))) z c p h nf vf) /\
+  (!v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wcopy v d n) R W r z c p h nf vf =
+    wset r d (wput (wunit v) (\i. wlane (wunit v) (lanes r n) (DIV v (2 * wunit v)))) z c p h nf vf) /\
+  (!v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wdup v d n) R W r z c p h nf vf =
+    wset r d (wput (wunit v) (\i. aget 1 r n)) z c p h nf vf) /\
+  (!v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wput v d n) R W r z c p h nf vf =
+    wset r d (wput (wunit v) (\i. if i = DIV v (2 * wunit v) then aget 1 r n else wlane (wunit v) (lanes r d) i)) z c p h nf vf) /\
+  (!q v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wget q v d n) R W r z c p h nf vf =
+    Mach (aput 1 r d (wlane (wunit v) (lanes r n) (DIV v (2 * wunit v)))) z c (WADD p 4) h nf vf) /\
+  (!o d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtwo o d n m) R W r z c p h nf vf =
+    wset r d (dput (ftwo o (dget r n) (dget r m))) z c p h nf vf) /\
+  (!o d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wone o d n) R W r z c p h nf vf =
+    wset r d (dput (fone o (dget r n))) z c p h nf vf) /\
+  (!l o d n m a R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wfuse l o d n m a) R W r z c p h nf vf =
+    wset r d (dput (wfused l o (dget r a) (dget r n) (dget r m))) z c p h nf vf) /\
+  (!n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtest n m) R W r z c p h nf vf =
+    Mach r (~fnan (dget r n) /\ ~fnan (dget r m) /\ fsame (dget r n) (dget r m)) (fnan (dget r n) \/ fnan (dget r m) \/ ~fless (dget r n) (dget r m)) (WADD p 4) h (~fnan (dget r n) /\ ~fnan (dget r m) /\ fless (dget r n) (dget r m)) (fnan (dget r n) \/ fnan (dget r m))) /\
+  (!u d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wreal u d n) R W r z c p h nf vf =
+    wset r d (dput (if u = 1 then fofn (aget 1 r n) else fofi (aget 1 r n))) z c p h nf vf) /\
+  (!u d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wwhole u d n) R W r z c p h nf vf =
+    Mach (aput 1 r d (if u = 1 then fnat (dget r n) else fint (dget r n))) z c (WADD p 4) h nf vf) /\
+  (!l t n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wq l t n i) R W r z c p h nf vf =
+    wmem l 16 t n (WADD (r n) (16 * i)) R W r z c p h nf vf) /\
+  (!s l t n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Ws s l t n i) R W r z c p h nf vf =
+    wmem l (pow2 s) t n (WADD (r n) (pow2 s * i)) R W r z c p h nf vf) /\
+  (!l t n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wqnear l t n i) R W r z c p h nf vf =
+    wmem l 16 t n (WADD (r n) (wsign 9 i)) R W r z c p h nf vf) /\
+  (!s l t n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wsnear s l t n i) R W r z c p h nf vf =
+    wmem l (pow2 s) t n (WADD (r n) (wsign 9 i)) R W r z c p h nf vf) /\
+  (!l t n m o R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wqfar l t n m o) R W r z c p h nf vf =
+    wmem l 16 t n (WADD (r n) (MOD (aget 1 r m * pow2 (4 * o)) WORD)) R W r z c p h nf vf) /\
+  (!s l t n m o R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wsfar s l t n m o) R W r z c p h nf vf =
+    wmem l (pow2 s) t n (WADD (r n) (MOD (aget 1 r m * pow2 (s * o)) WORD)) R W r z c p h nf vf) /\
+  (!s l t u n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtwin s l t u n i) R W r z c p h nf vf =
+    wpair l (pow2 (s + 2)) t u n (WADD (r n) (MOD (wsign 7 i * pow2 (s + 2)) WORD)) R W r z c p h nf vf) /\
+  (!l o e t n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wmany l o e t n) R W r z c p h nf vf =
+    wmany l (wregs o) (wbyte (MOD e 4)) t n (r n) R W r z c p h nf vf);
+
 primrec go:
   (!d n R W (r:num -> num) z c p (h:num -> num) nf vf. go (Movz d n) R W r z c p h nf vf = 
     Mach (UPDATE r d n) z c (WADD p 4) h nf vf) /\
@@ -705,7 +1057,8 @@ primrec go:
     else Mach r z c p h nf vf) /\
   (!off R W r z c p h nf vf. go (Bhs off) R W r z c p h nf vf =
     Mach r z c (if c then WADD p off else WADD p 4) h nf vf) /\
-  (!x R W (r:num -> num) z c p (h:num -> num) nf vf. go (Ext x) R W r z c p h nf vf = ago x R W r z c p h nf vf);
+  (!x R W (r:num -> num) z c p (h:num -> num) nf vf. go (Ext x) R W r z c p h nf vf = ago x R W r z c p h nf vf) /\
+  (!x R W (r:num -> num) z c p (h:num -> num) nf vf. go (Wide x) R W r z c p h nf vf = wgo x R W r z c p h nf vf);
 
 primrec step:
   (!r z c p h (f:num -> instr) R W nf vf. step (Mach r z c p h nf vf) f R W = go (f p) R W r z c p h nf vf);

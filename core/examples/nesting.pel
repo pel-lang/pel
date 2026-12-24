@@ -677,10 +677,18 @@ spec fn settled(tape: &[u64], out: &[u8], s: &[u8], i: usize, used: usize, n: us
     if n == 0 { true } else { settled(tape, out, s, i, used, n - 1) && filled(tape, out, s, shut(s, n - 1, i), n - 1, used) }
 }
 
+lemma settled_off(tape: &[u64], out: &[u8], s: &[u8], i: usize, used: usize, n: usize)
+    requires settled(tape, out, s, i, used, n) == false || filled(tape, out, s, shut(s, n, i), n, used) == false
+    ensures settled(tape, out, s, i, used, n + 1) == false
+{
+}
+
 lemma settled_part(tape: &[u64], out: &[u8], s: &[u8], i: usize, used: usize, n: usize)
     requires settled(tape, out, s, i, used, n + 1) == true
     ensures settled(tape, out, s, i, used, n) == true, filled(tape, out, s, shut(s, n, i), n, used) == true
 {
+    if settled(tape, out, s, i, used, n) { if filled(tape, out, s, shut(s, n, i), n, used) { } else { settled_off(tape, out, s, i, used, n); } }
+    else { settled_off(tape, out, s, i, used, n); }
 }
 
 lemma settled_next(tape: &[u64], out: &[u8], s: &[u8], i: usize, used: usize, n: usize)

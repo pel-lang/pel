@@ -270,12 +270,6 @@ fn lower(d: &mut [u8], at: usize, s: &[u8]) -> usize {
     return at + i;
 }
 
-fn put_name_of(a: &[u8], d: &mut [u8], at: usize, i: usize) -> usize {
-    let n = field(a, i, F_NAMED);
-    copy(d[at..at + n], a[spot(i) + F_NAME..spot(i) + F_NAME + n]);
-    return at + n;
-}
-
 fn lower_here(a: &mut [u8], from: usize, to: usize) -> usize {
     let mut p = from;
     while p < to {
@@ -448,7 +442,7 @@ fn hello_odd(a: &mut [u8], d: usize, e: usize, from: usize, to: usize) -> usize 
     return at + 3 - d;
 }
 
-fn hello(a: &mut [u8], i: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
+fn hello(a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize) -> usize {
     let (_, _, n, _, _, v, w, p) = parse(a[s..u]);
     let mut at = p;
     let mut proto = 0;
@@ -469,7 +463,7 @@ fn hello(a: &mut [u8], i: usize, s: usize, u: usize, d: usize, e: usize) -> usiz
                 left = left - 3;
             } else if short(a, s + x, s + y) == Z_SETNAME && left >= 2 {
                 let (after, g, h) = item(a[s..u], next);
-                let made = set_client_name(a, i, s + g, s + h, d, e);
+                let made = set_client_name(a, b, i, s + g, s + h, d, e);
                 if made != 5 { return made; }
                 at = after;
                 left = left - 2;
@@ -671,7 +665,7 @@ fn host(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: 
     if verb == V_CLIENT { return about_client(t, a, b, i, s, u, d, e); }
     if verb == V_CONFIG { return about_config(t, a, i, s, u, d, e); }
     if verb == V_AUTH { return log_in(a, i, s, u, d, e); }
-    if verb == V_HELLO { return hello(a, i, s, u, d, e); }
+    if verb == V_HELLO { return hello(a, b, i, s, u, d, e); }
     if verb == V_PUBSUB { return about_channels(t, a, b, s, u, d, e); }
     if verb == V_MONITOR {
         see_all(a, i);

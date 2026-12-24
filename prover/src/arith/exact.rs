@@ -201,7 +201,7 @@ impl State {
                 let by = dest_numeral(n).unwrap_or(1);
                 self.divisor(a, by)?;
                 if let Some((x, k)) = dest_binary("DIV", a) {
-                    if let Some(whole) = dest_numeral(&k).filter(|k| *k > 0).and_then(|k| k.checked_mul(by)) {
+                    if let Some(whole) = dest_numeral(&k).filter(|k| *k > 0).and_then(|k| k.checked_mul(by)).filter(|k| i128::try_from(*k).is_ok()) {
                         self.divisor(&x, whole)?;
                     }
                 }

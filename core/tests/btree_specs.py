@@ -73,18 +73,48 @@ class Writer(Reader):
         return value
 
 
+def layouts(text):
+    found = {}
+    for name, unit, body in re.findall(r"^layout (\w+)(: u64)? \{(.*?)\}", text, re.M | re.S):
+        fields, end = {}, 0
+        for field in filter(None, map(str.strip, body.split(","))):
+            own, kind, start = re.fullmatch(r"(\w+)(?:: (\S+))?(?: at (\d+))?", field).groups()
+            start = int(start or end)
+            size = 0 if kind and kind[0] == "[" else 8 if unit else int(kind[1:]) // 8
+            end = start + (int(kind[1:-1]) if size == 0 else 1 if unit else size)
+            fields[own] = start, 0 if unit else size
+        found[name] = fields | {"SIZE": (end, 0)}
+    return found
+
+
+def plain(text, known):
+    while found := re.search(r"(\w+)::at\((\w+)(, )?", text):
+        end, depth = found.end(), 1
+        while depth:
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        place = text[found.end() : end - 1] or "0"
+        field = re.match(r"\.(\w+)", text[end:])
+        start, size = known[found[1]][field[1]]
+        slice, at = found[2], f"({place}) + {start}"
+        read = f"{slice}[{at}]" if size < 2 else f"{slice}.read_u{8 * size}_le({at})"
+        text = text[: found.start()] + read + text[end + field.end() :]
+    return re.sub(r"(\w+)::(\w+)", lambda m: str(known[m[1]][m[2]][0]), text)
+
+
 def translate(folder):
     out, bodies = [HEAD], []
-    for name in FILES:
-        text = (folder / f"{name}.pel").read_text()
-        for constant, value in re.findall(r"^const (\w+): usize = (\d+);", text, re.M):
-            out.append(f"#define K_{constant} {value}ull")
+    texts = [(folder / f"{name}.pel").read_text() for name in FILES]
+    known = layouts("\n".join(texts))
+    for text in texts:
+        for constant, value in re.findall(r"^const (\w+): usize = (\d+|\w+::\w+);", text, re.M):
+            out.append(f"#define K_{constant} {plain(value, known)}ull")
         for found in re.finditer(r"^spec fn (\w+)\((.*?)\) -> \w+ (\{[^\n]*\}|\{.*?\n\})$", text, re.M | re.S):
             given = [[x.strip() for x in part.split(":")] for part in found[2].split(",") if part.strip()]
             long = {n for n, kind in given if kind == "&[u64]"}
             words = ", ".join(("View " if "&" in kind else "U ") + n for n, kind in given)
             out.append(f"U s_{found[1]}({words});")
-            bodies.append(f"U s_{found[1]}({words}) {{ return {Writer(found[3], long).block()}; }}")
+            bodies.append(f"U s_{found[1]}({words}) {{ return {Writer(plain(found[3], known), long).block()}; }}")
     return "\n".join(out + bodies) + "\n"
 
 

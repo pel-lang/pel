@@ -20,7 +20,8 @@ HASHES = [b"h1", b"h2", b"h3", b"big", b"text"]
 PAIRS = {b"HGETALL"}
 BAGS = {b"HKEYS", b"HVALS", b"SMEMBERS", b"SINTER", b"SUNION", b"SDIFF"}
 SCORES = [b"0", b"-0", b"0.0", b"inf", b"-inf", b"+inf", b"Infinity", b"nan", b"1e5", b"1e-320", b"1e400", b"1e-400", b"1.", b".5", b".", b"1e",
-          b"", b" 1", b"0.1", b"0.3", b"9007199254740993", b"1e21", b"1.7976931348623157e308", b"-1.7976931348623157e308", b"x", b"3.0"]
+          b"", b" 1", b"0.1", b"0.3", b"9007199254740993", b"1e21", b"1.7976931348623157e308", b"-1.7976931348623157e308", b"x", b"3.0",
+          b"0x10", b"-0X1.8p1", b"0x.8", b"0x1p-1080", b"0x1p5000", b"0x", b"0x1p", b"0x1.00000000000018"]
 SETS = [b"s1", b"s2", b"s3", b"s4", b"large", b"none"]
 
 
@@ -850,10 +851,11 @@ def gathered(library):
             calls = [[add[0], name, *add[1:], b"m" + name] for name in many]
             calls += [[b"SET", b"p%d" % i, b"w" * 20] for i in range(strings)] + [[b"SET", b"q", b"w" * 90], last]
             for args in calls:
+                local.table[12] = int(args is last)
                 local.ask(encode(args))
                 for entry in local.entries():
                     mirror.repeat(entry)
-            assert local.value(b"dst") == mirror.value(b"dst"), (last[0], strings)
+            assert local.value(b"dst") == mirror.value(b"dst") and not local.table[26], (last[0], strings)
 
 
 def aged(library):
@@ -908,6 +910,7 @@ def main():
         rng = random.Random(options.seed)
         for spread in (1, 3, 1, 3, 20):
             stress(options.library, rng, options.turns // 5, 1, 1 << 18, 1 << 18, spread)
+        gathered(options.library)
         return
     moved(options.library)
     reused(options.library)

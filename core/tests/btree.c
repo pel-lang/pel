@@ -642,7 +642,7 @@ static void stir(void) {
     if (status) btree_undo(S);
 }
 
-static void bend(uint64_t start, int rounds) {
+static void bend(uint64_t start, int rounds, int most) {
     fresh(start);
     fuse = failing = 0;
     if (setjmp(crash)) check(0, "unexpected crash");
@@ -656,16 +656,23 @@ static void bend(uint64_t start, int rounds) {
     memcpy(copy, f->now, size);
     for (int r = 0; r < rounds; r++) {
         memcpy(f->now, copy, size);
-        uint8_t *p = f->now + (2 + dice(size / PAGE - 2)) * PAGE;
-        uint32_t n = half(p + 14), at = 12 + (uint32_t)dice(24);
+        uint8_t *p;
+        uint32_t at;
+        int left = most > 1 ? 1 + (int)dice((uint64_t)most) : 1;
+    again:
+        p = f->now + (2 + dice(size / PAGE - 2)) * PAGE;
+        uint32_t n = half(p + 14);
+        at = 12 + (uint32_t)dice(24);
         if (dice(3) && p[12] == 1 && n) at = 32 + (uint32_t)dice(8 * n);
-        else if (dice(2) && p[12] == 1) at = half(p + 16) + (uint32_t)dice(4096 - half(p + 16));
+        else if (dice(2) && p[12] == 1) at = half(p + 16) + (uint32_t)dice(4096 - half(p + 16) % 4096);
         else if (dice(2) && p[12] == 3 && n) at = 28 + (uint32_t)dice(4 * n);
+        at %= PAGE;
         if (dice(2)) p[at] ^= (uint8_t)(1 << dice(8));
         else p[at] = (uint8_t)(p[at] + (dice(2) ? 1 : 255));
         p[22] = 0;
         uint32_t sum = sum_of(p + 4, PAGE - 4);
         memcpy(p, &sum, 4);
+        if (--left) goto again;
         cells = 512 + 7 * 200;
         check(btree_open(S, NAME, 11, READS) == 0, "the store does not open");
         uint8_t *marks = calloc(t[T_PAGES], 1);
@@ -777,7 +784,8 @@ int main(int argc, char **argv) {
         if (argc > 2) fprintf(stderr, "seed %d\n", s);
         if (only == 0 || only == 1) run(start, 12, s % 4 ? 100 : 700);
         if (only == 0 || only == 2) harm(start, 40);
-        if (only == 0 || only == 4) bend(start, 30);
+        if (only == 0 || only == 4) bend(start, only == 4 ? 300 : 30, 1);
+        if (only == 5) bend(start, 300, 6);
         if (only == 3 || (only == 0 && s % 20 == 1)) {
             long total = lone(start, 0, 0);
             for (long k = 1; k <= total + 1; k++) lone(start, k, 0);

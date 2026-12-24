@@ -36,3 +36,31 @@ fn nested_products_have_one_form() {
         assert!(close(s, &format!("{name}_wrong"), facts, wrong).is_err(), "{name}");
     }
 }
+
+#[test]
+fn large_coefficients_do_not_stop_the_search() {
+    let s = &mut script();
+    let facts = [
+        "a * b <= MOST", "HALF <= a * b", "1 <= b", "b <= HALF", "MOD (a * b) BIG <= MOST", "MOD (a * b) BIG = a * b",
+        "d * 2 <= MOST", "d * 2 < 1302", "c <= MOST", "HIGH < MOST", "HIGH <= MOD (a * b) BIG", "HIGH <= c",
+        "TOP <= HIGH", "TOP * HALF <= HIGH", "HIGH < TOP * HALF + HALF", "TOP + 9 <= MOST", "TOP + 9 <= 63",
+        "1 <= p (TOP + 9)", "p (TOP + 9) <= HALF", "DIV (HIGH) (p (TOP + 9)) <= HIGH",
+        "p (TOP + 9) * DIV (HIGH) (p (TOP + 9)) <= HIGH", "HIGH < p (TOP + 9) * DIV (HIGH) (p (TOP + 9)) + p (TOP + 9)",
+        "d * 217706 <= MOST", "d * 217706 + 58980 <= MOST", "DIV (d * 217706 + 58980) 65536 <= d * 217706 + 58980",
+        "DIV (d * 217706 + 58980) 65536 + TOP <= MOST", "l + 52 <= MOST", "w = BIG", "z < w",
+    ];
+    for (name, right, goal) in [
+        ("below", true, "DIV (d * 217706 + 58980) 65536 + TOP < w"),
+        ("beyond", false, "DIV (d * 217706 + 58980) 65536 + TOP + 9 < z"),
+    ] {
+        let text = facts.map(|f| format!("({f})")).join(" ==> ");
+        let text = format!("{text} ==> {goal}")
+            .replace("TOP", "DIV (HIGH) HALF")
+            .replace("HIGH", "DIV (DIV (MOD (a * b) BIG * c) 4294967296) 4294967296")
+            .replace("BIG", "18446744073709551616")
+            .replace("MOST", "18446744073709551615")
+            .replace("HALF", "9223372036854775808");
+        let text = format!("theorem {name}: !(p:num -> num) a b c d l w z. {text}\nproof intro; arith qed");
+        assert_eq!(s.load(&text).is_ok(), right, "{name}");
+    }
+}

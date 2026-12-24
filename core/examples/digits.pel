@@ -179,7 +179,7 @@ fn shortest(x: &mut [u64], bits: u64) -> (usize, usize)
 }
 
 fn whole_text(w: &mut [u8], at: usize, v: usize) -> usize
-    requires at <= w.len(), w.len() - at >= 20
+    requires at <= w.len(), w.len() - at >= 3, v >= 1000 ==> w.len() - at >= 20
 {
     let mut n = 1;
     let mut top = 10;

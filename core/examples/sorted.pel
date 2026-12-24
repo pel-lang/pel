@@ -549,8 +549,12 @@ fn sorted_edge(s: &[u8], a: usize, b: usize) -> (bool, usize, bool)
         open = true;
     }
     if from == b { return (true, 0, open); }
+    let mut hex = false;
+    for i in from..b {
+        if s[i] | 32 == 120 { hex = true; }
+    }
     let (good, bits) = score_read(s[from..b]);
-    if good == 0 { return (false, 0, false); }
+    if good == 0 || hex == true { return (false, 0, false); }
     return (true, bits, open);
 }
 
@@ -1086,8 +1090,9 @@ fn sorted_sample(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if state == 0 && n == 2 { return none(d); }
     if state == 0 || x == ZERO { return heading(d, 0, 0); }
     let total = m.read_u32_le(base + r + TOTAL);
-    let mut want = x - ZERO;
-    if x < ZERO { want = ZERO - x; } else if want > total { want = total; }
+    let mut want = 0;
+    if x < ZERO { want = ZERO - x; } else { want = x - ZERO; }
+    if x > ZERO && want > total { want = total; }
     let widest = root_bytes(m, base + r);
     let mut need = widest + want * 64 + 64;
     let luck = m.read_u64_le(base + LUCK);

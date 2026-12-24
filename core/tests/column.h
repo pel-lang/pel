@@ -60,7 +60,7 @@ static inline uint64_t work_size(const Plan *p) {
         if (s->op != STORE) continue;
         uint64_t rows = s->a;
         for (size_t k = i; k < p->n; k++) if (p->steps[k].op == GROUP && p->steps[k].a == s->to) { rows += 1024; break; }
-        size += (8ull << s->c) + rows * (8 * s->b + 8) + (s->d ? (s->a + 1) / 2 * 48 : 0);
+        size += (8ull << (s->c & 255)) + rows * (8 * s->b + 8) + (s->d ? (s->a + 1) / 2 * 48 : 0);
     }
     return size + used * 16384;
 }

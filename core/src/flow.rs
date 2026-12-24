@@ -2,6 +2,7 @@ mod build;
 mod bytes;
 pub mod cache;
 mod carry;
+mod checks;
 mod closed;
 mod data;
 mod emit;
@@ -9,11 +10,13 @@ mod infer;
 mod inline;
 mod lane;
 mod linear;
+mod merge;
 mod prefix;
 mod proof;
 mod ring;
 pub(crate) mod sample;
 mod scan;
+mod signed;
 mod solve;
 mod spec;
 mod system;
@@ -85,6 +88,30 @@ pub enum Logic {
     Xor,
     Leading,
     Trailing,
+    Minus,
+    Swap,
+    Carry,
+    Flip,
+    Extend,
+    Slide,
+    Share,
+}
+
+impl Logic {
+    fn turns(self) -> bool {
+        matches!(self, Self::And | Self::Or | Self::Xor | Self::Carry)
+    }
+
+    fn single(self) -> bool {
+        matches!(
+            self,
+            Self::Leading | Self::Trailing | Self::Swap | Self::Flip | Self::Extend
+        )
+    }
+
+    fn joins(self) -> bool {
+        matches!(self, Self::And | Self::Or | Self::Xor)
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -131,6 +158,7 @@ enum Item {
     Learned(Claim, usize, usize, usize),
     Write(Term),
     Lane(Term),
+    Test(Term),
 }
 
 impl Item {
@@ -139,7 +167,7 @@ impl Item {
             Self::Need(_, _, claim) => claim.is_plain().then_some(claim.goal),
             Self::Typed(_, fact) => Some(*fact),
             Self::Learned(claim, ..) => claim.is_plain().then_some(claim.goal),
-            Self::Write(_) | Self::Lane(_) => None,
+            Self::Write(_) | Self::Lane(_) | Self::Test(_) => None,
         }
     }
 
@@ -147,7 +175,7 @@ impl Item {
         match self {
             Self::Need(_, _, claim) | Self::Learned(claim, ..) => Some(claim.clone()),
             Self::Typed(_, fact) => Some((*fact).into()),
-            Self::Write(_) | Self::Lane(_) => None,
+            Self::Write(_) | Self::Lane(_) | Self::Test(_) => None,
         }
     }
 }
@@ -245,11 +273,13 @@ impl Block {
 #[derive(Clone)]
 pub struct Flow {
     nodes: Vec<Node>,
+    turned: bool,
     ids: linear::Quick<Node, Term>,
     free: Vec<BTreeSet<usize>>,
     blocks: Vec<Block>,
     order: Vec<usize>,
     params: usize,
+    loose: BTreeSet<usize>,
     globals: Vec<Fact>,
     duties: Vec<(usize, Claim)>,
     units: BTreeMap<usize, crate::model::Unit>,
@@ -271,10 +301,13 @@ pub struct Flow {
     classes: Vec<scan::Class>,
     glides: BTreeMap<usize, scan::Glide>,
     measure: Option<Term>,
+    swaps: Vec<(Fact, Fact)>,
+    checks: BTreeMap<Term, checks::Check>,
     titles: tell::Titles,
     wide: BTreeSet<Term>,
     places: BTreeMap<Term, (Term, u16)>,
     spots: BTreeMap<Term, (Term, Term, u8)>,
+    joints: BTreeMap<Term, merge::Joint>,
 }
 
 pub struct Unit {
@@ -290,6 +323,7 @@ pub struct Unit {
     pub(crate) failed: Vec<String>,
     pub(crate) unsolved: usize,
     pub(crate) partial: bool,
+    pub checks: String,
 }
 
 impl Flow {
@@ -332,6 +366,13 @@ impl Flow {
                 Logic::Xor => a ^ b,
                 Logic::Leading => u64::from(a.leading_zeros()),
                 Logic::Trailing => u64::from(a.trailing_zeros()),
+                Logic::Minus => a.wrapping_sub(b),
+                Logic::Swap => a.swap_bytes(),
+                Logic::Carry => u64::from(a.checked_add(b).is_none()),
+                Logic::Flip => a ^ TOP,
+                Logic::Extend => extended(a, b),
+                Logic::Slide => (a.cast_signed() >> (b & 63)).cast_unsigned(),
+                Logic::Share => shared(a, b),
             }),
             Node::Wrap(a) => self.number(a),
             Node::Pow2(a) => self.number(a).filter(|&n| n < 64).map(|n| 1 << n),
@@ -348,7 +389,9 @@ impl Flow {
                 Node::Mul(a, b) if self.number(a).is_some() => Node::Mul(b, a),
                 Node::Div(a, b) if self.number(b) == Some(1) => return a,
                 Node::Mod(_, b) if self.number(b) == Some(1) => Node::Num(0),
-                Node::Bits(op, a, b) if self.number(a).is_some() => {
+                Node::Bits(Logic::Minus, a, b) if self.number(b) == Some(0) => return a,
+                Node::Bits(Logic::Carry, _, b) if self.number(b) == Some(0) => Node::Num(0),
+                Node::Bits(op, a, b) if self.number(a).is_some() && op.turns() => {
                     return self.term(Node::Bits(op, b, a))
                 }
                 Node::Bits(Logic::And, a, b)
@@ -773,10 +816,13 @@ impl Flow {
             Some(_) if unit > 0 => {
                 Err("the measure of a recursive function bounds its stack already".into())
             }
-            Some(n) if base > n => {
-                Err(format!("needs {base} bytes of stack, but the bound is {n}"))
+            Some(n) if base > n && self.checks.is_empty() => {
+                Err(format!("needs {base} {EXCEEDED} {n}"))
             }
-            Some(base) => Ok(emit::Depth { unit, base }),
+            Some(n) => Ok(emit::Depth {
+                unit,
+                base: base.max(n),
+            }),
         }
     }
 }
@@ -807,6 +853,7 @@ impl Part {
         flow.wide = BTreeSet::new();
         flow.places = BTreeMap::new();
         flow.spots = BTreeMap::new();
+        flow.joints = BTreeMap::new();
         self.law.library = crate::model::Library::default();
     }
 }
@@ -815,10 +862,13 @@ impl Part {
 pub enum Goal {
     Image,
     Scalar,
+    Checked,
     Outline,
     Proof,
     Apart,
 }
+
+const EXCEEDED: &str = "bytes of stack, but the bound is";
 
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     let (mut typed, mut limit) = (BTreeSet::new(), usize::MAX);
@@ -846,8 +896,16 @@ fn compact(
     limit: Option<usize>,
 ) -> Result<Unit, String> {
     let probe = proof::Probe { typed, limit };
-    match arrange(src, goal, false, &probe) {
-        Err(e) if e.contains(emit::PRESSURE) => arrange(src, goal, true, &probe).map_err(|again| {
+    match settle(src, goal, true, &probe) {
+        Err(e) if e.contains(EXCEEDED) => settle(src, goal, false, &probe),
+        found => found,
+    }
+}
+
+fn settle(src: &str, goal: Goal, deep: bool, probe: &proof::Probe) -> Result<Unit, String> {
+    let plan = |tight| arrange(src, goal, (tight, deep), probe);
+    match plan(false) {
+        Err(e) if e.contains(emit::PRESSURE) => plan(true).map_err(|again| {
             if again.contains(emit::PRESSURE) {
                 e
             } else {
@@ -878,7 +936,12 @@ fn typed(lemma: &crate::parse::Lemma) -> crate::parse::Lemma {
     lemma
 }
 
-fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<Unit, String> {
+fn arrange(
+    src: &str,
+    goal: Goal,
+    (tight, deep): (bool, bool),
+    probe: &proof::Probe,
+) -> Result<Unit, String> {
     let mut function = crate::parse::parse(src)?;
     function.bare().signature.exported(function.effects)?;
     inline::expand(&mut function)?;
@@ -906,8 +969,11 @@ fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<U
     if function.others.len() > 1 {
         return Err("a public function returns at most two values".into());
     }
-    let drafted = matches!(goal, Goal::Image | Goal::Scalar);
+    let drafted = matches!(goal, Goal::Image | Goal::Scalar | Goal::Checked);
+    let checked = goal == Goal::Checked;
+    let mut rows = checks::Rows::default();
     let mut parts = Vec::<Part>::new();
+    let mut chains = Vec::<BTreeSet<usize>>::new();
     let all = function.helpers.iter().chain([&function]);
     for (index, part) in all.enumerate() {
         let private = index < function.helpers.len();
@@ -936,6 +1002,7 @@ fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<U
         if let Some(system) = &part.system {
             let flow = build::contract(part, true)?;
             let code = system::code(system);
+            chains.push(BTreeSet::new());
             parts.push(Part {
                 flow,
                 law,
@@ -948,7 +1015,7 @@ fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<U
         }
         let known = index + usize::from(recursive);
         let spent = parts.iter().map(|p| p.spent).collect::<Vec<_>>();
-        let brief = drafted && private;
+        let brief = (drafted && private, checked);
         let mut flow = build(part, &function.helpers[..known], private, &spent, brief)?;
         if !drafted && flow.laned() {
             return Err(format!("{}: {}", part.name, crate::VECTORS));
@@ -956,19 +1023,39 @@ fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<U
         let used = flow.passes(flow.order[0], None);
         flow.infer();
         let tall = function.signature.stack.is_some();
-        if !tall && !part.effects && open(part) && flow.accelerate() {
+        if checked {
+            let hidden = 2 * part.tables.len();
+            flow.arm((!private).then_some(hidden), &mut rows);
+        } else if !part.effects && open(part) && flow.accelerate() {
             flow.infer();
         }
         let calls = flow.blocks.iter().any(|b| matches!(b.end, End::Call(..)));
         let codes = parts.iter().map(|p| &p.code).collect::<Vec<_>>();
         let mode = emit::Mode {
             private,
-            roomy: function.signature.stack.is_some(),
+            roomy: tall || checked,
             recursive,
             upper: tight && private && calls,
+            deep,
         };
         let found = flow.emit(&codes, mode);
-        let named = |e: String| format!("{}: {e}", part.name);
+        let direct = flow.blocks.iter().filter_map(|b| match b.end {
+            End::Call(i, ..) => Some(i),
+            _ => None,
+        });
+        let mut below = BTreeSet::new();
+        for i in direct {
+            below.insert(i);
+            below.extend(chains.get(i).into_iter().flatten().copied());
+        }
+        let named = |e: String| match e.ends_with(emit::PRESSURE) {
+            true => format!(
+                "{}: {e}{}",
+                part.name,
+                crowd(&function, &parts, &chains, &below)
+            ),
+            false => format!("{}: {e}", part.name),
+        };
         let mut code = found.map_err(named)?;
         let depths = codes.iter().map(|c| c.depth).collect::<Vec<_>>();
         code.depth = flow
@@ -981,6 +1068,7 @@ fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<U
             }
             inner
         });
+        chains.push(below);
         parts.push(Part {
             flow,
             law,
@@ -994,17 +1082,24 @@ fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<U
         }
     }
     let needed = parts.last().map_or(0, |p| p.code.depth.base);
-    if needed > 0 && function.signature.stack.is_none() {
+    if needed > 0 && function.signature.stack.is_none() && !checked {
         return Err(format!(
             "'{}' needs a stack bound of {needed} bytes",
             function.name
         ));
     }
     let last = parts.len() - 1;
-    let mut data = data::Data::new(&function, &parts[last].flow)?;
+    let mut data = data::Data::new(&function, &parts[last].flow, checked)?;
     data.place(&mut parts)?;
     if drafted {
-        return Ok(proof::unproven(&parts, &data));
+        let mut unit = proof::unproven(&parts, &data);
+        if checked {
+            let places = crate::parse::place::Places::of(src);
+            let list = data.list(&parts);
+            rows.add(&mut unit.image, &list, data.stub.len(), &places);
+            unit.checks = rows.text(&places);
+        }
+        return Ok(unit);
     }
     let calls = parts.iter().any(|p| p.system.is_some());
     for part in parts.iter_mut().filter(|p| calls && p.system.is_none()) {
@@ -1024,6 +1119,39 @@ fn arrange(src: &str, goal: Goal, tight: bool, probe: &proof::Probe) -> Result<U
     )
 }
 
+fn crowd(
+    function: &crate::parse::Function,
+    parts: &[Part],
+    chains: &[BTreeSet<usize>],
+    below: &BTreeSet<usize>,
+) -> String {
+    let mut held = BTreeSet::new();
+    let mut shares = Vec::new();
+    for &i in below {
+        let mut own = parts.get(i).map_or_else(BTreeSet::new, |p| p.code.places());
+        for &j in &chains[i] {
+            own.retain(|r| !parts[j].code.places().contains(r));
+        }
+        held.extend(own.iter().copied());
+        if !own.is_empty() {
+            shares.push((own.len(), function.helpers[i].name.as_str()));
+        }
+    }
+    shares.sort_unstable_by(|a, b| b.cmp(a));
+    let shares = shares
+        .iter()
+        .take(6)
+        .map(|(n, name)| format!("'{name}' {n}"));
+    let shares = shares.collect::<Vec<_>>().join(", ");
+    match held.len() {
+        0 => String::new(),
+        n => format!(
+            ". The functions called from here hold {n} of {} places: {shares}",
+            emit::PLACES
+        ),
+    }
+}
+
 fn open(function: &crate::parse::Function) -> bool {
     let mut ends = function.ensures.iter().map(|(_, c)| c);
     ends.all(|c| !c.searches() || c.sought().is_some())
@@ -1037,7 +1165,14 @@ pub(crate) fn scans(src: &str) -> bool {
         return false;
     }
     let known = function.helpers.len();
-    build(&function, &function.helpers[..known], false, &[], false).is_ok_and(|mut flow| {
+    build(
+        &function,
+        &function.helpers[..known],
+        false,
+        &[],
+        (false, false),
+    )
+    .is_ok_and(|mut flow| {
         flow.infer();
         flow.accelerate()
     })
@@ -1136,7 +1271,7 @@ fn wide(mask: u64) -> bool {
 }
 
 struct Axiom {
-    guard: Option<Fact>,
+    guards: Vec<Fact>,
     fact: Fact,
     proof: String,
 }
@@ -1183,14 +1318,58 @@ impl Flow {
         }
     }
 
+    fn turns(&self, x: Term, out: &mut BTreeSet<Term>) {
+        let (a, b) = match self.node(x) {
+            Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Mul(a, b)
+            | Node::Div(a, b)
+            | Node::Mod(a, b)
+            | Node::Bits(_, a, b) => (a, b),
+            Node::Wrap(a) | Node::Pow2(a) => (a, a),
+            _ => return,
+        };
+        for y in [a, b] {
+            if matches!(self.node(y), Node::Sub(m, _) if self.number(m) == Some(u64::MAX)) {
+                out.insert(y);
+            }
+            self.turns(y, out);
+        }
+    }
+
+    fn topped(&self, x: Term, proof: String) -> String {
+        if !self.turned {
+            return proof;
+        }
+        let mut all = BTreeSet::new();
+        self.turns(x, &mut all);
+        let mut out = String::new();
+        for (n, y) in all.into_iter().enumerate() {
+            let text = self.show(y, &plain);
+            out += &format!("have cap{n} \"{text} <= 18446744073709551615\" {{ diffs; arith }}; ");
+        }
+        out + &proof
+    }
+
     fn axioms(&mut self, x: Term, told: bool) -> Vec<Axiom> {
+        let mut all = self.signed(x).unwrap_or_else(|| self.unsigned(x, told));
+        all.extend(self.tail(x));
+        all
+    }
+
+    fn unsigned(&mut self, x: Term, told: bool) -> Vec<Axiom> {
         let max = self.constant(u64::MAX);
         let one = self.constant(1);
         let zero = self.constant(0);
         let show = |flow: &Self, x: Term| flow.told(x, told);
         let mut out = Vec::new();
         let mut add = |guard: Option<Fact>, fact: Fact, proof: String| {
-            out.push(Axiom { guard, fact, proof });
+            let guards = guard.into_iter().collect();
+            out.push(Axiom {
+                guards,
+                fact,
+                proof,
+            });
         };
         if let Some((a, b)) = self.upper(x) {
             let most = self.constant(u64::MAX - 1);
@@ -1202,6 +1381,11 @@ impl Flow {
             for (a, rule) in [(a, "high_left"), (b, "high_right")] {
                 add(None, Fact(x, Cmp::Le, a), format!("apply {rule}; {SMALL}"));
             }
+            return out;
+        }
+        if self.spun(x).is_some() {
+            let most = self.constant(u64::from(u32::MAX));
+            add(None, Fact(x, Cmp::Le, most), "apply spin_most; simp".into());
             return out;
         }
         match self.node(x) {
@@ -1218,6 +1402,12 @@ impl Flow {
                 add(guard, Fact(x, Cmp::Le, a), proof.clone());
                 add(guard, Fact(whole, Cmp::Le, a), proof.clone());
                 add(guard, Fact(a, Cmp::Lt, next), proof);
+                if let Some((inner, limit, rule)) = self.home(x) {
+                    let limit = self.constant(limit);
+                    let proof = format!("apply {rule}; arith");
+                    let guard = Some(Fact(inner, Cmp::Lt, limit));
+                    add(guard, Fact(x, Cmp::Eq, inner), proof);
+                }
             }
             Node::Mod(a, b) => {
                 let guard = self.number(b).is_none().then_some(Fact(zero, Cmp::Lt, b));
@@ -1250,6 +1440,14 @@ impl Flow {
                     let most = self.constant(63);
                     let proof = format!("have some \"0 < {inner}\" {POSITIVE}; note bounds zeros_some \"{inner}\"; arith");
                     add(Some(Fact(zero, Cmp::Lt, a)), Fact(x, Cmp::Le, most), proof);
+                    let raised = self.term(Node::Pow2(x));
+                    let moved = self.term(Node::Mul(a, raised));
+                    let bottom = self.constant(1 << 63);
+                    let whole = show(self, moved);
+                    let proof = format!("have some \"0 < {inner}\" {POSITIVE}; have small \"{inner} < 18446744073709551616\" {{ arith }}; note bounds zeros_cover \"{inner}\"; have both \"{whole} < 18446744073709551616 /\\ 9223372036854775808 <= {whole}\" {{ apply bounds >> assumption }}; arith");
+                    for fact in [Fact(moved, Cmp::Le, max), Fact(bottom, Cmp::Le, moved)] {
+                        add(Some(Fact(zero, Cmp::Lt, a)), fact, proof.clone());
+                    }
                 } else {
                     let text = show(self, a);
                     let small = match self.node(a) {
@@ -1282,6 +1480,50 @@ impl Flow {
                     }
                 }
             }
+            Node::Bits(Logic::Minus, a, b) => {
+                let (left, right) = (show(self, a), show(self, b));
+                let proof = |rule: &str, first: &str, second: &str| {
+                    format!("have one \"{first}\" {{ {CLOSE} }}; have two \"{second} <= 18446744073709551615\" {{ {CLOSE} }}; note bounds {rule} \"{left}\" \"{right}\"; {{ {CLOSE} }}")
+                };
+                let most = format!("note bounds minus_bounds \"{left}\" \"{right}\"; arith");
+                add(None, Fact(x, Cmp::Le, max), most);
+                let rest = self.term(Node::Sub(a, b));
+                add(
+                    Some(Fact(b, Cmp::Le, a)),
+                    Fact(x, Cmp::Eq, rest),
+                    proof("minus_plain", &format!("{right} <= {left}"), &left),
+                );
+                let whole = self.term(Node::Add(x, b));
+                let next = self.term(Node::Add(a, max));
+                let next = self.term(Node::Add(next, one));
+                add(
+                    Some(Fact(a, Cmp::Lt, b)),
+                    Fact(whole, Cmp::Eq, next),
+                    proof("minus_round", &format!("{left} < {right}"), &right),
+                );
+            }
+            Node::Bits(Logic::Swap, a, _) => {
+                if let Some((inner, _, rule)) = self.home(x) {
+                    let proof = format!("apply {rule}; {CLOSE}");
+                    add(None, Fact(x, Cmp::Eq, inner), proof);
+                }
+                let proof = format!("note bounds swap_bounds \"{}\"; arith", show(self, a));
+                add(None, Fact(x, Cmp::Le, max), proof);
+            }
+            Node::Bits(Logic::Carry, a, b) => {
+                let sum = self.term(Node::Add(a, b));
+                add(None, Fact(x, Cmp::Le, one), CLOSE.into());
+                add(
+                    Some(Fact(sum, Cmp::Le, max)),
+                    Fact(x, Cmp::Eq, zero),
+                    CLOSE.into(),
+                );
+                add(
+                    Some(Fact(max, Cmp::Lt, sum)),
+                    Fact(x, Cmp::Eq, one),
+                    CLOSE.into(),
+                );
+            }
             Node::Bits(op, a, b) => {
                 let mask = self.number(b).filter(|&n| op == Logic::And && wide(n));
                 if let Some(mask) = mask.filter(|_| self.tree(a, &mut None).is_none()) {
@@ -1294,7 +1536,7 @@ impl Flow {
                     Logic::And => "band",
                     Logic::Or => "bor",
                     Logic::Xor => "bxor",
-                    Logic::Leading | Logic::Trailing => return out,
+                    _ => return out,
                 };
                 let proof = format!("note bounds {rule}_facts \"{left}\" \"{right}\"; arith");
                 add(None, Fact(x, Cmp::Le, max), proof.clone());
@@ -1312,8 +1554,7 @@ impl Flow {
                         let proof = format!("have small \"{right} < WORD\" {{ arith }}; note bounds or_bounds \"{right}\" \"{left}\"; note swap bor_comm \"{left}\" \"{right}\"; arith");
                         add(Some(Fact(b, Cmp::Le, max)), Fact(b, Cmp::Le, x), proof);
                     }
-                    Logic::Leading | Logic::Trailing => {}
-                    Logic::Xor => add(
+                    _ => add(
                         None,
                         Fact(x, Cmp::Le, sum),
                         format!("note bounds xor_bounds \"{left}\" \"{right}\"; arith"),
@@ -1343,6 +1584,16 @@ impl Flow {
                     Fact(x, Cmp::Le, top),
                     "apply power_bounds; arith".into(),
                 );
+                if let Node::Add(l, r) = self.node(b) {
+                    let twice = |k, n| (self.number(n) == Some(1)).then_some(k);
+                    if let Some(k) = twice(l, r).or_else(|| twice(r, l)) {
+                        let lower = self.term(Node::Pow2(k));
+                        let two = self.constant(2);
+                        let product = self.term(Node::Mul(lower, two));
+                        let proof = format!("note next power_step \"{}\"; arith", show(self, k));
+                        add(None, Fact(x, Cmp::Eq, product), proof);
+                    }
+                }
             }
             _ => {}
         }
@@ -1360,12 +1611,63 @@ impl Flow {
         }
     }
 
+    fn spun(&self, x: Term) -> Option<(Term, u8)> {
+        let Node::Add(high, low) = self.node(x) else {
+            return None;
+        };
+        let (Node::Mod(product, size), Node::Div(own, step)) = (self.node(high), self.node(low))
+        else {
+            return None;
+        };
+        let (Node::Mul(same, scale), Node::Mod(a, word)) = (self.node(product), self.node(own))
+        else {
+            return None;
+        };
+        let [scale, step] = [self.number(scale)?, self.number(step)?];
+        let whole = [size, word].map(|n| self.number(n)) == [Some(1 << 32); 2];
+        let fits = same == own && scale.checked_mul(step) == Some(1 << 32);
+        (whole && fits).then_some((a, exponent(step)?))
+    }
+
     fn bitwise(&self) -> bool {
         self.nodes.iter().any(|n| {
             matches!(
                 n,
                 Node::Div(..) | Node::Mod(..) | Node::Bits(..) | Node::Wrap(_) | Node::Pow2(_)
             )
+        })
+    }
+
+    fn home(&self, x: Term) -> Option<(Term, u64, &'static str)> {
+        let swapped = |x: Term| match self.node(x) {
+            Node::Bits(Logic::Swap, a, _) => Some(a),
+            _ => None,
+        };
+        let turned = |x: Term| match self.node(x) {
+            Node::Div(a, b) => Some((swapped(a)?, self.number(b)?)),
+            _ => Some((swapped(x)?, 1)),
+        };
+        let (middle, shift) = turned(x)?;
+        let (inner, other) = turned(middle)?;
+        let rule = match (shift, other) {
+            (0x1_0000_0000_0000, 0x1_0000_0000_0000) => (1 << 16, "turn_home_two"),
+            (0x1_0000_0000, 0x1_0000_0000) => (1 << 32, "turn_home_four"),
+            (1, 1) => (u64::MAX, "turn_home_eight"),
+            _ => return None,
+        };
+        Some((inner, rule.0, rule.1))
+    }
+
+    fn turned_twice(&self) -> bool {
+        let swaps = |n: &&Node| matches!(n, Node::Bits(Logic::Swap, ..));
+        self.nodes.iter().filter(swaps).count() > 1
+    }
+
+    fn worded(&self) -> bool {
+        self.nodes.iter().any(|n| match n {
+            Node::Bits(op, ..) => !op.joins() && !matches!(op, Logic::Leading | Logic::Trailing),
+            Node::Sub(a, _) => self.turned && self.number(*a) == Some(u64::MAX),
+            _ => false,
         })
     }
 
@@ -1376,6 +1678,37 @@ impl Flow {
             Op::And => Node::Bits(Logic::And, a, b),
             Op::Or => Node::Bits(Logic::Or, a, b),
             Op::Xor => Node::Bits(Logic::Xor, a, b),
+            Op::Minus => Node::Bits(Logic::Minus, a, b),
+            Op::Flip => Node::Bits(Logic::Flip, a, b),
+            Op::Extend => Node::Bits(Logic::Extend, a, b),
+            Op::Slide => Node::Bits(Logic::Slide, a, b),
+            Op::Share => Node::Bits(Logic::Share, a, b),
+            Op::Signed | Op::Natural | Op::Into | Op::Onto | Op::Fits => self.node(a),
+            Op::Join => match self.number(b).filter(|&n| n >= TOP) {
+                Some(n) => {
+                    let n = self.constant(n.wrapping_neg());
+                    Node::Bits(Logic::Minus, a, n)
+                }
+                None => return self.operate(Op::Add, a, b),
+            },
+            Op::Take => Node::Bits(Logic::Minus, a, b),
+            Op::Grow => return self.operate(Op::Mul, a, b),
+            Op::Rest => {
+                let share = self.term(Node::Bits(Logic::Share, a, b));
+                let whole = self.operate(Op::Mul, share, b)?;
+                let whole = self.term(whole);
+                Node::Bits(Logic::Minus, a, whole)
+            }
+            Op::Exact => return Err("signed arithmetic in a contract can only be compared".into()),
+            Op::Swap => Node::Bits(Logic::Swap, a, b),
+            Op::Not => {
+                self.turned = true;
+                match self.node(a) {
+                    Node::Sub(m, x) if self.number(m) == Some(u64::MAX) => self.node(x),
+                    _ => Node::Sub(self.constant(u64::MAX), a),
+                }
+            }
+            Op::Carry => Node::Bits(Logic::Carry, a, b),
             Op::Leading => Node::Bits(Logic::Leading, a, b),
             Op::Trailing => Node::Bits(Logic::Trailing, a, b),
             Op::Add | Op::Mul => {
@@ -1392,6 +1725,18 @@ impl Flow {
                 let whole = self.term(Node::Mul(a, b));
                 let half = self.constant(1 << 32);
                 Node::Div(self.term(Node::Div(whole, half)), half)
+            }
+            Op::Spin => {
+                let n = self.number(b).filter(|n| (1..32).contains(n));
+                let n = n.ok_or(SPIN)?;
+                let size = self.constant(1 << 32);
+                let own = self.term(Node::Mod(a, size));
+                let (scale, step) = (self.constant(1 << n), self.constant(1 << (32 - n)));
+                let product = self.term(Node::Mul(own, scale));
+                let high = self.term(Node::Mod(product, size));
+                let low = self.term(Node::Div(own, step));
+                let whole = self.term(Node::Add(high, low));
+                self.node(whole)
             }
             Op::Shl | Op::Shr => {
                 let power = match self.number(b) {
@@ -1413,6 +1758,110 @@ impl Flow {
     }
 }
 
+impl Flow {
+    fn known_word(&self, x: Term) -> bool {
+        match self.node(x) {
+            Node::Num(_)
+            | Node::Load(..)
+            | Node::Answer(_)
+            | Node::Decide(..)
+            | Node::Bits(..)
+            | Node::Wrap(_)
+            | Node::Scan(..) => true,
+            Node::Arg(k) => k < spec::FORMAL,
+            Node::Param(p) => !self.loose.contains(&p),
+            Node::Sub(a, _) => self.known_word(a),
+            Node::Div(a, b) => self.known_word(a) && self.number(b).is_some_and(|b| b > 0),
+            Node::Mod(_, b) => self.number(b).is_some_and(|b| b > 0),
+            Node::Spec(..)
+            | Node::Add(..)
+            | Node::Mul(..)
+            | Node::Pow2(_)
+            | Node::Store(..)
+            | Node::Memory
+            | Node::After
+            | Node::Link
+            | Node::Lane(..) => false,
+        }
+    }
+
+    fn low(&mut self, x: Term) -> Term {
+        match self.known_word(x) {
+            true => x,
+            false => self.term(Node::Wrap(x)),
+        }
+    }
+
+    fn stated(&mut self, op: Op, a: Term, b: Term) -> Result<Node, String> {
+        match op {
+            Op::Div
+            | Op::Rem
+            | Op::Shr
+            | Op::And
+            | Op::Or
+            | Op::Xor
+            | Op::Spin
+            | Op::Flip
+            | Op::Extend => self.operate(op, a, b),
+            Op::Add | Op::Mul | Op::Shl => {
+                let whole = self.operate(op, a, b)?;
+                let whole = self.term(whole);
+                let low = self.low(whole);
+                Ok(self.node(low))
+            }
+            Op::Not => {
+                let a = self.low(a);
+                match self.node(a) {
+                    Node::Sub(_, x) if !self.known_word(x) => {
+                        self.turned = true;
+                        Ok(Node::Sub(self.constant(u64::MAX), a))
+                    }
+                    _ => self.operate(op, a, b),
+                }
+            }
+            Op::High
+            | Op::Leading
+            | Op::Trailing
+            | Op::Minus
+            | Op::Swap
+            | Op::Carry
+            | Op::Signed
+            | Op::Natural
+            | Op::Exact
+            | Op::Into
+            | Op::Onto
+            | Op::Fits
+            | Op::Join
+            | Op::Take
+            | Op::Grow
+            | Op::Share
+            | Op::Rest
+            | Op::Slide => {
+                let (a, b) = (self.low(a), self.low(b));
+                self.operate(op, a, b)
+            }
+        }
+    }
+}
+
+pub(crate) const SPIN: &str = "a rotation distance must be a constant from 1 to 31";
 const SMALL: &str = "{ assumption | arith | { unfold [WORD_def]; arith } }";
 const ROUNDS: usize = 3;
+const CLOSE: &str = "arith | { diffs; arith }";
+const TOP: u64 = 1 << 63;
 const POSITIVE: &str = "{ arith | assumption | { apply pow2_pos } }";
+
+fn extended(a: u64, bits: u64) -> u64 {
+    let off = 64 - bits.clamp(1, 64);
+    ((a << off).cast_signed() >> off).cast_unsigned()
+}
+
+fn shared(a: u64, b: u64) -> u64 {
+    match b {
+        0 => 0,
+        b => a
+            .cast_signed()
+            .wrapping_div(b.cast_signed())
+            .cast_unsigned(),
+    }
+}

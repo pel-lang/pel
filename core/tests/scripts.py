@@ -52,6 +52,7 @@ CASES = [
 BUSY = [
     "ping", "get x", "set x 1", "nosuch", "get", "multi", "exec", "discard", "unwatch", "config get port", "script exists x", "script load x",
     "script flush", "evalsha x 0", "eval_ro x 0", "reset", "echo x", "time", "publish a b", "auth x", "subscribe c", "client id",
+    "function stats", "function kill", "function list", "fcall x 0",
 ]
 FLAGS = [
     ("#!lua\nreturn 1", "eval"), ("#!lua flags=no-writes\nreturn redis.call('set', 'k', 1)", "eval"), ("#!lua flags=no-writes\nreturn redis.call('get', 'k')", "eval"),
@@ -267,6 +268,114 @@ def contents(read, s):
     return found
 
 
+COUNTER = """#!lua name=counter
+local function add(keys, args)
+    local n = redis.call('incrby', keys[1], args[1])
+    return {n, #keys, #args}
+end
+redis.register_function('add', add)
+redis.register_function{function_name='seen', callback=function(keys) return redis.call('get', keys[1]) end, flags={'no-writes'}, description='reads one key'}
+redis.register_function('fail', function() error('stopped') end)
+redis.register_function('raise', function() return redis.error_reply('OWN text') end)
+redis.register_function('names', function() return {type(KEYS), type(ARGV), type(redis.register_function), tostring(X)} end)
+redis.register_function{function_name='sly', callback=function(keys) return redis.call('set', keys[1], 'x') end, flags={'no-writes'}}
+"""
+OTHER = "#!lua name=other\nredis.register_function('more', function(k, a) return a end)"
+
+LIBRARIES = [
+    ("function", "flush"), ("function", "load", COUNTER), ("function", "load", COUNTER), ("function", "load", "replace", COUNTER),
+    ("function", "load", "#!lua name=long\nwhile true do end"), ("function", "load", OTHER), ("function", "load", "nope", OTHER), ("function", "load", OTHER.replace("name=other", "name=third")),
+    ("function", "load", "replace", OTHER.replace("more", "add")), ("fcall", "more", "0", "still"),
+    ("fcall", "add", "1", "n", "5"), ("fcall", "ADD", "1", "n", "5"), ("fcall_ro", "add", "1", "n", "5"), ("fcall_ro", "seen", "1", "n"), ("fcall", "seen", "1", "n"),
+    ("fcall", "sly", "1", "n"), ("fcall", "fail", "0"), ("fcall", "raise", "0"), ("fcall", "names", "0"), ("fcall", "absent", "0"),
+    ("fcall", "add", "x"), ("fcall", "add", "-1"), ("fcall", "add", "2", "n"), ("fcall", "add"), ("fcall_ro", "add"), ("function",),
+    ("function", "load", "return 1"), ("function", "load", "#!lua\nreturn 1"), ("function", "load", "#!lua name=a-b\nreturn 1"), ("function", "load", "#!lua name=a name=b\nreturn 1"),
+    ("function", "load", "#!lua name=a other=b\nreturn 1"), ("function", "load", "#!python name=a\nreturn 1"), ("function", "load", "#!lua name=a\nreturn 1"), ("function", "load", "#!lua name=a\nx x"),
+    ("function", "load", "#!lua name=a\nredis.call('set', 'n', '1')"), ("function", "load", "#!lua name=a\nredis.register_function('a')"),
+    ("function", "load", "#!lua name=a\nredis.register_function('a b', function() end)"), ("function", "load", "#!lua name=a\nredis.register_function('a', 1)"),
+    ("function", "load", "#!lua name=a\nredis.register_function('a', function() end) redis.register_function('a', function() end)"),
+    ("function", "load", "#!lua name=a\nredis.register_function{function_name='a', callback=function() end, flags={'odd'}}"),
+    ("function", "load", "#!lua name=a\nredis.register_function{function_name='a', callback=function() end, odd=1}"),
+    ("function", "list", "libraryname", "oth*"), ("function", "list", "withcode", "libraryname", "other"), ("function", "list", "libraryname", "none"), ("function", "list", "odd"),
+    ("function", "list", "libraryname"), ("function", "stats"), ("function", "kill"), ("function", "nope"), ("function", "flush", "odd"), ("function", "delete", "none"),
+    *(("eval", "math.randomseed(ARGV[1]) local t = {} for i = 1, 40 do t[i] = tostring(math.random(%s)) end return t" % args, "0", seed)
+      for args in ("", "6", "-3, 3", "0, 2147483646", "5, 5") for seed in ("0", "7", "-1", "4294967297")),
+    ("eval", "return pcall(math.random, 1, 2, 3) and 1 or 2", "0"),
+    ("function", "load", "replace", "#!lua name=\"quoted\"\nredis.register_function{function_name='much', callback=function() return redis.call('set', 'much', '1') end, flags={'allow-oom'}}"),
+    ("config", "set", "maxmemory", "1"),
+    *((verb, name, "0") for verb in ("fcall", "fcall_ro") for name in ("add", "seen", "much")), ("function", "load", "x"), ("function", "restore", "x"), ("function", "delete", "none"),
+    *(("eval", head + text, "0") for head in ("", "#!lua\n", "#!lua flags=no-writes\n", "#!lua flags=allow-oom\n") for text in ("return 1", "return redis.call('set', 'a', 'b')")),
+    ("config", "set", "maxmemory", "0"),
+    ("multi",), ("function", "x"), ("function", "load"), ("function", "stats", "x"), ("script", "x"), ("script", "load"), ("script", "kill", "x"), ("script", "exists"), ("exec",),
+    ("function", "restore", "short"), ("function", "restore", "x", "odd"), ("eval", "return redis.call('fcall', 'add', '1', 'n', '1')", "0"),
+    ("eval", "return type(redis.register_function)", "0"), ("get", "n"), ("multi",), ("fcall", "add", "1", "n", "1"), ("fcall", "absent", "0"), ("exec",), ("function", "delete", "other"), ("fcall", "more", "0"),
+]
+
+
+def bare(x):
+    return [bare(y) for y in x] if isinstance(x, list) else x[1] if isinstance(x, tuple) else x
+
+
+def shelf(read, s):
+    found = {}
+    for entry in bare(reply(read, s, "function", "list", "withcode")):
+        entry = dict(zip(entry[::2], entry[1::2]))
+        entry[b"functions"] = sorted(map(repr, entry[b"functions"]))
+        found[entry[b"library_name"]] = entry
+    return found
+
+
+def libraries(ours, theirs, start, port):
+    a, b = ours.connect(), theirs.connect()
+    left, right = Replies(a), Replies(b)
+    for line in LIBRARIES:
+        x, y = reply(left, a, *line), reply(right, b, *line)
+        if repr(x) != repr(y):
+            sys.exit(f"{line}: {x} instead of {y}")
+    reply(left, a, "function", "load", OTHER)
+    reply(right, b, "function", "load", OTHER)
+    if shelf(left, a) != shelf(right, b):
+        sys.exit("the lists of functions differ")
+    mine, yours = bare(reply(left, a, "function", "dump")), bare(reply(right, b, "function", "dump"))
+    for how in ("flush", "replace"):
+        for read, s, dump in ((left, a, yours), (right, b, mine)):
+            if b"OK" not in plain(reply(read, s, "function", "restore", dump, how)):
+                sys.exit("a dump of the other server is refused")
+    kept = shelf(left, a)
+    if kept != shelf(right, b):
+        sys.exit("the restored functions differ")
+    draw = random.Random(7)
+    for turn in range(400):
+        hurt = bytearray(draw.choice((mine, yours))[:-8])
+        for _ in range(draw.randrange(1, 4)):
+            hurt[draw.randrange(len(hurt) - 2)] = draw.randrange(256)
+        reply(left, a, "function", "restore", bytes(hurt) + bytes(8), draw.choice(("append", "replace", "flush")))
+        reply(left, a, "fcall", "add", "1", "n", "1")
+    reply(left, a, "function", "restore", yours, "flush")
+    if shelf(left, a) != kept:
+        sys.exit("damaged dumps have changed the functions")
+    a.close()
+    ours.close()
+    ours = Server(start, port)
+    a = ours.connect()
+    left = Replies(a)
+    if shelf(left, a) != kept or reply(left, a, "fcall", "more", "0", "x") != [(b"$", b"x")]:
+        sys.exit("the functions are lost after a restart")
+    a.close()
+    ours.close()
+    path = Path(start[start.index("--appendfilename") + 1] + ".functions")
+    whole = path.read_bytes()
+    for hurt in (whole[:-1], whole[:20], whole[:40] + b"?" + whole[41:]):
+        path.write_bytes(hurt)
+        try:
+            Server(start, port).close()
+        except Exception:
+            continue
+        sys.exit("a damaged file of functions is accepted")
+    path.write_bytes(whole)
+    return Server(start, port)
+
+
 def talk(s, *lines):
     s.settimeout(20)
     read, found = Replies(s), []
@@ -346,6 +455,24 @@ def busy(server):
         found.append(s.recv(100))
     except ConnectionError:
         found.append(b"")
+    return found
+
+
+def runs(server):
+    found = []
+    s = server.connect()
+    read = Replies(s)
+    talk(s, "config set lua-time-limit 20")
+    reply(read, s, "function", "load", "replace", "#!lua name=slow\nredis.register_function('spin', function(keys, args) while true do end end)")
+    for turn in range(2):
+        slow = server.connect()
+        slow.sendall(encode((b"fCall", b"SPIN", b"1", b"key", b"a b")))
+        time.sleep(0.3)
+        found += talk(s, "get x", "script kill", "function stats x", "function list")
+        shown = bare(reply(read, s, "function", "stats"))
+        if not 100 < int(shown[1][5][1:]) < 20000:
+            sys.exit(f"the duration of a function is wrong: {shown}")
+        found += [shown[0], shown[1][:5], shown[2:], *talk(s, "function kill"), Replies(slow).read(), *talk(s, "ping")]
     return found
 
 
@@ -450,7 +577,9 @@ def main():
             after = contents(Replies(a), a)
             if after != before:
                 sys.exit(f"the log gives back {after} instead of {before}")
-            x, y = busy(ours), busy(theirs)
+            a.close()
+            ours = libraries(ours, theirs, start, port)
+            x, y = runs(ours) + busy(ours), runs(theirs) + busy(theirs)
             for p, q in zip(x, y):
                 if repr(p) != repr(q):
                     sys.exit(f"during a slow script: {p} instead of {q}")

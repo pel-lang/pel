@@ -51,7 +51,7 @@ pub(super) fn code(system: &System) -> Code {
         ]),
     }
     code.push(Insn::Ret);
-    let written = code.iter().filter_map(|op| op.written());
+    let written = code.iter().flat_map(|op| op.written());
     Code {
         placed: vec![0],
         size: 4 * code.len(),

@@ -728,7 +728,7 @@ lemma read_real_parts(s: &[u8], p: usize, z: usize, close: usize, n: usize, up: 
 }
 
 lemma tight_double(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], p: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
-    requires t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), tight(t0, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, forall k in 0..n: t1[k] == t0[k],
+    requires same_double(t1, s, p, n) == true, t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), tight(t0, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, forall k in 0..n: t1[k] == t0[k],
         read_real(s, p, z, close, n + 2, up) == true, t1[n] == 100, p < s.len()
     ensures loose(t1, o, s, z, n + 2, up, close, count, used) == true
 {
@@ -992,7 +992,7 @@ lemma answered_real(s: &[u8], p: usize, z: usize, g: usize, b: usize)
 }
 
 lemma answered_same(t: &[u64], s: &[u8], p: usize, z: usize, n: usize, g: usize, b: usize)
-    requires n + 1 < t.len(), p < s.len(), z <= s.len(), answered(s, p, z, g, b) == true, extent(s, p, s.len()) == z, t[n] == g, t[n + 1] == b
+    requires same_double(t, s, p, n) == true, n + 1 < t.len(), p < s.len(), z <= s.len(), answered(s, p, z, g, b) == true, extent(s, p, s.len()) == z, t[n] == g, t[n + 1] == b
     ensures same_number(t, s, p, n) == true
 {
     if whole(s, p, z) {
@@ -1003,7 +1003,7 @@ lemma answered_same(t: &[u64], s: &[u8], p: usize, z: usize, n: usize, g: usize,
 }
 
 lemma tight_counted(t0: &[u64], t1: &[u64], o: &[u8], s: &[u8], p: usize, z: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
-    requires t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), tight(t0, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, forall k in 0..n: t1[k] == t0[k], p < s.len(), n > up,
+    requires same_double(t1, s, p, n) == true, t1.len() == t0.len(), n + 1 < t1.len(), z <= s.len(), tight(t0, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, forall k in 0..n: t1[k] == t0[k], p < s.len(), n > up,
         ranged(s, p, z) == true, answered(s, p, z, t1[n], t1[n + 1]) == true
     ensures loose(t1, o, s, z, n + 2, up, close, count, used) == true
 {
@@ -1152,10 +1152,18 @@ lemma placed_make(s: &[u8], p: usize, a: usize)
 {
 }
 
+lemma represented_off(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
+    requires starts(s, n) == true, represented(t, o, s, used, n) == false || same(t, o, s, n, used) == false
+    ensures represented(t, o, s, used, n + 1) == false
+{
+}
+
 lemma represented_last(t: &[u64], o: &[u8], s: &[u8], used: usize, n: usize)
     requires represented(t, o, s, used, n + 1) == true, starts(s, n) == true
     ensures represented(t, o, s, used, n) == true, same(t, o, s, n, used) == true
 {
+    if represented(t, o, s, used, n) { if same(t, o, s, n, used) { } else { represented_off(t, o, s, used, n); } }
+    else { represented_off(t, o, s, used, n); }
 }
 
 lemma entry_least(s: &[u8], i: usize)

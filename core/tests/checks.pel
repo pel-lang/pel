@@ -1,0 +1,64 @@
+const SQUARES: [u8; 4] = [0, 1, 4, 9];
+lemma small(n: usize, m: usize)
+    ensures n < m
+{
+}
+fn half(n: usize) -> usize
+    requires n >= 2, n <= 100
+{
+    return n / 2;
+}
+fn blend(d: &mut [u8], s: &[u8]) -> usize
+    requires d.len() == s.len()
+{
+    for i in 0..s.len() { d[i] = s[i] ^ 1; }
+    return d.len();
+}
+fn swap(s: &mut [u8], at: usize, x: usize) -> usize
+    requires at < s.len(), x < 256
+    ensures result <= 6,
+        result == old(s[at]),
+        forall k in 0..at: s[k] == old(s[k])
+{
+    let before = s[at];
+    s[at] = x;
+    if x == 9 { return before + 1; }
+    return before;
+}
+pub fn checks(s: &mut [u8], w: &mut [u32], which: usize, a: usize, b: usize) -> usize
+    requires which < 100, a != 77 || b != 77
+    ensures result != 1234, which == 23 ==> result % 3 != 1
+{
+    if which == 1 { return s[a]; }
+    if which == 2 { return s.read_u32_le(a); }
+    if which == 3 { w[a] = b; return w[a]; }
+    if which == 4 { return a + b; }
+    if which == 5 { return a - b; }
+    if which == 6 { return a * b; }
+    if which == 7 { return a * 24; }
+    if which == 8 { return a / b + a % b; }
+    if which == 9 { return a << b; }
+    if which == 10 { return SQUARES[a]; }
+    if which == 11 { return half(a); }
+    if which == 12 { return blend(s[0..a], s[a..b]); }
+    if which == 13 { return blend(s[a..a + 2], s[b..b + 2]); }
+    if which == 14 { assert a < b; return 1; }
+    if which == 15 { assert a > 5 ==> b > 5; return 1; }
+    if which == 16 { s[0] = a; return s[0]; }
+    if which == 17 { if a < s.len() && s[a] == 7 { return 1; } return 0; }
+    if which == 18 {
+        let mut i = a;
+        while i < 10
+            invariant i <= 10
+        {
+            i = i + b;
+        }
+        return i;
+    }
+    if which == 19 { let x = choose(a < b, a + 1, b * 2); return x; }
+    if which == 20 { let k: u8 = a; return k; }
+    if which == 23 { return a; }
+    if which == 22 { small(a, s.len()); let k = s[a]; return k; }
+    if which == 21 { return swap(s, a, b); }
+    return 0;
+}

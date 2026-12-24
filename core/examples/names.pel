@@ -99,6 +99,10 @@ fn names_text(d: &mut [u8]) -> usize
     at = at + 73;
     d.write(at, b"hexpiretime:5+a hpexpiretime:5+a hpersist:5+a hgetdel:5+a hgetex:5+a hsetex:6+a ");
     at = at + 80;
+    d.write(at, b"fcall:3+q fcall_ro:3+q function:2+x function|delete:3=n function|dump:2=n function|flush:2+n ");
+    at = at + 93;
+    d.write(at, b"function|help:2=n function|kill:2=n function|list:2+n function|load:3+n function|restore:3+n function|stats:2=n ");
+    at = at + 112;
     return at;
 }
 

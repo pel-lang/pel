@@ -155,8 +155,8 @@ def header(sources, name):
         f"MAYBE u64 spec_{n}({given}) {{ return {body}; }}" for n, given, body in chosen
     ]
     out.append("static u64 failed(View h, View a, View a_old, View s, View s_old,")
-    out.append("  u64 result, u64 *place) {")
-    out.append("  (void)h; (void)a; (void)a_old; (void)s; (void)s_old;")
+    out.append("  u64 open, u64 result, u64 *place) {")
+    out.append("  (void)h; (void)a; (void)a_old; (void)s; (void)s_old; (void)open;")
     for i, rule in enumerate(rules):
         loop = re.match(r"forall (\w+) in (.*?): (.*)", rule)
         body = loop[3] if loop else rule

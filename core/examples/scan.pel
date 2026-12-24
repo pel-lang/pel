@@ -1,0 +1,184 @@
+use halfway;
+use powers;
+
+spec fn a_digit(c: usize) -> bool { c >= 48 && c <= 57 }
+
+spec fn digits_value(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if n - 1 >= p && a_digit(s[n - 1]) { digits_value(s, p, n - 1) * 10 + (s[n - 1] - 48) } else { digits_value(s, p, n - 1) }
+}
+
+spec fn figures_end(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { p } else if n - 1 >= p && figures_end(s, p, n - 1) == n - 1 && (a_digit(s[n - 1]) || s[n - 1] == 46) { n } else { figures_end(s, p, n - 1) }
+}
+
+lemma run_none(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> figures_end(s, p, n) == p, n <= p ==> digits_value(s, p, n) == 0
+{
+    induction n;
+}
+
+lemma run_stays(s: &[u8], p: usize, k: usize, n: usize)
+    ensures k <= n && figures_end(s, p, k) < k ==> figures_end(s, p, n) == figures_end(s, p, k)
+{
+    induction n;
+}
+
+lemma run_over(s: &[u8], p: usize, i: usize)
+    requires figures_end(s, p, i) == i, p <= i, a_digit(s[i]) || s[i] == 46
+    ensures figures_end(s, p, i + 1) == i + 1
+{
+}
+
+lemma run_ends(s: &[u8], p: usize, i: usize, n: usize)
+    requires figures_end(s, p, i) == i, p <= i, i < n, a_digit(s[i]) == false, s[i] != 46
+    ensures figures_end(s, p, n) == i
+{
+    run_stays(s, p, i + 1, n);
+}
+
+lemma run_done(s: &[u8], p: usize, i: usize, n: usize)
+    requires figures_end(s, p, i) == i, p <= i, i <= n, i == n || a_digit(s[i]) == false && s[i] != 46
+    ensures figures_end(s, p, n) == i
+{
+    if i < n { run_ends(s, p, i, n); }
+}
+
+lemma reads_dot(s: &[u8], p: usize, i: usize)
+    requires a_digit(s[i]) == false
+    ensures digits_value(s, p, i + 1) == digits_value(s, p, i)
+{
+}
+
+lemma reads_digit(s: &[u8], p: usize, i: usize)
+    requires a_digit(s[i]) == true, p <= i
+    ensures digits_value(s, p, i + 1) == digits_value(s, p, i) * 10 + (s[i] - 48)
+{
+}
+
+spec fn was_kept(t: usize, k: usize, rest: usize, v: usize) -> bool {
+    if rest == 0 { t * power(10, k) == v } else { t * power(10, k) < v && v < (t + 1) * power(10, k) }
+}
+
+lemma kept_means(t: usize, k: usize, rest: usize, v: usize)
+    requires was_kept(t, k, rest, v) == true
+    ensures rest == 0 ==> t * power(10, k) == v, rest > 0 ==> t * power(10, k) < v && v < (t + 1) * power(10, k)
+{
+}
+
+lemma kept_all(t: usize)
+    ensures was_kept(t, 0, 0, t) == true
+{
+}
+
+lemma digit_added(t: usize, p: usize, q: usize, v: usize, c: usize)
+    requires q == p * 10, c <= 9, p > 0
+    ensures t * p == v ==> t * q == v * 10, t * p <= v && c > 0 ==> t * q < v * 10 + c, t * p < v ==> t * q < v * 10 + c,
+        v < (t + 1) * p ==> v * 10 + c < (t + 1) * q
+{
+}
+
+lemma kept_on(t: usize, k: usize, rest: usize, v: usize, c: usize)
+    requires was_kept(t, k, rest, v) == true, c <= 9
+    ensures c == 0 ==> was_kept(t, k + 1, rest, v * 10 + c) == true, c > 0 ==> was_kept(t, k + 1, 1, v * 10 + c) == true
+{
+    positive(10, k);
+    next_is(10, k, k + 1);
+    kept_means(t, k, rest, v);
+    strict(t, t + 1, power(10, k));
+    digit_added(t, power(10, k), power(10, k + 1), v, c);
+}
+
+lemma ten_twos(n: usize)
+    ensures power(10, 3 * n) <= power(2, 10 * n)
+{
+    induction n;
+    if n > 0 {
+        powers_joined(10, 3 * (n - 1), 3);
+        same_power(10, 3 * (n - 1) + 3, 3 * n);
+        powers_joined(2, 10 * (n - 1), 10);
+        same_power(2, 10 * (n - 1) + 10, 10 * n);
+        stretch(power(10, 3 * (n - 1)), power(2, 10 * (n - 1)), 1000);
+    }
+}
+
+spec fn was_cut(t: usize, k: usize, v: usize) -> bool {
+    t % 10 == 1 && t / 10 >= power(10, 769) && was_kept(t / 10, k + 1, 1, v)
+}
+
+lemma cut_is(t: usize, k: usize, v: usize)
+    requires t >= power(10, 769), was_kept(t, k + 1, 1, v) == true
+    ensures was_cut(10 * t + 1, k, v) == true
+{
+}
+
+spec fn dotted(s: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { false } else { dotted(s, p, n - 1) || n - 1 >= p && s[n - 1] == 46 }
+}
+
+spec fn fractional_digits(s: &[u8], p: usize, n: usize) -> usize {
+    if n == 0 { 0 } else if n - 1 >= p && a_digit(s[n - 1]) && dotted(s, p, n - 1) { fractional_digits(s, p, n - 1) + 1 } else { fractional_digits(s, p, n - 1) }
+}
+
+spec fn minus(s: &[u8], p: usize, n: usize) -> bool {
+    if n == 0 { false } else { minus(s, p, n - 1) || n - 1 >= p && s[n - 1] == 45 }
+}
+
+spec fn tens_above(s: &[u8], p: usize, n: usize) -> usize {
+    if minus(s, figures_end(s, p, n) + 1, n) { 0 } else { digits_value(s, figures_end(s, p, n) + 1, n) }
+}
+
+spec fn tens_below(s: &[u8], p: usize, n: usize) -> usize {
+    if minus(s, figures_end(s, p, n) + 1, n) { fractional_digits(s, p, figures_end(s, p, n)) + digits_value(s, figures_end(s, p, n) + 1, n) } else { fractional_digits(s, p, figures_end(s, p, n)) }
+}
+
+lemma parts_none(s: &[u8], p: usize, n: usize)
+    ensures n <= p ==> dotted(s, p, n) == false, n <= p ==> fractional_digits(s, p, n) == 0, n <= p ==> minus(s, p, n) == false
+{
+    induction n;
+}
+
+lemma part_point(s: &[u8], p: usize, i: usize)
+    requires s[i] == 46, p <= i
+    ensures dotted(s, p, i + 1) == true, fractional_digits(s, p, i + 1) == fractional_digits(s, p, i)
+{
+}
+
+lemma part_digit(s: &[u8], p: usize, i: usize)
+    requires a_digit(s[i]) == true, p <= i
+    ensures dotted(s, p, i + 1) == dotted(s, p, i), dotted(s, p, i) ==> fractional_digits(s, p, i + 1) == fractional_digits(s, p, i) + 1,
+        dotted(s, p, i) == false ==> fractional_digits(s, p, i + 1) == fractional_digits(s, p, i)
+{
+}
+
+lemma minus_next(s: &[u8], p: usize, i: usize)
+    requires p <= i
+    ensures s[i] == 45 ==> minus(s, p, i + 1) == true, s[i] != 45 ==> minus(s, p, i + 1) == minus(s, p, i)
+{
+}
+
+spec fn capped(e: usize, v: usize) -> bool {
+    if v < 72057594037927936 { e == v } else { e >= 72057594037927936 && e <= v }
+}
+
+lemma capped_on(e: usize, v: usize, c: usize)
+    requires capped(e, v) == true
+    ensures e < 72057594037927936 ==> capped(e * 10 + c, v * 10 + c) == true, e >= 72057594037927936 ==> capped(e, v * 10 + c) == true
+{
+}
+
+lemma capped_means(e: usize, v: usize)
+    requires capped(e, v) == true
+    ensures v < 72057594037927936 ==> e == v, v >= 72057594037927936 ==> e >= 72057594037927936, e <= v
+{
+}
+
+lemma tens_are(s: &[u8], p: usize, n: usize, i: usize, m: usize, f: usize)
+    requires figures_end(s, p, n) == m, i == m + 1 || i == n && m == n, f == fractional_digits(s, p, m)
+    ensures minus(s, i, n) ==> tens_above(s, p, n) == 0, minus(s, i, n) ==> tens_below(s, p, n) == f + digits_value(s, i, n),
+        minus(s, i, n) == false ==> tens_above(s, p, n) == digits_value(s, i, n), minus(s, i, n) == false ==> tens_below(s, p, n) == f
+{
+    run_none(s, n, n);
+    run_none(s, n + 1, n);
+    parts_none(s, n, n);
+    parts_none(s, n + 1, n);
+}

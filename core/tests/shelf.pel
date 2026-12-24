@@ -4,6 +4,7 @@ use log;
 use disk;
 use cache;
 use restore;
+use load;
 use rewrite;
 use kinds;
 use containers;
@@ -74,11 +75,12 @@ pub fn shelf(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
     stack 32768
     requires 4096 <= table.len(), 2097152 <= memory.len(), 1048576 <= area.len()
 {
+    let mut marks: [u64; 104];
     let (from, end) = argument(args, 1);
     let n = set_names(area[0..1024], args[from..end]);
     let half = table.len() / 2;
     let part = memory.len() / 2;
-    let (first, error) = log_restore(table[0..half], memory[0..part], memory[part..memory.len()], area[0..1024], n, 7, Share { cap: ROOM, pool: part - ROOM - STAGE });
+    let (first, error) = log_restore(table[0..half], memory[0..part], memory[part..memory.len()], area[0..1024], n, 7, Share { cap: ROOM, pool: part - ROOM - STAGE }, AS_IS, marks);
     if error != 0 {
         return error;
     }
@@ -123,7 +125,6 @@ pub fn shelf(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
         }
         if step != IDLE || l.end > 2000 && l.end / 2 > l.base {
             put_log(memory[part..memory.len()], l);
-            memory.write_u64_le(part + POOLED, part - ROOM - STAGE);
             let (next, wrong) = log_shorten(area[0..1024], n, table[half..table.len()], memory[part..memory.len()], step);
             if wrong != 0 {
                 return wrong;

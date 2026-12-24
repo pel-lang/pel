@@ -109,6 +109,7 @@ const C_PLACES: usize = 880;
 const C_PLACE_N: usize = 888;
 const C_LAST_LINE: usize = 896;
 const C_BASE: usize = 904;
+const C_LIBRARY: usize = 912;
 const C_SELF: usize = 1024;
 const C_SHA: usize = 1032;
 
@@ -223,6 +224,16 @@ const N_SQRT: usize = b"sqrt";
 const N_POW: usize = b"pow";
 const N_FMOD: usize = b"fmod";
 const N_MOD: usize = b"mod";
+const N_RANDOM: usize = b"random";
+const N_RANDOMSE: usize = b"randomse";
+const N_ED: usize = b"ed";
+const H_CHANCE: usize = 496;
+const H_VERSION: usize = 504;
+const VERSION: usize = b"7.2.0";
+const VERSION_NUMBER: usize = 459264;
+const W_REDIS_VE: usize = 4996285647930279250;
+const W_RSION: usize = 336337654610;
+const W_RSION_NU: usize = 6146955331349599058;
 const N_SUB: usize = b"sub";
 const N_LEN: usize = b"len";
 const N_UPPER: usize = b"upper";
@@ -249,6 +260,8 @@ const N_FOREACHI: usize = b"foreachi";
 const N_SETN: usize = b"setn";
 const N__STEP: usize = b"_step";
 const N__LESS: usize = b"_less";
+const N_REGISTER: usize = b"register";
+const N_REGISTER_END: usize = b"_functio";
 const N__KEEP: usize = b"_keep";
 const N_ENCODE: usize = b"encode";
 const N_DECODE: usize = b"decode";
@@ -860,6 +873,7 @@ fn lua_known(lib: usize, w: usize, e: usize) -> usize
         if w == N_R_BREAKPOINT && e == N_BREAKPOINT_END { return 42; }
         if w == N_R_DEBUG && e == 0 { return 43; }
         if w == N__KEEP && e == 0 { return 44; }
+        if w == N_REGISTER && e == N_REGISTER_END { return 45; }
         return 0;
     }
     if lib == 2 {
@@ -872,6 +886,8 @@ fn lua_known(lib: usize, w: usize, e: usize) -> usize
         if w == N_POW && e == 0 { return 71; }
         if w == N_FMOD && e == 0 { return 72; }
         if w == N_MOD && e == 0 { return 73; }
+        if w == N_RANDOM && e == 0 { return 74; }
+        if w == N_RANDOMSE && e == N_ED { return 75; }
         return 0;
     }
     if lib == 3 {
@@ -943,11 +959,19 @@ fn lua_built(g: &mut [u8], lib: usize, a: usize, n: usize) -> usize
         e = lua_word(g, a + 8, n - 8);
         if n > 16 { e = lua_word(g, a + 8, 8); }
     }
-    let id = lua_known(lib, w, e);
+    let mut id = lua_known(lib, w, e);
+    if lib == 1 && id == 45 && g.read_u64_le(C_LIBRARY) == 0 { id = 0; }
     if id != 0 { return lua_set_kind(g, V_FIXED, lua_constant(g, Q_SYSTEM, id, 0), 0); }
     if lib == 0 { return lua_set_kind(g, V_GLOBAL, lua_constant(g, Q_STRING, a, n), 0); }
     if lib == 2 && w == W_HUGE { return lua_set_kind(g, V_FIXED, lua_constant(g, Q_NUMBER, ENDLESS, 0), 0); }
     if lib == 2 && w == W_PI { return lua_set_kind(g, V_FIXED, lua_constant(g, Q_NUMBER, 4614256656552045848, 0), 0); }
+    if lib == 1 && w == W_REDIS_VE && e == W_RSION {
+        g.write_u64_le(H_VERSION, VERSION);
+        return lua_set_kind(g, V_FIXED, lua_constant(g, Q_STRING, H_VERSION, 5), 0);
+    }
+    if lib == 1 && w == W_REDIS_VE && e == W_RSION_NU && n == 17 {
+        return lua_set_kind(g, V_FIXED, lua_constant(g, Q_NUMBER, num_of(VERSION_NUMBER, 0), 0), 0);
+    }
     if lib == 1 && n > 6 && w & 4294967295 == LOG_WORD {
         let mut v = 0;
         if w == LOG_VERBOSE { v = 1; }
@@ -987,8 +1011,8 @@ fn lua_resolve(g: &mut [u8], a: usize, n: usize, h: usize) -> usize
         }
     }
     let w = lua_word(g, a, n);
-    if w == W_KEYS { return lua_set_kind(g, V_FIXED, lua_constant(g, Q_KEYS, 0, 0), 0); }
-    if w == W_ARGV { return lua_set_kind(g, V_FIXED, lua_constant(g, Q_ARGV, 0, 0), 0); }
+    if w == W_KEYS && g.read_u64_le(C_LIBRARY) == 0 { return lua_set_kind(g, V_FIXED, lua_constant(g, Q_KEYS, 0, 0), 0); }
+    if w == W_ARGV && g.read_u64_le(C_LIBRARY) == 0 { return lua_set_kind(g, V_FIXED, lua_constant(g, Q_ARGV, 0, 0), 0); }
     if w == W_REDIS { return lua_set_kind(g, V_LIB, 1, 0); }
     if w == W_MATH { return lua_set_kind(g, V_LIB, 2, 0); }
     if w == W_STRING { return lua_set_kind(g, V_LIB, 3, 0); }
@@ -1995,7 +2019,12 @@ fn lua_symbol(d: &mut [u8], at: usize, t: usize) -> usize
 fn lua_complaint(g: &[u8], d: &mut [u8]) -> usize
 {
     d.write(0, b"-ERR Error compiling script (new function): user_script:");
-    let mut at = digits(d, 56, g.read_u64_le(C_ERR_LINE));
+    let mut at = 56;
+    if g.read_u64_le(C_LIBRARY) != 0 {
+        d.write(0, b"-ERR Error compiling function: user_function:");
+        at = 45;
+    }
+    at = digits(d, at, g.read_u64_le(C_ERR_LINE));
     d.write(at, b": ");
     at = at + 2;
     let what = g.read_u64_le(C_ERR);

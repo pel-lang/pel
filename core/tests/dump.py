@@ -30,7 +30,7 @@ def score(rng):
     return rng.choice([b"1", b"-2.5", b"inf", b"-inf", b"1e300", b"5e-324", b"0.1", b"%d" % rng.randrange(10**9), repr(rng.random()).encode()])
 
 
-def stream(rng, key):
+def stream(rng, key, once=True):
     ms, seq = rng.choice([(0, 0), (0, 5), (1700000000000, 0), (2**62 - 3, 9), (2**63 + 5, 2**64 - 9), (3, 2**64 - 4)])
     names = [[text(rng)[:300] for _ in range(rng.choice([1, 1, 2, 5, 40]))] for _ in range(rng.choice([1, 2, 3, 20]))]
     out, ids = [], []
@@ -63,6 +63,12 @@ def stream(rng, key):
         out.append([b"XDEL", key, *rng.choices(ids, k=rng.choice([1, 9, 200]))])
     if ids and rng.random() < 0.2:
         out.append([b"XTRIM", key, b"MAXLEN", rng.choice([b"0", b"1", b"100"])])
+    if once and ms < 2**62 and rng.random() < 0.4:
+        if rng.random() < 0.5:
+            out.append([b"XCFGSET", key, b"IDMP-DURATION", rng.choice([b"900", b"86400"]), b"IDMP-MAXSIZE", rng.choice([b"1", b"30", b"10000"])])
+        for _ in range(rng.choice([0, 1, 50])):
+            name = rng.choice([[b"IDMP", rng.choice([b"p", b"q" * 70]), b"%d" % rng.randrange(40)], [b"IDMPAUTO", b"p"]])
+            out.append([b"XADD", key, *name, b"*", b"a", b"%d" % rng.randrange(40)])
     return out
 
 
@@ -116,7 +122,8 @@ def older(rng, kind):
 def details(ask, key, times):
     whole = rows(ask(b"XINFO", b"STREAM", key, b"FULL", b"COUNT", b"0"))
     out = [ask(b"XRANGE", key, b"-", b"+"), [whole[x] for x in (b"length", b"last-generated-id", b"max-deleted-entry-id", b"entries-added",
-                                                              b"recorded-first-entry-id")]]
+                                                              b"recorded-first-entry-id", b"idmp-duration",
+                                                              b"idmp-maxsize", b"pids-tracked", b"iids-tracked", b"iids-added", b"iids-duplicates")]]
     for group in map(rows, whole[b"groups"]):
         out.append([group[x] for x in (b"name", b"last-delivered-id", b"entries-read", b"lag", b"pel-count", b"pending")])
         for peer in map(rows, group[b"consumers"]):
@@ -134,10 +141,10 @@ def parted(a, b):
     return f"at {way} of {str(around)[:300]}: {str(a)[:200]} instead of {str(b)[:200]}"
 
 
-def value(rng, key):
+def value(rng, key, once=True):
     kind = rng.choice([b"SET", b"RPUSH", b"SADD", b"HSET", b"ZADD", b"XADD", b"XADD"])
     if kind == b"XADD":
-        return stream(rng, key)
+        return stream(rng, key, once)
     if kind == b"SET":
         return [[kind, key, text(rng) * rng.choice([1, 1, 1, 40])]]
     count = rng.choice([1, 2, 5, 100, 127, 128, 129, 600, 2000])

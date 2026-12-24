@@ -31,7 +31,7 @@ fn bits(width: Width) -> Option<u8> {
         Width::Bool | Width::Byte | Width::Enum(_) => Some(8),
         Width::Half => Some(16),
         Width::Long => Some(32),
-        Width::Word | Width::Vector(_) => None,
+        Width::Word | Width::Vector(_) | Width::Signed(_) => None,
     }
 }
 

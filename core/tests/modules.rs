@@ -241,3 +241,17 @@ fn prefers_system_calls_to_private_names() {
         "{error}"
     );
 }
+
+#[test]
+fn a_variant_or_field_is_no_use_of_a_type() {
+    let hash = "enum Long { Ok, Long }\nconst size: usize = 9;\npub fn hash(n: usize) -> Long { if n > size { return Long::Long; } return Long::Ok; }\n";
+    let sign = "use hash;\nenum Sign { Ok, Long }\nstruct Room { size: usize }\npub fn sign(n: usize) -> Sign { let r = Room { size: n }; if r.size > 5 { return Sign::Long; } return Sign::Ok; }\n";
+    let main = "use hash;\nuse sign;\npub fn run(n: usize) -> Sign { return sign(n); }\npub fn both(n: usize) -> Sign { if hash(n) == Long::Long { return Sign::Long; } return sign(n); }\n";
+    for name in ["run", "both"] {
+        let chosen = parse::module::select(main, name, &[hash, sign]).unwrap();
+        assert!(chosen.contains("enum Sign { Ok, Long }"), "{chosen}");
+        assert!(chosen.contains("return Sign::Long;"), "{chosen}");
+        assert!(chosen.contains("struct Room { size: usize }"), "{chosen}");
+        assert!(!chosen.contains("Long_in"), "{chosen}");
+    }
+}

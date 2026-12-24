@@ -13,9 +13,9 @@ use server;
 use digits;
 use rdb;
 use rdb_value;
+use rdb_stream;
 
 const FAILED: usize = 2;
-const STRANGE: usize = 1001;
 const NAMING: usize = 16384;
 const PIECE: usize = 1048576;
 const STARTED: usize = 1 << 62;
@@ -72,6 +72,14 @@ fn rdb_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize, start: usize, some: 
                 at = put_head(w, at, late, 0, m[p + NODE..mid]);
                 at = put_text(w, at, m[mid..mid + m.read_u32_le(p + VALUE)]);
                 here = next;
+            } else if kind == STREAM_KIND {
+                let head = put_head(w, at, late, flow_type(m[walk_base(t, m, p)..m.len()], walk_root(t, m, p)), m[p + NODE..mid]);
+                let end = flow_put(w, head, m[walk_base(t, m, p)..m.len()], walk_root(t, m, p));
+                if end == 0 {
+                    return (here, 0, at);
+                }
+                at = end;
+                here = next;
             } else {
                 at = put_head(w, at, late, value_number(m[walk_base(t, m, p)..m.len()], walk_root(t, m, p), kind), m[p + NODE..mid]);
                 at = put_count(w, at, m[walk_base(t, m, p)..m.len()], walk_root(t, m, p), kind);
@@ -88,23 +96,6 @@ fn rdb_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize, start: usize, some: 
         }
     }
     return (0, 0, at);
-}
-
-fn has_stream(t: &[u64], m: &[u8]) -> bool
-    requires t.len() >= 1056
-{
-    let mut at = t[TAIL];
-    while at != 0 {
-        let (next, p) = cache_next(t, m, at);
-        if next == 0 {
-            return false;
-        }
-        if typed(m, p) == STREAM_KIND {
-            return true;
-        }
-        at = next;
-    }
-    return false;
 }
 
 fn emit(file: usize, w: &[u8], o: Out) -> (Out, usize) with io
@@ -193,18 +184,18 @@ pub fn log_rdb(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8
         return say(area, bad);
     }
     let cap = memory.len() / 2;
-    cache_open(table, 1, cap);
-    kinds_open(table, memory, cap, 1);
+    let slots = table.len() - 104;
+    table[slots] = 0;
+    table[slots + 3] = 1;
+    cache_open(table[0..slots], 1, cap);
+    kinds_open(table[0..slots], memory, cap, 1);
     table[MOST] = 1 << 40;
-    let (p, tail) = log_stream(table, memory, area[low..mid], area[mid..area.len()], input, size, first);
+    let (p, tail) = log_stream(table[0..slots], memory, area[low..area.len()], input, size, first, AS_IS, table[slots..slots + 104]);
     if tail.error != 0 {
         return say(area, tail.error);
     }
     if p.end < base {
         return say(area, DAMAGED);
-    }
-    if has_stream(table, memory) == true {
-        return say(area, STRANGE);
     }
     let (file, none) = log_new(area[0..NAMING], n);
     if none != 0 {

@@ -50,6 +50,7 @@ const X_IDS: usize = b"ids";
 
 const R_COUNT: usize = 0;
 const R_BLOCK: usize = 8;
+const LONGEST_IDLE: usize = 4611686018427387904;
 const R_GROUP: usize = 16;
 const R_GROUP_END: usize = 24;
 const R_PEER: usize = 32;
@@ -250,7 +251,7 @@ fn group_lag(p: &[u8], r: usize, meta: usize, g: usize) -> (bool, usize)
     if fresh == true && clear == true { return (true, p.read_u32_le(r + TOTAL)); }
     if read != UNKNOWN {
         let gone = holes(p, r, meta, ms, seq);
-        if gone == false { return (true, added - read); }
+        if gone == false { return (true, added.wrapping_add(read.wrapping_mul(UNKNOWN))); }
     }
     let done = reckoned(p, r, meta, ms, seq);
     if done == UNKNOWN { return (false, 0); }
@@ -457,6 +458,20 @@ fn consumer_make(t: &[u64], m: &mut [u8], g: usize, name: &[u8], rank: usize) ->
     return c;
 }
 
+fn consumer_times(m: &mut [u8], c: usize, s: &[u8], from: usize) -> bool
+{
+    let (one, _, _) = item(s, from);
+    let (two, a, b) = item(s, one);
+    let (three, _, _) = item(s, two);
+    let (_, u, v) = item(s, three);
+    let (good, seen) = integer(s[a..b]);
+    let (fine, active) = integer(s[u..v]);
+    if good == false || fine == false || seen < ZERO { return true; }
+    m.write_u64_le(c + C_SEEN, seen - ZERO);
+    if active < ZERO { m.write_u64_le(c + C_ACTIVE, UNKNOWN); } else { m.write_u64_le(c + C_ACTIVE, active - ZERO); }
+    return false;
+}
+
 fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 {
     let mut x: [u8; 32];
@@ -473,6 +488,7 @@ fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if w == X_HELP { least = 2; most = 2; }
     }
     if w == X_CREATECO && more == X_NSUMER || w == X_DELCONSU && more == X_MER { least = 5; most = 5; }
+    if w == X_CREATECO && n == 9 && m.read_u32_le(base + REPLAY) == 1 { most = 9; }
     if t[TAKEN] * 2 + 1024 > d.len() { return more(t, d, t[TAKEN] * 2 + 1024); }
     if least == 0 { return sub_wrong(d, XGROUP, s, a, b, 0); }
     if n < least || n > most { return sub_wrong(d, XGROUP, s, a, b, 2); }
@@ -515,7 +531,7 @@ fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         return integral(d, 1);
     }
     if g == 0 { return no_group(d, s[key..end], s[name..stop], 1); }
-    let (_, c, e) = item(s, two);
+    let (rest, c, e) = item(s, two);
     if w == X_SETID {
         let mut last = m.read_u64_le(base + meta + LAST_MS);
         let mut mark = m.read_u64_le(base + meta + LAST_SEQ);
@@ -541,9 +557,14 @@ fn group_command(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     }
     let (had, place) = peer_find(m[base..m.len()], g + MEMBERS, s[c..e], C_NAME);
     if w == X_CREATECO {
-        if had != 0 { return integral(d, 0); }
-        let made = consumer_make(t, m, g, s[c..e], place);
+        if had != 0 && n == 5 { return integral(d, 0); }
+        let mut made = had;
+        if had == 0 { made = consumer_make(t, m, g, s[c..e], place); }
         if made == 0 { return exhausted(t, d); }
+        if n == 9 {
+            let bad = consumer_times(m, base + made, s, rest);
+            if bad == true { return unfit(d); }
+        }
         kind_log(t, m, s);
         return integral(d, 1);
     }
@@ -703,6 +724,7 @@ fn group_erase(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], ack: bool) -
     let mut p = ids;
     let mut i = 0;
     let mut changed = false;
+    let mut loose = false;
     while i < many {
         i = i + 1;
         let (next, c, e) = item(s, p);
@@ -719,8 +741,10 @@ fn group_erase(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], ack: bool) -
                     if said == 0 { said = 1; }
                 }
             } else {
+                let named = peers_named(m[base..m.len()], meta, ms, seq);
                 said = stream_remove(m[base..m.len()], r, meta, ms, seq, how);
                 if said == 1 { changed = true; }
+                if said == 0 && how == CARE_DROP && named == true { loose = true; }
             }
         }
         if said == 0 {
@@ -730,7 +754,7 @@ fn group_erase(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], ack: bool) -
             out = plain_tally(d, out, said);
         }
     }
-    if changed == true { kind_log(t, m, s); }
+    if changed == true { kind_log(t, m, s); } else if loose == true { jot(t, m[0..base], ENTRY, s[0..0], s[0..t[TAKEN]], t[NOW]); }
     return out;
 }
 
@@ -1067,6 +1091,8 @@ fn group_claim(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if body != 0 && just == 0 { need = need + stream_weigh(m[base..m.len()], r, rank, rank + 1); }
     }
     if need > d.len() { return more(t, d, need); }
+    let c = consumer_seen(t, m, d, 0, s[key..end], g, s[e..f]);
+    if c == 0 { return exhausted(t, d); }
     let mut changed = false;
     if x.read_u64_le(C_LASTED) == 1 {
         let ahead = mark_less(m.read_u64_le(base + g + G_MS), m.read_u64_le(base + g + G_SEQ), x.read_u64_le(C_LAST), x.read_u64_le(C_LAST_SEQ));
@@ -1076,8 +1102,6 @@ fn group_claim(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             changed = true;
         }
     }
-    let c = consumer_seen(t, m, d, 0, s[key..end], g, s[e..f]);
-    if c == 0 { return exhausted(t, d); }
     let mut out = 32;
     let mut hits = 0;
     p = ids;
@@ -1617,6 +1641,56 @@ fn sort_marks(d: &mut [u8], from: usize, n: usize) -> usize
     return 0;
 }
 
+fn oldest(p: &[u8], g: usize) -> usize
+{
+    let total = p.read_u32_le(g + TOTAL);
+    let mut least = UNKNOWN;
+    let mut k = 0;
+    while k < total {
+        let (first, some) = row_get(p, g, k, SCORES);
+        k = k + some;
+        let mut from = first;
+        let mut left = some;
+        while left > 0 {
+            left = left - 1;
+            let (_, _, body, _) = mark_at(p, from);
+            let time = p.read_u64_le(body + P_TIME);
+            if time < least { least = time; }
+            let (_, _, tail) = text_at(p, from);
+            from = tail + 8;
+        }
+    }
+    return least;
+}
+
+fn read_soon(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut x: [u8; 96];
+    let base = t[POOL];
+    if d.len() < 1024 { return 0; }
+    let bad = read_way(t, s, d, x[0..96], true);
+    if bad != 0 { return 0; }
+    let idle = x.read_u64_le(R_CLAIM);
+    if idle >= LONGEST_IDLE { return 0; }
+    let mut least = t[NOW];
+    let mut key = x.read_u64_le(R_KEYS);
+    for _ in 0..x.read_u64_le(R_MANY) {
+        let (next, a, b) = item(s, key);
+        key = next;
+        let (state, r) = kind_open(t, m, s[a..b], STREAM_KIND);
+        if state == 1 {
+            let g = group_at(m, base, r, s[x.read_u64_le(R_GROUP)..x.read_u64_le(R_GROUP_END)]);
+            if g != 0 {
+                let time = oldest(m[base..m.len()], g);
+                if time < least { least = time; }
+            }
+        }
+    }
+    let mut soon = least + idle;
+    if soon < t[NOW] + 10 { soon = t[NOW] + 10; }
+    return soon;
+}
+
 fn overdue(p: &[u8], d: &mut [u8], at: usize, g: usize, now: usize, idle: usize, write: bool) -> usize
 {
     let total = p.read_u32_le(g + TOTAL);
@@ -1649,7 +1723,7 @@ fn overdue(p: &[u8], d: &mut [u8], at: usize, g: usize, now: usize, idle: usize,
 fn group_reads(p: &mut [u8], r: usize, meta: usize, g: usize, ms: usize, seq: usize) -> usize
 {
     let read = p.read_u64_le(g + G_READ);
-    let gone = holes(p, r, meta, ms, seq);
+    let gone = holes(p, r, meta, p.read_u64_le(g + G_MS), p.read_u64_le(g + G_SEQ));
     let (at, _) = row_get(p, r, 0, SCORES);
     let (x, y, _, _) = mark_at(p, at);
     let first = mark_less(p.read_u64_le(g + G_MS), p.read_u64_le(g + G_SEQ), x, y);
@@ -1826,11 +1900,13 @@ fn group_read(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if bad != 0 { return bad; }
     let many = x.read_u64_le(R_MANY);
     let most = x.read_u64_le(R_COUNT);
+    let claim = x.read_u64_le(R_CLAIM);
     let mut need = 2 * t[TAKEN] + 1024;
     let mut news = 0;
     let mut key = x.read_u64_le(R_KEYS);
     let mut id = x.read_u64_le(R_IDS);
     let mut old_ones = 0;
+    let mut late = 0;
     let mut i = 0;
     while i < many {
         let (next, a, b) = item(s, key);
@@ -1855,12 +1931,14 @@ fn group_read(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             need = need + stream_weigh(m[base..m.len()], r, from, to) + 112 * (to - from);
             if x.read_u64_le(R_CLAIM) != UNKNOWN {
                 let n = overdue(m[base..m.len()], d, 0, g, t[NOW], x.read_u64_le(R_CLAIM), false);
+                late = late + n;
                 news = news + n;
                 need = need + 24 * n + 112 * n;
                 if n != 0 { need = need + weigh_mine(m[base..m.len()], r, g, 0, m.read_u32_le(base + g + TOTAL)); }
             }
         } else {
             old_ones = old_ones + 1;
+            x.write_u64_le(R_CLAIM, UNKNOWN);
             let (c, _) = peer_find(m[base..m.len()], g + MEMBERS, s[x.read_u64_le(R_PEER)..x.read_u64_le(R_PEER_END)], C_NAME);
             if c != 0 {
                 let (_, ms, seq, _) = stream_id(s[u..v], 0);
@@ -1872,7 +1950,7 @@ fn group_read(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         }
     }
     let due = read_due(t, m, s, x[0..96]);
-    if due == false { return block_or_nil(t, d, x[0..96]); }
+    if due == false && late == 0 { return block_or_nil(t, d, x[0..96]); }
     if need > d.len() { return more(t, d, need); }
     let ready = kinds_ready(t, m, t[TAKEN] + 64 * news);
     if ready == false { return exhausted(t, d); }
@@ -1886,6 +1964,7 @@ fn group_read(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if g == 0 { return no_group(d, s[a..b], s[x.read_u64_le(R_GROUP)..x.read_u64_le(R_GROUP_END)], 2); }
     }
     x.write_u64_le(R_MANY, 0);
+    x.write_u64_le(R_CLAIM, claim);
     let mut out = 32;
     key = x.read_u64_le(R_KEYS);
     id = x.read_u64_le(R_IDS);
@@ -1896,6 +1975,7 @@ fn group_read(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         key = next;
         id = after;
         i = i + 1;
+        if v - u != 1 || s[u] != 62 { x.write_u64_le(R_CLAIM, UNKNOWN); }
         out = group_part(t, m, s, d, out, x[0..96], a, b, u, v);
     }
     let hits = x.read_u64_le(R_MANY) + old_ones;

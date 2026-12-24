@@ -1,0 +1,116 @@
+struct Pair {
+    low: usize,
+    high: usize,
+}
+
+fn most(s: &[u8], old: usize) -> usize
+    requires old <= 255
+    ensures old <= result, result <= 255, forall j in 0..s.len(): s[j] <= result
+{
+    let result = old;
+    let mut best = result;
+    let j = s.len();
+    for k in 0..s.len()
+        invariant best <= 255, old <= best, forall j in 0..k: s[j] <= best
+    {
+        let old = best;
+        let next = s[k];
+        if next > old { let old = next; best = old; }
+    }
+    assert j == s.len();
+    return best;
+}
+
+pub fn scopes(s: &[u8], a: usize, b: usize) -> usize
+    requires a < 1000, b < 1000
+    ensures a < b ==> result == b - a + 1, a >= b ==> result == a + b + 6
+{
+    let low = a;
+    if low < b {
+        let a = b - low;
+        let low = a + 1;
+        return low;
+    }
+    let mut total = 0;
+    for i in 0..3
+        invariant total == i * 2
+    {
+        let total_of = total;
+        let i = 2;
+        total = total_of + i;
+    }
+    let high = b;
+    let made = Pair { low: total + a, high };
+    let low = made.low;
+    let high = 0;
+    let made = Pair { high: made.high + high, low };
+    return made.low + made.high;
+}
+
+pub fn greatest(s: &[u8], least: usize) -> usize
+    requires least <= 255
+    ensures least <= result, forall j in 0..s.len(): s[j] <= result
+{
+    let s_len = s.len();
+    let least = most(s, least);
+    if s_len == 0 { let least = least; return least; }
+    return least;
+}
+
+spec fn odd(a: usize, b: usize) -> bool { (a == 1 && b < 3) || a == b }
+
+spec fn far(a: usize, b: usize) -> bool { !(a < b) }
+
+fn down(a: usize) -> usize
+    requires a < 9
+    decreases a
+    ensures result == 0
+{
+    if a == 0 { return 0; }
+    let x = down(a - 1);
+    return x;
+}
+
+pub fn settle(a: usize, b: usize) -> usize
+    stack 512
+    requires a < 9, odd(a, b) == true, far(b, 3) == true
+    ensures result == a
+{
+    let x = down(a);
+    return x + a;
+}
+
+pub fn after(s: &[u8], x: usize) -> usize
+    ensures result <= s.len(), forall j in 0..result: j + 1 < result ==> s[j] != x
+{
+    let mut seen = false;
+    let mut i = 0;
+    while !seen && i < s.len()
+        invariant i <= s.len(), forall j in 0..i: seen == false ==> s[j] != x,
+            forall j in 0..i: j + 1 < i ==> s[j] != x
+    {
+        seen = s[i] == x;
+        i = i + 1;
+    }
+    return i;
+}
+
+pub fn inner(s: &[u8], a: usize) -> usize
+    requires a < 1000, a < s.len(), forall a in 0..a: s[a] < 9
+    ensures result == a + 6, forall a in 0..a: s[a] < 9
+{
+    let k = a;
+    assert forall k in 0..k: s[k] < 9;
+    let mut total = 0;
+    for k in 0..k
+        invariant total == k
+    {
+        total = total + 1;
+    }
+    for k in 0..3
+        invariant total == a + 2 * k
+    {
+        total = total + 2;
+    }
+    return total + k - a;
+}

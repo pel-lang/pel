@@ -25,15 +25,20 @@ spec fn led(store: &[u8], bucket: usize, p: usize, fuel: usize) -> bool {
     }
 }
 
-fn mixed(x: u64) -> u64 {
-    return (x ^ x >> 32).wrapping_mul(MIX);
+inline fn mixed(x: u64, mix: u64) -> u64 {
+    return (x ^ x >> 32).wrapping_mul(mix);
+}
+
+inline fn folded(x: u64, mix: u64) -> u64 {
+    let y = x ^ x >> 32;
+    return y.wrapping_mul(mix) ^ y.mul_high(mix);
 }
 
 fn hash_first(hash: &mut [u8], key: &[u8], n: usize, mix: u64) -> usize {
     let mut i = 0;
     while i < n {
         let x = key.read_u64_le(8 * i);
-        hash.write_u64_le(8 * i, (x ^ x >> 32).wrapping_mul(mix));
+        hash.write_u64_le(8 * i, mixed(x, mix));
         i = i + 1;
     }
     return 0;
@@ -42,22 +47,31 @@ fn hash_first(hash: &mut [u8], key: &[u8], n: usize, mix: u64) -> usize {
 fn hash_next(hash: &mut [u8], key: &[u8], n: usize, mix: u64) -> usize {
     let mut i = 0;
     while i < n {
-        let h = hash.read_u64_le(8 * i);
-        let x = key.read_u64_le(8 * i) ^ h ^ h >> 29;
-        hash.write_u64_le(8 * i, (x ^ x >> 32).wrapping_mul(mix));
+        let x = key.read_u64_le(8 * i) ^ hash.read_u64_le(8 * i);
+        hash.write_u64_le(8 * i, mixed(x, mix));
         i = i + 1;
     }
     return 0;
 }
 
-fn group_one(store: &mut [u8], slots: &mut [u8], key: &[u8], n: usize, shift: usize, first: usize, stride: usize)
-    -> usize
+fn hash_more(hash: &mut [u8], key: &[u8], n: usize, mix: u64) -> usize {
+    let mut i = 0;
+    while i < n {
+        let x = key.read_u64_le(8 * i) ^ hash.read_u64_le(8 * i);
+        hash.write_u64_le(8 * i, folded(x, mix));
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn group_one(store: &mut [u8], slots: &mut [u8], key: &[u8], n: usize, shift: usize, first: usize, stride: usize,
+    mix: u64) -> usize
 {
     let mut i = 0;
     let mut next = first;
     while i < n {
         let x = key.read_u64_le(8 * i);
-        let h = (x ^ x >> 32).wrapping_mul(MIX) >> shift;
+        let h = mixed(x, mix) >> shift;
         let head = store.read_u64_le(8 * (h >> 4));
         let mut p = head & LINK;
         while p != 0 {
@@ -78,16 +92,14 @@ fn group_one(store: &mut [u8], slots: &mut [u8], key: &[u8], n: usize, shift: us
 }
 
 fn group_two(store: &mut [u8], slots: &mut [u8], key: &[u8], also: &[u8], n: usize, shift: usize, first: usize,
-    stride: usize) -> usize
+    stride: usize, mix: u64) -> usize
 {
     let mut i = 0;
     let mut next = first;
     while i < n {
         let x = key.read_u64_le(8 * i);
         let y = also.read_u64_le(8 * i);
-        let g = (x ^ x >> 32).wrapping_mul(MIX);
-        let z = y ^ g ^ g >> 29;
-        let h = (z ^ z >> 32).wrapping_mul(MIX) >> shift;
+        let h = mixed(y ^ folded(x, mix), mix) >> shift;
         let head = store.read_u64_le(8 * (h >> 4));
         let mut p = head & LINK;
         while p != 0 {
@@ -172,7 +184,7 @@ fn put_nulls(store: &mut [u8], mask: &[u8], first: usize, stride: usize, n: usiz
     let mut i = 0;
     let mut p = first;
     while i < n {
-        store.write_u64_le(p, store.read_u64_le(p) | (mask.read_u64_le(8 * i) ^ ONES) & bit);
+        store.write_u64_le(p, store.read_u64_le(p) | !mask.read_u64_le(8 * i) & bit);
         p = p + stride;
         i = i + 1;
     }
@@ -191,7 +203,7 @@ fn take_cells(to: &mut [u8], store: &[u8], hits: &[u8], n: usize, cell: usize) -
 fn take_nulls(mask: &mut [u8], to: &mut [u8], store: &[u8], hits: &[u8], n: usize, bit: usize) -> usize {
     let mut i = 0;
     while i < n {
-        let m = (store.read_u64_le(hits.read_u64_le(8 * i)) >> bit & 1).wrapping_add(ONES);
+        let m = (store.read_u64_le(hits.read_u64_le(8 * i)) >> bit & 1).wrapping_sub(1);
         mask.write_u64_le(8 * i, m);
         to.write_u64_le(8 * i, to.read_u64_le(8 * i) & m);
         i = i + 1;
@@ -202,9 +214,9 @@ fn take_nulls(mask: &mut [u8], to: &mut [u8], store: &[u8], hits: &[u8], n: usiz
 fn full_sum(low: u64, high: u64) -> (u64, u64) {
     let part = high.wrapping_mul(1 << 32);
     let sum = part.wrapping_add(low);
-    let mut top = (high >> 32 ^ 2147483648).wrapping_add(ONES - 2147483647);
+    let mut top = (high as i64 >> 32) as u64;
     if sum < part { top = top.wrapping_add(1); }
-    if low >= TOP { top = top.wrapping_add(ONES); }
+    if low >= TOP { top = top.wrapping_sub(1); }
     return (sum, top);
 }
 
@@ -215,7 +227,7 @@ fn take_sums(to: &mut [u8], store: &[u8], hits: &[u8], n: usize, cell: usize, pa
         let p = hits.read_u64_le(8 * i) + cell;
         let (low, high) = full_sum(store.read_u64_le(p), store.read_u64_le(p + 8));
         if part == 2 { to.write_u64_le(8 * i, high); } else { to.write_u64_le(8 * i, low); }
-        if part == 0 && high != (low >> 63).wrapping_mul(ONES) { bad = 1; }
+        if part == 0 && high != (low as i64 >> 63) as u64 { bad = 1; }
         i = i + 1;
     }
     return bad;
@@ -320,7 +332,7 @@ fn sum_slots_wide(store: &mut [u8], slots: &[u8], reg: &[u8], n: usize, cell: us
         let x = reg.read_u64_le(8 * i);
         store.write_u64_le(p, store.read_u64_le(p).wrapping_add(x & WORD));
         store.write_u64_le(p + 8, store.read_u64_le(p + 8)
-            .wrapping_add((x >> 32 ^ 2147483648).wrapping_add(ONES - 2147483647)));
+            .wrapping_add((x as i64 >> 32) as u64));
         i = i + 1;
     }
     return 0;
@@ -333,7 +345,7 @@ fn carry(store: &mut [u8], first: usize, stride: usize, rows: usize, cell: usize
         let low = store.read_u64_le(p);
         store.write_u64_le(p, low & WORD);
         store.write_u64_le(p + 8, store.read_u64_le(p + 8)
-            .wrapping_add((low >> 32 ^ 2147483648).wrapping_add(ONES - 2147483647)));
+            .wrapping_add((low as i64 >> 32) as u64));
         p = p + stride;
         i = i + 1;
     }
@@ -392,7 +404,7 @@ fn clear_nulls(store: &mut [u8], slots: &[u8], mask: &[u8], n: usize, bit: u64) 
     let mut i = 0;
     while i < n {
         let p = slots.read_u64_le(8 * i);
-        store.write_u64_le(p, store.read_u64_le(p) & (mask.read_u64_le(8 * i) & bit ^ ONES));
+        store.write_u64_le(p, store.read_u64_le(p) & !(mask.read_u64_le(8 * i) & bit));
         i = i + 1;
     }
     return 0;
@@ -532,13 +544,13 @@ fn clear_unknown(seen: &mut [u8], mask: &[u8], n: usize) -> usize {
     return 0;
 }
 
-fn text_hash(data: &[u8], at: usize, len: usize) -> u64
+fn text_hash(data: &[u8], at: usize, len: usize, mix: u64) -> u64
     requires at + len <= data.len()
 {
-    let mut h = len.wrapping_mul(MIX);
+    let mut h = folded(len, mix);
     let mut k = 0;
     while k + 8 <= len {
-        h = mixed(h ^ h >> 29 ^ data.read_u64_le(at + k));
+        h = folded(h ^ data.read_u64_le(at + k), mix);
         k = k + 8;
     }
     let mut x = 0;
@@ -546,11 +558,11 @@ fn text_hash(data: &[u8], at: usize, len: usize) -> u64
         x = x << 8 | data[at + k];
         k = k + 1;
     }
-    return mixed(h ^ h >> 29 ^ x);
+    return mixed(h ^ x, mix);
 }
 
 fn intern(to: &mut [u8], store: &mut [u8], data: &[u8], reg: &[u8], n: usize, first: usize, rows: usize,
-    most: usize) -> usize
+    most: usize, mix: u64) -> usize
 {
     let mut i = 0;
     let mut count = rows;
@@ -559,7 +571,7 @@ fn intern(to: &mut [u8], store: &mut [u8], data: &[u8], reg: &[u8], n: usize, fi
         let t = reg.read_u64_le(8 * i);
         let at = t >> 24;
         let len = t & 16777215;
-        let h = text_hash(data, at, len) >> shift;
+        let h = text_hash(data, at, len, mix) >> shift;
         let mut p = store.read_u64_le(8 * (h >> 4)) & LINK;
         while p != 0 {
             let u = store.read_u64_le(p + 8);
@@ -744,8 +756,8 @@ fn cut_keys(index: &mut [u8], keys: &[u8], counts: &mut [u8], n: usize, want: us
         most = choose(x > most, x, most);
         i = i + 1;
     }
-    let mut shift = 54 - (most - least).leading_zeros();
-    if most - least < 1024 { shift = 0; }
+    let mut shift = 0;
+    if most - least >= 1024 { shift = 54 - (most - least).leading_zeros(); }
     fill64(counts, 1024, 0);
     i = 0;
     while i < n {

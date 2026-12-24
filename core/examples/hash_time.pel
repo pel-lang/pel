@@ -289,7 +289,7 @@ fn time_options(t: &[u64], s: &[u8], d: &mut [u8], verb: usize, x: &mut [u8]) ->
             }
         }
     }
-    if flags & flags - 1 != 0 && flags != 0 { d.write(0, b"-ERR Multiple condition flags specified\r\n"); return 41; }
+    if flags != 0 && flags & flags - 1 != 0 { d.write(0, b"-ERR Multiple condition flags specified\r\n"); return 41; }
     let odd = x.read_u64_le(O_KEEP);
     if fixed == false && (verb == HGETEX && (odd & 2 != 0 || x.read_u64_le(O_ONLY) != 0) || verb == HSETEX && odd & 1 != 0) {
         d.write(0, b"-ERR unknown argument\r\n");
@@ -690,9 +690,15 @@ fn hash_set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         t[CHANGES] = t[CHANGES] + 1;
         return integral(d, 1);
     }
+    let mut to = 0;
     if state == 0 {
         r = kind_make(t, m, s[key..stop], HASH_KIND);
         if r == 0 { return exhausted(t, d); }
+    } else if timed == true {
+        to = time_ahead(t, m, s[key..stop], r, when);
+        if to == 0 { return exhausted(t, d); }
+        r = to;
+        mode = TIMES;
     }
     let mut stored = 0;
     p = first;
@@ -713,18 +719,24 @@ fn hash_set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         kind_end(t, m, s[key..stop], r);
         return exhausted(t, d);
     }
-    let mut to = 0;
-    if timed == true && stored == count { to = time_ahead(t, m, s[key..stop], r, when); }
+    if timed == true && to == 0 {
+        to = time_ahead(t, m, s[key..stop], r, when);
+        if to == 0 {
+            kind_end(t, m, s[key..stop], r);
+            cache_drop(t, m[0..base], s[key..stop]);
+            return exhausted(t, d);
+        }
+    }
     if to == 0 {
         let kept = kind_keep(t, m, s[key..stop], r);
         if kept == false { return exhausted(t, d); }
         set_note(t, m, s, d, first, stored, 0, keep);
         t[CHANGES] = t[CHANGES] + 1;
-        if timed == true || stored < count { return exhausted(t, d); }
+        if stored < count { return exhausted(t, d); }
         return integral(d, 1);
     }
     p = first;
-    left = count;
+    left = stored;
     while left > 0 {
         left = left - 1;
         let (q, a, b) = item(s, p);
@@ -732,8 +744,9 @@ fn hash_set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         let (_, _, tail) = table_find(m[base..m.len()], to, s[a..b], TIMES, hashed(s[a..b], seed));
         m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, when);
     }
-    set_note(t, m, s, d, first, count, when, 0);
+    set_note(t, m, s, d, first, stored, when, 0);
     t[CHANGES] = t[CHANGES] + 1;
+    if stored < count { return exhausted(t, d); }
     return integral(d, 1);
 }
 

@@ -42,6 +42,8 @@ impl std::fmt::Debug for Demand {
 struct Sample<'a> {
     flow: &'a Flow,
     look: Look<'a>,
+    next: &'a dyn Fn(),
+    most: u64,
     fuel: Cell<usize>,
     deep: RefCell<BTreeSet<(usize, u64)>>,
 }
@@ -54,6 +56,8 @@ pub(super) fn constant(flow: &Flow, spec: usize, at: u64) -> Option<u64> {
     let sample = Sample {
         flow: &flow,
         look: &|_| None,
+        next: &|| (),
+        most: 64,
         fuel: Cell::new(1 << 16),
         deep: Default::default(),
     };
@@ -65,7 +69,7 @@ impl Demand {
         Self { flow, claims }
     }
 
-    pub fn numbers(&self) -> Vec<u64> {
+    pub fn numbers(&self, most: usize) -> Vec<u64> {
         let nodes = self.flow.nodes.iter();
         let mut out = nodes
             .filter_map(|n| match n {
@@ -74,12 +78,12 @@ impl Demand {
             })
             .collect::<Vec<_>>();
         out.sort_unstable();
-        out.truncate(64);
+        out.truncate(most);
         out
     }
 
     pub fn unrolled(&self, look: Look<'_>, label: &str) -> Option<(String, String, Vec<String>)> {
-        let sample = self.sample(look);
+        let sample = self.widely(look);
         let _ = self.claims.iter().try_for_each(|c| sample.claim(c));
         let reached = sample.deep.into_inner();
         if reached.len() > 64 {
@@ -125,18 +129,68 @@ impl Demand {
             .collect()
     }
 
+    pub fn special(&self, look: Look<'_>) -> Vec<(String, Vec<u64>)> {
+        let seen = Cell::new(false);
+        let watch = |gap: &Gap| {
+            let found = look(gap);
+            let cell = !matches!(gap, Gap::Argument(_));
+            seen.set(seen.get() || cell && found.is_some_and(|x| x > 0));
+            found
+        };
+        let sample = self.widely(&watch);
+        let bounds = self.claims.iter().filter_map(|c| Some((c, c.bound?)));
+        let found = bounds.filter_map(|(claim, (p, lo, hi))| {
+            let mut frame = Frame::default();
+            let (lo, hi) = (sample.value(lo, &frame), sample.value(hi, &frame));
+            let mut places = Vec::new();
+            for n in lo.ok()?..hi.ok()? {
+                seen.set(false);
+                frame.params.insert(p, n);
+                sample.clause(claim, &frame).ok()?;
+                if seen.get() {
+                    places.push(n);
+                }
+            }
+            let name = super::plain(super::Slot::Param(p));
+            (places.len() <= 64).then_some((name, places))
+        });
+        found.collect()
+    }
+
     fn sample<'a>(&'a self, look: Look<'a>) -> Sample<'a> {
         Sample {
             flow: &self.flow,
             look,
+            next: &|| (),
+            most: 64,
             fuel: Cell::new(1 << 16),
             deep: Default::default(),
+        }
+    }
+
+    fn widely<'a>(&'a self, look: Look<'a>) -> Sample<'a> {
+        Sample {
+            most: 1 << 14,
+            fuel: Cell::new(1 << 19),
+            ..self.sample(look)
         }
     }
 
     pub fn holds(&self, look: Look<'_>) -> Result<(), Gap> {
         let sample = self.sample(look);
         self.claims.iter().try_for_each(|c| sample.claim(c))
+    }
+
+    pub fn fits(&self, look: Look<'_>, next: &dyn Fn(), work: &Cell<usize>) -> Result<(), Gap> {
+        let most = work.get().min(1 << 19);
+        let sample = Sample {
+            next,
+            fuel: Cell::new(most),
+            ..self.widely(look)
+        };
+        let found = self.claims.iter().try_for_each(|c| sample.claim(c));
+        work.set(work.get() - (most - sample.fuel.get()));
+        found
     }
 }
 
@@ -147,7 +201,7 @@ impl Sample<'_> {
             return self.clause(claim, &frame);
         };
         let (lo, hi) = (self.value(lo, &frame)?, self.value(hi, &frame)?);
-        if hi.saturating_sub(lo) > 64 {
+        if hi.saturating_sub(lo) > self.most {
             return Err(Gap::Invalid);
         }
         for n in lo..hi {
@@ -158,6 +212,7 @@ impl Sample<'_> {
     }
 
     fn clause(&self, claim: &Claim, frame: &Frame) -> Result<(), Gap> {
+        (self.next)();
         for &guard in &claim.guards {
             if !self.test(guard, frame)? {
                 return Ok(());
@@ -210,6 +265,13 @@ impl Sample<'_> {
                 Logic::And => Some(a & b),
                 Logic::Or => Some(a | b),
                 Logic::Xor => Some(a ^ b),
+                Logic::Minus => Some(a.wrapping_sub(b)),
+                Logic::Swap => Some(a.swap_bytes()),
+                Logic::Carry => Some(u64::from(a.checked_add(b).is_none())),
+                Logic::Flip => Some(a ^ super::TOP),
+                Logic::Extend => Some(super::extended(a, b)),
+                Logic::Slide => Some((a.cast_signed() >> (b & 63)).cast_unsigned()),
+                Logic::Share => Some(super::shared(a, b)),
                 Logic::Leading | Logic::Trailing => None,
             })?,
             Node::Decide(a, op, b) => Some(u64::from(self.test(Fact(a, op, b), frame)?)),
@@ -224,7 +286,7 @@ impl Sample<'_> {
                 let mut all = 0;
                 let known = |k| (self.look)(&Gap::Byte(region, at + k)).is_some();
                 if !(0..size.bytes()).any(known) {
-                    return Err(Gap::Cell(region, at, size.bytes()));
+                    return self.get(Gap::Cell(region, at, size.bytes()));
                 }
                 for k in 0..size.bytes() {
                     all |= self.get(Gap::Byte(region, at + k))? << (8 * k);

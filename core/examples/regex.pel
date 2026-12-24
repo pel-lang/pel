@@ -115,7 +115,7 @@ spec fn classes_right(p: &[u32], n: usize) -> bool {
 }
 
 spec fn program(p: &[u32]) -> bool {
-    PROGRAM_LEAST <= p.len() && p[0] == MAGIC && p[SIZE] <= p.len() && p[CLASSES] <= 256
+    SETS_AT <= p.len() && p[0] == MAGIC && p[SIZE] <= p.len() && p[CLASSES] <= 256
         && p[BASE] == SETS_AT + 8 * p[SETS] && p[BACK_BASE] == p[BASE] + 2 * p[COUNT]
         && p[SIZE] == p[BACK_BASE] + 2 * p[BACK_COUNT]
         && p[START] < p[COUNT] && p[BACK_START] < p[BACK_COUNT] && 1 <= p[GROUPS]
@@ -156,46 +156,30 @@ fn within(which: usize, c: usize) -> bool {
     return false;
 }
 
-const NAME_WORD: usize = b"word";
-const NAME_XDIG: usize = b"xdig";
-const NAME_IT: usize = b"it";
-const NAME_DIGIT: usize = b"digit";
-const NAME_SPACE: usize = b"space";
-const NAME_ALPHA: usize = b"alpha";
-const NAME_ALNUM: usize = b"alnum";
-const NAME_ASCII: usize = b"ascii";
-const NAME_BLANK: usize = b"blank";
-const NAME_CNTRL: usize = b"cntrl";
-const NAME_GRAPH: usize = b"graph";
-const NAME_LOWER: usize = b"lower";
-const NAME_PRINT: usize = b"print";
-const NAME_PUNCT: usize = b"punct";
-const NAME_UPPER: usize = b"upper";
-
 fn named(s: &[u8]) -> usize {
     let n = s.len();
     if n == 4 {
-        if s.read_u32_le(0) == NAME_WORD { return 2; }
+        if s.read_u32_le(0) == b"word" { return 2; }
         return 0;
     }
     if n == 6 {
-        if s.read_u32_le(0) == NAME_XDIG && s.read_u16_le(4) == NAME_IT { return 14; }
+        if s.read_u32_le(0) == b"xdig" && s.read_u16_le(4) == b"it" { return 14; }
         return 0;
     }
     if n != 5 { return 0; }
     let x = s.read_u32_le(0) + (s[4] << 32);
-    if x == NAME_DIGIT { return 1; }
-    if x == NAME_SPACE { return 3; }
-    if x == NAME_ALPHA { return 4; }
-    if x == NAME_ALNUM { return 5; }
-    if x == NAME_ASCII { return 6; }
-    if x == NAME_BLANK { return 7; }
-    if x == NAME_CNTRL { return 8; }
-    if x == NAME_GRAPH { return 9; }
-    if x == NAME_LOWER { return 10; }
-    if x == NAME_PRINT { return 11; }
-    if x == NAME_PUNCT { return 12; }
-    if x == NAME_UPPER { return 13; }
+    if x == b"digit" { return 1; }
+    if x == b"space" { return 3; }
+    if x == b"alpha" { return 4; }
+    if x == b"alnum" { return 5; }
+    if x == b"ascii" { return 6; }
+    if x == b"blank" { return 7; }
+    if x == b"cntrl" { return 8; }
+    if x == b"graph" { return 9; }
+    if x == b"lower" { return 10; }
+    if x == b"print" { return 11; }
+    if x == b"punct" { return 12; }
+    if x == b"upper" { return 13; }
     return 0;
 }
 

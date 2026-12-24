@@ -1,18 +1,15 @@
 const PAGE: usize = 4096;
-const CHECK: usize = 0;
-const NUMBER: usize = 4;
-const STAMP: usize = 8;
-const KIND: usize = 12;
-const LEVEL: usize = 13;
-const COUNT: usize = 14;
-const TOP: usize = 16;
-const DEAD: usize = 18;
-const SKIP: usize = 20;
-const CHILD: usize = 24;
-const SLOTS: usize = 32;
-const LINK: usize = 16;
-const LINK_STAMP: usize = 24;
-const BODY: usize = 28;
+
+layout Page {
+    check: u32, number: u32, stamp: u32,
+    kind: u8, level: u8, count: u16,
+    top: u16, dead: u16, skip: u16, mark: u8,
+    child: u32 at 24, child_stamp: u32,
+}
+
+layout Slot { size: u16, place: u16, head: u32 }
+
+layout Chain { link: u32 at 16, link_stamp: u32 at 24 }
 
 const TREE: usize = 1;
 const LONG: usize = 2;
@@ -23,20 +20,20 @@ const NEAR_MOST: usize = 1000;
 const FAR: usize = 32768;
 const LOW32: usize = 4294967295;
 
-spec fn cells(p: &[u8]) -> usize { p.read_u16_le(COUNT) }
+spec fn cells(p: &[u8]) -> usize { Page::at(p).count }
 
-spec fn cell_place(p: &[u8], i: usize) -> usize { p.read_u16_le(SLOTS + 8 * i + 2) }
+spec fn cell_place(p: &[u8], i: usize) -> usize { Slot::at(p, Page::SIZE + Slot::SIZE * i).place }
 
-spec fn key_long(p: &[u8], i: usize) -> usize { p.read_u16_le(SLOTS + 8 * i) % FAR }
+spec fn key_long(p: &[u8], i: usize) -> usize { Slot::at(p, Page::SIZE + Slot::SIZE * i).size % FAR }
 
-spec fn is_far(p: &[u8], i: usize) -> bool { p.read_u16_le(SLOTS + 8 * i) >= FAR }
+spec fn is_far(p: &[u8], i: usize) -> bool { Slot::at(p, Page::SIZE + Slot::SIZE * i).size >= FAR }
 
 spec fn cell_long(p: &[u8], i: usize) -> usize {
     2 + key_long(p, i) + p.read_u16_le(cell_place(p, i))
 }
 
 spec fn tail_fair(p: &[u8], i: usize) -> bool {
-    if p[LEVEL] > 0 { is_far(p, i) == false && p.read_u16_le(cell_place(p, i)) == 8 } else {
+    if Page::at(p).level > 0 { is_far(p, i) == false && p.read_u16_le(cell_place(p, i)) == 8 } else {
         if is_far(p, i) == true { p.read_u16_le(cell_place(p, i)) == 12 } else {
             key_long(p, i) + p.read_u16_le(cell_place(p, i)) <= NEAR_MOST
         }
@@ -44,7 +41,7 @@ spec fn tail_fair(p: &[u8], i: usize) -> bool {
 }
 
 spec fn cell_right(p: &[u8], i: usize) -> bool {
-    p.read_u16_le(TOP) <= cell_place(p, i) && cell_place(p, i) + 2 + key_long(p, i) <= PAGE
+    Page::at(p).top <= cell_place(p, i) && cell_place(p, i) + 2 + key_long(p, i) <= PAGE
         && cell_place(p, i) + cell_long(p, i) <= PAGE && key_long(p, i) <= KEY_MOST && tail_fair(p, i) == true
 }
 
@@ -72,7 +69,7 @@ spec fn key_byte(p: &[u8], i: usize, k: usize) -> usize {
 }
 
 spec fn head_right(p: &[u8], i: usize, k: usize) -> bool {
-    p.read_u32_le(SLOTS + 8 * i + 4)
+    Slot::at(p, Page::SIZE + Slot::SIZE * i).head
         == ((key_byte(p, i, k) * 256 + key_byte(p, i, k + 1)) * 256 + key_byte(p, i, k + 2)) * 256 + key_byte(p, i, k + 3)
 }
 
@@ -82,18 +79,18 @@ spec fn keys_equal(p: &[u8], i: usize, j: usize, n: usize) -> bool {
 
 spec fn slots_right(p: &[u8], n: usize) -> bool {
     if n == 0 { true } else {
-        slots_right(p, n - 1) == true && p.read_u16_le(SKIP) <= key_long(p, n - 1)
-            && head_right(p, n - 1, p.read_u16_le(SKIP)) == true && keys_equal(p, 0, n - 1, p.read_u16_le(SKIP)) == true
+        slots_right(p, n - 1) == true && Page::at(p).skip <= key_long(p, n - 1)
+            && head_right(p, n - 1, Page::at(p).skip) == true && keys_equal(p, 0, n - 1, Page::at(p).skip) == true
     }
 }
 
 spec fn page_frame(p: &[u8]) -> bool {
-    SLOTS + 8 * cells(p) <= p.read_u16_le(TOP) && p.read_u16_le(TOP) <= PAGE
+    Page::SIZE + Slot::SIZE * cells(p) <= Page::at(p).top && Page::at(p).top <= PAGE
 }
 
 spec fn page_right(p: &[u8]) -> bool {
     page_frame(p) == true && cells_right(p, cells(p)) == true && cells_alone(p, cells(p)) == true
-        && p.read_u16_le(TOP) + cells_long(p, cells(p)) + p.read_u16_le(DEAD) == PAGE && slots_right(p, cells(p)) == true
+        && Page::at(p).top + cells_long(p, cells(p)) + Page::at(p).dead == PAGE && slots_right(p, cells(p)) == true
 }
 
 fn copy(to: &mut [u8], from: &[u8]) -> usize
@@ -181,7 +178,7 @@ fn head_of(key: &[u8], skip: usize) -> usize
 inline fn slot_at(p: &[u8], i: usize) -> usize
     requires p.len() == PAGE, i < 508
 {
-    return p.read_u64_le(SLOTS + 8 * i);
+    return p.read_u64_le(Page::SIZE + Slot::SIZE * i);
 }
 
 inline fn cell_of(slot: usize) -> usize { return slot >> 16 & 65535; }
@@ -191,24 +188,24 @@ inline fn key_size(slot: usize) -> usize { return slot & 32767; }
 inline fn key_at(slot: usize) -> usize { return (slot >> 16 & 65535) + 2; }
 
 fn tail_at(p: &[u8], i: usize) -> usize
-    requires p.len() == PAGE, i < p.read_u16_le(COUNT), p.read_u16_le(COUNT) <= 508
+    requires p.len() == PAGE, i < Page::at(p).count, Page::at(p).count <= 508
 {
     let slot = slot_at(p, i);
     return key_at(slot) + key_size(slot);
 }
 
 fn cell_size(p: &[u8], i: usize) -> usize
-    requires p.len() == PAGE, i < p.read_u16_le(COUNT), p.read_u16_le(COUNT) <= 508
+    requires p.len() == PAGE, i < Page::at(p).count, Page::at(p).count <= 508
 {
     let slot = slot_at(p, i);
     return 2 + key_size(slot) + p.read_u16_le(cell_of(slot));
 }
 
 fn child_at(p: &[u8], i: usize) -> usize
-    requires p.len() == PAGE, i <= p.read_u16_le(COUNT), p.read_u16_le(COUNT) <= 508
+    requires p.len() == PAGE, i <= Page::at(p).count, Page::at(p).count <= 508
     ensures result <= PAGE - 8
 {
-    if i == 0 { return CHILD; }
+    if i == 0 { return Page::child; }
     return tail_at(p, i - 1);
 }
 
@@ -222,18 +219,19 @@ fn first_tie(p: &[u8], n: usize, limit: usize) -> usize
         invariant 1 <= size, low + size <= n
     {
         let half = size >> 1;
-        low = low + half * (limit - (p.read_u64_le(24 + 8 * (low + half)) >> 32) >> 32);
+        low = low + half * (limit - (p.read_u64_le(Page::SIZE - Slot::SIZE + Slot::SIZE * (low + half)) >> 32) >> 32);
         size = size - half;
     }
-    return low + (limit - (p.read_u64_le(32 + 8 * low) >> 32) >> 32);
+    return low + (limit - (p.read_u64_le(Page::SIZE + Slot::SIZE * low) >> 32) >> 32);
 }
 
 fn find(p: &[u8], key: &[u8]) -> (usize, bool)
-    requires p.len() == PAGE, p.read_u16_le(COUNT) <= 508
+    requires p.len() == PAGE, Page::at(p).count <= 508
 {
-    let n = p.read_u16_le(COUNT);
+    let page = Page::at(p);
+    let n = page.count;
     if n == 0 { return (0, false); }
-    let skip = p.read_u16_le(SKIP);
+    let skip = page.skip;
     if skip > 0 {
         let at = key_at(slot_at(p, 0));
         let same = common(key, p[at..at + skip]);
@@ -264,25 +262,26 @@ fn find(p: &[u8], key: &[u8]) -> (usize, bool)
 }
 
 fn set_heads(p: &mut [u8], skip: usize) -> usize
-    requires p.len() == PAGE, p.read_u16_le(COUNT) <= 508
+    requires p.len() == PAGE, Page::at(p).count <= 508
 {
-    let n = p.read_u16_le(COUNT);
-    p.write_u16_le(SKIP, skip);
+    let page = Page::at(p);
+    let n = page.count;
+    page.skip = skip;
     let mut i = 0;
     while i < n {
         let slot = slot_at(p, i);
         let at = key_at(slot);
         let head = head_of(p[at..at + key_size(slot)], skip);
-        p.write_u32_le(SLOTS + 8 * i + 4, head);
+        Slot::at(p, Page::SIZE + Slot::SIZE * i).head = head;
         i = i + 1;
     }
     return 0;
 }
 
 fn settle(p: &mut [u8]) -> usize
-    requires p.len() == PAGE, p.read_u16_le(COUNT) <= 508
+    requires p.len() == PAGE, Page::at(p).count <= 508
 {
-    let n = p.read_u16_le(COUNT);
+    let n = Page::at(p).count;
     if n < 2 {
         let mut skip = 0;
         if n == 1 { skip = key_size(slot_at(p, 0)); }
@@ -301,27 +300,29 @@ fn blank(p: &mut [u8], number: usize, stamp: usize, kind: usize, level: usize) -
     p.write_u64_le(8, stamp + (kind << 32) + (level << 40));
     p.write_u64_le(16, 0);
     p.write_u64_le(24, 0);
-    if kind == TREE { p.write_u16_le(TOP, PAGE); }
+    if kind == TREE { Page::at(p).top = PAGE; }
     return 0;
 }
 
 inline fn gap(p: &[u8]) -> usize
     requires p.len() == PAGE
 {
-    return p.read_u16_le(TOP) - SLOTS - 8 * p.read_u16_le(COUNT);
+    let page = Page::at(p);
+    return page.top - Page::SIZE - Slot::SIZE * page.count;
 }
 
 fn room(p: &[u8]) -> usize
     requires p.len() == PAGE
 {
-    return gap(p) + p.read_u16_le(DEAD);
+    return gap(p) + Page::at(p).dead;
 }
 
 fn gather(to: &mut [u8], from: &[u8], first: usize, end: usize) -> usize
     requires to.len() == PAGE, from.len() == PAGE
 {
-    let mut n = to.read_u16_le(COUNT);
-    let mut top = to.read_u16_le(TOP);
+    let page = Page::at(to);
+    let mut n = page.count;
+    let mut top = page.top;
     let mut i = first;
     while i < end {
         let slot = slot_at(from, i);
@@ -329,34 +330,36 @@ fn gather(to: &mut [u8], from: &[u8], first: usize, end: usize) -> usize
         let size = 2 + key_size(slot) + from.read_u16_le(at);
         top = top - size;
         copy(to[top..top + size], from[at..at + size]);
-        to.write_u64_le(SLOTS + 8 * n, slot & 65535 | top << 16);
+        to.write_u64_le(Page::SIZE + Slot::SIZE * n, slot & 65535 | top << 16);
         n = n + 1;
         i = i + 1;
     }
-    to.write_u16_le(COUNT, n);
-    to.write_u16_le(TOP, top);
+    page.count = n;
+    page.top = top;
     return 0;
 }
 
 fn tidy(p: &mut [u8], spare: &mut [u8]) -> usize
     requires p.len() == PAGE, spare.len() == PAGE
 {
+    let page = Page::at(p);
     copy(spare, p);
-    let n = p.read_u16_le(COUNT);
-    p.write_u16_le(COUNT, 0);
-    p.write_u16_le(TOP, PAGE);
-    p.write_u16_le(DEAD, 0);
+    let n = page.count;
+    page.count = 0;
+    page.top = PAGE;
+    page.dead = 0;
     gather(p, spare, 0, n);
     return settle(p);
 }
 
 fn open_cell(p: &mut [u8], i: usize, key: &[u8], flag: usize, tail: usize) -> usize
-    requires p.len() == PAGE, i <= p.read_u16_le(COUNT), key.len() <= KEY_MOST, tail <= NEAR_MOST, flag == 0 || flag == FAR,
-        2 + key.len() + tail + 8 <= p.read_u16_le(TOP) - SLOTS - 8 * p.read_u16_le(COUNT)
+    requires p.len() == PAGE, i <= Page::at(p).count, key.len() <= KEY_MOST, tail <= NEAR_MOST, flag == 0 || flag == FAR,
+        2 + key.len() + tail + 8 <= Page::at(p).top - Page::SIZE - Slot::SIZE * Page::at(p).count
 {
-    let n = p.read_u16_le(COUNT);
-    if n == 0 { p.write_u16_le(SKIP, key.len()); } else {
-        let skip = p.read_u16_le(SKIP);
+    let page = Page::at(p);
+    let n = page.count;
+    if n == 0 { page.skip = key.len(); } else {
+        let skip = page.skip;
         let first = slot_at(p, 0);
         let at = key_at(first);
         let same = common(key, p[at..at + skip]);
@@ -366,61 +369,63 @@ fn open_cell(p: &mut [u8], i: usize, key: &[u8], flag: usize, tail: usize) -> us
         }
     }
     let size = 2 + key.len() + tail;
-    let top = p.read_u16_le(TOP) - size;
-    p.write_u16_le(TOP, top);
-    p.write_u16_le(COUNT, n + 1);
+    let top = page.top - size;
+    page.top = top;
+    page.count = n + 1;
     let mut k = n;
     while k > i {
-        p.write_u64_le(SLOTS + 8 * k, p.read_u64_le(SLOTS + 8 * k - 8));
+        p.write_u64_le(Page::SIZE + Slot::SIZE * k, p.read_u64_le(Page::SIZE + Slot::SIZE * k - 8));
         k = k - 1;
     }
-    let head = head_of(key, p.read_u16_le(SKIP));
-    p.write_u64_le(SLOTS + 8 * i, head << 32 | top << 16 | flag | key.len());
+    let head = head_of(key, page.skip);
+    p.write_u64_le(Page::SIZE + Slot::SIZE * i, head << 32 | top << 16 | flag | key.len());
     p.write_u16_le(top, tail);
     copy(p[top + 2..top + 2 + key.len()], key);
     return top + 2 + key.len();
 }
 
 fn close_cell(p: &mut [u8], i: usize) -> usize
-    requires p.len() == PAGE, i < p.read_u16_le(COUNT)
+    requires p.len() == PAGE, i < Page::at(p).count
 {
-    let n = p.read_u16_le(COUNT) - 1;
+    let page = Page::at(p);
+    let n = page.count - 1;
     let at = cell_of(slot_at(p, i));
     let size = cell_size(p, i);
     let mut k = i;
     while k < n {
-        p.write_u64_le(SLOTS + 8 * k, p.read_u64_le(SLOTS + 8 * k + 8));
+        p.write_u64_le(Page::SIZE + Slot::SIZE * k, p.read_u64_le(Page::SIZE + Slot::SIZE * k + 8));
         k = k + 1;
     }
-    p.write_u16_le(COUNT, n);
+    page.count = n;
     if n == 0 {
-        p.write_u16_le(TOP, PAGE);
-        p.write_u16_le(DEAD, 0);
-        p.write_u16_le(SKIP, 0);
+        page.top = PAGE;
+        page.dead = 0;
+        page.skip = 0;
         return 0;
     }
-    if at == p.read_u16_le(TOP) { p.write_u16_le(TOP, at + size); } else {
-        p.write_u16_le(DEAD, p.read_u16_le(DEAD) + size);
+    if at == page.top { page.top = at + size; } else {
+        page.dead = page.dead + size;
     }
     return 0;
 }
 
 fn keep_cells(p: &mut [u8], n: usize, spare: &mut [u8]) -> usize
-    requires p.len() == PAGE, spare.len() == PAGE, n <= p.read_u16_le(COUNT)
+    requires p.len() == PAGE, spare.len() == PAGE, n <= Page::at(p).count
 {
-    p.write_u16_le(COUNT, n);
+    Page::at(p).count = n;
     return tidy(p, spare);
 }
 
 fn cells_fit(p: &[u8]) -> bool
     requires p.len() == PAGE
 {
-    let n = p.read_u16_le(COUNT);
-    let top = p.read_u16_le(TOP);
-    let skip = p.read_u16_le(SKIP);
-    let level = p[LEVEL];
+    let page = Page::at(p);
+    let n = page.count;
+    let top = page.top;
+    let skip = page.skip;
+    let level = page.level;
     if top > PAGE || n > 508 { return false; }
-    if SLOTS + 8 * n > top { return false; }
+    if Page::SIZE + Slot::SIZE * n > top { return false; }
     let mut used = 0;
     let mut i = 0;
     while i < n {
@@ -438,13 +443,13 @@ fn cells_fit(p: &[u8]) -> bool
         used = used + 2 + size + tail;
         i = i + 1;
     }
-    return top + used + p.read_u16_le(DEAD) == PAGE;
+    return top + used + page.dead == PAGE;
 }
 
 fn cells_apart(p: &[u8], m: &mut [u64]) -> bool
-    requires p.len() == PAGE, m.len() == 65, p.read_u16_le(COUNT) <= 508
+    requires p.len() == PAGE, m.len() == 65, Page::at(p).count <= 508
 {
-    let n = p.read_u16_le(COUNT);
+    let n = Page::at(p).count;
     for k in 0..65 { m[k] = 0; }
     let mut i = 0;
     while i < n {

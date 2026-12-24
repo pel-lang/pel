@@ -1,0 +1,205 @@
+const CLOSE: usize = 0;
+const UNEXPECTED: usize = 10;
+const BAD_RECORD: usize = 20;
+const OVERFLOW: usize = 22;
+const HANDSHAKE: usize = 40;
+const ILLEGAL: usize = 47;
+const DECODE: usize = 50;
+const DECRYPT: usize = 51;
+const VERSION: usize = 70;
+const INTERNAL: usize = 80;
+const CANCELED: usize = 90;
+const MISSING: usize = 109;
+const RETRY: usize = 256;
+
+const X25519: usize = 29;
+const ED25519: usize = 2055;
+const SUITE: usize = 4867;
+const TLS13: usize = 772;
+
+const GROUPS: usize = 10;
+const SIGNATURES: usize = 13;
+const PSK: usize = 41;
+const VERSIONS: usize = 43;
+const MODES: usize = 45;
+const SHARES: usize = 51;
+
+const SESSION: usize = 39;
+
+inline fn be16(s: &[u8], at: usize) -> usize
+    requires at + 2 <= s.len()
+    ensures result < 65536
+{
+    return s[at] as usize << 8 | s[at + 1];
+}
+
+inline fn be24(s: &[u8], at: usize) -> usize
+    requires at + 3 <= s.len()
+    ensures result < 16777216
+{
+    return s[at] as usize << 16 | s[at + 1] as usize << 8 | s[at + 2];
+}
+
+inline fn put16(s: &mut [u8], at: usize, x: usize) -> usize
+    requires at + 2 <= s.len()
+{
+    s[at] = x >> 8 & 255;
+    s[at + 1] = x & 255;
+    return at + 2;
+}
+
+inline fn put24(s: &mut [u8], at: usize, x: usize) -> usize
+    requires at + 3 <= s.len()
+{
+    s[at] = x >> 16 & 255;
+    s[at + 1] = x >> 8 & 255;
+    s[at + 2] = x & 255;
+    return at + 3;
+}
+
+fn offers(m: &[u8], from: usize, end: usize, want: usize) -> bool
+    requires from <= end, end <= m.len()
+{
+    let mut at = from;
+    while end - at >= 2
+        invariant from <= at, at <= end
+    {
+        if be16(m, at) == want { return true; }
+        at = at + 2;
+    }
+    return false;
+}
+
+fn listed(m: &[u8], at: usize, end: usize, want: usize) -> (usize, bool)
+    requires at <= end, end <= m.len()
+{
+    if end - at < 4 { return (DECODE, false); }
+    let n = be16(m, at);
+    if n != end - at - 2 || n & 1 != 0 { return (DECODE, false); }
+    let there = offers(m, at + 2, end, want);
+    return (0, there);
+}
+
+fn versions(m: &[u8], at: usize, end: usize) -> (usize, bool)
+    requires at <= end, end <= m.len()
+{
+    if end - at < 3 { return (DECODE, false); }
+    let n = m[at];
+    if n != end - at - 1 || n & 1 != 0 { return (DECODE, false); }
+    let there = offers(m, at + 1, end, TLS13);
+    return (0, there);
+}
+
+fn shares(m: &[u8], from: usize, end: usize) -> (usize, usize)
+    requires from <= end, end <= m.len()
+{
+    if end - from < 2 { return (DECODE, 0); }
+    if be16(m, from) != end - from - 2 { return (DECODE, 0); }
+    let mut at = from + 2;
+    let mut found = 0;
+    while at < end
+        invariant from + 2 <= at, at <= end
+    {
+        if end - at < 5 { return (DECODE, 0); }
+        let group = be16(m, at);
+        let n = be16(m, at + 2);
+        at = at + 4;
+        if n == 0 || n > end - at { return (DECODE, 0); }
+        if group == X25519 {
+            if n != 32 || found != 0 { return (ILLEGAL, 0); }
+            found = at;
+        }
+        at = at + n;
+    }
+    return (0, found);
+}
+
+fn wants(m: &[u8], from: usize) -> (usize, usize)
+    requires from <= m.len()
+{
+    let mut at = from;
+    let mut seen = 0;
+    let mut newest = false;
+    let mut group = false;
+    let mut signs = false;
+    let mut share = 0;
+    while at < m.len()
+        invariant from <= at, at <= m.len()
+    {
+        if m.len() - at < 4 { return (DECODE, 0); }
+        let kind = be16(m, at);
+        let n = be16(m, at + 2);
+        at = at + 4;
+        if n > m.len() - at { return (DECODE, 0); }
+        let end = at + n;
+        if kind < 64 {
+            let bit = 1 << kind;
+            if seen & bit != 0 { return (ILLEGAL, 0); }
+            seen = seen | bit;
+        }
+        let mut wrong = 0;
+        if kind == VERSIONS {
+            let (a, b) = versions(m, at, end);
+            wrong = a;
+            newest = b;
+        }
+        if kind == GROUPS {
+            let (a, b) = listed(m, at, end, X25519);
+            wrong = a;
+            group = b;
+        }
+        if kind == SIGNATURES {
+            let (a, b) = listed(m, at, end, ED25519);
+            wrong = a;
+            signs = b;
+        }
+        if kind == SHARES {
+            let (a, b) = shares(m, at, end);
+            wrong = a;
+            share = b;
+        }
+        if kind == MODES {
+            if n < 2 { return (DECODE, 0); }
+            if m[at] != n - 1 { return (DECODE, 0); }
+        }
+        if kind == PSK && end != m.len() { return (ILLEGAL, 0); }
+        if wrong != 0 { return (wrong, 0); }
+        at = end;
+    }
+    if !newest { return (VERSION, 0); }
+    if seen >> PSK & 1 == 1 && seen >> MODES & 1 == 0 { return (MISSING, 0); }
+    if seen >> GROUPS & 1 == 0 || seen >> SHARES & 1 == 0 || seen >> SIGNATURES & 1 == 0 { return (MISSING, 0); }
+    if !signs { return (HANDSHAKE, 0); }
+    if !group {
+        if share != 0 { return (ILLEGAL, 0); }
+        return (HANDSHAKE, 0);
+    }
+    if share == 0 { return (RETRY, 0); }
+    return (0, share);
+}
+
+fn hello(m: &[u8]) -> (usize, usize)
+{
+    if m.len() < SESSION { return (DECODE, 0); }
+    let id = m[SESSION - 1];
+    if id > 32 || m.len() - SESSION < id + 2 { return (DECODE, 0); }
+    let mut at = SESSION + id;
+    let n = be16(m, at);
+    at = at + 2;
+    if n < 2 || n & 1 != 0 || m.len() - at <= n { return (DECODE, 0); }
+    let suite = offers(m, at, at + n, SUITE);
+    at = at + n;
+    let k = m[at];
+    at = at + 1;
+    if k == 0 || m.len() - at < k { return (DECODE, 0); }
+    let plain = k == 1 && m[at] == 0;
+    at = at + k;
+    if at == m.len() || be16(m, 4) <= 768 { return (VERSION, 0); }
+    if m.len() - at < 2 { return (DECODE, 0); }
+    if be16(m, at) != m.len() - at - 2 { return (DECODE, 0); }
+    let (wrong, share) = wants(m, at + 2);
+    if wrong != 0 && wrong != RETRY { return (wrong, 0); }
+    if !plain { return (ILLEGAL, 0); }
+    if !suite { return (HANDSHAKE, 0); }
+    return (wrong, share);
+}

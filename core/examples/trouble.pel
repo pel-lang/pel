@@ -1,0 +1,168 @@
+use system;
+use files;
+use cache;
+use server;
+use disk;
+use restore;
+
+const TOLD: usize = 1001;
+const WORD_SHOWN: usize = 64;
+const X_GROUP: usize = b"xgroup";
+
+fn line_text(w: &mut [u8], at: usize, s: &[u8], most: usize) -> usize
+{
+    let mut i = 0;
+    let mut to = at;
+    while i < s.len() && i < most && to + 8 < w.len() {
+        let c = s[i];
+        i = i + 1;
+        if c > 32 && c < 127 && c != 92 {
+            w[to] = c;
+            to = to + 1;
+        } else {
+            let high = c >> 4;
+            let low = c & 15;
+            w[to] = 92;
+            w[to + 1] = 120;
+            w[to + 2] = high + 48 + high / 10 * 39;
+            w[to + 3] = low + 48 + low / 10 * 39;
+            to = to + 4;
+        }
+    }
+    if i < s.len() {
+        w.write(to, b"..");
+        to = to + 2;
+    }
+    return to;
+}
+
+fn tell_line(w: &mut [u8], n: usize) -> usize with io
+{
+    w[n] = 10;
+    let lost = write_all(ERRORS, w[0..n + 1]);
+    if lost != 0 { return TOLD; }
+    return 0;
+}
+
+fn entry_key(e: &[u8]) -> (usize, usize, usize)
+{
+    let k = e.read_u32_le(1);
+    if e[0] != 5 { return (17, 17 + k, 0); }
+    let from = 17 + k;
+    let (state, _, n, h, i, a, b, p) = parse(e[from..e.len()]);
+    if state != 1 || n < 2 { return (0, 0, 0); }
+    let mut group = false;
+    if i - h == 6 {
+        if word(e, from + h, from + i) == X_GROUP { group = true; }
+    }
+    if group == true && n > 2 {
+        let (_, u, v) = item(e[from..e.len()], p);
+        return (from + u, from + v, 1);
+    }
+    return (from + a, from + b, 0);
+}
+
+fn entry_name(w: &mut [u8], to: usize, e: &[u8]) -> usize
+{
+    let mut at = to;
+    let k = e.read_u32_le(1);
+    if e[0] != 5 {
+        if e[0] == 1 { w.write(at, b"SET "); at = at + 4; }
+        if e[0] == 2 { w.write(at, b"DEL "); at = at + 4; }
+        if e[0] == 3 { w.write(at, b"PEXPIREAT "); at = at + 10; }
+        if e[0] == 4 { w.write(at, b"FLUSHALL"); at = at + 8; }
+        if e[0] == 6 { w.write(at, b"HEXPIRED "); at = at + 9; }
+    } else {
+        let from = 17 + k;
+        let (state, _, n, h, i, a, b, _) = parse(e[from..e.len()]);
+        if state != 1 || n == 0 { return at; }
+        at = line_text(w, at, e[from + h..from + i], WORD_SHOWN);
+        w[at] = 32;
+        at = at + 1;
+        let (_, _, group) = entry_key(e);
+        if group == 1 {
+            at = line_text(w, at, e[from + a..from + b], WORD_SHOWN);
+            w[at] = 32;
+            at = at + 1;
+        }
+    }
+    let (u, v, _) = entry_key(e);
+    return line_text(w, at, e[u..v], WORD_SHOWN);
+}
+
+fn tell_entry(place: usize, e: &[u8], reply: &[u8], state: usize) -> usize with io
+{
+    let mut w: [u8; 1040];
+    w.write(0, b"serve: log: byte ");
+    let mut at = digits(w, 17, place);
+    w.write(at, b": ");
+    at = at + 2;
+    if state == NOT_READ {
+        w.write(at, b"this entry cannot be read");
+        return tell_line(w, at + 25);
+    }
+    at = entry_name(w, at, e);
+    w.write(at, b": ");
+    at = at + 2;
+    if state == TOO_FULL {
+        w.write(at, b"there is not enough memory to repeat it");
+        return tell_line(w, at + 39);
+    }
+    let mut i = 0;
+    while i < 200 && i < reply.len() {
+        if reply[i] == 13 { break; }
+        w[at] = reply[i];
+        if reply[i] < 32 || reply[i] > 126 { w[at] = 63; }
+        at = at + 1;
+        i = i + 1;
+    }
+    return tell_line(w, at);
+}
+
+fn kept_name(w: &mut [u8], path: &[u8], how: usize, k: usize) -> usize
+{
+    let mut at = put_name(w, 0, path);
+    if how == 0 { w.write(at, b".cut-"); at = at + 5; } else { w.write(at, b".before-"); at = at + 8; }
+    at = digits(w, at, k);
+    w[at] = 0;
+    return at;
+}
+
+fn keep_part(file: usize, from: usize, size: usize, path: &[u8], how: usize, folder: &[u8], b: &mut [u8]) -> (usize, usize) with io
+{
+    let mut to = 0;
+    let mut k = 0;
+    let mut end = 0;
+    while k < 100000 {
+        k = k + 1;
+        end = kept_name(b, path, how, k);
+        let (made, error) = create(b[0..end + 1]);
+        if error == 0 {
+            to = made;
+            break;
+        }
+        if error != 17 { return (0, error); }
+    }
+    if to == 0 { return (0, 17); }
+    let mut at = from;
+    let mut wrong = 0;
+    while at < size && wrong == 0 {
+        let mut n = size - at;
+        if n > 1048576 { n = 1048576; }
+        if n > b.len() { n = b.len(); }
+        wrong = read_from(file, b[0..n], at);
+        if wrong == 0 { wrong = write_to(to, b[0..n], at - from); }
+        at = at + n;
+    }
+    if wrong == 0 { wrong = sync_file(to); }
+    let (_, shut) = close(to);
+    if wrong == 0 { wrong = shut; }
+    if wrong == 0 { wrong = sync_folder(folder); }
+    if wrong != 0 {
+        end = kept_name(b, path, how, k);
+        let (_, stuck) = remove(b[0..end + 1]);
+        if stuck != 0 { return (0, wrong); }
+        return (0, wrong);
+    }
+    return (k, 0);
+}

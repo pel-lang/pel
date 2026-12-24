@@ -536,6 +536,21 @@ proof
   rewrite [eq]
 qed
 
+theorem mod_apart: !a b k. 0 < k ==> MOD a k = MOD b k ==> ~(a = b) ==> a + k <= b \/ b + k <= a
+proof
+  intro
+  have step "!x y. x < y ==> k * x + k <= k * y" { intro; have same "x + (1 + DIFF y (x + 1)) = y" { diffs; arith }; note all arith_mult_add "k" "x" "1 + DIFF y (x + 1)"; note one arith_mult_add "k" "1" "DIFF y (x + 1)"; have unit "k * 1 = k" { arith }; unfold_at all [same]; arith }
+  note first div_mod "a" "k"; note second div_mod "b" "k"
+  have start "a = k * DIV a k + MOD b k" { arith }
+  have far "b = k * DIV b k + MOD b k" { arith }
+  cases "DIV a k < DIV b k" { left; note gap step "DIV a k" "DIV b k"; arith } {
+    cases "DIV b k < DIV a k" { right; note gap step "DIV b k" "DIV a k"; arith } {
+      have same "DIV a k = DIV b k" { arith }; unfold_at start [same]; have equal "a = b" { arith }; absurd } }
+qed
+
+theorem mod_after: !a b k. 0 < k ==> MOD a k = MOD b k ==> a < b ==> a + k <= b
+proof intro; have other "~(a = b)" { intro; arith }; note parts mod_apart "a" "b" "k"; cases parts { assumption } { arith } qed
+
 theorem mask_low: !a k c m. pow2 k = c ==> k <= 64 ==> m + 1 = c ==> BAND a m = MOD a c
 proof
   intro
@@ -769,4 +784,32 @@ proof
   intro
   have none "MOD z (pow2 k) = 0" { apply trailing_low >> assumption }
   unfold_at none [h1]; assumption
+qed
+
+theorem store_low_2: !m a v x. MOD v 65536 = MOD x 65536 ==> store 2 m a v = store 2 m a x
+proof
+  intro
+  have step "!k j. k = SUC j ==> !h a v. store k h a v = store j (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { intro; rewrite [h2, store_def] }
+  have at2 "!h a v. store 2 h a v = store 1 (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { apply step; rewrite [arith_suc_add]; arith }
+  have at1 "!h a v. store 1 h a v = store 0 (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { apply step; rewrite [arith_suc_add]; arith }
+  have part0 "MOD x 256 = MOD v 256" { arith }
+  have part1 "MOD (DIV x 256) 256 = MOD (DIV v 256) 256" { arith }
+  have last "!h a v. store 0 h a v = h" { intro; rewrite [store_def] }
+  rewrite [at2, at1, last]; rewrite [part0, part1]
+qed
+
+theorem store_low_4: !m a v x. MOD v 4294967296 = MOD x 4294967296 ==> store 4 m a v = store 4 m a x
+proof
+  intro
+  have step "!k j. k = SUC j ==> !h a v. store k h a v = store j (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { intro; rewrite [h2, store_def] }
+  have at4 "!h a v. store 4 h a v = store 3 (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { apply step; rewrite [arith_suc_add]; arith }
+  have at3 "!h a v. store 3 h a v = store 2 (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { apply step; rewrite [arith_suc_add]; arith }
+  have at2 "!h a v. store 2 h a v = store 1 (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { apply step; rewrite [arith_suc_add]; arith }
+  have at1 "!h a v. store 1 h a v = store 0 (UPDATE h a (MOD v 256)) (a + 1) (DIV v 256)" { apply step; rewrite [arith_suc_add]; arith }
+  have part0 "MOD x 256 = MOD v 256" { arith }
+  have part1 "MOD (DIV x 256) 256 = MOD (DIV v 256) 256" { arith }
+  have part2 "MOD (DIV (DIV x 256) 256) 256 = MOD (DIV (DIV v 256) 256) 256" { arith }
+  have part3 "MOD (DIV (DIV (DIV x 256) 256) 256) 256 = MOD (DIV (DIV (DIV v 256) 256) 256) 256" { arith }
+  have last "!h a v. store 0 h a v = h" { intro; rewrite [store_def] }
+  rewrite [at4, at3, at2, at1, last]; rewrite [part0, part1, part2, part3]
 qed

@@ -836,7 +836,8 @@ fn bulk(d: &mut [u8], at: usize, v: &[u8]) -> usize
         result != 0 ==> result == body(d, at) + v.len() + 2,
         result != 0 ==> numeral(d, at + 1) == v.len(),
         forall j in 0..v.len(): result != 0 ==> d[body(d, at) + j] == v[j],
-        forall j in 0..at: d[j] == old(d[j])
+        forall j in 0..at: d[j] == old(d[j]),
+        at + v.len() + 32 <= d.len() ==> result != 0
 {
     if d.len() - at < v.len() + 32 { return 0; }
     d[at] = 36;
@@ -970,7 +971,7 @@ lemma tells_moves(d: &[u8], n: usize, v: &[u8], w: &[u8])
 }
 
 spec fn live(t: &[u64], m: &[u8], key: &[u8], y: usize) -> bool {
-    if owns(t, m, key, y) == true && dead(t, m, y) == false { m.read_u32_le(at_seat(t, y) + STATE) < 256 } else { false }
+    if owns(t, m, key, y) == true && dead(t, m, y) == false { textual(m, at_seat(t, y)) == true } else { false }
 }
 
 spec fn serves(t: &[u64], m: &[u8], d: &[u8], n: usize, k: usize, y: usize) -> bool {
@@ -979,23 +980,23 @@ spec fn serves(t: &[u64], m: &[u8], d: &[u8], n: usize, k: usize, y: usize) -> b
 
 spec fn hits(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize) -> bool {
     if live(t, m, key, y) == true {
-        if p == at_seat(t, y) && p != m.len() { intact(m, w, p) == true && w.read_u32_le(p + STATE) < 256 } else { false }
+        if p == at_seat(t, y) && p != m.len() { intact(m, w, p) == true && textual(w, p) == true } else { false }
     } else { true }
 }
 
 lemma hits_opens(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
     ensures hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> p == at_seat(t, y) && p != m.len(),
         hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> intact(m, w, p) == true,
-        hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> w.read_u32_le(p + STATE) < 256
+        hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true ==> textual(w, p) == true
 {}
 
 lemma live_opens(t: &[u64], m: &[u8], key: &[u8], y: usize)
     ensures live(t, m, key, y) == true ==> owns(t, m, key, y) == true, live(t, m, key, y) == true ==> dead(t, m, y) == false,
-        live(t, m, key, y) == true ==> m.read_u32_le(at_seat(t, y) + STATE) < 256
+        live(t, m, key, y) == true ==> textual(m, at_seat(t, y)) == true
 {}
 
 lemma hits_builds(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
-    requires p == at_seat(t, y), p != m.len(), intact(m, w, p) == true, w.read_u32_le(p + STATE) < 256
+    requires p == at_seat(t, y), p != m.len(), intact(m, w, p) == true, textual(w, p) == true
     ensures hits(t, m, w, key, p, y) == true
 {}
 
@@ -1015,7 +1016,7 @@ lemma misses(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
 lemma strikes(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize)
     requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], m.len() == w.len(), p != m.len(),
         owns(u, w, key, y) == true ==> at_seat(u, y) == p,
-        m.read_u32_le(p + STATE) < 256 ==> w.read_u32_le(p + STATE) < 256
+        textual(m, p) == true ==> textual(w, p) == true
     ensures lasts(t, u, m, w, 0, y) == true ==> hits(t, m, w, key, p, y) == true
 {
     if live(t, m, key, y) == false { hits_idle(t, m, w, key, p, y); } else {
@@ -1562,7 +1563,8 @@ fn show(t: &mut [u64], m: &mut [u8], d: &mut [u8], from: usize, n: usize) -> usi
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0 ==> reply(d, result) == true, result != 0 ==> numeral(d, 1) == n,
         result != 0 ==> tells(d, result, old(m[from..from + n])) == true, t[MOST] == old(t[MOST]),
-        same_words(old(t), t) == true
+        same_words(old(t), t) == true,
+        n + 32 <= d.len() ==> result != 0
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -1734,6 +1736,31 @@ lemma sources(t: &[u64], m: &[u8], w: &[u8], d: &[u8], n: usize, key: &[u8], p: 
     }
 }
 
+spec fn scant(t: &[u64], m: &[u8], y: usize, room: usize) -> bool { room < m.read_u32_le(at_seat(t, y) + VALUE) + 32 }
+
+lemma scant_builds(t: &[u64], m: &[u8], y: usize, room: usize, n: usize)
+    ensures m.read_u32_le(at_seat(t, y) + VALUE) == n && room < n + 32 ==> scant(t, m, y, room) == true
+{}
+
+lemma scant_opens(t: &[u64], m: &[u8], y: usize, room: usize)
+    ensures scant(t, m, y, room) == true ==> room < m.read_u32_le(at_seat(t, y) + VALUE) + 32
+{}
+
+lemma slim(t: &[u64], m: &[u8], w: &[u8], key: &[u8], p: usize, y: usize, room: usize)
+    ensures hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true && room < w.read_u32_le(p + VALUE) + 32
+        ==> scant(t, m, y, room) == true
+{
+    sizes(t, m, w, key, p, y);
+}
+
+lemma excess(t: &[u64], m: &[u8], w: &[u8], key: &[u8], d: &[u8], n: usize, p: usize, y: usize)
+    requires w.read_u32_le(p + VALUE) + 32 > t[MOST]
+    ensures hits(t, m, w, key, p, y) == true && live(t, m, key, y) == true && m.read_u32_le(at_seat(t, y) + VALUE) + 32 <= t[MOST]
+        ==> serves(t, m, d, n, key.len(), y) == true
+{
+    sizes(t, m, w, key, p, y);
+}
+
 fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, key.len() < 4294967296
@@ -1743,7 +1770,8 @@ fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
         forall y in old(t[TAIL])..old(t[HEAD]): result != 0 && old(live(t, m, key, y)) == true
             && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST])
             ==> serves(old(t), old(m), d, result, key.len(), y) == true,
-        result != 0 && d[0] != 45 ==> same_words(old(t), t) == true
+        result != 0 && d[0] != 45 ==> same_words(old(t), t) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): result == 0 && old(live(t, m, key, y)) == true ==> old(scant(t, m, y, d.len())) == true
 {
     snapshot u = t;
     snapshot w = m;
@@ -1766,8 +1794,12 @@ fn get(t: &mut [u64], m: &mut [u8], key: &[u8], d: &mut [u8]) -> usize
     let size = show(t, m, d, from, n);
     if size == 0 {
         let big = enlarge(t, m, d, n + 32);
-        if big == 0 { return 0; }
+        if big == 0 {
+            forall y in u[TAIL]..u[HEAD]: slim(u, w, z, key, p, y, d.len());
+            return 0;
+        }
         refused(u, w, z, d, big, key, p, u[HEAD]);
+        forall y in u[TAIL]..u[HEAD]: excess(u, w, z, key, d, big, p, y);
         return big;
     }
     sources(u, w, z, d, size, key, p, u[HEAD]);
@@ -1844,7 +1876,8 @@ fn agreed(t: &mut [u64], m: &mut [u8], d: &mut [u8]) -> usize
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 5, t[MOST] == old(t[MOST]),
-        d[0] == 43, d[1] == 79, d[2] == 75, d[3] == 13, d[4] == 10
+        d[0] == 43, d[1] == 79, d[2] == 75, d[3] == 13, d[4] == 10,
+        forall i in 0..BUCKETS: t[i] == old(t[i])
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -1972,18 +2005,38 @@ fn keep(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: usize, 
     return made;
 }
 
+lemma ample_moves(u: &[u64], t: &[u64], n: usize)
+    requires t[CAP] == u[CAP], t[LIVE] == u[LIVE], t[HEAD] == u[HEAD], t[TAIL] == u[TAIL]
+    ensures ample(u, n) == true ==> ample(t, n) == true
+{}
+
+spec fn thanked(d: &[u8], n: usize) -> bool { n == 5 && d[0] == 43 }
+
+lemma thanks_builds(d: &[u8], n: usize)
+    requires n == 5, d[0] == 43
+    ensures thanked(d, n) == true
+{}
+
+lemma thanks_opens(d: &[u8], n: usize)
+    ensures thanked(d, n) == true ==> n == 5 && d[0] == 43
+{}
+
 fn write_value(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, m.len() <= LIMIT, key.len() < 4294967296, value.len() < 4294967296,
         store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result != 0, t[MOST] == old(t[MOST]),
-        reply(d, result) == true, d[0] == 43 ==> stored(t, m, key, value, 0, t[HEAD]) == true
+        reply(d, result) == true, d[0] == 43 ==> stored(t, m, key, value, 0, t[HEAD]) == true,
+        old(ample(t, (key.len() + value.len() + 39) / 8 * 8)) == true ==> thanked(d, result) == true
 {
+    snapshot u = t;
     agreed(t, m, d);
+    ample_moves(u, t, (key.len() + value.len() + 39) / 8 * 8);
     let done = cache_put(t, m, key, value, 0);
     if done == false { return denied(t, m, d, key.len() + value.len()); }
     okayed(d);
+    thanks_builds(d, 5);
     return 5;
 }
 
@@ -2013,6 +2066,20 @@ lemma posed_opens(t: &[u64], s: &[u8])
 lemma third(s: &[u8])
     ensures begin(s, 2) < s.len() ==> head(s, 2) == body(s, begin(s, 2)) && foot(s, 2) == tail(s, begin(s, 2))
 {}
+
+spec fn needs(s: &[u8]) -> usize {
+    if head(s, 1) <= foot(s, 1) && head(s, 2) <= foot(s, 2) {
+        (foot(s, 1) - head(s, 1) + (foot(s, 2) - head(s, 2)) + 39) / 8 * 8
+    } else { FAR }
+}
+
+lemma needs_is(t: &[u64], s: &[u8], a: usize, b: usize)
+    requires t[FROM] <= t[UPTO], a <= b
+    ensures posed(t, s) == true && a == head(s, 2) && b == foot(s, 2)
+        ==> needs(s) == (t[UPTO] - t[FROM] + (b - a) + 39) / 8 * 8
+{
+    posed_opens(t, s);
+}
 
 lemma holding_builds(u: &[u64], t: &[u64], m: &[u8], s: &[u8], a: usize, b: usize)
     requires u[FROM] <= u[UPTO], u[UPTO] <= s.len(), a <= b, b <= s.len()
@@ -2115,7 +2182,8 @@ fn set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == 0 || reply(d, result) == true,
         old(t[ARGC]) == 3 ==> t[MOST] == old(t[MOST]),
-        old(t[ARGC]) == 3 && old(posed(t, s)) == true && result != 0 && d[0] == 43 ==> holding(t, m, s) == true
+        old(t[ARGC]) == 3 && old(posed(t, s)) == true && result != 0 && d[0] == 43 ==> holding(t, m, s) == true,
+        old(t[ARGC]) == 3 && old(posed(t, s)) == true && old(ample(t, needs(s))) == true ==> thanked(d, result) == true
 {
     if t[ARGC] > 3 { return set_with(t, m, s, d); }
     store_opens(t, m);
@@ -2126,6 +2194,7 @@ fn set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let upto = t[UPTO];
     let (_, a, b) = item(s, t[REST]);
     snapshot u = t;
+    needs_is(t, s, a, b);
     let size = write_value(t, m, s[from..upto], s[a..b], d);
     holding_builds(u, t, m, s, a, b);
     return size;
@@ -3168,7 +3237,10 @@ fn run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             ==> serves(old(t), old(m), d, result, old(t[UPTO]) - old(t[FROM]), y) == true,
         old(t[VERB]) == SET && old(t[ARGC]) == 3 ==> t[MOST] == old(t[MOST]),
         old(t[VERB]) == SET && old(t[ARGC]) == 3 && old(posed(t, s)) == true && result != 0 && d[0] == 43
-            ==> holding(t, m, s) == true
+            ==> holding(t, m, s) == true,
+        old(t[VERB]) == SET && old(t[ARGC]) == 3 && old(posed(t, s)) == true && old(ample(t, needs(s))) == true ==> thanked(d, result) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[VERB]) == GET && old(t[ARGC]) == 2 && result == 0
+            && old(live(t, m, s[t[FROM]..t[UPTO]], y)) == true ==> old(scant(t, m, y, d.len())) == true
 {
     let verb = t[VERB];
     let n = t[ARGC];
@@ -3232,7 +3304,8 @@ fn heed(t: &mut [u64], s: &[u8], d: &mut [u8]) -> (usize, usize)
         asks(s, 3, SET) == true && t[TAKEN] != 0 ==> t[VERB] == SET && t[ARGC] == 3,
         asks(s, 3, SET) == true && t[TAKEN] != 0 ==> t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1) && t[TAKEN] == begin(s, 3),
         asks(s, 3, SET) == true && t[TAKEN] != 0 ==> t[REST] == begin(s, 2),
-        forall i in 0..t.len(): i != NEED && i != ROOM && i != TAKEN && (i < ARGC || i > VERB) ==> t[i] == old(t[i])
+        forall i in 0..t.len(): i != NEED && i != ROOM && i != TAKEN && (i < ARGC || i > VERB) ==> t[i] == old(t[i]),
+        (asks(s, 2, GET) == true || asks(s, 3, SET) == true) && d.len() >= 1024 ==> t[TAKEN] != 0
 {
     asks_opens(s, 2, GET);
     asks_opens(s, 3, SET);
@@ -3298,7 +3371,7 @@ fn widen(t: &mut [u64], m: &mut [u8]) -> usize
 }
 
 lemma live_makes(t: &[u64], m: &[u8], key: &[u8], y: usize)
-    requires owns(t, m, key, y) == true, dead(t, m, y) == false, m.read_u32_le(at_seat(t, y) + STATE) < 256
+    requires owns(t, m, key, y) == true, dead(t, m, y) == false, textual(m, at_seat(t, y)) == true
     ensures live(t, m, key, y) == true
 {}
 
@@ -3560,6 +3633,18 @@ lemma relayed(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], d: &[u8], n:
     }
 }
 
+lemma reached(t: &[u64], u: &[u64], m: &[u8], w: &[u8], key: &[u8], room: usize, n: usize, y: usize, verb: usize, count: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], u[NOW] == t[NOW], m.len() == w.len(),
+        known(u, w, y) == true ==> w.read_u32_le(at_seat(u, y) + STATE) == m.read_u32_le(at_seat(u, y) + STATE),
+        verb == GET && count == 2 && n == 0 && live(u, w, key, y) == true ==> scant(u, w, y, room) == true
+    ensures verb == GET && count == 2 && n == 0 && lasts(t, u, m, w, 0, y) == true && live(t, m, key, y) == true
+            ==> scant(t, m, y, room) == true
+{
+    live_moves(t, u, m, w, key, y);
+    scant_opens(u, w, y, room);
+    scant_builds(t, m, y, room, w.read_u32_le(at_seat(u, y) + VALUE));
+}
+
 lemma posed_moves(t: &[u64], u: &[u64], s: &[u8])
     requires u[FROM] == t[FROM], u[UPTO] == t[UPTO], u[REST] == t[REST]
     ensures posed(t, s) == true ==> posed(u, s) == true
@@ -3579,7 +3664,10 @@ fn obey(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             ==> serves(old(t), old(m), d, result, old(t[UPTO]) - old(t[FROM]), y) == true,
         old(t[VERB]) == SET && old(t[ARGC]) == 3 ==> t[MOST] == old(t[MOST]),
         old(t[VERB]) == SET && old(t[ARGC]) == 3 && old(posed(t, s)) == true && result != 0 && d[0] == 43
-            ==> holding(t, m, s) == true
+            ==> holding(t, m, s) == true,
+        old(t[VERB]) == SET && old(t[ARGC]) == 3 && old(posed(t, s)) == true && old(ample(t, needs(s))) == true ==> thanked(d, result) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): old(t[VERB]) == GET && old(t[ARGC]) == 2 && result == 0
+            && old(live(t, m, s[t[FROM]..t[UPTO]], y)) == true ==> old(scant(t, m, y, d.len())) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -3593,10 +3681,12 @@ fn obey(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     store_opens(t, m);
     frame_opens(t, m.len());
     posed_moves(u, t, s);
+    ample_moves(u, t, needs(s));
     snapshot v = t;
     snapshot z = m;
     let made = run(t, m, s, d);
     forall y in u[TAIL]..u[HEAD]: relayed(u, v, w, z, s[from..upto], d, made, y, verb, count);
+    forall y in u[TAIL]..u[HEAD]: reached(u, v, w, z, s[from..upto], d.len(), made, y, verb, count);
     sourced_back(u, v, w, z, s[from..upto], d, made, u[HEAD]);
     return made;
 }
@@ -3637,6 +3727,37 @@ lemma posed_by(t: &[u64], s: &[u8], e: usize)
     if asks(s, 3, SET) == true { cut_posed(t, s, e); }
 }
 
+lemma needs_cut(t: &[u64], s: &[u8], e: usize)
+    requires asks(s, 3, SET) == true ==> t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1),
+        asks(s, 3, SET) == true ==> t[REST] == begin(s, 2) && e == begin(s, 3), e <= s.len()
+    ensures asks(s, 3, SET) == true ==> needs(s[0..e]) == needs(s)
+{
+    asks_opens(s, 3, SET);
+    if asks(s, 3, SET) == true { cut_posed(t, s, e); }
+}
+
+lemma granted_kept(u: &[u64], t: &[u64], s: &[u8], d: &[u8], n: usize, a: usize, b: usize)
+    requires a == b, t[CAP] == u[CAP], t[LIVE] == u[LIVE], t[HEAD] == u[HEAD], t[TAIL] == u[TAIL],
+        ample(t, a) == true ==> thanked(d, n) == true
+    ensures ample(u, b) == true ==> thanked(d, n) == true
+{
+    ample_moves(u, t, b);
+}
+
+lemma granted(u: &[u64], t: &[u64], s: &[u8], d: &[u8], n: usize, e: usize, verb: usize, count: usize)
+    requires asks(s, 3, SET) == true ==> t[FROM] == head(s, 1) && t[UPTO] == foot(s, 1),
+        asks(s, 3, SET) == true ==> t[REST] == begin(s, 2) && e == begin(s, 3), e <= s.len(),
+        asks(s, 3, SET) == true ==> verb == SET && count == 3,
+        t[CAP] == u[CAP], t[LIVE] == u[LIVE], t[HEAD] == u[HEAD], t[TAIL] == u[TAIL],
+        verb == SET && count == 3 && posed(t, s[0..e]) == true && ample(t, needs(s[0..e])) == true ==> thanked(d, n) == true
+    ensures asks(s, 3, SET) == true && ample(u, needs(s)) == true ==> thanked(d, n) == true
+{
+    asks_opens(s, 3, SET);
+    needs_cut(t, s, e);
+    posed_by(t, s, e);
+    if asks(s, 3, SET) == true { granted_kept(u, t, s, d, n, needs(s[0..e]), needs(s)); }
+}
+
 lemma holding_kept(t: &[u64], m: &[u8], s: &[u8], e: usize)
     requires holding(t, m, s[0..e]) == true, e <= s.len(), head(s[0..e], 1) == head(s, 1), foot(s[0..e], 1) == foot(s, 1),
         head(s[0..e], 2) == head(s, 2), foot(s[0..e], 2) == foot(s, 2)
@@ -3655,6 +3776,24 @@ lemma holding_cut(u: &[u64], t: &[u64], m: &[u8], s: &[u8], d: &[u8], n: usize, 
         cut_posed(u, s, e);
         if n != 0 && d[0] == 43 { holding_kept(t, m, s, e); }
     }
+}
+
+lemma wanted_opens(t: &[u64], m: &[u8], s: &[u8], y: usize)
+    ensures wanted(t, m, s, y) == true ==> head(s, 1) <= foot(s, 1) && foot(s, 1) <= s.len(),
+        wanted(t, m, s, y) == true ==> live(t, m, s[head(s, 1)..foot(s, 1)], y) == true
+{}
+
+lemma replied(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], room: usize, n: usize, from: usize, upto: usize, y: usize, verb: usize, count: usize)
+    requires y != 0, u[BASE] == t[BASE], u[CAP] == t[CAP], u[NOW] == t[NOW], m.len() == w.len(),
+        frame(u, w.len()) == true, walked(u, w) == true, forall j in 0..m.len(): w[j] == m[j],
+        lasts(t, u, m, w, 0, y) == true, from <= upto, upto <= s.len(),
+        asks(s, 2, GET) == true ==> from == head(s, 1) && upto == foot(s, 1), asks(s, 2, GET) == true ==> verb == GET && count == 2,
+        verb == GET && count == 2 && n == 0 && live(u, w, s[from..upto], y) == true ==> scant(u, w, y, room) == true
+    ensures asks(s, 2, GET) == true && n == 0 && wanted(t, m, s, y) == true ==> scant(t, m, y, room) == true
+{
+    still(u, m, w, y);
+    reached(t, u, m, w, s[from..upto], room, n, y, verb, count);
+    wanted_opens(t, m, s, y);
 }
 
 lemma answered(t: &[u64], u: &[u64], m: &[u8], w: &[u8], s: &[u8], d: &[u8], n: usize, from: usize, upto: usize, y: usize, verb: usize, count: usize)
@@ -3700,7 +3839,10 @@ pub fn cache_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usiz
         asks(s, 3, SET) == true && result.0 != 0 && d[0] == 43 ==> holding(t, m, s) == true,
         asks(s, 2, GET) == true && result.0 != 0 && nil(d, result.0) == false ==> backed(old(t), old(m), s, d, result.0) == true,
         forall y in old(t[TAIL])..old(t[HEAD]): asks(s, 2, GET) == true && result.0 != 0 && old(wanted(t, m, s, y)) == true
-            && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST]) ==> given(old(t), old(m), s, d, result.0, y) == true
+            && old(m.read_u32_le(at_seat(t, y) + VALUE)) + 32 <= old(t[MOST]) ==> given(old(t), old(m), s, d, result.0, y) == true,
+        asks(s, 3, SET) == true && old(ample(t, needs(s))) == true && d.len() >= 1024 ==> thanked(d, result.0) == true,
+        forall y in old(t[TAIL])..old(t[HEAD]): asks(s, 2, GET) == true && d.len() >= 1024 && result.0 == 0
+            && old(wanted(t, m, s, y)) == true ==> old(scant(t, m, y, d.len())) == true
 {
     store_opens(t, m);
     frame_opens(t, m.len());
@@ -3735,7 +3877,9 @@ pub fn cache_serve(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usiz
     assert most == u[MOST];
     let made = obey(t, m, s[0..end], d);
     limit_kept(s, verb, count, t[MOST], most);
-    if made == 0 { return (0, 0); }
+    granted(u, v, s, d, made, end, verb, count);
+    forall y in u[TAIL]..u[HEAD]: replied(u, v, w, z, s, d.len(), made, from, upto, y, verb, count);
+    if made == 0 { return (made, 0); }
     holding_cut(v, t, m, s, d, made, end, verb, count);
     forall y in u[TAIL]..u[HEAD]: answered(u, v, w, z, s, d, made, from, upto, y, verb, count);
     traceable(u, v, w, z, s, d, made, from, upto, verb, count);

@@ -27,6 +27,7 @@ use dump;
 use geo;
 use twin;
 use commands;
+use reload;
 
 const MODE: usize = 0;
 const QUEUED: usize = 1;
@@ -36,8 +37,16 @@ const LENGTH: usize = 4;
 const WATCHING: usize = 5;
 const WRITES: usize = 6;
 const RESTING: usize = 7;
+const DUE_NEXT: usize = 8;
 const STAMPS: usize = 64;
-const PLACE: usize = 65600;
+const SPOTS: usize = 65600;
+const PLACE: usize = 131136;
+
+const SPOT_ROW: usize = 16;
+const SPOT_BORN: usize = 1;
+const SPOT_HIT: usize = 2;
+const SPOT_TEXT: usize = 3;
+const SPOT_MOST: usize = 104;
 
 const GATHER: usize = 1;
 const SPOILT: usize = 2;
@@ -85,10 +94,14 @@ const DEBUG: usize = b"debug";
 const QUICKLIS: usize = b"quicklis";
 const T_PACKED: usize = b"t-packed";
 const THRESHO: usize = b"-thresho";
+const RELOADS: usize = b"reload";
 const SET_ACTI: usize = b"set-acti";
 const VE_EXPIR: usize = b"ve-expir";
 const E: usize = b"e";
 const SLEEP: usize = b"sleep";
+const RUN_FUNCTION: usize = b"fcall";
+const RUN_READING: usize = 8030621189206532966;
+const RUN_LIBRARY: usize = b"function";
 const RUN_TEXT: usize = b"eval";
 const RUN_KNOWN: usize = b"evalsha";
 const RUN_READ: usize = 31369614019622501;
@@ -131,6 +144,8 @@ fn bounds(verb: usize) -> (usize, usize)
     if verb == ASK_PUBSUB || verb == ASK_SLOW || verb == DEBUG { return (2, FAR); }
     if verb == ASK_INFO { return (1, FAR); }
     if verb == ASK_TIME || verb == ASK_ROLE { return (1, 1); }
+    if verb == RUN_FUNCTION || verb == RUN_READING { return (3, FAR); }
+    if verb == RUN_LIBRARY { return (2, FAR); }
     if verb == RUN_TEXT || verb == RUN_KNOWN || verb == RUN_READ || verb == EVALSHA_RO { return (3, FAR); }
     if verb == RUN_ADMIN { return (2, FAR); }
     let form = shape(verb);
@@ -140,10 +155,67 @@ fn bounds(verb: usize) -> (usize, usize)
     return limits(verb);
 }
 
-fn group(t: &[u64], key: &[u8]) -> usize
+fn known_word(key: &[u8], i: usize) -> u64
 {
-    let h = hashed(key, t[SEED]);
-    return STAMPS + (h & 65535);
+    let from = 8 * i;
+    if key.len() - from >= 8 { return key.read_u64_le(from); }
+    let mut w = 0;
+    let mut k = key.len();
+    while k > from {
+        k = k - 1;
+        w = w << 8 | key[k];
+    }
+    return w;
+}
+
+fn known_at(x: &[u64], key: &[u8], h: usize) -> usize
+{
+    if key.len() > SPOT_MOST { return 0; }
+    let mark = key.len() + 1 << 32 | h;
+    let mut at = SPOTS + 4 * SPOT_ROW * (h >> 16 & 1023);
+    let end = at + 4 * SPOT_ROW;
+    while at < end {
+        if x[at] == mark {
+            let mut i = 0;
+            while i < (key.len() + 7) / 8 && x[at + SPOT_TEXT + i] == known_word(key, i) { i = i + 1; }
+            if i == (key.len() + 7) / 8 { return at; }
+        }
+        at = at + SPOT_ROW;
+    }
+    return 0;
+}
+
+fn known_add(x: &mut [u64], key: &[u8], h: usize) -> usize
+{
+    if key.len() > SPOT_MOST || known_at(x, key, h) != 0 { return 0; }
+    let first = SPOTS + 4 * SPOT_ROW * (h >> 16 & 1023);
+    let mut to = first;
+    let mut k = 0;
+    while k < 4 {
+        let at = first + SPOT_ROW * k;
+        if x[at] == 0 {
+            to = at;
+            break;
+        }
+        if x[at + SPOT_BORN] < x[to + SPOT_BORN] { to = at; }
+        k = k + 1;
+    }
+    x[to] = key.len() + 1 << 32 | h;
+    x[to + SPOT_BORN] = x[WRITES];
+    x[to + SPOT_HIT] = 0;
+    let mut i = 0;
+    while i < (key.len() + 7) / 8 {
+        x[to + SPOT_TEXT + i] = known_word(key, i);
+        i = i + 1;
+    }
+    return to;
+}
+
+fn untouched(x: &[u64], key: &[u8], h: usize, since: usize) -> bool
+{
+    if x[STAMPS + (h & 65535)] <= since { return true; }
+    let at = known_at(x, key, h);
+    return at != 0 && x[at + SPOT_BORN] <= since && x[at + SPOT_HIT] <= since;
 }
 
 fn written(verb: usize) -> usize
@@ -203,7 +275,7 @@ fn stamp(x: &mut [u64], m: &mut [u8], s: &[u8], before: bool, found: usize) -> u
     if which > FULL_FROM + 1 { count = which - FULL_FROM - 1; }
     let mut stored = false;
     while k < last {
-        let g = group(x[PLACE..x.len()], s[a..b]);
+        let code = hashed(s[a..b], x[PLACE + SEED]);
         let mut hit = false;
         if which == ALL || which == k || which == BOTH_KEYS && k < 3 { hit = true; }
         if which == ODD_KEYS && k % 2 == 1 || which == EVEN_KEYS && k % 2 == 0 { hit = true; }
@@ -219,7 +291,11 @@ fn stamp(x: &mut [u64], m: &mut [u8], s: &[u8], before: bool, found: usize) -> u
             if which == NEW_SECOND && k == 2 && q == base { return k; }
             if which > FULL_FROM && k >= which - FULL_FROM && q != base { return k; }
         }
-        if hit == true { x[g] = x[WRITES]; }
+        if hit == true {
+            x[STAMPS + (code & 65535)] = x[WRITES];
+            let known = known_at(x, s[a..b], code);
+            if known != 0 { x[known + SPOT_HIT] = x[WRITES]; }
+        }
         if k == count {
             let (good, v) = integer(s[a..b]);
             if good == false || v <= ZERO || v - ZERO > n { return 0; }
@@ -275,6 +351,8 @@ fn keep_watch(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let mut to = 5;
     while left > 0 {
         let q = cache_find(x[PLACE..x.len()], m[0..base], s[a..b]);
+        let h = hashed(s[a..b], x[PLACE + SEED]);
+        known_add(x, s[a..b], h);
         d.write_u64_le(to + SINCE, x[WRITES]);
         let mut there = 0;
         if q != base {
@@ -309,8 +387,8 @@ fn unchanged(x: &mut [u64], m: &mut [u8], s: &[u8]) -> (bool, usize)
     while left > 0 {
         let from = at + ENTRY;
         let to = from + s.read_u64_le(at + SIZE);
-        let g = group(x[PLACE..x.len()], s[from..to]);
-        if x[g] > s.read_u64_le(at + SINCE) { same = false; }
+        let h = hashed(s[from..to], x[PLACE + SEED]);
+        if untouched(x, s[from..to], h, s.read_u64_le(at + SINCE)) == false { same = false; }
         let q = cache_find(x[PLACE..x.len()], m[0..base], s[from..to]);
         let there = s.read_u64_le(at + THERE);
         if q == base && there != 0 || there > 1 && there <= x[PLACE + NOW] { same = false; }
@@ -521,6 +599,14 @@ fn within_reach(t: &mut [u64], m: &mut [u8], s: &[u8], verb: usize) -> bool
     return false;
 }
 
+fn await_claim(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    m.write_u32_le(x[PLACE + POOL] + WARY, 1);
+    let soon = read_soon(x[PLACE..x.len()], m, s, d);
+    if soon != 0 && (x[DUE_NEXT] == 0 || soon < x[DUE_NEXT]) { x[DUE_NEXT] = soon; }
+    return 0;
+}
+
 fn wait_again(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
 {
     if d.len() < 1024 {
@@ -548,7 +634,7 @@ fn wait_again(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, us
     let stuck = held_up(x[PLACE..x.len()], size, used);
     if size != 0 { x[MODE] = 0; }
     if stuck == false { return (size, used); }
-    if verb == XREADGROUP { m.write_u32_le(pool + WARY, 1); }
+    if verb == XREADGROUP { await_claim(x, m, s, d); }
     x[ANSWER] = HOLD;
     return (0, 0);
 }
@@ -595,6 +681,10 @@ fn debug(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], n: usize) -> usize
             return okay(d);
         }
     }
+    if n == 2 && e - c == 6 && word(s, c, e) == RELOADS {
+        x[PLACE + VERB] = DEBUG;
+        return reload(x[PLACE..x.len()], m, d);
+    }
     if n == 3 && e - c == 6 && word(s, c, e) == OBJECT {
         let (_, u, v) = item(s, p);
         x[PLACE + VERB] = DEBUG;
@@ -632,7 +722,7 @@ fn serve_one(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usi
         x[MODE] = WAITING;
         x[ANSWER] = HOLD;
         x[LENGTH] = time;
-        if x[PLACE + VERB] == XREADGROUP { m.write_u32_le(pool + WARY, 1); }
+        if x[PLACE + VERB] == XREADGROUP { await_claim(x, m, s, d); }
         return (0, 0);
     }
     if size == 0 || used == 0 || x[PLACE + VERB] != MOVED { return (size, used); }
@@ -666,7 +756,7 @@ fn session_stir(x: &[u64], m: &mut [u8], before: usize) -> usize
 
 pub fn session_serve(x: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
     stack 12288
-    requires x.len() >= 66656
+    requires x.len() >= 132192
 {
     x[ANSWER] = 0;
     let before = x[PLACE + CHANGES];

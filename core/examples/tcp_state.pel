@@ -91,6 +91,10 @@ const HOLES_MOST: usize = 4;
 const MARKS_MOST: usize = 8;
 const DUPS_MOST: usize = 3;
 const BACKOFF_MOST: usize = 10;
+const WIDE_MOST: usize = 65535 << 14;
+const ACKED_MOST: usize = 1 << 40;
+const STREAM_END: usize = 1 << 62;
+const LONGWAY: usize = 1 << 31;
 
 const CLOSED: usize = 0;
 const SYN_SENT: usize = 1;
@@ -143,12 +147,191 @@ const AFTER_SYN: usize = 3000000;
 const CHALLENGE_GAP: usize = 50000;
 const WINDOW_MOST: usize = 1 << 30;
 
-inline fn least(a: usize, b: usize) -> usize {
+spec fn slot_at(t: &[u64], k: usize) -> usize { t[TABLE] + k * SLOT }
+
+spec fn marked(t: &[u64], c: usize, bit: usize) -> bool { t[c + MARK] / bit % 2 == 1 }
+
+spec fn data_from(t: &[u64], c: usize) -> usize { if t[c + UNA] == BASE { BASE + 1 } else { t[c + UNA] } }
+
+spec fn send_right(t: &[u64], c: usize) -> bool {
+    BASE <= t[c + UNA] && t[c + UNA] <= t[c + NXT] && t[c + NXT] <= t[c + MAX] && BASE + 1 <= t[c + TAIL]
+        && (t[c + MAX] <= t[c + TAIL] || t[c + MAX] == t[c + TAIL] + 1 && marked(t, c, M_FIN) == true)
+        && t[c + TAIL] <= data_from(t, c) + t[SIDE]
+}
+
+spec fn receive_right(t: &[u64], c: usize) -> bool {
+    BASE + 1 <= t[c + READ] && t[c + READ] <= t[c + RNXT] && t[c + RNXT] <= t[c + ADV] && t[c + ADV] <= t[c + READ] + t[SIDE]
+}
+
+spec fn is_slot(t: &[u64], c: usize) -> bool {
+    c == 0 || t[TABLE] <= c && c < t[TABLE] + t[CONNS] * SLOT && (c - t[TABLE]) % SLOT == 0
+}
+
+spec fn end_right(t: &[u64], c: usize) -> bool {
+    t[c + RFIN] == 0 || t[c + READ] <= t[c + RFIN] && t[c + RNXT] <= t[c + RFIN] + 1 && t[c + RFIN] < t[c + ADV]
+        && (t[c + HOLES] == 0 || t[c + HOLES + 2 * t[c + HOLES]] <= t[c + RFIN])
+}
+
+spec fn a_slot(b: usize, c: usize, n: usize) -> bool { b <= c && c + SLOT <= b + n * SLOT && c % SLOT == b % SLOT }
+
+spec fn linked(b: usize, c: usize, n: usize) -> bool { c == 0 || a_slot(b, c, n) == true }
+
+spec fn table_right(t: &[u64]) -> bool {
+    t[TABLE] == BUCKETS + t[BUCKET_MASK] + 1 && t[BUCKET_MASK] < 65536 && t[TABLE] + t[CONNS] * SLOT <= t.len() && t[CONNS] <= 65536
+        && 2048 <= t[SIDE] && t[SIDE] <= WINDOW_MOST && t[SHIFT] <= 14 && t[LEAST] <= LONGEST && t[LINGER] <= LONGEST
+        && t[DELAY] <= LONGEST
+}
+
+spec fn heads_right(t: &[u64]) -> bool {
+    linked(t[TABLE], t[FREE], t[CONNS]) == true && linked(t[TABLE], t[READY_HEAD], t[CONNS]) == true && linked(t[TABLE], t[READY_TAIL], t[CONNS]) == true && linked(t[TABLE], t[EVENT_HEAD], t[CONNS]) == true && linked(t[TABLE], t[EVENT_TAIL], t[CONNS]) == true && (t[READY_HEAD] == 0 || t[READY_TAIL] != 0)
+        && (t[EVENT_HEAD] == 0 || t[EVENT_TAIL] != 0) && t[BORN] <= LOW32
+}
+
+spec fn a_range(t: &[u64], at: usize, i: usize, low: usize, high: usize) -> bool {
+    low <= t[at + 1 + 2 * i] && t[at + 1 + 2 * i] <= t[at + 2 + 2 * i] && t[at + 2 + 2 * i] <= high
+}
+
+spec fn ranges_safe(t: &[u64], at: usize, n: usize, low: usize, high: usize) -> bool {
+    if n == 0 { true } else { a_range(t, at, n - 1, low, high) == true && ranges_safe(t, at, n - 1, low, high) == true }
+}
+
+spec fn links_safe(t: &[u64], c: usize) -> bool {
+    linked(t[TABLE], t[c + NEXT], t[CONNS]) == true && linked(t[TABLE], t[c + READY_NEXT], t[CONNS]) == true && linked(t[TABLE], t[c + EVENT_NEXT], t[CONNS]) == true
+}
+
+spec fn numbers_safe(t: &[u64], c: usize) -> bool {
+    t[c + ISS] < BASE && t[c + IRS] < BASE && t[c + CWND] <= WINDOW_MOST + 2 * t[MTU] && t[c + SSTHRESH] <= WINDOW_MOST
+        && t[c + ACKED] <= ACKED_MOST && t[c + WIDEST] <= WIDE_MOST && t[c + EDGE] <= t[c + MAX] + WIDE_MOST && t[c + SAMPLE] <= t[c + MAX]
+        && t[c + RECOVER] <= t[c + MAX] && t[c + REDONE] <= t[c + MAX] && t[c + UNACKED] <= LONG && 64 <= t[c + SEEN] && t[c + SEEN] + 40 <= t[MTU]
+        && 64 <= t[c + MSS] && t[c + MSS] + 40 <= t[MTU] && t[c + OUT_SHIFT] <= 14 && t[c + IN_SHIFT] <= 14
+        && t[c + SRTT] < TIME_END && t[c + VAR] < TIME_END && t[c + SENT_AT] < TIME_END && t[c + RTO] <= LONGEST
+        && t[c + DUPS] <= DUPS_MOST && t[c + BACKOFF] <= BACKOFF_MOST && t[c + TRIES] <= LOW32 && t[c + ROUTE] <= LOW48
+}
+
+spec fn slot_safe(t: &[u64], c: usize) -> bool {
+    numbers_safe(t, c) == true && send_right(t, c) == true && t[c + TAIL] <= STREAM_END && receive_right(t, c) == true
+        && t[c + ADV] <= STREAM_END && end_right(t, c) == true && t[c + PLACE] + 2 * t[SIDE] <= t[CONNS] * t[SIDE] * 2
+        && t[c + HOLES] <= HOLES_MOST && ranges_safe(t, c + HOLES, t[c + HOLES], t[c + RNXT], t[c + ADV]) == true
+        && t[c + MARKS] <= MARKS_MOST && ranges_safe(t, c + MARKS, t[c + MARKS], t[c + UNA], t[c + MAX]) == true
+}
+
+spec fn cell_safe(t: &[u64], x: usize) -> bool {
+    if x < BUCKETS { true } else { if x < t[TABLE] { linked(t[TABLE], t[x], t[CONNS]) } else {
+        a_slot(t[TABLE], x, t[CONNS]) == false || links_safe(t, x) == true && slot_safe(t, x) == true
+    } }
+}
+
+spec fn loose(i: usize) -> bool {
+    i == STATE || i == PEER || i == NAME || i == MARK || i == WL1 || i == WL2 || i == SAMPLED || i == TIMER || i == ACK_AT || i == ROUTED
+        || i == NEXT || i == READY_NEXT || i == EVENT_NEXT || i == NEWS || i == REASON || i == LAST || i == CHALLENGED
+}
+
+spec fn same_frame(a: &[u64], t: &[u64]) -> bool {
+    a.len() == t.len() && t[TABLE] == a[TABLE] && t[CONNS] == a[CONNS] && t[SIDE] == a[SIDE] && t[MTU] == a[MTU]
+}
+
+lemma slot_step(k: usize, q: usize)
+    ensures k < q ==> k * SLOT + SLOT <= q * SLOT
+{
+}
+
+lemma slot_whole(d: usize)
+    ensures d == d / SLOT * SLOT + d % SLOT
+{
+}
+
+lemma slots_far(c: usize, x: usize)
+    ensures c % SLOT == x % SLOT && c < x ==> c + SLOT <= x
+{
+    slot_whole(c);
+    slot_whole(x);
+    slot_step(c / SLOT, x / SLOT);
+}
+
+lemma slots_apart(b: usize, c: usize, x: usize, n: usize)
+    ensures a_slot(b, c, n) == true && a_slot(b, x, n) == true ==> c == x || c + SLOT <= x || x + SLOT <= c
+{
+    slots_far(c, x);
+    slots_far(x, c);
+}
+
+lemma slot_place(b: usize, k: usize, n: usize)
+    ensures k < n ==> a_slot(b, b + k * SLOT, n) == true
+{
+}
+
+lemma slot_inside(t: &[u64], c: usize)
+    ensures table_right(t) == true && a_slot(t[TABLE], c, t[CONNS]) == true ==> BUCKETS < t[TABLE] && t[TABLE] <= c && c + SLOT <= t.len()
+{
+}
+
+lemma ranges_kept(a: &[u64], t: &[u64], at: usize, n: usize, low: usize, high: usize)
+    requires a.len() == t.len(), at + 2 * n < t.len(), forall j in at..at + 2 * n + 1: t[j] == a[j]
+    ensures ranges_safe(a, at, n, low, high) == true ==> ranges_safe(t, at, n, low, high) == true
+{
+    induction n;
+}
+
+lemma quiet(a: &[u64], t: &[u64], c: usize, x: usize)
+    requires same_frame(a, t) == true, table_right(a) == true, a_slot(a[TABLE], c, a[CONNS]) == true, x < t.len(),
+        marked(t, c, M_FIN) == marked(a, c, M_FIN), linked(a[TABLE], t[c + NEXT], a[CONNS]) == true, linked(a[TABLE], t[c + READY_NEXT], a[CONNS]) == true,
+        linked(a[TABLE], t[c + EVENT_NEXT], a[CONNS]) == true,
+        forall j in BUCKETS..t.len(): j < c || c + SLOT <= j || loose(j - c) == false ==> t[j] == a[j]
+    ensures cell_safe(a, x) == true ==> cell_safe(t, x) == true
+{
+    slots_apart(a[TABLE], c, x, a[CONNS]);
+}
+
+lemma heads_kept(a: &[u64], t: &[u64])
+    requires same_frame(a, t) == true, linked(a[TABLE], t[FREE], a[CONNS]) == true, linked(a[TABLE], t[READY_HEAD], a[CONNS]) == true, linked(a[TABLE], t[READY_TAIL], a[CONNS]) == true,
+        linked(a[TABLE], t[EVENT_HEAD], a[CONNS]) == true, linked(a[TABLE], t[EVENT_TAIL], a[CONNS]) == true, t[READY_HEAD] == 0 || t[READY_TAIL] != 0,
+        t[EVENT_HEAD] == 0 || t[EVENT_TAIL] != 0, t[BORN] <= LOW32
+    ensures heads_right(t) == true
+{
+}
+
+lemma rehung(a: &[u64], t: &[u64], e: usize, at: usize, x: usize)
+    requires same_frame(a, t) == true, table_right(a) == true, x < t.len(), linked(a[TABLE], t[at], a[CONNS]) == true,
+        e == 0 ==> BUCKETS <= at && at < a[TABLE], e != 0 ==> a_slot(a[TABLE], e, a[CONNS]) == true && at == e + NEXT,
+        forall j in BUCKETS..t.len(): j != at ==> t[j] == a[j]
+    ensures cell_safe(a, x) == true ==> cell_safe(t, x) == true
+{
+    slots_apart(a[TABLE], e, x, a[CONNS]);
+}
+
+lemma passed(a: &[u64], t: &[u64], x: usize)
+    requires same_frame(a, t) == true, table_right(a) == true, x < t.len(), forall j in BUCKETS..t.len(): t[j] == a[j]
+    ensures cell_safe(a, x) == true ==> cell_safe(t, x) == true
+{
+}
+
+lemma relinked(a: &[u64], t: &[u64], c: usize, i: usize, x: usize)
+    requires same_frame(a, t) == true, table_right(a) == true, a_slot(a[TABLE], c, a[CONNS]) == true,
+        i == NEXT || i == READY_NEXT || i == EVENT_NEXT, linked(a[TABLE], t[c + i], a[CONNS]) == true, x < t.len(),
+        forall j in BUCKETS..t.len(): j != c + i ==> t[j] == a[j]
+    ensures cell_safe(a, x) == true ==> cell_safe(t, x) == true
+{
+    slots_apart(a[TABLE], c, x, a[CONNS]);
+}
+
+lemma others(a: &[u64], t: &[u64], c: usize, x: usize)
+    requires same_frame(a, t) == true, table_right(a) == true, a_slot(a[TABLE], c, a[CONNS]) == true, x < t.len(),
+        forall j in BUCKETS..t.len(): j < c || c + SLOT <= j ==> t[j] == a[j]
+    ensures x != c && cell_safe(a, x) == true ==> cell_safe(t, x) == true
+{
+    slots_apart(a[TABLE], c, x, a[CONNS]);
+}
+
+inline fn least(a: usize, b: usize) -> usize
+    ensures result <= a, result <= b, result == a || result == b
+{
     if a < b { return a; }
     return b;
 }
 
-inline fn most(a: usize, b: usize) -> usize {
+inline fn most(a: usize, b: usize) -> usize
+    ensures a <= result, b <= result, result == a || result == b
+{
     if a < b { return b; }
     return a;
 }
@@ -174,7 +357,8 @@ inline fn arm(t: &mut [u64], cell: usize, when: usize) -> usize {
 }
 
 fn near(first: usize, known: usize, seq: usize) -> usize
-    requires BASE <= known, first < BASE, seq < BASE
+    requires BASE <= known, known <= STREAM_END + BASE, first < BASE, seq < BASE
+    ensures known <= result + HALF, result < known + HALF
 {
     let d = seq + 2 * BASE - (first + known & LOW32) & LOW32;
     if d < HALF { return known + d; }
@@ -185,16 +369,24 @@ inline fn wire(first: usize, position: usize) -> usize {
     return swap32(first + position & LOW32);
 }
 
-fn bucket(t: &[u64], key: usize) -> usize {
+fn bucket(t: &[u64], key: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true
+    ensures BUCKETS <= result, result < t[TABLE]
+{
     let h = (key ^ t[KEY0]).wrapping_mul(t[KEY1] | 1);
     return BUCKETS + ((h ^ h >> 29) >> 32 & t[BUCKET_MASK]);
 }
 
 fn slot_find(t: &[u64], key: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true
+    ensures linked(t[TABLE], result, t[CONNS]) == true
 {
     let mut c = t[bucket(t, key)];
     let mut fuel = t[CONNS];
-    while fuel > 0 && c != 0 {
+    while fuel > 0 && c != 0
+        invariant linked(t[TABLE], c, t[CONNS]) == true
+    {
         fuel = fuel - 1;
         if t[c + PEER] == key { return c; }
         c = t[c + NEXT];
@@ -203,117 +395,218 @@ fn slot_find(t: &[u64], key: usize) -> usize
 }
 
 fn slot_named(t: &[u64], id: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true
+    ensures linked(t[TABLE], result, t[CONNS]) == true
 {
     let k = id & LOW16;
     if k >= t[CONNS] { return 0; }
     let c = t[TABLE] + k * SLOT;
-    if t[c + NAME] != id || id == 0 || has(t, c, M_LEFT) { return 0; }
+    slot_place(t[TABLE], k, t[CONNS]);
+    assert a_slot(t[TABLE], c, t[CONNS]) == true;
+    assert c + SLOT <= t.len();
+    if t[c + NAME] != id || id == 0 { return 0; }
+    if has(t, c, M_LEFT) { return 0; }
     return c;
 }
 
 fn slot_release(t: &mut [u64], c: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        a_slot(t[TABLE], c, t[CONNS]) == true
+    ensures link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        t[OUT] == old(t[OUT])
 {
     if t[c + STATE] != CLOSED || t[c + MARK] & (M_LEFT | M_READY | M_EVENT) != M_LEFT { return 0; }
-    t[c + MARK] = 0;
+    slot_inside(t, c);
+    snapshot a = t;
+    t[c + MARK] = t[c + MARK] - M_LEFT;
     t[c + NAME] = 0;
     t[c + NEXT] = t[FREE];
     t[FREE] = c;
+    heads_kept(a, t);
+    forall x in 0..t.len(): quiet(a, t, c, x);
     return 0;
 }
 
 fn ready(t: &mut [u64], c: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        a_slot(t[TABLE], c, t[CONNS]) == true
+    ensures link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        t[OUT] == old(t[OUT])
 {
+    slot_inside(t, c);
     if has(t, c, M_READY) { return 0; }
+    snapshot b = t;
+    let tail = t[READY_TAIL];
+    slot_inside(t, tail);
     mark(t, c, M_READY);
     t[c + READY_NEXT] = 0;
-    if t[READY_HEAD] == 0 { t[READY_HEAD] = c; } else { t[t[READY_TAIL] + READY_NEXT] = c; }
     t[READY_TAIL] = c;
+    if t[READY_HEAD] == 0 {
+        t[READY_HEAD] = c;
+        heads_kept(b, t);
+        forall x in 0..t.len(): quiet(b, t, c, x);
+        return 0;
+    }
+    heads_kept(b, t);
+    forall x in 0..t.len(): quiet(b, t, c, x);
+    assert forall x in 0..t.len(): cell_safe(t, x) == true;
+    snapshot e = t;
+    t[tail + READY_NEXT] = c;
+    heads_kept(e, t);
+    forall x in 0..t.len(): relinked(e, t, tail, READY_NEXT, x);
     return 0;
 }
 
 fn tell(t: &mut [u64], c: usize, news: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        a_slot(t[TABLE], c, t[CONNS]) == true
+    ensures link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        t[OUT] == old(t[OUT])
 {
+    slot_inside(t, c);
     if has(t, c, M_LEFT) { return 0; }
+    snapshot a = t;
     t[c + NEWS] = t[c + NEWS] | news;
+    forall x in 0..t.len(): quiet(a, t, c, x);
+    assert forall x in 0..t.len(): cell_safe(t, x) == true;
     if has(t, c, M_EVENT) { return 0; }
+    snapshot b = t;
+    let tail = t[EVENT_TAIL];
+    slot_inside(t, tail);
     mark(t, c, M_EVENT);
     t[c + EVENT_NEXT] = 0;
-    if t[EVENT_HEAD] == 0 { t[EVENT_HEAD] = c; } else { t[t[EVENT_TAIL] + EVENT_NEXT] = c; }
     t[EVENT_TAIL] = c;
+    if t[EVENT_HEAD] == 0 {
+        t[EVENT_HEAD] = c;
+        heads_kept(b, t);
+        forall x in 0..t.len(): quiet(b, t, c, x);
+        return 0;
+    }
+    heads_kept(b, t);
+    forall x in 0..t.len(): quiet(b, t, c, x);
+    assert forall x in 0..t.len(): cell_safe(t, x) == true;
+    snapshot e = t;
+    t[tail + EVENT_NEXT] = c;
+    heads_kept(e, t);
+    forall x in 0..t.len(): relinked(e, t, tail, EVENT_NEXT, x);
     return 0;
 }
 
 fn unhash(t: &mut [u64], c: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        a_slot(t[TABLE], c, t[CONNS]) == true
+    ensures link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        t[OUT] == old(t[OUT])
 {
+    slot_inside(t, c);
     let mut at = bucket(t, t[c + PEER]);
+    let mut e = 0;
     let mut fuel = t[CONNS];
-    while fuel > 0 && t[at] != 0 {
+    while fuel > 0 && t[at] != 0
+        invariant e == 0 ==> BUCKETS <= at && at < t[TABLE], e != 0 ==> a_slot(t[TABLE], e, t[CONNS]) == true && at == e + NEXT,
+            at < t.len(), linked(t[TABLE], t[at], t[CONNS]) == true
+    {
         fuel = fuel - 1;
         if t[at] == c {
+            snapshot a = t;
             t[at] = t[c + NEXT];
+            heads_kept(a, t);
+            forall x in 0..t.len(): rehung(a, t, e, at, x);
             return 0;
         }
-        at = t[at] + NEXT;
+        e = t[at];
+        slot_inside(t, e);
+        at = e + NEXT;
     }
     return 0;
 }
 
 fn finish(t: &mut [u64], c: usize, reason: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        a_slot(t[TABLE], c, t[CONNS]) == true, reason <= BY_REFUSAL
+    ensures link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        t[OUT] == old(t[OUT])
 {
     unhash(t, c);
+    slot_inside(t, c);
+    snapshot a = t;
     t[c + STATE] = CLOSED;
     t[c + TIMER] = 0;
     t[c + ACK_AT] = 0;
     t[c + REASON] = reason;
     unmark(t, c, M_WAITING);
+    heads_kept(a, t);
+    forall x in 0..t.len(): quiet(a, t, c, x);
     tell(t, c, ENDED);
     slot_release(t, c);
     return 0;
 }
 
 fn slot_take(t: &mut [u64]) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true
+    ensures linked(t[TABLE], result, t[CONNS]) == true, link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        t[OUT] == old(t[OUT])
 {
     if t[FREE] == 0 {
         let mut best = 0;
         let mut when = FOREVER;
         let mut k = 0;
-        while k < t[CONNS] {
+        while k < t[CONNS]
+            invariant linked(t[TABLE], best, t[CONNS]) == true, k <= 65536
+        {
             let c = t[TABLE] + k * SLOT;
-            if t[c + STATE] == TIME_WAIT && t[c + TIMER] < when && has(t, c, M_LEFT) {
-                best = c;
-                when = t[c + TIMER];
+            slot_place(t[TABLE], k, t[CONNS]);
+            slot_inside(t, c);
+            if t[c + STATE] == TIME_WAIT && t[c + TIMER] < when {
+                if has(t, c, M_LEFT) {
+                    best = c;
+                    when = t[c + TIMER];
+                }
             }
             k = k + 1;
         }
         if best != 0 { finish(t, best, BY_CLOSE); }
     }
     let got = t[FREE];
-    if got != 0 { t[FREE] = t[got + NEXT]; }
+    if got == 0 { return 0; }
+    slot_inside(t, got);
+    snapshot a = t;
+    t[FREE] = t[got + NEXT];
+    heads_kept(a, t);
+    forall x in 0..t.len(): passed(a, t, x);
     return got;
 }
 
-fn tcp_new(t: &mut [u64], key: usize, state: usize) -> usize
+fn slot_clear(t: &mut [u64], c: usize, k: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, BUCKETS <= c, c + SLOT <= t.len(), t[TABLE] <= c, k <= 65536
+    ensures forall i in 0..t.len(): i < c || c + SLOT <= i ==> t[i] == old(t[i])
 {
-    let c = slot_take(t);
-    if c == 0 {
-        count(t, TABLE_FULL);
-        return 0;
-    }
     let mut i = 0;
-    while i < SLOT {
+    while i < SLOT
+        invariant i <= SLOT, forall j in 0..t.len(): j < c || c + SLOT <= j ==> t[j] == old(t[j])
+    {
         t[c + i] = 0;
         i = i + 1;
     }
-    let k = (c - t[TABLE]) / SLOT;
-    t[BORN] = t[BORN] + 1 & LOW32;
-    if t[BORN] == 0 { t[BORN] = 1; }
-    let now = t[NOW];
-    let first = siphash(t[KEY0], t[KEY1], t[LOCAL] | (key & LOW32) << 32, key >> 32);
-    t[c + STATE] = state;
-    t[c + PEER] = key;
-    t[c + NAME] = t[BORN] << 16 | k;
     t[c + PLACE] = k * t[SIDE] * 2;
-    t[c + ISS] = (first & LOW32) + now / 4 & LOW32;
     t[c + UNA] = BASE;
     t[c + NXT] = BASE;
     t[c + MAX] = BASE;
@@ -327,6 +620,33 @@ fn tcp_new(t: &mut [u64], key: usize, state: usize) -> usize
     t[c + SEEN] = least(536, t[MTU] - 40);
     t[c + RTO] = FIRST;
     t[c + SSTHRESH] = WINDOW_MOST;
+    return 0;
+}
+
+fn tcp_new(t: &mut [u64], key: usize, state: usize) -> usize
+    requires link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        key >> 32 <= LOW32
+    ensures linked(t[TABLE], result, t[CONNS]) == true, link_right(t) == true, table_right(t) == true, heads_right(t) == true,
+        forall x in 0..t.len(): cell_safe(t, x) == true,
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        t[OUT] == old(t[OUT])
+{
+    let c = slot_take(t);
+    if c == 0 {
+        count(t, TABLE_FULL);
+        return 0;
+    }
+    let k = (c - t[TABLE]) / SLOT;
+    slot_clear(t, c, k);
+    t[BORN] = t[BORN] + 1 & LOW32;
+    if t[BORN] == 0 { t[BORN] = 1; }
+    let now = t[NOW];
+    let first = siphash(t[KEY0], t[KEY1], t[LOCAL] | (key & LOW32) << 32, key >> 32);
+    t[c + STATE] = state;
+    t[c + PEER] = key;
+    t[c + NAME] = t[BORN] << 16 | k;
+    t[c + ISS] = (first & LOW32) + now / 4 & LOW32;
     t[c + SENT_AT] = now;
     let b = bucket(t, key);
     t[c + NEXT] = t[b];
@@ -334,18 +654,33 @@ fn tcp_new(t: &mut [u64], key: usize, state: usize) -> usize
     return c;
 }
 
-fn range_add(t: &mut [u64], at: usize, room: usize, from: usize, end: usize) -> (usize, bool)
+fn range_add(t: &mut [u64], at: usize, room: usize, from: usize, end: usize, low: usize, high: usize) -> (usize, bool)
+    requires link_right(t) == true, table_right(t) == true, BUCKETS <= at, at + 2 * room < t.len(), room <= MARKS_MOST,
+        t[at] <= room,
+        forall i in 0..t[at]: a_range(t, at, i, low, high) == true,
+        low <= from, from <= end, end <= high
+    ensures t[at] <= room,
+        forall i in 0..t[at]: a_range(t, at, i, low, high) == true,
+        result.1 == true ==> low <= result.0 && result.0 <= from, link_right(t) == true, table_right(t) == true,
+        forall i in BUCKETS..t.len(): i < at || at + 2 * room < i ==> t[i] == old(t[i]),
+        forall i in 0..t.len(): i == NOW || LOCAL <= i && i < OUT || BUCKET_MASK <= i && i <= TABLE || LEAST <= i && i < TAKEN ==> t[i] == old(t[i]),
+        heads_right(t) == old(heads_right(t)), t[OUT] == old(t[OUT])
 {
     let n = t[at];
     let mut i = 0;
-    while i < n {
+    while i < n
+        invariant i <= n
+    {
         if t[at + 2 + 2 * i] >= from { break; }
         i = i + 1;
     }
     let mut a = from;
     let mut b = end;
     let mut j = i;
-    while j < n {
+    while j < n
+        invariant i <= j, j <= n, low <= a, a <= from, a <= b, b <= high
+    {
+        assert a_range(t, at, j, low, high) == true;
         let lo = t[at + 1 + 2 * j];
         if lo > b { break; }
         a = least(a, lo);
@@ -376,17 +711,25 @@ fn range_add(t: &mut [u64], at: usize, room: usize, from: usize, end: usize) -> 
     return (a, true);
 }
 
-fn range_cut(t: &mut [u64], at: usize, below: usize) -> usize
+fn range_cut(t: &mut [u64], at: usize, room: usize, below: usize, high: usize) -> usize
+    requires BUCKETS <= at, at + 2 * room < t.len(), room <= MARKS_MOST, t[at] <= room, below <= high,
+        forall i in 0..t[at]: t[at + 2 + 2 * i] <= high
+    ensures t[at] <= old(t[at]),
+        forall i in 0..t.len(): i < at || at + 2 * room < i ==> t[i] == old(t[i])
 {
     let n = t[at];
     let mut i = 0;
-    while i < n {
+    while i < n
+        invariant i <= n
+    {
         if t[at + 2 + 2 * i] > below { break; }
         i = i + 1;
     }
     if i > 0 {
         let mut j = i;
-        while j < n {
+        while j < n
+            invariant i <= j, j <= n, t[at] == n, forall k in 0..t.len(): k < at || at + 2 * room < k ==> t[k] == old(t[k])
+        {
             t[at + 1 + 2 * (j - i)] = t[at + 1 + 2 * j];
             t[at + 2 + 2 * (j - i)] = t[at + 2 + 2 * j];
             j = j + 1;
@@ -397,18 +740,27 @@ fn range_cut(t: &mut [u64], at: usize, below: usize) -> usize
     return 0;
 }
 
-fn range_bytes(t: &[u64], at: usize) -> usize
+fn range_bytes(t: &[u64], at: usize, low: usize, high: usize) -> usize
+    requires BUCKETS <= at, at + 2 * MARKS_MOST < t.len(), t[at] <= MARKS_MOST,
+        forall i in 0..t[at]: a_range(t, at, i, low, high) == true,
+        high <= low + LOW32
+    ensures result <= t[at] * LOW32
 {
     let mut sum = 0;
     let mut i = 0;
-    while i < t[at] {
-        sum = sum + t[at + 2 + 2 * i] - t[at + 1 + 2 * i];
+    while i < t[at]
+        invariant i <= t[at], sum <= i * LOW32
+    {
+        assert a_range(t, at, i, low, high) == true;
+        sum = sum + (t[at + 2 + 2 * i] - t[at + 1 + 2 * i]);
         i = i + 1;
     }
     return sum;
 }
 
 fn ring_put(m: &mut [u8], place: usize, side: usize, position: usize, p: &[u8], from: usize, n: usize) -> usize
+    requires position <= STREAM_END, 2048 <= side, side <= WINDOW_MOST, place + side <= m.len(), n <= side,
+        from + n <= p.len()
 {
     let at = position & side - 1;
     let first = least(n, side - at);
@@ -418,6 +770,9 @@ fn ring_put(m: &mut [u8], place: usize, side: usize, position: usize, p: &[u8], 
 }
 
 fn ring_sum(d: &mut [u8], to: usize, m: &[u8], place: usize, side: usize, position: usize, n: usize) -> usize
+    requires position <= STREAM_END, 2048 <= side, side <= WINDOW_MOST, place + side <= m.len(), n <= LONG, n <= side,
+        to + n <= d.len()
+    ensures result <= n * BYTE_MOST
 {
     let at = position & side - 1;
     if side - at >= n { return copy_sum(d, to, m, place + at, n); }
@@ -427,28 +782,13 @@ fn ring_sum(d: &mut [u8], to: usize, m: &[u8], place: usize, side: usize, positi
 }
 
 fn ring_get(d: &mut [u8], to: usize, m: &[u8], place: usize, side: usize, position: usize, n: usize) -> usize
+    requires position <= STREAM_END, 2048 <= side, side <= WINDOW_MOST, place + side <= m.len(), n <= side, to + n <= d.len()
 {
     let at = position & side - 1;
     let first = least(n, side - at);
     copy_bytes(d, to, m, place + at, first);
     if first < n { copy_bytes(d, to + first, m, place, n - first); }
     return 0;
-}
-
-spec fn slot_at(t: &[u64], k: usize) -> usize { t[TABLE] + k * SLOT }
-
-spec fn marked(t: &[u64], c: usize, bit: usize) -> bool { t[c + MARK] / bit % 2 == 1 }
-
-spec fn data_from(t: &[u64], c: usize) -> usize { if t[c + UNA] == BASE { BASE + 1 } else { t[c + UNA] } }
-
-spec fn send_right(t: &[u64], c: usize) -> bool {
-    BASE <= t[c + UNA] && t[c + UNA] <= t[c + NXT] && t[c + NXT] <= t[c + MAX] && BASE + 1 <= t[c + TAIL]
-        && (t[c + MAX] <= t[c + TAIL] || t[c + MAX] == t[c + TAIL] + 1 && marked(t, c, M_FIN) == true)
-        && t[c + TAIL] <= data_from(t, c) + t[SIDE]
-}
-
-spec fn receive_right(t: &[u64], c: usize) -> bool {
-    BASE + 1 <= t[c + READ] && t[c + READ] <= t[c + RNXT] && t[c + RNXT] <= t[c + ADV] && t[c + ADV] <= t[c + READ] + t[SIDE]
 }
 
 spec fn ranges_right(t: &[u64], at: usize, i: usize, low: usize, high: usize) -> bool {
@@ -520,10 +860,6 @@ spec fn chained_event(t: &[u64], from: usize, c: usize, n: usize) -> bool {
     if n == 0 { false } else { if from == 0 { false } else { if from == c { true } else { chained_event(t, t[from + EVENT_NEXT], c, n - 1) } } }
 }
 
-spec fn is_slot(t: &[u64], c: usize) -> bool {
-    c == 0 || t[TABLE] <= c && c < t[TABLE] + t[CONNS] * SLOT && (c - t[TABLE]) % SLOT == 0
-}
-
 spec fn buckets_right(t: &[u64], n: usize) -> bool {
     if n == 0 { true } else { is_slot(t, t[BUCKETS + n - 1]) == true && buckets_right(t, n - 1) == true }
 }
@@ -550,11 +886,6 @@ spec fn lists_right(t: &[u64], c: usize) -> bool {
     chained(t, t[FREE], c, t[CONNS]) == (t[c + NAME] == 0)
         && chained_ready(t, t[READY_HEAD], c, t[CONNS]) == marked(t, c, M_READY)
         && chained_event(t, t[EVENT_HEAD], c, t[CONNS]) == marked(t, c, M_EVENT)
-}
-
-spec fn end_right(t: &[u64], c: usize) -> bool {
-    t[c + RFIN] == 0 || t[c + READ] <= t[c + RFIN] && t[c + RNXT] <= t[c + RFIN] + 1 && t[c + RFIN] < t[c + ADV]
-        && (t[c + HOLES] == 0 || t[c + HOLES + 2 * t[c + HOLES]] <= t[c + RFIN])
 }
 
 spec fn numbers_right(t: &[u64], c: usize) -> bool {

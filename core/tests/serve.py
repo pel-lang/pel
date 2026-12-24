@@ -180,6 +180,16 @@ def clients(server):
     out.append(a.ask("CLIENT", "SETNAME", "worker"))
     out.append(a.ask("CLIENT", "GETNAME"))
     out.append(a.ask("CLIENT", "SETNAME", "a b"))
+    long = "bull:" + "x" * 60 + ":w:worker"
+    for name in ("y" * 64, "y" * 65, "z" * 512, long):
+        out.append(a.ask("CLIENT", "SETNAME", name))
+        out.append(a.ask("CLIENT", "GETNAME"))
+        out.append(f" name={name} age=".encode() in b.ask("CLIENT", "LIST"))
+        out.append(f" name={name} age=".encode() in a.ask("CLIENT", "INFO"))
+    a.ask("RESET")
+    out += [a.ask("CLIENT", "GETNAME"), len(a.ask("HELLO", "2", "SETNAME", long)) > 9]
+    out.append(a.ask("CLIENT", "GETNAME"))
+    a.ask("CLIENT", "SETNAME", "worker")
     rows = [
         dict(f.split("=", 1) for f in r.split())
         for r in b.ask("CLIENT", "LIST").decode().splitlines()
@@ -554,6 +564,8 @@ def eviction(server):
 
 def visitors(server):
     a, b, c = server.peer(), server.peer(), server.peer()
+    a.ask("CONFIG", "SET", "slowlog-log-slower-than", "-1")
+    a.ask("SLOWLOG", "RESET")
     out = [
         a.ask(*words.split())
         for words in (
@@ -694,6 +706,41 @@ def visitors(server):
     return out
 
 
+def claims(server):
+    a, b, c = (server.peer() for _ in range(3))
+    read = ("XREADGROUP", "GROUP", "g")
+
+    def taken(reply):
+        return reply and [[x[0], x[1], x[3]] for x in reply[0][1]]
+
+    out = [a.ask("XGROUP", "CREATE", "x", "g", "0", "MKSTREAM")]
+    out += [a.ask("XADD", "x", "1-0", "f", "v"), a.ask(*read, "one", "STREAMS", "x", ">")]
+    b.send(*read, "two", "BLOCK", "0", "CLAIM", "300", "STREAMS", "x", ">")
+    c.send(*read, "three", "BLOCK", "700", "CLAIM", "99999", "STREAMS", "x", ">")
+    begin = time.monotonic()
+    out += [taken(b.read()), 0.1 < time.monotonic() - begin < 0.6, c.read()]
+    out += [a.ask("XACK", "x", "g", "1-0")]
+    b.send(*read, "two", "BLOCK", "0", "CLAIM", "200", "STREAMS", "x", ">")
+    b.quiet()
+    for words in ("WATCH k", "MULTI", "XADD x 2-0 f v", "XREADGROUP GROUP g one STREAMS x >", "EXEC"):
+        out += [a.ask(*words.split())]
+    out += [taken(b.read())]
+    for ids in ("0 >", "> 0", "0 0", "> >"):
+        a.ask("DEL", "y", "z")
+        for key in "yz":
+            out += [a.ask("XGROUP", "CREATE", key, "g", "0", "MKSTREAM")]
+            out += [a.ask("XADD", key, f"{k}-0", "f", "v") for k in (1, 2)]
+            out += [a.ask(*read, "one", "COUNT", "1", "STREAMS", key, ">")]
+        found = a.ask(*read, "two", "CLAIM", "0", "STREAMS", "y", "z", *ids.split())
+        out += [[(x[0], [(e[0], len(e), e[3:]) for e in x[1]]) for x in found]]
+    b.send("BLPOP", "l", "0.5")
+    b.quiet()
+    for words in ("MULTI", "RPUSH l a", "PEXPIRE l 50", "DEBUG SLEEP 0.1", "EXEC"):
+        out += [a.ask(*words.split())]
+    out += [b.read()]
+    return out
+
+
 def slow_log(server):
     a = server.peer()
     out = [
@@ -704,7 +751,7 @@ def slow_log(server):
             "SLOWLOG LEN",
         )
     ]
-    a.ask("CLIENT", "SETNAME", "me")
+    a.ask("CLIENT", "SETNAME", "m" * 300)
     for k in range(20):
         a.ask("GET", str(k))
     out += [
@@ -1092,7 +1139,9 @@ def main():
             if real:
                 port = free_port()
                 other = Server(
-                    [real, "--port", port, "--save", "", "--dir", folder], port
+                    [real, "--port", port, "--save", "", "--dir", folder]
+                    + ["--enable-debug-command", "yes"],
+                    port,
                 )
                 for run in (
                     channels,
@@ -1104,6 +1153,7 @@ def main():
                     waits,
                     visitors,
                     slow_log,
+                    claims,
                     pauses,
                     monitors,
                     memory_limit,

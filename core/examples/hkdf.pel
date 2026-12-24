@@ -1,0 +1,219 @@
+use sha256;
+
+enum Hkdf { Ok, Shape, Space, Long }
+
+const SHA_WORDS: usize = 136;
+const SHA_SIDE: usize = 128;
+const HASH: usize = 32;
+const SIDE: usize = 64;
+const MOST: usize = 1 << 60;
+
+fn wipe(b: &mut [u8], from: usize, end: usize) -> usize
+    requires from <= end, end <= b.len()
+{
+    let mut i = from;
+    while i < end
+        invariant from <= i, i <= end
+    {
+        b[i] = 0;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn wipe_words(w: &mut [u32]) -> usize {
+    let mut i = 0;
+    while i < w.len()
+        invariant i <= w.len()
+    {
+        w[i] = 0;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn sha_begin(w: &mut [u32]) -> usize
+    requires w.len() == SHA_WORDS
+{
+    let keys = sha_keys(w);
+    return 0;
+}
+
+fn sha_add(w: &mut [u32], b: &mut [u8], n: usize, text: &[u8]) -> usize
+    requires w.len() == SHA_WORDS, b.len() == SHA_SIDE, n + text.len() < MOST
+    ensures result == n + text.len()
+{
+    let have = n & 63;
+    let mut at = 0;
+    if have > 0 {
+        while at < text.len() && have + at < SIDE
+            invariant at <= text.len(), have + at <= SIDE
+        {
+            b[have + at] = text[at];
+            at = at + 1;
+        }
+        if have + at < SIDE { return n + text.len(); }
+        let full = sha_block(b, 0, w);
+    }
+    at = sha_on(text, at, text.len(), w);
+    let mut k = 0;
+    while at < text.len()
+        invariant at <= text.len(), k + (text.len() - at) < SIDE
+    {
+        b[k] = text[at];
+        k = k + 1;
+        at = at + 1;
+    }
+    return n + text.len();
+}
+
+fn sha_close(out: &mut [u8], to: usize, w: &mut [u32], b: &mut [u8], n: usize) -> usize
+    requires w.len() == SHA_WORDS, b.len() == SHA_SIDE, n < MOST, to + HASH <= out.len()
+{
+    let have = n & 63;
+    let mut end = SIDE;
+    if have >= 56 { end = SHA_SIDE; }
+    b[have] = 128;
+    wipe(b, have + 1, end);
+    let mut i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        b[end - 1 - i] = n * 8 >> i * 8 & 255;
+        i = i + 1;
+    }
+    let one = sha_block(b, 0, w);
+    if end == SHA_SIDE { let two = sha_block(b, SIDE, w); }
+    i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        let x = w[i];
+        out[to + 4 * i] = x >> 24;
+        out[to + 4 * i + 1] = x >> 16 & 255;
+        out[to + 4 * i + 2] = x >> 8 & 255;
+        out[to + 4 * i + 3] = x & 255;
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn hmac_side(w: &mut [u32], b: &mut [u8], key: &[u8], mask: usize) -> usize
+    requires w.len() == SHA_WORDS, b.len() == SHA_SIDE, key.len() <= SIDE, mask < 256
+    ensures result == SIDE
+{
+    let mut i = 0;
+    while i < SIDE
+        invariant i <= SIDE
+    {
+        b[i] = mask;
+        i = i + 1;
+    }
+    i = 0;
+    while i < key.len()
+        invariant i <= key.len()
+    {
+        b[i] = key[i] ^ mask;
+        i = i + 1;
+    }
+    sha_begin(w);
+    let done = sha_block(b, 0, w);
+    return SIDE;
+}
+
+fn hmac_close(out: &mut [u8], w: &mut [u32], b: &mut [u8], n: usize, key: &[u8]) -> usize
+    requires out.len() == HASH, w.len() == SHA_WORDS, b.len() == SHA_SIDE, n < MOST, key.len() <= SIDE
+{
+    sha_close(out, 0, w, b, n);
+    let m = hmac_side(w, b, key, 92);
+    let k = sha_add(w, b, m, out);
+    sha_close(out, 0, w, b, k);
+    return 0;
+}
+
+fn hmac(out: &mut [u8], key: &[u8], text: &[u8]) -> usize
+    requires out.len() == HASH, key.len() <= SIDE, text.len() < MOST - SIDE
+{
+    let mut w: [u32; 136];
+    let mut b: [u8; 128];
+    let m = hmac_side(w, b, key, 54);
+    let n = sha_add(w, b, m, text);
+    hmac_close(out, w, b, n, key);
+    wipe_words(w);
+    wipe(b, 0, SHA_SIDE);
+    return 0;
+}
+
+fn hashed(out: &mut [u8], text: &[u8]) -> usize
+    requires out.len() == HASH, text.len() < MOST
+{
+    let mut w: [u32; 136];
+    let mut b: [u8; 128];
+    sha_begin(w);
+    let n = sha_add(w, b, 0, text);
+    sha_close(out, 0, w, b, n);
+    wipe_words(w);
+    wipe(b, 0, SHA_SIDE);
+    return 0;
+}
+
+fn copied(out: &mut [u8], to: usize, from: &[u8]) -> usize
+    requires to + from.len() <= out.len()
+{
+    let mut i = 0;
+    while i < from.len()
+        invariant i <= from.len()
+    {
+        out[to + i] = from[i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn hmac_sha256(out: &mut [u8], key: &[u8], text: &[u8]) -> Hkdf
+    stack 2048
+{
+    let mut short: [u8; 32];
+    if out.len() < HASH { return Hkdf::Space; }
+    if text.len() >= MOST - SIDE || key.len() >= MOST { return Hkdf::Long; }
+    if key.len() <= SIDE {
+        hmac(out[0..HASH], key, text);
+        return Hkdf::Ok;
+    }
+    hashed(short, key);
+    hmac(out[0..HASH], short, text);
+    wipe(short, 0, HASH);
+    return Hkdf::Ok;
+}
+
+pub fn hkdf_expand(out: &mut [u8], key: &[u8], info: &[u8]) -> Hkdf
+    stack 2048
+{
+    let mut w: [u32; 136];
+    let mut b: [u8; 128];
+    let mut t: [u8; 33];
+    if key.len() != HASH { return Hkdf::Shape; }
+    if out.len() > 255 * HASH { return Hkdf::Long; }
+    if info.len() >= 1 << 32 { return Hkdf::Long; }
+    let mut at = 0;
+    let mut k = 1;
+    while at < out.len()
+        invariant at <= out.len(), at == 32 * (k - 1) || at == out.len(), 1 <= k, k <= 256
+    {
+        let mut n = hmac_side(w, b, key, 54);
+        if k > 1 { n = sha_add(w, b, n, t[0..HASH]); }
+        n = sha_add(w, b, n, info);
+        t[HASH] = k;
+        n = sha_add(w, b, n, t[HASH..33]);
+        hmac_close(t[0..HASH], w, b, n, key);
+        let left = out.len() - at;
+        let size = choose(left < HASH, left, HASH);
+        copied(out, at, t[0..size]);
+        at = at + size;
+        k = k + 1;
+    }
+    wipe_words(w);
+    wipe(b, 0, SHA_SIDE);
+    wipe(t, 0, 33);
+    return Hkdf::Ok;
+}

@@ -80,6 +80,7 @@ struct State {
     woken: BTreeSet<Term>,
     copied: BTreeSet<Term>,
     turned: BTreeSet<(Term, Term)>,
+    spaced: BTreeSet<(Term, Term)>,
 }
 
 enum Focus {
@@ -174,10 +175,18 @@ impl<'a> Solver<'a> {
         let given = own(&self, &goal.guards);
         let mut wide = given.clone();
         wide.extend(&first);
+        let mut facts = known.facts().to_vec();
+        facts.extend(&goal.guards);
+        let mut told = own(&self, &facts);
+        told.retain(|x| !first.contains(x));
+        let holds = told.iter().any(|&(_, x)| self.holds(x, &first));
         let mut tries = vec![(&first, 1000)];
         if wide.len() > first.len() {
             tries.insert(0, (&given, 60));
             tries.push((&wide, 1000));
+        }
+        if holds {
+            tries.insert(0, (&told, 200));
         }
         for (terms, limit) in tries {
             let near = Solver::new(&mut *self.flow);
@@ -195,6 +204,30 @@ impl<'a> Solver<'a> {
         self.prove(known, base, goal)
     }
 
+    fn holds(&mut self, x: Term, parts: &BTreeSet<(usize, Term)>) -> bool {
+        let Node::Spec(k, list) = self.flow.node(x) else {
+            return false;
+        };
+        if self.flow.specs[k].descent.is_some() {
+            return false;
+        }
+        let mut tests = Vec::new();
+        let step = self.flow.specs[k].step.clone();
+        let mut trees = vec![&step];
+        while let Some(tree) = trees.pop() {
+            if let Tree::Test(fact, yes, no) = tree {
+                tests.extend([fact.0, fact.2]);
+                trees.extend([&**yes, &**no]);
+            }
+        }
+        tests.into_iter().any(|x| {
+            let Node::Spec(j, _) = self.flow.node(x) else {
+                return false;
+            };
+            parts.iter().any(|p| p.0 == j) && parts.contains(&(j, self.flow.rebase(x, list, None)))
+        })
+    }
+
     pub fn prove(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
         let mut state = State {
             facts: base.to_vec(),
@@ -204,6 +237,7 @@ impl<'a> Solver<'a> {
             woken: BTreeSet::new(),
             copied: BTreeSet::new(),
             turned: BTreeSet::new(),
+            spaced: BTreeSet::new(),
             reduced: BTreeSet::new(),
             used: BTreeSet::new(),
             depth: BTreeMap::new(),
@@ -360,11 +394,24 @@ impl<'a> Solver<'a> {
             if self.steps > self.limit || self.flow.work.get() > WORK {
                 return false;
             }
-            if self.flow.entails(&s.facts, goal) || self.flow.inconsistent(&s.facts) {
+            let closed = self.flow.entails(&s.facts, goal) || self.flow.inconsistent(&s.facts);
+            if closed && s.facts.contains(&goal) {
                 self.line(ARITH);
                 return true;
             }
             let atoms = self.atoms(&s.facts, goal);
+            let cases = s.cases.len();
+            if self.apart(&mut s, &atoms) {
+                if s.cases.len() == cases {
+                    continue;
+                }
+                let (name, paths) = s.cases.remove(cases);
+                return self.divide(&s, &name, &paths, goal, splits);
+            }
+            if closed {
+                self.line(ARITH);
+                return true;
+            }
             let mut pending = Vec::new();
             let mut choices = Vec::new();
             let mut progress = false;
@@ -401,6 +448,9 @@ impl<'a> Solver<'a> {
             {
                 continue;
             }
+            if self.flow.signs() && atoms.iter().any(|&x| self.factored(&mut s, x)) {
+                continue;
+            }
             if splits == 0 {
                 return false;
             }
@@ -435,6 +485,12 @@ impl<'a> Solver<'a> {
             }
             if progress {
                 continue;
+            }
+            if self.flow.signs() && pending.is_empty() && choices.is_empty() {
+                let near = self.atoms(&[], goal);
+                if let Some(guard) = self.flow.undecided(&s.facts, &near, &atoms) {
+                    return self.split(&s, guard, goal, splits);
+                }
             }
             pending.sort_by_key(|&f| self.fact_keys(f).len());
             if own {
@@ -859,7 +915,8 @@ impl<'a> Solver<'a> {
                 let mut inner = BTreeSet::new();
                 self.flow.factors(to, &mut inner);
                 let composed = !matches!(self.flow.node(to), Node::Sub(..)) && !inner.contains(&to);
-                from == y && (composed || to < y) && !inner.contains(&y)
+                let raised = self.flow.signs() && matches!(self.flow.node(to), Node::Add(_, n) if self.flow.number(n) == Some(1 << 63));
+                from == y && !raised && (composed || to < y) && !inner.contains(&y)
             });
             names.extend(found.filter(|_| !s.turned.contains(&(x, y))));
         }
@@ -911,6 +968,59 @@ impl<'a> Solver<'a> {
         write!(proof, "ring [{}]", rules.join(", ")).unwrap();
         self.learn(s, fact, &proof);
         true
+    }
+
+    fn factored(&mut self, s: &mut State, x: Term) -> bool {
+        let Node::Mul(a, b) = self.flow.node(x) else {
+            return false;
+        };
+        let Some((m, n)) = self.highest(s, a).zip(self.highest(s, b)) else {
+            return false;
+        };
+        let Some(product) = m.checked_mul(n) else {
+            return false;
+        };
+        let [first, second, most] = [m, n, product].map(|n| self.flow.constant(n));
+        let fact = Fact(x, Cmp::Le, most);
+        if self.flow.entails(&s.facts, fact) {
+            return false;
+        }
+        let texts = [Fact(a, Cmp::Le, first), Fact(b, Cmp::Le, second)].map(|f| self.state(f));
+        let proof = format!(
+            "have first \"{}\" {ARITH}; have second \"{}\" {ARITH}; note most mul_most \"{}\" \"{}\" \"{m}\" \"{n}\"; arith",
+            texts[0],
+            texts[1],
+            self.flow.show(a, &plain),
+            self.flow.show(b, &plain)
+        );
+        self.learn(s, fact, &proof);
+        true
+    }
+
+    fn highest(&mut self, s: &State, x: Term) -> Option<u64> {
+        if let Some(n) = self.flow.number(x) {
+            return Some(n);
+        }
+        let numbers = s.facts.iter().flat_map(|f| [f.0, f.2]);
+        let numbers = numbers.filter_map(|x| self.flow.number(x));
+        let near = |n: u64| [n.wrapping_sub(1), n, n.wrapping_add(1)];
+        let all = numbers
+            .flat_map(|n| [n, n.abs_diff(1 << 63)])
+            .flat_map(near);
+        let all = all.collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let holds = |flow: &mut Flow, n: u64| {
+            let limit = flow.constant(n);
+            flow.entails(&s.facts, Fact(x, Cmp::Le, limit))
+        };
+        let (mut low, mut high) = (0, all.len());
+        while low < high {
+            let at = low.midpoint(high);
+            match holds(self.flow, all[at]) {
+                true => high = at,
+                false => low = at + 1,
+            }
+        }
+        all.get(low).copied()
     }
 
     fn worth(&self, s: &State, x: Term, seen: &mut BTreeSet<Term>) -> Option<u64> {
@@ -1089,9 +1199,16 @@ impl<'a> Solver<'a> {
         if let Node::Spec(k, list) = self.flow.node(x) {
             return self.computed(s, x, k, list);
         }
-        let args = match self.flow.node(x) {
-            Node::Div(a, b) | Node::Mod(a, b) | Node::Bits(_, a, b) => vec![a, b],
-            Node::Pow2(a) => vec![a],
+        let wrapped = match self.flow.node(x) {
+            Node::Wrap(y) if self.flow.signs() => Some(self.flow.node(y)),
+            _ => None,
+        };
+        let args = match wrapped.unwrap_or(self.flow.node(x)) {
+            Node::Add(a, b) | Node::Mul(a, b) if wrapped.is_some() => vec![a, b],
+            Node::Div(a, b) | Node::Mod(a, b) | Node::Bits(_, a, b) if wrapped.is_none() => {
+                vec![a, b]
+            }
+            Node::Pow2(a) if wrapped.is_none() => vec![a],
             _ => return false,
         };
         let mut known = Vec::new();
@@ -1101,7 +1218,14 @@ impl<'a> Solver<'a> {
             };
             known.push(self.flow.constant(n));
         }
-        let node = match self.flow.node(x) {
+        let total = |flow: &mut Flow, by: fn(u64, u64) -> u64| {
+            let numbers = [known[0], known[1]].map(|k| flow.number(k).unwrap_or(0));
+            let total = flow.constant(by(numbers[0], numbers[1]));
+            flow.node(total)
+        };
+        let node = match wrapped.unwrap_or(self.flow.node(x)) {
+            Node::Add(..) => total(self.flow, u64::wrapping_add),
+            Node::Mul(..) => total(self.flow, u64::wrapping_mul),
             Node::Div(..) => Node::Div(known[0], known[1]),
             Node::Mod(..) => Node::Mod(known[0], known[1]),
             Node::Bits(op, ..) => Node::Bits(op, known[0], known[1]),
@@ -1112,19 +1236,40 @@ impl<'a> Solver<'a> {
             return false;
         }
         let mut proof = String::new();
-        let mut names = Vec::new();
+        let (mut names, mut sizes) = (Vec::new(), Vec::new());
         for (a, n) in args.into_iter().zip(known) {
             if a != n {
                 let name = self.fresh("even");
                 let text = self.state(Fact(a, Cmp::Eq, n));
                 write!(proof, "have {name} \"{text}\" {{ assumption | arith }}; ").unwrap();
                 names.push(name);
+                sizes.push(self.flow.show(a, &plain).len());
+            }
+        }
+        if self.flow.signs() {
+            if sizes.is_sorted() {
+                names.reverse();
+            }
+            for name in names.drain(..) {
+                write!(proof, "rewrite [{name}]; ").unwrap();
             }
         }
         if !names.is_empty() {
             write!(proof, "rewrite [{}]; ", names.join(", ")).unwrap();
         }
-        proof.push_str("simp [pow2_num]");
+        proof.push_str(match self.flow.node(x) {
+            Node::Wrap(_) => "arith",
+            Node::Bits(Logic::Minus, ..) => "simp [WSUB_def, WORD_def]",
+            Node::Bits(Logic::Swap, ..) => "rewrite [swap_spread]; simp []",
+            Node::Bits(Logic::Extend, ..) => "simp [asx_def, WORD_def, pow2_num]",
+            Node::Bits(Logic::Slide, ..) => {
+                "simp [aasr_def, aneg_def, alim_def, WORD_def, pow2_num]"
+            }
+            Node::Bits(Logic::Share, ..) => {
+                "simp [asdiv_def, asgn_def, amag_def, aneg_def, alim_def, WORD_def]"
+            }
+            _ => "simp [pow2_num]",
+        });
         self.learn(s, Fact(x, Cmp::Eq, result), &proof);
         true
     }
@@ -1380,21 +1525,58 @@ impl<'a> Solver<'a> {
     }
 
     fn bound(&mut self, s: &mut State, x: Term) -> bool {
-        let mut progress = self.octets(s, x) | self.joined(s, x) | self.sifted(s, x);
+        let mut progress =
+            self.octets(s, x) | self.joined(s, x) | self.sifted(s, x) | self.turned(s, x);
         for (at, axiom) in self.flow.axioms(x, false).into_iter().enumerate() {
             if s.facts.contains(&axiom.fact)
-                || axiom.guard.is_some_and(|g| !self.flow.entails(&s.facts, g))
+                || axiom
+                    .guards
+                    .iter()
+                    .any(|&g| !self.flow.entails(&s.facts, g))
             {
                 continue;
             }
-            if axiom.guard.is_some() && self.flow.inconsistent(&s.facts) {
+            if !axiom.guards.is_empty() && self.flow.inconsistent(&s.facts) {
                 return progress;
             }
             let proof = self.flow.axioms(x, true).swap_remove(at).proof;
+            let proof = self.flow.topped(x, proof);
             self.learn(s, axiom.fact, &proof);
             progress = true;
         }
         progress
+    }
+
+    fn turned(&mut self, s: &mut State, x: Term) -> bool {
+        let (whole, unit) = match self.flow.node(x) {
+            Node::Div(a, b) => (a, Some(b)),
+            _ => (x, None),
+        };
+        let Node::Bits(Logic::Swap, inner, none) = self.flow.node(whole) else {
+            return false;
+        };
+        let same = |f: &&Fact| f.0 == inner && f.1 == Cmp::Eq && f.2 != inner;
+        let Some(&even) = s.facts.iter().find(same) else {
+            return false;
+        };
+        if self.flow.number(even.2).is_some() {
+            return false;
+        }
+        let mut other = self.flow.term(Node::Bits(Logic::Swap, even.2, none));
+        if let Some(unit) = unit {
+            other = self.flow.term(Node::Div(other, unit));
+        }
+        let fact = Fact(x, Cmp::Eq, other);
+        if x == other || s.facts.contains(&fact) {
+            return false;
+        }
+        let text = self.state(even);
+        self.learn(
+            s,
+            fact,
+            &format!("have even \"{text}\" {{ assumption }}; rewrite [even]"),
+        );
+        true
     }
 
     fn joined(&mut self, s: &mut State, x: Term) -> bool {
@@ -2636,6 +2818,60 @@ impl<'a> Solver<'a> {
             (Actual::Scalar(i), Actual::Scalar(j)) => self.matches(i, p, j),
             _ => None,
         })
+    }
+
+    fn apart(&mut self, s: &mut State, atoms: &[Term]) -> bool {
+        let rest = |x: Term| match self.flow.node(x) {
+            Node::Mod(a, k) => self.flow.number(k).filter(|&n| n > 0).map(|n| (a, k, n)),
+            _ => None,
+        };
+        let all = atoms.iter().filter_map(|&x| Some((x, rest(x)?)));
+        let all = all.collect::<Vec<_>>();
+        if all.len() < 2 {
+            return false;
+        }
+        let quotient = |x: &Term| matches!(self.flow.node(*x), Node::Div(..));
+        let facts = s.facts.iter().copied();
+        let facts = facts.filter(|&f| !self.atoms(&[], f).iter().any(quotient));
+        let facts = facts.collect::<Vec<_>>();
+        for (i, &(x, (a, k, n))) in all.iter().enumerate() {
+            for &(y, (b, _, m)) in &all[i + 1..] {
+                let known = |f: Fact| self.flow.entails(&facts, f);
+                let pair = (a.min(b), a.max(b));
+                if n != m || a == b || s.spaced.contains(&pair) || !known(Fact(x, Cmp::Eq, y)) {
+                    continue;
+                }
+                let differ = |f: &Fact| f.1 == Cmp::Ne && (f.0.min(f.2), f.0.max(f.2)) == pair;
+                let mut ways = [(a, b), (b, a)].into_iter();
+                let order = ways.find(|&(a, b)| known(Fact(a, Cmp::Lt, b)));
+                if order.is_none() && !s.facts.iter().any(differ) {
+                    continue;
+                }
+                if self.flow.inconsistent(&facts) {
+                    return false;
+                }
+                s.spaced.insert(pair);
+                if let Some((a, b)) = order {
+                    let end = self.flow.term(Node::Add(a, k));
+                    let [a, high, k] = [a, b, k].map(|x| self.flow.show(x, &plain));
+                    let rule = format!("apply mod_after \"{a}\" \"{high}\" \"{k}\" >> {ARITH}");
+                    self.learn(s, Fact(end, Cmp::Le, b), &rule);
+                    return true;
+                }
+                let paths = [(a, b), (b, a)].map(|(a, b)| Path {
+                    facts: vec![Fact(self.flow.term(Node::Add(a, k)), Cmp::Le, b)],
+                    ..Path::default()
+                });
+                let paths = paths.to_vec();
+                let name = self.fresh("path");
+                let text = choice(self.flow, &paths, &plain);
+                let [a, b, k] = [a, b, k].map(|x| self.flow.show(x, &plain));
+                self.line(&format!("have {name} \"{text}\" {{ apply mod_apart \"{a}\" \"{b}\" \"{k}\" >> {ARITH} }}"));
+                s.cases.push((name, paths));
+                return true;
+            }
+        }
+        false
     }
 
     fn congruence(&mut self, s: &mut State, atoms: &[Term]) -> bool {

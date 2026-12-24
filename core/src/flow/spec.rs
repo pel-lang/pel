@@ -345,7 +345,9 @@ impl Flow {
         let mut requires = Vec::new();
         for (word, (_, kind)) in places.iter().zip(&lemma.params) {
             let limit = match kind {
-                Kind::Scalar(Width::Word | Width::Enum(_)) | Kind::Slice(_) => continue,
+                Kind::Scalar(Width::Word | Width::Signed(_) | Width::Enum(_)) | Kind::Slice(_) => {
+                    continue
+                }
                 Kind::Scalar(width) => width.most(&[]),
             };
             let x = self.term(Node::Arg(FORMAL + word));
@@ -1246,7 +1248,7 @@ impl Flow {
             Expr::Minus(a, b) => Node::Sub(self.natural(env, a)?, self.natural(env, b)?),
             Expr::Binary(op, a, b) => {
                 let (a, b) = (self.natural(env, a)?, self.natural(env, b)?);
-                self.operate(*op, a, b)?
+                self.stated(*op, a, b)?
             }
             Expr::Spec(k, args) => {
                 let kinds = self.specs[*k].kinds.clone();
@@ -1279,7 +1281,7 @@ impl Flow {
         if left.is_some() && !matches!(c.1, Cmp::Eq | Cmp::Ne) {
             return Err("booleans and enum variants support only equality and inequality".into());
         }
-        Ok(Fact(a, c.1, b))
+        Ok(self.prepared(Fact(a, c.1, b)))
     }
 
     pub(super) fn bind(
@@ -1290,6 +1292,9 @@ impl Flow {
         let (lo, hi) = (self.natural(env, lo)?, self.natural(env, hi)?);
         let p = self.params;
         self.params += 1;
+        if !self.known_word(hi) {
+            self.loose.insert(p);
+        }
         let x = self.term(Node::Param(p));
         if env.scalars.insert(name.clone(), (x, None)).is_some() || env.slices.contains_key(name) {
             return Err(format!("repeated binding '{name}'"));
@@ -1727,6 +1732,29 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
             Node::Bits(Logic::Trailing, a, _) => format!(
                 "(aone 1 4 (MOD (aone 1 0 {}) 18446744073709551616))",
                 self.show(a, names)
+            ),
+            Node::Bits(Logic::Minus, a, b) => {
+                format!("(WSUB {} {})", self.show(a, names), self.show(b, names))
+            }
+            Node::Bits(Logic::Swap, a, _) => format!("(aone 1 3 {})", self.show(a, names)),
+            Node::Bits(Logic::Flip, a, _) => super::signed::up(&self.show(a, names)),
+            Node::Bits(Logic::Extend, a, b) => {
+                let bits = self.number(b).unwrap_or(0);
+                let size = 1u64 << bits.min(63);
+                format!("(asx {bits} (MOD {} {size}))", self.show(a, names))
+            }
+            Node::Bits(Logic::Slide, a, b) => {
+                format!("(aasr 1 {} {})", self.show(a, names), self.show(b, names))
+            }
+            Node::Bits(Logic::Share, a, b) => format!(
+                "(MOD (asdiv 1 {} {}) 18446744073709551616)",
+                self.show(a, names),
+                self.show(b, names)
+            ),
+            Node::Bits(Logic::Carry, a, b) => format!(
+                "(DIV ({} + {}) 18446744073709551616)",
+                self.show(a, names),
+                self.show(b, names)
             ),
             Node::Bits(op, a, b) => {
                 let rule = match op {

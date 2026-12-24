@@ -1,0 +1,205 @@
+use halfway;
+use scan;
+use reading;
+use value;
+use events;
+use reader;
+use dotted;
+
+lemma sized_parts(s: &[u8], p: usize, z: usize, w: usize, row: usize, base: usize, far: usize)
+    requires sized_at(s, p, z, w, row, base, far) == true
+    ensures w == decimal(s, p, mark(s, p, z)),
+        row + below(s, p, z) == base + above(s, p, z) || above(s, p, z) >= far && row + 19 >= base + far && below(s, p, z) <= 19 || below(s, p, z) >= far && row + far <= base && above(s, p, z) == 0
+{
+}
+
+lemma rowed_near(s: &[u8], p: usize, z: usize, w: usize, row: usize, base: usize, by: usize)
+    requires rowed_at(s, p, z, w, row, base) == true, by <= row, by <= base
+    ensures rowed_at(s, p, z, w, row - by, base - by) == true
+{
+}
+
+lemma rowed_parts(s: &[u8], p: usize, z: usize, w: usize, row: usize, base: usize)
+    requires rowed_at(s, p, z, w, row, base) == true
+    ensures w == decimal(s, p, mark(s, p, z)), row + below(s, p, z) == base + above(s, p, z)
+{
+}
+
+spec fn valued(s: &[u8], p: usize, z: usize, b: usize) -> bool {
+    if b < 9218868437227405312 { nearest_double(s, p, z, b) } else { b == 9218868437227405312 && huge(s, p) }
+}
+
+lemma valued_make(s: &[u8], p: usize, z: usize, b: usize)
+    requires b <= 9218868437227405312, b < 9218868437227405312 ==> nearest_double(s, p, z, b) == true, b >= 9218868437227405312 ==> huge(s, p) == true
+    ensures valued(s, p, z, b) == true
+{
+}
+
+lemma valued_parts(s: &[u8], p: usize, z: usize, b: usize)
+    requires valued(s, p, z, b) == true
+    ensures b <= 9218868437227405312, b < 9218868437227405312 ==> nearest_double(s, p, z, b) == true, b >= 9218868437227405312 ==> huge(s, p) == true
+{
+}
+
+lemma rounded_top(n: usize, d: usize, b: usize)
+    requires rounded_to(n, d, b) == true
+    ensures b <= 9218868437227405312
+{
+}
+
+lemma valued_text(s: &[u8], p: usize, a: usize, z: usize, b: usize)
+    requires launched(s, p) == true, placed(s, p, a) == true, digit(s[p]) == true || s[p] == 45, ranged(s, p, z) == true,
+        rounded_to(digits_value(s, a, figures_end(s, a, z)) * power(10, tens_above(s, a, z)), power(10, tens_below(s, a, z)), b) == true
+    ensures valued(s, p, z, b) == true, b <= 9218868437227405312
+{
+    launched_parts(s, p);
+    placed_parts(s, p, a);
+    ranged_parts(s, p, z);
+    rounded_top(digits_value(s, a, figures_end(s, a, z)) * power(10, tens_above(s, a, z)), power(10, tens_below(s, a, z)), b);
+    text_nearest(s, p, a, z, b);
+    valued_make(s, p, z, b);
+}
+
+lemma valued_sized(s: &[u8], p: usize, z: usize, w: usize, row: usize, base: usize, far: usize, b: usize)
+    requires sized_at(s, p, z, w, row, base, far) == true, w <= 10000000000000000000, far >= 400, extent(s, p, s.len()) == z, rounded_to(w * power(10, row), power(10, base), b) == true
+    ensures valued(s, p, z, b) == true, b <= 9218868437227405312
+{
+    sized_parts(s, p, z, w, row, base, far);
+    rounded_top(w * power(10, row), power(10, base), b);
+    size_nearest(s, p, z, w, row, base, b);
+    valued_make(s, p, z, b);
+}
+
+lemma valued_few(s: &[u8], p: usize, m: usize, z: usize, w: usize, shift: usize, digits: usize, row: usize, base: usize, far: usize, g: usize, b: usize)
+    requires digits <= 19 ==> sized_at(s, p, z, w, row, base, far) == true, digits <= 19 ==> weighed(s, p, m, w, shift) == true, far >= 400, real(s, p, z) == true,
+        g == 100 ==> digits <= 19 && rounded_to(w * power(10, row), power(10, base), b) == true
+    ensures g == 100 ==> valued(s, p, z, b) == true && b <= 9218868437227405312
+{
+    if g == 100 {
+        weighed_parts(s, p, m, w, shift);
+        real_parts(s, p, z);
+        ranged_parts(s, p, z);
+        valued_sized(s, p, z, w, row, base, far, b);
+    }
+}
+
+spec fn signed_bits(s: &[u8], p: usize, z: usize, b: usize) -> bool {
+    if s[p] == 45 { if b >= 9223372036854775808 { valued(s, p, z, b - 9223372036854775808) } else { false } } else { valued(s, p, z, b) }
+}
+
+lemma signed_bits_make(s: &[u8], p: usize, a: usize, z: usize, b: usize, m: usize)
+    requires placed(s, p, a) == true, valued(s, p, z, b) == true, a > p ==> m == 9223372036854775808, a == p ==> m == 0
+    ensures signed_bits(s, p, z, b + m) == true
+{
+    placed_parts(s, p, a);
+}
+
+lemma signed_bits_minus(s: &[u8], p: usize, z: usize, b: usize)
+    requires s[p] == 45, b >= 9223372036854775808
+    ensures signed_bits(s, p, z, b) == valued(s, p, z, b - 9223372036854775808)
+{
+}
+
+lemma signed_bits_low(s: &[u8], p: usize, z: usize, b: usize)
+    requires s[p] == 45, b < 9223372036854775808
+    ensures signed_bits(s, p, z, b) == false
+{
+}
+
+lemma signed_bits_plain(s: &[u8], p: usize, z: usize, b: usize)
+    requires s[p] != 45
+    ensures signed_bits(s, p, z, b) == valued(s, p, z, b)
+{
+}
+
+lemma signed_bits_parts(s: &[u8], p: usize, z: usize, b: usize)
+    requires signed_bits(s, p, z, b) == true
+    ensures s[p] == 45 ==> b >= 9223372036854775808 && valued(s, p, z, b - 9223372036854775808) == true, s[p] != 45 ==> valued(s, p, z, b) == true
+{
+    if s[p] == 45 {
+        if b < 9223372036854775808 { signed_bits_low(s, p, z, b); } else { signed_bits_minus(s, p, z, b); }
+    } else { signed_bits_plain(s, p, z, b); }
+}
+
+lemma double_plain(t: &[u64], s: &[u8], p: usize, z: usize, n: usize)
+    requires extent(s, p, s.len()) == z, s[p] != 45, nearest_double(s, p, z, t[n + 1]) == true
+    ensures same_double(t, s, p, n) == true
+{
+}
+
+lemma double_minus(t: &[u64], s: &[u8], p: usize, z: usize, n: usize)
+    requires extent(s, p, s.len()) == z, s[p] == 45, t[n + 1] >= 9223372036854775808, nearest_double(s, p, z, t[n + 1] - 9223372036854775808) == true
+    ensures same_double(t, s, p, n) == true
+{
+}
+
+lemma double_none(t: &[u64], s: &[u8], p: usize, n: usize)
+    requires t[n] != 68, t[n] != 100
+    ensures same_double(t, s, p, n) == true
+{
+}
+
+lemma near_row(s: &[u8], p: usize, z: usize, w: usize, row: usize, b: usize, close: usize, k: usize, up: usize)
+    requires read_real(s, p, z, close, k, up) == true, rowed_at(s, p, z, w, row, 342) == true, rounded_to(w * power(10, row), power(10, 342), b) == true, b < 9218868437227405312
+    ensures nearest_double(s, p, z, b) == true, extent(s, p, s.len()) == z
+{
+    read_real_parts(s, p, z, close, k, up);
+    rowed_parts(s, p, z, w, row, 342);
+    row_nearest(s, p, z, w, row, 342, b);
+}
+
+lemma double_signed(t: &[u64], s: &[u8], p: usize, a: usize, z: usize, n: usize, m: usize, b: usize)
+    requires signed(s, p, a, m) == true, m == 0 || m == 9223372036854775808, extent(s, p, s.len()) == z, nearest_double(s, p, z, b) == true, t[n + 1] == b + m
+    ensures same_double(t, s, p, n) == true
+{
+    signed_parts(s, p, a, m);
+    if m == 0 { double_plain(t, s, p, z, n); } else { double_minus(t, s, p, z, n); }
+}
+
+lemma low_bits(b: usize)
+    ensures b >= 9223372036854775808 && b <= 18446744073709551615 ==> b % 9223372036854775808 == b - 9223372036854775808, b < 9223372036854775808 ==> b % 9223372036854775808 == b
+{
+}
+
+lemma double_word(t: &[u64], s: &[u8], p: usize, z: usize, n: usize, g: usize, b: usize)
+    requires ranged(s, p, z) == true, t[n] == g, t[n + 1] == b, b <= 18446744073709551615, g == 68 || g == 100 ==> signed_bits(s, p, z, b) == true && b % 9223372036854775808 < 9218868437227405312
+    ensures same_double(t, s, p, n) == true
+{
+    ranged_parts(s, p, z);
+    low_bits(b);
+    if g == 68 || g == 100 {
+        signed_bits_parts(s, p, z, b);
+        if s[p] == 45 {
+            valued_parts(s, p, z, b - 9223372036854775808);
+            double_minus(t, s, p, z, n);
+        } else {
+            valued_parts(s, p, z, b);
+            double_plain(t, s, p, z, n);
+        }
+    } else { double_none(t, s, p, n); }
+}
+
+lemma tight_starts(t: &[u64], o: &[u8], s: &[u8], p: usize, n: usize, up: usize, close: usize, count: usize, used: usize)
+    requires tight(t, o, s, p, n, up, close, count, used) == true, close != 257, digit(s[p]) == true || s[p] == 45, p < s.len()
+    ensures starts(s, p) == true
+{
+    tight_ready(t, o, s, p, n, up, close, count, used);
+    digit_kinds(s[p]);
+    value_start(s, p, close, n, up);
+}
+
+lemma large_make(s: &[u8], p: usize)
+    requires p < s.len(), starts(s, p) == true, digit(s[p]) == true || s[p] == 45, huge(s, p) == true
+    ensures too_large(s, p) == true
+{
+}
+
+lemma large_word(s: &[u8], p: usize, z: usize, b: usize)
+    requires p < s.len(), starts(s, p) == true, digit(s[p]) == true || s[p] == 45, signed_bits(s, p, z, b) == true, b <= 18446744073709551615, b % 9223372036854775808 >= 9218868437227405312
+    ensures too_large(s, p) == true
+{
+    low_bits(b);
+    signed_bits_parts(s, p, z, b);
+    if s[p] == 45 { valued_parts(s, p, z, b - 9223372036854775808); } else { valued_parts(s, p, z, b); }
+    large_make(s, p);
+}

@@ -331,6 +331,7 @@ impl Builder<'_> {
         }
         let act = match op {
             Op::Add => Act::Add,
+            Op::Minus => Act::Sub,
             Op::Mul => Act::Mul,
             Op::And => Act::And,
             Op::Or => Act::Or,
@@ -388,7 +389,6 @@ impl Builder<'_> {
                 }
                 return Ok(self.act(s, Act::Select, size, &[given[0].0, a, b]));
             }
-            Lane::Sub => (Act::Sub, false),
             Lane::Min | Lane::Max => {
                 small(own)?;
                 (if op == Lane::Min { Act::Min } else { Act::Max }, false)

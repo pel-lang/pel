@@ -96,10 +96,10 @@ def rebuilt(text, tape, decoded, packed=True):
     return out
 
 
-def tapes(exe, texts, timeout=300):
+def tapes(exe, texts, timeout=300, spare=200):
     data = b"".join(struct.pack("=I", len(t)) + t for t in texts)
     raw = subprocess.run(
-        [exe], input=data, capture_output=True, check=True, timeout=timeout
+        [exe, str(spare)], input=data, capture_output=True, check=True, timeout=timeout
     ).stdout
     pos = 0
     for text in texts:

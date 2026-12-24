@@ -1,0 +1,836 @@
+use chacha;
+use curve;
+use hkdf;
+use ed25519;
+use tls_wire;
+
+enum Tls { Need, Go, Send, Open, Data, End, Fail, Space, Wrong }
+
+const PRIVATE: usize = 0;
+const MASTER: usize = 32;
+const IN_SECRET: usize = 64;
+const OUT_SECRET: usize = 96;
+const NEXT: usize = 128;
+const IN_KEY: usize = 160;
+const OUT_KEY: usize = 208;
+const SHARED: usize = 256;
+const PROOF: usize = 288;
+const SECRETS: usize = 320;
+
+const STAGE: usize = 320;
+const IN_COUNT: usize = 328;
+const OUT_COUNT: usize = 336;
+const HAVE: usize = 344;
+const SENT: usize = 352;
+const GOT: usize = 360;
+const ENDED: usize = 368;
+const HEARD: usize = 376;
+const RANDOM: usize = 384;
+const SUMS: usize = 416;
+const PART: usize = 448;
+const MADE: usize = 512;
+const BUFFER: usize = 576;
+const TEXT: usize = 640;
+const ROOM: usize = 8896;
+
+const MESSAGE: usize = 8192;
+const CHUNK: usize = 8192;
+const OUT: usize = 16640;
+const RECORD: usize = 16384;
+const COVERED: usize = 16640;
+const COUNTS: usize = 1 << 60;
+const NONE: usize = 256;
+
+const HELLO: usize = 0;
+const AGAIN: usize = 1;
+const FINISH: usize = 2;
+const OPEN: usize = 3;
+const DEAD: usize = 4;
+
+const WRITER: usize = 1;
+const READER: usize = 2;
+
+const CHANGE: usize = 20;
+const ALERT: usize = 21;
+const SHAKE: usize = 22;
+const DATA: usize = 23;
+
+const DERIVED: usize = 0;
+const EMPTY: usize = 32;
+const ZERO: usize = 64;
+const RETRIED: usize = 96;
+const NINE: usize = 128;
+
+const FIXED: [u8; 160] = [
+    111, 38, 21, 161, 8, 199, 2, 197, 103, 143, 84, 252, 157, 186, 182, 151,
+    22, 192, 118, 24, 156, 72, 37, 12, 235, 234, 195, 87, 108, 54, 17, 186,
+    227, 176, 196, 66, 152, 252, 28, 20, 154, 251, 244, 200, 153, 111, 185, 36,
+    39, 174, 65, 228, 100, 155, 147, 76, 164, 149, 153, 27, 120, 82, 184, 85,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    207, 33, 173, 116, 229, 154, 97, 17, 190, 29, 140, 2, 30, 101, 184, 145,
+    194, 162, 17, 22, 122, 187, 140, 94, 7, 158, 9, 226, 200, 168, 51, 156,
+    9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+];
+const LABELS: [u8; 79] = b"derivedc hs traffics hs traffics ap trafficc ap trafficfinishedkeyivtraffic upd";
+const SIGNED: [u8; 34] = b"TLS 1.3, server CertificateVerify\x00";
+
+const TO_NEXT: usize = 0;
+const IN_HANDSHAKE: usize = 7;
+const OUT_HANDSHAKE: usize = 19;
+const OUT_DATA: usize = 31;
+const IN_DATA: usize = 43;
+const FINISHED: usize = 55;
+const KEY: usize = 63;
+const IV: usize = 66;
+const UPDATE: usize = 68;
+
+inline fn get(t: &[u8], at: usize) -> usize
+    requires t.len() == ROOM, at + 8 <= ROOM
+{ return t.read_u64_le(at); }
+
+inline fn set(t: &mut [u8], at: usize, x: usize) -> usize
+    requires t.len() == ROOM, at + 8 <= ROOM
+{
+    t.write_u64_le(at, x);
+    return 0;
+}
+
+fn derive(out: &mut [u8], key: &[u8], hash: &[u8], label: usize, size: usize) -> usize
+    requires out.len() <= 32, key.len() == 32, hash.len() <= 32, size <= 12, label + size <= 79
+{
+    let mut m: [u8; 96];
+    m[0] = 0;
+    m[1] = out.len();
+    m[2] = size + 6;
+    m[3] = 116;
+    m[4] = 108;
+    m[5] = 115;
+    m[6] = 49;
+    m[7] = 51;
+    m[8] = 32;
+    let mut i = 0;
+    while i < size
+        invariant i <= size
+    {
+        m[9 + i] = LABELS[label + i];
+        i = i + 1;
+    }
+    let mut at = 9 + size;
+    m[at] = hash.len();
+    copied(m, at + 1, hash);
+    at = at + 1 + hash.len();
+    m[at] = 1;
+    hmac(m[64..96], key, m[0..at + 1]);
+    copied(out, 0, m[64..64 + out.len()]);
+    wipe(m, 0, 96);
+    return 0;
+}
+
+fn resume(w: &mut [u32], b: &mut [u8], t: &[u8]) -> usize
+    requires w.len() == 136, b.len() == 128, t.len() == ROOM
+{
+    sha_begin(w);
+    if get(t, HEARD) == 0 { return 0; }
+    let mut i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        w[i] = t.read_u32_le(SUMS + 4 * i);
+        i = i + 1;
+    }
+    copied(b, 0, t[PART..PART + 64]);
+    return get(t, HEARD);
+}
+
+fn keep(t: &mut [u8], w: &[u32], b: &[u8], n: usize) -> usize
+    requires w.len() == 136, b.len() == 128, t.len() == ROOM
+{
+    let mut i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        t.write_u32_le(SUMS + 4 * i, w[i]);
+        i = i + 1;
+    }
+    copied(t, PART, b[0..64]);
+    set(t, HEARD, n);
+    return 0;
+}
+
+fn heard(t: &mut [u8], text: &[u8]) -> usize
+    requires t.len() == ROOM, text.len() <= OUT
+{
+    let mut w: [u32; 136];
+    let mut b: [u8; 128];
+    let n = resume(w, b, t);
+    let m = sha_add(w, b, n, text);
+    keep(t, w, b, m);
+    return 0;
+}
+
+fn heard_own(t: &mut [u8], from: usize, end: usize) -> usize
+    requires t.len() == ROOM, from <= end, end <= ROOM
+{
+    let mut w: [u32; 136];
+    let mut b: [u8; 128];
+    let n = resume(w, b, t);
+    let m = sha_add(w, b, n, t[from..end]);
+    keep(t, w, b, m);
+    return 0;
+}
+
+fn digest(h: &mut [u8], at: usize, t: &[u8]) -> usize
+    requires at + 32 <= h.len(), t.len() == ROOM
+{
+    let mut w: [u32; 136];
+    let mut b: [u8; 128];
+    let n = resume(w, b, t);
+    sha_close(h, at, w, b, n);
+    return 0;
+}
+
+fn digest_own(t: &mut [u8], to: usize) -> usize
+    requires t.len() == ROOM, to + 32 <= ROOM
+{
+    let mut w: [u32; 136];
+    let mut b: [u8; 128];
+    let n = resume(w, b, t);
+    sha_close(t, to, w, b, n);
+    return 0;
+}
+
+fn folded(t: &mut [u8]) -> usize
+    requires t.len() == ROOM
+{
+    let mut m: [u8; 36];
+    m[0] = 254;
+    put24(m, 1, 32);
+    digest(m, 4, t);
+    set(t, HEARD, 0);
+    heard(t, m);
+    return 0;
+}
+
+fn keyed(t: &mut [u8], key: usize, secret: usize, count: usize) -> usize
+    requires t.len() == ROOM, key + 44 <= SECRETS, secret + 32 <= SECRETS, count + 8 <= ROOM
+{
+    let mut s: [u8; 44];
+    derive(s[0..32], t[secret..secret + 32], t[0..0], KEY, 3);
+    derive(s[32..44], t[secret..secret + 32], t[0..0], IV, 2);
+    copied(t, key, s);
+    set(t, count, 0);
+    wipe(s, 0, 44);
+    return 0;
+}
+
+fn handshake_keys(t: &mut [u8]) -> usize
+    requires t.len() == ROOM
+{
+    let mut s: [u8; 64];
+    let mut h: [u8; 32];
+    hmac(s[0..32], FIXED[DERIVED..DERIVED + 32], t[SHARED..SHARED + 32]);
+    digest(h, 0, t);
+    derive(t[IN_SECRET..IN_SECRET + 32], s[0..32], h, IN_HANDSHAKE, 12);
+    derive(t[OUT_SECRET..OUT_SECRET + 32], s[0..32], h, OUT_HANDSHAKE, 12);
+    derive(s[32..64], s[0..32], FIXED[EMPTY..EMPTY + 32], TO_NEXT, 7);
+    hmac(t[MASTER..MASTER + 32], s[32..64], FIXED[ZERO..ZERO + 32]);
+    wipe(s, 0, 64);
+    keyed(t, IN_KEY, IN_SECRET, IN_COUNT);
+    keyed(t, OUT_KEY, OUT_SECRET, OUT_COUNT);
+    return 0;
+}
+
+fn data_keys(t: &mut [u8]) -> usize
+    requires t.len() == ROOM
+{
+    let mut h: [u8; 32];
+    let mut s: [u8; 32];
+    copied(s, 0, t[MASTER..MASTER + 32]);
+    digest(h, 0, t);
+    derive(t[NEXT..NEXT + 32], s, h, IN_DATA, 12);
+    derive(t[OUT_SECRET..OUT_SECRET + 32], s, h, OUT_DATA, 12);
+    wipe(s, 0, 32);
+    wipe(t, MASTER, MASTER + 32);
+    keyed(t, OUT_KEY, OUT_SECRET, OUT_COUNT);
+    return 0;
+}
+
+fn updated(t: &mut [u8], key: usize, secret: usize, count: usize) -> usize
+    requires t.len() == ROOM, key + 44 <= SECRETS, secret + 32 <= SECRETS, count + 8 <= ROOM
+{
+    let mut s: [u8; 32];
+    derive(s, t[secret..secret + 32], t[0..0], UPDATE, 11);
+    copied(t, secret, s);
+    wipe(s, 0, 32);
+    keyed(t, key, secret, count);
+    return 0;
+}
+
+fn finished(t: &mut [u8], secret: usize) -> usize
+    requires t.len() == ROOM, secret + 32 <= SECRETS
+{
+    let mut f: [u8; 32];
+    let mut h: [u8; 32];
+    derive(f, t[secret..secret + 32], t[0..0], FINISHED, 8);
+    digest(h, 0, t);
+    hmac(t[PROOF..PROOF + 32], f, h);
+    wipe(f, 0, 32);
+    return 0;
+}
+
+fn nonce(s: &mut [u8], t: &mut [u8], key: usize, count: usize) -> usize
+    requires s.len() == 44, t.len() == ROOM, key + 44 <= SECRETS, count + 8 <= ROOM
+{
+    copied(s, 0, t[key..key + 44]);
+    let n = get(t, count);
+    let mut i = 0;
+    while i < 8
+        invariant i <= 8
+    {
+        s[43 - i] = s[43 - i] ^ n >> 8 * i & 255;
+        i = i + 1;
+    }
+    set(t, count, n + 1);
+    return 0;
+}
+
+fn sealed(out: &mut [u8], to: usize, s: &[u8], text: &[u8]) -> usize
+    requires s.len() == 44, text.len() <= RECORD + 1, to + text.len() + 21 <= out.len()
+{
+    let mut h: [u8; 5];
+    let n = text.len() + 16;
+    h[0] = DATA;
+    h[1] = 3;
+    h[2] = 3;
+    put16(h, 3, n);
+    copied(out, to, h);
+    chacha_seal(out[to + 5..to + 5 + n], s, h, text);
+    return to + 5 + n;
+}
+
+fn sent(out: &mut [u8], to: usize, t: &mut [u8], from: usize, end: usize) -> usize
+    requires t.len() == ROOM, from <= end, end <= ROOM, end - from <= RECORD + 1, to + (end - from) + 21 <= out.len()
+{
+    let mut s: [u8; 44];
+    nonce(s, t, OUT_KEY, OUT_COUNT);
+    let at = sealed(out, to, s, t[from..end]);
+    wipe(s, 0, 44);
+    return at;
+}
+
+fn opened(out: &mut [u8], t: &mut [u8], record: &[u8]) -> bool
+    requires out.len() >= OUT, t.len() == ROOM, 5 <= record.len(), record.len() <= OUT + 5
+{
+    let mut s: [u8; 44];
+    nonce(s, t, IN_KEY, IN_COUNT);
+    let told = chacha_open(out, s, record[0..5], record[5..record.len()]);
+    wipe(s, 0, 44);
+    return told == Seal::Ok;
+}
+
+fn dead(t: &mut [u8]) -> usize
+    requires t.len() == ROOM
+{
+    wipe(t, 0, SECRETS);
+    wipe(t, BUFFER, ROOM);
+    set(t, HAVE, 0);
+    set(t, STAGE, DEAD);
+    return 0;
+}
+
+fn alert(out: &mut [u8], t: &mut [u8], level: usize, what: usize) -> usize
+    requires out.len() >= OUT, t.len() == ROOM, level < 256, what < 256
+{
+    if get(t, STAGE) < FINISH {
+        out[0] = ALERT;
+        out[1] = 3;
+        out[2] = 3;
+        put16(out, 3, 2);
+        out[5] = level;
+        out[6] = what;
+        return 7;
+    }
+    t[TEXT] = level;
+    t[TEXT + 1] = what;
+    t[TEXT + 2] = ALERT;
+    let n = sent(out, 0, t, TEXT, TEXT + 3);
+    return n;
+}
+
+fn refuse(out: &mut [u8], t: &mut [u8], used: usize, what: usize) -> (usize, usize, Tls)
+    requires out.len() >= OUT, t.len() == ROOM, what < 256
+{
+    let mut n = 0;
+    if get(t, ENDED) & WRITER == 0 { n = alert(out, t, 2, what); }
+    set(t, SENT, what);
+    dead(t);
+    return (used, n, Tls::Fail);
+}
+
+fn copied_id(out: &mut [u8], t: &[u8], id: usize) -> usize
+    requires out.len() >= OUT, t.len() == ROOM, id <= 32
+{
+    out[43] = id;
+    copied(out, 44, t[BUFFER + SESSION..BUFFER + SESSION + id]);
+    return 44 + id;
+}
+
+fn greeting(out: &mut [u8], t: &mut [u8], again: bool) -> usize
+    requires out.len() >= OUT, t.len() == ROOM
+{
+    let id = t[BUFFER + SESSION - 1];
+    if id > 32 { return 0; }
+    out[0] = SHAKE;
+    out[1] = 3;
+    out[2] = 3;
+    out[5] = 2;
+    put16(out, 9, 771);
+    if again {
+        copied(out, 11, FIXED[RETRIED..RETRIED + 32]);
+    } else {
+        copied(out, 11, t[RANDOM..RANDOM + 32]);
+    }
+    let mut at = copied_id(out, t, id);
+    at = put16(out, at, SUITE);
+    out[at] = 0;
+    let ext = at + 1;
+    at = put16(out, ext + 2, VERSIONS);
+    at = put16(out, at, 2);
+    at = put16(out, at, TLS13);
+    at = put16(out, at, SHARES);
+    if again {
+        at = put16(out, at, 2);
+        at = put16(out, at, X25519);
+    } else {
+        at = put16(out, at, 36);
+        at = put16(out, at, X25519);
+        at = put16(out, at, 32);
+        x25519(out[at..at + 32], t[PRIVATE..PRIVATE + 32], FIXED[NINE..NINE + 32]);
+        at = at + 32;
+    }
+    put16(out, ext, at - ext - 2);
+    put16(out, 3, at - 5);
+    put24(out, 6, at - 9);
+    heard(t, out[5..at]);
+    if id > 0 && get(t, STAGE) == HELLO {
+        out[at] = CHANGE;
+        out[at + 1] = 3;
+        out[at + 2] = 3;
+        put16(out, at + 3, 1);
+        out[at + 5] = 1;
+        at = at + 6;
+    }
+    return at;
+}
+
+fn certificates(t: &mut [u8], id: &[u8]) -> usize
+    requires t.len() == ROOM, id.len() >= 32
+{
+    let first = BUFFER + 6;
+    let mut to = first + 8;
+    let mut at = 32;
+    while at < id.len()
+        invariant first + 8 <= to, to <= ROOM - 256, at <= id.len()
+    {
+        if id.len() - at < 3 { return 0; }
+        let n = be24(id, at);
+        at = at + 3;
+        if n == 0 || n > id.len() - at { return 0; }
+        if to + n + 5 > ROOM - 256 { return 0; }
+        to = put24(t, to, n);
+        copied(t, to, id[at..at + n]);
+        to = put16(t, to + n, 0);
+        at = at + n;
+    }
+    if to == first + 8 { return 0; }
+    t[first] = 11;
+    put24(t, first + 1, to - first - 4);
+    t[first + 4] = 0;
+    put24(t, first + 5, to - first - 8);
+    return to;
+}
+
+fn vouched(t: &mut [u8], at: usize, id: &[u8]) -> usize
+    requires t.len() == ROOM, BUFFER <= at, at + 256 <= ROOM, id.len() >= 32
+{
+    let m = at + 72;
+    let mut i = 0;
+    while i < 64
+        invariant i <= 64
+    {
+        t[m + i] = 32;
+        i = i + 1;
+    }
+    copied(t, m + 64, SIGNED);
+    digest_own(t, m + 98);
+    t[at] = 15;
+    put24(t, at + 1, 68);
+    put16(t, at + 4, ED25519);
+    put16(t, at + 6, 64);
+    ed25519_sign(t[at + 8..at + 72], id[0..32], t[m..m + 130]);
+    return at + 72;
+}
+
+fn flight(out: &mut [u8], to: usize, t: &mut [u8], id: &[u8]) -> usize
+    requires out.len() >= OUT, t.len() == ROOM, to <= 256, id.len() >= 32
+{
+    t[BUFFER] = 8;
+    put24(t, BUFFER + 1, 2);
+    put16(t, BUFFER + 4, 0);
+    let mut at = certificates(t, id);
+    if at == 0 { return 0; }
+    heard_own(t, BUFFER, at);
+    let from = at;
+    at = vouched(t, at, id);
+    heard_own(t, from, at);
+    finished(t, OUT_SECRET);
+    t[at] = 20;
+    put24(t, at + 1, 32);
+    let mut i = 0;
+    while i < 32
+        invariant i <= 32
+    {
+        t[at + 4 + i] = t[PROOF + i];
+        i = i + 1;
+    }
+    wipe(t, PROOF, PROOF + 32);
+    heard_own(t, at, at + 36);
+    at = at + 36;
+    t[at] = SHAKE;
+    let end = sent(out, to, t, BUFFER, at + 1);
+    data_keys(t);
+    return end;
+}
+
+fn answer(out: &mut [u8], t: &mut [u8], share: usize, used: usize, id: &[u8]) -> (usize, usize, Tls)
+    requires out.len() >= OUT, t.len() == ROOM, share + 32 <= ROOM, id.len() >= 32
+{
+    let told = x25519(t[SHARED..SHARED + 32], t[PRIVATE..PRIVATE + 32], t[share..share + 32]);
+    if told != Curve::Ok { return refuse(out, t, used, ILLEGAL); }
+    let at = greeting(out, t, false);
+    handshake_keys(t);
+    wipe(t, SHARED, SHARED + 32);
+    wipe(t, PRIVATE, PRIVATE + 32);
+    set(t, STAGE, FINISH);
+    set(t, HAVE, 0);
+    let end = flight(out, at, t, id);
+    if end == 0 {
+        set(t, SENT, INTERNAL);
+        dead(t);
+        return (used, 0, Tls::Wrong);
+    }
+    return (used, end, Tls::Send);
+}
+
+fn took(t: &mut [u8], text: &[u8]) -> usize
+    requires t.len() == ROOM
+{
+    let have = get(t, HAVE);
+    if text.len() == 0 { return UNEXPECTED; }
+    if have > MESSAGE || text.len() > MESSAGE - have { return ILLEGAL; }
+    copied(t, BUFFER + have, text);
+    set(t, HAVE, have + text.len());
+    return 0;
+}
+
+fn whole(t: &[u8], kind: usize, most: usize) -> usize
+    requires t.len() == ROOM, most <= MESSAGE - 4
+{
+    let have = get(t, HAVE);
+    if have == 0 { return NONE; }
+    if t[BUFFER] != kind { return UNEXPECTED; }
+    if have < 4 { return NONE; }
+    let n = be24(t, BUFFER + 1);
+    if n > most {
+        if kind == 1 { return ILLEGAL; }
+        return DECODE;
+    }
+    if have < n + 4 { return NONE; }
+    if have > n + 4 { return UNEXPECTED; }
+    if kind != 1 && n != most { return DECODE; }
+    return 0;
+}
+
+fn greeted(out: &mut [u8], t: &mut [u8], text: &[u8], used: usize, id: &[u8]) -> (usize, usize, Tls)
+    requires out.len() >= OUT, t.len() == ROOM, id.len() >= 32
+{
+    let mut wrong = took(t, text);
+    if wrong == 0 { wrong = whole(t, 1, MESSAGE - 4); }
+    if wrong == NONE { return (used, 0, Tls::Go); }
+    if wrong != 0 { return refuse(out, t, used, wrong); }
+    let have = get(t, HAVE);
+    if have > MESSAGE { return (0, 0, Tls::Wrong); }
+    let (told, share) = hello(t[BUFFER..BUFFER + have]);
+    if told == RETRY && get(t, STAGE) == HELLO {
+        heard_own(t, BUFFER, BUFFER + have);
+        folded(t);
+        let at = greeting(out, t, true);
+        set(t, STAGE, AGAIN);
+        set(t, HAVE, 0);
+        return (used, at, Tls::Send);
+    }
+    if told != 0 {
+        let what = choose(told == RETRY, ILLEGAL, told & 255);
+        return refuse(out, t, used, what);
+    }
+    if share + 32 > have { return (0, 0, Tls::Wrong); }
+    heard_own(t, BUFFER, BUFFER + have);
+    return answer(out, t, BUFFER + share, used, id);
+}
+
+fn proved(t: &mut [u8]) -> usize
+    requires t.len() == ROOM
+{
+    finished(t, IN_SECRET);
+    let mut odd = 0;
+    let mut i = 0;
+    while i < 32
+        invariant i <= 32
+    {
+        odd = odd | t[PROOF + i] ^ t[BUFFER + 4 + i];
+        i = i + 1;
+    }
+    wipe(t, PROOF, PROOF + 32);
+    if odd != 0 { return DECRYPT; }
+    i = 0;
+    while i < 32
+        invariant i <= 32
+    {
+        t[IN_SECRET + i] = t[NEXT + i];
+        i = i + 1;
+    }
+    wipe(t, NEXT, NEXT + 32);
+    keyed(t, IN_KEY, IN_SECRET, IN_COUNT);
+    set(t, HAVE, 0);
+    set(t, STAGE, OPEN);
+    return 0;
+}
+
+fn told_alert(t: &mut [u8], text: &[u8], used: usize) -> (usize, usize, Tls)
+    requires t.len() == ROOM, text.len() == 2
+{
+    let what = text[1];
+    if what == CANCELED { return (used, 0, Tls::Go); }
+    set(t, GOT, what);
+    if what == CLOSE && get(t, STAGE) == OPEN {
+        set(t, ENDED, get(t, ENDED) | READER);
+        wipe(t, IN_SECRET, IN_SECRET + 32);
+        wipe(t, IN_KEY, IN_KEY + 48);
+        if get(t, ENDED) & WRITER != 0 { dead(t); }
+        return (used, 0, Tls::End);
+    }
+    dead(t);
+    if what == CLOSE { return (used, 0, Tls::End); }
+    return (used, 0, Tls::Fail);
+}
+
+fn frame(input: &[u8]) -> (usize, usize)
+{
+    if input.len() == 0 { return (0, NONE); }
+    let kind = input[0];
+    if kind < CHANGE || kind > DATA { return (0, UNEXPECTED); }
+    if input.len() < 5 { return (0, NONE); }
+    let n = be16(input, 3);
+    if n > COVERED { return (0, OVERFLOW); }
+    if kind != DATA && n > RECORD { return (0, OVERFLOW); }
+    if input.len() - 5 < n { return (0, NONE); }
+    return (n + 5, 0);
+}
+
+fn inner(out: &[u8], n: usize) -> usize
+    requires n <= out.len()
+{
+    let mut at = n;
+    while at > 0
+        invariant at <= n
+    {
+        if out[at - 1] != 0 { return at; }
+        at = at - 1;
+    }
+    return 0;
+}
+
+fn uncovered(out: &mut [u8], t: &mut [u8], record: &[u8]) -> (usize, usize)
+    requires out.len() >= OUT, t.len() == ROOM, 5 <= record.len(), record.len() <= COVERED + 5
+{
+    if get(t, IN_COUNT) >= COUNTS || get(t, OUT_COUNT) >= COUNTS { return (0, INTERNAL); }
+    if record.len() < 21 { return (0, BAD_RECORD); }
+    let good = opened(out, t, record);
+    if !good { return (0, BAD_RECORD); }
+    if record.len() - 21 > RECORD + 1 { return (0, OVERFLOW); }
+    let end = inner(out, record.len() - 21);
+    if end == 0 { return (0, UNEXPECTED); }
+    return (end, 0);
+}
+
+pub fn tls_open(t: &mut [u8], fresh: &[u8]) -> Tls {
+    if t.len() != ROOM || fresh.len() != 64 { return Tls::Wrong; }
+    if fresh.read_u64_le(0) | fresh.read_u64_le(8) | fresh.read_u64_le(16) | fresh.read_u64_le(24) == 0 { return Tls::Wrong; }
+    wipe(t, 0, ROOM);
+    copied(t, RANDOM, fresh[0..32]);
+    copied(t, PRIVATE, fresh[32..64]);
+    return Tls::Go;
+}
+
+fn accepted(t: &mut [u8], out: &mut [u8], input: &[u8], id: &[u8]) -> (usize, usize, Tls)
+    requires t.len() == ROOM, id.len() >= 32
+{
+    if out.len() < OUT { return (0, 0, Tls::Space); }
+    let stage = get(t, STAGE);
+    if stage >= OPEN { return (0, 0, Tls::Wrong); }
+    let (used, state) = frame(input);
+    if state == NONE { return (0, 0, Tls::Need); }
+    if state != 0 { return refuse(out, t, 0, state); }
+    let kind = input[0];
+    let have = get(t, HAVE);
+    let first = stage == HELLO && have == 0;
+    let due = choose(stage == FINISH, DATA, SHAKE);
+    if have != 0 && kind != due { return refuse(out, t, used, UNEXPECTED); }
+    if kind == ALERT {
+        if used == 7 { return told_alert(t, input[5..7], used); }
+        let what = choose(used == 5, UNEXPECTED, DECODE);
+        return refuse(out, t, used, what);
+    }
+    if kind == CHANGE && !first {
+        if used == 6 && input[5] == 1 { return (used, 0, Tls::Go); }
+    }
+    if kind == SHAKE && stage < FINISH { return greeted(out, t, input[5..used], used, id); }
+    if kind != DATA || stage != FINISH { return refuse(out, t, used, UNEXPECTED); }
+    let (end, fault) = uncovered(out, t, input[0..used]);
+    let mut wrong = fault;
+    if wrong == 0 {
+        let what = out[end - 1];
+        if what == ALERT && have == 0 && end == 3 { return told_alert(t, out[0..2], used); }
+        wrong = UNEXPECTED;
+        if what == ALERT && have == 0 && end != 1 { wrong = DECODE; }
+        if what == SHAKE { wrong = took(t, out[0..end - 1]); }
+    }
+    if wrong == 0 { wrong = whole(t, 20, 32); }
+    if wrong == NONE { return (used, 0, Tls::Go); }
+    if wrong == 0 { wrong = proved(t); }
+    if wrong != 0 { return refuse(out, t, used, wrong); }
+    return (used, 0, Tls::Open);
+}
+
+fn received(t: &mut [u8], out: &mut [u8], input: &[u8]) -> (usize, usize, Tls)
+    requires t.len() == ROOM
+{
+    if out.len() < OUT { return (0, 0, Tls::Space); }
+    if get(t, STAGE) != OPEN { return (0, 0, Tls::Wrong); }
+    if get(t, ENDED) & READER != 0 { return (0, 0, Tls::End); }
+    let (used, state) = frame(input);
+    if state == NONE { return (0, 0, Tls::Need); }
+    if state != 0 || input[0] != DATA {
+        let what = choose(state != 0, state, UNEXPECTED);
+        return refuse(out, t, used, what);
+    }
+    let (end, fault) = uncovered(out, t, input[0..used]);
+    let mut wrong = fault;
+    if wrong == 0 {
+        let what = out[end - 1];
+        let have = get(t, HAVE);
+        wrong = UNEXPECTED;
+        if what == DATA && have == 0 {
+            if end == 1 { return (used, 0, Tls::Go); }
+            return (used, end - 1, Tls::Data);
+        }
+        if what == ALERT && have == 0 {
+            if end == 3 { return told_alert(t, out[0..2], used); }
+            if end != 1 { wrong = DECODE; }
+        }
+        if what == SHAKE { wrong = took(t, out[0..end - 1]); }
+    }
+    if wrong == 0 { wrong = whole(t, 24, 1); }
+    if wrong == NONE { return (used, 0, Tls::Go); }
+    let asked = t[BUFFER + 4];
+    if wrong == 0 && asked > 1 { wrong = ILLEGAL; }
+    if wrong != 0 { return refuse(out, t, used, wrong); }
+    set(t, HAVE, 0);
+    updated(t, IN_KEY, IN_SECRET, IN_COUNT);
+    if asked == 0 || get(t, ENDED) & WRITER != 0 { return (used, 0, Tls::Go); }
+    t[TEXT] = 24;
+    put24(t, TEXT + 1, 1);
+    t[TEXT + 4] = 0;
+    t[TEXT + 5] = SHAKE;
+    let n = sent(out, 0, t, TEXT, TEXT + 6);
+    updated(t, OUT_KEY, OUT_SECRET, OUT_COUNT);
+    return (used, n, Tls::Send);
+}
+
+fn covered(t: &mut [u8], out: &mut [u8], text: &[u8]) -> (usize, usize, Tls)
+    requires t.len() == ROOM
+{
+    if get(t, STAGE) != OPEN || get(t, ENDED) & WRITER != 0 { return (0, 0, Tls::Wrong); }
+    if out.len() < 23 { return (0, 0, Tls::Space); }
+    let mut used = 0;
+    let mut made = 0;
+    while used < text.len() && out.len() - made >= 23
+        invariant used <= text.len(), made <= out.len()
+    {
+        if get(t, OUT_COUNT) >= COUNTS { return (used, made, Tls::Wrong); }
+        let left = text.len() - used;
+        let most = choose(left < CHUNK, left, CHUNK);
+        let room = out.len() - made - 22;
+        let n = choose(most < room, most, room);
+        copied(t, TEXT, text[used..used + n]);
+        t[TEXT + n] = DATA;
+        made = sent(out, made, t, TEXT, TEXT + n + 1);
+        used = used + n;
+    }
+    return (used, made, Tls::Send);
+}
+
+pub fn tls_accept(t: &mut [u8], out: &mut [u8], input: &[u8], id: &[u8]) -> (usize, Tls)
+    stack 8192
+{
+    if t.len() != ROOM || id.len() < 32 { return (0, Tls::Wrong); }
+    let (used, made, told) = accepted(t, out, input, id);
+    set(t, MADE, made);
+    return (used, told);
+}
+
+pub fn tls_receive(t: &mut [u8], out: &mut [u8], input: &[u8]) -> (usize, Tls)
+    stack 8192
+{
+    if t.len() != ROOM { return (0, Tls::Wrong); }
+    let (used, made, told) = received(t, out, input);
+    set(t, MADE, made);
+    return (used, told);
+}
+
+pub fn tls_send(t: &mut [u8], out: &mut [u8], text: &[u8]) -> (usize, Tls)
+    stack 8192
+{
+    if t.len() != ROOM { return (0, Tls::Wrong); }
+    let (used, made, told) = covered(t, out, text);
+    set(t, MADE, made);
+    return (used, told);
+}
+
+pub fn tls_end(t: &mut [u8], out: &mut [u8]) -> (usize, Tls)
+    stack 8192
+{
+    if t.len() != ROOM { return (0, Tls::Wrong); }
+    if out.len() < OUT { return (0, Tls::Space); }
+    let stage = get(t, STAGE);
+    if stage >= DEAD || get(t, ENDED) & WRITER != 0 { return (0, Tls::End); }
+    let n = alert(out, t, 1, CLOSE);
+    set(t, ENDED, get(t, ENDED) | WRITER);
+    wipe(t, OUT_SECRET, OUT_SECRET + 32);
+    wipe(t, OUT_KEY, OUT_KEY + 48);
+    wipe(t, TEXT, ROOM);
+    if stage != OPEN || get(t, ENDED) & READER != 0 { dead(t); }
+    return (n, Tls::Send);
+}
+
+pub fn tls_made(t: &[u8]) -> usize {
+    if t.len() != ROOM { return 0; }
+    return get(t, MADE);
+}
+
+pub fn tls_alerts(t: &[u8]) -> (usize, usize) {
+    if t.len() != ROOM { return (0, 0); }
+    return (get(t, SENT), get(t, GOT));
+}

@@ -192,10 +192,10 @@ proof
   unfold_at raw [h3]; assumption
 qed
 
-theorem two_stores: !t u b. t < 31 ==> u < 31 ==> b < 31 ==>
-  !R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 0 t u b 0 0) R W r z c p h nf vf =
-  (if WADD (r b) 0 + 16 <= WORD /\ (!j. j < 16 ==> W (WADD (r b) 0 + j))
-   then Mach r z c (WADD p 4) (store 8 (store 8 h (WADD (r b) 0) (MOD (r t) WORD)) (WADD (r b) 0 + 8) (MOD (r u) WORD)) nf vf
+theorem two_stores: !t u b off. t < 31 ==> u < 31 ==> b < 31 ==>
+  !R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 0 t u b 0 off) R W r z c p h nf vf =
+  (if WADD (r b) off + 16 <= WORD /\ (!j. j < 16 ==> W (WADD (r b) off + j))
+   then Mach r z c (WADD p 4) (store 8 (store 8 h (WADD (r b) off) (MOD (r t) WORD)) (WADD (r b) off + 8) (MOD (r u) WORD)) nf vf
    else Mach r z c p h nf vf)
 proof
   intro
@@ -206,18 +206,68 @@ proof
   simp [apair_def, aaddr_def, awb_def, aok_def, aget_def, alim_def, tn, un, bn]
 qed
 
-theorem chosen_first: !d n m c R W (r:num -> num) z k p h nf vf.
+theorem two_loads: !t u b off. t < 31 ==> u < 31 ==> b < 31 ==>
+  !R W (r:num -> num) z c p (h:num -> num) nf vf. ago (Ldp 2 1 t u b 0 off) R W r z c p h nf vf =
+  (if WADD (r b) off + 16 <= WORD /\ (!j. j < 16 ==> R (WADD (r b) off + j))
+   then Mach (UPDATE (UPDATE r t (MOD (load 8 h (WADD (r b) off)) WORD)) u (MOD (load 8 h (WADD (r b) off + 8)) WORD)) z c (WADD p 4) h nf vf
+   else Mach r z c p h nf vf)
+proof
+  intro
+  have tn "~(t = 31)" { arith }
+  have un "~(u = 31)" { arith }
+  have bn "~(b = 31)" { arith }
+  rewrite [ago_def]
+  simp [apair_def, aaddr_def, awb_def, aok_def, aput_def, aldv_def, alim_def, tn, un, bn]
+qed
+
+theorem chosen_first: !o d n m c R W (r:num -> num) z k p h nf vf.
   aholds c z k nf vf ==> ~(d = 31) ==> ~(n = 31) ==>
-  ago (Csel 1 0 0 d n m c) R W r z k p h nf vf = Mach (UPDATE r d (MOD (r n) WORD)) z k (WADD p 4) h nf vf
+  ago (Csel 1 0 o d n m c) R W r z k p h nf vf = Mach (UPDATE r d (MOD (r n) WORD)) z k (WADD p 4) h nf vf
 proof
   intro
   have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
-  simp [ago_def, aget_def, aput_def, alim_def, WORD_def, twice]
+  simp [ago_def, aget_def, aput_def, acs_def, alim_def, WORD_def, twice]
+qed
+
+theorem chosen_first_zero: !o d n m c R W (r:num -> num) z k p h nf vf.
+  aholds c z k nf vf ==> ~(d = 31) ==> n = 31 ==>
+  ago (Csel 1 0 o d n m c) R W r z k p h nf vf = Mach (UPDATE r d 0) z k (WADD p 4) h nf vf
+proof
+  intro
+  have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
+  simp [ago_def, aget_def, aput_def, acs_def, alim_def, WORD_def, twice]
 qed
 
 theorem chosen_second: !d n m c R W (r:num -> num) z k p h nf vf.
   ~(aholds c z k nf vf) ==> ~(d = 31) ==> ~(m = 31) ==>
   ago (Csel 1 0 0 d n m c) R W r z k p h nf vf = Mach (UPDATE r d (MOD (r m) WORD)) z k (WADD p 4) h nf vf
+proof
+  intro
+  have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
+  simp [ago_def, aget_def, aput_def, acs_def, alim_def, WORD_def, twice]
+qed
+
+theorem chosen_second_zero: !d n m c R W (r:num -> num) z k p h nf vf.
+  ~(aholds c z k nf vf) ==> ~(d = 31) ==> m = 31 ==>
+  ago (Csel 1 0 0 d n m c) R W r z k p h nf vf = Mach (UPDATE r d 0) z k (WADD p 4) h nf vf
+proof
+  intro
+  have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
+  simp [ago_def, aget_def, aput_def, acs_def, alim_def, WORD_def, twice]
+qed
+
+theorem chosen_next: !d n m c R W (r:num -> num) z k p h nf vf.
+  ~(aholds c z k nf vf) ==> ~(d = 31) ==> ~(m = 31) ==>
+  ago (Csel 1 0 1 d n m c) R W r z k p h nf vf = Mach (UPDATE r d (MOD (MOD (r m) WORD + 1) WORD)) z k (WADD p 4) h nf vf
+proof
+  intro
+  have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
+  simp [ago_def, aget_def, aput_def, acs_def, alim_def, WORD_def, twice]
+qed
+
+theorem chosen_next_zero: !d n m c R W (r:num -> num) z k p h nf vf.
+  ~(aholds c z k nf vf) ==> ~(d = 31) ==> m = 31 ==>
+  ago (Csel 1 0 1 d n m c) R W r z k p h nf vf = Mach (UPDATE r d 1) z k (WADD p 4) h nf vf
 proof
   intro
   have twice "!x. MOD (MOD x 18446744073709551616) 18446744073709551616 = MOD x 18446744073709551616" { intro; arith }
@@ -283,4 +333,65 @@ proof
   have below "DIV (DIV (x * y) 4294967296) 4294967296 <= x" { apply high_left; assumption }
   have whole "adp3 1 6 0 (MOD 0 WORD) (MOD x WORD) (MOD y WORD) = DIV (DIV (x * y) 4294967296) 4294967296" { rewrite [first, second, high_halves]; simp [adp3_def] }
   rewrite [whole]; apply within_word; arith
+qed
+
+theorem spin_scale: !y c e. 0 < c ==> 0 < e ==> MOD (y * c) (c * e) = c * MOD y e
+proof
+  intro
+  note parts div_mod "y" "e"
+  have below "MOD y e < e" { arith }
+  have whole "y = e * DIV y e + MOD y e" { arith }
+  apply arith_mod "y * c" "c * e" "DIV y e" "c * MOD y e"
+  { have spread "c * (e * DIV y e + MOD y e) = c * (e * DIV y e) + c * MOD y e" { apply arith_mult_add }
+    have s1 "DIV y e * (c * e) = (DIV y e * c) * e" { apply arith_mult_assoc }
+    have s2 "DIV y e * c = c * DIV y e" { apply arith_mult_comm }
+    have s3 "c * (DIV y e * e) = (c * DIV y e) * e" { apply arith_mult_assoc }
+    have s4 "DIV y e * e = e * DIV y e" { apply arith_mult_comm }
+    have s5 "(c * DIV y e) * e = c * (DIV y e * e)" { rewrite [s3] }
+    have turn "DIV y e * (c * e) = c * (e * DIV y e)" { rewrite [s1, s2, s5, s4] }
+    have flip "e * DIV y e + MOD y e = y" { arith }
+    have back "c * (e * DIV y e + MOD y e) = c * y" { rewrite [flip] }
+    note last arith_mult_comm "y" "c"
+    arith }
+  { have more "c * (MOD y e + 1) <= c * e" { apply arith_le_mul; arith }
+    have spread "c * (MOD y e + 1) = c * MOD y e + c * 1" { apply arith_mult_add }
+    arith }
+qed
+
+theorem spin_below: !y c e. 0 < c ==> 0 < e ==> y < c * e ==> MOD (y * c) (c * e) + DIV y e < c * e
+proof
+  intro
+  note parts div_mod "y" "e"
+  have below "MOD y e < e" { arith }
+  have whole "y = e * DIV y e + MOD y e" { arith }
+  have scaled "MOD (y * c) (c * e) = c * MOD y e" { apply spin_scale >> assumption }
+  have more "c * (MOD y e + 1) <= c * e" { apply arith_le_mul; arith }
+  have spread "c * (MOD y e + 1) = c * MOD y e + c * 1" { apply arith_mult_add }
+  have few "DIV y e < c"
+  { have side "DIV y e < c \/ c <= DIV y e" { arith }
+    cases side
+    { assumption }
+    { have big "e * c <= e * DIV y e" { apply arith_le_mul; assumption }
+      note turn arith_mult_comm "c" "e"
+      arith } }
+  rewrite [scaled]; arith
+qed
+
+theorem spin_most: !x c e. 0 < c ==> 0 < e ==> c * e = 4294967296 ==>
+  MOD (MOD x 4294967296 * c) 4294967296 + DIV (MOD x 4294967296) e <= 4294967295
+proof
+  intro
+  have small "MOD x 4294967296 < 4294967296" { use div_mod "x" "4294967296" { arith }; assumption }
+  have near "MOD (MOD x 4294967296 * c) (c * e) + DIV (MOD x 4294967296) e < c * e" { apply spin_below { assumption } { assumption } { rewrite [h3]; assumption } }
+  unfold_at near [h3]; arith
+qed
+
+theorem spin_word: !x c e k. pow2 (DIFF 32 k) = c ==> pow2 k = e ==> 0 < c ==> 0 < e ==> c * e = 4294967296 ==>
+  MOD (aextr 0 (MOD x 4294967296) (MOD x 4294967296) k) 4294967296 =
+  MOD (MOD x 4294967296 * c) 4294967296 + DIV (MOD x 4294967296) e
+proof
+  intro
+  have most "MOD (MOD x 4294967296 * c) 4294967296 + DIV (MOD x 4294967296) e <= 4294967295" { apply spin_most >> assumption }
+  have whole "aextr 0 (MOD x 4294967296) (MOD x 4294967296) k = MOD (MOD x 4294967296 * c) 4294967296 + DIV (MOD x 4294967296) e" { simp [aextr_def, abits_def, alim_def, h1, h2] }
+  rewrite [whole]; arith
 qed

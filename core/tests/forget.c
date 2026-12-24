@@ -13,7 +13,7 @@ typedef struct {
 extern pair trace_read(const char *, u64, u32 *, u64, u32 *, u64);
 extern u64 trace_begin(u32 *, u64, u32 *, u64);
 extern pair trace_check(u32 *, u64, u32 *, u64, u32 *, u64, u32 *, u64);
-extern u64 trace_forget(u32 *, u64, u32 *, u64, u32 *, u64);
+extern u64 trace_forget(u32 *, u64, u32 *, u64, u32 *, u64, u64);
 
 __attribute__((unused)) static u64 steps(u64 low, u64 high) {
   u64 n = high > low ? (high - low) / 3000 : 0;
@@ -65,14 +65,16 @@ static void *run(void *unused) {
       if (memcmp(s + at, zero, n * 4))
         memcpy(t + at, s + at, n * 4);
     }
-    u64 kept = trace_forget(h, HASH, a, C_NODE_ROOM * 8, s, size);
+    u64 open = i == 2;
+    u64 kept = trace_forget(h, HASH, a, C_NODE_ROOM * 8, s, size, open);
     View now = {s, size}, then = {t, size};
     u64 bad = failed((View){h, HASH}, (View){a, C_NODE_ROOM * 8},
-                     (View){b, cells}, now, then, kept, &place);
+                     (View){b, cells}, now, then, open, kept, &place);
     printf("%d %llu %u %u %llu %llu\n", i, (unsigned long long)kept, t[C_NODES],
            s[C_NODES], (unsigned long long)bad, (unsigned long long)place);
     if (!kept || bad)
       exit(kept ? 3 : 4);
+    s[C_FILE] -= (u32)open;
     munmap(b, (cells + 8) * 4);
     munmap(t, size * 4);
   }

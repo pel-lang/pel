@@ -370,7 +370,7 @@ fn load_mask(mask: &mut [u8], to: &mut [u8], bits: &[u8], rows: &[u8], base: usi
     let mut i = 0;
     while i < n {
         let p = base + rows.read_u16_le(2 * i);
-        let m = (bits[p >> 3] >> (p & 7) & 1 ^ 1).wrapping_add(ONES);
+        let m = (bits[p >> 3] >> (p & 7) & 1 ^ 1).wrapping_sub(1);
         mask.write_u64_le(8 * i, m);
         to.write_u64_le(8 * i, to.read_u64_le(8 * i) & m);
         i = i + 1;
@@ -392,15 +392,12 @@ fn load_text(to: &mut [u8], offsets: &[u8], rows: &[u8], n: usize, start: usize,
     return bad;
 }
 
-fn swapped(x: u64) -> u64 {
-    let a = x >> 8 & 71777214294589695 | (x & 71777214294589695) << 8;
-    let b = a >> 16 & 281470681808895 | (a & 281470681808895) << 16;
-    return b >> 32 | b << 32;
-}
-
 fn packed(data: &[u8], at: usize, len: usize) -> u64
     requires len < 8, at + len <= data.len()
 {
+    if data.len() >= 8 && at <= data.len() - 8 {
+        return data.read_u64_le(at).swap_bytes() & !(ONES >> 8 * len) | len;
+    }
     let mut x = 0;
     let mut k = 0;
     while k < len {
@@ -561,7 +558,7 @@ fn multiply(to: &mut [u8], a: &[u8], b: &[u8], n: usize, half: u64) -> u64
 
 fn size_of(x: u64) -> u64 {
     if x < TOP { return x; }
-    return (x ^ ONES).wrapping_add(1);
+    return 0.wrapping_sub(x);
 }
 
 fn widest(a: &[u8], n: usize) -> u64 {
@@ -569,7 +566,7 @@ fn widest(a: &[u8], n: usize) -> u64 {
     let mut all = 0;
     while i < n {
         let x = a.read_u64_le(8 * i);
-        all = all | (x ^ (x >> 63).wrapping_mul(ONES));
+        all = all | (x ^ (x as i64 >> 63) as u64);
         i = i + 1;
     }
     return 64 - all.leading_zeros();
@@ -594,7 +591,7 @@ fn overflows(op: u64, x: u64, y: u64) -> bool {
         let z = x.wrapping_add(y);
         return ((x ^ z) & (y ^ z)) >> 63 == 1;
     }
-    let z2 = x.wrapping_add(y ^ ONES).wrapping_add(1);
+    let z2 = x.wrapping_sub(y);
     return ((x ^ y) & (x ^ z2)) >> 63 == 1;
 }
 
@@ -701,8 +698,8 @@ fn decided(mask: &mut [u8], a: &[u8], b: &[u8], x: &[u8], y: &[u8], n: usize, fl
     while i < n {
         let p = x.read_u64_le(8 * i);
         let q = y.read_u64_le(8 * i);
-        let s = p & ((a.read_u64_le(8 * i) ^ flip) & 1).wrapping_mul(ONES);
-        let t = q & ((b.read_u64_le(8 * i) ^ flip) & 1).wrapping_mul(ONES);
+        let s = p & 0.wrapping_sub((a.read_u64_le(8 * i) ^ flip) & 1);
+        let t = q & 0.wrapping_sub((b.read_u64_le(8 * i) ^ flip) & 1);
         mask.write_u64_le(8 * i, p & q | s | t);
         i = i + 1;
     }
@@ -874,7 +871,7 @@ fn sum_wide(reg: &[u8], n: usize) -> (u64, u64)
     while i < n {
         let x = reg.read_u64_le(8 * i);
         low = low + (x & WORD);
-        high = high.wrapping_add((x >> 32 ^ 2147483648).wrapping_add(ONES - 2147483647));
+        high = high.wrapping_add((x as i64 >> 32) as u64);
         i = i + 1;
     }
     return (low, high);

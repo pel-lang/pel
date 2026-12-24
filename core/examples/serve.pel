@@ -24,12 +24,15 @@ use group;
 use wait;
 use containers;
 use hyper;
+use rdb;
 use dump;
 use geo;
 use commands;
 use session;
 use limit;
 use restore;
+use trouble;
+use load;
 use rewrite;
 use clients;
 use config;
@@ -51,6 +54,7 @@ use lua_compile;
 use lua_run;
 use lua_match;
 use lua_codec;
+use library;
 use script;
 
 const FAILED: usize = 2;
@@ -70,8 +74,19 @@ const FROM: usize = 104;
 const NOT_TURNED: usize = 91;
 const KILLED: usize = 17232;
 const DOOR: usize = 17240;
+const LOG_DUTY: usize = 17248;
+const X_CHECK: usize = b"check";
+const X_SKIP: usize = b"skip";
+const X_CUT: usize = b"cut";
+const X_YES: usize = b"yes";
+const X_LOG: usize = b"log-";
+const X_REPAIR: usize = b"repair";
+const BUSY_FOR: usize = 17256;
+const LOAD_TIME: usize = 500;
 const BUSY_AT: usize = 36864;
 const Z_KILL: usize = b"kill";
+const Z_APPEND: usize = b"append";
+const LIBRARY_MARK: usize = 3558522569133679984;
 const Z_NOSAVE: usize = b"nosave";
 
 fn micros(a: &mut [u8]) -> usize with io {
@@ -489,7 +504,56 @@ fn welcome(a: &mut [u8], b: Board, door: usize, now: usize) -> usize with io {
     return 0;
 }
 
-fn busy_reply(a: &mut [u8], i: usize, d: usize, verb: usize) -> usize {
+fn busy_stats(a: &mut [u8], g: usize, d: usize, e: usize) -> usize {
+    let asked = a.read_u64_le(g + H_ASKED);
+    let end = asked + a.read_u64_le(g + H_ASKED_N);
+    let name = g + a.read_u64_le(g + H_TITLE);
+    let k = a.read_u64_le(g + H_TITLE_N);
+    let (_, _, n, _, _, _, _, _) = parse(a[asked..end]);
+    if e - d < 2 * (end - asked) + 32 * n + k + 512 {
+        return 0;
+    }
+    a.write(d, b"*4\r\n$14\r\nrunning_script\r\n*6\r\n$4\r\nname\r\n$");
+    let mut p = digits(a, d + 40, k);
+    a.write(p, b"\r\n");
+    copy_far(a, p + 2, name, k);
+    p = p + 2 + k;
+    a.write(p, b"\r\n$7\r\ncommand\r\n*");
+    p = digits(a, p + 16, n);
+    a.write(p, b"\r\n");
+    p = p + 2;
+    let (_, _, _, u, v, first, last, next) = parse(a[asked..end]);
+    let mut from = u;
+    let mut to = v;
+    let mut rest = next;
+    let mut i = 0;
+    while i < n {
+        a[p] = 36;
+        p = digits(a, p + 1, to - from);
+        a.write(p, b"\r\n");
+        copy_far(a, p + 2, asked + from, to - from);
+        p = p + 2 + (to - from);
+        a.write(p, b"\r\n");
+        p = p + 2;
+        i = i + 1;
+        if i == 1 {
+            from = first;
+            to = last;
+        } else if i < n {
+            let (after, x, y) = item(a[asked..end], rest);
+            rest = after;
+            from = x;
+            to = y;
+        }
+    }
+    a.write(p, b"$11\r\nduration_ms\r\n:");
+    p = digits(a, p + 19, a.read_u64_le(BUSY_FOR));
+    let (count, functions) = library_counts(a[g..a.len()]);
+    return library_engines(a, p, count, functions) - d;
+}
+
+fn busy_reply(a: &mut [u8], i: usize, g: usize, d: usize, verb: usize) -> usize {
+    let library = a.read_u64_le(g + H_LIBRARY);
     let mode = field(a, i, F_MODE);
     if verb == EXEC {
         put_field(a, i, F_MODE, 0);
@@ -497,12 +561,20 @@ fn busy_reply(a: &mut [u8], i: usize, d: usize, verb: usize) -> usize {
         put_field(a, i, F_WATCHED, 0);
         drop_queue(a, i);
         a.write(d, b"-EXECABORT Transaction discarded because of: BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.\r\n");
+        if library != 0 {
+            a.write(d + 100, b"FUNCTION KILL or SHUTDOWN NOSAVE.\r\n");
+            return 135;
+        }
         return 133;
     }
     if mode == GATHER {
         put_field(a, i, F_MODE, SPOILT);
     }
     a.write(d, b"-BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.\r\n");
+    if library != 0 {
+        a.write(d + 56, b"FUNCTION KILL or SHUTDOWN NOSAVE.\r\n");
+        return 91;
+    }
     return 89;
 }
 
@@ -599,7 +671,18 @@ fn busy_request(x: &mut [u64], a: &mut [u8], b: Board, i: usize, g: usize, s: us
     }
     if n == 2 {
         let what = word(a, s + v, s + w);
-        if verb == SCRIPT && what == Z_KILL {
+        let library = a.read_u64_le(g + H_LIBRARY);
+        if verb == Z_FUNCTION && what == Z_STATS && library != 0 {
+            return busy_stats(a, g, d, e);
+        }
+        let mut fits_kill = false;
+        if verb == SCRIPT && library == 0 || verb == Z_FUNCTION && library != 0 {
+            fits_kill = true;
+        }
+        if (verb == SCRIPT || verb == Z_FUNCTION) && a.read_u64_le(g + H_WROTE) != 0 {
+            fits_kill = true;
+        }
+        if what == Z_KILL && fits_kill == true {
             return busy_kill(a, g, d);
         }
         if called == V_SHUTDOWN && what == Z_NOSAVE {
@@ -608,7 +691,7 @@ fn busy_request(x: &mut [u64], a: &mut [u8], b: Board, i: usize, g: usize, s: us
             return 0;
         }
     }
-    return busy_reply(a, i, d, verb);
+    return busy_reply(a, i, g, d, verb);
 }
 
 fn busy_answer(x: &mut [u64], a: &mut [u8], b: Board, i: usize, g: usize) -> bool with io {
@@ -735,12 +818,22 @@ fn script_run(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, g: 
         if state == S_ASKS {
             let size = script_ask(x, a, b, i, g);
             state = script_told(a[g..a.len()], size);
+        } else if state == S_PAUSED && a.read_u64_le(g + H_LOADING) == LOADS {
+            let now = script_clock(a);
+            if start == 0 {
+                start = now;
+            }
+            if now - start >= LOAD_TIME {
+                script_stop(a[g..a.len()]);
+                state = S_FAILED;
+            }
         } else if state == S_PAUSED && limit != 0 {
+            let now = script_clock(a);
+            if start == 0 {
+                start = now;
+            }
+            a.write_u64_le(BUSY_FOR, now - start);
             if slow == false {
-                let now = script_clock(a);
-                if start == 0 {
-                    start = now;
-                }
                 if now - start >= limit {
                     slow = true;
                     let _ = busy_start(x, a, b, i, g);
@@ -753,6 +846,9 @@ fn script_run(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, g: 
                 script_stop(a[g..a.len()]);
                 state = S_FAILED;
             }
+        }
+        if state == S_DONE && a.read_u64_le(g + H_LOADING) == SEEKS {
+            state = library_enter(a[g..a.len()]);
         }
     }
     return script_close(a[g..a.len()], state);
@@ -807,11 +903,294 @@ fn script_take_parked(x: &mut [u64], a: &mut [u8], g: usize, d: usize, e: usize)
     return n;
 }
 
+fn library_names(a: &mut [u8], at: usize) -> Names {
+    let size = a.read_u64_le(S_PATH);
+    copy_far(a, at + 16384, PATH_AT, size);
+    a.write(at + 16384 + size, b".functions");
+    return set_names(a[at..at + 16384], a[at + 16384..at + 16394 + size]);
+}
+
+fn library_write(a: &mut [u8], g: usize) -> usize with io {
+    let from = g + a.read_u64_le(g + H_LIBS);
+    let end = g + a.read_u64_le(g + H_LIBS_NEXT);
+    let at = g + a.read_u64_le(g + H_BASE) + 65536;
+    let n = library_names(a, at);
+    let (file, error) = log_new(a[at..at + 16384], n);
+    if error != 0 {
+        return error;
+    }
+    let head = at + 32768;
+    a.write_u64_le(head, LIBRARY_MARK);
+    a.write_u64_le(head + 8, end - from);
+    a.write_u64_le(head + 16, dump_check(a[from..end]));
+    let mut wrong = write_to(file, a[head..head + 24], 0);
+    if wrong == 0 {
+        wrong = write_to(file, a[from..end], 24);
+    }
+    if wrong == 0 {
+        wrong = file_swap(a[at..at + 16384], n, file);
+    }
+    let (_, open) = close(file);
+    if wrong == 0 {
+        wrong = open;
+    }
+    return wrong;
+}
+
+fn library_save(a: &mut [u8], g: usize) -> bool with io {
+    if a.read_u64_le(g + H_LIBS_NEW) == 0 {
+        return true;
+    }
+    if a.read_u64_le(S_LOGGED) == 0 {
+        return true;
+    }
+    if library_write(a, g) != 0 {
+        return false;
+    }
+    a.write_u64_le(g + H_LIBS_NEW, 0);
+    return true;
+}
+
+fn library_restore(a: &mut [u8], g: usize) -> usize with io {
+    let from = g + a.read_u64_le(g + H_LIBS);
+    let most = a.read_u64_le(g + H_LIBS_END) - a.read_u64_le(g + H_LIBS);
+    let at = g + a.read_u64_le(g + H_BASE) + 65536;
+    let n = library_names(a, at);
+    let (file, none) = open_input(a[at..at + n.path]);
+    if none == MISSING {
+        return 0;
+    }
+    if none != 0 {
+        return none;
+    }
+    let (size, error) = read_all(file, a[at + 32768..at + 32768 + most + 25]);
+    let (_, open) = close(file);
+    if error != 0 {
+        return error;
+    }
+    if open != 0 {
+        return open;
+    }
+    let text = at + 32768;
+    if size < 24 {
+        return DAMAGED;
+    }
+    let count = a.read_u64_le(text + 8);
+    if a.read_u64_le(text) != LIBRARY_MARK || count != size - 24 || count > most {
+        return DAMAGED;
+    }
+    if dump_check(a[text + 24..text + size]) != a.read_u64_le(text + 16) {
+        return DAMAGED;
+    }
+    copy_far(a, from, text + 24, count);
+    a.write_u64_le(g + H_LIBS_NEXT, a.read_u64_le(g + H_LIBS) + count);
+    return 0;
+}
+
+fn library_dump(a: &mut [u8], g: usize) -> usize {
+    let from = g + a.read_u64_le(g + H_BASE);
+    let end = g + a.read_u64_le(g + H_LIBS_NEXT);
+    let mut r = g + a.read_u64_le(g + H_LIBS);
+    let mut p = from + 64;
+    while r < end {
+        let n = a.read_u32_le(r + SHELF_CODE);
+        a[p] = 245;
+        a[p + 1] = 128;
+        a[p + 2] = n >> 24;
+        a[p + 3] = n >> 16 & 255;
+        a[p + 4] = n >> 8 & 255;
+        a[p + 5] = n & 255;
+        copy_far(a, p + 6, r + SHELF_TEXT + a.read_u32_le(r + SHELF_NAME), n);
+        p = p + 6 + n;
+        r = r + a.read_u32_le(r + SHELF_SIZE);
+    }
+    let size = dump_end(a[from..p + 64], 64, p - from);
+    return library_answer(a[g..a.len()], from - g, size);
+}
+
+fn library_unpack(s: &[u8], w: &mut [u8]) -> (usize, usize) {
+    let mut p = 0;
+    let end = s.len() - 10;
+    let mut to = 0;
+    while p < end {
+        if s[p] != 245 || to + 16 > w.len() {
+            return (0, 1);
+        }
+        let t = rdb_text(s[0..end], p + 1, w[to + 8..w.len()]);
+        if t.next == 0 {
+            return (0, 1);
+        }
+        let n = t.end - t.from;
+        if t.own == 0 {
+            if to + 8 + n > w.len() {
+                return (0, 2);
+            }
+            copy(w[to + 8..to + 8 + n], s[t.from..t.end]);
+        }
+        w.write_u64_le(to, n);
+        to = to + 8 + (n + 7) / 8 * 8;
+        p = t.next;
+    }
+    return (to, 0);
+}
+
+fn library_join(a: &mut [u8], g: usize, old_one: usize, first: usize, replace: bool, d: usize) -> usize {
+    let last = a.read_u64_le(g + H_LIBS_NEXT);
+    let mut turn = 0;
+    while turn < 2 {
+        let mut r = first;
+        while r < last {
+            let n = a.read_u32_le(g + r + SHELF_NAME);
+            a.write_u64_le(g + H_LIBS, old_one);
+            a.write_u64_le(g + H_LIBS_NEXT, first);
+            let other = library_named(a[g..a.len()], r + SHELF_TEXT, n);
+            if turn == 0 && other != 0 {
+                if replace == false {
+                    a.write(d, b"-ERR Library ");
+                    copy_far(a, d + 13, g + r + SHELF_TEXT, n);
+                    a.write(d + 13 + n, b" already exists\r\n");
+                    return 30 + n;
+                }
+                a.write_u32_le(g + other + 20, 1);
+            }
+            let mut p = r + a.read_u32_le(g + r + SHELF_FIRST);
+            let mut left = a.read_u32_le(g + r + SHELF_COUNT);
+            while left > 0 && turn == 1 {
+                left = left - 1;
+                let k = a.read_u32_le(g + p + 8);
+                let mut o = old_one;
+                while o < first {
+                    if a.read_u32_le(g + o + 20) == 0 && library_alike(a[g..a.len()], o, p + 16, k) != 0 {
+                        a.write(d, b"-ERR Function ");
+                        let mut show = k;
+                        if show > 2048 {
+                            show = 2048;
+                        }
+                        copy_far(a, d + 14, g + p + 16, show);
+                        a.write(d + 14 + show, b" already exists\r\n");
+                        return 31 + show;
+                    }
+                    o = o + a.read_u32_le(g + o + SHELF_SIZE);
+                }
+                p = p + a.read_u32_le(g + p);
+            }
+            r = r + a.read_u32_le(g + r + SHELF_SIZE);
+        }
+        turn = turn + 1;
+    }
+    let mut r = old_one;
+    let mut to = old_one;
+    while r < last {
+        let size = a.read_u32_le(g + r + SHELF_SIZE);
+        let marked = a.read_u32_le(g + r + 20);
+        if marked == 0 {
+            copy_far(a, g + to, g + r, size);
+            to = to + size;
+        }
+        r = r + size;
+    }
+    a.write_u64_le(g + H_LIBS_NEXT, to);
+    a.write_u64_le(g + H_LIBS_NEW, 1);
+    return 0;
+}
+
+fn library_replay(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, g: usize, s: usize, u: usize, d: usize, e: usize) -> usize with io {
+    let (_, _, n, _, _, _, _, p) = parse(a[s..u]);
+    let (q, v, w) = item(a[s..u], p);
+    let mut replace = false;
+    let mut flush = false;
+    if n == 4 {
+        let (_, y, z) = item(a[s..u], q);
+        let how = word(a, s + y, s + z);
+        if how == Z_REPLACE {
+            replace = true;
+        } else if how == Z_FLUSH {
+            flush = true;
+        } else if how != Z_APPEND {
+            a.write(d, b"-ERR Wrong restore policy given, value should be either FLUSH, APPEND or REPLACE.\r\n");
+            return 83;
+        }
+    }
+    let size = w - v;
+    let end = s + w;
+    let mut sound = false;
+    if size >= 10 && a[end - 9] == 0 && a[end - 10] <= DUMP_NEWEST {
+        let check = a.read_u64_le(end - 8);
+        if check == 0 || check == dump_check(a[s + v..end - 8]) {
+            sound = true;
+        }
+    }
+    if sound == false {
+        a.write(d, b"-ERR DUMP payload version or checksum are wrong\r\n");
+        return 49;
+    }
+    let need = a.read_u64_le(g + H_LIBS_END) - a.read_u64_le(g + H_LIBS) + 8192;
+    if e - d < need {
+        x[PLACE + ROOM] = need;
+        return 0;
+    }
+    let (made, wrong) = library_unpack(a[s + v..end], a[d + 4096..d + need]);
+    if wrong != 0 {
+        a.write(d, b"-ERR failed loading functions from the payload\r\n");
+        return 48;
+    }
+    let old_one = a.read_u64_le(g + H_LIBS);
+    let first = a.read_u64_le(g + H_LIBS_NEXT);
+    let dirty = a.read_u64_le(g + H_LIBS_NEW);
+    a.write_u64_le(g + H_LIBS, first);
+    let mut at = d + 4096;
+    let mut bad = 0;
+    while at < d + 4096 + made && bad == 0 {
+        let k = a.read_u64_le(at);
+        let (begun, short) = library_start(a[g..a.len()], a[at + 8..at + 8 + k], false, a[d..d + 4096]);
+        if begun == S_FAILED {
+            bad = short;
+        } else {
+            let _ = script_run(x, m, a, b, i, g);
+            let from = g + a.read_u64_le(g + H_OUT);
+            if a[from] != 36 {
+                bad = a.read_u64_le(g + H_OUT_N);
+                copy_far(a, d, from, bad);
+            }
+        }
+        at = at + 8 + (k + 7) / 8 * 8;
+    }
+    if bad == 0 && flush == false {
+        bad = library_join(a, g, old_one, first, replace, d);
+    }
+    if bad != 0 {
+        let mut r = old_one;
+        while r < first {
+            a.write_u32_le(g + r + 20, 0);
+            r = r + a.read_u32_le(g + r + SHELF_SIZE);
+        }
+        a.write_u64_le(g + H_LIBS, old_one);
+        a.write_u64_le(g + H_LIBS_NEXT, first);
+        a.write_u64_le(g + H_LIBS_NEW, dirty);
+        return bad;
+    }
+    if flush == true {
+        let last = a.read_u64_le(g + H_LIBS_NEXT);
+        copy_far(a, g + old_one, g + first, last - first);
+        a.write_u64_le(g + H_LIBS_NEXT, old_one + (last - first));
+    }
+    a.write_u64_le(g + H_LIBS, old_one);
+    a.write_u64_le(g + H_LIBS_NEW, 1);
+    a.write(d, b"+OK\r\n");
+    return 5;
+}
+
 fn script_turn(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize, verb: usize) -> usize with io {
     let g = a.read_u64_le(SCRIPTS_AT);
     if g == 0 {
         a.write(d, b"-ERR no room for scripts, start the server with a larger area\r\n");
         return 63;
+    }
+    if verb == SCRIPT || verb == Z_FUNCTION {
+        let bad = misfit(x, a[s..u], a[d..e], verb);
+        if bad != 0 {
+            return bad;
+        }
     }
     let owner = a.read_u64_le(g + H_OWNER);
     if owner != 0 {
@@ -833,16 +1212,89 @@ fn script_turn(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s:
         return size;
     }
     script_limit(a[g..a.len()], a.read_u64_le(S_SCRIPTS));
-    let (begun, size) = script_begin(a[g..a.len()], a[s..u], a[d..e], verb);
+    let mut tight = script_tight(x, m, a.read_u64_le(S_MEMORY));
+    a.write_u64_le(g + H_WANT, tight);
+    let mut begun = S_FAILED;
+    let mut size = 0;
+    if verb == Z_FUNCTION {
+        let (_, _, n, _, _, v, w, _) = parse(a[s..u]);
+        let mut load = false;
+        let mut what = 0;
+        if n > 1 {
+            what = word(a, s + v, s + w);
+        }
+        if what == Z_LOAD {
+            load = true;
+            if tight == 1 && n > 2 {
+                a.write(d, b"-OOM command not allowed when used memory > 'maxmemory'.\r\n");
+                return 58;
+            }
+        }
+        if what == Z_RESTORE && (n == 3 || n == 4) {
+            if tight == 1 {
+                a.write(d, b"-OOM command not allowed when used memory > 'maxmemory'.\r\n");
+                return 58;
+            }
+            let made = library_replay(x, m, a, b, i, g, s, u, d, e);
+            if made != 0 && library_save(a, g) == false {
+                a.write(d, b"-ERR the functions could not be written to the disk\r\n");
+                return 53;
+            }
+            return made;
+        }
+        if load == false {
+            if what == Z_DUMP && n == 2 {
+                library_dump(a, g);
+            } else {
+                library_admin(a[g..a.len()], a[s..u]);
+            }
+            let made = script_hand(x, a, b, i, g, d, e);
+            if library_save(a, g) == false {
+                a.write(d, b"-ERR the functions could not be written to the disk\r\n");
+                return 53;
+            }
+            return made;
+        }
+        let (one, two) = library_load(a[g..a.len()], a[s..u], a[d..e]);
+        begun = one;
+        size = two;
+    } else if verb == FCALL || verb == FCALL_RO {
+        let (one, two) = library_begin(a[g..a.len()], a[s..u], a[d..e], verb);
+        begun = one;
+        size = two;
+    } else {
+        let (one, two) = script_begin(a[g..a.len()], a[s..u], a[d..e], verb);
+        begun = one;
+        size = two;
+    }
     if begun == S_FAILED {
         return size;
     }
-    let tight = script_tight(x, m, a.read_u64_le(S_MEMORY));
+    if tight == 1 {
+        let rule = script_rule(a[g..a.len()]);
+        if rule == 2 {
+            a.write(d, b"-OOM command not allowed when used memory > 'maxmemory'.\r\n");
+            return 58;
+        }
+        if rule == 1 {
+            tight = 0;
+        }
+    }
     a.write_u64_le(g + H_WANT, tight);
+    if a.read_u64_le(g + H_CHANCE) == 0 {
+        a.write_u64_le(g + H_CHANCE, x[PLACE + SEED] & 281474976710655 | 1);
+    }
+    a.write_u64_le(g + H_ASKED, s);
+    a.write_u64_le(g + H_ASKED_N, u - s);
     let before = x[PLACE + CHANGES];
     let _ = script_run(x, m, a, b, i, g);
     session_stir(x, m, before);
-    return script_hand(x, a, b, i, g, d, e);
+    let given = script_hand(x, a, b, i, g, d, e);
+    if library_save(a, g) == false {
+        a.write(d, b"-ERR the functions could not be written to the disk\r\n");
+        return 53;
+    }
+    return given;
 }
 
 fn script_request_turn(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s: usize, u: usize, d: usize, e: usize, verb: usize) -> usize with io {
@@ -905,7 +1357,7 @@ fn one_request(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, s:
             let _ = nap(a, long - 1);
             return (okay(a[d..e]), used);
         }
-        if w == EVAL || w == EVALSHA || w == SCRIPT || w == Z_EVAL_RO || w == Z_EVALSHA_ {
+        if w == EVAL || w == EVALSHA || w == SCRIPT || w == Z_EVAL_RO || w == Z_EVALSHA_ || w == FCALL || w == FCALL_RO || w == Z_FUNCTION {
             put_field(a, i, F_VERB, w);
             let told = script_request_turn(x, m, a, b, i, s, s + used, d, e, w);
             if told == 0 {
@@ -1097,6 +1549,35 @@ fn execute(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usi
     return made;
 }
 
+fn wall_time(a: &mut [u8]) -> usize with io {
+    let _ = clock_again(a);
+    return a.read_u64_le(READ_CLOCK) / 1000;
+}
+
+fn set_time(t: &mut [u64], a: &mut [u8]) -> usize with io {
+    let now = wall_time(a);
+    if now > t[NOW] {
+        t[NOW] = now;
+        a.write_u64_le(ANCHOR, 0);
+        return now;
+    }
+    if now == t[NOW] {
+        return now;
+    }
+    let steady = steady_time(a[0..64]);
+    let anchor = a.read_u64_le(ANCHOR);
+    if anchor == 0 || steady < anchor {
+        a.write_u64_le(ANCHOR, steady);
+        a.write_u64_le(ANCHORED, t[NOW]);
+        return t[NOW];
+    }
+    let late = a.read_u64_le(ANCHORED) + (steady - anchor);
+    if late > t[NOW] {
+        t[NOW] = late;
+    }
+    return t[NOW];
+}
+
 fn resume(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, late: bool) -> usize with io {
     let c = client_at(a, i);
     if is_open(a, i) == false || c.mode == DEAD {
@@ -1107,6 +1588,8 @@ fn resume(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, late: b
     x[WATCHED] = field(a, i, F_WATCHED);
     if late == true {
         x[MODE] = LATE;
+    } else {
+        let _ = set_time(x[PLACE..x.len()], a);
     }
     x[LENGTH] = a.read_u64_le(HELD_SEEN);
     let o = space(b, c, i);
@@ -1232,12 +1715,24 @@ fn wake(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board) -> usize with io {
 }
 
 fn end_waits(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, now: usize) -> usize with io {
+    let mut claims = false;
+    if x[DUE_NEXT] != 0 && x[DUE_NEXT] <= now {
+        claims = true;
+        x[DUE_NEXT] = 0;
+    }
     let mut k = 0;
     while a.read_u64_le(HELD_COUNT) > k {
         let i = a.read_u32_le(held_list(b) + 4 * k);
         let until = field(a, i, F_UNTIL);
         if until != 0 && until <= now {
             let _ = resume(x, m, a, b, i, true);
+        } else if claims == true {
+            let c = client_at(a, i);
+            let o = space(b, c, i);
+            let (_, _, _, from, to, _, _, _) = parse(a[o.base + c.from..o.base + c.to]);
+            if to - from == 10 && a[o.base + c.from + from] | 32 == 120 {
+                let _ = resume(x, m, a, b, i, false);
+            }
         }
         if field(a, i, F_HELD) != 0 {
             k = k + 1;
@@ -1246,8 +1741,12 @@ fn end_waits(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, now: usize) ->
     return end_pause(a, b, now);
 }
 
-fn next_wait(a: &[u8], b: Board, now: usize) -> usize {
+fn next_wait(a: &[u8], b: Board, now: usize, soon: usize) -> usize {
     let mut least = 100;
+    if soon != 0 {
+        if soon <= now { return 0; }
+        if soon - now < least { least = soon - now; }
+    }
     if a.read_u64_le(PAUSE_KIND) != 0 {
         let end = a.read_u64_le(PAUSE_UNTIL);
         if end <= now { return 0; }
@@ -1469,35 +1968,6 @@ fn attend(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize, input: 
     return 0;
 }
 
-fn wall_time(a: &mut [u8]) -> usize with io {
-    let _ = clock_again(a);
-    return a.read_u64_le(READ_CLOCK) / 1000;
-}
-
-fn set_time(t: &mut [u64], a: &mut [u8]) -> usize with io {
-    let now = wall_time(a);
-    if now > t[NOW] {
-        t[NOW] = now;
-        a.write_u64_le(ANCHOR, 0);
-        return now;
-    }
-    if now == t[NOW] {
-        return now;
-    }
-    let steady = steady_time(a[0..64]);
-    let anchor = a.read_u64_le(ANCHOR);
-    if anchor == 0 || steady < anchor {
-        a.write_u64_le(ANCHOR, steady);
-        a.write_u64_le(ANCHORED, t[NOW]);
-        return t[NOW];
-    }
-    let late = a.read_u64_le(ANCHORED) + (steady - anchor);
-    if late > t[NOW] {
-        t[NOW] = late;
-    }
-    return t[NOW];
-}
-
 fn save(m: &mut [u8], l: Log, now: usize, a: &mut [u8]) -> (Log, usize) with io {
     let how = a.read_u64_le(S_SYNC);
     if a.read_u64_le(S_LOGGED) == 0 {
@@ -1624,6 +2094,11 @@ fn turn_log(x: &mut [u64], m: &mut [u8], r: &mut [u8], a: &mut [u8], b: Board, l
             a.write_u64_le(S_LOGGED, 1);
             a.write_u64_le(UNSYNCED, 0);
             x[PLACE + LOST] = 0;
+            let g = a.read_u64_le(SCRIPTS_AT);
+            if g != 0 {
+                a.write_u64_le(g + H_LIBS_NEW, 1);
+                let _ = library_save(a, g);
+            }
             return (fresh, 0);
         }
         refuse_turn(a, b, a.read_u64_le(TURNED_BY));
@@ -1752,7 +2227,7 @@ fn cycle(x: &mut [u64], m: &mut [u8], spare: &mut [u64], r: &mut [u8], a: &mut [
     let mut busy = false;
     let mut step = IDLE;
     loop {
-        let mut pause = next_wait(a, b, x[PLACE + NOW]);
+        let mut pause = next_wait(a, b, x[PLACE + NOW], x[DUE_NEXT]);
         if a.read_u64_le(STARVED) != 0 {
             pause = 1;
             a.write_u64_le(STARVED, 0);
@@ -1969,6 +2444,26 @@ fn read_file(a: &mut [u8], path: &[u8]) -> (usize, usize) with io {
     return (n, open);
 }
 
+fn log_duty(name: &[u8], value: &[u8]) -> usize {
+    let what = word(value, 0, value.len());
+    if name.len() == 11 {
+        if word(name, 2, 6) == X_LOG && word(name, 6, 11) == X_CHECK && what == X_YES {
+            return CHECK_LOG;
+        }
+    }
+    if name.len() == 12 {
+        if word(name, 2, 6) == X_LOG && word(name, 6, 12) == X_REPAIR {
+            if what == X_SKIP {
+                return SKIP_BAD;
+            }
+            if what == X_CUT {
+                return CUT_BAD;
+            }
+        }
+    }
+    return 0;
+}
+
 fn prepare(args: &[u8], a: &mut [u8]) -> usize with io {
     default_settings(a[0..HEAD_ROOM]);
     let mut k = 1;
@@ -1986,6 +2481,12 @@ fn prepare(args: &[u8], a: &mut [u8]) -> usize with io {
         if named == true {
             let which = setting(args[from + 2..end]);
             let (first, last) = argument(args, k + 1);
+            let duty = log_duty(args[from..end], args[first..last]);
+            if duty != 0 {
+                a.write_u64_le(LOG_DUTY, duty);
+                k = k + 2;
+                continue;
+            }
             if which == SETTINGS {
                 return refuse_setting(a, args[from..end]);
             }
@@ -2014,16 +2515,22 @@ fn prepare(args: &[u8], a: &mut [u8]) -> usize with io {
 fn plan(a: &mut [u8]) -> Board {
     let big = a.len() / (16 * BUFFERS) * 8;
     let room = a.len() - BUFFERS * big - CLIENTS - INDEX - SLOW - 64;
-    let mut slots = room / (RECORD + 16 + 2 * PART + SIDE);
+    let mut slots = room / (RECORD + 16 + LONGEST_NAME + 2 * PART + SIDE);
     let want = a.read_u64_le(S_CLIENTS) + 1;
     if slots > want {
         slots = want;
     } else {
         a.write_u64_le(S_CLIENTS, slots - 1);
     }
-    let parts = CLIENTS + slots * (RECORD + 16) + SLOW + INDEX;
+    let parts = CLIENTS + slots * (RECORD + 16 + LONGEST_NAME) + SLOW + INDEX;
     let b = Board { slots: slots, parts: parts, big: big, loans: a.len() - BUFFERS * big };
     let mut at = CLIENTS;
+    let names = name_of(b, 0);
+    while at < names {
+        a.write_u64_le(at, 0);
+        at = at + 8;
+    }
+    at = name_of(b, slots);
     while at < parts {
         a.write_u64_le(at, 0);
         at = at + 8;
@@ -2044,6 +2551,7 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
     stack 32768
     requires 262144 <= table.len(), 1048576 <= memory.len(), 33554432 <= area.len()
 {
+    let mut marks: [u64; 104];
     let wrong = prepare(args, area);
     if wrong != 0 {
         return wrong;
@@ -2057,8 +2565,16 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
     let mut cap = (memory.len() - 131072) / 72 * 8;
     let full = cap;
     let pool = 2 * cap;
+    let wide = pool / 4 * 7;
     let half = PLACE + (table.len() - PLACE) / 2;
     let logged = area.read_u64_le(S_LOGGED);
+    if logged != 1 && area.read_u64_le(LOG_DUTY) != 0 {
+        area.write(0, b"serve: --log-check and --log-repair need --appendonly yes\n");
+        if write_all(ERRORS, area[0..58]) != 0 {
+            return FAILED + 1;
+        }
+        return FAILED;
+    }
     let most = area.read_u64_le(S_MEMORY);
     if most > 0 && most < 65536 {
         return fail(area, LARGE);
@@ -2083,8 +2599,13 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
     area.write_u64_le(80, n.folder);
     if logged == 1 {
         let mut error = LARGE;
+        part = cap + full + wide;
         for _ in 0..64 {
-            let (found, bad) = log_restore(table[PLACE..half], memory[0..part], memory[part..memory.len()], area[SCRATCH..SPARE], n, seed, Share { cap: cap, pool: pool });
+            marks[3] = 0;
+            if cap >= full {
+                marks[3] = 1;
+            }
+            let (found, bad) = log_restore(table[PLACE..half], memory[0..part], memory[part..memory.len()], area[SCRATCH..SPARE], n, seed, Share { cap: cap, pool: wide }, area.read_u64_le(LOG_DUTY), marks);
             l = found;
             error = bad;
             if error != LARGE || cap >= full {
@@ -2094,7 +2615,7 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
             if cap > full {
                 cap = full;
             }
-            part = cap + full + pool;
+            part = cap + full + wide;
             memory.write(part, b"serve: the log needs more memory than maxmemory, load it with more\n");
             let unsaid = write_all(ERRORS, memory[part..part + 67]);
             if unsaid != 0 {
@@ -2108,18 +2629,36 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
                 return FAILED + 1;
             }
         }
+        if error == MEND {
+            let blank = Log { file: 0, end: 0, seq: 0, prev: 0, cap: cap, base: 0, generation: 1 };
+            let (_, broken) = log_begin(area[SCRATCH..SPARE], n, table[0..half], memory[0..part], memory[part..memory.len()], blank);
+            if broken != 0 {
+                return fail(area, broken);
+            }
+            return 0;
+        }
+        if error == CHECKED_GOOD {
+            return 0;
+        }
+        if error == CHECKED_BAD {
+            return 1;
+        }
+        if error == TOLD {
+            return FAILED;
+        }
         if error != 0 {
             return fail(area, error);
         }
         area.write_u64_le(S_LOG_END, l.end);
         area.write_u64_le(S_LOG_BASE, l.base);
+        part = kinds_fence(memory, cap + full, pool);
     } else {
         cache_open(table[PLACE..half], seed, cap);
         kinds_open(table[PLACE..half], memory[0..part], part - pool, seed);
         staging_off(table[PLACE..half], memory[0..part]);
     }
     put_log(memory[part..memory.len()], l);
-    memory.write_u64_le(part + POOLED, pool);
+    memory.write_u64_le(part + WARNED, 0);
     let mut share = area.len() / 64 * 8;
     if share > 1140850688 {
         share = 1140850688;
@@ -2130,6 +2669,12 @@ pub fn serve(args: &[u8], table: &mut [u64], memory: &mut [u8], area: &mut [u8])
     if opened == true {
         rest = scripts;
         area.write_u64_le(SCRIPTS_AT, scripts);
+        if logged == 1 {
+            let odd = library_restore(area, scripts);
+            if odd != 0 {
+                return fail(area, odd);
+            }
+        }
     }
     let b = plan(area[0..rest]);
     table[PLACE + MOST] = b.big / 2;

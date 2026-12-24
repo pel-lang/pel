@@ -1,0 +1,68 @@
+use log;
+use cache;
+use server;
+use batch;
+use dump;
+
+fn reload_one(t: &mut [u64], m: &mut [u8], p: usize, d: &mut [u8]) -> usize
+    requires d.len() >= 8192, t.len() >= 1056
+{
+    let half = d.len() / 2;
+    let n = m.read_u32_le(p + KEY);
+    let late = m.read_u64_le(p + DEADLINE);
+    d.write(0, b"*6\r\n$7\r\nRESTORE\r\n");
+    let named = bulk(d[0..half], 17, m[p + NODE..p + NODE + n]);
+    if named == 0 || half - named < 64 { return more(t, d, 2 * d.len()); }
+    let number_end = digits(d, half, late);
+    let mut at = named;
+    d[at] = 36;
+    at = digits(d, at + 1, number_end - half);
+    d.write(at, b"\r\n");
+    at = digits(d, at + 2, late);
+    d.write(at, b"\r\n");
+    at = at + 2;
+    t[TAKEN] = at;
+    t[FROM] = named - 2 - n;
+    t[UPTO] = named - 2;
+    let size = dump_key(t, m, d[0..at], d[half..d.len()]);
+    if size == 0 || d[half] != 36 || half - at < size + 64 { return more(t, d, 2 * d.len()); }
+    let mut i = 0;
+    while i < size {
+        d[at + i] = d[half + i];
+        i = i + 1;
+    }
+    d.write(at + size, b"$7\r\nREPLACE\r\n$6\r\nABSTTL\r\n");
+    let end = at + size + 25;
+    t[TAKEN] = end;
+    t[ARGC] = 6;
+    t[REST] = named;
+    let told = restore_key(t, m, d[0..end], d[end..d.len()]);
+    if told == 0 { return more(t, d, 2 * d.len()); }
+    if d[end] == 45 {
+        i = 0;
+        while i < told {
+            d[i] = d[end + i];
+            i = i + 1;
+        }
+        return told;
+    }
+    return 1;
+}
+
+fn reload(t: &mut [u64], m: &mut [u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    if d.len() < 65536 { return more(t, d, 65536); }
+    let last = t[HEAD];
+    let mut at = t[TAIL];
+    while at != 0 && at < last {
+        if at < t[TAIL] { at = t[TAIL]; }
+        let (next, p) = cache_next(t, m, at);
+        at = next;
+        if next != 0 && p < m.len() {
+            let done = reload_one(t, m, p, d);
+            if done != 1 { return done; }
+        }
+    }
+    return okay(d);
+}

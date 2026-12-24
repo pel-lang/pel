@@ -1,8 +1,10 @@
 use super::lane::{Act, Form, Make};
+use super::merge::Turned;
+use super::signed::Side;
 use super::{End, Fact, Flow, Item, Logic, Node, Term};
 use crate::arm::{input, Gate, Insn, Lanes, Trio, Vector, CELLS, FRAME, HIGH, SLOT};
 use crate::model::{Cmp, Size, DIRECT, INPUTS};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 type Reg = u16;
 
@@ -13,7 +15,9 @@ pub(super) struct Segment {
     pub offset: usize,
     pub jumped: Option<usize>,
     pub wraps: BTreeSet<usize>,
+    pub spared: BTreeMap<usize, Term>,
     pub twins: BTreeMap<usize, (Term, Term)>,
+    pub turns: BTreeMap<usize, Turned>,
     pub back: BTreeMap<Term, (usize, Reg)>,
     pub chain: Option<Chain>,
     pub choice: Option<Choice>,
@@ -59,6 +63,13 @@ pub(super) struct Code {
     pub depth: Depth,
 }
 
+impl Code {
+    pub fn places(&self) -> BTreeSet<Reg> {
+        self.touched.range(SLOT..FRAME).copied().collect()
+    }
+}
+
+const ZR: Reg = 31;
 const VECTOR: Reg = SLOT + 24;
 const CONSTANT: Reg = VECTOR + 3;
 const ZERO: Reg = VECTOR + 7;
@@ -75,6 +86,7 @@ pub(super) struct Mode {
     pub roomy: bool,
     pub recursive: bool,
     pub upper: bool,
+    pub deep: bool,
 }
 
 impl Code {
@@ -103,15 +115,18 @@ impl Code {
     }
 }
 
+pub(super) const PLACES: usize = 48;
 pub(super) const PRESSURE: &str =
     "register pressure exceeds the available registers without a stack bound";
 const CROWD: &str = "too many vectors are alive at once, a function has 24 registers for them";
 const ADDRESS: f64 = 3.0;
+const CHAIN: f64 = 6.0;
 const LOOP: f64 = 8.0;
 const MARGIN: f64 = 1.4;
 const RARE: f64 = 4.0;
-const SKIP: u32 = u32::MAX;
-const CODE: usize = 1 << 20;
+pub(super) const SKIP: u32 = u32::MAX;
+const NEAR: u32 = 16;
+pub(super) const CODE: usize = 1 << 20;
 
 mod rooms;
 pub(super) use rooms::Table;
@@ -119,6 +134,26 @@ pub(super) use rooms::Table;
 struct Near<'a> {
     next: Option<usize>,
     spots: &'a BTreeMap<usize, usize>,
+}
+
+type Early = BTreeMap<usize, BTreeMap<Term, f64>>;
+
+fn drop(early: &mut Early, h: usize, x: Term) {
+    if let Some(all) = early.get_mut(&h) {
+        all.remove(&x);
+    }
+    early.retain(|_, all| !all.is_empty());
+}
+
+fn halve(early: &mut Early) {
+    let all = early
+        .iter()
+        .flat_map(|(&h, all)| all.iter().map(move |(&x, &n)| (n, h, x)));
+    let mut all = all.collect::<Vec<_>>();
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+    for &(_, h, x) in &all[..all.len().div_ceil(2)] {
+        drop(early, h, x);
+    }
 }
 
 struct Plan {
@@ -155,7 +190,10 @@ fn slots(mode: Mode) -> Vec<Reg> {
     };
     let near = all.into_iter().filter(|_| !mode.recursive);
     let far = (FRAME..FRAME + CELLS).filter(|_| mode.roomy);
-    near.chain(far).collect()
+    match mode.deep {
+        true => far.chain(near).collect(),
+        false => near.chain(far).collect(),
+    }
 }
 
 fn lost(r: Reg) -> Option<Reg> {
@@ -170,6 +208,7 @@ fn vectors(lanes: bool) -> impl Iterator<Item = Reg> {
 struct Limits<'a> {
     file: Reg,
     lanes: bool,
+    signs: bool,
     slots: &'a [Reg],
     spilled: &'a BTreeSet<Term>,
     fixed: Option<Term>,
@@ -216,7 +255,9 @@ struct Machine<'a> {
     wide: &'a BTreeSet<Term>,
     code: Vec<Insn>,
     wraps: BTreeSet<usize>,
+    spared: BTreeMap<usize, Term>,
     twins: BTreeMap<usize, (Term, Term)>,
+    turns: BTreeMap<usize, Turned>,
 }
 
 impl Machine<'_> {
@@ -353,12 +394,23 @@ pub(super) fn load_constant(code: &mut Vec<Insn>, d: Reg, n: u64) {
     }
 }
 
+impl Machine<'_> {
+    fn literal(&mut self, d: Reg, n: u64) {
+        match u16::try_from(!n) {
+            Ok(low) if self.limits.signs && crate::arm::mask(n).is_none() => {
+                self.code.push(Insn::Movn(d, low));
+            }
+            _ => load_constant(&mut self.code, d, n),
+        }
+    }
+}
+
 impl Flow {
-    fn small(&self, x: Term) -> Option<u16> {
+    pub(super) fn small(&self, x: Term) -> Option<u16> {
         self.number(x).filter(|&n| n < 4096).map(|n| n as u16)
     }
 
-    fn masked(&self, x: Term) -> Option<u64> {
+    pub(super) fn masked(&self, x: Term) -> Option<u64> {
         self.number(x).filter(|&n| crate::arm::mask(n).is_some())
     }
 
@@ -378,7 +430,11 @@ impl Flow {
         }
     }
 
-    fn immediate(&self, Fact(a, op, b): Fact) -> Option<(Term, Cmp, u16)> {
+    pub(super) fn immediate(&self, Fact(a, op, b): Fact) -> Option<(Term, Cmp, u16)> {
+        let flips = |x: Term| matches!(self.node(x), Node::Bits(Logic::Flip, ..));
+        if flips(a) || flips(b) {
+            return None;
+        }
         let (a, op, n) = match (self.number(a), self.number(b)) {
             (None, Some(n)) => (a, op, n),
             (Some(n), None) => (b, op.reverse(), n),
@@ -392,15 +448,40 @@ impl Flow {
         (n < 4096).then_some((a, op, n as u16))
     }
 
+    pub(super) fn carried_sum(&self, x: Term) -> Option<[Term; 3]> {
+        let Node::Add(h, c) = self.node(x) else {
+            return None;
+        };
+        match self.node(c) {
+            Node::Bits(Logic::Carry, a, b) => Some([h, a, b]),
+            _ => None,
+        }
+    }
+
     pub(super) fn operands(&self, x: Term) -> Vec<Term> {
+        if let Some(check) = self.checks.get(&x) {
+            return self.compares(check);
+        }
         if let Some((a, b)) = self.upper(x) {
             return vec![a, b];
+        }
+        if let Some((a, _)) = self.spun(x) {
+            return vec![a];
+        }
+        if let Some(joint) = self.joints.get(&x) {
+            return vec![joint.plain, joint.from];
+        }
+        if let Some((a, ..)) = self.insert(x).or_else(|| self.middle(x)) {
+            return vec![a];
         }
         if let Some(&(base, step, _)) = self.spots.get(&x) {
             return vec![base, step];
         }
         if let Some(form) = self.form(x) {
             return form.reads;
+        }
+        if let Some(all) = self.carried_sum(x) {
+            return all.to_vec();
         }
         match self.node(x) {
             Node::Num(_)
@@ -416,11 +497,18 @@ impl Flow {
             Node::Store(.., value, Size::Quad) => vec![self.places[&x].0, value],
             Node::Load(_, region, index, size) => {
                 let base = self.ids[&Node::Arg(region.0)];
-                vec![base, self.element(index, size).unwrap_or(index)]
+                match self.steady(index, size) {
+                    Some(_) => vec![base],
+                    None => vec![base, self.element(index, size).unwrap_or(index)],
+                }
             }
             Node::Store(_, region, index, value, size) => {
                 let base = self.ids[&Node::Arg(region.0)];
-                vec![base, self.element(index, size).unwrap_or(index), value]
+                let value = self.stored(value, size);
+                match self.steady(index, size) {
+                    Some(_) => vec![base, value],
+                    None => vec![base, self.element(index, size).unwrap_or(index), value],
+                }
             }
             Node::Scan(_, region, index, _, key) => {
                 let base = self.ids[&Node::Arg(region.0)];
@@ -429,20 +517,23 @@ impl Flow {
                     .chain(key.map(|k| k.wide))
                     .collect()
             }
-            Node::Pow2(b) => vec![self.ids[&Node::Num(1)], b],
+            Node::Pow2(b) => vec![self.ids[&Node::Num(1)], self.distance(b)],
             Node::Div(a, b) => match self.node(b) {
                 Node::Num(n) if super::exponent(n).is_some() => vec![a],
-                Node::Pow2(b) => vec![a, b],
+                Node::Pow2(b) => vec![a, self.distance(b)],
                 _ => vec![a, b],
             },
             Node::Mod(a, _) => vec![a],
-            Node::Bits(Logic::Leading | Logic::Trailing, a, _) => vec![a],
-            Node::Bits(_, a, b) if self.masked(b).is_some() => vec![a],
+            Node::Bits(op, a, _) if op.single() => vec![a],
+            Node::Bits(Logic::Slide, a, b) if self.number(b).is_some() => vec![a],
+            Node::Bits(Logic::Minus, a, b) if self.small(b).is_some() => vec![a],
+            Node::Sub(a, b) if self.turned && self.number(a) == Some(u64::MAX) => vec![b],
+            Node::Bits(op, a, b) if op.joins() && self.masked(b).is_some() => vec![a],
             Node::Bits(_, a, b) => vec![a, b],
             Node::Wrap(x) => match self.node(x) {
                 Node::Mul(a, b) => match self.node(b) {
                     Node::Num(n) if super::exponent(n).is_some() => vec![a],
-                    Node::Pow2(b) => vec![a, b],
+                    Node::Pow2(b) => vec![a, self.distance(b)],
                     _ => vec![a, b],
                 },
                 Node::Add(a, b) if self.small(b).is_some() => vec![a],
@@ -455,7 +546,7 @@ impl Flow {
         }
     }
 
-    fn roots(&self, k: usize) -> Vec<Term> {
+    pub(super) fn roots(&self, k: usize) -> Vec<Term> {
         match &self.blocks[k].end {
             End::Open => Vec::new(),
             End::Return(_, all) => {
@@ -464,11 +555,13 @@ impl Flow {
                 all.iter().copied().chain(link).chain(carry).collect()
             }
             End::Branch(fact, _, _) => {
-                let mut all = match self.immediate(*fact) {
-                    Some((a, ..)) => vec![a],
-                    None => vec![fact.0, fact.2],
+                let mut all = match (self.ordered(*fact), self.immediate(*fact)) {
+                    (Some((a, _, Side::Word(b))), _) => vec![a, b],
+                    (Some((a, ..)), _) | (_, Some((a, ..))) => vec![a],
+                    _ => vec![fact.0, fact.2],
                 };
-                all.extend(self.choice(k).into_iter().flat_map(|c| c.values));
+                let arms = self.choice(k).map(|c| self.arms(k, c.values));
+                all.extend(arms.into_iter().flat_map(|a| [a.first, a.second]).flatten());
                 all
             }
             End::Jump(to, args) => {
@@ -543,7 +636,7 @@ impl Flow {
         out.push(x);
     }
 
-    fn beside(&self, x: Term, y: Term) -> Option<(Term, Term)> {
+    pub(super) fn beside(&self, x: Term, y: Term) -> Option<(Term, Term)> {
         let part = |x: Term| match self.node(x) {
             Node::Num(n) => (None, n),
             Node::Add(a, b) => match self.number(b) {
@@ -552,20 +645,30 @@ impl Flow {
             },
             _ => (Some(x), 0),
         };
-        let Node::Store(_, region, i, _, Size::Double) = self.node(x) else {
-            return None;
-        };
-        let Node::Store(before, other, j, _, Size::Double) = self.node(y) else {
-            return None;
+        let (i, j, near) = match (self.node(x), self.node(y)) {
+            (
+                Node::Store(_, region, i, _, Size::Double),
+                Node::Store(before, other, j, _, Size::Double),
+            ) => (i, j, before == x && region == other),
+            (
+                Node::Load(memory, region, i, Size::Double),
+                Node::Load(same, other, j, Size::Double),
+            ) => (i, j, memory == same && region == other),
+            _ => return None,
         };
         let ((a, m), (b, n)) = (part(i), part(j));
-        let plain = before == x && region == other && self.element(i, Size::Double).is_none();
+        let plain = near && self.element(i, Size::Double).is_none();
+        let plain = plain && !self.beyond(i);
         (plain && a == b && m.checked_add(8) == Some(n)).then_some((i, j))
     }
 
     fn pair(&self, k: usize, computed: &mut Vec<Term>) -> BTreeMap<Term, Term> {
         let mut twins = BTreeMap::<Term, Term>::new();
+        self.pair_loads(computed, &mut twins);
         for x in computed.clone() {
+            if !matches!(self.node(x), Node::Store(..)) {
+                continue;
+            }
             let found = computed.iter().find(|&&y| self.beside(x, y).is_some());
             let Some(&y) = found.filter(|_| !twins.values().any(|&y| y == x)) else {
                 continue;
@@ -610,23 +713,58 @@ impl Flow {
         let operands = self.drawn(&[x, y], &BTreeMap::from([(x, y)]));
         let regs = operands.iter().map(|&z| m.grab(z));
         let regs = regs.collect::<Result<Vec<_>, _>>()?;
+        let pair = self.beside(x, y).ok_or("missing pair")?;
+        if matches!(self.node(x), Node::Load(..)) {
+            let (from, k) = match self.steady(pair.0, Size::Double) {
+                Some(k) => (regs[0], k as u8),
+                None => {
+                    let by = m.free(Term(usize::MAX))?;
+                    m.code.push(Insn::Spot(by, regs[0], regs[1]));
+                    (by, 0)
+                }
+            };
+            m.pins.clear();
+            operands.iter().for_each(|&z| m.used(z));
+            let t = m.free(x)?;
+            m.pins.insert(t);
+            let u = m.free(y)?;
+            m.pins.clear();
+            m.twins.insert(m.code.len(), pair);
+            m.code.push(Insn::LoadTwo(t, u, from, k));
+            for (z, r) in [(x, t), (y, u)] {
+                m.hold(z, r);
+            }
+            for (z, r) in [(x, t), (y, u)] {
+                if m.limits.spilled.contains(&z) {
+                    m.stash(z, r)?;
+                }
+            }
+            return Ok(());
+        }
+        if let Some(k) = self.steady(pair.0, Size::Double) {
+            m.pins.clear();
+            operands.iter().for_each(|&z| m.used(z));
+            m.twins.insert(m.code.len(), pair);
+            m.code
+                .push(Insn::StoreTwo(regs[1], regs[2], regs[0], k as u8));
+            return Ok(());
+        }
         let by = m.free(Term(usize::MAX))?;
         m.pins.clear();
         operands.iter().for_each(|&z| m.used(z));
         m.code.push(Insn::Spot(by, regs[0], regs[1]));
-        let pair = self.beside(x, y).ok_or("missing pair")?;
         m.twins.insert(m.code.len(), pair);
-        m.code.push(Insn::StoreTwo(regs[2], regs[3], by));
+        m.code.push(Insn::StoreTwo(regs[2], regs[3], by, 0));
         Ok(())
     }
 
-    fn wanted(&self) -> BTreeSet<Term> {
+    pub(super) fn wanted(&self) -> BTreeSet<Term> {
         let mut out = BTreeSet::new();
         let mut stack = Vec::new();
         for &k in &self.order {
             stack.extend(self.roots(k));
             stack.extend(self.blocks[k].items.iter().filter_map(|item| match item {
-                Item::Write(x) => Some(*x),
+                Item::Write(x) | Item::Test(x) => Some(*x),
                 _ => None,
             }));
         }
@@ -638,7 +776,138 @@ impl Flow {
         out
     }
 
-    fn plans(&self) -> BTreeMap<usize, Plan> {
+    fn ahead_of(&self, h: usize) -> Option<usize> {
+        let inside = |k: &&usize| self.blocks[**k].loops.contains(&h);
+        let mut outside = self.blocks[h].entries.iter().filter(|k| !inside(k));
+        let from = outside.next()?;
+        outside.next().is_none().then_some(*from)
+    }
+
+    fn crowded(&self, k: usize) -> String {
+        format!("line {}: {PRESSURE}", self.blocks[k].line)
+    }
+
+    fn circle(&self, h: usize) -> BTreeSet<usize> {
+        let within = |k: &usize| self.blocks[*k].loops.contains(&h);
+        let mut out = BTreeSet::from([h]);
+        let mut stack = vec![h];
+        while let Some(k) = stack.pop() {
+            for &from in self.blocks[k].entries.iter().filter(|k| within(k)) {
+                if out.insert(from) {
+                    stack.push(from);
+                }
+            }
+        }
+        out
+    }
+
+    fn early(&self) -> Early {
+        let plans = self.plans(&Early::new());
+        let rates = self.rates();
+        let mut out = Early::new();
+        let mut known = BTreeMap::new();
+        for &h in &self.order {
+            let Some(b) = self
+                .ahead_of(h)
+                .filter(|_| self.blocks[h].loops.last() == Some(&h))
+            else {
+                continue;
+            };
+            let calls = |k: &usize| matches!(self.blocks[*k].end, End::Call(..));
+            if !self.circle(h).iter().any(calls) {
+                known.insert(h, (b, self.formed(b, &plans)));
+            }
+        }
+        let mut sums = BTreeMap::<(usize, Term), f64>::new();
+        for (&k, plan) in &plans {
+            for &x in &plan.computed {
+                let fits = |h: &&usize| {
+                    let found = known.get(*h);
+                    found.is_some_and(|(_, known)| self.ready(x, known))
+                };
+                if let Some(&h) = self.blocks[k].loops.iter().find(fits) {
+                    *sums.entry((h, x)).or_default() += rates[&k];
+                }
+            }
+        }
+        sums.retain(|(h, _), sum| *sum >= 2.0 * rates[&known[h].0]);
+        for (&(h, x), &sum) in &sums {
+            let mine = |y: &Term| sums.contains_key(&(h, *y));
+            let within = |k: &&usize| self.blocks[**k].loops.contains(&h);
+            let asked = self.order.iter().filter(within).any(|k| {
+                let mut all = plans[k].computed.iter().filter(|y| !mine(y));
+                all.any(|&y| self.operands(y).contains(&x)) || self.roots(*k).contains(&x)
+            });
+            if asked {
+                out.entry(h).or_default().insert(x, sum * self.price(x));
+            }
+        }
+        out
+    }
+
+    fn formed(&self, b: usize, plans: &BTreeMap<usize, Plan>) -> (BTreeSet<Term>, HashSet<Fact>) {
+        let mut out = BTreeSet::new();
+        let mut facts = HashSet::new();
+        let mut stack = Vec::new();
+        let mut at = Some(b);
+        while let Some(k) = at {
+            stack.extend(self.roots(k));
+            stack.extend(&plans[&k].computed);
+            stack.extend(self.blocks[k].items.iter().filter_map(|item| match item {
+                Item::Typed(x, _) => Some(*x),
+                _ => None,
+            }));
+            facts.extend(self.blocks[k].items.iter().filter_map(Item::fact));
+            let own = self.blocks[k].params.iter();
+            out.extend(own.filter_map(|&p| self.ids.get(&Node::Param(p))));
+            at = self.blocks[k].above;
+        }
+        while let Some(x) = stack.pop() {
+            if out.insert(x) {
+                stack.extend(self.operands(x));
+            }
+        }
+        (out, facts)
+    }
+
+    fn ready(&self, x: Term, formed: &(BTreeSet<Term>, HashSet<Fact>)) -> bool {
+        let top = self.ids.get(&Node::Num(u64::MAX)).copied();
+        let sound = match self.node(x) {
+            Node::Num(_) | Node::Arg(_) => return true,
+            Node::Bits(..) | Node::Wrap(_) => true,
+            Node::Div(_, b) | Node::Mod(_, b) => self.number(b).is_some_and(|n| n > 0),
+            Node::Add(..) | Node::Mul(..) => {
+                top.is_some_and(|n| formed.1.contains(&Fact(x, Cmp::Le, n)))
+            }
+            Node::Sub(a, b) => formed.1.contains(&Fact(b, Cmp::Le, a)),
+            _ => false,
+        };
+        let inputs = match self.joints.get(&x) {
+            Some(joint) => vec![joint.plain, joint.shift],
+            None => self.operands(x),
+        };
+        formed.0.contains(&x) || sound && inputs.iter().all(|&y| self.ready(y, formed))
+    }
+
+    fn price(&self, x: Term) -> f64 {
+        match self.node(x) {
+            Node::Num(n) => {
+                let mut code = Vec::new();
+                load_constant(&mut code, 0, n);
+                code.len() as f64
+            }
+            Node::Arg(_) | Node::Param(_) | Node::Link | Node::Load(..) => 0.0,
+            _ => 1.0 + self.operands(x).iter().map(|&y| self.price(y)).sum::<f64>(),
+        }
+    }
+
+    fn plans(&self, early: &Early) -> BTreeMap<usize, Plan> {
+        let circles = early.iter().map(|(&h, all)| (self.circle(h), all));
+        let circles = circles.collect::<Vec<_>>();
+        let resting = |k: usize, x: &Term| {
+            let mut all = circles.iter();
+            all.any(|(circle, all)| circle.contains(&k) && all.contains_key(x))
+        };
         let wanted = self.wanted();
         let writing = self
             .blocks
@@ -653,18 +922,19 @@ impl Flow {
                     plans[&j]
                         .computed
                         .iter()
-                        .filter(|&&x| self.number(x).is_none()),
+                        .filter(|&&x| self.number(x).is_none() || resting(k, &x)),
                 );
                 at = self.blocks[j].above;
             }
             let mut computed = Vec::new();
+            let tested = !self.checks.is_empty();
             for item in &self.blocks[k].items {
                 match *item {
                     Item::Lane(x) if wanted.contains(&x) => {
                         self.schedule(x, &have, &mut computed);
                     }
-                    _ if !writing => {}
-                    Item::Write(x) => self.schedule(x, &have, &mut computed),
+                    _ if !writing && !tested => {}
+                    Item::Write(x) | Item::Test(x) => self.schedule(x, &have, &mut computed),
                     Item::Typed(x, _)
                         if wanted.contains(&x) && matches!(self.node(x), Node::Load(..)) =>
                     {
@@ -682,6 +952,11 @@ impl Flow {
                     continue;
                 }
                 self.schedule(x, &have, &mut computed);
+            }
+            for (_, all) in early.iter().filter(|(&h, _)| self.ahead_of(h) == Some(k)) {
+                for &x in all.keys() {
+                    self.schedule(x, &have, &mut computed);
+                }
             }
             let twins = self.pair(k, &mut computed);
             plans.insert(
@@ -703,7 +978,7 @@ impl Flow {
                 for x in &plan.computed {
                     live.remove(x);
                 }
-                live.retain(|&x| self.number(x).is_none());
+                live.retain(|x| self.number(*x).is_none() || resting(k, x));
                 if live != plan.live {
                     plans.get_mut(&k).unwrap().live = live;
                     changed = true;
@@ -853,9 +1128,12 @@ impl Flow {
         let End::Branch(Fact(a, op, b), ..) = self.blocks[k].end else {
             return Err("missing test of a choice".into());
         };
-        let [x, y] = choice.values;
-        let (x, y) = (m.grab(x)?, m.grab(y)?);
+        let arms = self.arms(k, choice.values);
+        let mut side = |x: Option<Term>| x.map_or(Ok(ZR), |x| m.grab(x));
+        let (x, y) = (side(arms.first)?, side(arms.second)?);
+        let signed = self.ordered(Fact(a, op, b));
         let (compare, op) = match self.immediate(Fact(a, op, b)) {
+            _ if signed.is_some() => self.contrast(m, signed.expect("a signed test"))?,
             Some((z, op, n)) => (Insn::Cmpi(m.grab(z)?, n), op),
             None => {
                 let (ra, rb) = (m.grab(a)?, m.grab(b)?);
@@ -867,20 +1145,43 @@ impl Flow {
             }
         };
         let test = match op {
+            Cmp::Ge if self.ordered(Fact(a, op, b)).is_some() => 10,
+            Cmp::Lt if self.ordered(Fact(a, op, b)).is_some() => 11,
             Cmp::Eq => 0,
             Cmp::Ne => 1,
             Cmp::Ge => 2,
             _ => 3,
         };
+        let test = test ^ u8::from(arms.turned);
         m.pins.clear();
         self.roots(k).into_iter().for_each(|z| m.used(z));
         let r = m.free(choice.own)?;
-        m.code.extend([compare, Insn::Select(r, x, y, test)]);
+        m.code
+            .extend([compare, Insn::Select(r, x, y, test, arms.next)]);
         m.hold(choice.own, r);
         match m.limits.spilled.contains(&choice.own) {
             true => m.stash(choice.own, r),
             false => Ok(r),
         }
+    }
+
+    fn contrast(
+        &self,
+        m: &mut Machine,
+        (a, op, b): (Term, Cmp, Side),
+    ) -> Result<(Insn, Cmp), Stop> {
+        let ra = m.grab(a)?;
+        Ok(match b {
+            Side::Small(n) => (Insn::Cmpi(ra, n), op),
+            Side::Word(b) => {
+                let rb = m.grab(b)?;
+                match op {
+                    Cmp::Gt => (Insn::Cmp(rb, ra), Cmp::Lt),
+                    Cmp::Le => (Insn::Cmp(rb, ra), Cmp::Ge),
+                    op => (Insn::Cmp(ra, rb), op),
+                }
+            }
+        })
     }
 
     fn join(&self, m: &mut Machine, chain: &Chain) -> Result<(), Stop> {
@@ -1036,7 +1337,7 @@ impl Flow {
     }
 
     fn carried(&self, callees: &[&Code]) -> BTreeSet<Term> {
-        let plans = self.plans();
+        let plans = self.plans(&Early::new());
         let mut out = BTreeSet::new();
         for &k in &self.order {
             let End::Call(index, args, _) = &self.blocks[k].end else {
@@ -1058,7 +1359,9 @@ impl Flow {
     fn allocate(&mut self, callees: &[&Code], mode: Mode) -> Result<Code, String> {
         let private = mode.private;
         let slots = slots(mode);
-        let plans = self.plans();
+        self.settle_joints();
+        let mut early = self.early();
+        let mut plans = self.plans(&early);
         let mut prefer = BTreeMap::<Term, BTreeSet<Reg>>::new();
         let mut reuse = BTreeMap::<Term, BTreeSet<Reg>>::new();
         for &k in &self.order {
@@ -1073,7 +1376,7 @@ impl Flow {
                 }
             }
         }
-        let (costs, weights) = self.costs(&plans, private);
+        let (mut costs, mut weights) = self.costs(&plans, private);
         let mut saved = self.saved(&plans, callees);
         let mut spilled = BTreeSet::new();
         let mut parked = BTreeSet::new();
@@ -1083,6 +1386,7 @@ impl Flow {
         loop {
             let avoid = self.hazards(&plans, callees, &saved);
             let limits = Limits {
+                signs: self.signs(),
                 file: if private { 15 } else { 16 },
                 lanes: !self.glides.is_empty(),
                 slots: &slots,
@@ -1096,7 +1400,19 @@ impl Flow {
             };
             let found = match self.assign(callees, &plans, &avoid, &limits) {
                 Ok(code) => return Ok(code),
-                Err(Stop::Other(text)) if saved.is_empty() || text != PRESSURE => return Err(text),
+                Err(Stop::Other(text)) if text != PRESSURE => return Err(text),
+                Err(Stop::Other(_)) if !early.is_empty() => {
+                    halve(&mut early);
+                    plans = self.plans(&early);
+                    (costs, weights) = self.costs(&plans, private);
+                    spilled.clear();
+                    parked.clear();
+                    astray.clear();
+                    continue;
+                }
+                Err(Stop::Other(_)) if saved.is_empty() => {
+                    return Err(self.crowded(limits.at.get()));
+                }
                 Err(Stop::Other(_)) => {
                     saved.clear();
                     spilled.clear();
@@ -1131,12 +1447,24 @@ impl Flow {
                 let h = *near.iter().find(open)?;
                 Some((2.0 * rates[&h] / LOOP, x, h))
             });
+            let late = early
+                .iter()
+                .flat_map(|(&h, all)| all.iter().map(move |(&x, &n)| (n, h, x)));
+            let late = late.filter(|(_, _, x)| found.contains(x));
+            let late = late.min_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
             let idle = idle.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             let victim = found
-                .into_iter()
+                .iter()
+                .copied()
                 .filter(|x| !spilled.contains(x) && costs.contains_key(x))
                 .min_by(|x, y| costs[x].total_cmp(&costs[y]).then(x.cmp(y)));
             let loss = victim.and_then(|x| weights.get(&x)).copied();
+            if let Some((_, h, x)) = late {
+                drop(&mut early, h, x);
+                plans = self.plans(&early);
+                (costs, weights) = self.costs(&plans, private);
+                continue;
+            }
             if let Some((cost, x, h)) = idle {
                 if loss.is_none_or(|loss| cost < loss) {
                     parked.insert((x, h));
@@ -1144,8 +1472,17 @@ impl Flow {
                 }
             }
             let Some(victim) = victim else {
+                if !early.is_empty() {
+                    halve(&mut early);
+                    plans = self.plans(&early);
+                    (costs, weights) = self.costs(&plans, private);
+                    spilled.clear();
+                    parked.clear();
+                    astray.clear();
+                    continue;
+                }
                 if saved.is_empty() {
-                    return Err(PRESSURE.into());
+                    return Err(self.crowded(limits.at.get()));
                 }
                 saved.clear();
                 spilled.clear();
@@ -1320,6 +1657,13 @@ impl Flow {
         let mut spans = BTreeMap::<Term, f64>::new();
         for (&k, plan) in plans {
             let weight = rates[&k];
+            if self.blocks[k].loops.last() == Some(&k) {
+                for &p in &self.blocks[k].params {
+                    if let Some(&x) = self.ids.get(&Node::Param(p)) {
+                        *uses.entry(x).or_default() += CHAIN * weight;
+                    }
+                }
+            }
             let made = plan.computed.iter().copied();
             let read = self.drawn(&plan.computed, &plan.twins).into_iter();
             for x in made.chain(read).chain(self.roots(k)) {
@@ -1481,7 +1825,9 @@ impl Flow {
                 wide: &self.wide,
                 code: Vec::new(),
                 wraps: BTreeSet::new(),
+                spared: BTreeMap::new(),
                 twins: BTreeMap::new(),
+                turns: BTreeMap::new(),
             };
             let plan = &plans[&k];
             let read = self.drawn(&plan.computed, &plan.twins);
@@ -1668,7 +2014,9 @@ impl Flow {
                     offset: 0,
                     jumped,
                     wraps: m.wraps,
+                    spared: m.spared,
                     twins: m.twins,
+                    turns: m.turns,
                     back,
                     chain,
                     choice,
@@ -1721,7 +2069,7 @@ impl Flow {
                 let at = segment.offset + 4 * i;
                 let resolve = |to: u32| {
                     let to = match to {
-                        SKIP => at + 8,
+                        to if to > SKIP - NEAR => at + 8 + 4 * (SKIP - to) as usize,
                         to => starts[&(to as usize)],
                     };
                     if to > at {
@@ -1734,6 +2082,8 @@ impl Flow {
                     Insn::Jump(to) => resolve(to).map_or_else(Insn::Back, Insn::Jump),
                     Insn::Blo(to) => resolve(to).map_or_else(Insn::Repeat, Insn::Blo),
                     Insn::Bhs(to) => resolve(to).map_or_else(Insn::RepeatHs, Insn::Bhs),
+                    Insn::Bge(to) => Insn::Bge(resolve(to).map_err(|_| "unsupported loop test")?),
+                    Insn::Blt(to) => Insn::Blt(resolve(to).map_err(|_| "unsupported loop test")?),
                     Insn::Bne(to) => Insn::Bne(resolve(to).map_err(|_| "unsupported loop test")?),
                     Insn::Beq(to) => Insn::Beq(resolve(to).map_err(|_| "unsupported loop test")?),
                     Insn::Empty(r, to) => {
@@ -1756,7 +2106,7 @@ impl Flow {
         });
         let mut touched = (0..results.max().unwrap_or(1)).collect::<BTreeSet<_>>();
         for segment in segments.values() {
-            let written = segment.code.iter().filter_map(|op| op.written());
+            let written = segment.code.iter().flat_map(|op| op.written());
             touched.extend(written.flat_map(|r| [Some(r), lost(r)]).flatten());
         }
         for block in &self.blocks {
@@ -1793,7 +2143,7 @@ impl Flow {
         spots: &mut BTreeMap<usize, u16>,
     ) -> Result<(u16, u16), String> {
         let codes = segments.values().flat_map(|s| &s.code);
-        let used = codes.filter_map(|op| op.written()).max();
+        let used = codes.flat_map(|op| op.written()).max();
         let cells = used.map_or(0, |r| (r + 1).saturating_sub(FRAME));
         let mut size = (8 * u64::from(cells)).next_multiple_of(16);
         let own = size;
@@ -1818,8 +2168,12 @@ impl Flow {
         open.insert(0, Insn::Lower(frame));
         let shift = open.len();
         segment.wraps = segment.wraps.iter().map(|i| i + shift).collect();
+        let spared = std::mem::take(&mut segment.spared).into_iter();
+        segment.spared = spared.map(|(i, x)| (i + shift, x)).collect();
         let twins = std::mem::take(&mut segment.twins).into_iter();
         segment.twins = twins.map(|(i, pair)| (i + shift, pair)).collect();
+        let turns = std::mem::take(&mut segment.turns).into_iter();
+        segment.turns = turns.map(|(i, turned)| (i + shift, turned)).collect();
         segment.code.splice(0..0, open);
         for segment in segments.values_mut() {
             if segment.code.last() == Some(&Insn::Ret) {
@@ -1843,6 +2197,10 @@ impl Flow {
         for &y in &operands {
             m.used(y);
         }
+        if let Some(check) = self.checks.get(&x) {
+            m.code.extend(self.stop(check, &regs)?);
+            return Ok(());
+        }
         if let Node::Store(.., Size::Quad) = self.node(x) {
             let off = self.places[&x].1;
             let op = Vector::Write(regs[1], regs[0], off);
@@ -1852,7 +2210,14 @@ impl Flow {
         if let Some(form) = self.form(x) {
             return self.lanes(m, x, form, &regs);
         }
-        if let Node::Store(_, _, index, _, size) = self.node(x) {
+        if let Node::Store(_, _, index, value, size) = self.node(x) {
+            if self.stored(value, size) != value {
+                m.spared.insert(m.code.len(), value);
+            }
+            if let Some(k) = self.steady(index, size) {
+                m.code.push(Insn::Give(regs[1], regs[0], k, size));
+                return Ok(());
+            }
             m.code.push(match self.element(index, size) {
                 Some(_) => Insn::Place(regs[2], regs[0], regs[1], size),
                 None => Insn::Store(regs[2], regs[0], regs[1], size),
@@ -1868,9 +2233,44 @@ impl Flow {
             }
             return Ok(());
         }
+        if self.carried_sum(x).is_some() {
+            m.code.push(Insn::Cmn(regs[1], regs[2]));
+            m.code.push(Insn::Carry(d, regs[0]));
+            m.hold(x, d);
+            if m.limits.spilled.contains(&x) {
+                m.stash(x, d)?;
+            }
+            return Ok(());
+        }
         match self.node(x) {
             _ if self.upper(x).is_some() => m.code.push(Insn::High(d, regs[0], regs[1])),
-            Node::Num(n) => load_constant(&mut m.code, d, n),
+            _ if self.spun(x).is_some() => {
+                let (_, by) = self.spun(x).expect("a rotation");
+                m.code.push(Insn::Spin(d, regs[0], by));
+            }
+            _ if self.joints.contains_key(&x) => {
+                let joint = self.joints[&x];
+                let Turned { right, by, .. } = joint.turned;
+                if joint.wraps {
+                    m.wraps.insert(m.code.len());
+                }
+                m.turns.insert(m.code.len(), joint.turned);
+                m.code
+                    .push(Insn::Blend(joint.mesh, d, regs[0], regs[1], right, by));
+            }
+            _ if self.insert(x).or_else(|| self.middle(x)).is_some() => {
+                let found = self.insert(x).or_else(|| self.middle(x));
+                let (_, low, last) = found.expect("a field");
+                if matches!(self.node(x), Node::Wrap(_)) {
+                    m.wraps.insert(m.code.len());
+                }
+                m.code.push(Insn::Field(d, regs[0], low, last));
+            }
+            Node::Num(n) => m.literal(d, n),
+            Node::Load(_, _, index, size) if self.steady(index, size).is_some() => {
+                let k = self.steady(index, size).expect("a fixed place");
+                m.code.push(Insn::Take(d, regs[0], k, size));
+            }
             Node::Load(_, _, index, size) => m.code.push(match self.element(index, size) {
                 Some(_) => Insn::Fetch(d, regs[0], regs[1], size),
                 None => Insn::Load(d, regs[0], regs[1], size),
@@ -1879,6 +2279,9 @@ impl Flow {
                 Some(n) => Insn::Addi(d, regs[0], n),
                 None => Insn::Add(d, regs[0], regs[1]),
             }),
+            Node::Sub(a, _) if self.turned && self.number(a) == Some(u64::MAX) => {
+                m.code.push(Insn::Not(d, regs[0]));
+            }
             Node::Sub(_, b) => m.code.push(match self.small(b) {
                 Some(n) => Insn::Subi(d, regs[0], n),
                 None => Insn::Sub(d, regs[0], regs[1]),
@@ -1891,7 +2294,12 @@ impl Flow {
                 Node::Num(n) if super::exponent(n).is_some() => {
                     Insn::Field(d, regs[0], super::exponent(n).unwrap(), 63)
                 }
-                Node::Pow2(_) => Insn::Lsrv(d, regs[0], regs[1]),
+                Node::Pow2(b) => {
+                    if self.distance(b) != b {
+                        m.spared.insert(m.code.len(), b);
+                    }
+                    Insn::Lsrv(d, regs[0], regs[1])
+                }
                 _ => Insn::Div(d, regs[0], regs[1]),
             }),
             Node::Mod(_, b) => {
@@ -1913,6 +2321,28 @@ impl Flow {
                     Logic::And => Insn::And(d, regs[0], regs[1]),
                     Logic::Or => Insn::Or(d, regs[0], regs[1]),
                     Logic::Xor => Insn::Xor(d, regs[0], regs[1]),
+                    Logic::Minus => {
+                        m.wraps.insert(m.code.len());
+                        match self.small(b) {
+                            Some(n) => Insn::Subi(d, regs[0], n),
+                            None => Insn::Sub(d, regs[0], regs[1]),
+                        }
+                    }
+                    Logic::Swap => Insn::Reverse(d, regs[0]),
+                    Logic::Flip => return Err("a signed order has no value".into()),
+                    Logic::Extend => {
+                        let bits = self.number(b).ok_or("missing size of a number")?;
+                        Insn::Spread(d, regs[0], 0, bits as u8 - 1)
+                    }
+                    Logic::Slide => match self.number(b) {
+                        Some(k) => Insn::Spread(d, regs[0], k as u8, 63),
+                        None => Insn::Slide(d, regs[0], regs[1]),
+                    },
+                    Logic::Share => Insn::Share(d, regs[0], regs[1]),
+                    Logic::Carry => {
+                        m.code.push(Insn::Cmn(regs[0], regs[1]));
+                        Insn::Carry(d, 31)
+                    }
                     Logic::Leading => Insn::Zeros(d, regs[0]),
                     Logic::Trailing => {
                         m.code.push(Insn::Mirror(d, regs[0]));
@@ -1928,7 +2358,12 @@ impl Flow {
                             let n = n.trailing_zeros() as u8;
                             Insn::Field(d, regs[0], 64 - n, 63 - n)
                         }
-                        Node::Pow2(_) => Insn::Lslv(d, regs[0], regs[1]),
+                        Node::Pow2(b) => {
+                            if self.distance(b) != b {
+                                m.spared.insert(m.code.len(), b);
+                            }
+                            Insn::Lslv(d, regs[0], regs[1])
+                        }
                         _ => Insn::Mul(d, regs[0], regs[1]),
                     },
                     Node::Add(_, b) => match self.small(b) {
@@ -1940,7 +2375,12 @@ impl Flow {
                 m.wraps.insert(m.code.len());
                 m.code.push(op);
             }
-            Node::Pow2(_) => m.code.push(Insn::Lslv(d, regs[0], regs[1])),
+            Node::Pow2(b) => {
+                if self.distance(b) != b {
+                    m.spared.insert(m.code.len(), b);
+                }
+                m.code.push(Insn::Lslv(d, regs[0], regs[1]));
+            }
             Node::Scan(_, _, _, class, _) => {
                 self.sift(&mut m.code, d, &regs, class);
             }
@@ -2074,7 +2514,10 @@ impl Flow {
                 };
                 let direct = forward(yes);
                 let to = if direct { yes as u32 } else { SKIP };
+                let signed = self.ordered(Fact(*a, op, *b));
+                let order = signed.is_some();
                 let (compare, op) = match self.immediate(Fact(*a, op, *b)) {
+                    _ if signed.is_some() => self.contrast(m, signed.expect("a signed test"))?,
                     Some((x, op @ (Cmp::Eq | Cmp::Lt), n)) if n == u16::from(op == Cmp::Lt) => {
                         (Insn::Empty(m.grab(x)?, to), op)
                     }
@@ -2092,6 +2535,8 @@ impl Flow {
                     }
                 };
                 let jump = match op {
+                    Cmp::Lt if order => Insn::Blt(to),
+                    Cmp::Ge if order => Insn::Bge(to),
                     Cmp::Lt => Insn::Blo(to),
                     Cmp::Ge => Insn::Bhs(to),
                     Cmp::Eq => Insn::Beq(to),
@@ -2400,23 +2845,23 @@ fn shuffle(
     let (far, direct): (Vec<_>, Vec<_>) = constants.into_iter().partition(|c| c.0 >= SLOT);
     for (d, n) in far {
         let by = spare(&[]).ok_or_else(|| full(m))?;
-        load_constant(&mut m.code, by, n);
+        m.literal(by, n);
         m.code.push(Insn::Stash(d, by));
     }
     for (d, n) in direct {
-        load_constant(&mut m.code, d, n);
+        m.literal(d, n);
     }
     Ok(())
 }
 
-pub(super) fn layout(parts: &mut [super::Part], lead: usize) -> Result<(), String> {
+pub(super) fn layout(parts: &mut [super::Part], lead: usize, most: usize) -> Result<(), String> {
     let mut size = lead;
     let mut bases = vec![0; parts.len()];
     for (index, part) in parts.iter().enumerate().rev() {
         bases[index] = size;
         size += part.code.size;
     }
-    if size > CODE {
+    if size > most {
         return Err("too many machine instructions".into());
     }
     let codes = parts.iter().flat_map(|p| p.code.segments.values());

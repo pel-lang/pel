@@ -33,13 +33,24 @@ pub enum Route {
 pub const OPEN: &str = "no proof is available yet for system calls with a stack bound";
 
 pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
-    match (choose(src, goal)?, narrow::Narrow::of(&parse::parse(src)?)?) {
-        (Route::Graph(unit), Some(narrow)) => Ok(Route::Graph(Box::new(narrow.unit(*unit)?))),
-        (route, _) => Ok(route),
-    }
+    let (route, narrow) = (choose(src, goal)?, narrow::Narrow::of(&parse::parse(src)?)?);
+    let Route::Graph(unit) = route else {
+        return Ok(route);
+    };
+    let mut unit = match narrow {
+        Some(narrow) => narrow.unit(*unit)?,
+        None => *unit,
+    };
+    let places = parse::place::Places::of(src);
+    unit.origins = places.table(&unit.origins, '\t', 1);
+    unit.reasons = places.table(&unit.reasons, '\u{1f}', 1);
+    Ok(Route::Graph(Box::new(unit)))
 }
 
 fn choose(src: &str, goal: Goal) -> Result<Route, String> {
+    if goal == Goal::Checked {
+        return flow::compile(src, goal).map(|unit| Route::Graph(Box::new(unit)));
+    }
     let tree = reference(src).and_then(|m| {
         m.contract()?;
         arm::compile(&m)?;

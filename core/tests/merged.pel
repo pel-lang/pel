@@ -1,0 +1,168 @@
+pub fn part(x: usize) -> usize
+    ensures result == x / 256 % 128, result <= 127
+{
+    return x >> 8 & 127;
+}
+
+pub fn parts(s: &[u32], x: usize) -> usize
+    requires s.len() >= 512
+    ensures result <= 4294967295
+{
+    let a = x >> 1 & 511;
+    let b = x >> 40 & 15;
+    let c = s[a];
+    return c >> b;
+}
+
+pub fn near(t: &mut [u64], s: &[u32]) -> usize
+    requires t.len() >= 40, s.len() >= 9
+    ensures t[7] == s[3], t[30] == s[8], result == old(t[0]), t[31] == result, t[0] == 5,
+        forall j in 32..t.len(): t[j] == old(t[j])
+{
+    let a = t[0];
+    t[7] = s[3];
+    t[30] = s[8];
+    t[31] = a;
+    t[0] = 5;
+    return t[31];
+}
+
+pub fn half(t: &mut [u32], w: &mut [u16]) -> usize
+    requires t.len() >= 40, w.len() >= 4
+    ensures t[7] == w[2], w[3] == 9, result == t[0]
+{
+    t[7] = w[2];
+    w[3] = 9;
+    let r = t[0];
+    return r;
+}
+
+pub fn blend(a: usize, b: usize, s: &[u8]) -> usize
+    requires a <= 1000, b <= 1000, s.len() >= 1
+    ensures result == ((b << 20) | ((a + b * 8) ^ (a >> 3))) & ((a >> 1) | b)
+{
+    let x = a + b * 8;
+    let y = x ^ (a >> 3);
+    let z = (b << 20) | y;
+    let w = (a >> 1) | b;
+    return z & w;
+}
+
+pub fn mix(a: usize, b: usize) -> usize
+    ensures result == ((a.wrapping_add(a << 5) ^ (b >> 7)) & (b >> 2)).wrapping_add(b >> 1)
+{
+    let x = a.wrapping_add(a << 5) ^ (b >> 7);
+    let y = x & (b >> 2);
+    return y.wrapping_add(b >> 1);
+}
+
+pub fn narrow(a: &mut [u32], b: &mut [u16], c: &mut [u8], x: usize, k: usize) -> usize
+    requires a.len() >= 4, b.len() > k, c.len() > k, k < 1000, x < 1000000000000
+    ensures a[1] == x & 4294967295, b[k] == (x + 1 & 65535), c[k] == x / 2 % 256, result == x >> (k & 63)
+{
+    a[1] = (x & 4294967295) as u32;
+    b[k] = (x + 1 & 65535) as u16;
+    c[k] = (x / 2 & 255) as u8;
+    return x >> (k & 63);
+}
+
+pub fn one(k: usize) -> usize
+    ensures result == 1 << (k & 63)
+{
+    return 1 << (k & 63);
+}
+
+pub fn put(x: usize, k: usize) -> usize
+    ensures result == ((x & 255) << 8).wrapping_add((x << (k & 63)) ^ (x & 65535) << 48)
+{
+    return ((x & 255) << 8).wrapping_add((x << (k & 63)) ^ (x & 65535) << 48);
+}
+
+pub fn duo(t: &mut [u64], s: &[u8], i: usize) -> usize
+    requires t.len() >= 40, s.len() >= 16, i <= s.len() - 16, s.len() < 100000
+    ensures result == (old(t[3]) ^ old(t[4])) & (s.read_u64_le(i) ^ s.read_u64_le(i + 8)), t[9] == 7
+{
+    let a = t[4];
+    let b = t[3];
+    t[9] = 7;
+    let c = s.read_u64_le(i);
+    let d = s.read_u64_le(i + 8);
+    return (b ^ a) & (c ^ d);
+}
+
+pub fn twice(t: &mut [u64], i: usize) -> usize
+    requires t.len() >= 40, i < 8
+    ensures result == (t[0] >> 8) ^ t[1], t[5] == i
+{
+    t[5] = i;
+    let a = t[0];
+    let b = t[1];
+    return (a >> 8) ^ b;
+}
+
+pub fn top(a: usize, b: usize) -> usize
+    ensures result == a.mul_high(b) & 255
+{
+    return a.mul_high(b) & 255;
+}
+
+pub fn pick(a: usize, b: usize, c: usize) -> usize
+    requires c < 1000
+    ensures a < b ==> result == 1 + c + (a & 7), a == b ==> result == c + 1, a > b ==> result == c + c + 1
+{
+    let x = choose(a < b, 1, 0);
+    let y = choose(a == b, 0, c);
+    let z = choose(b <= a, c + 1, a & 7);
+    return x + y + z;
+}
+
+pub fn step(s: &[u8], x: usize) -> usize
+    ensures result <= s.len()
+{
+    let mut n = 0;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), n <= i
+    {
+        let c = s[i];
+        n = choose(c == x, n + 1, n);
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn late(s: &[u8], a: usize, b: usize) -> usize
+    ensures result <= 18446744073709551615
+{
+    let mut n = 0;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len()
+    {
+        if b < 1000 {
+            let x = a | b * 8;
+            let y = a ^ b * 16;
+            n = n ^ x ^ y ^ s[i];
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+pub fn spun(s: &[u64], a: usize, b: usize) -> usize
+    requires s.len() >= 256, b < 1000
+    ensures result == ((a.rotate_left_u32(7) & 255) ^ (b + (a.rotate_left_u32(9) >> 8 & 127)) ^ s[a.rotate_left_u32(8) & 255])
+{
+    let x = a.rotate_left_u32(7) & 255;
+    let y = b + (a.rotate_left_u32(9) >> 8 & 127);
+    let z = s[a.rotate_left_u32(8) & 255];
+    return x ^ y ^ z;
+}
+
+pub fn spin(a: usize, b: usize) -> usize
+    ensures result == ((a.wrapping_add(b).rotate_left_u32(16) ^ b) ^ (b.rotate_left_u32(12) << 3)) & 4294967295
+{
+    let x = a.wrapping_add(b).rotate_left_u32(16) ^ b;
+    let y = b.rotate_left_u32(12) << 3;
+    return (x ^ y) & 4294967295;
+}

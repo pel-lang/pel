@@ -238,6 +238,7 @@ impl Writer<'_> {
         self.line(format!("have g31 \"u 31 = {low}\" {{ assumption }}"));
         m.regs[31] = low;
         m.entry[31] = true;
+        m.held[31] = !self.flow.glides.is_empty();
         m.deep = "deep".into();
         for (&x, &r) in &self.code.segments[&k].entry {
             if (FRAME..FUEL).contains(&r) {

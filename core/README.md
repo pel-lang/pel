@@ -173,7 +173,7 @@ tests, as in `if s.starts_with(b"--best") && n > 0`. They compile to a test of
 the length and wide reads. A contract can use them only in a small function
 without calls, tables or bit operations. In other contracts compare the bytes.
 
-Two neighbouring writes of eight bytes become one instruction. To copy 16
+Two neighbouring reads or writes of eight bytes become one instruction. To copy 16
 bytes, write two pairs side by side:
 
 ```
@@ -217,8 +217,8 @@ frequent. The [JSON validator](examples/json.pel) and a
 [line search](examples/line_end.pel) both use it. The loop invariants are
 proved once for one byte. An [induction](proof/lanes.thy) carries them over
 the bytes that one step skips. Scans in one function share at most four byte
-constants. A function with a stack bound keeps its byte loops, and
-`compile-scalar` keeps those of a function without a loop state.
+constants. `compile-scalar` keeps the byte loops of a function without a loop
+state.
 
 Speed of these loops on an M4 Pro in GB/s, best of 400 runs on a shared
 machine. The match is the last byte. The C code is compiled with `clang -O3`.
@@ -255,7 +255,8 @@ the entire field fits and that the value fits in the field. A value of
 `write(at, b"...")` stores a byte string. It stands for the widest writes
 that cover the string from left to right, so a contract can describe the
 result field by field. A constant can name up to eight bytes as one
-little-endian integer, as in `const TAG: usize = b"DATA";`.
+little-endian integer, as in `const TAG: usize = b"DATA";`. The
+same bytes stand for that number in an expression: `if word == b"DATA"`.
 
 A read observes the writes that precede it, even when fields overlap.
 [Updating a field](examples/patch_field.pel) changes the middle two bytes of
@@ -618,6 +619,17 @@ contents the caller needs to preserve.
   initial slice. The contract bounds the return value and specifies the
   final contents. A caller that needs the exact count can select the source.
 
+A name can be bound again. The new binding counts from the next statement to the
+end of its block, and `let old = a;` and `let result = b;` are ordinary names
+too. In a contract, an invariant and an assertion, `old(x)` still means the value
+at entry. `requires` and `decreases` stand in either order. A loop condition can
+start with any part. One part joined with `&&`, such as `i < n`, must show the
+progress of the loop, and it is tested first.
+
+```
+while !found && i < s.len() { found = s[i] == x; i = i + 1; }
+```
+
 Operands evaluate left to right. Boolean guards short-circuit. Multiplication
 binds more tightly than addition and subtraction. All three operations
 require a representable result. Discarding a computation
@@ -674,18 +686,65 @@ Numbers support `+ - * / % & | ^ << >>` with the precedence of Rust.
 Addition, subtraction and multiplication require a representable result.
 Division and remainder require a nonzero divisor. Shifts require a
 distance below 64, and `<<` drops the bits above 64.
-`a.wrapping_add(b)` and `a.wrapping_mul(b)` keep the low 64 bits of the
-result. A contract can use the same operators. [space](examples/space.pel) classifies white space
-with a bit mask. `//` starts a comment.
+`a.wrapping_add(b)`, `a.wrapping_sub(b)` and `a.wrapping_mul(b)` keep the low
+64 bits of the result. `a.add_high(b)` is the carry of `a + b`, 0 or 1, so a sum
+of 128 bits is `low.wrapping_add(x)` and `high + low.add_high(x)`.
+`!x` flips all 64 bits, also for a small type: `!x as u8` keeps eight of them.
+`x.swap_bytes()` reverses the eight bytes. A contract can use the same operators,
+[also for numbers above 2^64](#specification-functions).
+[space](examples/space.pel) classifies white space with a bit mask. `//` starts
+a comment.
 
 `x.leading_zeros()` and `x.trailing_zeros()` count zero bits from either end
 and give 64 for zero. They work in code only. If a proof knows that the count
 is at least 8, 16 and so on, it knows that the low bytes of `x` are zero.
 
+## Signed integers
+
+`i64` is the signed number, and `i8`, `i16` and `i32` are its small types for
+variables, slices and struct fields. Arithmetic uses 64 bits, as with unsigned
+numbers, and a value for a small type must be proved to fit.
+
+```
+fn change(from: i32, to: i32) -> i64
+    ensures result == to - from
+{
+    return to - from;
+}
+```
+
+`a + b`, `a - b`, `a * b`, `-a`, `a / b` and `a % b` need a proof that the
+result fits in `i64`, and `/` and `%` need a divisor that is not zero. They round
+towards zero, as in Rust and C. `a >> k` rounds down. `wrapping_add`,
+`wrapping_sub` and `wrapping_mul` drop the upper bits and need no proof. `<<`,
+`&`, `|`, `^` and `!` work on the 64 bits.
+
+`x as u64` and `n as i64` keep the bits, and `x as i32` keeps the low 32 bits
+with their sign. `let n: u64 = x;` keeps the value and needs a proof that it
+fits. An operation or comparison between a signed and an unsigned number is an
+error, so convert one of them: `x >= 0 && x as usize < s.len()`. A literal such
+as `5` works with both kinds. `const LOW: i64 = -500;` is a signed constant.
+
+In a contract a sum, difference or multiple of signed values is an exact integer
+without a limit, so `result == a + b` says that nothing wrapped. Such a sum can
+only be compared. This differs from unsigned numbers, where `a - b` in a contract
+is a difference of natural numbers and never below zero. A contract multiplies
+signed values only by a constant.
+
+The exact sum of a slice needs two specification functions, one for the positive
+values and one for the sizes of the negative ones, because a specification
+function returns a word. [signed](tests/signed.pel) has such a sum.
+
+The proof sees a signed value as its 64-bit word. The claim compares words with
+`up`, which adds 2^63 modulo 2^64 and so turns signed order into the order of
+natural numbers. A constant beside `up` is already shifted this way. In C an
+exported function takes and returns `int64_t` for every signed type, also for
+`i32`, because C leaves the upper half of a register undefined for `int32_t`.
+
 ## Slices of wider elements
 
-A slice can hold `u8`, `u16`, `u32` or `u64` elements in little-endian
-order.
+A slice can hold `u8`, `u16`, `u32`, `u64` or signed elements in
+little-endian order.
 
 ```
 fn get(t: &[u64], i: usize) -> usize
@@ -735,6 +794,96 @@ field, `a[i].kind = 3` writes one, and `a[i]` stands for the whole struct.
 each aligned to its size. A write leaves the padding unchanged.
 [nodes](examples/nodes.pel) keeps equal nodes only once in a slice of
 structs and proves that a new node differs from all earlier ones.
+
+## Layouts
+
+A `layout` names the parts of a byte slice, such as a page of a file or the
+header of a packet.
+
+```
+layout Page {
+    check: u32, number: u32, stamp: u32,
+    kind: u8, level: u8, count: u16,
+    child: u64 at 24,
+}
+
+fn grow(area: &mut [u8], p: usize) -> usize
+    requires p <= 65536, p + Page::SIZE <= area.len(), Page::at(area, p).count < 1000
+    ensures Page::at(area, p).count == old(Page::at(area, p).count) + 1,
+        Page::at(area, p).child == old(Page::at(area, p).child)
+{
+    let page = Page::at(area, p);
+    page.count = page.count + 1;
+    return 0;
+}
+```
+
+The fields stand in order without gaps, in little-endian order, with the types
+`u8`, `u16`, `u32` and `u64`. `at 24` leaves a gap before a field. A field that
+starts before the end of the one above it is an error.
+
+`Page::at(area, p)` is a view of `area` from `p` on, and `Page::at(area)` starts
+at 0. A view is only a name. It is not a value, so it cannot be passed to a
+function or stored. `let page = Page::at(area, p);` keeps the place: a later
+change of `p` does not move it. `Page::SIZE` is the end of the last field and
+`Page::count` the offset of a field.
+
+`page.count` stands for `area.read_u16_le(p + 14)`, in code and in contracts,
+and `page.count = n;` for the write. The compiler replaces it before anything
+else, so a layout costs no instruction, and the statement that a receiver
+checks contains the reads. The layout itself needs no trust. Each use has the
+duty of its read, and a failed one is reported as
+`Page.count needs p + 16 <= area.len()`. A duty like
+`p + Page::SIZE <= area.len()` covers all fields.
+
+A layout with a type names the cells of a wider slice, such as the state of a
+program. Each field is one cell, and `[16]` is a block of 16. Places and offsets
+count cells.
+
+```
+layout State: u64 { file, mode, pages, kept: [16], now, path: [32] at 64 }
+
+fn next(t: &mut [u64]) -> usize
+    requires t.len() >= State::SIZE, State::at(t).now < 1000
+    ensures State::at(t).now == old(State::at(t).now) + 1
+{
+    let state = State::at(t);
+    state.now = state.now + 1;
+    return 0;
+}
+```
+
+A block has no value. `t[State::path + i]` is one of its cells, and `path: [6]`
+in a layout of bytes is six bytes. The bounds of a block are not checked, only
+those of the slice.
+
+`u16be`, `u32be` and `u64be` are fields with the high byte first, the order of
+network protocols.
+
+```
+layout Segment { source: u16be, target: u16be, position: u32be }
+
+fn answer(p: &mut [u8], at: usize, port: usize) -> usize
+    requires at <= 1000, at + Segment::SIZE <= p.len(), port < 65536
+    ensures Segment::at(p, at).target == port, result == old(Segment::at(p, at).position),
+        Segment::at(p, at).position == result
+{
+    let head = Segment::at(p, at);
+    head.target = port;
+    return head.position;
+}
+```
+
+Such a field is the little-endian read with its bytes swapped,
+`p.read_u16_le(at + 2).swap_bytes() >> 48`. This takes two instructions more. A
+write asks that the number fits, as other writes do. The proof knows that a
+field has the number that was written. It does not relate the field to its single
+bytes.
+
+A field is read again at each use. Two views may share bytes, also of
+different layouts, and the compiler does not warn about it. After a write
+through one, the other shows the new number. To keep the old one, bind it with
+`let` before the write.
 
 ## Narrow integers
 
@@ -812,8 +961,8 @@ what the left side established. An operand that reads memory before a later
 call writes keeps the old value. A call with several results still needs
 `let (a, b) = f(x);`.
 
-Two limits: the first comparison of a loop condition cannot contain a call,
-and no call in a loop condition can write. Specifications cannot call
+Two limits: in a loop condition a part such as `i < n` stands before the first
+call, and no call in it can write. Specifications cannot call
 functions. When a call on the right of `&&` or `||` writes, the proof keeps
 less about the outcome of the condition.
 
@@ -834,12 +983,54 @@ range. In a condition, comparisons in parentheses can be compared:
 `if (a < b) == (b < c)`. A `bool` is not a number; `choose(a < b, 1, 0)` gives
 one.
 
+## A program without a proof
+
+A program that is not proved yet can test its own rules while it runs:
+
+```sh
+python3 -IB core/program.py core/examples/regex_tool.pel lines --checks --out lines
+```
+
+Each index, range, sum, difference, product, division, shift, narrow value and
+pair of slices in a call is tested before it is used. The first broken rule
+ends the program with status 134 and names the line:
+
+```
+line 731: a sum overflows
+line 290: the precondition in line 182 of digits.pel is false
+line 48: the postcondition in line 41 is false
+```
+
+The conditions of `requires`, `ensures`, assertions and invariants are tested
+too if they consist of numbers that the program has at hand. The build lists the
+others: those with `forall`, a specification function or an element that is not read
+before. It does not test that loops end.
+
+This finds mistakes, it proves nothing. A program with these tests needs 1.3 to
+3 times the processor time (the cache server 1.3 to 2.3, unpacking LZ4 3.1) and
+is about 3 times as large. The command without `--checks` gives the same program
+as before.
+
+A program without a proof can keep the tests in daily use where a wrong read or
+write would be worse than a stop. A failed test ends the whole program, so a
+server closes all its connections and needs something that starts it again.
+
+In a C program, `pel-core compile-checked SOURCE FOLDER` writes `body.bin`, and
+[checks.c](checks.c) prints the message.
+
+The test suite runs programs without a proof twice, with these tests and
+without. `@unproved` in [verification.py](tests/verification.py) does it.
+
 ## Constant expressions
 
 A constant can use the constants before it: `const NEXT: usize = BASE + 2 * 32;`
 or `const MASK: usize = (1 << 12) - 1;`. Array lengths, table values and `stack`
 bounds take the same expressions. The compiler refuses a result below zero or
 above 64 bits, a division by zero and a shift by 64 or more.
+
+A constant has the type of any scalar: `const TOP: u8 = 255;`,
+`const FAST: bool = true;`, `const FIRST: Side = Side::Left;`. The value must fit
+the type.
 
 ## Constant tables
 
@@ -856,6 +1047,10 @@ string. The compiler evaluates it and refuses a value that does not fit.
 `DAYS[month - 1]` and `DAYS.len()` work in code and in specifications. In
 code, each index needs a proof that it is in range. A table cannot be
 written. Code can pass a whole table to a function that takes a slice.
+
+A byte string can also be the argument for a shared slice of bytes:
+`write_all(ERRORS, b"cannot read\n")`. The compiler puts all such texts of a
+file into one hidden table and passes a part of it.
 
 The table lies in the image after the code, so the claim about exact bytes
 covers its values. The code finds it with `adr` and copies nothing. The claim
@@ -874,7 +1069,19 @@ entries.
 ## Specification functions
 
 A `spec fn` describes a value for contracts and invariants. It has no
-machine code. Its numbers are natural numbers without a width.
+machine code. Its numbers are natural numbers without a width, in every
+contract, invariant and lemma. There are three groups of operators:
+
+| Operator | Takes | Example for `x` = 2^64 + 5 |
+| --- | --- | --- |
+| `+ - * / % >>` and comparisons | the number as it is; `x >> n` is `x / 2^n` | `x >> 1` is 2^63 + 2 |
+| `x << n` | both numbers as they are, for every `n`; it is `x * 2^n % 2^64` | `x << 1` is 10 |
+| every other operator, method and conversion | the low 64 bits, then the same as in code | `x as u64` and `x.wrapping_add(0)` are 5 |
+
+A signed value is always a word. In a contract `x - y` counts as 0 if `y` is
+larger, and so do `x / 0` and `x % 0`. The prover does not use these three
+values, so a claim about them needs a condition such as `y <= x`. Code is
+different: there each of them is refused.
 
 ```
 spec fn total(s: &[u8], n: usize) -> usize {
@@ -886,6 +1093,10 @@ It can use slices, scalars, enums, `let`, `if` and other specification
 functions defined before it. A recursive function starts with
 `if n == 0` and calls itself with `n - 1`. Reading past a slice or
 subtracting below zero gives an unspecified value.
+
+The body of a `bool` is a condition with `&&`, `||`, `!`, `==>` and
+`if a { b } else { c }`. Clauses take the same. All of them can stand in
+parentheses.
 
 A loop states what it keeps true with `invariant`. The compiler checks
 each clause at entry and on every back edge. A clause can use `forall`
@@ -998,8 +1209,14 @@ One call can take several parts of a writable slice, as in
 overlap another part.
 The functions share one image. Registers a function does not use keep
 their values across a call. When the general registers run out, the
-compiler keeps values in vector registers. A [stack bound](#stack-frames)
-allows more live values, recursion and local arrays. [packet](examples/packet.pel) builds a message with two
+compiler keeps values in vector registers, first those that a loop only
+reads, last the variables that change in each round. Constants and values
+bound before a loop are computed once before it, unless a register is
+missing there or the loop calls a function. A [stack bound](#stack-frames)
+allows more live values, recursion and local arrays. With such a bound the
+compiler uses the stack before the vector registers, because the way there and
+back takes 2.75 cycles on an M4 Pro, and 10 through a vector register. If the
+bound is too small for that, the vector registers come first. [packet](examples/packet.pel) builds a message with two
 helpers and proves its length, its checksum and its copy of the input.
 
 A `requires` clause has the same form as an `ensures` clause. It can use
@@ -1021,9 +1238,11 @@ stays inside its slices, never overflows and always ends. If the code is `Ok`,
 the text is valid JSON and the tape represents it: `represents(tape, out, text,
 number)`, as [value](examples/value.pel) defines it. If it is `Invalid`, the text is
 not valid JSON. If it is `Full`, the text is not valid or the tape is shorter than
-the text plus 200 words. **Not proved yet** are the bits of a double and the code
-`Range`. All of it is tested against the JSONTestSuite and against Python on random
-and changed documents.
+the text plus 200 words. If it is `Range`, the number at that place is too large for
+a double. In short: **if `json_read` says `Ok`, the tape holds the value of the
+text, and if it does not, the reason that it gives is right.** What this does not
+cover is listed below. All of it is tested as well, against the JSONTestSuite and
+against Python on random and changed documents.
 
 - `tape` holds two 64-bit words for each value, in document order. The first
   value starts at word 2. A key stands before its value. Word 0 is the length
@@ -1070,42 +1289,55 @@ code of the parser.
 - `same_double` says that a double is the nearest one to the exact decimal, ties
   to even. It uses integers only. `huge` says that a number exceeds the range.
 
-The contract of `json_read`, with `(reply, place)` as its result. The lines for
-`rounded` and `Range` are not yet part of the source, the others are proved:
+The contract of `json_read`, with `(reply, place)` as its result:
 
 ```
 reply == Ok ==> place <= tape.len() && represents(tape, out, s, place)
-reply == Ok ==> rounded(tape, s, s.len())
 reply == Invalid ==> valid(s) == false
 reply == Range ==> too_large(s, place)
 reply == Full ==> too_short(tape, s)
 ```
 
-A receiver of the program reads the proved lines in this form. `r 0` and `r 1` are
-the address and length of `tape`, `r 2` and `r 3` of `out`, `r 4` and `r 5` of the
-text. `h` is the memory before the call and `after` the memory after it.
+A receiver of the program reads it in this form. `r 0` and `r 1` are the address and
+length of `tape`, `r 2` and `r 3` of `out`, `r 4` and `r 5` of the text. `h` is the
+memory before the call and `after` the memory after it.
 
 ```
 (answer = 0) ==> spec_represents after (r 0) (r 1) after (r 2) (r 3) h (r 4) (r 5) answer1 = 1
 (answer = 1) ==> spec_valid h (r 4) (r 5) = 0
+(answer = 2) ==> spec_too_large h (r 4) (r 5) answer1 = 1
 (answer = 3) ==> spec_too_short after (r 0) (r 1) h (r 4) (r 5) = 1
 ```
 
 The claim holds no function names. It is about the whole machine code of
-`json_read` with everything it calls, not about a smaller entry function. What it
-does **not** say:
+`json_read` with everything it calls, not about a smaller entry function.
 
-- For a number with a fraction or an exponent, and for an integer beyond 64 bits,
-  it says that the tape has the right tag, but not that the bits are the nearest
-  double.
-- It does not say when `Range` is given. So for a valid text and a tape of
-  `s.len() + 200` words the answer is `Ok` or `Range`, but the claim does not say
-  that `Range` is right.
+Each answer occurs. `test_json_answers` runs these four cases and evaluates the
+contract on the result:
 
-`represents` says that the text is valid and that every value is on the tape.
-`rounded` adds the exact rounding of doubles; without it nothing is said about
-the second word of `d` and `D`. The limits of the contract:
+| Text | Tape | Answer | Place | Meaning |
+| --- | --- | --- | --- | --- |
+| `[1, 2.5]` | `text.len() + 200` | `Ok` | 8 | the tape holds the array, 1 and 2.5 |
+| `[1,]` | `text.len() + 200` | `Invalid` | 3 | not a JSON text |
+| `[1e400]` | `text.len() + 200` | `Range` | 1 | the number at byte 1 is too large |
+| `[1, 2.5]` | `text.len() + 20` | `Full` | 0 | the tape is too short |
 
+`represents` says that the text is valid and that every value is on the tape, with
+the nearest double for each number that is not stored as an integer. The limits of
+the contract:
+
+- The caller has to keep the conditions: `out` is at least as long as the text, the
+  three slices do not overlap, and lengths are below 2^48. The machine code does not
+  check them.
+- The claim is about the bytes of the machine code in the model of the processor. It
+  assumes what [the trust boundary](#trust-boundary) lists: that the model is right,
+  and the loader, the host code and the operating system.
+- For the tag `D` the tape holds the nearest double, so digits of the integer can be
+  lost. The tag says so.
+- `1e-400` gives `Ok` and the double 0.0, which is the nearest one.
+- The reader rounds with integers only, so the rounding mode of the processor (`FPCR`)
+  does not matter to it. It does matter to a program that then calculates with the
+  doubles.
 - `Range` names a number whose nearest double would be infinite. The rest of the
   text need not be valid.
 - `Full` never comes for a valid text if the tape has `s.len() + 200` words.
@@ -1133,6 +1365,10 @@ The proof has these parts:
 - [spelling](examples/spelling.pel): `decode`, which reads strings with escapes
   and characters beyond ASCII. The entry and the bytes in `out` satisfy
   `same_string`. If it refuses a string, the text is not `valid`.
+- [dotted](examples/dotted.pel): the exact value and exponent of a number, from
+  the digits that the reader has seen.
+- [reading](examples/reading.pel) and [rounds](examples/rounds.pel): from a rounded
+  fraction to `same_double`, or to `huge` if the double would be infinite.
 - [refusals](examples/refusals.pel): one lemma for each kind of refusal. The text is
   not `valid` after a wrong character in the place of a value, a name, a colon or
   a comma, a wrong closing bracket, a number without a digit where one must
@@ -1145,8 +1381,31 @@ correct tapes and checks that `same` notices each change of the value.
 
 [double](examples/double.pel) rounds a decimal to the nearest double, ties to
 even. It multiplies by a table of powers of five. If more than 19 digits leave
-two candidates, it compares the exact numbers. The proof covers memory accesses
-and overflow. The rounding is tested, not proved.
+two candidates, it compares the exact numbers.
+
+- **Proved:** `scaled` takes a 64-bit number and a power of ten and returns the
+  nearest double, ties to even. `rounded_to` in
+  [halfway](examples/halfway.pel) states this with the same `before` and
+  `behind` as `same_double`.
+- **Proved:** `precise` reads digits of any length, with a point and an
+  exponent, and returns the nearest double of their exact value.
+  [limbs](examples/limbs.pel) has the long numbers, [scan](examples/scan.pel)
+  the meaning of the text, and [exact](examples/exact.pel) shows that the first
+  770 digits and one more for the rest decide the comparison.
+- `json_read` calls `rounding` for a number with at most 19 digits and a power of ten
+  in the table, and `precise` or `scaled` for the others.
+
+[reading](examples/reading.pel) leads from the results of these functions to the
+words of the contract of `json_read`: `nearest_double` or `huge`.
+
+[powers](examples/powers.pel) has the table and its proof. The kernel checks all
+651 rows: each row follows from its neighbour by a factor of five, and a second
+table bounds the error. Two fractions beside each power show that no 64-bit
+number brings the product so close to an integer that the error could matter.
+[nearest](examples/nearest.pel) turns this into the rounding and treats the ties.
+The method is that of Eisel and Lemire (Number Parsing at a Gigabyte per Second,
+2021). That it needs no second attempt is the result of Mushtak and Lemire (Fast
+Number Parsing Without Fallback, 2023).
 
 [lz4_tool](examples/lz4_tool.pel) compresses and decompresses LZ4 files. **The
 functions that read LZ4 are proved memory safe. The compression and the command
@@ -1460,6 +1719,22 @@ spec_both h (r 4) (r 5) = 1 ==> ~(answer = 0) ==> rest (r 6) = 43 ==>
 spec_echoes rest (r 6 + 1024) (DIFF (r 7) 1024) answer1 h (r 4) (r 5) = 1
 ```
 
+A second part says that the replies come:
+
+> From an empty store with at least `64 * record` bytes of memory, `SET key value`
+> is answered with `+OK`, and `GET` of the same key with the value, byte for byte.
+
+`record` is the bytes of key and value plus 32, rounded up to a multiple of 8. The
+second reply also needs room: the buffer for both replies has at least 2048 bytes,
+and at least the value plus 1056.
+
+For `SET user:1 hello` and `GET user:1` the record has 48 bytes. So `64 * 48`, or
+3072, bytes of memory and 2048 bytes for the replies are enough, and there both
+replies come. For this pair the limits are exact: with 3071 bytes of memory the `SET` is
+refused, and with 2047 bytes for the replies the second one does not come. For
+other pairs the replies may come outside the conditions, too. The memory may have
+at most 2^61 - 4 bytes.
+
 The image contains `cache_serve` with every command it runs, and no function
 body is replaced. `set_then_get` is the general step inside the proof: it starts
 from any store with the invariant below, and the value plus 32 bytes must fit
@@ -1467,15 +1742,9 @@ into the largest allowed reply.
 
 What the claim does not say:
 
-- It does not promise that a `SET` succeeds. A server that refuses every `SET`
-  would satisfy it.
-- It does not promise a second reply either. It says what that reply is if it
-  comes.
-- It has an effect only if there is enough space. The replies need at least 2048
-  bytes, 1024 for each request, and more for a longer value. A record takes the
-  bytes of key and value plus 32, rounded up to a multiple of 8, and a `SET` is
-  refused if this is more than 1/64 of the memory. With 1 MiB that is about
-  16 KB.
+- Outside the sizes above it does not promise that a reply comes, only what the
+  second one is if both come. A record above 1/64 of the memory is refused. With
+  1 MiB that is about 16 KB.
 - It speaks about two requests from an empty store, one directly after the other.
 - It says nothing about the other commands. Their contracts keep the store and
   the form of the replies. `SETEX` could store a wrong deadline and all proofs
@@ -1515,8 +1784,10 @@ key, value and deadline.
 `cache_put` keeps the invariant. If the result is true, a live record has the
 key, and every such record has exactly the given value and deadline and is a
 string. In both cases each other live record was live before with the same key,
-value and deadline. The contract does not promise success, and it does not yet
-say which records are gone. The result is false if the record is larger than
+value and deadline. The contract does not yet say which records are gone. The
+result is true if `ample` holds: the record is at most 1/64 of the capacity, live
+records stay below 7/8 of it, and there is so much space behind the last record
+that nothing has to be moved. The result is false if the record is larger than
 1/64 of the capacity, if live records would pass 7/8 of it, or if one call
 cannot free enough space. The code removes the old record of the key only after
 these checks.
@@ -1581,15 +1852,18 @@ stays in the store meanwhile. A key can come twice if the index grows.
 The host keeps the queued requests of each client and three numbers. For `EXEC`
 it runs the whole queue before it serves anybody else, and all changes go to the
 log in one frame. `WATCH` relies on a count of writes. Every command that changes
-the store stamps the hash groups of its keys with the number of the write, and
-`EXEC` stops if the stamp of a watched key is newer than its `WATCH`, or if the
-key was there and is gone. So a value that was changed and changed back counts
-as changed. A written key that falls into the group of a watched key, 1 in 65536,
-stops an `EXEC` that Redis would run. This lasts as long as the other key is
-written: a client that watches such a key may never get its transaction through
-while another client writes the other key all the time.
+the store stamps the hash groups of its keys with the number of the write, one of
+65536 for each key. `WATCH` also puts the key itself into a table of 4096 places,
+and a write stamps it there. `EXEC` stops if the key was written after its `WATCH`,
+or if it was there and is gone. So a value that was changed and changed back counts
+as changed. If a key has more than 104 bytes, or if later watched keys have taken
+its place, only the stamp of the group is left. Then a write to another key of the
+group stops an `EXEC` that Redis would run. A write to the key itself always does.
 `tests/watch.py` runs an example of every command that writes, watches each of
 its words and compares with Redis.
+`tests/entered.py` compares the data before and after each command. If the data
+changed and the log did not grow, it reports the command. After each sequence a
+second server loads the log and must show the same data.
 
 The clock is a word in the store that the host sets, so the code itself reads
 no clock. An expired key is absent at once. `cache_sweep` removes a bounded
@@ -1761,6 +2035,9 @@ gives up. IPv6, fragments, SYN cookies, ECN and CUBIC are missing.
 [tcp_state](examples/tcp_state.pel) states what holds between calls as specification
 functions: the order of the positions in the stream, the ranges, the lists, the states
 and their order, the timers, and that the buffers hold the bytes of the stream.
+`slot_safe` and `cell_safe` are the part that memory safety needs. They hold for free
+connections too. The contracts and lemmas in that file are written for a proof that does
+not exist yet.
 
 The tests run two stacks over a simulated link that drops, repeats, delays, reorders and
 damages packets, evaluate these conditions after every call, and send segments made up
@@ -1806,6 +2083,9 @@ and 86 with them.
 
 [net_udp](examples/net_udp.pel) is the same code for ARP, IPv4, ICMP echo and UDP with
 functions of its own and without vectors. **Its four functions are proved memory safe.**
+**This does not cover `net.pel`:** `net_step` and `net_datagram` copy and add with the
+vector loops of `net_bytes.pel`, which have no proof yet. The proved functions use the
+plain loops of `net_plain.pel`.
 
 | Function | As |
 | --- | --- |
@@ -1873,7 +2153,7 @@ integers. **It has no proof yet.**
   contract does not state it, and nobody else has checked it. In the derivation a pass
   over two levels adds at most 1.61 units, a single level at most 0.71. The largest error seen for sizes up to 2^18 is 1.9 units.
 
-Pel has no signed numbers. Between the passes the program therefore stores `x + 2^31`,
+The program does not use Pel's signed numbers. Between the passes it stores `x + 2^31`,
 and adds a constant before each shift, so that no value is ever negative.
 
 Speed of both transforms in nanoseconds per element and level, under the same conditions
@@ -1987,7 +2267,7 @@ column_run(out: &mut [u64], work: &mut [u8], data: &[u8], plan: &[u64]) -> (Answ
 | Steps | Effect |
 | --- | --- |
 | `COLUMN` kind, start, bit map + 1, start of text, rows | names a column |
-| `STORE` number, rows, cells, bits of the hash index, sorted | names a store |
+| `STORE` number, rows, cells, bits of the hash index and secret, sorted | names a store |
 | `SCAN` rows; `WALK` store, in order | start a pass |
 | `RANGE` column, outside, low, high | keeps rows between two bounds, or the others |
 | `MATCH` column, comparison, start, length | compares a text column with a text in `data` |
@@ -2019,6 +2299,15 @@ skip it, joins never match it and groups treat all missing keys as equal. A sum 
 exact in 128 bits. `TOTAL` reads either half, or the whole value if it fits into 64
 bits. Rows with equal sort keys keep their order. Joins and groups give rows in the
 order in which they were found.
+
+Keys that were chosen to collide can make a hash table slow: 50,000 of them took two
+seconds instead of half a millisecond. So a `STORE` step takes a secret number for its
+hash: the lower 8 bits of its field are the bits of the index, the upper 56 the secret.
+The caller draws it at random for each query when the data can come from someone
+else, and the command always does. The results do not depend on it. With a secret number, 50,000
+chosen keys take as long as random ones. Without one, that is with 0, the hash is fixed.
+The command takes it from `random`, that is `getentropy` on macOS and `getrandom` on Linux,
+the same source as for the seed of the cache server's hash table.
 
 Speed in milliseconds of processor time, best of 9 runs on an M4 Pro shared with other
 work, one thread, tables in memory with the shape of TPC-H (6.0 million rows of lineitem,
@@ -2098,8 +2387,9 @@ This prints the sum of the prices and the number of rows for each shop.
 
 ### ChaCha20-Poly1305 and X25519
 
-**Do not protect real data with this code.** It has no proof, nobody with experience
-in cryptography has reviewed it, and it exists to test the language.
+**Do not protect real data with this code.** It has no proof, and nobody has reviewed
+these programs for use in production. They exist to test the language. The same holds
+for [TLS](#a-server-for-tls-13).
 
 [chacha](examples/chacha.pel) encrypts and authenticates messages as RFC 8439
 describes, and [poly](examples/poly.pel) computes Poly1305 alone.
@@ -2134,15 +2424,13 @@ The machine code has only these two branches on secret values. Arm promises data
 independent timing for the instructions on a list, while the DIT bit of the processor
 is set, which is up to the caller.
 
-**This promise does not cover all of the code.** Values that do not fit into the
-general registers wait in vector registers. The compiler moves them with `fmov`, which
-is not on Arm's list, and some of them are keys or depend on keys. Such moves stand at
-62 places in `chacha20`, 68 in `chacha_seal`, 68 in `chacha_open`, 12 in `poly1305` and
-38 in `x25519`. Whether they leak anything through time is not known.
+In `chacha20`, `chacha_seal`, `chacha_open`, `poly1305` and `x25519`, every
+instruction that works on a secret is on this list. Values that do not fit into the
+general registers wait on the stack. The code does not clear this memory afterwards.
 
 [A check](tests/leaks.py) follows the secrets through the machine code. A test fails
-if there is another branch or an address that depends on a secret, another kind of
-instruction that is not on the list, or more of these moves. The check is not a proof.
+if there is another branch or an address that depends on a secret, or an instruction
+with a secret that is not on the list. The check is not a proof.
 
 **Open question:** in a statistical test on an M4 Pro, `poly1305` with a key of
 zeros differs by about 0.1 ns for each call from other keys, also with DIT set. The
@@ -2162,10 +2450,92 @@ with `clang -O3`, OpenSSL is 3.6.5 from Homebrew.
 
 | | Pel | C | OpenSSL | OpenSSL without vectors |
 | --- | ---: | ---: | ---: | ---: |
-| `chacha_seal`, 64 bytes, GB/s | 0.19 | 0.38 | 0.31 | 0.31 |
-| `chacha_seal`, 1 KiB | 0.35 | 0.69 | 1.68 | 0.71 |
-| `chacha_seal`, 16 KiB | 0.38 | 0.73 | 2.12 | 0.77 |
-| `x25519`, per second | 40,400 | 60,500 | 52,400 | 52,400 |
+| `chacha_seal`, 64 bytes, GB/s | 0.28 | 0.38 | 0.31 | 0.31 |
+| `chacha_seal`, 1 KiB | 0.54 | 0.69 | 1.68 | 0.71 |
+| `chacha_seal`, 16 KiB | 0.57 | 0.73 | 2.12 | 0.77 |
+| `x25519`, per second | 39,200 | 60,500 | 52,400 | 52,400 |
+
+### A server for TLS 1.3
+
+**Do not protect real data with this code.** It has no proof, and nobody has reviewed
+these programs for use in production.
+
+[tls](examples/tls.pel) is the server side of RFC 8446 as a machine of states. It has
+no socket, no clock and no source of random bytes: bytes go in, bytes come out.
+
+```
+tls_open(t: &mut [u8], fresh: &[u8]) -> Tls
+tls_accept(t: &mut [u8], out: &mut [u8], input: &[u8], id: &[u8]) -> (usize, Tls)
+tls_receive(t: &mut [u8], out: &mut [u8], input: &[u8]) -> (usize, Tls)
+tls_send(t: &mut [u8], out: &mut [u8], text: &[u8]) -> (usize, Tls)
+tls_end(t: &mut [u8], out: &mut [u8]) -> (usize, Tls)
+tls_made(t: &[u8]) -> usize
+tls_alerts(t: &[u8]) -> (usize, usize)
+```
+
+**`fresh` must hold 64 new random bytes for every connection**, from the source of the
+operating system. 32 of them become the random number of the server and 32 its private
+key for this connection. With the same bytes twice, two connections share a key, and
+one of them can give away the other. The program cannot check this; it only refuses a
+random number of zeros.
+
+- `t` holds one connection in 8,896 bytes. `id` is the 32 bytes of the Ed25519 key,
+  then each certificate with its length in three bytes before it, the own one first.
+  `out` needs 16,640 bytes, in `tls_send` 22 more than the text for every 8,192 bytes.
+- `tls_accept` runs the handshake until it says `Open`. Then `tls_receive` takes over.
+  Both read at most one record and return how many bytes they used. `tls_made` says how
+  many bytes they wrote. `Need` asks for more input, `Go` for the next call.
+  `tls_send` takes as much of the text as `out` has room for and returns how much.
+- `Send` means that `out` is for the socket, `Data` that it is text of the client.
+  After `Fail`, send what is in `out` and close the socket. `tls_alerts` returns the
+  alert that was sent and the one that was received.
+- `End` means that the client sends nothing more. `tls_end` ends the own side.
+  `Wrong` means a wrong call, for example `tls_send` before `Open`, or an `id` that does
+  not fit. `Space` means that `out` is too short; nothing has changed then.
+- What the calls write must reach the socket in the order of the calls and only once.
+  `tls_receive` may run while older bytes still wait.
+- `t` holds no addresses, so it may move. Then set the old copy to zero. **Two copies
+  that both send would use a nonce twice**, and that breaks the encryption.
+- After `Fail` the keys are already gone. If the socket does not take the alert, close it.
+
+It speaks one version, one suite (`TLS_CHACHA20_POLY1305_SHA256`), one group (X25519)
+and one kind of certificate (Ed25519, up to about 8,000 bytes in total). It asks for a
+new hello if the client offers X25519 without a share, and it takes new keys when the
+client asks for them. There is no resumption, no early data and no certificate of the
+client. Everything else ends with the alert of the RFC. A hello above 8,192 bytes ends
+with `illegal_parameter`. Extensions that the server does not use, such as the names of
+hosts and protocols, are not answered and not checked further. A client that sends early
+data gets `bad_record_mac`. Browsers usually do not take Ed25519 certificates.
+
+No text of the client comes out and `tls_send` refuses before the Finished message of the
+client is right. Keys are set to zero in `t` as soon as they are no longer needed, and
+all of them at the end. **Copies can stay in registers and on the stack.** The compiler
+moves values there, and the language has no way to clear them yet. The last text that
+`tls_send` sealed stays in `t` until the next one or the end.
+
+The other new programs are [sha512](examples/sha512.pel),
+[hkdf](examples/hkdf.pel) (`hmac_sha256`, `hkdf_expand`) and
+[ed25519](examples/ed25519.pel):
+
+```
+ed25519_public(out: &mut [u8], seed: &[u8]) -> Ed
+ed25519_sign(out: &mut [u8], seed: &[u8], text: &[u8]) -> Ed
+```
+
+`ed25519_sign` computes the public key from the seed itself. With a public key from the
+caller, two signatures of one text under different keys would give away the secret.
+
+[The check](tests/leaks.py) follows the keys through the machine code. It finds no address
+that depends on a key and three branches: a forged record, a wrong Finished and a shared
+secret of zero. **The check does not see branches on the type and the padding of a
+decrypted record**, because it counts `out` and the buffer for messages as public. These
+branches exist, and the RFC allows them.
+
+[The tests](tests/tls.py) contain a client of their own that sends wrong messages. They
+change every byte of the hello, of the Finished message and of a record, cut all three
+at every byte, compare the keys with RFC 8448 and the signatures with RFC 8032, and run
+the server on the loopback address against `openssl s_client` and the `ssl` module of
+Python.
 
 ### Hashes, lists, sets and sorted sets
 
@@ -2197,7 +2567,9 @@ A command that has to wait changes nothing. `session_serve` returns `(0, 0)` wit
 keeps the request and repeats it when the word at `t[POOL] + 1032` has changed,
 which happens when a list, sorted set or stream appears or a stream gets an entry.
 The client that has waited longest comes first. Before each repetition the host
-writes the value of that word at the start of the round into `x[4]`. A list that
+writes the value of that word at the start of the round into `x[4]`. When
+`XREADGROUP` with `CLAIM` waits, `x[8]` is the earliest time at which such commands
+should be repeated as well. The host sets it back to 0 then. A list that
 another waiting client filled in this round is then left for the next round, as in
 Redis. When the time is over, the host sets `x[0] = 6` and calls
 once more for the reply. Inside `MULTI`, and through `serve_more`, these commands
@@ -2247,6 +2619,10 @@ create a container look at a few roots and free those without a record.
 A command makes room first and then opens its keys. `kinds_ready`, `record_room` and
 `cache_room` can drop any key, also one that this command uses. A command that must
 look at a key to know its need opens it again afterwards, and the key may be gone.
+So between the last time that a command makes room and its end, nothing is dropped:
+`t[EVICTED]` does not change when `record_store` writes a record. Only a build with `HARSH` checks this. Nobody has
+proved it. Commands on strings may drop keys when they store, but the log has their
+value and not the command. `RESTORE` and scripts run several commands, and the rule holds for each.
 
 The conditions that each command must keep are `spec fn` next to the code:
 `pool_whole` in [pool](examples/pool.pel), `table_whole` in
@@ -2315,8 +2691,12 @@ Differences from Redis:
   last digits can differ.
 - A radius of 0 finds the member it starts from. Redis finds it on macOS but not
   on Linux for Arm, where its own rounding moves the member by up to 3 nm.
+- Ranges by `LEX` need equal scores. With different scores the result is undefined
+  in Redis, and it differs here.
 - `OBJECT IDLETIME` is always 0.
 - `DEBUG quicklist-packed-threshold` is accepted and changes nothing.
+- `DEBUG RELOAD` takes no options. It sends every value through `DUMP` and `RESTORE`
+  in place and writes no file.
 - `DEBUG` cannot be used inside `MULTI`.
 - The memory limit counts records, elements and 4 KiB for the server itself.
 - `ZUNION` and `ZINTER` add the scores of more than 64 keys in the given order.
@@ -2380,16 +2760,22 @@ through one connection with 1000 commands at a time, on a busy machine:
 
 Differences from Redis:
 
-- `DUMP` and RDB files leave out what `XADD` with `IDMP` has remembered. `COPY` leaves
-  it out in both servers.
+- `COPY` leaves out what `XADD` with `IDMP` has remembered, as in Redis.
 - `CONFIG` has no `stream-idmp-duration` and `stream-idmp-maxsize`. The start values
   are 100 seconds and 100 IDs.
-- `XREADGROUP` with `CLAIM` and `BLOCK` does not wake up when a pending entry becomes
-  old enough. It notices that with the next new entry.
+- `XREADGROUP` with `CLAIM` and `BLOCK` wakes up when a pending entry becomes old
+  enough. If another client makes the entry older with `XCLAIM` and `IDLE` or `TIME`,
+  it can notice that late.
+- `XREADGROUP` with `CLAIM` returns entries that were delivered in the same
+  millisecond in the order of their IDs. Redis returns them in the order of delivery.
 - A client that waits in `XREADGROUP` for a key that expires gets the error with the
   next command that changes something.
 - A client that waits in `XREAD` with `$` for a key that is deleted, and then
   replaced by another stream with smaller IDs, gets the entries of that stream.
+- A client waits for a key, another client gives the key a value of another type, and
+  `SORT` with `STORE`, `ZUNIONSTORE`, `GEOSEARCHSTORE` or a similar command replaces it
+  by a list or sorted set. The waiting client gets its element. In Redis it goes on
+  waiting although the element is there.
 - `XINFO STREAM` counts nodes as if each held 100 entries.
 - Trimming with `~` removes whole hundreds of entries, or all of them. Redis
   removes whole nodes, whose size also depends on the bytes, so the number of
@@ -2502,13 +2888,15 @@ Differences from Redis:
   fourth digit after the point now and then. Members at equal distances can come
   in another order.
 - `DUMP` writes the plain forms of version 9 of the RDB format, without
-  compression, and streams as type 21, which Redis reads since 7.2. `RESTORE` reads
-  the forms that Redis 8.6.0 writes, and streams of types 15, 19, 21 and 26. It
-  drops the identifiers of `XADD IDMP` in type 26. It checks `IDLETIME` and
-  `FREQ` and ignores them.
+  compression, and streams as type 21, which Redis reads since 7.2, or as type 26
+  after `XADD` with `IDMP`. `RESTORE` reads the forms that Redis 8.6.0 writes, and
+  streams of types 15, 19, 21 and 26. It checks `IDLETIME` and `FREQ` and ignores
+  them.
 - The sparse form of a HyperLogLog has at most 3,000 bytes.
   `hll-sparse-max-bytes` cannot be set. `PFSELFTEST` is missing, and
   `PFDEBUG SIMD` always answers `disabled`.
+- In a script, Redis sorts a set for `SORT` with `BY nosort`. `serve` keeps its own
+  order there.
 - `SORT` with `ALPHA` compares whole elements by their bytes. Redis stops at a
   NUL byte and uses the order of the locale.
 - `BITFIELD` with `OVERFLOW SAT` and a number near -2^63 stores the smallest value
@@ -2589,6 +2977,29 @@ again and syncs the file and the directory before it answers any request. The
 second write matters after a failed sync: the cache can hold a frame that the
 disk does not have. A file whose prefix ends before the length in the header is
 damaged, and the host refuses to start.
+
+The Pel server keeps what it cuts. It first copies the part after the last valid
+frame to a new file, `NAME.cut-1`, and prints one line with the place, the bytes, the
+number of whole commands in the part, or "at least" a number if counting takes too
+long, and the name of the file. A power cut can leave such
+commands behind a gap, and so can a fault of the disk. If the copy fails, the
+server does not start.
+
+A frame can be valid and still hold a command that answers an error when it is
+repeated. Then the server does not start. It prints the byte, the command, the key and
+the answer. Two options help. They need `--appendonly yes`,
+and the server ends after each of them:
+
+- `--log-check yes` reads the whole log, prints each refused command, at most 100, and
+  the counts, and changes nothing on the disk. The status is 1 if something is wrong.
+- `--log-repair skip` leaves out the refused commands. `--log-repair cut` ends the log
+  before the first one. Both first copy the old file to `NAME.before-1`. Later commands can depend
+  on one that was left out. The count of later commands with the same first
+  key gives a hint, no more. Both also mend a log whose synced part is damaged; a normal
+  start refuses such a file.
+
+If memory is too small for a command, the server says so. It never leaves out a command for that reason.
+A rewrite of the log prints the same line once if it meets a refused command.
 
 To shorten the log, a child process of the C host writes the live entries to a
 new file and syncs it. The parent goes on with the old file, then copies the frames written in
@@ -2855,32 +3266,42 @@ python3 -IB core/verify.py core/examples/find_from.pel --pel
 
 [holrecords](examples/holrecords.pel) is a second build for proofs that are too
 large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
---records` use it. It shares every file with `holcheck` except its own loop and
-[forget.pel](examples/forget.pel):
+--records` use it. It calls the same proved functions as `holcheck` and adds
+[parts.pel](examples/parts.pel) and [forget.pel](examples/forget.pel):
 
-- After each accepted file it drops the terms and proof steps that no later file
-  can use. An accepted theorem stays as a record: its statement without its
+- It reads a file in parts of about 8 MB and checks each part like a file. It
+  cuts only before a `begin` line, because the lines of a block refer only to
+  lines of the same block. A block must fit into the 64 MB of `text`. Sealed
+  theorems stay usable in the later parts of the file.
+- After each part it drops the terms and proof steps that no later line can use.
+  An accepted theorem stays as a record: its statement and hypotheses without its
   evidence.
 - A record is a fact about the past. The memory no longer shows why the theorem
   holds. It only says that the checker accepted it earlier in the same run.
 - It is unproven. It is trusted like the Go and the Python receiver, which are
-  not proved either. `holcheck` is unchanged and stays the default, and so does
-  the proved kernel.
+  not proved either. `holcheck` stays the default, and the proved kernel is the
+  same in both.
+- In one file two `theorem` lines with the same name and different statements are
+  refused only if they are in the same part.
 - `trace_forget` has a contract. A test evaluates the text of every clause on
-  real memory after each of four files. It also runs ten wrong versions of the
-  function and two wrong contracts, and all twelve are found. Another test compares
-  the verdicts of both builds on changed files.
-- `--records` also gives it more room: 67 million lines for each file instead of
-  16.7 million, and twice the hash table. Only constants of `replay.pel` and
-  `verdict.pel` differ. `core/verify.py` computes them when it builds the
-  command. The proof of the kernel is about the shorter log.
-- If a file leaves too much to keep, `trace_forget` returns `false`. The memory
-  is then unusable and the command stops with status 2.
-- For the proof of `term_admit` it needs 0.9 GB instead of 2.1 GB, and for that
-  of `trace_check` 2.9 GB. For small proofs it needs a little more than
-  `holcheck`. A proof of the JSON reader with 97 million lines, 38 million of
-  them in one file, takes 150 s of processor time and 5.3 GB on a Linux server.
-  Go needs 47 s and 0.5 GB for it, Python 473 s and 0.5 GB.
+  real memory after each of four files. It also runs eleven wrong versions of the
+  function and two wrong contracts, and all are found. Another test compares the
+  verdicts with those of `holcheck` on changed files, once with parts of 50,000
+  bytes. `last_begin`, `slide`, `keeps`, `keep_children` and `wipe` are proved
+  alone, outside the suite.
+- If too much must be kept, `trace_forget` returns `false`. The memory is then
+  unusable and the command stops with status 2.
+- Measured for a proof of the JSON reader with 97 million lines, 38 million of
+  them in one file, on a busy Linux server:
+
+  | Receiver | Processor time | Peak memory |
+  | --- | --- | --- |
+  | Go | 47 s | 466 MB |
+  | `holrecords` | 146 s | 746 MB |
+  | Python | 473 s | 466 MB |
+
+  `holcheck` had no verdict after 1,074 s.
+  The proof of SET and GET with 160 million lines takes 177 s and 983 MB.
 
 A caller cannot import a contract with a specification function yet.
 
@@ -2962,10 +3383,14 @@ python3 -IB core/verify.py core/examples/store.pel --function store_get
 ```
 
 `pel-core select FILE NAME DIR` writes the chosen function with only the
-declarations it uses. Line numbers stay the same unless the file uses
-another one. The result is an
+declarations it uses. The result is an
 ordinary source file, so a recipient reads and checks the contract of
 that function alone. One public function can call another.
+
+Declarations can stand in any order. `select` puts each one after those that it
+uses, so the proof of a function still rests only on functions that are proved
+before it. Two functions that call each other are refused. A function can call
+itself with `decreases`.
 
 `use store;` at the top of a file makes the declarations of `store.pel` in
 the same directory available. `select` puts the used declarations in front
@@ -2977,9 +3402,16 @@ uses.
 A name means the declaration of its own file first, then one of a file it uses
 directly. So a private helper or constant never clashes with a name of another
 file. If two used files have the name, the public function wins. A system call
-counts as public. Otherwise the call is refused. In the combined text the
+counts as public. Otherwise the name is refused, and the file says which one it
+means: `use pool: step, LIMIT;` takes these two names from `pool.pel`, whatever
+the other files declare, now or later. In the combined text the
 compiler renames a hidden twin, for example to `step_in_store`. The proof covers
 the combined text.
+
+Comments such as `//= 120 store` in that text say that the next line is line 120
+of `store.pel`. So a message names the file and its own line, as in
+`line 120 of store.pel: cannot prove subtraction`. A line without a file belongs
+to the file that was given.
 
 ### Inline helpers
 
@@ -2997,8 +3429,8 @@ call. The body is therefore proved for these calls only, not for every input
 that the preconditions allow: a precondition that is too weak is not noticed as
 long as all callers do better. Remove `inline` to check a helper alone. An
 inline helper cannot change a number of its caller, act on the system, call
-itself, have a local array or read a constant table. The compiler never chooses
-a helper by itself.
+itself or have a local array. It can read constant tables. The compiler never
+chooses a helper by itself.
 
 An inline helper can write to its slices. `old(...)` in its contract means the
 values at the place of the call. The slices of a call must be apart if one of
@@ -3012,11 +3444,26 @@ too. Its meaning is `a * b / 2^64` without overflow, and the prover knows that
 it is at most `a` and at most `b`. The prover does not know how it fits together
 with `wrapping_mul`.
 
+### Rotation of 32 bits
+
+`x.rotate_left_u32(n)` turns the lower 32 bits of `x` to the left by `n` bits, a
+constant from 1 to 31. The upper 32 bits of `x` are ignored and those of the result
+are zero, so it is one `ror` of a `w` register. A contract can use it too: with
+`y = x % 2^32` it means `y * 2^n % 2^32 + y / 2^(32 - n)`, and the prover knows that
+it is below 2^32. A sum of 32-bit values needs no cut before a rotation:
+
+```
+let d = (d ^ a.wrapping_add(b)).rotate_left_u32(16);
+```
+
+[ChaCha20](examples/chacha.pel) and [XXH32](examples/xxhash.pel) use it. XXH32 runs
+at 11.9 GB/s instead of 8.2 on an M4 Pro (64 KiB).
+
 ### A choice without a branch
 
 `choose(c, a, b)` is `a` if the comparison `c` holds and otherwise `b`. It
-compiles to a compare and a `csel`, so it costs the same whichever value is
-taken. Both values are computed, so both must be allowed. It stands alone after
+compiles to a compare and a `csel` or, if one value is 1 or `x + 1`, a `csinc`, so
+it costs the same whichever value is taken. Both values are computed, so both must be allowed. It stands alone after
 the `=` of a `let` or an assignment and chooses between numbers. `c` compares two
 numbers, not structs.
 
@@ -3116,7 +3563,7 @@ measurement tells whether it pays. M4 Pro, 1 MiB, in GB/s:
 A function that acts on the system says so with `with io`:
 
 ```pel
-fn load(file: usize, room: &mut [u8]) -> (usize, usize) with io
+fn load(file: usize, room: &mut [u8]) -> (usize, error) with io
 ```
 
 A function without `with io` cannot call one that has it. So pure functions
@@ -3148,7 +3595,7 @@ zeroed slices. A contract that needs a cleverer answer is refused as well.
 A system call is a function with a contract and no body:
 
 ```pel
-system fn read(file: usize, buf: &mut [u8]) -> (usize, usize) with io
+system fn read(file: usize, buf: &mut [u8]) -> (usize, error) with io
     ensures result.0 <= buf.len(), result.1 != 0 ==> result.0 == 0,
         forall j in result.0..buf.len(): buf[j] == old(buf[j])
     = linux 63(file, buf, buf.len());
@@ -3164,6 +3611,48 @@ compiler refuses a program that names no variable for the error, never uses
 it, or drops the result of an `io` function. The caller must handle short
 reads, short writes and interrupted calls. [json_check](examples/json_check.pel)
 shows such loops.
+
+### Passing an error on
+
+`error` is a type for the last result of a function. It is a `usize` in the
+machine and in contracts, and 0 means that there was no error. The error of a
+system call has this type.
+
+```
+fn first(s: &[u64]) -> (usize, error)
+    ensures result.1 == 0 ==> s.len() > 0 && result.0 == s[0]
+{
+    if s.len() == 0 { return (0, 1); }
+    return (s[0], 0);
+}
+
+fn twice(s: &[u64]) -> (usize, error)
+    ensures result.1 == 0 ==> s.len() > 0 && result.0 == s[0] / 2 * 2
+{
+    let x = first(s)?;
+    return (x / 2 * 2, 0);
+}
+```
+
+`let x = first(s)?;` takes the error away and binds the other results. If the
+error is not 0, the function returns at once with this error, 0 for its other
+numbers, `false` for a `bool` and the first name of an `enum`. It is short for
+
+```
+let (x, problem) = first(s);
+if problem != 0 { return (0, problem); }
+```
+
+and gives the same instructions. `f(..)?;` alone drops the other results. `?`
+stands only behind a whole call, as a statement or as the right side of a
+`let`. The called function and the function around it must both have `error`
+as the last result. A count or a place is never taken for an error.
+
+**The 0 beside an error is not a value.** Tie each clause about another result
+to `result.1 == 0`, as above. The compiler does not ask for it. A contract that
+says only `result.0 <= s.len()` is true for the 0 of a failed call, and a
+reader could take it for an answer. A caller without `?` gets both numbers and
+must look at the error first.
 
 ### The history of calls
 
@@ -3198,7 +3687,7 @@ If a system call that the program uses names the history in its `requires`, the
 history is always kept, and the program has to prove the condition.
 
 ```pel
-fn read_all(file: usize, room: &mut [u8]) -> (usize, usize) with io
+fn read_all(file: usize, room: &mut [u8]) -> (usize, error) with io
     ensures result.0 <= room.len(), io.got == old(io.got) + result.0,
         forall j in 0..result.0: room[j] == io.input[old(io.got) + j],
         result.1 == 0 && result.0 < room.len() ==> io.ended == 1
@@ -3242,7 +3731,8 @@ zero byte. Up to five `&mut` slices of numbers follow, its rooms. They are
 separate zeroed memory. A program can give the size of a room itself with a line
 such as `requires table.len() == 4096`. Other rooms have 16 MiB or
 `--room NAME=BYTES`. The start code reserves them with `mmap`, so unused pages
-cost nothing. The exit status is
+cost nothing. If it cannot reserve a room, the program names the room and its size
+and ends with status 125. The exit status is otherwise
 the lowest 8 bits of the result: 256 ends with status 0. The builder refuses
 a program if its rooms do not meet the `requires` of the function, or if the
 `requires` depends on the arguments.
@@ -3343,6 +3833,15 @@ If the log needs more room than `maxmemory` gives when the server starts, it loa
 the log again with a store of twice the size, and says so. The limit for clients
 stays the same: with `noeviction` they may read `-OOM` until there is room. A log
 that does not fit into the memory of the server ends it and stays unchanged.
+While it loads, the elements of hashes, lists, sets, sorted sets and streams may take
+three and a half ninths of `memory` instead of two, because the same commands can
+need more room when they are repeated. Clients keep to two ninths.
+So a log that the server has written and confirmed loads again on the same machine
+with the same settings. This is tested, not proved: servers of 8 MB that were filled
+until they refused or evicted, with each of these types and with keys and fields that
+expire, killed, started again and compared. With `maxmemory` full and
+eviction allowed, the server may evict a few keys directly after the start.
+
 New log entries wait in a buffer until they are written, at least a ninth of the memory. If the
 entries of one command or transaction do not fit, the server writes a new log of all
 data before it answers.
@@ -3371,7 +3870,7 @@ differ from Redis:
 - Scripts: see [below](#scripts-in-the-cache-server). No ACL.
 - `CLIENT` knows ID, INFO, LIST, KILL, PAUSE, UNPAUSE, REPLY, UNBLOCK, SETNAME,
   GETNAME, SETINFO, NO-EVICT, NO-TOUCH, GETREDIR and HELP. There is one user, `default`.
-  `CLIENT KILL LADDR` compares with the address of `bind`. NO-TOUCH has no effect.
+  A name has at most 512 bytes; Redis has no limit. `CLIENT KILL LADDR` compares with the address of `bind`. NO-TOUCH has no effect.
 - While `CLIENT PAUSE` holds writes, a read still removes a key whose time is over.
 - SLOWLOG times single commands. If `slowlog-log-slower-than` is 5000 or more, up to 256
   short commands such as GET and SET are measured together with the next longer one, so
@@ -3433,10 +3932,17 @@ None of these files has a proof, not even for memory safety.
   `redis.pcall`, `redis.sha1hex`, `redis.error_reply` and `redis.status_reply` work,
   most of `math` and `table`, all of `string` but `dump`, `cjson.encode` and `decode`,
   `cmsgpack.pack`, `unpack`, `unpack_one` and `unpack_limit`, and `bit`.
-- Not supported yet: `struct`, metatables, the settings of `cjson`, functions. A script
-  that reaches one of the missing functions ends with an error that says so.
-- `no-writes` in a `#!lua` line is enforced, as in `EVAL_RO`. The other flags are
-  accepted and have no effect.
+- Not supported yet: `struct`, metatables, `os.clock`, `loadstring`, `redis.setresp`,
+  the settings of `cjson`. A script that reaches one of them ends with an error.
+- `no-writes` in a `#!lua` line is enforced, as in `EVAL_RO`, and `allow-oom` lets a
+  script write above `maxmemory`. The other flags are accepted and have no effect.
+- **Functions.** `FUNCTION LOAD`, `LIST`, `DELETE`, `FLUSH`, `DUMP`, `RESTORE`, `STATS`,
+  `KILL`, `FCALL` and `FCALL_RO` work ([library](examples/library.pel)). Redis reads the
+  dumps of this server and the other way round. Differences: a call begins with the code
+  of the library, so its local variables start anew each time, while Redis keeps them.
+  Loading may use `pcall`, `error` and `math`, which Redis refuses. The libraries have
+  4 MB. With a log they are kept in a file of their own, `<appendfilename>.functions`,
+  written before the reply to `FUNCTION LOAD`; without a log they are lost at the end.
 - **Time.** After `lua-time-limit` (also `busy-reply-threshold`, 5000 ms, 0 for never)
   other clients get `BUSY`, as in Redis. `SCRIPT KILL` stops a script that has written
   nothing, `SHUTDOWN NOSAVE` ends the server without the writes of the script. Pattern
@@ -3460,7 +3966,7 @@ None of these files has a proof, not even for memory safety.
 - A reply of a script may have about 1/65 of `area`: 63 MB with 4 GiB.
 
 [A test](tests/scripts.py) runs random scripts here and in redis-server, compares
-replies and data, and then restarts the server from its log. It also compares what other
+replies, data and the commands for functions, and then restarts the server from its log. It also compares what other
 clients see during a slow script, and kills the server during one: every confirmed
 write is there, nothing of the script. [Another](tests/script_library.py) compares the
 libraries on random patterns, formats, JSON texts and packed values.
@@ -3506,11 +4012,13 @@ python3 -IB core/program.py core/examples/log_rdb.pel log_rdb --out log_rdb \
 ```
 
 `rdb_log` reads the format of Redis 8.6.0: strings, lists, sets, sorted sets,
-hashes, deadlines of keys and of hash fields, and compressed values.
-`rdb_log` stops with an error at streams, module data, functions and databases other
+hashes, streams, deadlines of keys and of hash fields, and compressed values.
+Streams keep their groups, consumers, pending entries and what `XADD` with `IDMP`
+has remembered. `log_rdb` needs room for a whole stream in `area`.
+`rdb_log` stops with an error at module data, functions and databases other
 than 0, and at older encodings that Redis 8.6.0 does not write. `log_rdb`
-writes all types except streams, and the deadlines of keys and of hash fields. It
-stops with error 1001 at a stream. Both refuse to replace a file. An RDB
+writes all types, and the deadlines of keys and of hash fields. Both refuse to
+replace a file. An RDB
 file may take up to half of `area`.
 
 [digits](examples/digits.pel) writes a double as the shortest text that reads
@@ -3534,6 +4042,19 @@ the memory frame. Loop proofs establish progress and record the sequence of
 reachable states. They use the same transition rules for fixed and variable
 strides.
 A failed proof ends the request.
+
+The machine model describes floating point for one state of the processor: all bits
+of `FPCR` that change a result are 0. So `RMode` rounds to the nearest double and
+ties to even, `FZ`, `FZ16` and `FIZ` keep small numbers, `DN` and `AH` leave the
+usual results for a NaN, `NEP` clears the unused upper lanes, and no exception
+traps. macOS and Linux start a program in this state. **The model does not check
+it**, so it is a condition for every caller of a proved function whose machine code
+calculates with doubles (`fadd`, `fmul` and so on). The compiler described here
+emits no such instruction yet: `json_read` finds the nearest double with integers
+only and does not need the condition. Code that changes `FPCR` must set it back
+before the call. Each thread has its own `FPCR`: on Linux a new thread takes over
+the state of the thread that starts it, on macOS it starts with 0. The flags in
+`FPSR` may change, and no claim says anything about them.
 
 The result depends on the chosen definitions, the machine model and the
 independent checker. Linked verification compares the function's bytes in

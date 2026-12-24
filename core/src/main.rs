@@ -2,6 +2,7 @@ use pel_core::arm::Insn;
 use pel_core::flow::Unit;
 use pel_core::model::Model;
 use pel_core::narrow::Narrow;
+use pel_core::parse::place::{Places, MARK};
 use pel_core::Goal;
 use std::{env, fs, io::Write, path::Path, process::ExitCode};
 
@@ -43,11 +44,12 @@ fn contract(model: &Model, source: &str, out: &Path) -> Result<(), String> {
         p.demands = narrow.demands(&p.demands);
         p.proof = narrow.source(&p.proof)?;
     }
+    let origins = Places::of(source).table(&p.origins, '\t', 1);
     let files = [
         ("reference.thy", p.reference.as_bytes()),
         ("demands.thy", p.demands.as_bytes()),
         ("source.thy", p.proof.as_bytes()),
-        ("origins.tsv", p.origins.as_bytes()),
+        ("origins.tsv", origins.as_bytes()),
     ];
     save(out, &files)
 }
@@ -256,7 +258,10 @@ fn run() -> Result<(), String> {
     let [_, action, input, out, callers @ ..] = argv.as_slice() else {
         return Err("expected a command, source and output directory".into());
     };
-    let compile = matches!(action.as_str(), "compile" | "compile-scalar");
+    let compile = matches!(
+        action.as_str(),
+        "compile" | "compile-scalar" | "compile-checked"
+    );
     if !callers.is_empty() && !compile {
         return Err("unexpected arguments".into());
     }
@@ -279,15 +284,22 @@ fn run() -> Result<(), String> {
     let goal = match action.as_str() {
         "reference" => Goal::Outline,
         "compile-scalar" => Goal::Scalar,
+        "compile-checked" => Goal::Checked,
         _ => Goal::Image,
     };
     if callers.is_empty() && (compile || action == "reference") {
         if let pel_core::Route::Graph(unit) = pel_core::route(&src, goal)? {
+            if goal == Goal::Checked {
+                save(out, &[("checks.txt", unit.checks.as_bytes())])?;
+            }
             if compile {
                 return picture(&unit, out);
             }
             return outline(&unit, out);
         }
+    }
+    if goal == Goal::Checked {
+        return Err("tests at run time need one function without callers".into());
     }
     if compile {
         let texts = callers
@@ -324,7 +336,11 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            let texts = env::args()
+                .skip(2)
+                .filter_map(|p| fs::read_to_string(p).ok());
+            let marked = texts.into_iter().find(|text| text.starts_with(MARK));
+            eprintln!("{}", Places::of(&marked.unwrap_or_default()).told(&e));
             ExitCode::FAILURE
         }
     }

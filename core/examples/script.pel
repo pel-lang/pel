@@ -30,6 +30,7 @@ use lua_compile;
 use lua_run;
 use lua_match;
 use lua_codec;
+use library;
 
 const SLOTS_AT: usize = 4096;
 const SLOTS: usize = 8192;
@@ -45,6 +46,20 @@ const F_LOADED: usize = 1;
 const F_READS: usize = 2;
 const F_AMPLE: usize = 4;
 const E_READONLY: usize = 8;
+const F_LIBRARY: usize = 8;
+const F_HEADED: usize = 16;
+const FCALL: usize = b"fcall";
+const FCALL_RO: usize = 8030621189206532966;
+const Z_HELP: usize = b"help";
+const Z_DUMP: usize = b"dump";
+const Z_RESTORE: usize = b"restore";
+const Z_DELETE: usize = b"delete";
+const Z_LIST: usize = b"list";
+const Z_STATS: usize = b"stats";
+const Z_REPLACE: usize = b"replace";
+const Z_WITHCODE: usize = b"withcode";
+const Z_LIBRARYN: usize = b"libraryn";
+const Z_AME: usize = b"ame";
 const WORD_SORT: usize = 1953656691;
 const WORD_GSUB: usize = 1651864423;
 const I_SORT: usize = 134;
@@ -83,7 +98,6 @@ const Z_PUNSUBSC: usize = b"punsubsc";
 const Z_BGREWRIT: usize = b"bgrewrit";
 const Z_EVALSHA_: usize = 9178732360506635877;
 const Z_EVAL_RO: usize = 31369614019622501;
-const L_ERR_FIELD: usize = 7500389;
 const L_OK_FIELD: usize = 27503;
 const E_FORBIDDEN: usize = 1;
 const E_ABSENT: usize = 2;
@@ -127,7 +141,12 @@ fn script_open(g: &mut [u8], limit: usize) -> bool
     g.write_u64_le(H_STACK_END, stack + 1048576);
     g.write_u64_le(H_FRAMES, stack + 1048576);
     g.write_u64_le(H_FRAMES_END, stack + 2097152);
-    g.write_u64_le(H_BASE, stack + 2097152);
+    let mut shelf = g.len() / 64 / 8 * 8;
+    if shelf > 4194304 { shelf = 4194304; }
+    g.write_u64_le(H_LIBS, stack + 2097152);
+    g.write_u64_le(H_LIBS_NEXT, stack + 2097152);
+    g.write_u64_le(H_LIBS_END, stack + 2097152 + shelf);
+    g.write_u64_le(H_BASE, stack + 2097152 + shelf);
     script_limit(g, limit);
     return true;
 }
@@ -244,7 +263,7 @@ fn script_flags(g: &[u8], from: usize, end: usize, d: &mut [u8]) -> (usize, usiz
             a = z + 1;
         }
     }
-    return (0, found);
+    return (0, found | F_HEADED);
 }
 
 fn script_prelude(g: &mut [u8], at: usize) -> usize
@@ -271,20 +290,22 @@ fn script_wants(s: &[u8]) -> bool
     return false;
 }
 
-fn script_compile(g: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+fn script_make(g: &mut [u8], s: &[u8], from: usize, size: usize, d: &mut [u8]) -> (usize, usize)
 {
     let base = g.read_u64_le(H_BASE);
     let hard = base + g.read_u64_le(H_LIMIT) + RESERVE;
-    let mut n = s.len();
+    let mut n = size;
     let mut lead = 0;
-    if script_wants(s) == true { lead = 1684; }
+    let mut wants = script_wants(s);
+    if from > 0 { wants = script_wants(g[from..from + n]); }
+    if wants == true { lead = 1684; }
     if n > 1048576 || base + 3 * (n + lead) + 5242880 > hard {
         d.write(0, b"-ERR the script is too long for script-memory-limit\r\n");
         return (0, 53);
     }
     let text = base + lead;
     if lead > 0 { script_prelude(g, base); }
-    copy(g[text..text + n], s);
+    if from > 0 { lua_move(g, text, from, n); } else { copy(g[text..text + n], s); }
     let mut flags = 0;
     if n > 1 && g[text] == 35 && g[text + 1] == 33 {
         let mut i = 0;
@@ -293,9 +314,11 @@ fn script_compile(g: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
             d.write(0, b"-ERR Invalid script shebang\r\n");
             return (0, 29);
         }
-        let (bad, found) = script_flags(g, text, text + i, d);
-        if bad != 0 { return (0, bad); }
-        flags = found;
+        if from > 0 { flags = F_LIBRARY; } else {
+            let (bad, found) = script_flags(g, text, text + i, d);
+            if bad != 0 { return (0, bad); }
+            flags = found;
+        }
         while i > 0 {
             i = i - 1;
             g[text + i] = 32;
@@ -303,25 +326,32 @@ fn script_compile(g: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
     }
     n = n + lead;
     lua_plan(g, base, n);
+    g.write_u64_le(C_LIBRARY, flags & F_LIBRARY);
     lua_begin(g, 1, base, base + n);
     if g.read_u64_le(C_ERR) == 0 { lua_begin(g, 2, base, base + n); }
     if g.read_u64_le(C_ERR) != 0 { return (0, lua_complaint(g, d)); }
     if g.read_u64_le(H_SCRIPTS) > 6000 { script_sweep(g, false); }
     let mut to = g.read_u64_le(H_CODE_NEXT);
-    let mut size = lua_keep(g, to, g.read_u64_le(H_CODE_END) - to);
-    if size == 0 {
+    let mut kept = lua_keep(g, to, g.read_u64_le(H_CODE_END) - to);
+    if kept == 0 {
         script_sweep(g, false);
         to = g.read_u64_le(H_CODE_NEXT);
-        size = lua_keep(g, to, g.read_u64_le(H_CODE_END) - to);
+        kept = lua_keep(g, to, g.read_u64_le(H_CODE_END) - to);
     }
-    if size == 0 || g.read_u64_le(H_SCRIPTS) > 6000 {
+    if kept == 0 || g.read_u64_le(H_SCRIPTS) > 6000 {
         d.write(0, b"-ERR no room for more scripts, use SCRIPT FLUSH\r\n");
         return (0, 49);
     }
-    g.write_u64_le(H_CODE_NEXT, to + size);
+    g.write_u64_le(H_CODE_NEXT, to + kept);
     g.write_u32_le(to + 4, flags);
     script_note(g, to);
     return (to, 0);
+}
+
+fn script_compile(g: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    let (entry, size) = script_make(g, s, 0, s.len(), d);
+    return (entry, size);
 }
 
 fn script_import(g: &mut [u8], s: &[u8]) -> usize
@@ -343,6 +373,9 @@ fn script_ready(g: &mut [u8], entry: usize, s: &[u8], at: usize, keys: usize, ar
     g.write_u64_le(H_FULL, 0);
     g.write_u64_le(H_ERR, 0);
     g.write_u64_le(M_ON, 0);
+    g.write_u64_le(H_LOADING, 0);
+    g.write_u64_le(H_LIBRARY, g.read_u32_le(entry + 4) & F_LIBRARY);
+    g.write_u64_le(C_LIBRARY, g.read_u32_le(entry + 4) & F_LIBRARY);
     g.write_u64_le(H_SORT, L_NIL);
     g.write_u64_le(H_REPLACE, L_NIL);
     g.write_u64_le(H_WROTE, 0);
@@ -354,6 +387,8 @@ fn script_ready(g: &mut [u8], entry: usize, s: &[u8], at: usize, keys: usize, ar
     lua_names(g, 256);
     let keys_table = lua_table(g);
     let argv_table = lua_table(g);
+    g.write_u64_le(H_KEYS, keys_table);
+    g.write_u64_le(H_ARGV, argv_table);
     let consts = g.read_u32_le(entry + 32);
     let k = lua_alloc(g, 8 * consts + 8, KIND_ARRAY) + 8;
     g.write_u64_le(H_K, k);
@@ -449,7 +484,7 @@ fn script_request(g: &mut [u8], at: usize, n: usize) -> (usize, usize, usize)
             if num_signed(whole) == v || v == SIGN {
                 if whole >> 63 == 1 {
                     g[end] = 45;
-                    end = digits(g, end + 1, 0 - whole);
+                    end = digits(g, end + 1, negated(whole));
                 } else {
                     end = digits(g, end, whole);
                 }
@@ -496,7 +531,7 @@ fn script_count(g: &[u8], from: usize, end: usize) -> usize
         n = n.wrapping_mul(10).wrapping_add(g[p] - 48);
         p = p + 1;
     }
-    if minus == true { return 0 - n; }
+    if minus == true { return negated(n); }
     return n;
 }
 
@@ -601,7 +636,7 @@ fn script_moved(g: &mut [u8], w: usize) -> usize
 {
     if w == PUBLISH_WORD || w == PUBSUB_WORD || w == INFO_WORD || w == ROLE_WORD { return 0; }
     if w == EVAL || w == EVALSHA || w == SCRIPT || w == Z_AUTH || w == Z_RESET || w == Z_SHUTDOWN || w == Z_MONITOR || w == Z_SAVE || w == Z_BGSAVE || w == Z_SLOWLOG || w == Z_DEBUG || w == Z_FUNCTION { return script_error(g, E_FORBIDDEN); }
-    if w == Z_MULTI || w == Z_EXEC || w == Z_DISCARD || w == Z_WATCH || w == Z_UNWATCH || w == Z_SUBSCRIB || w == Z_PSUBSCRI || w == Z_UNSUBSCR || w == Z_PUNSUBSC || w == Z_BGREWRIT || w == Z_EVALSHA_ || w == Z_EVAL_RO { return script_error(g, E_FORBIDDEN); }
+    if w == Z_MULTI || w == Z_EXEC || w == Z_DISCARD || w == Z_WATCH || w == Z_UNWATCH || w == Z_SUBSCRIB || w == Z_PSUBSCRI || w == Z_UNSUBSCR || w == Z_PUNSUBSC || w == Z_BGREWRIT || w == Z_EVALSHA_ || w == Z_EVAL_RO || w == FCALL || w == FCALL_RO { return script_error(g, E_FORBIDDEN); }
     return script_error(g, E_ABSENT);
 }
 
@@ -736,7 +771,14 @@ fn script_unwind(g: &mut [u8], pc: usize) -> bool
 
 fn script_invoke(x: &mut [u64], m: &mut [u8], g: &mut [u8], id: usize, at: usize, n: usize) -> usize
 {
-    if id == 33 || id == 34 { return script_call(x, m, g, at, n, id); }
+    if id == 33 || id == 34 {
+        if g.read_u64_le(H_LOADING) != 0 {
+            g.write(MSG, b"Script attempted to access nonexistent global variable 'call'");
+            return lua_raise(g, 61);
+        }
+        return script_call(x, m, g, at, n, id);
+    }
+    if id == 45 { return library_register(g, at, n); }
     return lua_library(g, id, at, n);
 }
 
@@ -889,8 +931,8 @@ fn script_go(x: &mut [u64], m: &mut [u8], g: &mut [u8], steps: usize) -> usize
                 lua_say(g, S_INDEX, t, 0);
             }
         } else if op == O_CALL {
-            let mut n = bi - 1;
-            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8 - 1; }
+            let mut n = 0;
+            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8 - 1; } else { n = bi - 1; }
             let mut f = g.read_u64_le(a);
             if f >> 48 == T_SYSTEM { f = script_swap(g, a, n); }
             if f >> 48 == T_FUNCTION {
@@ -951,8 +993,8 @@ fn script_go(x: &mut [u64], m: &mut [u8], g: &mut [u8], steps: usize) -> usize
                 lua_say(g, S_CALL, f, 0);
             }
         } else if op == O_RETURN {
-            let mut n = bi - 1;
-            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8; }
+            let mut n = 0;
+            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8; } else { n = bi - 1; }
             let frame = g.read_u64_le(H_FRAME) - FRAME;
             g.write_u64_le(H_FRAME, frame);
             let kind = g.read_u64_le(frame + 40);
@@ -1091,8 +1133,8 @@ fn script_go(x: &mut [u64], m: &mut [u8], g: &mut [u8], steps: usize) -> usize
             }
         } else if op == O_SETLIST {
             let t = g.read_u64_le(a) & L_AT;
-            let mut n = bi - 1;
-            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8 - 1; }
+            let mut n = 0;
+            if bi == 0 { n = (g.read_u64_le(H_TOP) - a) / 8 - 1; } else { n = bi - 1; }
             let mut j = 0;
             if g.read_u32_le(t + 12) == ci - 1 && g.read_u32_le(t + 24) == 0 {
                 let good = lua_reserve(g, t, ci - 1 + n);
@@ -1148,7 +1190,12 @@ fn script_stop(g: &mut [u8]) -> usize
     let _ = lua_blame(g, g.read_u64_le(H_PC) + 8);
     let d = MSG + 64;
     g.write(d, b"ERR Script killed by user with SCRIPT KILL...");
-    g.write_u64_le(H_RESULT, lua_wrap(g, L_ERR_FIELD, 3, lua_string(g, d, 45)));
+    let mut n = 45;
+    if g.read_u64_le(H_LOADING) == LOADS {
+        g.write(d, b"ERR FUNCTION LOAD timeout");
+        n = 25;
+    }
+    g.write_u64_le(H_RESULT, lua_wrap(g, L_ERR_FIELD, 3, lua_string(g, d, n)));
     return 0;
 }
 
@@ -1224,7 +1271,7 @@ fn script_render(g: &mut [u8], value: usize) -> (usize, usize)
             p = p + 1;
             if n >> 63 == 1 {
                 g[p] = 45;
-                p = digits(g, p + 1, 0 - n);
+                p = digits(g, p + 1, negated(n));
             } else {
                 p = digits(g, p, n);
             }
@@ -1336,11 +1383,82 @@ fn script_sorry(g: &mut [u8]) -> (usize, usize)
         p = lua_spell(g, p + 5, v);
     }
     g.write(p, b" script: ");
-    p = script_hex(g, p + 9, g.read_u64_le(H_ENTRY) + 8);
-    g.write(p, b", on @user_script:");
-    p = digits(g, p + 18, g.read_u64_le(H_LINE));
+    if g.read_u64_le(H_LIBRARY) != 0 {
+        let k = g.read_u64_le(H_TITLE_N);
+        lua_move(g, p + 9, g.read_u64_le(H_TITLE), k);
+        p = p + 9 + k;
+        g.write(p, b", on @user_function:");
+        p = p + 20;
+    } else {
+        p = script_hex(g, p + 9, g.read_u64_le(H_ENTRY) + 8);
+        g.write(p, b", on @user_script:");
+        p = p + 18;
+    }
+    p = digits(g, p, g.read_u64_le(H_LINE));
     g.write(p, b".\r\n");
     return script_settle(g, from, p + 3);
+}
+
+fn library_failed(g: &mut [u8]) -> (usize, usize)
+{
+    let v = g.read_u64_le(H_RESULT);
+    let mut w = v;
+    let from = g.read_u64_le(H_HARD) - 4096;
+    g.write(from, b"-ERR Error registering functions: ");
+    let mut p = from + 34;
+    if v >> 48 == T_TABLE { w = script_field(g, v & L_AT, L_ERR_FIELD, 3); } else {
+        g.write(p, b"ERR ");
+        p = p + 4;
+    }
+    if w >> 48 == T_STRING {
+        let (a, k) = lua_text_of(g, w);
+        let mut i = 0;
+        while i < k && i < 2048 {
+            let mut c = g[a + i];
+            if c < 32 { c = 32; }
+            g[p] = c;
+            p = p + 1;
+            i = i + 1;
+        }
+    } else {
+        g.write(p, b"unknown error");
+        p = p + 13;
+    }
+    g.write(p, b"\r\n");
+    return (from, p + 2 - from);
+}
+
+fn library_enter(g: &mut [u8]) -> usize
+{
+    g.write_u64_le(H_LOADING, 0);
+    let stack = g.read_u64_le(H_STACK);
+    g.write_u64_le(H_FRAME, g.read_u64_le(H_FRAMES));
+    g.write_u64_le(stack, g.read_u64_le(H_FOUND));
+    g.write_u64_le(stack + 8, g.read_u64_le(H_KEYS));
+    g.write_u64_le(stack + 16, g.read_u64_le(H_ARGV));
+    if g.read_u64_le(H_FOUND) == L_NIL || lua_enter_function(g, stack, 2, stack, 2, 2, 0, 0, 0) == 0 {
+        g.write_u64_le(H_ERR, 0);
+        g.write(MSG + 64, b"ERR Function not found");
+        g.write_u64_le(H_RESULT, lua_string(g, MSG + 64, 22));
+        return S_FAILED;
+    }
+    return S_PAUSED;
+}
+
+fn script_rule(g: &[u8]) -> usize
+{
+    let entry = g.read_u64_le(H_ENTRY);
+    let mut flags = g.read_u32_le(entry + 4);
+    if flags & F_LIBRARY != 0 {
+        if g.read_u64_le(H_LOADING) == LOADS { return 2; }
+        flags = g.read_u32_le(g.read_u64_le(H_TITLE) - 12);
+        if flags & 2 != 0 { return 1; }
+        if flags & 1 != 0 { return 0; }
+        return 2;
+    }
+    if flags & F_AMPLE != 0 { return 1; }
+    if flags & F_HEADED != 0 && flags & F_READS == 0 { return 2; }
+    return 0;
 }
 
 fn script_close(g: &mut [u8], state: usize) -> usize
@@ -1350,7 +1468,16 @@ fn script_close(g: &mut [u8], state: usize) -> usize
     if used > g.read_u64_le(H_PEAK) { g.write_u64_le(H_PEAK, used); }
     let mut from = 0;
     let mut n = 0;
-    if state == S_DONE {
+    if g.read_u64_le(H_LOADING) == LOADS {
+        g.write_u64_le(H_LOADING, 0);
+        from = g.read_u64_le(H_HARD) - 4096;
+        if state == S_DONE { n = library_done(g, from); } else {
+            let (a, b) = library_failed(g);
+            from = a;
+            n = b;
+        }
+        let (_, _) = script_settle(g, from, from + n);
+    } else if state == S_DONE {
         let (a, b) = script_render(g, g.read_u64_le(H_RESULT));
         from = a;
         n = b;
@@ -1394,6 +1521,12 @@ fn script_begin(g: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> (usize, us
 {
     let (_, _, n, _, _, a, b, p) = parse(s);
     let mut entry = 0;
+    if n < 3 && (verb == Z_EVAL_RO || verb == Z_EVALSHA_) {
+        d.write(0, b"-ERR wrong number of arguments for 'eval_ro' command\r\n");
+        if verb == Z_EVAL_RO { return (S_FAILED, 54); }
+        d.write(0, b"-ERR wrong number of arguments for 'evalsha_ro' command\r\n");
+        return (S_FAILED, 57);
+    }
     if n < 3 {
         d.write(0, b"-ERR wrong number of arguments for 'eval' command\r\n");
         if verb == EVAL { return (S_FAILED, 51); }
@@ -1436,6 +1569,250 @@ fn script_begin(g: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> (usize, us
         return (S_FAILED, 74);
     }
     return (S_PAUSED, 0);
+}
+
+fn library_begin(g: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> (usize, usize)
+{
+    let (_, _, n, _, _, a, b, p) = parse(s);
+    if n < 3 {
+        d.write(0, b"-ERR wrong number of arguments for 'fcall' command\r\n");
+        if verb == FCALL { return (S_FAILED, 52); }
+        d.write(0, b"-ERR wrong number of arguments for 'fcall_ro' command\r\n");
+        return (S_FAILED, 55);
+    }
+    let name = g.read_u64_le(H_BASE) - 1024;
+    let size = b - a;
+    let mut r = 0;
+    let mut f = 0;
+    if size <= 1024 {
+        copy(g[name..name + size], s[a..b]);
+        let (x, y) = library_owner(g, name, size, 0);
+        r = x;
+        f = y;
+    }
+    if f == 0 {
+        d.write(0, b"-ERR Function not found\r\n");
+        return (S_FAILED, 25);
+    }
+    let (next, c, e) = item(s, p);
+    let (good, k) = integer(s[c..e]);
+    if good == false {
+        d.write(0, b"-ERR Bad number of keys provided\r\n");
+        return (S_FAILED, 34);
+    }
+    if k < ZERO {
+        d.write(0, b"-ERR Number of keys can't be negative\r\n");
+        return (S_FAILED, 39);
+    }
+    let keys = k - ZERO;
+    if keys > n - 3 {
+        d.write(0, b"-ERR Number of keys can't be greater than number of args\r\n");
+        return (S_FAILED, 58);
+    }
+    let reads = g.read_u32_le(f + 4) & 1;
+    if g.read_u64_le(H_WANT) == 1 && g.read_u32_le(f + 4) & 3 == 0 {
+        d.write(0, b"-OOM command not allowed when used memory > 'maxmemory'.\r\n");
+        return (S_FAILED, 58);
+    }
+    if verb == FCALL_RO && reads == 0 {
+        d.write(0, b"-ERR Can not execute a script with write flag using *_ro command.\r\n");
+        return (S_FAILED, 67);
+    }
+    let mut entry = script_find(g, r + SHELF_SHA);
+    if entry == 0 {
+        lua_move(g, C_SHA, r + SHELF_SHA, 20);
+        let (made, bad) = script_make(g, s[0..0], r + SHELF_TEXT + g.read_u32_le(r + SHELF_NAME), g.read_u32_le(r + SHELF_CODE), d);
+        if made == 0 { return (S_FAILED, bad); }
+        entry = made;
+    }
+    g.write_u64_le(H_CALLS, g.read_u64_le(H_CALLS) + 1);
+    let ready = script_ready(g, entry, s, next, keys, n - 3 - keys);
+    if ready == 0 {
+        d.write(0, b"-ERR not enough memory: the arguments need more than script-memory-limit\r\n");
+        return (S_FAILED, 74);
+    }
+    if reads != 0 { g.write_u64_le(H_READS, F_READS); }
+    g.write_u64_le(H_LOADING, SEEKS);
+    g.write_u64_le(H_FOUND, L_NIL);
+    g.write_u64_le(H_TITLE, f + 16);
+    g.write_u64_le(H_TITLE_N, size);
+    return (S_PAUSED, 0);
+}
+
+fn library_start(g: &mut [u8], s: &[u8], replace: bool, d: &mut [u8]) -> (usize, usize)
+{
+    let bad = library_open(g, s, replace, d);
+    if bad != 0 { return (S_FAILED, bad); }
+    let r = g.read_u64_le(H_LIBS_NEXT);
+    let mut entry = script_find(g, r + SHELF_SHA);
+    if entry == 0 {
+        lua_move(g, C_SHA, r + SHELF_SHA, 20);
+        let (made, size) = script_make(g, s[0..0], r + SHELF_TEXT + g.read_u32_le(r + SHELF_NAME), s.len(), d);
+        if made == 0 { return (S_FAILED, size); }
+        entry = made;
+    }
+    let ready = script_ready(g, entry, s[0..0], 0, 0, 0);
+    if ready == 0 {
+        d.write(0, b"-ERR not enough memory: the library needs more than script-memory-limit\r\n");
+        return (S_FAILED, 73);
+    }
+    g.write_u64_le(H_LOADING, LOADS);
+    return (S_PAUSED, 0);
+}
+
+fn library_load(g: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
+{
+    let (_, _, n, _, _, _, _, p) = parse(s);
+    if n < 3 {
+        d.write(0, b"-ERR wrong number of arguments for 'function|load' command\r\n");
+        return (S_FAILED, 60);
+    }
+    let mut q = p;
+    let mut replace = false;
+    let mut i = 3;
+    while i < n {
+        let (next, c, e) = item(s, q);
+        q = next;
+        let w = word(s, c, e);
+        if w != Z_REPLACE {
+            d.write(0, b"-ERR Unknown option given: ");
+            let mut k = 0;
+            while k < 128 && c + k < e {
+                let mut v = s[c + k];
+                if v < 32 { v = 32; }
+                d[27 + k] = v;
+                k = k + 1;
+            }
+            d.write(27 + k, b"\r\n");
+            return (S_FAILED, 29 + k);
+        }
+        replace = true;
+        i = i + 1;
+    }
+    let (_, a, b) = item(s, q);
+    let (state, size) = library_start(g, s[a..b], replace, d);
+    return (state, size);
+}
+
+fn library_answer(g: &mut [u8], from: usize, n: usize) -> usize
+    ensures g.read_u64_le(H_OUT) + g.read_u64_le(H_OUT_N) <= g.read_u64_le(H_HEAP)
+{
+    let (_, _) = script_settle(g, from, from + n);
+    g.write_u64_le(H_OUT, from);
+    g.write_u64_le(H_OUT_N, n);
+    return n;
+}
+
+fn library_admin(g: &mut [u8], s: &[u8]) -> usize
+{
+    let mut star: [u8; 8];
+    let (_, _, n, _, _, a, b, p) = parse(s);
+    let from = g.read_u64_le(H_BASE);
+    let end = from + g.read_u64_le(H_LIMIT) + RESERVE;
+    let mut w = 0;
+    let mut e = 0;
+    if n > 1 {
+        if b - a <= 8 { w = word(s, a, b); }
+    }
+    if w == Z_LIST {
+        let mut q = p;
+        let mut i = 2;
+        let mut code = false;
+        let mut x = 0;
+        let mut y = 0;
+        while i < n {
+            let (next, u, v) = item(s, q);
+            q = next;
+            i = i + 1;
+            let mut named = false;
+            if v - u == 11 && word(s, u, u + 8) == Z_LIBRARYN && word(s, u + 8, v) == Z_AME { named = true; }
+            let mut coded = false;
+            if v - u == 8 && word(s, u, v) == Z_WITHCODE && code == false { coded = true; }
+            if x != y { named = false; }
+            if coded == true { code = true; } else if named == true && i < n {
+                let (after, c, d) = item(s, q);
+                q = after;
+                i = i + 1;
+                x = c;
+                y = d;
+            } else if named == true {
+                g.write(from, b"-ERR library name argument was not given\r\n");
+                return library_answer(g, from, 42);
+            } else {
+                g.write(from, b"-ERR Unknown argument ");
+                let mut k = 0;
+                while k < 128 && u + k < v {
+                    let mut c = s[u + k];
+                    if c < 32 { c = 32; }
+                    g[from + 22 + k] = c;
+                    k = k + 1;
+                }
+                g.write(from + 22 + k, b"\r\n");
+                return library_answer(g, from, 24 + k);
+            }
+        }
+        if y == x {
+            star[0] = 42;
+            e = library_list(g, from, end, star[0..1], code);
+        } else { e = library_list(g, from, end, s[x..y], code); }
+        if e == 0 {
+            g.write(from, b"-ERR the list of functions does not fit into script-memory-limit\r\n");
+            return library_answer(g, from, 66);
+        }
+        return library_answer(g, from, e - from);
+    }
+    if w == Z_STATS && n == 2 {
+        let (count, functions) = library_counts(g);
+        g.write(from, b"*4\r\n$14\r\nrunning_script\r\n$-1");
+        return library_answer(g, from, library_engines(g, from + 28, count, functions) - from);
+    }
+    if w == Z_KILL && n == 2 {
+        g.write(from, b"-NOTBUSY No scripts in execution right now.\r\n");
+        return library_answer(g, from, 45);
+    }
+    if w == Z_DELETE && n == 3 {
+        let (_, u, v) = item(s, p);
+        let mut r = 0;
+        if v - u <= 1024 {
+            copy(g[from..from + (v - u)], s[u..v]);
+            r = library_named(g, from, v - u);
+        }
+        if r == 0 {
+            g.write(from, b"-ERR Library not found\r\n");
+            return library_answer(g, from, 24);
+        }
+        let last = g.read_u64_le(H_LIBS_NEXT);
+        g.write_u64_le(H_LIBS_NEXT, last - library_drop(g, r, last));
+        g.write(from, b"+OK\r\n");
+        return library_answer(g, from, 5);
+    }
+    if w == Z_FLUSH && n <= 3 {
+        if n == 3 {
+            let (_, u, v) = item(s, p);
+            let how = word(s, u, v);
+            if how != Z_ASYNC && how != Z_SYNC {
+                g.write(from, b"-ERR FUNCTION FLUSH only supports SYNC|ASYNC option\r\n");
+                return library_answer(g, from, 53);
+            }
+        }
+        g.write_u64_le(H_LIBS_NEXT, g.read_u64_le(H_LIBS));
+        g.write_u64_le(H_LIBS_NEW, 1);
+        g.write(from, b"+OK\r\n");
+        return library_answer(g, from, 5);
+    }
+    if w == Z_HELP && n == 2 {
+        g.write(from, b"*9\r\n+FUNCTION LOAD [REPLACE] text\r\n+FUNCTION DELETE library\r\n+FUNCTION LIST [LIBRARYNAME pattern] [WITHCODE]\r\n+FUNCTION STATS\r\n+FUNCTION KILL\r\n");
+        g.write(from + 143, b"+FUNCTION FLUSH [ASYNC|SYNC]\r\n+FUNCTION DUMP\r\n+FUNCTION RESTORE payload [FLUSH|APPEND|REPLACE]\r\n+FUNCTION HELP\r\n");
+        return library_answer(g, from, 255);
+    }
+    if w == Z_FLUSH || w == Z_RESTORE && n > 4 {
+        g.write(from, b"-ERR unknown subcommand or wrong number of arguments for '");
+        copy(g[from + 58..from + 58 + (b - a)], s[a..b]);
+        g.write(from + 58 + (b - a), b"'. Try FUNCTION HELP.\r\n");
+        return library_answer(g, from, 81 + (b - a));
+    }
+    g.write(from, b"-ERR syntax error\r\n");
+    return library_answer(g, from, 19);
 }
 
 fn script_admin(g: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
@@ -1490,6 +1867,20 @@ fn script_admin(g: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         d.write(0, b"-NOTBUSY No scripts in execution right now.\r\n");
         return 45;
     }
-    d.write(0, b"-ERR unknown subcommand or wrong number of arguments. Try SCRIPT HELP.\r\n");
-    return 72;
+    if w == Z_HELP && n == 2 {
+        d.write(0, b"*5\r\n+SCRIPT LOAD text\r\n+SCRIPT EXISTS sha1 [sha1 ...]\r\n+SCRIPT FLUSH [ASYNC|SYNC]\r\n+SCRIPT KILL\r\n+SCRIPT HELP\r\n");
+        return 111;
+    }
+    if w == Z_DEBUG && n == 3 {
+        let (_, c, e) = item(s, p);
+        if e - c == 2 && s[c] | 32 == 110 && s[c + 1] | 32 == 111 { return okay(d); }
+        d.write(0, b"-ERR the debugger of scripts is not supported\r\n");
+        return 47;
+    }
+    if w == Z_FLUSH {
+        d.write(0, b"-ERR SCRIPT FLUSH only support SYNC|ASYNC option\r\n");
+        return 50;
+    }
+    d.write(0, b"-ERR syntax error\r\n");
+    return 19;
 }

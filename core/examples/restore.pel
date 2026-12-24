@@ -8,10 +8,15 @@ use containers;
 use commands;
 use walk;
 
-fn log_repeat(t: &mut [u64], m: &mut [u8], request: &[u8], d: &mut [u8]) -> bool
+const NOT_TAKEN: usize = 1;
+const TOO_FULL: usize = 2;
+const NOT_READ: usize = 3;
+const NO_MEMORY: usize = b"-OOM";
+
+fn log_repeat(t: &mut [u64], m: &mut [u8], request: &[u8], d: &mut [u8]) -> usize
     requires t.len() >= 1056
 {
-    if d.len() < 4096 || request.len() == 0 { return false; }
+    if d.len() < 4096 || request.len() == 0 { return NOT_READ; }
     let pool = t[POOL];
     if pool != 0 && pool < m.len() { m.write_u32_le(pool + REPLAY, 1); }
     let (size, used) = serve_more(t, m, request, d);
@@ -20,8 +25,10 @@ fn log_repeat(t: &mut [u64], m: &mut [u8], request: &[u8], d: &mut [u8]) -> bool
         m.write_u64_le(t[CAP], 0);
         t[LOST] = 0;
     }
-    if used != request.len() || size == 0 { return false; }
-    return d[0] != b'-';
+    if used != request.len() || size == 0 { return NOT_READ; }
+    if d[0] != b'-' { return 0; }
+    if d.read_u32_le(0) == NO_MEMORY { return TOO_FULL; }
+    return NOT_TAKEN;
 }
 
 fn log_one(t: &mut [u64], m: &mut [u8], kind: usize, key: &[u8], value: &[u8], time: usize) -> bool
@@ -62,26 +69,37 @@ fn log_entry(e: &[u8], at: usize) -> (usize, usize)
     return (at + 17 + k, at + 17 + k + v);
 }
 
-fn log_part(t: &mut [u64], m: &mut [u8], e: &[u8], d: &mut [u8], from: usize, budget: usize) -> usize
+fn log_walk(t: &mut [u64], m: &mut [u8], e: &[u8], d: &mut [u8], from: usize, budget: usize) -> (usize, usize)
     requires t.len() >= 1056, from <= e.len(), e.len() < 9223372036854775808
-    ensures result <= e.len() || result == e.len() + 1
+    ensures result.0 <= e.len()
 {
     let mut at = from;
     while at < e.len() && at - from < budget
         invariant from <= at, at <= e.len()
     {
         let (mid, end) = log_entry(e, at);
-        if end == 0 { return e.len() + 1; }
+        if end == 0 { return (at, NOT_READ); }
         if e[at] == 5 {
-            if log_repeat(t, m, e[mid..end], d) == false { return e.len() + 1; }
+            let state = log_repeat(t, m, e[mid..end], d);
+            if state != 0 { return (at, state); }
         } else if e[at] == REAPED {
             log_reap(t, m, e[at + 17..mid], e.read_u64_le(at + 9));
         } else {
+            if e[at] == 2 { kinds_empty(t, m, e[at + 17..mid]); }
             let good = log_one(t, m[0..t[CAP]], e[at], e[at + 17..mid], e[mid..end], e.read_u64_le(at + 9));
-            if good == false { return e.len() + 1; }
+            if good == false { return (at, TOO_FULL); }
         }
         at = end;
     }
+    return (at, 0);
+}
+
+fn log_part(t: &mut [u64], m: &mut [u8], e: &[u8], d: &mut [u8], from: usize, budget: usize) -> usize
+    requires t.len() >= 1056, from <= e.len(), e.len() < 9223372036854775808
+    ensures result <= e.len() || result == e.len() + 1
+{
+    let (at, state) = log_walk(t, m, e, d, from, budget);
+    if state != 0 { return e.len() + 1; }
     return at;
 }
 
@@ -99,29 +117,6 @@ fn log_strings(t: &mut [u64], m: &mut [u8], e: &[u8]) -> bool
         at = end;
     }
     return true;
-}
-
-fn log_frames(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], from: usize, frames: usize) -> usize
-    requires t.len() >= 1056, from <= s.len(), s.len() < 9223372036854775808
-{
-    let mut at = from;
-    let mut left = frames;
-    while left > 0
-        invariant at <= s.len()
-    {
-        let room = s.len() - at;
-        if room < 32 { return left; }
-        let size = s.read_u64_le(at);
-        if size > room - 32 { return left; }
-        if s.read_u64_le(at + 16) > t[CLOCK] { t[CLOCK] = s.read_u64_le(at + 16); }
-        let done = log_part(t, m, s[at + 24..at + 24 + size], d, 0, size);
-        if done != size { return left; }
-        let n = (size + 7) / 8 * 8 + 32;
-        if n > room { return left; }
-        at = at + n;
-        left = left - 1;
-    }
-    return 0;
 }
 
 pub fn log_replay(t: &mut [u64], m: &mut [u8], s: &[u8], from: usize, frames: usize) -> usize

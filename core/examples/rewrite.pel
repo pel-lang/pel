@@ -5,6 +5,7 @@ use disk;
 use cache;
 use restore;
 use load;
+use trouble;
 use kinds;
 use server;
 
@@ -27,8 +28,13 @@ const FULL: usize = 112;
 const DIRTY: usize = 120;
 const LOG: usize = 128;
 const EMITTED: usize = 184;
-const POOLED: usize = 192;
+const LOWER: usize = 192;
 const NOTED: usize = 200;
+const WARNED: usize = 208;
+const MIDDLE: usize = 216;
+const CHECKED_GOOD: usize = 1002;
+const CHECKED_BAD: usize = 1003;
+const MEND: usize = 1004;
 
 struct Share { cap: usize, pool: usize }
 
@@ -85,9 +91,8 @@ fn rewrite_open(names: &[u8], n: Names, t: &mut [u64], r: &mut [u8]) -> usize wi
     requires t.len() >= 1056, PLAN <= r.len()
 {
     let l = log_at(r);
-    let whole = l.cap + r.read_u64_le(POOLED);
     r.write_u64_le(PHASE, IDLE);
-    if r.len() < PLAN + 8192 || whole > r.len() - PLAN - 8192 {
+    if r.len() < PLAN + l.cap + 131072 {
         return IDLE;
     }
     let lost = read_from(l.file, r[0..LOG_HEAD], 0);
@@ -103,7 +108,7 @@ fn rewrite_open(names: &[u8], n: Names, t: &mut [u64], r: &mut [u8]) -> usize wi
         return IDLE;
     }
     cache_open(t, l.end, l.cap);
-    kinds_open(t, r[PLAN..PLAN + whole], l.cap, l.end);
+    kinds_open(t, r[PLAN..r.len()], l.cap, l.end);
     t[MOST] = 1 << 40;
     let first = log_open(r[0..LOG_HEAD], l.generation + 1, LOG_HEAD);
     put_place(r, READ, Place { end: LOG_HEAD, seq: 0, prev: before });
@@ -166,10 +171,35 @@ fn frame_out(s: &mut [u8], b: &mut [u8], time: usize) -> (usize, usize) with io
     return (size, slow);
 }
 
-fn apply_part(source: usize, t: &mut [u64], r: &mut [u8], low: usize) -> (usize, usize) with io
-    requires t.len() >= 1056, PLAN <= low, low + 80 <= r.len(), r.len() < 9223372036854775808
+fn copy_low(source: usize, r: &mut [u8], cap: usize, at: usize) -> (usize, usize) with io
+    requires PLAN <= r.len()
 {
-    let mid = low + (r.len() - low) / 2;
+    let last = r.len() / 8 * 8;
+    let error = read_from(source, r[last - 24..last], at);
+    if error != 0 {
+        return (0, error);
+    }
+    let size = r.read_u64_le(last - 24);
+    if size > last {
+        return (0, LARGE);
+    }
+    let part = size / 8 * 8 + 48;
+    let top = kinds_top(r, PLAN + cap);
+    let mut talk = last / 64 * 8;
+    if top + part + talk > last {
+        talk = last / 512 * 8;
+    }
+    if top + part + talk > last {
+        return (0, LARGE);
+    }
+    r.write_u64_le(MIDDLE, last - talk);
+    r.write_u64_le(LOWER, last - talk - part);
+    return (part, 0);
+}
+
+fn apply_part(source: usize, t: &mut [u64], r: &mut [u8], cap: usize) -> (usize, usize) with io
+    requires t.len() >= 1056, PLAN + 80 <= r.len(), r.len() < 9223372036854775808
+{
     let p = place_at(r, READ);
     let mut full = r.read_u64_le(FULL);
     if full == 0 {
@@ -177,15 +207,29 @@ fn apply_part(source: usize, t: &mut [u64], r: &mut [u8], low: usize) -> (usize,
             r.write_u64_le(PHASE, DUMP);
             return (1, 0);
         }
-        let (n, error) = frame_in(source, r[low..mid], p);
+        let (part, none) = copy_low(source, r, cap, p.end);
+        if none != 0 {
+            return (0, none);
+        }
+        let lower = r.read_u64_le(LOWER);
+        let (n, error) = frame_in(source, r[lower..lower + part], p);
         if error != 0 {
             return (0, error);
         }
         full = n;
     }
+    let low = r.read_u64_le(LOWER);
+    let mid = r.read_u64_le(MIDDLE);
     let size = r.read_u64_le(low);
-    let done = log_part(t, r[PLAN..low], r[low + 24..low + 24 + size], r[mid..r.len()], r.read_u64_le(FROM), PIECE);
-    if done > size {
+    let (done, state) = log_walk(t, r[PLAN..low], r[low + 24..low + 24 + size], r[mid..r.len()], r.read_u64_le(FROM), PIECE);
+    if state != 0 {
+        if r.read_u64_le(WARNED) == 0 {
+            r.write_u64_le(WARNED, 1);
+            let mute = tell_entry(p.end + 24 + done, r[low + 24 + done..low + 24 + size], r[mid..r.len()], state);
+            if mute != 0 {
+                return (0, LARGE);
+            }
+        }
         return (0, LARGE);
     }
     if done < size {
@@ -209,6 +253,9 @@ fn dump_part(s: &mut [u8], t: &[u64], m: &[u8], b: &mut [u8]) -> (usize, usize) 
     let mut from = s.read_u64_le(FROM);
     let mut part = s.read_u64_le(EMITTED);
     let mut room = PIECE;
+    if room > b.len() / 8 {
+        room = b.len() / 8 + 40;
+    }
     b.write_u64_le(0, 0);
     while room != 0 {
         if room > b.len() {
@@ -269,21 +316,22 @@ fn rewrite_step(names: &[u8], n: Names, t: &mut [u64], r: &mut [u8], budget: usi
     requires t.len() >= 1056, PLAN + 40 <= r.len(), r.len() < 9223372036854775808
 {
     let l = log_at(r);
-    let low = PLAN + l.cap + r.read_u64_le(POOLED);
     let mut left = budget;
     while left > 0 {
         let mut spent = 0;
         let mut error = 0;
         let phase = r.read_u64_le(PHASE);
         if phase == APPLY {
-            let (size, bad) = apply_part(l.file, t, r, low);
+            let (size, bad) = apply_part(l.file, t, r, l.cap);
             spent = size;
             error = bad;
         } else if phase == DUMP {
+            let low = kinds_top(r, PLAN + l.cap);
             let (size, bad) = dump_part(r[0..PLAN], t, r[PLAN..low], r[low..r.len()]);
             spent = size;
             error = bad;
         } else if r.read_u64_le(READ) < l.end {
+            let low = kinds_top(r, PLAN + l.cap);
             let (size, bad) = copy_part(l.file, r[0..PLAN], r[low..r.len()]);
             spent = size;
             error = bad;
@@ -319,17 +367,56 @@ fn commit(m: &mut [u8], l: Log, time: usize) -> (Log, usize) with io
     return (Log { end: next.end, seq: next.seq, prev: next.prev, ..l }, error);
 }
 
-fn log_restore(t: &mut [u64], m: &mut [u8], r: &mut [u8], names: &[u8], n: Names, seed: usize, share: Share) -> (Log, usize) with io
+fn log_mend(t: &mut [u64], file: usize, r: &mut [u8], names: &[u8], n: Names, p: Place, size: usize, how: usize, k: &[u64]) -> usize with io
+    requires k.len() == 104
+{
+    let mut torn = false;
+    let mut kept = 0;
+    if size != p.end && (how != CUT_BAD || k[0] == 0) {
+        torn = true;
+        let mute = tell_tail(file, r, p, size, 0, names[0..n.path - 1]);
+        if mute != 0 && mute != TOLD {
+            return mute;
+        }
+    }
+    if how != CHECK_LOG {
+        let (made, bad) = keep_part(file, 0, size, names[0..n.path - 1], 1, names[n.next..n.folder], r);
+        if bad != 0 {
+            return bad;
+        }
+        kept = made;
+        let (_, open) = close(file);
+        if open != 0 {
+            return open;
+        }
+    }
+    let mute = tell_counts(k, how, kept, names[0..n.path - 1]);
+    if mute != 0 {
+        return mute;
+    }
+    if how != CHECK_LOG {
+        return MEND;
+    }
+    if k[0] != 0 || torn == true {
+        return CHECKED_BAD;
+    }
+    return CHECKED_GOOD;
+}
+
+fn log_restore(t: &mut [u64], m: &mut [u8], r: &mut [u8], names: &[u8], n: Names, seed: usize, share: Share, how: usize, k: &mut [u64]) -> (Log, usize) with io
     requires t.len() >= 1056, 80 <= r.len(), r.len() < 9223372036854775808
 {
     let cap = share.cap;
     let none = Log { file: 0, end: 0, seq: 0, prev: 0, cap: cap, base: 0, generation: 0 };
+    k[0] = 0;
+    k[1] = 0;
+    k[2] = 0;
     cache_open(t, seed, cap);
     m.write_u64_le(cap, 0);
     kinds_open(t, m, m.len() - share.pool, seed);
     t[MOST] = 1 << 40;
     let (file, missing) = open_both(names[0..n.path]);
-    if missing == MISSING {
+    if missing == MISSING && how == AS_IS {
         let (made, bad) = log_create(names, n, r[0..LOG_HEAD]);
         if bad != 0 {
             return (none, bad);
@@ -349,8 +436,7 @@ fn log_restore(t: &mut [u64], m: &mut [u8], r: &mut [u8], names: &[u8], n: Names
         return (none, error);
     }
     let generation = r.read_u64_le(8);
-    let half = r.len() / 2;
-    let (p, tail) = log_stream(t, m, r[0..half], r[half..r.len()], file, size, first);
+    let (p, tail) = log_stream(t, m, r, file, size, first, how, k);
     if tail.error != 0 {
         let (_, open) = close(file);
         if open != 0 {
@@ -358,10 +444,17 @@ fn log_restore(t: &mut [u64], m: &mut [u8], r: &mut [u8], names: &[u8], n: Names
         }
         return (none, tail.error);
     }
+    if how != AS_IS {
+        return (none, log_mend(t, file, r, names, n, p, size, how, k));
+    }
     if p.end < base {
+        let mute = tell_tail(file, r, p, size, 0, names[0..n.path - 1]);
+        if mute != 0 {
+            return (none, mute);
+        }
         return (none, DAMAGED);
     }
-    let lost = log_settle(file, r, names[n.next..n.folder], p, tail.last, size);
+    let lost = log_settle(file, r, names[0..n.path - 1], names[n.next..n.folder], p, tail.last, size);
     return (Log { file: file, end: p.end, seq: p.seq, prev: p.prev, cap: cap, base: base, generation: generation }, lost);
 }
 

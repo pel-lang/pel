@@ -1,0 +1,35 @@
+
+fn put_aside(t: &mut [u8], to: usize, from: usize, n: usize) -> usize
+    requires t.len() == ROOM, to + n <= ROOM, from + n <= ROOM
+{
+    let mut i = 0;
+    while i < n
+        invariant i <= n
+    {
+        t[to + i] = t[from + i];
+        i = i + 1;
+    }
+    return 0;
+}
+
+pub fn rehearse(t: &mut [u8], text: &[u8], first: usize, last: usize) -> usize
+    stack 8192
+{
+    if t.len() != ROOM || first < 32 || last < first || text.len() < last { return 1; }
+    if text.len() > OUT { return 1; }
+    wipe(t, 0, ROOM);
+    copied(t, SHARED, text[0..32]);
+    heard(t, text[32..first]);
+    handshake_keys(t);
+    put_aside(t, TEXT, IN_SECRET, 64);
+    heard(t, text[first..last]);
+    finished(t, OUT_SECRET);
+    put_aside(t, TEXT + 64, PROOF, 32);
+    heard(t, text[last..text.len()]);
+    data_keys(t);
+    finished(t, IN_SECRET);
+    put_aside(t, TEXT + 96, NEXT, 32);
+    put_aside(t, TEXT + 128, OUT_SECRET, 32);
+    put_aside(t, TEXT + 160, PROOF, 32);
+    return 0;
+}

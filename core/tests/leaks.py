@@ -2,22 +2,24 @@ import struct
 import sys
 
 LISTED = frozenset(
-    """add adc and bfi bic ccmn ccmp clz cmn cmp csel csinc csinv csneg dup eon eor extr
+    """add adds adc adcs adr and bfi bic ccmn ccmp clz cmn cmp csel csinc csinv csneg dup eon eor extr
     ins ldp ldr ldrb ldrh lsl lsr madd mov movk msub mul orn orr rbit rev rev16 rev32 ror
-    sbc shl stp str strb strh sub tst ubfm ubfx umov umulh ushr""".split()
+    sbc sbcs shl stp str strb strh sub subs tst ubfm ubfx umov umulh ushr""".split()
 )
 FLAGS = frozenset(("cmp", "cmn", "tst", "ccmp", "ccmn"))
-READS_FLAGS = frozenset(
-    ("csel", "csinc", "csinv", "csneg", "ccmp", "ccmn", "adc", "sbc")
-)
+READS = frozenset("adc adcs ccmn ccmp csel csinc csinv csneg sbc sbcs".split())
+SETS = frozenset(("adcs", "adds", "sbcs", "subs"))
 
 
 class Value:
-    __slots__ = ("kinds", "number", "region", "secret")
+    __slots__ = ("kinds", "least", "number", "region", "secret")
 
-    def __init__(self, secret=False, kinds=frozenset(), number=None, region=None):
+    def __init__(
+        self, secret=False, kinds=frozenset(), number=None, region=None, least=0
+    ):
         self.secret, self.kinds, self.number = secret, kinds, number
         self.region = number if region is None and "stack" in kinds else region
+        self.least = least if number is None else number
 
     def __eq__(self, other):
         return all(getattr(self, k) == getattr(other, k) for k in self.__slots__)
@@ -27,8 +29,8 @@ class Value:
     def join(self, other):
         number = self.number if self.number == other.number else None
         region = self.region if self.region == other.region else None
-        kinds = self.kinds | other.kinds
-        return Value(self.secret or other.secret, kinds, number, region)
+        kinds, least = self.kinds | other.kinds, min(self.least, other.least)
+        return Value(self.secret or other.secret, kinds, number, region, least)
 
 
 NONE = Value()
@@ -83,11 +85,13 @@ def decode(w, at):
         return Step("if", ins=reg(d), to=at + 4 * signed(w >> 5 & 0x7FFFF, 19))
     if w & 0x7E000000 == 0x36000000:
         return Step("if", ins=reg(d), to=at + 4 * signed(w >> 5 & 0x3FFF, 14))
+    if w & 0x9F000000 == 0x10000000:
+        return Step("adr", reg(d))
     if w & 0x1F800000 == 0x11000000:
         op, imm = w >> 29 & 3, (w >> 10 & 0xFFF) << 12 * (w >> 22 & 1)
         if op & 1:
             if d != 31:
-                raise unknown
+                return Step("subs" if op == 3 else "adds", reg(d), reg(n, True), imm)
             return Step("cmp" if op == 3 else "cmn", ins=reg(n, True), imm=imm)
         return Step("sub" if op else "add", reg(d, True), reg(n, True), imm)
     if w & 0x1F800000 == 0x12000000:
@@ -129,18 +133,17 @@ def decode(w, at):
         return Step(name, reg(d), reg(n) + reg(m))
     if w & 0x1F000000 == 0x0B000000:
         op, extended, by = w >> 29 & 3, w >> 21 & 1, w >> 10 & 63
-        if op & 1 and d != 31:
-            raise unknown
         ins = reg(n, bool(extended)) + reg(m)
+        if op & 1 and d != 31:
+            return Step("subs" if op == 3 else "adds", reg(d), ins)
         if op & 1:
             return Step("cmp" if op == 3 else "cmn", ins=ins)
         plain = by == (0b011000 if extended else 0) and not w >> 22 & 3
         out = reg(d, bool(extended))
         return Step("sub" if op else "add", out, ins, None if plain else "shifted")
     if w & 0x1FE00000 == 0x1A000000:
-        if w >> 29 & 1:
-            raise unknown
-        return Step("sbc" if w >> 30 & 1 else "adc", reg(d), reg(n) + reg(m))
+        name = ("adc", "adcs", "sbc", "sbcs")[w >> 29 & 3]
+        return Step(name, reg(d), reg(n) + reg(m))
     if w & 0x3FE00410 == 0x3A400000:
         ins = reg(n) + ([] if w >> 11 & 1 else reg(m))
         return Step("ccmp" if w >> 30 & 1 else "ccmn", ins=ins)
@@ -243,19 +246,38 @@ def moved(pair, load, kept, place, imm, size):
 
 class Check:
     def __init__(self, body, words, secret):
-        self.code = {
-            4 * i: decode(w, 4 * i)
-            for i, (w,) in enumerate(struct.iter_unpack("<I", body))
-        }
-        self.words, self.secret, self.starts = words, frozenset(secret), set()
+        self.code, self.raw = {}, [w for (w,) in struct.iter_unpack("<I", body)]
+        self.parts = {w[0]: w[1:] for w in words if isinstance(w, tuple)}
+        self.words = [w[0] if isinstance(w, tuple) else w for w in words]
+        self.secret, self.given = frozenset(secret), set()
+        self.joins = {step.to for step in self.reached() if step.to is not None}
         self.run()
-        self.run()
+
+    def at(self, at):
+        if at not in self.code:
+            self.code[at] = decode(self.raw[at // 4], at)
+        return self.code[at]
+
+    def reached(self):
+        work, seen = [0], set()
+        while work:
+            at = work.pop()
+            if at in seen:
+                continue
+            seen.add(at)
+            step = self.at(at)
+            if step.to is not None:
+                work.append(step.to)
+            if step.name not in ("ret", "b"):
+                work.append(at + 4)
+        return [self.code[at] for at in seen]
 
     def run(self):
         self.branches, self.places, self.unlisted = set(), set(), {}
         first = {"sp": Value(False, frozenset(("stack",)), 0)}
         for i, kind in enumerate(self.words):
-            first[f"x{i}"] = Value(False, frozenset((kind,) if kind else ()))
+            number = 0 if kind in self.parts else None
+            first[f"x{i}"] = Value(False, frozenset((kind,) if kind else ()), number)
         states, work, self.steps = {}, [(0, first, {}, ())], 0
         while work:
             at, state, cells, calls = work.pop()
@@ -263,24 +285,27 @@ class Check:
                 self.steps += 1
                 if self.steps > 3000000:
                     raise ValueError("too many steps")
-                old = states.get((at, calls))
-                if old is not None:
-                    state = {
-                        r: old[0].get(r, NONE).join(state.get(r, NONE))
-                        for r in old[0] | state
-                    }
-                    cells = {
-                        k: old[1].get(k, cells.get(k)).join(cells.get(k, old[1].get(k)))
-                        for k in old[1] | cells
-                    }
-                    if (state, cells) == old:
-                        break
-                states[at, calls] = dict(state), dict(cells)
-                step = self.code[at]
+                if at in self.joins:
+                    old = states.get((at, calls))
+                    if old is not None:
+                        state = {
+                            r: old[0].get(r, NONE).join(state.get(r, NONE))
+                            for r in old[0] | state
+                        }
+                        cells = {
+                            k: old[1]
+                            .get(k, cells.get(k))
+                            .join(cells.get(k, old[1].get(k)))
+                            for k in old[1] | cells
+                        }
+                        if (state, cells) == old:
+                            break
+                    states[at, calls] = dict(state), dict(cells)
+                step = self.at(at)
                 if step.name == "ret":
-                    at, calls = (calls[-1], calls[:-1]) if calls else (None, calls)
+                    at, calls = (calls[-1][0], calls[:-1]) if calls else (None, calls)
                 elif step.name == "bl":
-                    at, calls = step.to, (*calls, at + 4)
+                    at, calls = step.to, (*calls, (at + 4, state["sp"].number))
                 elif step.name == "b":
                     at = step.to
                 elif step.name == "if":
@@ -290,21 +315,23 @@ class Check:
                     work.append((step.to, dict(state), dict(cells), calls))
                     at += 4
                 else:
-                    self.step(at, step, state, cells)
+                    self.step(at, step, state, cells, calls)
                     at += 4
 
-    def step(self, at, step, state, cells):
+    def step(self, at, step, state, cells, calls):
         if step.place:
-            return self.move(at, step, state, cells)
+            return self.move(at, step, state, cells, calls)
         values = [state.get(r, NONE) for r in step.ins]
         secret = any(v.secret for v in values)
         if step.name not in LISTED and secret:
             self.unlisted.setdefault(step.name, set()).add(at)
-        if step.name in READS_FLAGS:
+        if step.name in READS:
             secret = secret or state.get("flags", NONE).secret
         if step.name in FLAGS:
             state["flags"] = Value(secret)
             return None
+        if step.name in SETS:
+            state["flags"] = Value(secret)
         kinds, number, region = frozenset(), None, None
         if step.name in ("mov", "fmov", "ins", "umov", "add", "sub", "csel"):
             kinds = frozenset().union(*(v.kinds for v in values))
@@ -322,13 +349,21 @@ class Check:
         if number is None and step.name in ("add", "sub", "mov", "fmov"):
             regions = {v.region for v in values if "stack" in v.kinds}
             region = regions.pop() if len(regions) == 1 else None
-        if step.name == "add" and number is not None and step.ins == ["sp"]:
-            self.starts.add(number)
+        if step.name == "adr":
+            kinds = frozenset(("table",))
+        least = 0
+        if step.name in ("add", "mov", "fmov", "umov", "ins"):
+            least = sum(v.least for v in values)
+            if step.name == "add" and isinstance(step.imm, int):
+                least += step.imm
         for r in step.out:
-            state[r] = Value(secret, kinds, number, region)
+            state[r] = Value(secret, kinds, number, region, min(least, 1 << 20))
+        if step.name == "add" and step.out == ["sp"] and number is not None:
+            for k in [k for k in cells if k[1] < number]:
+                del cells[k]
         return None
 
-    def move(self, at, step, state, cells):
+    def move(self, at, step, state, cells, calls):
         address = [
             state.get(r, Value(number=0) if r == "zero" else NONE) for r in step.place
         ]
@@ -336,9 +371,15 @@ class Check:
             self.places.add(at)
         kinds = frozenset().union(*(v.kinds for v in address))
         if "stack" not in kinds:
+            least = sum(v.least for v in address[: 1 if step.imm else 2])
+            if len(address) == 1:
+                least += max(step.imm, 0)
+            names = {self.part(k, least) for k in kinds}
             if step.name.startswith("ld"):
                 for r in step.out:
-                    state[r] = Value(bool(kinds & self.secret))
+                    state[r] = Value(not names or bool(names & self.secret))
+            elif any(state.get(r, NONE).secret for r in step.ins):
+                self.given |= (names or {"unknown"}) - self.secret
             return
         base, spot = address[0], None
         if base.region is None:
@@ -348,8 +389,8 @@ class Check:
         elif len(address) == 2 and None not in (base.number, address[1].number):
             spot = base.number + (address[1].number << step.imm)
         direct = step.place[0] == "sp"
-        first = max((s for s in self.starts if s <= base.region), default=base.region)
-        end = min((s for s in self.starts if s > base.region), default=1 << 40)
+        first = base.region
+        end = min((sp for _, sp in calls if sp > first), default=1 << 40)
         for i, r in enumerate(step.out or step.ins):
             here = None if spot is None else spot + step.size * i
             if r == "zero" and step.out:
@@ -366,7 +407,12 @@ class Check:
                     any(
                         v.secret
                         for k, v in cells.items()
-                        if k[0] is not True and first <= k[1] < end
+                        if (k[0] is not True and first <= k[1] < end)
+                        or (
+                            k[0] == "any"
+                            and k[1] <= first
+                            and self.same(k[1], first, calls)
+                        )
                     )
                 )
             else:
@@ -374,15 +420,27 @@ class Check:
                 near = [
                     v
                     for k, v in cells.items()
-                    if k[0] == direct
-                    and 0 < abs(k[1] - here) < 8
-                    or k[0] == "any"
-                    and not direct
-                    and first <= k[1] <= here < end
+                    if (k[0] == direct and 0 < abs(k[1] - here) < 8)
+                    or (
+                        k[0] == "any"
+                        and not direct
+                        and k[1] <= here
+                        and self.same(k[1], here, calls)
+                    )
                 ]
                 state[r] = (
                     Value(True, value.kinds) if any(v.secret for v in near) else value
                 )
+
+    def same(self, low, high, calls):
+        return not any(low < sp <= high for _, sp in calls)
+
+    def part(self, kind, least):
+        name = kind
+        for start, part in self.parts.get(kind, ()):
+            if least >= start:
+                name = part
+        return name
 
     def told(self):
         return {name: len(places) for name, places in sorted(self.unlisted.items())}

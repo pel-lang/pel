@@ -51,8 +51,7 @@ const Z_PUNSUBSC: usize = b"punsubsc";
 
 const LIB_NAMED: usize = 96;
 const LIB_DATED: usize = 32;
-const LONGEST_NAME: usize = 64;
-const CLIENT_ROW: usize = 1024;
+const CLIENT_ROW: usize = 1536;
 const KIND_ANY: usize = 0;
 const KIND_NORMAL: usize = 1;
 const KIND_LISTENS: usize = 2;
@@ -133,7 +132,7 @@ fn client_row(a: &mut [u8], b: Board, i: usize, d: usize, now: usize) -> usize {
     at = digits(a, at, c.file);
     a.write(at, b" name=");
     at = at + 6;
-    at = move_text(a, at, spot(i) + F_NAME, field(a, i, F_NAMED));
+    at = move_text(a, at, name_of(b, i), field(a, i, F_NAMED));
     a.write(at, b" age=");
     at = at + 5;
     at = digits(a, at, (now - field(a, i, F_BORN)) / 1000);
@@ -454,16 +453,16 @@ fn odd_letters(a: &[u8], from: usize, to: usize) -> bool {
     return false;
 }
 
-fn set_client_name(a: &mut [u8], i: usize, from: usize, to: usize, d: usize, e: usize) -> usize {
+fn set_client_name(a: &mut [u8], b: Board, i: usize, from: usize, to: usize, d: usize, e: usize) -> usize {
     if odd_letters(a, from, to) == true {
         a.write(d, b"-ERR Client names cannot contain spaces, newlines or special characters.\r\n");
         return 74;
     }
     if to - from > LONGEST_NAME {
-        a.write(d, b"-ERR a client name has at most 64 bytes\r\n");
-        return 41;
+        a.write(d, b"-ERR a client name has at most 512 bytes\r\n");
+        return 42;
     }
-    move_text(a, spot(i) + F_NAME, from, to - from);
+    move_text(a, name_of(b, i), from, to - from);
     put_field(a, i, F_NAMED, to - from);
     return okay(a[d..e]);
 }
@@ -604,7 +603,7 @@ fn about_client(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: us
     }
     if what == Z_GETNAME {
         if field(a, i, F_NAMED) == 0 { return none(a[d..e]); }
-        return put_part(a, d, spot(i) + F_NAME, field(a, i, F_NAMED)) - d;
+        return put_part(a, d, name_of(b, i), field(a, i, F_NAMED)) - d;
     }
     if what == Z_UNPAUSE {
         a.write_u64_le(PAUSE_UNTIL, 0);
@@ -618,7 +617,7 @@ fn about_client(t: &mut [u64], a: &mut [u8], b: Board, i: usize, s: usize, u: us
     }
     if what == Z_HELP { return client_help(a[d..e]); }
     let (after, v, w) = item(a[s..u], p);
-    if what == Z_SETNAME { return set_client_name(a, i, s + v, s + w, d, e); }
+    if what == Z_SETNAME { return set_client_name(a, b, i, s + v, s + w, d, e); }
     if what == Z_SETINFO {
         let (_, from, to) = item(a[s..u], after);
         return set_client_library(a, i, s + v, s + w, s + from, s + to, d, e);

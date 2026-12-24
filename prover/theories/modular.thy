@@ -33,7 +33,8 @@ primrec tame:
   (!t n m. tame (Ldrq t n m) <=> T) /\
   (!t n m. tame (Strq t n m) <=> T) /\
   (!n. tame (Bhs n) <=> T) /\
-  (!x. tame (Ext x) <=> T);
+  (!x. tame (Ext x) <=> T) /\
+  (!x. tame (Wide x) <=> T);
 
 theorem tame_reg: !n i. tame i ==> tame (reg n i)
 proof intro; unfold [reg_def]; cases "n = 31" >> simp qed
@@ -65,10 +66,17 @@ proof
   arith [WORD_def]
 qed
 
+theorem tame_wdecode: !w. tame (wdecode w)
+proof
+  intro; unfold [wdecode_def]
+  repeat { apply tame_if { simp } }
+  simp
+qed
+
 theorem tame_decode: !w. tame (decode w)
 proof
   intro; unfold [decode_def]
-  repeat { apply tame_if { repeat { apply tame_reg }; apply tame_movz | simp } }
+  repeat { apply tame_if { repeat { apply tame_reg }; apply tame_movz | apply tame_wdecode | simp } }
   simp
 qed
 
@@ -346,6 +354,113 @@ proof
   { intro; unfold [ago_def]; apply apair_fine { assumption } { apply fine_awb; assumption } }
 qed
 
+theorem wset_fine: !r d g z c p h nf vf. fine r h ==> fines (wset r d g z c p h nf vf)
+proof
+  intro; unfold [wset_def, fines_def]; apply fine_setv { assumption }
+  { intro; have pos "0 < 256" { simp }; note m div_mod "g i" "256"; arith [WORD_def] }
+qed
+
+theorem wbyte_word: !(h:num -> num) k a i. (!q. h q < 256) ==> (if i < k then h (a + i) else 0) < WORD
+proof
+  intro; cases "i < (k:num)"
+  { simp; note t h1 "a + i"; arith [WORD_def] }
+  { simp; arith [WORD_def] }
+qed
+
+theorem wmem_fine: !l k t n a R W r z c p h nf vf. fine r h ==> fines (wmem l k t n a R W r z c p h nf vf)
+proof
+  intro; have b "!q. h q < 256" { unfold_at h1 [fine_def]; assumption }
+  unfold [wmem_def]; cases "l = 1"
+  { simp; unfold [wload_def]; cases "aok R r n a k"
+    { simp; apply fine_setv { assumption } { intro; apply wbyte_word; assumption } }
+    { simp; assumption } }
+  { simp; unfold [wstore_def]; cases "aok W r n a k"
+    { simp; apply fine_store; assumption }
+    { simp; assumption } }
+qed
+
+theorem wpair_fine: !l k t u n a R W r z c p h nf vf. fine r h ==> fines (wpair l k t u n a R W r z c p h nf vf)
+proof
+  intro; have b "!q. h q < 256" { unfold_at h1 [fine_def]; assumption }
+  unfold [wpair_def]; cases "l = 1"
+  { simp; cases "aok R r n a (2 * k)"
+    { simp; apply fine_setv
+      { apply fine_setv { assumption } { intro; apply wbyte_word; assumption } }
+      { intro; cases "i < (k:num)" { simp; note t b "a + (k + i)"; arith [WORD_def] } { simp; arith [WORD_def] } } }
+    { simp; assumption } }
+  { simp; cases "aok W r n a (2 * k)"
+    { simp; apply fine_store; apply fine_store; assumption }
+    { simp; assumption } }
+qed
+
+theorem wpick_small: !g k h a j i. (!q. h q < 256) ==> wpick g k h a j i < WORD
+proof intro; unfold [wpick_def]; note t h1 "a + ((DIV i k * g + j) * k + MOD i k)"; arith [WORD_def] qed
+
+theorem wfill_fine: !g k t a h r. fine r h ==> fine (wfill g k t a h r) h
+proof
+  intro; have b "!q. h q < 256" { unfold_at h1 [fine_def]; assumption }
+  have s "!e j i. wpick e k h a j i < WORD" { intro; apply wpick_small; assumption }
+  have one "!r e d j. fine r h ==> fine (setv r d (wpick e k h a j)) h" { intro; apply fine_setv { assumption } { intro; apply s } }
+  unfold [wfill_def]; cases "g = 2"
+  { simp; apply one; apply one; assumption }
+  { simp; cases "g = 3"
+    { simp; apply one; apply one; apply one; assumption }
+    { simp; apply one; apply one; apply one; apply one; assumption } }
+qed
+
+theorem wmany_fine: !l g k t n a R W r z c p h nf vf. fine r h ==> fines (wmany l g k t n a R W r z c p h nf vf)
+proof
+  intro; unfold [wmany_def]; cases "l = 1"
+  { simp; cases "aok R r n a (16 * g)"
+    { simp; apply wfill_fine; assumption }
+    { simp; assumption } }
+  { simp; cases "aok W r n a (16 * g)"
+    { simp; apply fine_store; assumption }
+    { simp; assumption } }
+qed
+
+theorem wgo_fine: !x R W r z c p h nf vf. fine r h ==> fines (wgo x R W r z c p h nf vf)
+proof
+  apply winstr_induct
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def, fines_def]; apply fine_aput; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def, fines_def]; assumption }
+  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
+  { intro; rewrite [wgo_def, fines_def]; apply fine_aput; assumption }
+  { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wpair_fine; assumption }
+  { intro; rewrite [wgo_def]; apply wmany_fine; assumption }
+qed
+
 theorem go_fine: !i R W r z c p h nf vf. tame i /\ fine r h ==> fines (go i R W r z c p h nf vf)
 proof
   have w1 "1 < WORD" { arith [WORD_def] }
@@ -415,6 +530,7 @@ proof
     { simp; apply fine_store; assumption }
     { simp } }
   { intro; unfold [go_def, fines_def]; assumption }  { intro; unfold [go_def]; apply ago_fine; assumption }
+  { intro; rewrite [go_def]; apply wgo_fine; assumption }
 qed
 
 theorem reaches_fine: !f R W s t. reaches f R W s t ==> (!p. tame (f p)) /\ fines s ==> fines t

@@ -148,6 +148,56 @@ lemma echo_when(t: &[u64], m: &[u8], s: &[u8], b: &[u8], d: &[u8], n: usize)
     }
 }
 
+lemma met_one(t: &[u64], m: &[u8], a: &[u8], v: &[u8], b: &[u8], room: usize, n: usize, y: usize)
+    requires bears(t, m, a, v, 0, y) == true, b.len() == a.len(), agree(a, b, a.len()) == true, v.len() + 32 <= room,
+        n == 0 && live(t, m, b, y) == true ==> scant(t, m, y, room) == true
+    ensures n != 0
+{
+    bears_live(t, m, a, v, y);
+    scant_opens(t, m, y, room);
+    live_twin(t, m, a, b, y);
+}
+
+lemma met_all(t: &[u64], m: &[u8], a: &[u8], v: &[u8], b: &[u8], room: usize, n: usize, k: usize)
+    requires b.len() == a.len(), agree(a, b, a.len()) == true, frame(t, m.len()) == true, walked(t, m) == true, v.len() + 32 <= room,
+        forall y in t[TAIL]..t[HEAD]: n == 0 && live(t, m, b, y) == true ==> scant(t, m, y, room) == true
+    ensures k <= t[HEAD] && stored(t, m, a, v, 0, k) == true ==> n != 0
+{
+    induction k;
+    if 1 <= k && k <= t[HEAD] {
+        if bears(t, m, a, v, 0, k - 1) == true {
+            bears_opens(t, m, a, v, 0, k - 1);
+            outside(t, m, k - 1);
+            met_one(t, m, a, v, b, room, n, k - 1);
+        }
+    }
+}
+
+lemma met_set(t: &[u64], m: &[u8], a: &[u8], b: &[u8], room: usize, n: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, matched(a, b) == true, holding(t, m, a) == true,
+        foot(a, 2) - head(a, 2) + 32 <= room, forall y in t[TAIL]..t[HEAD]: n == 0 && wanted(t, m, b, y) == true ==> scant(t, m, y, room) == true
+    ensures n != 0
+{
+    matched_opens(a, b);
+    holding_opens(t, m, a);
+    forall y in t[TAIL]..t[HEAD]: wanted_same(t, m, b, y);
+    met_all(t, m, a[head(a, 1)..foot(a, 1)], a[head(a, 2)..foot(a, 2)], b[head(b, 1)..foot(b, 1)], room, n, t[HEAD]);
+}
+
+lemma met_when(t: &[u64], m: &[u8], s: &[u8], b: &[u8], room: usize, n: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, asks(s, 3, SET) == true ==> holding(t, m, s) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(b, 2, GET) == true && n == 0 && wanted(t, m, b, y) == true ==> scant(t, m, y, room) == true
+    ensures asks(s, 3, SET) == true && asks(b, 2, GET) == true && matched(s, b) == true && foot(s, 2) - head(s, 2) + 32 <= room ==> n != 0
+{
+    if asks(s, 3, SET) == true {
+        if asks(b, 2, GET) == true {
+            if matched(s, b) == true {
+                if foot(s, 2) - head(s, 2) + 32 <= room { met_set(t, m, s, b, room, n); }
+            }
+        }
+    }
+}
+
 spec fn both(s: &[u8]) -> bool {
     if asks(s, 3, SET) == true && begin(s, 3) <= s.len() {
         if asks(s[begin(s, 3)..s.len()], 2, GET) == true { matched(s, s[begin(s, 3)..s.len()]) == true } else { false }
@@ -170,6 +220,16 @@ lemma echo_at(t: &[u64], m: &[u8], s: &[u8], at: usize, d: &[u8], n: usize, most
     if both(s) == true { echo_when(t, m, s, s[at..s.len()], d, n); }
 }
 
+lemma met_at(t: &[u64], m: &[u8], s: &[u8], at: usize, room: usize, n: usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, at <= s.len(), asks(s, 3, SET) == true ==> at == begin(s, 3),
+        asks(s, 3, SET) == true ==> holding(t, m, s) == true,
+        forall y in t[TAIL]..t[HEAD]: asks(s[at..s.len()], 2, GET) == true && room >= 1024 && n == 0 && wanted(t, m, s[at..s.len()], y) == true ==> scant(t, m, y, room) == true
+    ensures both(s) == true && room >= 1024 && foot(s, 2) - head(s, 2) + 32 <= room ==> n != 0
+{
+    both_opens(s, at);
+    if both(s) == true && room >= 1024 { met_when(t, m, s, s[at..s.len()], room, n); }
+}
+
 pub fn set_then_get(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
     stack 4096
     requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
@@ -178,10 +238,15 @@ pub fn set_then_get(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usi
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
         forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
         both(s) == true && foot(s, 2) - head(s, 2) + 32 <= old(t[MOST]) && result.0 != 0 && d[0] == 43 && result.1 != 0
-            ==> echoes(d[1024..d.len()], result.1, s) == true
+            ==> echoes(d[1024..d.len()], result.1, s) == true,
+        both(s) == true && old(ample(t, needs(s))) == true ==> result.0 == 5 && d[0] == 43,
+        both(s) == true && old(ample(t, needs(s))) == true && foot(s, 2) - head(s, 2) + 32 <= old(t[MOST])
+            && d.len() >= 2048 && foot(s, 2) - head(s, 2) + 1056 <= d.len() ==> result.1 != 0 && echoes(d[1024..d.len()], result.1, s) == true
 {
+    both_opens(s, s.len());
     let most = t[MOST];
     let (first, used) = cache_serve(t, m, s, d[0..1024]);
+    thanks_opens(d[0..1024], first);
     snapshot u = t;
     snapshot w = m;
     store_opens(t, m);
@@ -190,6 +255,7 @@ pub fn set_then_get(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usi
     let (second, _) = cache_serve(t, m, s[used..s.len()], d[1024..d.len()]);
     if first == 0 { return (first, second); }
     if mark != 43 { return (first, second); }
+    met_at(u, w, s, used, d.len() - 1024, second);
     if second == 0 { return (first, second); }
     echo_at(u, w, s, used, d[1024..d.len()], second, most);
     return (first, second);
@@ -207,7 +273,8 @@ lemma value_fits(s: &[u8])
 fn fresh(t: &mut [u64], m: &mut [u8]) -> usize
     requires t.len() >= 1056, 1 <= m.len(), m.len() <= LIMIT
     ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
-        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, t[MOST] == 2097152
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, t[MOST] == 2097152,
+        t[CAP] == m.len(), t[HEAD] == 8, t[TAIL] == 8, t[LIVE] == 0
 {
     cache_open(t, 7, m.len());
     t[MOST] = 2097152;
@@ -217,12 +284,21 @@ fn fresh(t: &mut [u64], m: &mut [u8]) -> usize
     return 0;
 }
 
+lemma ample_starts(t: &[u64], cap: usize, n: usize)
+    requires t[CAP] == cap, t[HEAD] == 8, t[TAIL] == 8, t[LIVE] == 0
+    ensures n <= cap / 64 && cap <= LIMIT / 2 - 4 ==> ample(t, n) == true
+{}
+
 pub fn store_then_ask(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize, usize)
     stack 4096
     requires t.len() >= 1056, 1 <= m.len(), m.len() <= LIMIT, s.len() < 1048576, d.len() >= 1024
-    ensures both(s) == true && result.0 != 0 && d[0] == 43 && result.1 != 0 ==> echoes(d[1024..d.len()], result.1, s) == true
+    ensures both(s) == true && result.0 != 0 && d[0] == 43 && result.1 != 0 ==> echoes(d[1024..d.len()], result.1, s) == true,
+        both(s) == true && needs(s) <= m.len() / 64 && m.len() <= LIMIT / 2 - 4 ==> result.0 == 5 && d[0] == 43,
+        both(s) == true && needs(s) <= m.len() / 64 && m.len() <= LIMIT / 2 - 4 && d.len() >= 2048
+            && foot(s, 2) - head(s, 2) + 1056 <= d.len() ==> result.1 != 0 && echoes(d[1024..d.len()], result.1, s) == true
 {
     fresh(t, m);
+    ample_starts(t, m.len(), needs(s));
     value_fits(s);
     return set_then_get(t, m, s, d);
 }

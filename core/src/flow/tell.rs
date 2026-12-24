@@ -2,7 +2,7 @@ use super::solve::Known;
 use super::spec::{Actual, Tree, FORMAL};
 use super::{Claim, Fact, Flow, Logic, Node, Term};
 use crate::model::{Cmp, Region, Size};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const MOST: usize = 8;
 
@@ -12,6 +12,7 @@ pub(super) struct Titles {
     pub values: BTreeMap<usize, String>,
     pub states: BTreeMap<usize, (usize, Option<String>)>,
     pub formal: Vec<String>,
+    pub fields: HashMap<Fact, String>,
 }
 
 impl Flow {
@@ -47,6 +48,9 @@ impl Flow {
         all.truncate(MOST);
         all.sort_by_key(|x| x.1);
         let mut out = voice.claim(goal);
+        if let Some(field) = self.titles.fields.get(&goal.goal) {
+            out = format!("{field} needs {out}");
+        }
         for (_, _, text) in all {
             out.push('\u{1f}');
             out.push_str(&text);
@@ -428,6 +432,26 @@ impl Voice<'_> {
             }
             Node::Bits(Logic::Trailing, a, _) => {
                 format!("{}.trailing_zeros()", self.term(a, true))
+            }
+            Node::Bits(Logic::Minus, a, b) => {
+                let (a, b) = (self.term(a, true), self.term(b, false));
+                format!("{a}.wrapping_sub({b})")
+            }
+            Node::Bits(Logic::Flip, a, _) => format!("({} as i64 + 2^63)", self.term(a, true)),
+            Node::Bits(Logic::Extend, a, b) => {
+                let bits = self.flow.number(b).unwrap_or(0);
+                format!("({} as i{bits})", self.term(a, true))
+            }
+            Node::Bits(Logic::Slide, a, b) => {
+                format!("({} as i64 >> {})", self.term(a, true), self.term(b, true))
+            }
+            Node::Bits(Logic::Share, a, b) => {
+                format!("({} as i64 / {})", self.term(a, true), self.term(b, true))
+            }
+            Node::Bits(Logic::Swap, a, _) => format!("{}.swap_bytes()", self.term(a, true)),
+            Node::Bits(Logic::Carry, a, b) => {
+                let (a, b) = (self.term(a, true), self.term(b, false));
+                format!("{a}.add_high({b})")
             }
             Node::Bits(op, a, b) => {
                 let op = match op {

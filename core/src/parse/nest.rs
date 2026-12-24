@@ -1,6 +1,6 @@
-use super::record::form;
+use super::record::{form, Form, Shape};
 use super::{search, Condition, Expr, Guard, Line, Parser, Stmt};
-use crate::model::{Cmp, Width};
+use crate::model::{Cmp, Unit, Width};
 
 pub(super) type Mark = (usize, usize);
 
@@ -69,6 +69,7 @@ impl Parser<'_> {
             Expr::Slice(name, a, b) => Expr::Slice(name, Box::new(each(*a)?), Box::new(each(*b)?)),
             Expr::Predicate(c) => Expr::Predicate(Box::new(Condition(each(c.0)?, c.1, each(c.2)?))),
             x => {
+                let signed = self.shown(&x) != Width::Word;
                 let (name, line) = (self.hidden(), self.line());
                 let mut lines = Vec::new();
                 let stmt = Stmt::Let(name.clone(), x, false, None);
@@ -76,7 +77,7 @@ impl Parser<'_> {
                 let count = lines.len();
                 self.pending.splice(*at..*at, lines);
                 *at += count;
-                Expr::Name(name)
+                Self::known_sign(Expr::Name(name), signed)
             }
         })
     }
@@ -96,11 +97,43 @@ impl Parser<'_> {
                 ")" | "]" | "}" if open.pop().is_none() => return false,
                 "," | ";" | "" if open.is_empty() => return false,
                 "" => return false,
-                "<" | ">" | "<=" | ">=" | "==" | "!=" | "&&" | "||" | "!" if level => return true,
+                "<" | ">" | "<=" | ">=" | "==" | "!=" | "&&" | "||" if level => return true,
+                "!" if level && self.opposes(at) => return true,
                 _ => {}
             }
         }
         false
+    }
+
+    fn opposes(&self, at: usize) -> bool {
+        let token = |k: usize| self.tokens.get(k).map_or("", |t| t.1);
+        let mut k = at;
+        while matches!(token(k), "!" | "(") {
+            k += 1;
+        }
+        let first = token(k);
+        if matches!(first, "true" | "false") {
+            return true;
+        }
+        let mut path = Vec::new();
+        while token(k + 1) == "." {
+            path.push(token(k + 2));
+            k += 2;
+        }
+        let path = path.join(".");
+        if token(k + 1) == "(" {
+            let form = form(&self.functions, first).filter(|_| path.is_empty());
+            let truth = |f: &Form| matches!(f.results[..], [Shape::Scalar(Width::Bool)]);
+            return form.is_some_and(truth)
+                || path.ends_with("starts_with")
+                || path.ends_with("matches_at");
+        }
+        let width = match self.typed(first) {
+            Some(Shape::Scalar(width)) if path.is_empty() => Some(width),
+            Some(Shape::Record(k)) => self.records[k].width_of(&path),
+            _ => None,
+        };
+        width == Some(Width::Bool)
     }
 
     pub(super) fn value(&mut self, depth: usize) -> Result<Expr, String> {
@@ -140,6 +173,9 @@ impl Parser<'_> {
     pub(super) fn rooted(&mut self, mark: Mark, place: Expr) -> Result<Expr, String> {
         Ok(match place {
             Expr::At(name, index, part) => Expr::At(name, Box::new(self.held(mark, *index)?), part),
+            Expr::Binary(op, x, n) if matches!(*x, Expr::At(..)) => {
+                Expr::Binary(op, Box::new(self.rooted(mark, *x)?), n)
+            }
             Expr::Record(k, all) => {
                 let all = all.into_iter().map(|x| self.rooted(mark, x));
                 Expr::Record(k, all.collect::<Result<_, _>>()?)
@@ -156,7 +192,12 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
             let mark = self.mark();
-            let next = self.value(0)?;
+            let shape = form(&self.functions, name).and_then(|f| f.params.get(args.len()));
+            let slice = matches!(shape, Some(Shape::Slice(unit)) if *unit == Unit::BYTE);
+            let next = match slice && self.token().starts_with("b\"") {
+                true => self.quoted()?,
+                false => self.value(0)?,
+            };
             args = self.all_held(mark, args)?;
             args.push(next);
         }
@@ -183,12 +224,16 @@ impl Parser<'_> {
     }
 
     pub(super) fn whole(&self) -> bool {
+        self.behind() == Some(";")
+    }
+
+    pub(super) fn behind(&self) -> Option<&str> {
         let mut depth = 0;
         for token in &self.tokens[(self.pos + 1).min(self.tokens.len())..] {
             match token.1 {
                 "(" => depth += 1,
                 ")" => depth -= 1,
-                "" => return false,
+                "" => return None,
                 _ => {}
             }
             if depth == 0 {
@@ -196,11 +241,10 @@ impl Parser<'_> {
                 let end = self.tokens[next..]
                     .iter()
                     .position(|t| std::ptr::eq(t, token));
-                return end
-                    .is_some_and(|k| self.tokens.get(next + k + 1).is_some_and(|t| t.1 == ";"));
+                return Some(self.tokens.get(next + end? + 1)?.1);
             }
         }
-        false
+        None
     }
 
     pub(super) fn combined(

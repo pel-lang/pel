@@ -1,0 +1,28 @@
+pub fn main(a: usize, b: usize) -> usize
+    requires a < LIMIT, b < LIMIT
+    ensures result == most(a, b) + 1
+{
+    let x = larger(a, b);
+    return next(x);
+}
+
+fn larger(a: usize, b: usize) -> usize
+    requires a < LIMIT, b < LIMIT
+    ensures result == most(a, b), result < LIMIT
+{
+    if less(a, b) { return b; }
+    return a;
+}
+
+inline fn less(a: usize, b: usize) -> bool { return a < b; }
+
+fn next(x: usize) -> usize
+    requires x < LIMIT
+    ensures result == x + 1
+{
+    return x + 1;
+}
+
+const LIMIT: usize = 1000;
+
+spec fn most(a: usize, b: usize) -> usize { if a < b { b } else { a } }

@@ -18,7 +18,7 @@ CAUGHT = b"local r = redis.pcall(unpack(ARGV)) if type(r) == 'table' and r.err t
 TWICE = b"redis.call('set', 'mark', #ARGV) redis.call(unpack(ARGV)) return redis.call('get', 'mark')"
 KEPT = b"redis.call('incr', 'steps') local ok, r = pcall(redis.call, unpack(ARGV)) redis.call('incr', 'steps') if ok then return r end return 'failed'"
 PLACE = re.compile(rb" script: [0-9a-f]{40}, on @user_script:\d+\.")
-READ = dict(dump.READ, none=[b"TTL"])
+READ = {**dump.READ, b"stream": [b"XREVRANGE", b"+", b"-", b"COUNT", b"20"]}
 
 
 def conditional(rng):
@@ -43,7 +43,7 @@ def commands(rng, centre):
     elif pick < 0.95:
         yield geo.command(rng, centre)
     else:
-        yield from dump.value(rng, b"moved")
+        yield from dump.value(rng, b"moved", False)
         yield None
 
 

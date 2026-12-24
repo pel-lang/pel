@@ -20,8 +20,10 @@ use walk;
 use rdb;
 use rdb_value;
 use rdb_stream;
+use rename;
 
 const DUMP: usize = b"dump";
+const RESTORING: usize = b"restore:";
 const RESTORE: usize = b"restore";
 const REPLACING: usize = b"replace";
 const ABSTTL: usize = b"absttl";
@@ -91,7 +93,7 @@ fn dump_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         return dump_end(d, DUMP_FROM, end);
     }
     if kind == STREAM_KIND {
-        d[DUMP_FROM] = STREAM_TYPE;
+        d[DUMP_FROM] = flow_type(m[walk_base(t, m, p)..m.len()], walk_root(t, m, p));
         let last = flow_put(d[0..d.len() - 64], DUMP_FROM + 1, m[walk_base(t, m, p)..m.len()], walk_root(t, m, p));
         if last == 0 { return more(t, d, 2 * d.len()); }
         return dump_end(d, DUMP_FROM, last);
@@ -306,9 +308,67 @@ fn restore_reads(p: &mut [u8], r: usize) -> usize
     return groups;
 }
 
+fn restore_name(t: &mut [u64], m: &mut [u8], name: &mut [u8]) -> usize
+{
+    let base = t[POOL];
+    let mut turn = t[CHANGES];
+    name.write_u64_le(0, RESTORING);
+    while turn < 18446744073709551615 {
+        name.write_u64_le(8, turn);
+        let p = cache_find(t, m[0..base], name[0..16]);
+        if p == base { return turn; }
+        turn = turn + 1;
+    }
+    return turn;
+}
+
+fn restore_build(t: &mut [u64], m: &mut [u8], w: &[u8], d: &mut [u8], key: &[u8], type: usize, late: usize) -> usize
+{
+    let base = t[POOL];
+    m.write_u32_le(base + REPLAY, 1);
+    let bad = restore_run(t, m, w, d);
+    m.write_u32_le(base + REPLAY, 0);
+    if bad != 0 {
+        cache_drop(t, m[0..base], key);
+        return bad;
+    }
+    if type == 15 {
+        let q = cache_find(t, m[0..base], key);
+        let r = walk_root(t, m, q);
+        restore_reads(m[base..m.len()], r);
+    }
+    if late != 0 { cache_expire(t, m[0..base], key, late); }
+    return 0;
+}
+
+fn restore_over(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], name: &[u8]) -> usize
+{
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let rest = t[REST];
+    let taken = t[TAKEN];
+    let mut q = heading(d, 0, 3);
+    d.write(q, b"$6\r\nRENAME\r\n");
+    q = bulk(d, q + 12, name);
+    q = bulk(d, q, s[from..upto]);
+    let (_, _, _, _, _, a, b, p) = parse(d[0..q]);
+    t[FROM] = a;
+    t[UPTO] = b;
+    t[REST] = p;
+    t[TAKEN] = q;
+    let size = rename_kind(t, m, d[0..q], d[q..d.len()], false);
+    t[FROM] = from;
+    t[UPTO] = upto;
+    t[REST] = rest;
+    t[TAKEN] = taken;
+    if d[q] == 45 { cache_drop(t, m[0..t[POOL]], name); }
+    return field_down(d, q, q + size);
+}
+
 fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     requires d.len() >= 1024, t.len() >= 1056
 {
+    let mut name: [u8; 16];
     let base = t[POOL];
     let (next, a, b) = item(s, t[REST]);
     let (after, u, v) = item(s, next);
@@ -335,6 +395,8 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         return 38;
     }
     let n = v - u;
+    if d.len() < 2 * (t[UPTO] - t[FROM]) + 4096 { return more(t, d, 2 * (t[UPTO] - t[FROM]) + 4096); }
+    if p != base { restore_name(t, m, name[0..16]); }
     let mut sound = false;
     if n > 10 && s[v - 9] == 0 && s[v - 10] <= DUMP_NEWEST {
         let check = s.read_u64_le(v - 8);
@@ -350,8 +412,11 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let wide = 3 * part;
     let mut read = false;
     if part > n + 1024 {
-        let made = restore_value(s[u..v - 10], d[0..part], d[part..wide], s[t[FROM]..t[UPTO]], late);
-        if made == true { read = true; }
+        if p == base {
+            read = restore_value(s[u..v - 10], d[0..part], d[part..wide], s[t[FROM]..t[UPTO]], late);
+        } else {
+            read = restore_value(s[u..v - 10], d[0..part], d[part..wide], name[0..16], late);
+        }
     }
     if read == false {
         let kind = s[u];
@@ -368,8 +433,10 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         let room = kinds_ready(t, m, whole);
         if room == false { return exhausted(t, d); }
     }
-    cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
-    if late != 0 && late <= t[NOW] { return okay(d); }
+    if late != 0 && late <= t[NOW] {
+        cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
+        return okay(d);
+    }
     if d[first] == 1 {
         let start = first + 17 + d.read_u32_le(first + 1);
         let stop = start + d.read_u32_le(first + 5);
@@ -377,19 +444,13 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if done == false { return full(d, t[CAP], stop - start + (t[UPTO] - t[FROM])); }
         return okay(d);
     }
-    m.write_u32_le(base + REPLAY, 1);
-    let bad = restore_run(t, m, d[part..wide], d[wide..d.len()]);
-    m.write_u32_le(base + REPLAY, 0);
-    if bad != 0 {
-        cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
-        return field_down(d, wide, wide + bad);
+    let mut bad = 0;
+    if p == base {
+        bad = restore_build(t, m, d[part..wide], d[wide..d.len()], s[t[FROM]..t[UPTO]], s[u], late);
+    } else {
+        bad = restore_build(t, m, d[part..wide], d[wide..d.len()], name[0..16], s[u], late);
     }
-    if s[u] == 15 || s[u] == 19 || s[u] == 21 || s[u] == 26 {
-        let q = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
-        let r = walk_root(t, m, q);
-        flow_seen(m[base..m.len()], s[u..v - 10], d[0..part], d[part..wide], r, 1, s[u]);
-        if s[u] == 15 { restore_reads(m[base..m.len()], r); }
-    }
-    if late != 0 { cache_expire(t, m[0..base], s[t[FROM]..t[UPTO]], late); }
+    if bad != 0 { return field_down(d, wide, wide + bad); }
+    if p != base { return restore_over(t, m, s, d, name[0..16]); }
     return okay(d);
 }

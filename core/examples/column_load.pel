@@ -98,7 +98,7 @@ fn days_of(year: usize, month: usize, day: usize) -> u64 {
     let rest = y - 400 * era;
     let place = (153 * m + 2) / 5 + day - 1;
     let count = era * 146097 + rest * 365 + rest / 4 - rest / 100 + place;
-    return count.wrapping_add((865565 ^ ONES).wrapping_add(1));
+    return count.wrapping_sub(865565);
 }
 
 const MONTHS: [u8; 13] = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -164,7 +164,7 @@ fn number_value(s: &[u8], from: usize, end: usize, scale: usize) -> (u64, bool) 
         x = 10 * x;
         if x > TOP { return (0, false); }
     }
-    if negative { return ((x ^ ONES).wrapping_add(1), true); }
+    if negative { return (0.wrapping_sub(x), true); }
     if x == TOP { return (0, false); }
     return (x, true);
 }

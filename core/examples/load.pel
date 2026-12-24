@@ -3,9 +3,19 @@ use files;
 use log;
 use disk;
 use cache;
+use server;
+use digest;
 use restore;
+use trouble;
 
 const WINDOW: usize = 8388608;
+
+const AS_IS: usize = 0;
+const CHECK_LOG: usize = 1;
+const SKIP_BAD: usize = 2;
+const CUT_BAD: usize = 3;
+const KEYS_KEPT: usize = 100;
+const SHOWN: usize = 100;
 
 struct Tail { last: usize, error: usize }
 
@@ -47,15 +57,79 @@ fn log_window(file: usize, b: &mut [u8], p: Place, size: usize) -> (usize, usize
     return (end, count, 0);
 }
 
-fn log_stream(t: &mut [u64], m: &mut [u8], b: &mut [u8], d: &mut [u8], file: usize, size: usize, first: usize) -> (Place, Tail) with io
-    requires t.len() >= 1056, b.len() >= 40, b.len() < 9223372036854775808
+fn log_frame_in(t: &mut [u64], m: &mut [u8], e: &[u8], d: &mut [u8], place: usize, how: usize, k: &mut [u64]) -> (usize, bool) with io
+    requires t.len() >= 1056, e.len() < 9223372036854775808, k.len() == 104
 {
+    let mut at = 0;
+    while at < e.len()
+        invariant at <= e.len()
+    {
+        let mut budget = e.len();
+        if how != AS_IS { budget = 1; }
+        let (next, state) = log_walk(t, m, e, d, at, budget);
+        if state == 0 {
+            if k[0] != 0 {
+                let (a, b, _) = entry_key(e[at..e.len()]);
+                let h = hashed(e[at + a..at + b], 1);
+                let mut i = 0;
+                while i < k[0] && i < KEYS_KEPT {
+                    if k[4 + i] == h {
+                        k[1] = k[1] + 1;
+                        break;
+                    }
+                    i = i + 1;
+                }
+            }
+            if how != AS_IS { k[2] = k[2] + 1; }
+            if next <= at { return (TOLD, false); }
+            at = next;
+        } else {
+            if state == TOO_FULL && k[3] == 0 { return (LARGE, false); }
+            if how == AS_IS || state != NOT_TAKEN || k[0] < SHOWN {
+                let mute = tell_entry(place + next, e[next..e.len()], d, state);
+                if mute != 0 { return (mute, false); }
+            }
+            if state == TOO_FULL { return (LARGE, false); }
+            if how == AS_IS || state != NOT_TAKEN { return (TOLD, false); }
+            if k[0] < KEYS_KEPT {
+                let (a, b, _) = entry_key(e[next..e.len()]);
+                k[4 + k[0]] = hashed(e[next + a..next + b], 1);
+            }
+            k[0] = k[0] + 1;
+            if how == CUT_BAD { return (0, true); }
+            let (_, end) = log_entry(e, next);
+            if end <= at { return (TOLD, false); }
+            at = end;
+        }
+    }
+    return (0, false);
+}
+
+fn log_split(r: &[u8], left: usize) -> usize
+    requires 1024 <= r.len()
+{
+    let entries = r.read_u64_le(0);
+    if left < 32 || entries > left - 32 { return 0; }
+    let whole = (entries + 7) / 8 * 8 + 32;
+    if whole > r.len() / 8 * 7 { return 0; }
+    return whole;
+}
+
+fn log_stream(t: &mut [u64], m: &mut [u8], r: &mut [u8], file: usize, size: usize, first: usize, how: usize, k: &mut [u64]) -> (Place, Tail) with io
+    requires t.len() >= 1056, 1024 <= r.len(), r.len() < 9223372036854775808, k.len() == 104
+{
+    let usual = r.len() / 14 * 5;
+    let mut w = usual;
     let mut p = Place { end: LOG_HEAD, seq: 0, prev: first };
     let mut last = LOG_HEAD;
     t[NOW] = 0;
     t[CLOCK] = 0;
     while p.end < size {
-        let (n, count, bad) = log_window(file, b, p, size);
+        let (n, count, bad) = log_window(file, r[0..w], p, size);
+        if bad == LARGE && w == usual {
+            w = log_split(r, size - p.end);
+            if w > usual { continue; }
+        }
         if bad != 0 {
             return (p, Tail { last: last, error: bad });
         }
@@ -63,14 +137,139 @@ fn log_stream(t: &mut [u64], m: &mut [u8], b: &mut [u8], d: &mut [u8], file: usi
             t[NOW] = t[CLOCK];
             return (p, Tail { last: last, error: 0 });
         }
-        if log_frames(t, m, b[0..n], d, 0, count) != 0 {
-            return (p, Tail { last: last, error: LARGE });
+        let mut at = 0;
+        let mut left = count;
+        while left > 0 {
+            left = left - 1;
+            let long = r.read_u64_le(at);
+            if r.read_u64_le(at + 16) > t[CLOCK] {
+                t[CLOCK] = r.read_u64_le(at + 16);
+            }
+            let (wrong, stop) = log_frame_in(t, m, r[at + 24..at + 24 + long], r[w..r.len()], p.end + at + 24, how, k);
+            if wrong != 0 {
+                return (p, Tail { last: last, error: wrong });
+            }
+            if stop == true {
+                t[NOW] = t[CLOCK];
+                return (p, Tail { last: last, error: 0 });
+            }
+            at = at + (long + 7) / 8 * 8 + 32;
         }
-        last = p.end + log_last(b[0..n], 0, count);
-        p = Place { end: p.end + n, seq: p.seq + count, prev: b.read_u64_le(n - 8) };
+        last = p.end + log_last(r[0..n], 0, count);
+        p = Place { end: p.end + n, seq: p.seq + count, prev: r.read_u64_le(n - 8) };
+        w = usual;
     }
     t[NOW] = t[CLOCK];
     return (p, Tail { last: last, error: 0 });
+}
+
+fn frame_entries(b: &[u8], at: usize) -> usize
+{
+    let end = at + 24 + b.read_u64_le(at);
+    let mut p = at + 24;
+    let mut n = 0;
+    while p < end {
+        let (_, next) = log_entry(b[0..end], p);
+        if next == 0 { return n; }
+        n = n + 1;
+        p = next;
+    }
+    return n;
+}
+
+fn log_beyond(file: usize, b: &mut [u8], p: Place, size: usize) -> (usize, bool) with io
+{
+    let mut at = p.end + 8;
+    let mut low = at;
+    let mut have = 0;
+    let mut count = 0;
+    let mut work = 4 * (size - p.end) + WINDOW;
+    let mut sure = true;
+    while at + 40 <= size {
+        if at + 40 > low + have {
+            low = at - 8;
+            have = size - low;
+            if have > WINDOW { have = WINDOW; }
+            if have > b.len() { have = b.len(); }
+            let lost = read_from(file, b[0..have], low);
+            if lost != 0 { return (count, false); }
+        }
+        let i = at - low;
+        let long = b.read_u64_le(i);
+        let seq = b.read_u64_le(i + 8);
+        let mut next = at + 8;
+        if long > 0 && long < size - at && seq > p.seq && seq < p.seq + size / 32 {
+            let whole = (long + 7) / 8 * 8 + 32;
+            if whole <= size - at && whole + 8 > b.len() { sure = false; }
+            if whole <= size - at && whole + 8 <= b.len() {
+                if whole > work { return (count, false); }
+                work = work - whole;
+                if at + whole > low + have {
+                    low = at - 8;
+                    have = whole + 8;
+                    let lost = read_from(file, b[0..have], low);
+                    if lost != 0 { return (count, false); }
+                }
+                let (_, some) = log_scan(b[0..at - low + whole], at - low, seq, b.read_u64_le(at - low - 8));
+                if some > 0 {
+                    count = count + frame_entries(b, at - low);
+                    next = at + whole;
+                }
+            }
+        }
+        at = next;
+    }
+    return (count, sure);
+}
+
+fn tell_tail(file: usize, b: &mut [u8], p: Place, size: usize, kept: usize, path: &[u8]) -> usize with io
+{
+    let mut w: [u8; 1280];
+    let (whole, sure) = log_beyond(file, b, p, size);
+    w.write(0, b"serve: log: byte ");
+    let mut at = digits(w, 17, p.end);
+    w.write(at, b": the last ");
+    at = digits(w, at + 11, size - p.end);
+    w.write(at, b" bytes do not follow");
+    at = at + 20;
+    if whole != 0 || sure == false {
+        w.write(at, b", with ");
+        at = at + 7;
+        if sure == false {
+            w.write(at, b"at least ");
+            at = at + 9;
+        }
+        at = digits(w, at, whole);
+        w.write(at, b" whole commands");
+        at = at + 15;
+    }
+    if kept != 0 {
+        w.write(at, b"; moved to ");
+        at = line_text(w, at + 11, path, 200);
+        w.write(at, b".cut-");
+        at = digits(w, at + 5, kept);
+    }
+    return tell_line(w, at);
+}
+
+fn tell_counts(k: &[u64], how: usize, kept: usize, path: &[u8]) -> usize with io
+{
+    let mut w: [u8; 1280];
+    w.write(0, b"serve: log: ");
+    let mut at = digits(w, 12, k[2] + k[0]);
+    w.write(at, b" entries, ");
+    at = digits(w, at + 10, k[0]);
+    w.write(at, b" refused, ");
+    at = digits(w, at + 10, k[1]);
+    w.write(at, b" later with the same first key");
+    at = at + 30;
+    if how != CHECK_LOG {
+        w.write(at, b"; the old file is ");
+        at = line_text(w, at + 18, path, 200);
+        w.write(at, b".before-");
+        at = digits(w, at + 8, kept);
+    }
+    return tell_line(w, at);
 }
 
 fn log_lock(file: usize, r: &mut [u8]) -> usize with io
@@ -112,9 +311,19 @@ fn log_open_head(file: usize, b: &mut [u8]) -> (usize, usize, usize, usize) with
     return (size, base, first, 0);
 }
 
-fn log_settle(file: usize, b: &mut [u8], folder: &[u8], p: Place, last: usize, size: usize) -> usize with io
+fn log_settle(file: usize, b: &mut [u8], path: &[u8], folder: &[u8], p: Place, last: usize, size: usize) -> usize with io
     requires b.len() < 9223372036854775808
 {
+    if size != p.end {
+        let (kept, bad) = keep_part(file, p.end, size, path, 0, folder, b);
+        if bad != 0 {
+            return bad;
+        }
+        let mute = tell_tail(file, b, p, size, kept, path);
+        if mute != 0 && mute != TOLD {
+            return mute;
+        }
+    }
     let part = p.end - last;
     let mut error = read_from(file, b[0..part], last);
     if error != 0 {
