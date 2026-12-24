@@ -1,0 +1,107 @@
+struct Seen {
+    small: bool,
+    at: usize,
+}
+
+fn weigh(a: bool, x: usize, b: bool) -> usize
+    requires x <= 255
+    ensures x <= result, result <= x + 768,
+        a == true ==> result >= x + 256,
+        a == false ==> result <= x + 512,
+        a == true && b == false ==> result == x + 256
+{
+    let mut out = x;
+    if a { out = out + 256; }
+    if b { out = out + 512; }
+    return out;
+}
+
+fn bump(s: &mut [u8]) -> usize
+    requires s.len() > 0
+    ensures result == old(s[0]), result <= 255
+{
+    let x = s[0];
+    if x < 255 { s[0] = x + 1; }
+    return x;
+}
+
+fn sides(a: usize, b: usize) -> (bool, bool)
+    ensures a < b ==> result.0 == true && result.1 == false,
+        a == b ==> result.0 == false && result.1 == false,
+        a > b ==> result.0 == false && result.1 == true
+{
+    return (a < b, a > b);
+}
+
+pub fn least(a: usize, b: usize) -> usize
+    ensures result <= a, result <= b, a <= b ==> result == a, b <= a ==> result == b
+{
+    let first = a < b;
+    if first { return a; }
+    return b;
+}
+
+pub fn held(s: &[u8], i: usize, x: usize) -> usize
+    ensures result <= 1, i < s.len() && s[i] == x ==> result == 1, i >= s.len() ==> result == 0
+{
+    let there = i < s.len() && s[i] == x;
+    if there { return 1; }
+    return 0;
+}
+
+pub fn weighed(s: &mut [u8]) -> usize
+    requires s.len() > 0
+    ensures old(s[0]) >= 5 ==> result <= 255 + 512, old(s[0]) < 5 ==> result >= 256
+{
+    return weigh(s[0] < 5, bump(s), s[0] < 5);
+}
+
+pub fn agree(a: usize, b: usize, c: usize) -> usize
+    ensures result <= 1, a < b && b < c ==> result == 1, a < b && b >= c ==> result == 0
+{
+    if (a < b) == (b < c) { return 1; }
+    return 0;
+}
+
+pub fn between(a: usize, b: usize, c: usize) -> usize
+    ensures result <= 3, a == b ==> result == 0, a < b && c == 0 ==> result == 1
+{
+    let (under, over) = sides(a, b);
+    let seen = Seen { small: !(c == 0) && under, at: 2 };
+    let mut out = 0;
+    if under { out = 1; }
+    if seen.small { out = seen.at; }
+    if over { out = 3; }
+    return out;
+}
+
+pub fn last(s: &[u8], x: usize) -> usize
+    ensures result <= 1,
+        s.len() > 0 && s[s.len() - 1] < x ==> result == 1,
+        s.len() > 0 && s[s.len() - 1] >= x ==> result == 0
+{
+    let mut under = false;
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(),
+            i > 0 && s[i - 1] < x ==> under == true,
+            i > 0 && s[i - 1] >= x ==> under == false
+    {
+        under = s[i] < x;
+        i = i + 1;
+    }
+    if under { return 1; }
+    return 0;
+}
+
+pub fn run(s: &[u8], x: usize) -> usize
+    ensures result <= s.len()
+{
+    let mut i = 0;
+    while i < s.len() && (s[i] < x) == (i < 4)
+        invariant i <= s.len()
+    {
+        i = i + 1;
+    }
+    return i;
+}

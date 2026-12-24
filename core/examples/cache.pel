@@ -6354,35 +6354,120 @@ fn cache_put(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: us
 }
 
 fn cache_room(t: &mut [u64], m: &mut [u8], size: usize) -> bool
-    requires t.len() >= 1056
+    requires store(t, m) == true, staged(t, m) == true, m.len() <= LIMIT, size <= LIMIT / 256,
+        forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..BUCKETS: i != HEAD && i != BASE && i != EDGE && i != TAIL && i != LIVE && i != KEYS && i != TIMED
+            && i != EXPIRED && i != EVICTED && i != LOST ==> t[i] == old(t[i])
 {
-    if size > t[CAP] / 4 { return false; }
-    if t[LIVE] + size > t[CAP] - t[CAP] / 8 {
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    counted_opens(t, m);
+    total_bound(t, m, 0);
+    let cap = t[CAP];
+    if size > cap / 4 { return false; }
+    if t[LIVE] + size > cap - cap / 8 {
         if t[EVICT] == 0 { return false; }
         let made = evict(t, m, size);
         if made == false { return false; }
     }
-    return clean(t, m, size, size + t[CAP] / 16);
+    return clean(t, m, size, size + cap / 16);
 }
 
-fn renew(t: &mut [u64], m: &mut [u8], p: usize, deadline: usize) -> usize
-    requires t.len() >= 1056
+
+fn renew(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize, p: usize, deadline: usize) -> usize
+    requires known(t, m, at) == true, p == at_seat(t, at), holds(m, p, key) == true, key.len() < 4294967296,
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..t.len(): i != TIMED ==> t[i] == old(t[i])
 {
-    if m.read_u64_le(p + DEADLINE) != 0 { t[TIMED] = t[TIMED] - 1; }
-    if deadline != 0 { t[TIMED] = t[TIMED] + 1; }
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    counted_opens(t, m);
+    known_parts(t, m, at);
+    outside(t, m, at);
+    record_fits(t, m, at, weight(m, p));
+    weighs(m, p);
+    holds_opens(m, p, key);
+    part_opens(m, p);
+    total_holds(t, m, 2, at);
+    total_bound(t, m, 2);
+    snapshot u = t;
+    snapshot w = m;
+    let before = m.read_u64_le(p + DEADLINE);
+    assert before == 0 ==> part(w, p, 2) == 0;
+    assert before != 0 ==> part(w, p, 2) == 1;
+    retime(t, before, deadline);
     m.write_u64_le(p + DEADLINE, deadline);
-    t[CHANGES] = t[CHANGES] + 1;
+    part_opens(m, p);
+    amend_tie(u, w, m, p, key.len(), at);
+    steady_builds(u, t);
+    staged_kept(u, t, w, m);
+    forall e in t[TAIL]..t[HEAD]: apart_tie(u, w, m, p, weight(w, p), at, e);
+    forall e in t[TAIL]..t[HEAD]: apart_echo(u, w, m, p, weight(w, p), at, e);
+    swap_store(u, t, w, m, at);
+    forall y in t[TAIL]..t[HEAD]: swap_fine(u, t, w, m, y);
+    forall b in BUCKETS..t[COUNT] + BUCKETS: tie_led(u, t, w, m, b);
     return 0;
 }
 
-fn cache_expire(t: &mut [u64], m: &mut [u8], key: &[u8], deadline: usize) -> bool
-    requires t.len() >= 1056
+fn set_time(t: &mut [u64], m: &mut [u8], key: &[u8], at: usize, p: usize, deadline: usize) -> bool
+    requires known(t, m, at) == true, p == at_seat(t, at), holds(m, p, key) == true, key.len() < 4294967296,
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true, result == true,
+        forall i in 0..t.len(): i != TIMED && i != LOST && i != CHANGES && i != EXPIRED ==> t[i] == old(t[i])
 {
-    let p = cache_find(t, m, key);
-    if p == m.len() { return false; }
-    renew(t, m, p, deadline);
-    jot(t, m, 3, key, key[0..0], deadline);
+    renew(t, m, key, at, p, deadline);
+    snapshot u = t;
+    snapshot w = m;
+    settle(t, m, 3, key, key[0..0], deadline, false);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
     return true;
+}
+
+fn cache_expire(t: &mut [u64], m: &mut [u8], key: &[u8], deadline: usize) -> bool
+    requires key.len() < 4294967296,
+        store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != CHANGES && i != EXPIRED
+            ==> t[i] == old(t[i])
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    let h = hashed(key, t[SEED]);
+    forall y in t[TAIL]..t[HEAD]: fine_opens(t, m, y);
+    assert forall y in t[TAIL]..t[HEAD]: sane(t, m, y) == true;
+    let (at, prev) = find(t, m, key, h);
+    if at == 0 { return false; }
+    known_room(t, m, at);
+    reaches(t, m.len(), at);
+    let p = place(at, t[BASE], t[CAP]);
+    let late = passed(m.read_u64_le(p + DEADLINE), t[NOW]);
+    if late == true {
+        slot_opens(t, m, h, at);
+        chained(t, m, h, at, prev);
+        snapshot u = t;
+        snapshot w = m;
+        erase(t, m, key, at, prev, late);
+        forall y in t[TAIL]..t[HEAD]: erased_fine(u, t, w, m, key, y);
+        return false;
+    }
+    if t[EVICT] != 0 {
+        snapshot u = t;
+        snapshot w = m;
+        touch(t, m, key, at);
+        forall y in t[TAIL]..t[HEAD]: lasts_fine(u, t, w, m, 0, y);
+        return set_time(t, m, key, at, p, deadline);
+    }
+    return set_time(t, m, key, at, p, deadline);
 }
 
 spec fn kindred(t: &[u64], u: &[u64]) -> bool {

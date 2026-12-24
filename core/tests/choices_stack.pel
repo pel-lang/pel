@@ -1,0 +1,49 @@
+fn text(i: usize) -> (usize, usize)
+    ensures i < 8 ==> result.1 == i, i >= 8 ==> result.1 == 9, result.1 < 16
+{
+    if i == 0 { return (29885889, 0); }
+    if i == 1 { return (956578280, 1); }
+    if i == 2 { return (30583044616, 2); }
+    if i == 3 { return (919009, 3); }
+    if i == 4 { return (29640961, 4); }
+    if i == 5 { return (185357143537700009, 5); }
+    if i == 6 { return (1002282412384743, 6); }
+    if i == 7 { return (7, 7); }
+    return (0, 9);
+}
+fn turn(t: &mut [u64], a: usize, n: usize) -> usize
+    requires t.len() >= 16, a < 65536
+    ensures result < 65536
+{
+    let mut i = 0;
+    let mut x = a;
+    while i < n
+        invariant x < 65536
+    {
+        let op = x & 15;
+        i = i + 1;
+        if op == 0 { x = x + 21 & 65535; continue; }
+        if op == 1 { x = x >> 1; continue; }
+        if op == 2 { let (u, v) = text(x >> 4 & 7); t[v] = u; x = x ^ v + 1; continue; }
+        if op == 3 { t[3] = x; x = x ^ 9; continue; }
+        if op == 4 { return x; }
+        if op == 5 { x = x ^ 65; continue; }
+        if op == 6 { x = x & 4095 | 1; continue; }
+        if op == 7 { x = x + 3 & 65535; continue; }
+        if op == 9 { x = x ^ 515; continue; }
+        x = x + 5 & 65535;
+    }
+    return x;
+}
+fn kept(t: &mut [u64], a: usize) -> (usize, usize)
+    stack 256
+    requires t.len() >= 16
+    ensures a < 8 ==> result.1 == a
+{
+    let mut room: [u64; 16];
+    room[0] = a;
+    let r = turn(room, a & 65535, 40);
+    let (u, v) = text(a);
+    t[0] = u ^ r;
+    return (r, v);
+}

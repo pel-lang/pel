@@ -46,6 +46,7 @@ def evidence(number=8, tree=TREE):
             "preview",
             "linux-installer",
             "programs-second",
+            "programs-third",
         ]
     ]
     jobs[0]["steps"].append(dict(name=ci.MATCH, conclusion="success"))
@@ -91,7 +92,7 @@ def selection(*records, data=None):
             return dict(workflow_runs=[run for run, _ in records])
         for run, jobs in records:
             if f"/runs/{run['id']}/jobs?" in endpoint:
-                return dict(total_count=6, jobs=jobs)
+                return dict(total_count=len(ci.JOBS) + 1, jobs=jobs)
         if f"/git/trees/{OTHER}?recursive=1" in endpoint:
             return snapshot() if data is None else data
         raise AssertionError(endpoint)
@@ -216,6 +217,7 @@ class Verification(unittest.TestCase):
             "preview",
             "programs",
             "programs-second",
+            "programs-third",
             "compiler",
             "linux-installer",
         ):

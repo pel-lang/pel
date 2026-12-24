@@ -1,0 +1,1159 @@
+use double;
+use real;
+use log;
+use cache;
+use server;
+use digits;
+use score;
+use number;
+use sha1;
+use lua_compile;
+use lua_run;
+
+const M_ON: usize = 1088;
+const M_TEXT: usize = 1096;
+const M_TEXT_END: usize = 1104;
+const M_RULE_END: usize = 1112;
+const M_STACK: usize = 1120;
+const M_DEEP: usize = 1128;
+const M_LEVEL: usize = 1136;
+const M_P: usize = 1144;
+const M_S: usize = 1152;
+const M_FUEL: usize = 1160;
+const M_AT: usize = 1168;
+const M_OUT: usize = 1176;
+const M_COUNT: usize = 1184;
+const M_FAILS: usize = 1192;
+const M_CAPS: usize = 1536;
+const MATCH_FUEL: usize = 1048576;
+const MOST_CAPS: usize = 32;
+const NO_END: usize = 18446744073709551615;
+const A_PLACE: usize = 18446744073709551614;
+const I_OPEN: usize = 1;
+const I_CLOSE: usize = 2;
+const I_TRY: usize = 3;
+const I_MANY: usize = 4;
+const I_FEW: usize = 5;
+const NO_MATCH: usize = 0;
+const I_FIND: usize = 105;
+const I_MATCH: usize = 106;
+const I_EACH: usize = 107;
+const I_REPLACE: usize = 108;
+const I_FORMAT: usize = 109;
+const I_STEP: usize = 110;
+const I_NEXT_MATCH: usize = 111;
+const UNDONE: usize = 1;
+const AGAIN_LATER: usize = 65535;
+
+fn lua_raise(g: &mut [u8], n: usize) -> usize
+{
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    g.write_u64_le(H_MSG_N, n);
+    g.write_u64_le(H_ERR, X_PLAIN);
+    return 0;
+}
+
+fn match_kind(c: usize, kind: usize) -> bool
+{
+    let mut k = kind;
+    if k >= 65 && k <= 90 { k = k + 32; }
+    let mut yes = false;
+    let mut known = true;
+    let mut letter = false;
+    let mut digit = false;
+    if c | 32 >= 97 && c | 32 <= 122 { letter = true; }
+    if c >= 48 && c <= 57 { digit = true; }
+    if k == 97 { yes = letter; } else if k == 99 {
+        if c < 32 || c == 127 { yes = true; }
+    } else if k == 100 { yes = digit; } else if k == 108 {
+        if c >= 97 && c <= 122 { yes = true; }
+    } else if k == 112 {
+        if c > 32 && c < 127 && letter == false && digit == false { yes = true; }
+    } else if k == 115 {
+        if c == 32 || c >= 9 && c <= 13 { yes = true; }
+    } else if k == 117 {
+        if c >= 65 && c <= 90 { yes = true; }
+    } else if k == 119 {
+        if letter == true || digit == true { yes = true; }
+    } else if k == 120 {
+        if digit == true || c | 32 >= 97 && c | 32 <= 102 { yes = true; }
+    } else if k == 122 {
+        if c == 0 { yes = true; }
+    } else { known = false; }
+    if known == false { return kind == c; }
+    if k != kind { return yes == false; }
+    return yes;
+}
+
+fn match_set(g: &[u8], c: usize, from: usize, end: usize) -> bool
+{
+    let mut p = from + 1;
+    let mut found = true;
+    if g[p] == 94 {
+        found = false;
+        p = p + 1;
+    }
+    while p < end {
+        let k = g[p];
+        if k == 37 {
+            p = p + 1;
+            if match_kind(c, g[p]) == true { return found; }
+        } else if g[p + 1] == 45 && p + 2 < end {
+            if k <= c && c <= g[p + 2] { return found; }
+            p = p + 2;
+        } else if k == c { return found; }
+        p = p + 1;
+    }
+    return found == false;
+}
+
+fn match_one(g: &[u8], s: usize, p: usize, next: usize) -> bool
+{
+    if s >= g.read_u64_le(M_TEXT_END) { return false; }
+    let c = g[s];
+    let k = g[p];
+    if k == 46 { return true; }
+    if k == 37 { return match_kind(c, g[p + 1]); }
+    if k == 91 { return match_set(g, c, p, next - 1); }
+    return k == c;
+}
+
+fn match_item(g: &mut [u8], at: usize) -> usize
+{
+    let end = g.read_u64_le(M_RULE_END);
+    let k = g[at];
+    let mut p = at + 1;
+    if k == 37 {
+        if p >= end {
+            g.write(MSG, b"malformed pattern (ends with '%')");
+            return lua_raise(g, 33);
+        }
+        return p + 1;
+    }
+    if k != 91 { return p; }
+    if p < end && g[p] == 94 { p = p + 1; }
+    let first = p;
+    while p < end && (p == first || g[p] != 93) {
+        if g[p] == 37 && p + 1 < end { p = p + 1; }
+        p = p + 1;
+    }
+    if p >= end {
+        g.write(MSG, b"malformed pattern (missing ']')");
+        return lua_raise(g, 31);
+    }
+    return p + 1;
+}
+
+fn match_balance(g: &[u8], from: usize, open: usize, close: usize) -> usize
+{
+    let end = g.read_u64_le(M_TEXT_END);
+    if from >= end { return 0; }
+    if g[from] != open { return 0; }
+    let mut deep = 1;
+    let mut s = from + 1;
+    while s < end {
+        let c = g[s];
+        if c == close {
+            deep = deep - 1;
+            if deep == 0 { return s + 1; }
+        } else if c == open { deep = deep + 1; }
+        s = s + 1;
+    }
+    return 0;
+}
+
+fn match_push(g: &mut [u8], kind: usize, a: usize, b: usize, c: usize) -> usize
+{
+    let deep = g.read_u64_le(M_DEEP);
+    let to = g.read_u64_le(M_STACK) + 32 * deep;
+    g.write_u64_le(to, kind);
+    g.write_u64_le(to + 8, a);
+    g.write_u64_le(to + 16, b);
+    g.write_u64_le(to + 24, c);
+    g.write_u64_le(M_DEEP, deep + 1);
+    return 0;
+}
+
+fn match_back(g: &mut [u8]) -> (usize, usize)
+{
+    let stack = g.read_u64_le(M_STACK);
+    let mut deep = g.read_u64_le(M_DEEP);
+    while deep > 0 {
+        let e = stack + 32 * (deep - 1);
+        let kind = g.read_u64_le(e);
+        let p = g.read_u64_le(e + 8);
+        let s = g.read_u64_le(e + 16);
+        let x = g.read_u64_le(e + 24);
+        if kind == I_MANY && x > s {
+            g.write_u64_le(e + 24, x - 1);
+            g.write_u64_le(M_DEEP, deep);
+            return (p, x - 1);
+        }
+        if kind == I_FEW {
+            let fits = match_one(g, s, p, x);
+            if fits == true {
+                g.write_u64_le(e + 16, s + 1);
+                g.write_u64_le(M_DEEP, deep);
+                return (x + 1, s + 1);
+            }
+        }
+        deep = deep - 1;
+        if kind == I_TRY {
+            g.write_u64_le(M_DEEP, deep);
+            return (p, s);
+        }
+        if kind == I_OPEN { g.write_u64_le(M_LEVEL, g.read_u64_le(M_LEVEL) - 1); }
+        if kind == I_CLOSE { g.write_u64_le(M_CAPS + 16 * p + 8, NO_END); }
+    }
+    g.write_u64_le(M_DEEP, 0);
+    return (0, 0);
+}
+
+fn match_special(g: &mut [u8], p: usize, s: usize) -> (usize, usize)
+{
+    let end = g.read_u64_le(M_RULE_END);
+    let stop = g.read_u64_le(M_TEXT_END);
+    let k = g[p + 1];
+    if k == 98 {
+        if p + 3 >= end {
+            g.write(MSG, b"unbalanced pattern");
+            return (lua_raise(g, 18), 0);
+        }
+        return (p + 4, match_balance(g, s, g[p + 2], g[p + 3]));
+    }
+    if k == 102 {
+        let mut opens = false;
+        if p + 2 < end && g[p + 2] == 91 { opens = true; }
+        if opens == false {
+            g.write(MSG, b"missing '[' after '%f' in pattern");
+            return (lua_raise(g, 33), 0);
+        }
+        let next = match_item(g, p + 2);
+        if next == 0 { return (0, 0); }
+        let mut before = 0;
+        let mut here = 0;
+        if s > g.read_u64_le(M_TEXT) { before = g[s - 1]; }
+        if s < stop { here = g[s]; }
+        if match_set(g, before, p + 2, next - 1) == true { return (next, 0); }
+        if match_set(g, here, p + 2, next - 1) == false { return (next, 0); }
+        return (next, s);
+    }
+    let l = k - 49;
+    let mut good = false;
+    if k > 48 && l < g.read_u64_le(M_LEVEL) && g.read_u64_le(M_CAPS + 16 * (k - 49) + 8) != NO_END { good = true; }
+    if good == false {
+        g.write(MSG, b"invalid capture index");
+        return (lua_raise(g, 21), 0);
+    }
+    let n = g.read_u64_le(M_CAPS + 16 * l + 8);
+    if n > stop - s { return (p + 2, 0); }
+    if lua_equal(g, g.read_u64_le(M_CAPS + 16 * l), s, n) == false { return (p + 2, 0); }
+    return (p + 2, s + n);
+}
+
+fn match_open(g: &mut [u8], s: usize, size: usize) -> bool
+{
+    let level = g.read_u64_le(M_LEVEL);
+    if level >= MOST_CAPS {
+        g.write(MSG, b"too many captures");
+        lua_raise(g, 17);
+        return false;
+    }
+    g.write_u64_le(M_CAPS + 16 * level, s);
+    g.write_u64_le(M_CAPS + 16 * level + 8, size);
+    g.write_u64_le(M_LEVEL, level + 1);
+    match_push(g, I_OPEN, 0, 0, 0);
+    return true;
+}
+
+fn match_close(g: &mut [u8], s: usize) -> bool
+{
+    let mut l = g.read_u64_le(M_LEVEL);
+    while l > 0 {
+        l = l - 1;
+        if g.read_u64_le(M_CAPS + 16 * l + 8) == NO_END {
+            g.write_u64_le(M_CAPS + 16 * l + 8, s - g.read_u64_le(M_CAPS + 16 * l));
+            match_push(g, I_CLOSE, l, 0, 0);
+            return true;
+        }
+    }
+    g.write(MSG, b"invalid pattern capture");
+    lua_raise(g, 23);
+    return false;
+}
+
+fn match_start(g: &mut [u8], p: usize, s: usize) -> usize
+{
+    g.write_u64_le(M_P, p);
+    g.write_u64_le(M_S, s);
+    g.write_u64_le(M_DEEP, 0);
+    g.write_u64_le(M_LEVEL, 0);
+    return 0;
+}
+
+fn match_run(g: &mut [u8]) -> usize
+{
+    let end = g.read_u64_le(M_RULE_END);
+    let stop = g.read_u64_le(M_TEXT_END);
+    let mut p = g.read_u64_le(M_P);
+    let mut s = g.read_u64_le(M_S);
+    let mut fuel = g.read_u64_le(M_FUEL);
+    while fuel > 0 {
+        fuel = fuel - 1;
+        if p >= end {
+            g.write_u64_le(M_FUEL, fuel);
+            return s;
+        }
+        let k = g[p];
+        let mut fails = false;
+        let mut after = 0;
+        if p + 1 < end { after = g[p + 1]; }
+        if k == 40 {
+            let mut size = NO_END;
+            p = p + 1;
+            if after == 41 {
+                size = A_PLACE;
+                p = p + 1;
+            }
+            let good = match_open(g, s, size);
+            if good == false { return NO_MATCH; }
+        } else if k == 41 {
+            let good = match_close(g, s);
+            if good == false { return NO_MATCH; }
+            p = p + 1;
+        } else if k == 37 && (after == 98 || after == 102 || after >= 48 && after <= 57) {
+            let (next, to) = match_special(g, p, s);
+            if next == 0 { return NO_MATCH; }
+            p = next;
+            let mut cost = stop - s;
+            if to >= s { cost = to - s; }
+            if after == 102 { cost = 0; }
+            if fuel > cost { fuel = fuel - cost; } else { fuel = 1; }
+            s = to;
+            if to == 0 { fails = true; }
+        } else if k == 36 && p + 1 == end {
+            if s == stop { p = end; } else { fails = true; }
+        } else {
+            let next = match_item(g, p);
+            if next == 0 { return NO_MATCH; }
+            let mut how = 0;
+            if next < end { how = g[next]; }
+            if how == 42 || how == 43 {
+                let mut to = s;
+                while to < stop && match_one(g, to, p, next) == true { to = to + 1; }
+                if fuel > to - s { fuel = fuel - (to - s); } else { fuel = 1; }
+                let least = s + (how - 42);
+                if to < least { fails = true; } else {
+                    if to > least { match_push(g, I_MANY, next + 1, least, to); }
+                    s = to;
+                    p = next + 1;
+                }
+            } else if how == 45 {
+                match_push(g, I_FEW, p, s, next);
+                p = next + 1;
+            } else {
+                let fits = match_one(g, s, p, next);
+                if how == 63 {
+                    if fits == true {
+                        match_push(g, I_TRY, next + 1, s, 0);
+                        s = s + 1;
+                    }
+                    p = next + 1;
+                } else if fits == true {
+                    s = s + 1;
+                    p = next;
+                } else { fails = true; }
+            }
+        }
+        if fails == true {
+            let (next, to) = match_back(g);
+            if next == 0 {
+                g.write_u64_le(M_FUEL, fuel);
+                return NO_MATCH;
+            }
+            p = next;
+            s = to;
+        }
+    }
+    g.write_u64_le(M_P, p);
+    g.write_u64_le(M_S, s);
+    g.write_u64_le(M_FUEL, 0);
+    return UNDONE;
+}
+
+fn match_piece(g: &mut [u8], l: usize, s: usize, e: usize) -> (usize, usize)
+{
+    if l >= g.read_u64_le(M_LEVEL) {
+        if l == 0 { return (s, e - s); }
+        g.write(MSG, b"invalid capture index");
+        return (lua_raise(g, 21), 0);
+    }
+    let n = g.read_u64_le(M_CAPS + 16 * l + 8);
+    if n == NO_END {
+        g.write(MSG, b"unfinished capture");
+        return (lua_raise(g, 18), 0);
+    }
+    return (g.read_u64_le(M_CAPS + 16 * l), n);
+}
+
+fn match_value(g: &mut [u8], l: usize, s: usize, e: usize) -> usize
+{
+    let (a, n) = match_piece(g, l, s, e);
+    if a == 0 { return L_NIL; }
+    if n == A_PLACE { return num_of(a - g.read_u64_le(M_TEXT) + 1, 0); }
+    return lua_string(g, a, n);
+}
+
+fn match_give(g: &mut [u8], to: usize, s: usize, e: usize, whole: bool) -> usize
+{
+    let mut n = g.read_u64_le(M_LEVEL);
+    if n == 0 && whole == true { n = 1; }
+    let mut i = 0;
+    while i < n && g.read_u64_le(H_ERR) == 0 {
+        g.write_u64_le(to + 8 * i, match_value(g, i, s, e));
+        i = i + 1;
+    }
+    return n;
+}
+
+fn match_ready(g: &mut [u8], at: usize, n: usize, s: usize, size: usize, p: usize, length: usize) -> bool
+{
+    let mut end = p;
+    while end < p + length && g[end] != 0 { end = end + 1; }
+    let stack = at + 8 * n + 1024;
+    if stack + 32 * (length + 2) + 4096 > g.read_u64_le(H_STACK_END) {
+        g.write(MSG, b"pattern too complex");
+        lua_raise(g, 19);
+        return false;
+    }
+    g.write_u64_le(M_TEXT, s);
+    g.write_u64_le(M_TEXT_END, s + size);
+    g.write_u64_le(M_RULE_END, end);
+    g.write_u64_le(M_STACK, stack);
+    return true;
+}
+
+fn match_plain(g: &[u8], p: usize, n: usize) -> bool
+{
+    let mut i = 0;
+    while i < n && g[p + i] != 0 {
+        let c = g[p + i];
+        if c == 94 || c == 36 || c == 42 || c == 43 || c == 63 || c == 46 || c == 40 || c == 91 || c == 37 || c == 45 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn match_find(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    let (s, size) = lua_wanted_text(g, at, n, 0);
+    let (p, length) = lua_wanted_text(g, at, n, 1);
+    let mut from = lua_wanted_int(g, at, n, 2, 1);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if id == I_STEP { if from > size + 1 { return lua_put(g, at, L_NIL); } } else {
+        from = lua_place(from, size);
+        if from == 0 { from = 1; }
+        if from > size + 1 { from = size + 1; }
+    }
+    if id == I_FIND {
+        let flag = lua_argument(g, at, n, 3);
+        let mut simple = match_plain(g, p, length);
+        if flag != L_NIL && flag != L_FALSE { simple = true; }
+        if simple == true {
+            let mut i = from - 1;
+            while i + length <= size {
+                if length == 0 || g[s + i] == g[p] && lua_equal(g, s + i, p, length) == true {
+                    g.write_u64_le(at, num_of(i + 1, 0));
+                    g.write_u64_le(at + 8, num_of(i + length, 0));
+                    return 2;
+                }
+                i = i + 1;
+            }
+            return lua_put(g, at, L_NIL);
+        }
+    }
+    let good = match_ready(g, at, n, s, size, p, length);
+    if good == false { return 0; }
+    let mut anchor = false;
+    let mut rule = p;
+    if length > 0 && g[p] == 94 {
+        anchor = true;
+        rule = p + 1;
+    }
+    let mut i = s + from - 1;
+    g.write_u64_le(M_FUEL, MATCH_FUEL);
+    if g.read_u64_le(M_ON) == 1 { i = g.read_u64_le(M_AT); } else { match_start(g, rule, i); }
+    g.write_u64_le(M_ON, 0);
+    let mut rounds = size + 2;
+    while rounds > 0 {
+        rounds = rounds - 1;
+        let e = match_run(g);
+        if e == UNDONE {
+            g.write_u64_le(M_AT, i);
+            g.write_u64_le(M_ON, 1);
+            return AGAIN_LATER;
+        }
+        if g.read_u64_le(H_ERR) != 0 { return 0; }
+        if e != NO_MATCH {
+            if id == I_MATCH { return match_give(g, at, i, e, true); }
+            g.write_u64_le(at, num_of(i - s + 1, 0));
+            g.write_u64_le(at + 8, num_of(e - s, 0));
+            if id == I_STEP { return match_give(g, at + 16, i, e, true) + 2; }
+            return match_give(g, at + 16, i, e, false) + 2;
+        }
+        i = i + 1;
+        if anchor == true || i > s + size { break; }
+        match_start(g, rule, i);
+    }
+    return lua_put(g, at, L_NIL);
+}
+
+fn match_each(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    let (_, _) = lua_wanted_text(g, at, n, 0);
+    let (_, _) = lua_wanted_text(g, at, n, 1);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    let o = lua_alloc(g, 32, KIND_BOX);
+    if o == 0 { return 0; }
+    g.write_u64_le(o + 8, lua_argument(g, at, n, 0));
+    g.write_u64_le(o + 16, lua_argument(g, at, n, 1));
+    g.write_u64_le(o + 24, 0);
+    return lua_put(g, at, L_SYSTEM | o << 5 | I_NEXT_MATCH);
+}
+
+fn match_next(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    let o = (g.read_u64_le(at) & L_AT) >> 8 << 3;
+    if o == 0 { return lua_put(g, at, L_NIL); }
+    let (s, size) = lua_text_of(g, g.read_u64_le(o + 8));
+    let (p, length) = lua_text_of(g, g.read_u64_le(o + 16));
+    let good = match_ready(g, at, n, s, size, p, length);
+    if good == false { return 0; }
+    let mut i = s + g.read_u64_le(o + 24);
+    if i > s + size { return lua_put(g, at, L_NIL); }
+    g.write_u64_le(M_FUEL, MATCH_FUEL);
+    if g.read_u64_le(M_ON) == 1 { i = g.read_u64_le(M_AT); } else { match_start(g, p, i); }
+    g.write_u64_le(M_ON, 0);
+    let mut rounds = size + 2;
+    while rounds > 0 {
+        rounds = rounds - 1;
+        let e = match_run(g);
+        if e == UNDONE {
+            g.write_u64_le(M_AT, i);
+            g.write_u64_le(M_ON, 1);
+            return AGAIN_LATER;
+        }
+        if g.read_u64_le(H_ERR) != 0 { return 0; }
+        if e != NO_MATCH {
+            let mut next = e - s;
+            if e == i { next = next + 1; }
+            g.write_u64_le(o + 24, next);
+            return match_give(g, at, i, e, true);
+        }
+        i = i + 1;
+        if i > s + size { break; }
+        match_start(g, p, i);
+    }
+    g.write_u64_le(o + 24, size + 1);
+    return lua_put(g, at, L_NIL);
+}
+
+fn match_known(g: &[u8], from: usize, n: usize) -> usize
+{
+    let h = lua_hash(g, from, n);
+    let mut p = g.read_u32_le(g.read_u64_le(H_NAMES) + 4 * (h & g.read_u64_le(H_NAMES_SIZE) - 1));
+    let mut fuel = 1048576;
+    while p > 0 && fuel > 0 {
+        fuel = fuel - 1;
+        let s = p * 8;
+        if g.read_u32_le(s + 8) == h && g.read_u64_le(s + 16) == n {
+            if lua_equal(g, s + 24, from, n) == true { return L_STRING | s; }
+        }
+        p = g.read_u32_le(s + 12);
+    }
+    return L_NIL;
+}
+
+fn match_space(g: &mut [u8], to: usize, n: usize) -> bool
+{
+    if to + n + 64 <= g.read_u64_le(H_END) { return true; }
+    lua_say(g, S_MEMORY_FULL, 0, 0);
+    return false;
+}
+
+fn match_put(g: &mut [u8], to: usize, l: usize, s: usize, e: usize) -> usize
+{
+    let (a, n) = match_piece(g, l, s, e);
+    if a == 0 { return 0; }
+    if n == A_PLACE {
+        let good = match_space(g, to, 32);
+        if good == false { return 0; }
+        return digits(g, to, a - g.read_u64_le(M_TEXT) + 1);
+    }
+    let good = match_space(g, to, n);
+    if good == false { return 0; }
+    lua_move(g, to, a, n);
+    return to + n;
+}
+
+fn match_change(g: &mut [u8], with: usize, start: usize, s: usize, e: usize) -> usize
+{
+    let mut to = start;
+    if with >> 48 == T_TABLE {
+        let (a, n) = match_piece(g, 0, s, e);
+        if a == 0 { return 0; }
+        let mut key = 0;
+        if n == A_PLACE { key = num_of(a - g.read_u64_le(M_TEXT) + 1, 0); } else { key = match_known(g, a, n); }
+        let mut v = L_NIL;
+        if key != L_NIL { v = lua_get(g, with & L_AT, key); }
+        if v == L_NIL || v == L_FALSE {
+            let good = match_space(g, to, e - s);
+            if good == false { return 0; }
+            lua_move(g, to, s, e - s);
+            return to + (e - s);
+        }
+        if v < L_NIL {
+            let good = match_space(g, to, 64);
+            if good == false { return 0; }
+            return lua_spell(g, to, v);
+        }
+        if v >> 48 == T_STRING {
+            let (b, k) = lua_text_of(g, v);
+            let good = match_space(g, to, k);
+            if good == false { return 0; }
+            lua_move(g, to, b, k);
+            return to + k;
+        }
+        g.write(MSG, b"invalid replacement value (a ");
+        let end = lua_type_name(g, MSG + 29, v);
+        g[end] = 41;
+        return lua_raise(g, end + 1 - MSG);
+    }
+    let (r, size) = lua_text_of(g, with);
+    let mut i = 0;
+    while i < size {
+        let c = g[r + i];
+        i = i + 1;
+        let mut d = 0;
+        if c == 37 {
+            if i < size { d = g[r + i]; }
+            i = i + 1;
+        }
+        if c == 37 && d >= 48 && d <= 57 {
+            if d == 48 {
+                let good = match_space(g, to, e - s);
+                if good == false { return 0; }
+                lua_move(g, to, s, e - s);
+                to = to + (e - s);
+            } else {
+                to = match_put(g, to, d - 49, s, e);
+                if to == 0 { return 0; }
+            }
+        } else {
+            let good = match_space(g, to, 1);
+            if good == false { return 0; }
+            if c == 37 { g[to] = d; } else { g[to] = c; }
+            to = to + 1;
+        }
+    }
+    return to;
+}
+
+fn match_replace(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    let (s, size) = lua_wanted_text(g, at, n, 0);
+    let (p, length) = lua_wanted_text(g, at, n, 1);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    let mut with = lua_argument(g, at, n, 2);
+    if with < L_NIL {
+        let (_, _) = lua_wanted_text(g, at, n, 2);
+        with = lua_argument(g, at, n, 2);
+    }
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    if with >> 48 != T_TABLE && with >> 48 != T_STRING {
+        g.write(MSG, b"bad argument #3 to 'gsub' (string/function/table expected)");
+        return lua_raise(g, 58);
+    }
+    let most = lua_wanted_int(g, at, n, 3, size + 1);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    let good = match_ready(g, at, n, s, size, p, length);
+    if good == false { return 0; }
+    let mut anchor = false;
+    let mut rule = p;
+    if length > 0 && g[p] == 94 {
+        anchor = true;
+        rule = p + 1;
+    }
+    let first = g.read_u64_le(H_HEAP) + 24;
+    let mut to = first;
+    let mut i = s;
+    let mut count = 0;
+    g.write_u64_le(M_FUEL, MATCH_FUEL);
+    if g.read_u64_le(M_ON) == 1 {
+        i = g.read_u64_le(M_AT);
+        to = g.read_u64_le(M_OUT);
+        count = g.read_u64_le(M_COUNT);
+    } else { match_start(g, rule, i); }
+    g.write_u64_le(M_ON, 0);
+    let mut more = true;
+    if lua_minus(most) == true || most == 0 { more = false; }
+    let mut rounds = size + 2;
+    while rounds > 0 && more == true {
+        rounds = rounds - 1;
+        let e = match_run(g);
+        if e == UNDONE {
+            g.write_u64_le(M_AT, i);
+            g.write_u64_le(M_OUT, to);
+            g.write_u64_le(M_COUNT, count);
+            g.write_u64_le(M_ON, 1);
+            return AGAIN_LATER;
+        }
+        if g.read_u64_le(H_ERR) != 0 { return 0; }
+        if e != NO_MATCH {
+            count = count + 1;
+            to = match_change(g, with, to, i, e);
+            if to == 0 { return 0; }
+        }
+        if e != NO_MATCH && e > i { i = e; } else if i < s + size {
+            let room = match_space(g, to, 1);
+            if room == false { return 0; }
+            g[to] = g[i];
+            to = to + 1;
+            i = i + 1;
+        } else { more = false; }
+        if anchor == true || count >= most { more = false; }
+        if more == true { match_start(g, rule, i); }
+    }
+    let rest = s + size - i;
+    let room = match_space(g, to, rest);
+    if room == false { return 0; }
+    lua_move(g, to, i, rest);
+    let v = lua_string(g, first, to + rest - first);
+    g.write_u64_le(at, v);
+    g.write_u64_le(at + 8, num_of(count, 0));
+    return 2;
+}
+
+fn form_digits(raw: &mut [u8], a: u64) -> (usize, usize)
+{
+    let (size, k) = num_digits(raw, a);
+    let mut total = size + 1;
+    if k + 2 > total { total = k + 2; }
+    let mut i = size;
+    while i > 0 {
+        i = i - 1;
+        raw[total - size + i] = raw[i];
+    }
+    while i < total - size {
+        raw[i] = 48;
+        i = i + 1;
+    }
+    return (total, total - k);
+}
+
+fn form_round(raw: &mut [u8], keep: usize, size: usize) -> usize
+{
+    if keep >= size { return 0; }
+    let next = raw[keep];
+    let mut rest = false;
+    let mut i = keep + 1;
+    while i < size && rest == false {
+        if raw[i] != 48 { rest = true; }
+        i = i + 1;
+    }
+    i = keep;
+    while i < size {
+        raw[i] = 48;
+        i = i + 1;
+    }
+    if next < 53 || next == 53 && rest == false && raw[keep - 1] & 1 == 0 { return 0; }
+    i = keep;
+    while i > 1 && raw[i - 1] == 57 {
+        raw[i - 1] = 48;
+        i = i - 1;
+    }
+    raw[i - 1] = raw[i - 1] + 1;
+    return 0;
+}
+
+fn form_tail(d: &mut [u8], from: usize, raw: &[u8], at: usize, size: usize, places: usize, dot: bool) -> usize
+{
+    let mut to = from;
+    if places > 0 || dot == true {
+        d[to] = 46;
+        to = to + 1;
+    }
+    let mut i = 0;
+    while i < places {
+        if at + i < size { d[to] = raw[at + i]; } else { d[to] = 48; }
+        to = to + 1;
+        i = i + 1;
+    }
+    return to;
+}
+
+fn form_trim(d: &[u8], from: usize, end: usize) -> usize
+{
+    let mut dot = false;
+    let mut i = from;
+    while i < end {
+        if d[i] == 46 { dot = true; }
+        i = i + 1;
+    }
+    if dot == false { return end; }
+    i = end;
+    while i > from && d[i - 1] == 48 { i = i - 1; }
+    if i > from && d[i - 1] == 46 { i = i - 1; }
+    return i;
+}
+
+fn form_real(d: &mut [u8], from: usize, a: u64, how: usize, digits_after: usize, dot: bool) -> usize
+{
+    let mut raw: [u8; 1400];
+    let mut places = digits_after;
+    let (size, whole) = form_digits(raw[0..1400], a);
+    let mut at = from;
+    let mut kind = how;
+    let mut first = 0;
+    while first < size && raw[first] == 48 { first = first + 1; }
+    if first == size { first = whole - 1; }
+    if how == 103 {
+        if places == 0 { places = 1; }
+        form_round(raw[0..1400], first + places, size);
+        if first > 0 && raw[first - 1] != 48 { first = first - 1; }
+        kind = 101;
+        places = places - 1;
+        if first < whole {
+            let order = whole - 1 - first;
+            if order <= places {
+                kind = 102;
+                places = places - order;
+            }
+        } else if first - whole < 4 {
+            kind = 102;
+            places = places + (first - whole) + 1;
+        }
+    }
+    if kind == 102 {
+        form_round(raw[0..1400], whole + places, size);
+        let mut p = 0;
+        while p + 1 < whole && raw[p] == 48 { p = p + 1; }
+        while p < whole {
+            d[at] = raw[p];
+            at = at + 1;
+            p = p + 1;
+        }
+        let end = form_tail(d, at, raw[0..1400], whole, size, places, dot);
+        if how == 103 && dot == false { return form_trim(d, from, end); }
+        return end;
+    }
+    form_round(raw[0..1400], first + 1 + places, size);
+    if first > 0 && raw[first - 1] != 48 { first = first - 1; }
+    d[at] = raw[first];
+    at = form_tail(d, at + 1, raw[0..1400], first + 1, size, places, dot);
+    if how == 103 && dot == false { at = form_trim(d, from, at); }
+    d[at] = 101;
+    let mut order = 0;
+    if first < whole {
+        d[at + 1] = 43;
+        order = whole - 1 - first;
+    } else {
+        d[at + 1] = 45;
+        order = first + 1 - whole;
+    }
+    at = at + 2;
+    if order < 10 {
+        d[at] = 48;
+        at = at + 1;
+    }
+    return digits(d, at, order);
+}
+
+fn form_base(d: &mut [u8], from: usize, n: usize, base: usize) -> usize
+{
+    let mut size = 1;
+    let mut left = n / base;
+    while left > 0 {
+        left = left / base;
+        size = size + 1;
+    }
+    left = n;
+    let mut i = size;
+    while i > 0 {
+        i = i - 1;
+        let c = left % base;
+        if c < 10 { d[from + i] = 48 + c; } else { d[from + i] = 87 + c; }
+        left = left / base;
+    }
+    return from + size;
+}
+
+fn form_pad(d: &mut [u8], from: usize, end: usize, width: usize, left: bool, zero: bool, skip: usize) -> usize
+{
+    let n = end - from;
+    if n >= width { return end; }
+    let more = width - n;
+    let mut i = 0;
+    if left == true {
+        while i < more {
+            d[end + i] = 32;
+            i = i + 1;
+        }
+        return from + width;
+    }
+    let mut keep = 0;
+    if zero == true { keep = skip; }
+    i = n;
+    while i > keep {
+        i = i - 1;
+        d[from + more + i] = d[from + i];
+    }
+    i = 0;
+    while i < more {
+        if zero == true { d[from + keep + i] = 48; } else { d[from + i] = 32; }
+        i = i + 1;
+    }
+    return from + width;
+}
+
+fn form_quote(g: &mut [u8], from: usize, a: usize, n: usize) -> usize
+{
+    let good = match_space(g, from, 4 * n + 2);
+    if good == false { return 0; }
+    let mut to = from + 1;
+    g[from] = 34;
+    let mut i = 0;
+    while i < n {
+        let c = g[a + i];
+        if c == 34 || c == 92 || c == 10 {
+            g[to] = 92;
+            g[to + 1] = c;
+            to = to + 2;
+        } else if c == 13 {
+            g.write(to, b"\\r");
+            to = to + 2;
+        } else if c == 0 {
+            g.write(to, b"\\000");
+            to = to + 4;
+        } else {
+            g[to] = c;
+            to = to + 1;
+        }
+        i = i + 1;
+    }
+    g[to] = 34;
+    return to + 1;
+}
+
+fn form_number(g: &mut [u8], to: usize, v: usize, c: usize, places: usize, flags: usize) -> (usize, usize)
+{
+    let mut at = to;
+    let mut size = v;
+    let mut minus = false;
+    let low = c | 32;
+    if low == 101 || low == 102 || low == 103 { size = v & SIZED; if v >> 63 == 1 { minus = true; } } else {
+        size = num_cast(v);
+        if c == 100 || c == 105 {
+            if size >> 63 == 1 {
+                minus = true;
+                size = 0 - size;
+            }
+        } else if v >> 63 == 1 { size = 0; }
+    }
+    if c == 100 || c == 105 || low == 101 || low == 102 || low == 103 {
+        if minus == true { g[at] = 45; } else if flags & 2 != 0 { g[at] = 43; } else if flags & 4 != 0 { g[at] = 32; }
+        if minus == true || flags & 6 != 0 { at = at + 1; }
+    }
+    let first = at;
+    if low == 101 || low == 102 || low == 103 {
+        if size > ENDLESS {
+            if minus == true { at = at - 1; }
+            g.write(at, b"nan");
+            at = at + 3;
+        } else if size == ENDLESS {
+            g.write(at, b"inf");
+            at = at + 3;
+        } else {
+            let mut after = places;
+            let mut dot = false;
+            if places == NO_END { after = 6; }
+            if flags & 8 != 0 { dot = true; }
+            at = form_real(g, at, size, low, after, dot);
+        }
+    } else {
+        let mut base = 10;
+        if low == 120 { base = 16; }
+        if c == 111 { base = 8; }
+        if flags & 8 != 0 && base == 16 && size != 0 {
+            g.write(at, b"0x");
+            at = at + 2;
+        }
+        let start = at;
+        if places != 0 || size != 0 { at = form_base(g, at, size, base); }
+        if places != NO_END { at = form_pad(g, start, at, places, false, true, 0); }
+        if flags & 8 != 0 && base == 8 && g[start] != 48 { at = form_pad(g, start, at, at - start + 1, false, true, 0); }
+    }
+    if c < 97 {
+        let mut i = first;
+        while i < at {
+            if g[i] >= 97 { g[i] = g[i] - 32; }
+            i = i + 1;
+        }
+    }
+    return (at, first - to);
+}
+
+fn form_source(g: &mut [u8], at: usize, n: usize, i: usize, spare: usize) -> (usize, usize)
+{
+    let v = lua_argument(g, at, n, i);
+    if v < L_NIL { return (spare, lua_spell(g, spare, v) - spare); }
+    let (a, size) = lua_wanted_text(g, at, n, i);
+    return (a, size);
+}
+
+fn form_text(g: &mut [u8], at: usize, n: usize) -> usize
+{
+    let (f, length) = lua_wanted_text(g, at, n, 0);
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    let first = g.read_u64_le(H_HEAP) + 24;
+    let mut to = first;
+    let mut i = 0;
+    let mut arg = 0;
+    while i < length && g.read_u64_le(H_ERR) == 0 {
+        let good = match_space(g, to, 1024);
+        if good == false { return 0; }
+        let c = g[f + i];
+        i = i + 1;
+        if c != 37 {
+            g[to] = c;
+            to = to + 1;
+            continue;
+        }
+        if i < length && g[f + i] == 37 {
+            g[to] = 37;
+            to = to + 1;
+            i = i + 1;
+            continue;
+        }
+        let mut flags = 0;
+        let mut count = 0;
+        let mut more = true;
+        while i < length && more == true {
+            let k = g[f + i];
+            let mut flag = 0;
+            if k == 45 { flag = 1; }
+            if k == 43 { flag = 2; }
+            if k == 32 { flag = 4; }
+            if k == 35 { flag = 8; }
+            if k == 48 { flag = 16; }
+            if flag == 0 { more = false; } else {
+                flags = flags | flag;
+                count = count + 1;
+                i = i + 1;
+            }
+        }
+        if count > 5 {
+            g.write(MSG, b"invalid format (repeated flags)");
+            return lua_raise(g, 31);
+        }
+        let mut width = 0;
+        let mut places = NO_END;
+        count = 0;
+        while i < length && count < 2 && g[f + i] >= 48 && g[f + i] <= 57 {
+            width = width * 10 + (g[f + i] - 48);
+            i = i + 1;
+            count = count + 1;
+        }
+        if i < length && g[f + i] == 46 {
+            i = i + 1;
+            places = 0;
+            count = 0;
+            while i < length && count < 2 && g[f + i] >= 48 && g[f + i] <= 57 {
+                places = places * 10 + (g[f + i] - 48);
+                i = i + 1;
+                count = count + 1;
+            }
+        }
+        if i < length && g[f + i] >= 48 && g[f + i] <= 57 {
+            g.write(MSG, b"invalid format (width or precision too long)");
+            return lua_raise(g, 44);
+        }
+        let mut k = 0;
+        if i < length { k = g[f + i]; }
+        i = i + 1;
+        arg = arg + 1;
+        if arg >= n {
+            g.write(MSG, b"bad argument #");
+            let p = digits(g, MSG + 14, arg + 1);
+            g.write(p, b" to 'format' (no value)");
+            return lua_raise(g, p + 23 - MSG);
+        }
+        let mut left = false;
+        let mut zero = false;
+        if flags & 1 != 0 { left = true; }
+        if flags & 16 != 0 && left == false { zero = true; }
+        if k == 99 {
+            let mut letter = num_cast(lua_wanted_number(g, at, n, arg));
+            if letter >> 63 == 0 && letter > 2147483647 { letter = 255; }
+            if letter >> 63 == 1 && 0 - letter > 2147483648 { letter = 0; }
+            g[to] = letter & 255;
+            let end = form_pad(g, to, to + 1, width, left, false, 0);
+            if letter & 255 != 0 { to = end; } else if left == false { to = end - 1; }
+        } else if k == 100 || k == 105 || k == 111 || k == 117 || k | 32 == 120 || k | 32 == 101 || k | 32 == 103 || k == 102 {
+            let v = lua_wanted_number(g, at, n, arg);
+            let (end, skip) = form_number(g, to, v, k, places, flags);
+            let mut whole = false;
+            if k == 100 || k == 105 || k == 111 || k == 117 || k | 32 == 120 { whole = true; }
+            if whole == true && places != NO_END { zero = false; }
+            if whole == false && v & SIZED >= ENDLESS { zero = false; }
+            let mut signs = skip;
+            if k | 32 == 120 && flags & 8 != 0 && num_cast(v) != 0 { signs = skip + 2; }
+            to = form_pad(g, to, end, width, left, zero, signs);
+        } else if k == 113 {
+            let (a, size) = form_source(g, at, n, arg, to + 512);
+            if g.read_u64_le(H_ERR) != 0 { return 0; }
+            to = form_quote(g, to, a, size);
+            if to == 0 { return 0; }
+        } else if k == 115 {
+            let (a, whole) = form_source(g, at, n, arg, to + 512);
+            if g.read_u64_le(H_ERR) != 0 { return 0; }
+            let mut size = whole;
+            if places == NO_END && whole >= 100 { width = 0; } else {
+                size = 0;
+                while size < whole && size < places && g[a + size] != 0 { size = size + 1; }
+            }
+            let room = match_space(g, to, size + 1024);
+            if room == false { return 0; }
+            lua_move(g, to, a, size);
+            to = form_pad(g, to, to + size, width, left, false, 0);
+        } else {
+            g.write(MSG, b"invalid option '%");
+            let mut p = MSG + 17;
+            if k != 0 {
+                g[p] = k;
+                p = p + 1;
+            }
+            g.write(p, b"' to 'format'");
+            return lua_raise(g, p + 13 - MSG);
+        }
+    }
+    if g.read_u64_le(H_ERR) != 0 { return 0; }
+    return lua_put(g, at, lua_string(g, first, to - first));
+}
+
+fn match_call(g: &mut [u8], id: usize, at: usize, n: usize) -> usize
+{
+    if id == I_FIND || id == I_MATCH || id == I_STEP {
+        let count = match_find(g, id, at, n);
+        if id == I_STEP && g.read_u64_le(H_ERR) == X_PLAIN && g.read_u64_le(H_FULL) == 0 {
+            g.write_u64_le(H_ERR, 0);
+            g.write_u64_le(H_ERRVAL, lua_string(g, MSG, g.read_u64_le(H_MSG_N)));
+            if g.read_u64_le(H_ERR) == 0 { g.write_u64_le(H_ERR, X_VALUE + 102); }
+        }
+        return count;
+    }
+    if id == I_EACH { return match_each(g, at, n); }
+    if id == I_REPLACE { return match_replace(g, at, n); }
+    if id == I_NEXT_MATCH { return match_next(g, at, n); }
+    return form_text(g, at, n);
+}

@@ -1,0 +1,449 @@
+use log;
+use cache;
+use server;
+use match;
+
+const NAMES_ROOM: usize = 4096;
+const GETKEYS: usize = b"getkeys";
+const LISTING: usize = b"list";
+const FILTERBY: usize = b"filterby";
+const PATTERN: usize = b"pattern";
+const OF_MODULE: usize = b"module";
+const ACLCAT: usize = b"aclcat";
+const DOCS: usize = b"docs";
+const DETAILS: usize = b"info";
+const ASSIST: usize = b"help";
+const LIMITING: usize = b"limit";
+const GETTING: usize = b"get";
+const SORTED_BY: usize = b"by";
+const STORING: usize = b"store";
+const STORING_FAR: usize = 1;
+const STOREDIS: usize = b"storedis";
+const STREAMING: usize = b"streams";
+
+struct Rule { least: usize, open: bool, form: usize }
+
+fn names_text(d: &mut [u8]) -> usize
+    requires d.len() >= NAMES_ROOM
+{
+    let mut at = 0;
+    d.write(at, b"append:3=a auth:2+n bgrewriteaof:1=n bitcount:2+a bitfield:2+a bitfield_ro:2+a bitop:4+g ");
+    at = at + 89;
+    d.write(at, b"bitpos:3+a blmove:6=f blmpop:5+o blpop:3+e brpop:3+e brpoplpush:4=f bzmpop:5+o bzpopmax:3+e bzpopmin:3+e ");
+    at = at + 105;
+    d.write(at, b"client:2+x client|getname:2=n client|id:2=n client|info:2=n client|list:2+n client|setinfo:4=n ");
+    at = at + 95;
+    d.write(at, b"client|setname:3=n command:1+x command|count:2=n command|docs:2+n command|getkeys:3+n command|info:2+n ");
+    at = at + 103;
+    d.write(at, b"command|list:2+n config:2+x config|get:3+n config|resetstat:2=n config|set:4+n copy:3+f dbsize:1=n ");
+    at = at + 99;
+    d.write(at, b"debug:2+n decr:2=a decrby:3=a del:2+b delex:2+a digest:2=a discard:1=n dump:2=a echo:2=n eval:3+q ");
+    at = at + 98;
+    d.write(at, b"evalsha:3+q exec:1=n exists:2+b expire:3+a expireat:3+a expiretime:2=a flushall:1+n flushdb:1+n geoadd:5+a ");
+    at = at + 107;
+    d.write(at, b"geodist:4+a geohash:2+a geopos:2+a georadius:6+u georadius_ro:6+a georadiusbymember:5+v ");
+    at = at + 88;
+    d.write(at, b"georadiusbymember_ro:5+a geosearch:7+a geosearchstore:8+f get:2=a getbit:3=a getdel:2=a getex:2+a ");
+    at = at + 98;
+    d.write(at, b"getrange:4=a getset:3=a hdel:3+a hello:1+n hexists:3=a hget:3=a hgetall:2=a hincrby:4=a hincrbyfloat:4=a ");
+    at = at + 105;
+    d.write(at, b"hkeys:2=a hlen:2=a hmget:3+a hmset:4+a hrandfield:2+a hscan:3+a hset:4+a hsetnx:4=a hstrlen:3=a hvals:2=a ");
+    at = at + 106;
+    d.write(at, b"incr:2=a incrby:3=a incrbyfloat:3=a info:1+n keys:2=n lcs:3+f lindex:3=a linsert:5=a llen:2=a lmove:5=f ");
+    at = at + 104;
+    d.write(at, b"lmpop:4+p lpop:2+a lpos:3+a lpush:3+a lpushx:3+a lrange:4=a lrem:4=a lset:4=a ltrim:4=a mget:2+b ");
+    at = at + 97;
+    d.write(at, b"monitor:1=n mset:3+c msetex:4+s msetnx:3+c multi:1=n object:2+x object|encoding:3=h object|freq:3=h ");
+    at = at + 100;
+    d.write(at, b"object|help:2=n object|idletime:3=h object|refcount:3=h persist:2=a pexpire:3+a pexpireat:3+a ");
+    at = at + 94;
+    d.write(at, b"pexpiretime:2=a pfadd:2+a pfcount:2+b pfdebug:3=h pfmerge:2+y ping:1+n psetex:4=a psubscribe:2+n pttl:2=a ");
+    at = at + 106;
+    d.write(at, b"publish:3=n pubsub:2+x pubsub|channels:2+n pubsub|numpat:2=n pubsub|numsub:2+n punsubscribe:1+n quit:1+n ");
+    at = at + 105;
+    d.write(at, b"randomkey:1=n rename:3=f renamenx:3=f reset:1=n restore:4+a role:1=n rpop:2+a rpoplpush:3=f rpush:3+a ");
+    at = at + 102;
+    d.write(at, b"rpushx:3+a sadd:3+a scan:2+n scard:2=a script:2+x script|exists:3+n script|flush:2+n script|load:3=n ");
+    at = at + 101;
+    d.write(at, b"sdiff:2+b sdiffstore:3+b select:2=n set:3+a setbit:4=a setex:4=a setnx:3=a setrange:4=a shutdown:1+n ");
+    at = at + 101;
+    d.write(at, b"sinter:2+b sintercard:3+p sinterstore:3+b sismember:3=a smembers:2=a smismember:3+a smove:4=f sort:2+t ");
+    at = at + 103;
+    d.write(at, b"sort_ro:2+a spop:2+a srandmember:2+a srem:3+a sscan:3+a strlen:2=a subscribe:2+n substr:4=a sunion:2+b ");
+    at = at + 103;
+    d.write(at, b"sunionstore:3+b time:1=n touch:2+b ttl:2=a type:2=a unlink:2+b unsubscribe:1+n unwatch:1=n watch:2+b ");
+    at = at + 101;
+    d.write(at, b"xack:4+a xackdel:6+a xadd:5+a xautoclaim:6+a xclaim:6+a xdel:3+a xdelex:5+a xgroup:2+x xgroup|create:5+h ");
+    at = at + 105;
+    d.write(at, b"xgroup|createconsumer:5=h xgroup|delconsumer:5=h xgroup|destroy:4=h xgroup|help:2=n xgroup|setid:5+h ");
+    at = at + 101;
+    d.write(at, b"xinfo:2+x xinfo|consumers:4=h xinfo|groups:3=h xinfo|help:2=n xinfo|stream:3+h xlen:2=a xpending:3+a ");
+    at = at + 101;
+    d.write(at, b"xrange:4+a xread:4+w xreadgroup:7+z xrevrange:4+a xsetid:3+a xtrim:4+a zadd:4+a zcard:2=a zcount:4=a ");
+    at = at + 101;
+    d.write(at, b"zdiff:3+p zdiffstore:4+r zincrby:4=a zinter:3+p zintercard:3+p zinterstore:4+r zlexcount:4=a zmpop:4+p ");
+    at = at + 103;
+    d.write(at, b"zmscore:3+a zpopmax:2+a zpopmin:2+a zrandmember:2+a zrange:4+a zrangebylex:4+a zrangebyscore:4+a ");
+    at = at + 97;
+    d.write(at, b"zrangestore:5+f zrank:3+a zrem:3+a zremrangebylex:4=a zremrangebyrank:4=a zremrangebyscore:4=a ");
+    at = at + 95;
+    d.write(at, b"zrevrange:4+a zrevrangebylex:4+a zrevrangebyscore:4+a zrevrank:3+a zscan:3+a zscore:3=a zunion:3+p ");
+    at = at + 99;
+    d.write(at, b"zunionstore:4+r ");
+    at = at + 16;
+    d.write(at, b"memory:2+x memory|usage:3+h xcfgset:2+a ");
+    at = at + 40;
+    d.write(at, b"eval_ro:3+q evalsha_ro:3+q ");
+    at = at + 27;
+    d.write(at, b"hexpire:6+a hpexpire:6+a hexpireat:6+a hpexpireat:6+a httl:5+a hpttl:5+a ");
+    at = at + 73;
+    d.write(at, b"hexpiretime:5+a hpexpiretime:5+a hpersist:5+a hgetdel:5+a hgetex:5+a hsetex:6+a ");
+    at = at + 80;
+    return at;
+}
+
+fn lowered(c: usize) -> usize
+{
+    if c >= 65 && c <= 90 { return c + 32; }
+    return c;
+}
+
+fn name_rule(names: &[u8], at: usize) -> Rule
+{
+    let least = names[at] - 48;
+    if names[at + 1] == 43 { return Rule { least: least, open: true, form: names[at + 2] }; }
+    return Rule { least: least, open: false, form: names[at + 2] };
+}
+
+fn name_match(names: &[u8], v: &[u8], at: usize) -> usize
+{
+    let mut i = 0;
+    while i < v.len() {
+        let c = v[i] as usize;
+        if c < 45 || c == 58 || at + i >= names.len() || names[at + i] != lowered(c) { return 0; }
+        i = i + 1;
+    }
+    return at + i;
+}
+
+fn name_find(names: &[u8], top: &[u8], sub: &[u8]) -> usize
+{
+    let mut at = 0;
+    while at < names.len() {
+        let mut to = name_match(names, top, at);
+        if to != 0 && sub.len() > 0 {
+            if names[to] == 124 { to = name_match(names, sub, to + 1); } else { to = 0; }
+        }
+        if to != 0 && to < names.len() && names[to] == 58 { return to + 1; }
+        while names[at] != 32 { at = at + 1; }
+        at = at + 1;
+    }
+    return 0;
+}
+
+fn names_count(names: &[u8]) -> usize
+{
+    let mut n = 0;
+    let mut deep = false;
+    for i in 0..names.len() {
+        if names[i] == 124 { deep = true; }
+        if names[i] == 32 {
+            if deep == false { n = n + 1; }
+            deep = false;
+        }
+    }
+    return n;
+}
+
+fn keyless(d: &mut [u8], why: usize) -> usize
+{
+    if why == 0 {
+        d.write(0, b"-ERR The command has no key arguments\r\n");
+        return 39;
+    }
+    if why == 1 {
+        d.write(0, b"-ERR Invalid command specified\r\n");
+        return 32;
+    }
+    if why == 2 {
+        d.write(0, b"-ERR Invalid number of arguments specified for command\r\n");
+        return 56;
+    }
+    d.write(0, b"-ERR Invalid arguments specified for command\r\n");
+    return 46;
+}
+
+fn word_at(s: &[u8], start: usize, k: usize) -> (usize, usize)
+{
+    let mut at = start;
+    let mut left = k;
+    while left > 0 {
+        let (next, _, _) = item(s, at);
+        at = next;
+        left = left - 1;
+    }
+    let (_, a, b) = item(s, at);
+    return (a, b);
+}
+
+fn key_word(s: &[u8], a: usize, b: usize) -> usize
+{
+    if b - a > 8 {
+        if b - a == 9 && word(s, a, a + 8) == STOREDIS && lowered(s[a + 8]) == 116 { return STORING_FAR; }
+        return 0;
+    }
+    return word(s, a, b);
+}
+
+fn key_put(s: &[u8], a: usize, b: usize, d: &mut [u8], out: usize) -> usize
+{
+    d[out] = b'$';
+    let mut at = digits(d, out + 1, b - a);
+    d.write(at, b"\r\n");
+    at = at + 2;
+    for i in 0..b - a { d[at + i] = s[a + i]; }
+    at = at + (b - a);
+    d.write(at, b"\r\n");
+    return at + 2;
+}
+
+fn key_after(s: &[u8], start: usize, n: usize, from: usize, wanted: usize) -> usize
+{
+    let mut at = start;
+    let mut k = 0;
+    while k < n {
+        let (next, a, b) = item(s, at);
+        at = next;
+        if k >= from && key_word(s, a, b) == wanted {
+            if k + 1 < n { return k + 1; }
+            return 0;
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn sort_target(s: &[u8], start: usize, n: usize) -> usize
+{
+    let mut at = start;
+    let mut k = 0;
+    let mut skip = 2;
+    let mut found = 0;
+    while k < n {
+        let (next, a, b) = item(s, at);
+        at = next;
+        if skip > 0 { skip = skip - 1; } else {
+            let w = key_word(s, a, b);
+            if w == LIMITING { skip = 2; }
+            if w == GETTING || w == SORTED_BY { skip = 1; }
+            if w == STORING && k + 1 < n { found = k + 1; }
+        }
+        k = k + 1;
+    }
+    return found;
+}
+
+fn names_close(d: &mut [u8], out: usize, hits: usize) -> usize
+{
+    d[0] = 42;
+    let at = digits(d, 1, hits);
+    d.write(at, b"\r\n");
+    let to = at + 2;
+    let size = out - 32;
+    for i in 0..size { d[to + i] = d[32 + i]; }
+    return to + size;
+}
+
+fn keys_named(s: &[u8], start: usize, n: usize, form: usize, d: &mut [u8]) -> usize
+{
+    let mut first = 1;
+    let mut last = 1;
+    let mut step = 1;
+    let mut early = 0;
+    let mut near = 0;
+    let mut far = 0;
+    if form == b'b' || form == b'y' { last = n - 1; }
+    if form == b'y' && n == 2 { return keyless(d, 3); }
+    if form == b'c' {
+        last = n - 1;
+        step = 2;
+    }
+    if form == b'e' { last = n - 2; }
+    if form == b'f' { last = 2; }
+    if form == b'g' {
+        first = 2;
+        last = n - 1;
+    }
+    if form == b'h' {
+        first = 2;
+        last = 2;
+    }
+    if form == b'p' || form == b'q' || form == b'o' || form == b'r' || form == b's' {
+        let mut place = 2;
+        if form == b'p' || form == b's' { place = 1; }
+        if form == b's' { step = 2; }
+        let (a, b) = word_at(s, start, place);
+        let (good, v) = integer(s[a..b]);
+        let mut many = 0;
+        if good == true && v > ZERO && v < ZERO + 4294967296 { many = v - ZERO; }
+        first = place + 1;
+        if many > 0 { last = place + 1 + (many - 1) * step; }
+        if many == 0 || last >= n {
+            if form != b'q' { return keyless(d, 3); }
+            first = 1;
+            last = 0;
+        }
+        if form == b'r' { early = 1; }
+    }
+    if form == b't' { near = sort_target(s, start, n); }
+    if form == b'u' || form == b'v' {
+        let mut from = 6;
+        if form == b'v' { from = 5; }
+        near = key_after(s, start, n, from, STORING);
+        far = key_after(s, start, n, from, STORING_FAR);
+    }
+    if form == b'w' || form == b'z' {
+        let mut from = 1;
+        if form == b'z' { from = 4; }
+        first = key_after(s, start, n, from, STREAMING);
+        if first == 0 || n - first < 2 { return keyless(d, 3); }
+        last = first + (n - first) / 2 - 1;
+    }
+    let mut hits = 0;
+    let mut out = 32;
+    if early != 0 {
+        let (a, b) = word_at(s, start, early);
+        out = key_put(s, a, b, d, out);
+        hits = 1;
+    }
+    let mut at = start;
+    let mut k = 0;
+    let mut due = first;
+    while k < n {
+        let (next, a, b) = item(s, at);
+        at = next;
+        if k == due && k <= last {
+            out = key_put(s, a, b, d, out);
+            hits = hits + 1;
+            due = due + step;
+        }
+        k = k + 1;
+    }
+    if near != 0 {
+        let (a, b) = word_at(s, start, near);
+        out = key_put(s, a, b, d, out);
+        hits = hits + 1;
+    }
+    if far != 0 {
+        let (a, b) = word_at(s, start, far);
+        out = key_put(s, a, b, d, out);
+        hits = hits + 1;
+    }
+    return names_close(d, out, hits);
+}
+
+fn names_keys(t: &[u64], names: &[u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let n = t[ARGC] - 2;
+    if t[ARGC] < 3 {
+        d.write(0, b"-ERR wrong number of arguments for 'command|getkeys' command\r\n");
+        return 62;
+    }
+    let (next, a, b) = item(s, t[REST]);
+    let mut rule = name_find(names, s[a..b], s[0..0]);
+    if rule == 0 { return keyless(d, 1); }
+    let mut r = name_rule(names, rule);
+    if r.form == b'x' {
+        if n == 1 { return keyless(d, 0); }
+        let (_, u, v) = item(s, next);
+        if v == u { return keyless(d, 1); }
+        rule = name_find(names, s[a..b], s[u..v]);
+        if rule == 0 { return keyless(d, 1); }
+        r = name_rule(names, rule);
+    }
+    if r.form == b'n' { return keyless(d, 0); }
+    if n < r.least || n > r.least && r.open == false { return keyless(d, 2); }
+    return keys_named(s, t[REST], n, r.form, d);
+}
+
+fn names_list(t: &[u64], names: &[u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut g = 0;
+    let mut e = 0;
+    let mut some = false;
+    if t[ARGC] != 2 {
+        if t[ARGC] != 5 { return syntax(d); }
+        let (one, a, b) = item(s, t[REST]);
+        let (two, u, v) = item(s, one);
+        let (_, p, q) = item(s, two);
+        let kind = word(s, u, v);
+        if b - a != 8 || word(s, a, b) != FILTERBY { return syntax(d); }
+        if kind == OF_MODULE { return empty(d); }
+        if kind == ACLCAT {
+            d.write(0, b"-ERR FILTERBY ACLCAT is not supported\r\n");
+            return 39;
+        }
+        if kind != PATTERN { return syntax(d); }
+        g = p;
+        e = q;
+        some = true;
+    }
+    let low = d.len() - (e - g);
+    for i in 0..e - g { d[low + i] = lowered(s[g + i]); }
+    let mut out = 32;
+    let mut hits = 0;
+    let mut at = 0;
+    while at < names.len() {
+        let mut to = at;
+        while names[to] != 58 { to = to + 1; }
+        let size = to - at;
+        let head = low - 64;
+        for i in 0..size { d[head + i] = names[at + i]; }
+        let fits = matches(d[low..d.len()], d[head..head + size]);
+        if some == false || fits == true {
+            d[out] = b'$';
+            out = digits(d, out + 1, size);
+            d.write(out, b"\r\n");
+            out = out + 2;
+            for i in 0..size { d[out + i] = names[at + i]; }
+            out = out + size;
+            d.write(out, b"\r\n");
+            out = out + 2;
+            hits = hits + 1;
+        }
+        at = to + 5;
+    }
+    return names_close(d, out, hits);
+}
+
+fn names_run(t: &mut [u64], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024
+{
+    if t[ARGC] < 2 { return empty(d); }
+    let need = 4 * NAMES_ROOM + 2 * t[TAKEN] + 1024;
+    if need > d.len() { return more(t, d, need); }
+    let low = d.len() - NAMES_ROOM;
+    let size = names_text(d[low..d.len()]);
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let mut w = 0;
+    if upto - from <= 8 { w = word(s, from, upto); }
+    if w == GETKEYS { return names_keys(t, d[low..low + size], s, d[0..low]); }
+    if w == LISTING { return names_list(t, d[low..low + size], s, d[0..low]); }
+    if w == DOCS || w == DETAILS || w == ASSIST { return empty(d); }
+    if w == COUNTED {
+        if t[ARGC] == 2 { return integral(d, names_count(d[low..low + size])); }
+        d.write(0, b"-ERR wrong number of arguments for 'command|count' command\r\n");
+        return 60;
+    }
+    if upto - from > 128 { return syntax(d); }
+    d.write(0, b"-ERR unknown subcommand '");
+    let mut at = 25;
+    for i in 0..upto - from {
+        let c = s[from + i];
+        if c < 32 { d[at + i] = 32; } else { d[at + i] = c; }
+    }
+    at = at + (upto - from);
+    d.write(at, b"'. Try COMMAND HELP.\r\n");
+    return at + 22;
+}

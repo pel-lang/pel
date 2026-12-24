@@ -15,9 +15,15 @@ use sorted;
 use mix;
 use stream;
 use group;
+use hash_time;
 
 const UNKNOWN: usize = 1;
 const HRANDFIE: usize = b"hrandfie";
+const HEXPIREA: usize = b"hexpirea";
+const HEXPIRET: usize = b"hexpiret";
+const AND_AT: usize = b"at";
+const AND_IME: usize = b"ime";
+const AND_TIME: usize = b"time";
 const HINCRBYF: usize = b"hincrbyf";
 const LOAT: usize = b"loat";
 const BRPOPLPU: usize = b"brpoplpu";
@@ -65,6 +71,10 @@ fn container_name(s: &[u8], a: usize, b: usize) -> usize
     if b - a > 16 { return 0; }
     let w = word(s, a, a + 8);
     let e = word(s, a + 8, b);
+    if w == HEXPIREA && e == AND_T { return HEXPIREAT; }
+    if w == HPEXPIRE && e == AND_AT { return HPEXPIREAT; }
+    if w == HEXPIRET && e == AND_IME { return HEXPIRETIME; }
+    if w == HPEXPIRE && e == AND_TIME { return HPEXPIRETIME; }
     if w == HRANDFIE && e == LD { return HRANDFIELD; }
     if w == SISMEMBE && e == R { return SISMEMBER; }
     if w == SMISMEMB && e == ER { return SMISMEMBER; }
@@ -111,7 +121,9 @@ fn container_limits(verb: usize) -> (usize, usize)
     if x != 0 { return (x, y); }
     let (z, w) = stream_limits(verb);
     if z != 0 { return (z, w); }
-    return group_limits(verb);
+    let (u, v) = group_limits(verb);
+    if u != 0 { return (u, v); }
+    return time_limits(verb);
 }
 
 fn container_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
@@ -128,7 +140,9 @@ fn container_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usiz
     if f != 0 { return mix_run(t, m, s, d, verb); }
     let (g, _) = stream_limits(verb);
     if g != 0 { return stream_run(t, m, s, d, verb); }
-    return group_run(t, m, s, d, verb);
+    let (h, _) = group_limits(verb);
+    if h != 0 { return group_run(t, m, s, d, verb); }
+    return time_run(t, m, s, d, verb);
 }
 
 fn container_misused(d: &mut [u8], s: &[u8]) -> usize

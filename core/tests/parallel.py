@@ -7,13 +7,16 @@ from pathlib import Path
 import queue
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from paused import checked
+import shared
 import submission
 import verification
+import verify
 
 SUITES = {
     "verification": (verification, verification.Verification),
@@ -48,13 +51,17 @@ def serve():
             ready.add(suite)
             case.setUpClass()
         setup = time.perf_counter() - start
+        before = shared.waited
+        shared.proved.clear()
         result = runner.run(case(name))
+        idle = shared.waited - before
         reply = {
             "ok": result.wasSuccessful(),
             "skipped": len(result.skipped),
-            "seconds": time.perf_counter() - start - setup,
+            "seconds": time.perf_counter() - start - setup - idle,
             "setup": setup,
             "text": text.getvalue(),
+            "proved": shared.proved,
         }
         print(REPLY + json.dumps(reply), flush=True)
     for suite in ready:
@@ -101,6 +108,23 @@ def rank(test):
     return next((i for i, word in enumerate(LONG) if word in test[1]), len(LONG))
 
 
+def last_times(record):
+    try:
+        return json.loads(record.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_times(record, times):
+    try:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        made = record.with_suffix(f".{os.getpid()}")
+        made.write_text(json.dumps(last_times(record) | times, indent=1, sort_keys=True))
+        made.replace(record)
+    except OSError as e:
+        print("the times are not kept:", e)
+
+
 def half(text):
     part, count = map(int, text.split("/"))
     if not 1 <= part <= count:
@@ -136,29 +160,40 @@ def main():
     held = {name.split("/")[0] if args.resume else name for name in waiting}
     names = [test for test in names if (".".join(test) in held) == args.resume]
     names = sorted(names, key=rank)[args.part[0] :: args.part[1]]
+    cache = verify.shared_cache()
+    record = cache / "times.json" if cache else None
+    known = last_times(record) if record else {}
+    names.sort(key=lambda test: -known.get(".".join(test), float("inf")))
     tests = queue.Queue()
     for test in names:
         tests.put(test)
     command = [sys.executable, "-IB", __file__, "--worker"]
     command += ["--bin", str(args.bin.resolve())]
     command += ["--resume"] * args.resume
-    failed, skipped, start = [], 0, time.perf_counter()
+    failed, skipped, times, start = [], 0, {}, time.perf_counter()
 
     def report(suite, name, reply):
         nonlocal skipped
         skipped += reply["skipped"]
         state = "ok" if reply["ok"] else "FAILED"
         print(f"{state:<6} {reply['seconds']:7.1f} s  {suite}.{name}", flush=True)
+        for key in reply.get("proved", ()):
+            print(f"       proved the shared source {key}: {name}", flush=True)
+        if reply["ok"] and not reply["skipped"]:
+            times[f"{suite}.{name}"] = round(reply["seconds"], 1)
         if not reply["ok"]:
             failed.append(f"{suite}.{name}")
             print(reply["text"], flush=True)
 
-    with ThreadPoolExecutor(args.jobs) as pool:
+    with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(args.jobs) as pool:
+        os.environ["PEL_SHARED"] = folder
         for lane in [
             pool.submit(drain, command, tests, report) for _ in range(args.jobs)
         ]:
             lane.result()
     total = time.perf_counter() - start
+    if record:
+        keep_times(record, times)
     print(f"{len(names)} tests, {len(failed)} failed, {skipped} skipped, {total:.0f} s")
     print(f"{len(waiting)} paused")
     for name, reason in waiting.items():

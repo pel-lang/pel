@@ -1,5 +1,5 @@
 use super::solve::Known;
-use super::spec::{Actual, FORMAL};
+use super::spec::{Actual, Tree, FORMAL};
 use super::{Claim, Fact, Flow, Logic, Node, Term};
 use crate::model::{Cmp, Region, Size};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +56,94 @@ impl Flow {
             out.push_str(&hint);
         }
         out.replace(['\t', '\n'], " ")
+    }
+
+    pub(super) fn doubtful(&self) -> BTreeMap<usize, usize> {
+        let mut out = BTreeMap::new();
+        for (k, def) in self.specs.iter().enumerate() {
+            let paths = def.base.iter().chain([&def.step]).flat_map(Tree::paths);
+            let mut inner = Seen::default();
+            let own = paths.into_iter().any(|(guards, x)| {
+                let mut seen = Seen::default();
+                self.look(x, &mut seen);
+                let mut near = Vec::new();
+                let mut loose = false;
+                for (fact, side) in guards {
+                    let mut test = Seen::default();
+                    self.look(fact.0, &mut test);
+                    self.look(fact.2, &mut test);
+                    loose |= self.untested(&near, &test);
+                    seen.specs.extend(test.specs);
+                    near.push(if side { fact } else { fact.invert() });
+                }
+                loose |= self.untested(&near, &seen);
+                inner.specs.extend(seen.specs);
+                loose
+            });
+            let below = || inner.specs.iter().find_map(|k| out.get(k).copied());
+            if let Some(at) = if own { Some(k) } else { below() } {
+                out.insert(k, at);
+            }
+        }
+        out
+    }
+
+    pub(super) fn warn(
+        &self,
+        doubtful: &BTreeMap<usize, usize>,
+        known: &Known,
+        base: &[Fact],
+        goal: &Claim,
+    ) -> String {
+        self.doubt(doubtful, (known, base, goal), false)
+            .unwrap_or_else(|| self.explain(known, base, goal))
+    }
+
+    fn untested(&self, near: &[Fact], seen: &Seen) -> bool {
+        let mut gaps = seen.gaps.iter();
+        gaps.any(|&(a, b)| !self.entails(near, Fact(b, Cmp::Le, a)))
+    }
+
+    pub(super) fn doubt(
+        &self,
+        doubtful: &BTreeMap<usize, usize>,
+        (known, base, goal): (&Known, &[Fact], &Claim),
+        solved: bool,
+    ) -> Option<String> {
+        let mut own = Seen::default();
+        self.look_claim(goal, &mut own);
+        let mut near = base.to_vec();
+        near.extend(known.facts());
+        near.extend(&goal.guards);
+        if let Some((p, lo, hi)) = goal.bound {
+            let x = self.ids.get(&Node::Param(p)).copied()?;
+            near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
+        }
+        let voice = Voice {
+            flow: self,
+            now: known.live.last().copied(),
+        };
+        let gap = |&&(a, b): &&(Term, Term)| !self.entails(&near, Fact(b, Cmp::Le, a));
+        let why = if let Some(&(a, b)) = own.gaps.iter().find(gap) {
+            let [a, b] = [a, b].map(|x| voice.term(x, true));
+            format!("`{a} - {b}` counts as 0 if {b} is larger; state `{b} <= {a}`")
+        } else {
+            let mut all = own.specs.clone();
+            for claim in &known.claims {
+                let mut seen = Seen::default();
+                self.look_claim(claim, &mut seen);
+                all.extend(seen.specs);
+            }
+            let k = all.iter().find_map(|k| doubtful.get(k).copied())?;
+            let (name, line) = (&self.specs[k].name, self.specs[k].line);
+            let name = name.trim_start_matches("spec_");
+            format!("'{name}' (line {line}) has a difference `a - b` without a test, which counts as 0 if b is larger; test `a >= b` there first")
+        };
+        let text = match solved {
+            true => voice.claim(goal).replace(['\t', '\n'], " "),
+            false => self.explain(known, base, goal),
+        };
+        Some(format!("{text}\u{1f}hint: {why}"))
     }
 
     fn age(&self, memory: Term) -> usize {
@@ -164,6 +252,9 @@ impl Flow {
             | Node::Mod(a, b)
             | Node::Bits(_, a, b)
             | Node::Decide(a, _, b) => {
+                if let Node::Sub(..) = self.node(x) {
+                    out.gaps.insert((a, b));
+                }
                 self.look(a, out);
                 self.look(b, out);
             }
@@ -199,6 +290,7 @@ impl Flow {
 
 #[derive(Default)]
 struct Seen {
+    gaps: BTreeSet<(Term, Term)>,
     names: BTreeSet<Term>,
     cells: BTreeSet<usize>,
     specs: BTreeSet<usize>,

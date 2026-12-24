@@ -1,4 +1,10 @@
 #include "net.h"
+#if __has_include("rules.h")
+#include "rules.h"
+#define RIGHT(t) rule_link_right(t, CELLS)
+#else
+#define RIGHT(t) 1
+#endif
 
 enum { CELLS = 512, FRAME = 1514, OUTPUT = 4096 };
 static const uint8_t us[4] = {10, 0, 0, 2}, them[4] = {10, 0, 0, 1};
@@ -11,7 +17,7 @@ static uint8_t *place(const uint8_t *p, size_t n) { return memcpy(edge - n, p, n
 
 static Two step(const uint8_t *p, size_t n) {
     Two r = net_step(t, CELLS, 0, 0, place(p, n), n, d, OUTPUT);
-    CHECK(r.a <= OUTPUT);
+    CHECK(r.a <= OUTPUT && RIGHT(t));
     return r;
 }
 
@@ -181,6 +187,25 @@ static void senders(void) {
     }
 }
 
+static void refusals(void) {
+    uint8_t p[FRAME];
+    for (unsigned code = 0; code < 6; code++) {
+        size_t n = ping(p, 28), at = link_size + 20;
+        uint8_t *q = p + at, *inner = q + 8;
+        q[0] = 3;
+        q[1] = (uint8_t)code;
+        memset(inner, 0, 28);
+        inner[0] = 0x45;
+        inner[9] = 6;
+        memcpy(inner + 12, us, 4);
+        memcpy(inner + 16, them, 4);
+        put16(q + 2, 0);
+        put16(q + 2, close16(add16(0, q, n - at)));
+        Two r = step(p, n);
+        CHECK(r.a == 0 && r.b == 0);
+    }
+}
+
 static uint64_t dropped(void) {
     uint64_t n = 0;
     for (int i = BAD_FRAME; i <= NO_ROUTE; i++) n += t[i];
@@ -247,6 +272,7 @@ int main(int argc, char **argv) {
         echoes();
         datagrams();
         senders();
+        refusals();
         damaged();
         noise(rounds);
     }

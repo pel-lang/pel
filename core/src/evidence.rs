@@ -238,9 +238,8 @@ impl Proof<'_> {
                 | Mirror(..) | Reverse(..) | Zeros(..) | Lanes(_) | Vector(_) | Along(..)
                 | Lower(_) | Raise(_) | Near(..) | Spot(..) | StoreTwo(..) | Again(_) | Trap(_)
                 | Cmni(..) | Choose(..) | Fill(..) | Empty(..) | Filled(..) | Masked(..)
-                | Pick(..) | Select(..) | High(..) | Orelse(..) | OrelseSame(..) => {
-                    return Err("unsupported instruction".into())
-                }
+                | Pick(..) | Select(..) | High(..) | Orelse(..) | OrelseSame(..) | Base(..)
+                | Hop(..) | Leap(_) | Hole => return Err("unsupported instruction".into()),
                 Load(..) | Store(..) => {
                     self.access(i, &mut s)?;
                     i += 1;

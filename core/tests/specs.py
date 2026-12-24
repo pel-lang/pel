@@ -51,7 +51,9 @@ class Specs:
         self.consts = dict(re.findall(r"^const (\w+): usize = (\d+);", source, re.M))
         self.source = {
             m[1]: m[0]
-            for m in re.finditer(r"^spec fn (\w+)\((?:[^\n]*\}$|.*?^\}$)", source, re.M | re.S)
+            for m in re.finditer(
+                r"^spec fn (\w+)\((?:[^\n]*\}$|.*?^\}$)", source, re.M | re.S
+            )
         }
         self.done, self.out = set(), []
         self.name = self.params = self.toks = self.at = None
@@ -71,7 +73,7 @@ class Specs:
         while text[at:].strip():
             m = TOKEN.match(text, at)
             if not m:
-                raise ValueError(f"unknown token in {name}: {text[at:at + 20]!r}")
+                raise ValueError(f"unknown token in {name}: {text[at : at + 20]!r}")
             self.toks.append(m[m.lastindex])
             at = m.end()
         self.name = name
@@ -101,10 +103,13 @@ class Specs:
             return f"{opened} {{ return {body}; }}"
         last = self.params[-1][0]
         start = f"(({last} == (num)0u) ? "
-        first, rest = split(body[len(start) : -1]) if body.startswith(start) else ("was", "")
+        first, rest = (
+            split(body[len(start) : -1]) if body.startswith(start) else ("was", "")
+        )
         if "was" in first:
             raise ValueError(f"{name} does not start with 'if {last} == 0'")
-        go = " && was" if rest.startswith("(was && ") else ""
+        stays = rest.startswith("(((was == 1) && ") and rest.endswith(" : 0)")
+        go = " && was" if stays or rest.startswith("(was && ") else ""
         return (
             f"{opened} {{\n  num was = {first}, top = {last};\n"
             f"  for ({last} = 1; {last} <= top{go}; {last}++) was = {rest};\n  return was;\n}}"

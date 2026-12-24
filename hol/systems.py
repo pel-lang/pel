@@ -57,6 +57,8 @@ class Suite:
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("PEL_")}
         cache = args.cache.resolve() if args.cache else work / "cache"
         self.env.update(PEL_CACHE=str(cache), PEL_JOBS=str(args.jobs))
+        limits = {"PEL_CLAUSE_SECS": "200", "PEL_SEP_SECS": "900"}
+        self.env.update({name: os.environ.get(name, seconds) for name, seconds in limits.items()})
         self.bin = args.bin.resolve(strict=True)
         self.pel = self.bin / "pel"
         self.verifier = self.bin / "pel-verify"

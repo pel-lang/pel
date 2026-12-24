@@ -127,3 +127,24 @@ fn loops_use_one_back_edge_and_round_trip() {
         assert_eq!(inspect(&bytes(&code)).unwrap(), code);
     }
 }
+
+#[test]
+fn jump_to_a_room() {
+    let code = [
+        Base(11, 12),
+        Hop(11, 11, 10, 7),
+        Leap(11),
+        Hole,
+        Leap(30),
+        Hop(0, 1, 2, 2),
+    ];
+    let words = [
+        0x1000006bu32,
+        0x8b0a1d6b,
+        0xd61f0160,
+        0,
+        0xd61f03c0,
+        0x8b020820,
+    ];
+    assert_eq!(bytes(&code), words.map(u32::to_le_bytes).concat());
+}

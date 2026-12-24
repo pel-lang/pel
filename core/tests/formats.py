@@ -33,7 +33,8 @@ def header(source):
 def sources(source, choose):
     server = source("server").replace(b"\npub fn ", b"\nfn ") + WRAPPED
     used = (source("log"), source("cache"))
-    reader = tuple(map(source, ("double", "value", "integer")))
+    names = ("double", "value", "nesting", "integer", "spelling", "events")
+    reader = tuple(map(source, (*names, "refusals", "reader")))
     return {
         "validate": source("json"),
         "json_read": choose(source("document"), "json_read", reader),

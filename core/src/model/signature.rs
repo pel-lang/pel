@@ -1,4 +1,5 @@
 use super::{Access, Unit, Width};
+use crate::arm::word;
 
 pub const INPUTS: usize = 20;
 pub const GHOST: usize = 40;
@@ -96,8 +97,8 @@ impl Signature {
             return (count * stride).to_string();
         }
         match stride {
-            1 => format!("r {}", region.length()),
-            stride => format!("r {} * {stride}", region.length()),
+            1 => word(region.length()),
+            stride => format!("{} * {stride}", word(region.length())),
         }
     }
     pub fn wide(&self) -> bool {
@@ -130,8 +131,9 @@ impl Signature {
         if self.slots() > INPUTS {
             return Err("too many input words".into());
         }
-        if self.real().any(|b| b.region.length() >= DIRECT) {
-            return Err("a slice must lie in the first twelve input words".into());
+        let far = |b: &Buffer| b.fixed.is_some() && b.region.length() >= DIRECT;
+        if self.real().any(far) {
+            return Err("a local array must lie in the first twelve words of its function: slices, constant tables and arrays take two words each".into());
         }
         if self
             .stack

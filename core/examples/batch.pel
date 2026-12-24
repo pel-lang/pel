@@ -11,6 +11,7 @@ const XSETIDS: usize = 7;
 const XGROUPS: usize = 8;
 const XPEERS: usize = 9;
 const XCLAIMS: usize = 10;
+const XCFGSETS: usize = 11;
 const MOST_ITEMS: usize = 128;
 const MOST_BYTES: usize = 65536;
 const EXTRA: usize = 128;
@@ -138,6 +139,9 @@ fn batch_close(w: &mut [u8], b: Batch, verb: usize, key: &[u8]) -> usize {
     } else if verb == XPEERS {
         w.write(at, b"\r\n$6\r\nXGROUP\r\n$14\r\nCREATECONSUMER\r\n$");
         at = at + 36;
+    } else if verb == XCFGSETS {
+        w.write(at, b"\r\n$7\r\nXCFGSET\r\n$");
+        at = at + 16;
     } else if verb == XCLAIMS {
         w.write(at, b"\r\n$6\r\nXCLAIM\r\n$");
         at = at + 15;
@@ -168,4 +172,16 @@ fn batch_close(w: &mut [u8], b: Batch, verb: usize, key: &[u8]) -> usize {
 
 fn batch_full(b: Batch) -> bool {
     return b.count >= MOST_ITEMS || b.at - b.head >= MOST_BYTES;
+}
+
+fn field_time(w: &mut [u8], key: &[u8], time: usize, field: &[u8]) -> usize
+    requires w.len() >= 40, w.read_u64_le(0) <= w.len() - 40
+{
+    let mut b = batch_whole(w, batch_open(w, key), 0, time);
+    if b.at == 0 || w.len() - b.at < 64 {
+        return 0;
+    }
+    w.write(b.at, b"$6\r\nFIELDS\r\n$1\r\n1\r\n");
+    b = Batch { at: b.at + 19, count: b.count + 2, ..b };
+    return batch_close(w, batch_add(w, b, field), HPEXPIREATS, key);
 }

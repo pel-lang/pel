@@ -1,6 +1,6 @@
 use super::array::Wrapper;
 use super::{address, answer, cell, place, plain, Part, Simulation, Writer, TRY};
-use crate::arm::{input, Insn, Reg, FRAME, FUEL};
+use crate::arm::{input, word, Insn, Reg, FRAME, FUEL};
 use crate::flow::{Claim, End, Fact, Node, Slot, Term};
 use crate::model::{Cmp, Size};
 use std::fmt::Write;
@@ -309,12 +309,13 @@ impl Writer<'_> {
     ) -> String {
         let (spot, width) = (address(base, k), size.bytes());
         let (deep, memory) = (&m.deep, &m.memory);
-        let far = format!("have far{i} \"clear H (r {base}) ({len})\" {{ assumption }}");
+        let rbase = word(base);
+        let far = format!("have far{i} \"clear H ({rbase}) ({len})\" {{ assumption }}");
         let near = match (k, size) {
-            ("0", Size::Byte) => format!("have out{i} \"~H (r {base})\" {{ have raw \"~H (r {base} + 0)\" {{ apply clear_at \"H\" \"r {base}\" \"{len}\" >> {{ assumption | arith }} }}; unfold_at raw [add_zero]; assumption }}"),
-            (_, Size::Byte) => format!("have out{i} \"~H {spot}\" {{ apply clear_at \"H\" \"r {base}\" \"{len}\" >> {{ assumption | arith }} }}"),
-            ("0", _) => format!("have out{i} \"clear H {spot} {width}\" {{ apply clear_head \"H\" \"r {base}\" \"{len}\" >> {{ assumption | arith }} }}"),
-            _ => format!("have out{i} \"clear H {spot} {width}\" {{ apply clear_part \"H\" \"r {base}\" \"{len}\" >> {{ assumption | arith }} }}"),
+            ("0", Size::Byte) => format!("have out{i} \"~H ({rbase})\" {{ have raw \"~H ({rbase} + 0)\" {{ apply clear_at \"H\" \"{rbase}\" \"{len}\" >> {{ assumption | arith }} }}; unfold_at raw [add_zero]; assumption }}"),
+            (_, Size::Byte) => format!("have out{i} \"~H {spot}\" {{ apply clear_at \"H\" \"{rbase}\" \"{len}\" >> {{ assumption | arith }} }}"),
+            ("0", _) => format!("have out{i} \"clear H {spot} {width}\" {{ apply clear_head \"H\" \"{rbase}\" \"{len}\" >> {{ assumption | arith }} }}"),
+            _ => format!("have out{i} \"clear H {spot} {width}\" {{ apply clear_part \"H\" \"{rbase}\" \"{len}\" >> {{ assumption | arith }} }}"),
         };
         let (left, right, rule) = match (size, value) {
             (Size::Byte, None) => (
@@ -356,7 +357,7 @@ impl Writer<'_> {
         needs.push("tame H G".into());
         for b in &self.outer.signature.buffers {
             let len = self.outer.signature.room(b.region);
-            needs.push(format!("clear H (r {}) ({len})", b.region.0));
+            needs.push(format!("clear H ({}) ({len})", word(b.region.0)));
         }
         writeln!(
             self.out,
@@ -456,7 +457,8 @@ qed"#
         let mut clears = String::new();
         for b in &self.outer.signature.buffers {
             let (a, len) = (b.region.0, self.outer.signature.room(b.region));
-            writeln!(clears, "  have clear{a} \"clear {area} (r {a}) ({len})\" {{ apply below_clear; assumption }}").unwrap();
+            let ra = word(a);
+            writeln!(clears, "  have clear{a} \"clear {area} ({ra}) ({len})\" {{ apply below_clear; assumption }}").unwrap();
         }
         let ends = self.ends().join(" /\\ ");
         let given = self.outer.admitted();
@@ -552,7 +554,8 @@ qed"#
         let mut clears = String::new();
         for b in &self.outer.signature.buffers {
             let (a, len) = (b.region.0, self.outer.signature.room(b.region));
-            writeln!(clears, "  have clear{a} \"clear {area} (r {a}) ({len})\" {{ apply below_clear; assumption }}").unwrap();
+            let ra = word(a);
+            writeln!(clears, "  have clear{a} \"clear {area} ({ra}) ({len})\" {{ apply below_clear; assumption }}").unwrap();
         }
         let ends = self.ends().join(" /\\ ");
         let shown = names.join(" ");

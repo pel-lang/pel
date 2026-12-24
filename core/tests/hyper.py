@@ -72,7 +72,8 @@ def commands(rng, names):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("server")
-    parser.add_argument("--seconds", type=float, default=5)
+    parser.add_argument("--count", type=int, default=1500, help="commands to compare at least")
+    parser.add_argument("--seconds", type=float, default=0, help="go on for at least this time")
     parser.add_argument("--seed", type=int, default=1)
     options = parser.parse_args()
     rng, port, other = random.Random(options.seed), unused(), unused()
@@ -82,7 +83,7 @@ def main():
         socks = [ours.connect(), theirs.connect()]
         replies = [Replies(s) for s in socks]
         count, end = 0, time.monotonic() + options.seconds
-        while time.monotonic() < end:
+        while count < options.count or time.monotonic() < end:
             names = rng.choice([100, 5000, 1000000])
             for args in commands(rng, names):
                 for s in socks:

@@ -1,0 +1,243 @@
+use cache;
+use server;
+use strings;
+use match;
+use clients;
+use channels;
+use config;
+use phrases;
+
+const SLOW_NEXT: usize = 0;
+const SLOW_COUNT: usize = 8;
+const SLOW_END: usize = 16;
+const SLOW_SLOTS: usize = 64;
+const SLOW_KEPT: usize = 1024;
+const SLOW_BODY: usize = 8256;
+const SLOW_LONGEST: usize = 16384;
+const SLOW_WORDS: usize = 32;
+const SLOW_LETTERS: usize = 128;
+const SLOW_OFF: usize = 18446744073709551615;
+
+const Q_GET: usize = b"get";
+const Q_LEN: usize = b"len";
+const Q_RESET: usize = b"reset";
+const Q_HELP: usize = b"help";
+const Q_AUTH: usize = b"auth";
+const Q_EXEC: usize = b"exec";
+const Q_HELLO: usize = b"hello";
+const Q_CONFIG: usize = b"config";
+const Q_REQUIREP: usize = b"requirep";
+const Q_MASTERAU: usize = b"masterau";
+const Q_MASTERUS: usize = b"masterus";
+
+fn slow_place(g: usize, id: usize) -> usize {
+    return g + SLOW_SLOTS + 8 * (id % SLOW_KEPT);
+}
+
+fn slow_drop(a: &mut [u8], g: usize, n: usize) -> usize {
+    a.write_u64_le(g + SLOW_COUNT, a.read_u64_le(g + SLOW_COUNT) - n);
+    return n;
+}
+
+fn slow_clear(a: &mut [u8], g: usize, from: usize, to: usize) -> usize {
+    let count = a.read_u64_le(g + SLOW_COUNT);
+    let first = a.read_u64_le(g + SLOW_NEXT) - count;
+    let mut gone = 0;
+    let mut k = 0;
+    while k < count {
+        let p = slow_place(g, first + k);
+        let at = a.read_u32_le(p);
+        k = k + 1;
+        if at < to && from < at + a.read_u32_le(p + 4) { gone = k; }
+    }
+    return slow_drop(a, g, gone);
+}
+
+fn slow_word(a: &mut [u8], at: usize, from: usize, n: usize) -> usize {
+    if n <= SLOW_LETTERS { return put_part(a, at, from, n); }
+    let more = n - SLOW_LETTERS;
+    let mut size = SLOW_LETTERS + 17;
+    let mut left = more;
+    while left > 0 {
+        size = size + 1;
+        left = left / 10;
+    }
+    a[at] = 36;
+    let mut p = digits(a, at + 1, size);
+    a.write(p, b"\r\n");
+    p = move_text(a, p + 2, from, SLOW_LETTERS);
+    a.write(p, b"... (");
+    p = p + 5;
+    p = digits(a, p, more);
+    a.write(p, b" more bytes)\r\n");
+    p = p + 14;
+    return p;
+}
+
+fn slow_hidden(k: usize, verb: usize, before: usize) -> bool {
+    if verb == Q_CONFIG && k > 2 && k % 2 == 1 {
+        return before == Q_REQUIREP || before == Q_MASTERAU || before == Q_MASTERUS;
+    }
+    return false;
+}
+
+fn slow_words(a: &mut [u8], start: usize, s: usize, u: usize) -> usize {
+    let (_, _, n, x, y, v, w, p) = parse(a[s..u]);
+    let mut shown = n;
+    if shown > SLOW_WORDS { shown = SLOW_WORDS; }
+    let mut at = start;
+    a[at] = 42;
+    at = digits(a, at + 1, shown);
+    a.write(at, b"\r\n");
+    at = slow_word(a, at + 2, s + x, y - x);
+    let mut verb = 0;
+    if y - x <= 8 { verb = word(a, s + x, s + y); }
+    let mut from = v;
+    let mut to = w;
+    let mut next = p;
+    let mut before = 0;
+    let mut hush = 0;
+    if verb == Q_AUTH { hush = n; }
+    let mut k = 1;
+    while k < shown {
+        if n > SLOW_WORDS && k == SLOW_WORDS - 1 {
+            let more = n - SLOW_WORDS + 1;
+            let mut size = 21;
+            let mut left = more;
+            while left > 0 {
+                size = size + 1;
+                left = left / 10;
+            }
+            a[at] = 36;
+            at = digits(a, at + 1, size);
+            a.write(at, b"\r\n... (");
+            at = at + 7;
+            at = digits(a, at, more);
+            a.write(at, b" more arguments)\r\n");
+            at = at + 18;
+            break;
+        }
+        if hush > 0 || slow_hidden(k, verb, before) == true {
+            a.write(at, b"$10\r\n(redacted)\r\n");
+            at = at + 17;
+            if hush > 0 { hush = hush - 1; }
+        } else {
+            at = slow_word(a, at, s + from, to - from);
+            let mut end = to;
+            if end - from > 8 { end = from + 8; }
+            before = word(a, s + from, s + end);
+            if verb == Q_HELLO && before == Q_AUTH { hush = 2; }
+        }
+        k = k + 1;
+        if k < n {
+            let (after, g, h) = item(a[s..u], next);
+            next = after;
+            from = g;
+            to = h;
+        }
+    }
+    return at;
+}
+
+fn slow_note(a: &mut [u8], b: Board, i: usize, s: usize, u: usize, took: usize, now: usize) -> usize {
+    let most = a.read_u64_le(S_LATE_MOST);
+    if most == 0 { return 0; }
+    let (_, _, n, x, y, _, _, _) = parse(a[s..u]);
+    if n == 0 { return 0; }
+    if y - x == 4 {
+        let verb = word(a, s + x, s + y);
+        if verb == Q_EXEC { return 0; }
+    }
+    let g = slow_of(b);
+    let id = a.read_u64_le(g + SLOW_NEXT);
+    let mut start = a.read_u64_le(g + SLOW_END);
+    if start < SLOW_BODY || start + SLOW_LONGEST > SLOW { start = SLOW_BODY; }
+    if a.read_u64_le(g + SLOW_COUNT) == SLOW_KEPT { slow_drop(a, g, 1); }
+    slow_clear(a, g, start, start + SLOW_LONGEST);
+    let mut at = g + start;
+    a.write(at, b"*6\r\n:");
+    at = at + 5;
+    at = digits(a, at, id);
+    a.write(at, b"\r\n:");
+    at = at + 3;
+    at = digits(a, at, now / MILLION);
+    a.write(at, b"\r\n:");
+    at = at + 3;
+    at = digits(a, at, took);
+    a.write(at, b"\r\n");
+    at = slow_words(a, at + 2, s, u);
+    let peer = put_peer(a, at + 64, field(a, i, F_PEER));
+    at = put_part(a, at, at + 64, peer - (at + 64));
+    at = put_part(a, at, spot(i) + F_NAME, field(a, i, F_NAMED));
+    let p = slow_place(g, id);
+    a.write_u32_le(p, start);
+    a.write_u32_le(p + 4, at - (g + start));
+    a.write_u64_le(g + SLOW_NEXT, id + 1);
+    a.write_u64_le(g + SLOW_COUNT, a.read_u64_le(g + SLOW_COUNT) + 1);
+    a.write_u64_le(g + SLOW_END, at - g);
+    if a.read_u64_le(g + SLOW_COUNT) > most { slow_drop(a, g, a.read_u64_le(g + SLOW_COUNT) - most); }
+    return 0;
+}
+
+fn slow_get(t: &mut [u64], a: &mut [u8], g: usize, d: usize, e: usize, most: usize) -> usize {
+    let count = a.read_u64_le(g + SLOW_COUNT);
+    let id = a.read_u64_le(g + SLOW_NEXT);
+    let mut n = most;
+    if n > count { n = count; }
+    let mut need = 32;
+    for k in 0..n {
+        need = need + a.read_u32_le(slow_place(g, id - 1 - k) + 4);
+    }
+    if e - d < need { return more(t, a[d..e], need); }
+    a[d] = 42;
+    let mut at = digits(a, d + 1, n);
+    a.write(at, b"\r\n");
+    at = at + 2;
+    for k in 0..n {
+        let p = slow_place(g, id - 1 - k);
+        at = move_text(a, at, g + a.read_u32_le(p), a.read_u32_le(p + 4));
+    }
+    return at - d;
+}
+
+fn slow_help(d: &mut [u8]) -> usize {
+    d.write(0, b"*4\r\n+SLOWLOG GET [count]: the newest entries, 10 without a count, all with -1\r\n+SLOWLOG LEN: the number of entries\r\n+SLO");
+    d.write(120, b"WLOG RESET: forget all entries\r\n+SLOWLOG HELP: this text\r\n");
+    return 178;
+}
+
+fn about_slow(t: &mut [u64], a: &mut [u8], b: Board, s: usize, u: usize, d: usize, e: usize) -> usize {
+    let (_, _, n, x, y, v, w, p) = parse(a[s..u]);
+    if n < 2 { return wrong_count(a, d, s + x, s + y); }
+    let g = slow_of(b);
+    let mut what = 0;
+    if w - v <= 8 { what = word(a, s + v, s + w); }
+    if what == Q_LEN || what == Q_RESET || what == Q_HELP {
+        if n != 2 { return wrong_part(a, d, s + x, s + y, s + v, s + w); }
+        if what == Q_LEN { return integral(a[d..e], a.read_u64_le(g + SLOW_COUNT)); }
+        if what == Q_HELP { return slow_help(a[d..e]); }
+        a.write_u64_le(g + SLOW_COUNT, 0);
+        return okay(a[d..e]);
+    }
+    if what == Q_GET {
+        if n > 3 {
+            a.write(d, b"-ERR unknown subcommand or wrong number of arguments for 'GET'. Try SLOWLOG HELP.\r\n");
+            return 83;
+        }
+        let mut most = 10;
+        if n == 3 {
+            let (_, from, to) = item(a[s..u], p);
+            let (good, k) = cursor(a[s + from..s + to]);
+            most = k;
+            if good == false {
+                most = SLOW_KEPT;
+                if to - from != 2 || a[s + from] != 45 || a[s + from + 1] != 49 {
+                    a.write(d, b"-ERR count should be greater than or equal to -1\r\n");
+                    return 50;
+                }
+            }
+        }
+        return slow_get(t, a, g, d, e, most);
+    }
+    return unknown_part(a, d, s + x, s + y, s + v, s + w);
+}

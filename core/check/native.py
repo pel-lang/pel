@@ -121,6 +121,100 @@ class File:
         return self.statement(lines)
 
 
+INFIX = {
+    "=": 3,
+    "==>": 1,
+    "\\/": 2,
+    "/\\": 2,
+    "<": 3,
+    "<=": 3,
+    "+": 4,
+    "-": 4,
+    "*": 5,
+    "DIV": 5,
+    "MOD": 5,
+}
+BINDERS = {"!": "!", "?": "?", "@": "@"}
+
+
+def spine(block, t):
+    args = []
+    while block.terms[t][0] == "a":
+        _, t, x = block.terms[t]
+        args.append(x)
+    return t, args[::-1]
+
+
+def digits(block, t):
+    value, place = 0, 1
+    while block.terms[t][0] == "a":
+        _, head, t = block.terms[t]
+        kind, name, _ = block.terms[head]
+        if kind != "c" or name not in ("BIT0", "BIT1"):
+            return None
+        value, place = value + place * (name == "BIT1"), place * 2
+    kind, name, _ = block.terms[t]
+    return value if kind == "c" and name == "0" else None
+
+
+def spelled(block, t, bound=0, level=0):
+    value = digits(block, t)
+    if value is not None:
+        return str(value)
+    kind, x, y = block.terms[t]
+    if kind == "b":
+        return f"x{bound - 1 - x}"
+    if kind in ("c", "v"):
+        return x
+    if kind == "l":
+        text = f"\\x{bound}. {spelled(block, y, bound + 1)}"
+        return f"({text})" if level else text
+    head, args = spine(block, t)
+    kind, name, _ = block.terms[head]
+    name = name if kind == "c" else ""
+    if name in BINDERS and len(args) == 1 and block.terms[args[0]][0] == "l":
+        body = spelled(block, block.terms[args[0]][2], bound + 1)
+        text = f"{BINDERS[name]}x{bound}. {body}"
+        return f"({text})" if level else text
+    if name == "COND" and len(args) == 3:
+        parts = [spelled(block, x, bound, 1) for x in args]
+        return "(if {} then {} else {})".format(*parts)
+    if name in INFIX and len(args) == 2:
+        mine = INFIX[name]
+        left = spelled(block, args[0], bound, mine + 1)
+        right = spelled(block, args[1], bound, mine if mine < 3 else mine + 1)
+        text = f"{left} {name} {right}"
+        return f"({text})" if level > mine else text
+    text = " ".join(spelled(block, x, bound, 9) for x in (head, *args))
+    return f"({text})" if level > 8 else text
+
+
+def told_definition(file, name):
+    block, t = file.definition(name)
+    bound = 0
+    names = []
+    while block.terms[t][0] == "l":
+        names.append(f"x{bound}")
+        bound, t = bound + 1, block.terms[t][2]
+    return f"{' '.join([name, *names])} :=\n  {spelled(block, t, bound)}"
+
+
+def told_claim(files, pieces):
+    out = []
+    for i, file in enumerate(files):
+        role = i if i < PIECE else i - pieces
+        if i < 5 or PIECE <= i < PIECE + pieces:
+            continue
+        names = [name for kind, name in file.lines if kind == "define"]
+        if role in (5, 6, 10) or role >= 12 and role % 3 == 0:
+            out += [told_definition(file, name) for name in names]
+        for (kind, label), ((start, words),) in file.lines.items():
+            if kind == "theorem":
+                shown = spelled(Block(file.read(), start), int(words[3]))
+                out.append(f"theorem {label}: {shown}")
+    return "\n".join(out)
+
+
 def claim(file, label, statement):
     found = file.theorem()
     need(found == (label, statement), f"expected the statement {label}")
@@ -288,7 +382,7 @@ def accept(checker, logic, files, pieces):
         need(ok, f"holcheck read another file than {file.path}")
 
 
-def replay(checker, logic, binary, sha, *arguments):
+def replay(checker, logic, binary, sha, *arguments, show=False):
     pieces = 0
     if arguments[0] == "--pieces":
         pieces = int(arguments[1])
@@ -319,11 +413,14 @@ def replay(checker, logic, binary, sha, *arguments):
         seen = [files[j] for j in dependencies(i, pieces)]
         data = inspect(role, [*seen, files[i]], data)
     need(data == expected, "the proof establishes a different image")
+    if show:
+        print(told_claim(files, pieces))
 
 
 def main():
     try:
-        replay(*sys.argv[1:])
+        show = sys.argv[1] == "--claim"
+        replay(*sys.argv[1 + show :], show=show)
     except Refused as e:
         print(f"rejected: {e}", file=sys.stderr)
         return 1

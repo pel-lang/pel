@@ -1,0 +1,746 @@
+use log;
+use cache;
+use server;
+use match;
+use pool;
+use table;
+use row;
+use kinds;
+use hash;
+use group;
+
+const HEXPIRE: usize = b"hexpire";
+const HPEXPIRE: usize = b"hpexpire";
+const HEXPIREAT: usize = 114;
+const HPEXPIREAT: usize = 115;
+const HTTL: usize = b"httl";
+const HPTTL: usize = b"hpttl";
+const HEXPIRETIME: usize = 118;
+const HPEXPIRETIME: usize = 119;
+const HPERSIST: usize = b"hpersist";
+const HGETDEL: usize = b"hgetdel";
+const HGETEX: usize = b"hgetex";
+const HSETEX: usize = b"hsetex";
+const LATEST: usize = 70368744177663;
+const FIELDS_WORD: usize = b"fields";
+const EX_WORD: usize = b"ex";
+const PX_WORD: usize = b"px";
+const EXAT_WORD: usize = b"exat";
+const PXAT_WORD: usize = b"pxat";
+const PERSIST_WORD: usize = b"persist";
+const KEEP_WORD: usize = b"keepttl";
+const FNX_WORD: usize = b"fnx";
+const FXX_WORD: usize = b"fxx";
+const NX_WORD: usize = b"nx";
+const XX_WORD: usize = b"xx";
+const GT_WORD: usize = b"gt";
+const LT_WORD: usize = b"lt";
+
+const O_FIRST: usize = 0;
+const O_COUNT: usize = 8;
+const O_WHEN: usize = 16;
+const O_TIMED: usize = 24;
+const O_KEEP: usize = 32;
+const O_ONLY: usize = 40;
+const O_DONE: usize = 48;
+const O_BODY: usize = 56;
+const O_FULL: usize = 64;
+
+fn time_limits(verb: usize) -> (usize, usize)
+{
+    if verb == HEXPIRE || verb == HPEXPIRE || verb == HEXPIREAT || verb == HPEXPIREAT || verb == HSETEX { return (6, FAR); }
+    if verb == HTTL || verb == HPTTL || verb == HEXPIRETIME || verb == HPEXPIRETIME || verb == HPERSIST { return (5, FAR); }
+    if verb == HGETDEL || verb == HGETEX { return (5, FAR); }
+    return (0, 0);
+}
+
+fn no_argument(d: &mut [u8], v: &[u8]) -> usize
+{
+    d.write(0, b"-ERR unknown argument: ");
+    let mut n = 0;
+    while n < v.len() {
+        if v[n] == 0 { break; }
+        d[23 + n] = v[n];
+        if v[n] == 10 || v[n] == 13 { d[23 + n] = 32; }
+        n = n + 1;
+    }
+    d.write(23 + n, b"\r\n");
+    return 25 + n;
+}
+
+fn small_name(d: &mut [u8], at: usize, v: &[u8]) -> usize
+{
+    let mut i = 0;
+    while i < v.len() {
+        let mut c = v[i];
+        if c >= 65 && c <= 90 { c = c + 32; }
+        d[at + i] = c;
+        i = i + 1;
+    }
+    return at + i;
+}
+
+fn moment_read(t: &[u64], s: &[u8], d: &mut [u8], a: usize, b: usize, unit: usize, later: bool) -> (usize, usize)
+{
+    let (good, v) = integer(s[a..b]);
+    if good == false { let bad = unfit(d); return (bad, 0); }
+    if v < ZERO {
+        d.write(0, b"-ERR invalid expire time, must be >= 0\r\n");
+        return (40, 0);
+    }
+    let mut n = v - ZERO;
+    let mut wide = false;
+    if n > LATEST { wide = true; n = 0; }
+    n = n * unit;
+    if later == true { n = n + t[NOW]; }
+    if n > LATEST || wide == true {
+        d.write(0, b"-ERR invalid expire time in '");
+        let (_, _, _, from, upto, _, _, _) = parse(s);
+        let end = small_name(d, 29, s[from..upto]);
+        d.write(end, b"' command\r\n");
+        return (end + 11, 0);
+    }
+    return (0, n);
+}
+
+fn skip_words(s: &[u8], at: usize, n: usize) -> usize
+{
+    let mut p = at;
+    let mut left = n;
+    while left > 0 {
+        left = left - 1;
+        let (q, _, _) = item(s, p);
+        p = q;
+    }
+    return p;
+}
+
+fn plain_fields(t: &[u64], s: &[u8], d: &mut [u8]) -> (usize, usize, usize)
+{
+    let (p, a, b) = item(s, t[REST]);
+    let w = word(s, a, b);
+    if w != FIELDS_WORD {
+        d.write(0, b"-ERR Mandatory argument FIELDS is missing or not at the right position\r\n");
+        return (72, 0, 0);
+    }
+    let (q, c, e) = item(s, p);
+    let (good, n) = integer(s[c..e]);
+    if good == false || n <= ZERO {
+        d.write(0, b"-ERR Number of fields must be a positive integer\r\n");
+        return (50, 0, 0);
+    }
+    if n - ZERO != t[ARGC] - 4 {
+        d.write(0, b"-ERR The `numfields` parameter must match the number of arguments\r\n");
+        return (67, 0, 0);
+    }
+    return (0, q, n - ZERO);
+}
+
+fn field_due(p: &[u8], tail: usize, mode: usize) -> usize
+{
+    if mode != TIMES { return 0; }
+    return p.read_u64_le(table_past(p, tail, TIMES) - 8);
+}
+
+fn time_note(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], verb: usize, when: usize, count: usize, body: usize, end: usize) -> usize
+{
+    if count == 0 { return 0; }
+    let mut at = 0;
+    if verb == HPEXPIREAT {
+        at = heading(d, end, 5 + count);
+        d.write(at, b"$10\r\nHPEXPIREAT\r\n");
+        at = bulk(d, at + 17, key);
+        at = count_word(d, at, when);
+        d.write(at, b"$6\r\nFIELDS\r\n");
+        at = count_word(d, at + 12, count);
+    } else if verb == HPERSIST {
+        at = heading(d, end, 4 + count);
+        d.write(at, b"$8\r\nHPERSIST\r\n");
+        at = bulk(d, at + 14, key);
+        d.write(at, b"$6\r\nFIELDS\r\n");
+        at = count_word(d, at + 12, count);
+    } else {
+        at = heading(d, end, 2 + count);
+        d.write(at, b"$4\r\nHDEL\r\n");
+        at = bulk(d, at + 10, key);
+    }
+    let size = end - body;
+    let mut i = 0;
+    while i < size {
+        d[at + i] = d[body + i];
+        i = i + 1;
+    }
+    jot(t, m[0..t[POOL]], ENTRY, key[0..0], d[end..at + size], t[NOW]);
+    return 0;
+}
+
+fn time_room(t: &mut [u64], m: &mut [u8], s: &[u8]) -> bool
+{
+    let base = t[POOL];
+    let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
+    let mut size = t[TAKEN] + 512;
+    if state == 1 { size = size + root_bytes(m, base + r) + 32 * m.read_u32_le(base + r + TOTAL); }
+    return kinds_ready(t, m, size);
+}
+
+fn time_ahead(t: &mut [u64], m: &mut [u8], key: &[u8], r: usize, when: usize) -> usize
+{
+    let base = t[POOL];
+    let to = kind_timed(t, m, key, r);
+    if to == 0 { return 0; }
+    let soon = m.read_u64_le(base + to + SOON);
+    if soon != 0 && soon <= when { return to; }
+    let good = agenda_set(m[base..m.len()], to, when);
+    if good == false { return 0; }
+    return to;
+}
+
+fn time_options(t: &[u64], s: &[u8], d: &mut [u8], verb: usize, x: &mut [u8]) -> usize
+{
+    let mut p = t[REST];
+    let mut left = t[ARGC] - 2;
+    let mut flags = 0;
+    x.write_u64_le(O_COUNT, 0);
+    x.write_u64_le(O_WHEN, 0);
+    x.write_u64_le(O_TIMED, 0);
+    x.write_u64_le(O_KEEP, 0);
+    x.write_u64_le(O_ONLY, 0);
+    let mut fixed = false;
+    if verb != HGETEX && verb != HSETEX {
+        fixed = true;
+        let (q, a, b) = item(s, p);
+        p = q;
+        left = left - 1;
+        let mut unit = 1;
+        if verb == HEXPIRE || verb == HEXPIREAT { unit = 1000; }
+        let mut later = false;
+        if verb == HEXPIRE || verb == HPEXPIRE { later = true; }
+        let (bad, when) = moment_read(t, s, d, a, b, unit, later);
+        if bad != 0 { return bad; }
+        x.write_u64_le(O_WHEN, when);
+        x.write_u64_le(O_TIMED, 1);
+    }
+    while left > 0 {
+        left = left - 1;
+        let (q, a, b) = item(s, p);
+        p = q;
+        let w = word(s, a, b);
+        if w == FIELDS_WORD {
+            if x.read_u64_le(O_COUNT) != 0 { d.write(0, b"-ERR FIELDS keyword specified multiple times\r\n"); return 46; }
+            if left == 0 && fixed == false { d.write(0, b"-ERR wrong number of arguments\r\n"); return 32; }
+            if left < 2 && fixed == true { d.write(0, b"-ERR FIELDS requires at least numfields and one field argument\r\n"); return 64; }
+            let (first, c, e) = item(s, p);
+            let (good, v) = integer(s[c..e]);
+            left = left - 1;
+            if good == false || v <= ZERO || v > ZERO + 2147483647 {
+                if fixed == true { d.write(0, b"-ERR Parameter `numFields` should be greater than 0\r\n"); return 53; }
+                d.write(0, b"-ERR invalid number of fields\r\n"); return 31;
+            }
+            let mut n = v - ZERO;
+            x.write_u64_le(O_FIRST, first);
+            x.write_u64_le(O_COUNT, n);
+            if verb == HSETEX { n = n * 2; }
+            if n > left { d.write(0, b"-ERR wrong number of arguments\r\n"); return 32; }
+            p = skip_words(s, first, n);
+            left = left - n;
+        } else if fixed == true {
+            let mut flag = 0;
+            if w == NX_WORD { flag = 1; }
+            if w == XX_WORD { flag = 2; }
+            if w == GT_WORD { flag = 4; }
+            if w == LT_WORD { flag = 8; }
+            if flag == 0 { return no_argument(d, s[a..b]); }
+            flags = flags | flag;
+        } else {
+            let mut unit = 0;
+            let mut later = false;
+            if w == EX_WORD { unit = 1000; later = true; }
+            if w == PX_WORD { unit = 1; later = true; }
+            if w == EXAT_WORD { unit = 1000; }
+            if w == PXAT_WORD { unit = 1; }
+            let mut stay = 0;
+            if w == PERSIST_WORD { stay = 1; }
+            if w == KEEP_WORD { stay = 2; }
+            if unit != 0 || stay != 0 {
+                let have = x.read_u64_le(O_KEEP);
+                if x.read_u64_le(O_TIMED) != 0 || have & stay != 0 || unit != 0 && have != 0 {
+                    if verb == HGETEX { d.write(0, b"-ERR Only one of EX, PX, EXAT, PXAT or PERSIST arguments can be specified\r\n"); return 75; }
+                    d.write(0, b"-ERR Only one of EX, PX, EXAT, PXAT or KEEPTTL arguments can be specified\r\n");
+                    return 75;
+                }
+                if stay != 0 {
+                    x.write_u64_le(O_KEEP, have | stay);
+                } else {
+                    if left == 0 { d.write(0, b"-ERR missing expire time\r\n"); return 26; }
+                    let (after, c, e) = item(s, p);
+                    p = after;
+                    left = left - 1;
+                    let (bad, when) = moment_read(t, s, d, c, e, unit, later);
+                    if bad != 0 { return bad; }
+                    x.write_u64_le(O_WHEN, when);
+                    x.write_u64_le(O_TIMED, 1);
+                }
+            } else if w == FNX_WORD || w == FXX_WORD {
+                if x.read_u64_le(O_ONLY) != 0 { d.write(0, b"-ERR Only one of FXX or FNX arguments can be specified\r\n"); return 56; }
+                x.write_u64_le(O_ONLY, 1);
+                if w == FXX_WORD { x.write_u64_le(O_ONLY, 2); }
+            } else {
+                return no_argument(d, s[a..b]);
+            }
+        }
+    }
+    if flags & flags - 1 != 0 && flags != 0 { d.write(0, b"-ERR Multiple condition flags specified\r\n"); return 41; }
+    let odd = x.read_u64_le(O_KEEP);
+    if fixed == false && (verb == HGETEX && (odd & 2 != 0 || x.read_u64_le(O_ONLY) != 0) || verb == HSETEX && odd & 1 != 0) {
+        d.write(0, b"-ERR unknown argument\r\n");
+        return 23;
+    }
+    if x.read_u64_le(O_COUNT) == 0 {
+        d.write(0, b"*0\r\n");
+        return 4;
+    }
+    if fixed == true { x.write_u64_le(O_ONLY, flags); }
+    return 0;
+}
+
+fn time_finish(t: &mut [u64], m: &mut [u8], s: &[u8], r: usize, gone: usize) -> bool
+{
+    if gone == 0 { return true; }
+    let key = t[FROM];
+    let end = t[UPTO];
+    let kept = kind_keep(t, m, s[key..end], r);
+    if kept == false { return false; }
+    kind_end(t, m, s[key..end], r);
+    return true;
+}
+
+fn hash_expire(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let mut x: [u8; 72];
+    let base = t[POOL];
+    let key = t[FROM];
+    let stop = t[UPTO];
+    if d.len() < 4 * t[TAKEN] + 2048 { return more(t, d, 4 * t[TAKEN] + 2048); }
+    let (first_state, _) = kind_open(t, m, s[key..stop], HASH_KIND);
+    if first_state == 2 { return mistyped(d); }
+    let bad = time_options(t, s, d, verb, x[0..72]);
+    if bad != 0 { return bad; }
+    let room = time_room(t, m, s);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..stop], HASH_KIND);
+    let count = x.read_u64_le(O_COUNT);
+    let when = x.read_u64_le(O_WHEN);
+    let only = x.read_u64_le(O_ONLY);
+    let seed = table_seed(m[base..m.len()]);
+    let mut r = found;
+    let mut past = false;
+    if when <= t[NOW] { past = true; }
+    let mut out = heading(d, 0, count);
+    let mut body = 64 + 5 * count;
+    let mut end = body;
+    let mut changed = 0;
+    let mut ready = false;
+    let mut p = x.read_u64_le(O_FIRST);
+    let mut left = count;
+    while left > 0 {
+        left = left - 1;
+        let (q, a, b) = item(s, p);
+        p = q;
+        let h = hashed(s[a..b], seed);
+        let mut hit = 0;
+        let mut due = 0;
+        if state == 1 && m.read_u32_le(base + r + TOTAL) != 0 {
+            let mode = root_way(m[base..m.len()], r);
+            let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], mode, h);
+            hit = at;
+            if at != 0 { due = field_due(m[base..m.len()], tail, mode); }
+        }
+        if hit == 0 {
+            d.write(out, b":-2\r\n");
+            out = out + 5;
+        } else {
+            let mut good = true;
+            if only == 1 && due != 0 { good = false; }
+            if only == 2 && due == 0 { good = false; }
+            if only == 4 && (due == 0 || when <= due) { good = false; }
+            if only == 8 && due != 0 && when >= due { good = false; }
+            if good == false {
+                d.write(out, b":0\r\n");
+            } else {
+                if past == true {
+                    table_remove(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), h);
+                    d.write(out, b":2\r\n");
+                } else {
+                    if ready == false {
+                        let to = time_ahead(t, m, s[key..stop], r, when);
+                        if to == 0 { return exhausted(t, d); }
+                        r = to;
+                        ready = true;
+                    }
+                    let (_, _, tail) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
+                    let spot = table_past(m[base..m.len()], tail, TIMES) - 8;
+                    m.write_u64_le(base + spot, when);
+                    d.write(out, b":1\r\n");
+                }
+                end = bulk(d, end, s[a..b]);
+                changed = changed + 1;
+            }
+            out = out + 4;
+        }
+    }
+    if changed == 0 { return out; }
+    if past == true {
+        let done = time_finish(t, m, s, r, changed);
+        if done == false { return exhausted(t, d); }
+        time_note(t, m, d, s[key..stop], HDEL, 0, changed, body, end);
+    } else {
+        time_note(t, m, d, s[key..stop], HPEXPIREAT, when, changed, body, end);
+    }
+    t[CHANGES] = t[CHANGES] + 1;
+    return out;
+}
+
+fn hash_left(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let base = t[POOL];
+    let key = t[FROM];
+    let stop = t[UPTO];
+    let (state, r) = kind_open(t, m, s[key..stop], HASH_KIND);
+    if state == 2 { return mistyped(d); }
+    let (bad, first, count) = plain_fields(t, s, d);
+    if bad != 0 { return bad; }
+    if d.len() < 32 * count + 64 { return more(t, d, 32 * count + 64); }
+    let seed = table_seed(m[base..m.len()]);
+    let mut mode = PAIRS;
+    if state == 1 { mode = root_way(m[base..m.len()], r); }
+    let mut out = heading(d, 0, count);
+    let mut p = first;
+    let mut left = count;
+    let mut changed = false;
+    while left > 0 {
+        left = left - 1;
+        let (q, a, b) = item(s, p);
+        p = q;
+        let mut hit = 0;
+        let mut tail = 0;
+        if state == 1 {
+            let (_, at, after) = table_find(m[base..m.len()], r, s[a..b], mode, hashed(s[a..b], seed));
+            hit = at;
+            tail = after;
+        }
+        if hit == 0 {
+            d.write(out, b":-2\r\n");
+            out = out + 5;
+        } else {
+            let due = field_due(m[base..m.len()], tail, mode);
+            if due == 0 {
+                d.write(out, b":-1\r\n");
+                out = out + 5;
+            } else if verb == HPERSIST {
+                m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, 0);
+                changed = true;
+                d.write(out, b":1\r\n");
+                out = out + 4;
+            } else {
+                let mut n = due;
+                if verb == HTTL || verb == HPTTL { n = due - t[NOW]; }
+                if verb == HTTL || verb == HEXPIRETIME { n = (n + 999) / 1000; }
+                out = plain_tally(d, out, n);
+            }
+        }
+    }
+    if changed == true { kind_log(t, m, s); }
+    return out;
+}
+
+fn values_need(m: &[u8], base: usize, r: usize, s: &[u8], first: usize, count: usize) -> usize
+{
+    let seed = table_seed(m[base..m.len()]);
+    let mode = root_way(m[base..m.len()], r);
+    let mut need = 0;
+    let mut p = first;
+    let mut left = count;
+    while left > 0 {
+        left = left - 1;
+        let (q, a, b) = item(s, p);
+        p = q;
+        let (_, hit, tail) = table_find(m[base..m.len()], r, s[a..b], mode, hashed(s[a..b], seed));
+        if hit != 0 {
+            let (_, n, _) = text_at(m[base..m.len()], tail);
+            need = need + n;
+        }
+    }
+    return need;
+}
+
+fn hash_take(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    let mut x: [u8; 72];
+    let base = t[POOL];
+    let key = t[FROM];
+    let stop = t[UPTO];
+    let (first_state, _) = kind_open(t, m, s[key..stop], HASH_KIND);
+    if first_state == 2 { return mistyped(d); }
+    let mut first = 0;
+    let mut count = 0;
+    let mut when = 0;
+    let mut timed = false;
+    let mut persist = false;
+    let mut past = false;
+    if verb == HGETDEL {
+        let (bad, from, n) = plain_fields(t, s, d);
+        if bad != 0 { return bad; }
+        first = from;
+        count = n;
+        past = true;
+    } else {
+        let bad = time_options(t, s, d, verb, x[0..72]);
+        if bad != 0 { return bad; }
+        first = x.read_u64_le(O_FIRST);
+        count = x.read_u64_le(O_COUNT);
+        when = x.read_u64_le(O_WHEN);
+        if x.read_u64_le(O_KEEP) == 1 { persist = true; }
+        if x.read_u64_le(O_TIMED) == 1 {
+            if when <= t[NOW] { past = true; } else { timed = true; }
+        }
+    }
+    let mut need = 4 * t[TAKEN] + 2048 + 32 * count;
+    if first_state == 1 {
+        let (_, r) = kind_open(t, m, s[key..stop], HASH_KIND);
+        need = need + values_need(m, base, r, s, first, count);
+    }
+    if d.len() < need { return more(t, d, need); }
+    let room = time_room(t, m, s);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..stop], HASH_KIND);
+    let mut out = heading(d, 0, count);
+    if state == 0 {
+        while count > 0 {
+            count = count - 1;
+            out = nothing(d, out);
+        }
+        return out;
+    }
+    let mut r = found;
+    let seed = table_seed(m[base..m.len()]);
+    let body = need - 3 * t[TAKEN] - 1024;
+    let mut end = body;
+    let mut changed = 0;
+    let mut ready = false;
+    let mut p = first;
+    while count > 0 {
+        count = count - 1;
+        let (q, a, b) = item(s, p);
+        p = q;
+        let h = hashed(s[a..b], seed);
+        let mode = root_way(m[base..m.len()], r);
+        let (_, hit, tail) = table_find(m[base..m.len()], r, s[a..b], mode, h);
+        if hit == 0 {
+            out = nothing(d, out);
+        } else {
+            let (from, n, _) = text_at(m[base..m.len()], tail);
+            out = bulk(d, out, m[base + from..base + from + n]);
+            let mut touched = false;
+            if past == true {
+                table_remove(m[base..m.len()], r, s[a..b], mode, h);
+                touched = true;
+            } else if timed == true {
+                if ready == false {
+                    let to = time_ahead(t, m, s[key..stop], r, when);
+                    if to == 0 { return exhausted(t, d); }
+                    r = to;
+                    ready = true;
+                }
+                let (_, _, after) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
+                m.write_u64_le(base + table_past(m[base..m.len()], after, TIMES) - 8, when);
+                touched = true;
+            } else if persist == true && mode == TIMES {
+                let spot = table_past(m[base..m.len()], tail, TIMES) - 8;
+                if m.read_u64_le(base + spot) != 0 {
+                    m.write_u64_le(base + spot, 0);
+                    touched = true;
+                }
+            }
+            if touched == true {
+                end = bulk(d, end, s[a..b]);
+                changed = changed + 1;
+            }
+        }
+        if m.read_u32_le(base + r + TOTAL) == 0 {
+            while count > 0 {
+                count = count - 1;
+                out = nothing(d, out);
+            }
+        }
+    }
+    if changed == 0 { return out; }
+    let mut wrote = HPEXPIREAT;
+    if past == true {
+        wrote = HDEL;
+        let done = time_finish(t, m, s, r, changed);
+        if done == false { return exhausted(t, d); }
+    }
+    if persist == true { wrote = HPERSIST; }
+    time_note(t, m, d, s[key..stop], wrote, when, changed, body, end);
+    t[CHANGES] = t[CHANGES] + 1;
+    return out;
+}
+
+fn set_note(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], first: usize, count: usize, when: usize, keep: usize) -> usize
+{
+    let mut words = 4 + 2 * count;
+    if when != 0 { words = words + 2; }
+    if keep != 0 { words = words + 1; }
+    let mut at = heading(d, 64, words);
+    d.write(at, b"$6\r\nHSETEX\r\n");
+    at = bulk(d, at + 12, s[t[FROM]..t[UPTO]]);
+    if when != 0 {
+        d.write(at, b"$4\r\nPXAT\r\n");
+        at = count_word(d, at + 10, when);
+    }
+    if keep != 0 {
+        d.write(at, b"$7\r\nKEEPTTL\r\n");
+        at = at + 13;
+    }
+    d.write(at, b"$6\r\nFIELDS\r\n");
+    at = count_word(d, at + 12, count);
+    let mut p = first;
+    let mut left = 2 * count;
+    while left > 0 {
+        left = left - 1;
+        let (q, a, b) = item(s, p);
+        p = q;
+        at = bulk(d, at, s[a..b]);
+    }
+    jot(t, m[0..t[POOL]], ENTRY, s[0..0], d[64..at], t[NOW]);
+    return 0;
+}
+
+fn hash_set_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+{
+    let mut x: [u8; 72];
+    let base = t[POOL];
+    let key = t[FROM];
+    let stop = t[UPTO];
+    if d.len() < 4 * t[TAKEN] + 2048 { return more(t, d, 4 * t[TAKEN] + 2048); }
+    let bad = time_options(t, s, d, HSETEX, x[0..72]);
+    if bad != 0 { return bad; }
+    let (first_state, _) = kind_open(t, m, s[key..stop], HASH_KIND);
+    if first_state == 2 { return mistyped(d); }
+    let room = time_room(t, m, s);
+    if room == false { return exhausted(t, d); }
+    let (state, found) = kind_open(t, m, s[key..stop], HASH_KIND);
+    let first = x.read_u64_le(O_FIRST);
+    let count = x.read_u64_le(O_COUNT);
+    let when = x.read_u64_le(O_WHEN);
+    let only = x.read_u64_le(O_ONLY);
+    let keep = x.read_u64_le(O_KEEP);
+    let seed = table_seed(m[base..m.len()]);
+    let mut timed = false;
+    let mut past = false;
+    if x.read_u64_le(O_TIMED) == 1 {
+        if when <= t[NOW] { past = true; } else { timed = true; }
+    }
+    let mut p = first;
+    let mut left = count;
+    let mut r = found;
+    let mut mode = PAIRS;
+    if state == 1 { mode = root_way(m[base..m.len()], r); }
+    if only != 0 {
+        while left > 0 {
+            left = left - 1;
+            let (q, a, b) = item(s, p);
+            p = skip_words(s, q, 1);
+            let mut have = 0;
+            if state == 1 {
+                let (_, hit, _) = table_find(m[base..m.len()], r, s[a..b], mode, hashed(s[a..b], seed));
+                have = hit;
+            }
+            if only == 1 && have != 0 || only == 2 && have == 0 { return integral(d, 0); }
+        }
+    }
+    if past == true {
+        if state == 0 {
+            t[CHANGES] = t[CHANGES] + 1;
+            return integral(d, 1);
+        }
+        let mut end = 64;
+        let mut gone = 0;
+        p = first;
+        left = count;
+        while left > 0 {
+            left = left - 1;
+            let (q, a, b) = item(s, p);
+            p = skip_words(s, q, 1);
+            if m.read_u32_le(base + r + TOTAL) != 0 {
+                let hit = table_remove(m[base..m.len()], r, s[a..b], mode, hashed(s[a..b], seed));
+                if hit == true {
+                    end = bulk(d, end, s[a..b]);
+                    gone = gone + 1;
+                }
+            }
+        }
+        if gone == 0 {
+            t[CHANGES] = t[CHANGES] + 1;
+            return integral(d, 1);
+        }
+        let done = time_finish(t, m, s, r, gone);
+        if done == false { return exhausted(t, d); }
+        time_note(t, m, d, s[key..stop], HDEL, 0, gone, 64, end);
+        t[CHANGES] = t[CHANGES] + 1;
+        return integral(d, 1);
+    }
+    if state == 0 {
+        r = kind_make(t, m, s[key..stop], HASH_KIND);
+        if r == 0 { return exhausted(t, d); }
+    }
+    let mut stored = 0;
+    p = first;
+    while stored < count {
+        let (q, a, b) = item(s, p);
+        let (next, c, e) = item(s, q);
+        p = next;
+        let h = hashed(s[a..b], seed);
+        let done = table_put(m[base..m.len()], r, s[a..b], s[c..e], mode, h);
+        if done == 0 { break; }
+        if done == 2 && mode == TIMES && keep == 0 {
+            let (_, _, tail) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
+            m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, 0);
+        }
+        stored = stored + 1;
+    }
+    if stored < count && (r == DESK + 4 || stored == 0) {
+        kind_end(t, m, s[key..stop], r);
+        return exhausted(t, d);
+    }
+    let mut to = 0;
+    if timed == true && stored == count { to = time_ahead(t, m, s[key..stop], r, when); }
+    if to == 0 {
+        let kept = kind_keep(t, m, s[key..stop], r);
+        if kept == false { return exhausted(t, d); }
+        set_note(t, m, s, d, first, stored, 0, keep);
+        t[CHANGES] = t[CHANGES] + 1;
+        if timed == true || stored < count { return exhausted(t, d); }
+        return integral(d, 1);
+    }
+    p = first;
+    left = count;
+    while left > 0 {
+        left = left - 1;
+        let (q, a, b) = item(s, p);
+        p = skip_words(s, q, 1);
+        let (_, _, tail) = table_find(m[base..m.len()], to, s[a..b], TIMES, hashed(s[a..b], seed));
+        m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, when);
+    }
+    set_note(t, m, s, d, first, count, when, 0);
+    t[CHANGES] = t[CHANGES] + 1;
+    return integral(d, 1);
+}
+
+fn time_run(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
+{
+    if verb == HEXPIRE || verb == HPEXPIRE || verb == HEXPIREAT || verb == HPEXPIREAT { return hash_expire(t, m, s, d, verb); }
+    if verb == HGETDEL || verb == HGETEX { return hash_take(t, m, s, d, verb); }
+    if verb == HSETEX { return hash_set_until(t, m, s, d); }
+    return hash_left(t, m, s, d, verb);
+}

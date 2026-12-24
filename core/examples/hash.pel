@@ -62,6 +62,7 @@ fn hash_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) ->
     let mut at = t[REST];
     let mut left = (n - 2) / 2;
     let mut fresh = 0;
+    let mode = root_way(m[base..m.len()], r);
     while left > 0 {
         left = left - 1;
         let before = at;
@@ -70,10 +71,14 @@ fn hash_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) ->
         at = y;
         let h = hashed(s[a..b], seed);
         if verb == HSETNX {
-            let (_, have, _) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+            let (_, have, _) = table_find(m[base..m.len()], r, s[a..b], mode, h);
             if have != 0 { return integral(d, 0); }
         }
-        let done = table_put(m[base..m.len()], r, s[a..b], s[c..e], PAIRS, h);
+        let done = table_put(m[base..m.len()], r, s[a..b], s[c..e], mode, h);
+        if done == 2 && mode == TIMES {
+            let (_, _, tail) = table_find(m[base..m.len()], r, s[a..b], TIMES, h);
+            m.write_u64_le(base + table_past(m[base..m.len()], tail, TIMES) - 8, 0);
+        }
         if done == 0 {
             let ended = kind_end(t, m, s[key..end], r);
             if ended == true || before == t[REST] { return exhausted(t, d); }
@@ -101,9 +106,10 @@ fn hash_find(t: &mut [u64], m: &mut [u8], s: &[u8]) -> (usize, usize, usize)
         if spot == 0 { return (0, 0, 0); }
         return (1, spot, size);
     }
-    let r = m.read_u64_le(mid) * UNIT + 4;
+    let (again, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
+    if again != 1 { return (0, 0, 0); }
     let h = hashed(s[a..b], table_seed(m[base..m.len()]));
-    let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+    let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), h);
     if at == 0 { return (0, 0, 0); }
     let (from, n, _) = text_at(m[base..m.len()], tail);
     return (1, base + from, n);
@@ -136,7 +142,7 @@ fn hash_many(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         at = next;
         need = need + 32;
         if state == 1 {
-            let (_, hit, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, hashed(s[a..b], seed));
+            let (_, hit, tail) = table_find(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), hashed(s[a..b], seed));
             if hit != 0 {
                 let (_, n, _) = text_at(m[base..m.len()], tail);
                 need = need + n;
@@ -154,7 +160,7 @@ fn hash_many(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         let mut hit = 0;
         let mut tail = 0;
         if state == 1 {
-            let (_, x, y) = table_find(m[base..m.len()], r, s[a..b], PAIRS, hashed(s[a..b], seed));
+            let (_, x, y) = table_find(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), hashed(s[a..b], seed));
             hit = x;
             tail = y;
         }
@@ -170,6 +176,7 @@ fn hash_many(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 
 fn hash_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 {
+    record_room(t, m);
     let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], HASH_KIND);
     if state == 2 { return mistyped(d); }
     if state == 0 { return integral(d, 0); }
@@ -182,7 +189,7 @@ fn hash_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         left = left - 1;
         let (next, a, b) = item(s, at);
         at = next;
-        let hit = table_remove(m[base..m.len()], r, s[a..b], PAIRS, hashed(s[a..b], seed));
+        let hit = table_remove(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), hashed(s[a..b], seed));
         if hit == true { gone = gone + 1; }
     }
     if gone != 0 {
@@ -209,6 +216,7 @@ fn hash_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) ->
     if state == 0 { return heading(d, 0, 0); }
     let base = t[POOL];
     let count = m.read_u32_le(base + r + TOTAL);
+    let mode = root_way(m[base..m.len()], r);
     let mut each = count;
     if verb == HGETALL { each = count * 2; }
     let need = root_bytes(m, base + r) + each * 15 + 64;
@@ -224,10 +232,10 @@ fn hash_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) ->
             let end = at + m.read_u32_le(base + b + USED);
             while at < end {
                 let (from, n, tail) = text_at(m[base..m.len()], at);
-                let (v, k, next) = text_at(m[base..m.len()], tail);
+                let (v, k, _) = text_at(m[base..m.len()], tail);
                 if verb != HVALS { out = bulk(d, out, m[base + from..base + from + n]); }
                 if verb != HKEYS { out = bulk(d, out, m[base + v..base + v + k]); }
-                at = next;
+                at = table_past(m[base..m.len()], tail, mode);
             }
         }
     }
@@ -252,7 +260,7 @@ fn hash_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let mut r = found;
     let mut was = ZERO;
     if state == 1 {
-        let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+        let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), h);
         if at != 0 {
             let (from, n, _) = text_at(m[base..m.len()], tail);
             let (whole, w) = integer(m[base + from..base + from + n]);
@@ -270,7 +278,7 @@ fn hash_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if r == 0 { return exhausted(t, d); }
     }
     let size = signed(v[0..32], 0, now);
-    let done = table_put(m[base..m.len()], r, s[a..b], v[0..size], PAIRS, h);
+    let done = table_put(m[base..m.len()], r, s[a..b], v[0..size], root_way(m[base..m.len()], r), h);
     if done == 0 {
         kind_end(t, m, s[key..end], r);
         return exhausted(t, d);
@@ -310,7 +318,7 @@ fn hash_add_real(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let mut below = false;
     let mut hit = 0;
     if state == 1 {
-        let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], PAIRS, h);
+        let (_, at, tail) = table_find(m[base..m.len()], r, s[a..b], root_way(m[base..m.len()], r), h);
         hit = at;
         if at != 0 {
             let (from, n, _) = text_at(m[base..m.len()], tail);
@@ -333,7 +341,7 @@ fn hash_add_real(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         r = kind_make(t, m, s[key..end], HASH_KIND);
         if r == 0 { return exhausted(t, d); }
     }
-    let done = table_put(m[base..m.len()], r, s[a..b], d[PLACES + 8..stop], PAIRS, h);
+    let done = table_put(m[base..m.len()], r, s[a..b], d[PLACES + 8..stop], root_way(m[base..m.len()], r), h);
     if done == 0 {
         kind_end(t, m, s[key..end], r);
         return exhausted(t, d);
@@ -359,7 +367,7 @@ fn emit(m: &[u8], base: usize, d: &mut [u8], out: usize, at: usize, mode: usize,
     let (from, n, tail) = text_at(m[base..m.len()], at);
     let next = bulk(d, out, m[base + from..base + from + n]);
     if mode == SCORES { return score_put(d, next, m.read_u64_le(base + tail)); }
-    if values == false || mode != PAIRS { return next; }
+    if values == false || mode == PLAIN { return next; }
     let (v, k, _) = text_at(m[base..m.len()], tail);
     return bulk(d, next, m[base + v..base + v + k]);
 }
@@ -368,7 +376,7 @@ fn weigh_entry(p: &[u8], at: usize, mode: usize, values: bool) -> usize
 {
     let (_, n, tail) = text_at(p, at);
     if mode == SCORES { return n + 96; }
-    if values == false || mode != PAIRS { return n + 32; }
+    if values == false || mode == PLAIN { return n + 32; }
     let (_, k, _) = text_at(p, tail);
     return n + k + 64;
 }
@@ -476,7 +484,6 @@ fn sample(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -> u
 {
     let n = t[ARGC];
     let base = t[POOL];
-    let mode = root_mode(kind);
     let mut x = ZERO;
     let mut values = false;
     if n > 2 {
@@ -488,7 +495,7 @@ fn sample(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -> u
             d.write(0, b"-ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807\r\n");
             return 93;
         }
-        if n > 4 || n == 4 && mode != PAIRS { return syntax(d); }
+        if n > 4 || n == 4 && kind != HASH_KIND { return syntax(d); }
         if n == 4 {
             let (_, c, e) = item(s, next);
             if e - c != 10 { return syntax(d); }
@@ -499,6 +506,8 @@ fn sample(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -> u
     }
     let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], kind);
     if state == 2 { return mistyped(d); }
+    let mut mode = PLAIN;
+    if state == 1 { mode = root_way(m[base..m.len()], r); }
     if n == 2 {
         if state == 0 { return none(d); }
         let (_, at) = table_pick(m[base..m.len()], r, mode);
@@ -560,7 +569,6 @@ fn scan_row(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], r: usize, glob:
 fn scan_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -> usize
 {
     let base = t[POOL];
-    let mode = root_mode(kind);
     let (first, a, b) = item(s, t[REST]);
     let (good, from) = cursor(s[a..b]);
     if good == false { return unscanned(d); }
@@ -608,6 +616,8 @@ fn scan_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -
         r = root_side(m[base..m.len()], root);
         if r == 0 { return scan_row(t, m, s, d, root, glob, stop); }
     }
+    let mut mode = SCORES;
+    if kind != SORTED_KIND { mode = root_way(m[base..m.len()], r); }
     let mut start = from;
     if from > 4294967295 { start = 0; }
     if m.read_u32_le(base + r + SIZE) == 1 { start = 0; }
@@ -653,7 +663,7 @@ fn scan_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], kind: usize) -
             d.write(x, b"\r\n");
             let y = digits(d, x + 2, c);
             d.write(y, b"\r\n");
-            if values == true && mode == PAIRS || mode == SCORES { hits = hits * 2; }
+            if values == true && mode & 1 == 1 || mode == SCORES { hits = hits * 2; }
             out = heading(d, y + 2, hits);
         }
         round = round + 1;

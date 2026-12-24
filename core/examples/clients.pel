@@ -10,7 +10,8 @@ const EARS: usize = 65536;
 const LOANS: usize = 8;
 const DEEPS: usize = 4;
 const BUFFERS: usize = 2 * LOANS + 1 + DEEPS;
-const RECORD: usize = 320;
+const RECORD: usize = 512;
+const SLOW: usize = 1048576;
 
 const HOST_WIDE: usize = 1;
 const LAST: usize = 2;
@@ -53,6 +54,22 @@ const CLOCK_NOW: usize = 16888;
 const TURN: usize = 16896;
 const TURNED_BY: usize = 16904;
 const RUNNING: usize = 16912;
+const FRESH_COUNT: usize = 16920;
+const FRESH_DONE: usize = 16928;
+const FRESH_LOST: usize = 16936;
+const FRESH: usize = 28672;
+const MOST_FRESH: usize = 1024;
+const PAUSE_KIND: usize = 16944;
+const PAUSE_UNTIL: usize = 16952;
+const LATER_COUNT: usize = 16960;
+const READ_CLOCK: usize = 16968;
+const UNREAD: usize = 16976;
+const VOICED: usize = 16984;
+const HUSHED: usize = 2;
+const NET_IN: usize = 16992;
+const NET_OUT: usize = 17000;
+const SEEING: usize = 17008;
+const CHAINED: usize = 17016;
 const INDEX: usize = 4456448;
 
 const EVENTS: usize = 32768;
@@ -80,9 +97,33 @@ const F_HELD: usize = 256;
 const F_UNTIL: usize = 264;
 const F_DEEP: usize = 272;
 const F_MOVED: usize = 280;
+const F_PART: usize = 288;
+const F_TAKEN: usize = 296;
+const F_GIVEN: usize = 304;
+const F_DONE: usize = 312;
+const F_LATER: usize = 320;
+const F_WROTE: usize = 328;
+const F_LIB_SIZE: usize = 336;
+const F_VER_SIZE: usize = 344;
+const F_REST: usize = 352;
+const F_SHOWN: usize = 360;
+const F_CHAIN: usize = 368;
+const F_ALONG: usize = 376;
+const F_LIB: usize = 384;
+const F_VER: usize = 480;
 
 const KNOWN: usize = 1;
 const THIRD: usize = 2;
+const MUTED: usize = 4;
+const SKIPS: usize = 8;
+const STAYS: usize = 16;
+const UNSEEN: usize = 32;
+const SEES: usize = 64;
+
+const PAUSE_WRITES: usize = 1;
+const PAUSE_ALL: usize = 2;
+const WOKEN_LATE: usize = 1;
+const WOKEN_WRONG: usize = 2;
 
 struct Client { file: usize, from: usize, to: usize, sent: usize, made: usize, need: usize, mode: usize, loan: usize }
 struct Space { base: usize, size: usize }
@@ -158,6 +199,7 @@ fn drop_queue(a: &mut [u8], i: usize) -> usize {
         put_field(a, i, F_DEEP, 0);
     }
     put_field(a, i, F_KEPT, 0);
+    put_field(a, i, F_WROTE, 0);
     return 0;
 }
 
@@ -237,6 +279,8 @@ fn give_back(a: &mut [u8], b: Board, i: usize) -> usize {
     a.write_u64_le(FREE_LOANS, a.read_u64_le(FREE_LOANS) | 1 << c.loan);
     return 0;
 }
+
+fn slow_of(b: Board) -> usize { return b.parts - INDEX - SLOW; }
 
 fn again_list(b: Board) -> usize { return CLIENTS + b.slots * RECORD; }
 
@@ -330,6 +374,10 @@ fn watch(a: &mut [u8], i: usize, what: usize) -> usize with io {
 fn append_out(a: &mut [u8], b: Board, i: usize, n: usize) -> usize {
     let c = client_at(a, i);
     if c.mode == DEAD {
+        return 0;
+    }
+    if field(a, i, F_CHAIN) != 0 {
+        doom(a, b, i);
         return 0;
     }
     let o = space(b, c, i);

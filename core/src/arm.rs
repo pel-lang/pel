@@ -41,6 +41,10 @@ pub fn cell(state: &str, r: Reg) -> String {
     }
 }
 
+pub fn word(slot: usize) -> String {
+    cell("r", input(slot))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Insn<R = Reg> {
     Movz(R, u16),
@@ -102,6 +106,10 @@ pub enum Insn<R = Reg> {
     Trap(u16),
     Cmni(R, u16),
     Choose(R, R, R, bool, bool),
+    Base(R, u32),
+    Hop(R, R, R, u8),
+    Leap(R),
+    Hole,
     Ret,
 }
 
@@ -172,7 +180,7 @@ impl Insn {
             Lslv(d, ..) | Lsrv(d, ..) | Addi(d, ..) | Sub(d, ..) | Subi(d, ..) => Some(d),
             Load(d, ..) | Fetch(d, ..) | Recall(d, _) | Stash(d, _) | Near(d, _) => Some(d),
             Mirror(d, _) | Reverse(d, _) | Zeros(d, _) | Pick(d, ..) | Choose(d, ..) => Some(d),
-            Select(d, ..) | High(d, ..) => Some(d),
+            Select(d, ..) | High(d, ..) | Base(d, _) | Hop(d, ..) => Some(d),
             Fill(d, _) | Masked(_, d, ..) | Spot(d, ..) => Some(d),
             Lanes(op) => Some(op.written()),
             Vector(op) => op.written(),
@@ -188,7 +196,10 @@ impl Insn {
         let rm = |m: Reg| (m as u32) << 16;
         match self {
             Movz(d, n) => 0xd2800000 | (n as u32) << 5 | rd(d),
-            Adr(d, off) => 0x10000000 | (off / 4) << 5 | rd(d),
+            Adr(d, off) | Base(d, off) => 0x10000000 | (off / 4) << 5 | rd(d),
+            Hop(d, n, m, s) => 0x8b000000 | rm(m) | u32::from(s) << 10 | rn(n) | rd(d),
+            Leap(n) => 0xd61f0000 | rn(n),
+            Hole => 0,
             Movk(d, lane, n) => 0xf2800000 | (lane as u32) << 21 | (n as u32) << 5 | rd(d),
             Mov(d, n) => 0xaa0003e0 | rm(n) | rd(d),
             Mul(d, n, m) => 0x9b007c00 | rm(m) | rn(n) | rd(d),
@@ -265,7 +276,10 @@ impl Insn {
         use Insn::*;
         match self {
             Movz(d, n) => format!("Movz {d} {n}"),
-            Adr(d, off) => format!("Adr {d} {off}"),
+            Adr(d, off) | Base(d, off) => format!("Adr {d} {off}"),
+            Hop(d, n, m, s) => format!("Ext (AddR 1 0 0 0 {d} {n} {m} {s})"),
+            Leap(n) => format!("Ext (Breg 0 {n})"),
+            Hole => "Undefined".into(),
             Movk(d, lane, n) => format!("Ext (Movw 1 3 {d} {lane} {n})"),
             Mov(d, n) => format!("Mov {d} {n}"),
             Mul(d, n, m) => format!("Mul {d} {n} {m}"),

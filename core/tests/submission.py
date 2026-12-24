@@ -17,6 +17,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fields import exercise
 from paused import skip_paused
+from shared import choose
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from offer import pack
@@ -1207,6 +1208,8 @@ pub {head} with io {law}
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", type=Path, default=BIN)
+    parser.add_argument("-k", action="append", default=[])
     args, other = parser.parse_known_args()
     BIN = args.bin.resolve()
+    other += choose(parser, Submission, args.k)
     unittest.main(argv=[sys.argv[0], *other], verbosity=2)

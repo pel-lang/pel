@@ -10,7 +10,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 import command_tree
 
 
-JOBS = {"compiler", "programs", "programs-second", "preview", "linux-installer"}
+JOBS = {
+    "compiler",
+    "programs",
+    "programs-second",
+    "programs-third",
+    "preview",
+    "linux-installer",
+}
 MATCH = "Confirm the pull request and checkout have the same tree"
 
 

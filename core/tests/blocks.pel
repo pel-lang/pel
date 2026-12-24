@@ -4,7 +4,7 @@ use pool;
 use table;
 use row;
 
-const AT: usize = 1396;
+const AT: usize = 1428;
 
 pub fn blocks_try(p: &mut [u8], what: usize, v: &[u8], x: usize, y: usize) -> usize
     stack 8192

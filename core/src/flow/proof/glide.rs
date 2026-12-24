@@ -1,5 +1,5 @@
 use super::{place, same, Simulation, Writer, TRY};
-use crate::arm::{cell, Insn, Lanes, Reg, FRAME, HIGH, SLOT};
+use crate::arm::{cell, word, Insn, Lanes, Reg, FRAME, HIGH, SLOT};
 use crate::contract::address;
 use crate::flow::scan::{limit, Class, Glide};
 use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot};
@@ -569,15 +569,16 @@ impl Writer<'_> {
         };
         self.rule(&rule, &list);
         let (at, room) = (region.0, self.law.signature.room(region));
+        let rat = word(at);
         let index = self.flow.show(index, &plain);
         let shown = self.flow.show(memory, &plain);
         let place = address(at, &index);
         let place = bare(&place);
         let mask = self.mask();
         let turn = format!(
-            "have turn \"{place} + j = r {at} + ({index} + j)\" {{ arith }}; rewrite [turn]"
+            "have turn \"{place} + j = {rat} + ({index} + j)\" {{ arith }}; rewrite [turn]"
         );
-        self.line(format!("have fits{i} \"{index} + 16 <= {room}\" {TRY}\n  have end{i} \"r {at} + {room} < WORD\" {{ apply span_end \"r {at}\" \"{room}\" \"h\"; assumption }}\n  have open{i} \"!j. j < 16 ==> R ({place} + j)\" {{ intro; {turn}; apply may_access \"R\" \"r {at}\" \"{room}\" >> {{ assumption | arith }} }}"));
+        self.line(format!("have fits{i} \"{index} + 16 <= {room}\" {TRY}\n  have end{i} \"{rat} + {room} < WORD\" {{ apply span_end \"{rat}\" \"{room}\" \"h\"; assumption }}\n  have open{i} \"!j. j < 16 ==> R ({place} + j)\" {{ intro; {turn}; apply may_access \"R\" \"{rat}\" \"{room}\" >> {{ assumption | arith }} }}"));
         let now = m.memory.clone();
         let equal = match now == shown {
             true => "{ intro; close }".to_string(),
@@ -591,9 +592,9 @@ impl Writer<'_> {
         ));
         let whole = match now == "h" {
             true => "assumption".to_string(),
-            false => format!("{{ assumption | {{ apply live_span \"{mask}\" \"r {at}\" \"{room}\" \"h\" >> assumption }} }}"),
+            false => format!("{{ assumption | {{ apply live_span \"{mask}\" \"{rat}\" \"{room}\" \"h\" >> assumption }} }}"),
         };
-        self.line(format!("have whole{i} \"ordinary (r {at}) ({room}) {now}\" {{ {whole} }}\n  have octets{i} \"!j. j < 16 ==> {now} ({place} + j) < 256\" {{ intro; {turn}; apply typed_at \"r {at}\" \"{room}\" >> {{ assumption | arith }} }}"));
+        self.line(format!("have whole{i} \"ordinary ({rat}) ({room}) {now}\" {{ {whole} }}\n  have octets{i} \"!j. j < 16 ==> {now} ({place} + j) < 256\" {{ intro; {turn}; apply typed_at \"{rat}\" \"{room}\" >> {{ assumption | arith }} }}"));
         let rules = m.rules();
         let read = format!(" {{ {{ rewrite [select_yes, select_no, reflexive{rules}] }} | arith | simp | {{ simp [UPDATE_def{rules}] }} }}");
         let mut given = " { assumption }".repeat(count + 1) + &read;
@@ -735,8 +736,9 @@ impl Writer<'_> {
             Slot::Param(p) if p == own => format!("(({} + n) + 1)", plain(slot)),
             slot => plain(slot),
         };
+        let rbase = word(base);
         let text = format!(
-            "\ntheorem climb{h}: !n. {}\nproof\n  apply num_induct\n  {{ intro; rewrite [add_zero]; conjs >> assumption }}\n  {{ intro\n    have past \"{}\" {{ assumption }}\n    have all \"{}\" {{ assumption }}\n    have before \"({})\" {{ apply past{} >> {{ assumption | arith | {{ intro; apply all; arith }} }} }}{}\n    have here \"{class} ({memory} (r {base} + {here}))\" {{ have turn \"r {base} + {here} = {} + n\" {{ arith }}; rewrite [turn]; apply all; arith }}\n    have after \"({})\" {{ apply slide{h}{} >> {{ assumption | arith }} }}\n    have up \"{x} + SUC n = {x} + n + 1\" {{ arith }}\n    rewrite [up]; {{ assumption | {{ conjs >> assumption }} }} }}\nqed",
+            "\ntheorem climb{h}: !n. {}\nproof\n  apply num_induct\n  {{ intro; rewrite [add_zero]; conjs >> assumption }}\n  {{ intro\n    have past \"{}\" {{ assumption }}\n    have all \"{}\" {{ assumption }}\n    have before \"({})\" {{ apply past{} >> {{ assumption | arith | {{ intro; apply all; arith }} }} }}{}\n    have here \"{class} ({memory} ({rbase} + {here}))\" {{ have turn \"{rbase} + {here} = {} + n\" {{ arith }}; rewrite [turn]; apply all; arith }}\n    have after \"({})\" {{ apply slide{h}{} >> {{ assumption | arith }} }}\n    have up \"{x} + SUC n = {x} + n + 1\" {{ arith }}\n    rewrite [up]; {{ assumption | {{ conjs >> assumption }} }} }}\nqed",
             whole("n", &many),
             whole("n", &many),
             every("(SUC n)"),

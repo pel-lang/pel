@@ -81,6 +81,62 @@ impl Parser<'_> {
         })
     }
 
+    fn compares(&self) -> bool {
+        let mut open = Vec::new();
+        for at in self.pos..self.tokens.len() {
+            let before = match at > self.pos {
+                true => self.tokens[at - 1].1,
+                false => "(",
+            };
+            let word = |t: &str| t.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            let level = open.iter().all(|&plain| plain);
+            match self.tokens[at].1 {
+                "(" => open.push(!word(before) && !matches!(before, ")" | "]")),
+                "[" | "{" => open.push(false),
+                ")" | "]" | "}" if open.pop().is_none() => return false,
+                "," | ";" | "" if open.is_empty() => return false,
+                "" => return false,
+                "<" | ">" | "<=" | ">=" | "==" | "!=" | "&&" | "||" | "!" if level => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    pub(super) fn value(&mut self, depth: usize) -> Result<Expr, String> {
+        if self.ghost || !self.compares() {
+            return self.expr(depth);
+        }
+        let line = self.line();
+        let test = self.guard(0, depth)?;
+        self.truth(line, test)
+    }
+
+    pub(super) fn truth(&mut self, line: usize, mut test: Guard) -> Result<Expr, String> {
+        let name = self.hidden();
+        let truth = |v| Expr::Variant(Width::Bool, v);
+        let start = Stmt::Let(name.clone(), truth(0), true, Some(Width::Bool));
+        search::guard(line, &mut test, &mut self.pending)?;
+        self.pending.push(Line(line, start));
+        if matches!(test, Guard::Test(..)) {
+            self.pending.push(Line(line, Stmt::Level));
+        }
+        let set = vec![Line(line, Stmt::Set(name.clone(), truth(1)))];
+        self.pending
+            .push(Line(line, Stmt::If(test, set, Vec::new())));
+        let found = self.hidden();
+        let end = Stmt::Let(found.clone(), Expr::Name(name), false, Some(Width::Bool));
+        self.pending.push(Line(line, end));
+        Ok(Expr::Name(found))
+    }
+
+    pub(super) fn compared(&mut self, line: usize, x: Expr) -> Result<Expr, String> {
+        match x {
+            Expr::Predicate(c) if !self.ghost => self.truth(line, Guard::Test(line, *c)),
+            x => Ok(x),
+        }
+    }
+
     pub(super) fn rooted(&mut self, mark: Mark, place: Expr) -> Result<Expr, String> {
         Ok(match place {
             Expr::At(name, index, part) => Expr::At(name, Box::new(self.held(mark, *index)?), part),
@@ -100,7 +156,7 @@ impl Parser<'_> {
                 self.expect(",")?;
             }
             let mark = self.mark();
-            let next = self.expr(0)?;
+            let next = self.value(0)?;
             args = self.all_held(mark, args)?;
             args.push(next);
         }

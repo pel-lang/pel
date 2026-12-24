@@ -12,6 +12,8 @@ const BYTES: usize = 20;
 const KIND: usize = 26;
 const DEEP: usize = 27;
 const ROOT: usize = 28;
+const SOON: usize = 28;
+const TIMED_ROOT: usize = 36;
 const BELOW_KIND: usize = 281474976710656;
 
 const USED: usize = 4;
@@ -21,12 +23,15 @@ const BODY: usize = 10;
 const PLAIN: usize = 0;
 const PAIRS: usize = 1;
 const SCORES: usize = 2;
+const TIMES: usize = 3;
 const MEAN: usize = 16;
 const ALONE: usize = 32;
 
 spec fn entry_end(p: &[u8], at: usize, mode: usize) -> usize {
     if mode == PLAIN { text_end(p, at) } else {
-        if mode == PAIRS { text_end(p, text_end(p, at)) } else { text_end(p, at) + 8 }
+        if mode == PAIRS { text_end(p, text_end(p, at)) } else {
+            if mode == TIMES { text_end(p, text_end(p, at)) + 8 } else { text_end(p, at) + 8 }
+        }
     }
 }
 
@@ -38,14 +43,14 @@ spec fn entries_fair(p: &[u8], b: usize, mode: usize, n: usize) -> bool {
     if n == 0 { true } else {
         entries_fair(p, b, mode, n - 1) == true && entry_end(p, entry_at(p, b, mode, n - 1), mode) <= b + BODY + p.read_u32_le(b + USED)
             && text_fair(p, entry_at(p, b, mode, n - 1)) == true
-            && (mode != PAIRS || text_fair(p, text_end(p, entry_at(p, b, mode, n - 1))) == true)
+            && (mode % 2 == 0 || text_fair(p, text_end(p, entry_at(p, b, mode, n - 1))) == true)
     }
 }
 
 spec fn entries_bytes(p: &[u8], b: usize, mode: usize, n: usize) -> usize {
     if n == 0 { 0 } else {
         entries_bytes(p, b, mode, n - 1) + text_long(p, entry_at(p, b, mode, n - 1))
-            + only(mode, PAIRS, text_long(p, text_end(p, entry_at(p, b, mode, n - 1))))
+            + only(mode % 2, PAIRS, text_long(p, text_end(p, entry_at(p, b, mode, n - 1))))
     }
 }
 
@@ -97,6 +102,23 @@ spec fn slots_right(p: &[u8], r: usize, mode: usize, n: usize) -> bool {
             || packed(p, UNIT * slot_ref(p, r, n - 1), mode) == true
                 && homed(p, r, UNIT * slot_ref(p, r, n - 1), n - 1, mode, p.read_u16_le(UNIT * slot_ref(p, r, n - 1) + HERE)) == true)
     }
+}
+
+spec fn slots_packed(p: &[u8], r: usize, mode: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        slots_packed(p, r, mode, n - 1) == true
+            && (slot_ref(p, r, n - 1) == 0 || packed(p, UNIT * slot_ref(p, r, n - 1), mode) == true)
+    }
+}
+
+spec fn table_loose(p: &[u8], r: usize, mode: usize) -> bool {
+    slots_packed(p, r, mode, p.read_u32_le(r + SIZE)) == true
+        && (p.read_u32_le(r + SIZE) <= 1
+            || 4 + 4 * p.read_u32_le(r + SIZE) <= UNIT * units(p, UNIT * p.read_u32_le(r + TABLE)))
+}
+
+spec fn table_remains(p: &[u8], r: usize, mode: usize) -> bool {
+    4 + ROOT <= UNIT * units(p, r - 4) && table_loose(p, r, mode) == true
 }
 
 spec fn slots_count(p: &[u8], r: usize, n: usize) -> usize {
@@ -178,6 +200,7 @@ fn table_past(p: &[u8], at: usize, mode: usize) -> usize
     if mode == PLAIN { return at; }
     if mode == SCORES { return at + 8; }
     let (_, _, next) = text_at(p, at);
+    if mode == TIMES { return next + 8; }
     return next;
 }
 
@@ -419,8 +442,8 @@ fn table_put(p: &mut [u8], r: usize, key: &[u8], value: &[u8], mode: usize, h: u
     }
     if p.read_u32_le(r + TOTAL) == 4294967295 { return 0; }
     let mut size = text_size(key.len());
-    if mode == PAIRS { size = size + text_size(value.len()); }
-    if mode == SCORES { size = size + 8; }
+    if mode & 1 == 1 { size = size + text_size(value.len()); }
+    if mode & 2 == 2 { size = size + 8; }
     let (good, a, c) = table_far(p, key, value);
     if good == false { return 0; }
     let to = table_widen(p, b, used, size);
@@ -431,8 +454,11 @@ fn table_put(p: &mut [u8], r: usize, key: &[u8], value: &[u8], mode: usize, h: u
     }
     if to != b { table_point(p, r, i, to); }
     let tail = text_put(p, to + BODY + used, key, a);
-    if mode == PAIRS { text_put(p, tail, value, c); }
     if mode == SCORES { p.write_u64_le(tail, value.read_u64_le(0)); }
+    if mode & 1 == 1 {
+        let past = text_put(p, tail, value, c);
+        if mode == TIMES { p.write_u64_le(past, 0); }
+    }
     p.write_u32_le(to + USED, used + size);
     p.write_u16_le(to + HERE, p.read_u16_le(to + HERE) + 1);
     table_tally(p, r, p.read_u32_le(r + TOTAL) + 1, p.read_u64_le(r + BYTES) + key.len() + value.len());
@@ -538,7 +564,7 @@ fn table_cut(p: &mut [u8], r: usize, i: usize, b: usize, at: usize, tail: usize,
 {
     let (_, n, _) = text_at(p, at);
     let mut size = n;
-    if mode == PAIRS {
+    if mode & 1 == 1 {
         let (_, v, _) = text_at(p, tail);
         size = size + v;
         text_drop(p, tail);
@@ -598,7 +624,7 @@ fn table_empty(p: &mut [u8], r: usize, mode: usize, budget: usize) -> usize
                 let (_, _, tail) = text_at(p, at);
                 text_drop(p, at);
                 let next = table_past(p, tail, mode);
-                if mode == PAIRS { text_drop(p, tail); }
+                if mode & 1 == 1 { text_drop(p, tail); }
                 at = next;
             }
             pool_give(p, b);
@@ -652,6 +678,69 @@ fn table_flip(x: usize) -> usize
     return d >> 16 | (d & 65535) << 16;
 }
 
+fn table_shed(p: &mut [u8], r: usize, n: usize) -> usize
+{
+    let mut i = 0;
+    while i < n {
+        let b = table_bucket(p, r, i);
+        if b != 0 { pool_give(p, b); }
+        i = i + 1;
+    }
+    if n > 1 { pool_give(p, p.read_u32_le(r + TABLE) * UNIT); }
+    p.write_u32_le(r + SIZE, 0);
+    return 0;
+}
+
+fn table_timed(p: &mut [u8], from: usize, to: usize) -> bool
+{
+    let n = p.read_u32_le(from + SIZE);
+    p.write_u32_le(to + TABLE, 0);
+    if n > 1 {
+        let dir = pool_take(p, 4 * n);
+        if dir == 0 { return false; }
+        let mut k = 0;
+        while k < n {
+            p.write_u32_le(dir + 4 + 4 * k, 0);
+            k = k + 1;
+        }
+        p.write_u32_le(to + TABLE, dir / UNIT);
+    }
+    p.write_u32_le(to + SIZE, n);
+    let mut i = 0;
+    while i < n {
+        let b = table_bucket(p, from, i);
+        if b != 0 {
+            let used = p.read_u32_le(b + USED);
+            let here = p.read_u16_le(b + HERE);
+            let c = pool_take(p, BODY - 4 + used + 8 * here);
+            if c == 0 {
+                table_shed(p, to, n);
+                return false;
+            }
+            let mut at = b + BODY;
+            let mut out = c + BODY;
+            let end = at + used;
+            while at < end {
+                let (_, _, tail) = text_at(p, at);
+                let (_, _, next) = text_at(p, tail);
+                pool_copy(p, out, at, next - at);
+                out = out + (next - at);
+                p.write_u64_le(out, 0);
+                out = out + 8;
+                at = next;
+            }
+            p.write_u32_le(c + USED, used + 8 * here);
+            p.write_u16_le(c + HERE, here);
+            table_point(p, to, i, c);
+        }
+        i = i + 1;
+    }
+    table_tally(p, to, p.read_u32_le(from + TOTAL), p.read_u64_le(to + BYTES) + root_bytes(p, from));
+    table_shed(p, from, n);
+    table_tally(p, from, 0, p.read_u64_le(from + BYTES) - root_bytes(p, from));
+    return true;
+}
+
 fn table_step(p: &[u8], r: usize, cursor: usize) -> (usize, usize)
 {
     let n = p.read_u32_le(r + SIZE);
@@ -662,6 +751,38 @@ fn table_step(p: &[u8], r: usize, cursor: usize) -> (usize, usize)
     let next = table_flip(i) + width;
     if next >= 4294967296 { return (i, 0); }
     return (i, next);
+}
+
+fn table_sound(p: &[u8], r: usize, mode: usize) -> bool
+{
+    let n = p.read_u32_le(r + SIZE);
+    if n > 1 {
+        if pool_space(p, p.read_u32_le(r + TABLE) * UNIT) < 4 * n { return false; }
+    }
+    let mut i = 0;
+    while i < n {
+        let b = table_bucket(p, r, i);
+        if b != 0 {
+            let mut at = b + BODY;
+            let end = at + p.read_u32_le(b + USED);
+            if end - b > pool_space(p, b) + 4 || p.read_u32_le(b) & 1 == 0 { return false; }
+            let mut here = 0;
+            while at < end {
+                let (_, _, tail) = text_at(p, at);
+                at = table_past(p, tail, mode);
+                here = here + 1;
+            }
+            if at != end || here == 0 || here != p.read_u16_le(b + HERE) { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn table_shape(p: &[u8], r: usize, mode: usize) -> bool
+{
+    if pool_space(p, r - 4) < ROOT { return false; }
+    return table_sound(p, r, mode);
 }
 
 fn table_right(p: &[u8], r: usize, mode: usize) -> usize
@@ -688,7 +809,7 @@ fn table_right(p: &[u8], r: usize, mode: usize) -> usize
                 let (first, _) = table_seek(p, b, p[from..from + k], mode);
                 if first != at { return 22; }
                 bytes = bytes + k;
-                if mode == PAIRS {
+                if mode & 1 == 1 {
                     let (_, v, _) = text_at(p, tail);
                     bytes = bytes + v;
                 }

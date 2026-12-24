@@ -366,7 +366,8 @@ def retained_build(app, pel, call):
 
 
 def build_environment(source, fast):
-    env = {k: v for k, v in source.items() if not k.startswith("PEL_") or k in ("PEL_CACHE", "PEL_JOBS", "PEL_REG_CACHE", "PEL_TRY_ORDER")}
+    kept = ("PEL_CACHE", "PEL_JOBS", "PEL_REG_CACHE", "PEL_TRY_ORDER", "PEL_CLAUSE_SECS", "PEL_SEP_SECS")
+    env = {k: v for k, v in source.items() if not k.startswith("PEL_") or k in kept}
     if "PEL_CACHE" in env:
         env["PEL_CACHE"] = str(Path(env["PEL_CACHE"]).resolve())
     env.setdefault("PEL_JOBS", "2")

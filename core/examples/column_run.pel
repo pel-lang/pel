@@ -624,16 +624,14 @@ fn bounds(kind: usize, low: u64, high: u64, outside: u64) -> (usize, u64, u64) {
     if kind >= 4 { most = (1 << bits) - 1; }
     let mut a = low;
     let mut b = high;
-    let mut empty = false;
     if (a ^ TOP) < (least ^ TOP) { a = least; }
     if (b ^ TOP) > (most ^ TOP) { b = most; }
-    if (a ^ TOP) > (b ^ TOP) { empty = true; }
+    let empty = (a ^ TOP) > (b ^ TOP);
     let mut mask = ONES;
     if bits < 64 { mask = (1 << bits) - 1; }
     let mut from = a & mask;
     let mut to = b & mask;
-    let mut full = false;
-    if a == least && b == most { full = true; }
+    let full = a == least && b == most;
     if outside == 1 {
         if empty { return (2, 0, 0); }
         if full { return (0, 0, 0); }

@@ -1,6 +1,6 @@
 use super::{answer, cell, same};
 use super::{place, Part, Simulation, Writer, TRY};
-use crate::arm::{input, Reg, FRAME, FUEL};
+use crate::arm::{input, word, Reg, FRAME, FUEL};
 use crate::flow::solve::{Known, Solver};
 use crate::flow::spec::Actual;
 use crate::flow::{plain, Claim, End, Fact, Names, Node, Slot, Term};
@@ -36,6 +36,17 @@ impl Writer<'_> {
         names: Names,
         spots: &[String],
     ) -> Result<Vec<String>, String> {
+        self.swaps_near([raw, real], held, None, names, spots)
+    }
+
+    fn swaps_near(
+        &mut self,
+        [raw, real]: [&Claim; 2],
+        held: &[Claim],
+        outer: Option<&[Fact]>,
+        names: Names,
+        spots: &[String],
+    ) -> Result<Vec<String>, String> {
         let mut found = Vec::new();
         for (a, b) in raw.guards.iter().zip(&real.guards) {
             self.swap(a.0, b.0, &mut found);
@@ -43,25 +54,35 @@ impl Writer<'_> {
         }
         self.swap(raw.goal.0, real.goal.0, &mut found);
         self.swap(raw.goal.2, real.goal.2, &mut found);
+        if let (Some(_), Some(a), Some(b)) = (outer, raw.bound, real.bound) {
+            self.swap(a.1, b.1, &mut found);
+            self.swap(a.2, b.2, &mut found);
+        }
         let plain = held.iter().filter(|c| c.is_plain());
-        let mut near = plain.map(|c| c.goal).collect::<Vec<_>>();
-        near.extend(&real.guards);
-        if let Some((p, lo, hi)) = real.bound {
+        let mut facts = plain.map(|c| c.goal).collect::<Vec<_>>();
+        facts.extend(&self.flow.globals);
+        facts.extend(outer.into_iter().flatten());
+        let given = if outer.is_some() { raw } else { real };
+        facts.extend(&given.guards);
+        if let Some((p, lo, hi)) = given.bound {
             let x = self.flow.term(Node::Param(p));
-            near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
+            facts.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
         }
         let mut out = Vec::new();
         for (i, (from, to)) in found.into_iter().enumerate() {
-            if let Some(proof) = self.hopped(from, to, &near, names, spots) {
+            if let Some(proof) = self.hopped(from, to, &facts, names, spots) {
                 let text = self.flow.state(Fact(from, Cmp::Eq, to), names);
                 out.push(format!("have swap{i} \"{text}\" {{ {proof} }};"));
+                if outer.is_some() {
+                    facts.push(Fact(from, Cmp::Eq, to));
+                }
                 continue;
             }
-            let mut before = self.recalled(held, &mut near, Fact(to, Cmp::Eq, to), names);
+            let mut before = self.recalled(held, &mut facts, Fact(to, Cmp::Eq, to), names);
             if let (Node::Spec(k, a), Node::Spec(_, b)) = (self.flow.node(from), self.flow.node(to))
             {
-                if let Some(why) = self.flow.unframed(k, a, &near) {
-                    let needs = self.supplied(k, [a, b], held, &near, names, spots)?;
+                if let Some(why) = self.flow.unframed(k, a, &facts) {
+                    let needs = self.supplied(k, [a, b], held, &facts, names, spots)?;
                     before.push_str(&needs.ok_or(why)?);
                 }
             }
@@ -90,6 +111,9 @@ impl Writer<'_> {
                 (Node::Load(.., Size::Byte), _) => spots.replace("{ intro; ", "{ "),
                 _ => format!("apply load_match >> {{ {spots} }}"),
             };
+            if outer.is_some() {
+                facts.push(Fact(from, Cmp::Eq, to));
+            }
             out.push(format!("{before}have swap{i} \"{text}\" {{ {proof} }};"));
         }
         Ok(out)
@@ -156,6 +180,28 @@ impl Writer<'_> {
         out
     }
 
+    fn granted(&mut self, held: &[Claim], near: &mut Vec<Fact>, names: Names) -> String {
+        let mut out = String::new();
+        let mut rest = held.iter().collect::<Vec<_>>();
+        rest.retain(|c| c.bound.is_none() && !c.guards.is_empty());
+        loop {
+            let ready = rest
+                .iter()
+                .position(|c| c.guards.iter().all(|&g| self.flow.entails(near, g)));
+            let Some(i) = ready else {
+                return out;
+            };
+            let claim = rest.remove(i);
+            if self.flow.entails(near, claim.goal) {
+                continue;
+            }
+            near.push(claim.goal);
+            let whole = self.flow.announce(claim, names);
+            let part = self.flow.state(claim.goal, names);
+            write!(out, "have known \"{part}\" {{ have every \"{whole}\" {{ assumption }}; apply every >> {TRY} }}; ").unwrap();
+        }
+    }
+
     fn supplied(
         &mut self,
         k: usize,
@@ -171,23 +217,43 @@ impl Writer<'_> {
         let mut out = String::new();
         for need in self.flow.specs[k].carry.needs.clone() {
             let [raw, real] = lists.map(|list| self.flow.rebase_claim(&need, list, None));
-            let mut near = near.to_vec();
-            near.extend(&real.guards);
+            let mut outer = near.to_vec();
+            let mut own = real.guards.clone();
             if let Some((p, lo, hi)) = real.bound {
                 let x = self.flow.term(Node::Param(p));
-                near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
+                own.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
             }
-            let parts = self.recalled(held, &mut near, real.goal, names);
+            let (mut first, mut last) = (String::new(), String::new());
+            let mut near = [&outer[..], &own].concat();
+            if !self.flow.entails(&near, real.goal) {
+                first = self.granted(held, &mut outer, names);
+                near = [&outer[..], &own].concat();
+            }
+            if !self.flow.entails(&near, real.goal) {
+                last = self.recalled(held, &mut near, real.goal, names);
+            }
+            if !self.flow.entails(&near, real.goal) {
+                last.push_str(&self.granted(held, &mut near, names));
+            }
             if !self.flow.entails(&near, real.goal) {
                 return Ok(None);
             }
-            let swaps = self.swaps_by(&raw, &real, held, names, spots)?;
+            let swaps = self.swaps_near([&raw, &real], held, Some(&outer), names, spots)?;
             let text = self.flow.announce(&raw, names);
-            let turn = match swaps.is_empty() {
-                true => String::new(),
-                false => format!("{}rewrite [{}]; ", swaps.join(" "), swapped(swaps.len())),
-            };
-            write!(out, "have ask \"{text}\" {{ intro; {parts}{turn}{TRY} }}; ").unwrap();
+            let rules = swapped(swaps.len());
+            let mut turn = swaps.join(" ");
+            for (a, b) in raw.guards.iter().zip(&real.guards).filter(|(a, b)| a != b) {
+                let [a, b] = [a, b].map(|f| self.flow.state(*f, names));
+                write!(turn, " have side \"{b}\" {{ have part \"{a}\" {{ assumption }}; unfold_at part [{rules}]; {TRY} }}; ").unwrap();
+            }
+            if raw.goal != real.goal {
+                write!(last, "rewrite [{rules}]; ").unwrap();
+            }
+            write!(
+                out,
+                "have ask \"{text}\" {{ intro; {first}{turn}{last}{TRY} }}; "
+            )
+            .unwrap();
         }
         Ok(Some(out))
     }
@@ -414,12 +480,15 @@ impl Writer<'_> {
         let mut views = Vec::<(usize, String, String, String, bool)>::new();
         for buffer in &callee.law.signature.buffers {
             let (at, size) = (buffer.region.0, buffer.region.length());
+            let rat = word(at);
+            let rsize = word(size);
             if buffer.ghost {
                 let (first, count) = (&told[&at], &told[&size]);
-                line(format!("have view{at} \"ordinary {first} {count} {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"r {at}\" \"r {size}\" \"h\" >> assumption }} }}"));
+                line(format!("have view{at} \"ordinary {first} {count} {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"{rat}\" \"{rsize}\" \"h\" >> assumption }} }}"));
                 for (other, space, first, extent, _) in views.iter().filter(|v| v.4) {
-                    line(format!("have gap \"separate (r {other}) ({space}) (r {at}) (r {size})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
-                    line(format!("have gap \"separate {first} {extent} {} {count}\" {{ assumption | {{ apply separate_views \"r {other}\" \"{space}\" \"r {at}\" \"r {size}\" >> {TRY} }} | {{ apply separate_views \"r {other}\" \"{space}\" \"r {at}\" \"r {size}\" >> {{ simp | {TRY} }} }} }}", told[&at]));
+                    let rother = word(*other);
+                    line(format!("have gap \"separate ({rother}) ({space}) ({rat}) ({rsize})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
+                    line(format!("have gap \"separate {first} {extent} {} {count}\" {{ assumption | {{ apply separate_views \"{rother}\" \"{space}\" \"{rat}\" \"{rsize}\" >> {TRY} }} | {{ apply separate_views \"{rother}\" \"{space}\" \"{rat}\" \"{rsize}\" >> {{ simp | {TRY} }} }} }}", told[&at]));
                 }
                 continue;
             }
@@ -430,6 +499,7 @@ impl Writer<'_> {
             let Node::Arg(from) = self.flow.node(base) else {
                 return Err("expected a slice argument".into());
             };
+            let rfrom = word(from);
             let len = self.law.signature.room(Region(from));
             let count = match (words[size].parse::<u64>(), buffer.unit.stride) {
                 (_, 1) => words[size].clone(),
@@ -445,18 +515,18 @@ impl Writer<'_> {
                 Node::Add(..) => String::new(),
                 _ => format!("; unfold_at {name} [add_zero]"),
             };
-            line(format!("have span \"ordinary (r {from}) ({len}) {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"r {from}\" \"{len}\" \"h\" >> assumption }} }}"));
-            line(format!("have view{at} \"ordinary {first} {count} {before}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply ordinary_view \"r {from}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}"))));
+            line(format!("have span \"ordinary ({rfrom}) ({len}) {before}\" {{ assumption | {{ apply live_span \"{mask}\" \"{rfrom}\" \"{len}\" \"h\" >> assumption }} }}"));
+            line(format!("have view{at} \"ordinary {first} {count} {before}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply ordinary_view \"{rfrom}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}"))));
             let permits = if callee.law.signature.writes(buffer.region) {
                 vec!["R", "W"]
             } else {
                 vec!["R"]
             };
             for permit in permits {
-                line(format!("have view{at}{permit} \"permits {permit} {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply access_window \"{permit}\" \"r {from}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}{permit}"))));
+                line(format!("have view{at}{permit} \"permits {permit} {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply access_window \"{permit}\" \"{rfrom}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("view{at}{permit}"))));
             }
             if self.tall {
-                line(format!("have away{at} \"clear H {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply clear_part \"H\" \"r {from}\" \"{len}\" >> {TRY} }} | {{ rewrite [add_zero]; apply clear_head \"H\" \"r {from}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("away{at}"))));
+                line(format!("have away{at} \"clear H {first} {count}\" {{ {{ rewrite [add_zero]; assumption }} | assumption | {{ apply clear_part \"H\" \"{rfrom}\" \"{len}\" >> {TRY} }} | {{ rewrite [add_zero]; apply clear_head \"H\" \"{rfrom}\" \"{len}\" >> {TRY} }} }}{}", settle(&format!("away{at}"))));
             }
             for (other, space, first, extent, write) in &views {
                 let mine = callee.law.signature.writes(buffer.region);
@@ -472,16 +542,18 @@ impl Writer<'_> {
                     ));
                     continue;
                 }
-                line(format!("have gap \"separate (r {other}) ({space}) (r {from}) ({len})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
-                line(format!("have gap \"separate {first} {extent} {start} {count}\" {{ assumption | {{ apply separate_views \"r {other}\" \"{space}\" \"r {from}\" \"{len}\" >> {TRY} }} }}"));
+                let rother = word(*other);
+                line(format!("have gap \"separate ({rother}) ({space}) ({rfrom}) ({len})\" {{ assumption | {{ apply separate_reverse; assumption }} }}"));
+                line(format!("have gap \"separate {first} {extent} {start} {count}\" {{ assumption | {{ apply separate_views \"{rother}\" \"{space}\" \"{rfrom}\" \"{len}\" >> {TRY} }} }}"));
             }
             let write = callee.law.signature.writes(buffer.region);
             views.push((from, len, start.clone(), count.clone(), write));
         }
         for region in &steady {
             let (a, n) = (region.0, self.law.signature.room(*region));
+            let ra = word(a);
             let outside = self.law.signature.excludes(*region);
-            line(format!("have fixed{a} \"!x. r {a} <= x ==> x < r {a} + {n} ==> {before} x = h x\" {{ intro; have inside \"byte_in (r {a}) ({n}) x\" {{ unfold [byte_in_def]; split >> assumption }}; apply live_read \"{mask}\" >> {{ assumption | {{ apply live_entry }} | {{ {outside} }} }} }}"));
+            line(format!("have fixed{a} \"!x. {ra} <= x ==> x < {ra} + {n} ==> {before} x = h x\" {{ intro; have inside \"byte_in ({ra}) ({n}) x\" {{ unfold [byte_in_def]; split >> assumption }}; apply live_read \"{mask}\" >> {{ assumption | {{ apply live_entry }} | {{ {outside} }} }} }}"));
         }
         let held = facts.claims.clone();
         for (i, (raw, real)) in needs.iter().enumerate() {
@@ -491,7 +563,7 @@ impl Writer<'_> {
             }
             let text = self.flow.announce(real, &plain);
             let goal = self.flow.announce(raw, &plain);
-            line(format!("have flat{i} \"{text}\" {{ assumption }}"));
+            line(format!("have flat{i} \"{text}\" {{ {TRY} }}"));
             let given = real.bound.map_or(String::new(), |b| {
                 format!(" \"{}\"", plain(Slot::Param(b.0)))
             });
@@ -703,6 +775,9 @@ impl Writer<'_> {
                 };
                 line(format!("have real{i} \"{real}\" {{ intro; {}have part \"{part}\" {{ {known} }}; unfold_at part [{}]; {TRY} }}", swaps.join(" "), swapped(swaps.len())));
             }
+            if !claim.is_plain() {
+                gained.push(claim.clone());
+            }
         }
         if writes {
             let spans = views.iter().filter(|v| v.4).collect::<Vec<_>>();
@@ -739,7 +814,7 @@ impl Writer<'_> {
                 else {
                     return Err("unexpected frame claim".into());
                 };
-                let spot = format!("(r {} + {})", region.0, plain(Slot::Param(p)));
+                let spot = format!("({} + {})", word(region.0), plain(Slot::Param(p)));
                 let mut steps = String::new();
                 for v in &spans {
                     let gone = format!("have gone \"~byte_in {} {} {spot}\"", v.2, v.3);
@@ -748,7 +823,8 @@ impl Writer<'_> {
                         continue;
                     }
                     let (p, n) = (region.0, self.law.signature.room(region));
-                    write!(steps, "have near \"byte_in (r {p}) ({n}) {spot}\" {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }}; have gap \"separate (r {p}) ({n}) (r {}) ({})\" {{ assumption | {{ apply separate_reverse; assumption }} }}; have away \"~byte_in (r {}) ({}) {spot}\" {{ apply apart_from \"r {p}\" \"{n}\" >> assumption }}; {gone} {{ assumption | {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; have wide \"byte_in (r {}) ({}) {spot}\" {{ unfold_at inner [byte_in_def]; unfold [byte_in_def]; split >> {{ arith | {{ diffs; arith }} }} }}; absurd }} }}; ", v.0, v.1, v.0, v.1, v.2, v.3, v.0, v.1).unwrap();
+                    let (rp, rv) = (word(p), word(v.0));
+                    write!(steps, "have near \"byte_in ({rp}) ({n}) {spot}\" {{ unfold [byte_in_def]; split >> arith [arith_zero_le] }}; have gap \"separate ({rp}) ({n}) ({}) ({})\" {{ assumption | {{ apply separate_reverse; assumption }} }}; have away \"~byte_in ({}) ({}) {spot}\" {{ apply apart_from \"{rp}\" \"{n}\" >> assumption }}; {gone} {{ assumption | {{ intro; have inner \"byte_in {} {} {spot}\" {{ assumption }}; have wide \"byte_in ({}) ({}) {spot}\" {{ unfold_at inner [byte_in_def]; unfold [byte_in_def]; split >> {{ arith | {{ diffs; arith }} }} }}; absurd }} }}; ", rv, v.1, rv, v.1, v.2, v.3, rv, v.1).unwrap();
                 }
                 let mut outside = "assumption".to_string();
                 for _ in 1..spans.len() {

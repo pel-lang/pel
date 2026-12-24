@@ -209,7 +209,8 @@ fn release_all(a: &mut [u8], b: Board, i: usize) -> usize {
         if at == 0 {
             break;
         }
-        release(a, b, i, GLOB, 0, a.read_u32_le(at + 4));
+        let link = a.read_u32_le(at + 4);
+        release(a, b, i, GLOB, a.read_u32_le(link_at(b, link) + 12), link);
     }
     for k in 0..field(a, i, F_CHANNELS) {
         let at = next_named(a, b, i, CHANNEL, 0);

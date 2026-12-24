@@ -12,6 +12,15 @@ const CHUNK: usize = 1 << 20;
 
 pub type Key = [u8; 16];
 
+pub fn room() -> u64 {
+    size(std::env::var("PEL_CACHE_SIZE").ok().as_deref())
+}
+
+fn size(asked: Option<&str>) -> u64 {
+    let gigabytes = asked.and_then(|n| n.parse::<u64>().ok());
+    gigabytes.filter(|n| (1..=1024).contains(n)).unwrap_or(2) << 30
+}
+
 pub struct Store {
     folder: PathBuf,
     name: &'static str,
@@ -234,6 +243,16 @@ mod tests {
         assert_eq!(open(&path, 2000).get(&[1; 16]), None);
         assert_eq!(open(&path, 2000).get(&[255; 16]), None);
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn the_size_can_be_chosen() {
+        for (asked, gigabytes) in [(None, 2), (Some("1"), 1), (Some("16"), 16), (Some("1024"), 1024)] {
+            assert_eq!(size(asked), gigabytes << 30);
+        }
+        for wrong in ["", "0", "-1", "1025", "4 GB", "18446744073709551616"] {
+            assert_eq!(size(Some(wrong)), 2 << 30, "{wrong}");
+        }
     }
 
     #[test]

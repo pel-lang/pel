@@ -1,4 +1,5 @@
 import argparse
+import re
 import shutil
 import socket
 import subprocess
@@ -346,21 +347,60 @@ def waits(server):
     return out
 
 
-def whole_transactions(server):
-    a, b = server.peer(), server.peer()
+def whole_transactions(server, size=5000000, count=85, lost=0):
+    text = bytes(range(250)) * (size // 250)
+    a, b, c = server.peer(), server.peer(), server.peer()
     assert b.ask("SET", "n", "0") == b"+OK"
-    assert b.ask("SET", "big", "x" * 5000000) == b"+OK"
-    assert a.ask("MULTI") == b"+OK"
-    for words in (["INCR", "n"], *[["GET", "big"]] * 80, ["INCR", "n"]):
-        assert a.ask(*words) == b"+QUEUED"
-    a.send("EXEC")
-    try:
-        assert not a.read()
-    except (EOFError, ConnectionResetError):
-        pass
-    assert b.ask("GET", "n") == b"2"
-    assert b.ask("DEL", "n", "big") == 2
-    print("a transaction with a reply that is too large runs completely")
+    for k in range(3):
+        assert b.ask("SET", f"big{k}", text[k:]) == b"+OK"
+
+    def queue(peer, count):
+        assert peer.ask("MULTI") == b"+OK"
+        words = [["GET", f"big{k % 3}"] for k in range(count)]
+        for w in (["INCR", "n"], *words, ["INCR", "n"]):
+            assert peer.ask(*w) == b"+QUEUED"
+
+    for turn in range(2):
+        queue(a, count)
+        a.send("GET", "n")
+        a.send("EXEC") if turn else None
+        a.send("PING")
+        if not turn:
+            assert a.read() == b"+QUEUED" and a.read() == b"+QUEUED"
+            a.send("EXEC")
+            a.send("PING")
+        time.sleep(0.05)
+        assert c.ask("GET", "big1") == text[1:]
+        if turn:
+            assert a.read() == b"+QUEUED"
+        assert a.line() == b"*%d" % (count + (4 if not turn else 3))
+        assert a.read() == 3 * turn + 1
+        for k in range(count):
+            assert a.read() == text[k % 3 :]
+        assert a.read() == 3 * turn + 2
+        assert a.read() == str(3 * turn + 2).encode()
+        assert a.read() == b"+PONG"
+        assert turn or a.read() == b"+PONG"
+        assert b.ask("INCR", "n") == 3 * turn + 3
+    if lost:
+        queue(a, lost)
+        a.send("EXEC")
+        assert a.closed()
+        assert b.ask("GET", "n") == b"8"
+        d = server.peer()
+        for _ in range(3):
+            queue(d, count)
+            d.send("EXEC")
+            time.sleep(0.05)
+            d.sock.close()
+            d = server.peer()
+        queue(d, count)
+        d.send("EXEC")
+        assert len(d.read()) == count + 2
+        for _ in range(12):
+            assert c.ask("GET", "big1") == text[1:]
+    assert b.ask("DEL", "n", "big0", "big1", "big2") == 4
+    print("a transaction may have replies of several large buffers")
 
 
 def deep_queues(server):
@@ -510,6 +550,294 @@ def eviction(server):
     assert a.ask("DBSIZE") >= 3000
     assert a.ask("FLUSHALL") == b"+OK"
     print(f"a new memory limit left {left} of {count} keys")
+
+
+def visitors(server):
+    a, b, c = server.peer(), server.peer(), server.peer()
+    out = [
+        a.ask(*words.split())
+        for words in (
+            "CLIENT",
+            "CLIENT foo",
+            "CLIENT ID 1",
+            "CLIENT SETNAME",
+            "CLIENT GETNAME x",
+            "CLIENT KILL",
+            "CLIENT KILL ID 0",
+            "CLIENT KILL ID x",
+            "CLIENT KILL TYPE foo",
+            "CLIENT KILL USER foo",
+            "CLIENT KILL SKIPME maybe",
+            "CLIENT KILL MAXAGE x",
+            "CLIENT KILL MAXAGE 0",
+            "CLIENT KILL foo bar",
+            "CLIENT KILL ID 9 9",
+            "CLIENT KILL 1.2.3.4:5",
+            "CLIENT KILL LADDR 1.2.3.4:5",
+            "CLIENT KILL TYPE replica",
+            "CLIENT LIST TYPE foo",
+            "CLIENT LIST TYPE master",
+            "CLIENT LIST ID 0",
+            "CLIENT LIST foo",
+            "CLIENT LIST TYPE normal ID 7",
+            "CLIENT NO-EVICT x",
+            "CLIENT NO-EVICT on",
+            "CLIENT NO-TOUCH off",
+            "CLIENT GETREDIR",
+            "CLIENT REPLY",
+            "CLIENT REPLY foo",
+            "CLIENT PAUSE",
+            "CLIENT PAUSE x",
+            "CLIENT PAUSE -1",
+            "CLIENT PAUSE 1 foo",
+            "CLIENT UNPAUSE x",
+            "CLIENT UNBLOCK x",
+            "CLIENT UNBLOCK 999999",
+            "CLIENT UNBLOCK 1 foo",
+            "CLIENT SETINFO lib-name",
+            "CLIENT SETINFO foo bar",
+            "CLIENT SETINFO lib-name redis.py",
+            "CLIENT SETINFO lib-ver 1.2.3",
+            "SLOWLOG",
+            "SLOWLOG foo",
+            "SLOWLOG LEN 1",
+            "SLOWLOG RESET x",
+            "SLOWLOG GET x",
+            "SLOWLOG GET -2",
+            "SLOWLOG GET 1 2",
+            "PUBSUB",
+            "PUBSUB foo",
+            "PUBSUB NUMPAT x",
+            "CONFIG",
+            "CONFIG foo",
+            "CONFIG GET",
+            "CONFIG SET a",
+            "CONFIG SET requirepass a b",
+            "CONFIG SET maxmemory 1 maxmemory 2",
+            "CONFIG RESETSTAT x",
+            "CONFIG SET slowlog-max-len 7 maxmemory 1 maxmemory 2",
+            "CONFIG GET slowlog-max-len",
+            "MEMORY",
+            "MEMORY USAGE nokey",
+            "MEMORY USAGE k SAMPLES",
+            "MEMORY USAGE k SAMPLES -1",
+            "MEMORY USAGE k SAMPLE 1",
+            "MEMORY PURGE",
+        )
+    ]
+    out += [a.ask("CLIENT", "SETINFO", "lib-name", x) for x in ("a b", "a\n")]
+
+    def shown(peer, *names):
+        row = dict(x.partition(b"=")[::2] for x in peer.ask("CLIENT", "INFO").split())
+        return [row[n.encode()] for n in names]
+
+    kept = (
+        "lib-name",
+        "lib-ver",
+        "resp",
+        "user",
+        "redir",
+        "sub",
+        "multi",
+        "qbuf",
+        "cmd",
+        "flags",
+    )
+    out += [
+        shown(a, *kept),
+        a.ask("RESET"),
+        shown(a, *kept),
+        a.ask("CLIENT", "SETINFO", "lib-name", ""),
+    ]
+    before = [int(x) for x in shown(a, "tot-net-in", "tot-cmds")]
+    after = [int(x) for x in shown(a, "tot-net-in", "tot-cmds")]
+    out += [shown(a, *kept), [y - x for x, y in zip(before, after)]]
+    number = a.ask("CLIENT", "ID")
+    out += [b.ask("CLIENT", "LIST", "ID", str(number), "999999").count(b"\n")]
+    out += [b.ask("SET", "k", "v"), b.ask("MEMORY", "USAGE", "k", "SAMPLES", "0") < 100]
+    b.send("CLIENT", "REPLY", "OFF")
+    b.send("PING")
+    b.send("MULTI")
+    b.send("GET", "k")
+    b.send("EXEC")
+    b.send("CLIENT", "REPLY", "SKIP")
+    b.send("CLIENT", "REPLY", "ON")
+    out += [b.read()]
+    b.send("CLIENT", "REPLY", "SKIP")
+    b.send("PING", "lost")
+    b.send("PING", "seen")
+    b.send("CLIENT", "REPLY", "SKIP")
+    b.send("SUBSCRIBE", "news")
+    out += [b.read(), b.read(), b.ask("RESET")]
+    out += [b.ask("SUBSCRIBE", "x"), a.ask("CLIENT", "KILL", "TYPE", "pubsub")]
+    out += [b.closed(), a.ask("CLIENT", "KILL", "TYPE", "pubsub")]
+    b = server.peer()
+    for reason in ((), ("TIMEOUT",), ("ERROR",)):
+        i = str(b.ask("CLIENT", "ID"))
+        b.send("BLPOP", "empty", "0")
+        b.quiet()
+        out += [a.ask("CLIENT", "UNBLOCK", i, *reason), b.read()]
+    out += [a.ask("CLIENT", "UNBLOCK", i)]
+    i = str(b.ask("CLIENT", "ID"))
+    out += [a.ask("CLIENT", "KILL", "ID", i), b.closed()]
+    out += [
+        c.ask("MULTI"),
+        c.ask("SUBSCRIBE", "one", "two"),
+        c.ask("PUBLISH", "one", "hello"),
+    ]
+    out += [c.ask("UNSUBSCRIBE", "two"), c.ask("SUBSCRIBE"), c.ask("EXEC")]
+    c = server.peer()
+    out += [c.ask("MULTI"), c.ask("SUBSCRIBE", "one", "two"), c.ask("DBSIZE")]
+    out += [c.ask("UNSUBSCRIBE", "two"), c.ask("EXEC"), c.read(), c.ask("RESET")]
+    out += [a.ask("CLIENT", "KILL", "SKIPME", "yes") > 0, c.closed(), a.ask("PING")]
+    out += [a.ask("CLIENT", "KILL", "SKIPME", "no"), a.closed()]
+    return out
+
+
+def slow_log(server):
+    a = server.peer()
+    out = [
+        a.ask(*words.split())
+        for words in (
+            "CONFIG SET slowlog-log-slower-than 0 slowlog-max-len 10",
+            "SLOWLOG RESET",
+            "SLOWLOG LEN",
+        )
+    ]
+    a.ask("CLIENT", "SETNAME", "me")
+    for k in range(20):
+        a.ask("GET", str(k))
+    out += [
+        a.ask("SLOWLOG", "LEN"),
+        len(a.ask("SLOWLOG", "GET", "3")),
+        len(a.ask("SLOWLOG", "GET", "-1")),
+    ]
+    rows = a.ask("SLOWLOG", "GET")
+    out += [[r[3], r[5], len(r), r[4].count(b":")] for r in rows]
+    out += [[x[0] - y[0] for x, y in zip(rows, rows[1:])], a.ask("SLOWLOG", "RESET")]
+    a.ask("SADD", "set", *map(str, range(40)))
+    a.ask("SADD", "set", "x" * 129, "y" * 128, "z" * 5000)
+    a.ask("CONFIG", "SET", "requirepass", "")
+    a.ask("AUTH", "secret")
+    a.ask("UNKNOWN", "word")
+    a.ask("HELLO", "2", "AUTH", "default", "secret")
+    a.sock.sendall(b"PING inline\r\n")
+    a.read()
+    a.ask("MULTI")
+    a.ask("INCR", "n")
+    a.ask("INCRBYFLOAT", "f", "1.5")
+    a.ask("EXEC")
+    out += [[r[3] for r in a.ask("SLOWLOG", "GET", "-1")]]
+    out += [
+        a.ask("CONFIG", "SET", "slowlog-max-len", "2"),
+        a.ask("PING"),
+        a.ask("SLOWLOG", "LEN"),
+    ]
+    out += [
+        a.ask("CONFIG", "SET", "slowlog-max-len", "0"),
+        a.ask("SLOWLOG", "RESET"),
+        a.ask("SLOWLOG", "LEN"),
+    ]
+    out += [
+        a.ask(
+            "CONFIG",
+            "SET",
+            "slowlog-max-len",
+            "128",
+            "slowlog-log-slower-than",
+            "10000",
+        )
+    ]
+    out += [
+        a.ask("SLOWLOG", "RESET"),
+        [a.ask("PING") for _ in range(300)][-1],
+        a.ask("SLOWLOG", "LEN"),
+    ]
+    out += [
+        a.ask("CONFIG", "SET", "slowlog-log-slower-than", "-1"),
+        a.ask("CONFIG", "GET", "slowlog-log-slower-than"),
+    ]
+    out += [a.ask("CONFIG", "SET", "slowlog-log-slower-than", "10000")]
+    return out
+
+
+def pauses(server):
+    a, b, c = server.peer(), server.peer(), server.peer()
+
+    def blocked():
+        return re.search(rb"blocked_clients:(\d+)", a.ask("INFO", "clients"))[1]
+
+    out = [a.ask("SET", "k", "1"), a.ask("CLIENT", "PAUSE", "100000", "WRITE")]
+    out += [b.ask("GET", "k"), b.ask("PING"), b.ask("SET", "k"), blocked()]
+    b.send("SET", "k", "2")
+    b.send("GET", "k")
+    b.quiet()
+    c.send("EVAL", "return 1", "0")
+    c.quiet()
+    i = str(a.ask("CLIENT", "ID") + 1)
+    out += [blocked(), a.ask("GET", "k"), a.ask("CLIENT", "UNBLOCK", i)]
+    out += [a.ask("CLIENT", "PAUSE", "10", "WRITE")]
+    b.quiet()
+    out += [
+        blocked(),
+        a.ask("CLIENT", "UNPAUSE"),
+        b.read(),
+        b.read(),
+        c.read(),
+        blocked(),
+    ]
+    out += [b.ask("MULTI"), b.ask("GET", "k"), c.ask("MULTI"), c.ask("INCR", "k")]
+    out += [a.ask("CLIENT", "PAUSE", "100000", "WRITE"), b.ask("EXEC")]
+    c.send("EXEC")
+    c.quiet()
+    out += [blocked(), a.ask("CLIENT", "UNPAUSE"), c.read()]
+    out += [
+        a.ask("MULTI"),
+        a.ask("CLIENT", "PAUSE", "100000", "WRITE"),
+        a.ask("INCR", "k"),
+        a.ask("EXEC"),
+    ]
+    b.send("PUBLISH", "x", "y")
+    b.quiet()
+    out += [blocked(), a.ask("CLIENT", "UNPAUSE"), b.read()]
+    begin = time.monotonic()
+    out += [
+        a.ask("CLIENT", "PAUSE", "300"),
+        b.ask("GET", "k"),
+        0.2 < time.monotonic() - begin < 2,
+    ]
+    b.send("BLPOP", "empty", "0.3")
+    out += [a.ask("CLIENT", "PAUSE", "1"), a.ask("PING"), b.read()]
+    return out
+
+
+def monitors(server):
+    a, b, c = server.peer(), server.peer(), server.peer()
+    out = [
+        a.ask("MONITOR"),
+        b.ask("SET", "k", b'a"\\\n\r\t\a\b\0\xff z'),
+        b.ask("GET", "k"),
+    ]
+    out += [
+        b.ask("AUTH", "secret"),
+        b.ask("CONFIG", "GET", "maxmemory"),
+        b.ask("MULTI"),
+    ]
+    out += [b.ask("INCR", "n"), b.ask("EXEC")]
+    b.send("BLPOP", "l", "0")
+    b.quiet()
+    out += [
+        c.ask("RPUSH", "l", "x" * 70000),
+        b.read(),
+        c.ask("UNKNOWN", "word"),
+        c.ask("DEL", "l"),
+    ]
+    seen = [a.read() for _ in range(9)]
+    assert all(re.match(rb"\+\d+\.\d{6} \[0 127\.0\.0\.1:\d+\] \"", x) for x in seen), (
+        seen
+    )
+    out += [x.split(b"] ", 1)[1] for x in seen]
+    return out + [a.ask("RESET"), b.ask("PING"), a.quiet()]
 
 
 def compare(name, run, pel, other):
@@ -774,6 +1102,10 @@ def main():
                     transactions,
                     encodings,
                     waits,
+                    visitors,
+                    slow_log,
+                    pauses,
+                    monitors,
                     memory_limit,
                 ):
                     compare(run.__name__, run, pel, other)

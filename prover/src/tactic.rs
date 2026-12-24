@@ -4916,6 +4916,11 @@ impl Context {
                     crate::arith::exact::Verdict::Unsettled => Err("close: not settled".into()),
                 }
             }
+            ("ring", args) => {
+                let names = list(args);
+                let facts = names.iter().map(|n| self.lookup(g, n)).collect::<Res<Vec<Thm>>>()?;
+                crate::ring::prove(&g.concl, &facts)
+            }
             ("compute", [Arg::List(names)]) => {
                 let eqs = names.iter().map(|n| self.lookup(g, n)).collect::<Res<Vec<Thm>>>()?;
                 crate::compute::prove(&g.concl, names, &eqs)

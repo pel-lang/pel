@@ -165,8 +165,7 @@ fn expand(prog: &[u32], d: &mut [u32], q: usize, from: usize, last: usize, next:
         d[q + 1 + count + pc] = size;
         let word = prog[code + 2 * pc];
         let op = word & 255;
-        let mut leaf = false;
-        if op <= OP_SET { leaf = true; }
+        let mut leaf = op <= OP_SET;
         let mut pass = true;
         if op == OP_CHECK {
             let answer = judge(d, word >> 8, last, next);
@@ -313,8 +312,7 @@ fn renew(prog: &[u32], d: &mut [u32], row: usize) -> usize
         for k in 0..n { if expand(prog, d, q, d[d[ROOTS] + 1 + k] - LEAF, last, NOT_KNOWN) { break; } }
     } else { d[d[ROOTS]] = 0; }
     empty(d);
-    let mut searching = false;
-    if head & SEARCHING != 0 { searching = true; }
+    let searching = head & SEARCHING != 0;
     return row_for(prog, d, q, head >> 24 & 3, searching);
 }
 
@@ -339,8 +337,7 @@ fn first_row(prog: &[u32], d: &mut [u32], last: usize) -> usize
     d[d[ROOTS]] = 0;
     root(d, d[ENTRY]);
     let cut = expand(prog, d, q, d[ENTRY], last, NOT_KNOWN);
-    let mut searching = false;
-    if cut == false && d[BACK] == 0 && d[NEVER] == 0 { searching = true; }
+    let searching = cut == false && d[BACK] == 0 && d[NEVER] == 0;
     let mut id = row_for(prog, d, q, last, searching);
     if over(d, id) { id = DEAD; } else if d[SKIPS] != 0 {
         let at = id + d[STRIDE] - 1;
@@ -380,8 +377,7 @@ fn step(prog: &[u32], d: &mut [u32], row: usize, class: usize) -> usize
     d[q] = 0;
     d[d[ROOTS]] = 0;
     let mut matched = false;
-    let mut searching = false;
-    if head & SEARCHING != 0 { searching = true; }
+    let mut searching = head & SEARCHING != 0;
     let mut moved = false;
     for k in 0..size {
         let pc = d[source + k] & PLACE_BITS;

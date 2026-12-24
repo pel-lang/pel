@@ -61,7 +61,7 @@ fn rdb_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize, start: usize, some: 
         let kind = typed(m, p);
         let late = m.read_u64_le(p + DEADLINE);
         if part == 0 {
-            let mut need = 48 + (mid - p);
+            let mut need = 64 + (mid - p);
             if kind == 0 {
                 need = need + m.read_u32_le(p + VALUE);
             }
@@ -73,8 +73,8 @@ fn rdb_dump(t: &[u64], m: &[u8], w: &mut [u8], from: usize, start: usize, some: 
                 at = put_text(w, at, m[mid..mid + m.read_u32_le(p + VALUE)]);
                 here = next;
             } else {
-                at = put_head(w, at, late, type_number(kind), m[p + NODE..mid]);
-                at = put_length(w, at, walk_count(m[walk_base(t, m, p)..m.len()], walk_root(t, m, p)));
+                at = put_head(w, at, late, value_number(m[walk_base(t, m, p)..m.len()], walk_root(t, m, p), kind), m[p + NODE..mid]);
+                at = put_count(w, at, m[walk_base(t, m, p)..m.len()], walk_root(t, m, p), kind);
                 part = STARTED;
             }
         } else {

@@ -1,7 +1,7 @@
 use net_wire;
+use net_bytes;
 use net_link;
 
-const BUCKET_MASK: usize = 20;
 const TABLE: usize = 21;
 const FREE: usize = 22;
 const READY_HEAD: usize = 23;
@@ -89,6 +89,8 @@ const MARKS: usize = 58;
 
 const HOLES_MOST: usize = 4;
 const MARKS_MOST: usize = 8;
+const DUPS_MOST: usize = 3;
+const BACKOFF_MOST: usize = 10;
 
 const CLOSED: usize = 0;
 const SYN_SENT: usize = 1;
@@ -514,16 +516,79 @@ spec fn chained_ready(t: &[u64], from: usize, c: usize, n: usize) -> bool {
     if n == 0 { false } else { if from == 0 { false } else { if from == c { true } else { chained_ready(t, t[from + READY_NEXT], c, n - 1) } } }
 }
 
+spec fn chained_event(t: &[u64], from: usize, c: usize, n: usize) -> bool {
+    if n == 0 { false } else { if from == 0 { false } else { if from == c { true } else { chained_event(t, t[from + EVENT_NEXT], c, n - 1) } } }
+}
+
+spec fn is_slot(t: &[u64], c: usize) -> bool {
+    c == 0 || t[TABLE] <= c && c < t[TABLE] + t[CONNS] * SLOT && (c - t[TABLE]) % SLOT == 0
+}
+
+spec fn buckets_right(t: &[u64], n: usize) -> bool {
+    if n == 0 { true } else { is_slot(t, t[BUCKETS + n - 1]) == true && buckets_right(t, n - 1) == true }
+}
+
+spec fn base_right(t: &[u64], m: &[u8]) -> bool {
+    1 <= t[SIDE] && t[TABLE] == BUCKETS + t[BUCKET_MASK] + 1 && t[TABLE] + t[CONNS] * SLOT <= t.len() && t[CONNS] <= 65536
+        && t[CONNS] * t[SIDE] * 2 <= m.len() && 2048 <= t[SIDE] && t[SIDE] <= WINDOW_MOST
+        && 576 <= t[MTU] && t[MTU] <= 65535 && (t[LINK] == 0 || t[LINK] == 14) && t[SHIFT] <= 14 && t[NOW] < TIME_END
+        && is_slot(t, t[FREE]) == true && is_slot(t, t[READY_HEAD]) == true && is_slot(t, t[EVENT_HEAD]) == true
+        && buckets_right(t, t[BUCKET_MASK] + 1) == true
+}
+
+spec fn placed(t: &[u64], c: usize) -> bool {
+    t[c + NAME] == 0 || t[c + PLACE] == (c - t[TABLE]) / SLOT * t[SIDE] * 2 && t[c + NAME] % 65536 == (c - t[TABLE]) / SLOT
+}
+
+spec fn links_right(t: &[u64], c: usize) -> bool {
+    is_slot(t, t[c + NEXT]) == true
+        && (marked(t, c, M_READY) == false || is_slot(t, t[c + READY_NEXT]) == true && (t[c + READY_NEXT] == 0) == (t[READY_TAIL] == c))
+        && (marked(t, c, M_EVENT) == false || is_slot(t, t[c + EVENT_NEXT]) == true && (t[c + EVENT_NEXT] == 0) == (t[EVENT_TAIL] == c))
+}
+
+spec fn lists_right(t: &[u64], c: usize) -> bool {
+    chained(t, t[FREE], c, t[CONNS]) == (t[c + NAME] == 0)
+        && chained_ready(t, t[READY_HEAD], c, t[CONNS]) == marked(t, c, M_READY)
+        && chained_event(t, t[EVENT_HEAD], c, t[CONNS]) == marked(t, c, M_EVENT)
+}
+
+spec fn end_right(t: &[u64], c: usize) -> bool {
+    t[c + RFIN] == 0 || t[c + READ] <= t[c + RFIN] && t[c + RNXT] <= t[c + RFIN] + 1 && t[c + RFIN] < t[c + ADV]
+        && (t[c + HOLES] == 0 || t[c + HOLES + 2 * t[c + HOLES]] <= t[c + RFIN])
+}
+
+spec fn numbers_right(t: &[u64], c: usize) -> bool {
+    t[c + ISS] < BASE && t[c + IRS] < BASE && t[c + CWND] <= WINDOW_MOST + 2 * t[MTU] && t[c + SSTHRESH] <= WINDOW_MOST
+        && t[c + ACKED] <= 2 * t[c + CWND] + t[SIDE] && t[c + WIDEST] <= 65535 << 14 && t[c + EDGE] <= t[c + UNA] + (65535 << 14)
+        && t[c + SAMPLE] <= t[c + MAX] && t[c + RECOVER] <= t[c + MAX] && t[c + REDONE] <= t[c + MAX] && t[c + UNACKED] <= t[SIDE]
+        && t[c + SEEN] + 40 <= t[MTU] && t[c + SRTT] <= t[NOW] + 1 && t[c + VAR] <= t[NOW] + 1 && t[c + SENT_AT] <= t[NOW]
+        && t[c + DUPS] <= DUPS_MOST && t[c + BACKOFF] <= BACKOFF_MOST && (t[c + STATE] == CLOSED || t[c + TRIES] <= t[TRIES_MOST] || t[c + TRIES] <= t[SYNS_MOST])
+}
+
+spec fn begun(t: &[u64], c: usize) -> bool { t[c + STATE] <= SYN_RECEIVED || t[c + STATE] == ABORTING || BASE < t[c + UNA] }
+
+spec fn leaving(t: &[u64], c: usize) -> bool {
+    (t[c + STATE] != ABORTING || marked(t, c, M_LEFT) == true && marked(t, c, M_READY) == true)
+        && (t[c + STATE] != FIN_WAIT_2 || marked(t, c, M_LEFT) == false || t[c + TIMER] != 0 || marked(t, c, M_READY) == true)
+}
+
+spec fn owes(t: &[u64], c: usize) -> bool {
+    t[c + STATE] == ABORTING
+        || (marked(t, c, M_ACK) == false || marked(t, c, M_READY) == true || marked(t, c, M_WAITING) == true)
+            && (t[c + UNACKED] == 0 || t[c + ACK_AT] != 0 || marked(t, c, M_ACK) == true)
+}
+
 spec fn slot_right(t: &[u64], c: usize) -> bool {
-    if t[c + STATE] == CLOSED {
-        t[c + TIMER] == 0 && t[c + ACK_AT] == 0
-            && (t[c + NAME] != 0 && (marked(t, c, M_LEFT) == false || marked(t, c, M_READY) == true || marked(t, c, M_EVENT) == true)
-                || chained(t, t[FREE], c, t[CONNS]) == true)
-    } else {
-        send_right(t, c) == true && receive_right(t, c) == true && holes_right(t, c) == true && marks_right(t, c) == true
-            && state_right(t, c) == true && sizes_right(t, c) == true && (alive(t, c) == false || timers_right(t, c) == true)
-            && marked(t, c, M_READY) == chained_ready(t, t[READY_HEAD], c, t[CONNS])
-    }
+    placed(t, c) == true && links_right(t, c) == true && lists_right(t, c) == true
+        && (t[c + NAME] == 0 || receive_right(t, c) == true && end_right(t, c) == true && numbers_right(t, c) == true)
+        && if t[c + STATE] == CLOSED {
+            t[c + TIMER] == 0 && t[c + ACK_AT] == 0
+                && (t[c + NAME] == 0 || marked(t, c, M_LEFT) == false || marked(t, c, M_READY) == true || marked(t, c, M_EVENT) == true)
+        } else {
+            t[c + NAME] != 0 && send_right(t, c) == true && holes_right(t, c) == true && marks_right(t, c) == true && begun(t, c) == true
+                && leaving(t, c) == true && owes(t, c) == true && state_right(t, c) == true && sizes_right(t, c) == true
+                && (alive(t, c) == false || timers_right(t, c) == true)
+        }
 }
 
 spec fn slots_right(t: &[u64], n: usize) -> bool {
@@ -531,19 +596,39 @@ spec fn slots_right(t: &[u64], n: usize) -> bool {
 }
 
 spec fn follows(a: usize, b: usize) -> bool {
-    a == b || b == CLOSED || b == ABORTING || a == CLOSED && b <= SYN_RECEIVED
-        || a == SYN_SENT || a == SYN_RECEIVED && ESTABLISHED <= b
-        || a == ESTABLISHED && ESTABLISHED < b
+    a == b || b == CLOSED || b == ABORTING && SYN_RECEIVED <= a && a <= CLOSE_WAIT
+        || a == SYN_SENT && b == SYN_RECEIVED
+        || SYN_SENT <= a && a <= ESTABLISHED && (b == FIN_WAIT_1 || b == CLOSE_WAIT || b == LAST_ACK)
+        || SYN_SENT <= a && a <= SYN_RECEIVED && b == ESTABLISHED
         || a == FIN_WAIT_1 && (b == FIN_WAIT_2 || b == CLOSING || b == TIME_WAIT)
         || a == FIN_WAIT_2 && b == TIME_WAIT || a == CLOSE_WAIT && b == LAST_ACK || a == CLOSING && b == TIME_WAIT
 }
 
+spec fn renamed(a: &[u64], t: &[u64], c: usize) -> bool {
+    a[c + NAME] == 0 && t[c + STATE] <= SYN_RECEIVED || t[c + NAME] == 0 && t[c + STATE] == CLOSED
+        || a[c + STATE] == TIME_WAIT && t[c + STATE] <= SYN_RECEIVED
+}
+
+spec fn fixed(a: &[u64], t: &[u64], c: usize) -> bool {
+    (a[c + STATE] == SYN_SENT || a[c + IRS] == t[c + IRS]) && a[c + PLACE] == t[c + PLACE]
+        && (marked(a, c, M_FIN) == false || marked(t, c, M_FIN) == true && a[c + TAIL] == t[c + TAIL])
+        && (marked(a, c, M_LEFT) == false || marked(t, c, M_LEFT) == true || a[c + STATE] == SYN_RECEIVED && marked(a, c, M_PASSIVE) == true)
+}
+
+spec fn ended_right(a: usize, b: usize, reason: usize, left: bool) -> bool {
+    a == CLOSED || b != CLOSED || left == true || reason == BY_RESET && a != SYN_SENT || reason == BY_TIME
+        || reason == BY_REFUSAL && a == SYN_SENT || reason == BY_CLOSE && CLOSING <= a && a <= TIME_WAIT
+}
+
 spec fn slot_kept(a: &[u64], t: &[u64], c: usize) -> bool {
-    a[c + NAME] != t[c + NAME] || a[c + STATE] == CLOSED && t[c + STATE] == CLOSED
-        || follows(a[c + STATE], t[c + STATE]) == true && a[c + ISS] == t[c + ISS] && a[c + PEER] == t[c + PEER]
-            && a[c + UNA] <= t[c + UNA] && a[c + MAX] <= t[c + MAX] && a[c + TAIL] <= t[c + TAIL]
-            && a[c + RNXT] <= t[c + RNXT] && a[c + READ] <= t[c + READ] && a[c + ADV] <= t[c + ADV]
-            && (a[c + RFIN] == 0 || a[c + RFIN] == t[c + RFIN])
+    if a[c + NAME] != t[c + NAME] { renamed(a, t, c) == true } else {
+        a[c + NAME] == 0 || a[c + STATE] == CLOSED && t[c + STATE] == CLOSED
+            || follows(a[c + STATE], t[c + STATE]) == true && a[c + ISS] == t[c + ISS] && a[c + PEER] == t[c + PEER] && fixed(a, t, c) == true
+                && ended_right(a[c + STATE], t[c + STATE], t[c + REASON], marked(t, c, M_LEFT)) == true
+                && a[c + UNA] <= t[c + UNA] && a[c + MAX] <= t[c + MAX] && a[c + TAIL] <= t[c + TAIL]
+                && a[c + RNXT] <= t[c + RNXT] && a[c + READ] <= t[c + READ] && a[c + ADV] <= t[c + ADV]
+                && (a[c + RFIN] == 0 || a[c + RFIN] == t[c + RFIN])
+    }
 }
 
 spec fn slots_kept(a: &[u64], t: &[u64], n: usize) -> bool {

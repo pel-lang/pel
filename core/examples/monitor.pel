@@ -1,0 +1,163 @@
+use cache;
+use server;
+use clients;
+use channels;
+use config;
+use phrases;
+use slow;
+
+const M_CONFIG: usize = b"config";
+const M_SLOWLOG: usize = b"slowlog";
+const M_DEBUG: usize = b"debug";
+const M_MONITOR: usize = b"monitor";
+const M_SHUTDOWN: usize = b"shutdown";
+const M_BGREWRIT: usize = b"bgrewrit";
+
+fn hexed(n: usize) -> usize {
+    if n < 10 { return 48 + n; }
+    return 87 + n;
+}
+
+fn letter_size(c: usize) -> usize {
+    if c == 34 || c == 92 || c >= 7 && c <= 10 || c == 13 { return 2; }
+    if c < 32 || c > 126 { return 4; }
+    return 1;
+}
+
+fn put_letter(a: &mut [u8], at: usize, c: usize) -> usize {
+    let n = letter_size(c);
+    if n == 1 {
+        a[at] = c;
+        return at + 1;
+    }
+    a[at] = 92;
+    if n == 4 {
+        a[at + 1] = b'x';
+        a[at + 2] = hexed(c >> 4);
+        a[at + 3] = hexed(c & 15);
+        return at + 4;
+    }
+    let mut d = c;
+    if c == 7 { d = b'a'; }
+    if c == 8 { d = b'b'; }
+    if c == 9 { d = b't'; }
+    if c == 10 { d = b'n'; }
+    if c == 13 { d = b'r'; }
+    a[at + 1] = d;
+    return at + 2;
+}
+
+fn quoted_word(a: &mut [u8], start: usize, from: usize, to: usize, real: bool) -> usize {
+    let mut at = start;
+    if real == true { a.write(at, b" \""); }
+    at = at + 2;
+    let mut i = from;
+    while i < to {
+        let c = a[i];
+        if real == true {
+            at = put_letter(a, at, c);
+        } else {
+            at = at + letter_size(c);
+        }
+        i = i + 1;
+    }
+    if real == true { a[at] = 34; }
+    return at + 1;
+}
+
+fn quoted_words(a: &mut [u8], start: usize, s: usize, u: usize, real: bool) -> usize {
+    let (_, _, n, x, y, v, w, p) = parse(a[s..u]);
+    let mut at = quoted_word(a, start, s + x, s + y, real);
+    let mut verb = 0;
+    if y - x <= 8 { verb = word(a, s + x, s + y); }
+    let mut from = v;
+    let mut to = w;
+    let mut next = p;
+    let mut before = 0;
+    let mut hush = 0;
+    if verb == Q_AUTH { hush = n; }
+    let mut k = 1;
+    while k < n {
+        if hush > 0 || slow_hidden(k, verb, before) == true {
+            if real == true { a.write(at, b" \"(redacted)\""); }
+            at = at + 13;
+            if hush > 0 { hush = hush - 1; }
+        } else {
+            at = quoted_word(a, at, s + from, s + to, real);
+            let mut end = to;
+            if end - from > 8 { end = from + 8; }
+            before = word(a, s + from, s + end);
+            if verb == Q_HELLO && before == Q_AUTH { hush = 2; }
+        }
+        k = k + 1;
+        if k < n {
+            let (after, g, h) = item(a[s..u], next);
+            next = after;
+            from = g;
+            to = h;
+        }
+    }
+    return at;
+}
+
+fn secret(a: &[u8], x: usize, y: usize) -> bool {
+    let n = y - x;
+    if n < 5 { return false; }
+    let mut end = y;
+    if n > 8 { end = x + 8; }
+    let w = word(a, x, end);
+    if w == M_CONFIG || w == M_SLOWLOG || w == M_DEBUG || w == M_MONITOR || w == M_SHUTDOWN { return true; }
+    return w == M_BGREWRIT;
+}
+
+fn show_all(a: &mut [u8], b: Board, i: usize, s: usize, u: usize, now: usize) -> usize {
+    let (state, _, n, x, y, _, _, _) = parse(a[s..u]);
+    if state != 1 || n == 0 { return 0; }
+    if secret(a, s + x, s + y) == true { return 0; }
+    let size = quoted_words(a, 0, s, u, false);
+    let mut j = 1;
+    while j < b.slots {
+        if field(a, j, F_FLAGS) & SEES != 0 && is_open(a, j) == true && j != i {
+            let start = append_out(a, b, j, size + 96);
+            if start != 0 {
+                a[start] = b'+';
+                let mut at = digits(a, start + 1, now / MILLION);
+                a[at] = b'.';
+                at = at + 1;
+                let mut by = 100000;
+                while by > 0 {
+                    a[at] = b'0' + now / by % 10;
+                    at = at + 1;
+                    by = by / 10;
+                }
+                a.write(at, b" [0 ");
+                at = at + 4;
+                at = put_peer(a, at, field(a, i, F_PEER));
+                a[at] = b']';
+                at = quoted_words(a, at + 1, s, u, true);
+                a.write(at, b"\r\n");
+                appended(a, j, at + 2 - start);
+            }
+        }
+        j = j + 1;
+    }
+    return 0;
+}
+
+fn see_all(a: &mut [u8], i: usize) -> usize {
+    let flags = field(a, i, F_FLAGS);
+    if flags & SEES == 0 {
+        put_field(a, i, F_FLAGS, flags | SEES);
+        a.write_u64_le(SEEING, a.read_u64_le(SEEING) + 1);
+    }
+    return 0;
+}
+
+fn see_none(a: &mut [u8], i: usize) -> usize {
+    let flags = field(a, i, F_FLAGS);
+    if flags & SEES != 0 {
+        put_field(a, i, F_FLAGS, flags - SEES);
+        a.write_u64_le(SEEING, a.read_u64_le(SEEING) - 1);
+    }
+    return 0;
+}

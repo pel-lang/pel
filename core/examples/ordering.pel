@@ -134,9 +134,10 @@ fn sort_look(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], a: usize, b: u
         if found == 0 { return (false, 0, 0); }
         return (true, found, long);
     }
-    let r = m.read_u64_le(at) * UNIT + 4;
+    let (state, r) = kind_open(t, m, d[0..size], HASH_KIND);
+    if state != 1 { return (false, 0, 0); }
     let h = hashed(s[field..b], table_seed(m[base..m.len()]));
-    let (_, spot, tail) = table_find(m[base..m.len()], r, s[field..b], PAIRS, h);
+    let (_, spot, tail) = table_find(m[base..m.len()], r, s[field..b], root_way(m[base..m.len()], r), h);
     if spot == 0 { return (false, 0, 0); }
     let (x, k, _) = text_at(m[base..m.len()], tail);
     return (true, base + x, k);

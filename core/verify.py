@@ -34,6 +34,9 @@ class Rejected(Exception):
     pass
 
 
+FRAME = r"spec_\w+_(?:same|near|when|move\d+)"
+
+
 class Refused(Rejected):
     pass
 
@@ -81,7 +84,7 @@ def environment():
     return {
         key: value
         for key, value in os.environ.items()
-        if key == "PEL_WORKERS" or not key.startswith("PEL_")
+        if key in ("PEL_WORKERS", "PEL_CACHE_SIZE") or not key.startswith("PEL_")
     }
 
 
@@ -444,9 +447,17 @@ def explain(message, origins, reasons=""):
         if name == match[1]:
             return (
                 f"line {place[0]}: the proof of the machine code of '{place[1]}' "
-                f"failed; this is a gap in the prover, not in the contracts\n{message}"
+                "failed; either a condition does not hold here, or the prover "
+                f"has a gap\n{message}"
             )
     return message
+
+
+def weakened(frames, name):
+    spec, kind = name.removeprefix("spec_").rsplit("_", 1)
+    old = kind == "same" and frames.count(name) == 1
+    form = "takes its old form" if old else "is left out"
+    return f"the frame theorem '{kind}' of '{spec}' was refused and {form}"
 
 
 def dependencies(proofs):
@@ -489,23 +500,32 @@ class Undecided(RuntimeError):
     pass
 
 
-def build_native(binary):
-    program = HERE / "examples/holcheck.pel"
+def build_native(binary, records=False):
+    name = "holrecords" if records else "holcheck"
+    program = HERE / f"examples/{name}.pel"
     tool = binary / "pel-core"
     system = "macos" if sys.platform == "darwin" else "linux"
-    parts = [program, *used_files(program, system), HERE / "program.py", tool]
-    key = digest(b"".join(digest(p.read_bytes()).encode() for p in parts))
-    out = (binary / f"holcheck-{key[:16]}").resolve()
+    used = used_files(program, system)
+    texts = {p: p.read_bytes() for p in (program, *used, HERE / "program.py", tool)}
+    sizes = NATIVE_ROOMS
+    if records:
+        places = [program.with_name(f"{x}.pel") for x in ("replay", "verdict")]
+        *made, sizes = enlarged(*(texts[p].decode() for p in places))
+        texts.update(zip(places, (x.encode() for x in made), strict=True))
+    key = digest(b"".join(map(bytes.fromhex, map(digest, texts.values()))))
+    out = (binary / f"{name}-{key[:16]}").resolve()
     if not out.exists():
         with tempfile.TemporaryDirectory(dir=binary) as folder:
-            fresh = Path(folder) / "holcheck"
-            rooms = (f"--room={name}={size}" for name, size in NATIVE_ROOMS.items())
+            fresh = Path(folder) / name
+            for path in (program, *used):
+                (Path(folder) / path.name).write_bytes(texts[path])
+            rooms = (f"--room={room}={size}" for room, size in sizes.items())
             invoke(
                 sys.executable,
                 "-IB",
                 HERE / "program.py",
-                program,
-                "holcheck",
+                Path(folder) / program.name,
+                name,
                 "--system",
                 system,
                 "--out",
@@ -516,10 +536,21 @@ def build_native(binary):
     return out
 
 
-def check_native(checker, proofs, image, sha):
+def choose_native(args):
+    if args.pel and args.records:
+        raise SystemExit("choose --pel or --records")
+    if getattr(args, "claim", None) and not (args.pel or args.records):
+        raise SystemExit("--claim needs --pel or --records")
+    if args.pel or args.records:
+        return build_native(args.bin, args.records)
+    return None
+
+
+def check_native(checker, proofs, image, sha, claim=None):
     proofs = expand(proofs)
     pieces = sum(p.piece for p in proofs)
-    command = [sys.executable, "-IB", HERE / "check/native.py", checker]
+    command = [sys.executable, "-IB", HERE / "check/native.py"]
+    command += [checker] if claim is None else ["--claim", checker]
     command += [HERE / "examples/checker/logic.trace", image, sha]
     command += ["--pieces", str(pieces)] if pieces else []
     command += [arg for p in proofs for arg in (p.path, p.sha)]
@@ -529,9 +560,42 @@ def check_native(checker, proofs, image, sha):
         raise Rejected(why)
     if run.returncode:
         raise Undecided(why or f"native.py stopped with {run.returncode}")
+    if claim is not None:
+        Path(claim).write_bytes(run.stdout)
 
 
 NATIVE_ROOMS = {"m": 6157243392, "text": 1 << 30}
+LOG_PARTS = {
+    "LOGGED": 1,
+    "TAGS": 2,
+    "HEADS": 3,
+    "HOMES": 6,
+    "PROOFS": 6,
+    **dict.fromkeys(("OWNERS", "SHUT", "LOGS", "BOOK", "WORDS", "TABLE"), 7),
+}
+
+
+def size_of(source, name):
+    return int(re.search(rf"\bconst {name}: usize = (\d+);", source)[1])
+
+
+def moved(source, name, more):
+    old = size_of(source, name)
+    text = f"const {name}: usize = "
+    return source.replace(f"{text}{old};", f"{text}{old + more};")
+
+
+def enlarged(kernel, layout, lines=1 << 26, cells=1 << 27):
+    longer = lines - size_of(kernel, "LOGGED")
+    wider = cells + size_of(layout, "HEAD") - size_of(layout, "STORE")
+    for name, parts in LOG_PARTS.items():
+        kernel = moved(kernel, name, parts * longer)
+    for name in ("STORE", "MEMO", "STATE"):
+        layout = moved(layout, name, wider)
+    room = NATIVE_ROOMS["m"] + 4 * (wider + 15 * longer)
+    return kernel, layout, {**NATIVE_ROOMS, "m": room}
+
+
 OUTPUT = object()
 LEAF, CALLER = "16", "18"
 
@@ -654,19 +718,24 @@ class Session(contextlib.ExitStack):
         theories,
         checker=None,
         native=None,
+        claim=None,
         *,
         scalar=False,
         apart=False,
         cache=OUTPUT,
+        frames=False,
     ):
         super().__init__()
         self.division = "split" if apart else "prove"
+        self.asked = ("frames",) if frames else ()
+        self.weakened = []
         self.cache = shared_cache() if cache is OUTPUT else cache
         try:
             self.bin = binaries.resolve()
             self.store = Path(self.enter_context(tempfile.TemporaryDirectory()))
             self.checker = checker
             self.native = native
+            self.claim = claim
             self.scalar = scalar
             self.pool = self.enter_context(ThreadPoolExecutor(max_workers=2))
             prover = ("pel-prover", "--worker", "--preload", str(len(MODEL)))
@@ -706,7 +775,8 @@ class Session(contextlib.ExitStack):
         return self.compiler.render(("chosen.pel",), *request)[0]
 
     def propose(self, source, image, destination, *again):
-        stored = () if self.cache is None else (self.cache, *again)
+        again = (*self.asked, *again)
+        stored = (self.cache or "-", *again) if self.cache or again else ()
         files = (*SCRIPTS, "reasons.txt", "origins.tsv", "search.txt")
         if image is None:
             files = (*CONTRACT, "body.bin", "body.txt", *files)
@@ -735,16 +805,30 @@ class Session(contextlib.ExitStack):
         if image is not None:
             (destination / "body.bin").write_bytes(image)
         _, reused, goals = self.propose(source, image, destination)
-        again = []
+        frames, again = [], []
 
         def renew(message):
             found = re.search(r": line \d+: (\w+):", message)
+            if found and re.fullmatch(FRAME, found[1]):
+                changed = False
+                while not changed and frames.count(found[1]) < 2:
+                    frames.append(found[1])
+                    names = (*frames, *again)
+                    try:
+                        made = self.propose(source, image, destination, *names)
+                    except Rejected as e:
+                        note = weakened(frames, found[1])
+                        raise Rejected(f"{e}\nnote: {note}\n{message}") from e
+                    changed = made[0]
+                if changed:
+                    self.weakened.append(weakened(frames, found[1]))
+                return changed
             if not reused or len(again) > 1:
                 return False
             if not again and found and found[1] not in reused:
                 return False
             again.append("*" if again or not found else found[1])
-            return self.propose(source, image, destination, *again)[0]
+            return self.propose(source, image, destination, *frames, *again)[0]
 
         return renew, goals
 
@@ -924,10 +1008,11 @@ class Session(contextlib.ExitStack):
         if self.native is not None:
             before = time.perf_counter()
             try:
-                check_native(self.native, proofs, *image)
+                check_native(self.native, proofs, *image, self.claim)
             except Rejected as e:
                 raise Disagreement(f"Go accepts, holcheck refuses: {e}") from e
-            receipt.update(Pel=True, PelMs=measure(before))
+            records = Path(self.native).name.startswith("holrecords")
+            receipt.update(Pel=True, Records=records, PelMs=measure(before))
         if output is not None:
             publish(output, folder, proofs, receipt, request, compact)
         return receipt
@@ -1305,7 +1390,13 @@ def main():
     )
     parser.add_argument("--out", type=Path)
     parser.add_argument("--python", action="store_true")
+    parser.add_argument(
+        "--claim", type=Path, help="write the proved claim, with --pel or --records"
+    )
     parser.add_argument("--pel", action="store_true", help="check with holcheck too")
+    parser.add_argument(
+        "--records", action="store_true", help="check with holrecords, for large proofs"
+    )
     parser.add_argument("--compact", action="store_true")
     choose = parser.add_mutually_exclusive_group()
     choose.add_argument("--policy", type=Path)
@@ -1340,7 +1431,8 @@ def main():
         args.bin,
         ROOT / "prover/theories",
         ROOT / "hol/check.py" if args.python else None,
-        native=build_native(args.bin) if args.pel else None,
+        native=choose_native(args),
+        claim=args.claim,
     ) as session:
         if args.function:
             source = session.choose(source, args.function, imports(args.source))
@@ -1370,6 +1462,8 @@ def main():
                 interface=interface,
                 callers=callers,
             )
+        for note in session.weakened:
+            print(f"note: {note}; this is a gap in the prover", file=sys.stderr)
         print(json.dumps(receipt, indent=2))
 
 

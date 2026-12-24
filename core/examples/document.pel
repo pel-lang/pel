@@ -1,6 +1,11 @@
 use double;
 use value;
+use nesting;
 use integer;
+use spelling;
+use events;
+use refusals;
+use reader;
 
 enum Reply { Ok, Invalid, Range, Full }
 
@@ -33,41 +38,22 @@ const HEAD: usize = 2;
 const ROOM: usize = SCRATCH + 4;
 const SPACES: usize = 2314885530818453536;
 
-fn plain(c: u8) -> usize
-    ensures result == meaning(c), result < 128
-{
-    if c == b'n' { return 10; }
-    if c == b'"' || c == b'\\' || c == b'/' { return c; }
-    if c == b't' { return 9; }
-    if c == b'r' { return 13; }
-    if c == b'b' { return 8; }
-    if c == b'f' { return 12; }
-    return 0;
-}
-
-fn nibble(c: u8) -> usize
-    ensures result == hex(c), result <= 16
-{
-    if c >= b'0' && c <= b'9' { return c - b'0'; }
-    if c >= b'a' && c <= b'f' { return c - 87; }
-    if c >= b'A' && c <= b'F' { return c - 55; }
-    return 16;
-}
-
 fn skip(s: &[u8], from: usize) -> usize
     requires from <= s.len()
-    ensures from <= result, result <= s.len()
+    ensures from <= result, result <= s.len(), result < s.len() ==> blank(s[result]) == false, forall j in from..result: blank(s[j]) == true
 {
     let mut i = from;
     while i < s.len()
-        invariant from <= i, i <= s.len()
+        invariant from <= i, i <= s.len(), forall j in from..i: blank(s[j]) == true
     {
         if s.len() - i >= 8 && s.read_u64_le(i) == SPACES {
+            assert forall j in i..i + 8: blank(s[j]) == true;
             i = i + 8;
             continue;
         }
         let c = s[i];
         if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
+            assert blank(s[i]) == true;
             i = i + 1;
             continue;
         }
@@ -76,205 +62,11 @@ fn skip(s: &[u8], from: usize) -> usize
     return i;
 }
 
-fn rune(s: &[u8], at: usize) -> usize
-    requires at < s.len()
-    ensures result <= 4, at + result <= s.len(), result != 1,
-        result == 2 ==> s[at] >= 194 && s[at] < 224 && tail(s[at + 1]) == true,
-        result == 3 ==> s[at] >= 224 && s[at] < 240 && tail(s[at + 1]) == true && tail(s[at + 2]) == true,
-        result == 3 ==> s[at] == 224 ==> s[at + 1] >= 160,
-        result == 3 ==> s[at] == 237 ==> s[at + 1] < 160,
-        result == 4 ==> s[at] >= 240 && s[at] <= 244 && tail(s[at + 1]) == true && tail(s[at + 2]) == true && tail(s[at + 3]) == true,
-        result == 4 ==> s[at] == 240 ==> s[at + 1] >= 144,
-        result == 4 ==> s[at] == 244 ==> s[at + 1] < 144
-{
-    let a = s[at];
-    let left = s.len() - at;
-    if a < 224 {
-        if a < 194 || left < 2 { return 0; }
-        if s[at + 1] >> 6 != 2 { return 0; }
-        return 2;
-    }
-    if left < 3 { return 0; }
-    let b = s[at + 1];
-    if b >> 6 != 2 || s[at + 2] >> 6 != 2 { return 0; }
-    if a < 240 {
-        if a == 224 && b < 160 { return 0; }
-        if a == 237 && b >= 160 { return 0; }
-        return 3;
-    }
-    if left < 4 || a > 244 { return 0; }
-    if s[at + 3] >> 6 != 2 { return 0; }
-    if a == 240 && b < 144 { return 0; }
-    if a == 244 && b >= 144 { return 0; }
-    return 4;
-}
-
-fn unit(s: &[u8], at: usize) -> usize
-    requires at <= s.len()
-    ensures result <= 65536, result < 65536 ==> at + 4 <= s.len(),
-        result < 65536 ==> hex(s[at]) < 16 && hex(s[at + 1]) < 16 && hex(s[at + 2]) < 16 && hex(s[at + 3]) < 16,
-        result < 65536 ==> result == four(s[at], s[at + 1], s[at + 2], s[at + 3])
-{
-    if s.len() - at < 4 { return 65536; }
-    let a = nibble(s[at]);
-    let b = nibble(s[at + 1]);
-    let c = nibble(s[at + 2]);
-    let d = nibble(s[at + 3]);
-    if a > 15 || b > 15 || c > 15 || d > 15 { return 65536; }
-    return a * 4096 + b * 256 + c * 16 + d;
-}
-
-fn escape(out: &mut [u8], to: usize, s: &[u8], at: usize) -> (usize, usize)
-    requires at < s.len(), to <= out.len(), s.len() - at <= out.len() - to
-    ensures result.0 <= s.len(), result.0 > 0 ==> at < result.0,
-        result.0 > 0 ==> to < result.1 && result.1 + at <= to + result.0,
-        at + 4 < s.len() && result.0 > 0 && result.1 == to + 1 ==> out[to] == four(s[at + 1], s[at + 2], s[at + 3], s[at + 4]),
-        at + 4 < s.len() && result.0 > 0 && result.1 == to + 2 ==> (out[to] - 192) * 64 + (out[to + 1] - 128) == four(s[at + 1], s[at + 2], s[at + 3], s[at + 4]),
-        at + 4 < s.len() && result.0 > 0 && result.1 == to + 3 ==> (out[to] - 224) * 4096 + (out[to + 1] - 128) * 64 + (out[to + 2] - 128) == four(s[at + 1], s[at + 2], s[at + 3], s[at + 4]),
-        result.0 > 0 ==> at + 4 < s.len(),
-        result.0 > 0 && result.1 == to + 4 ==> at + 10 < s.len(),
-        at + 10 < s.len() && result.0 > 0 && result.1 == to + 4 ==> (out[to] - 240) * 262144 + (out[to + 1] - 128) * 4096 + (out[to + 2] - 128) * 64 + (out[to + 3] - 128)
-            == 65536 + (four(s[at + 1], s[at + 2], s[at + 3], s[at + 4]) - 55296) * 1024 + (four(s[at + 7], s[at + 8], s[at + 9], s[at + 10]) - 56320),
-        forall j in 0..to: out[j] == old(out[j])
-{
-    let x = unit(s, at + 1);
-    if x < 128 {
-        out[to] = x;
-        return (at + 5, to + 1);
-    }
-    if x < 2048 {
-        out[to] = 192 + (x >> 6);
-        out[to + 1] = 128 + (x & 63);
-        return (at + 5, to + 2);
-    }
-    if x >= 65536 { return (0, 0); }
-    if x < 55296 || x >= 57344 {
-        out[to] = 224 + (x >> 12);
-        out[to + 1] = 128 + (x >> 6 & 63);
-        out[to + 2] = 128 + (x & 63);
-        return (at + 5, to + 3);
-    }
-    if x >= 56320 || s.len() - at < 11 { return (0, 0); }
-    if s[at + 5] != b'\\' || s[at + 6] != b'u' { return (0, 0); }
-    let y = unit(s, at + 7);
-    if y < 56320 || y >= 57344 { return (0, 0); }
-    let code = 65536 + (x - 55296) * 1024 + (y - 56320);
-    let third = code >> 6;
-    let second = third >> 6;
-    out[to] = 240 + (second >> 6);
-    out[to + 1] = 128 + (second & 63);
-    out[to + 2] = 128 + (third & 63);
-    out[to + 3] = 128 + (code & 63);
-    return (at + 11, to + 4);
-}
-
-fn copy(out: &mut [u8], to: usize, s: &[u8], from: usize, end: usize) -> usize
-    requires from <= end, end <= s.len(), to + (end - from) <= out.len()
-    ensures result == to + (end - from),
-        forall j in 0..end - from: out[to + j] == s[from + j],
-        forall j in 0..to: out[j] == old(out[j])
-{
-    let mut i = from;
-    let mut o = to;
-    while end - i >= 8
-        invariant from <= i, i <= end, end <= s.len(), o + from == to + i,
-            forall j in 0..i - from: out[to + j] == s[from + j],
-            forall j in 0..to: out[j] == old(out[j])
-    {
-        out.write_u64_le(o, s.read_u64_le(i));
-        i = i + 8;
-        o = o + 8;
-    }
-    while i < end
-        invariant from <= i, i <= end, end <= s.len(), o + from == to + i,
-            forall j in 0..i - from: out[to + j] == s[from + j],
-            forall j in 0..to: out[j] == old(out[j])
-    {
-        out[o] = s[i];
-        i = i + 1;
-        o = o + 1;
-    }
-    return o;
-}
-
-fn decode(out: &mut [u8], s: &[u8], from: usize, first: usize, used: usize) -> (usize, usize, usize)
-    requires from <= first, first <= s.len(), used <= from, s.len() <= out.len()
-    ensures result.0 <= s.len(), result.0 > 0 ==> first < result.0 && result.2 <= result.0
-{
-    let mut i = first;
-    let mut o = copy(out, used, s, from, first);
-    while i < s.len()
-        invariant first <= i, i <= s.len(), s.len() <= out.len(), used <= o, o <= i
-    {
-        if s.len() - i >= 8 {
-            let x = s.read_u64_le(i);
-            out.write_u64_le(o, x);
-            let low = x.wrapping_add(16131858542891098080);
-            let quote = (x ^ 2459565876494606882).wrapping_add(18374403900871474943);
-            let slash = (x ^ 6655295901103053916).wrapping_add(18374403900871474943);
-            let marks = (x | low | quote | slash) & 9259542123273814144;
-            let more = marks.trailing_zeros() >> 3;
-            i = i + more;
-            o = o + more;
-            if more == 8 { continue; }
-        }
-        let c = s[i];
-        if c == b'\\' {
-            i = i + 1;
-            if i == s.len() { return (0, i, 0); }
-            let e = s[i];
-            if e == b'u' {
-                let (next, to) = escape(out, o, s, i);
-                if next == 0 { return (0, i, 0); }
-                i = next;
-                o = to;
-                continue;
-            }
-            let mut p = e;
-            if e != b'/' && e != b'"' && e != b'\\' {
-                p = plain(e);
-                if p == 0 { return (0, i, 0); }
-            }
-            out[o] = p;
-            i = i + 1;
-            o = o + 1;
-            continue;
-        }
-        if c == b'"' { return (i + 1, DECODED + (o - used << 8), o); }
-        if c < 32 { return (0, i, 0); }
-        let place = i;
-        while s.len() - i >= 4
-            invariant place <= i, i <= s.len(), used <= o, o <= i
-        {
-            let three = s.read_u32_le(i);
-            if three & 12632304 != 8421600 { break; }
-            let kind = three & 8207;
-            if kind == 0 || kind == 8205 { break; }
-            out.write_u32_le(o, three);
-            i = i + 3;
-            o = o + 3;
-        }
-        if i > place { continue; }
-        let mut end = i + 1;
-        if c >= 128 {
-            let n = rune(s, i);
-            if n == 0 { return (0, i, 0); }
-            end = i + n;
-        }
-        while i < end
-            invariant first <= i, i <= end, end <= s.len(), used <= o, o <= i
-        {
-            out[o] = s[i];
-            i = i + 1;
-            o = o + 1;
-        }
-    }
-    return (0, i, 0);
-}
-
 fn exponent(s: &[u8], from: usize) -> (usize, usize, usize)
     requires from <= s.len()
-    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0, result.1 < 11 * FAR
+    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0, result.1 < 11 * FAR,
+        result.0 > 0 ==> powered(s, from, result.0) == true, result.0 > 0 ==> halted(s, result.0) == true,
+        result.0 == 0 ==> powerless(s, from) == true
 {
     let mut i = from;
     let mut e = 0;
@@ -284,51 +76,78 @@ fn exponent(s: &[u8], from: usize) -> (usize, usize, usize)
         i = i + 1;
     }
     let start = i;
+    assert start == from || start == from + 1 && (s[from] == 43 || s[from] == 45);
+    figure_none(s, start, start);
     while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-        invariant from <= start, start <= i, i <= s.len(), e < 11 * FAR
+        invariant from <= start, start <= i, i <= s.len(), e < 11 * FAR, figures(s, start, i) == true
     {
         if e < FAR { e = e * 10 + (s[i] - b'0'); }
+        figure_more(s, start, i);
         i = i + 1;
     }
-    if i == start { return (0, 0, 0); }
+    halted_make(s, i);
+    if i == start {
+        powerless_make(s, from, start);
+        return (0, 0, 0);
+    }
+    powered_at(s, from, start, i);
     return (i, e, minus);
 }
 
 fn scaled_bits(end: usize, w: u64, digits: usize, scale: usize) -> (usize, usize, usize)
     requires scale <= 4 * BIAS
-    ensures result.0 == end, result.1 == 0 || result.1 == DOUBLE || result.1 == HARD
+    ensures result.0 == end, result.1 == DOUBLE || result.1 == HARD
 {
     if digits > 19 { return (end, HARD, 0); }
     let bits = scaled(w, scale, BIAS);
     return (end, DOUBLE, bits);
 }
 
-fn finish(s: &[u8], at: usize, w: u64, digits: usize, shift: usize) -> (usize, usize, usize)
-    requires at <= s.len(), s.len() < FAR, shift <= at
-    ensures result.0 <= s.len(), result.0 > 0 ==> at <= result.0,
+fn finish(s: &[u8], from: usize, at: usize, w: u64, digits: usize, shift: usize) -> (usize, usize, usize)
+    requires 0 < at, at <= s.len(), s.len() < FAR, shift <= at, partly(s, from, at) == true
+    ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> at <= result.0,
+        result.0 > 0 ==> real(s, from, result.0) == true,
+        result.0 > 0 ==> result.1 == DOUBLE || result.1 == HARD,
         result.1 == 0 || result.1 == DOUBLE || result.1 == HARD
 {
-    if at == s.len() || s[at] | 32 != b'e' { return scaled_bits(at, w, digits, BIAS - shift); }
+    if at == s.len() || s[at] != b'e' && s[at] != b'E' {
+        partly_end(s, from, at);
+        return scaled_bits(at, w, digits, BIAS - shift);
+    }
     let (end, e, minus) = exponent(s, at + 1);
-    if end == 0 { return (0, 0, at); }
+    if end == 0 {
+        power_lost(s, from, at);
+        return (0, 0, at);
+    }
+    partly_tenth(s, from, at, end);
     if minus == 1 { return scaled_bits(end, w, digits, BIAS - shift - e); }
     return scaled_bits(end, w, digits, BIAS - shift + e);
 }
 
-fn fractional(s: &[u8], start: usize, dot: usize, whole: u64) -> (usize, usize, usize)
-    requires start < dot, dot < s.len(), s.len() < FAR
-    ensures result.0 <= s.len(), result.0 > 0 ==> dot <= result.0,
+fn fractional(s: &[u8], from: usize, start: usize, dot: usize, whole: u64) -> (usize, usize, usize)
+    requires start < dot, dot < s.len(), s.len() < FAR,
+        mantissa(s, from, dot, state(s, from) / 128) == true, s[dot] == 46 || s[dot] == 101 || s[dot] == 69
+    ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> dot <= result.0,
+        result.0 > 0 ==> real(s, from, result.0) == true,
+        result.0 > 0 ==> result.1 == DOUBLE || result.1 == HARD,
         result.1 == 0 || result.1 == DOUBLE || result.1 == HARD
 {
-    if s[dot] != b'.' { return finish(s, dot, whole, dot - start, 0); }
+    if s[dot] != b'.' {
+        partly_bare(s, from, dot);
+        return finish(s, from, dot, whole, dot - start, 0);
+    }
+    figure_none(s, dot + 1, dot + 1);
     let mut i = dot + 1;
     let mut w = whole;
     while s.len() - i >= 8
-        invariant dot < i, i <= s.len()
+        invariant dot < i, i <= s.len(), figures(s, dot + 1, i) == true
     {
         let x = s.read_u64_le(i);
-        let y = x.wrapping_add(434041037028460038) & 17361641481138401520;
-        if x & 17361641481138401520 | y >> 4 != 3689348814741910323 { break; }
+        let y = x ^ 3472328296227680304;
+        let z = ((y & 9187201950435737471).wrapping_add(8536140394893047414) | y) & 9259542123273814144;
+        if z != 0 { break; }
+        assert forall j in i..i + 8: digit(s[j]) == true;
+        figures_more(s, dot + 1, i, 8, 8);
         let two = (x & 1085102592571150095).wrapping_mul(2561) >> 8;
         let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
         let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
@@ -336,14 +155,20 @@ fn fractional(s: &[u8], start: usize, dot: usize, whole: u64) -> (usize, usize, 
         i = i + 8;
     }
     while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-        invariant dot < i, i <= s.len()
+        invariant dot < i, i <= s.len(), figures(s, dot + 1, i) == true
     {
+        figure_more(s, dot + 1, i);
         w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
         i = i + 1;
     }
     let shift = i - dot - 1;
-    if shift == 0 { return (0, 0, i); }
-    return finish(s, i, w, dot - start + shift, shift);
+    assert i < s.len() ==> digit(s[i]) == false;
+    if shift == 0 {
+        dot_lost(s, from, dot);
+        return (0, 0, i);
+    }
+    dotted_partly(s, from, dot, i);
+    return finish(s, from, i, w, dot - start + shift, shift);
 }
 
 fn natural(s: &[u8], from: usize) -> (usize, u64, usize)
@@ -351,50 +176,78 @@ fn natural(s: &[u8], from: usize) -> (usize, u64, usize)
     ensures from <= result.0, result.0 <= s.len(),
         forall j in from..result.0: s[j] >= 48 && s[j] <= 57,
         result.0 < s.len() ==> s[result.0] < 48 || s[result.0] > 57,
+        figures(s, from, result.0) == true, halted(s, result.0) == true, result.2 > 0 ==> decimal(s, from, result.0) > 18446744073709551615,
         result.2 == 0 ==> result.1 == decimal(s, from, result.0)
 {
     let mut i = from;
     let mut w = 0;
     let mut over = 0;
     none(s, from, from);
+    figure_none(s, from, from);
     while i < s.len()
         invariant from <= i, i <= s.len(),
             forall j in from..i: s[j] >= 48 && s[j] <= 57,
+            figures(s, from, i) == true, over > 0 ==> decimal(s, from, i) > 18446744073709551615,
             over == 0 ==> w == decimal(s, from, i)
     {
         let c = s[i];
-        if c < 48 || c > 57 { return (i, w, over); }
+        if c < 48 || c > 57 {
+            halted_here(s, i);
+            return (i, w, over);
+        }
         if w > 1844674407370955161 || w == 1844674407370955161 && c > 53 { over = 1; }
         digit_more(s, from, i);
+        figure_more(s, from, i);
         if over == 0 { w = w * 10 + (c - 48); }
         i = i + 1;
     }
+    halted_make(s, i);
     return (i, w, over);
 }
 
 fn settle(s: &[u8], from: usize, start: usize, end: usize, w: u64, over: usize) -> (usize, usize, usize)
     requires from <= start, start < end, end <= s.len(), s.len() < FAR,
-        over == 0 ==> w == decimal(s, start, end)
-    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0,
+        launched(s, from) == true, placed(s, from, start) == true, figures(s, start, end) == true, sole(s, start, end) == true,
+        over > 0 ==> decimal(s, start, end) > 18446744073709551615, over == 0 ==> w == decimal(s, start, end)
+    ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
+        result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 && result.1 != HARD ==> answered(s, from, result.0, result.1, result.2) == true,
+        result.0 > 0 && result.1 == HARD ==> oversize(s, from, start, result.0) == true,
         result.1 == NATURAL ==> result.0 == end && result.2 == decimal(s, start, end),
         result.1 == NATURAL ==> start == from || result.2 == 0,
         result.1 == NEGATIVE ==> from < start,
         result.1 == NEGATIVE ==> result.0 == end && result.2 > 0 && result.2 - 1 + decimal(s, start, end) == 18446744073709551615
 {
-    if end < s.len() && (s[end] == b'.' || s[end] | 32 == b'e') {
-        let (last, tag, bits) = fractional(s, start, end, w);
+    settle_read(s, from, start, end);
+    placed_parts(s, from, start);
+    if end < s.len() && (s[end] == b'.' || s[end] == b'e' || s[end] == b'E') {
+        let (last, tag, bits) = fractional(s, from, start, end, w);
+        real_maybe(s, from, start, last, bits);
+        real_maybe(s, from, start, last, bits | 1 << 63);
         if tag == DOUBLE && start > from { return (last, tag, bits | 1 << 63); }
         return (last, tag, bits);
     }
-    if over > 0 { return (end, HARD, 0); }
-    if start == from || w == 0 { return (end, NATURAL, w); }
-    if w > 1 << 63 { return (end, HARD, 0); }
+    settle_ends(s, from, start, end);
+    if over > 0 {
+        oversize_make(s, from, start, end);
+        return (end, HARD, 0);
+    }
+    if start == from || w == 0 {
+        answered_natural(s, from, end, w);
+        return (end, NATURAL, w);
+    }
+    if w > 1 << 63 {
+        oversize_make(s, from, start, end);
+        return (end, HARD, 0);
+    }
+    answered_negative(s, from, end, 18446744073709551615 - w + 1);
     return (end, NEGATIVE, 18446744073709551615 - w + 1);
 }
 
 fn unsigned(s: &[u8], from: usize, start: usize) -> (usize, usize, usize)
-    requires from <= start, start < s.len(), s.len() < FAR
-    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0,
+    requires from <= start, start < s.len(), s.len() < FAR, launched(s, from) == true, placed(s, from, start) == true, digit(s[from]) == true || s[from] == 45
+    ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
+        result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 && result.1 != HARD ==> answered(s, from, result.0, result.1, result.2) == true,
+        result.0 > 0 && result.1 == HARD ==> oversize(s, from, start, result.0) == true,
         result.1 == NATURAL ==> result.2 == decimal(s, start, result.0),
         result.1 == NATURAL ==> start == from || result.2 == 0,
         result.1 == NEGATIVE ==> from < start,
@@ -403,132 +256,214 @@ fn unsigned(s: &[u8], from: usize, start: usize) -> (usize, usize, usize)
     if s[start] == b'0' {
         none(s, start, start);
         digit_more(s, start, start);
+        figure_none(s, start, start);
+        figure_more(s, start, start);
+        sole_make(s, start, start + 1);
         return settle(s, from, start, start + 1, 0, 0);
     }
     let (end, w, over) = natural(s, start);
-    if end <= start { return (0, 0, start); }
+    if end <= start {
+        placed_parts(s, from, start);
+        sign_lost(s, from);
+        return (0, 0, start);
+    }
+    sole_make(s, start, end);
     return settle(s, from, start, end, w, over);
 }
 
 fn digits(s: &[u8], from: usize) -> (usize, usize, usize)
-    requires from < s.len(), s.len() < FAR
-    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0,
+    requires from < s.len(), s.len() < FAR, launched(s, from) == true, digit(s[from]) == true || s[from] == 45
+    ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
+        result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 && result.1 != HARD ==> answered(s, from, result.0, result.1, result.2) == true,
+        result.0 > 0 && result.1 == HARD && s[from] == 45 ==> oversize(s, from, from + 1, result.0) == true,
+        result.0 > 0 && result.1 == HARD && s[from] != 45 ==> oversize(s, from, from, result.0) == true,
         result.1 == NATURAL && s[from] != 45 ==> result.2 == decimal(s, from, result.0),
         result.1 == NATURAL && s[from] == 45 ==> result.2 == 0,
         result.1 == NEGATIVE ==> s[from] == 45 && result.2 > 0,
         result.1 == NEGATIVE ==> result.2 - 1 + decimal(s, from + 1, result.0) == 18446744073709551615
 {
     if s[from] == b'-' {
-        if from + 1 == s.len() { return (0, 0, from + 1); }
+        if from + 1 == s.len() {
+            sign_lost(s, from);
+            return (0, 0, from + 1);
+        }
+        placed_make(s, from, from + 1);
         return unsigned(s, from, from + 1);
     }
+    placed_make(s, from, from);
     return unsigned(s, from, from);
 }
 
 fn tagged(s: &[u8], from: usize, end: usize) -> usize
     requires from <= end, end <= s.len()
-    ensures result == DOUBLE || result == LARGE
+    ensures result == DOUBLE || result == LARGE,
+        result == LARGE ==> figures(s, from, end) == true, result == DOUBLE ==> figures(s, from, end) == false
 {
     let mut i = from;
+    figure_none(s, from, from);
     while i < end
-        invariant from <= i, i <= end, end <= s.len()
+        invariant from <= i, i <= end, end <= s.len(), figures(s, from, i) == true
     {
-        if s[i] < b'0' || s[i] > b'9' { return DOUBLE; }
+        if s[i] < b'0' || s[i] > b'9' {
+            figures_lost(s, from, i, end);
+            return DOUBLE;
+        }
+        figure_more(s, from, i);
         i = i + 1;
     }
     return LARGE;
 }
 
 fn number(big: &mut [u64], s: &[u8], from: usize) -> (usize, usize, u64)
-    requires from < s.len(), SCRATCH <= big.len(), s.len() < FAR
-    ensures result.0 <= s.len(), result.0 > 0 ==> from < result.0
+    requires from < s.len(), SCRATCH <= big.len(), s.len() < FAR, launched(s, from) == true, digit(s[from]) == true || s[from] == 45
+    ensures result.0 == 0 ==> valid(s) == false, result.0 <= s.len(), result.0 > 0 ==> from < result.0,
+        result.0 > 0 ==> ranged(s, from, result.0) == true, result.0 > 0 ==> answered(s, from, result.0, result.1, result.2) == true
 {
     let (end, word, data) = digits(s, from);
     if word != HARD || end == 0 { return (end, word, data); }
     if s[from] == b'-' {
         let tag = tagged(s, from + 1, end);
         let bits = precise(big, s, from + 1, end);
+        placed_make(s, from, from + 1);
+        answered_hard(s, from, from + 1, end, tag, bits | 1 << 63);
         return (end, tag, bits | 1 << 63);
     }
     let tag = tagged(s, from, end);
     let bits = precise(big, s, from, end);
+    placed_make(s, from, from);
+    answered_hard(s, from, from, end, tag, bits);
     return (end, tag, bits);
 }
 
-fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize, end: usize, sum: usize) -> (usize, usize, usize, usize, usize, usize, usize)
-    requires from <= s.len(), top + 2 <= size, size <= tape.len(), tape.len() < FAR, s.len() < FAR
+fn plain_values(tape: &mut [u64], s: &[u8], out: &[u8], from: usize, size: usize, top: usize, end: usize, sum: usize, used: usize) -> (usize, usize, usize, usize, usize, usize, usize)
+    requires from <= s.len(), top + 2 <= size, size <= tape.len(), tape.len() < FAR, s.len() < FAR,
+        loose(tape, out, s, from, size, top, end, sum, used) == true
     ensures from <= result.1, result.1 <= result.2, result.2 <= s.len(),
         result.4 + 2 <= result.3, result.3 <= tape.len(),
         result.0 == WORDS || result.0 == DIGITS ==> result.3 + ROOM <= tape.len(),
-        result.0 == DIGITS ==> result.1 < s.len(), result.0 <= DIGITS
+        result.0 == DIGITS ==> result.1 < s.len(), result.0 <= DIGITS,
+        result.0 == BROKEN ==> valid(s) == false, result.0 == FULL ==> too_short(tape, s) == true,
+        result.0 == DONE ==> valid(s) == true, result.0 == DONE ==> represented(tape, out, s, used, s.len()) == true, result.0 == DONE ==> result.3 == entry(s, s.len()),
+        result.0 == WORDS ==> texting(tape, out, s, result.1, result.2, result.3, result.4, result.5, result.6, used) == true,
+        result.0 == SPLIT ==> named(tape, out, s, result.1, result.3, result.4, result.6, used) == true,
+        result.0 == DIGITS ==> tight(tape, out, s, result.1, result.3, result.4, result.5, result.6, used) == true,
+        result.0 == DIGITS ==> result.5 != 257 && (digit(s[result.1]) == true || s[result.1] == 45)
 {
     let mut i = from;
     let mut n = size;
     let mut up = top;
     let mut close = end;
     let mut count = sum;
+    loose_late(tape, out, s, i, n, up, close, count, used);
     while i < s.len()
-        invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len()
+        invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len(), loose(tape, out, s, i, n, up, close, count, used) == true, i >= s.len() ==> tight(tape, out, s, i, n, up, close, count, used) == true
     {
         while i < s.len()
-            invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len()
+            invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len(), loose(tape, out, s, i, n, up, close, count, used) == true, i >= s.len() ==> tight(tape, out, s, i, n, up, close, count, used) == true
         {
             let d = s[i];
             if d == b',' {
-                if close >= ROOT { return (BROKEN, i, i, n, up, close, count); }
+                if close >= ROOT {
+                    comma_lost(tape, out, s, i, n, up, close, count, used);
+                    return (BROKEN, i, i, n, up, close, count);
+                }
+                loose_comma(tape, out, s, i, n, up, close, count, used);
                 count = count.wrapping_add(1);
                 i = i + 1;
                 if close == b'}' { close = NAMED; }
+                assert tight(tape, out, s, i, n, up, close, count, used) == true;
                 break;
             }
             if d == close {
+                loose_count(tape, out, s, i, n, up, close, count, used);
+                loose_shape(tape, out, s, i, n, up, close, count, used);
+                snapshot before = tape;
+                let first = i;
                 i = i + 1;
                 let word = tape[up];
                 let above = tape[up + 1];
-                if above >= up { return (BROKEN, i, i, n, up, close, count); }
+                loose_above(before, out, s, first, n, up, close, count, used);
+                assert above + 2 <= up;
                 if n > up + 2 { count = count.wrapping_add(1); }
-                tape[up] = close ^ 6 | count << 8;
+                tape[up] = close - 2 + (count << 8);
                 tape[up + 1] = n;
+                loose_close(before, tape, out, s, first, n, up, close, count - 1, used);
                 count = word >> 8;
                 up = above;
                 close = ROOT;
                 if up > 0 { close = (tape[up] & 255) + 2; }
+                assert close == again(tape, up);
+                loose_late(tape, out, s, i, n, up, close, count, used);
                 continue;
             }
             if d != b' ' && d != b'\n' && d != b'\r' && d != b'\t' {
-                if close < READY { return (BROKEN, i, i, n, up, close, count); }
+                if close < READY {
+                    loose_lost(tape, out, s, i, n, up, close, count, used);
+                    return (BROKEN, i, i, n, up, close, count);
+                }
+                loose_start(tape, out, s, i, n, up, close, count, used);
                 close = close & 511;
+                assert tight(tape, out, s, i, n, up, close, count, used) == true;
                 break;
             }
+            loose_blank(tape, out, s, i, n, up, close, count, used);
             i = i + 1;
             while s.len() - i >= 8
-                invariant i <= s.len()
+                invariant i <= s.len(), loose(tape, out, s, i, n, up, close, count, used) == true
             {
                 if s.read_u64_le(i) == SPACES {
+                    assert forall q in i..i + 8: blank(s[q]) == true;
+                    loose_blanks(tape, out, s, i, i + 8, n, up, close, count, used);
                     i = i + 8;
                     continue;
                 }
-                if s.read_u32_le(i) == 538976288 { i = i + 4; }
-                if s.read_u16_le(i) == 8224 { i = i + 2; }
-                if s[i] == b' ' { i = i + 1; }
+                if s.read_u32_le(i) == 538976288 {
+                    assert forall q in i..i + 4: blank(s[q]) == true;
+                    loose_blanks(tape, out, s, i, i + 4, n, up, close, count, used);
+                    i = i + 4;
+                }
+                assert loose(tape, out, s, i, n, up, close, count, used) == true;
+                if s.read_u16_le(i) == 8224 {
+                    assert forall q in i..i + 2: blank(s[q]) == true;
+                    loose_blanks(tape, out, s, i, i + 2, n, up, close, count, used);
+                    i = i + 2;
+                }
+                assert loose(tape, out, s, i, n, up, close, count, used) == true;
+                if s[i] == b' ' {
+                    loose_blank(tape, out, s, i, n, up, close, count, used);
+                    i = i + 1;
+                }
+                assert loose(tape, out, s, i, n, up, close, count, used) == true;
                 break;
             }
+            assert loose(tape, out, s, i, n, up, close, count, used) == true;
             while i < s.len() && s[i] == b' '
-                invariant i <= s.len()
+                invariant i <= s.len(), loose(tape, out, s, i, n, up, close, count, used) == true
             {
+                loose_blank(tape, out, s, i, n, up, close, count, used);
                 i = i + 1;
             }
+            loose_late(tape, out, s, i, n, up, close, count, used);
         }
+        assert tight(tape, out, s, i, n, up, close, count, used) == true;
+        tight_late(tape, out, s, i, n, up, close, count, used);
         while i < s.len()
-            invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len()
+            invariant from <= i, i <= s.len(), up + 2 <= n, n <= tape.len(), tight(tape, out, s, i, n, up, close, count, used) == true, i >= s.len() ==> loose(tape, out, s, i, n, up, close, count, used) == true
         {
             let c = s[i];
-            if n + ROOM > tape.len() { return (FULL, i, i, n, up, close, count); }
+            tight_ready(tape, out, s, i, n, up, close, count, used);
+            if n + ROOM > tape.len() {
+                tight_full(tape, out, s, i, n, up, close, count, used, ROOM);
+                return (FULL, i, i, n, up, close, count);
+            }
             if c == b'"' {
+                tight_string(tape, out, s, i, n, up, close, count, used);
+                snapshot before = tape;
+                let open = i;
                 let start = i + 1;
                 i = start;
                 while s.len() - i >= 8
-                    invariant start <= i, i <= s.len()
+                    invariant start <= i, i <= s.len(), state(s, i) == state(s, start), plainly(s, open, i) == true
                 {
                     let x = s.read_u64_le(i);
                     let y = x & 9187201950435737471;
@@ -538,87 +473,165 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                     let mut marks = (good ^ 9259542123273814144 | x) & 9259542123273814144;
                     let base = i;
                     if marks == 0 {
+                        assert forall j in i..i + 8: common(s[j]) == true;
+                        common_state(s, i, i + 8);
+                        common_run(s, open, i, i + 8);
                         i = i + 8;
                         if i - start >= 16 { break; }
                         continue;
                     }
-                    if marks & 2155905152 == 0 { i = i + 4; marks = marks >> 32; }
+                    if marks & 2155905152 == 0 {
+                        assert forall j in i..i + 4: common(s[j]) == true;
+                        common_state(s, i, i + 4);
+                        common_run(s, open, i, i + 4);
+                        i = i + 4;
+                        marks = marks >> 32;
+                    }
                     assert base <= i && i <= base + 4;
-                    if marks & 32896 == 0 { i = i + 2; marks = marks >> 16; }
+                    assert state(s, i) == state(s, start);
+                    assert plainly(s, open, i) == true;
+                    assert marks & 32896 == 0 ==> common(s[i]) == true;
+                    assert marks & 32896 == 0 ==> common(s[i + 1]) == true;
+                    assert marks & 128 == 0 ==> common(s[i]) == true;
+                    assert marks >> 16 & 128 == 0 ==> common(s[i + 2]) == true;
+                    if marks & 32896 == 0 {
+                        common_state(s, i, i + 2);
+                        common_run(s, open, i, i + 2);
+                        i = i + 2;
+                        marks = marks >> 16;
+                    }
                     assert base <= i && i <= base + 6;
-                    if marks & 128 == 0 { i = i + 1; }
+                    assert state(s, i) == state(s, start);
+                    assert plainly(s, open, i) == true;
+                    assert marks & 128 == 0 ==> common(s[i]) == true;
+                    if marks & 128 == 0 {
+                        common_state(s, i, i + 1);
+                        common_run(s, open, i, i + 1);
+                        i = i + 1;
+                    }
                     assert base <= i && i <= base + 7;
+                    assert state(s, i) == state(s, start);
+                    assert plainly(s, open, i) == true;
                     break;
                 }
+                assert start <= i && i <= s.len();
+                assert state(s, i) == state(s, start);
+                assert plainly(s, open, i) == true;
                 if i == s.len() || s[i] != b'"' {
                     while i < s.len()
-                        invariant start <= i, i <= s.len()
+                        invariant start <= i, i <= s.len(), state(s, i) == state(s, start), plainly(s, open, i) == true
                     {
                         let b = s[i];
                         if b >= 32 && b < 128 && b != b'"' && b != b'\\' {
+                            common_step(s, i);
+                            plain_more(s, open, i);
                             i = i + 1;
                             continue;
                         }
                         if b == b'"' { break; }
-                        if b < 128 { return (WORDS, start, i, n, up, close, count); }
+                        if b < 128 { texting_make(tape, out, s, start, i, n, up, close, count, used); return (WORDS, start, i, n, up, close, count); }
                         let first = i;
                         while s.len() - i >= 4
-                            invariant first <= i, i <= s.len()
+                            invariant first <= i, i <= s.len(), state(s, i) == state(s, start), plainly(s, open, i) == true
                         {
                             let lead = s[i];
                             if s.read_u32_le(i) & 12632304 != 8421600 || lead == 224 || lead == 237 { break; }
+                            three_step(s, open, i);
                             i = i + 3;
                         }
-                        if i == first { return (WORDS, start, i, n, up, close, count); }
+                        assert first <= i && i <= s.len();
+                        assert state(s, i) == state(s, start);
+                        assert plainly(s, open, i) == true;
+                        if i == first { texting_make(tape, out, s, start, i, n, up, close, count, used); return (WORDS, start, i, n, up, close, count); }
                     }
                 }
-                if i >= s.len() { return (WORDS, start, i, n, up, close, count); }
+                if i >= s.len() { texting_make(tape, out, s, start, i, n, up, close, count, used); return (WORDS, start, i, n, up, close, count); }
+                assert state(s, i) == state(s, start);
+                assert plainly(s, open, i) == true;
+                assert s[i] == 34;
                 let span = i - start;
-                tape[n] = TEXT | span << 8;
+                tape[n] = TEXT + (span << 8);
                 tape[n + 1] = start;
+                tight_text(before, tape, out, s, open, i, n, up, close, count, used);
                 n = n + 2;
                 i = i + 1;
                 if close == NAMED {
                     if i == s.len() || s[i] != b':' { return (SPLIT, i, i, n, up, close, count); }
+                    named_colon(tape, out, s, i, n, up, count, used);
                     close = b'}';
                     i = i + 1;
-                    if i < s.len() && s[i] == b' ' { i = i + 1; }
+                    if i < s.len() && s[i] == b' ' {
+                        tight_blank(tape, out, s, i, n, up, close, count, used);
+                        i = i + 1;
+                    }
+                    assert tight(tape, out, s, i, n, up, close, count, used) == true;
+                    tight_late(tape, out, s, i, n, up, close, count, used);
                     continue;
                 }
+                loose_late(tape, out, s, i, n, up, close, count, used);
                 break;
             } else if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
                 let space = i;
+                tight_blank(tape, out, s, i, n, up, close, count, used);
                 i = i + 1;
                 while s.len() - i >= 8
-                    invariant space < i, i <= s.len()
+                    invariant space < i, i <= s.len(), tight(tape, out, s, i, n, up, close, count, used) == true
                 {
                     if s.read_u64_le(i) == SPACES {
+                        assert forall q in i..i + 8: blank(s[q]) == true;
+                        tight_blanks(tape, out, s, i, i + 8, n, up, close, count, used);
                         i = i + 8;
                         continue;
                     }
-                    if s.read_u32_le(i) == 538976288 { i = i + 4; }
-                    if s.read_u16_le(i) == 8224 { i = i + 2; }
-                    if s[i] == b' ' { i = i + 1; }
+                    if s.read_u32_le(i) == 538976288 {
+                        assert forall q in i..i + 4: blank(s[q]) == true;
+                        tight_blanks(tape, out, s, i, i + 4, n, up, close, count, used);
+                        i = i + 4;
+                    }
+                    assert tight(tape, out, s, i, n, up, close, count, used) == true;
+                    if s.read_u16_le(i) == 8224 {
+                        assert forall q in i..i + 2: blank(s[q]) == true;
+                        tight_blanks(tape, out, s, i, i + 2, n, up, close, count, used);
+                        i = i + 2;
+                    }
+                    assert tight(tape, out, s, i, n, up, close, count, used) == true;
+                    if s[i] == b' ' {
+                        tight_blank(tape, out, s, i, n, up, close, count, used);
+                        i = i + 1;
+                    }
+                    assert tight(tape, out, s, i, n, up, close, count, used) == true;
                     break;
                 }
+                assert tight(tape, out, s, i, n, up, close, count, used) == true;
                 while i < s.len() && s[i] == b' '
-                    invariant space < i, i <= s.len()
+                    invariant space < i, i <= s.len(), tight(tape, out, s, i, n, up, close, count, used) == true
                 {
+                    tight_blank(tape, out, s, i, n, up, close, count, used);
                     i = i + 1;
                 }
+                tight_late(tape, out, s, i, n, up, close, count, used);
                 continue;
             } else if close == NAMED {
-                if c != b'}' || n != up + 2 { return (BROKEN, i, i, n, up, close, count); }
+                if c != b'}' || n != up + 2 {
+                    name_lost(tape, out, s, i, n, up, close, count, used);
+                    return (BROKEN, i, i, n, up, close, count);
+                }
+                snapshot before = tape;
+                let first = i;
                 i = i + 1;
                 let word = tape[up];
                 let above = tape[up + 1];
-                if above >= up { return (BROKEN, i, i, n, up, close, count); }
+                tight_above(before, out, s, first, n, up, close, count, used);
+                assert above + 2 <= up;
                 tape[up] = OBJECT;
                 tape[up + 1] = n;
+                tight_close(before, tape, out, s, first, n, up, close, count, used);
                 count = word >> 8;
                 up = above;
                 close = ROOT;
                 if up > 0 { close = (tape[up] & 255) + 2; }
+                assert close == again(tape, up);
+                loose_late(tape, out, s, i, n, up, close, count, used);
                 break;
             } else if c == b'-' || c >= b'0' && c <= b'9' {
                 let first = i;
@@ -626,60 +639,112 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                 if c == b'-' {
                     minus = 1 << 63;
                     i = i + 1;
-                    if i == s.len() { return (BROKEN, i, i, n, up, close, count); }
+                    if i == s.len() {
+                        minus_lost(tape, out, s, first, n, up, close, count, used);
+                        return (BROKEN, i, i, n, up, close, count);
+                    }
                 }
                 let start = i;
+                assert signed(s, first, start, minus) == true;
                 let mut w = s[i];
-                if w < b'0' || w > b'9' { return (BROKEN, i, i, n, up, close, count); }
+                if w < b'0' || w > b'9' {
+                    minus_lost(tape, out, s, first, n, up, close, count, used);
+                    return (BROKEN, i, i, n, up, close, count);
+                }
                 w = w - b'0';
+                none(s, start, start);
+                digit_more(s, start, start);
+                taken_out(s, start, start + 1, w);
+                figure_none(s, start, start);
+                figure_more(s, start, start);
                 i = i + 1;
                 if w > 0 {
                     while s.len() - i >= 8 && s[i + 2] >= b'0' && s[i + 2] <= b'9'
-                        invariant start < i, i <= s.len()
+                        invariant start < i, i <= s.len(), figures(s, start, i) == true, taken_up(s, start, i, w) == true
                     {
                         let x = s.read_u64_le(i);
                         let y = x ^ 3472328296227680304;
                         let z = ((y & 9187201950435737471).wrapping_add(8536140394893047414) | y) & 9259542123273814144;
                         let k = z.trailing_zeros() >> 3;
                         let low = x & 1085102592571150095;
+                        assert marked(k, 0, s[i]) == true;
+                        assert marked(k, 1, s[i + 1]) == true;
+                        assert marked(k, 2, s[i + 2]) == true;
+                        assert marked(k, 3, s[i + 3]) == true;
+                        assert marked(k, 4, s[i + 4]) == true;
+                        assert marked(k, 5, s[i + 5]) == true;
+                        assert marked(k, 6, s[i + 6]) == true;
+                        assert marked(k, 7, s[i + 7]) == true;
+                        collected(s, i, k);
+                        figures_more(s, start, i, k, k);
                         if k == 8 {
                             let two = low.wrapping_mul(2561) >> 8;
                             let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
                             let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
+                            converted(s, i, low, two & 71777214294589695, four & 281470681808895);
+                            eighth(s, i);
+                            hundred(8);
+                            grown(s, start, i, 8, w, eight, 100000000);
                             w = w.wrapping_mul(100000000).wrapping_add(eight);
                             i = i + 8;
                             continue;
                         }
-                        let part = low << 8 << 56 - 8 * k;
+                        let once = low << 8;
+                        let part = once << 56 - 8 * k;
                         let two = part.wrapping_mul(2561) >> 8;
                         let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
                         let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
-                        w = w.wrapping_mul(TENS[k]).wrapping_add(eight);
+                        value(s, i, k, 56 - 8 * k, x, low, once, part, two & 71777214294589695, four & 281470681808895);
+                        let ten = TENS[k];
+                        tens_power(k);
+                        assert ten == power(10, k);
+                        grown(s, start, i, k, w, eight, ten);
+                        w = w.wrapping_mul(ten).wrapping_add(eight);
                         i = i + k;
                         break;
                     }
                     assert start < i && i <= s.len();
+                    assert figures(s, start, i) == true;
+                    assert taken_up(s, start, i, w) == true;
                     while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-                        invariant start < i, i <= s.len()
+                        invariant start < i, i <= s.len(), figures(s, start, i) == true, taken_up(s, start, i, w) == true
                     {
+                        grown_one(s, start, i, w);
+                        figure_more(s, start, i);
                         w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
                         i = i + 1;
                     }
                 }
+                assert figures(s, start, i) == true;
+                assert taken_up(s, start, i, w) == true;
+                assert sole(s, start, i) == true;
                 let digits = i - start;
-                if i < s.len() && (s[i] == b'.' || s[i] | 32 == b'e') {
+                if i < s.len() && (s[i] == b'.' || (s[i] == b'e' || s[i] == b'E')) {
                     let mut shift = 0;
+                    mantissa_read(s, first, start, minus, i, close, n, up);
+                    let spot = i;
                     if s[i] == b'.' {
                         i = i + 1;
                         let dot = i;
+                        figure_none(s, dot, dot);
                         while s.len() - i >= 8
-                            invariant dot <= i, i <= s.len()
+                            invariant dot <= i, i <= s.len(), figures(s, dot, i) == true
                         {
                             let x = s.read_u64_le(i);
                             let y = x ^ 3472328296227680304;
                             let z = ((y & 9187201950435737471).wrapping_add(8536140394893047414) | y) & 9259542123273814144;
                             let k = z.trailing_zeros() >> 3;
                             let low = x & 1085102592571150095;
+                            assert marked(k, 0, s[i]) == true;
+                            assert marked(k, 1, s[i + 1]) == true;
+                            assert marked(k, 2, s[i + 2]) == true;
+                            assert marked(k, 3, s[i + 3]) == true;
+                            assert marked(k, 4, s[i + 4]) == true;
+                            assert marked(k, 5, s[i + 5]) == true;
+                            assert marked(k, 6, s[i + 6]) == true;
+                            assert marked(k, 7, s[i + 7]) == true;
+                            collected(s, i, k);
+                            figures_more(s, dot, i, k, k);
                             if k == 8 {
                                 let two = low.wrapping_mul(2561) >> 8;
                                 let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
@@ -693,22 +758,34 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                             let four = (two & 71777214294589695).wrapping_mul(6553601) >> 16;
                             let eight = (four & 281470681808895).wrapping_mul(42949672960001) >> 32;
                             w = w.wrapping_mul(TENS[k]).wrapping_add(eight);
-                            if s.len() - i < k { return (BROKEN, i, i, n, up, close, count); }
+                            if s.len() - i < k { return (DIGITS, first, i, n, up, close, count); }
                             i = i + k;
                             break;
                         }
+                        assert dot <= i && i <= s.len();
+                        assert figures(s, dot, i) == true;
                         while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-                            invariant dot <= i, i <= s.len()
+                            invariant dot <= i, i <= s.len(), figures(s, dot, i) == true
                         {
+                            figure_more(s, dot, i);
                             w = w.wrapping_mul(10).wrapping_add(s[i] - b'0');
                             i = i + 1;
                         }
                         shift = i - dot;
-                        if shift == 0 { return (BROKEN, i, i, n, up, close, count); }
+                        if shift == 0 {
+                            dot_lost(s, first, spot);
+                            return (BROKEN, i, i, n, up, close, count);
+                        }
+                        mantissa_dot(s, first, spot, i, state(s, first) / 128);
                     }
+                    assert shift > 0 ==> reach(s, first, i, state(s, first) / 128, FRAC) == true;
+                    assert shift > 0 ==> whole(s, first, i) == false;
+                    assert shift > 0 && i < s.len() ==> digit(s[i]) == false;
+                    assert shift == 0 ==> mantissa(s, first, i, state(s, first) / 128) == true && i == spot;
                     if digits + shift > 19 || w == 0 { return (DIGITS, first, i, n, up, close, count); }
                     let mut power = FARTHEST + LOWEST - shift;
-                    if i < s.len() && s[i] | 32 == b'e' {
+                    if i < s.len() && (s[i] == b'e' || s[i] == b'E') {
+                        let tenth = i;
                         i = i + 1;
                         let mut less = 0;
                         if i < s.len() && (s[i] == b'+' || s[i] == b'-') {
@@ -716,10 +793,12 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                             i = i + 1;
                         }
                         let place = i;
+                        figure_none(s, place, place);
                         let mut e = 0;
                         while i < s.len() && s[i] >= b'0' && s[i] <= b'9'
-                            invariant place <= i, i <= s.len()
+                            invariant place <= i, i <= s.len(), figures(s, place, i) == true
                         {
+                            figure_more(s, place, i);
                             e = e.wrapping_mul(10).wrapping_add(s[i] - b'0');
                             i = i + 1;
                         }
@@ -728,7 +807,12 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                         if power < FARTHEST || power > FARTHEST + 650 {
                             return (DIGITS, first, i, n, up, close, count);
                         }
+                        tenth_read(s, first, tenth, place, i, state(s, first) / 128);
+                        real_read(s, first, i, POWER, close, n, up);
+                    } else {
+                        real_read(s, first, i, FRAC, close, n, up);
                     }
+                    assert read_real(s, first, i, close, n + 2, up) == true;
                     power = power - FARTHEST;
                     let lead = w.leading_zeros();
                     w = w << lead;
@@ -742,77 +826,141 @@ fn plain_values(tape: &mut [u64], s: &[u8], from: usize, size: usize, top: usize
                     if high & 511 == 511 || bits & 3 == 1 && bits << upper + 9 == high || place > 2044 {
                         return (DIGITS, first, i, n, up, close, count);
                     }
+                    snapshot before = tape;
                     tape[n] = DOUBLE;
                     let field = place << 52;
                     tape[n + 1] = field.wrapping_add(bits.wrapping_add(bits & 1) >> 1).wrapping_add(minus);
+                    tight_double(before, tape, out, s, first, i, n, up, close, count, used);
                     n = n + 2;
+                    loose_late(tape, out, s, i, n, up, close, count, used);
                     break;
-                } else {
-                    if digits > 19 || minus > 0 && w > 1 << 63 {
-                        return (DIGITS, first, i, n, up, close, count);
-                    }
-                    tape[n] = NATURAL;
-                    if minus > 0 && w > 0 {
-                        tape[n] = NEGATIVE;
-                        w = (w - 1) ^ 18446744073709551615;
-                    }
-                    tape[n + 1] = w;
                 }
+                if digits > 19 || minus > 0 && w > 1 << 63 {
+                    return (DIGITS, first, i, n, up, close, count);
+                }
+                integer_read(s, first, start, minus, i, w, close, n, up);
+                snapshot before = tape;
+                if minus > 0 && w > 0 {
+                    tape[n] = NEGATIVE;
+                    tape[n + 1] = 18446744073709551615 - w + 1;
+                    word_make(tape, n, w, minus);
+                    integer_same(tape, s, first, start, minus, i, n, w);
+                    tight_integer(before, tape, out, s, first, i, n, up, close, count, used);
+                } else {
+                    tape[n] = NATURAL;
+                    tape[n + 1] = w;
+                    word_make(tape, n, w, minus);
+                    integer_same(tape, s, first, start, minus, i, n, w);
+                    tight_integer(before, tape, out, s, first, i, n, up, close, count, used);
+                }
+                assert loose(tape, out, s, i, n + 2, up, close, count, used) == true;
                 n = n + 2;
+                loose_late(tape, out, s, i, n, up, close, count, used);
                 break;
             } else if c == b'[' || c == b'{' {
-                tape[n] = c | count << 8;
+                snapshot before = tape;
+                tight_count(tape, out, s, i, n, up, close, count, used);
+                tape[n] = c + (count << 8);
                 tape[n + 1] = up;
+                tight_open(before, tape, out, s, i, n, up, close, count, used);
                 up = n;
                 n = n + 2;
                 count = 0;
                 close = c + 2;
-                if close == b'}' { close = NAMED; }
+                if close == b'}' {
+                    close = NAMED;
+                    assert tight(tape, out, s, i + 1, n, up, NAMED, 0, used) == true;
+                } else {
+                    assert close == 93;
+                    assert tight(tape, out, s, i + 1, n, up, 93, 0, used) == true;
+                }
+                assert tight(tape, out, s, i + 1, n, up, close, 0, used) == true;
                 i = i + 1;
+                assert tight(tape, out, s, i, n, up, close, count, used) == true;
+                tight_late(tape, out, s, i, n, up, close, count, used);
                 continue;
             } else if c == b']' || c == b'}' {
-                if n != up + 2 || c != close { return (BROKEN, i, i, n, up, close, count); }
+                if n != up + 2 || c != close {
+                    value_lost(tape, out, s, i, n, up, close, count, used);
+                    return (BROKEN, i, i, n, up, close, count);
+                }
+                snapshot before = tape;
+                let first = i;
                 i = i + 1;
                 let word = tape[up];
                 let above = tape[up + 1];
-                if above >= up { return (BROKEN, i, i, n, up, close, count); }
-                tape[up] = close ^ 6;
+                tight_above(before, out, s, first, n, up, close, count, used);
+                assert above + 2 <= up;
+                tape[up] = close - 2;
                 tape[up + 1] = n;
+                tight_close(before, tape, out, s, first, n, up, close, count, used);
                 count = word >> 8;
                 up = above;
                 close = ROOT;
                 if up > 0 { close = (tape[up] & 255) + 2; }
+                assert close == again(tape, up);
+                loose_late(tape, out, s, i, n, up, close, count, used);
                 break;
             } else {
-                if s.len() - i < 4 { return (BROKEN, i, i, n, up, close, count); }
+                if s.len() - i < 4 {
+                    no_word(s, i);
+                    word_lost(tape, out, s, i, n, up, close, count, used);
+                    return (BROKEN, i, i, n, up, close, count);
+                }
+                snapshot before = tape;
                 let word = s.read_u32_le(i);
                 tape[n + 1] = 0;
                 if word == LTRUE {
                     tape[n] = TRUE;
+                    assert s[i] == 116 && s[i + 1] == 114 && s[i + 2] == 117 && s[i + 3] == 101;
+                    tight_true(before, tape, out, s, i, n, up, close, count, used);
                     i = i + 4;
                 } else if word == LNULL {
                     tape[n] = NULL;
+                    assert s[i] == 110 && s[i + 1] == 117 && s[i + 2] == 108 && s[i + 3] == 108;
+                    tight_null(before, tape, out, s, i, n, up, close, count, used);
                     i = i + 4;
                 } else {
-                    if word != LFALS || s.len() - i < 5 { return (BROKEN, i, i, n, up, close, count); }
-                    if s[i + 4] != b'e' { return (BROKEN, i, i, n, up, close, count); }
+                    if word != LFALS || s.len() - i < 5 {
+                        assert s[i] != 116 || s[i + 1] != 114 || s[i + 2] != 117 || s[i + 3] != 101;
+                        assert s[i] != 110 || s[i + 1] != 117 || s[i + 2] != 108 || s[i + 3] != 108;
+                        assert s[i] != 102 || s[i + 1] != 97 || s[i + 2] != 108 || s[i + 3] != 115 || s.len() < i + 5;
+                        no_word(s, i);
+                        word_lost(before, out, s, i, n, up, close, count, used);
+                        return (BROKEN, i, i, n, up, close, count);
+                    }
+                    if s[i + 4] != b'e' {
+                        assert s[i] == 102;
+                        no_word(s, i);
+                        word_lost(before, out, s, i, n, up, close, count, used);
+                        return (BROKEN, i, i, n, up, close, count);
+                    }
                     tape[n] = FALSE;
+                    assert s[i] == 102 && s[i + 1] == 97 && s[i + 2] == 108 && s[i + 3] == 115;
+                    tight_false(before, tape, out, s, i, n, up, close, count, used);
                     i = i + 5;
                 }
+                assert loose(tape, out, s, i, n + 2, up, close, count, used) == true;
                 n = n + 2;
+                loose_late(tape, out, s, i, n, up, close, count, used);
                 break;
             }
         }
     }
-    if close == ROOT { return (DONE, i, i, n, up, close, count); }
+    if close == ROOT { loose_end(tape, out, s, n, up, count, used); return (DONE, i, i, n, up, close, count); }
+    loose_rest(tape, out, s, i, n, up, close, count, used);
     return (BROKEN, i, i, n, up, close, count);
 }
 
 pub fn json_read(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> (Reply, usize)
     requires s.len() < FAR, tape.len() < FAR, s.len() <= out.len()
-    ensures result.0 == Reply::Ok ==> HEAD <= result.1 && result.1 <= tape.len()
+    ensures result.0 == Reply::Ok ==> HEAD <= result.1 && result.1 <= tape.len(), result.0 == Reply::Ok ==> represents(tape, out, s, result.1) == true,
+        result.0 == Reply::Invalid ==> valid(s) == false, result.0 == Reply::Full ==> too_short(tape, s) == true
 {
-    if tape.len() < HEAD + ROOM { return (Reply::Full, 0); }
+    if tape.len() < HEAD + ROOM {
+        short_make(tape, s);
+        return (Reply::Full, 0);
+    }
     let mut i = 0;
     let mut n = HEAD;
     let mut up = 0;
@@ -821,49 +969,75 @@ pub fn json_read(tape: &mut [u64], out: &mut [u8], s: &[u8]) -> (Reply, usize)
     let mut used = 0;
     tape[0] = 0;
     tape[1] = 0;
+    loose_first(tape, out, s);
     while i <= s.len()
-        invariant i <= s.len(), up + 2 <= n, n <= tape.len(), used <= i
+        invariant i <= s.len(), up + 2 <= n, n <= tape.len(), used <= i, loose(tape, out, s, i, n, up, close, count, used) == true
     {
-        let (event, at, stop, size, top, end, sum) = plain_values(tape, s, i, n, up, close, count);
+        let (event, at, stop, size, top, end, sum) = plain_values(tape, s, out, i, n, up, close, count, used);
         n = size;
         up = top;
         close = end;
         count = sum;
-        if event == DONE { break; }
+        if event == DONE {
+            snapshot before = tape;
+            tape[0] = n;
+            tape[1] = used;
+            represents_make(before, tape, out, s, used, n);
+            return (Reply::Ok, n);
+        }
         if event == FULL { return (Reply::Full, at); }
         if event == BROKEN { return (Reply::Invalid, at); }
         if event == SPLIT {
             i = skip(s, at);
-            if i == s.len() || s[i] != b':' { return (Reply::Invalid, i); }
+            named_blanks(tape, out, s, at, i, n, up, count, used);
+            if i == s.len() || s[i] != b':' {
+                named_lost(tape, out, s, i, n, up, count, used);
+                return (Reply::Invalid, i);
+            }
+            named_colon(tape, out, s, i, n, up, count, used);
             i = i + 1;
             close = b'}' + READY;
             continue;
         }
         if event == WORDS {
-            let (next, word, more) = decode(out, s, at, stop, used);
-            if next == 0 { return (Reply::Invalid, word); }
-            tape[n] = word;
+            texting_ready(tape, out, s, at, stop, n, up, close, count, used);
+            texting_tight(tape, out, s, at, stop, n, up, close, count, used);
+            snapshot before = tape;
+            snapshot prior = out;
+            let (next, more) = decode(out, s, at, stop, used);
+            if next == 0 { return (Reply::Invalid, more); }
+            snapshot after = out;
+            tape[n] = DECODED + (more - used << 8);
             tape[n + 1] = used;
+            carried(out, after, used, s, at - 1, quoted(s, at - 1, s.len()), more);
+            texting_done(before, tape, prior, out, s, at - 1, n, up, close, count, used, more);
             i = next;
             used = more;
             n = n + 2;
             if close == NAMED {
                 i = skip(s, i);
-                if i == s.len() || s[i] != b':' { return (Reply::Invalid, i); }
+                named_blanks(tape, out, s, next, i, n, up, count, used);
+                if i == s.len() || s[i] != b':' {
+                named_lost(tape, out, s, i, n, up, count, used);
+                return (Reply::Invalid, i);
+            }
+                named_colon(tape, out, s, i, n, up, count, used);
                 i = i + 1;
                 close = b'}' + READY;
-                }
+                continue;
+            }
             continue;
         }
+        tight_launched(tape, out, s, at, n, up, close, count, used);
+        snapshot before = tape;
         let (next, tag, bits) = number(tape[n..tape.len()], s, at);
         if next == 0 { return (Reply::Invalid, bits); }
         if tag | 32 == DOUBLE && bits & INFINITE == INFINITE { return (Reply::Range, at); }
         tape[n] = tag;
         tape[n + 1] = bits;
+        tight_counted(before, tape, out, s, at, next, n, up, close, count, used);
         i = next;
         n = n + 2;
     }
-    tape[0] = n;
-    tape[1] = used;
-    return (Reply::Ok, n);
+    return (Reply::Invalid, i);
 }

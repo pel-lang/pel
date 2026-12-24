@@ -352,6 +352,10 @@ fn log_restore(t: &mut [u64], m: &mut [u8], r: &mut [u8], names: &[u8], n: Names
     let half = r.len() / 2;
     let (p, tail) = log_stream(t, m, r[0..half], r[half..r.len()], file, size, first);
     if tail.error != 0 {
+        let (_, open) = close(file);
+        if open != 0 {
+            return (none, open);
+        }
         return (none, tail.error);
     }
     if p.end < base {

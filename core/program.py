@@ -158,7 +158,7 @@ def build(source, function, system, out, rooms):
         folder = Path(folder)
         subprocess.run([TOOL, "select", source, function, folder, *used], check=True)
         given = [TOOL, "sizes", folder / "chosen.pel"]
-        given = subprocess.run(given, check=True, capture_output=True, text=True)
+        given = subprocess.run(given, check=True, stdout=subprocess.PIPE, text=True)
         given = given.stdout.split()
         sizes = [
             (rooms.get(name, 1 << 24 if n == "-" else int(n) * width), width)

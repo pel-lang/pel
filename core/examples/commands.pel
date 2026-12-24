@@ -20,6 +20,7 @@ use group;
 use wait;
 use containers;
 use fields;
+use names;
 use ordering;
 use hyper;
 use dump;
@@ -52,12 +53,23 @@ const KEYS_ALL: usize = b"keys";
 const RENAME: usize = b"rename";
 const RENAMENX: usize = b"renamenx";
 const COPY: usize = b"copy";
+const PURGE: usize = b"purge";
 const SORT: usize = b"sort";
 const SORT_RO: usize = 31369614154952563;
 const LCS: usize = b"lcs";
+const MEMORY: usize = b"memory";
+const USAGE: usize = b"usage";
+const CREATECO: usize = b"createco";
+const NSUMER: usize = b"nsumer";
+const DELCONSU: usize = b"delconsu";
+const MER: usize = b"mer";
+const SAMPLES: usize = b"samples";
 const DIGEST: usize = b"digest";
 const BITFIELD: usize = b"bitfield";
 const BITFIELD_RO: usize = 7;
+const EVALSHA_RO: usize = 8;
+const EVALSHA_: usize = 9178732360506635877;
+const READ_ONLY: usize = 28530;
 const OBJECT: usize = b"object";
 
 const INCRBYFL: usize = b"incrbyfl";
@@ -84,6 +96,7 @@ fn naming(s: &[u8], a: usize, b: usize) -> usize
     if n > 16 { return 0; }
     let w = word(s, a, a + 8);
     let e = word(s, a + 8, b);
+    if w == EVALSHA_ && e == READ_ONLY { return EVALSHA_RO; }
     if w == INCRBYFL && e == OAT { return INCRBYFLOAT; }
     if w == RANDOMKE && e == Y { return RANDOMKEY; }
     if w == EXPIRETI && e == ME { return EXPIRETIME; }
@@ -106,6 +119,7 @@ fn limits(verb: usize) -> (usize, usize)
     if verb == LCS { return (3, FAR); }
     if verb == PFDEBUG { return (3, 3); }
     if verb == DUMP { return (2, 2); }
+    if verb == MEMORY { return (2, FAR); }
     let (few, many) = geo_limits(verb);
     if few != 0 { return (few, many); }
     if verb == RESTORE { return (4, FAR); }
@@ -130,6 +144,105 @@ fn misused(d: &mut [u8], s: &[u8]) -> usize
 {
     d.write(0, b"-ERR wrong number of arguments for '");
     return named(d, 36, s);
+}
+
+fn inner_shape(verb: usize, s: &[u8], a: usize, b: usize) -> (usize, usize)
+{
+    let w = word(s, a, b);
+    let n = b - a;
+    if verb == MEMORY {
+        if w == USAGE { return (3, FAR); }
+        if w == PURGE && n == 5 || w == X_HELP && n == 4 { return (2, 2); }
+        return (0, 0);
+    }
+    if w == X_HELP && n == 4 { return (2, 2); }
+    if verb == COMMAND {
+        if w == COUNTED { return (2, 2); }
+        if w == GETKEYS { return (3, FAR); }
+        if w == LISTING || w == DOCS || w == DETAILS { return (2, FAR); }
+        return (0, 0);
+    }
+    if verb == XGROUP {
+        if w == X_CREATE || w == X_SETID { return (5, FAR); }
+        if w == X_DESTROY { return (4, 4); }
+        if n == 14 && word(s, a, a + 8) == CREATECO && word(s, a + 8, b) == NSUMER { return (5, 5); }
+        if n == 11 && word(s, a, a + 8) == DELCONSU && word(s, a + 8, b) == MER { return (5, 5); }
+        return (0, 0);
+    }
+    if w == X_STREAM { return (3, FAR); }
+    if w == X_GROUPS { return (3, 3); }
+    if n == 9 && word(s, a, a + 8) == X_CONSUMER && word(s, a + 8, b) == 115 { return (4, 4); }
+    return (0, 0);
+}
+
+fn inner_bad(verb: usize, s: &[u8], d: &mut [u8], n: usize, a: usize, b: usize, c: usize, e: usize) -> usize
+    requires d.len() >= 1024
+{
+    if n < 2 || verb != MEMORY && verb != COMMAND && verb != XGROUP && verb != XINFO { return 0; }
+    let (least, most) = inner_shape(verb, s, c, e);
+    if least != 0 && least <= n && n <= most { return 0; }
+    if least == 0 {
+        d.write(0, b"-ERR unknown subcommand '");
+        let mut end = e;
+        if end - c > 128 { end = c + 128; }
+        let mut at = quoted(d, 25, s[c..end]);
+        d.write(at, b"'. Try ");
+        at = at + 7;
+        for i in 0..b - a {
+            let x = s[a + i];
+            if x >= 97 { d[at + i] = x - 32; } else { d[at + i] = x; }
+        }
+        at = at + (b - a);
+        d.write(at, b" HELP.\r\n");
+        return at + 8;
+    }
+    d.write(0, b"-ERR wrong number of arguments for '");
+    let mut at = 36;
+    for i in 0..b - a { d[at + i] = s[a + i] | 32; }
+    at = at + (b - a);
+    d[at] = 124;
+    at = at + 1;
+    for i in 0..e - c { d[at + i] = s[c + i] | 32; }
+    at = at + (e - c);
+    d.write(at, b"' command\r\n");
+    return at + 11;
+}
+
+fn memory_told(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let base = t[POOL];
+    let from = t[FROM];
+    let upto = t[UPTO];
+    let bad = inner_bad(MEMORY, s, d, t[ARGC], t[NAME], t[ENDS], from, upto);
+    if bad != 0 { return bad; }
+    let what = word(s, from, upto);
+    if what == PURGE { return okay(d); }
+    if what == X_HELP {
+        d.write(0, b"*3\r\n+MEMORY USAGE key [SAMPLES count]: estimated bytes of a key and its value\r\n+MEMORY PURGE: accepted without effect\r\n+MEMORY HELP: this text\r\n");
+        return 144;
+    }
+    let (next, a, b) = item(s, t[REST]);
+    let mut at = next;
+    let mut left = t[ARGC] - 3;
+    while left > 0 {
+        let (one, c, e) = item(s, at);
+        if left < 2 || word(s, c, e) != SAMPLES { return syntax(d); }
+        let (two, u, v) = item(s, one);
+        let (good, n) = integer(s[u..v]);
+        if good == false { return unfit(d); }
+        if n < ZERO { return syntax(d); }
+        at = two;
+        left = left - 2;
+    }
+    let p = cache_find(t, m[0..base], s[a..b]);
+    if p == base { return none(d); }
+    let mut size = NODE + (b - a) + m.read_u32_le(p + VALUE);
+    let (r, _) = twin_find(t, m, s[a..b]);
+    if r != 0 && m.read_u32_le(p + VALUE) == 8 {
+        size = size + pool_space(m[base..m.len()], r - 4) + root_bytes(m[base..m.len()], r);
+    }
+    return number(d, size);
 }
 
 fn simple(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
@@ -177,7 +290,7 @@ fn rename_kind(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], new: bool) -
     let mut v: [u8; 8];
     let base = t[POOL];
     let (_, a, b) = item(s, t[REST]);
-    let room = cache_room(t, m[0..base], span(b - a, 8));
+    let room = cache_room(t, m[0..base], span(b - a, SMALL + 8));
     if room == false { return full(d, t[CAP], b - a); }
     let p = cache_find(t, m[0..base], s[t[FROM]..t[UPTO]]);
     if p == base { return missing(d); }
@@ -261,7 +374,68 @@ fn act(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             if root != 0 { return container_encoding(m[base..m.len()], root, d); }
         }
     }
+    if verb == MEMORY { return memory_told(t, m, s, d); }
     return simple(t, m[0..base], s, d);
+}
+
+fn hex_text(d: &mut [u8], at: usize, x: usize) -> usize
+{
+    let mut n = 1;
+    while n < 16 && x >> 4 * n != 0 { n = n + 1; }
+    for i in 0..n {
+        let c = x >> 4 * (n - 1 - i) & 15;
+        if c < 10 { d[at + i] = 48 + c; } else { d[at + i] = 87 + c; }
+    }
+    return at + n;
+}
+
+fn describe(t: &mut [u64], m: &mut [u8], s: &[u8], a: usize, b: usize, d: &mut [u8]) -> usize
+    requires d.len() >= 1024, t.len() >= 1056
+{
+    let base = t[POOL];
+    t[FROM] = a;
+    t[UPTO] = b;
+    let p = cache_find(t, m[0..base], s[a..b]);
+    if p == base {
+        d.write(0, b"-ERR no such key\r\n");
+        return 18;
+    }
+    let made = dump_key(t, m, s, d);
+    if made == 0 { return 0; }
+    let mut size = 0;
+    let mut i = 1;
+    while i < 20 && d[i] != 13 {
+        size = 10 * size + (d[i] - 48);
+        i = i + 1;
+    }
+    d.write(0, b"+Value at:0x");
+    let mut at = hex_text(d, 12, p);
+    d.write(at, b" refcount:1 encoding:");
+    at = at + 21;
+    let (root, _) = twin_find(t, m, s[a..b]);
+    if root != 0 {
+        let told = container_encoding(m[base..m.len()], root, d[512..1024]);
+        for k in 0..told - 6 { d[at + k] = d[516 + k]; }
+        at = at + told - 6;
+    } else {
+        let from = p + NODE + (b - a);
+        let n = m.read_u32_le(p + VALUE);
+        let whole = canonical(m[from..from + n]);
+        if whole == true {
+            d.write(at, b"int");
+            at = at + 3;
+        } else if n <= 44 {
+            d.write(at, b"embstr");
+            at = at + 6;
+        } else {
+            d.write(at, b"raw");
+            at = at + 3;
+        }
+    }
+    d.write(at, b" serializedlength:");
+    at = digits(d, at + 18, size - 11);
+    d.write(at, b" lru:0 lru_seconds_idle:0\r\n");
+    return at + 27;
 }
 
 fn noted(t: &mut [u64], s: &[u8]) -> usize
@@ -283,8 +457,14 @@ fn serve_or_wait(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize,
     t[VERB] = MOVED;
     if t[POOL] == 0 { t[POOL] = m.len(); }
     let base = t[POOL];
+    agenda_tick(t, m);
     let (size, used) = cache_serve(t, m[0..base], s, d);
     let verb = t[VERB];
+    if verb == COMMAND && size != 0 && used != 0 {
+        let listed = names_run(t, s, d);
+        if listed == 0 { return (0, 0); }
+        return (listed, used);
+    }
     if verb != MOVED {
         if verb != SET || size != 19 || t[ARGC] < 5 { return (size, used); }
         if d[0] != 45 { return (size, used); }
@@ -296,11 +476,11 @@ fn serve_or_wait(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> (usize,
     let found = noted(t, s);
     let (least, most) = limits(found);
     if least == 0 { return (size, used); }
+    t[VERB] = found;
     if t[ARGC] < least || t[ARGC] > most {
         let bad = misused(d, s[t[NAME]..t[ENDS]]);
         return (bad, used);
     }
-    t[VERB] = found;
     cache_grow(t, m[0..base]);
     let made = act(t, m, s, d);
     if made == 0 { return (0, 0); }

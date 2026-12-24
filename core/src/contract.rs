@@ -4,7 +4,7 @@ mod memory;
 mod relations;
 mod search;
 mod told;
-use crate::arm::{cell, input};
+use crate::arm::{cell, input, word};
 use crate::model::*;
 use crate::narrow::Narrow;
 use relations::Consequences;
@@ -52,7 +52,7 @@ pub(crate) fn comparison(op: Cmp, a: &str, b: &str) -> String {
 }
 
 pub fn address(base: usize, offset: &str) -> String {
-    indexed(format!("(r {base})"), offset)
+    indexed(format!("({})", word(base)), offset)
 }
 
 fn indexed(ptr: String, offset: &str) -> String {
@@ -371,10 +371,11 @@ impl<E> Graph<E> {
         let mut facts = vec![];
         for (pos, b) in self.signature.buffers.iter().enumerate() {
             let base = b.region.0;
+            let rbase = word(base);
             let len = self.signature.room(b.region);
-            facts.push(format!("ordinary (r {base}) ({len}) h"));
+            facts.push(format!("ordinary ({rbase}) ({len}) h"));
             if b.fixed.is_none() {
-                facts.push(format!("r {} < WORD", b.region.length()));
+                facts.push(format!("{} < WORD", word(b.region.length())));
             }
             if b.unit.stride != 1 {
                 facts.push(format!("{len} < WORD"));
@@ -382,8 +383,8 @@ impl<E> Graph<E> {
             for prev in &self.signature.buffers[..pos] {
                 if b.access == Access::Write || prev.access == Access::Write {
                     facts.push(format!(
-                        "separate (r {}) ({}) (r {base}) ({len})",
-                        prev.region.0,
+                        "separate ({}) ({}) ({rbase}) ({len})",
+                        word(prev.region.0),
                         self.signature.room(prev.region)
                     ));
                 }
@@ -413,8 +414,8 @@ impl<E> Graph<E> {
             for buffer in &self.signature.buffers {
                 let len = self.signature.room(buffer.region);
                 pre.push(format!(
-                    "separate (r {}) ({len}) {base} {n}",
-                    buffer.region.0
+                    "separate ({}) ({len}) {base} {n}",
+                    word(buffer.region.0)
                 ));
             }
         }
@@ -435,13 +436,14 @@ impl<E> Graph<E> {
         pre.extend(self.library.needs.iter().cloned());
         for buffer in &self.signature.buffers {
             let base = buffer.region.0;
+            let rbase = word(base);
             let len = self.signature.room(buffer.region);
             if buffer.ghost {
                 continue;
             }
-            pre.push(format!("permits R (r {base}) ({len})"));
+            pre.push(format!("permits R ({rbase}) ({len})"));
             if buffer.access == Access::Write {
-                pre.push(format!("permits W (r {base}) ({len})"));
+                pre.push(format!("permits W ({rbase}) ({len})"));
             }
         }
         pre.join(" /\\ ")

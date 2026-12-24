@@ -252,7 +252,7 @@ impl Parser<'_> {
                 self.pos = start;
             }
             let mark = self.mark();
-            let value = self.expr(depth + 1)?;
+            let value = self.value(depth + 1)?;
             for slot in &mut found {
                 if let Some(own) = slot.take() {
                     *slot = Some(self.held(mark, own)?);

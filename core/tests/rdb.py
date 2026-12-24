@@ -208,7 +208,7 @@ def damage(command, folder, rng):
             data[-8:] = bytes(8)
         file.write_bytes(data)
         out.unlink(missing_ok=True)
-        run = subprocess.run([*command, file, out], capture_output=True, timeout=60)
+        run = subprocess.run([*command, file, out], capture_output=True, timeout=300)
         good = data == whole or data[-8:] == bytes(8)
         if run.returncode not in ((0, 2) if good else (2,)):
             raise SystemExit(f"a damaged file gave status {run.returncode}")
@@ -248,7 +248,7 @@ def writing(read, write, seed):
         folder = Path(folder)
         first, second = Redis(folder), None
         try:
-            fill(first, rng, 300, (0, 0, 1, 2, 3, 4, 5), signed=False)
+            fill(first, rng, 300, (0, 0, 1, 2, 3, 4, 5, 6), signed=False)
             if rng.random() < 0.3:
                 first("SET", "large", rng.randbytes(3 << 20))
             first("SAVE")

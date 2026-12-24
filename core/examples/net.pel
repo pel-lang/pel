@@ -1,30 +1,13 @@
 use net_wire;
+use net_bytes;
 use net_link;
 use tcp_state;
 use tcp;
 use tcp_input;
 
-enum Answer { Ok, Refused, Again, Large, Unknown, Ended }
-
-const SETTINGS: usize = 11;
-
-fn clear_cells(t: &mut [u64]) -> usize {
-    let mut i = 0;
-    while i < t.len() {
-        t[i] = 0;
-        i = i + 1;
-    }
-    return 0;
-}
-
 pub fn net_open(t: &mut [u64], m: &mut [u8], k: &[u64]) -> Answer
 {
     if k.len() < SETTINGS || t.len() < BUCKETS { return Answer::Refused; }
-    if k[MTU - 1] < 576 || k[MTU - 1] > 65535 { return Answer::Refused; }
-    if k[LINK - 1] != 0 && k[LINK - 1] != 14 { return Answer::Refused; }
-    if k[LOCAL - 1] == 0 || k[LOCAL - 1] > LOW32 || k[MASK - 1] > LOW32 || k[GATE - 1] > LOW32 || k[MAC - 1] > LOW48 {
-        return Answer::Refused;
-    }
     let conns = k[CONNS - 1];
     let side = k[SIDE - 1];
     let mut wide = 1;
@@ -34,14 +17,7 @@ pub fn net_open(t: &mut [u64], m: &mut [u8], k: &[u64]) -> Answer
         while wide < conns { wide = 2 * wide; }
         if t.len() < BUCKETS + wide + conns * SLOT { return Answer::Refused; }
     }
-    clear_cells(t);
-    t[NOW] = k[0];
-    t[WAKE] = FOREVER;
-    let mut i = 1;
-    while i < SETTINGS {
-        t[i + 1] = k[i];
-        i = i + 1;
-    }
+    if !link_open(t, k) { return Answer::Refused; }
     let mut shift = 0;
     while shift < 14 && side >> shift > 65535 { shift = shift + 1; }
     t[SHIFT] = shift;
@@ -60,16 +36,6 @@ pub fn net_open(t: &mut [u64], m: &mut [u8], k: &[u64]) -> Answer
         t[c + NEXT] = t[FREE];
         t[FREE] = c;
     }
-    return Answer::Ok;
-}
-
-fn port_add(t: &mut [u64], from: usize, end: usize, port: usize) -> Answer
-{
-    if port == 0 || port > LOW16 { return Answer::Refused; }
-    if port_find(t, from, end, port) != 0 { return Answer::Ok; }
-    let free = port_find(t, from, end, 0);
-    if free == 0 { return Answer::Refused; }
-    t[free] = port;
     return Answer::Ok;
 }
 
@@ -168,16 +134,32 @@ pub fn net_end(t: &mut [u64], id: usize, how: usize) -> Answer
         slot_release(t, c);
         return Answer::Ok;
     }
-    if state == SYN_SENT || how == 2 && state == TIME_WAIT {
+    let mut closing = false;
+    if state == CLOSING || state == LAST_ACK || state == TIME_WAIT { closing = true; }
+    if state == SYN_SENT || how == 2 && closing {
         finish(t, c, BY_CLOSE);
         return Answer::Ok;
     }
     let mut end = t[c + RNXT];
     if t[c + RFIN] != 0 && end > t[c + RFIN] { end = t[c + RFIN]; }
-    if how == 2 || end > t[c + READ] { t[c + STATE] = ABORTING; } else {
+    if how == 2 || end > t[c + READ] && !closing { t[c + STATE] = ABORTING; } else {
         mark(t, c, M_FIN);
         if state == FIN_WAIT_2 { arm(t, c + TIMER, t[NOW] + t[LINGER]); }
     }
+    ready(t, c);
+    return Answer::Ok;
+}
+
+pub fn net_nodelay(t: &mut [u64], id: usize, on: usize) -> Answer
+{
+    let c = slot_named(t, id);
+    if c == 0 { return Answer::Unknown; }
+    if t[c + STATE] == CLOSED { return Answer::Ended; }
+    if on == 0 {
+        unmark(t, c, M_NODELAY);
+        return Answer::Ok;
+    }
+    mark(t, c, M_NODELAY);
     ready(t, c);
     return Answer::Ok;
 }
@@ -209,34 +191,14 @@ pub fn net_peer(t: &[u64], id: usize) -> (usize, usize)
 
 fn take(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8]) -> usize
 {
-    count(t, TAKEN);
-    let at = t[LINK];
-    if at != 0 {
-        if p.len() < 14 {
-            count(t, BAD_FRAME);
-            return 0;
-        }
-        let to = p.read_u64_le(0) & LOW48;
-        let kind = p.read_u16_le(12);
-        if to != t[MAC] && to != LOW48 || p[6] & 1 == 1 || kind != KIND_IP && kind != KIND_ARP {
-            count(t, STRANGE);
-            return 0;
-        }
-        if kind == KIND_ARP {
-            let woke = arp_take(t, p, d);
-            if woke { tcp_woken(t); }
-            return 0;
-        }
-    }
-    let (protocol, source, from, end) = ip_take(t, p, at);
+    let (protocol, source, from, end) = frame_take(t, p, d);
     if protocol == 0 { return 0; }
-    if protocol == ICMP {
-        let error = icmp_take(t, p, d, from, end, source);
-        if error == 1 { tcp_error(t, p, from, end); }
+    if protocol == WOKEN {
+        tcp_woken(t);
         return 0;
     }
-    if protocol == UDP {
-        udp_take(t, p, d, from, end, source);
+    if protocol == UNREACHED {
+        if t[CONNS] > 0 { tcp_error(t, p, from, end); }
         return 0;
     }
     if protocol == TCP && t[CONNS] > 0 {
@@ -261,14 +223,5 @@ pub fn net_step(t: &mut [u64], m: &mut [u8], p: &[u8], d: &mut [u8]) -> (usize, 
 
 pub fn net_datagram(t: &mut [u64], d: &mut [u8], s: &[u8], peer: usize, port: usize) -> (usize, Answer)
 {
-    t[OUT] = 0;
-    if s.len() + 28 > t[MTU] || !room(t, d, s.len() + 28) { return (0, Answer::Large); }
-    let (mac, known) = route(t, d, peer & LOW32);
-    if !known {
-        count(t, NO_ROUTE);
-        return (t[OUT], Answer::Again);
-    }
-    if !room(t, d, s.len() + 28) { return (t[OUT], Answer::Again); }
-    udp_write(t, d, s, mac, peer, port);
-    return (t[OUT], Answer::Ok);
+    return datagram(t, d, s, peer, port);
 }

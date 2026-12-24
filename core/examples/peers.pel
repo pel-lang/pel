@@ -103,6 +103,27 @@ spec fn groups_right(p: &[u8], meta: usize, n: usize) -> bool {
     if n == 0 { true } else { groups_right(p, meta, n - 1) == true && group_right(p, peer(p, meta, n - 1)) == true }
 }
 
+spec fn consumers_remain(p: &[u8], g: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        consumers_remain(p, g, n - 1) == true && row_whole(p, peer(p, g + MEMBERS, n - 1), SCORES) == true
+    }
+}
+
+spec fn groups_remain(p: &[u8], meta: usize, n: usize) -> bool {
+    if n == 0 { true } else {
+        groups_remain(p, meta, n - 1) == true && row_whole(p, peer(p, meta, n - 1), SCORES) == true
+            && row_whole(p, peer(p, meta, n - 1) + MEMBERS, PLAIN) == true
+            && peers_right(p, peer(p, meta, n - 1) + MEMBERS, C_NAME, p.read_u32_le(peer(p, meta, n - 1) + MEMBERS + TOTAL)) == true
+            && consumers_remain(p, peer(p, meta, n - 1), p.read_u32_le(peer(p, meta, n - 1) + MEMBERS + TOTAL)) == true
+    }
+}
+
+spec fn meta_remains(p: &[u8], meta: usize) -> bool {
+    4 + META <= UNIT * units(p, meta - 4) && row_whole(p, meta, PLAIN) == true
+        && peers_right(p, meta, G_NAME, p.read_u32_le(meta + TOTAL)) == true
+        && groups_remain(p, meta, p.read_u32_le(meta + TOTAL)) == true
+}
+
 spec fn groups_whole(p: &[u8], meta: usize) -> bool {
     row_whole(p, meta, PLAIN) == true && peers_right(p, meta, G_NAME, p.read_u32_le(meta + TOTAL)) == true
         && groups_right(p, meta, p.read_u32_le(meta + TOTAL)) == true
@@ -471,4 +492,28 @@ fn stream_right(p: &[u8], r: usize) -> usize
     }
     if total > p.read_u64_le(meta + ADDED) { return 59; }
     return 0;
+}
+
+fn groups_shape(p: &[u8], meta: usize) -> bool
+{
+    if pool_space(p, meta - 4) < META { return false; }
+    let named = peers_check(p, meta, G_NAME);
+    if named == false { return false; }
+    let total = p.read_u32_le(meta + TOTAL);
+    let mut k = 0;
+    while k < total {
+        let g = peer_at(p, meta, k);
+        let list = g + MEMBERS;
+        if row_right(p, g, SCORES) != 0 { return false; }
+        let known = peers_check(p, list, C_NAME);
+        if known == false { return false; }
+        let many = p.read_u32_le(list + TOTAL);
+        let mut i = 0;
+        while i < many {
+            if row_right(p, peer_at(p, list, i), SCORES) != 0 { return false; }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    return true;
 }

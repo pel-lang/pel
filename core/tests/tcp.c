@@ -108,21 +108,46 @@ static void give(int h, uint64_t used) {
 
 static uint64_t states[11];
 
-static void right(int h) {
+static uint64_t bucket(const uint64_t *t, uint64_t key) {
+    uint64_t h = (key ^ t[KEY0]) * (t[KEY1] | 1);
+    return BUCKETS + ((h ^ h >> 29) >> 32 & t[BUCKET_MASK]);
+}
+
+static uint64_t found(const uint64_t *t, uint64_t c) {
+    uint64_t at = t[bucket(t, t[c + 1])];
+    for (uint64_t i = 0; i < t[CONNS] && at && t[at + 1] != t[c + 1]; i++) at = t[at + 2];
+    return at;
+}
+
+static void watch(int h) {
     Host *x = &host[h];
     N n = (N)x->tn;
+    if (!rule_link_right(x->t, n) || !rule_base_right(x->t, n, x->m, (N)x->mn)) failed(__FILE__, __LINE__, "base");
+    uint64_t whole = 0, live = 0;
+    for (uint64_t i = 0; i <= x->t[BUCKET_MASK]; i++)
+        for (uint64_t c = x->t[BUCKETS + i]; c; c = x->t[c + 2]) CHECK(++whole <= x->t[CONNS]);
     for (uint64_t k = 0; k < x->t[CONNS]; k++) {
         N c = (N)(x->t[TABLE] + k * SLOT);
         states[x->t[c]]++;
+        if (x->t[c]) live++, CHECK(found(x->t, (uint64_t)c) == (uint64_t)c);
         if (rule_slot_right(x->t, n, c) && rule_slot_kept(x->was, n, x->t, n, c)) continue;
-        fprintf(stderr, "host %d slot %llu wake %llu now %llu: send %d receive %d holes %d marks %d state %d sizes %d timers %d kept %d\n", h, (unsigned long long)k,
-                (unsigned long long)x->t[WAKE], (unsigned long long)now, rule_send_right(x->t, n, c), rule_receive_right(x->t, n, c), rule_holes_right(x->t, n, c),
-                rule_marks_right(x->t, n, c), rule_state_right(x->t, n, c), rule_sizes_right(x->t, n, c), rule_timers_right(x->t, n, c), rule_slot_kept(x->was, n, x->t, n, c));
+#define SAY(rule) fprintf(stderr, " " #rule " %d", rule_##rule(x->t, n, c))
+        fprintf(stderr, "host %d slot %llu wake %llu now %llu:", h, (unsigned long long)k, (unsigned long long)x->t[WAKE], (unsigned long long)now);
+        SAY(placed), SAY(links_right), SAY(lists_right), SAY(send_right), SAY(receive_right), SAY(end_right), SAY(numbers_right), SAY(holes_right);
+        SAY(marks_right), SAY(begun), SAY(leaving), SAY(owes), SAY(state_right), SAY(sizes_right), SAY(timers_right);
+        fprintf(stderr, " kept %d\n", rule_slot_kept(x->was, n, x->t, n, c));
         for (int i = 0; i < 75; i++) fprintf(stderr, "%d: %llx %llx%s", i, (unsigned long long)x->was[c + i], (unsigned long long)x->t[c + i], i % 6 == 5 ? "\n" : ", ");
         failed(__FILE__, __LINE__, "slot");
     }
+    CHECK(whole == live);
     memcpy(x->was, x->t, x->tn * 8);
-    if (draw(20)) return;
+}
+
+static void right(int h) {
+    Host *x = &host[h];
+    N n = (N)x->tn;
+    watch(h);
+    if (draw(200)) return;
     for (size_t i = 0; i < many; i++) {
         End *w = &streams[i].end[h], *other = &streams[i].end[!h];
         uint64_t c = x->t[TABLE] + (w->id & 65535) * SLOT;
@@ -140,12 +165,18 @@ static void step(int h, const uint8_t *p, size_t n) {
     for (int i = 0;; i++) {
         Two r = net_step(x->t, x->tn, x->m, x->mn, q, n, x->d, x->dn);
         give(h, r.a);
+        right(h);
         if (!(r.b & MORE)) break;
         CHECK(i < 10000);
         n = 0;
     }
     CHECK(x->t[WAKE] > now);
-    if (!draw(10)) right(h);
+}
+
+static uint64_t end(int h, uint64_t id, uint64_t how) {
+    uint64_t r = net_end(host[h].t, host[h].tn, id, how);
+    watch(h);
+    return r;
 }
 
 static End *whose(int h, uint64_t id) {
@@ -158,6 +189,7 @@ static void events(int h) {
     Host *x = &host[h];
     for (;;) {
         Two e = net_event(x->t, x->tn);
+        watch(h);
         if (!e.a) return;
         End *w = whose(h, e.a);
         if (e.b & ACCEPTED) {
@@ -169,13 +201,16 @@ static void events(int h) {
                 if (own.b && own.b == peer.a >> 32 && !streams[i].end[1].id) w = &streams[i].end[1];
             }
             if (!w) {
-                CHECK(net_end(x->t, x->tn, e.a, ABORT) == OK);
+                CHECK(end(h, e.a, ABORT) == OK);
                 continue;
             }
             w->id = e.a;
         }
         CHECK(w);
-        if (e.b & OPENED) w->open = 1;
+        if (e.b & OPENED) {
+            w->open = 1;
+            if (!draw(3)) net_nodelay(x->t, x->tn, e.a, 1);
+        }
         if (e.b & FINISHED) w->finished = 1;
         if (e.b & ENDED) w->ended = 1, w->reason = (int)(e.b >> 8);
     }
@@ -192,10 +227,11 @@ static void work(int h, Stream *s) {
         Two r = net_send(x->t, x->tn, x->m, x->mn, w->text + w->sent, n, w->id);
         CHECK(r.a <= n && (r.b == OK || r.b == AGAIN || r.b == OVER));
         w->sent += r.a;
+        watch(h);
     }
     if (w->sent == w->goal && !w->shut && draw(2)) {
         w->shut = 1;
-        uint64_t r = net_end(x->t, x->tn, w->id, SHUT);
+        uint64_t r = end(h, w->id, SHUT);
         CHECK(r == OK || r == OVER);
     }
     n = draw(3) ? draw(3000) : draw(sizeof space);
@@ -204,16 +240,17 @@ static void work(int h, Stream *s) {
     CHECK(w->got + r.a <= other->sent);
     CHECK(!memcmp(space, other->text + w->got, r.a));
     w->got += r.a;
+    watch(h);
     bytes += r.a;
     if (s->aborted) {
         if (w->ended) {
-            CHECK(net_end(x->t, x->tn, w->id, LEAVE) == OK);
+            CHECK(end(h, w->id, LEAVE) == OK);
             w->left = 1;
         } else if (s->aborted == 1 + h && w->open && !draw(20)) {
-            CHECK(net_end(x->t, x->tn, w->id, ABORT) == OK);
+            CHECK(end(h, w->id, ABORT) == OK);
             w->left = 1;
         } else if (other->left && !draw(500)) {
-            CHECK(net_end(x->t, x->tn, w->id, ABORT) == OK);
+            CHECK(end(h, w->id, ABORT) == OK);
             w->left = 1;
         }
         return;
@@ -223,13 +260,13 @@ static void work(int h, Stream *s) {
         else CHECK(w->got == other->goal);
     }
     if (w->shut && w->got == other->goal && w->finished && draw(2)) {
-        CHECK(net_end(x->t, x->tn, w->id, LEAVE) == OK);
+        CHECK(end(h, w->id, LEAVE) == OK);
         w->left = 1;
     }
     int gone = other->left && x[h ? -1 : 1].t[x[h ? -1 : 1].t[TABLE] + (other->id & 65535) * SLOT + 3] != other->id;
     if (loss >= 10 && (w->ended ? w->reason == BY_TIME : gone && !w->finished && !draw(500))) {
         quit++;
-        CHECK(net_end(x->t, x->tn, w->id, ABORT) == OK);
+        CHECK(end(h, w->id, ABORT) == OK);
         w->left = 1;
         s->aborted = 1 + h;
         return;
@@ -344,9 +381,11 @@ static void run(uint64_t number) {
                 uint64_t a = crossed ? 2000 + begun : PORT, b = crossed ? 3000 + begun : 0;
                 w->id = net_connect(host[0].t, host[0].tn, word32(address[1]), a, b);
                 CHECK(w->id);
+                watch(0);
                 if (crossed) {
                     w[1].id = net_connect(host[1].t, host[1].tn, word32(address[0]), b, a);
                     CHECK(w[1].id);
+                    watch(1);
                 }
                 begun++;
             }
@@ -474,9 +513,9 @@ static void hostile(uint64_t number) {
         if (n && !draw(30)) n = draw(n);
         if (n && !draw(30)) p[draw(n)] ^= (uint8_t)draw(256);
         step(1, p, n);
-        right(1);
         if (draw(4)) continue;
         Two e = net_event(x->t, x->tn);
+        watch(1);
         if (e.a && (e.b & (OPENED | ACCEPTED))) names[known++ % 64] = e.a;
         uint64_t id = draw(20) ? names[draw(known < 64 ? known + 1 : 64) % 64] : draw(1ull << 20);
         switch (draw(8)) {
@@ -524,6 +563,63 @@ static const uint8_t *exchange(unsigned from, uint32_t seq, uint32_t ack, int bi
     if (!r.a) return 0;
     CHECK(!sum_ip(x->d + 4 + head) && !sum_upper(x->d + 4 + head));
     return x->d + 24 + head;
+}
+
+static uint64_t offered(const char *s, uint64_t n, uint64_t id) {
+    Host *x = &host[1];
+    CHECK(net_send(x->t, x->tn, x->m, x->mn, (const uint8_t *)s, n, id).a == n);
+    return net_step(x->t, x->tn, x->m, x->mn, 0, 0, x->d, x->dn).a;
+}
+
+static void undelayed(void) {
+    first_seed = seed = 13;
+    now = 1000;
+    many = 0;
+    prepare(1, 2, 4096, 1500, 0);
+    Host *x = &host[1];
+    CHECK(net_listen(x->t, x->tn, PORT) == OK);
+    uint32_t iss = get32(exchange(9, 100, 0, 2, 0) + 4);
+    CHECK(!exchange(9, 101, iss + 1, 16, 0));
+    uint64_t id = net_event(x->t, x->tn).a;
+    CHECK(offered("a", 1, id) == 48 && !offered("b", 1, id) && !offered("c", 1, id));
+    CHECK(net_nodelay(x->t, x->tn, id, 1) == OK);
+    CHECK(net_step(x->t, x->tn, x->m, x->mn, 0, 0, x->d, x->dn).a == 48);
+    CHECK(word32(x->d) == 42 && get32(x->d + 28) == iss + 2 && x->d[44] == 'b' && x->d[45] == 'c');
+    CHECK(offered("d", 1, id) == 48 && x->d[44] == 'd');
+    CHECK(net_nodelay(x->t, x->tn, id, 0) == OK && !offered("e", 1, id));
+    const uint8_t *q = exchange(9, 101, iss + 5, 16, 0);
+    CHECK(q && q[20] == 'e');
+    CHECK(net_nodelay(x->t, x->tn, id + 1, 1) == UNKNOWN);
+    CHECK(exchange(9, 101, 0, 4, 0) == 0 && net_nodelay(x->t, x->tn, id, 1) == OVER);
+    drop_host(x);
+    free(x->was);
+}
+
+static void parted(int state, uint64_t how) {
+    first_seed = seed = 15;
+    now = 1000;
+    many = 0;
+    prepare(1, 2, 4096, 1500, 0);
+    Host *x = &host[1];
+    CHECK(net_listen(x->t, x->tn, PORT) == OK);
+    uint32_t iss = get32(exchange(9, 100, 0, 2, 0) + 4);
+    CHECK(!exchange(9, 101, iss + 1, 16, 0));
+    uint64_t id = net_event(x->t, x->tn).a, c = x->t[TABLE] + (id & 65535) * SLOT;
+    if (state == LAST_ACK) CHECK(exchange(9, 101, iss + 1, 17, 10));
+    CHECK(end(1, id, SHUT) == OK);
+    CHECK(net_step(x->t, x->tn, x->m, x->mn, 0, 0, x->d, x->dn).a == 44 && x->d[37] & 1);
+    watch(1);
+    if (state != LAST_ACK) CHECK(exchange(9, 101, iss + (state == CLOSING ? 1 : 2), 17, 10));
+    CHECK(x->t[c] == (uint64_t)state);
+    CHECK(end(1, id, how) == OK && x->t[c] == (uint64_t)(how == ABORT ? 0 : state));
+    CHECK(!net_step(x->t, x->tn, x->m, x->mn, 0, 0, x->d, x->dn).a);
+    if (how == LEAVE && state == TIME_WAIT) x->t[NOW] = now += 100000000, net_step(x->t, x->tn, x->m, x->mn, 0, 0, x->d, x->dn);
+    if (how == LEAVE && state != TIME_WAIT) CHECK(!exchange(9, 112, iss + 2, 16, 0));
+    if (how == LEAVE && state == CLOSING) x->t[NOW] = now += 100000000, net_step(x->t, x->tn, x->m, x->mn, 0, 0, x->d, x->dn);
+    watch(1);
+    CHECK(!net_event(x->t, x->tn).a && vacant(x) == 2);
+    drop_host(x);
+    free(x->was);
 }
 
 static void unheard(void) {
@@ -651,6 +747,8 @@ int main(int argc, char **argv) {
     guarded();
     probes();
     unheard();
+    undelayed();
+    for (int state = CLOSING; state <= TIME_WAIT; state++) parted(state, LEAVE), parted(state, ABORT);
     for (uint64_t i = from; i <= end; i++) {
         if (noisy) fprintf(stderr, "run %llu\n", (unsigned long long)i);
         if (argc < 5) run(i);

@@ -9,7 +9,9 @@ const START2: usize = 2246822519;
 const START3: usize = 0;
 const START4: usize = 1640531535;
 
-fn stripes(s: &[u8], a: usize, b: usize, c: usize, d: usize) -> (usize, usize, usize, usize) {
+fn stripes(s: &[u8], a: usize, b: usize, c: usize, d: usize) -> (usize, usize, usize, usize)
+    ensures result.0 < 4294967296, result.1 < 4294967296, result.2 < 4294967296, result.3 < 4294967296
+{
     let mut p = a;
     let mut q = b;
     let mut r = c;

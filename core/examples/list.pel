@@ -556,7 +556,7 @@ fn list_move(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -
     let room = kinds_ready(t, m, size + t[TAKEN]);
     if room == false { return exhausted(t, d); }
     let (here, source) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
-    if here != 1 { return exhausted(t, d); }
+    if here != 1 { return wait_or(t, none(d)); }
     let (other, found) = kind_open(t, m, s[a..b], LIST_KIND);
     if other == 2 { return mistyped(d); }
     let (at, n) = list_text(m, base, source, index);

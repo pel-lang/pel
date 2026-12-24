@@ -8,6 +8,7 @@ use row;
 use entries;
 use peers;
 use kinds;
+use ledger;
 use sorted;
 use stream;
 
@@ -34,7 +35,7 @@ fn twin_bucket(p: &mut [u8], b: usize, mode: usize) -> usize
     while at < end {
         let mut good = twin_text(p, at);
         let (_, _, tail) = text_at(p, at);
-        if good == true && mode == PAIRS {
+        if good == true && mode & 1 == 1 {
             good = twin_text(p, tail);
             if good == false { text_drop(p, at); }
         }
@@ -124,6 +125,7 @@ fn twin_meta(p: &mut [u8], from: usize, to: usize) -> bool
     let meta = p.read_u32_le(from + TABLE) * UNIT + 4;
     pool_copy(p, b + 4, meta, META);
     p.write_u32_le(b + 4 + SHAPES, 0);
+    p.write_u32_le(b + 4 + LEDGER_AT, 0);
     p.write_u64_le(b + 4 + ADDED_AT, p.read_u64_le(PACE));
     p.write_u64_le(b + 4 + BEFORE_MS, 0);
     p.write_u64_le(b + 4 + BEFORE_SEQ, 0);
@@ -143,10 +145,18 @@ fn twin_meta(p: &mut [u8], from: usize, to: usize) -> bool
 fn twin_root(p: &mut [u8], from: usize, owner: usize) -> usize
 {
     let kind = p[from + KIND];
-    let to = root_new(p, kind, owner);
+    let way = root_way(p, from);
+    let mut size = ROOT;
+    if way == TIMES { size = TIMED_ROOT; }
+    let to = root_sized(p, kind, owner, size);
     if to == 0 { return 0; }
+    if way == TIMES {
+        p[to + DEEP] = 1;
+        p.write_u64_le(to + SOON, 0);
+    }
     let mut good = false;
-    if kind == HASH_KIND || kind == SET_KIND { good = twin_table(p, from, to, root_mode(kind)); } else { good = twin_row(p, from, to, root_mode(kind)); }
+    if kind == HASH_KIND || kind == SET_KIND { good = twin_table(p, from, to, root_way(p, from)); } else { good = twin_row(p, from, to, root_mode(kind)); }
+    if good == true && way == TIMES { good = agenda_set(p, to, p.read_u64_le(from + SOON)); }
     if good == true && kind == STREAM_KIND { good = twin_meta(p, from, to); }
     if good == true {
         if kind == SORTED_KIND && p[to + DEEP] != 0 { sorted_side(p, to); }
@@ -222,10 +232,10 @@ fn twin_short(p: &[u8], r: usize, mode: usize) -> (bool, bool)
                     whole = good;
                 }
                 at = tail;
-                if mode == PAIRS {
-                    let (_, n, next) = text_at(p, tail);
+                if mode & 1 == 1 {
+                    let (_, n, _) = text_at(p, tail);
                     if n > SHORT_TEXT { return (false, false); }
-                    at = next;
+                    at = table_past(p, tail, mode);
                 }
             }
         }
@@ -266,7 +276,7 @@ fn container_encoding(p: &[u8], r: usize, d: &mut [u8]) -> usize
     } else if kind == SORTED_KIND {
         if total <= 128 { small = twin_brief(p, r); }
     } else if total <= 512 {
-        let (brief, whole) = twin_short(p, r, root_mode(kind));
+        let (brief, whole) = twin_short(p, r, root_way(p, r));
         if kind == HASH_KIND {
             small = brief;
         } else if whole == true {
@@ -275,6 +285,10 @@ fn container_encoding(p: &[u8], r: usize, d: &mut [u8]) -> usize
         } else if total <= 128 {
             small = brief;
         }
+    }
+    if small == true && kind == HASH_KIND && p[r + DEEP] == 1 {
+        d.write(0, b"$10\r\nlistpackex\r\n");
+        return 17;
     }
     if small == true {
         d.write(0, b"$8\r\nlistpack\r\n");

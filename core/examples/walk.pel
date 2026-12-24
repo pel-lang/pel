@@ -8,8 +8,11 @@ use digits;
 use batch;
 use entries;
 use peers;
+use ledger;
 
 const ENDED: usize = 1 << 61;
+const TIMES_NEXT: usize = 1 << 60;
+const LEDGER_NEXT: usize = 1 << 59;
 
 struct Found { next: usize, from: usize, size: usize, second: usize, extent: usize }
 
@@ -24,7 +27,8 @@ fn walk_table(p: &[u8], r: usize, mode: usize, cursor: usize) -> Found {
             if mode == PLAIN {
                 return Found { next: i << 32 | tail - (b + BODY), from: from, size: size, second: 0, extent: 0 };
             }
-            let (second, extent, last) = text_at(p, tail);
+            let (second, extent, _) = text_at(p, tail);
+            let last = table_past(p, tail, mode);
             return Found { next: i << 32 | last - (b + BODY), from: from, size: size, second: second, extent: extent };
         }
         i = i + 1;
@@ -68,7 +72,7 @@ fn walk_next(p: &[u8], r: usize, kind: usize, cursor: usize) -> Found {
     if r >= SMALL_AT {
         return walk_small(p, r - SMALL_AT, cursor);
     }
-    let mode = root_mode(kind);
+    let mode = root_way(p, r);
     if kind == LIST_KIND || kind == SORTED_KIND {
         return walk_tree(p, r, mode, cursor);
     }
@@ -240,9 +244,80 @@ fn walk_groups(w: &mut [u8], key: &[u8], p: &[u8], meta: usize, from: usize) -> 
     return (0, true);
 }
 
+fn walk_settings(w: &mut [u8], key: &[u8], p: &[u8], l: usize) -> bool
+    requires w.len() >= 40
+{
+    let mut b = batch_open(w, key);
+    if b.at == 0 || w.len() - b.at < 512 {
+        return false;
+    }
+    w.write(b.at + 24, b"IDMP-DURATION");
+    b = batch_ready(w, b, b.at + 24, b.at + 37);
+    b = batch_whole(w, b, 0, p.read_u64_le(l + L_AGE));
+    w.write(b.at + 24, b"IDMP-MAXSIZE");
+    b = batch_ready(w, b, b.at + 24, b.at + 36);
+    b = batch_whole(w, b, 0, p.read_u64_le(l + L_MOST));
+    w.write(b.at + 24, b"IDMP-ADDED");
+    b = batch_ready(w, b, b.at + 24, b.at + 34);
+    b = batch_whole(w, b, 0, p.read_u64_le(l + L_ADDED));
+    w.write(b.at + 24, b"IDMP-AGAIN");
+    b = batch_ready(w, b, b.at + 24, b.at + 34);
+    b = batch_whole(w, b, 0, p.read_u64_le(l + L_AGAIN));
+    return batch_close(w, b, XCFGSETS, key) != 0;
+}
+
+fn walk_sent(w: &mut [u8], key: &[u8], p: &[u8], y: usize, k: usize) -> bool
+    requires w.len() >= 40
+{
+    let (from, end, ms, seq) = sent_name(p, y, k);
+    let (a, e) = peer_name(p, y, I_NAME);
+    let mut b = batch_open(w, key);
+    if b.at == 0 || w.len() - b.at < 512 {
+        return false;
+    }
+    w.write(b.at + 24, b"IDMP");
+    b = batch_ready(w, b, b.at + 24, b.at + 28);
+    b = batch_add(w, b, p[a..e]);
+    b = batch_add(w, b, p[from..end]);
+    b = batch_id(w, b, ms, seq);
+    return batch_close(w, b, XADDS, key) != 0;
+}
+
+fn walk_ledger(w: &mut [u8], key: &[u8], p: &[u8], meta: usize, from: usize) -> (usize, bool)
+    requires w.len() >= 40
+{
+    let l = ledger_of(p, meta);
+    if l == 0 {
+        return (ENDED, true);
+    }
+    if from == 0 {
+        if walk_settings(w, key, p, l) == false {
+            return (LEDGER_NEXT, false);
+        }
+        return (LEDGER_NEXT + 1, true);
+    }
+    let n = p.read_u32_le(l + TOTAL);
+    let mut left = from - 1;
+    for k in 0..n {
+        let y = peer_at(p, l, k);
+        let size = p.read_u32_le(y + TOTAL);
+        if left < size {
+            if walk_sent(w, key, p, y, left) == false {
+                return (LEDGER_NEXT + from, false);
+            }
+            return (LEDGER_NEXT + from + 1, true);
+        }
+        left = left - size;
+    }
+    return (ENDED, true);
+}
+
 fn walk_stream(w: &mut [u8], key: &[u8], p: &[u8], r: usize, from: usize) -> (usize, bool)
     requires w.len() >= 40
 {
+    if from >= LEDGER_NEXT {
+        return walk_ledger(w, key, p, p.read_u32_le(r + TABLE) * UNIT + 4, from - LEDGER_NEXT);
+    }
     let total = p.read_u32_le(r + TOTAL);
     if from < total {
         if walk_entry(w, key, p, r, from) == false {
@@ -257,7 +332,7 @@ fn walk_stream(w: &mut [u8], key: &[u8], p: &[u8], r: usize, from: usize) -> (us
             return (from, false);
         }
         if next == 0 {
-            return (ENDED, true);
+            return (LEDGER_NEXT, true);
         }
         return (total + 1 + next, true);
     }
@@ -320,11 +395,50 @@ fn walk_elements(w: &mut [u8], key: &[u8], p: &[u8], r: usize, kind: usize, from
     return (at, true);
 }
 
+fn field_deadline(p: &[u8], r: usize, next: usize) -> usize {
+    return p.read_u64_le(table_bucket(p, r, next >> 32) + BODY + (next & 4294967295) - 8);
+}
+
+fn walk_timed(w: &mut [u8], key: &[u8], p: &[u8], r: usize, from: usize) -> (usize, bool)
+    requires w.len() >= 40
+{
+    if from < TIMES_NEXT {
+        let (next, good) = walk_elements(w, key, p, r, HASH_KIND, from);
+        if good == true && next == ENDED {
+            return (TIMES_NEXT, true);
+        }
+        return (next, good);
+    }
+    let mut at = from - TIMES_NEXT;
+    let mut left = p.read_u32_le(r + TOTAL) + 1;
+    while left > 0 {
+        left = left - 1;
+        let one = walk_table(p, r, TIMES, at);
+        if one.next == 0 {
+            return (ENDED, true);
+        }
+        let due = field_deadline(p, r, one.next);
+        if due != 0 {
+            if field_time(w, key, due, p[one.from..one.from + one.size]) == 0 {
+                return (TIMES_NEXT + at, false);
+            }
+            return (TIMES_NEXT + one.next, true);
+        }
+        at = one.next;
+    }
+    return (ENDED, true);
+}
+
 fn walk_requests(w: &mut [u8], key: &[u8], p: &[u8], r: usize, kind: usize, from: usize) -> (usize, bool)
     requires w.len() >= 40
 {
     if kind == STREAM_KIND {
         return walk_stream(w, key, p, r, from);
+    }
+    if kind == HASH_KIND && r < SMALL_AT {
+        if p[r + DEEP] == 1 {
+            return walk_timed(w, key, p, r, from);
+        }
     }
     return walk_elements(w, key, p, r, kind, from);
 }

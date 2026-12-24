@@ -185,6 +185,12 @@ system fn real_time(out: &mut [u8]) -> (usize, usize) with io
         io.faults == failures(old(io.faults), result.1)
     = macos 116(out, 0, 0);
 
+system fn used_time(out: &mut [u8]) -> (usize, usize) with io
+    requires 144 <= out.len()
+    ensures result.1 != 0 ==> result.0 == 0,
+        io.faults == failures(old(io.faults), result.1)
+    = macos 117(0, out);
+
 system fn random(out: &mut [u8]) -> (usize, usize) with io
     requires out.len() <= 256
     ensures result.1 != 0 ==> result.0 == 0,

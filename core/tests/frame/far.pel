@@ -1,0 +1,47 @@
+const ONES: [u16; 4] = [1, 2, 3, 4];
+const TWOS: [u8; 5] = [5, 6, 7, 8, 9];
+
+fn mixed(a: &mut [u8], b: &mut [u8], c: &mut [u8], d: &mut [u8], e: &mut [u8], i: usize) -> usize
+    requires i < 4, i < a.len(), i < b.len(), i < c.len(), i < d.len(), i < e.len(), e.len() < 1000
+    ensures e[i] == TWOS[i], a[i] == ONES[i], result == i + e.len()
+{
+    a[i] = ONES[i];
+    b[i] = 1;
+    c[i] = 2;
+    d[i] = 3;
+    e[i] = TWOS[i];
+    return i + e.len();
+}
+
+pub fn far(m: &mut [u8], x: &mut [u8], i: usize) -> usize
+    requires i < 4, 64 <= m.len(), 8 <= x.len(), x.len() < 1000
+    ensures x[i] == TWOS[i], result == i + x.len()
+{
+    return mixed(m[0..8], m[8..16], m[16..24], m[24..64], x, i);
+}
+
+const FOURS: [u32; 3] = [10, 20, 30];
+
+pub fn eight(a: &mut [u8], b: &mut [u8], c: &mut [u8], i: usize, j: usize) -> usize
+    requires i < 3, i < a.len(), i < b.len(), i < c.len()
+    ensures a[i] == TWOS[i], result == ONES[i] + FOURS[i]
+{
+    b[i] = 1;
+    c[i] = 2;
+    a[i] = TWOS[i];
+    let x = ONES[i];
+    return x + FOURS[i];
+}
+
+pub fn arrays(a: &mut [u8], b: &mut [u8], c: &mut [u8], i: usize, j: usize) -> usize
+    stack 256
+    requires i < 3, i < a.len(), i < b.len(), i < c.len()
+{
+    let mut x: [u8; 32];
+    let mut y: [u8; 32];
+    let mut z: [u8; 32];
+    x[i] = 1;
+    y[i] = 2;
+    z[i] = 3;
+    return x[i] + y[i] + z[i];
+}
