@@ -105,7 +105,7 @@ def specialize(t, ty):
 
 
 def declarations(path, names):
-    for block in path.read_bytes().split(b"\nbegin\n"):
+    for block in path.read_bytes().removesuffix(b"\nend\n").split(b"\nbegin\n"):
         end = block.rstrip().rsplit(b"\n", 1)[-1].split()
         selected = end and end[0] in (b"define", b"lemma") and end[1].decode() in names
         if not selected and b"\ndefine " not in block:
@@ -152,7 +152,7 @@ FALSE = const("F", BOOL)
 class Trace:
     def __init__(self, library):
         self.library = library
-        self.lines = ["pel-hol-3", "begin"]
+        self.lines = ["pel-hol-4", "begin"]
         self.types = {}
         self.terms = {}
         self.steps = {}
@@ -178,6 +178,9 @@ class Trace:
             self.terms[t] = len(self.terms)
             self.line(*row)
         return self.terms[t]
+
+    def text(self):
+        return "\n".join([*self.lines, "end", ""])
 
     def line(self, *args):
         self.lines.append(" ".join(map(str, args)))
@@ -301,7 +304,7 @@ class Trace:
 
     def write(self, out, f):
         self.line("theorem", "entry", f.index, self.term(f.term))
-        out.write_text("\n".join(self.lines) + "\n", encoding="ascii")
+        out.write_text(self.text(), encoding="ascii")
 
 
 def normalize(t, root, rule=None):

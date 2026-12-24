@@ -33,6 +33,7 @@ type Range = (String, Expr, Expr);
 pub enum Step {
     Call(usize, Vec<Expr>, Option<Range>),
     If(Guard, Vec<Self>, Vec<Self>),
+    State(usize, Vec<Claim>),
 }
 
 type Names = Vec<(String, Kind)>;
@@ -42,6 +43,7 @@ impl Step {
         match self {
             Self::Call(k, ..) => *k == index,
             Self::If(_, a, b) => a.iter().chain(b).any(|s| s.calls(index)),
+            Self::State(..) => false,
         }
     }
 }
@@ -147,7 +149,14 @@ impl Parser<'_> {
             None
         };
         if self.token() == "assert" {
-            return Err("a lemma has no 'assert' yet: state the step in a lemma of its own and call it here".into());
+            if range.is_some() {
+                return Err("write 'assert forall j in a..b: ..', with 'assert' first".into());
+            }
+            let line = self.line();
+            self.pos += 1;
+            let claims = self.claim()?;
+            self.expect(";")?;
+            return Ok(Step::State(line, claims));
         }
         let found = self.ident()?;
         let own = (found == name).then_some(self.lemmas.len());

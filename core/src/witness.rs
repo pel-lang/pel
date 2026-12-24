@@ -204,6 +204,14 @@ impl Point {
         false
     }
     fn allocate<E>(&mut self, m: &Graph<E>) -> bool {
+        let size = |b: &Buffer| {
+            let count = self.0.get(&Slot::Register(b.region.length()));
+            count.map_or(Some(0), |n| n.checked_mul(b.unit.stride))
+        };
+        let mut all = m.signature.buffers.iter();
+        if !all.all(|b| size(b).is_some_and(|n| n < LONGEST)) {
+            return false;
+        }
         let mut base = 0u64;
         let far = |b: &Buffer| b.region.0 >= DIRECT && b.region.0 < INPUTS;
         for b in m.signature.placed() {

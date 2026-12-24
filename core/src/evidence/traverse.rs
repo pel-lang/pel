@@ -129,8 +129,8 @@ proof
             r#"have v30 "v 30 = r 30" {{ apply preserve >> {{ assumption | arith }} }}
   unfold_at h1 [code_image_def, installed_def, add_assoc]
   unfold_at h3 [admitted_def]
-  have bound "r {len} < WORD" {{ assumption }}
-  have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}"#
+  have maxword "WORD = 18446744073709551616" {{ simp [WORD_def] }}
+  have bound "r {len} < WORD" {{ assumption | arith }}"#
         ));
         self.extents();
         self.line(format!(r#"apply enter "Cmp 8 {len}" {{ assumption }}

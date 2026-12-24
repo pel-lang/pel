@@ -6,12 +6,15 @@ const LARGE: usize = 5;
 const FULL: usize = 31;
 const UNKEPT: usize = 32;
 const EMPTY_RUN: usize = 33;
+const OLD_FORMAT: usize = 34;
+const AFTER_END: usize = 35;
+const NO_END: usize = 36;
 
 fn say(out: &mut [u8], why: usize) -> usize
     requires out.len() >= 128
     ensures result <= 128
 {
-    if why == 1 { out.write(0, b"unknown format, expected pel-hol-3"); return 34; }
+    if why == 1 { out.write(0, b"unknown format, expected pel-hol-4"); return 34; }
     if why == 2 { out.write(0, b"the last line has no newline"); return 28; }
     if why == 3 { out.write(0, b"unknown kind of line"); return 20; }
     if why == 4 { out.write(0, b"the words do not fit this kind of line"); return 38; }
@@ -43,6 +46,9 @@ fn say(out: &mut [u8], why: usize) -> usize
     if why == 30 { out.write(0, b"this file states something else under the same name"); return 51; }
     if why == FULL { out.write(0, b"the store has no room for more terms and theorems; split the proof into smaller steps"); return 85; }
     if why == UNKEPT { out.write(0, b"cannot drop the evidence of this file"); return 37; }
+    if why == OLD_FORMAT { out.write(0, b"the old format pel-hol-3, make the proof again (expected pel-hol-4)"); return 67; }
+    if why == AFTER_END { out.write(0, b"a line after the last line `end`"); return 32; }
+    if why == NO_END { out.write(0, b"the file has no last line `end` (it was cut short)"); return 50; }
     if why == EMPTY_RUN { out.write(0, b"the file proves nothing"); return 23; }
     return 0;
 }
@@ -90,12 +96,19 @@ fn cells_to(t: &[u8], end: usize) -> usize
     return n;
 }
 
+fn why_header(t: &[u8]) -> usize
+    ensures result == 1 || result == OLD_FORMAT
+{
+    if t.len() >= 10 && t.starts_with(b"pel-hol-3\n") { return OLD_FORMAT; }
+    return 1;
+}
+
 fn why_text(t: &[u8], n: usize, w: &[u32], room: usize) -> usize
     requires w.len() >= LETTERS, t.len() < NONE
     ensures result != FULL
 {
     let good = header(t);
-    if good == false { return 1; }
+    if good == false { return why_header(t); }
     let at = line_at(t, n);
     let end = line_ends(t, at);
     if end >= t.len() { return 2; }
@@ -165,11 +178,13 @@ fn why_deftype(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
     let y = number_at(d, o + 2);
     let z = number_at(d, o + 3);
     let t = pick(s, d, NTHMS, THMS, o + 4);
-    if t == NONE { return 6; }
+    let e = pick(s, d, NTERMS, TERMS, o + 5);
+    if t == NONE || e == NONE { return 6; }
     if x >= NAMED_ROOM || y >= NAMED_ROOM || z >= NAMED_ROOM || y == z { return 12; }
     if s[SORTS + x * 4] != 0 || s[CONSTS + y * 4] != 0 || s[CONSTS + z * 4] != 0 { return 12; }
     let (l, c) = parts_of(a, s[NODES], t);
     if l != EMPTY { return 16; }
+    if c != e { return 17; }
     return 15;
 }
 
@@ -287,10 +302,15 @@ fn why_table(s: &[u32], a: &[u32], d: &[u32], line: usize) -> (usize, usize)
         k = k + 1;
     }
     if o < d[0] {
+        if last == 35 { return (line, AFTER_END); }
+        if o < d.len() && d[o] % 64 == 35 {
+            if last < 9 || last > 13 { return (line, 25); }
+            return (line, 26);
+        }
         let r = why_line(s, a, d, o);
         return (line, r);
     }
-    if last < 9 || last > 13 { return (k + 1, 25); }
+    if last < 9 || last > 13 && last != 35 { return (k + 1, 25); }
     let whole = file_closed(s, last);
     if whole == false { return (k + 1, 26); }
     let twice = renamed(s, a, d, k);

@@ -13,6 +13,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import program
+import unneeded as needless
 from contract import functions
 from verify import ROOT, SYSTEM, Rejected, Session, declare, digest, imports, used_files
 
@@ -123,11 +124,62 @@ def size(n):
     return f"{n} bytes" if n < 10000 else f"{n / 1000:.0f} kB"
 
 
+def unneeded(args):
+    if args.function or args.out or args.contract or args.python or args.lemmas:
+        raise Told("--unneeded looks at the whole file, it goes with --seconds, --jobs and --json only")
+    text = text_of(args.file)
+    made, failed, done = needless.search(text, imports(args.file), BIN, ROOT / "prover/theories", args.seconds, args.jobs)
+    source = made.source
+    if failed:
+        why = made.why.get(failed)
+        reason = f"'{failed}' is not proved. First: pel check {args.file}" if why else f"no proof within {args.seconds} s, give it more with --seconds"
+        raise Told(reason)
+    gone = {p.key for p in made.gone}
+    alone = [] if done else [p for p in made.alone if p.key not in gone]
+    idle = source.idle()
+    if args.json:
+
+        def rows(pieces):
+            return [{"line": source.line(p.start), "kind": p.kind, "function": p.item.name, "text": source.told(p)} for p in pieces]
+
+        answer = {"pieces": len(source.pieces), "tried": len(made.tried), "finished": done}
+        print(json.dumps(answer | {"unneeded": rows(made.gone), "alone": rows(alone), "unused_lemmas": idle}, indent=2))
+        return 0
+
+    def show(pieces):
+        for p in sorted(pieces, key=lambda p: p.start):
+            words = source.told(p)
+            words = words if p.kind in ("assert", "snapshot", "induction", "lemma") else f"{p.kind} {words}"
+            print(f"  line {source.line(p.start)}, {p.item.name}: {words if len(words) < 100 else words[:97] + '...'}")
+
+    print(f"{args.file}: {len(source.pieces)} pieces of help, {len(made.tried)} tried")
+    if made.gone:
+        print(f"{len(made.gone)} are not needed. Without all of them together, the public contracts are proved as before, for the same machine code:")
+        show(made.gone)
+    if not done:
+        if alone:
+            print(f"{len(alone)} more may not be needed. Each one alone can go, not shown together:")
+            show(alone)
+        print(f"stopped after {args.seconds} s, --seconds gives it more")
+    elif not made.gone:
+        print("all of them are needed")
+    if idle:
+        print(f"no function uses these lemmas: {', '.join(idle)}")
+    print("the file is not changed")
+    return 0
+
+
 def check(args):
     ready()
+    if args.unneeded:
+        return unneeded(args)
     source = read(args.file)
-    names = args.function or list(public(args.file)) or [None]
     known = functions(text_of(args.file), private=True)
+    used = imports(args.file)
+    alone = [None] if len(known) < 2 and not used else list(known)
+    names = args.function or list(public(args.file)) or alone
+    if not names:
+        raise Told(f"{args.file} has no function that can be proved alone")
     for name in args.function:
         if name not in known:
             raise Told(f"{args.file} has no function '{name}'")
@@ -141,11 +193,6 @@ def check(args):
     reports, failed = [], 0
     checker = ROOT / "hol/check.py" if args.python else None
     contracts = told_by(args.file)
-    used = imports(args.file)
-    if names == [None] and used:
-        raise Told(f"{args.file} has no 'pub fn', so there is nothing to check. Write 'pub' before a function that others call")
-    if names == [None] and not args.json and len(re.findall(r"^fn ", text_of(args.file), re.M)) > 1:
-        print("note: this file has no 'pub fn', so only its last function and what that uses are checked")
     with Session(BIN, ROOT / "prover/theories", checker) as session:
         extra, idle = session.lemmas(source, used)
         for name in names:
@@ -161,13 +208,12 @@ def check(args):
                 if not args.json:
                     print(f"{label}: not proved", flush=True)
                     text = shorten(e, args.verbose)
-                    print(indent(text + holder(args.file, text, name)), flush=True)
+                    print(indent(text if e.internal else text + holder(args.file, text, name)), flush=True)
                 continue
             if name and not known[name].public:
                 reports.append({"function": name, "proved": True, "private": True})
                 if not args.json:
                     print(f"{name}: proved ({receipt['TotalMs'] / 1000:.1f} s)", flush=True)
-                    print("  It is private: its contract holds, but no claim names it.", flush=True)
                 continue
             reports.append({"function": label, "proved": True, "receipt": receipt})
             if not args.json:
@@ -177,8 +223,10 @@ def check(args):
                     print("  both checkers accepted the proof, the one in Go and the one in Python", flush=True)
                 if label in contracts:
                     print(indent(contracts[label].told(args.verbose)), flush=True)
-        if not args.json and any(r["proved"] and contracts[r["function"]].slices for r in reports if r["function"] in contracts):
-            print("A slice is valid if the caller gives a pointer and the number of elements behind it that may be read, for &mut also written.")
+        if not args.json and any("private" in r for r in reports):
+            print("A private function keeps its contract, but no claim names it: write 'pub fn' to hand its proof on.")
+        if not args.json and any("receipt" in r and contracts[r["function"]].slices for r in reports if r["function"] in contracts):
+            print("A slice is valid if the caller gives a pointer and the number of elements behind it that may be read, for &mut also written. It has less than 2^63 bytes.")
         if idle and args.lemmas:
             try:
                 session.check(extra)
@@ -218,7 +266,7 @@ def build_object(path, name, system, out, checks):
             command = [BIN / "pel-core", "select", path, name, folder, *used_files(path, system)]
             subprocess.run(command, check=True, capture_output=True)
             chosen = folder / "chosen.pel"
-        mode = "compile-checked" if checks else "compile"
+        mode = f"compile-{checks}" if checks else "compile"
         subprocess.run([BIN / "pel-core", mode, chosen, folder], check=True, capture_output=True)
         with (folder / "body.bin").open("rb") as body:
             command = [BIN / "pel-receive", "--object", system, name]
@@ -378,13 +426,15 @@ def parser():
     p.add_argument("--library", action="store_true", help="make an object file and a C header from one public function instead, for callers in other languages")
     p.add_argument("--system", choices=("linux", "macos"), default=SYSTEM)
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES", help="the size of a buffer that the program gets, 16 MiB or what its conditions ask for if not given")
-    p.add_argument("--checks", action="store_true", help="stop at a wrong index, an overflow or a broken condition and name the line")
+    p.add_argument("--checks", action="store_const", const="checked", help="stop at a wrong index, an overflow or a broken condition and name the line")
+    p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
 
     p = command("run", run, "Build a program and start it. This does not prove anything.", ["pel run core/examples/notes.pel -- notes.log"])
     p.add_argument("file", type=Path)
     p.add_argument("function", nargs="?")
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES")
-    p.add_argument("--checks", action="store_true", help="stop at a wrong index, an overflow or a broken condition and name the line")
+    p.add_argument("--checks", action="store_const", const="checked", help="stop at a wrong index, an overflow or a broken condition and name the line")
+    p.add_argument("--checks-needed", dest="checks", action="store_const", const="needed", help="the same, without the tests that the compiler's search shows to hold")
     p.set_defaults(args=[])
 
     p = command("check", check, "Compile the public functions of a file and prove that the machine code keeps their contracts.", ["pel check core/examples/find_from.pel"])
@@ -394,6 +444,9 @@ def parser():
     p.add_argument("--contract", type=Path, metavar="FILE.peli", help="prove this contract too, so that a recipient needs no source")
     p.add_argument("--python", action="store_true", help="also check the proof with the second checker, written in Python")
     p.add_argument("--lemmas", action="store_true", help="also prove the lemmas that no function uses")
+    p.add_argument("--unneeded", action="store_true", help="find the help that the proofs do not need: asserts, invariants, lemma calls, clauses of private functions")
+    p.add_argument("--seconds", type=int, default=60, help="the time for --unneeded, 60 if not given")
+    p.add_argument("--jobs", type=int, help="how many proofs --unneeded tries at the same time")
     p.add_argument("--verbose", action="store_true", help="show the step of the proof that failed")
     p.add_argument("--json", action="store_true")
 

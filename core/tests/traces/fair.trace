@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 ta bool
 b 0 0
 ta fun 0 0
@@ -21,7 +21,7 @@ REFL 6
 EQMP 4 5
 REFL 1
 EQMP 6 7
-deftype A absA repA 8
+deftype A absA repA 8 6
 ta A
 ta fun 5 0
 c repA 6
@@ -34,3 +34,4 @@ REFL 12
 a 7 12
 a 13 12
 theorem fair 9 14
+end

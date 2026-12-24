@@ -411,6 +411,8 @@ pub struct Export {
     pub reads: BTreeSet<(char, String)>,
 }
 
+type Known = (BTreeSet<Name>, BTreeSet<Name>);
+
 struct Recorder {
     path: PathBuf,
     file: File,
@@ -420,7 +422,7 @@ struct Recorder {
     blocks: Vec<Block>,
     sealed: usize,
     events: usize,
-    known: BTreeSet<Name>,
+    known: Known,
     scratch: Writer,
     places: Vec<usize>,
     placed: FxMap<(u64, Vec<usize>), usize>,
@@ -513,8 +515,11 @@ impl Recorder {
         }
         self.events += events.len();
         for e in events {
-            let (Event::Define(name, _) | Event::TypeDef { name, .. }) = &e;
-            if self.known.contains(name) {
+            let written = match &e {
+                Event::Define(name, _) => self.known.0.contains(name),
+                Event::TypeDef { name, .. } => self.known.1.contains(name),
+            };
+            if written {
                 continue;
             }
             let mut w = self.begin();
@@ -524,8 +529,8 @@ impl Recorder {
                     w.words(&["define", &name], &[t]);
                 }
                 Event::TypeDef { name, abs, rep, witness } => {
-                    let t = w.thm(&witness);
-                    w.words(&["deftype", &name, &abs, &rep], &[t]);
+                    let (t, concl) = (w.thm(&witness), w.term(witness.concl()));
+                    w.words(&["deftype", &name, &abs, &rep], &[t, concl]);
                 }
             }
             self.block(w, None)?;
@@ -682,8 +687,8 @@ impl Recorder {
             return Err("a theorem was sealed before recording started".into());
         }
         let mut to = File::create(out).map_err(failed(out))?;
-        to.write_all(b"pel-hol-3\n").map_err(failed(out))?;
-        let mut size = 10;
+        to.write_all(b"pel-hol-4\n").map_err(failed(out))?;
+        let mut size = 14;
         let mut bytes = vec![];
         for (start, len) in keep.into_iter().rev() {
             if start >= self.flushed {
@@ -701,12 +706,13 @@ impl Recorder {
             }
             size += len as u64;
         }
+        to.write_all(b"end\n").map_err(failed(out))?;
         std::fs::remove_file(&self.path).map_err(failed(&self.path))?;
         Ok(Export { bytes: size, reads: reads.into_iter().map(|(kind, name)| (kind, name.to_string())).collect() })
     }
 }
 
-pub fn record(path: &Path, known: BTreeSet<Name>) -> Res<()> {
+pub fn record(path: &Path, known: Known) -> Res<()> {
     let mut open = File::options();
     let file = open.read(true).write(true).create(true).truncate(true).open(path);
     let file = file.map_err(failed(path))?;
@@ -915,9 +921,11 @@ mod tests {
         SEALS.with_borrow_mut(|ids| ids.push(*index));
     }
 
-    fn recorded(late: bool) -> Res<Vec<u8>> {
+    fn recorded(late: bool, constants: &[&str], types: &[&str]) -> Res<Vec<u8>> {
+        let names = |all: &[&str]| all.iter().map(|&n| Name::from(n)).collect::<BTreeSet<_>>();
+        let known = (names(constants), names(types));
         let earlier = observe(Some(seen));
-        let root = std::env::temp_dir().join(format!("pel-trace-{}-{late}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("pel-trace-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir(&root).map_err(failed(&root))?;
         let part = root.join("partial");
         let proof = root.join("complete");
@@ -925,7 +933,7 @@ mod tests {
             prepare_imports()?;
             assert!(prepare_imports().is_err());
         } else {
-            record(&part, Default::default())?;
+            record(&part, known.clone())?;
         }
         let v = Term::var("p", Type::bool())?;
         let id = Term::abs(&v, &v)?;
@@ -936,7 +944,7 @@ mod tests {
         if late {
             assert!(!part.exists());
             assert!(SEALS.with_borrow(|ids| ids.is_empty()));
-            record(&part, Default::default())?;
+            record(&part, known)?;
         }
         SEALS.with_borrow(|ids| assert_eq!(ids.as_slice(), &[1, 2]));
         assert!(prepare_imports().is_err());
@@ -952,8 +960,19 @@ mod tests {
     }
 
     #[test]
+    fn a_constant_may_share_its_name_with_a_known_type() {
+        let run = |constants: &'static [&str], types: &'static [&str]| {
+            std::thread::spawn(move || recorded(false, constants, types)).join().unwrap().unwrap()
+        };
+        assert_eq!(run(&[], &[]), run(&[], &["during"]));
+        let left_out = String::from_utf8(run(&["during"], &[])).unwrap();
+        assert!(!left_out.contains("define during "));
+        assert!(left_out.contains("define after "));
+    }
+
+    #[test]
     fn deferred_seals_preserve_serial_dependencies_and_declarations() {
-        let run = |late| std::thread::spawn(move || recorded(late)).join().unwrap().unwrap();
+        let run = |late| std::thread::spawn(move || recorded(late, &[], &[])).join().unwrap().unwrap();
         let ordinary = run(false);
         assert_eq!(ordinary, run(true));
         let text = std::str::from_utf8(&ordinary).unwrap();
@@ -990,7 +1009,7 @@ mod tests {
         finish(&proof, &[("result".into(), joined, true), ("late".into(), last, true)]).unwrap();
         assert!(!part.exists());
         let bytes = std::fs::read(&proof).unwrap();
-        assert!(bytes.starts_with(b"pel-hol-3\n"));
+        assert!(bytes.starts_with(b"pel-hol-4\nbegin\n") && bytes.ends_with(b"\nend\n"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

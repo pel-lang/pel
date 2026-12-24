@@ -1,0 +1,61 @@
+use terms: THM, NONE, fine, recalled, field, new, solo, kept_shape;
+use moved;
+use forget;
+use derive;
+
+spec fn all_planted(a: &[u32], n: usize) -> bool { if n == 0 { true } else { all_planted(a, n - 1) && fine(a, n - 1) == true && new(a, n - 1, n - 1) == true } }
+spec fn planted(a: &[u32], i: usize) -> bool { (i + 1) * 8 <= a.len() && all_planted(a, i + 1) == true }
+
+lemma planted_at(a: &[u32], n: usize, j: usize)
+    ensures all_planted(a, n) == true && j < n ==> fine(a, j) == true && new(a, j, j) == true
+{
+    induction n;
+}
+
+lemma planted_shut(a: &[u32], n: usize, m: usize)
+    requires forall j in 0..m: fine(a, j) == true, forall j in 0..m: new(a, j, j) == true
+    ensures n <= m ==> all_planted(a, n) == true
+{
+    induction n;
+}
+
+lemma planted_same(a: &[u32], b: &[u32], n: usize)
+    requires n * 8 <= a.len(), n * 8 <= b.len(), forall x in 0..n * 8: b[x] == a[x], all_planted(a, n) == true
+    ensures all_planted(b, n) == true
+{
+    forall j in 0..n: planted_at(a, n, j);
+    forall j in 0..n: solo(a, b, j, j, n);
+    forall j in 0..n: kept_shape(a, b, n, n, j);
+    planted_shut(b, n, n);
+}
+
+lemma planted_rule(a: &[u32], i: usize)
+    requires i < NONE, (i + 1) * 8 <= a.len(), forall x in 0..(i + 1) * 8: a[x] <= NONE, forall j in 0..i + 1: fine(a, j) == true, forall j in 0..i + 1: new(a, j, j) == true, field(a, i, 0) == THM, recalled(a, i) == false,
+        forall j in 0..i: field(a, j, 0) == THM ==> planted(a, j) == true
+    ensures planted(a, i) == true
+{
+    planted_shut(a, i + 1, i + 1);
+}
+
+lemma planted_copy(o: &[u32], a: &[u32], m: &[u32], i: usize)
+    requires i < m.len(), (i + 1) * 8 <= o.len(), m[i] != 0, forall e in 0..i + 1: m[e] != 0 ==> m[e] * 8 <= a.len(),
+        forall e in 0..i + 1: m[e] != 0 ==> copied(o, a, m, e, m[e] - 1) == true, planted(o, i) == true,
+        forall j in 0..m[i]: fine(a, j) == true, forall j in 0..m[i]: new(a, j, j) == true
+    ensures planted(a, m[i] - 1) == true
+{
+    planted_shut(a, m[i], m[i]);
+}
+
+lemma planted_cells(a: &[u32], b: &[u32], i: usize)
+    requires (i + 1) * 8 <= a.len(), (i + 1) * 8 <= b.len(), forall x in 0..(i + 1) * 8: b[x] == a[x], planted(a, i) == true
+    ensures planted(b, i) == true
+{
+    planted_same(a, b, i + 1);
+}
+
+lemma planted_below(a: &[u32], i: usize)
+    requires planted(a, i) == true, field(a, i, 0) == THM
+    ensures field(a, i, 2) < i
+{
+    planted_at(a, i + 1, i);
+}

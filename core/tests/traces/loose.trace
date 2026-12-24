@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 ta bool
 ta ind
 ta fun 1 1
@@ -12,3 +12,4 @@ c = 4
 a 3 2
 a 4 2
 theorem loose 0 5
+end

@@ -47,15 +47,18 @@ Change `requires 2 * s.len() <= out.len()` to `requires s.len() <= out.len()` an
 
 ```text
 encode: not proved
-  line 14: cannot prove multiplication (i * 2 <= 18446744073709551615)
+  line 14: cannot prove access (i * 2 < out.len())
     known:
+      s.len() <= out.len()
       i <= s.len()
       i < s.len()
+      forall j in 0..i: out[j * 2] == DIGITS(old(s[j]) / 16)
+      forall j in 0..i: out[j * 2 + 1] == DIGITS(old(s[j]) % 16)
 ```
 
-The old condition did two things. It kept the writes inside `out`, and it kept `2 * i` below 2^64.
-Pel names the first step that no longer follows, not the condition that you removed. So read
-`known`, and ask what is missing there. Here nothing says how long `s` may be.
+The condition kept the writes inside `out`. Pel names the first step that no longer follows, not the
+condition that you changed. So read `known`, and ask what is missing there. Here `out` is known to
+be as long as `s`, and not twice as long.
 
 Put the condition back. Then try `s[i] / 17` in the loop, and see that the proof notices a wrong
 digit too.
@@ -176,6 +179,22 @@ pel check hex.pel
 All of them are proved, so if `decode` accepts the text, the bytes are the old ones, for every
 input of every length. Swap two letters in `DIGITS`, and this proof fails. The proof of `encode`
 does not: its contract speaks about the table, whatever is in it.
+
+While you look for a proof, you write down more than it needs in the end. Ask what can go:
+
+```sh
+pel check hex.pel --unneeded
+```
+
+```text
+2 are not needed. Without all of them together, the public contracts are proved as before, for the same machine code:
+  line 39, read_digit: ensures result <= 16
+  line 75, there_and_back: forall v in 0..16: digits_mean(v);
+the file is not changed
+```
+
+Pel took out one piece after the other and tried the proof again. `digits_mean` was a good idea, but
+the proof gets there without it. You can delete it or leave it for the reader.
 
 ## 6. What the contract does not say
 

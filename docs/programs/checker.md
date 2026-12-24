@@ -30,27 +30,22 @@ The rules are stated in the source as specification functions. They are the
 part to review: the proof shows that the machine code follows them, not that
 the logic is consistent.
 
-[checker](../../core/examples/checker/main.c) reads a proof trace and gives each step to
-the kernel. It also expands arithmetic into kernel steps. The host is not
-verified. It cannot make the kernel accept a wrong step, but it connects
-names to nodes, so a wrong host could report a theorem under a wrong name.
-Use the Pel command below instead. The C host stays as a comparison for tests.
 [logic.trace](../../core/examples/checker/logic.trace) derives choice and infinity from
-the kernel rules and comes first:
-
-```sh
-checker examples/checker/logic.trace base.holproof arm.holproof
-```
+the kernel rules. Every run reads it first. The
+[format of the proof files](../../core/check/format.md#proof-files) is described on its
+own page.
 
 [trace](../../core/examples/trace.pel) reads the text of a proof trace in one pass and
 writes a table of numbers. Each line becomes its kind, its argument count and
 its arguments. Names become numbers from a table that later files can share.
 
 - A line has one space between words and ends with a newline. Words hold
-  printable ASCII, numbers are below 4294967295, and each kind of line has a
-  fixed argument pattern. The first line that breaks a rule is reported.
-- This is stricter than `hol/check.py`, which ignores some surplus arguments
-  and accepts other white space.
+  printable ASCII, numbers have at most nine digits and no leading zero, and
+  each kind of line has a fixed argument pattern. The first line that breaks a
+  rule is reported.
+- `hol/check.go` and `hol/check.py` ask for the same.
+  `test_all_receivers_read_the_same_texts` gives good, damaged and randomly
+  changed files to all of them and compares the answers.
 - If `trace_read` succeeds, the text starts with the header, ends with a
   newline and was read to its end. The table has one record per line, in
   order. Each record holds the kind of its line and the number of its
@@ -63,7 +58,7 @@ its arguments. Names become numbers from a table that later files can share.
 - Neither function promises that every valid text is accepted.
 
 [replay](../../core/examples/replay.pel) is the rest of the checker in Pel. `trace_check`
-takes the table and does the work of `checker/main.c`: types, terms,
+takes the table and does the rest of the work: types, terms,
 definitions, sealed and named theorems, every rule, evidence for
 substitutions and the expansion of arithmetic. `trace_begin` comes first and
 clears the memory that the guarantees rest on.
@@ -88,15 +83,16 @@ clears the memory that the guarantees rest on.
   of its term.
 - A constant stands for one entry in a table of definitions. A `define` line
   says that the entry of its name is the node of its term. A `deftype` line
-  says that its type comes from its name and its theorem and that its two
-  constants belong to that type. A call never changes an earlier entry and only
+  says that its type comes from its name and its theorem, that the conclusion of
+  this theorem is the node of its term and that its two constants belong to that
+  type. A call never changes an earlier entry and only
   adds names that its file defines. A constant or type is used only after the
   line that defines it, or after an earlier file did.
-- The parameters of a new type are in the order of their names. A type has as
-  many arguments as its declaration says. The type of a constant is an instance
+- The parameters of a new type are exactly the type variables of its predicate,
+  in the order of their names. The kernel asks for this, with evidence for each
+  of them. A type has as many arguments as its declaration says. The type of a constant is an instance
   of the type of its definition. The body of a definition is closed.
 - In one file all `theorem` and `lemma` lines with the same name state the same.
-  `hol/check.py` does not ask for this.
 - The result is 0 or 1. The table and the names stay as they are. Only the first
   file after `trace_begin` can be read in the relaxed mode of `logic.trace`, in
   which statements may have free variables.
@@ -109,7 +105,6 @@ clears the memory that the guarantees rest on.
   - It does not say that the type of `=`, `@` and of the two constants of a new
     type is an instance of theirs, that a definition hides no type variable, or
     that `T`, `!` and the others have the standard definitions.
-  - A new type could have a parameter that its predicate does not mention.
 - The contract does not say what a `seal` line or a proof step does. It needs
   no zeroed memory after `trace_begin`, but other contents can make it refuse
   a valid trace.
@@ -123,7 +118,9 @@ clears the memory that the guarantees rest on.
   that file defines it in the same way. A later file cannot define a constant
   twice, end inside a block, or define only part of the standard logic.
 - It accepts arithmetic beyond the depth limit of `hol/check.py`. It refuses
-  unpaired arguments and some very large terms that `hol/check.py` accepts.
+  some very large terms that `hol/check.py` accepts.
+- An `end` line is the last line of the table and follows a closed block. The
+  commands ask for it, so a file that was cut is refused.
 
 [holcheck](../../core/examples/holcheck.pel) is the whole checker as a command without a C
 host. It reads each file, calls the three functions and prints the number of
@@ -221,45 +218,87 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
   record: its statement and hypotheses without its evidence.
 - **What a record means.** A theorem of the last part holds because its evidence
   is in memory. A record holds because the checker accepted its theorem earlier in
-  the same run. The memory no longer shows this. It follows by induction over the
-  calls, outside of any contract: `trace_check` accepts a part, `trace_forget`
-  copies its theorems, and nothing else writes a record. The loops in `parts.pel`
-  and `holrecords.pel` make these calls, so a reader has to trust their order too.
+  the same run. The memory no longer shows this, but the contract says it:
+- **Every theorem was derived.** If `holrecords` accepts, every theorem in the store is
+  `derived` (`all_grounded` in [derive.pel](../../core/examples/derive.pel)). This predicate
+  is the smallest one that meets three rules, and nothing about it is assumed:
+  - A theorem with its evidence is derived, if every node up to it is `fine` and every
+    theorem before it is derived.
+  - A copy with other numbers is derived, if all nodes up to the original are copied
+    with it.
+  - A theorem stays derived if the nodes up to it do not change.
+
+  So a record from nowhere is not enough, and the order of the calls need not be trusted.
+  The rules use the relation `fine` of the kernel and repeat no rule of the logic.
+- **What is derived holds in the logic.** The rules of higher-order logic are written on
+  trees in [rules.thy](../../prover/theories/provable/rules.thy), about 200 lines that a reader can
+  check without knowing the program. A theorem says that every derived theorem without
+  hypotheses is provable by these rules (`derived_is_provable`, with the definitions of
+  the claim itself). An early version of `derived` had four holes, and each one allowed a
+  false theorem. With any of these conditions left out, the proof stops at the step that
+  needs it. With one condition of `rules.thy` left out, falsehood can be proved from the rules;
+  `test_a_looser_rule_proves_everything` does it. That the rules themselves are consistent
+  is assumed.
+- **What a line of the file says holds too.** A second theorem goes from the bytes to the logic:
+  if the claim holds for the bytes that were read, every theorem line after `logic.trace` writes down a statement
+  that the rules prove (`every_line_holds`).
 - **What `holrecords` claims.** The contract of `check_parts` says, for each file after
   `logic.trace`: if the file is accepted, it begins with the header, it was read to its
   end, and for every `theorem` and `lemma` line in it the store has a theorem without
   hypotheses under the name in the line, whose statement is the term that the text of
   the file describes. The definitions are in [vouch.pel](../../core/examples/vouch.pel). They read
   the bytes that `read` returned, not the checker's tables.
-- **What a name means.** The contract of `holrecords` says, for the bytes that
-  it read of all files together: if the call is accepted, then for every `define` line, also those of `logic.trace`, the table
-  of constants has the name in the line, and the name stands for the term that the text of
-  the line describes. So `F` is what its definition says, and a constant means the same in
-  every later part and file. No name is defined through itself, because every node of the
-  store is `fine`: a term refers only to nodes before it. In `logic.trace` two more names,
-  `%S` and `%Z`, are fixed: the two constants of the axiom of infinity. A later file may
-  define them with a meaning of its own.
+- **What status 0 means.** The contract of `holrecords` says three things about it:
+  - The first 17,008 bytes of the input have the SHA-256 of `logic.trace`. For this
+    [sha256.pel](../../core/examples/sha256.pel) has a contract with the definition of the standard:
+    `w[j] == sha_word(text, j)` for the eight words. The contract is about the hash. That
+    no other text has the same hash is an assumption.
+  - The counter `m[0]` equals the number of files that the arguments name
+    (`files_named` in [verdict.pel](../../core/examples/verdict.pel)). The next point uses the
+    same number, so a program that only writes it and reads nothing does not meet the
+    contract.
+  - `shown_files(io.input, m[0], io.got)` in [shown.pel](../../core/examples/shown.pel): the
+    input is `logic.trace` and then files without a hole between them, up to the last byte
+    that was read. For each file after `logic.trace` there is a store in which every theorem is `derived`,
+    every `define` and `deftype` line up to the end of this file has its meaning, and every `theorem`
+    and `lemma` line of this file has its theorem. All lines of one file share one store.
+    With more than one file `read` has reported the end of the last one. This is a
+    predicate given by rules, because the theorems of a file leave the store before the
+    next file is read.
+- **What a name means.** For each file after `logic.trace` and every `define` line up to
+  its end, also those of `logic.trace`, the table of constants of its store has the name in the line, and the name
+  stands for the term that the text of the line describes. So `F` is what its definition
+  says, and `=`, `@` and the other fixed names have their fixed places. No name is defined
+  through itself, because every node of the store is `fine`: a term refers only to nodes
+  before it. In `logic.trace` two more names, `%S` and `%Z`, are fixed: the two constants
+  of the axiom of infinity. A later file may define them with a meaning of its own.
+- **What a new type means.** For every `deftype` line up to the end of a file, the type name
+  stands for one type node, whose theorem has no hypotheses and states the term of the
+  line. Its parameters are exactly the type variables of this term, each once, in the order of
+  their names. The two maps belong to this type. The type is not `bool`, `ind` or `fun`, and
+  the maps are not `=` or `@`.
+- **How the text is read.** The claim also speaks about the bytes, from the first one of
+  `logic.trace` to the last one that was read:
+  - Every line is a header line or begins with a known word. It has the number of words of
+    its kind, with one space between them and a line end after the last, and its numbers have only digits.
+  - Every number that refers to a line refers to an earlier one of the same block.
+  - Every constant and every type that a line uses is a fixed one, or an earlier line
+    declares it. `bool` and `ind` have no arguments, and `fun` has at least two.
+  - Every file after `logic.trace` begins with the header, and what was read ends with a
+    line end.
 - **What the claim leaves out.** A wrong checker could meet the contract in each of these
   points:
-  - That the theorem was derived. After a part is dropped, each theorem is a record,
-    and the claim is also true for a record that nobody proved. Here the argument
-    above is needed.
-  - That every constant has a `define` or `deftype` line. For a name without a `define`
-    line the claim says nothing: a wrong checker could give an undefined name the meaning
-    of `T` and accept it as a theorem.
-  - What a `deftype` line says, and that the name of a type or of its two maps keeps its
-    meaning from one part or file to the next.
-  - That a constant in a statement stands with a type that it can have.
-  - `logic.trace`. `known_logic` has a contract: it says yes only if the text has the
-    SHA-256 of the known file. Behind it stands [sha256.pel](../../core/examples/sha256.pel),
-    whose contract contains the definition of the standard. The contract of `holrecords`
-    does not repeat this yet, and the names of the theorems of `logic.trace` are printed
-    without a claim.
+  - Which files were read. The claim speaks about the bytes that were read, not about the
+    files that were named. A wrong program could read one file twice and never open the
+    second.
+  - That a constant in a statement stands with a type that it can have. The rules do not
+    ask for it.
+  - That `logic.trace` says what its theorem names suggest. They are printed without a claim.
   - The printed text, the digest, the start code, the operating system, and that a
     good file is accepted.
-  - That status 0 means that each file was accepted. Each file has its claim when
-    `check_parts` returns. The contract of `holrecords` promises only what the names mean,
-    so read its loop.
+  - That a file before the last one was read to its end. A wrong program could stop in it
+    after a whole line and go on with the next file. `check_parts` promises the end for
+    each file, but the contract of the program repeats it only for the last one.
   - That there is a theorem. For a file without a theorem line the claim is empty. The
     command refuses only a whole run without one (`the file proves nothing`), like the
     Go and the Python receiver.
@@ -306,8 +345,7 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
   that needs more is checked once more with the whole store, so there is no verdict only
   if a single block needs more than that. This keeps the used memory small: a part is
   proved in a short piece of the store, and what is known there holds in the whole store
-  ([wide.pel](../../core/examples/wide.pel)). Four planted mistakes in it are refused
-  (`test_store_limit_faults`). A `COMPUTE` step needs much of it, because the checker builds a
+  ([wide.pel](../../core/examples/wide.pel)). A `COMPUTE` step needs much of it, because the checker builds a
   theorem for each step of the evaluation.
 - A block without a `define`, `seal` or another ending line is allowed inside a file.
   If a part ends right behind one, there is no verdict.
@@ -342,7 +380,7 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
 
   `holcheck` had no verdict after 1,074 s.
   The reader has a longer proof since then. For a version of it with 131 million lines
-  `holrecords` took 264 s of processor time and 1.5 GB, and Go 64 s and 0.65 GB. Both
+  `holrecords` took 264 s of processor time and 3.0 GB, and Go 64 s and 0.65 GB. Both
   accept it, and so does Python.
   The proof of SET and GET with 160 million lines takes 177 s and 983 MB.
 
@@ -372,3 +410,43 @@ python3 -IB core/verify.py target/udp/chosen.pel --python --records
 
 On a busy Linux server the LZ4 proof took about a minute, SET and GET 26 minutes and
 the JSON reader 36 minutes, with up to 2.7 GB of memory.
+
+## What you still have to believe
+
+The goal is one theorem about the machine code of `holrecords`: **if it ends with 0, then for
+every `theorem` and `lemma` line that it read after `logic.trace`, the statement that this line writes down is
+provable by the rules in [rules.thy](../../prover/theories/provable/rules.thy).** This theorem is not
+finished. Proved is everything from the contract on: if `shown_files` holds for the bytes that were
+read, every such line writes down a provable statement (`every_line_holds` in
+[said.thy](../../prover/theories/provable/said.thy), read by Go and Python). Open is the last step,
+from the machine code of the whole linked image to this contract.
+
+[text.thy](../../prover/theories/provable/text.thy) says in 19 rules which statement a line writes
+down. The checker's store, its tables and the contracts of its functions are not part of the goal,
+so nobody has to read them for it. With the finished theorem, these nine things remain:
+
+1. **One other checker works:** the one in Go, the one in Python or an earlier `holrecords`.
+   A checker cannot be the only witness for itself.
+2. **The logic has no contradiction, and `rules.thy` is this logic.** They are the known rules of
+   higher-order logic with three axioms: functions with equal values are equal, there is an
+   infinite type, and there is a choice function. Compare them with `fusion.ml`, the kernel of
+   HOL Light, and with its three axioms. That the rules are free of contradiction is known
+   from set theory. Nothing here proves it. A test loosens four of the rules, one at a time,
+   and proves every statement with each of them ([false.thy](../../core/tests/false.thy)).
+3. **`text.thy` reads a line as you do.** A test compares its rules, written once more by hand in
+   Python, with what the Go and the Python checker read. They agree on each statement
+   of the five base files ([trees.py](../../core/tests/trees.py)). A line with two blanks or an
+   undeclared name writes down nothing ([unread.thy](../../core/tests/unread.thy)). Two names can
+   look the same on the screen if they hold letters above byte 126. The checkers refuse such
+   letters, the theorem does not say so.
+4. **The definitions in the files mean what you think:** the numbers, the machine, the
+   specification of a program. The theorem says "provable", not "true for real programs".
+5. **The model of the processor and of the system calls is right.** `read` returns the bytes of a
+   file, and the hardware does what the model says. The theorem ends with the result of the
+   function `holrecords`. The short start code that turns it into the exit status stays outside.
+6. **The file that runs is the one in the theorem.**
+7. **The bytes that were read are the files that you named,** each of them once.
+8. **You look at the right line.** For a file without a `theorem` line the theorem says nothing. It
+   says nothing about the printed text either.
+9. **Each constant in a statement has a type that it can have,** and each type has the right number of
+   arguments. Otherwise the statement is about something unknown.

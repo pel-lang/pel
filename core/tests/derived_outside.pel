@@ -1,0 +1,39 @@
+use terms: THM, fine, recalled, field;
+use moved;
+use forget;
+use derive;
+
+fn leave(o: &[u32], big: &[u32], m: &[u32]) -> usize
+    requires big.len() == 4000, o.len() == 4000, m.len() == 500, derived(o, 20) == true, m[20] == 101, forall e in 0..21: m[e] != 0 ==> copied(o, big[0..80], m, e, m[e] - 1) == true
+    ensures derived(big[0..80], 100) == true
+{
+    by_copy(o, big[0..80], m, 20);
+    return 0;
+}
+
+fn change(big: &mut [u32], other: usize) -> usize
+    requires big.len() == 4000, other < 100, derived(big[0..80], 100) == true
+    ensures derived(big[0..80], 100) == true, big[802] == other
+{
+    big[802] = other as u32;
+    return 0;
+}
+
+fn back(big: &[u32], c: &[u32], m: &[u32]) -> usize
+    requires big.len() == 4000, c.len() == 4000, m.len() == 500, derived(big[0..80], 100) == true, m[100] == 21, forall e in 0..101: m[e] != 0 ==> copied(big[0..80], c, m, e, m[e] - 1) == true
+    ensures derived(c, 20) == true
+{
+    by_copy(big[0..80], c, m, 100);
+    return 0;
+}
+
+pub fn start(e: &mut [u32]) -> usize
+{
+    let z = 1;
+    if z == 2 {
+        let a = leave(e, e, e);
+        let b = change(e, 1);
+        return back(e, e, e);
+    }
+    return 0;
+}

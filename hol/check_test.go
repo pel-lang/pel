@@ -247,13 +247,13 @@ func TestEquationSubstitution(t *testing.T) {
 
 func replayPieces(t *testing.T, path, text string, old *obligations, inputs ...*delta) *reuse {
 	t.Helper()
-	if err := os.WriteFile(path, []byte("pel-hol-3\n"+text), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(proofHeader+text+"end\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r := &reuse{old: old}
 	st := &state{axioms: map[string]bool{}, reuse: r}
 	_, steps, _, hash := readDelta(path, inputs, st)
-	if hash != fmt.Sprintf("%x", sha256.Sum256([]byte("pel-hol-3\n"+text))) || r.saved > steps || r.hits > r.count {
+	if hash != fmt.Sprintf("%x", sha256.Sum256([]byte(proofHeader+text+"end\n"))) || r.saved > steps || r.hits > r.count {
 		t.Fatal("invalid obligation accounting")
 	}
 	return r
@@ -411,7 +411,7 @@ func TestEditGraphRetention(t *testing.T) {
 
 func TestLocalProofSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.holproof")
-	data := "pel-hol-3\nbegin\nta bool\nv p 0\nASSUME 0\nseal 1 0\n"
+	data := proofHeader + "begin\nta bool\nv p 0\nASSUME 0\nseal 1 0\nend\n"
 	sha := func(text string) string {
 		return fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
 	}
@@ -455,7 +455,7 @@ func TestEditReplayAgreesWithBatch(t *testing.T) {
 	}
 	replay := func(text string, reuse *reuse, snapshot bool) (result outcome) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte("pel-hol-3\n"+text), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(proofHeader+text+"end\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
@@ -468,19 +468,22 @@ func TestEditReplayAgreesWithBatch(t *testing.T) {
 		}()
 		st := &state{axioms: map[string]bool{}, reuse: reuse}
 		if snapshot {
-			st.digest = fmt.Sprintf("%x", sha256.Sum256([]byte(proofHeader+text)))
+			st.digest = fmt.Sprintf("%x", sha256.Sum256([]byte(proofHeader+text+"end\n")))
 		}
 		_, steps, lemmas, digest := readDelta(path, nil, st)
 		return outcome{steps, lemmas, digest, st.live}
 	}
 	valid := []string{
-		start + end, start + "begin\n\tSEALED\t0001\nseal 2 0\n",
+		start + end,
+		strings.Replace(start+end, "v p 0", "v "+strings.Repeat("p", (1<<20)+4)+" 0", 1),
+	}
+	invalid := []string{start + end[:len(end)-1], start + end + "begin\n", start + end + end, end,
+		start + "begin\n\tSEALED\t0001\nseal 2 0\n",
 		start + "begin\n\u2003SEALED\u20091\nseal 2 0\n",
 		strings.ReplaceAll(start+end, "\n", "\r\n"),
 		strings.Replace(start+end, "v p 0", "v p 0000000000000000", 1),
 		start + "begin\n" + strings.Repeat(" ", (1<<20)+4) + "SEALED 1\nseal 2 0\n",
-	}
-	invalid := []string{start + end[:len(end)-1], start + end + "begin\n", start + end + end, end,
+		start + end + "end\n", start + "end\n" + end,
 		start + "begin\nseal 3 0\n", start + "\n" + end, start + end + "ta bool\n"}
 	for _, name := range []string{"0", "9", "١", "１", "1x", "-1", "+1", "00.5", "", "18446744073709551616"} {
 		invalid = append(invalid, start+strings.Replace(end, "SEALED 1", "SEALED "+name, 1))
@@ -589,7 +592,6 @@ func TestRenumberedProofsTrackActualPremises(t *testing.T) {
 		{makeProof("12", "13", "14", "12", "13", "r", "DEDUCT 0 1"), 1},
 		{makeProof("12", "13", "14", "12", "13", "q", "DEDUCT 1 0"), 2},
 		{strings.Replace(moved, "seal 4000 2", "seal 4000 0", 1), 2},
-		{strings.Replace(moved, "SEALED 12\n", "SEALED 12\t\n", 1), 2},
 	}
 	for _, v := range tests {
 		fresh := replayPieces(t, path, v.text, nil)
@@ -610,6 +612,8 @@ func TestRenumberedProofsTrackActualPremises(t *testing.T) {
 		makeProof("11", "12", "13", "-11", "12", "q", "DEDUCT 0 1"),
 		makeProof("11", "12", "13", "11", "12", "q", "TRANS 0 1"),
 		makeProof("11", "12", "13", "11", "12", "q", "DEDUCT 0 5"),
+		strings.Replace(moved, "SEALED 12\n", "SEALED 12\t\n", 1),
+		strings.Replace(moved, "SEALED 12\n", "SEALED 012\n", 1),
 		strings.Replace(moved, "SEALED 12\n", "SEALED 12\nbegin\n", 1),
 		strings.Replace(moved, "seal 4000 2", "seal 4000 3", 1),
 		strings.Replace(moved, "seal 4000 2", "seal 4000 -1", 1),
@@ -633,7 +637,7 @@ func TestStagedReplayRechecksBytesAndEveryEdge(t *testing.T) {
 		}
 	}
 	text := func(p string) string {
-		return "pel-hol-3\nbegin\nta bool\nv " + p + " 0\nASSUME 0\nseal 1 0\n"
+		return proofHeader + "begin\nta bool\nv " + p + " 0\nASSUME 0\nseal 1 0\nend\n"
 	}
 	for _, name := range []string{"base", "part", "f_code", "f_body"} {
 		write(proof(name), text(name))
@@ -693,7 +697,7 @@ func TestEditHistoryRestoresExactDependencies(t *testing.T) {
 		}
 	}
 	proof := func(name, variable string) {
-		write(name+".holproof", "pel-hol-3\nbegin\nta bool\nv "+variable+" 0\nASSUME 0\nseal 1 0\n")
+		write(name+".holproof", proofHeader+"begin\nta bool\nv "+variable+" 0\nASSUME 0\nseal 1 0\nend\n")
 	}
 	proof("base", "a")
 	proof("side", "s")
@@ -726,7 +730,7 @@ func TestEditHistoryRestoresExactDependencies(t *testing.T) {
 	if second.Hits != 2 || changed[body] == old[body] || changed[code] == old[code] {
 		t.Fatal("updated dependency reused an old result")
 	}
-	write("f_code.holproof", "pel-hol-3\nbegin\nASSUME 99\n")
+	write("f_code.holproof", proofHeader+"begin\nASSUME 99\n")
 	rejectTerm(t, func() { next(false) })
 	proof("f_code", "c")
 	write("f_code.uses", files("side.lib")+"\n"+files("base.lib")+"\n")
@@ -799,7 +803,7 @@ func TestObligationWindows(t *testing.T) {
 	first := "begin\nta bool\nv p 0\nASSUME 0\nseal 1 0\n"
 	end := "begin\nSEALED 1\nseal 2 0\nbegin\nSEALED 2\nseal 3 0\n"
 	gap := func(n, bytes int) string {
-		return fmt.Sprintf("begin\nta bool%s\nv x 0\nASSUME 0\nseal %d 0\n", strings.Repeat(" ", bytes), n)
+		return fmt.Sprintf("begin\nta bool\nv x%s 0\nASSUME 0\nseal %d 0\n", strings.Repeat("x", bytes), n)
 	}
 	var prefix strings.Builder
 	prefix.WriteString(first)
@@ -833,7 +837,7 @@ func TestCapturedWindowsRevalidateInputAndPremises(t *testing.T) {
 	defer enter(nil)
 	path := filepath.Join(t.TempDir(), "body.holproof")
 	prefix := proofHeader + "begin\nta bool\nv p 0\nASSUME 0\nseal 1 0\nbegin\nSEALED 1\nseal 2 0\n"
-	tail := "begin\nSEALED 2" + strings.Repeat(" ", localWindow) + "\nseal 3 0\n"
+	tail := "begin\nta bool\nv " + strings.Repeat("p", localWindow) + " 0\nSEALED 2\nseal 3 0\nend\n"
 	text := prefix + tail
 	changed := strings.Replace(text, "v p 0", "v q 0", 1)
 	check := func(data, expected string, old *obligations) *reuse {
@@ -1023,7 +1027,7 @@ func TestEarlyObligationsOnlyCoverFinalBytesAndPremises(t *testing.T) {
 	checked := build(start, next)
 	replay := func(early *editPreview, where, text string, deps []*editNode) *reuse {
 		t.Helper()
-		raw := []byte(proofHeader + text)
+		raw := []byte(proofHeader + text + "end\n")
 		if err := os.WriteFile(path, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -1056,12 +1060,13 @@ func TestEarlyObligationsOnlyCoverFinalBytesAndPremises(t *testing.T) {
 	if replay(checked, path, changed, uses).prechecked != 0 {
 		t.Fatal("changed premise")
 	}
-	if replay(checked, path, strings.Replace(text, "SEALED 1", "SEALED  1", 1), uses).prechecked != 1 {
+	if replay(checked, path, strings.Replace(text, "SEALED 1", "tv 'a\nSEALED 1", 1), uses).prechecked != 1 {
 		t.Fatal("nonidentical bytes")
 	}
 	for _, damaged := range []string{
 		next + end, start + next + next, text[:len(text)-1], text + "begin\n", start + next + "begin\nSEALED 4\nseal 3 0\n",
 		strings.Replace(text, "ASSUME 0", "ASSUME 1", 1),
+		strings.Replace(text, "SEALED 1", "SEALED  1", 1),
 		strings.Replace(text, "seal 2 0", "seal 2 9", 1),
 	} {
 		rejectTerm(t, func() { replay(checked, path, damaged, uses) })
@@ -1121,7 +1126,7 @@ func TestPreviewMatchesDefinitionsBeforeReusingSeals(t *testing.T) {
 	}
 	replay := func(preview *editPreview, definition string) int {
 		t.Helper()
-		text := []byte(proofHeader + definition + first + last)
+		text := []byte(proofHeader + definition + first + last + "end\n")
 		if err := os.WriteFile(path, text, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -1135,7 +1140,7 @@ func TestPreviewMatchesDefinitionsBeforeReusingSeals(t *testing.T) {
 		return local.prechecked
 	}
 	if replay(pending, prefix) != 1 || replay(completed, prefix) != 2 || replay(completed, altered) != 0 ||
-		replay(completed, strings.Replace(prefix, "ta bool", "ta  bool", 1)) != 0 {
+		replay(completed, strings.Replace(prefix, "ta fun 0 0", "ta fun 0 0\ntv 'a", 1)) != 0 {
 		t.Fatal("wrong declaration binding")
 	}
 	rejectTerm(t, func() { replay(completed, "") })
@@ -1158,7 +1163,7 @@ func TestPreviewCannotPublishOrSurviveChangedInputs(t *testing.T) {
 	body := file("f_body.holproof")
 	start := "begin\nta bool\nv p 0\nASSUME 0\nseal 1 0\n"
 	tail := "begin\nSEALED 1\nseal 2 0\n"
-	whole := proofHeader + start + tail
+	whole := proofHeader + start + tail + "end\n"
 	for _, name := range []string{"base", "f_code", "side", "f_body"} {
 		write(file(name+".holproof"), whole)
 	}

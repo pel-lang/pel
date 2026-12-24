@@ -1,10 +1,10 @@
 import re
 
 REFUSALS = {
-    "between": "0",
     "block": "(0, FAILED, 0, 0, 0, size, 0, 0)",
     "check_first": "(FAILED, 0)",
     "check_next": "(FAILED, 0)",
+    "check_on": "(FAILED, 0)",
     "check_part": "(1, 1, text.len())",
     "check_parts": "(FAILED, 0)",
     "drop_part": "false",
@@ -18,6 +18,7 @@ REFUSALS = {
     "load": "(0, UNREAD)",
     "make_room": "false",
     "move_part": "false",
+    "first_name": "(args.len(), args.len(), 0)",
     "next_file": "(args.len(), args.len())",
     "next_part": "(0, size, 0, UNREAD)",
     "note_part": "m[STATE + REPORTED] + 1",
@@ -49,7 +50,6 @@ REFUSALS = {
     "usage": "FAILED",
     "why_table": "(1, 1)",
     "why_text": "1",
-    "word_after": "(args.len(), args.len())",
     "words_good": "false",
     "wrap_up": "(0, 0, 0)",
 }
@@ -75,7 +75,11 @@ CALLS = {
     "words_good": (PLAIN, 1, "text, m[s..t], m[t..]"),
     "take_part": (HELD, 3, "m, told, text, held, s, s, s"),
     "note_part": (PLAIN, 1, "m, told, text, s, t, s"),
-    "move_part": (PLAIN, 1, "m[HEAD..STORE], m[STORE..MEMO], m[STATE..m.len()], told, t, s"),
+    "move_part": (
+        PLAIN,
+        1,
+        "m[HEAD..STORE], m[STORE..MEMO], m[STATE..m.len()], told, t, s",
+    ),
     "set_open": (PLAIN, 1, "m, told, s, t, s"),
     "set_file": (PLAIN, 1, "m, told, s, t, s"),
     "drop_part": (PLAIN, 1, "m, told, s, t"),
@@ -95,9 +99,12 @@ CALLS = {
     "first_names": (PLAIN, 1, "m, text, s"),
     "show_first": (PLAIN, 1, f"{PATH}, m, {REST}"),
     "first_tables": (PLAIN, 1, f"m, told, {PATH}, {REST}, s"),
+    "first_name": (ARGS, 3, "args"),
+    "next_file": (ARGS, 2, "args, m, s, t"),
     "check_first": (PLAIN, 2, f"{PATH}, m, text, {REST}, told"),
     "check_next": (HELD, 2, f"{PATH}, m, text, {REST}, told, held, s"),
-    "between": (PLAIN, 1, "m, told, s, t"),
+    "check_on": (HELD, 2, f"{PATH}, m, text, {REST}, told, held, s"),
+    "between": (PLAIN, 1, "m, told, s, t, s"),
     "start_with": (ARGS, 4, "args, m, text, out, told, s, t"),
     "one_file": (ARGS, 4, "args, m, text, out, told[0..500], told[500..], s, t, s"),
     "holrecords": None,
@@ -123,7 +130,9 @@ def place(texts, name):
 def bodies(texts):
     found = {}
     for text in texts.values():
-        for name, rest in re.findall(r"^(?:pub )?fn (\w+)(\(.*?^\}\n)", text, re.M | re.S):
+        for name, rest in re.findall(
+            r"^(?:pub )?fn (\w+)(\(.*?^\}\n)", text, re.M | re.S
+        ):
             found[name] = rest.split("{\n", 1)[1]
     return found
 
@@ -149,7 +158,7 @@ def alone(texts, name):
             lead = body[: body.index("\n    }\n") + 7]
         small = f"{top}\n{{\n{lead}    return {REFUSALS[other]};\n}}\n"
         made[home] = made[home].replace(item[0], small)
-    if CALLS[name] is None:
+    if CALLS.get(name) is None:
         return file, made, name
     rooms, count, given = CALLS[name]
     reads = "use files;" in made[file]
@@ -161,5 +170,8 @@ def alone(texts, name):
         f"        let {names} = {name}({given});\n    }}\n{READ if reads else ''}    return 0;\n}}\n"
     )
     if "t: usize" not in rooms:
-        made[file] = made[file].replace("|| s > t || t > m.len() { return 0; }\n", "{ return 0; }\n        let t = s;\n")
+        made[file] = made[file].replace(
+            "|| s > t || t > m.len() { return 0; }\n",
+            "{ return 0; }\n        let t = s;\n",
+        )
     return file, made, "probe"

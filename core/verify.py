@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -111,12 +112,26 @@ def identity(*fields):
     return digest(json.dumps(fields, separators=(",", ":")).encode())
 
 
+HUGE_PAGES = "glibc.malloc.hugetlb=1:glibc.malloc.top_pad=67108864"
+
+
+@functools.cache
+def huge_pages(path="/sys/kernel/mm/transparent_hugepage/enabled"):
+    try:
+        return "[never]" not in Path(path).read_text()
+    except OSError:
+        return False
+
+
 def environment():
-    return {
+    kept = {
         key: value
         for key, value in os.environ.items()
         if key in ("PEL_WORKERS", "PEL_CACHE_SIZE") or not key.startswith("PEL_")
     }
+    if huge_pages():
+        kept.setdefault("GLIBC_TUNABLES", HUGE_PAGES)
+    return kept
 
 
 def shared_cache():
@@ -477,21 +492,92 @@ def explain(error, origins, reasons="", given=False):
         r"\b(?:layer\d+_)?(?:checked|established|interval|extract)_(\d+):", message
     )
     if match:
+        chosen = stuck(match[1], origins, reasons)
         for row in origins.splitlines():
             number, line, reason, predicate = row.split("\t")
-            if number == match[1]:
+            if number == chosen:
                 told = [
                     row.split("\x1f")[1:]
                     for row in reasons.split("\n")
                     if row.startswith(number + "\x1f")
                 ]
                 goal, *notes = told[0] if told else predicate.split("\x1f")
-                info = f"line {line}: cannot prove {reason.lower()} ({goal})"
+                notes = [note for note in notes if note != "open"]
+                reason = "assertion" if reason == "Step" else reason.lower()
+                info = f"line {line}: cannot prove {reason} ({goal})"
                 known = [f"  {note}" for note in notes if not note.startswith("hint: ")]
                 hints = [f"  {note}" for note in notes if note.startswith("hint: ")]
                 known = ["  known:", *(f"  {note}" for note in known)] if known else []
-                return Rejected("\n".join([info, *known, *hints]), message)
+                hints += parting(line, goal, reasons)
+                more = others(number, origins, reasons)
+                return Rejected("\n".join([info, *known, *hints, *more]), message)
     return Rejected(placed(message, reasons, given), message)
+
+
+def stuck(number, origins, reasons):
+    left = {
+        row.split("\x1f")[0] for row in reasons.split("\n") if row.endswith("\x1fopen")
+    }
+    rows = [row.split("\t") for row in origins.splitlines()]
+    keys = [row[0] for row in rows]
+    at = keys.index(number) if number in keys else len(rows)
+    for key, _, reason, _ in rows[at + 1 :]:
+        if reason != "Step":
+            break
+        if key in left:
+            return key
+    return number
+
+
+def parting(line, goal, reasons):
+    rows = [row.split("\x1f") for row in reasons.split("\n")]
+    rows = {row[0]: row[1] for row in rows if len(row) == 4}
+
+    def split(text):
+        line, _, file = text.partition(" ")
+        return line, file
+
+    here, file = split(line)
+    found = []
+    for key in (key for key in rows if key.startswith("exit")):
+        (start, own), (end, _) = split(rows[key]), split(rows["end" + key[4:]])
+        begin = max(
+            (
+                int(split(rows[f])[0])
+                for f in rows
+                if re.fullmatch(r"fn\d+", f)
+                and split(rows[f])[1] == file
+                and int(split(rows[f])[0]) <= int(here)
+            ),
+            default=0,
+        )
+        if own == file and begin <= int(start) <= int(end) < int(here):
+            found.append(int(start))
+    if not found or not re.search(r"forall|\w\(", goal):
+        return []
+    return [
+        f"  hint: the `break` in line {max(found)} leads here too, and a `forall` shown before it is not known after the loop; `assert` it again here"
+    ]
+
+
+def others(number, origins, reasons):
+    rows = [row.split("\x1f") for row in reasons.split("\n")]
+    left = {row[0]: row[1] for row in rows if row[-1] == "open" and row[0] != number}
+    found = []
+    for row in origins.splitlines():
+        key, line, reason, _ = row.split("\t")
+        reason = "assertion" if reason == "Step" else reason.lower()
+        text = f"line {line}: {reason} ({left.get(key, '')})"
+        if key in left and text not in found:
+            found.append(text)
+    if not found:
+        return []
+    rest = [f"    and {len(found) - 8} more"] if len(found) > 8 else []
+    return [
+        "  no proof found either for:",
+        *(f"    {text}" for text in found[:8]),
+        *rest,
+    ]
 
 
 def opened(reasons):

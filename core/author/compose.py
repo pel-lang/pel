@@ -71,6 +71,8 @@ class Namespace:
                 args[0] = self.facts.get(args[0], args[0])
             elif last and op == b"theorem":
                 op, args[0] = b"lemma", self.prefix + b"implementation"
+            elif op == b"theorem":
+                args[0] = self.prefix + args[0]
             output.extend(b" ".join((op, *args)) + b"\n")
         return output
 

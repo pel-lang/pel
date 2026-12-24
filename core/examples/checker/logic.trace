@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 ta bool
 ta fun 0 0
 ta fun 1 0
@@ -1754,3 +1754,4 @@ DEDUCT 102 174
 a 3 44
 a 61 0
 lemma %detach 175 62
+end

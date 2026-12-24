@@ -113,7 +113,14 @@ impl Writer<'_> {
                         true => String::new(),
                         false => format!(" | {TRY} | {{ intro; {TRY} }}"),
                     };
-                    format!("apply {}_same{given} >> {{ {spots}{rest} }}", def.name)
+                    let same = format!("apply {}_same{given} >> {{ {spots}{rest} }}", def.name);
+                    match def.carry.whole {
+                        Some(_) => format!(
+                            "{{ {same} }} | {{ apply {}_whole{given} >> {{ {spots} }} }}",
+                            def.name
+                        ),
+                        None => same,
+                    }
                 }
                 (Node::Load(.., Size::Byte), _) => spots.replace("{ intro; ", "{ "),
                 _ => format!("apply load_match >> {{ {spots} }}"),

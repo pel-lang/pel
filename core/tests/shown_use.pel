@@ -1,0 +1,8 @@
+use derive;
+use shown;
+
+pub fn start(e: &[u32], u: &[u8], i: usize) -> usize
+    ensures derived(e, i) == true && shown_files(u, i, i) == true ==> result == 0
+{
+    return 0;
+}

@@ -13,10 +13,19 @@ const WIDE: usize = 24;
 const BOUND: usize = 900_000;
 const NEAR: &str = "{ assumption | arith | { diffs; arith } | { contradiction >> absurd } }";
 
+#[derive(Clone, Debug)]
+pub(super) enum End {
+    Known(Term),
+    Num(u64),
+    Add(Box<[End; 2]>),
+    Mul(Box<[End; 2]>),
+}
+
 #[derive(Clone, Default, Debug)]
 pub(super) struct Carry {
     pub needs: Vec<Claim>,
     pub same: Option<String>,
+    pub whole: Option<(String, Vec<(usize, End)>)>,
     pub most: Option<Term>,
     pub limit: String,
     pub when: Vec<Fact>,
@@ -103,6 +112,9 @@ impl Flow {
             def.carry.same = None;
             def.carry.needs.clear();
         }
+        if refused(def, "whole") == 0 {
+            def.carry.whole = self.enclosed(this, def);
+        }
         self.specs[this] = def.clone().into();
         self.parted(this, def);
         self.specs[this] = def.clone().into();
@@ -143,16 +155,27 @@ impl Flow {
 
     fn missing(&mut self, k: usize, list: usize, facts: &[Fact]) -> Option<Fact> {
         let needs = self.specs[k].carry.needs.clone();
-        needs.into_iter().find_map(|need| {
-            let need = self.rebase_claim(&need, list, None);
-            let mut near = facts.to_vec();
-            near.extend(&need.guards);
-            if let Some((p, lo, hi)) = need.bound {
-                let x = self.term(Node::Param(p));
-                near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
-            }
-            (!self.entails(&near, need.goal)).then_some(need.goal)
-        })
+        let mut needs = needs.into_iter();
+        needs.find_map(|need| self.lacks(need, list, facts).map(|n| n.goal))
+    }
+
+    pub(super) fn wanting(&mut self, k: usize, list: usize, facts: &[Fact]) -> Vec<Claim> {
+        let needs = self.specs[k].carry.needs.clone();
+        let needs = needs.into_iter();
+        needs
+            .filter_map(|need| self.lacks(need, list, facts))
+            .collect()
+    }
+
+    fn lacks(&mut self, need: Claim, list: usize, facts: &[Fact]) -> Option<Claim> {
+        let need = self.rebase_claim(&need, list, None);
+        let mut near = facts.to_vec();
+        near.extend(&need.guards);
+        if let Some((p, lo, hi)) = need.bound {
+            let x = self.term(Node::Param(p));
+            near.extend([Fact(lo, Cmp::Le, x), Fact(x, Cmp::Lt, hi)]);
+        }
+        (!self.entails(&near, need.goal)).then_some(need)
     }
 
     pub(super) fn reaches_end(&mut self, this: usize, def: &Definition, x: Term) -> bool {
@@ -168,7 +191,7 @@ impl Flow {
         })
     }
 
-    fn subterms(&mut self, x: Term, out: &mut Vec<Term>) {
+    pub(super) fn subterms(&mut self, x: Term, out: &mut Vec<Term>) {
         if let Node::Spec(_, list) = self.node(x) {
             for actual in self.lists[list].clone() {
                 match actual {
@@ -609,6 +632,66 @@ impl Flow {
             }
         }
         Some(out)
+    }
+
+    fn enclosed(&self, this: usize, def: &Definition) -> Option<(String, Vec<(usize, End)>)> {
+        let mut apart = self.clone();
+        apart.specs[this] = def.clone().into();
+        let (text, ends) = apart.widened(this, def)?;
+        let known = self.nodes.len();
+        let ends = ends
+            .into_iter()
+            .map(|(w, x)| Some((w, apart.ending(known, x)?)));
+        Some((text, ends.collect::<Option<_>>()?))
+    }
+
+    fn ending(&self, known: usize, x: Term) -> Option<End> {
+        if x.0 < known {
+            return Some(End::Known(x));
+        }
+        let both = |a, b| Some([self.ending(known, a)?, self.ending(known, b)?].into());
+        Some(match self.node(x) {
+            Node::Num(n) => End::Num(n),
+            Node::Add(a, b) => End::Add(both(a, b)?),
+            Node::Mul(a, b) => End::Mul(both(a, b)?),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn end(&mut self, end: &End) -> Term {
+        match end {
+            End::Known(x) => *x,
+            End::Num(n) => self.constant(*n),
+            End::Add(parts) | End::Mul(parts) => {
+                let (a, b) = (self.end(&parts[0]), self.end(&parts[1]));
+                self.term(match end {
+                    End::Add(_) => Node::Add(a, b),
+                    _ => Node::Mul(a, b),
+                })
+            }
+        }
+    }
+
+    fn widened(&mut self, this: usize, def: &Definition) -> Option<(String, Vec<(usize, Term)>)> {
+        let reach = def.reach.clone().filter(|_| def.carry.same.is_none())?;
+        let bases = def.bases();
+        if def.descent.is_some() || !bases.iter().all(|w| def.lens.contains(&(w + 2))) {
+            return None;
+        }
+        let mut all = def.clone();
+        all.reach = None;
+        self.framed(this, &mut all, false);
+        let (text, ends) = (all.carry.same?, all.reach?);
+        let inside = |&(w, x): &(usize, Term)| {
+            let mut ends = ends.iter().filter(|e| e.0 == w);
+            ends.any(|e| self.entails(&[], Fact(x, Cmp::Le, e.1)))
+        };
+        if !all.carry.needs.is_empty() || reach.iter().all(inside) {
+            return None;
+        }
+        let name = &def.name;
+        let text = text.replacen(&format!("{name}_same:"), &format!("{name}_whole:"), 1);
+        Some((text, ends))
     }
 
     fn framed(&mut self, this: usize, def: &mut Definition, coarse: bool) {

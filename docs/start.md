@@ -165,7 +165,8 @@ that start the program are not proved.
 2. Write `assert CONDITION;` before the line. Then you see which step fails.
 3. If the line is in a private function, work on that one alone: `pel check FILE FUNCTION`.
    A caller knows about it only what its `ensures` says, so a proof can also fail because
-   a helper promises too little.
+   a helper promises too little. For a file that has only private functions,
+   `pel check FILE` checks each one.
 4. `pel run FILE --checks` tests the same conditions while the program runs, and
    names the line that breaks. A wrong contract shows up fast this way.
 

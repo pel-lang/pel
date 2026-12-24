@@ -1261,8 +1261,30 @@ lemma code_known(k: usize)
     long_known(k);
 }
 
+spec fn sort_code(c: usize) -> bool { c % 64 != 11 || c == 23179 }
+
+lemma short_sort(k: usize)
+    ensures sort_code(short(k)) == true
+{}
+
+lemma middle_sort(k: usize)
+    ensures sort_code(middle(k)) == true
+{}
+
+lemma long_sort(k: usize)
+    ensures sort_code(long(k)) == true
+{}
+
+lemma sort_known(k: usize)
+    ensures sort_code(code(k)) == true
+{
+    short_sort(k);
+    middle_sort(k);
+    long_sort(k);
+}
+
 spec fn arity_ok(k: usize, m: usize) -> bool {
-    (k == 0 || k > 5 || m == 2) && (k != 6 || m == 1) && (k != 7 || m >= 1) && k != 0 && (k != 12 && k != 13 || m == 3) && (k != 10 || m == 2)
+    (k == 0 || k > 5 || m == 2) && (k != 6 || m == 1) && (k != 7 || m >= 1) && k != 0 && (k != 12 && k != 13 || m == 3) && (k != 10 || m == 2) && (k != 11 || m == 5)
 }
 
 lemma two_words(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, h: usize)
@@ -1289,11 +1311,19 @@ lemma three_words(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, h: usize)
     if h / 64 == 0 {} else { if h / 64 == 1 {} else { if h / 64 == 2 {} else {} } }
 }
 
+lemma five_words(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, h: usize)
+    requires laid(t, p, c, d, o, h) == true, c == 23179
+    ensures h / 64 == 5
+{
+    read_pick(t, p, c, d, o, h / 64, 5);
+    if h / 64 == 0 {} else { if h / 64 == 1 {} else { if h / 64 == 2 {} else { if h / 64 == 3 {} else { if h / 64 == 4 {} else {} } } } }
+}
+
 lemma size_of(c: usize, k: usize, m: usize)
-    requires c == 1420 || c == 1421 ==> m == 3, code_ok(c) == true, c != 0, k == c % 64, c == 321 || c == 322 || c == 387 || c == 388 || c == 325 || c == 394 ==> m == 2, c == 134 ==> m == 1, c == 65671 ==> m >= 1
+    requires c == 23179 ==> m == 5, sort_code(c) == true, c == 1420 || c == 1421 ==> m == 3, code_ok(c) == true, c != 0, k == c % 64, c == 321 || c == 322 || c == 387 || c == 388 || c == 325 || c == 394 ==> m == 2, c == 134 ==> m == 1, c == 65671 ==> m >= 1
     ensures arity_ok(k, m) == true
 {
-    if c % 64 == 1 {} else { if c % 64 == 2 {} else { if c % 64 == 3 {} else { if c % 64 == 4 {} else { if c % 64 == 5 {} else { if c % 64 == 6 {} else { if c % 64 == 7 {} else { if c % 64 == 12 {} else { if c % 64 == 13 {} else { if c % 64 == 10 {} else {} } } } } } } } } }
+    if c % 64 == 1 {} else { if c % 64 == 2 {} else { if c % 64 == 3 {} else { if c % 64 == 4 {} else { if c % 64 == 5 {} else { if c % 64 == 6 {} else { if c % 64 == 7 {} else { if c % 64 == 12 {} else { if c % 64 == 13 {} else { if c % 64 == 10 {} else { if c % 64 == 11 {} else {} } } } } } } } } } }
 }
 
 lemma sizes(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, h: usize)
@@ -1301,9 +1331,11 @@ lemma sizes(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, h: usize)
     ensures arity_ok(h % 64, h / 64) == true, h % 64 == c % 64, c != 0
 {
     code_known(key(t, p));
+    sort_known(key(t, p));
     if c == 321 || c == 322 || c == 387 || c == 388 || c == 325 || c == 394 { two_words(t, p, c, d, o, h); } else {}
     if c == 134 || c == 65671 { one_word_more(t, p, c, d, o, h); } else {}
     if c == 1420 || c == 1421 { three_words(t, p, c, d, o, h); } else {}
+    if c == 23179 { five_words(t, p, c, d, o, h); } else {}
     size_of(c, h % 64, h / 64);
 }
 
@@ -1389,7 +1421,7 @@ lemma line_next(u: &[u8], x: usize, e: usize, c: usize, v: usize)
     still_line(u, x, e - x - 1, c, v);
 }
 
-spec fn topped(u: &[u8], s: usize) -> bool { fresh_line(u, s) == true && kind_in(u, s) == 8 && quiet(u, s, 9) == true }
+spec fn topped(u: &[u8], s: usize) -> bool { fresh_line(u, s) == true && kind_in(u, s) == 8 && quiet(u, s, 9) == true && head_line(u, s) == true }
 
 spec fn line_place(t: &[u8], d: &[u32], s: usize, q: usize) -> usize { if q == NONE { NONE } else { s + line_start(t, d, q) } }
 
@@ -2805,7 +2837,7 @@ lemma proved_state(o: &[u32], a: &[u32], s: &[u32], g: usize, n: usize, k: usize
 
 spec fn thm_line(u: &[u8], x: usize) -> bool { last_byte(u, x) == 10 && reports(kind_in(u, x)) == true }
 
-const LOGIC_END: usize = 17004;
+const LOGIC_END: usize = 17008;
 
 spec fn mode_at(x: usize) -> usize { if x < LOGIC_END { 1 } else { 0 } }
 
@@ -2818,28 +2850,258 @@ spec fn stands(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize, e:
 
 spec fn defined(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize) -> bool { spelt(u, w, x) == true && stands(a, b, n, u, w, x, arg_in(u, w, x, 1)) == true }
 
-spec fn sworn(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize) -> bool { def_line(u, x) == false || defined(a, b, n, u, w, x) == true }
+spec fn sort_line(u: &[u8], x: usize) -> bool { last_byte(u, x) == 10 && kind_in(u, x) == 11 }
 
-spec fn answered(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize) -> bool {
-    (x < g || thm_line(u, x) == false || vouched(a, b, n, u, w, v, x) == true) && sworn(a, b, n, u, w, x) == true
+spec fn says(u: &[u8], w: &[u32], x: usize, j: usize) -> bool { arg_in(u, w, x, j) != NONE && start_of(u, x, j) < u.len() }
+
+spec fn kind_node(b: &[u32], e: usize) -> usize { at_cell(b, (NAMED_ROOM + e) * 4 + 1) }
+
+spec fn stated_by(a: &[u32], i: usize) -> usize { at_cell(a, at_cell(a, i * 8 + 1) * 8 + 2) }
+
+spec fn made_sort(a: &[u32], n: usize, w: &[u32], i: usize, e: usize) -> bool {
+    is(a, n, i, TYDEF) == true && at_cell(a, i * 8 + 3) == e && is(a, n, at_cell(a, i * 8 + 1), THM) == true
+        && at_cell(a, at_cell(a, i * 8 + 1) * 8 + 1) == EMPTY && in_order(a, w, at_cell(a, i * 8 + 2), 1001) == true
 }
+
+spec fn roots(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize, e: usize, p: usize, q: usize) -> bool {
+    e < NAMED_ROOM && e != 0 && e != 12 && e != 30 && at_cell(b, (NAMED_ROOM + e) * 4) != 0 && made_sort(a, n, w, kind_node(b, e), e) == true
+        && free_name(p, mode_at(x)) == true && free_name(q, mode_at(x)) == true
+        && entered(b, p, kind_node(b, e), 2) == true && entered(b, q, kind_node(b, e), 3) == true
+        && means_text(a, b, mode_at(x), n, u, w, NONE, line_in(u, x, 1, ref_in(u, x, 5)), 0, stated_by(a, kind_node(b, e))) == true
+}
+
+spec fn declared(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize) -> bool {
+    spelt(u, w, x) == true && says(u, w, x, 2) == true && says(u, w, x, 3) == true && roots(a, b, n, u, w, x, arg_in(u, w, x, 1), arg_in(u, w, x, 2), arg_in(u, w, x, 3)) == true
+}
+
+spec fn head_line(u: &[u8], x: usize) -> bool {
+    last_byte(u, x + 1) == 112 && last_byte(u, x + 2) == 101 && last_byte(u, x + 3) == 108 && last_byte(u, x + 4) == 45 && last_byte(u, x + 5) == 104
+        && last_byte(u, x + 6) == 111 && last_byte(u, x + 7) == 108 && last_byte(u, x + 8) == 45 && last_byte(u, x + 9) == 52 && last_byte(u, x + 10) == 10
+}
+
+spec fn count(u: &[u8], x: usize, j: usize, f: usize) -> usize {
+    if f == 0 { j } else { if ended(u, x, j) == true { j } else { count(u, x, j + 1, f - 1) } }
+}
+
+spec fn figures(u: &[u8], p: usize) -> bool { p <= u.len() && digits(u[p..u.len()], word(u, p)) == true }
+
+spec fn spaced(u: &[u8], x: usize, c: usize, m: usize) -> bool {
+    if m == 0 { true } else {
+        spaced(u, x, c, m - 1) && last_byte(u, start_of(u, x, m)) == 32 && word(u, start_of(u, x, m)) >= 1
+            && (form(c, m - 1) == 2 || form(c, m - 1) == 1 && figures(u, start_of(u, x, m)) == true)
+    }
+}
+
+spec fn points(k: usize, j: usize) -> usize {
+    if k == 1 || k == 2 { if j == 1 { k } else { if j == 2 { 1 } else { 0 } } } else {
+        if k <= 5 { if j == 2 { 2 } else { 0 } } else {
+            if k == 7 { if j >= 2 { 2 } else { 0 } } else {
+                if k == 10 && j == 2 || k == 11 && j == 5 || (k == 12 || k == 13) && j == 3 { 1 } else { 0 }
+            }
+        }
+    }
+}
+
+spec fn points_back(u: &[u8], x: usize, j: usize) -> bool { points(kind_in(u, x), j) == 0 || ref_in(u, x, j) < tally_in(u, x, points(kind_in(u, x), j)) }
+
+spec fn referred(u: &[u8], x: usize, m: usize) -> bool { if m == 0 { true } else { referred(u, x, m - 1) == true && points_back(u, x, m) == true } }
+
+spec fn spelled(u: &[u8], x: usize) -> bool {
+    spaced(u, x, code(key(u, x)), count(u, x, 0, u.len())) == true && ended(u, x, count(u, x, 0, u.len())) == true && arity_ok(kind_in(u, x), count(u, x, 0, u.len())) == true
+}
+
+spec fn read_line(u: &[u8], x: usize) -> bool {
+    fresh_line(u, x) == false || head_line(u, x) == true || code(key(u, x)) != 0 && spelled(u, x) == true && referred(u, x, count(u, x, 0, u.len())) == true
+}
+
+spec fn gives(u: &[u8], w: &[u32], y: usize, e: usize) -> bool {
+    def_line(u, y) == true && says(u, w, y, 1) == true && arg_in(u, w, y, 1) == e
+        || sort_line(u, y) == true && (says(u, w, y, 1) == true && arg_in(u, w, y, 1) + NAMED_ROOM == e || says(u, w, y, 2) == true && arg_in(u, w, y, 2) == e || says(u, w, y, 3) == true && arg_in(u, w, y, 3) == e)
+}
+
+spec fn given(u: &[u8], w: &[u32], x: usize, e: usize) -> bool {
+    if x == 0 { false } else { given(u, w, x - 1, e) == true || gives(u, w, x - 1, e) == true }
+}
+
+spec fn own_term(u: &[u8], w: &[u32], x: usize, e: usize) -> bool { e < NAMED_ROOM && (free_name(e, mode_at(x)) == false || given(u, w, x, e) == true) }
+
+spec fn own_sort(u: &[u8], w: &[u32], x: usize, e: usize) -> bool { e < NAMED_ROOM && (e == 0 || e == 12 || e == 30 || given(u, w, x, NAMED_ROOM + e) == true) }
+
+spec fn bare(u: &[u8], x: usize, e: usize) -> bool { (e != 0 && e != 12 || ended(u, x, 1) == true) && (e != 30 || ended(u, x, 1) == false) }
+
+spec fn known_name(u: &[u8], w: &[u32], x: usize) -> bool {
+    last_byte(u, x) != 10 || (kind_in(u, x) != 4 || says(u, w, x, 1) == true && own_term(u, w, x, arg_in(u, w, x, 1)) == true) && (kind_in(u, x) != 7 || says(u, w, x, 1) == true && own_sort(u, w, x, arg_in(u, w, x, 1)) == true && bare(u, x, arg_in(u, w, x, 1)) == true)
+}
+
+spec fn clean(u: &[u8], w: &[u32], x: usize) -> bool { read_line(u, x) == true && known_name(u, w, x) == true }
+
+spec fn backed(b: &[u32], u: &[u8], w: &[u32], x: usize, e: usize) -> bool { at_cell(b, e * 4) == 0 || given(u, w, x, e) == true }
+
+spec fn backing(b: &[u32], d: &[u32], u: &[u8], w: &[u32], x: usize, n: usize, e: usize) -> bool {
+    at_cell(b, e * 4) == 0 || given(u, w, x, e) == true || names(d, n, e) == true && at_cell(b, e * 4 + 3) != 0 && names(d, at_cell(b, e * 4 + 3), e) == true
+}
+
+spec fn def_sworn(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize) -> bool { def_line(u, x) == false || defined(a, b, n, u, w, x) == true }
+
+spec fn sort_sworn(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize) -> bool { sort_line(u, x) == false || declared(a, b, n, u, w, x) == true }
+
+spec fn both_sworn(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize) -> bool { def_sworn(a, b, n, u, w, x) == true && sort_sworn(a, b, n, u, w, x) == true }
+
+spec fn sworn(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize) -> bool { both_sworn(a, b, n, u, w, x) == true && clean(u, w, x) == true }
+
+spec fn thm_sworn(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize) -> bool { x < g || thm_line(u, x) == false || vouched(a, b, n, u, w, v, x) == true }
+
+spec fn answered(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize) -> bool { thm_sworn(a, b, n, u, w, v, x, g) == true && sworn(a, b, n, u, w, x) == true }
+
+lemma clean_quiet(u: &[u8], w: &[u32], x: usize)
+    requires x != 0 && last_byte(u, x) != 10 || head_line(u, x) == true && kind_in(u, x) == 8
+    ensures clean(u, w, x) == true
+{
+    if known_name(u, w, x) == true {} else {}
+    if read_line(u, x) == true {} else {}
+}
+
+lemma given_on(u: &[u8], w: &[u32], x: usize, y: usize, e: usize)
+    ensures x <= y && given(u, w, x, e) == true ==> given(u, w, y, e) == true
+{
+    induction y;
+}
+
+lemma given_at(u: &[u8], w: &[u32], x: usize, y: usize, e: usize)
+    requires y < x, gives(u, w, y, e) == true
+    ensures given(u, w, x, e) == true
+{
+    given_on(u, w, y + 1, x, e);
+}
+
+lemma gives_word(u: &[u8], w: &[u32], z: &[u32], y: usize, e: usize)
+    requires forall q in 0..u.len(): entry_of(u, q, w, 1048576) != NONE ==> entry_of(u, q, z, 1048576) == entry_of(u, q, w, 1048576)
+    ensures gives(u, w, y, e) == true ==> gives(u, z, y, e) == true
+{
+    says_word(u, w, z, y, 1);
+    says_word(u, w, z, y, 2);
+    says_word(u, w, z, y, 3);
+    if gives(u, w, y, e) == true {} else {}
+}
+
+lemma given_word(u: &[u8], w: &[u32], z: &[u32], x: usize, e: usize)
+    requires forall q in 0..u.len(): entry_of(u, q, w, 1048576) != NONE ==> entry_of(u, q, z, 1048576) == entry_of(u, q, w, 1048576)
+    ensures given(u, w, x, e) == true ==> given(u, z, x, e) == true
+{
+    induction x;
+    gives_word(u, w, z, x - 1, e);
+}
+
+lemma own_word(u: &[u8], w: &[u32], z: &[u32], x: usize, e: usize)
+    requires forall q in 0..u.len(): entry_of(u, q, w, 1048576) != NONE ==> entry_of(u, q, z, 1048576) == entry_of(u, q, w, 1048576)
+    ensures own_term(u, w, x, e) == true ==> own_term(u, z, x, e) == true, own_sort(u, w, x, e) == true ==> own_sort(u, z, x, e) == true
+{
+    given_word(u, w, z, x, e);
+    given_word(u, w, z, x, NAMED_ROOM + e);
+}
+
+lemma clean_word(u: &[u8], w: &[u32], z: &[u32], x: usize)
+    requires forall q in 0..u.len(): entry_of(u, q, w, 1048576) != NONE ==> entry_of(u, q, z, 1048576) == entry_of(u, q, w, 1048576)
+    ensures clean(u, w, x) == true ==> clean(u, z, x) == true
+{
+    says_word(u, w, z, x, 1);
+    own_word(u, w, z, x, arg_in(u, w, x, 1));
+    if known_name(u, w, x) == true {} else {}
+    if last_byte(u, x) == 10 {} else {}
+    if kind_in(u, x) == 4 {} else {}
+    if kind_in(u, x) == 7 {} else {}
+}
+
+lemma clean_even(u: &[u8], w: &[u32], z: &[u32], x: usize)
+    requires w.len() == z.len(), forall j in 0..w.len(): z[j] == w[j]
+    ensures clean(u, w, x) == true ==> clean(u, z, x) == true
+{
+    forall y in 0..u.len(): find_even(u, y, w, z, 1048576);
+    clean_word(u, w, z, x);
+}
+
+lemma backed_word(b: &[u32], c: &[u32], u: &[u8], w: &[u32], z: &[u32], x: usize, y: usize, e: usize)
+    requires forall q in 0..u.len(): entry_of(u, q, w, 1048576) != NONE ==> entry_of(u, q, z, 1048576) == entry_of(u, q, w, 1048576), x <= y, at_cell(b, e * 4) == 0 ==> at_cell(c, e * 4) == 0
+    ensures backed(b, u, w, x, e) == true ==> backed(c, u, z, y, e) == true
+{
+    given_word(u, w, z, x, e);
+    given_on(u, z, x, y, e);
+}
+
+lemma backed_even(b: &[u32], c: &[u32], u: &[u8], w: &[u32], z: &[u32], x: usize, y: usize, e: usize)
+    requires w.len() == z.len(), forall j in 0..w.len(): z[j] == w[j], x <= y, at_cell(b, e * 4) == 0 ==> at_cell(c, e * 4) == 0
+    ensures backed(b, u, w, x, e) == true ==> backed(c, u, z, y, e) == true
+{
+    forall r in 0..u.len(): find_even(u, r, w, z, 1048576);
+    backed_word(b, c, u, w, z, x, y, e);
+}
+
+lemma def_halves(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
+    ensures def_sworn(a, b, n, u, w, x) == true ==> def_line(u, x) == false || defined(a, b, n, u, w, x) == true, def_line(u, x) == false || defined(a, b, n, u, w, x) == true ==> def_sworn(a, b, n, u, w, x) == true
+{}
+
+lemma sort_halves(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
+    ensures sort_sworn(a, b, n, u, w, x) == true ==> sort_line(u, x) == false || declared(a, b, n, u, w, x) == true, sort_line(u, x) == false || declared(a, b, n, u, w, x) == true ==> sort_sworn(a, b, n, u, w, x) == true
+{}
+
+lemma sworn_halves(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
+    ensures sworn(a, b, n, u, w, x) == true ==> def_sworn(a, b, n, u, w, x) == true && sort_sworn(a, b, n, u, w, x) == true && clean(u, w, x) == true,
+        def_sworn(a, b, n, u, w, x) == true && sort_sworn(a, b, n, u, w, x) == true && clean(u, w, x) == true ==> sworn(a, b, n, u, w, x) == true
+{}
+
+lemma sworn_open(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
+    requires sworn(a, b, n, u, w, x) == true
+    ensures clean(u, w, x) == true, def_line(u, x) == true ==> defined(a, b, n, u, w, x) == true, sort_line(u, x) == true ==> declared(a, b, n, u, w, x) == true
+{
+    sworn_halves(a, b, n, u, w, x);
+    def_halves(a, b, n, u, w, x);
+    sort_halves(a, b, n, u, w, x);
+}
+
+lemma sworn_shut(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
+    requires clean(u, w, x) == true, def_line(u, x) == true ==> defined(a, b, n, u, w, x) == true, sort_line(u, x) == true ==> declared(a, b, n, u, w, x) == true
+    ensures sworn(a, b, n, u, w, x) == true
+{
+    sworn_halves(a, b, n, u, w, x);
+    def_halves(a, b, n, u, w, x);
+    sort_halves(a, b, n, u, w, x);
+}
+
+lemma thm_halves(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize)
+    ensures thm_sworn(a, b, n, u, w, v, x, g) == true ==> x < g || thm_line(u, x) == false || vouched(a, b, n, u, w, v, x) == true,
+        x < g || thm_line(u, x) == false || vouched(a, b, n, u, w, v, x) == true ==> thm_sworn(a, b, n, u, w, v, x, g) == true
+{}
+
+lemma answered_halves(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize)
+    ensures answered(a, b, n, u, w, v, x, g) == true ==> thm_sworn(a, b, n, u, w, v, x, g) == true && sworn(a, b, n, u, w, x) == true, thm_sworn(a, b, n, u, w, v, x, g) == true && sworn(a, b, n, u, w, x) == true ==> answered(a, b, n, u, w, v, x, g) == true
+{}
 
 lemma answered_open(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize)
     requires answered(a, b, n, u, w, v, x, g) == true
     ensures sworn(a, b, n, u, w, x) == true, g <= x && thm_line(u, x) == true ==> vouched(a, b, n, u, w, v, x) == true
-{}
+{
+    answered_halves(a, b, n, u, w, v, x, g);
+    thm_halves(a, b, n, u, w, v, x, g);
+}
 
 lemma answered_shut(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize)
     requires sworn(a, b, n, u, w, x) == true, g <= x && thm_line(u, x) == true ==> vouched(a, b, n, u, w, v, x) == true
     ensures answered(a, b, n, u, w, v, x, g) == true
-{}
+{
+    answered_halves(a, b, n, u, w, v, x, g);
+    thm_halves(a, b, n, u, w, v, x, g);
+}
 
 lemma answered_quiet(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize)
-    requires last_byte(u, x) != 10 || kind_in(u, x) == 8
+    requires x != 0 && last_byte(u, x) != 10 || head_line(u, x) == true && kind_in(u, x) == 8
     ensures answered(a, b, n, u, w, v, x, g) == true
 {
+    clean_quiet(u, w, x);
+    if last_byte(u, x) == 10 {} else {}
     if def_line(u, x) == true {} else {}
+    if sort_line(u, x) == true {} else {}
     if thm_line(u, x) == true {} else {}
+    sworn_shut(a, b, n, u, w, x);
     answered_shut(a, b, n, u, w, v, x, g);
 }
 
@@ -2847,12 +3109,6 @@ lemma answered_past(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u3
     ensures x < h && answered(a, b, n, u, w, v, x, g) == true ==> answered(a, b, n, u, w, z, x, h) == true
 {
     if x < h && answered(a, b, n, u, w, v, x, g) == true { answered_open(a, b, n, u, w, v, x, g); answered_shut(a, b, n, u, w, z, x, h); } else {}
-}
-
-lemma answered_sworn(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, g: usize)
-    ensures answered(a, b, n, u, w, v, x, g) == true ==> sworn(a, b, n, u, w, x) == true
-{
-    if answered(a, b, n, u, w, v, x, g) == true { answered_open(a, b, n, u, w, v, x, g); } else {}
 }
 
 lemma stands_open(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize, e: usize)
@@ -2869,6 +3125,377 @@ lemma defined_halves(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usi
     ensures defined(a, b, n, u, w, x) == true ==> spelt(u, w, x) == true && stands(a, b, n, u, w, x, arg_in(u, w, x, 1)) == true,
         spelt(u, w, x) == true && stands(a, b, n, u, w, x, arg_in(u, w, x, 1)) == true ==> defined(a, b, n, u, w, x) == true
 {}
+
+lemma wide_node(e: &[u32], a: &[u32], n: usize, i: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x]
+    ensures i < n ==> at_cell(a, i * 8) == at_cell(e, i * 8) && at_cell(a, i * 8 + 1) == at_cell(e, i * 8 + 1) && at_cell(a, i * 8 + 2) == at_cell(e, i * 8 + 2) && at_cell(a, i * 8 + 3) == at_cell(e, i * 8 + 3) && at_cell(a, i * 8 + 5) == at_cell(e, i * 8 + 5) && at_cell(a, i * 8 + 6) == at_cell(e, i * 8 + 6)
+{
+    head_grow(e, a, n, i);
+    cell_grow(e, a, n, i, 5);
+    cell_grow(e, a, n, i, 6);
+}
+
+spec fn on_chain(a: &[u32], n: usize, l: usize) -> bool { l < n && (at_cell(a, l * 8) == TARG || at_cell(a, l * 8) == NIL) }
+
+lemma chain_next(a: &[u32], n: usize, l: usize)
+    requires n * 8 <= a.len(), n > 0, at_cell(a, 0) == NIL, on_chain(a, n, l) == true, fine(a, l) == true
+    ensures on_chain(a, n, at_cell(a, l * 8 + 2)) == true
+{
+    if at_cell(a, l * 8) == TARG {} else {}
+}
+
+lemma arg_below(a: &[u32], n: usize, l: usize)
+    requires n * 8 <= a.len(), l < n, fine(a, l) == true, at_cell(a, l * 8) == TARG
+    ensures at_cell(a, l * 8 + 1) < n
+{}
+
+lemma label_wide(e: &[u32], a: &[u32], n: usize, l: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, l < n
+    ensures at_cell(e, l * 8) == TARG ==> label(a, l) == label(e, l)
+{
+    wide_node(e, a, n, l);
+    if at_cell(e, l * 8) == TARG {
+        arg_below(e, n, l);
+        wide_node(e, a, n, at_cell(e, l * 8 + 1));
+    } else {}
+}
+
+lemma label_chain(e: &[u32], a: &[u32], n: usize, l: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, on_chain(e, n, l) == true
+    ensures at_cell(e, l * 8) != NIL ==> label(a, l) == label(e, l)
+{
+    if at_cell(e, l * 8) == TARG { label_wide(e, a, n, l); } else {}
+}
+
+lemma rank_first(a: &[u32], w: &[u32], l: usize, f: usize)
+    requires f > 0, at_cell(a, l * 8) != NIL, at_cell(a, rest(a, l) * 8) != NIL, in_order(a, w, l, f) == true
+    ensures precedes(w, label(a, l), label(a, rest(a, l))) == true, in_order(a, w, rest(a, l), f - 1) == true
+{
+    if in_order(a, w, l, f) == true {} else {}
+}
+
+lemma rank_join(a: &[u32], w: &[u32], l: usize, r: usize, p: usize, q: usize, f: usize)
+    requires f > 0, at_cell(a, l * 8) != NIL, at_cell(a, r * 8) != NIL, rest(a, l) == r, label(a, l) == p, label(a, r) == q, precedes(w, p, q) == true, in_order(a, w, r, f - 1) == true
+    ensures in_order(a, w, l, f) == true
+{
+    ranking(a, w, l, f);
+}
+
+lemma rank_step(e: &[u32], a: &[u32], n: usize, w: &[u32], l: usize, f: usize)
+    requires f > 0, l < n, rest(a, l) == rest(e, l), at_cell(a, l * 8) == at_cell(e, l * 8), at_cell(a, rest(e, l) * 8) == at_cell(e, rest(e, l) * 8),
+        at_cell(e, l * 8) != NIL && at_cell(e, rest(e, l) * 8) != NIL ==> label(a, l) == label(e, l) && label(a, rest(e, l)) == label(e, rest(e, l)),
+        in_order(e, w, l, f) == true, in_order(e, w, rest(e, l), f - 1) == true ==> in_order(a, w, rest(e, l), f - 1) == true
+    ensures in_order(a, w, l, f) == true
+{
+    if at_cell(e, l * 8) == NIL {} else {
+        if at_cell(e, rest(e, l) * 8) == NIL {} else {
+            rank_first(e, w, l, f);
+            rank_join(a, w, l, rest(e, l), label(e, l), label(e, rest(e, l)), f);
+        }
+    }
+}
+
+lemma chain_targ(a: &[u32], n: usize, l: usize)
+    requires n * 8 <= a.len(), on_chain(a, n, l) == true, fine(a, l) == true, at_cell(a, l * 8) != NIL
+    ensures on_chain(a, n, rest(a, l)) == true
+{}
+
+lemma rank_none(a: &[u32], w: &[u32], l: usize, f: usize)
+    requires f > 0, at_cell(a, l * 8) == NIL || at_cell(a, rest(a, l) * 8) == NIL
+    ensures in_order(a, w, l, f) == true
+{}
+
+lemma rank_some(a: &[u32], w: &[u32], l: usize, f: usize)
+    requires in_order(a, w, l, f) == true
+    ensures f > 0
+{
+    if f == 0 {} else {}
+}
+
+lemma rank_wide(e: &[u32], a: &[u32], n: usize, w: &[u32], l: usize, f: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true
+    ensures on_chain(e, n, l) == true && in_order(e, w, l, f) == true ==> in_order(a, w, l, f) == true
+{
+    induction f;
+    if on_chain(e, n, l) == true && in_order(e, w, l, f) == true {
+        rank_some(e, w, l, f);
+        wide_node(e, a, n, l);
+        if at_cell(e, l * 8) == NIL { rank_none(a, w, l, f); } else {
+            chain_targ(e, n, l);
+            wide_node(e, a, n, rest(e, l));
+            label_chain(e, a, n, l);
+            label_chain(e, a, n, rest(e, l));
+            rank_wide(e, a, n, w, rest(e, l), f - 1);
+            rank_step(e, a, n, w, l, f);
+        }
+    } else {}
+}
+
+lemma roots_open(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize, e: usize, p: usize, q: usize)
+    requires roots(a, b, n, u, w, x, e, p, q) == true
+    ensures e < NAMED_ROOM, e != 0, e != 12, e != 30, at_cell(b, (NAMED_ROOM + e) * 4) != 0, made_sort(a, n, w, kind_node(b, e), e) == true,
+        free_name(p, mode_at(x)) == true, free_name(q, mode_at(x)) == true, entered(b, p, kind_node(b, e), 2) == true, entered(b, q, kind_node(b, e), 3) == true,
+        means_text(a, b, mode_at(x), n, u, w, NONE, line_in(u, x, 1, ref_in(u, x, 5)), 0, stated_by(a, kind_node(b, e))) == true
+{}
+
+lemma roots_shut(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize, e: usize, p: usize, q: usize, i: usize, c: usize)
+    requires e < NAMED_ROOM, e != 0, e != 12, e != 30, at_cell(b, (NAMED_ROOM + e) * 4) != 0, kind_node(b, e) == i, made_sort(a, n, w, i, e) == true, stated_by(a, i) == c,
+        free_name(p, mode_at(x)) == true, free_name(q, mode_at(x)) == true, entered(b, p, i, 2) == true, entered(b, q, i, 3) == true,
+        means_text(a, b, mode_at(x), n, u, w, NONE, line_in(u, x, 1, ref_in(u, x, 5)), 0, c) == true
+    ensures roots(a, b, n, u, w, x, e, p, q) == true
+{}
+
+lemma declared_halves(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
+    ensures declared(a, b, n, u, w, x) == true ==> spelt(u, w, x) == true && says(u, w, x, 2) == true && says(u, w, x, 3) == true && roots(a, b, n, u, w, x, arg_in(u, w, x, 1), arg_in(u, w, x, 2), arg_in(u, w, x, 3)) == true,
+        spelt(u, w, x) == true && says(u, w, x, 2) == true && says(u, w, x, 3) == true && roots(a, b, n, u, w, x, arg_in(u, w, x, 1), arg_in(u, w, x, 2), arg_in(u, w, x, 3)) == true ==> declared(a, b, n, u, w, x) == true
+{}
+
+lemma sort_made_open(a: &[u32], n: usize, w: &[u32], i: usize, e: usize)
+    requires made_sort(a, n, w, i, e) == true
+    ensures i < n, at_cell(a, i * 8) == TYDEF, at_cell(a, i * 8 + 3) == e, at_cell(a, i * 8 + 1) < n, at_cell(a, at_cell(a, i * 8 + 1) * 8) == THM,
+        at_cell(a, at_cell(a, i * 8 + 1) * 8 + 1) == EMPTY, in_order(a, w, at_cell(a, i * 8 + 2), 1001) == true
+{}
+
+lemma sort_made_shut(a: &[u32], n: usize, w: &[u32], i: usize, e: usize, t: usize, l: usize)
+    requires i < n, at_cell(a, i * 8) == TYDEF, at_cell(a, i * 8 + 3) == e, at_cell(a, i * 8 + 1) == t, t < n, at_cell(a, t * 8) == THM,
+        at_cell(a, t * 8 + 1) == EMPTY, at_cell(a, i * 8 + 2) == l, in_order(a, w, l, 1001) == true
+    ensures made_sort(a, n, w, i, e) == true
+{}
+
+lemma sort_made_params(a: &[u32], n: usize, i: usize)
+    requires n * 8 <= a.len(), i < n, fine(a, i) == true, at_cell(a, i * 8) == TYDEF
+    ensures on_chain(a, n, at_cell(a, i * 8 + 2)) == true, params(a, at_cell(a, i * 8 + 2), at_cell(a, i * 8 + 2) + 1) == true
+{
+    rooted(a, i);
+}
+
+lemma sort_made_grow(a: &[u32], e: &[u32], n: usize, k: usize, w: &[u32], i: usize, x: usize)
+    requires n * 8 <= a.len(), n * 8 <= e.len(), n <= k, forall y in 0..n * 8: e[y] == a[y], forall y in 0..n: fine(a, y) == true, made_sort(a, n, w, i, x) == true
+    ensures made_sort(e, k, w, i, x) == true, stated_by(e, i) == stated_by(a, i)
+{
+    sort_made_open(a, n, w, i, x);
+    sort_made_params(a, n, i);
+    wide_node(a, e, n, i);
+    wide_node(a, e, n, at_cell(a, i * 8 + 1));
+    rank_wide(a, e, n, w, at_cell(a, i * 8 + 2), 1001);
+    sort_made_shut(e, k, w, i, x, at_cell(a, i * 8 + 1), at_cell(a, i * 8 + 2));
+}
+
+lemma entered_grow(b: &[u32], c: &[u32], p: usize, i: usize, z: usize)
+    requires c.len() >= 4194304, b.len() >= 4194304, forall y in 0..1048576: b[y * 4] != 0 ==> c[y * 4] != 0 && c[y * 4 + 1] == b[y * 4 + 1] && c[y * 4 + 2] == b[y * 4 + 2], entered(b, p, i, z) == true
+    ensures entered(c, p, i, z) == true
+{
+    row_grown(b, c, p);
+}
+
+lemma declared_grow(a: &[u32], e: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, u: &[u8], w: &[u32], x: usize)
+    requires n * 8 <= a.len(), n * 8 <= e.len(), n <= k, forall y in 0..n * 8: e[y] == a[y], c.len() >= 4194304, b.len() >= 4194304,
+        forall y in 0..1048576: b[y * 4] != 0 ==> c[y * 4] != 0 && c[y * 4 + 1] == b[y * 4 + 1] && c[y * 4 + 2] == b[y * 4 + 2], forall y in 0..n: fine(a, y) == true
+    ensures declared(a, b, n, u, w, x) == true ==> declared(e, c, k, u, w, x) == true
+{
+    if declared(a, b, n, u, w, x) == true {
+        declared_halves(a, b, n, u, w, x);
+        roots_open(a, b, n, u, w, x, arg_in(u, w, x, 1), arg_in(u, w, x, 2), arg_in(u, w, x, 3));
+        row_grown(b, c, NAMED_ROOM + arg_in(u, w, x, 1));
+        sort_made_grow(a, e, n, k, w, kind_node(b, arg_in(u, w, x, 1)), arg_in(u, w, x, 1));
+        entered_grow(b, c, arg_in(u, w, x, 2), kind_node(b, arg_in(u, w, x, 1)), 2);
+        entered_grow(b, c, arg_in(u, w, x, 3), kind_node(b, arg_in(u, w, x, 1)), 3);
+        means_grow(a, e, b, c, n, k, u, w, NONE, line_in(u, x, 1, ref_in(u, x, 5)), 0, stated_by(a, kind_node(b, arg_in(u, w, x, 1))), mode_at(x));
+        roots_shut(e, c, k, u, w, x, arg_in(u, w, x, 1), arg_in(u, w, x, 2), arg_in(u, w, x, 3), kind_node(b, arg_in(u, w, x, 1)), stated_by(a, kind_node(b, arg_in(u, w, x, 1))));
+        declared_halves(e, c, k, u, w, x);
+    } else {}
+}
+
+lemma before_kept(w: &[u32], z: &[u32], b: usize, m: usize, c: usize, n: usize, i: usize, f: usize)
+    requires w.len() == z.len(), w.len() >= 2, w[1] <= w.len(), forall y in LETTERS..w.len(): y < w[1] ==> z[y] == w[y], b >= LETTERS, c >= LETTERS, b + m <= w[1], c + n <= w[1]
+    ensures goes_before(w, b, m, c, n, i, f) == true ==> goes_before(z, b, m, c, n, i, f) == true
+{
+    induction f;
+    before_kept(w, z, b, m, c, n, i + 1, f - 1);
+}
+
+lemma place_kept(w: &[u32], z: &[u32], x: usize)
+    requires w.len() == 8388608, z.len() == 8388608, forall r in 0..1048576: r < w[0] * 2 ==> z[PLACES + r] == w[PLACES + r]
+    ensures x < 1048576 && x < w[0] * 2 ==> z[PLACES + x] == w[PLACES + x]
+{}
+
+lemma stored_at(w: &[u32], x: usize)
+    requires w.len() == 8388608, forall y in 0..w[0]: stored_name(w, y) == true, x < w[0], x < NAMED_ROOM
+    ensures w[PLACES + x * 2] >= LETTERS, w[PLACES + x * 2] + w[PLACES + x * 2 + 1] <= w[1]
+{}
+
+lemma name_kept(w: &[u32], z: &[u32], x: usize)
+    requires w.len() == 8388608, z.len() == 8388608, w[0] <= z[0], w[1] <= w.len(), forall r in 0..1048576: r < w[0] * 2 ==> z[PLACES + r] == w[PLACES + r],
+        forall r in LETTERS..w.len(): r < w[1] ==> z[r] == w[r], forall r in 0..w[0]: stored_name(w, r) == true
+    ensures x < w[0] && PLACES + x * 2 + 1 < w.len() && x < NAMED_ROOM ==> z[PLACES + x * 2] == w[PLACES + x * 2] && z[PLACES + x * 2 + 1] == w[PLACES + x * 2 + 1] && w[PLACES + x * 2] >= LETTERS && w[PLACES + x * 2] + w[PLACES + x * 2 + 1] <= w[1]
+{
+    if x < w[0] && PLACES + x * 2 + 1 < w.len() && x < NAMED_ROOM {
+        place_kept(w, z, x * 2);
+        place_kept(w, z, x * 2 + 1);
+        stored_at(w, x);
+    } else {}
+}
+
+lemma precedes_kept(w: &[u32], z: &[u32], x: usize, y: usize)
+    requires w.len() == 8388608, z.len() == 8388608, w[0] <= z[0], w[1] <= w.len(), forall r in 0..1048576: r < w[0] * 2 ==> z[PLACES + r] == w[PLACES + r],
+        forall r in LETTERS..w.len(): r < w[1] ==> z[r] == w[r], forall r in 0..w[0]: stored_name(w, r) == true, w[0] <= NAMED_ROOM
+    ensures precedes(w, x, y) == true ==> precedes(z, x, y) == true
+{
+    if precedes(w, x, y) == true {
+        name_kept(w, z, x);
+        name_kept(w, z, y);
+        before_kept(w, z, w[PLACES + x * 2], w[PLACES + x * 2 + 1], w[PLACES + y * 2], w[PLACES + y * 2 + 1], 0, w[PLACES + y * 2 + 1] + 1);
+    } else {}
+}
+
+lemma ranked_kept(a: &[u32], w: &[u32], z: &[u32], l: usize, f: usize)
+    requires w.len() == 8388608, z.len() == 8388608, w[0] <= z[0], w[1] <= w.len(), forall r in 0..1048576: r < w[0] * 2 ==> z[PLACES + r] == w[PLACES + r],
+        forall r in LETTERS..w.len(): r < w[1] ==> z[r] == w[r], forall r in 0..w[0]: stored_name(w, r) == true, w[0] <= NAMED_ROOM
+    ensures in_order(a, w, l, f) == true ==> in_order(a, z, l, f) == true
+{
+    induction f;
+    precedes_kept(w, z, label(a, l), label(a, rest(a, l)));
+    ranked_kept(a, w, z, rest(a, l), f - 1);
+}
+
+lemma says_word(u: &[u8], w: &[u32], z: &[u32], x: usize, j: usize)
+    requires forall y in 0..u.len(): entry_of(u, y, w, 1048576) != NONE ==> entry_of(u, y, z, 1048576) == entry_of(u, y, w, 1048576)
+    ensures says(u, w, x, j) == true ==> says(u, z, x, j) == true && arg_in(u, z, x, j) == arg_in(u, w, x, j)
+{
+    if form_in(u, x, j - 1) == 1 {} else {}
+}
+
+lemma sort_made_kept(a: &[u32], n: usize, w: &[u32], z: &[u32], i: usize, e: usize)
+    requires in_order(a, w, at_cell(a, i * 8 + 2), 1001) == true ==> in_order(a, z, at_cell(a, i * 8 + 2), 1001) == true
+    ensures made_sort(a, n, w, i, e) == true ==> made_sort(a, n, z, i, e) == true
+{}
+
+lemma declared_put(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], z: &[u32], x: usize)
+    requires forall y in 0..u.len(): entry_of(u, y, w, 1048576) != NONE ==> entry_of(u, y, z, 1048576) == entry_of(u, y, w, 1048576),
+        in_order(a, w, at_cell(a, kind_node(b, arg_in(u, w, x, 1)) * 8 + 2), 1001) == true ==> in_order(a, z, at_cell(a, kind_node(b, arg_in(u, w, x, 1)) * 8 + 2), 1001) == true
+    ensures declared(a, b, n, u, w, x) == true ==> declared(a, b, n, u, z, x) == true
+{
+    if declared(a, b, n, u, w, x) == true {
+        declared_halves(a, b, n, u, w, x);
+        roots_open(a, b, n, u, w, x, arg_in(u, w, x, 1), arg_in(u, w, x, 2), arg_in(u, w, x, 3));
+        arg_word(a, b, n, u, w, z, x);
+        says_word(u, w, z, x, 2);
+        says_word(u, w, z, x, 3);
+        sort_made_kept(a, n, w, z, kind_node(b, arg_in(u, w, x, 1)), arg_in(u, w, x, 1));
+        means_word(a, b, n, u, w, z, NONE, line_in(u, x, 1, ref_in(u, x, 5)), 0, stated_by(a, kind_node(b, arg_in(u, w, x, 1))), mode_at(x));
+        roots_shut(a, b, n, u, z, x, arg_in(u, w, x, 1), arg_in(u, w, x, 2), arg_in(u, w, x, 3), kind_node(b, arg_in(u, w, x, 1)), stated_by(a, kind_node(b, arg_in(u, w, x, 1))));
+        declared_halves(a, b, n, u, z, x);
+    } else {}
+}
+
+lemma declared_word(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], z: &[u32], x: usize)
+    requires forall y in 0..u.len(): entry_of(u, y, w, 1048576) != NONE ==> entry_of(u, y, z, 1048576) == entry_of(u, y, w, 1048576),
+        w.len() == 8388608, z.len() == 8388608, w[0] <= z[0], w[1] <= w.len(), forall r in 0..1048576: r < w[0] * 2 ==> z[PLACES + r] == w[PLACES + r],
+        forall r in LETTERS..w.len(): r < w[1] ==> z[r] == w[r], forall r in 0..w[0]: stored_name(w, r) == true, w[0] <= NAMED_ROOM
+    ensures declared(a, b, n, u, w, x) == true ==> declared(a, b, n, u, z, x) == true
+{
+    ranked_kept(a, w, z, at_cell(a, kind_node(b, arg_in(u, w, x, 1)) * 8 + 2), 1001);
+    declared_put(a, b, n, u, w, z, x);
+}
+
+lemma moved_cells(o: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
+    requires n * 8 <= o.len(), n * 8 <= a.len(), n <= m.len(), forall r in 0..n: m[r] != 0 ==> m[r] <= n && brought(o, a, m, r, m[r] - 1) == true, i < n, went(m, i, j) == true
+    ensures at_cell(a, j * 8) == at_cell(o, i * 8), at_cell(o, i * 8) == TARG || at_cell(o, i * 8) == THM || at_cell(o, i * 8) == TYDEF ==> went(m, at_cell(o, i * 8 + 1), at_cell(a, j * 8 + 1)) == true && went(m, at_cell(o, i * 8 + 2), at_cell(a, j * 8 + 2)) == true,
+        at_cell(o, i * 8) == TVAR ==> at_cell(a, j * 8 + 1) == at_cell(o, i * 8 + 1), at_cell(o, i * 8) == TYDEF ==> at_cell(a, j * 8 + 3) == at_cell(o, i * 8 + 3)
+{}
+
+lemma params_next(a: &[u32], n: usize, l: usize, g: usize)
+    requires n * 8 <= a.len(), l < n, fine(a, l) == true, params(a, l, g) == true, at_cell(a, l * 8) == TARG
+    ensures g > 0, at_cell(a, l * 8 + 1) < n, at_cell(a, at_cell(a, l * 8 + 1) * 8) == TVAR, params(a, rest(a, l), g - 1) == true
+{
+    if g == 0 {} else {}
+}
+
+lemma label_moved(o: &[u32], a: &[u32], m: &[u32], n: usize, l: usize, h: usize, g: usize)
+    requires n * 8 <= o.len(), n * 8 <= a.len(), n <= m.len(), forall r in 0..n: m[r] != 0 ==> m[r] <= n && brought(o, a, m, r, m[r] - 1) == true, forall r in 0..n: fine(o, r) == true, on_chain(o, n, l) == true, went(m, l, h) == true, params(o, l, g) == true
+    ensures at_cell(a, h * 8) == at_cell(o, l * 8), at_cell(o, l * 8) != NIL ==> label(a, h) == label(o, l) && went(m, rest(o, l), rest(a, h)) == true && g > 0 && params(o, rest(o, l), g - 1) == true
+{
+    moved_cells(o, a, m, n, l, h);
+    if at_cell(o, l * 8) == TARG {
+        params_next(o, n, l, g);
+        moved_cells(o, a, m, n, at_cell(o, l * 8 + 1), at_cell(a, h * 8 + 1));
+    } else {}
+}
+
+lemma rank_moved(o: &[u32], a: &[u32], m: &[u32], n: usize, w: &[u32], l: usize, h: usize, f: usize, g: usize)
+    requires n * 8 <= o.len(), n * 8 <= a.len(), n <= m.len(), forall r in 0..n: m[r] != 0 ==> m[r] <= n && brought(o, a, m, r, m[r] - 1) == true, forall r in 0..n: fine(o, r) == true
+    ensures on_chain(o, n, l) == true && went(m, l, h) == true && params(o, l, g) == true && in_order(o, w, l, f) == true ==> in_order(a, w, h, f) == true
+{
+    induction f;
+    if on_chain(o, n, l) == true && went(m, l, h) == true && params(o, l, g) == true && in_order(o, w, l, f) == true {
+        rank_some(o, w, l, f);
+        label_moved(o, a, m, n, l, h, g);
+        if at_cell(o, l * 8) == NIL { rank_none(a, w, h, f); } else {
+            chain_targ(o, n, l);
+            label_moved(o, a, m, n, rest(o, l), rest(a, h), g - 1);
+            if at_cell(o, rest(o, l) * 8) == NIL { rank_none(a, w, h, f); } else {
+                rank_first(o, w, l, f);
+                rank_moved(o, a, m, n, w, rest(o, l), rest(a, h), f - 1, g - 1);
+                rank_join(a, w, h, rest(a, h), label(o, l), label(o, rest(o, l)), f);
+            }
+        }
+    } else {}
+}
+
+lemma landed(m: &[u32], n: usize, k: usize, i: usize, j: usize)
+    requires n <= m.len(), forall r in 0..n: m[r] <= k, i < n, went(m, i, j) == true
+    ensures j < k
+{}
+
+lemma empty_moved(m: &[u32], j: usize)
+    requires EMPTY < m.len(), m[EMPTY] == EMPTY + 1, went(m, EMPTY, j) == true
+    ensures j == EMPTY
+{}
+
+lemma sort_made_moved(o: &[u32], a: &[u32], m: &[u32], n: usize, k: usize, w: &[u32], i: usize, j: usize, e: usize)
+    requires n * 8 <= o.len(), n * 8 <= a.len(), n <= m.len(), forall r in 0..n: m[r] != 0 ==> m[r] <= n && brought(o, a, m, r, m[r] - 1) == true, forall r in 0..n: fine(o, r) == true, EMPTY < m.len(), m[EMPTY] == EMPTY + 1, forall r in 0..n: m[r] <= k, made_sort(o, n, w, i, e) == true, went(m, i, j) == true
+    ensures made_sort(a, k, w, j, e) == true, went(m, stated_by(o, i), stated_by(a, j)) == true, stated_by(a, j) < k
+{
+    sort_made_open(o, n, w, i, e);
+    sort_made_params(o, n, i);
+    moved_cells(o, a, m, n, i, j);
+    landed(m, n, k, i, j);
+    moved_cells(o, a, m, n, at_cell(o, i * 8 + 1), at_cell(a, j * 8 + 1));
+    landed(m, n, k, at_cell(o, i * 8 + 1), at_cell(a, j * 8 + 1));
+    empty_moved(m, at_cell(a, at_cell(a, j * 8 + 1) * 8 + 1));
+    thm_lower(o, n, at_cell(o, i * 8 + 1));
+    landed(m, n, k, stated_by(o, i), stated_by(a, j));
+    rank_moved(o, a, m, n, w, at_cell(o, i * 8 + 2), at_cell(a, j * 8 + 2), 1001, at_cell(o, i * 8 + 2) + 1);
+    sort_made_shut(a, k, w, j, e, at_cell(a, j * 8 + 1), at_cell(a, j * 8 + 2));
+}
+
+lemma entered_moved(m: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, p: usize, i: usize, j: usize, z: usize)
+    requires b.len() >= 4194304, b.len() == c.len(), n <= m.len(), forall r in 0..1048576: book_row(m, b, c, r) == true, i < n, forall r in 0..n: m[r] <= k, entered(b, p, i, z) == true, went(m, i, j) == true
+    ensures entered(c, p, j, z) == true
+{
+    row_went(m, b, c, n, k, p);
+}
+
+lemma declared_moved(o: &[u32], a: &[u32], m: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, u: &[u8], x: usize)
+    requires n * 8 <= o.len(), n * 8 <= a.len(), n <= m.len(), m[EMPTY] == EMPTY + 1, b.len() == c.len(), b.len() >= 4194304, EMPTY < m.len(), forall r in 0..n: fine(o, r) == true,
+        forall y in 0..n: m[y] != 0 ==> m[y] <= n && brought(o, a, m, y, m[y] - 1) == true, forall y in 0..1048576: book_row(m, b, c, y) == true, k <= n, n < NONE,
+        forall y in 0..k: fine(a, y) == true, forall y in 0..n: m[y] <= k
+    ensures declared(o, b, n, u, b[ROWS..b.len()], x) == true ==> declared(a, c, k, u, b[ROWS..b.len()], x) == true
+{
+    if declared(o, b, n, u, b[ROWS..b.len()], x) == true {
+        declared_halves(o, b, n, u, b[ROWS..b.len()], x);
+        roots_open(o, b, n, u, b[ROWS..b.len()], x, arg_in(u, b[ROWS..b.len()], x, 1), arg_in(u, b[ROWS..b.len()], x, 2), arg_in(u, b[ROWS..b.len()], x, 3));
+        sort_made_open(o, n, b[ROWS..b.len()], kind_node(b, arg_in(u, b[ROWS..b.len()], x, 1)), arg_in(u, b[ROWS..b.len()], x, 1));
+        row_went(m, b, c, n, k, NAMED_ROOM + arg_in(u, b[ROWS..b.len()], x, 1));
+        sort_made_moved(o, a, m, n, k, b[ROWS..b.len()], kind_node(b, arg_in(u, b[ROWS..b.len()], x, 1)), kind_node(c, arg_in(u, b[ROWS..b.len()], x, 1)), arg_in(u, b[ROWS..b.len()], x, 1));
+        entered_moved(m, b, c, n, k, arg_in(u, b[ROWS..b.len()], x, 2), kind_node(b, arg_in(u, b[ROWS..b.len()], x, 1)), kind_node(c, arg_in(u, b[ROWS..b.len()], x, 1)), 2);
+        entered_moved(m, b, c, n, k, arg_in(u, b[ROWS..b.len()], x, 3), kind_node(b, arg_in(u, b[ROWS..b.len()], x, 1)), kind_node(c, arg_in(u, b[ROWS..b.len()], x, 1)), 3);
+        means_moved_text(o, a, m, b, c, n, u, NONE, line_in(u, x, 1, ref_in(u, x, 5)), 0, stated_by(o, kind_node(b, arg_in(u, b[ROWS..b.len()], x, 1))), stated_by(a, kind_node(c, arg_in(u, b[ROWS..b.len()], x, 1))), mode_at(x));
+        means_less(a, c, n, k, u, b[ROWS..b.len()], NONE, line_in(u, x, 1, ref_in(u, x, 5)), 0, stated_by(a, kind_node(c, arg_in(u, b[ROWS..b.len()], x, 1))), mode_at(x));
+        roots_shut(a, c, k, u, b[ROWS..b.len()], x, arg_in(u, b[ROWS..b.len()], x, 1), arg_in(u, b[ROWS..b.len()], x, 2), arg_in(u, b[ROWS..b.len()], x, 3), kind_node(c, arg_in(u, b[ROWS..b.len()], x, 1)), stated_by(a, kind_node(c, arg_in(u, b[ROWS..b.len()], x, 1))));
+        declared_halves(a, c, k, u, b[ROWS..b.len()], x);
+    } else {}
+}
 
 lemma define_plain(u: &[u8], x: usize)
     requires kind_in(u, x) == 10
@@ -2942,10 +3569,558 @@ lemma defined_at(a: &[u32], b: &[u32], n: usize, t: &[u8], d: &[u32], w: &[u32],
     ensures defined(a, b, n, u, w, h) == true
 {}
 
+lemma sort_form(u: &[u8], x: usize)
+    requires kind_in(u, x) == 11
+    ensures form_in(u, x, 0) == 2, form_in(u, x, 1) == 2, form_in(u, x, 2) == 2, form_in(u, x, 4) == 1
+{
+    sort_known(key(u, x));
+    if code(key(u, x)) == 23179 {} else {}
+}
+
+lemma sort_size(y: usize, m: usize)
+    requires y == 11, arity_ok(y, m) == true
+    ensures m == 5
+{}
+
+lemma starts_up(t: &[u8], p: usize, i: usize, j: usize)
+    ensures i <= j ==> start_of(t, p, i) + (j - i) <= start_of(t, p, j)
+{
+    induction j;
+}
+
+lemma says_put(u: &[u8], w: &[u32], x: usize, j: usize, v: usize)
+    requires arg_in(u, w, x, j) == v, v < NAMED_ROOM, j <= 5, ended(u, x, 5) == true
+    ensures says(u, w, x, j) == true
+{
+    starts_up(u, x, j, 6);
+}
+
+lemma told_sort_open(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize)
+    requires told_sort(a, n, g, b, d, w, k) == true
+    ensures arg(d, k, 1) < NAMED_ROOM, arg(d, k, 1) != 0, arg(d, k, 1) != 12, arg(d, k, 1) != 30, at_cell(b, (NAMED_ROOM + arg(d, k, 1)) * 4) != 0, kind_node(b, arg(d, k, 1)) == new_sort(b, d, k),
+        kind_node(b, arg(d, k, 1)) < n, at_cell(a, kind_node(b, arg(d, k, 1)) * 8) == TYDEF, at_cell(a, kind_node(b, arg(d, k, 1)) * 8 + 1) == item(d, g, k, 3, arg(d, k, 4)), at_cell(a, kind_node(b, arg(d, k, 1)) * 8 + 3) == arg(d, k, 1),
+        item(d, g, k, 3, arg(d, k, 4)) < n, at_cell(a, item(d, g, k, 3, arg(d, k, 4)) * 8) == THM, at_cell(a, item(d, g, k, 3, arg(d, k, 4)) * 8 + 1) == EMPTY, at_cell(a, item(d, g, k, 3, arg(d, k, 4)) * 8 + 2) == item(d, g, k, 1, arg(d, k, 5)), in_order(a, w, at_cell(a, kind_node(b, arg(d, k, 1)) * 8 + 2), 1001) == true
+{}
+
+lemma entered_low(b: &[u32], p: usize, i: usize, z: usize)
+    requires entered(b, p, i, z) == true
+    ensures p < NAMED_ROOM
+{}
+
+lemma told_new(a: &[u32], n: usize, r: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize, mode: usize)
+    requires n * 8 <= a.len(), forall e in 0..n: fine(a, e) == true, told(a, n, mode, r, g, b, d, w, k) == true, kind_at(d, k) == 11
+    ensures item(d, g, k, 1, arg(d, k, 5)) < n, arg(d, k, 1) < NAMED_ROOM, arg(d, k, 1) != 0, arg(d, k, 1) != 12, arg(d, k, 1) != 30, at_cell(b, (NAMED_ROOM + arg(d, k, 1)) * 4) != 0,
+        made_sort(a, n, w, kind_node(b, arg(d, k, 1)), arg(d, k, 1)) == true, stated_by(a, kind_node(b, arg(d, k, 1))) == item(d, g, k, 1, arg(d, k, 5)), free_name(arg(d, k, 2), mode) == true, free_name(arg(d, k, 3), mode) == true,
+        entered(b, arg(d, k, 2), kind_node(b, arg(d, k, 1)), 2) == true, entered(b, arg(d, k, 3), kind_node(b, arg(d, k, 1)), 3) == true
+{
+    told_sort_open(a, n, g, b, d, w, k);
+    thm_lower(a, n, item(d, g, k, 3, arg(d, k, 4)));
+    sort_made_shut(a, n, w, kind_node(b, arg(d, k, 1)), arg(d, k, 1), item(d, g, k, 3, arg(d, k, 4)), at_cell(a, kind_node(b, arg(d, k, 1)) * 8 + 2));
+}
+
+lemma sort_table(a: &[u32], b: &[u32], n: usize, r: &[u32], g: &[u32], t: &[u8], d: &[u32], w: &[u32], k: usize, mode: usize)
+    requires n * 8 <= a.len(), n < NONE, breaks(t, t.len()) - 1 <= g.len(), forall e in 0..n: fine(a, e) == true, forall e in 0..breaks(t, t.len()) - 1: told(a, n, mode, r, g, b, d, w, e) == true, forall x in 0..NAMED_ROOM: at_cell(b, x * 4) != 0 ==> at_cell(b, x * 4 + 2) != 0, breaks(t, t.len()) - 1 < NONE, k < breaks(t, t.len()) - 1, kind_at(d, k) == 11
+    ensures low(d, k, 1, arg(d, k, 5)) == true, means(a, b, mode, n, d, NONE, line_of(d, k, 1, arg(d, k, 5)), 0, item(d, g, k, 1, arg(d, k, 5))) == true
+{
+    told_new(a, n, r, g, b, d, w, k, mode);
+    ref_told(d, g, n, k, 1, arg(d, k, 5), item(d, g, k, 1, arg(d, k, 5)));
+    ready_at(a, n, d, g, breaks(t, t.len()) - 1, line_of(d, k, 1, arg(d, k, 5)), item(d, g, k, 1, arg(d, k, 5)));
+    told_means(a, n, r, g, b, d, w, breaks(t, t.len()) - 1, NONE, line_of(d, k, 1, arg(d, k, 5)), 0, item(d, g, k, 1, arg(d, k, 5)), mode);
+}
+
+lemma sort_text(a: &[u32], b: &[u32], n: usize, t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, k: usize, c: usize, mode: usize)
+    requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
+        forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e), topped(u, s) == true || kind_at(d, 0) == 8,
+        forall e in 0..breaks(t, t.len()) - 1: tied(u, w, d, slot(d, e), s + line_start(t, d, e)) == true, forall e in 0..breaks(t, t.len()) - 1: kind_at(d, e) <= 7 ==> refs_low(d, e, what(d, e)) == true,
+        k < breaks(t, t.len()) - 1, kind_at(d, k) == 11, low(d, k, 1, arg(d, k, 5)) == true, means(a, b, mode, n, d, NONE, line_of(d, k, 1, arg(d, k, 5)), 0, c) == true
+    ensures means_text(a, b, mode, n, u, w, NONE, line_in(u, s + line_start(t, d, k), 1, ref_in(u, s + line_start(t, d, k), 5)), 0, c) == true, spelt(u, w, s + line_start(t, d, k)) == true, ended(u, s + line_start(t, d, k), 5) == true,
+        arg_in(u, w, s + line_start(t, d, k), 1) == arg(d, k, 1), arg_in(u, w, s + line_start(t, d, k), 2) == arg(d, k, 2), arg_in(u, w, s + line_start(t, d, k), 3) == arg(d, k, 3)
+{
+    shape_tied(u, w, s + line_start(t, d, k), d, k);
+    sort_size(kind_at(d, k), size(d, k));
+    arg_tied(u, w, s + line_start(t, d, k), d, k, 0);
+    arg_tied(u, w, s + line_start(t, d, k), d, k, 1);
+    arg_tied(u, w, s + line_start(t, d, k), d, k, 2);
+    sort_form(u, s + line_start(t, d, k));
+    ref_same(u, w, t, d, s, k, 1, 5);
+    cross(a, b, n, u, w, t, d, s, NONE, line_of(d, k, 1, arg(d, k, 5)), 0, c, mode);
+}
+
+lemma sort_shown(a: &[u32], b: &[u32], n: usize, r: &[u32], g: &[u32], t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, k: usize, mode: usize)
+    requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
+        forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e), topped(u, s) == true || kind_at(d, 0) == 8,
+        n * 8 <= a.len(), n < NONE, breaks(t, t.len()) - 1 <= g.len(), forall e in 0..n: fine(a, e) == true, forall e in 0..breaks(t, t.len()) - 1: told(a, n, mode, r, g, b, d, w, e) == true, forall x in 0..NAMED_ROOM: at_cell(b, x * 4) != 0 ==> at_cell(b, x * 4 + 2) != 0, w.len() >= 2, w[1] <= w.len(), w[0] <= 1048576, forall x in 0..w[0]: others(w, x, w[0]) == true, forall x in 0..w[0]: stored_name(w, x) == true, forall e in 0..breaks(t, t.len()) - 1: line_named(t, w, d, e, drawn(d, slot(d, e)) / 64) == true
+    ensures k < breaks(t, t.len()) - 1 && kind_at(d, k) == 11 && mode_at(s + line_start(t, d, k)) == mode ==> declared(a, b, n, u, w, s + line_start(t, d, k)) == true
+{
+    if k < breaks(t, t.len()) - 1 && kind_at(d, k) == 11 && mode_at(s + line_start(t, d, k)) == mode {
+        forall e in 0..breaks(t, t.len()) - 1: line_facts(a, b, n, r, g, t, d, w, u, s, e, mode);
+        told_new(a, n, r, g, b, d, w, k, mode);
+        sort_table(a, b, n, r, g, t, d, w, k, mode);
+        sort_text(a, b, n, t, d, w, u, s, k, item(d, g, k, 1, arg(d, k, 5)), mode);
+        entered_low(b, arg(d, k, 2), kind_node(b, arg(d, k, 1)), 2);
+        entered_low(b, arg(d, k, 3), kind_node(b, arg(d, k, 1)), 3);
+        says_put(u, w, s + line_start(t, d, k), 2, arg(d, k, 2));
+        says_put(u, w, s + line_start(t, d, k), 3, arg(d, k, 3));
+        roots_shut(a, b, n, u, w, s + line_start(t, d, k), arg(d, k, 1), arg(d, k, 2), arg(d, k, 3), kind_node(b, arg(d, k, 1)), item(d, g, k, 1, arg(d, k, 5)));
+        declared_halves(a, b, n, u, w, s + line_start(t, d, k));
+    } else {}
+}
+
+lemma declared_at(a: &[u32], b: &[u32], n: usize, t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, k: usize, h: usize, z: usize)
+    requires k < breaks(t, t.len()) - 1, kind_at(d, k) == 11, h == s + line_start(t, d, k), mode_at(h) == z,
+        forall e in 0..breaks(t, t.len()) - 1: kind_at(d, e) == 11 && mode_at(s + line_start(t, d, e)) == z ==> declared(a, b, n, u, w, s + line_start(t, d, e)) == true
+    ensures declared(a, b, n, u, w, h) == true
+{}
+
+lemma figures_shift(t: &[u8], u: &[u8], s: usize, x: usize)
+    requires s + t.len() <= u.len(), forall i in 10..t.len(): u[s + i] == t[i], x >= 10, x + word(t, x) < t.len(), digits(t[x..t.len()], word(t, x)) == true
+    ensures figures(u, s + x) == true
+{
+    word_shift(t, u, s, x);
+    packed_shift(t[x..t.len()], u[s + x..u.len()], word(t, x));
+}
+
+lemma reads_open(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, j: usize)
+    requires reads(t, p, c, d, o, j) == true
+    ensures last_byte(t, start_of(t, p, j + 1)) == 32, word(t, start_of(t, p, j + 1)) >= 1, form(c, j) == 1 || form(c, j) == 2, form(c, j) == 1 ==> digits(t[start_of(t, p, j + 1)..t.len()], word(t, start_of(t, p, j + 1))) == true
+{}
+
+lemma laid_reads(t: &[u8], p: usize, c: usize, d: &[u32], o: usize, h: usize, j: usize)
+    requires laid(t, p, c, d, o, h) == true
+    ensures j < h / 64 ==> reads(t, p, c, d, o, j) == true
+{
+    read_pick(t, p, c, d, o, h / 64, j);
+}
+
+lemma spaced_shift(t: &[u8], u: &[u8], s: usize, p: usize, c: usize, d: &[u32], o: usize, h: usize, m: usize)
+    requires s + t.len() <= u.len(), forall i in 10..t.len(): u[s + i] == t[i], p >= 10, laid(t, p, c, d, o, h) == true
+    ensures m <= h / 64 ==> spaced(u, s + p, c, m) == true
+{
+    induction m;
+    if m >= 1 && m <= h / 64 {
+        laid_reads(t, p, c, d, o, h, m - 1);
+        reads_open(t, p, c, d, o, m - 1);
+        gap_any(t, p, c, d, o, h, m);
+        start_low(t, p, m - 1);
+        start_next(t, p, m - 1);
+        place_shift(t, u, s, p, c, d, o, h, m);
+        last_shift(t, u, s, start_of(t, p, m));
+        word_shift(t, u, s, start_of(t, p, m));
+        if form(c, m - 1) == 1 { figures_shift(t, u, s, start_of(t, p, m)); } else {}
+    } else {}
+}
+
+lemma count_is(u: &[u8], x: usize, m: usize, j: usize, f: usize)
+    requires forall q in 0..m: ended(u, x, q) == false, ended(u, x, m) == true
+    ensures j <= m && f > m - j ==> count(u, x, j, f) == m
+{
+    induction f;
+    count_is(u, x, m, j + 1, f - 1);
+}
+
+lemma count_all(u: &[u8], x: usize, m: usize)
+    requires forall q in 0..m: ended(u, x, q) == false, ended(u, x, m) == true
+    ensures count(u, x, 0, u.len()) == m
+{
+    starts_up(u, x, 0, m + 1);
+    count_is(u, x, m, 0, u.len());
+}
+
+lemma spelled_join(u: &[u8], x: usize, c: usize, m: usize)
+    requires count(u, x, 0, u.len()) == m, code(key(u, x)) == c, spaced(u, x, c, m) == true, ended(u, x, m) == true, arity_ok(kind_in(u, x), m) == true
+    ensures spelled(u, x) == true
+{}
+
+lemma spelled_shift(t: &[u8], u: &[u8], s: usize, p: usize, c: usize, d: &[u32], o: usize, h: usize, x: usize)
+    requires s + t.len() <= u.len(), forall i in 10..t.len(): u[s + i] == t[i], p >= 10, laid(t, p, c, d, o, h) == true, c == code(key(t, p)), arity_ok(h % 64, h / 64) == true, x == s + p
+    ensures spelled(u, x) == true
+{
+    form_shift(t, u, s, p, c, d, o, h, 0);
+    spaced_shift(t, u, s, p, c, d, o, h, h / 64);
+    forall q in 0..h / 64: ends_shift(t, u, s, p, c, d, o, h, q);
+    ends_shift(t, u, s, p, c, d, o, h, h / 64);
+    count_all(u, s + p, h / 64);
+    spelled_join(u, x, c, h / 64);
+}
+
+lemma line_there(t: &[u8], u: &[u8], s: usize, d: &[u32], k: usize)
+    requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
+        forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e)
+    ensures k < breaks(t, t.len()) - 1 ==> last_byte(u, s + line_start(t, d, k)) == 10 && code(key(u, s + line_start(t, d, k))) != 0
+{
+    if k < breaks(t, t.len()) - 1 {
+        if k == 0 {} else { line_after(t, u, s, d, k - 1); }
+        line_low(t, d, k);
+        form_shift(t, u, s, line_start(t, d, k), line_code(t, d, k), d, slot(d, k), drawn(d, slot(d, k)), 0);
+    } else {}
+}
+
+lemma line_laid(t: &[u8], d: &[u32], k: usize)
+    requires line_matches(t, d, k) == true, start_at(d, k) == slot(d, k), arity_ok(kind_at(d, k), size(d, k)) == true
+    ensures laid(t, line_start(t, d, k), line_code(t, d, k), d, slot(d, k), drawn(d, slot(d, k))) == true, line_code(t, d, k) == code(key(t, line_start(t, d, k))),
+        arity_ok(drawn(d, slot(d, k)) % 64, drawn(d, slot(d, k)) / 64) == true
+{
+    kind_same(d, k);
+}
+
+lemma line_spelled(t: &[u8], u: &[u8], s: usize, d: &[u32], k: usize)
+    requires s + t.len() <= u.len(), forall i in 10..t.len(): u[s + i] == t[i], line_matches(t, d, k) == true, start_at(d, k) == slot(d, k), arity_ok(kind_at(d, k), size(d, k)) == true
+    ensures spelled(u, s + line_start(t, d, k)) == true
+{
+    line_low(t, d, k);
+    kind_same(d, k);
+    line_laid(t, d, k);
+    spelled_shift(t, u, s, line_start(t, d, k), line_code(t, d, k), d, slot(d, k), drawn(d, slot(d, k)), s + line_start(t, d, k));
+}
+
+lemma line_rise(t: &[u8], d: &[u32], k: usize)
+    ensures line_start(t, d, k) + 1 <= line_start(t, d, k + 1)
+{
+    start_low(t, line_start(t, d, k), drawn(d, slot(d, k)) / 64);
+    start_next(t, line_start(t, d, k), drawn(d, slot(d, k)) / 64);
+}
+
+lemma lines_rise(t: &[u8], d: &[u32], m: usize, k: usize)
+    ensures m <= k ==> line_start(t, d, m) <= line_start(t, d, k)
+{
+    induction k;
+    line_rise(t, d, k - 1);
+}
+
+lemma says_at(u: &[u8], w: &[u32], x: usize, j: usize, m: usize, v: usize)
+    requires arg_in(u, w, x, j) == v, v != NONE, j <= m, ended(u, x, m) == true
+    ensures says(u, w, x, j) == true
+{
+    starts_up(u, x, j, m + 1);
+}
+
+lemma line_gives(u: &[u8], w: &[u32], x: usize, d: &[u32], q: usize, e: usize)
+    requires start_at(d, q) == slot(d, q), tied(u, w, d, slot(d, q), x) == true, last_byte(u, x) == 10, e < 1048576,
+        kind_at(d, q) == 10 && e == arg(d, q, 1) || kind_at(d, q) == 11 && (e == NAMED_ROOM + arg(d, q, 1) || e == arg(d, q, 2) || e == arg(d, q, 3))
+    ensures gives(u, w, x, e) == true
+{
+    shape_tied(u, w, x, d, q);
+    if kind_at(d, q) == 10 {
+        define_size(kind_at(d, q), size(d, q));
+        arg_tied(u, w, x, d, q, 0);
+        says_at(u, w, x, 1, 2, e);
+    } else {
+        sort_size(kind_at(d, q), size(d, q));
+        arg_tied(u, w, x, d, q, 0);
+        arg_tied(u, w, x, d, q, 1);
+        arg_tied(u, w, x, d, q, 2);
+        if e == NAMED_ROOM + arg(d, q, 1) { says_at(u, w, x, 1, 5, arg(d, q, 1)); } else {
+            if e == arg(d, q, 2) { says_at(u, w, x, 2, 5, e); } else { says_at(u, w, x, 3, 5, e); }
+        }
+    }
+}
+
+lemma names_given(t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, m: usize, e: usize)
+    requires e < 1048576, forall q in 0..breaks(t, t.len()) - 1: start_at(d, q) == slot(d, q), forall q in 0..breaks(t, t.len()) - 1: tied(u, w, d, slot(d, q), s + line_start(t, d, q)) == true, forall q in 0..breaks(t, t.len()) - 1: last_byte(u, s + line_start(t, d, q)) == 10
+    ensures m <= breaks(t, t.len()) - 1 && names(d, m, e) == true ==> given(u, w, s + line_start(t, d, m), e) == true
+{
+    induction m;
+    if m >= 1 && m <= breaks(t, t.len()) - 1 && names(d, m, e) == true {
+        line_rise(t, d, m - 1);
+        if names(d, m - 1, e) == true { given_on(u, w, s + line_start(t, d, m - 1), s + line_start(t, d, m), e); } else {
+            line_gives(u, w, s + line_start(t, d, m - 1), d, m - 1, e);
+            given_at(u, w, s + line_start(t, d, m), s + line_start(t, d, m - 1), e);
+        }
+    } else {}
+}
+
+lemma backing_line(b: &[u32], t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, k: usize, e: usize)
+    requires e < 1048576, forall q in 0..breaks(t, t.len()) - 1: start_at(d, q) == slot(d, q), forall q in 0..breaks(t, t.len()) - 1: tied(u, w, d, slot(d, q), s + line_start(t, d, q)) == true, forall q in 0..breaks(t, t.len()) - 1: last_byte(u, s + line_start(t, d, q)) == 10, k <= breaks(t, t.len()) - 1,
+        backing(b, d, u, w, s + 10, breaks(t, t.len()) - 1, e) == true, at_cell(b, e * 4) != 0, at_cell(b, e * 4 + 3) <= k
+    ensures given(u, w, s + line_start(t, d, k), e) == true
+{
+    if given(u, w, s + 10, e) == true {
+        line_low(t, d, k);
+        given_on(u, w, s + 10, s + line_start(t, d, k), e);
+    } else {
+        names_given(t, d, w, u, s, at_cell(b, e * 4 + 3), e);
+        lines_rise(t, d, at_cell(b, e * 4 + 3), k);
+        given_on(u, w, s + line_start(t, d, at_cell(b, e * 4 + 3)), s + line_start(t, d, k), e);
+    }
+}
+
+lemma backed_join(b: &[u32], d: &[u32], u: &[u8], w: &[u32], x: usize, y: usize, n: usize, e: usize)
+    requires backing(b, d, u, w, x, n, e) == true, x <= y, names(d, n, e) == true ==> given(u, w, y, e) == true
+    ensures backed(b, u, w, y, e) == true
+{
+    given_on(u, w, x, y, e);
+}
+
+lemma backed_row(b: &[u32], t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, e: usize, y: usize)
+    requires forall q in 0..breaks(t, t.len()) - 1: start_at(d, q) == slot(d, q), forall q in 0..breaks(t, t.len()) - 1: tied(u, w, d, slot(d, q), s + line_start(t, d, q)) == true, forall q in 0..breaks(t, t.len()) - 1: last_byte(u, s + line_start(t, d, q)) == 10, y == s + line_start(t, d, breaks(t, t.len()) - 1), backing(b, d, u, w, s + 10, breaks(t, t.len()) - 1, e) == true, e < 1048576
+    ensures backed(b, u, w, y, e) == true
+{
+    names_given(t, d, w, u, s, breaks(t, t.len()) - 1, e);
+    line_low(t, d, breaks(t, t.len()) - 1);
+    backed_join(b, d, u, w, s + 10, y, breaks(t, t.len()) - 1, e);
+}
+
+lemma backed_part(b: &[u32], t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, e: usize)
+    requires forall q in 0..breaks(t, t.len()) - 1: start_at(d, q) == slot(d, q), forall q in 0..breaks(t, t.len()) - 1: tied(u, w, d, slot(d, q), s + line_start(t, d, q)) == true, forall q in 0..breaks(t, t.len()) - 1: last_byte(u, s + line_start(t, d, q)) == 10, line_start(t, d, breaks(t, t.len()) - 1) == t.len(), forall x in 0..1048576: backing(b, d, u, w, s + 10, breaks(t, t.len()) - 1, x) == true
+    ensures e < 1048576 ==> backed(b, u, w, s + t.len(), e) == true
+{
+    if e < 1048576 { backed_row(b, t, d, w, u, s, e, s + t.len()); } else {}
+}
+
+lemma told_fixed(a: &[u32], n: usize, l: usize, r: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize)
+    requires told(a, n, l, r, g, b, d, w, k) == true, kind_at(d, k) == 4
+    ensures arg(d, k, 1) < NAMED_ROOM, free_name(arg(d, k, 1), l) == false || at_cell(b, arg(d, k, 1) * 4) != 0 && at_cell(b, arg(d, k, 1) * 4 + 3) <= k
+{}
+
+lemma told_kind(a: &[u32], n: usize, l: usize, r: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize)
+    requires told(a, n, l, r, g, b, d, w, k) == true, kind_at(d, k) == 7
+    ensures arg(d, k, 1) < NAMED_ROOM, arg(d, k, 1) == 0 || arg(d, k, 1) == 12 || arg(d, k, 1) == 30 || at_cell(b, (NAMED_ROOM + arg(d, k, 1)) * 4) != 0 && at_cell(b, (NAMED_ROOM + arg(d, k, 1)) * 4 + 3) <= k
+{}
+
+lemma name_size(y: usize, m: usize)
+    requires y == 4 || y == 7, arity_ok(y, m) == true
+    ensures m >= 1
+{}
+
+lemma tally_step(d: &[u32], k: usize, c: usize)
+    ensures kind_at(d, k) != 8 ==> tally(d, k, c) <= tally(d, k + 1, c), class(kind_at(d, k)) == c && kind_at(d, k) != 8 ==> tally(d, k + 1, c) == tally(d, k, c) + 1
+{}
+
+lemma line_range(d: &[u32], k: usize, c: usize, v: usize)
+    ensures line_of(d, k, c, v) < k || line_of(d, k, c, v) == NONE
+{
+    induction k;
+}
+
+lemma line_past(d: &[u32], k: usize, c: usize, v: usize)
+    ensures kind_at(d, k) == 8 ==> line_of(d, k + 1, c, v) == NONE,
+        kind_at(d, k) != 8 ==> line_of(d, k + 1, c, v) == line_of(d, k, c, v) || class(kind_at(d, k)) == c && tally(d, k, c) == v
+{}
+
+lemma low_tally(d: &[u32], k: usize, c: usize, v: usize)
+    requires c != 4
+    ensures line_of(d, k, c, v) < k && k < NONE ==> v < tally(d, k, c)
+{
+    induction k;
+    if k >= 1 {
+        tally_step(d, k - 1, c);
+        line_past(d, k - 1, c, v);
+        line_range(d, k - 1, c, v);
+        if kind_at(d, k - 1) == 8 {} else {}
+    } else {}
+}
+
+lemma sort_three(a: &[u32], n: usize, r: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize, mode: usize)
+    requires told(a, n, mode, r, g, b, d, w, k) == true, kind_at(d, k) == 7
+    ensures arg(d, k, 1) == 30 ==> size(d, k) == 3
+{}
+
+lemma report_low(a: &[u32], n: usize, r: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize, mode: usize)
+    requires n * 8 <= a.len(), n < NONE, k < NONE, k <= g.len(), forall e in 0..n: fine(a, e) == true, told(a, n, mode, r, g, b, d, w, k) == true, reports(kind_at(d, k)) == true
+    ensures low(d, k, 1, arg(d, k, 3)) == true
+{
+    told_thm(a, n, r, g, b, d, w, k, mode);
+    thm_lower(a, n, at_cell(r, REPORT + tally(d, k, 4) * 2 + 1));
+    ref_told(d, g, n, k, 1, arg(d, k, 3), item(d, g, k, 1, arg(d, k, 3)));
+}
+
+lemma points_known(y: usize, j: usize)
+    requires points(y, j) != 0, y != 0
+    ensures j >= 1, y == 1 || y == 2 || y == 3 || y == 4 || y == 5 || y == 7 || y == 10 || y == 11 || y == 12 || y == 13, y == 1 ==> points(y, j) == 1 && (j == 1 || j == 2), y == 2 && j == 1 ==> points(y, j) == 2, y == 2 && j != 1 ==> points(y, j) == 1 && j == 2,
+        y == 3 || y == 4 || y == 5 ==> points(y, j) == 2 && j == 2, y == 7 ==> points(y, j) == 2 && j >= 2, y == 10 ==> points(y, j) == 1 && j == 2, y == 11 ==> points(y, j) == 1 && j == 5, y == 12 || y == 13 ==> points(y, j) == 1 && j == 3
+{
+    if y == 1 { if j == 1 {} else {} } else { if y == 2 { if j == 1 {} else {} } else { if y <= 5 {} else { if y == 7 {} else {} } } }
+}
+
+lemma low_two(d: &[u32], k: usize, j: usize)
+    requires refs_low(d, k, what(d, k)) == true
+    ensures kind_at(d, k) == 1 && j == 1 ==> low(d, k, 1, arg(d, k, j)) == true, kind_at(d, k) == 1 && j == 2 ==> low(d, k, 1, arg(d, k, j)) == true, kind_at(d, k) == 2 && j == 1 ==> low(d, k, 2, arg(d, k, j)) == true, kind_at(d, k) == 2 && j == 2 ==> low(d, k, 1, arg(d, k, j)) == true
+{
+    refs_split(d, k, what(d, k));
+    if kind_at(d, k) == 1 {} else {}
+}
+
+lemma low_one(d: &[u32], k: usize, j: usize)
+    requires refs_low(d, k, what(d, k)) == true, j == 2
+    ensures kind_at(d, k) == 3 || kind_at(d, k) == 4 || kind_at(d, k) == 5 ==> low(d, k, 2, arg(d, k, j)) == true
+{
+    refs_split(d, k, what(d, k));
+    if kind_at(d, k) == 3 {} else { if kind_at(d, k) == 4 {} else {} }
+}
+
+lemma low_kind(d: &[u32], k: usize, j: usize)
+    requires refs_low(d, k, what(d, k)) == true, kind_at(d, k) == 7, j >= 2, j <= size(d, k), arg(d, k, 1) == 30 ==> size(d, k) == 3
+    ensures low(d, k, 2, arg(d, k, j)) == true
+{
+    refs_split(d, k, what(d, k));
+    if arg(d, k, 1) == 30 { if j == 2 {} else {} } else { low_at(d, k, j - 1); }
+}
+
+lemma points_low(d: &[u32], k: usize, y: usize, j: usize)
+    requires y == kind_at(d, k), y <= 7, y != 0, refs_low(d, k, what(d, k)) == true, points(y, j) != 0, j <= size(d, k), y == 7 && arg(d, k, 1) == 30 ==> size(d, k) == 3
+    ensures low(d, k, points(y, j), arg(d, k, j)) == true
+{
+    points_known(y, j);
+    if y == 7 { low_kind(d, k, j); } else { if y <= 2 { low_two(d, k, j); } else { low_one(d, k, j); } }
+}
+
+lemma points_form(u: &[u8], x: usize, y: usize, j: usize)
+    requires kind_in(u, x) == y, points(y, j) != 0, y != 0
+    ensures form_in(u, x, j - 1) == 1, j >= 1, points(y, j) == 1 || points(y, j) == 2
+{
+    points_known(y, j);
+    if y <= 7 { plain_at(u, x, y, j - 1); } else {
+        if y == 10 { define_plain(u, x); } else { if y == 11 { sort_form(u, x); } else { report_plain(u, x); } }
+    }
+}
+
+lemma points_join(u: &[u8], x: usize, y: usize, j: usize, v: usize)
+    requires kind_in(u, x) == y, points(y, j) != 0 ==> ref_in(u, x, j) == v && v < tally_in(u, x, points(y, j))
+    ensures points_back(u, x, j) == true
+{}
+
+lemma points_place(t: &[u8], u: &[u8], s: usize, d: &[u32], w: &[u32], k: usize, j: usize)
+    requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
+        forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e), topped(u, s) == true || kind_at(d, 0) == 8, k < breaks(t, t.len()) - 1, tied(u, w, d, slot(d, k), s + line_start(t, d, k)) == true, kind_at(d, k) != 0, kind_at(d, k) != 8, j >= 1, j <= size(d, k),
+        points(kind_at(d, k), j) != 0 ==> low(d, k, points(kind_at(d, k), j), arg(d, k, j)) == true
+    ensures points_back(u, s + line_start(t, d, k), j) == true
+{
+    shape_tied(u, w, s + line_start(t, d, k), d, k);
+    if points(kind_at(d, k), j) != 0 {
+        points_form(u, s + line_start(t, d, k), kind_at(d, k), j);
+        arg_tied_at(u, w, s + line_start(t, d, k), d, k, j);
+        plain_ref(u, w, s + line_start(t, d, k), j);
+        low_tally(d, k, points(kind_at(d, k), j), arg(d, k, j));
+        if k == 0 {} else {}
+        tally_same(t, u, s, d, breaks(t, t.len()) - 1, k, points(kind_at(d, k), j));
+    } else {}
+    points_join(u, s + line_start(t, d, k), kind_at(d, k), j, arg(d, k, j));
+}
+
+lemma referred_all(u: &[u8], x: usize, m: usize, z: usize)
+    requires forall e in 1..z + 1: points_back(u, x, e) == true
+    ensures m <= z ==> referred(u, x, m) == true
+{
+    induction m;
+}
+
+lemma line_points(a: &[u32], b: &[u32], n: usize, r: &[u32], g: &[u32], t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, k: usize, mode: usize, j: usize)
+    requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
+        forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e), topped(u, s) == true || kind_at(d, 0) == 8,
+        n * 8 <= a.len(), n < NONE, breaks(t, t.len()) - 1 <= g.len(), forall e in 0..n: fine(a, e) == true, forall e in 0..breaks(t, t.len()) - 1: told(a, n, mode, r, g, b, d, w, e) == true, forall x in 0..NAMED_ROOM: at_cell(b, x * 4) != 0 ==> at_cell(b, x * 4 + 2) != 0, w.len() >= 2, w[1] <= w.len(), w[0] <= 1048576, forall x in 0..w[0]: others(w, x, w[0]) == true, forall x in 0..w[0]: stored_name(w, x) == true, forall e in 0..breaks(t, t.len()) - 1: line_named(t, w, d, e, drawn(d, slot(d, e)) / 64) == true, k < breaks(t, t.len()) - 1, kind_at(d, k) != 0, kind_at(d, k) != 8
+    ensures 1 <= j && j < size(d, k) + 1 ==> points_back(u, s + line_start(t, d, k), j) == true
+{
+    if 1 <= j && j < size(d, k) + 1 {
+        line_facts(a, b, n, r, g, t, d, w, u, s, k, mode);
+        if points(kind_at(d, k), j) != 0 {
+            if kind_at(d, k) <= 7 {
+                if kind_at(d, k) == 7 { sort_three(a, n, r, g, b, d, w, k, mode); } else {}
+                points_low(d, k, kind_at(d, k), j);
+            } else {
+                if kind_at(d, k) == 10 { define_table(a, b, n, r, g, t, d, w, k, mode); } else {
+                    if kind_at(d, k) == 11 { sort_table(a, b, n, r, g, t, d, w, k, mode); } else { report_low(a, n, r, g, b, d, w, k, mode); }
+                }
+            }
+        } else {}
+        points_place(t, u, s, d, w, k, j);
+    } else {}
+}
+
+lemma none_back(u: &[u8], x: usize, j: usize)
+    requires kind_in(u, x) == 8
+    ensures points_back(u, x, j) == true
+{}
+
+lemma count_line(t: &[u8], u: &[u8], s: usize, d: &[u32], k: usize)
+    requires s + t.len() <= u.len(), forall i in 10..t.len(): u[s + i] == t[i], line_matches(t, d, k) == true, start_at(d, k) == slot(d, k), arity_ok(kind_at(d, k), size(d, k)) == true
+    ensures count(u, s + line_start(t, d, k), 0, u.len()) == size(d, k)
+{
+    line_low(t, d, k);
+    line_laid(t, d, k);
+    kind_same(d, k);
+    forall q in 0..size(d, k): ends_shift(t, u, s, line_start(t, d, k), line_code(t, d, k), d, slot(d, k), drawn(d, slot(d, k)), q);
+    ends_shift(t, u, s, line_start(t, d, k), line_code(t, d, k), d, slot(d, k), drawn(d, slot(d, k)), size(d, k));
+    count_all(u, s + line_start(t, d, k), size(d, k));
+}
+
+lemma told_bare(a: &[u32], n: usize, l: usize, r: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize)
+    requires told(a, n, l, r, g, b, d, w, k) == true, kind_at(d, k) == 7, arg(d, k, 1) == 0 || arg(d, k, 1) == 12
+    ensures size(d, k) == 1
+{}
+
+lemma bare_join(u: &[u8], x: usize, e: usize, m: usize)
+    requires ended(u, x, m) == true, e == 0 || e == 12 ==> m == 1, e == 30 ==> ended(u, x, 1) == false
+    ensures bare(u, x, e) == true
+{}
+
+lemma clean_named(u: &[u8], w: &[u32], x: usize, y: usize, e: usize)
+    requires last_byte(u, x) == 10, code(key(u, x)) != 0, spelled(u, x) == true, referred(u, x, count(u, x, 0, u.len())) == true, kind_in(u, x) == y, y == 4 || y == 7 ==> says(u, w, x, 1) == true && arg_in(u, w, x, 1) == e, y == 4 ==> own_term(u, w, x, e) == true, y == 7 ==> own_sort(u, w, x, e) == true, y == 7 ==> bare(u, x, e) == true
+    ensures clean(u, w, x) == true
+{
+    if y == 4 {} else { if y == 7 {} else {} }
+}
+
+lemma clean_shown(a: &[u32], b: &[u32], n: usize, r: &[u32], g: &[u32], t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, k: usize, mode: usize)
+    requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
+        forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e), topped(u, s) == true || kind_at(d, 0) == 8,
+        n * 8 <= a.len(), n < NONE, breaks(t, t.len()) - 1 <= g.len(), forall e in 0..n: fine(a, e) == true, forall e in 0..breaks(t, t.len()) - 1: told(a, n, mode, r, g, b, d, w, e) == true, forall x in 0..NAMED_ROOM: at_cell(b, x * 4) != 0 ==> at_cell(b, x * 4 + 2) != 0, w.len() >= 2, w[1] <= w.len(), w[0] <= 1048576, forall x in 0..w[0]: others(w, x, w[0]) == true, forall x in 0..w[0]: stored_name(w, x) == true, forall e in 0..breaks(t, t.len()) - 1: line_named(t, w, d, e, drawn(d, slot(d, e)) / 64) == true, forall e in 0..1048576: backing(b, d, u, w, s + 10, breaks(t, t.len()) - 1, e) == true
+    ensures k < breaks(t, t.len()) - 1 && mode_at(s + line_start(t, d, k)) == mode ==> clean(u, w, s + line_start(t, d, k)) == true
+{
+    if k < breaks(t, t.len()) - 1 && mode_at(s + line_start(t, d, k)) == mode {
+        forall e in 0..breaks(t, t.len()) - 1: line_facts(a, b, n, r, g, t, d, w, u, s, e, mode);
+        forall e in 0..breaks(t, t.len()) - 1: line_there(t, u, s, d, e);
+        shape_tied(u, w, s + line_start(t, d, k), d, k);
+        line_spelled(t, u, s, d, k);
+        count_line(t, u, s, d, k);
+        if kind_at(d, k) == 8 { forall e in 1..size(d, k) + 1: none_back(u, s + line_start(t, d, k), e); } else { forall e in 1..size(d, k) + 1: line_points(a, b, n, r, g, t, d, w, u, s, k, mode, e); }
+        referred_all(u, s + line_start(t, d, k), size(d, k), size(d, k));
+        if kind_at(d, k) == 4 {
+            name_size(kind_at(d, k), size(d, k));
+            told_fixed(a, n, mode, r, g, b, d, w, k);
+            arg_tied(u, w, s + line_start(t, d, k), d, k, 0);
+            says_at(u, w, s + line_start(t, d, k), 1, size(d, k), arg(d, k, 1));
+            if free_name(arg(d, k, 1), mode) == false {} else { backing_line(b, t, d, w, u, s, k, arg(d, k, 1)); }
+        } else {
+            if kind_at(d, k) == 7 {
+                name_size(kind_at(d, k), size(d, k));
+                told_kind(a, n, mode, r, g, b, d, w, k);
+                if arg(d, k, 1) == 0 || arg(d, k, 1) == 12 { told_bare(a, n, mode, r, g, b, d, w, k); } else {}
+                if arg(d, k, 1) == 30 {
+                    sort_three(a, n, r, g, b, d, w, k, mode);
+                    arg_tied(u, w, s + line_start(t, d, k), d, k, 1);
+                } else {}
+                bare_join(u, s + line_start(t, d, k), arg(d, k, 1), size(d, k));
+                arg_tied(u, w, s + line_start(t, d, k), d, k, 0);
+                says_at(u, w, s + line_start(t, d, k), 1, size(d, k), arg(d, k, 1));
+                if at_cell(b, (NAMED_ROOM + arg(d, k, 1)) * 4) != 0 && at_cell(b, (NAMED_ROOM + arg(d, k, 1)) * 4 + 3) <= k { backing_line(b, t, d, w, u, s, k, NAMED_ROOM + arg(d, k, 1)); } else {}
+            } else {}
+        }
+        clean_named(u, w, s + line_start(t, d, k), kind_at(d, k), arg(d, k, 1));
+    } else {}
+}
+
+lemma part_backed(a: &[u32], b: &[u32], n: usize, r: &[u32], g: &[u32], t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, v: usize, mode: usize)
+    requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
+        forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e), topped(u, s) == true || kind_at(d, 0) == 8,
+        n * 8 <= a.len(), n < NONE, breaks(t, t.len()) - 1 <= g.len(), forall e in 0..n: fine(a, e) == true, forall e in 0..breaks(t, t.len()) - 1: told(a, n, mode, r, g, b, d, w, e) == true, forall x in 0..NAMED_ROOM: at_cell(b, x * 4) != 0 ==> at_cell(b, x * 4 + 2) != 0, w.len() >= 2, w[1] <= w.len(), w[0] <= 1048576, forall x in 0..w[0]: others(w, x, w[0]) == true, forall x in 0..w[0]: stored_name(w, x) == true, forall e in 0..breaks(t, t.len()) - 1: line_named(t, w, d, e, drawn(d, slot(d, e)) / 64) == true, forall e in 0..1048576: backing(b, d, u, w, s + 10, breaks(t, t.len()) - 1, e) == true, line_start(t, d, breaks(t, t.len()) - 1) == t.len()
+    ensures v < 1048576 ==> backed(b, u, w, s + t.len(), v) == true
+{
+    forall e in 0..breaks(t, t.len()) - 1: line_facts(a, b, n, r, g, t, d, w, u, s, e, mode);
+    forall e in 0..breaks(t, t.len()) - 1: line_there(t, u, s, d, e);
+    backed_part(b, t, d, w, u, s, v);
+}
+
+lemma clean_at(t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, k: usize, h: usize, z: usize)
+    requires k < breaks(t, t.len()) - 1, h == s + line_start(t, d, k), mode_at(h) == z, forall e in 0..breaks(t, t.len()) - 1: mode_at(s + line_start(t, d, e)) == z ==> clean(u, w, s + line_start(t, d, e)) == true
+    ensures clean(u, w, h) == true
+{}
+
 lemma part_defined(a: &[u32], b: &[u32], n: usize, t: &[u8], d: &[u32], w: &[u32], u: &[u8], s: usize, h: usize, z: usize)
     requires s + t.len() <= u.len(), forall e in 10..t.len(): u[s + e] == t[e], last_byte(u, s + 10) == 10, breaks(t, t.len()) - 1 < NONE,
         forall e in 0..breaks(t, t.len()) - 1: line_matches(t, d, e) == true, forall e in 0..breaks(t, t.len()) - 1: start_at(d, e) == slot(d, e), topped(u, s) == true || kind_at(d, 0) == 8,
         line_start(t, d, breaks(t, t.len()) - 1) == t.len(), forall e in 0..breaks(t, t.len()) - 1: kind_at(d, e) == 10 && mode_at(s + line_start(t, d, e)) == z ==> defined(a, b, n, u, w, s + line_start(t, d, e)) == true,
+        forall e in 0..breaks(t, t.len()) - 1: kind_at(d, e) == 11 && mode_at(s + line_start(t, d, e)) == z ==> declared(a, b, n, u, w, s + line_start(t, d, e)) == true,
+        forall e in 0..breaks(t, t.len()) - 1: mode_at(s + line_start(t, d, e)) == z ==> clean(u, w, s + line_start(t, d, e)) == true,
         z == 1 && s + t.len() <= LOGIC_END || z == 0 && LOGIC_END <= s + 10
     ensures s + 10 <= h && h < s + t.len() ==> sworn(a, b, n, u, w, h) == true
 {
@@ -2954,13 +4129,32 @@ lemma part_defined(a: &[u32], b: &[u32], n: usize, t: &[u8], d: &[u32], w: &[u32
         mode_here(s, t.len(), h, z);
         defined_at(a, b, n, t, d, w, u, s, index_of(t, d, s, h, breaks(t, t.len()) - 1), h, z);
     } else {}
+    if s + 10 <= h && h < s + t.len() && last_byte(u, h) == 10 && kind_in(u, h) == 11 {
+        mode_here(s, t.len(), h, z);
+        declared_at(a, b, n, t, d, w, u, s, index_of(t, d, s, h, breaks(t, t.len()) - 1), h, z);
+    } else {}
+    if s + 10 <= h && h < s + t.len() {
+        if last_byte(u, h) == 10 {
+            mode_here(s, t.len(), h, z);
+            clean_at(t, d, w, u, s, index_of(t, d, s, h, breaks(t, t.len()) - 1), h, z);
+        } else { clean_quiet(u, w, h); }
+    } else {}
+    if s + 10 <= h && h < s + t.len() {
+        if def_line(u, h) == true {} else {}
+        if sort_line(u, h) == true {} else {}
+        sworn_shut(a, b, n, u, w, h);
+    } else {}
 }
 
 lemma sworn_quiet(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
-    requires last_byte(u, x) != 10 || kind_in(u, x) == 8
+    requires x != 0 && last_byte(u, x) != 10 || head_line(u, x) == true && kind_in(u, x) == 8
     ensures sworn(a, b, n, u, w, x) == true
 {
+    clean_quiet(u, w, x);
+    if last_byte(u, x) == 10 {} else {}
     if def_line(u, x) == true {} else {}
+    if sort_line(u, x) == true {} else {}
+    sworn_shut(a, b, n, u, w, x);
 }
 
 lemma sworn_answered(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, h: usize)
@@ -2971,7 +4165,7 @@ lemma sworn_answered(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u
 
 lemma row_grown(b: &[u32], c: &[u32], e: usize)
     requires c.len() >= 4194304, b.len() >= 4194304, forall y in 0..1048576: b[y * 4] != 0 ==> c[y * 4] != 0 && c[y * 4 + 1] == b[y * 4 + 1] && c[y * 4 + 2] == b[y * 4 + 2]
-    ensures e < NAMED_ROOM && at_cell(b, e * 4) != 0 ==> at_cell(c, e * 4) != 0 && at_cell(c, e * 4 + 1) == at_cell(b, e * 4 + 1) && at_cell(c, e * 4 + 2) == at_cell(b, e * 4 + 2)
+    ensures e < 1048576 && at_cell(b, e * 4) != 0 ==> at_cell(c, e * 4) != 0 && at_cell(c, e * 4 + 1) == at_cell(b, e * 4 + 1) && at_cell(c, e * 4 + 2) == at_cell(b, e * 4 + 2)
 {}
 
 lemma defined_grow(a: &[u32], e: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, u: &[u8], w: &[u32], x: usize)
@@ -3004,7 +4198,7 @@ lemma defined_word(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], z: &[u32
 }
 
 lemma row_went(m: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, e: usize)
-    requires b.len() >= 4194304, b.len() == c.len(), n <= m.len(), e < NAMED_ROOM, book_row(m, b, c, e) == true, at_cell(b, e * 4) != 0, at_cell(b, e * 4 + 1) < n, forall y in 0..n: m[y] <= k
+    requires b.len() >= 4194304, b.len() == c.len(), n <= m.len(), e < 1048576, book_row(m, b, c, e) == true, at_cell(b, e * 4) != 0, at_cell(b, e * 4 + 1) < n, forall y in 0..n: m[y] <= k
     ensures at_cell(c, e * 4) != 0, at_cell(c, e * 4 + 2) == at_cell(b, e * 4 + 2), went(m, at_cell(b, e * 4 + 1), at_cell(c, e * 4 + 1)) == true, at_cell(c, e * 4 + 1) < k
 {}
 
@@ -3068,6 +4262,81 @@ lemma defined_state(o: &[u32], a: &[u32], t: &[u32], s: &[u32], g: usize, u: &[u
     defined_words(o, a, t[BOOK..TABLE], s[BOOK..TABLE], t[NODES], s[NODES], u, t[WORDS..TABLE], s[WORDS..TABLE], h);
 }
 
+lemma before_even(w: &[u32], z: &[u32], b: usize, m: usize, c: usize, n: usize, i: usize, f: usize)
+    requires w.len() == z.len(), forall r in 0..w.len(): z[r] == w[r]
+    ensures goes_before(z, b, m, c, n, i, f) == goes_before(w, b, m, c, n, i, f)
+{
+    induction f;
+    before_even(w, z, b, m, c, n, i + 1, f - 1);
+}
+
+lemma precedes_even(w: &[u32], z: &[u32], x: usize, y: usize)
+    requires w.len() == z.len(), forall r in 0..w.len(): z[r] == w[r]
+    ensures precedes(w, x, y) == true ==> precedes(z, x, y) == true
+{
+    if precedes(w, x, y) == true { before_even(w, z, w[PLACES + x * 2], w[PLACES + x * 2 + 1], w[PLACES + y * 2], w[PLACES + y * 2 + 1], 0, w[PLACES + y * 2 + 1] + 1); } else {}
+}
+
+lemma rank_even(a: &[u32], w: &[u32], z: &[u32], l: usize, f: usize)
+    requires w.len() == z.len(), forall r in 0..w.len(): z[r] == w[r]
+    ensures in_order(a, w, l, f) == true ==> in_order(a, z, l, f) == true
+{
+    induction f;
+    precedes_even(w, z, label(a, l), label(a, rest(a, l)));
+    rank_even(a, w, z, rest(a, l), f - 1);
+}
+
+lemma declared_even(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], z: &[u32], h: usize)
+    requires w.len() <= z.len(), z.len() <= w.len(), forall j in 0..w.len(): cell_eq(w, z, j) == true
+    ensures declared(a, b, n, u, w, h) == true ==> declared(a, b, n, u, z, h) == true
+{
+    forall j in 0..w.len(): cell_raw(w, z, j);
+    forall x in 0..u.len(): find_even(u, x, w, z, 1048576);
+    rank_even(a, w, z, at_cell(a, kind_node(b, arg_in(u, w, h, 1)) * 8 + 2), 1001);
+    declared_put(a, b, n, u, w, z, h);
+}
+
+lemma declared_carried(o: &[u32], a: &[u32], m: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, g: usize, u: &[u8], h: usize)
+    requires n * 8 <= o.len(), n * 8 <= a.len(), n <= m.len(), n < NONE, EMPTY < g, g <= k, k <= n, b.len() == c.len(), b.len() >= 4194304,
+        forall x in 0..g * 8: a[x] == o[x], forall x in 0..g: m[x] == x + 1, forall x in 0..n: fine(o, x) == true, forall x in g..n: aimed(o, a, m, g, k, x) == true,
+        forall x in 0..k: fine(a, x) == true, forall y in 0..1048576: book_row(m, b, c, y) == true
+    ensures declared(o, b, n, u, b[ROWS..b.len()], h) == true ==> declared(a, c, k, u, b[ROWS..b.len()], h) == true
+{
+    forall y in 0..n: moved_one(o, a, m, g, n, k, y);
+    forall y in 0..n: carried_all(o, a, m, n, g, k, y);
+    declared_moved(o, a, m, b, c, n, k, u, h);
+}
+
+lemma declared_words(o: &[u32], a: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, u: &[u8], w: &[u32], z: &[u32], h: usize)
+    requires b.len() <= ROWS + w.len(), ROWS + w.len() <= b.len(), w.len() <= z.len(), z.len() <= w.len(), forall j in 0..w.len(): b[ROWS + j] == w[j], forall j in 0..w.len(): cell_eq(w, z, j) == true,
+        declared(o, b, n, u, b[ROWS..b.len()], h) == true ==> declared(a, c, k, u, b[ROWS..b.len()], h) == true
+    ensures declared(o, b, n, u, w, h) == true ==> declared(a, c, k, u, z, h) == true
+{
+    forall j in 0..w.len(): cell_off(b, w, j);
+    forall j in 0..w.len(): cell_two(w, b[ROWS..b.len()], z, j);
+    declared_even(o, b, n, u, w, b[ROWS..b.len()], h);
+    declared_even(a, c, k, u, b[ROWS..b.len()], z, h);
+}
+
+lemma declared_state(o: &[u32], a: &[u32], t: &[u32], s: &[u32], g: usize, u: &[u8], h: usize)
+    requires t.len() > TABLE, s.len() == t.len(), t[NODES] * 8 <= o.len(), t[NODES] * 8 <= a.len(), t[NODES] <= NODE_ROOM, EMPTY < g, g <= s[NODES], s[NODES] <= t[NODES],
+        forall x in 0..g * 8: a[x] == o[x], forall x in 0..g: s[LOG + x] == x + 1, forall x in 0..t[NODES]: fine(o, x) == true, forall x in g..t[NODES]: aimed(o, a, s[LOG..LOG + NODE_ROOM], g, s[NODES], x) == true,
+        forall x in 0..s[NODES]: fine(a, x) == true, forall y in 0..1048576: book_row(s[LOG..LOG + NODE_ROOM], t[BOOK..TABLE], s[BOOK..TABLE], y) == true,
+        forall c in WORDS..s.len(): s[c] == t[c]
+    ensures declared(o, t[BOOK..TABLE], t[NODES], u, t[WORDS..TABLE], h) == true ==> declared(a, s[BOOK..TABLE], s[NODES], u, s[WORDS..TABLE], h) == true
+{
+    declared_carried(o, a, s[LOG..LOG + NODE_ROOM], t[BOOK..TABLE], s[BOOK..TABLE], t[NODES], s[NODES], g, u, h);
+    forall y in 0..8388608: cell_same(t, s, y);
+    declared_words(o, a, t[BOOK..TABLE], s[BOOK..TABLE], t[NODES], s[NODES], u, t[WORDS..TABLE], s[WORDS..TABLE], h);
+}
+
+lemma clean_state(t: &[u32], s: &[u32], u: &[u8], h: usize)
+    requires t.len() > TABLE, s.len() == t.len(), forall c in WORDS..s.len(): s[c] == t[c]
+    ensures clean(u, t[WORDS..TABLE], h) == true ==> clean(u, s[WORDS..TABLE], h) == true
+{
+    clean_even(u, t[WORDS..TABLE], s[WORDS..TABLE], h);
+}
+
 lemma answered_state(o: &[u32], a: &[u32], t: &[u32], s: &[u32], g: usize, u: &[u8], v: &[u32], z: &[u32], h: usize, q: usize)
     requires t.len() > TABLE, s.len() == t.len(), t[NODES] * 8 <= o.len(), t[NODES] * 8 <= a.len(), t[NODES] <= NODE_ROOM, EMPTY < g, g <= s[NODES], s[NODES] <= t[NODES], v.len() == z.len(),
         forall x in 0..g * 8: a[x] == o[x], forall x in 0..g: s[LOG + x] == x + 1, forall x in 0..t[NODES]: fine(o, x) == true, forall x in g..t[NODES]: aimed(o, a, s[LOG..LOG + NODE_ROOM], g, s[NODES], x) == true,
@@ -3077,26 +4346,58 @@ lemma answered_state(o: &[u32], a: &[u32], t: &[u32], s: &[u32], g: usize, u: &[
 {
     claim_state(o, a, t, s, g, u, v, z, h);
     defined_state(o, a, t, s, g, u, h);
+    declared_state(o, a, t, s, g, u, h);
+    clean_state(t, s, u, h);
     if answered(o, t[BOOK..TABLE], t[NODES], u, t[WORDS..TABLE], v, h, q) == true {
         answered_open(o, t[BOOK..TABLE], t[NODES], u, t[WORDS..TABLE], v, h, q);
-        if def_line(u, h) == true {} else {}
+        sworn_open(o, t[BOOK..TABLE], t[NODES], u, t[WORDS..TABLE], h);
+        sworn_shut(a, s[BOOK..TABLE], s[NODES], u, s[WORDS..TABLE], h);
         answered_shut(a, s[BOOK..TABLE], s[NODES], u, s[WORDS..TABLE], z, h, q);
     } else {}
+}
+
+lemma declared_step(a: &[u32], e: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, u: &[u8], w: &[u32], z: &[u32], h: usize)
+    requires n * 8 <= a.len(), n * 8 <= e.len(), n <= k, forall x in 0..n * 8: e[x] == a[x], c.len() >= 4194304, b.len() >= 4194304, forall r in 0..n: fine(a, r) == true,
+        forall x in 0..1048576: answer_kept(b, c, x) == true,
+        forall x in 0..u.len(): entry_of(u, x, w, 1048576) != NONE ==> entry_of(u, x, z, 1048576) == entry_of(u, x, w, 1048576),
+        w.len() == 8388608, z.len() == 8388608, w[0] <= z[0], w[1] <= w.len(), forall r in 0..1048576: r < w[0] * 2 ==> z[PLACES + r] == w[PLACES + r],
+        forall r in LETTERS..w.len(): r < w[1] ==> z[r] == w[r], forall r in 0..w[0]: stored_name(w, r) == true, w[0] <= NAMED_ROOM
+    ensures declared(a, b, n, u, w, h) == true ==> declared(e, c, k, u, z, h) == true
+{
+    forall x in 0..1048576: row_raw(b, c, x);
+    declared_grow(a, e, b, c, n, k, u, w, h);
+    declared_word(e, c, k, u, w, z, h);
+}
+
+lemma declared_same(a: &[u32], e: &[u32], b: &[u32], c: &[u32], n: usize, u: &[u8], w: &[u32], z: &[u32], h: usize)
+    requires n * 8 <= a.len(), n * 8 <= e.len(), forall x in 0..n * 8: e[x] == a[x], c.len() >= 4194304, b.len() >= 4194304, forall r in 0..n: fine(a, r) == true,
+        forall x in 0..1048576: answer_kept(b, c, x) == true,
+        forall x in 0..u.len(): entry_of(u, x, w, 1048576) != NONE ==> entry_of(u, x, z, 1048576) == entry_of(u, x, w, 1048576),
+        w.len() == z.len(), forall r in 0..w.len(): z[r] == w[r]
+    ensures declared(a, b, n, u, w, h) == true ==> declared(e, c, n, u, z, h) == true
+{
+    forall x in 0..1048576: row_raw(b, c, x);
+    declared_grow(a, e, b, c, n, n, u, w, h);
+    rank_even(e, w, z, at_cell(e, kind_node(c, arg_in(u, w, h, 1)) * 8 + 2), 1001);
+    declared_put(e, c, n, u, w, z, h);
 }
 
 lemma answered_step(a: &[u32], e: &[u32], b: &[u32], c: &[u32], n: usize, k: usize, u: &[u8], w: &[u32], z: &[u32], v: &[u32], h: usize, q: usize)
     requires n * 8 <= a.len(), n * 8 <= e.len(), n <= k, forall x in 0..n * 8: e[x] == a[x], c.len() >= 4194304, b.len() >= 4194304,
         forall x in 0..1048576: answer_kept(b, c, x) == true,
-        forall x in 0..u.len(): entry_of(u, x, w, 1048576) != NONE ==> entry_of(u, x, z, 1048576) == entry_of(u, x, w, 1048576)
+        forall x in 0..u.len(): entry_of(u, x, w, 1048576) != NONE ==> entry_of(u, x, z, 1048576) == entry_of(u, x, w, 1048576),
+        declared(a, b, n, u, w, h) == true ==> declared(e, c, k, u, z, h) == true
     ensures answered(a, b, n, u, w, v, h, q) == true ==> answered(e, c, k, u, z, v, h, q) == true
 {
     shown_step(a, e, b, c, n, k, u, w, z, v, h);
     forall x in 0..1048576: row_raw(b, c, x);
     defined_grow(a, e, b, c, n, k, u, w, h);
+    clean_word(u, w, z, h);
     defined_word(e, c, k, u, w, z, h);
     if answered(a, b, n, u, w, v, h, q) == true {
         answered_open(a, b, n, u, w, v, h, q);
-        if def_line(u, h) == true {} else {}
+        sworn_open(a, b, n, u, w, h);
+        sworn_shut(e, c, k, u, z, h);
         answered_shut(e, c, k, u, z, v, h, q);
     } else {}
 }
@@ -3115,12 +4416,14 @@ lemma answered_more(a: &[u32], b: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u3
 lemma answered_grow(a: &[u32], b: &[u32], c: &[u32], n: usize, u: &[u8], w: &[u32], v: &[u32], x: usize, q: usize)
     requires n * 8 <= a.len(), c.len() >= 4194304, b.len() >= 4194304,
         forall y in 0..1048576: b[y * 4] != 0 ==> c[y * 4] != 0 && c[y * 4 + 1] == b[y * 4 + 1] && c[y * 4 + 2] == b[y * 4 + 2],
-        thm_line(u, x) == true ==> vouched(a, b, n, u, w, v, x) == true, sworn(a, b, n, u, w, x) == true
+        forall r in 0..n: fine(a, r) == true, thm_line(u, x) == true ==> vouched(a, b, n, u, w, v, x) == true, sworn(a, b, n, u, w, x) == true
     ensures answered(a, c, n, u, w, v, x, q) == true
 {
     if thm_line(u, x) == true { shown_grow(a, a, b, c, n, n, u, w, v, x); } else {}
     defined_grow(a, a, b, c, n, n, u, w, x);
-    if def_line(u, x) == true {} else {}
+    declared_grow(a, a, b, c, n, n, u, w, x);
+    sworn_open(a, b, n, u, w, x);
+    sworn_shut(a, c, n, u, w, x);
     answered_shut(a, c, n, u, w, v, x, q);
 }
 
@@ -3224,6 +4527,13 @@ lemma lettered_even(w: &[u32], z: &[u32], b: usize, n: usize)
     induction n;
 }
 
+lemma bytes_even(w: &[u32], z: &[u32], b: usize, n: usize)
+    requires w.len() == z.len(), forall j in 0..w.len(): z[j] == w[j]
+    ensures all_letters(w, b, n) == true ==> all_letters(z, b, n) == true
+{
+    induction n;
+}
+
 lemma reads_even(w: &[u32], z: &[u32], e: usize, n: usize, v: usize)
     requires w.len() == z.len(), w.len() >= 2, w[1] <= w.len(), forall j in 0..w.len(): z[j] == w[j], forall x in 0..w[0]: stored_name(w, x) == true, reads_as(w, e, n, v) == true
     ensures reads_as(z, e, n, v) == true
@@ -3231,6 +4541,7 @@ lemma reads_even(w: &[u32], z: &[u32], e: usize, n: usize, v: usize)
     prior_even(w, z, PLACES + e * 2 + 1);
     prior_even(w, z, PLACES + e * 2 + 2);
     lettered_even(w, z, begins_at(w, e), n);
+    bytes_even(w, z, begins_at(w, e), n);
 }
 
 lemma name_even(w: &[u32], z: &[u32], k: usize)

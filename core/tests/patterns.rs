@@ -49,7 +49,7 @@ fn byte_literals_are_exact() {
 fn complete_matches_only() {
     let header = reference(HEADER).unwrap();
     let begin = reference(BEGIN).unwrap();
-    let mut data = b"pel-hol-3\nbegin\nta bool\n".to_vec();
+    let mut data = b"pel-hol-4\nbegin\nta bool\n".to_vec();
     for n in 0..=data.len() {
         assert_eq!(
             header.evaluate(&mut data[..n], &[]).unwrap(),

@@ -63,19 +63,25 @@ START = """.text
 1:  ldrb w9, [x8], #1
     cbnz w9, 1b
     sub x1, x8, x0
+    tbnz x1, #63, 6f
 2:
 {given}
     bl 8f
 7:  {leave}
 {refused}
+6:  adr x1, 5f
+    mov x2, #{much}
+    b 9f
 9:  mov x0, #2
     {say}
     mov x0, #125
     b 7b
 {texts}
+5:  .ascii "{long}"
     .p2align 4
 8:
 """
+LONG = "the arguments do not lie in order\\n"
 
 
 STUBS = {
@@ -274,6 +280,8 @@ def start(system, rooms):
         refused="\n".join(refused),
         say=own["say"],
         texts="\n".join(texts),
+        long=LONG,
+        much=len(LONG) - 1,
     )
     return text.replace("    .p2align 4\n8:\n", "    .p2align 2\n" + STUBS[system] + ENTRY) if crew else text
 
@@ -301,11 +309,21 @@ def hosted(body, rooms, folder, out, system, *more):
 def told(text):
     count, *rest = text.splitlines()
     print(f"{count} tests at run time")
-    if rest:
-        print(f"{len(rest)} conditions have no test:")
-    for row in rest[:20]:
-        line, kind = row.split("\t")
-        print(f"  line {line}: {kind}")
+    if not rest:
+        return
+    own, others = {}, {}
+    for row in rest:
+        place, kind = row.split("\t")
+        line, _, file = place.partition(" of ")
+        if file:
+            others[file] = others.get(file, 0) + 1
+        else:
+            own.setdefault(kind, []).append(line)
+    print(f"{len(rest)} conditions have no test:")
+    for kind, lines in own.items():
+        print(f"  {kind}: line {', '.join(dict.fromkeys(lines))}")
+    if others:
+        print("  in used files: " + ", ".join(f"{n} in {file}" for file, n in others.items()))
 
 
 SUMS = {

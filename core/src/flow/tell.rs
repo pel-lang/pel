@@ -13,6 +13,8 @@ pub(super) struct Titles {
     pub states: BTreeMap<usize, (usize, Option<String>)>,
     pub formal: Vec<String>,
     pub fields: HashMap<Fact, String>,
+    pub exits: Vec<(usize, usize)>,
+    pub steps: BTreeMap<usize, Vec<String>>,
 }
 
 impl Flow {

@@ -81,7 +81,7 @@ fn numeral(t: &[u8], at: usize) -> (usize, usize)
     {
         let c = t[i];
         if c < 48 || c > 57 { break; }
-        if n > 429496728 { return (BAD, i); }
+        if n > 99999999 || n == 0 && i > at { return (BAD, i); }
         assert digit(t[i]) == true;
         n = n * 10 + (c - 48);
         i = i + 1;
@@ -116,11 +116,11 @@ spec fn short(k: usize) -> usize {
 }
 
 spec fn middle(k: usize) -> usize {
-    if k == 1129270594 { 337 } else if k == 1162956112 { 338 } else if k == 1229869908 { 327766 } else if k == 1380271692 { 78 } else if k == 1111839809 { 80 } else if k == 29793 { 65671 } else if k == 29814 { 134 } else if k == 1936023916 { 329 } else if k == 4276819 { 341 } else if k == 4474182 { 154 } else if k == 4543553 { 98 } else { 0 }
+    if k == 1129270594 { 337 } else if k == 1162956112 { 338 } else if k == 1229869908 { 327766 } else if k == 1380271692 { 78 } else if k == 1111839809 { 80 } else if k == 29793 { 65671 } else if k == 29814 { 134 } else if k == 1936023916 { 329 } else if k == 4276819 { 341 } else if k == 4474182 { 154 } else if k == 4543553 { 98 } else if k == 6647396 { 35 } else { 0 }
 }
 
 spec fn long(k: usize) -> usize {
-    if k == 362157264467 { 339 } else if k == 75064289870676 { 340 } else if k == 91556913366340 { 88 } else if k == 71826136190277 { 79 } else if k == 422608071022 { 8 } else if k == 5282251034609668165 { 393303 } else if k == 336103032132 { 153 } else if k == 18946016918459461 { 65630 } else if k == 465558138209 { 1421 } else if k == 110386672660069 { 394 } else if k == 280654073677 { 157 } else if k == 32765882169189741 { 1420 } else if k == 28258988386250853 { 6795 } else if k == 71753121547600 { 155 } else if k == 90457652675155 { 156 } else if k == 91557097456468 { 95 } else if k == 80600602329940 { 96 } else if k == 71753121747524 { 353 } else { 0 }
+    if k == 362157264467 { 339 } else if k == 75064289870676 { 340 } else if k == 91556913366340 { 88 } else if k == 71826136190277 { 79 } else if k == 422608071022 { 8 } else if k == 5282251034609668165 { 393303 } else if k == 336103032132 { 153 } else if k == 18946016918459461 { 65630 } else if k == 465558138209 { 1421 } else if k == 110386672660069 { 394 } else if k == 280654073677 { 157 } else if k == 32765882169189741 { 1420 } else if k == 28258988386250853 { 23179 } else if k == 71753121547600 { 155 } else if k == 90457652675155 { 156 } else if k == 91557097456468 { 95 } else if k == 80600602329940 { 96 } else if k == 71753121747524 { 353 } else { 0 }
 }
 
 spec fn code(k: usize) -> usize {
@@ -152,6 +152,7 @@ fn middle_code(k: usize) -> usize
     if k == 4276819 { return 341; }
     if k == 4474182 { return 154; }
     if k == 4543553 { return 98; }
+    if k == 6647396 { return 35; }
     return 0;
 }
 
@@ -170,7 +171,7 @@ fn long_code(k: usize) -> usize
     if k == 110386672660069 { return 394; }
     if k == 280654073677 { return 157; }
     if k == 32765882169189741 { return 1420; }
-    if k == 28258988386250853 { return 6795; }
+    if k == 28258988386250853 { return 23179; }
     if k == 71753121547600 { return 155; }
     if k == 90457652675155 { return 156; }
     if k == 91557097456468 { return 95; }
@@ -578,7 +579,7 @@ fn prepare(w: &mut [u32]) -> usize
 }
 
 spec fn headed(t: &[u8]) -> bool {
-    t.len() >= 10 && packed(t, 8) == 8098998447177165869 && last_byte(t, 9) == 51 && last_byte(t, 10) == 10
+    t.len() >= 10 && packed(t, 8) == 8098998447177165869 && last_byte(t, 9) == 52 && last_byte(t, 10) == 10
 }
 
 fn header(t: &[u8]) -> bool
@@ -594,7 +595,7 @@ fn header(t: &[u8]) -> bool
     if t[5] != 111 { return false; }
     if t[6] != 108 { return false; }
     if t[7] != 45 { return false; }
-    if t[8] != 51 { return false; }
+    if t[8] != 52 { return false; }
     if t[9] != 10 { return false; }
     assert breaks(t, 0) == 0;
     assert breaks(t, 1) == 0;
@@ -616,6 +617,18 @@ fn header(t: &[u8]) -> bool
     assert packed(t, 7) == 31636712684285804;
     assert packed(t, 8) == 8098998447177165869;
     return true;
+}
+
+spec fn end_last(t: &[u8]) -> bool {
+    t.len() >= 5 && t[t.len() - 5] == 10 && t[t.len() - 4] == 101 && t[t.len() - 3] == 110 && t[t.len() - 2] == 100 && t[t.len() - 1] == 10
+}
+
+fn last_end(t: &[u8]) -> bool
+    ensures result == end_last(t)
+{
+    let n = t.len();
+    if n < 5 { return false; }
+    return t[n - 5] == 10 && t[n - 4] == 101 && t[n - 3] == 110 && t[n - 2] == 100 && t[n - 1] == 10;
 }
 
 lemma still_unbroken(t: &[u8], from: usize, at: usize, next: usize, i: usize)
@@ -978,8 +991,12 @@ spec fn lettered(w: &[u32], b: usize, n: usize) -> usize {
     if n == 0 { 0 } else { lettered(w, b, n - 1) * 256 + w[b + n - 1] }
 }
 
+spec fn all_letters(w: &[u32], b: usize, n: usize) -> bool {
+    if n == 0 { true } else { all_letters(w, b, n - 1) && drawn(w, b + n - 1) > 32 && drawn(w, b + n - 1) < 256 }
+}
+
 spec fn reads_as(w: &[u32], e: usize, n: usize, v: usize) -> bool {
-    e < w[0] && long_as(w, e) == n && lettered(w, begins_at(w, e), n) == v
+    e < w[0] && long_as(w, e) == n && lettered(w, begins_at(w, e), n) == v && all_letters(w, begins_at(w, e), n) == true
 }
 
 fn fixed_name(w: &[u32], e: usize, n: usize, v: usize) -> bool
@@ -991,8 +1008,9 @@ fn fixed_name(w: &[u32], e: usize, n: usize, v: usize) -> bool
     let mut i = 0;
     let mut x = 0;
     while i < n
-        invariant i <= n, x <= 72057594037927936, x == lettered(w, b, i)
+        invariant i <= n, x <= 72057594037927936, x == lettered(w, b, i), all_letters(w, b, i) == true
     {
+        if w[b + i] <= 32 || w[b + i] >= 256 { return false; }
         if x > 16777216 { return false; }
         x = x * 256 + w[b + i];
         i = i + 1;

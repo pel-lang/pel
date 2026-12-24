@@ -743,6 +743,12 @@ pub(super) fn unit(
             places.push(spot(&format!("fn{}", i + 1), part.line, &part.name));
         }
         places.push(spot("fn", function.line, &function.name));
+        let exits = parts.iter().map(|p| (&p.law.name, &p.flow.titles.exits));
+        let exits = exits.flat_map(|(name, all)| all.iter().map(move |e| (name, e)));
+        for (i, (name, &(from, end))) in exits.enumerate() {
+            places.push(spot(&format!("exit{i}"), from, name));
+            places.push(spot(&format!("end{i}"), end, name));
+        }
         for spec in &parts[last].flow.specs {
             let name = spec.name.trim_start_matches("spec_");
             places.push(spot(&spec.name, spec.line, name));
@@ -1096,17 +1102,22 @@ impl Open {
                 spent.extend(number.and_then(|n| n.parse::<usize>().ok()));
             }
         }
-        let flow = self.flow.lock().expect("solver");
+        let mut flow = self.flow.lock().expect("solver");
         let doubtful = flow.doubtful();
         let rows = self.goals.iter().map(|&(at, n)| {
             let (known, base, goal) = &self.jobs[at];
+            flow.titles.formal = flow.titles.steps.get(&n).cloned().unwrap_or_default();
             let solved = answers[at].is_some();
             let doubt = flow.doubt(&doubtful, (known, base, goal), solved);
             let plain = || match solved {
                 true => flow.restated(known, goal),
                 false => flow.explain(known, base, goal),
             };
-            (n, doubt.unwrap_or_else(plain))
+            let mut text = doubt.unwrap_or_else(plain);
+            if !solved {
+                text.push_str("\u{1f}open");
+            }
+            (n, text)
         });
         (rows.collect(), spent)
     }
@@ -1992,6 +2003,29 @@ qed"#,
             return out;
         };
         let (callee, list, bound) = match first {
+            Reasoning::State(line, claim) => {
+                let claim = self.flow.rebase_claim(claim, same, descent);
+                let text = self.flow.announce(&claim, &plain);
+                let script = self.search(&known, &[], &claim);
+                if script.is_some() {
+                    let n = self.count;
+                    self.count += 1;
+                    writeln!(self.origins, "{n}\t{line}\tStep\t{text}").unwrap();
+                    self.goals.push((self.jobs.len() - 1, n));
+                    let titles = self.flow.lemmas[index].titles.clone();
+                    self.flow.titles.steps.insert(n, titles);
+                }
+                let script = script.unwrap_or_else(|| format!("  {TRY}\n"));
+                let open = if claim.is_plain() { "" } else { "  intro\n" };
+                writeln!(
+                    out,
+                    "    have stated \"{text}\"\n    {{\n{open}{script}    }}"
+                )
+                .unwrap();
+                known.claims.push(claim);
+                out.push_str(&self.reason(index, known, rest, goal, descent, step));
+                return out;
+            }
             Reasoning::Call(callee, list, bound) => (*callee, *list, *bound),
             Reasoning::Case(fact, yes, no) => {
                 let mut real = |x: Term| self.flow.rebase(x, same, descent);
@@ -3711,17 +3745,16 @@ qed"#,
             slot => plain(slot),
         };
         let mut raised = self.raised(&known.claims, &map, &named);
-        for (from, claim, fact) in &self.flow.blocks[to].notes {
-            if *from != k {
-                continue;
-            }
+        let notes = self.flow.blocks[to].notes.iter();
+        for (i, (_, claim, fact)) in notes.filter(|n| n.0 == k).enumerate() {
+            let i = if i == 0 { String::new() } else { i.to_string() };
             let text = self.flow.announce(claim, &plain);
             let (goal, note) = (
                 self.flow.state(claim.goal, &plain),
                 self.flow.state(*fact, &plain),
             );
             let guards = " { assumption | arith | simp }".repeat(claim.guards.len());
-            writeln!(raised, "  have given \"{text}\" {{ assumption }}\n  have part \"{goal}\" {{ assumption | {{ apply given{guards} }} }}\n  have note \"{note}\" {{ assumption | arith | simp }}").unwrap();
+            writeln!(raised, "  have given{i} \"{text}\" {{ assumption }}\n  have part{i} \"{goal}\" {{ assumption | {{ apply given{i}{guards} }} }}\n  have note{i} \"{note}\" {{ assumption | arith | simp }}").unwrap();
         }
         self.out.push_str(&raised);
         if self.manner.lift().is_some() {

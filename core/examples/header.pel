@@ -1,5 +1,5 @@
 fn header(input: &[u8]) -> bool
-    ensures result == input.starts_with(b"pel-hol-3\n")
+    ensures result == input.starts_with(b"pel-hol-4\n")
 {
-    return input.starts_with(b"pel-hol-3\n");
+    return input.starts_with(b"pel-hol-4\n");
 }

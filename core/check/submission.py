@@ -106,7 +106,6 @@ class Replay:
         k.Stream.cur = k.Delta()
         proved, info = [], {}
         count, _ = k.read(path, proved, set(), info)
-        k.need(info["closed"], f"incomplete proof {path}")
         k.Stream.cur.named.update(info["fresh"])
         k.clear_terms()
         k.check_logic()

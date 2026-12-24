@@ -116,8 +116,8 @@ def replay(k, binary, sha, *arguments):
         theorems, info = [], {}
         k.read(path, theorems, set(), info)
         k.need(
-            info["closed"] and info["digest"] == identity,
-            f"incomplete or changed proof {path}",
+            info["digest"] == identity,
+            f"changed proof {path}",
         )
         k.Stream.cur.named.update(info["fresh"])
         k.clear_terms()

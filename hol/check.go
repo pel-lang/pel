@@ -32,32 +32,32 @@ func need(ok bool, why string) {
 	}
 }
 
-func num(text string) int {
-	if len(text) > 0 && len(text) <= 9 {
-		n := 0
-		for i := 0; i < len(text); i++ {
-			c := text[i] - '0'
-			if c > 9 {
-				panic(Bad{text + " is not a number (a negative or malformed reference)"})
-			}
-			n = n*10 + int(c)
+func plainNum[T string | []byte](text T) (int, bool) {
+	if len(text) == 0 || len(text) > 9 || text[0] == '0' && len(text) > 1 {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(text); i++ {
+		c := text[i] - '0'
+		if c > 9 {
+			return 0, false
 		}
+		n = n*10 + int(c)
+	}
+	return n, true
+}
+
+func num(text string) int {
+	n, ok := plainNum(text)
+	if ok {
 		return n
 	}
-	ok := text != ""
 	for _, c := range []byte(text) {
 		if c < '0' || c > '9' {
-			ok = false
+			panic(Bad{text + " is not a number (a negative or malformed reference)"})
 		}
 	}
-	if !ok {
-		panic(Bad{text + " is not a number (a negative or malformed reference)"})
-	}
-	n, err := strconv.Atoi(text)
-	if err != nil {
-		panic(Bad{text + " is too large"})
-	}
-	return n
+	panic(Bad{text + " is not a number of one to nine digits without leading zeros"})
 }
 
 type tyItem struct {
@@ -1282,8 +1282,8 @@ func line(path string, number int, kind string, args []string, st *state) {
 		}
 	}()
 	switch kind {
+	case "end":
 	case "begin":
-		need(len(args) == 0, "unexpected argument")
 		st.resetBlock()
 		for _, id := range dropAfter {
 			delete(sealed, id)
@@ -1326,20 +1326,27 @@ func line(path string, number int, kind string, args []string, st *state) {
 		define(args[0], st.termIds[num(args[1])])
 	case "deftype":
 		st.program, st.parameters = nil, nil
-		defineType(args[0], args[1], args[2], st.thms[num(args[3])])
+		witness := st.thms[num(args[3])]
+		need(witness.conclusion() == st.termIds[num(args[4])], "the statement differs")
+		defineType(args[0], args[1], args[2], witness)
 	case "theorem", "lemma":
 		t := st.thms[num(args[1])]
 		need(len(t.hyps) == 0, "the theorem has hypotheses")
 		conclusion := t.conclusion()
 		need(conclusion == st.termIds[num(args[2])], "the statement differs")
 		need(len(termFree[conclusion]) == 0, "the theorem has free variables")
+		saved := freeze(conclusion)
+		if old, ok := st.stated[args[0]]; ok {
+			need(old.equal(saved), args[0]+" names another statement in this file")
+		}
+		st.stated[args[0]] = saved
 		if kind == "theorem" {
-			st.proved = append(st.proved, labelled{args[0], freeze(conclusion)})
+			st.proved = append(st.proved, labelled{args[0], saved})
 		} else {
 			_, old := named[args[0]]
 			_, new := st.fresh[args[0]]
 			need(!old && !new, args[0]+" is already proved")
-			st.fresh[args[0]] = freeze(conclusion)
+			st.fresh[args[0]] = saved
 		}
 	default:
 		st.thms = append(st.thms, step(kind, args, st.thms, st.typeIds, st.termIds))
@@ -1362,11 +1369,11 @@ type state struct {
 	reuse      *reuse
 	digest     string
 	fresh      map[string]frozen
+	stated     map[string]frozen
 	proved     []labelled
 	axioms     map[string]bool
 	steps      int
 	live       int
-	open       []string
 }
 
 func (st *state) resetBlock() {
@@ -1388,19 +1395,6 @@ func readLine(in *bufio.Reader, keep []byte) ([]byte, error) {
 	return keep, err
 }
 
-func plainNum(b []byte) (int, bool) {
-	if len(b) == 0 {
-		return 0, false
-	}
-	for _, c := range b {
-		if c < '0' || c > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(string(b))
-	return n, err == nil
-}
-
 var inputBuffers = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 1<<20) }}
 
 func buffered(f *os.File) *bufio.Reader {
@@ -1416,24 +1410,87 @@ func releaseBuffer(in *bufio.Reader) {
 
 const localWindow = 8 << 20
 const toolVersion = "0.1.1"
-const proofHeader = "pel-hol-3\n"
+const proofFormat = "pel-hol-4"
+const proofHeader = proofFormat + "\n"
 
-func scopeLine(text string, b int32) int32 {
-	if len(text) > 0 && (text[0] <= ' ' || text[0] >= 128) {
-		text = strings.TrimSpace(text)
+func scopeLine[T string | []byte](text T, b int32) int32 {
+	if string(text) == "begin\n" && b < 1<<31-2 {
+		return b + 1
 	}
-	if strings.HasPrefix(text, "begin") || strings.HasPrefix(text, "SEALED") {
-		parts := strings.Fields(text)
-		if len(parts) == 1 && parts[0] == "begin" && b < 1<<31-2 {
-			b++
-		}
-		if len(parts) >= 2 && parts[0] == "SEALED" {
-			if id, ok := plainNum([]byte(parts[1])); ok {
-				lastUse.set(id, b+1)
-			}
+	if len(text) > 8 && string(text[:7]) == "SEALED " {
+		if id, ok := plainNum(text[7 : len(text)-1]); ok {
+			lastUse.set(id, b+1)
 		}
 	}
 	return b
+}
+
+func checkHeader(path, first string) {
+	if first == proofHeader {
+		return
+	}
+	why := "unknown format"
+	first = strings.TrimSuffix(first, "\n")
+	if old, ok := strings.CutPrefix(first, "pel-hol-"); ok && first != proofFormat {
+		if _, ok := plainNum(old); ok {
+			why = "the old format " + first + ", make the proof again"
+		}
+	}
+	panic(Bad{path + ": line 1: " + why + " (expected " + proofFormat + ")"})
+}
+
+type shape struct{ least, more int }
+
+var shapes = map[string]shape{
+	"begin": {}, "end": {},
+	"tv": {1, 0}, "REFL": {1, 0}, "BETA": {1, 0}, "ASSUME": {1, 0}, "DEF": {1, 0}, "ABSREP": {1, 0},
+	"REPABS": {1, 0}, "AXIOM": {1, 0}, "NAMED": {1, 0}, "SEALED": {1, 0},
+	"v": {2, 0}, "c": {2, 0}, "b": {2, 0}, "a": {2, 0}, "l": {2, 0}, "seal": {2, 0}, "define": {2, 0},
+	"TRANS": {2, 0}, "COMB": {2, 0}, "ABS": {2, 0}, "EQMP": {2, 0}, "DEDUCT": {2, 0},
+	"theorem": {3, 0}, "lemma": {3, 0}, "deftype": {5, 0},
+	"ta": {1, 1}, "COMPUTE": {1, 1}, "INST": {1, 2}, "INSTTYPE": {1, 2},
+}
+
+func words(path string, number int, text, last string, whole bool, parts []string) []string {
+	bad := func(why string) {
+		panic(Bad{fmt.Sprintf("%s: line %d: %s", path, number, why)})
+	}
+	if !whole {
+		bad("the last line has no newline (the file was cut short)")
+	}
+	if text == "" {
+		bad("an empty line")
+	}
+	parts = parts[:0]
+	start := 0
+	for i := 0; i <= len(text); i++ {
+		if i < len(text) && text[i] > ' ' && text[i] < 127 {
+			continue
+		}
+		if i == start || i < len(text) && text[i] != ' ' {
+			bad("expected words of plain ASCII with one blank between them")
+		}
+		parts = append(parts, text[start:i])
+		start = i + 1
+	}
+	follows(path, number, parts[0], last)
+	form, ok := shapes[parts[0]]
+	if !ok {
+		bad(parts[0] + ": unknown kind of line")
+	}
+	if rest := len(parts) - 1 - form.least; rest != 0 && (form.more == 0 || rest < 0 || rest%form.more != 0) {
+		bad(parts[0] + ": the number of words does not fit this kind of line")
+	}
+	return parts
+}
+
+func follows(path string, number int, kind, last string) {
+	if last == "end" {
+		panic(Bad{fmt.Sprintf("%s: line %d: a line after the last line `end`", path, number)})
+	}
+	if kind == "end" && last != "" && !closing[last] {
+		panic(Bad{fmt.Sprintf("%s: line %d: end: the file ends inside a block", path, number)})
+	}
 }
 
 func scan(path string, windows *[]int64) string {
@@ -1465,9 +1522,7 @@ func scan(path string, windows *[]int64) string {
 			position += int64(len(text))
 		}
 		hash.Write(text)
-		if len(text) > 0 && (text[0] == 'b' || text[0] == 'S' || text[0] <= ' ' || text[0] >= 128) {
-			b = scopeLine(string(text), b)
-		}
+		b = scopeLine(text, b)
 		if err != nil {
 			break
 		}
@@ -1508,10 +1563,14 @@ type obligation struct {
 	id, lines, steps int
 }
 
+func (f frozen) equal(g frozen) bool {
+	return slices.Equal(f.ends, g.ends) && slices.Equal(f.nodes, g.nodes)
+}
+
 func (o *obligation) valid() bool {
 	for _, p := range o.reads {
 		f, ok := p.current()
-		if !ok || !slices.Equal(f.ends, p.proof.ends) || !slices.Equal(f.nodes, p.proof.nodes) {
+		if !ok || !f.equal(p.proof) {
 			return false
 		}
 	}
@@ -1560,7 +1619,7 @@ func matchSealNumber(old, fresh, prefix string, delimiter byte) (string, string,
 	if x < 1 || y < 1 {
 		return "", "", "", "", false
 	}
-	if _, ok := plainNum([]byte(fresh[:y])); !ok {
+	if _, ok := plainNum(fresh[:y]); !ok {
 		return "", "", "", "", false
 	}
 	return old[x:], fresh[y:], old[:x], fresh[:y], true
@@ -1710,39 +1769,43 @@ func proofText(f *os.File, size int64, before string) string {
 func readObligations(f *os.File, st *state, size int64, before string) (int, int, string) {
 	raw := proofText(f, size, before)
 	path := f.Name()
-	data, ok := strings.CutPrefix(raw, proofHeader)
-	need(ok, "unknown format")
+	first, data, whole := strings.Cut(raw, "\n")
+	if whole {
+		first += "\n"
+	}
+	checkHeader(path, first)
 	if st.digest != "" {
 		var b int32
 		for row := range strings.Lines(data) {
-			if row[0] == 'b' || row[0] == 'S' || row[0] <= ' ' || row[0] >= 128 {
-				b = scopeLine(row, b)
-			}
+			b = scopeLine(row, b)
 		}
 		st.reuse.windowed = size > localWindow
 	}
-	_, last := checkBlocks(path, st, data, 1, "")
+	number, last := checkBlocks(path, st, data, 1, "")
 	if st.reuse.next != nil && !st.reuse.windowed {
 		st.reuse.next.source = len(raw)
 	}
-	return finishRead(path, st, last, before)
+	return finishRead(path, st, number, last, before)
 }
 
 func checkBlocks(path string, st *state, data string, number int, last string) (int, string) {
-	need(strings.HasSuffix(data, "\n") || data == "", "the last line has no newline (the file was cut short)")
 	var parts []string
-	var ok bool
+	var ok, whole bool
 	r := st.reuse
 	for len(data) > 0 {
 		end := strings.Index(data, "\nbegin\n") + 1
 		if end == 0 {
 			end = len(data)
+			if strings.HasSuffix(data, "\nend\n") {
+				end -= len("end\n")
+			}
 		}
 		text := data[:end]
 		data = data[end:]
 		body, started := strings.CutPrefix(text, "begin\n")
 		if started {
 			number++
+			follows(path, number, "begin", last)
 			line(path, number, "begin", nil, st)
 			last = "begin"
 			o := r.find(text)
@@ -1771,15 +1834,9 @@ func checkBlocks(path string, st *state, data string, number int, last string) (
 		steps, first := st.steps, number
 		for len(body) > 0 {
 			var input string
-			input, body, _ = strings.Cut(body, "\n")
+			input, body, whole = strings.Cut(body, "\n")
 			number++
-			parts = parts[:0]
-			for word := range strings.FieldsSeq(input) {
-				parts = append(parts, word)
-			}
-			if len(parts) == 0 {
-				panic(Bad{fmt.Sprintf("%s: line %d: an empty line", path, number)})
-			}
+			parts = words(path, number, input, last, whole, parts)
 			switch parts[0] {
 			case "b", "a", "l", "REFL", "TRANS", "COMB", "ABS", "BETA", "ASSUME", "EQMP", "DEDUCT", "INST", "INSTTYPE", "COMPUTE", "seal":
 			default:
@@ -1790,7 +1847,7 @@ func checkBlocks(path string, st *state, data string, number int, last string) (
 			last = parts[0]
 			if r.previewing {
 				switch last {
-				case "begin", "deftype", "theorem", "lemma":
+				case "begin", "end", "deftype", "theorem", "lemma":
 					panic(Bad{"unexpected command in preview"})
 				case "seal", "define":
 					need(body == "", "premature preview terminator")
@@ -1842,7 +1899,7 @@ func checkBlocks(path string, st *state, data string, number int, last string) (
 
 func (st *state) startProof() {
 	st.resetBlock()
-	st.fresh = map[string]frozen{}
+	st.fresh, st.stated = map[string]frozen{}, map[string]frozen{}
 	st.steps, st.live = 0, 0
 	sealed = map[int]frozen{}
 	lastUse, everSealed, block, dropAfter = idTable{}, idTable{}, 0, nil
@@ -1877,7 +1934,8 @@ func read(path string, st *state) (int, int, string) {
 	in := buffered(f)
 	defer releaseBuffer(in)
 	first, err := in.ReadString('\n')
-	need(err == nil && first == proofHeader, "unknown format")
+	need(err == nil || err == io.EOF, "cannot read "+path)
+	checkHeader(path, first)
 	hash.Write([]byte(first))
 	number := 1
 	last := ""
@@ -1908,16 +1966,8 @@ func read(path string, st *state) (int, int, string) {
 		}
 		hash.Write(raw)
 		number++
-		if raw[len(raw)-1] != '\n' {
-			panic(Bad{fmt.Sprintf("%s: line %d: the last line has no newline (the file was cut short)", path, number)})
-		}
-		parts = parts[:0]
-		for word := range strings.FieldsSeq(string(raw)) {
-			parts = append(parts, word)
-		}
-		if len(parts) == 0 {
-			panic(Bad{fmt.Sprintf("%s: line %d: an empty line", path, number)})
-		}
+		text, whole := strings.CutSuffix(string(raw), "\n")
+		parts = words(path, number, text, last, whole, parts)
 		line(path, number, parts[0], parts[1:], st)
 		last = parts[0]
 		if err != nil {
@@ -1926,12 +1976,12 @@ func read(path string, st *state) (int, int, string) {
 	}
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
 	need(digest == before, path+": the file changed while it was read")
-	return finishRead(path, st, last, digest)
+	return finishRead(path, st, number, last, digest)
 }
 
-func finishRead(path string, st *state, last, digest string) (int, int, string) {
-	if last != "" && !closing[last] {
-		st.open = append(st.open, path)
+func finishRead(path string, st *state, number int, last, digest string) (int, int, string) {
+	if last != "end" {
+		panic(Bad{fmt.Sprintf("%s: line %d: the file has no last line `end` (it was cut short)", path, number)})
 	}
 	sealed, lastUse, everSealed, dropAfter = map[int]frozen{}, idTable{}, idTable{}, nil
 	for k, v := range st.fresh {
@@ -2468,7 +2518,6 @@ func readDelta(p string, parts []*delta, st *state) (*delta, int, int, string) {
 	cur = newDelta()
 	defer func() { cur = nil }()
 	count, lemmas, digest := read(p, st)
-	need(len(st.open) == 0, "the file ends inside a block (it was cut short)")
 	for k, v := range st.fresh {
 		cur.named[k] = v
 	}
@@ -3099,7 +3148,7 @@ func run(args []string) {
 			fmt.Println("pel-check PROOF.holproof ... [CONSTANT OUT] ...\npel-check --graph LIST [--image PROOF CONSTANT FILE] ...\npel-check --edit")
 			return
 		case "--version", "-V":
-			fmt.Println("pel-check " + toolVersion + "  pel-hol-3")
+			fmt.Println("pel-check " + toolVersion + "  " + proofFormat)
 			return
 		}
 	}
@@ -3138,7 +3187,6 @@ func run(args []string) {
 		}
 	}
 	need(len(st.proved) > 0, "the file proves nothing")
-	need(len(st.open) == 0, strings.Join(st.open, ", ")+": the file ends inside a block (it was cut short)")
 	clearTerms()
 	shown := make([]string, len(st.proved))
 	for i, p := range st.proved {

@@ -483,12 +483,14 @@ pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
         return Ok(text);
     }
     let tokens = scan(&text)?;
+    let threads = tokens.iter().any(|t| t.1 == "Threads");
     let io = tokens
         .windows(2)
         .any(|w| (w[0].1, w[1].1) == ("with", "io"));
-    let io = if io { " with io" } else { "" };
     Ok(format!(
-        "{text}\nfn {name}_alone(x: usize) -> usize{io} stack {}\n{{ return x; }}\n",
+        "{text}\nfn {name}_alone(x: usize{}) -> usize{} stack {}\n{{ return x; }}\n",
+        if threads { ", threads: &mut Threads" } else { "" },
+        if io || threads { " with io" } else { "" },
         1 << 20
     ))
 }
@@ -502,6 +504,26 @@ pub fn lemmas(src: &str, used: &[&str]) -> Result<(String, Vec<String>), String>
     let (_, reached) = gather(src, used, &|items: &[Item]| Ok((of(items, "fn"), None)))?;
     let idle = all.into_iter().filter(|name| !reached.contains(name));
     Ok((text + DRIVER, idle.collect()))
+}
+
+fn silent(texts: &[Text], kept: &BTreeSet<Place>) -> Option<Place> {
+    let calls = |p: &&Place| {
+        let item = &texts[p.0].items[p.1];
+        item.outside && item.kind == "fn"
+    };
+    let speaks = |p: &&Place| {
+        let text = &texts[p.0];
+        let item = &text.items[p.1];
+        let own = &text.tokens[item.tokens.clone()];
+        item.kind == "fn" && own.windows(2).any(|w| (w[0].1, w[1].1) == ("io", "."))
+    };
+    if kept.iter().any(|p| calls(&p)) || !kept.iter().any(|p| speaks(&p)) {
+        return None;
+    }
+    let every = texts.iter().enumerate();
+    let every = every.flat_map(|(t, text)| (0..text.items.len()).map(move |k| (t, k)));
+    let every = every.filter(|p| calls(&p));
+    every.min_by_key(|&(t, k)| (texts[t].items[k].tokens.len(), t, k))
 }
 
 type Roots<'a> = &'a dyn Fn(&[Item]) -> Result<(Vec<usize>, Option<usize>), String>;
@@ -540,7 +562,15 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
     let mut kept = open.iter().copied().collect::<BTreeSet<_>>();
     let mut links = BTreeMap::<Place, Place>::new();
     let mut loose = BTreeMap::<&str, bool>::new();
-    while let Some((t, k)) = open.pop() {
+    loop {
+        let Some((t, k)) = open.pop() else {
+            let Some(next) = silent(&texts, &kept) else {
+                break;
+            };
+            kept.insert(next);
+            open.push(next);
+            continue;
+        };
         let text = &texts[t];
         let item = &text.items[k];
         let locals = text.locals(item);

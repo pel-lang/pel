@@ -32,12 +32,12 @@ def run(paths, graph, deps=None):
         os.unlink(f.name)
 
 
-def check(*texts, graph=False, deps=None, prefix="tmp"):
+def check(*texts, graph=False, deps=None, prefix="tmp", end="end\n"):
     paths = []
     try:
         for text in texts:
             with tempfile.NamedTemporaryFile("w", prefix=prefix, suffix=".holproof", delete=False) as f:
-                f.write(text)
+                f.write(text + end)
             paths.append(f.name)
         return run(paths, graph, deps)
     finally:
@@ -54,7 +54,7 @@ def changing(first, second, graph=False):
         for text in (first, second):
             try:
                 with open(fifo, "w") as f:
-                    f.write(text)
+                    f.write(text + "end\n")
             except BrokenPipeError:
                 pass
             time.sleep(0.5)
@@ -71,11 +71,11 @@ def changing(first, second, graph=False):
         os.rmdir(folder)
 
 
-HEAD = "pel-hol-3\nta bool\n"
+HEAD = "pel-hol-4\nta bool\n"
 FUN = HEAD + "ta fun 0 0\nta fun 0 1\n"
 
 POLY = (
-    "pel-hol-3\ntv 'x\nta bool\nta ind\nta fun 0 0\nta fun 1 1\nta fun 2 2\n"
+    "pel-hol-4\ntv 'x\nta bool\nta ind\nta fun 0 0\nta fun 1 1\nta fun 2 2\n"
     "ta fun 4 1\nta fun 4 6\nta fun 5 1\nta fun 5 8\nb 0 0\nl 3 0\nREFL 1\n"
     "INSTTYPE 0 'x 1\nINSTTYPE 0 'x 2\n"
 )
@@ -123,7 +123,7 @@ ATTACKS = {
     "axiom without logic": (HEAD + "AXIOM infinity\n", "not the standard"),
     "unknown axiom": (HEAD + "AXIOM false\n", "not the standard"),
     "witness with hypothesis": (
-        FUN + "v p 0\nb 0 0\nl 1 1\na 2 0\nASSUME 3\ndeftype t mk dest 0\n",
+        FUN + "v p 0\nb 0 0\nl 1 1\na 2 0\nASSUME 3\ndeftype t mk dest 0 3\n",
         "has hypotheses",
     ),
     "theorem with hypothesis": (HEAD + "v p 0\nASSUME 0\ntheorem bad 0 0\n", "has hypotheses"),
@@ -154,8 +154,12 @@ ATTACKS = {
     "unknown type": (HEAD + "ta nothing\n", "bad type"),
     "forward reference": (HEAD + "EQMP 0 1\n", "out of range"),
     "negative reference": (HEAD + "v p -1\n", "negative"),
-    "empty file": (HEAD, "proves nothing"),
-    "old format": ("pel-hol-2\nta bool\n", "unknown format"),
+    "file without a theorem": ("pel-hol-4\n", "proves nothing"),
+    "old format": ("pel-hol-3\nta bool\n", "line 1: the old format pel-hol-3, make the proof again (expected pel-hol-4)"),
+    "type of another statement": (
+        FUN + "ta fun 1 0\nta fun 1 3\nv p 0\nb 0 0\nl 1 1\nc = 4\na 3 2\na 4 2\nREFL 2\ndeftype t mk dest 0 4\n",
+        "the statement differs",
+    ),
     "sealed theorem keeps its hypotheses": (
         HEAD + "v p 0\nASSUME 0\nseal 1 0\nbegin\nta bool\nv p 0\nSEALED 1\ntheorem bad 0 0\n",
         "has hypotheses",
@@ -232,7 +236,7 @@ MODULES = {
         [FACT + "seal 1 0\n", HEAD + "SEALED 1\n"],
         "unknown sealed theorem",
     ),
-    "term from an earlier file": ([FACT, HEAD + "REFL 0\n"], "out of range"),
+    "term from an earlier file": ([FACT + "seal 99 0\n", HEAD + "REFL 0\n"], "out of range"),
     "constant defined again in a later file": (
         [FACT + "define c 1\n", FACT + "define c 1\n"],
         "already exists",
@@ -245,14 +249,28 @@ SEALS = "v p 0\nREFL 0\nseal 1 0\nbegin\nta bool\n"
 STREAM = {
     "seal id used again after its last use": (HEAD + SEALS + "v p 0\nSEALED 1\nREFL 0\nseal 1 1\n", "already sealed"),
     "seal id used again before its last use": (HEAD + SEALS + "v p 0\nREFL 0\nseal 1 0\nbegin\nSEALED 1\n", "already sealed"),
-    "last line cut": (FACT + "theorem a 0 4", "the last line has no newline"),
-    "last line cut in a number": (FACT + "theorem a 0 4\nbegin\nta bo", "the last line has no newline"),
-    "file cut inside a block": (FACT + "theorem a 0 4\nbegin\nta bool\nv p 0\n", "ends inside a block"),
+    "end inside a block": (FACT + "theorem a 0 4\nbegin\nta bool\nv p 0\n", "ends inside a block"),
+    "a line after the end": (FACT + "theorem a 0 4\nend\nbegin\nta bool\nv p 0\nREFL 0\nseal 1 0\n", "a line after the last line"),
+    "a second end": (FACT + "theorem a 0 4\nend\n", "a line after the last line"),
     "sealed theorem with another statement": (
         HEAD + SEALS + "ta fun 0 0\nta fun 0 1\nv q 0\nc = 2\na 1 0\na 2 0\nSEALED 1\ntheorem bad 0 2\n",
         "the statement differs",
     ),
+    "one name for two statements": (
+        FACT + "theorem a 0 4\nb 0 1\nta fun 1 1\nta fun 4 0\nta fun 4 5\nl 4 5\nREFL 6\nc = 6\na 7 6\na 8 6\ntheorem a 1 9\n",
+        "a names another statement in this file",
+    ),
     "sealed theorem from a dropped block": (HEAD + SEALS + "SEALED 2\n", "unknown sealed theorem"),
+}
+
+CUT = {
+    "last line cut": (FACT + "theorem a 0 4", "the last line has no newline"),
+    "last line cut in a number": (FACT + "theorem a 0 4\nbegin\nta bo", "the last line has no newline"),
+    "end cut": (FACT + "theorem a 0 4\nend", "the last line has no newline"),
+    "file cut inside a block": (FACT + "theorem a 0 4\nbegin\nta bool\nv p 0\n", "has no last line `end`"),
+    "file cut after a block": (FACT + "theorem a 0 4\n", "has no last line `end`"),
+    "file cut after the header": ("pel-hol-4\n", "has no last line `end`"),
+    "empty file": ("", "line 1: unknown format"),
 }
 
 CHANGED = {
@@ -306,7 +324,7 @@ BIG = (
 
 
 def big(blocks, result):
-    parts = ["pel-hol-3\n", BIG]
+    parts = ["pel-hol-4\n", BIG]
     for j in range(2, blocks + 2):
         parts.append(f"begin\nta bool\nv p 0\nREFL 0\n" + (f"SEALED {j - 1}\n" if j > 2 else "") + f"seal {j} 0\n")
     parts.append(f"begin\nta bool\nta ind\nta fun 1 0\nta fun 1 2\nc f 1\nc {result} 1\nc = 3\na 2 0\na 3 1\nSEALED 1\ntheorem t 0 4\n")
@@ -322,14 +340,16 @@ def attacks():
     for graph in (False, True):
         for name, (text, why) in {**ATTACKS, **STREAM}.items():
             code, out = check(text, graph=graph)
-            if graph and why == "proves nothing":
-                why = "ends inside a block"
+            if why == "proves nothing" and graph:
+                assert code == 0, out
+                continue
+            expect(code, out, why, name)
+            count += 1
+        for name, (text, why) in CUT.items():
+            code, out = check(text, graph=graph, end="")
             expect(code, out, why, name)
             count += 1
         for name, (texts, why) in MODULES.items():
-            if graph:
-                ends = [t.rstrip("\n").split("\n")[-1].split(" ")[0] for t in texts]
-                texts = [t if e in ("seal", "define", "lemma", "theorem") or i == len(texts) - 1 else t + "seal 99 0\n" for i, (t, e) in enumerate(zip(texts, ends))]
             code, out = check(*texts, graph=graph)
             expect(code, out, why, name)
             count += 1
@@ -359,12 +379,12 @@ def attacks():
     assert code == 0 and " boolean: " in out and " other: " in out, out
     shifted = FACT.replace("REFL 1\n", "v other 0\nREFL 1\n").replace(
         "a 2 1\na 3 1\n", "a 3 1\na 4 1\n")
-    both = FACT + "seal 7 0\nbegin\n" + shifted.removeprefix("pel-hol-3\n")
+    both = FACT + "seal 7 0\nbegin\n" + shifted.removeprefix("pel-hol-4\n")
     both += "SEALED 7\nTRANS 0 1\ntheorem reset 2 5\n"
     for parts in [(both,), (FACT + "lemma a 0 4\n", shifted + "NAMED a\nTRANS 0 1\ntheorem reset 2 5\n")]:
         code, out = check(*parts, graph=True)
         assert code == 0 and " reset: ((\\x0. x0) = (\\x0. x0))" in out, out
-    prefix = "pel-hol-3\n" + BIG
+    prefix = "pel-hol-4\n" + BIG
     before = prefix.removesuffix("seal 1 1\n")
     conflict = "begin\nta bool\nta ind\nc f 1\nc f 1\nDEF f\nCOMPUTE 0 0 1 0 1 1\nseal 2 1\n"
     for graph in (False, True):
@@ -374,7 +394,7 @@ def attacks():
             ([before + "COMPUTE 0 0 1 0 1 1 0\nseal 1 2\n"], "too many"),
             ([before + "COMPUTE 0 0 0 1 1\nseal 1 2\n"], "neither built in nor given"),
             ([prefix + conflict], "given twice"),
-            ([prefix, "pel-hol-3\n" + conflict], "given twice"),
+            ([prefix, "pel-hol-4\n" + conflict], "given twice"),
         ]:
             code, out = check(*parts, graph=graph)
             expect(code, out, why, "changed compute input or table")
@@ -394,7 +414,7 @@ def attacks():
 
 def mutations(path, count):
     lines = open(path).read().split("\n")
-    _, good = check("\n".join(lines))
+    _, good = check("\n".join(lines), end="")
     statements = good.split("\n")[2:]
     rules = ("TRANS", "COMB", "EQMP", "DEDUCT", "INST", "BETA", "ABS", "COMPUTE", "a", "l", "b", "theorem", "seal", "SEALED")
     places = [i for i, l in enumerate(lines) if l.split(" ")[0] in rules]
@@ -407,7 +427,7 @@ def mutations(path, count):
         k = rand.choice(numbers)
         parts[k] = str(max(0, int(parts[k]) + rand.choice([-2, -1, 1])))
         bad = lines[:at] + [" ".join(parts)] + lines[at + 1 :]
-        code, out = check("\n".join(bad))
+        code, out = check("\n".join(bad), end="")
         if code == 1:
             rejected += 1
         else:

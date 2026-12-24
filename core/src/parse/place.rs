@@ -47,19 +47,30 @@ impl<'a> Places<'a> {
     }
 
     pub fn told(&self, text: &str) -> String {
+        if self.0.is_empty() {
+            return text.into();
+        }
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
-        while let Some(at) = rest.find("line ").filter(|_| !self.0.is_empty()) {
-            let (before, tail) = rest.split_at(at + 5);
+        loop {
+            let (line, mark) = (rest.find("line "), rest.find('@'));
+            let (at, short) = match (line, mark) {
+                (Some(line), Some(mark)) if mark < line => (mark + 1, true),
+                (Some(line), _) => (line + 5, false),
+                (None, Some(mark)) => (mark + 1, true),
+                (None, None) => return out + rest,
+            };
+            let (before, tail) = rest.split_at(at);
             out.push_str(before);
             let size = tail.bytes().take_while(u8::is_ascii_digit).count();
-            match tail[..size].parse() {
-                Ok(line) => out.push_str(&self.line(line)),
+            let found = tail[..size].parse().map(|n| self.line(n));
+            match found.as_deref() {
+                Ok(line) if short => out.push_str(line.split(' ').next().unwrap_or(line)),
+                Ok(line) => out.push_str(line),
                 Err(_) => out.push_str(&tail[..size]),
             }
             rest = &tail[size..];
         }
-        out + rest
     }
 
     pub fn table(&self, text: &str, mark: char, column: usize) -> String {
