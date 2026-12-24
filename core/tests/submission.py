@@ -28,6 +28,12 @@ ROOT = CORE.parent
 SOURCE = CORE / "examples/submit"
 BIN = ROOT / "target/release"
 PY = (sys.executable, "-IB")
+EXTRA = b"begin\nta bool\nc T 0\ndefine extra 0\n"
+
+
+def extend(path, lines, text=None):
+    text = path.read_bytes() if text is None else text
+    path.write_bytes(text.removesuffix(b"end\n") + lines + b"end\n")
 
 
 def sha(path):
@@ -810,8 +816,7 @@ pub {head} with io {law}
         self.assertIn("component byte differs", result.stderr)
         self.assertFalse(bad.exists())
         other = shutil.copytree(self.profile, self.work / "mismatch")
-        with (other / "machine.holproof").open("ab") as f:
-            f.write(b"begin\nta bool\nc T 0\ndefine extra 0\n")
+        extend(other / "machine.holproof", EXTRA)
         result = self.run_bare(
             *PY,
             self.bare / "dispatch.py",
@@ -1075,10 +1080,10 @@ pub {head} with io {law}
             dependency = package / "000.holproof"
             saved = dependency.read_bytes()
             dependency.write_bytes(
-                b"pel-hol-3\nbegin\nta bool\nc T 0\ndefine extra 0\n"
+                b"pel-hol-4\n" + EXTRA + b"end\n"
             )
             send(request(package))
-            dependency.write_bytes(saved + b"begin\nta bool\nc T 0\ndefine extra 0\n")
+            extend(dependency, EXTRA, saved)
             replaced = request(package)
             send(initial)
             comparison = self.verify(self.profile, self.pin, package, both=False)
@@ -1150,8 +1155,7 @@ pub {head} with io {law}
             self.profile, self.pin, swapped, failure="differs from the proved image"
         )
         other = shutil.copytree(self.profile, self.work / "other")
-        with (other / "machine.holproof").open("ab") as f:
-            f.write(b"begin\nta bool\nc T 0\ndefine extra 0\n")
+        extend(other / "machine.holproof", EXTRA)
         self.verify(
             other, self.pin, self.raw, failure="differs from the selected claim"
         )
@@ -1176,20 +1180,21 @@ pub {head} with io {law}
         pkg = shutil.copytree(self.raw, self.work / "forged")
         proof = pkg / "002.holproof"
         lines = proof.read_text("ascii").splitlines()
-        label, _, index, goal = lines[-1].split()
-        self.assertEqual(label, "theorem")
-        lines[-2] = "ASSUME " + goal
+        label, _, index, goal = lines[-2].split()
+        self.assertEqual((label, lines[-1]), ("theorem", "end"))
+        lines[-3] = "ASSUME " + goal
         proof.write_text("\n".join(lines) + "\n")
         self.verify(self.profile, self.pin, pkg, failure="hypotheses")
         proof.write_bytes(
-            b"pel-hol-3\nbegin\nta bool\nta fun 0 0\nta fun 0 1\nc T 0\nc = 2\na 1 0\na 2 0\nREFL 0\ntheorem applies 0 3\n"
+            b"pel-hol-4\nbegin\nta bool\nta fun 0 0\nta fun 0 1\nc T 0\nc = 2\na 1 0\na 2 0\nREFL 0\ntheorem applies 0 3\nend\n"
         )
         self.verify(
             self.profile, self.pin, pkg, failure="wrong final predicate", cold=True
         )
-        proof.write_bytes(
-            (self.raw / proof.name).read_bytes()
-            + f"theorem second {index} {goal}\n".encode()
+        extend(
+            proof,
+            f"theorem second {index} {goal}\n".encode(),
+            (self.raw / proof.name).read_bytes(),
         )
         self.verify(
             self.profile, self.pin, pkg, failure="single final theorem", both=False

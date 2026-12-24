@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 ta bool
 ta bool 0
 ta fun 0 0 1
@@ -14,3 +14,4 @@ c = 6
 a 3 2
 a 4 2
 theorem arity 0 5
+end

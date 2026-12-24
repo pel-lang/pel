@@ -831,7 +831,7 @@ fn path_to(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], b: usize,
     return d;
 }
 
-fn within_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, g: usize) -> usize
+fn path_in(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usize, g: usize, key: usize) -> usize
     requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
         s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
         store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
@@ -859,16 +859,17 @@ fn within_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: us
             let r = path_to(h, a, q, s, b, i, t);
             return r;
         }
-        let k = fld(a, n, u, 0);
+        let (x, y) = sons(a, n, u);
         let mut c = 0;
-        if k == TAPP {
-            if j == 0 { c = a[u * 8 + 2]; }
-        } else if k == TARG || k == FUN {
-            if j == 0 { c = a[u * 8 + 1]; }
-            if j == 1 { c = a[u * 8 + 2]; }
+        if j == 0 { c = x; }
+        if j == 1 { c = y; }
+        if c == 0 {
+            if key != 0 && u < NODE_ROOM { let set6 = poke(h, a, q, s, COVERS + u * 2, key); }
+            i = i - 1;
+            continue;
         }
-        if c == 0 { i = i - 1; continue; }
         let set3 = poke(h, a, q, s, b + i * 2 - 1, j + 1);
+        if key != 0 && c < NODE_ROOM { if s[COVERS + c * 2] == key { continue; } }
         if b + i * 2 + 1 >= TYPES { return NONE; }
         let set4 = poke(h, a, q, s, b + i * 2, c);
         let set5 = poke(h, a, q, s, b + i * 2 + 1, 0);
@@ -889,7 +890,7 @@ fn cover_leaf(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], u: usi
     if k != TVAR { return v; }
     let kept = s[SP];
     let set1 = hold(h, a, q, s, p);
-    let r = within_type(h, a, q, s, u, g);
+    let r = path_in(h, a, q, s, u, g, 0);
     let set2 = hold(h, a, q, s, kept);
     return r;
 }
@@ -934,15 +935,35 @@ fn cover_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
     return r;
 }
 
+fn need(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], l: usize, p: usize, rest: usize, top: usize) -> usize
+    requires s.len() >= LOG, h.len() > 0, h.len() < 4294967296, q.len() >= 4, q.len() < 4294967296,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true
+    ensures s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
+            old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
+{
+    let m = s[MARK] + 1;
+    if m >= 2147483648 { return NONE; }
+    let set1 = poke(h, a, q, s, MARK, m);
+    let t = fld(a, s[NODES], l, 1);
+    let kept = s[SP];
+    let set2 = hold(h, a, q, s, top);
+    let d = path_in(h, a, q, s, t, p, NONE - m);
+    let set3 = hold(h, a, q, s, kept);
+    let r = mk(h, a, q, s, NEEDED, l, p, 0, 0, 0, 0, d, rest, 0);
+    return r;
+}
+
 spec fn at_cell(d: &[u32], i: usize) -> usize { prior(d, i + 1) }
 
-spec fn under(w: &[u32], b: usize, m: usize, c: usize, n: usize, i: usize, f: usize) -> bool {
+spec fn goes_before(w: &[u32], b: usize, m: usize, c: usize, n: usize, i: usize, f: usize) -> bool {
     if f == 0 { false } else {
         if i >= m { i < n } else {
             if i >= n { false } else {
                 if b + i < w.len() && c + i < w.len() {
                     if w[b + i] < w[c + i] { true } else {
-                        if w[b + i] > w[c + i] { false } else { under(w, b, m, c, n, i + 1, f - 1) }
+                        if w[b + i] > w[c + i] { false } else { goes_before(w, b, m, c, n, i + 1, f - 1) }
                     }
                 } else { false }
             }
@@ -952,7 +973,7 @@ spec fn under(w: &[u32], b: usize, m: usize, c: usize, n: usize, i: usize, f: us
 
 spec fn precedes(w: &[u32], x: usize, y: usize) -> bool {
     if PLACES + x * 2 + 1 < w.len() && PLACES + y * 2 + 1 < w.len() {
-        under(w, w[PLACES + x * 2], w[PLACES + x * 2 + 1], w[PLACES + y * 2], w[PLACES + y * 2 + 1], 0, w[PLACES + y * 2 + 1] + 1)
+        x < at_cell(w, 0) && y < at_cell(w, 0) && goes_before(w, at_cell(w, PLACES + x * 2), at_cell(w, PLACES + x * 2 + 1), at_cell(w, PLACES + y * 2), at_cell(w, PLACES + y * 2 + 1), 0, at_cell(w, PLACES + y * 2 + 1) + 1) == true
     } else { false }
 }
 
@@ -960,11 +981,11 @@ spec fn label(a: &[u32], l: usize) -> usize { at_cell(a, at_cell(a, l * 8 + 1) *
 
 spec fn rest(a: &[u32], l: usize) -> usize { at_cell(a, l * 8 + 2) }
 
-spec fn ranked(a: &[u32], w: &[u32], l: usize, f: usize) -> bool {
+spec fn in_order(a: &[u32], w: &[u32], l: usize, f: usize) -> bool {
     if f == 0 { false } else {
         if at_cell(a, l * 8) == NIL { true } else {
             if at_cell(a, rest(a, l) * 8) == NIL { true } else {
-                precedes(w, label(a, l), label(a, rest(a, l))) == true && ranked(a, w, rest(a, l), f - 1) == true
+                precedes(w, label(a, l), label(a, rest(a, l))) == true && in_order(a, w, rest(a, l), f - 1) == true
             }
         }
     }
@@ -972,13 +993,14 @@ spec fn ranked(a: &[u32], w: &[u32], l: usize, f: usize) -> bool {
 
 lemma ranking(a: &[u32], w: &[u32], l: usize, f: usize)
     requires f > 0, at_cell(a, l * 8) != NIL, at_cell(a, rest(a, l) * 8) != NIL, precedes(w, label(a, l), label(a, rest(a, l))) == true
-    ensures ranked(a, w, l, f) == ranked(a, w, rest(a, l), f - 1)
+    ensures in_order(a, w, l, f) == in_order(a, w, rest(a, l), f - 1)
 {}
 
 fn before(w: &[u32], x: usize, y: usize) -> bool
     requires w.len() == 8388608, x < NAMED_ROOM, y < NAMED_ROOM
     ensures result == true ==> precedes(w, x, y) == true
 {
+    if x >= w[0] || y >= w[0] { return false; }
     let b = w[PLACES + x * 2];
     let m = w[PLACES + x * 2 + 1];
     let c = w[PLACES + y * 2];
@@ -987,7 +1009,7 @@ fn before(w: &[u32], x: usize, y: usize) -> bool
     let mut i = 0;
     while i < m
         invariant i <= m, i <= n, b + m <= w.len(), c + n <= w.len(),
-            under(w, b, m, c, n, 0, n + 1) == under(w, b, m, c, n, i, n + 1 - i)
+            goes_before(w, b, m, c, n, 0, n + 1) == goes_before(w, b, m, c, n, i, n + 1 - i)
     {
         if i >= n { return false; }
         if w[b + i] < w[c + i] { return true; }
@@ -999,12 +1021,12 @@ fn before(w: &[u32], x: usize, y: usize) -> bool
 
 fn ranks(a: &[u32], n: usize, w: &[u32], l: usize) -> bool
     requires n * 8 <= a.len(), w.len() == 8388608
-    ensures result == true ==> ranked(a, w, l, 1001) == true
+    ensures result == true ==> in_order(a, w, l, 1001) == true
 {
     let mut f = 1001;
     let mut i = l;
     while f > 0
-        invariant f <= 1001, n * 8 <= a.len(), w.len() == 8388608, ranked(a, w, l, 1001) == ranked(a, w, i, f)
+        invariant f <= 1001, n * 8 <= a.len(), w.len() == 8388608, in_order(a, w, l, 1001) == in_order(a, w, i, f)
     {
         if i >= n { return false; }
         if a[i * 8] == NIL { return true; }
@@ -1433,9 +1455,15 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32
     if m == NONE { return NONE; }
     let b = DEPTH + s[SP];
     let mut g = EMPTY;
+    snapshot p9 = a;
+    snapshot t9 = s;
+    let mut o = mk(h, a, q, s, NEEDED, g, p, 0, 0, 0, 0, 0, 0, 0);
+    assert forall cell in 0..t9[NODES] * 8: a[cell] == p9[cell];
+    forall late in old(s[NODES])..s[NODES]: plain_more(p9, a, old(s[NODES]), t9[NODES], s[NODES], late);
+    assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     let mut i = m;
     while i > 0
-        invariant b <= TYPES, i <= 1001,
+        invariant b <= TYPES, b >= DEPTH, m <= 1001, i <= m,
             s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
             store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
             old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
@@ -1447,6 +1475,12 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32
         assert forall cell in 0..t2[NODES] * 8: a[cell] == p2[cell];
         forall late in old(s[NODES])..s[NODES]: plain_more(p2, a, old(s[NODES]), t2[NODES], s[NODES], late);
         assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
+        snapshot p10 = a;
+        snapshot t10 = s;
+        o = need(h, a, q, s, g, p, o, b + m - DEPTH);
+        assert forall cell in 0..t10[NODES] * 8: a[cell] == p10[cell];
+        forall late in old(s[NODES])..s[NODES]: plain_more(p10, a, old(s[NODES]), t10[NODES], s[NODES], late);
+        assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     }
     snapshot p3 = a;
     snapshot t3 = s;
@@ -1456,7 +1490,7 @@ fn new_type(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], w: &[u32
     assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
     snapshot p4 = a;
     snapshot t4 = s;
-    let y = mk(h, a, q, s, TYDEF, t, g, x, 0, 0, 0, d, 0, 0);
+    let y = mk(h, a, q, s, TYDEF, t, g, x, 0, 0, 0, d, o, 0);
     assert forall cell in 0..t4[NODES] * 8: a[cell] == p4[cell];
     forall late in old(s[NODES])..s[NODES]: plain_more(p4, a, old(s[NODES]), t4[NODES], s[NODES], late);
     assert forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]);
@@ -4239,6 +4273,7 @@ fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
         let r = keep_item(h, a, q, s, NTERMS, TERMS, x);
         return r;
     }
+    if k == 35 { return 0; }
     if k >= 14 {
         let x = infer(h, a, q, s, input, k, o, m);
         let r = keep_item(h, a, q, s, NTHMS, THMS, x);
@@ -4275,6 +4310,10 @@ fn entry(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u3
         let y = number_at(input, o + 2);
         let z = number_at(input, o + 3);
         let t = pick(s, input, NTHMS, THMS, o + 4);
+        let c = pick(s, input, NTERMS, TERMS, o + 5);
+        if t == NONE || c == NONE { return NONE; }
+        let (l, e) = parts_of(a, s[NODES], t);
+        if e != c { return NONE; }
         let r = new_type(h, a, q, s, w, x, y, z, t);
         return r;
     }
@@ -4475,6 +4514,7 @@ fn open_file(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32]) -> usiz
 fn file_closed(s: &[u32], k: usize) -> bool
     requires s.len() >= LOG
 {
+    if k == 35 { return true; }
     if k < 9 || k > 13 { return false; }
     if s[FILE] == 1 || s[HIDDEN] == 0 || s[HIDDEN] == s[LOGIC] { return true; }
     return false;
@@ -4503,7 +4543,7 @@ spec fn size(d: &[u32], k: usize) -> usize { if start_at(d, k) < d.len() { d[sta
 spec fn arg(d: &[u32], k: usize, i: usize) -> usize { if start_at(d, k) + i < d.len() { d[start_at(d, k) + i] } else { 0 } }
 
 spec fn class(k: usize) -> usize {
-    if k <= 5 { 1 } else { if k <= 7 { 2 } else { if k >= 14 { 3 } else { if k >= 12 { 4 } else { 0 } } } }
+    if k <= 5 { 1 } else { if k <= 7 { 2 } else { if k >= 14 && k != 35 { 3 } else { if k == 12 || k == 13 { 4 } else { 0 } } } }
 }
 
 spec fn tally(d: &[u32], k: usize, c: usize) -> usize {
@@ -4663,8 +4703,11 @@ spec fn told_sort(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], w: &[u32
         && at_cell(b, SORTED + arg(d, k, 1) * 4) != 0
         && is(a, n, new_sort(b, d, k), TYDEF) == true
         && at_cell(a, new_sort(b, d, k) * 8 + 1) == item(d, g, k, 3, arg(d, k, 4))
+        && is(a, n, item(d, g, k, 3, arg(d, k, 4)), THM) == true
+        && at_cell(a, item(d, g, k, 3, arg(d, k, 4)) * 8 + 1) == EMPTY
+        && at_cell(a, item(d, g, k, 3, arg(d, k, 4)) * 8 + 2) == item(d, g, k, 1, arg(d, k, 5))
         && at_cell(a, new_sort(b, d, k) * 8 + 3) == arg(d, k, 1)
-        && ranked(a, w, at_cell(a, new_sort(b, d, k) * 8 + 2), 1001) == true
+        && in_order(a, w, at_cell(a, new_sort(b, d, k) * 8 + 2), 1001) == true
 }
 
 spec fn told_maps(l: usize, b: &[u32], d: &[u32], k: usize) -> bool {
@@ -4896,17 +4939,20 @@ fn same_define(a: &[u32], n: usize, l: usize, b: &[u32], d: &[u32], g: &[u32], k
     return r;
 }
 
-fn same_new(a: &[u32], b: &[u32], d: &[u32], g: &[u32], w: &[u32], n: usize, k: usize, o: usize, thms: usize, e: usize) -> bool
+fn same_new(a: &[u32], b: &[u32], d: &[u32], g: &[u32], w: &[u32], n: usize, k: usize, o: usize, terms: usize, thms: usize, e: usize) -> bool
     requires w.len() == 8388608, n * 8 <= a.len(), b.len() == 4194304, g.len() == LOGS, o <= start_at(d, k), start_at(d, k) <= o,
         k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
         forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
         forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
     ensures result == true ==> told_sort(a, n, g, b, d, w, k) == true
 {
-    if o >= d.len() || d.len() - o < 5 { return false; }
+    if o >= d.len() || d.len() - o < 6 { return false; }
     let x = d[o + 1];
     if x >= NAMED_ROOM || x == 0 || x == 12 || x == 30 { return false; }
     let y = found(g, d, k, 3, e, thms, d[o + 4]);
+    let c = found(g, d, k, 1, e, terms, d[o + 5]);
+    if y >= n || c == NONE { return false; }
+    if a[y * 8] != THM || a[y * 8 + 1] != EMPTY || a[y * 8 + 2] != c { return false; }
     let i = b[SORTED + x * 4 + 1];
     if y == NONE || b[SORTED + x * 4] == 0 || i >= n { return false; }
     if a[i * 8] != TYDEF || a[i * 8 + 1] != y || a[i * 8 + 3] != x { return false; }
@@ -4960,7 +5006,7 @@ fn same_record(a: &[u32], s: &[u32], g: &[u32], b: &[u32], d: &[u32], t: &[u32],
     if c <= 7 { let r = same_type(a, n, g, b, d, k, o, types, e); return r; }
     if c == 10 { let r = same_define(a, n, l, b, d, g, k, o, terms, e); return r; }
     if c == 11 {
-        let u = same_new(a, b, d, g, t, n, k, o, thms, e);
+        let u = same_new(a, b, d, g, t, n, k, o, terms, thms, e);
         if u == false { return false; }
         let v = same_maps(l, b, d, k, o);
         return v;
@@ -4974,6 +5020,7 @@ fn classify(c: usize) -> usize
 {
     if c <= 5 { return 1; }
     if c <= 7 { return 2; }
+    if c == 35 { return 0; }
     if c >= 14 { return 3; }
     if c >= 12 { return 4; }
     return 0;
@@ -5359,7 +5406,11 @@ fn run(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], input: &[u32]
     {
         let v = input[o];
         let m = v / 64;
-        if m >= end - o { return (0, n); }
+        if m >= end - o || k == 35 { return (0, n); }
+        if v % 64 == 35 {
+            let whole = file_closed(s, k);
+            if whole == false { return (0, n); }
+        }
         k = v % 64;
         let r = entry(h, a, q, s, input, w, k, o, m);
         if r == NONE { return (0, n); }

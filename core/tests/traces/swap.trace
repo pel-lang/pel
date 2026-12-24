@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 ta bool
 tv 'a
 tv 'b
@@ -27,7 +27,7 @@ REFL 9
 EQMP 4 5
 REFL 4
 EQMP 6 7
-deftype U absU repU 8
+deftype U absU repU 8 9
 ta U
 b 0 2
 ta fun 2 2
@@ -50,7 +50,7 @@ REFL 19
 EQMP 13 14
 REFL 13
 EQMP 15 16
-deftype T absT repT 17
+deftype T absT repT 17 19
 ta T 0 7
 ta fun 0 7
 c absU 13
@@ -181,3 +181,4 @@ c = 23
 a 55 51
 a 56 54
 theorem single 96 57
+end

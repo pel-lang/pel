@@ -303,7 +303,7 @@ proof
   {{ unfold [shade_claim_def]
     apply shade_weaker{kind} "admitted_low" "expected_low"
     {{ assumption }}
-    {{ intro; unfold_at h2 [admitted_def, plain_start_def, ghosts_typed_def{chosen}]; unfold [admitted_low_def]; conjs >> {{ assumption | {{ apply shade_typed >> assumption }} | {{ rewrite [nowhere_def]; assumption }} }} }}
+    {{ intro; unfold_at h2 [admitted_def, plain_start_def, ghosts_typed_def{chosen}]; unfold [admitted_low_def]; conjs >> {{ assumption | {{ apply shade_typed >> {{ assumption | {{ unfold [WORD_def]; arith }} }} }} | {{ rewrite [nowhere_def]; assumption }} }} }}
     {{ intro; unfold_at h2 [expected_low_def, promises_def, agreed_same]; unfold [expected_def, promises_def]; exists "v"; {also}exists "m"; conjs >> assumption }} }}
 {steps}  unfold [request_def]; rewrite [whole]; intro
   have own "shade_claim {}" {{ apply every0 }}

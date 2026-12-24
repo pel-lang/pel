@@ -49,18 +49,20 @@ proved equations for both `End` and `Byte` and bounds the pending stack
 to three right operands. The extracted bytes must equal `body.bin` in
 length and content. A hash or disassembly alone cannot establish equality.
 
-## Proof records
+## Proof files
 
-The language is the existing `pel-hol-3` calculus. Write the header
-`pel-hol-3` followed by LF. Use one space-separated record per line
-and terminate every line with LF. Use ASCII names and decimal indices.
-A `begin` record starts a block with empty type, term and inference
-tables. Appending to a table assigns the next zero-based index. References
-are local to the block unless explicitly imported. A small valid example
-of a library lemma proves reflexivity on a boolean constant.
+Every `.holproof` file is a text in the format `pel-hol-4`. This section says
+all that a checker of such files needs. The [Go](../../hol/check.go) and
+[Python](../../hol/check.py) checkers and the
+[Pel checker](../../docs/programs/checker.md) read the same texts:
+[one test](../tests/spelling.py) gives them the same good and damaged files and
+asks for the same answer.
+
+A small valid file proves that a boolean constant equals itself. The constant
+`T` comes from an earlier file.
 
 ```text
-pel-hol-3
+pel-hol-4
 begin
 ta bool
 ta fun 0 0
@@ -71,42 +73,189 @@ a 1 0
 a 2 0
 REFL 0
 lemma true_refl 0 3
+end
 ```
 
-| Table | Records |
+### Spelling
+
+- The first line is exactly `pel-hol-4`. A checker refuses any other first
+  line. For `pel-hol-3` it says that the proof must be made again. There
+  is no second way to read an old file.
+- Every line ends with LF, also the last one. No line is empty.
+- Exactly one blank (byte 32) stands between two words. No blank stands at the
+  start or the end of a line. No other byte below 33 or above 126 occurs. So
+  tabs, CR, zero bytes and letters outside ASCII are refused.
+- The first word is the kind of the line. Each kind has a fixed number of words.
+  After the header, only the kinds on this page may occur. A checker refuses a
+  line of an unknown kind everywhere, also where it would do no harm. There are
+  no comments.
+- So only the header and `begin` start a block.
+- A number has one to nine decimal digits and no leading zero. Zero is `0`.
+- A name is any word. `7`, `end` and `\/` are names where a name belongs.
+- The last line is `end`. Nothing follows it. It comes after a line that closes
+  a block, or directly after the header. A file that was cut has no `end`.
+- A checker refuses everything else and names the line.
+
+### Lines
+
+A block starts with `begin` and three empty lists: types, terms and theorems.
+Each line in the next three tables adds one entry to its list. Entries are
+numbered from zero in each list. A number refers to an entry of the same block
+that an earlier line made. The lines before the first `begin` form a block too.
+
+| Type | Meaning |
 | --- | --- |
-| Types | `tv name` for a type variable, `ta name type...` for a constructor application |
-| Terms | `v name type`, `c name type`, `b index type` for free variables, constants and bound variables |
-| Terms | `a function argument`, `l function_type body` for application and abstraction |
-| Inferences | `REFL term`, `TRANS proof proof`, `COMB proof proof`, `ABS variable proof`, `BETA redex` |
-| Inferences | `ASSUME term`, `EQMP equality proof`, `DEDUCT proof proof` |
-| Inferences | `INST proof variable term ...`, `INSTTYPE proof name type ...` |
-| Inferences | `DEF name`, `ABSREP type_name`, `REPABS type_name`, `AXIOM name` |
-| Inferences | `SEALED id` within a file, `NAMED name` from a prior file |
-| Inferences | `COMPUTE term n rules... m equations... k constructors...` |
+| `tv name` | The type variable `name` |
+| `ta name type...` | The type `name` applied to its arguments, in number as declared |
 
-Bound variables use de Bruijn indices, with zero for the nearest binder.
-Inferences produce sequents. Assumptions propagate through congruence,
-transitivity, equality elimination and substitution. Abstraction forbids
-a variable free in a hypothesis. Deduction antisymmetry removes each
-conclusion from the other premise's hypotheses. `COMPUTE` takes indices
-of previously checked characteristic theorems, checked first-order
-equations and constructor terms. The checker evaluates the term itself.
-The [example writer](../author/compute.py) demonstrates the
-argument order for instruction decoding.
+| Term | Meaning |
+| --- | --- |
+| `v name type` | A free variable. Two variables are the same if name and type agree |
+| `c name type` | A constant. The type is an instance of the declared one |
+| `b index type` | A bound variable. Index 0 is the nearest `l`, 1 the next one outside |
+| `a function argument` | Application. The function has type `fun A B`, the argument `A`, the result `B` |
+| `l type body` | Abstraction. `type` is the whole type `fun A B`, `body` has type `B`, index 0 in it has type `A` |
 
-End a block with a binding or export. `define name term` binds a fresh
-constant to a closed expression. `deftype name abs rep proof` uses a
-proved witness for a new type. `seal id proof` keeps a sequent across
-blocks. `lemma name proof term` publishes a closed fact to later files.
-`theorem name proof term` exports a conclusion to the recipient. Both
-compare the claimed term with the checked conclusion. A theorem export
-alone does not create a named lemma.
+A proved entry is a set of hypotheses and a conclusion, all of type `bool`.
+Terms are compared as trees, without regard to entry numbers. `s = t` stands for
+`=` at the type `fun A (fun A bool)` applied to both. In the table `H` and `K`
+are the hypotheses of the first and second premise.
 
-The primitive axioms are `eta`, `select` and `infinity`. The kernels check
-the definitions of the logical constants used by those axioms. See the
-[Go reader](../../hol/check.go) and [Python reader](../../hol/check.py)
-for the complete rule side conditions.
+| Theorem | Result |
+| --- | --- |
+| `REFL t` | `t = t`. No index of `t` is loose |
+| `TRANS p q` | From `a = b` and `b = c`: `a = c` with `H` and `K` |
+| `COMB p q` | From `f = g` and `x = y`: `f x = g y` with `H` and `K` |
+| `ABS x p` | From `s = t`: `(\x. s) = (\x. t)` with `H`. `x` is a variable that is not free in `H` |
+| `BETA t` | `t = u` where `t` is `(\x. s) a` and `u` is `s` with `a` for index 0 |
+| `ASSUME t` | `t` with the hypothesis `t` |
+| `EQMP p q` | From `a = b` and `a`: `b` with `H` and `K` |
+| `DEDUCT p q` | From `a` and `b`: `a = b` with `H` without `b`, and `K` without `a` |
+| `INST p x t x t...` | Puts closed-index terms `t` for the free variables `x` of the same type, all at once, also in `H` |
+| `INSTTYPE p name type...` | Puts types for type variables, all at once, also in `H` |
+| `DEF name` | `name = t` for a constant that a `define` line made |
+| `ABSREP name`, `REPABS name` | The two laws of a new type, see below |
+| `AXIOM name` | One of the three axioms, see below |
+| `SEALED number` | The theorem that an earlier `seal` line of this file kept |
+| `NAMED name` | The theorem of a `lemma` line of an earlier file, not of this one |
+| `COMPUTE t n p... m p... k t...` | `t = v`, see below |
+
+If a variable or type variable stands twice in one `INST` or `INSTTYPE`, the
+first pair counts. Both may have no pair at all.
+
+These lines close a block or use its results. Entries and closing lines may
+alternate in one block. Before a `begin` no closing line is needed: a block
+without one is checked and has no effect. Only `end` asks for a closing line
+directly before it, unless the file has no block.
+
+| Line | Effect |
+| --- | --- |
+| `seal number theorem` | Keeps the theorem, with its hypotheses, for later blocks of this file. A number is used once in a file |
+| `define name term` | A new constant that equals the term |
+| `deftype name abs rep theorem term` | A new type |
+| `lemma name theorem term` | Gives a theorem to later files. A name is used once |
+| `theorem name theorem term` | States a result for the reader |
+
+All `lemma` and `theorem` lines of one file with the same name state the same.
+
+`lemma` and `theorem` need a theorem without hypotheses whose conclusion is
+exactly the term. The term has no free variables. Type variables in it mean
+"for all types". The free variables of a sealed theorem or of an axiom also mean
+"for all values", since `INST` replaces them. A `theorem` line gives no lemma.
+
+### Names
+
+Types and constants have separate names, so a type and a constant may both be
+called `tree`. Lemmas have names of their own as well. A name must be declared
+before its use, by an earlier line or an earlier file, and it is declared only
+once.
+
+These exist from the start: the types `bool`, `ind` (no arguments) and `fun` (two
+arguments), and the constants
+
+```text
+=  : 'a -> 'a -> bool
+@  : ('a -> bool) -> 'a
+```
+
+`define` needs a term without free variables and loose indices. Every type
+variable inside the term also occurs in its type.
+
+`deftype name abs rep theorem term` needs a theorem `P x` without hypotheses.
+The term is this `P x`. A checker compares it with the conclusion, as for a
+`lemma`. So the text shows what the new type consists of. `P` has no free
+variables. `P` is the function and `x` the argument of the outermost
+application. Let `A` be the type of `x`.
+
+- The parameters of the new type are exactly the type variables that occur in
+  `P`, each once. Those that only `x` has do not count. The line does not list
+  them, but `ta name type...` must give one argument for each. They are sorted
+  by bytes, and a name comes before a longer one that starts with it.
+- `abs : A -> name` and `rep : name -> A` become constants. The two names differ.
+- `ABSREP name` is `abs (rep a) = a` for the variable `a` of the new type.
+- `REPABS name` is `P r = (rep (abs r) = r)` for the variable `r` of type `A`.
+- Two `deftype` lines with the same term make two different types.
+
+### Axioms
+
+`AXIOM` is allowed when these ten constants are defined, in this file or an
+earlier one, exactly as follows up to the names of bound variables. A file that
+defines some of them defines all of them.
+
+```text
+T        (\p. p) = (\p. p)
+/\       \p q. (\f. f p q) = (\f. f T T)
+==>      \p q. (p /\ q) = p
+!        \P. P = (\x. T)
+?        \P. !q. (!x. P x ==> q) ==> q
+\/       \p q. !r. (p ==> r) ==> ((q ==> r) ==> r)
+F        !p. p
+~        \p. p ==> F
+ONE_ONE  \f. !x y. (f x = f y) ==> (x = y)
+ONTO     \f. !y. ?x. y = f x
+```
+
+Here `p`, `q`, `r` are of type `bool`, `f` in `/\` is `bool -> bool -> bool`, `x`
+is `'a`, `P` is `'a -> bool`, and `f` in the last two is `'a -> 'b`.
+
+| Axiom | Statement |
+| --- | --- |
+| `eta` | `(\x. f x) = f`, for `f : 'a -> 'b` |
+| `select` | `P x ==> P (@ P)`, for `x : 'a` |
+| `infinity` | `?f. ONE_ONE f /\ ~(ONTO f)`, for `f : ind -> ind` |
+
+### Arithmetic
+
+`COMPUTE t n p1 ... pn m q1 ... qm k c1 ... ck` evaluates `t`, a term without free
+variables and loose indices, and gives `t = v`. It adds no axiom: the `p` are
+theorems that say how the numbers behave, the `q` are defining equations, and the
+`c` are constructors. All `p` and `q` have no hypotheses.
+
+- A numeral is `0`, or `BIT0` and `BIT1` applied to a numeral, lowest bit
+  outside, without a `BIT0` on `0`. It is below 2^128.
+- Each `p` is one of the laws listed as `COMPUTE_RULES` in
+  [check.py](../../hol/check.py), for example `SUC (BIT0 n) = BIT1 n`. An
+  operation (`SUC + * DIFF DIV MOD < <= = COND /\ \/ ~`) may be used only if the
+  laws that `COMPUTE_NEEDS` lists for it are among the `p`.
+- Each `q` is `f x1 ... xj = body`, where `f` is a constant that is not built in,
+  the `x` are different variables, no type variable occurs, and neither an `x`
+  nor the body is a function.
+- The value `v` consists of numerals, `T`, `F` and constructors with all their
+  arguments. `DIFF` below zero, division by zero and results of 2^128 or more are
+  refused.
+
+### Limits
+
+A checker may give up on a valid file when it runs out of room. It then says so
+and does not call the proof wrong. The Go and Python checkers stop `COMPUTE`
+after 40 million steps or 4,000 nested calls. The Pel checker holds 16,777,216
+seal numbers.
+
+The Go and Python checkers also print the statement of each `theorem` line. They
+refuse a statement with a constant that a reader could take for something else,
+such as `42` or `x0`. Allowed are words of letters, digits, `_` and `'` that start
+with a letter or `_`, except `x` followed by digits, and the usual signs of logic
+and arithmetic. The Pel checker prints only the names of the theorems.
 
 ## Receipts and repeated checks
 

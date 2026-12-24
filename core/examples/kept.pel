@@ -223,12 +223,20 @@ lemma typed_even(b: &[u32], c: &[u32], x: usize)
 {}
 
 lemma same_answer(o: &[u32], m: &[u32], told: &[u32], u: &[u8], h: usize, q: usize)
-    requires m.len() == o.len(), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, forall j in HEAD..STATE: m[j] == o[j], forall j in STATE + BOOK..STATE + TABLE: m[j] == o[j], m[STATE + NODES] == o[STATE + NODES], m[STATE + SP] == o[STATE + SP], m[STATE + AGE] == o[STATE + AGE], o[STATE + NODES] * 8 <= MEMO - STORE
+    requires m.len() == o.len(), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, forall j in HEAD..STATE: m[j] == o[j], forall j in STATE + BOOK..STATE + TABLE: m[j] == o[j], m[STATE + NODES] == o[STATE + NODES], m[STATE + SP] == o[STATE + SP], m[STATE + AGE] == o[STATE + AGE], o[STATE + NODES] * 8 <= MEMO - STORE, forall r in 0..o[STATE + NODES]: fine(o[STORE..MEMO], r) == true
     ensures answered(o[STORE..MEMO], o[STATE + BOOK..STATE + TABLE], o[STATE + NODES], u, o[STATE + WORDS..STATE + TABLE], told, h, q) == true ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], u, m[STATE + WORDS..STATE + TABLE], told, h, q) == true
 {
     forall y in 0..u.len(): find_even(u, y, o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], 1048576);
     forall y in 0..1048576: row_even(o[STATE + BOOK..STATE + TABLE], m[STATE + BOOK..STATE + TABLE], y);
+    declared_same(o[STORE..MEMO], m[STORE..MEMO], o[STATE + BOOK..STATE + TABLE], m[STATE + BOOK..STATE + TABLE], o[STATE + NODES], u, o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], h);
     answered_step(o[STORE..MEMO], m[STORE..MEMO], o[STATE + BOOK..STATE + TABLE], m[STATE + BOOK..STATE + TABLE], o[STATE + NODES], m[STATE + NODES], u, o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], told, h, q);
+}
+
+lemma same_backed(o: &[u32], m: &[u32], u: &[u8], x: usize, e: usize)
+    requires m.len() == o.len(), m.len() > STATE + TABLE + 1, forall j in STATE + BOOK..STATE + TABLE: m[j] == o[j]
+    ensures e < 1048576 && backed(o[STATE + BOOK..STATE + TABLE], u, o[STATE + WORDS..STATE + TABLE], x, e) == true ==> backed(m[STATE + BOOK..STATE + TABLE], u, m[STATE + WORDS..STATE + TABLE], x, e) == true
+{
+    if e < 1048576 { backed_even(o[STATE + BOOK..STATE + TABLE], m[STATE + BOOK..STATE + TABLE], u, o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], x, x, e); } else {}
 }
 
 lemma all_past(m: &[u32], v: &[u32], z: &[u32], u: &[u8], g: usize, h: usize)

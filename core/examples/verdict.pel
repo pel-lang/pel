@@ -224,6 +224,8 @@ fn check_text(m: &mut [u32], text: &[u8]) -> (usize, usize)
         let (place, why) = why_table(m[STATE..STATE + TABLE], m[STORE..MEMO], m[STATE + TABLE..m.len()], line);
         return (why, place);
     }
+    let whole = last_end(text);
+    if whole == false { return (NO_END, lines - 1); }
     m[0] = m[0] + 1;
     return (0, lines);
 }
@@ -244,17 +246,22 @@ fn load(path: &[u8], text: &mut [u8]) -> (usize, usize) with io
 }
 
 spec fn is_logic(u: &[u8]) -> bool {
-    sha_word(u, 0) == 3671998286 && sha_word(u, 1) == 2998698484 && sha_word(u, 2) == 1563409730 && sha_word(u, 3) == 3190394570
-        && sha_word(u, 4) == 480321062 && sha_word(u, 5) == 173763742 && sha_word(u, 6) == 592610707 && sha_word(u, 7) == 193180670
+    sha_word(u, 0) == 1756624474 && sha_word(u, 1) == 2222065586 && sha_word(u, 2) == 3015526114 && sha_word(u, 3) == 225943155
+        && sha_word(u, 4) == 1417538146 && sha_word(u, 5) == 1146845708 && sha_word(u, 6) == 3551697563 && sha_word(u, 7) == 394730507
 }
+
+lemma logic_even(a: &[u8], b: &[u8])
+    requires a.len() == b.len(), forall i in 0..a.len(): a[i] == b[i], is_logic(a) == true
+    ensures is_logic(b) == true
+{}
 
 fn known_logic(text: &[u8], m: &mut [u32], out: &mut [u8]) -> bool
     requires m.len() >= HEAD, LINE <= out.len(), text.len() < NONE
     ensures m[0] == old(m[0]), result == true ==> is_logic(text) == true
 {
     let done = sha256(text, m[SUM..HEAD], out);
-    return m[SUM] == 3671998286 && m[SUM + 1] == 2998698484 && m[SUM + 2] == 1563409730 && m[SUM + 3] == 3190394570
-        && m[SUM + 4] == 480321062 && m[SUM + 5] == 173763742 && m[SUM + 6] == 592610707 && m[SUM + 7] == 193180670;
+    return m[SUM] == 1756624474 && m[SUM + 1] == 2222065586 && m[SUM + 2] == 3015526114 && m[SUM + 3] == 225943155
+        && m[SUM + 4] == 1417538146 && m[SUM + 5] == 1146845708 && m[SUM + 6] == 3551697563 && m[SUM + 7] == 394730507;
 }
 
 fn check_file(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> usize with io
@@ -291,13 +298,189 @@ fn check_file(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> us
     return ACCEPTED;
 }
 
+spec fn word_from(a: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if a[n - 1] == 0 { n } else { word_from(a, n - 1) }
+}
+
+spec fn word_value(a: &[u8], from: usize, n: usize) -> usize {
+    if n == 0 { 0 } else { word_value(a, from, n - 1) * 256 + a[from + n - 1] }
+}
+
+spec fn word_says(a: &[u8], from: usize, end: usize, w: usize) -> bool { end - from <= 8 && word_value(a, from, end - from) == w }
+
+spec fn role_after(r: usize, digest: bool, logic: bool, hide: bool) -> usize {
+    if r == 0 { 1 } else if r == 1 && digest == true { 2 } else if r == 1 || r == 2 { if logic == true { 3 } else { 5 } }
+    else if r == 3 && hide == true { 4 } else if r == 5 { 5 } else { 3 }
+}
+
+spec fn word_role(a: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if a[n - 1] != 0 { word_role(a, n - 1) } else {
+        role_after(word_role(a, n - 1), word_says(a, word_from(a, n - 1), n - 1, DIGEST_WORD), word_says(a, word_from(a, n - 1), n - 1, LOGIC_WORD),
+            word_says(a, word_from(a, n - 1), n - 1, HIDE_WORD))
+    }
+}
+
+spec fn files_named(a: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else if a[n - 1] == 0 && word_role(a, n - 1) == 3 && word_says(a, word_from(a, n - 1), n - 1, HIDE_WORD) == false { files_named(a, n - 1) + 1 }
+    else { files_named(a, n - 1) }
+}
+
+spec fn at_word(a: &[u8], from: usize, end: usize) -> bool {
+    from <= end && word_from(a, from) == from && word_from(a, end) == from && word_role(a, end) == word_role(a, from) && files_named(a, end) == files_named(a, from)
+}
+
+spec fn file_at(a: &[u8], from: usize, end: usize) -> bool { at_word(a, from, end) == true && word_role(a, from) == 3 }
+
+spec fn file_counts(a: &[u8], end: usize, n: usize) -> bool { word_role(a, end + 1) == 3 && files_named(a, end + 1) == n + 1 }
+
+lemma names_few(a: &[u8], n: usize)
+    ensures files_named(a, n) <= n
+{
+    induction n;
+}
+
+lemma word_begins(a: &[u8], end: usize)
+    requires a[end] == 0
+    ensures word_from(a, end + 1) == end + 1
+{}
+
+lemma word_zero(a: &[u8])
+    ensures word_from(a, 0) == 0, word_role(a, 0) == 0, files_named(a, 0) == 0
+{}
+
+lemma file_word(a: &[u8], from: usize, end: usize)
+    requires file_at(a, from, end) == true
+    ensures at_word(a, from, end) == true, word_role(a, from) == 3
+{}
+
+lemma file_is(a: &[u8], from: usize, end: usize)
+    requires at_word(a, from, end) == true, word_role(a, from) == 3
+    ensures file_at(a, from, end) == true
+{}
+
+lemma counted_is(a: &[u8], end: usize, n: usize)
+    requires word_role(a, end + 1) == 3, files_named(a, end + 1) == n + 1
+    ensures file_counts(a, end, n) == true
+{}
+
+lemma counted_open(a: &[u8], end: usize, n: usize)
+    requires file_counts(a, end, n) == true
+    ensures word_role(a, end + 1) == 3, files_named(a, end + 1) == n + 1
+{}
+
+lemma word_known(a: &[u8], from: usize, end: usize, c: usize, w: usize)
+    requires end - from <= 8 ==> c == word_value(a, from, end - from), end - from > 8 ==> c == 0, w > 0
+    ensures c == w ==> word_says(a, from, end, w) == true, c != w ==> word_says(a, from, end, w) == false
+{}
+
+lemma role_steps(r: usize, d: bool, l: bool, h: bool)
+    ensures r == 0 ==> role_after(r, d, l, h) == 1, r == 1 && d == true ==> role_after(r, d, l, h) == 2,
+        r == 1 && d == false && l == true ==> role_after(r, d, l, h) == 3, r == 2 && l == true ==> role_after(r, d, l, h) == 3,
+        r == 3 && h == true ==> role_after(r, d, l, h) == 4, r == 3 && h == false ==> role_after(r, d, l, h) == 3, r == 4 ==> role_after(r, d, l, h) == 3
+{}
+
+lemma word_steady(a: &[u8], from: usize, n: usize)
+    requires word_from(a, from) == from, forall i in from..from + n: a[i] != 0
+    ensures at_word(a, from, from + n) == true
+{
+    induction n;
+}
+
+lemma word_facts(a: &[u8], from: usize, end: usize)
+    requires at_word(a, from, end) == true
+    ensures from <= end, word_from(a, from) == from, word_from(a, end) == from, word_role(a, end) == word_role(a, from), files_named(a, end) == files_named(a, from)
+{}
+
+lemma word_turns(a: &[u8], from: usize, end: usize)
+    requires word_from(a, end) == from, a[end] == 0
+    ensures word_role(a, end + 1) == role_after(word_role(a, end), word_says(a, from, end, DIGEST_WORD), word_says(a, from, end, LOGIC_WORD), word_says(a, from, end, HIDE_WORD))
+{}
+
+lemma word_named(a: &[u8], from: usize, end: usize, h: bool)
+    requires word_from(a, end) == from, a[end] == 0, word_says(a, from, end, HIDE_WORD) == h
+    ensures word_role(a, end) == 3 && h == false ==> files_named(a, end + 1) == files_named(a, end) + 1, word_role(a, end) != 3 || h == true ==> files_named(a, end + 1) == files_named(a, end)
+{}
+
+lemma word_past(a: &[u8], from: usize, end: usize, h: bool)
+    requires at_word(a, from, end) == true, a[end] == 0, word_says(a, from, end, HIDE_WORD) == h
+    ensures word_from(a, end + 1) == end + 1,
+        word_role(a, end + 1) == role_after(word_role(a, from), word_says(a, from, end, DIGEST_WORD), word_says(a, from, end, LOGIC_WORD), word_says(a, from, end, HIDE_WORD)),
+        word_role(a, from) == 3 && h == false ==> files_named(a, end + 1) == files_named(a, from) + 1,
+        word_role(a, from) != 3 || h == true ==> files_named(a, end + 1) == files_named(a, from)
+{
+    word_facts(a, from, end);
+    word_turns(a, from, end);
+    word_named(a, from, end, h);
+}
+
+fn word_stop(args: &[u8], from: usize) -> usize
+    requires from <= args.len(), word_from(args, from) == from
+    ensures from <= result, result <= args.len(), result < args.len() ==> args[result] == 0, at_word(args, from, result) == true
+{
+    let mut at = from;
+    while at < args.len()
+        invariant from <= at, at <= args.len(), forall i in from..at: args[i] != 0
+    {
+        if args[at] == 0 {
+            word_steady(args, from, at - from);
+            return at;
+        }
+        at = at + 1;
+    }
+    word_steady(args, from, at - from);
+    return at;
+}
+
+spec fn word_roof(n: usize) -> usize { if n == 0 { 1 } else { word_roof(n - 1) * 256 } }
+
+lemma roof_low(n: usize)
+    requires n < 8
+    ensures word_roof(n) <= 72057594037927936
+{
+    if n == 0 {} else if n == 1 {} else if n == 2 {} else if n == 3 {} else if n == 4 {} else if n == 5 {} else if n == 6 {} else {}
+}
+
+lemma code_next(a: &[u8], from: usize, n: usize)
+    ensures word_value(a, from, n + 1) == word_value(a, from, n) * 256 + a[from + n], word_roof(n + 1) == word_roof(n) * 256
+{}
+
 fn word_code(args: &[u8], from: usize, end: usize) -> usize
     requires from <= end, end <= args.len()
+    ensures end - from <= 8 ==> result == word_value(args, from, end - from), end - from > 8 ==> result == 0
 {
     if end - from > 8 { return 0; }
     let mut x = 0;
-    for i in from..end { x = x << 8 | args[i]; }
+    let mut n = 0;
+    while n < end - from
+        invariant n <= end - from, n <= 8, x < word_roof(n), x == word_value(args, from, n)
+    {
+        roof_low(n);
+        code_next(args, from, n);
+        x = x * 256 + args[from + n];
+        n = n + 1;
+    }
     return x;
+}
+
+fn word_read(args: &[u8], from: usize, end: usize) -> usize
+    requires from <= end, end < args.len(), args[end] == 0, at_word(args, from, end) == true
+    ensures word_role(args, from) == 0 ==> word_role(args, end + 1) == 1, word_role(args, from) == 1 && result == DIGEST_WORD ==> word_role(args, end + 1) == 2,
+        word_role(args, from) == 1 && result == LOGIC_WORD ==> word_role(args, end + 1) == 3, word_role(args, from) == 2 && result == LOGIC_WORD ==> word_role(args, end + 1) == 3,
+        word_role(args, from) == 3 && result == HIDE_WORD ==> word_role(args, end + 1) == 4, word_role(args, from) == 3 && result != HIDE_WORD ==> word_role(args, end + 1) == 3,
+        word_role(args, from) == 4 ==> word_role(args, end + 1) == 3,
+        word_role(args, from) == 3 && result != HIDE_WORD ==> files_named(args, end + 1) == files_named(args, from) + 1,
+        word_role(args, from) != 3 || result == HIDE_WORD ==> files_named(args, end + 1) == files_named(args, from)
+{
+    let c = word_code(args, from, end);
+    let d = c == DIGEST_WORD;
+    let l = c == LOGIC_WORD;
+    let h = c == HIDE_WORD;
+    word_known(args, from, end, c, DIGEST_WORD);
+    word_known(args, from, end, c, LOGIC_WORD);
+    word_known(args, from, end, c, HIDE_WORD);
+    word_past(args, from, end, h);
+    role_steps(word_role(args, from), d, l, h);
+    return c;
 }
 
 fn read_range(args: &[u8], from: usize, end: usize) -> (usize, usize)
@@ -353,55 +536,83 @@ fn usage(out: &mut [u8]) -> usize with io
 }
 
 fn word_after(args: &[u8], end: usize) -> (usize, usize)
-    ensures result.0 <= result.1, result.1 <= args.len(),
-        result.0 == args.len() || result.0 == end + 1, result.1 < args.len() ==> args[result.1] == 0
+    requires end < args.len() ==> args[end] == 0
+    ensures result.0 <= result.1, result.1 <= args.len(), result.1 < args.len() ==> args[result.1] == 0, end >= args.len() ==> result.0 == args.len(),
+        end < args.len() ==> result.0 == end + 1 && at_word(args, end + 1, result.1) == true
 {
     if end >= args.len() { return (args.len(), args.len()); }
-    return (end + 1, string_end(args, end + 1));
+    let from = end + 1;
+    word_begins(args, end);
+    let stop = word_stop(args, from);
+    return (from, stop);
+}
+
+fn first_name(args: &[u8]) -> (usize, usize, usize)
+    ensures result.0 <= result.1, result.1 <= args.len(), result.1 < args.len() ==> args[result.1] == 0,
+        result.0 < args.len() ==> file_at(args, result.0, result.1) == true, result.0 < args.len() ==> files_named(args, result.0) == 0, result.2 <= 1
+{
+    let none = args.len();
+    word_zero(args);
+    let zero = word_stop(args, 0);
+    if zero >= none { return (none, none, 0); }
+    let own = word_read(args, 0, zero);
+    let (one, two) = word_after(args, zero);
+    if two >= none { return (none, none, 0); }
+    let first = word_read(args, one, two);
+    let (three, four) = word_after(args, two);
+    if first == LOGIC_WORD {
+        file_is(args, three, four);
+        return (three, four, 0);
+    }
+    if first != DIGEST_WORD || four >= none { return (none, none, 0); }
+    let second = word_read(args, three, four);
+    if second != LOGIC_WORD { return (none, none, 1); }
+    let (from, end) = word_after(args, four);
+    file_is(args, from, end);
+    return (from, end, 1);
 }
 
 fn first_file(args: &[u8], m: &mut [u32]) -> (usize, usize)
     requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, args.len() < NONE
     ensures result.0 <= result.1, result.1 <= args.len(),
-        result.1 < args.len() ==> args[result.1] == 0, m[0] == 0, m[STATE + NODES] == 0, m[STATE + SP] == 0, m[STATE + AGE] == 0, m[STATE + WORDS] == 0, m[STATE + FILE] == 0,
+        result.1 < args.len() ==> args[result.1] == 0,
+        result.0 < args.len() ==> file_at(args, result.0, result.1) == true, result.0 < args.len() ==> files_named(args, result.0) == 0, m[0] == 0, m[STATE + NODES] == 0, m[STATE + SP] == 0, m[STATE + AGE] == 0, m[STATE + WORDS] == 0, m[STATE + FILE] == 0,
         forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true, forall i in STATE + BOOK..STATE + WORDS: m[i] == 0
 {
     m[0] = 0;
     let clear = trace_begin(m[MEMO..STATE], m[STATE..m.len()]);
-    let (one, two) = argument(args, 1);
-    let mut from = one;
-    let mut end = two;
-    let first = word_code(args, from, end);
-    if first == DIGEST_WORD {
-        m[SHOWN] = 1;
-        let (x, y) = word_after(args, end);
-        from = x;
-        end = y;
-    }
-    let second = word_code(args, from, end);
-    if second != LOGIC_WORD { return (args.len(), args.len()); }
-    return word_after(args, end);
+    let (from, end, shown) = first_name(args);
+    if shown == 1 { m[SHOWN] = 1; }
+    return (from, end);
 }
 
 fn next_file(args: &[u8], m: &mut [u32], start: usize, stop: usize) -> (usize, usize)
-    requires m.len() > STATE + TABLE + 1, start <= stop, stop <= args.len(), stop < args.len() ==> args[stop] == 0
-    ensures result.0 <= result.1, result.1 <= args.len(),
-        result.1 < args.len() ==> args[result.1] == 0,
+    requires m.len() > STATE + TABLE + 1, start <= stop, stop <= args.len(), stop < args.len() ==> args[stop] == 0, file_at(args, start, stop) == true
+    ensures start <= result.0, result.0 <= result.1, result.1 <= args.len(),
+        result.1 < args.len() ==> args[result.1] == 0, result.1 < args.len() ==> file_counts(args, result.1, files_named(args, start)) == true,
         forall c in 0..STATE + LOG + SHUT: m[c] == old(m[c]), forall c in STATE + BOOK..m.len(): m[c] == old(m[c])
 {
     let mut from = start;
     let mut end = stop;
     while from < args.len()
-        invariant from <= end, end <= args.len(), end < args.len() ==> args[end] == 0, m.len() > STATE + TABLE + 1,
+        invariant start <= from, from <= end, end <= args.len(), end < args.len() ==> args[end] == 0, file_at(args, from, end) == true, files_named(args, from) == files_named(args, start), m.len() > STATE + TABLE + 1,
             forall c in 0..STATE + LOG + SHUT: m[c] == old(m[c]), forall c in STATE + BOOK..m.len(): m[c] == old(m[c])
     {
-        let next = word_code(args, from, end);
-        if next != HIDE_WORD { return (from, end); }
+        if end >= args.len() { return (args.len(), args.len()); }
+        file_word(args, from, end);
+        let next = word_read(args, from, end);
+        if next != HIDE_WORD {
+            counted_is(args, end, files_named(args, start));
+            return (from, end);
+        }
         let (u, v) = word_after(args, end);
+        if v >= args.len() { return (args.len(), args.len()); }
+        let range = word_read(args, u, v);
         let (p, r) = read_range(args, u, v);
         if p == 0 || r >= m[0] { return (args.len(), args.len()); }
         let done = set_hidden(m, p, r, 1);
         let (g, k) = word_after(args, v);
+        file_is(args, g, k);
         from = g;
         end = k;
     }

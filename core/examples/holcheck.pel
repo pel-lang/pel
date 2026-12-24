@@ -10,6 +10,7 @@ use verdict;
 pub fn holcheck(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> usize with io
     stack 4096
     requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len()
+    ensures result == ACCEPTED ==> m[0] == files_named(args, args.len())
 {
     if args.len() >= NONE { return usage(out); }
     let (one, two) = first_file(args, m);
@@ -18,7 +19,7 @@ pub fn holcheck(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> 
     if from >= args.len() { return usage(out); }
     let mut some = 0;
     while from < args.len()
-        invariant from <= end, end <= args.len(), m[0] < NONE
+        invariant from <= end, end <= args.len(), m[0] < NONE, end < args.len() ==> args[end] == 0, from < args.len() ==> file_at(args, from, end) == true, m[0] == files_named(args, from)
     {
         let (x, y) = next_file(args, m, from, end);
         if x >= args.len() || y >= args.len() { return usage(out); }
@@ -26,7 +27,10 @@ pub fn holcheck(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> 
         if status != ACCEPTED { return status; }
         if m[0] > 1 && m[STATE + REPORTED] != 0 { some = 1; }
         let shown = set_hidden(m, 1, m[0], 0);
+        counted_open(args, y, files_named(args, from));
         let (g, k) = word_after(args, y);
+        file_is(args, g, k);
+        names_few(args, g);
         if g >= args.len() && m[0] > 1 && some == 0 {
             let e = refuse(args[x..y], out, text[0..0], 0, EMPTY_RUN);
             if e != 0 { return FAILED; }

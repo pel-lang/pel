@@ -20,9 +20,10 @@ def need(ok, why):
 
 
 def num(text):
-    if not (text.isascii() and text.isdigit()):
-        raise Bad(f"{text} is not a number (a negative or malformed reference)")
-    return int(text)
+    if text.isdigit() and text.isascii() and len(text) < 10 and (text[0] != "0" or text == "0"):
+        return int(text)
+    need(text.isascii() and text.isdigit(), f"{text} is not a number (a negative or malformed reference)")
+    raise Bad(f"{text} is not a number of one to nine digits without leading zeros")
 
 
 class Table:
@@ -964,6 +965,39 @@ def byte_list(name):
 
 
 CLOSING = {"seal", "define", "deftype", "theorem", "lemma"}
+HEADER = b"pel-hol-4\n"
+WORDS = {
+    **dict.fromkeys(("begin", "end"), (0, 0)),
+    **dict.fromkeys(("tv", "REFL", "BETA", "ASSUME", "DEF", "ABSREP", "REPABS", "AXIOM", "NAMED", "SEALED"), (1, 0)),
+    **dict.fromkeys(("v", "c", "b", "a", "l", "seal", "define", "TRANS", "COMB", "ABS", "EQMP", "DEDUCT"), (2, 0)),
+    **dict.fromkeys(("theorem", "lemma"), (3, 0)),
+    **dict.fromkeys(("ta", "COMPUTE"), (1, 1)),
+    **dict.fromkeys(("INST", "INSTTYPE"), (1, 2)),
+    "deftype": (5, 0),
+}
+
+
+def header(path, first):
+    old = re.fullmatch(rb"pel-hol-[0-9]{1,3}\n?", first)
+    why = f"the old format {first.decode().strip()}, make the proof again" if old and first.strip() != HEADER.strip() else "unknown format"
+    need(first == HEADER, f"{path}: line 1: {why} (expected pel-hol-4)")
+
+
+def words(raw, earlier):
+    text = raw[:-1].decode("latin-1")
+    parts = text.split(" ")
+    least, more = WORDS.get(parts[0], (-1, 0))
+    rest = len(parts) - 1 - least
+    fits = not rest or more and rest > 0 and not rest % more
+    if fits and raw[-1] == 10 and earlier != "end" and "" not in parts and text.isascii() and text.isprintable():
+        return parts
+    need(raw.endswith(b"\n"), "the last line has no newline (the file was cut short)")
+    need(text, "an empty line")
+    plain = text.isascii() and text.isprintable() and "" not in parts
+    need(plain, "expected words of plain ASCII with one blank between them")
+    need(earlier != "end", "a line after the last line `end`")
+    need(parts[0] in WORDS, f"{parts[0]}: unknown kind of line")
+    raise Bad(f"{parts[0]}: the number of words does not fit this kind of line")
 
 
 def scan(path):
@@ -971,37 +1005,32 @@ def scan(path):
     with open(path, "rb") as f:
         for line in f:
             digest.update(line)
-            first = line.lstrip()[:1]
-            if first == b"b" or first == b"S":
-                parts = line.split()
-                if parts == [b"begin"]:
-                    block += 1
-                elif len(parts) >= 2 and parts[0] == b"SEALED" and parts[1].isascii() and parts[1].isdigit():
-                    last.set(int(parts[1]), block + 1)
+            if line == b"begin\n":
+                block += 1
+            elif line.startswith(b"SEALED ") and line[7:-1].isdigit() and len(line) <= 17:
+                last.set(int(line[7:-1]), block + 1)
     return digest.hexdigest(), last
 
 
 def read(path, proved, axioms, info):
-    type_ids, term_ids, thms, fresh = [], [], [], {}
+    type_ids, term_ids, thms, fresh, stated = [], [], [], {}, {}
     steps = live = 0
     sealed.clear()
     clear_terms()
     before, Stream.last = scan(path)
     Stream.ever, Stream.block, Stream.drop = Ids(), 0, []
-    digest, kind = hashlib.sha256(), ""
+    digest, number, kind = hashlib.sha256(), 1, ""
     with open(path, "rb") as f:
         first = f.readline()
         digest.update(first)
-        need(first == b"pel-hol-3\n", "unknown format")
+        header(path, first)
         for number, raw in enumerate(f, 2):
             digest.update(raw)
+            earlier, kind = kind, "?"
             try:
-                need(raw.endswith(b"\n"), "the last line has no newline (the file was cut short)")
-                kind = "?"
-                args = raw.decode().split()
+                args = words(raw, earlier)
                 kind = args.pop(0)
                 if kind == "begin":
-                    need(not args, "unexpected argument")
                     for ids in (type_ids, term_ids, thms):
                         ids.clear()
                     clear_terms()
@@ -1035,18 +1064,24 @@ def read(path, proved, axioms, info):
                 elif kind == "define":
                     define(args[0], term_ids[num(args[1])])
                 elif kind == "deftype":
-                    define_type(*args[:3], thms[num(args[3])])
+                    witness = thms[num(args[3])]
+                    need(proposition(witness[1]) == term_ids[num(args[4])], "the statement differs")
+                    define_type(*args[:3], witness)
                 elif kind in ("theorem", "lemma"):
                     hyps, concl = thms[num(args[1])]
                     concl = proposition(concl)
                     need(not hyps, "the theorem has hypotheses")
                     need(concl == term_ids[num(args[2])], "the statement differs")
                     need(not term_free[concl], "the theorem has free variables")
+                    saved = freeze(concl)
+                    need(stated.setdefault(args[0], saved) == saved, f"{args[0]} names another statement in this file")
                     if kind == "theorem":
-                        proved.append((args[0], freeze(concl)))
+                        proved.append((args[0], saved))
                     else:
                         need(args[0] not in named and args[0] not in fresh, f"{args[0]} is already proved")
-                        fresh[args[0]] = freeze(concl)
+                        fresh[args[0]] = saved
+                elif kind == "end":
+                    need(not earlier or earlier in CLOSING, "the file ends inside a block")
                 else:
                     thms.append(step(kind, args, thms, type_ids, term_ids))
                     steps += 1
@@ -1054,11 +1089,12 @@ def read(path, proved, axioms, info):
                         axioms.add(args[0])
             except (Bad, IndexError, ValueError, KeyError) as e:
                 raise Bad(f"{path}: line {number}: {kind}: {e}")
+    need(kind == "end", f"{path}: line {number}: the file has no last line `end` (it was cut short)")
     need(digest.hexdigest() == before, f"{path}: the file changed while it was read")
     sealed.clear()
     Stream.last, Stream.ever, Stream.drop = Ids(), Ids(), []
     named.update(fresh)
-    info.update(digest=before, live=live, closed=kind in CLOSING or not kind, fresh=fresh)
+    info.update(digest=before, live=live, fresh=fresh)
     return steps, len(fresh)
 
 
@@ -1132,7 +1168,6 @@ def graph(listing, *options):
             Stream.cur = Delta()
             start, proved, info = time.monotonic(), [], {}
             count, lemmas = read(p, proved, axioms, info)
-            need(info["closed"], "the file ends inside a block (it was cut short)")
             steps += count
             size += os.path.getsize(p)
             Stream.cur.named.update(info["fresh"])
@@ -1174,18 +1209,15 @@ def run(*args):
     outputs = args[len(paths) :]
     need(paths and list(args[: len(paths)]) == paths, "proof files must come first")
     need(len(outputs) % 2 == 0, "each output needs a constant and a file")
-    proved, axioms, steps, cut = [], set(), 0, []
+    proved, axioms, steps = [], set(), 0
     for path in paths:
         start, info = time.monotonic(), {}
         count, lemmas = read(path, proved, axioms, info)
         steps += count
-        if not info["closed"]:
-            cut.append(path)
         if len(paths) > 1:
             print(f"file {path}: {count} steps, {lemmas} lemmas, {time.monotonic() - start:.1f} s, sha256 {info['digest']}, {info['live']} sealed kept at most")
             sys.stdout.flush()
     need(proved, "the file proves nothing")
-    need(not cut, f"{', '.join(cut)}: the file ends inside a block (it was cut short)")
     clear_terms()
     shown = [(label, show(thaw(concl)[0])) for label, concl in proved]
     check_logic()

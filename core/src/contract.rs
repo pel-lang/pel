@@ -378,10 +378,7 @@ impl<E> Graph<E> {
             let memory = shade::memory(b.region, "h".into());
             facts.push(format!("ordinary ({rbase}) ({len}) {memory}"));
             if b.fixed.is_none() {
-                facts.push(format!("{} < WORD", word(b.region.length())));
-            }
-            if b.unit.stride != 1 {
-                facts.push(format!("{len} < WORD"));
+                facts.push(format!("{len} < {LONGEST}"));
             }
             for prev in &self.signature.buffers[..pos] {
                 let apart = !b.shade() && !prev.shade();

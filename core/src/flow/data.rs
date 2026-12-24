@@ -32,9 +32,13 @@ impl Data {
             entry: wipe::entry(&function.signature, 1 + function.others.len()),
             ..Self::default()
         };
-        for table in &function.tables {
-            let buffer = function.signature.buffer(&table.name);
+        let owners = [function].into_iter().chain(&function.helpers);
+        for (owner, table) in owners.flat_map(|f| f.tables.iter().map(move |t| (f, t))) {
+            let buffer = owner.signature.buffer(&table.name);
             let slot = buffer.ok_or("missing table")?.region.0;
+            if out.blocks.iter().any(|b| b.slot == slot) {
+                continue;
+            }
             let mut values = Vec::new();
             for i in 0..table.count {
                 let found = sample::constant(flow, table.spec, i);

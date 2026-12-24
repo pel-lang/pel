@@ -1,0 +1,39 @@
+use terms: THM, fine, recalled, field;
+use moved;
+use derive;
+
+fn flip(o: &[u32], a: &[u32], m: &[u32]) -> usize
+    requires o.len() == 80, a.len() == 80, m.len() == 10, derived(o, 9) == true, m[9] == 1, forall e in 0..10: m[e] * 8 <= a.len(), forall e in 0..10: copied(o, a, m, e, m[e] - 1) == true
+    ensures derived(a, 0) == true
+{
+    by_copy(o, a, m, 9);
+    return 0;
+}
+
+fn swap(a: &[u32], c: &[u32], m: &[u32], s: usize) -> usize
+    requires a.len() == 80, m.len() == 10, derived(a, 0) == true, a[0] == THM, a[1] == 2, a[2] == 9, a[3] == 0,
+        c.len() >= 80, s < 7, c[56] == THM, c[57] == 1, c[58] == s, c[59] == 0, m[0] == 8, m[2] == 2, m[9] == s + 1
+    ensures derived(c, 7) == true
+{
+    by_copy(a, c, m, 0);
+    return 0;
+}
+
+fn cells(a: &[u32], b: &[u32]) -> usize
+    requires a.len() == 80, b.len() == 80, derived(a, 0) == true, forall x in 0..8: b[x] == a[x]
+    ensures derived(b, 0) == true
+{
+    by_cells(a, b, 0);
+    return 0;
+}
+
+pub fn start(e: &mut [u32]) -> usize
+{
+    let z = 1;
+    if z == 2 {
+        let a = flip(e, e, e);
+        let b = swap(e, e, e, 1);
+        return cells(e, e);
+    }
+    return 0;
+}

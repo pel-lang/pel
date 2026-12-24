@@ -1,7 +1,7 @@
 use super::bytes::{Shape, Single};
 use super::spec::{Actual, Tree, View};
 use super::{plain, Claim, Fact, Flow, Logic, Names, Node, Path, Slot, Term};
-use crate::model::{Cmp, Region, Size, Width};
+use crate::model::{Cmp, Region, Size, Width, LONGEST};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -11,6 +11,8 @@ const WORK: usize = 100_000_000;
 pub(super) const STOPPED: &str = "\u{6}";
 const LIGHT: usize = 30_000;
 const BRIEF: usize = 400;
+const NEED: usize = 1_000_000;
+const VAIN: usize = 2;
 const DOMAIN: u64 = 64;
 const SPLITS: usize = 24;
 const DEPTH: usize = 3;
@@ -109,6 +111,7 @@ pub(super) struct Solver<'a> {
     lead: bool,
     limit: usize,
     most: usize,
+    vain: std::collections::HashMap<Fact, usize>,
     open: bool,
     focus: Option<Focus>,
     live: Vec<Term>,
@@ -147,6 +150,7 @@ impl<'a> Solver<'a> {
             lead: false,
             limit: STEPS,
             most: WORK,
+            vain: std::collections::HashMap::new(),
             open: false,
             focus: None,
             live: Vec::new(),
@@ -192,8 +196,31 @@ impl<'a> Solver<'a> {
                 };
                 solver.prove(known, base, goal)
             })
-            .or_else(|| Self::ended(flow, known, base, goal));
+            .or_else(|| Self::ended(flow, known, base, goal))
+            .or_else(|| Self::roomy(flow, known, base, goal));
         found.or_else(|| stopped.then(|| STOPPED.to_string()))
+    }
+
+    fn roomy(flow: &Flow, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
+        let ends = [goal.goal.0, goal.goal.2];
+        let far = |x: Term| flow.number(x).is_some_and(|n| n >= LONGEST - 1);
+        if !ends.into_iter().any(far) {
+            return None;
+        }
+        let mut flow = flow.clone();
+        let rooms = std::mem::take(&mut flow.rooms);
+        let (max, most) = (flow.constant(u64::MAX), flow.constant(LONGEST - 1));
+        let mut facts = base.to_vec();
+        for region in rooms {
+            let size = flow.extent(region);
+            if base.contains(&Fact(size, Cmp::Le, max)) {
+                facts.push(Fact(size, Cmp::Le, most));
+            }
+        }
+        if facts.len() == base.len() {
+            return None;
+        }
+        Self::fully(&flow, known, &facts, goal).filter(|t| t != STOPPED)
     }
 
     fn led(flow: &Flow, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -686,7 +713,8 @@ impl<'a> Solver<'a> {
                 if let Some(guard) = self.doubt(&s, goal).filter(|_| !direct) {
                     return self.split(&s, guard, goal, splits);
                 }
-                return match self.domain(&s, &atoms) {
+                let range = self.domain(&s, &atoms);
+                return match range.or_else(|| self.placed(&s, goal, &atoms)) {
                     Some((from, x, last)) => {
                         self.enumerate(&s, (from, x), (0, last), goal, splits - 1)
                     }
@@ -759,6 +787,10 @@ impl<'a> Solver<'a> {
     fn split(&mut self, s: &State, guard: Fact, goal: Fact, splits: usize) -> bool {
         let guard = match guard.1 {
             Cmp::Ne => guard.invert(),
+            _ => guard,
+        };
+        let guard = match (self.flow.number(guard.0), guard.1, self.flow.node(guard.2)) {
+            (Some(0), Cmp::Le, Node::Sub(a, b)) => Fact(b, Cmp::Le, a),
             _ => guard,
         };
         let text = self.state(guard);
@@ -1428,6 +1460,9 @@ impl<'a> Solver<'a> {
             Node::Bits(Logic::Share, ..) => {
                 "simp [asdiv_def, asgn_def, amag_def, aneg_def, alim_def, WORD_def]"
             }
+            Node::Bits(Logic::And | Logic::Or | Logic::Xor, ..) => {
+                "simp [BAND_def, BOR_def, BXOR_def, bitw_num, and_bit_def, or_bit_def, xor_bit_def]"
+            }
             _ => "simp [pow2_num]",
         });
         self.learn(s, Fact(x, Cmp::Eq, result), &proof);
@@ -1469,6 +1504,49 @@ impl<'a> Solver<'a> {
         let shift = self.smallest(s, shifts);
         let zero = self.flow.constant(0);
         shift.map(|(x, last)| (zero, x, last)).or(self.spot)
+    }
+
+    fn placed(&mut self, s: &State, goal: Fact, atoms: &[Term]) -> Option<(Term, Term, u64)> {
+        let mut reads = self.atoms(&[], goal);
+        let mut next = 0;
+        while let Some(&x) = reads.get(next) {
+            next += 1;
+            let Node::Load(memory, region, j, size) = self.flow.node(x) else {
+                continue;
+            };
+            for &Fact(a, op, b) in &s.facts {
+                if op == Cmp::Eq && a == x && !reads.contains(&b) {
+                    reads.push(b);
+                }
+            }
+            let same = atoms.iter().filter_map(|&y| match self.flow.node(y) {
+                Node::Load(m, r, i, w) if y != x && (m, r, w) == (memory, region, size) => Some(i),
+                _ => None,
+            });
+            let places = same.collect::<Vec<_>>();
+            for &from in &places {
+                if !self.flow.entails(&s.facts, Fact(from, Cmp::Le, j)) {
+                    continue;
+                }
+                let mut last = None;
+                for n in 1..=DOMAIN.min(places.len() as u64) {
+                    let n = self.flow.constant(n);
+                    let next = self.flow.term(Node::Add(from, n));
+                    if self.flow.entails(&s.facts, Fact(j, Cmp::Lt, next)) {
+                        last = self.flow.number(n).map(|n| n - 1);
+                        break;
+                    }
+                    let known = |&i: &Term| self.flow.entails(&s.facts, Fact(i, Cmp::Eq, next));
+                    if !places.iter().any(known) {
+                        break;
+                    }
+                }
+                if let Some(last) = last.filter(|&n| n > 0) {
+                    return Some((from, j, last));
+                }
+            }
+        }
+        None
     }
 
     fn counted(&self, s: &State, atoms: &[Term]) -> Option<(Term, u64)> {
@@ -2095,12 +2173,18 @@ impl<'a> Solver<'a> {
                 None => self.spot = Some((i, j, wrote.bytes() - 1)),
             }
             return false;
+        } else if !self.flow.entails(&s.facts, same.invert()) {
+            pending.push(same);
+            return false;
         } else {
-            pending.push(if self.flow.entails(&s.facts, same.invert()) {
-                Fact(stop, Cmp::Le, i)
+            let [below, above] = [Fact(stop, Cmp::Le, i), Fact(end, Cmp::Le, j)];
+            if kind != "store_put" || !self.flow.entails(&s.facts, below.invert()) {
+                pending.push(below);
+            } else if !self.flow.entails(&s.facts, above.invert()) {
+                pending.push(above);
             } else {
-                same
-            });
+                self.spot = Some((i, j, wrote.bytes() - 1));
+            }
             return false;
         };
         if at != to {
@@ -2132,7 +2216,14 @@ impl<'a> Solver<'a> {
             _ if side == "same" => format!(" \"{}\"", read.bytes()),
             _ => format!(" \"{}\" \"{}\"", wrote.bytes(), read.bytes()),
         };
-        let mut close = format!(" {ARITH}").repeat(facts.len());
+        let between = match side {
+            "below" | "above" => self.between(s, facts[0]),
+            _ => None,
+        };
+        let mut close = match between {
+            Some(few) => format!(" {{ {ARITH} | {few} }}"),
+            None => format!(" {ARITH}").repeat(facts.len()),
+        };
         if side == "same" && kind == "store_load" {
             close.push_str(" { rewrite [read_limits]; arith }");
         }
@@ -2176,6 +2267,29 @@ impl<'a> Solver<'a> {
         }
         self.learn(s, Fact(x, Cmp::Eq, result), "assumption");
         true
+    }
+
+    fn between(&self, s: &State, goal: Fact) -> Option<String> {
+        if self.flow.entails(&[], goal) {
+            return None;
+        }
+        let own = self.flow.scope(goal);
+        let one = |f: &&Fact| {
+            let used = self.flow.scope(**f);
+            let mut other = used.iter().filter(|p| !own.contains(p));
+            let found = other.next().copied();
+            found.filter(|_| f.1 != Cmp::Ne && other.next().is_none())
+        };
+        let near = s.facts.iter().filter_map(|f| Some((one(&f)?, *f)));
+        let near = near.collect::<Vec<_>>();
+        let found = near.iter().enumerate().find_map(|(i, &(p, a))| {
+            let rest = near[i + 1..].iter().filter(|x| x.0 == p);
+            let mut pairs = rest.map(|&(_, b)| [a, b]);
+            pairs.find(|pair| self.flow.entails(pair, goal))
+        })?;
+        let [a, b] = found.map(|f| self.state(f));
+        let goal = self.state(goal);
+        Some(format!("{{ have few \"{a} ==> {b} ==> {goal}\" {{ only []; intro; {ARITH} }}; apply few >> assumption }}"))
     }
 
     fn within(&mut self, s: &State, i: Term, j: Term, wrote: Size) -> Option<u64> {
@@ -3350,14 +3464,24 @@ impl<'a> Solver<'a> {
         let zero = self.flow.constant(0);
         let reach = self.flow.specs[k].reach.clone().unwrap_or_default();
         let reach = reach.into_iter().map(|(w, end)| (w, zero, end)).collect();
-        let framed = self.flow.framed_here(k, a, &s.facts);
+        let ends = carry.whole.map(|w| w.1).unwrap_or_default();
         s.paired.insert((x, y, splits));
+        let near = carry.near.is_some() && !carry.ranges.is_empty();
+        let framed = self.flow.framed_here(k, a, &s.facts) || !near && self.supplied(s, k, a);
         let ways = [
             ("near", carry.ranges, Vec::new(), carry.near.is_some()),
             ("same", reach, carry.needs, framed),
+            ("whole", Vec::new(), Vec::new(), !ends.is_empty()),
         ];
         let found = ways.into_iter().find_map(|(kind, ranges, needs, ready)| {
             let mark = self.out.len();
+            let ranges = match kind {
+                "whole" => {
+                    let ends = ends.iter().map(|(w, end)| (*w, zero, self.flow.end(end)));
+                    ends.collect()
+                }
+                _ => ranges,
+            };
             if !ready || ranges.is_empty() {
                 return None;
             }
@@ -3413,6 +3537,108 @@ impl<'a> Solver<'a> {
         );
         self.learn(s, Fact(x, Cmp::Eq, y), &proof);
         true
+    }
+
+    fn supplied(&mut self, s: &State, k: usize, list: usize) -> bool {
+        if self.flow.specs[k].reach.is_none() {
+            return false;
+        }
+        let mark = self.out.len();
+        for need in self.flow.wanting(k, list, &s.facts) {
+            if !self.supply(s, &need) {
+                self.out.truncate(mark);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn ordered(&self, s: &State, need: &Claim) -> bool {
+        let ends = need.bound.map(|(_, low, high)| Fact(low, Cmp::Lt, high));
+        let parts = ends.iter().chain(&need.guards).chain([&need.goal]);
+        let mut gaps = parts.flat_map(|f| self.gaps(f));
+        gaps.all(|(a, b)| self.flow.entails(&s.facts, Fact(b, Cmp::Le, a)))
+    }
+
+    fn supply(&mut self, s: &State, need: &Claim) -> bool {
+        if !self.ordered(s, need) {
+            return false;
+        }
+        let name = self.fresh("need");
+        let text = self.flow.announce(need, &plain);
+        self.line(&format!("have {name} \"{text}\""));
+        self.line("{ intro");
+        let part = self.fresh("part");
+        let text = self.state(need.goal);
+        self.line(&format!("have {part} \"{text}\""));
+        self.line("{");
+        let mut next = s.clone();
+        next.nested = true;
+        next.inside = true;
+        if let Some((p, low, high)) = need.bound {
+            let x = self.flow.term(Node::Param(p));
+            next.facts
+                .extend([Fact(low, Cmp::Le, x), Fact(x, Cmp::Lt, high)]);
+        }
+        next.facts.extend(&need.guards);
+        let (limit, steps, mark) = (self.limit, self.steps, self.out.len());
+        self.limit = (steps + CUT).min(limit);
+        let few = self.about(&next, need);
+        let found = self.aside(few, need.goal) || {
+            self.steps = steps;
+            self.out.truncate(mark);
+            self.patiently(next, need.goal)
+        };
+        self.limit = limit;
+        if !found {
+            self.steps = steps;
+            return false;
+        }
+        self.line("}");
+        self.line("assumption }");
+        true
+    }
+
+    fn patiently(&mut self, s: State, goal: Fact) -> bool {
+        if self.vain.get(&goal).is_some_and(|&n| n >= VAIN) {
+            return false;
+        }
+        let most = self.most;
+        self.most = most.min(self.flow.work.get() + NEED);
+        let found = self.aside(s, goal);
+        self.most = most;
+        if !found {
+            *self.vain.entry(goal).or_default() += 1;
+        }
+        found
+    }
+
+    fn about(&mut self, s: &State, need: &Claim) -> State {
+        let mut named = Vec::new();
+        for f in need.guards.iter().chain([&need.goal]) {
+            self.flow.subterms(f.0, &mut named);
+            self.flow.subterms(f.2, &mut named);
+        }
+        if let Some((_, low, high)) = need.bound {
+            self.flow.subterms(low, &mut named);
+            self.flow.subterms(high, &mut named);
+        }
+        let named = named.into_iter().collect::<BTreeSet<_>>();
+        let mut few = s.clone();
+        few.rules.clear();
+        few.cases.clear();
+        few.facts.retain(|f| {
+            let mut own = Vec::new();
+            self.flow.subterms(f.0, &mut own);
+            self.flow.subterms(f.2, &mut own);
+            let plain = |&x: &Term| self.flow.number(x).is_some() || named.contains(&x);
+            let leaf = |x: &Term| {
+                let node = self.flow.node(*x);
+                matches!(node, Node::Add(..) | Node::Mul(..) | Node::Sub(..))
+            };
+            own.iter().all(|x| plain(x) || leaf(x))
+        });
+        few
     }
 
     fn agree(&mut self, s: &State, views: [View; 2], [low, high]: [Term; 2]) -> Option<String> {

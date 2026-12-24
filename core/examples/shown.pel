@@ -1,0 +1,30 @@
+use terms: fine, new, NIL;
+use trace: last_byte;
+use replay: NAMED_ROOM, BOOK, WORDS, TABLE, NODES, EMPTY, at_cell;
+use verdict: STORE, MEMO, STATE;
+use vouch;
+use derive;
+
+spec fn shown_files(u: &[u8], k: usize, h: usize) -> bool {
+    rule shown_logic(u: &[u8])
+        requires topped(u, 0) == true
+        ensures shown_files(u, 1, LOGIC_END) == true;
+    rule next_shown(u: &[u8], k: usize, g: usize, h: usize, a: &[u32], b: &[u32], n: usize, w: &[u32], v: &[u32])
+        requires shown_files(u, k, g) == true, topped(u, g) == true, g < h, h <= u.len(), last_byte(u, h) == 10,
+            n * 8 <= a.len(), b.len() == TABLE - BOOK, w.len() == TABLE - WORDS, v.len() == NAMED_ROOM,
+            forall i in 0..n: fine(a, i) == true, forall i in 0..n: new(a, i, i) == true, all_grounded(a, n) == true, EMPTY < n, at_cell(a, EMPTY * 8) == NIL, fixed_words(w, 7) == true, forall i in 0..w[0]: others(w, i, w[0]) == true,
+            forall y in 0..h: answered(a, b, n, u, w, v, y, g) == true
+        ensures shown_files(u, k + 1, h) == true;
+}
+
+lemma shown_next(m: &[u32], v: &[u32], u: &[u8], k: usize, g: usize, h: usize)
+    requires m.len() > STATE + TABLE + 1, m[STATE + NODES] * 8 <= MEMO - STORE, v.len() == NAMED_ROOM, h <= u.len(),
+        shown_files(u, k, g) == true, topped(u, g) == true, g < h, last_byte(u, h) == 10,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true, all_grounded(m[STORE..MEMO], m[STATE + NODES]) == true,
+        EMPTY < m[STATE + NODES], m[STORE + EMPTY * 8] == NIL, forall i in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], i, m[STATE + WORDS]) == true,
+        fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true,
+        forall x in 0..h: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], u, m[STATE + WORDS..STATE + TABLE], v, x, g) == true
+    ensures shown_files(u, k + 1, h) == true
+{
+    next_shown(u, k, g, h, m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], m[STATE + WORDS..STATE + TABLE], v);
+}

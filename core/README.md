@@ -201,9 +201,9 @@ the newline.
 
 ```pel
 fn header(input: &[u8]) -> bool
-    ensures result == input.starts_with(b"pel-hol-3\n")
+    ensures result == input.starts_with(b"pel-hol-4\n")
 {
-    return input.starts_with(b"pel-hol-3\n");
+    return input.starts_with(b"pel-hol-4\n");
 }
 ```
 
@@ -473,6 +473,10 @@ Run `python3 -IB core/tests/whole.py` on request. It proves the kernel of the ch
 six functions such as `trace_check`, each as one linked image. This takes minutes
 and up to 3 GB of memory. Add `--python` to replay the proofs with the Python
 receiver as well.
+
+A policy over a slice must repeat that the slice is
+[shorter than 2^63 bytes](../docs/reference.md#the-length-of-a-slice). The claim holds only for
+such slices, so a policy without the condition has no proof.
 
 ## Checking a prefix
 

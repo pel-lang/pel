@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 ta bool
 v y 0
 define open 0
@@ -10,3 +10,4 @@ c open 0
 a 1 2
 a 3 0
 theorem bad 0 4
+end

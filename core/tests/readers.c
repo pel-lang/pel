@@ -77,7 +77,7 @@ static size_t block_start(const uint8_t *s, size_t n, size_t pos) {
 }
 
 static void binary_bounds(uint8_t *end) {
-    const uint8_t input[] = "pel-hol-3\nbegin\nta bool\n";
+    const uint8_t input[] = "pel-hol-4\nbegin\nta bool\n";
     for (size_t n = 0; n < sizeof input; ++n) {
         uint8_t *s = end - n;
         if (n)

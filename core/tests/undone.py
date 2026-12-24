@@ -191,7 +191,8 @@ class Block:
             m = self.rule(f"COMB {m} {s}")
             m = self.rule(f"EQMP {m} {s}")
             m = self.rule(f"EQMP {m} {r}")
-            self.lines.append(f"deftype {o[1]} abs{o[1]} rep{o[1]} {m}")
+            p = self.term(app(i, j))
+            self.lines.append(f"deftype {o[1]} abs{o[1]} rep{o[1]} {m} {p}")
         elif k == "swap":
             a = self.fact(o[2])
             self.lines.append(f"theorem {o[1]}{{}} {self.rule(f'EQMP {a} {a}')} {self.term(T)}")
@@ -367,14 +368,14 @@ def make(rng, tag, earlier, before, blocks, fill, counts=False):
 
 
 def text(blocks, front=None):
-    front, laws = front or ("pel-hol-3\n", ())
+    front, laws = front or ("pel-hol-4\n", ())
     out = [front.rstrip("\n")]
     for i, ops in enumerate(blocks):
         b = Block(i, laws)
         for o in ops:
             b.op(o)
         out += b.lines
-    return "\n".join(out) + "\n"
+    return "\n".join([*out, "end", ""])
 
 
 def faults(rng, w, first, last):
@@ -457,7 +458,7 @@ def unclosed(length):
     open_one.rule(f"REFL {open_one.term(t)}")
     last.op(("fill", 1, length))
     last.op(("theorem", "two", ("def", "one"), eq(BOOL, const("one"), eq(B1, same(BOOL), same(BOOL)))))
-    return "\n".join(["pel-hol-3", *first.lines, *open_one.lines, *last.lines]) + "\n"
+    return "\n".join(["pel-hol-4", *first.lines, *open_one.lines, *last.lines, "end", ""])
 
 
 def ask(binary, logic, files):

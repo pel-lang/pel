@@ -1,0 +1,167 @@
+use terms: THM, NONE, fine, recalled, field, new;
+use moved;
+use forget;
+use replay: LOG;
+
+spec fn derived(a: &[u32], i: usize) -> bool {
+    rule by_rule(a: &[u32], i: usize)
+        requires i < NONE, (i + 1) * 8 <= a.len(), forall x in 0..(i + 1) * 8: a[x] <= NONE,
+            forall j in 0..i + 1: fine(a, j) == true, forall j in 0..i + 1: new(a, j, j) == true, field(a, i, 0) == THM, recalled(a, i) == false,
+            forall j in 0..i: field(a, j, 0) == THM ==> derived(a, j) == true
+        ensures derived(a, i) == true;
+    rule by_copy(o: &[u32], a: &[u32], m: &[u32], i: usize)
+        requires i < m.len(), (i + 1) * 8 <= o.len(), m[i] != 0, forall e in 0..i + 1: m[e] != 0 ==> m[e] * 8 <= a.len(),
+            forall e in 0..i + 1: m[e] != 0 ==> copied(o, a, m, e, m[e] - 1) == true, derived(o, i) == true,
+            forall j in 0..m[i]: fine(a, j) == true, forall j in 0..m[i]: new(a, j, j) == true
+        ensures derived(a, m[i] - 1) == true;
+    rule by_cells(a: &[u32], b: &[u32], i: usize)
+        requires (i + 1) * 8 <= a.len(), (i + 1) * 8 <= b.len(), forall x in 0..(i + 1) * 8: b[x] == a[x], derived(a, i) == true
+        ensures derived(b, i) == true;
+}
+
+spec fn grounded(a: &[u32], i: usize) -> bool { field(a, i, 0) == THM ==> derived(a, i) == true }
+
+lemma ground_same(a: &[u32], b: &[u32], n: usize)
+    requires n * 8 <= a.len(), n * 8 <= b.len(), forall x in 0..n * 8: b[x] == a[x], forall j in 0..n: grounded(a, j) == true
+    ensures forall j in 0..n: grounded(b, j) == true
+{
+    induction n;
+    if field(b, n - 1, 0) == THM { by_cells(a, b, n - 1); }
+}
+
+lemma ground_new(a: &[u32], from: usize, n: usize)
+    requires n < NONE, n * 8 <= a.len(), forall x in 0..n * 8: a[x] <= NONE, forall j in 0..n: fine(a, j) == true, forall j in 0..n: new(a, j, j) == true, forall j in 0..from: grounded(a, j) == true,
+        forall j in from..n: recalled(a, j) == false
+    ensures forall j in 0..n: grounded(a, j) == true
+{
+    induction n;
+    if field(a, n - 1, 0) == THM && n > from { by_rule(a, n - 1); }
+}
+
+lemma ground_step(o: &[u32], a: &[u32], from: usize, n: usize)
+    requires from <= n, n < NONE, n * 8 <= a.len(), forall x in 0..n * 8: a[x] <= NONE, from * 8 <= o.len(), forall x in 0..from * 8: a[x] == o[x], forall j in 0..from: grounded(o, j) == true,
+        forall j in 0..n: fine(a, j) == true, forall j in 0..n: new(a, j, j) == true, forall j in from..n: recalled(a, j) == false
+    ensures forall j in 0..n: grounded(a, j) == true
+{
+    ground_same(o, a, from);
+    ground_new(a, from, n);
+}
+
+lemma copied_near(b: &[u32], a: &[u32], c: &[u32], m: &[u32], i: usize, j: usize)
+    requires forall e in j * 8..j * 8 + 8: c[e] == a[e]
+    ensures copied(b, a, m, i, j) == true ==> copied(b, c, m, i, j) == true
+{}
+
+lemma copied_low(o: &[u32], a: &[u32], m: &[u32], low: usize, n: usize, e: usize)
+    requires low <= n, low <= m.len(), n * 8 <= o.len(), n * 8 <= a.len(), forall c in 0..low: m[c] == c + 1, forall c in 0..low * 8: a[c] == o[c],
+        forall c in 0..n: upheld(o, c) == true, e < low
+    ensures copied(o, a, m, e, e) == true
+{
+    kids_low(o, e);
+    heights(o, n, e, e + 1);
+    height_low(m, low, field(o, e, 6));
+    went_low(m, low, field(o, e, 1));
+    went_low(m, low, field(o, e, 2));
+    went_low(m, low, field(o, e, 3));
+    sent_own(m, first(field(o, e, 0), field(o, e, 2), field(o, e, 3)), field(o, e, 1));
+    sent_own(m, second(field(o, e, 0)), field(o, e, 2));
+    sent_own(m, third(field(o, e, 0)), field(o, e, 3));
+    low_copied(o, m, e);
+    copied_near(o, o, a, m, e, e);
+}
+
+spec fn carried(o: &[u32], a: &[u32], m: &[u32], i: usize) -> bool { if m[i] == 0 { true } else { m[i] * 8 <= a.len() && copied(o, a, m, i, m[i] - 1) } }
+
+lemma carry_over(o: &[u32], a: &[u32], s: &[u32], i: usize)
+    requires s.len() >= LOG + NODE_ROOM, i < NODE_ROOM, s[LOG + i] != 0 ==> s[LOG + i] * 8 <= a.len(), s[LOG + i] != 0 ==> copied(o, a, s[LOG..LOG + NODE_ROOM], i, s[LOG + i] - 1) == true
+    ensures carried(o, a, s[LOG..LOG + NODE_ROOM], i) == true
+{}
+
+lemma copied_every(o: &[u32], a: &[u32], m: &[u32], low: usize, n: usize, e: usize)
+    requires low <= n, n <= m.len(), n * 8 <= o.len(), n * 8 <= a.len(), forall c in 0..low: m[c] == c + 1, forall c in 0..low * 8: a[c] == o[c],
+        forall c in 0..n: upheld(o, c) == true, forall c in low..n: carried(o, a, m, c) == true
+    ensures e < n && m[e] != 0 ==> m[e] * 8 <= a.len(), e < n && m[e] != 0 ==> copied(o, a, m, e, m[e] - 1) == true
+{
+    if e < low { copied_low(o, a, m, low, n, e); } else {}
+}
+
+lemma ground_moved(o: &[u32], a: &[u32], m: &[u32], n: usize, to: usize, i: usize)
+    requires n <= m.len(), n * 8 <= o.len(), forall e in 0..n: m[e] != 0 ==> m[e] * 8 <= a.len(), forall e in 0..n: m[e] != 0 ==> copied(o, a, m, e, m[e] - 1) == true, forall e in 0..n: grounded(o, e) == true, forall j in 0..to: fine(a, j) == true, forall j in 0..to: new(a, j, j) == true
+    ensures i < n && m[i] != 0 && m[i] <= to ==> grounded(a, m[i] - 1) == true
+{
+    if i < n && m[i] != 0 && m[i] <= to {
+        if field(a, m[i] - 1, 0) == THM { by_copy(o, a, m, i); } else {}
+    } else {}
+}
+
+lemma ground_came(a: &[u32], m: &[u32], n: usize, to: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: m[e] != 0 && m[e] <= to ==> grounded(a, m[e] - 1) == true
+    ensures j < to && came(m, n, j) == true ==> grounded(a, j) == true
+{
+    induction n;
+}
+
+lemma ground_map(o: &[u32], a: &[u32], m: &[u32], low: usize, n: usize, to: usize)
+    requires low <= n, n <= m.len(), n * 8 <= o.len(), n * 8 <= a.len(), forall c in 0..low: m[c] == c + 1, forall c in 0..low * 8: a[c] == o[c],
+        forall c in 0..n: fine(o, c) == true, forall c in low..n: carried(o, a, m, c) == true,
+        forall j in low..to: came(m, n, j) == true, forall e in 0..n: grounded(o, e) == true, forall j in 0..to: fine(a, j) == true, forall j in 0..to: new(a, j, j) == true
+    ensures forall j in 0..to: grounded(a, j) == true
+{
+    forall c in 0..n: upheld_fine(o, c);
+    forall e in 0..n: copied_every(o, a, m, low, n, e);
+    forall e in 0..n: ground_moved(o, a, m, n, to, e);
+    forall j in 0..low: came_from(m, n, j, j);
+    forall j in 0..to: ground_came(a, m, n, to, j);
+}
+
+spec fn all_grounded(a: &[u32], n: usize) -> bool { if n == 0 { true } else { all_grounded(a, n - 1) && grounded(a, n - 1) } }
+
+lemma grounded_at(a: &[u32], n: usize, j: usize)
+    ensures all_grounded(a, n) == true && j < n ==> grounded(a, j) == true
+{
+    induction n;
+}
+
+lemma grounded_shut(a: &[u32], n: usize, m: usize)
+    requires forall j in 0..m: grounded(a, j) == true
+    ensures n <= m ==> all_grounded(a, n) == true
+{
+    induction n;
+}
+
+lemma grounded_open(a: &[u32], n: usize)
+    requires all_grounded(a, n) == true
+    ensures forall j in 0..n: grounded(a, j) == true
+{
+    forall j in 0..n: grounded_at(a, n, j);
+}
+
+lemma root_same(a: &[u32], b: &[u32], n: usize)
+    requires n * 8 <= a.len(), n * 8 <= b.len(), forall x in 0..n * 8: b[x] == a[x], all_grounded(a, n) == true
+    ensures all_grounded(b, n) == true
+{
+    grounded_open(a, n);
+    ground_same(a, b, n);
+    grounded_shut(b, n, n);
+}
+
+lemma root_step(o: &[u32], a: &[u32], from: usize, n: usize)
+    requires from <= n, n < NONE, n * 8 <= a.len(), forall x in 0..n * 8: a[x] <= NONE, from * 8 <= o.len(), forall x in 0..from * 8: a[x] == o[x], all_grounded(o, from) == true,
+        forall j in 0..n: fine(a, j) == true, forall j in 0..n: new(a, j, j) == true, forall j in from..n: recalled(a, j) == false
+    ensures all_grounded(a, n) == true
+{
+    grounded_open(o, from);
+    ground_step(o, a, from, n);
+    grounded_shut(a, n, n);
+}
+
+lemma root_map(o: &[u32], a: &[u32], m: &[u32], low: usize, n: usize, to: usize)
+    requires low <= n, n <= m.len(), n * 8 <= o.len(), n * 8 <= a.len(), forall c in 0..low: m[c] == c + 1, forall c in 0..low * 8: a[c] == o[c],
+        forall c in 0..n: fine(o, c) == true, forall c in low..n: carried(o, a, m, c) == true,
+        forall j in low..to: came(m, n, j) == true, all_grounded(o, n) == true, forall j in 0..to: fine(a, j) == true, forall j in 0..to: new(a, j, j) == true
+    ensures all_grounded(a, to) == true
+{
+    grounded_open(o, n);
+    ground_map(o, a, m, low, n, to);
+    grounded_shut(a, to, to);
+}

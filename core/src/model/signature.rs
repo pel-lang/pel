@@ -2,6 +2,7 @@ use super::{Access, Unit, Width};
 use crate::arm::word;
 
 pub const INPUTS: usize = 20;
+pub const LONGEST: u64 = 1 << 63;
 pub const GHOST: usize = 40;
 pub const WORDS: usize = GHOST + 1;
 pub const STREAMS: usize = GHOST + 10;

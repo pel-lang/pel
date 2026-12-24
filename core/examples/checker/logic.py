@@ -275,7 +275,7 @@ def detach():
     return deduct(disch(t, assume(q)), mp(assume(i), truth()))
 
 
-print("pel-hol-3")
+print("pel-hol-4")
 G = Log()
 setup()
 print(*G.lines, sep="\n")
@@ -295,3 +295,4 @@ for name, make in (
     assert not hyps
     i = G.term(out)
     print("begin", *G.lines, f"lemma %{name} {t} {i}", sep="\n")
+print("end")

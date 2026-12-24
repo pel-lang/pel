@@ -302,6 +302,7 @@ pub struct Flow {
     params: usize,
     loose: BTreeSet<usize>,
     globals: Vec<Fact>,
+    rooms: Vec<crate::model::Region>,
     duties: Vec<(usize, Claim)>,
     typed: Vec<(usize, Fact)>,
     units: BTreeMap<usize, crate::model::Unit>,

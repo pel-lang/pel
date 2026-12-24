@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 begin
 ta bool
 b 0 0
@@ -23,3 +23,4 @@ c = 3
 a 2 1
 a 3 1
 theorem used 0 4
+end

@@ -49,7 +49,7 @@ def serve():
         idle = shared.waited - before
         reply = {
             "ok": result.wasSuccessful(),
-            "skipped": len(result.skipped),
+            "skipped": [reason for _, reason in result.skipped],
             "seconds": time.perf_counter() - start - setup - idle,
             "setup": setup,
             "text": text.getvalue(),
@@ -88,7 +88,7 @@ def drain(command, tests, report):
         if reply is None:
             code = worker.wait()
             worker = None
-            reply = dict(ok=False, skipped=0, seconds=0, setup=0)
+            reply = dict(ok=False, skipped=[], seconds=0, setup=0)
             reply["text"] = f"the worker ended with status {code}\n"
         report(suite, name, reply)
     if worker is not None:
@@ -198,10 +198,12 @@ def main():
 
     def report(suite, name, reply):
         nonlocal skipped
-        skipped += reply["skipped"]
+        skipped += len(reply["skipped"])
         older.extend(reply.get("older", ()))
-        state = "ok" if reply["ok"] else "FAILED"
-        print(f"{state:<6} {reply['seconds']:7.1f} s  {suite}.{name}", flush=True)
+        why = "; ".join(reply["skipped"])
+        state = "FAILED" if not reply["ok"] else "skipped" if why else "ok"
+        end = f" - {why}" if why else ""
+        print(f"{state:<7} {reply['seconds']:6.1f} s  {suite}.{name}{end}", flush=True)
         for key in reply.get("proved", ()):
             print(f"       proved the shared source {key}: {name}", flush=True)
         if reply["ok"] and not reply["skipped"]:

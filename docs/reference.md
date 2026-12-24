@@ -9,6 +9,7 @@ first, then the [tutorial](tutorial.md).
   [vectors](#vectors) · [threads](threads.md)
 - Contracts: [clauses](#contracts) · [specification functions and lemmas](#specification-functions) ·
   [predicates given by rules](#predicates-given-by-rules) ·
+  [the length of a slice](#the-length-of-a-slice) ·
   [ghost parameters](#parameters-for-contracts-only) · [stack](#stack-frames) ·
   [the words of a claim](#the-words-of-a-claim)
 - Programs: [system calls](#system-calls) · [their contracts](#the-calls-and-their-contracts) ·
@@ -93,7 +94,9 @@ Operands evaluate from left to right. `&&` and `||` skip the right side when it 
 ## Operators
 
 Numbers support `+ - * / % & | ^ << >>` with the precedence of Rust.
-Addition, subtraction and multiplication require a representable result.
+Addition, subtraction and multiplication require a representable result, step by step from the left:
+`n + c - 125` needs room for `n + c`, and `n + (c - 125)` needs only `125 <= c`. A proof does not know
+an upper limit for the length of a slice, so write `s.len() - i > 2` and not `i + 2 < s.len()`.
 Division and remainder require a nonzero divisor. Shifts require a
 distance below 64, and `<<` drops the bits above 64.
 `a.wrapping_add(b)`, `a.wrapping_sub(b)` and `a.wrapping_mul(b)` keep the low
@@ -190,7 +193,8 @@ needs a proof that the value fits: the first value of `sum`, each later
 assignment, a field, an argument and a result. A narrow value widens without
 a conversion, and arithmetic uses 64 bits, so `sum + by` alone cannot
 overflow at 16 bits. The compiler keeps the range of a narrow variable as an
-invariant of each loop that changes it.
+invariant of each loop that changes it. It also keeps that a variable of an
+enum holds one of its names.
 
 ## Slices of wider elements
 
@@ -610,7 +614,7 @@ fn copy(to: &mut [u8], from: &[u8]) -> usize
 | `forall j in a..b: C` | `C` for each `j` from `a` up to `b - 1`; true for an empty range |
 | `A ==> B` | if `A` then `B` |
 | `a == b` for slices | same length and same elements; the proof does not go from there to single elements by itself |
-| `s.find(x)` | the first place of `x`, or `s.len()` |
+| `s.find(x)` | the first place of `x`, or `s.len()`; not inside a `spec fn` |
 | `stack N` | up to `N` bytes of [stack](#stack-frames) |
 | `decreases E` | a number that gets smaller in each call of a recursive private function |
 
@@ -623,6 +627,25 @@ that the calling convention protects, returns, and keeps `ensures`. A part of a 
 no clause mentions may hold anything afterwards. The contracts of private helpers are proved, but
 somebody who receives the proof does not see them. For a program the claim is
 [another one](#system-calls).
+
+### The length of a slice
+
+**Every slice is shorter than 2^63 bytes.** This is a condition of every claim, as if it stood in
+each `requires`. So for `end <= xs.len()` the sum `end + 1` cannot overflow, and neither can
+`a.len() + b.len()`. The sum of three lengths can. **For a longer slice the claim says nothing, not
+even that the call is safe.**
+
+- A caller in Pel proves it at each call. For a slice, a part of one or an array there is nothing to
+  write.
+- A caller in C must keep to it. Compilers and `malloc` make no longer object, and Rust promises the
+  same for its slices, so only a wrong length breaks it.
+- A program built with `pel build` keeps to it: a room has at most 2^40 bytes, and the start code
+  stops the program if the end of its arguments lies before their start. The start code is trusted,
+  not proved.
+- In `reference.thy` and in the policy of a declaration it reads `r 1 < 9223372036854775808` for a
+  `&[u8]` and `r 1 * 8 < 9223372036854775808` for a `&[u64]`. A policy written by hand must have the
+  condition too. Without it the policy asks for more than the claim says, and no proof of it is
+  possible.
 
 ### Preconditions
 
@@ -685,7 +708,7 @@ define request image = !(g_p:num). conforms (admitted g_p) (expected g_p) image;
 
 A ghost is a number, a `bool`, an enum, a struct or a slice `&[T]` that is only read. A
 ghost slice is a sequence without a place in memory: any bytes, and any length whose size in
-bytes is below 2^64.
+bytes is below 2^63.
 The claim does not ask that it can be read or lies apart from other slices. Contracts,
 invariants, `assert` and the arguments of lemmas can name a ghost, and everything else is
 refused. A case split over a ghost, such as `if p < 4`, belongs in a lemma, because an `if`
@@ -798,7 +821,8 @@ before a call applies it to each `v`. [sort](../core/examples/sort.pel) proves
 that the bytes are in order and that each value occurs as often as
 before.
 
-The body of a lemma can use `if` and `else` to call other lemmas in separate
+The body of a lemma can state a step with `assert C;`: it is proved there and known behind
+it. The body can also use `if` and `else` to call other lemmas in separate
 cases.
 
 The compiler can refuse valid programs that are outside its limits, and a proof can fail for a
@@ -845,6 +869,14 @@ reaches. So a rule must ask for everything that it needs.
   adds the rule `contents_...`, which says so. A write outside the slice changes nothing.
 - A rule can take two slices, so it can lead from one state of the memory to the next. After a
   write inside the slice the program needs such a rule.
+- **A rule that names a place in a slice has to ask that the place lies inside.** What lies
+  outside is not part of the contents, so a fact about it stays true while the program
+  changes it, and another rule can carry the changed place back inside. An early version of
+  `derived` in [derive.pel](../core/examples/derive.pel) let a theorem be copied without
+  asking for the bounds of the two stores. Three small functions copied a theorem outside,
+  changed its statement there and copied it back, and it still counted as derived
+  ([derived_outside.pel](../core/tests/derived_outside.pel)). Now the rule asks for
+  `(i + 1) * 8 <= o.len()` and `m[e] * 8 <= a.len()`.
 - Not possible yet: a proof by induction over the rules, such as "everything that is reached
   is below `n`"; two predicates that need each other; and the predicate in `requires` of the
   selected function.
@@ -958,6 +990,25 @@ functions of [chacha](../core/examples/chacha.pel), [curve](../core/examples/cur
 [ed25519](../core/examples/ed25519.pel) and [tls](../core/examples/tls.pel) are marked, but have no
 proof yet. For them a check follows the secrets through the machine code and finds
 none left.
+
+### Help that is not needed
+
+Asserts, invariants and lemmas pile up while you look for a proof. This finds what can go:
+
+```sh
+pel check largest.pel --unneeded
+```
+
+It takes out one piece at a time: an `assert`, a clause of an `invariant`, a `snapshot`, a call of a
+lemma, an `induction`, a clause of a private function or a lemma. It then proves what depends on it.
+In the end it proves the file without all the listed pieces together: public functions keep their
+contracts, and the machine code is the same. The file itself is not changed.
+
+- It stops after 60 seconds, or after `--seconds N`, and prints what is known by then. A program of 300
+  lines can need two or three minutes for everything. `--jobs N` limits how many proofs run at once.
+- A piece that is not listed may still be superfluous: a trial that takes much longer than the
+  proof itself counts as failed.
+- A line that the proof does not need can still help a reader. And without it a later proof can take longer.
 
 ## The words of a claim
 
@@ -1348,17 +1399,17 @@ A program without a proof can keep the tests in daily use where a wrong read or
 write would be worse than a stop. A failed test ends the whole program, so a
 server closes all its connections and needs something that starts it again.
 
-The longer command can leave out each test that the search for proofs can show to hold:
+`--checks-needed` leaves out each test that the search for proofs can show to hold:
 
 ```sh
-python3 -IB core/program.py core/examples/regex_tool.pel lines --checks needed --out lines
+pel build core/examples/regex_tool.pel lines --checks-needed --out lines
 ```
 
 It uses only what was tested before or shown from such facts. A condition that has no
 test, or a lemma, never removes a test. One source gives the same program on every
 machine. Nobody checks the search, so a fault in it would remove a test without a word.
 
-| Program, processor time against no tests | `--checks needed` | `--checks` |
+| Program, processor time against no tests | `--checks-needed` | `--checks` |
 | --- | --- | --- |
 | LZ4, packing | 1.0 | 1.1 |
 | LZ4, unpacking | 1.0 | 1.9 |

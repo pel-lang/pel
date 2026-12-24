@@ -1,0 +1,40 @@
+pel-hol-4
+tv 'b
+tv 'a
+ta bool
+ta fun 1 1
+ta fun 3 2
+ta fun 3 4
+ta fun 0 2
+b 0 1
+l 3 0
+c = 5
+a 2 1
+a 3 1
+l 6 4
+v x 0
+a 5 6
+BETA 7
+ta fun 2 2
+ta fun 2 7
+c = 8
+REFL 8
+COMB 1 0
+REFL 7
+COMB 2 3
+EQMP 4 3
+REFL 1
+EQMP 5 6
+deftype H absH repH 7 7
+ta H 1 0
+ta fun 9 9
+ta fun 10 2
+ta fun 10 11
+b 0 9
+l 10 9
+c = 12
+a 11 10
+a 12 10
+REFL 10
+theorem hidden 8 13
+end

@@ -48,9 +48,7 @@ def issue(target, out, name, value):
         file = layer + ".holproof"
         shutil.copyfile(target / file, out / file)
     (out / "predicate").write_text(name + "\n", encoding="ascii")
-    (out / "policy.holproof").write_text(
-        "\n".join(proof.lines) + "\n", encoding="ascii"
-    )
+    (out / "policy.holproof").write_text(proof.text(), encoding="ascii")
 
 
 if __name__ == "__main__":

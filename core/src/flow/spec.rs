@@ -304,6 +304,7 @@ impl Definition {
 pub enum Reasoning {
     Call(usize, usize, Option<(usize, Term, Term)>),
     Case(Fact, Vec<Self>, Vec<Self>),
+    State(usize, Claim),
 }
 
 impl Reasoning {
@@ -311,6 +312,7 @@ impl Reasoning {
         match self {
             Self::Call(k, ..) => *k == index,
             Self::Case(_, a, b) => a.iter().chain(b).any(|s| s.calls(index)),
+            Self::State(..) => false,
         }
     }
 }
@@ -495,6 +497,11 @@ impl Flow {
                         self.spread_claim(claim, bound)?;
                     }
                     out.push(Reasoning::Call(*index, list, bound));
+                }
+                Step::State(line, claims) => {
+                    for claim in claims {
+                        out.push(Reasoning::State(*line, self.claim(env, claim)?));
+                    }
                 }
                 Step::If(guard, yes, no) => {
                     let yes = self.reasoning(env, yes)?;
@@ -1590,6 +1597,9 @@ impl Flow {
             let most = carry.most.map(|x| self.show(x, &super::plain));
             let texts = (&carry.same, &carry.limit, &carry.open);
             write!(out, "\n{most:?} {texts:?}").unwrap();
+            if let Some((text, _)) = &carry.whole {
+                write!(out, "\nwhole {text}").unwrap();
+            }
             for (word, text) in &carry.moves {
                 write!(out, "\nmoves {word} {text}").unwrap();
             }
@@ -1786,6 +1796,9 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
                 spare(&mut out, &format!("{name}_{kind}"), text);
             }
             spare(&mut out, &format!("{name}_same"), &same.unwrap_or_default());
+            if let Some((whole, _)) = &carry.whole {
+                spare(&mut out, &format!("{name}_whole"), whole);
+            }
             spare(&mut out, &format!("{name}_near"), &near);
             for (word, text) in &carry.moves {
                 spare(&mut out, &format!("{name}_move{word}"), text);

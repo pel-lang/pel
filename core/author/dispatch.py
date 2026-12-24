@@ -59,14 +59,14 @@ class Branch(Namespace):
 
 
 def collect(*sections):
-    out = bytearray(b"pel-hol-3\n")
+    out = bytearray(b"pel-hol-4\n")
     offset = 0
     for section in sections:
         lines = bytes(section).splitlines()
-        if lines[:2] != [b"pel-hol-3", b"begin"]:
+        if lines[:2] != [b"pel-hol-4", b"begin"] or lines[-1] != b"end":
             raise ValueError("expected a closed trace")
         labels = {}
-        for line in lines[1:]:
+        for line in lines[1:-1]:
             if line.startswith((b"seal ", b"SEALED ")):
                 op, old, *rest = line.split()
                 if op == b"seal":
@@ -76,7 +76,7 @@ def collect(*sections):
                     labels[old] = str(offset).encode()
                 line = b" ".join([op, labels[old], *rest])
             out.extend(line + b"\n")
-    return out
+    return out + b"end\n"
 
 
 def issue(slot, branches, model, routing, out):
@@ -90,7 +90,7 @@ def issue(slot, branches, model, routing, out):
         routing.read_bytes(),
         zero.statement,
         other.statement,
-        ("\n".join(t.lines) + "\n").encode(),
+        t.text().encode(),
     )
     (out / "policy.holproof").write_bytes(policy)
     (out / "predicate").write_text("policy\n", encoding="ascii")

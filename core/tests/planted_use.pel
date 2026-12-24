@@ -1,0 +1,53 @@
+use terms: THM, NONE, fine, recalled, field, new;
+use moved;
+use forget;
+use derive;
+use planted;
+
+fn use_planted_rule(a: &[u32], i: usize) -> usize
+    requires i < NONE, (i + 1) * 8 <= a.len(), forall x in 0..(i + 1) * 8: a[x] <= NONE, forall j in 0..i + 1: fine(a, j) == true, forall j in 0..i + 1: new(a, j, j) == true, field(a, i, 0) == THM, recalled(a, i) == false,
+        forall j in 0..i: field(a, j, 0) == THM ==> planted(a, j) == true
+    ensures planted(a, i) == true
+{
+    planted_rule(a, i);
+    return 0;
+}
+
+fn use_planted_copy(o: &[u32], a: &[u32], m: &[u32], i: usize) -> usize
+    requires i < m.len(), (i + 1) * 8 <= o.len(), m[i] != 0, forall e in 0..i + 1: m[e] != 0 ==> m[e] * 8 <= a.len(),
+        forall e in 0..i + 1: m[e] != 0 ==> copied(o, a, m, e, m[e] - 1) == true, planted(o, i) == true,
+        forall j in 0..m[i]: fine(a, j) == true, forall j in 0..m[i]: new(a, j, j) == true
+    ensures planted(a, m[i] - 1) == true
+{
+    planted_copy(o, a, m, i);
+    return 0;
+}
+
+fn use_planted_cells(a: &[u32], b: &[u32], i: usize) -> usize
+    requires (i + 1) * 8 <= a.len(), (i + 1) * 8 <= b.len(), forall x in 0..(i + 1) * 8: b[x] == a[x], planted(a, i) == true
+    ensures planted(b, i) == true
+{
+    planted_cells(a, b, i);
+    return 0;
+}
+
+fn use_planted_below(a: &[u32], i: usize) -> usize
+    requires planted(a, i) == true, field(a, i, 0) == THM
+    ensures field(a, i, 2) < i
+{
+    planted_below(a, i);
+    return 0;
+}
+
+pub fn start(e: &mut [u32], i: usize) -> usize
+    ensures derived(e, i) == true && planted(e, i) == true ==> derived(e, i) == true
+{
+    let z = 1;
+    if z == 2 {
+        let a = use_planted_rule(e, 1);
+        let b = use_planted_copy(e, e, e, 1);
+        let c = use_planted_cells(e, e, 1);
+        return use_planted_below(e, 1);
+    }
+    return 0;
+}

@@ -288,7 +288,7 @@ proof
   apply project_call "admitted" "expected" "laws"
   { note checked delivered; unfold_at checked [guaranteed_def]; assumption }
   { intro; unfold_at h1 [readable_slice_def]; unfold [admitted_def]
-    conjs >> { assumption | { apply length_bound "r 0" "r 1" "h"; assumption } } }
+    conjs >> assumption }
   { intro; apply boundaries }
 qed
 "#,

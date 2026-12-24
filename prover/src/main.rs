@@ -118,8 +118,7 @@ fn run(args: Vec<String>, mut cache: Option<&mut library::Cache>, prepared: Opti
     let prepare = std::time::Instant::now();
     if let Some(out) = after("--export").first() {
         pel_prover::fragments::bind(out, &libraries, &keys);
-        let known = kinds.0.union(&kinds.1).cloned().collect();
-        pel_hol::trace::record(format!("{out}.part").as_ref(), known)?;
+        pel_hol::trace::record(format!("{out}.part").as_ref(), kinds.clone())?;
     }
     let ways = std::env::var("PEL_WAYS_LOG").is_ok();
     if ways {

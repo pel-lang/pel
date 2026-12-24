@@ -6,8 +6,8 @@ mod signature;
 mod view;
 use crate::parse::{Claim, Condition, Expr, Function, Guard, Line, Stmt};
 pub use signature::{
-    Buffer, Region, Scalar, Signature, DIRECT, GHOST, GHOSTS, INPUTS, LIT, REGISTERS, SHADES,
-    STREAMS, TABLES, WORDS,
+    Buffer, Region, Scalar, Signature, DIRECT, GHOST, GHOSTS, INPUTS, LIT, LONGEST, REGISTERS,
+    SHADES, STREAMS, TABLES, WORDS,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;

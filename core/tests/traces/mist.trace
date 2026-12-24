@@ -1,4 +1,4 @@
-pel-hol-3
+pel-hol-4
 ta bool
 ta ind
 ta fun 0 0
@@ -13,3 +13,4 @@ c = 4
 a 3 2
 a 4 2
 theorem mistyped 0 5
+end

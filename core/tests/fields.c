@@ -126,7 +126,7 @@ static void trace(const char *file) {
         size_t begin = field_is(s + pos, end - pos, (const uint8_t *)"begin", 5, ' ');
         starts += begin;
         if (!lines)
-            require(field_is(s + pos, end - pos, (const uint8_t *)"pel-hol-3", 9, ' '));
+            require(field_is(s + pos, end - pos, (const uint8_t *)"pel-hol-4", 9, ' '));
         for (size_t at = pos; at < end;) {
             while (at < end && s[at] == ' ')
                 ++at;
@@ -134,7 +134,7 @@ static void trace(const char *file) {
                 break;
             size_t stop = field(s, n, at, end);
             if (!lines)
-                require(same(s, n, at, stop, (const uint8_t *)"pel-hol-3", 9));
+                require(same(s, n, at, stop, (const uint8_t *)"pel-hol-4", 9));
             if (at == pos)
                 require(begin == same(s, n, at, stop, (const uint8_t *)"begin", 5));
             size_t index = parse_index(s + at, stop - at);

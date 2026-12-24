@@ -76,6 +76,7 @@ proof
   intro; unfold [remaining_def]; intro
   unfold_at h1 [backwards_def, installed_def, add_assoc]
   unfold_at h3 [asked_def]
+  have fits "r 3 < WORD" { rewrite [WORD_def]; arith }
   have index "v 4 = 0" { assumption }
   have regs "reserved r v" { assumption }
   unfold_at regs [reserved_def]
@@ -108,6 +109,7 @@ proof
   have high "!j. 16 <= j ==> v j = r j" { assumption }
   unfold_at h1 [backwards_def, installed_def, add_assoc]
   unfold_at h3 [asked_def]
+  have fits "r 3 < WORD" { rewrite [WORD_def]; arith }
   have nz "~(SUC i = 0)" { arith }
   have sub "WSUB (SUC i) 1 = i"
   { have minus "DIFF (SUC i) 1 = i" { apply arith_diff; arith }

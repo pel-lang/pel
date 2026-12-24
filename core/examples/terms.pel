@@ -319,6 +319,7 @@ const RECAST: usize = 19;
 const MAPPED: usize = 20;
 const COVER: usize = 22;
 const OCCURS: usize = 23;
+const NEEDED: usize = 24;
 
 const REFL: usize = 0;
 const ASSUME: usize = 1;
@@ -350,7 +351,7 @@ spec fn arrow(a: &[u32], f: usize, x: usize, y: usize) -> bool {
 spec fn less(x: usize) -> usize { if x == 0 { 0 } else { x - 1 } }
 
 spec fn chained(a: &[u32], i: usize, l: usize, k: usize) -> bool {
-    l < i && (field(a, l, 0) == k || field(a, l, 0) == NIL)
+    l < i && (field(a, l, 0) == k || field(a, l, 0) == NIL && field(a, l, 1) == 0)
 }
 
 spec fn image(a: &[u32], e: usize, t: usize, n: usize) -> usize {
@@ -409,7 +410,7 @@ spec fn equality(a: &[u32], z: usize) -> bool {
 }
 
 spec fn link(a: &[u32], i: usize, l: usize) -> bool {
-    l < i && field(a, l, 0) >= NIL && field(a, l, 0) <= LIST
+    l < i && (field(a, l, 0) == LIST || field(a, l, 0) == NIL && field(a, l, 1) == 0)
 }
 
 spec fn eq(a: &[u32], c: usize) -> bool {
@@ -526,9 +527,11 @@ spec fn occurs(a: &[u32], t: usize, g: usize, n: usize) -> bool {
     if n == 0 { false } else {
         if t == g { true }
         else if field(a, g, 0) == TAPP { occurs(a, t, field(a, g, 2), n - 1) == true }
-        else if field(a, g, 0) == TARG || field(a, g, 0) == FUN {
+        else if forks(a, g) == true {
             occurs(a, t, field(a, g, 1), n - 1) == true || occurs(a, t, field(a, g, 2), n - 1) == true
-        } else { false }
+        } else if field(a, g, 0) == LAM {
+            occurs(a, t, field(a, g, 3), n - 1) == true || occurs(a, t, field(a, g, 2), n - 1) == true
+        } else { field(a, g, 0) >= CONST && field(a, g, 0) <= BOUND && occurs(a, t, field(a, g, 3), n - 1) == true }
     }
 }
 
@@ -551,10 +554,18 @@ spec fn params(a: &[u32], l: usize, n: usize) -> bool {
     }
 }
 
+spec fn needed(a: &[u32], l: usize, p: usize, n: usize) -> bool {
+    if n == 0 { false } else {
+        field(a, l, 0) == NIL || field(a, l, 0) == TARG
+            && occurs(a, field(a, l, 1), p, p + 1) == true && needed(a, field(a, l, 2), p, n - 1) == true
+    }
+}
+
 spec fn founds(a: &[u32], i: usize, x: usize, y: usize) -> bool {
     thm(a, i, x) == true && field(a, field(a, x, 1), 0) == NIL && field(a, field(a, x, 2), 0) == APP
         && chained(a, i, y, TARG) == true && params(a, y, y + 1) == true
         && covered(a, field(a, field(a, x, 2), 1), y, field(a, field(a, x, 2), 1) + 1) == true
+        && needed(a, y, field(a, field(a, x, 2), 1), y + 1) == true
 }
 
 spec fn constant(a: &[u32], c: usize, x: usize, y: usize) -> bool {
@@ -753,6 +764,7 @@ spec fn shape(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize, u: us
     else if k == MAPPED + 1 { mapping(a, i, 4, x, y, z) == true }
     else if k == COVER { z == 0 && x < i && y < i && covered(a, x, y, x + 1) == true }
     else if k == OCCURS { z == 0 && x < i && y < i && occurs(a, x, y, y + 1) == true }
+    else if k == NEEDED { z == 0 && x < i && y < i && needed(a, x, y, x + 1) == true }
     else { false }
 }
 
@@ -1343,8 +1355,43 @@ lemma occurs_on(a: &[u32], b: &[u32], n: usize, t: usize, g: usize, k: usize)
     induction k;
     kids(a, g);
     alike(a, b, n, g);
-    occurs_on(a, b, n, t, field(a, g, 1), k - 1);
-    occurs_on(a, b, n, t, field(a, g, 2), k - 1);
+    forked(a, b, n, g);
+    if t == g {}
+    else if field(a, g, 0) == TAPP { occurs_on(a, b, n, t, field(a, g, 2), k - 1); }
+    else if forks(a, g) == true { occurs_on(a, b, n, t, field(a, g, 1), k - 1); occurs_on(a, b, n, t, field(a, g, 2), k - 1); }
+    else if field(a, g, 0) == LAM { occurs_on(a, b, n, t, field(a, g, 3), k - 1); occurs_on(a, b, n, t, field(a, g, 2), k - 1); }
+    else { occurs_on(a, b, n, t, field(a, g, 3), k - 1); }
+}
+
+lemma needed_step(a: &[u32], l: usize, p: usize, k: usize)
+    ensures field(a, l, 0) == NIL ==> needed(a, l, p, k + 1) == true,
+        field(a, l, 0) == TARG && occurs(a, field(a, l, 1), p, p + 1) == true && needed(a, field(a, l, 2), p, k) == true ==> needed(a, l, p, k + 1) == true
+{}
+
+lemma needed_open(b: &[u32], l: usize, p: usize, k: usize)
+    ensures k > 0 && needed(b, l, p, k) == true ==> field(b, l, 0) == NIL || field(b, l, 0) == TARG,
+        k > 0 && needed(b, l, p, k) == true && field(b, l, 0) == TARG ==> occurs(b, field(b, l, 1), p, p + 1) == true && needed(b, field(b, l, 2), p, k - 1) == true
+{}
+
+lemma ringing(a: &[u32], l: usize)
+    ensures fine(a, l) == true && field(a, l, 0) == TARG ==> field(a, l, 1) < l,
+        fine(a, l) == true && field(a, l, 0) == TARG ==> field(a, l, 2) < l
+{
+    kids(a, l);
+}
+
+lemma needed_on(a: &[u32], b: &[u32], n: usize, l: usize, p: usize, k: usize)
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+        forall i in 0..n: fine(a, i) == true
+    ensures l < n && p < n && needed(a, l, p, k) == true ==> needed(b, l, p, k) == true
+{
+    induction k;
+    ringing(a, l);
+    alike(a, b, n, l);
+    needed_open(a, l, p, k);
+    occurs_on(a, b, n, field(a, l, 1), p, p + 1);
+    needed_on(a, b, n, field(a, l, 2), p, k - 1);
+    needed_step(b, l, p, k - 1);
 }
 
 lemma covered_on(a: &[u32], b: &[u32], n: usize, t: usize, g: usize, k: usize)
@@ -1412,6 +1459,7 @@ lemma founds_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
     params_on(a, b, n, y, y + 1);
     ringed(a, n, y);
     covered_on(a, b, n, field(a, field(a, x, 2), 1), y, field(a, field(a, x, 2), 1) + 1);
+    needed_on(a, b, n, y, field(a, field(a, x, 2), 1), y + 1);
 }
 
 lemma settled(a: &[u32], i: usize, x: usize, y: usize, z: usize)
@@ -1426,9 +1474,17 @@ lemma pegged(a: &[u32], c: usize)
     settled(a, c, field(a, c, 1), field(a, c, 2), field(a, c, 3));
 }
 
+lemma tydef_shape(a: &[u32], i: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize)
+    ensures k == TYDEF && shape(a, i, k, x, y, z, u, v, w) == true ==> founds(a, i, x, y) == true
+{}
+
 lemma rooted(a: &[u32], x: usize)
     ensures fine(a, x) == true && field(a, x, 0) == TYDEF ==> founds(a, x, field(a, x, 1), field(a, x, 2)) == true
-{}
+{
+    unveil(a, x);
+    tydef_shape(a, x, field(a, x, 0), field(a, x, 1), field(a, x, 2), field(a, x, 3),
+        field(a, x, 5), field(a, x, 6), field(a, x, 7));
+}
 
 lemma founded(a: &[u32], i: usize, x: usize, y: usize)
     ensures founds(a, i, x, y) == true ==> thm(a, i, x) == true, founds(a, i, x, y) == true ==> chained(a, i, y, TARG) == true,
@@ -1954,6 +2010,7 @@ lemma shaped(a: &[u32], b: &[u32], n: usize, k: usize, x: usize, y: usize, z: us
     else if k == MAPPED + 1 { mapping_on(a, b, n, 4, x, y, z); }
     else if k == COVER { covered_on(a, b, n, x, y, x + 1); }
     else if k == OCCURS { occurs_on(a, b, n, x, y, y + 1); }
+    else if k == NEEDED { needed_on(a, b, n, x, y, x + 1); }
     else { kinds(a, b, n, z); }
 }
 
@@ -3295,8 +3352,9 @@ fn is_link(a: &[u32], n: usize, l: usize) -> bool
     ensures result == true ==> link(a, n, l) == true
 {
     if l >= n { return false; }
-    if a[l * 8] < NIL || a[l * 8] > LIST { return false; }
-    return true;
+    if a[l * 8] == LIST { return true; }
+    if a[l * 8] == NIL { return a[l * 8 + 1] == 0; }
+    return false;
 }
 
 fn is_term(a: &[u32], n: usize, t: usize) -> bool
@@ -3351,8 +3409,21 @@ lemma occurs_more(a: &[u32], t: usize, g: usize, k: usize, m: usize)
     ensures k <= m && occurs(a, t, g, k) == true ==> occurs(a, t, g, m) == true
 {
     induction k;
-    occurs_more(a, t, field(a, g, 1), k - 1, m - 1);
-    occurs_more(a, t, field(a, g, 2), k - 1, m - 1);
+    if t == g {} else if field(a, g, 0) == TAPP { occurs_more(a, t, field(a, g, 2), k - 1, m - 1); }
+    else if forks(a, g) == true {
+        occurs_more(a, t, field(a, g, 1), k - 1, m - 1);
+        occurs_more(a, t, field(a, g, 2), k - 1, m - 1);
+    } else {
+        occurs_more(a, t, field(a, g, 3), k - 1, m - 1);
+        occurs_more(a, t, field(a, g, 2), k - 1, m - 1);
+    }
+}
+
+lemma needed_more(a: &[u32], l: usize, p: usize, k: usize, m: usize)
+    ensures k <= m && needed(a, l, p, k) == true ==> needed(a, l, p, m) == true
+{
+    induction k;
+    needed_more(a, field(a, l, 2), p, k - 1, m - 1);
 }
 
 lemma images_more(a: &[u32], m: usize, e: usize, l: usize, h: usize, k: usize, j: usize)
@@ -3421,6 +3492,10 @@ lemma occurs_of(a: &[u32], e: usize)
     ensures fine(a, e) == true && field(a, e, 0) == OCCURS ==> occurs(a, field(a, e, 1), field(a, e, 2), field(a, e, 2) + 1) == true
 {}
 
+lemma needed_of(a: &[u32], e: usize)
+    ensures fine(a, e) == true && field(a, e, 0) == NEEDED ==> needed(a, field(a, e, 1), field(a, e, 2), field(a, e, 1) + 1) == true
+{}
+
 fn is_node(a: &[u32], n: usize, e: usize, k: usize, x: usize, y: usize, z: usize) -> bool
     requires n * 8 <= a.len(), n < NONE
     ensures result == true ==> e < n, result == true ==> field(a, e, 0) == k, result == true ==> field(a, e, 1) == x,
@@ -3458,6 +3533,15 @@ fn occurs_in(a: &[u32], n: usize, t: usize, g: usize, d: usize) -> bool
     return f;
 }
 
+fn needs_up(a: &[u32], n: usize, l: usize, p: usize, d: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
+    ensures result == true ==> needed(a, l, p, l + 1) == true
+{
+    let f = is_node(a, n, d, NEEDED, l, p, 0);
+    needed_of(a, d);
+    return f;
+}
+
 fn moves_to(a: &[u32], n: usize, m: usize, e: usize, t: usize, r: usize, d: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, m >= 3, m <= 4
     ensures result == true ==> moves(a, m, e, t, r) == true
@@ -3491,7 +3575,7 @@ fn is_chain(a: &[u32], n: usize, l: usize, k: usize) -> bool
 {
     if l >= n { return false; }
     if a[l * 8] == k { return true; }
-    if a[l * 8] == NIL { return true; }
+    if a[l * 8] == NIL { return a[l * 8 + 1] == 0; }
     return false;
 }
 
@@ -3643,10 +3727,11 @@ fn covering(a: &[u32], n: usize, t: usize, g: usize, d: usize, f: usize) -> bool
 lemma occurs_step(a: &[u32], t: usize, g: usize, k: usize)
     ensures t == g ==> occurs(a, t, g, k + 1) == true,
         field(a, g, 0) == TAPP && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true,
-        field(a, g, 0) == TARG && occurs(a, t, field(a, g, 1), k) == true ==> occurs(a, t, g, k + 1) == true,
-        field(a, g, 0) == TARG && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true,
-        field(a, g, 0) == FUN && occurs(a, t, field(a, g, 1), k) == true ==> occurs(a, t, g, k + 1) == true,
-        field(a, g, 0) == FUN && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true
+        forks(a, g) == true && occurs(a, t, field(a, g, 1), k) == true ==> occurs(a, t, g, k + 1) == true,
+        forks(a, g) == true && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) == LAM && occurs(a, t, field(a, g, 3), k) == true ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) == LAM && occurs(a, t, field(a, g, 2), k) == true ==> occurs(a, t, g, k + 1) == true,
+        field(a, g, 0) >= CONST && field(a, g, 0) <= BOUND && occurs(a, t, field(a, g, 3), k) == true ==> occurs(a, t, g, k + 1) == true
 {}
 
 fn occurring(a: &[u32], n: usize, t: usize, g: usize, d: usize) -> bool
@@ -3657,19 +3742,44 @@ fn occurring(a: &[u32], n: usize, t: usize, g: usize, d: usize) -> bool
     kids(a, g);
     occurs_more(a, t, field(a, g, 1), field(a, g, 1) + 1, g);
     occurs_more(a, t, field(a, g, 2), field(a, g, 2) + 1, g);
+    occurs_more(a, t, field(a, g, 3), field(a, g, 3) + 1, g);
     if t == g { return true; }
     let k = a[g * 8];
     if k == TAPP {
         let i = occurs_in(a, n, t, a[g * 8 + 2], d);
         return i;
     }
-    if k == TARG || k == FUN {
+    if k == TARG || k == FUN || k == APP {
         let i = occurs_in(a, n, t, a[g * 8 + 1], d);
         if i == true { return true; }
         let j = occurs_in(a, n, t, a[g * 8 + 2], d);
         return j;
     }
-    return false;
+    if k == LAM {
+        let i = occurs_in(a, n, t, a[g * 8 + 3], d);
+        if i == true { return true; }
+        let j = occurs_in(a, n, t, a[g * 8 + 2], d);
+        return j;
+    }
+    if k < CONST || k > BOUND { return false; }
+    let i = occurs_in(a, n, t, a[g * 8 + 3], d);
+    return i;
+}
+
+fn needing(a: &[u32], n: usize, l: usize, p: usize, d: usize, e: usize) -> bool
+    requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true, l < n, p < n
+    ensures result == true ==> needed(a, l, p, l + 1) == true
+{
+    needed_step(a, l, p, l);
+    kids(a, l);
+    needed_more(a, field(a, l, 2), p, field(a, l, 2) + 1, l);
+    let k = a[l * 8];
+    if k == NIL { return true; }
+    if k != TARG { return false; }
+    let i = occurs_in(a, n, a[l * 8 + 1], p, d);
+    if i == false { return false; }
+    let j = needs_up(a, n, a[l * 8 + 2], p, e);
+    return j;
 }
 
 lemma params_step(a: &[u32], n: usize, l: usize)
@@ -3703,7 +3813,7 @@ fn is_params(a: &[u32], n: usize, l: usize) -> bool
     return false;
 }
 
-fn try_tydef(a: &[u32], n: usize, x: usize, y: usize, d: usize) -> bool
+fn try_tydef(a: &[u32], n: usize, x: usize, y: usize, d: usize, e: usize) -> bool
     requires n * 8 <= a.len(), n < NONE, forall i in 0..n: fine(a, i) == true
     ensures result == true ==> founds(a, n, x, y) == true
 {
@@ -3721,7 +3831,9 @@ fn try_tydef(a: &[u32], n: usize, x: usize, y: usize, d: usize) -> bool
     let k = is_params(a, n, y);
     if k == false { return false; }
     let f = covers_up(a, n, a[c * 8 + 1], y, d);
-    return f;
+    if f == false { return false; }
+    let g = needs_up(a, n, y, a[c * 8 + 1], e);
+    return g;
 }
 
 fn is_const(a: &[u32], n: usize, c: usize, x: usize, y: usize) -> bool
@@ -4453,7 +4565,7 @@ fn try_fact(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, d: usiz
         return g;
     }
     if k == TYDEF {
-        let g = try_tydef(a, n, x, y, d);
+        let g = try_tydef(a, n, x, y, d, e);
         return g;
     }
     if z != 0 { return false; }
@@ -4468,6 +4580,10 @@ fn try_fact(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, d: usiz
     }
     if k == OCCURS {
         let g = occurring(a, n, x, y, d);
+        return g;
+    }
+    if k == NEEDED {
+        let g = needing(a, n, x, y, d, e);
         return g;
     }
     return false;

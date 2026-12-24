@@ -42,6 +42,7 @@ struct Loop<'a> {
     carried: Vec<String>,
     outside: BTreeMap<String, Slot>,
     exits: Vec<Cursor>,
+    breaks: Vec<usize>,
 }
 
 type Ends = (BTreeMap<String, Slot>, Vec<Cursor>);
@@ -274,6 +275,7 @@ impl<'a> Builder<'a> {
         let mut names = BTreeMap::new();
         for buffer in self.signature.buffers.clone() {
             let n = self.flow.length(buffer.region);
+            self.flow.rooms.push(buffer.region);
             let args = &mut self.flow.titles.args;
             args.insert(buffer.region.0, buffer.name.clone());
             args.insert(buffer.region.length(), format!("{}.len()", buffer.name));
@@ -817,8 +819,13 @@ impl<'a> Builder<'a> {
     }
 
     fn narrowed(&mut self, block: usize, slot: &Slot) {
-        if slot.width.narrow().is_some() {
-            let limit = self.flow.constant(slot.width.most(&[]));
+        let named = slot
+            .tag
+            .filter(|w| matches!(w, Width::Bool | Width::Enum(_)));
+        let width = named.unwrap_or(slot.width);
+        if named.is_some() || width.narrow().is_some() {
+            let limit = width.most(&self.function.enums);
+            let limit = self.flow.constant(limit);
             let claim = Fact(slot.term, Cmp::Le, limit).into();
             self.flow.rich = true;
             self.flow.blocks[block].stated.push((self.line, claim));
@@ -2026,6 +2033,7 @@ impl<'a> Builder<'a> {
                     let scope = self.loops.last_mut().ok_or("break outside a loop")?;
                     s.names.retain(|name, _| scope.outside.contains_key(name));
                     scope.exits.push(s);
+                    scope.breaks.push(*line);
                     return Ok(Vec::new());
                 }
                 Stmt::Write(name, index, value, part) => {
@@ -2212,6 +2220,7 @@ impl<'a> Builder<'a> {
             carried: Vec::new(),
             outside: BTreeMap::new(),
             exits: Vec::new(),
+            breaks: Vec::new(),
         });
         let fact = self.condition(&inside, test);
         self.loops.pop();
@@ -2303,6 +2312,7 @@ impl<'a> Builder<'a> {
             carried: carried.clone(),
             outside: s.names.clone(),
             exits: Vec::new(),
+            breaks: Vec::new(),
         });
         let block = self.block(None, None);
         self.finish(header, End::Branch(fact, block, after))?;
@@ -2323,6 +2333,10 @@ impl<'a> Builder<'a> {
         }
         self.copies(header, &names)?;
         let scope = self.loops.pop().ok_or("missing loop scope")?;
+        let first = self.flow.blocks[header].line;
+        let own = scope.breaks.iter().filter(|&&b| b > first);
+        let own = own.map(|&b| (b, self.line)).collect::<Vec<_>>();
+        self.flow.titles.exits.extend(own);
         self.start(after);
         let mut ends = vec![Cursor {
             block: after,
@@ -2377,6 +2391,7 @@ impl<'a> Builder<'a> {
             carried,
             outside: s.names.clone(),
             exits: Vec::new(),
+            breaks: Vec::new(),
         });
         for end in self.lines(inside, body)? {
             self.again(&end)?;
@@ -2386,6 +2401,10 @@ impl<'a> Builder<'a> {
             return Err("every round of 'loop' must make a system call".into());
         }
         let scope = self.loops.pop().ok_or("missing loop scope")?;
+        let first = self.flow.blocks[header].line;
+        let own = scope.breaks.iter().filter(|&&b| b > first);
+        let own = own.map(|&b| (b, self.line)).collect::<Vec<_>>();
+        self.flow.titles.exits.extend(own);
         let mut ends = scope.exits;
         for end in &mut ends {
             end.names.retain(|name, _| s.names.contains_key(name));

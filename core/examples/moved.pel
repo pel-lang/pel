@@ -148,15 +148,20 @@ lemma moved_kids(b: &[u32], a: &[u32], m: &[u32], i: usize, j: usize)
 
 lemma occurs_open(b: &[u32], t: usize, g: usize, k: usize)
     ensures k > 0 && occurs(b, t, g, k) == true && field(b, g, 0) == TAPP ==> t == g || occurs(b, t, field(b, g, 2), k - 1) == true,
-        k > 0 && occurs(b, t, g, k) == true && (field(b, g, 0) == TARG || field(b, g, 0) == FUN) ==> t == g || occurs(b, t, field(b, g, 1), k - 1) == true || occurs(b, t, field(b, g, 2), k - 1) == true,
-        k > 0 && occurs(b, t, g, k) == true ==> t == g || field(b, g, 0) == TAPP || field(b, g, 0) == TARG || field(b, g, 0) == FUN
+        k > 0 && occurs(b, t, g, k) == true && forks(b, g) == true ==> t == g || occurs(b, t, field(b, g, 1), k - 1) == true || occurs(b, t, field(b, g, 2), k - 1) == true,
+        k > 0 && occurs(b, t, g, k) == true && field(b, g, 0) == LAM ==> t == g || occurs(b, t, field(b, g, 3), k - 1) == true || occurs(b, t, field(b, g, 2), k - 1) == true,
+        k > 0 && occurs(b, t, g, k) == true && field(b, g, 0) >= CONST && field(b, g, 0) <= BOUND ==> t == g || occurs(b, t, field(b, g, 3), k - 1) == true,
+        k > 0 && occurs(b, t, g, k) == true ==> t == g || field(b, g, 0) == TAPP || forks(b, g) == true || field(b, g, 0) == LAM || field(b, g, 0) >= CONST && field(b, g, 0) <= BOUND
 {}
 
 lemma occurs_shut(a: &[u32], t: usize, g: usize, k: usize)
     ensures k > 0 && t == g ==> occurs(a, t, g, k) == true,
         k > 0 && field(a, g, 0) == TAPP && occurs(a, t, field(a, g, 2), k - 1) == true ==> occurs(a, t, g, k) == true,
-        k > 0 && (field(a, g, 0) == TARG || field(a, g, 0) == FUN) && occurs(a, t, field(a, g, 1), k - 1) == true ==> occurs(a, t, g, k) == true,
-        k > 0 && (field(a, g, 0) == TARG || field(a, g, 0) == FUN) && occurs(a, t, field(a, g, 2), k - 1) == true ==> occurs(a, t, g, k) == true
+        k > 0 && forks(a, g) == true && occurs(a, t, field(a, g, 1), k - 1) == true ==> occurs(a, t, g, k) == true,
+        k > 0 && forks(a, g) == true && occurs(a, t, field(a, g, 2), k - 1) == true ==> occurs(a, t, g, k) == true,
+        k > 0 && field(a, g, 0) == LAM && occurs(a, t, field(a, g, 3), k - 1) == true ==> occurs(a, t, g, k) == true,
+        k > 0 && field(a, g, 0) == LAM && occurs(a, t, field(a, g, 2), k - 1) == true ==> occurs(a, t, g, k) == true,
+        k > 0 && field(a, g, 0) >= CONST && field(a, g, 0) <= BOUND && occurs(a, t, field(a, g, 3), k - 1) == true ==> occurs(a, t, g, k) == true
 {}
 
 lemma occurs_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, g: usize, u: usize, v: usize, k: usize)
@@ -170,6 +175,7 @@ lemma occurs_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, g: usize
     occurs_open(b, t, g, k);
     occurs_moved(b, a, m, n, t, field(b, g, 1), u, field(a, v, 1), k - 1);
     occurs_moved(b, a, m, n, t, field(b, g, 2), u, field(a, v, 2), k - 1);
+    occurs_moved(b, a, m, n, t, field(b, g, 3), u, field(a, v, 3), k - 1);
     occurs_shut(a, u, v, k);
 }
 
@@ -182,9 +188,38 @@ lemma occurs_enough(a: &[u32], n: usize, t: usize, g: usize, k: usize)
     lowered(a, g);
     occurs_enough(a, n, t, field(a, g, 1), k - 1);
     occurs_enough(a, n, t, field(a, g, 2), k - 1);
+    occurs_enough(a, n, t, field(a, g, 3), k - 1);
     occurs_more(a, t, field(a, g, 1), field(a, g, 1) + 1, g);
     occurs_more(a, t, field(a, g, 2), field(a, g, 2) + 1, g);
+    occurs_more(a, t, field(a, g, 3), field(a, g, 3) + 1, g);
     occurs_shut(a, t, g, g + 1);
+}
+
+lemma needed_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, e: usize, l: usize, p: usize, u: usize, v: usize, k: usize)
+    requires n <= m.len(), forall i in 0..n: same_moved(b, a, m, i) == true, forall i in 0..n: kids_below(b, i) == true, forall i in 0..e: kids_below(a, i) == true
+    ensures l < n && p < n && went(m, l, u) == true && went(m, p, v) == true && v < e && needed(b, l, p, k) == true ==> needed(a, u, v, k) == true
+{
+    induction k;
+    moved_kind(b, a, m, l, u);
+    moved_ring(b, a, m, l, u);
+    lowered(b, l);
+    needed_open(b, l, p, k);
+    occurs_moved(b, a, m, n, field(b, l, 1), p, field(a, u, 1), v, p + 1);
+    occurs_enough(a, e, field(a, u, 1), v, p + 1);
+    needed_moved(b, a, m, n, e, field(b, l, 2), p, field(a, u, 2), v, k - 1);
+    needed_step(a, u, v, k - 1);
+}
+
+lemma needed_enough(a: &[u32], n: usize, l: usize, p: usize, k: usize)
+    requires forall i in 0..n: kids_below(a, i) == true
+    ensures l < n && needed(a, l, p, k) == true ==> needed(a, l, p, l + 1) == true
+{
+    induction k;
+    needed_open(a, l, p, k);
+    lowered(a, l);
+    needed_enough(a, n, field(a, l, 2), p, k - 1);
+    needed_more(a, field(a, l, 2), p, field(a, l, 2) + 1, l);
+    needed_step(a, l, p, l);
 }
 
 lemma covered_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, e: usize, t: usize, g: usize, u: usize, v: usize, k: usize)
@@ -288,7 +323,8 @@ lemma step_down(m: &[u32], i: usize, j: usize, c: usize, d: usize)
 
 lemma sort_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, c: usize, d: usize)
     requires forall e in 0..n: same_moved(b, a, m, e) == true
-    ensures c < n && went(m, c, d) == true ==> field(a, d, 0) == field(b, c, 0)
+    ensures c < n && went(m, c, d) == true ==> field(a, d, 0) == field(b, c, 0),
+        c < n && went(m, c, d) == true && field(b, c, 0) == NIL ==> field(a, d, 1) == field(b, c, 1)
 {
     moved_kind(b, a, m, c, d);
 }
@@ -609,11 +645,12 @@ lemma open_tydef(b: &[u32], i: usize)
         upheld(b, i) == true && field(b, i, 0) == TYDEF ==> field(b, field(b, field(b, i, 1), 2), 0) == APP,
         upheld(b, i) == true && field(b, i, 0) == TYDEF ==> chained(b, i, field(b, i, 2), TARG) == true,
         upheld(b, i) == true && field(b, i, 0) == TYDEF ==> params(b, field(b, i, 2), field(b, i, 2) + 1) == true,
-        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> covered(b, field(b, field(b, field(b, i, 1), 2), 1), field(b, i, 2), field(b, field(b, field(b, i, 1), 2), 1) + 1) == true
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> covered(b, field(b, field(b, field(b, i, 1), 2), 1), field(b, i, 2), field(b, field(b, field(b, i, 1), 2), 1) + 1) == true,
+        upheld(b, i) == true && field(b, i, 0) == TYDEF ==> needed(b, field(b, i, 2), field(b, field(b, field(b, i, 1), 2), 1), field(b, i, 2) + 1) == true
 {}
 
 lemma shut_tydef(a: &[u32], j: usize)
-    ensures field(a, j, 0) == TYDEF && field(a, j, 1) < j && field(a, field(a, j, 1), 0) == THM && field(a, field(a, field(a, j, 1), 1), 0) == NIL && field(a, field(a, field(a, j, 1), 2), 0) == APP && chained(a, j, field(a, j, 2), TARG) == true && params(a, field(a, j, 2), field(a, j, 2) + 1) == true && covered(a, field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2), field(a, field(a, field(a, j, 1), 2), 1) + 1) == true ==> upheld(a, j) == true
+    ensures field(a, j, 0) == TYDEF && field(a, j, 1) < j && field(a, field(a, j, 1), 0) == THM && field(a, field(a, field(a, j, 1), 1), 0) == NIL && field(a, field(a, field(a, j, 1), 2), 0) == APP && chained(a, j, field(a, j, 2), TARG) == true && params(a, field(a, j, 2), field(a, j, 2) + 1) == true && covered(a, field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2), field(a, field(a, field(a, j, 1), 2), 1) + 1) == true && needed(a, field(a, j, 2), field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2) + 1) == true ==> upheld(a, j) == true
 {}
 
 lemma same_place(m: &[u32], i: usize, u: usize, v: usize)
@@ -673,7 +710,7 @@ lemma bool_type(b: &[u32], z: usize)
 {}
 
 lemma link_moved(b: &[u32], a: &[u32], i: usize, j: usize, x: usize, u: usize)
-    ensures link(b, i, x) == true && u < j && field(a, u, 0) == field(b, x, 0) ==> link(a, j, u) == true,
+    ensures link(b, i, x) == true && u < j && field(a, u, 0) == field(b, x, 0) && (field(b, x, 0) != NIL || field(a, u, 1) == field(b, x, 1)) ==> link(a, j, u) == true,
         link(b, i, x) == true ==> x < i
 {}
 
@@ -852,6 +889,25 @@ lemma pair_moved(b: &[u32], a: &[u32], m: &[u32], n: usize, i: usize, j: usize)
     open_app(b, i);
 }
 
+lemma keep_needs(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
+    requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t, forall e in 0..n: kids_below(b, e) == true, forall e in 0..n: ring(b, e) == true, forall e in 0..j: kids_below(a, e) == true, forall e in 0..j: ring(a, e) == true
+    ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && field(b, i, 0) == TYDEF ==> needed(a, field(a, j, 2), field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2) + 1) == true
+{
+    open_tydef(b, i);
+    parts_6(b, a, m, i, j);
+    step_down(m, i, j, field(b, i, 1), field(a, j, 1));
+    sort_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    step_down(m, i, j, field(b, i, 2), field(a, j, 2));
+    sort_moved(b, a, m, n, field(b, i, 2), field(a, j, 2));
+    pair_moved(b, a, m, n, field(b, i, 1), field(a, j, 1));
+    pair_moved(b, a, m, n, field(b, field(b, i, 1), 2), field(a, field(a, j, 1), 2));
+    kind_moved(b, a, m, n, field(b, field(b, i, 1), 2), field(a, field(a, j, 1), 2));
+    kind_moved(b, a, m, n, field(b, field(b, i, 1), 1), field(a, field(a, j, 1), 1));
+    step_down(m, i, j, field(b, field(b, field(b, i, 1), 2), 1), field(a, field(a, field(a, j, 1), 2), 1));
+    needed_moved(b, a, m, n, j, field(b, i, 2), field(b, field(b, field(b, i, 1), 2), 1), field(a, j, 2), field(a, field(a, field(a, j, 1), 2), 1), field(b, i, 2) + 1);
+    needed_enough(a, j, field(a, j, 2), field(a, field(a, field(a, j, 1), 2), 1), field(b, i, 2) + 1);
+}
+
 lemma keep_tydef(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)
     requires n <= m.len(), forall e in 0..n: same_moved(b, a, m, e) == true, forall e in 0..i: placed_under(m, e, j) == true, i < n, forall e in 0..n: upheld(b, e) == true, forall e in 0..t: zeroed(a, e) == true, j < t, forall e in 0..n: kids_below(b, e) == true, forall e in 0..n: ring(b, e) == true, forall e in 0..j: kids_below(a, e) == true, forall e in 0..j: ring(a, e) == true
     ensures upheld(b, i) == true && same_moved(b, a, m, i) == true && went(m, i, j) == true && zeroed(a, j) == true && field(b, i, 0) == TYDEF ==> upheld(a, j) == true
@@ -871,7 +927,8 @@ lemma keep_tydef(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, 
     params_enough(a, j, field(a, j, 2), field(b, i, 2) + 1);
     covered_moved(b, a, m, n, j, field(b, field(b, field(b, i, 1), 2), 1), field(b, i, 2), field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2), field(b, field(b, field(b, i, 1), 2), 1) + 1);
     covered_enough(a, j, field(a, field(a, field(a, j, 1), 2), 1), field(a, j, 2), field(b, field(b, field(b, i, 1), 2), 1) + 1);
-        shut_tydef(a, j);
+    keep_needs(b, a, m, n, t, i, j);
+    shut_tydef(a, j);
 }
 
 lemma kept_at(b: &[u32], a: &[u32], m: &[u32], n: usize, t: usize, i: usize, j: usize)

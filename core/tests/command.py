@@ -7,6 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import unneeded
+
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
 BIN = ROOT / "target/release"
@@ -83,8 +86,10 @@ class Command(unittest.TestCase):
         self.assertIn("no function 'other'", self.pel("check", "pair.pel", "other", status=1))
         self.assertIn("pel build --library pair.pel halves | plain", self.pel("build", "--library", "pair.pel", status=1))
         self.pel("check", "missing.pel", status=1)
-        self.assertIn("find.pel has no 'pub fn'", self.pel("check", EXAMPLES / "find.pel", status=1))
-        self.assertIn("only its last function", self.pel("check", CORE / "lib/bytes.pel"))
+        told = self.pel("check", CORE / "lib/bytes.pel")
+        for name in ("copy", "fill", "same", "starts_with", "find"):
+            self.assertRegex(told, rf"(?m)^{name}: proved")
+        self.assertEqual(told.count("no claim names it"), 1)
 
     def test_pel_library(self):
         (self.work / "pair.pel").write_text(PAIR)
@@ -199,7 +204,7 @@ class Command(unittest.TestCase):
         self.assertIn("50656c", said)
         whole = (self.work / "hex.pel").read_text()
         for old, new, name, line in (
-            ("requires 2 * s.len() <= out", "requires s.len() <= out", "encode", "line 14: cannot prove multiplication"),
+            ("requires 2 * s.len() <= out", "requires s.len() <= out", "encode", "line 14: cannot prove access (i * 2 < out.len())"),
             ("DIGITS[s[i] / 16];", "DIGITS[s[i] / 17];", "encode", "cannot prove invariant"),
             ("text.len() == 131072", "text.len() == 65536", "hex", "cannot prove precondition"),
             ("ensures result == value(c), ", "ensures ", "decode", "cannot prove invariant"),
@@ -217,12 +222,17 @@ class Command(unittest.TestCase):
             self.assertIn(self.told(line), told)
         small = whole.replace("text.len() == 131072", "text.len() == 65536")
         (self.work / "small.pel").write_text(small)
-        self.pel("build", "small.pel", "--checks")
         (self.work / "zeros").write_bytes(bytes(40000))
-        with (self.work / "zeros").open("rb") as zeros:
-            done = subprocess.run([self.work / "small"], stdin=zeros, capture_output=True)
-        self.assertEqual(done.returncode, 134)
-        self.assertIn(b"line 27: the precondition in line 7 is false", done.stderr)
+        sizes = []
+        for checks in ("--checks", "--checks-needed"):
+            self.pel("build", "small.pel", checks)
+            sizes.append((self.work / "small").stat().st_size)
+            with (self.work / "zeros").open("rb") as zeros:
+                done = subprocess.run([self.work / "small"], stdin=zeros, capture_output=True)
+            with self.subTest(checks=checks):
+                self.assertEqual(done.returncode, 134)
+                self.assertIn(b"line 27: the precondition in line 7 is false", done.stderr)
+        self.assertLessEqual(sizes[1], sizes[0])
 
     def test_table(self):
         said, _ = self.follow("table.md")
@@ -276,6 +286,83 @@ class Command(unittest.TestCase):
         self.assertNotIn("work on it alone", self.pel("check", "f.pel", "half", status=1))
         (self.work / "f.pel").write_text(text.replace("result <= a", "result < a"))
         self.assertNotIn("work on it alone", self.pel("check", "f.pel", "twice", status=1))
+
+    def test_unneeded(self):
+        text = (
+            "lemma more(a: usize, b: usize)\n    requires a <= b, b < 100\n    ensures a <= b + 1\n{}\n\n"
+            "lemma idle(a: usize)\n    ensures a <= a\n{}\n\n"
+            "fn half(a: usize) -> usize\n    requires a < 1000\n    ensures result == a / 2, result <= a\n{\n    return a / 2;\n}\n\n"
+            "pub fn sum(s: &[u8]) -> usize\n    requires s.len() < 1000\n    ensures result <= s.len() * 255\n{\n"
+            "    let mut n = 0;\n    for i in 0..s.len()\n        invariant n <= i * 255, n <= 255 * i, n <= 255000\n    {\n"
+            "        assert i < s.len();\n        n = n + s[i];\n    }\n    if n < 1000 {\n        more(1, 2);\n        n = n - half(n);\n    }\n    return n;\n}\n"
+        )
+        path = self.work / "f.pel"
+        path.write_text(text)
+        (self.work / "tmp").mkdir()
+        env = os.environ | {"TMPDIR": str(self.work / "tmp")}
+        command = [ROOT / "bin/pel", "check", "f.pel", "--unneeded", "--seconds", "120"]
+        done = subprocess.run([*command, "--json"], cwd=self.work, env=env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        told = json.loads(done.stdout)
+        self.assertTrue(told["finished"])
+        self.assertEqual(told["pieces"], told["tried"])
+        self.assertEqual((told["alone"], told["unused_lemmas"]), ([], ["idle"]))
+        found = [row["text"] for row in told["unneeded"]]
+        self.assertIn("assert i < s.len();", found)
+        self.assertIn("more(1, 2);", found)
+        self.assertIn("b < 100", found)
+        self.assertEqual(len({"n <= i * 255", "n <= 255 * i"} & set(found)), 1)
+        self.assertNotIn("s.len() < 1000", found)
+        self.assertNotIn("result <= s.len() * 255", found)
+        self.assertEqual(path.read_text(), text)
+        self.assertEqual(list((self.work / "tmp").iterdir()), [])
+        lines = text.split("\n")
+        for row in told["unneeded"]:
+            self.assertIn(row["text"], lines[row["line"] - 1])
+        source = unneeded.Source(text)
+        gone = [p for p in source.pieces if source.told(p) in found]
+        self.assertEqual(len(gone), len(found))
+        (self.work / "less.pel").write_text(source.without(gone))
+        self.assertIn("sum: proved", self.pel("check", "less.pel"))
+        said = self.pel("check", "f.pel", "--unneeded")
+        self.assertIn("no function uses these lemmas: idle", said)
+        self.assertIn("the file is not changed", said)
+        path.write_text(text.replace("n <= i * 255, n <= 255 * i, ", ""))
+        self.assertIn("'sum' is not proved", self.pel("check", "f.pel", "--unneeded", status=1))
+        path.write_text(text)
+        self.assertIn("give it more with --seconds", self.pel("check", "f.pel", "--unneeded", "--seconds", "0", status=1))
+        self.assertIn("looks at the whole file", self.pel("check", "f.pel", "sum", "--unneeded", status=1))
+
+    def test_pieces_of_help(self):
+        text = (
+            "enum M { A, B }\nstruct S { m: M, n: usize }\n"
+            "spec fn f(a: usize) -> usize { if a == 0 { 0 } else { 1 } }\n"
+            "inline fn g(a: usize) -> usize requires a < 9, a < 10 { assert a < 11; return a; }\n"
+            "fn h(s: &[u8], c: u8) -> usize\n    requires c == b',', s.len() < 9 // no, not here\n"
+            "    ensures result <= 9, forall j in 0..2: if c == 1 { j < 3 } else { j < 4 }, result < 10\n{\n"
+            "    snapshot t = s;\n    return g(1);\n}\n"
+        )
+        source = unneeded.Source(text)
+        found = [(p.kind, source.told(p)) for p in source.pieces]
+        self.assertEqual(
+            found,
+            [
+                ("requires", "a < 9"),
+                ("requires", "a < 10"),
+                ("assert", "assert a < 11;"),
+                ("requires", "c == b','"),
+                ("requires", "s.len() < 9"),
+                ("ensures", "result <= 9"),
+                ("ensures", "forall j in 0..2: if c == 1 { j < 3 } else { j < 4 }"),
+                ("ensures", "result < 10"),
+                ("snapshot", "snapshot t = s;"),
+            ],
+        )
+        self.assertEqual(source.without([]), text)
+        for n, left in ((3, "requires s.len() < 9"), (4, "requires c == b','"), (6, "ensures result <= 9, result < 10")):
+            self.assertIn(left, source.without([source.pieces[n]]))
+        self.assertNotIn("ensures", source.without(source.pieces[5:8]))
+        self.assertNotIn("requires", source.without([source.pieces[n] for n in (0, 1, 3, 4)]))
 
     def test_limits(self):
         def words(n, value="usize"):
