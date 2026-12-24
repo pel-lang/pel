@@ -233,6 +233,11 @@ class Verification(unittest.TestCase):
         self.assertIn("    runs-on: macos-15\n", jobs["preview-15"])
         self.assertTrue(jobs["preview-15"].endswith("    steps: *preview\n"))
         self.assertIn("needs.machine.outputs.missing == 'true'", jobs["preview-15"])
+        self.assertIn(
+            "    if: ${{ !cancelled() && "
+            '!contains(fromJSON(\'["success", "skipped"]\'), needs.preview.result) }}\n',
+            jobs["machine"],
+        )
 
     def test_only_isolated_programs_can_be_reused(self):
         full = evidence(7, OTHER)

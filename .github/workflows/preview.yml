@@ -202,7 +202,7 @@ jobs:
           retention-days: 7
   machine:
     needs: preview
-    if: ${{ !cancelled() && needs.preview.result == 'cancelled' }}
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "skipped"]'), needs.preview.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
