@@ -1,9 +1,0 @@
-pub fn put(h: &mut [u64], i: usize, v: u32)
-    ensures
-        i < h.len() ==> h == old(h).put(i, v),
-        i >= h.len() ==> h == old(h)
-{
-    if i < h.len() {
-        h[i] = v as u64;
-    }
-}

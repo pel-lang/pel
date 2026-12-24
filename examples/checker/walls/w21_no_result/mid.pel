@@ -1,6 +1,0 @@
-pub fn mid(o: &mut [u8], h: &mut [u8]) -> (r: u32)
-    free r, o, h
-{
-    let x = init_h(o, h);
-    return 0;
-}

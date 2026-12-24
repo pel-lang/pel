@@ -1,8 +1,0 @@
-pub fn validated(s: &[u8], at: usize, count: usize) -> (r: usize)
-    requires at + count <= s.len()
-    ensures
-        utf8(s[at..at + count]) ==> r == 1,
-        !utf8(s[at..at + count]) ==> r == 0
-{
-    return text_validated(s, at, count);
-}

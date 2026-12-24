@@ -1,7 +1,0 @@
-pub fn top(input: &[u8], heap: &mut [u64]) -> (r: u32)
-    requires heap.len() >= 589824
-    free r, heap
-{
-    let r = drive(input, &mut heap[0..327680], &mut heap[327680..589824]);
-    return r;
-}

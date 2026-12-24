@@ -1,7 +1,0 @@
-pub fn row_at(offset: usize, row: usize, stride: usize) -> (r: usize)
-    requires offset + row * stride < 18446744073709551616
-    ensures r == offset + row * stride
-{
-    let delta = times(row, stride);
-    return plus(offset, delta);
-}

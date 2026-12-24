@@ -1,6 +1,0 @@
-pub fn nf_put(o: &mut [u64], k: u32, f: u32, v: u32) -> (r: u32)
-    free r, o
-{
-    put(o, NMB + 8 * (k as usize) + f as usize, v);
-    return 0;
-}

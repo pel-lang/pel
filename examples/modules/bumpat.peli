@@ -1,6 +1,0 @@
-struct Span { at: usize, n: u64 }
-
-pub trust fn bumpat(a: &mut [Span], i: usize) -> (r: u64)
-    requires i < a.len(), a[i].at < 1000
-    ensures a[i].at == old(a)[i].at + 1, a[i].n == 7, r == a[i].at,
-        forall j in 0..a.len(): j != i ==> a[j].at == old(a)[j].at && a[j].n == old(a)[j].n;

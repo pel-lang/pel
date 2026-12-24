@@ -1,5 +1,0 @@
-pub fn nf_get(o: &[u64], k: u32, f: u32) -> (r: u32)
-    free r
-{
-    return get(o, NMB + 8 * (k as usize) + f as usize);
-}

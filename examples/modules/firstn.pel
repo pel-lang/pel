@@ -1,4 +1,0 @@
-struct Span { at: usize, n: u64 }
-pub fn firstn(a: &[Span]) -> (r: u64) {
-    return a[0].n;
-}

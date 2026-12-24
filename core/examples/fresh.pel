@@ -1,0 +1,176 @@
+use log;
+use cache;
+use pool;
+use table;
+
+fn fresh_places(n: usize) -> usize
+{
+    return 2 << 63 - n.leading_zeros();
+}
+
+fn fresh_twice(s: &[u8], d: &[u8], i: usize, last: usize) -> bool
+{
+    let h = d.read_u64_le(24 * i);
+    let a = d.read_u32_le(24 * i + 8);
+    let b = d.read_u32_le(24 * i + 12);
+    let mut j = last;
+    while j != 0 {
+        let at = 24 * (j - 1);
+        if d.read_u64_le(at) == h {
+            let c = d.read_u32_le(at + 8);
+            if d.read_u32_le(at + 12) - c == b - a {
+                let same = alike(s[c..c + b - a], s[a..b]);
+                if same == true { return true; }
+            }
+        }
+        j = d.read_u32_le(at + 16);
+    }
+    return false;
+}
+
+fn fresh_sums(p: &[u8], r: usize, s: &[u8], d: &mut [u8], n: usize, extra: usize) -> usize
+{
+    let size = p.read_u32_le(r + SIZE);
+    let top = 24 * n;
+    let mask = fresh_places(n) - 1;
+    let mut i = 0;
+    while i <= mask {
+        d.write_u64_le(top + 16 * i, 0);
+        d.write_u64_le(top + 16 * i + 8, 0);
+        i = i + 1;
+    }
+    i = 0;
+    let mut fresh = 0;
+    while i < n {
+        let b = d.read_u32_le(24 * i + 12);
+        if b != 4294967295 {
+            let slot = table_slot(size, d.read_u64_le(24 * i));
+            let mut k = slot & mask;
+            let mut left = mask;
+            while left > 0 {
+                let seen = d.read_u32_le(top + 16 * k);
+                if seen == 0 || seen == slot + 1 { break; }
+                k = k + 1 & mask;
+                left = left - 1;
+            }
+            let cell = top + 16 * k;
+            let last = d.read_u32_le(cell + 12);
+            let twice = fresh_twice(s, d, i, last);
+            if twice == true {
+                d.write_u32_le(24 * i + 12, 4294967295);
+            } else {
+                d.write_u32_le(24 * i + 16, last);
+                d.write_u32_le(cell, slot + 1);
+                d.write_u32_le(cell + 4, d.read_u32_le(cell + 4) + 1);
+                d.write_u32_le(cell + 8, d.read_u32_le(cell + 8) + text_size(b - d.read_u32_le(24 * i + 8)) + extra);
+                d.write_u32_le(cell + 12, i + 1);
+                fresh = fresh + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return fresh;
+}
+
+fn fresh_hold(p: &mut [u8], d: &[u8], n: usize) -> (usize, bool)
+{
+    let mut held = 0;
+    let mut i = n;
+    while i > 0 {
+        i = i - 1;
+        let b = d.read_u32_le(24 * i + 12);
+        if b != 4294967295 && b - d.read_u32_le(24 * i + 8) > FAR_TEXT {
+            let piece = pool_take(p, b - d.read_u32_le(24 * i + 8));
+            if piece == 0 { return (held, false); }
+            p.write_u32_le(piece + 4, held);
+            p.write_u32_le(piece + 8, i);
+            held = piece / UNIT;
+        }
+    }
+    return (held, true);
+}
+
+fn fresh_widen(p: &mut [u8], r: usize, d: &[u8], n: usize) -> bool
+{
+    let top = 24 * n;
+    let places = fresh_places(n);
+    let mut k = 0;
+    while k < places {
+        let cell = top + 16 * k;
+        k = k + 1;
+        let slot = d.read_u32_le(cell);
+        if slot != 0 {
+            let b = table_bucket(p, r, slot - 1);
+            let mut used = 0;
+            if b != 0 {
+                used = p.read_u32_le(b + USED);
+                if p.read_u16_le(b + HERE) + d.read_u32_le(cell + 4) > 65535 { return false; }
+            }
+            let to = table_widen(p, b, used, d.read_u32_le(cell + 8));
+            if to == 0 { return false; }
+            if to != b { table_point(p, r, slot - 1, to); }
+        }
+    }
+    return true;
+}
+
+fn fresh_free(p: &mut [u8], r: usize, d: &[u8], n: usize, held: usize) -> usize
+{
+    let mut piece = held;
+    while piece != 0 {
+        let next = p.read_u32_le(piece * UNIT + 4);
+        pool_give(p, piece * UNIT);
+        piece = next;
+    }
+    let top = 24 * n;
+    let places = fresh_places(n);
+    let mut k = 0;
+    while k < places {
+        let slot = d.read_u32_le(top + 16 * k);
+        k = k + 1;
+        if slot != 0 {
+            let b = table_bucket(p, r, slot - 1);
+            if b != 0 {
+                if p.read_u16_le(b + HERE) == 0 {
+                    pool_give(p, b);
+                    table_point(p, r, slot - 1, 0);
+                } else {
+                    table_trim(p, b);
+                }
+            }
+        }
+    }
+    let mut left = p.read_u32_le(r + SIZE);
+    while left > 0 {
+        left = left - 1;
+        let folded = table_fold(p, r);
+        if folded == false { return 0; }
+    }
+    return 0;
+}
+
+fn fresh_ready(p: &mut [u8], r: usize, s: &[u8], d: &mut [u8], n: usize, fresh: usize, mode: usize) -> (usize, usize)
+{
+    if p.read_u32_le(r + SIZE) == 0 {
+        p.write_u32_le(r + SIZE, 1);
+        p.write_u32_le(r + TABLE, 0);
+    }
+    let total = p.read_u32_le(r + TOTAL) + fresh;
+    if total > 4294967295 { return (0, 0); }
+    let mut left = fresh;
+    while left > 0 {
+        left = left - 1;
+        let grown = table_enlarge(p, r, mode, total);
+        if grown == false { break; }
+    }
+    let mut extra = 0;
+    if mode == SCORES { extra = 8; }
+    let count = fresh_sums(p, r, s, d, n, extra);
+    let (held, good) = fresh_hold(p, d, n);
+    if good == true {
+        let wide = fresh_widen(p, r, d, n);
+        if wide == true { return (count, held); }
+    }
+    fresh_free(p, r, d, n, held);
+    return (0, 0);
+}

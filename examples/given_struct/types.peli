@@ -1,1 +1,0 @@
-struct Acc { at: u64, sum: u64 }

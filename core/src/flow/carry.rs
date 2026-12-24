@@ -46,12 +46,12 @@ impl Walk<'_> {
     }
 }
 
+const CASES: usize = 64;
 const AGAIN: char = '\u{1}';
 
 impl Flow {
     pub(super) fn carry(&mut self, this: usize, def: &mut Definition) {
-        let paths = def.base.iter().chain([&def.step]).map(Tree::count);
-        if paths.sum::<usize>() > 64 {
+        if def.cases() > CASES {
             return;
         }
         self.specs.push(def.clone().into());
@@ -130,6 +130,10 @@ impl Flow {
         let (line, name) = (self.specs[k].line, &self.specs[k].name);
         let name = name.trim_start_matches("spec_").to_string();
         if self.specs[k].reach.is_none() {
+            let count = self.specs[k].cases();
+            if count > CASES {
+                return Some(format!("line {line}: '{name}' has {count} cases, and the compiler finds out which elements it reads for up to {CASES}, so its value is not known to survive a write to another slice; split it into smaller specification functions"));
+            }
             return Some(format!("line {line}: '{name}' may read outside its slice, so its value is not known to survive a write to another slice"));
         }
         let need = self.missing(k, list, facts)?;
@@ -209,7 +213,7 @@ impl Flow {
             }
             let def = &self.specs[k];
             let leaf = match (&def.step, def.descent) {
-                (Tree::Leaf(x), None) => Some(*x),
+                (Tree::Leaf(x), None) if !def.least() => Some(*x),
                 _ => None,
             };
             let (name, most) = (def.name.clone(), def.carry.most);

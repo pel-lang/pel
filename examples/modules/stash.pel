@@ -1,9 +1,0 @@
-pub fn stash(s: &[u8], v: u32) -> (r: u32) {
-    let mut buf: [u8; 24];
-    let z: usize = 4;
-    put_u32(buf, z, v);
-    buf[9] = 7;
-    let r2 = get_u32(buf, z);
-    assert buf[9] == 7;
-    return r2;
-}

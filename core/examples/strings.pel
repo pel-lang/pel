@@ -780,8 +780,8 @@ fn set_all_until(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             cache_drop(t, m, s[a..b]);
             t[CHANGES] = t[CHANGES].wrapping_add(1);
         } else {
-            let done = cache_put(t, m, s[a..b], s[y..z], deadline);
-            if done == false { return full(d, t[CAP], 0); }
+            let x = lodge(t, m, s[a..b], s[y..z], deadline, true);
+            if x == 0 { return full(d, t[CAP], 0); }
         }
         p = after;
         left = left - 1;

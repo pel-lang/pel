@@ -1,0 +1,124 @@
+fn copy(to: &mut [u8], from: &[u8]) -> usize
+    requires from.len() <= to.len()
+    ensures result == from.len(),
+        forall j in 0..from.len(): to[j] == from[j],
+        forall j in from.len()..to.len(): to[j] == old(to[j])
+{
+    let mut i = 0;
+    while from.len() - i >= 16
+        invariant i <= from.len(), forall j in 0..i: to[j] == from[j],
+            forall j in i..to.len(): to[j] == old(to[j])
+    {
+        to.write_u64_le(i, from.read_u64_le(i));
+        to.write_u64_le(i + 8, from.read_u64_le(i + 8));
+        i = i + 16;
+    }
+    while i < from.len()
+        invariant i <= from.len(), forall j in 0..i: to[j] == from[j],
+            forall j in i..to.len(): to[j] == old(to[j])
+    {
+        to[i] = from[i];
+        i = i + 1;
+    }
+    return from.len();
+}
+
+const EACH: usize = 72340172838076673;
+
+lemma eight(v: usize)
+    requires v < 256
+    ensures v * EACH % 256 == v,
+        v * EACH / 256 % 256 == v,
+        v * EACH / 65536 % 256 == v,
+        v * EACH / 16777216 % 256 == v,
+        v * EACH / 4294967296 % 256 == v,
+        v * EACH / 1099511627776 % 256 == v,
+        v * EACH / 281474976710656 % 256 == v,
+        v * EACH / 72057594037927936 % 256 == v
+{}
+
+fn fill(to: &mut [u8], value: u8) -> usize
+    ensures result == to.len(), forall j in 0..to.len(): to[j] == value
+{
+    let word = value * EACH;
+    eight(value);
+    let mut i = 0;
+    while to.len() - i >= 16
+        invariant i <= to.len(), forall j in 0..i: to[j] == value
+    {
+        to.write_u64_le(i, word);
+        to.write_u64_le(i + 8, word);
+        assert forall j in 0..i + 1: to[j] == value;
+        assert forall j in 0..i + 2: to[j] == value;
+        assert forall j in 0..i + 3: to[j] == value;
+        assert forall j in 0..i + 4: to[j] == value;
+        assert forall j in 0..i + 5: to[j] == value;
+        assert forall j in 0..i + 6: to[j] == value;
+        assert forall j in 0..i + 7: to[j] == value;
+        assert forall j in 0..i + 8: to[j] == value;
+        assert forall j in 0..i + 9: to[j] == value;
+        assert forall j in 0..i + 10: to[j] == value;
+        assert forall j in 0..i + 11: to[j] == value;
+        assert forall j in 0..i + 12: to[j] == value;
+        assert forall j in 0..i + 13: to[j] == value;
+        assert forall j in 0..i + 14: to[j] == value;
+        assert forall j in 0..i + 15: to[j] == value;
+        i = i + 16;
+    }
+    while i < to.len()
+        invariant i <= to.len(), forall j in 0..i: to[j] == value
+    {
+        to[i] = value;
+        i = i + 1;
+    }
+    return to.len();
+}
+
+spec fn alike(a: &[u8], b: &[u8], n: usize) -> bool {
+    if n == 0 { true } else { alike(a, b, n - 1) == true && a[n - 1] == b[n - 1] }
+}
+
+lemma unlike(a: &[u8], b: &[u8], at: usize, n: usize)
+    requires at < a.len(), at < b.len(), n <= a.len(), n <= b.len(), a[at] != b[at]
+    ensures at < n ==> alike(a, b, n) == false
+{
+    induction n;
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures result == true ==> a.len() == b.len() && alike(a, b, a.len()) == true,
+        result == false ==> a.len() != b.len() || alike(a, b, a.len()) == false,
+        forall j in 0..a.len(): result == true ==> a[j] == b[j]
+{
+    if a.len() != b.len() { return false; }
+    for i in 0..a.len()
+        invariant alike(a, b, i) == true, forall j in 0..i: a[j] == b[j]
+    {
+        if a[i] != b[i] {
+            unlike(a, b, i, a.len());
+            return false;
+        }
+    }
+    return true;
+}
+
+fn starts_with(s: &[u8], head: &[u8]) -> bool
+    ensures result == true ==> head.len() <= s.len(),
+        result == false && head.len() <= s.len() ==> alike(s[0..head.len()], head, head.len()) == false,
+        forall j in 0..head.len(): result == true ==> s[j] == head[j]
+{
+    if s.len() < head.len() { return false; }
+    return same(s[0..head.len()], head);
+}
+
+fn find(s: &[u8], value: u8) -> usize
+    ensures result <= s.len(), result < s.len() ==> s[result] == value,
+        forall j in 0..result: s[j] != value
+{
+    for i in 0..s.len()
+        invariant forall j in 0..i: s[j] != value
+    {
+        if s[i] == value { return i; }
+    }
+    return s.len();
+}

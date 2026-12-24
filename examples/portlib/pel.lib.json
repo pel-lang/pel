@@ -1,9 +1,0 @@
-{
-  "name": "portable",
-  "version": "1.0.0",
-  "dependencies": [
-    {"name": "words", "version": "1.0.0", "path": "../wordlib"},
-    {"name": "netword", "version": "1.0.0", "path": "../netword"}
-  ],
-  "exports": ["width", "room", "get", "byte", "max", "select", "window", "add", "read16", "read32", "put16", "put32", "merge", "first", "replace", "pack16", "patch32"]
-}

@@ -5,6 +5,7 @@ use match;
 use pool;
 use table;
 use row;
+use rows;
 use kinds;
 use score;
 use wait;
@@ -75,39 +76,90 @@ fn list_index(x: usize, n: usize) -> usize
     return n - (ZERO - x);
 }
 
+fn list_fill(t: &mut [u64], m: &mut [u8], s: &[u8], v: &[u8], r: usize, spot: usize) -> bool
+{
+    let mut path: [u32; 32];
+    let base = t[POOL];
+    let (far, held) = text_hold(m[base..m.len()], v);
+    if held == false { return false; }
+    let (to, k) = row_room(m[base..m.len()], r, spot, text_size(v.len()), path[0..32], PLAIN);
+    if to == 0 {
+        if far != 0 { pool_give(m[base..m.len()], far * UNIT); }
+        return false;
+    }
+    kind_log(t, m, s);
+    row_fill(m[base..m.len()], r, path[0..32], to, k, v, far, 0, PLAIN);
+    return true;
+}
+
+fn list_come(t: &mut [u64], m: &mut [u8], s: &[u8], v: &[u8], found: usize, a: usize, b: usize, spot: usize, record: bool) -> usize
+{
+    let base = t[POOL];
+    if found != 0 {
+        let done = list_fill(t, m, s, v, found, spot);
+        if done == false { return 0; }
+        return found;
+    }
+    let r = kind_begin(t, m, s[a..b], LIST_KIND, record);
+    if r == 0 { return 0; }
+    let done = list_fill(t, m, s, v, r, 0);
+    if done == false {
+        root_drop(m[base..m.len()], r);
+        return 0;
+    }
+    let known = kind_adopt(t, m, s[a..b], r, LIST_KIND, 0);
+    if known == true { return r; }
+    t[LOST] = 1;
+    return 0;
+}
+
 fn list_push(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -> usize
 {
     let base = t[POOL];
     let key = t[FROM];
     let end = t[UPTO];
-    if t[ARGC] > 3 && t[TAKEN] + 64 > d.len() { return more(t, d, t[TAKEN] + 64); }
-    let room = kinds_ready(t, m, t[TAKEN]);
+    let n = t[ARGC] - 2;
+    if n > 1 && rows_need(n, 1) > d.len() { return more(t, d, rows_need(n, 1)); }
+    let (room, record) = kinds_room(t, m, t[TAKEN]);
     if room == false { return exhausted(t, d); }
     let (state, found) = kind_open(t, m, s[key..end], LIST_KIND);
     if state == 2 { return mistyped(d); }
+    if state == 0 && (verb == LPUSHX || verb == RPUSHX) { return integral(d, 0); }
+    let mut index = 0;
+    if state == 1 && (verb == RPUSH || verb == RPUSHX) { index = m.read_u32_le(base + found + TOTAL); }
+    if n == 1 {
+        let (_, a, b) = item(s, t[REST]);
+        let made = list_come(t, m, s, s[a..b], found, key, end, index, record);
+        if made == 0 { return exhausted(t, d); }
+        return integral(d, m.read_u32_le(base + made + TOTAL));
+    }
     let mut r = found;
     if state == 0 {
-        if verb == LPUSHX || verb == RPUSHX { return integral(d, 0); }
-        r = kind_make(t, m, s[key..end], LIST_KIND);
+        r = kind_begin(t, m, s[key..end], LIST_KIND, record);
         if r == 0 { return exhausted(t, d); }
     }
     let mut at = t[REST];
-    let mut left = t[ARGC] - 2;
-    while left > 0 {
-        left = left - 1;
-        let before = at;
+    let mut i = 0;
+    while i < n {
         let (next, a, b) = item(s, at);
         at = next;
-        let mut index = 0;
-        if verb == RPUSH || verb == RPUSHX { index = m.read_u32_le(base + r + TOTAL); }
-        let done = row_insert(m[base..m.len()], r, index, s[a..b], 0, PLAIN);
-        if done == false {
-            let ended = kind_end(t, m, s[key..end], r);
-            if ended == true || before == t[REST] { return exhausted(t, d); }
-            return kind_partly(t, m, s, d, t[ARGC] - left - 1, before);
-        }
+        let mut place = i;
+        if verb == LPUSH || verb == LPUSHX { place = n - 1 - i; }
+        rows_set(d, place, 0, index, a, b, PLAIN);
+        i = i + 1;
+    }
+    let good = rows_ready(m[base..m.len()], r, s, d, n, PLAIN);
+    if good == false {
+        if state == 0 { root_drop(m[base..m.len()], r); }
+        return exhausted(t, d);
     }
     kind_log(t, m, s);
+    if state == 0 {
+        let known = kind_adopt(t, m, s[key..end], r, LIST_KIND, 0);
+        if known == false { return kind_broken(t, d); }
+    }
+    let whole = rows_fill(m[base..m.len()], r, s, d, n, PLAIN);
+    if whole == false { return kind_broken(t, d); }
     return integral(d, m.read_u32_le(base + r + TOTAL));
 }
 
@@ -167,15 +219,13 @@ fn list_cut(p: &mut [u8], r: usize, from: usize, n: usize) -> usize
     return 0;
 }
 
-fn list_take(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, r: usize, n: usize, right: bool) -> usize
+fn list_show(t: &[u64], m: &[u8], d: &mut [u8], out: usize, r: usize, n: usize, right: bool) -> usize
 {
     let base = t[POOL];
     let total = m.read_u32_le(base + r + TOTAL);
     let mut end = heading(d, out, n);
     if right == false {
-        end = list_emit(m, base, d, end, r, 0, n);
-        list_cut(m[base..m.len()], r, 0, n);
-        return end;
+        return list_emit(m, base, d, end, r, 0, n);
     }
     let mut i = total;
     while i > total - n {
@@ -183,8 +233,14 @@ fn list_take(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, r: usize, n:
         let (from, k) = list_text(m, base, r, i);
         end = bulk(d, end, m[from..from + k]);
     }
-    list_cut(m[base..m.len()], r, total - n, n);
     return end;
+}
+
+fn list_shed(p: &mut [u8], r: usize, n: usize, right: bool) -> usize
+{
+    let mut from = 0;
+    if right == true { from = p.read_u32_le(r + TOTAL) - n; }
+    return list_cut(p, r, from, n);
 }
 
 fn list_span(p: &[u8], r: usize, n: usize, right: bool) -> usize
@@ -222,16 +278,16 @@ fn list_pop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) ->
     if need > d.len() { return more(t, d, need); }
     let mut out = 0;
     if n == 3 {
-        out = list_take(t, m, d, 0, r, want, right);
+        out = list_show(t, m, d, 0, r, want, right);
         kind_log_cut(t, m, d[out..d.len()], true, s[t[FROM]..t[UPTO]], want, right);
     } else {
         let mut index = 0;
         if right == true { index = total - 1; }
         let (from, k) = list_text(m, base, r, index);
         out = bulk(d, 0, m[from..from + k]);
-        row_delete(m[base..m.len()], r, index, 1, PLAIN);
         kind_log(t, m, s);
     }
+    list_shed(m[base..m.len()], r, want, right);
     kind_end(t, m, s[t[FROM]..t[UPTO]], r);
     return out;
 }
@@ -256,9 +312,13 @@ fn list_range(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], trim: bool) -
     if trim == true {
         let mut keep = to;
         if from >= to { keep = 0; }
+        if keep == total && from == 0 {
+            t[CHANGES] = t[CHANGES] + 1;
+            return okay(d);
+        }
+        kind_log(t, m, s);
         list_cut(m[base..m.len()], r, keep, total - keep);
         if keep != 0 { list_cut(m[base..m.len()], r, 0, from); }
-        kind_log(t, m, s);
         kind_end(t, m, s[t[FROM]..t[UPTO]], r);
         return okay(d);
     }
@@ -312,10 +372,9 @@ fn list_set(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         d.write(0, b"-ERR index out of range\r\n");
         return 25;
     }
-    let done = row_insert(m[base..m.len()], r, index, s[c..e], 0, PLAIN);
-    if done == false { return exhausted(t, d); }
+    let done = list_come(t, m, s, s[c..e], r, t[FROM], t[UPTO], index, true);
+    if done == 0 { return exhausted(t, d); }
     row_delete(m[base..m.len()], r, index + 1, 1, PLAIN);
-    kind_log(t, m, s);
     return okay(d);
 }
 
@@ -387,9 +446,8 @@ fn list_insert(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         return 5;
     }
     if side == AFTER { index = index + 1; }
-    let done = row_insert(m[base..m.len()], r, index, s[f..g], 0, PLAIN);
-    if done == false { return exhausted(t, d); }
-    kind_log(t, m, s);
+    let done = list_come(t, m, s, s[f..g], r, t[FROM], t[UPTO], index, true);
+    if done == 0 { return exhausted(t, d); }
     return integral(d, total + 1);
 }
 
@@ -425,13 +483,11 @@ fn list_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             at = at - 1;
             end = at;
         }
+        if gone == 0 { kind_log(t, m, s); }
         row_delete(m[base..m.len()], r, at, 1, PLAIN);
         gone = gone + 1;
     }
-    if gone != 0 {
-        kind_log(t, m, s);
-        kind_end(t, m, s[t[FROM]..t[UPTO]], r);
-    }
+    if gone != 0 { kind_end(t, m, s[t[FROM]..t[UPTO]], r); }
     return integral(d, gone);
 }
 
@@ -554,7 +610,7 @@ fn list_move(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -
     if from == RIGHT { index = m.read_u32_le(base + r + TOTAL) - 1; }
     let (_, size) = list_text(m, base, r, index);
     if size + 32 > d.len() { return more(t, d, size + 32); }
-    let room = kinds_ready(t, m, size + t[TAKEN]);
+    let (room, record) = kinds_room(t, m, size + t[TAKEN]);
     if room == false { return exhausted(t, d); }
     let (here, source) = kind_open(t, m, s[t[FROM]..t[UPTO]], LIST_KIND);
     if here != 1 { return wait_or(t, none(d)); }
@@ -562,21 +618,12 @@ fn list_move(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -
     if other == 2 { return mistyped(d); }
     let (at, n) = list_text(m, base, source, index);
     let end = bulk(d, 0, m[at..at + n]);
-    let mut q = found;
-    if other == 0 {
-        q = kind_make(t, m, s[a..b], LIST_KIND);
-        if q == 0 { return exhausted(t, d); }
-    }
     let mut spot = 0;
-    if to == RIGHT { spot = m.read_u32_le(base + q + TOTAL); }
-    let done = row_insert(m[base..m.len()], q, spot, d[end - 2 - n..end - 2], 0, PLAIN);
-    if done == false {
-        kind_end(t, m, s[a..b], q);
-        return exhausted(t, d);
-    }
+    if other == 1 && to == RIGHT { spot = m.read_u32_le(base + found + TOTAL); }
+    let q = list_come(t, m, s, d[end - 2 - n..end - 2], found, a, b, spot, record);
+    if q == 0 { return exhausted(t, d); }
     if q == source && to == LEFT { index = index + 1; }
     row_delete(m[base..m.len()], source, index, 1, PLAIN);
-    kind_log(t, m, s);
     kind_end(t, m, s[t[FROM]..t[UPTO]], source);
     return end;
 }
@@ -633,8 +680,9 @@ fn list_first(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             if need > d.len() { return more(t, d, need); }
             let head = heading(d, 0, 2);
             let named = bulk(d, head, s[c..e]);
-            let out = list_take(t, m, d, named, r, want, last);
+            let out = list_show(t, m, d, named, r, want, last);
             kind_log_cut(t, m, d[out..d.len()], true, s[c..e], want, last);
+            list_shed(m[base..m.len()], r, want, last);
             kind_end(t, m, s[c..e], r);
             return out;
         }
@@ -662,8 +710,8 @@ fn list_wait(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) -
             let head = heading(d, 0, 2);
             let named = bulk(d, head, s[a..b]);
             let out = bulk(d, named, m[from..from + k]);
-            row_delete(m[base..m.len()], r, index, 1, PLAIN);
             kind_log(t, m, s);
+            row_delete(m[base..m.len()], r, index, 1, PLAIN);
             kind_end(t, m, s[a..b], r);
             return out;
         }

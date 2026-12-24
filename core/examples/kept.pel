@@ -1,0 +1,340 @@
+use terms;
+use trace;
+use replay;
+use undo;
+use verdict;
+use vouch;
+
+spec fn words_on(o: &[u32], w: &[u32]) -> bool { drawn(o, 0) == 0 || drawn(o, 0) <= drawn(w, 0) && drawn(o, 1) <= drawn(w, 1) }
+
+spec fn place_on(o: &[u32], w: &[u32], u: usize) -> bool { drawn(o, 0) == 0 || u >= drawn(o, 0) * 2 || drawn(w, PLACES + u) == drawn(o, PLACES + u) }
+
+spec fn letter_on(o: &[u32], w: &[u32], u: usize) -> bool { drawn(o, 0) == 0 || u >= drawn(o, 1) || drawn(w, u) == drawn(o, u) }
+
+spec fn book_on(o: &[u32], b: &[u32], i: usize) -> bool { at_cell(o, i * 4) == 0 || at_cell(b, i * 4) != 0 && at_cell(b, i * 4 + 1) == at_cell(o, i * 4 + 1) && at_cell(b, i * 4 + 2) == at_cell(o, i * 4 + 2) }
+
+spec fn row_typed(b: &[u32], x: usize) -> bool { at_cell(b, x * 4) == 0 || at_cell(b, x * 4 + 2) != 0 }
+
+spec fn same_row(o: &[u32], s: &[u32], x: usize) -> bool {
+    s[CONSTS + x * 4] == o[CONSTS + x * 4] && s[CONSTS + x * 4 + 1] == o[CONSTS + x * 4 + 1] && s[CONSTS + x * 4 + 2] == o[CONSTS + x * 4 + 2] && s[CONSTS + x * 4 + 3] == o[CONSTS + x * 4 + 3]
+        && s[SORTS + x * 4] == o[SORTS + x * 4] && s[SORTS + x * 4 + 1] == o[SORTS + x * 4 + 1] && s[SORTS + x * 4 + 2] == o[SORTS + x * 4 + 2] && s[SORTS + x * 4 + 3] == o[SORTS + x * 4 + 3]
+        && s[NAMED + x] == o[NAMED + x] && s[LOG + OWNERS + x] == o[LOG + OWNERS + x]
+}
+
+lemma store_stays(h: &[u32], g: &[u32], a: &[u32], b: &[u32], n: usize)
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), n * 8 <= a.len(),
+        forall j in 0..h.len(): g[j] == h[j], forall j in 0..a.len(): b[j] == a[j],
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true, forall i in 0..n: fine(a, i) == true
+    ensures forall i in 0..n: placed(g, b, i) == true, forall i in 0..n: new(b, i, i) == true, forall i in 0..n: fine(b, i) == true
+{
+    storing(h, a, n, n);
+    store_same(h, g, a, b, n);
+    forall i in 0..n: member(g, b, n, i);
+}
+
+lemma lines_carried(t: &[u8], d: &[u32], e: &[u32], n: usize)
+    requires e.len() == d.len(), forall j in 0..d.len(): e[j] == d[j], slot(d, n) <= d.len(), forall k in 0..n: line_matches(t, d, k) == true
+    ensures forall k in 0..n: line_matches(t, e, k) == true
+{
+    forall k in 0..n: kept_record(t, d, e, n, d.len(), k);
+}
+
+lemma drawn_same(d: &[u32], e: &[u32], i: usize)
+    requires e.len() == d.len(), forall j in 0..d.len(): e[j] == d[j]
+    ensures drawn(e, i) == drawn(d, i), prior(e, i) == prior(d, i)
+{}
+
+lemma spells_same(t: &[u8], p: usize, w: &[u32], v: &[u32], b: usize, n: usize)
+    requires v.len() == w.len(), forall j in 0..w.len(): v[j] == w[j]
+    ensures spells(t, p, v, b, n) == spells(t, p, w, b, n)
+{
+    induction n;
+    drawn_same(w, v, b + n);
+}
+
+lemma named_same(t: &[u8], p: usize, w: &[u32], v: &[u32], x: usize)
+    requires v.len() == w.len(), forall j in 0..w.len(): v[j] == w[j]
+    ensures named(t, p, w, x) == true ==> named(t, p, v, x) == true
+{
+    drawn_same(w, v, 0);
+    drawn_same(w, v, PLACES + x * 2);
+    drawn_same(w, v, PLACES + x * 2 + 1);
+    spells_same(t, p, w, v, begins_at(w, x), long_as(w, x));
+}
+
+lemma spoken_same(t: &[u8], p: usize, w: &[u32], v: &[u32], f: usize, x: usize)
+    requires v.len() == w.len(), forall j in 0..w.len(): v[j] == w[j]
+    ensures spoken(t, p, w, f, x) == true ==> spoken(t, p, v, f, x) == true
+{
+    named_same(t, p, w, v, x);
+}
+
+lemma argument_same(t: &[u8], w: &[u32], v: &[u32], d: &[u32], e: &[u32], k: usize, j: usize)
+    requires v.len() == w.len(), forall i in 0..w.len(): v[i] == w[i], e.len() == d.len(), forall i in 0..d.len(): e[i] == d[i], slot(d, k) <= d.len()
+    ensures argument_named(t, w, d, k, j) == true ==> argument_named(t, v, e, k, j) == true
+{
+    slot_same(d, e, k, d.len());
+    place_same(t, d, e, k, d.len());
+    drawn_same(d, e, slot(d, k) + 1 + j);
+    spoken_same(t, start_of(t, line_start(t, d, k), j + 1), w, v, form(line_code(t, d, k), j), drawn(d, slot(d, k) + 1 + j));
+    if argument_named(t, w, d, k, j) == true { heard(t, v, e, start_of(t, line_start(t, d, k), j + 1), form(line_code(t, d, k), j), slot(d, k) + 1 + j, form(line_code(t, e, k), j), start_of(t, line_start(t, e, k), j + 1), slot(e, k) + 1 + j); } else {}
+}
+
+lemma named_words_same(t: &[u8], w: &[u32], v: &[u32], d: &[u32], e: &[u32], k: usize, m: usize)
+    requires v.len() == w.len(), forall i in 0..w.len(): v[i] == w[i], e.len() == d.len(), forall i in 0..d.len(): e[i] == d[i], slot(d, k) <= d.len()
+    ensures line_named(t, w, d, k, m) == true ==> line_named(t, v, e, k, m) == true
+{
+    induction m;
+    argument_same(t, w, v, d, e, k, m - 1);
+}
+
+lemma named_line_same(t: &[u8], w: &[u32], v: &[u32], d: &[u32], e: &[u32], n: usize, k: usize)
+    requires v.len() == w.len(), forall i in 0..w.len(): v[i] == w[i], e.len() == d.len(), forall i in 0..d.len(): e[i] == d[i], slot(d, n) <= d.len(),
+        forall i in 0..n: line_named(t, w, d, i, drawn(d, slot(d, i)) / 64) == true
+    ensures k < n ==> line_named(t, v, e, k, drawn(e, slot(e, k)) / 64) == true
+{
+    rising(d, k, n);
+    slot_same(d, e, k, d.len());
+    drawn_same(d, e, slot(d, k));
+    if k < n { named_words_same(t, w, v, d, e, k, drawn(d, slot(d, k)) / 64); } else {}
+}
+
+lemma names_carried(t: &[u8], w: &[u32], v: &[u32], d: &[u32], e: &[u32], n: usize)
+    requires v.len() == w.len(), forall i in 0..w.len(): v[i] == w[i], e.len() == d.len(), forall i in 0..d.len(): e[i] == d[i], slot(d, n) <= d.len(),
+        forall i in 0..n: line_named(t, w, d, i, drawn(d, slot(d, i)) / 64) == true
+    ensures forall k in 0..n: line_named(t, v, e, k, drawn(e, slot(e, k)) / 64) == true
+{
+    forall k in 0..n: named_line_same(t, w, v, d, e, n, k);
+}
+
+lemma words_on_same(o: &[u32], b: &[u32], d: &[u32])
+    requires d.len() == b.len(), forall j in 0..b.len(): d[j] == b[j], words_on(o, b) == true
+    ensures words_on(o, d) == true
+{}
+
+lemma places_same(o: &[u32], b: &[u32], d: &[u32])
+    requires d.len() == b.len(), forall j in 0..b.len(): d[j] == b[j], forall u in 0..1048576: place_on(o, b, u) == true
+    ensures forall u in 0..1048576: place_on(o, d, u) == true
+{}
+
+lemma letters_same(o: &[u32], b: &[u32], d: &[u32])
+    requires d.len() == b.len(), forall j in 0..b.len(): d[j] == b[j], forall u in LETTERS..b.len(): letter_on(o, b, u) == true
+    ensures forall u in LETTERS..b.len(): letter_on(o, d, u) == true
+{}
+
+lemma place_put(o: &[u32], w: &[u32], u: usize)
+    requires w.len() == o.len(), w.len() == TABLE - WORDS, o[0] != 0 && u < o[0] * 2 ==> w[PLACES + u] == o[PLACES + u]
+    ensures u < 1048576 ==> place_on(o, w, u) == true
+{}
+
+lemma letter_put(o: &[u32], w: &[u32], u: usize)
+    requires w.len() == o.len(), w.len() == TABLE - WORDS, u < w.len(), o[0] != 0 && u < o[1] ==> w[u] == o[u]
+    ensures letter_on(o, w, u) == true
+{}
+
+lemma book_still(o: &[u32], b: &[u32], x: usize)
+    requires o.len() == 4194304, b.len() == 4194304, forall i in 0..4194304: b[i] == o[i]
+    ensures x < 1048576 ==> book_on(o, b, x) == true
+{}
+
+lemma typed_still(o: &[u32], b: &[u32], x: usize)
+    requires o.len() == 4194304, b.len() == 4194304, forall i in 0..4194304: b[i] == o[i], forall i in 0..NAMED_ROOM: row_typed(o, i) == true
+    ensures x < NAMED_ROOM ==> row_typed(b, x) == true
+{}
+
+lemma book_lift(p: &[u32], s: &[u32], x: usize)
+    requires p.len() > TABLE, s.len() > TABLE,
+        forall i in 0..1048576: p[BOOK + i * 4] != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == p[BOOK + i * 4 + 1] && s[BOOK + i * 4 + 2] == p[BOOK + i * 4 + 2]
+    ensures x < 1048576 ==> book_on(p[BOOK..WORDS], s[BOOK..WORDS], x) == true
+{}
+
+lemma typed_lift(p: &[u32], s: &[u32], x: usize)
+    requires p.len() > TABLE, s.len() > TABLE, 
+        forall i in 0..NAMED_ROOM: s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 2] == 0 ==> p[BOOK + i * 4] != 0 && p[BOOK + i * 4 + 2] == 0,
+        forall i in 0..NAMED_ROOM: row_typed(p[BOOK..WORDS], i) == true
+    ensures x < NAMED_ROOM ==> row_typed(s[BOOK..WORDS], x) == true
+{}
+
+lemma books_lift(p: &[u32], s: &[u32])
+    requires p.len() > TABLE, s.len() > TABLE,
+        forall i in 0..1048576: p[BOOK + i * 4] != 0 ==> s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 1] == p[BOOK + i * 4 + 1] && s[BOOK + i * 4 + 2] == p[BOOK + i * 4 + 2]
+    ensures forall x in 0..1048576: book_on(p[BOOK..WORDS], s[BOOK..WORDS], x) == true
+{
+    forall x in 0..1048576: book_lift(p, s, x);
+}
+
+lemma types_lift(p: &[u32], s: &[u32])
+    requires p.len() > TABLE, s.len() > TABLE,
+        forall i in 0..NAMED_ROOM: s[BOOK + i * 4] != 0 && s[BOOK + i * 4 + 2] == 0 ==> p[BOOK + i * 4] != 0 && p[BOOK + i * 4 + 2] == 0,
+        forall i in 0..NAMED_ROOM: row_typed(p[BOOK..WORDS], i) == true
+    ensures forall x in 0..NAMED_ROOM: row_typed(s[BOOK..WORDS], x) == true
+{
+    forall x in 0..NAMED_ROOM: typed_lift(p, s, x);
+}
+
+lemma book_after(o: &[u32], z: &[u32], b: &[u32], x: usize)
+    requires o.len() == 4194304, z.len() == 4194304, b.len() == 4194304, forall i in 0..4194304: z[i] == o[i], forall i in 0..1048576: book_on(z, b, i) == true
+    ensures x < 1048576 ==> book_on(o, b, x) == true
+{}
+
+lemma start_same(t: &[u8], d: &[u32], e: &[u32], k: usize)
+    requires e.len() == d.len(), forall i in 0..d.len(): e[i] == d[i]
+    ensures slot(d, k) <= d.len() ==> line_start(t, e, k) == line_start(t, d, k)
+{
+    induction k;
+    rising(d, k - 1, k);
+    slot_same(d, e, k - 1, d.len());
+    drawn_same(d, e, slot(d, k - 1));
+}
+
+lemma tail_drawn(m: &[u32], s: &[u32], x: usize)
+    requires m.len() > STATE + TABLE, s.len() == m.len() - STATE, forall i in 0..s.len(): s[i] == m[STATE + i]
+    ensures drawn(s[TABLE..s.len()], x) == drawn(m[STATE + TABLE..m.len()], x)
+{}
+
+lemma tail_slot(m: &[u32], s: &[u32], k: usize)
+    requires m.len() > STATE + TABLE, s.len() == m.len() - STATE, forall i in 0..s.len(): s[i] == m[STATE + i]
+    ensures slot(s[TABLE..s.len()], k) == slot(m[STATE + TABLE..m.len()], k)
+{
+    induction k;
+    tail_drawn(m, s, slot(m[STATE + TABLE..m.len()], k - 1));
+}
+
+lemma tail_other(m: &[u32], s: &[u32], k: usize)
+    requires m.len() > STATE + TABLE, s.len() == m.len() - STATE, forall i in 0..s.len(): s[i] == m[STATE + i], slot(m[STATE + TABLE..m.len()], k) != m[STATE + TABLE]
+    ensures slot(s[TABLE..s.len()], k) != s[TABLE]
+{
+    tail_slot(m, s, k);
+}
+
+lemma aged_on(q: &[u32], w: &[u32], g: usize, k: usize)
+    requires w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j], forall i in 0..q.len(): aged(q, g, i) == true, g <= k
+    ensures forall i in 0..q.len(): aged(w, k, i) == true
+{}
+
+lemma row_even(b: &[u32], c: &[u32], x: usize)
+    requires b.len() >= 4194304, c.len() >= 4194304, forall i in 0..4194304: c[i] == b[i]
+    ensures x < 1048576 ==> answer_kept(b, c, x) == true
+{}
+
+lemma typed_even(b: &[u32], c: &[u32], x: usize)
+    requires b.len() == 4194304, c.len() == 4194304, forall i in 0..4194304: c[i] == b[i], forall i in 0..NAMED_ROOM: row_typed(b, i) == true
+    ensures x < NAMED_ROOM ==> row_typed(c, x) == true
+{}
+
+lemma same_answer(o: &[u32], m: &[u32], told: &[u32], u: &[u8], h: usize, q: usize)
+    requires m.len() == o.len(), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, forall j in HEAD..STATE: m[j] == o[j], forall j in STATE + BOOK..STATE + TABLE: m[j] == o[j], m[STATE + NODES] == o[STATE + NODES], m[STATE + SP] == o[STATE + SP], m[STATE + AGE] == o[STATE + AGE], o[STATE + NODES] * 8 <= MEMO - STORE
+    ensures answered(o[STORE..MEMO], o[STATE + BOOK..STATE + TABLE], o[STATE + NODES], u, o[STATE + WORDS..STATE + TABLE], told, h, q) == true ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], u, m[STATE + WORDS..STATE + TABLE], told, h, q) == true
+{
+    forall y in 0..u.len(): find_even(u, y, o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], 1048576);
+    forall y in 0..1048576: row_even(o[STATE + BOOK..STATE + TABLE], m[STATE + BOOK..STATE + TABLE], y);
+    answered_step(o[STORE..MEMO], m[STORE..MEMO], o[STATE + BOOK..STATE + TABLE], m[STATE + BOOK..STATE + TABLE], o[STATE + NODES], m[STATE + NODES], u, o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], told, h, q);
+}
+
+lemma all_past(m: &[u32], v: &[u32], z: &[u32], u: &[u8], g: usize, h: usize)
+    requires m.len() > STATE + TABLE + 1, forall x in 0..h: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], u, m[STATE + WORDS..STATE + TABLE], v, x, g) == true
+    ensures forall x in 0..h: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], u, m[STATE + WORDS..STATE + TABLE], z, x, h) == true
+{
+    forall x in 0..h: answered_past(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], u, m[STATE + WORDS..STATE + TABLE], v, z, x, g, h);
+}
+
+lemma same_store(o: &[u32], m: &[u32])
+    requires m.len() == o.len(), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, forall j in HEAD..STATE: m[j] == o[j], forall j in STATE + BOOK..STATE + TABLE: m[j] == o[j], m[STATE + NODES] == o[STATE + NODES], m[STATE + SP] == o[STATE + SP], m[STATE + AGE] == o[STATE + AGE],
+        o[STATE + NODES] < NONE, o[STATE + NODES] * 8 <= MEMO - STORE, o[STATE + SP] <= ROOM, o[STATE + AGE] < NONE,
+        forall i in 0..o[STATE + NODES]: placed(o[HEAD..STORE], o[STORE..MEMO], i) == true, forall i in 0..o[STATE + NODES]: new(o[STORE..MEMO], i, i) == true,
+        forall i in 0..o[STATE + NODES]: fine(o[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(o[MEMO..STATE], o[STATE + AGE] + 1, i) == true
+    ensures m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true
+{
+    store_stays(o[HEAD..STORE], m[HEAD..STORE], o[STORE..MEMO], m[STORE..MEMO], o[STATE + NODES]);
+    aged_on(o[MEMO..STATE], m[MEMO..STATE], o[STATE + AGE] + 1, m[STATE + AGE] + 1);
+}
+
+lemma same_rest(o: &[u32], m: &[u32], told: &[u32])
+    requires m.len() == o.len(), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, forall j in HEAD..STATE: m[j] == o[j], forall j in STATE + BOOK..STATE + TABLE: m[j] == o[j], m[STATE + NODES] == o[STATE + NODES], m[STATE + SP] == o[STATE + SP], m[STATE + AGE] == o[STATE + AGE], o[STATE + NODES] * 8 <= MEMO - STORE,
+        forall x in 0..NAMED_ROOM: row_typed(o[STATE + BOOK..STATE + WORDS], x) == true, o[STATE + WORDS] != 0, o[STATE + WORDS] <= 524288, o[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..o[STATE + WORDS]: others(o[STATE + WORDS..STATE + TABLE], x, o[STATE + WORDS]) == true, forall x in 0..o[STATE + WORDS]: stored_name(o[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(o[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(o[STORE..MEMO], o[STATE + NODES], told[y]) == true
+    ensures forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true
+{
+    forall y in 0..NAMED_ROOM: typed_even(o[STATE + BOOK..STATE + WORDS], m[STATE + BOOK..STATE + WORDS], y);
+    forall y in 0..NAMED_ROOM: proved_step(o[STORE..MEMO], m[STORE..MEMO], o[STATE + NODES], m[STATE + NODES], told[y]);
+    forall y in 0..m[STATE + WORDS]: names_even(o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], y);
+    fixed_even(o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], 7);
+}
+
+lemma row_back(held: &[u32], o: &[u32], s: &[u32], x: usize)
+    ensures held_row(held, o, x) == true && held_row(held, s, x) == true ==> same_row(o, s, x) == true
+{}
+
+lemma some_breaks(t: &[u8], n: usize)
+    ensures breaks(t, n) >= 1 ==> n > 0
+{
+    induction n;
+}
+
+lemma words_on_through(o: &[u32], b: &[u32], d: &[u32])
+    requires words_on(o, b) == true, words_on(b, d) == true
+    ensures words_on(o, d) == true
+{}
+
+lemma place_stays(o: &[u32], b: &[u32], d: &[u32])
+    requires d.len() == b.len(), forall j in 0..b.len(): d[j] == b[j], forall u in 0..1048576: place_on(o, b, u) == true
+    ensures forall u in 0..1048576: place_on(o, d, u) == true
+{}
+
+lemma place_next(o: &[u32], b: &[u32], d: &[u32], u: usize)
+    requires words_on(o, b) == true
+    ensures place_on(o, b, u) == true && place_on(b, d, u) == true ==> place_on(o, d, u) == true
+{}
+
+lemma place_through(o: &[u32], b: &[u32], d: &[u32])
+    requires words_on(o, b) == true,
+        forall u in 0..1048576: place_on(o, b, u) == true, forall u in 0..1048576: place_on(b, d, u) == true
+    ensures forall u in 0..1048576: place_on(o, d, u) == true
+{
+    forall u in 0..1048576: place_next(o, b, d, u);
+}
+
+lemma letter_same(o: &[u32], b: &[u32], d: &[u32])
+    requires d.len() == b.len(), forall j in 0..b.len(): d[j] == b[j], forall u in LETTERS..TABLE - WORDS: letter_on(o, b, u) == true
+    ensures forall u in LETTERS..TABLE - WORDS: letter_on(o, d, u) == true
+{}
+
+lemma letter_next(o: &[u32], b: &[u32], d: &[u32], u: usize)
+    requires words_on(o, b) == true
+    ensures letter_on(o, b, u) == true && letter_on(b, d, u) == true ==> letter_on(o, d, u) == true
+{}
+
+lemma letter_through(o: &[u32], b: &[u32], d: &[u32])
+    requires words_on(o, b) == true,
+        forall u in LETTERS..TABLE - WORDS: letter_on(o, b, u) == true, forall u in LETTERS..TABLE - WORDS: letter_on(b, d, u) == true
+    ensures forall u in LETTERS..TABLE - WORDS: letter_on(o, d, u) == true
+{
+    forall u in LETTERS..TABLE - WORDS: letter_next(o, b, d, u);
+}
+
+lemma book_stays(o: &[u32], b: &[u32], d: &[u32], n: usize)
+    requires d.len() == b.len(), forall j in 0..b.len(): d[j] == b[j], forall i in 0..n: book_on(o, b, i) == true
+    ensures forall i in 0..n: book_on(o, d, i) == true
+{}
+
+lemma book_next(o: &[u32], b: &[u32], d: &[u32], i: usize)
+    ensures book_on(o, b, i) == true && book_on(b, d, i) == true ==> book_on(o, d, i) == true
+{}
+
+lemma book_through(o: &[u32], b: &[u32], d: &[u32], n: usize)
+    requires forall i in 0..n: book_on(o, b, i) == true, forall i in 0..n: book_on(b, d, i) == true
+    ensures forall i in 0..n: book_on(o, d, i) == true
+{
+    forall i in 0..n: book_next(o, b, d, i);
+}
+
+lemma typed_stays(b: &[u32], d: &[u32], n: usize)
+    requires d.len() == b.len(), forall j in 0..b.len(): d[j] == b[j], forall x in 0..n: row_typed(b, x) == true
+    ensures forall x in 0..n: row_typed(d, x) == true
+{}
+
+lemma typed_blank(b: &[u32], x: usize)
+    requires forall j in 0..b.len(): b[j] == 0
+    ensures row_typed(b, x) == true
+{}

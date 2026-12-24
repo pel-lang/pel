@@ -32,13 +32,43 @@ BASE = ("bool", "num", "tree", "arith", "pel", "borrow")
 
 
 class Rejected(Exception):
-    pass
+    def __init__(self, text, inner=""):
+        super().__init__(text)
+        self.inner = inner
+
+    @property
+    def internal(self):
+        return INTERNAL in str(self)
+
+    @property
+    def whole(self):
+        return "\n".join(filter(None, [str(self), self.inner]))
 
 
 FRAME = r"spec_\w+_(?:same|near|when|move\d+)"
+UNFIT = (
+    (
+        "interface",
+        r"\b(instance|same_\w+):",
+        "the source does not establish the selected contract",
+    ),
+    ("fold", "transition:", "cannot prove the fold transition"),
+    ("prefix", "covers:", "cannot prove each step consumes a valid segment"),
+    ("prefix", "boundaries:", "cannot prove the result ends a maximal prefix"),
+)
+DAMAGED = "the proof does not prove this contract, or it is damaged"
+INTERNAL = "internal error, please report"
+FAULT = r"cannot match types|unknown |free variables|already exists|is taken|unexpected |: expected "
+OTHER = (
+    "the given machine code does not do what the source says, or the prover has a gap"
+)
 
 
 class Refused(Rejected):
+    pass
+
+
+class Unplaced(Rejected):
     pass
 
 
@@ -118,7 +148,7 @@ def invoke(*args):
     p = subprocess.run(args, env=environment(), capture_output=True)
     if p.returncode:
         raise Rejected(
-            (p.stderr or p.stdout).decode(errors="replace")
+            (p.stderr or p.stdout).decode(errors="replace").rstrip()
             or f"{args[0]} stopped with {p.returncode}"
         )
     return p.stdout
@@ -179,7 +209,7 @@ class Worker:
             raise RuntimeError("invalid prover response")
         status, out, error = [self.read(self.count()).decode() for _ in range(3)]
         if status != "ok":
-            raise Rejected(error or out)
+            raise Unplaced(error or out)
         return out
 
     def request(self, request, prefix=b""):
@@ -248,7 +278,10 @@ class Single:
         self.command = command
 
     def prove(self, args):
-        return invoke(*self.command, *args).decode()
+        try:
+            return invoke(*self.command, *args).decode()
+        except Rejected as e:
+            raise Unplaced(str(e)) from e
 
 
 class Prover:
@@ -426,11 +459,20 @@ def theory_files(theories, model):
         yield name, inputs
 
 
-def explain(message, origins, reasons=""):
-    if "source_transition:" in message:
-        return "cannot prove the fold transition\n" + message
-    if re.search(r"\b(?:layer\d+_)?(?:direct|source_combined):", message):
-        return "cannot prove the declared result\n" + message
+def explain(error, origins, reasons="", given=False):
+    message = str(error)
+    if not isinstance(error, Unplaced):
+        return error
+    whole = (
+        ("source_transition:", "cannot prove the fold transition"),
+        (
+            r"\b(?:layer\d+_)?(?:direct|source_combined):",
+            "cannot prove the declared result",
+        ),
+    )
+    for mark, text in whole:
+        if re.search(mark, message):
+            return Rejected(opened(reasons) + text, message)
     match = re.search(
         r"\b(?:layer\d+_)?(?:checked|established|interval|extract)_(\d+):", message
     )
@@ -448,17 +490,45 @@ def explain(message, origins, reasons=""):
                 known = [f"  {note}" for note in notes if not note.startswith("hint: ")]
                 hints = [f"  {note}" for note in notes if note.startswith("hint: ")]
                 known = ["  known:", *(f"  {note}" for note in known)] if known else []
-                return "\n".join([info, *known, *hints, message])
-    match = re.search(r": line \d+: (go\d+(?:_\d+)?):", message)
-    for row in reasons.split("\n") if match else ():
-        name, *place = row.split("\x1f")
-        if name == match[1]:
-            return (
-                f"line {place[0]}: the proof of the machine code of '{place[1]}' "
-                "failed; either a condition does not hold here, or the prover "
-                f"has a gap\n{message}"
-            )
-    return message
+                return Rejected("\n".join([info, *known, *hints]), message)
+    return Rejected(placed(message, reasons, given), message)
+
+
+def opened(reasons):
+    row = re.search(r"^fn\x1f([^\x1f]+)\x1f", reasons, re.M)
+    return f"line {row[1]}: " if row else ""
+
+
+def broken(error, told):
+    inner = re.match(r"/\S+: line \d+: ", str(error))
+    return Rejected(told, str(error)) if inner else error
+
+
+def placed(message, reasons, given=False):
+    rows = [row.split("\x1f") for row in reasons.split("\n")]
+    rows = {row[0]: row[1:] for row in rows if len(row) == 4}
+    if "fn" not in rows:
+        return f"{INTERNAL}: the proof failed"
+    if given:
+        return opened(reasons) + OTHER
+    match = re.search(r": line \d+: (\w+):", message)
+    name = match[1] if match else ""
+    broken = not match or re.search(FAULT, message.split("\n")[0])
+    for kind, told in ("spec_", "specification"), ("lemma_", "lemma"):
+        found = [key for key in rows if key.startswith(kind) and name.startswith(key)]
+        if found:
+            line, own, _ = rows[max(found, key=len)]
+            return f"line {line}: {INTERNAL}: the proof about the {told} '{own}' failed"
+    number = re.fullmatch(r"[a-z_]+?((\d+)(?:_\d+)?)(?:_\w+)?", name)
+    keys = (name, f"go{number[1]}", f"fn{number[2]}") if number else ()
+    key = next((key for key in keys if key in rows), "fn")
+    line, function, text = rows[key]
+    where = f" at {text}" if key.startswith("go") else ""
+    failed = f"the proof of the machine code of '{function}' failed{where}"
+    if broken:
+        return f"line {line}: {INTERNAL}: {failed}"
+    doubt = "either a condition does not hold here, or the prover has a gap"
+    return f"line {line}: {failed}; {doubt}"
 
 
 def weakened(frames, name):
@@ -798,7 +868,7 @@ class Session(contextlib.ExitStack):
                         made = self.propose(source, image, destination, *names)
                     except Rejected as e:
                         note = weakened(frames, found[1])
-                        raise Rejected(f"{e}\nnote: {note}\n{message}") from e
+                        raise Rejected(f"{e}\nnote: {note}", message) from e
                     changed = made[0]
                 if changed:
                     self.weakened.append(weakened(frames, found[1]))
@@ -825,7 +895,8 @@ class Session(contextlib.ExitStack):
                 "source_valid",
             )
         except Rejected as e:
-            raise Rejected(explain(str(e), (folder / "origins.tsv").read_text())) from e
+            rows = [(folder / n).read_text() for n in ("origins.tsv", "reasons.txt")]
+            raise explain(e, *rows) from e
         return demands, checks, hit + cached, measure(start)
 
     def divide(self, common, folder):
@@ -862,7 +933,7 @@ class Session(contextlib.ExitStack):
                 if not renew(str(e)):
                     files = ("origins.tsv", "reasons.txt")
                     rows = [(folder / name).read_text() for name in files]
-                    raise Rejected(explain(str(e), *rows)) from e
+                    raise explain(e, *rows, given=self.given) from e
 
     def declaration(self, signature, prove):
         if prove:
@@ -972,7 +1043,9 @@ class Session(contextlib.ExitStack):
             if self.native is not None and linked is None:
                 with contextlib.suppress(Rejected, Undecided):
                     check_native(self.native, proofs, *image)
-                    raise Disagreement(f"holcheck accepts, Go refuses: {e}") from e
+                    raise Disagreement(
+                        f"holcheck accepts, Go refuses: {e.whole}"
+                    ) from e
             raise
         receipt.update(
             Input=None if source is None else digest(source),
@@ -985,21 +1058,27 @@ class Session(contextlib.ExitStack):
             try:
                 check_again(self.checker, proofs, *image)
             except Rejected as e:
-                raise Disagreement(f"Go accepts, Python refuses: {e}") from e
+                raise Disagreement(f"Go accepts, Python refuses: {e.whole}") from e
             receipt.update(Python=True, PythonMs=measure(before))
         if self.native is not None:
             before = time.perf_counter()
             try:
                 check_native(self.native, proofs, *image, self.claim)
             except Rejected as e:
-                raise Disagreement(f"Go accepts, holcheck refuses: {e}") from e
+                raise Disagreement(f"Go accepts, holcheck refuses: {e.whole}") from e
             records = Path(self.native).name.startswith("holrecords")
             receipt.update(Pel=True, Records=records, PelMs=measure(before))
         if output is not None:
             publish(output, folder, proofs, receipt, request, compact)
         return receipt
 
-    def receive(
+    def receive(self, *args, **more):
+        try:
+            return self.received(*args, **more)
+        except Refused as e:
+            raise broken(e, DAMAGED) from e
+
+    def received(
         self,
         source,
         bundle,
@@ -1138,8 +1217,12 @@ class Session(contextlib.ExitStack):
                     f"transforms{level}",
                 )
             except Rejected as e:
-                where = explain(str(e), (folder / f"origins{level}.tsv").read_text())
-                raise Rejected(f"caller {level}, {where}") from e
+                where = explain(e, (folder / f"origins{level}.tsv").read_text())
+                text, own = str(where), src.decode()
+                if not text.startswith("line "):
+                    heads = [m.start(1) for m in re.finditer(r"^\s*(fn)\b", own, re.M)]
+                    text = f"line {own.count(chr(10), 0, max(heads, default=0)) + 1}: {text}"
+                raise Rejected(f"caller {level}, {text}", where.inner) from e
             hits += hit
             proofs.append(caller)
             assembled, hit = self.assemblies.build(
@@ -1155,7 +1238,19 @@ class Session(contextlib.ExitStack):
         binary.write_bytes(image)
         return hits
 
-    def attempt(self, *args):
+    def attempt(self, source, image, output, client, *rest):
+        self.places, self.given = "", image is not None
+        try:
+            return self.twice(source, image, output, client, *rest)
+        except Unplaced as e:
+            if client is None:
+                raise Rejected(placed(str(e), self.places, self.given), str(e)) from e
+            text = re.sub(r"^/\S*/(policy|client)0\.thy", r"the \1", str(e))
+            raise Rejected(text) from e
+        except Refused as e:
+            raise broken(e, placed("", self.places, self.given)) from e
+
+    def twice(self, *args):
         provers = (self.candidate, self.parts)
         for prover in provers:
             prover.restart()
@@ -1187,6 +1282,7 @@ class Session(contextlib.ExitStack):
                 (folder / "relation.pel").write_bytes(relation[1])
                 client = self.compiler.relation(relation, source)
             renew, goals, renewed = self.generate(source, image, folder)
+            self.places = (folder / "reasons.txt").read_text()
             prepared = measure(start)
             reference, ref_hit = self.refer(folder)
             common = [*self.base, reference]
@@ -1228,26 +1324,11 @@ class Session(contextlib.ExitStack):
                         "client", proofs, [proof_text], "applies"
                     )
                 except Rejected as e:
-                    if interface is not None and re.search(
-                        r"\b(instance|same_\w+):", str(e)
-                    ):
-                        raise Rejected(
-                            f"the source does not establish the selected contract\n{e}"
-                        ) from e
-                    if relation is not None and relation[0] == "fold":
-                        if "transition:" in str(e):
-                            raise Rejected(
-                                f"cannot prove the fold transition\n{e}"
-                            ) from e
-                    if relation is not None and relation[0] == "prefix":
-                        if "covers:" in str(e):
-                            raise Rejected(
-                                f"cannot prove each step consumes a valid segment\n{e}"
-                            ) from e
-                        if "boundaries:" in str(e):
-                            raise Rejected(
-                                f"cannot prove the result ends a maximal prefix\n{e}"
-                            ) from e
+                    kind = "interface" if interface is not None else None
+                    kind = relation[0] if relation is not None else kind
+                    for own, mark, text in UNFIT:
+                        if own == kind and re.search(mark, str(e)):
+                            raise Rejected(opened(self.places) + text, str(e)) from e
                     raise
                 proofs.append(binding)
                 hits += int(hit1) + int(hit2)
@@ -1335,7 +1416,8 @@ def used_files(path, system=SYSTEM):
             if name not in found:
                 own = HERE / "system" / (system + ".pel")
                 near = path.with_name(name + ".pel")
-                near = near if near.exists() else HERE / f"examples/{name}.pel"
+                for folder in ("lib", "examples"):
+                    near = near if near.exists() else HERE / folder / f"{name}.pel"
                 found[name] = own if name == "system" else near
                 visit(found[name])
 
@@ -1347,13 +1429,26 @@ def imports(path, system=SYSTEM):
     return [file.read_bytes() for file in used_files(path, system)]
 
 
+def public(source):
+    return re.findall(r"^[ \t]*pub\s+fn\s+(\w+)", source.decode(), re.MULTILINE)
+
+
+def only(source):
+    names = public(source)
+    if len(names) == 1:
+        return names[0]
+    if names:
+        raise Rejected(f"choose a function with --function: {', '.join(names)}")
+    raise Rejected("the file has no public function, write 'pub fn' before one")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Check one function against an independently chosen reference"
     )
     parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("--bin", type=Path, default=ROOT / "target/release")
-    parser.add_argument("--function", help="choose one public function of the source")
+    parser.add_argument("--function", help="choose one function of the source")
     parser.add_argument(
         "--image",
         type=Path,
@@ -1388,6 +1483,9 @@ def main():
         "--records", action="store_true", help="check with holrecords, for large proofs"
     )
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument(
+        "--verbose", action="store_true", help="with an error, show the inner step too"
+    )
     choose = parser.add_mutually_exclusive_group()
     choose.add_argument("--policy", type=Path)
     choose.add_argument("--interface", type=Path)
@@ -1427,8 +1525,12 @@ def main():
         extra, idle = None, []
         if args.source and not args.receive:
             extra, idle = session.lemmas(source, imports(args.source))
-        if args.function:
-            source = session.choose(source, args.function, imports(args.source))
+        name = args.function
+        if args.source and not name and public(source):
+            name = only(source)
+        whole = bool(name) and name in public(source)
+        if name:
+            source = session.choose(source, name, imports(args.source))
         if args.receive:
             receipt = session.receive(
                 source,
@@ -1461,6 +1563,9 @@ def main():
             names = ", ".join(idle)
             text = f"no function uses these lemmas, they are not proved: {names}"
             print(f"note: {text}; use --lemmas", file=sys.stderr)
+        if name and not whole:
+            note = f"'{name}' is private: it is proved, but the result does not name it"
+            print(f"note: {note}", file=sys.stderr)
         for note in session.weakened:
             print(f"note: {note}; this is a gap in the prover", file=sys.stderr)
         if session.chosen:
@@ -1472,5 +1577,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, Rejected) as e:
+    except Rejected as e:
+        sys.exit(e.whole if "--verbose" in sys.argv else str(e))
+    except OSError as e:
         sys.exit(str(e))

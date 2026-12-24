@@ -1,5 +1,0 @@
-pub fn empty<T>(b: &mut own [T])
-    ensures b.len() == 0
-{
-    if b.try_truncate(0) { return; }
-}

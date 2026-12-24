@@ -1,9 +1,0 @@
-pub fn strip64(s: &mut [u64], n: usize, v: usize) -> (r: usize)
-    requires n <= s.len()
-    ensures
-        r <= n, s == old(s),
-        r != 0 ==> s[r - 1] != v,
-        forall j in r..n: s[j] == v
-{
-    return buffer_strip::<u64>(s, n, v as u64);
-}

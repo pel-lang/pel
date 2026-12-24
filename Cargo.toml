@@ -1,5 +1,5 @@
 [workspace]
-members = ["pel", "hol", "prover", "digest", "optimizer", "core"]
+members = ["hol", "prover", "digest", "core"]
 resolver = "2"
 
 [workspace.package]
@@ -11,16 +11,3 @@ overflow-checks = true
 
 [profile.release]
 overflow-checks = true
-
-[profile.iterate]
-inherits = "dev"
-debug = 0
-opt-level = 1
-lto = "off"
-codegen-units = 64
-
-[profile.iterate.package.pel-digest]
-opt-level = 3
-
-[profile.iterate.package.pel-hol]
-opt-level = 2

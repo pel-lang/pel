@@ -1,6 +1,0 @@
-pub fn inner(n: usize) -> (r: usize)
-    requires n <= 4
-    ensures r == n + 1
-{
-    return n + 1;
-}

@@ -1,6 +1,0 @@
-pub fn ordered(x: usize, pivot: usize, d: usize) -> (r: usize)
-    requires x <= pivot, pivot < d
-    ensures r == x / d
-{
-    return x / d;
-}

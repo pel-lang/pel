@@ -1,7 +1,0 @@
-pub fn difference(first: usize, last: usize, offset: usize) -> (r: usize)
-    requires first <= last, last + offset < 18446744073709551616
-    ensures first + r == last + offset
-{
-    let end = plus(offset, last);
-    return minus(end, first);
-}

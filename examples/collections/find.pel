@@ -1,8 +1,0 @@
-pub fn find(tags: &[u64], keys: &[u64], key: usize) -> (r: usize)
-    requires 0 < tags.len(), tags.len() <= keys.len()
-    ensures
-        binding(tags, keys, key, r),
-        r != 0 ==> r < tags.len() && tags[r] != 0 && keys[r] == key
-{
-    return cell_find(tags, keys, key);
-}

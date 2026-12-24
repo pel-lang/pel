@@ -1,4 +1,0 @@
-struct Span { at: usize, n: u64 }
-pub trust fn firstn(a: &[Span]) -> (r: u64)
-    requires a.len() >= 1
-    ensures r == a[0].n;

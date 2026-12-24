@@ -1,4 +1,0 @@
-at 6 open chars(s, i - n, s.len() - c + 1)
-at 17 open chars(s, i, s.len() - c - 1 + 1)
-at 19 open utf8(s)
-at 28 open utf8(s)

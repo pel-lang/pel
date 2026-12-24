@@ -1,8 +1,0 @@
-pub fn mixq(s: &mut [u8], i: usize, v: u64) -> (r: u64) {
-    let mut t: [u64; 4];
-    fillq(t, 0);
-    t[i] = v;
-    s[0] = 1;
-    let x = t[i];
-    return x;
-}

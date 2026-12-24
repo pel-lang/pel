@@ -1,8 +1,0 @@
-pub fn walk64(data: &mut [u64], stop: usize, x: usize) -> (r: usize)
-    ensures
-        data == old(data),
-        stop < data.len() ==> r == stop,
-        stop >= data.len() ==> r == data.len()
-{
-    return walk::<u64>(data, stop, x as u64);
-}

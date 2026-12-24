@@ -1,8 +1,0 @@
-pub fn target(nodes: &[u64], edges: &[u64], pairs: &[u64], slot: usize, id: usize) -> (r: usize)
-    requires 0 < nodes.len(), edges.len() + edges.len() <= pairs.len()
-    ensures
-        visible(nodes, edges, pairs, slot, id) ==> r != 0 && r == pairs[slot + slot + 1],
-        !visible(nodes, edges, pairs, slot, id) ==> r == 0
-{
-    return cell_target(nodes, edges, pairs, slot, id);
-}

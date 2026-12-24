@@ -1,4 +1,22 @@
 const SQUARES: [u8; 4] = [0, 1, 4, 9];
+fn third(s: &[u8], n: usize, by: usize) -> usize
+    requires 3 * n + by < s.len()
+{
+    let k = s[3 * n];
+    return k;
+}
+fn moved(a: usize, b: usize, n: usize, m: usize) -> usize
+    requires a + n <= b + m, n == 2 ==> 3 * a + 1 <= b
+{
+    return b + m;
+}
+spec fn within(n: usize, m: usize) -> bool { n < m }
+fn pick(s: &[u8], at: usize) -> usize
+    requires within(at, s.len()) == true
+{
+    let k = s[at];
+    return k;
+}
 lemma small(n: usize, m: usize)
     ensures n < m
 {
@@ -57,6 +75,9 @@ pub fn checks(s: &mut [u8], w: &mut [u32], which: usize, a: usize, b: usize) -> 
     }
     if which == 19 { let x = choose(a < b, a + 1, b * 2); return x; }
     if which == 20 { let k: u8 = a; return k; }
+    if which == 26 { let k = b & 15; return moved(a, b >> 4, k, 1); }
+    if which == 25 { return third(s, a, b); }
+    if which == 24 { return pick(s, a); }
     if which == 23 { return a; }
     if which == 22 { small(a, s.len()); let k = s[a]; return k; }
     if which == 21 { return swap(s, a, b); }

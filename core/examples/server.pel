@@ -3191,8 +3191,8 @@ fn set_all(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     {
         let (next, x, y) = item(s, at);
         at = next;
-        let done = cache_put(t, m, s[from..upto], s[x..y], 0);
-        if done == false { return denied(t, m, d, 0); }
+        let place = lodge(t, m, s[from..upto], s[x..y], 0, true);
+        if place == 0 { return denied(t, m, d, 0); }
         left = left - 1;
         if left > 0 {
             let (after, u, v) = item(s, at);

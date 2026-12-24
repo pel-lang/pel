@@ -1,7 +1,0 @@
-proof fn received(data: &[u8], buf: &[u8], n: nat)
-    requires data.len() == n, forall j in 0..data.len(): buf[j] == data[j]
-    ensures buf[0..n] == data
-{
-    assert buf[0..n].len() == data.len();
-    assert forall j in 0..data.len(): buf[0..n][j] == data[j];
-}

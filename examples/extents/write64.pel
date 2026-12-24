@@ -1,9 +1,0 @@
-pub fn write64(tags: &[u64], data: &mut [u64], id: usize, index: usize, value: usize) -> (r: usize)
-    ensures
-        id != 0 && index < data.len() && 1 + index / 8 < tags.len() && tags[1 + index / 8] == id ==>
-            r == 1 && data == old(data).put(index, value),
-        id == 0 || index >= data.len() || 1 + index / 8 >= tags.len() || tags[1 + index / 8] != id ==>
-            r == 0 && data == old(data)
-{
-    return write_span::<u64>(tags, data, id, index, value as u64);
-}

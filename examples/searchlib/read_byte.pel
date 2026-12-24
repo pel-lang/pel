@@ -1,9 +1,0 @@
-pub fn read_byte(s: &[u8], i: usize, fallback: usize) -> (r: usize)
-    ensures
-        i < s.len() ==> r == s[i],
-        i >= s.len() ==> r == fallback
-{
-    if i >= s.len() { return fallback; }
-    let v = get::<u8>(s, i);
-    return v;
-}

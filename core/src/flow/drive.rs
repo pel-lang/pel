@@ -39,6 +39,7 @@ pub enum Goal {
     Image,
     Scalar,
     Checked,
+    Needed,
     Outline,
     Proof,
     Apart,
@@ -73,7 +74,12 @@ fn compact(
     limit: Option<usize>,
     memo: &cache::Memo,
 ) -> Result<Unit, String> {
-    let probe = proof::Probe { typed, limit, memo };
+    let probe = proof::Probe {
+        typed,
+        limit,
+        memo,
+        src,
+    };
     match settle(src, goal, true, &probe) {
         Err(e) if e.contains(EXCEEDED) => {
             let told = |again: String| match again.contains(emit::PRESSURE) {
@@ -98,6 +104,27 @@ fn settle(src: &str, goal: Goal, deep: bool, probe: &proof::Probe) -> Result<Uni
         }),
         found => found,
     }
+}
+
+fn startable(function: &crate::parse::Function) -> Result<(), String> {
+    let mut open = Vec::new();
+    for (k, spec) in function.specs.iter().enumerate() {
+        let inner = |j: &usize| super::spec::recursive(&spec.body, *j);
+        if !spec.rules.is_empty() || open.iter().any(inner) {
+            open.push(k);
+        }
+    }
+    for (line, claim) in &function.requires {
+        let ends = claim.range.iter().flat_map(|(_, a, b)| [a, b]);
+        let tests = claim.guards.iter().chain([&claim.goal]);
+        let mut all = tests.flat_map(|c| [&c.0, &c.2]).chain(ends);
+        let own = all.find_map(|e| open.iter().find(|k| super::spec::calls(e, **k)));
+        if let Some(&k) = own {
+            let name = &function.specs[k].name;
+            return Err(format!("line {line}: '{name}' is given by rules, a public 'requires' cannot ask for it yet"));
+        }
+    }
+    Ok(())
 }
 
 fn typed(lemma: &crate::parse::Lemma) -> crate::parse::Lemma {
@@ -127,11 +154,15 @@ fn arrange(
     probe: &proof::Probe,
 ) -> Result<Unit, String> {
     let mut function = crate::parse::parse(src)?;
-    let drafted = matches!(goal, Goal::Image | Goal::Scalar | Goal::Checked);
+    let drafted = matches!(
+        goal,
+        Goal::Image | Goal::Scalar | Goal::Checked | Goal::Needed
+    );
     let skipped = match drafted {
         true => function.lit(),
         false => Vec::new(),
     };
+    startable(&function)?;
     let bare = function.bare().signature;
     bare.called(function.effects)?;
     wipe::check(&bare, function.effects)?;
@@ -159,7 +190,9 @@ fn arrange(
                 let above = known
                     .iter()
                     .any(|&j| lemma.steps.iter().any(|s| s.calls(j)));
-                if above || probe.typed.contains(&format!("lemma_{}", lemma.name)) {
+                if lemma.rule.is_none()
+                    && (above || probe.typed.contains(&format!("lemma_{}", lemma.name)))
+                {
                     *lemma = typed(lemma).into();
                     known.push(i);
                 }
@@ -170,9 +203,14 @@ fn arrange(
     if function.others.len() > 1 {
         return Err("a public function returns at most two values".into());
     }
-    let checked = goal == Goal::Checked;
+    let checked = matches!(goal, Goal::Checked | Goal::Needed);
+    let early = match goal {
+        Goal::Needed => early(&function)?,
+        _ => Early::default(),
+    };
     let mut rows = checks::Rows::default();
     rows.untested(&skipped);
+    let mut left = Vec::new();
     let mut parts = Vec::<Part>::new();
     let mut chains = Vec::<BTreeSet<usize>>::new();
     let mut stage = build::Stage::default();
@@ -234,19 +272,29 @@ fn arrange(
         )?;
         flow.plain = flow.modelled();
         if !drafted && flow.laned() && !flow.plain {
-            return Err(format!("{}: {}", part.name, crate::VECTORS));
+            return Err(format!(
+                "line {}: {}: {}",
+                part.line,
+                part.name,
+                crate::VECTORS
+            ));
         }
         flow.strips = strips(part, &function.helpers);
         let used = flow.passes(flow.order[0], None);
         flow.infer();
         if let Some(team) = &part.team {
             let depths = parts.iter().map(|p| p.code.depth).collect::<Vec<_>>();
-            let named = |e: String| format!("{}: {e}", part.name);
+            let named = |e: String| format!("line {}: {}: {e}", part.line, part.name);
             let inner = flow
                 .depth(&depths, index, 0, (None, 0))
                 .map_err(named)?
                 .base;
             let code = together::code(part, team, &function.helpers, inner)?;
+            if checked {
+                for (line, _) in &part.ensures {
+                    rows.unchecked(*line, "postcondition");
+                }
+            }
             parts.push(Part {
                 flow,
                 law,
@@ -262,8 +310,27 @@ fn arrange(
         }
         let tall = function.signature.stack.is_some();
         if checked {
-            let hidden = part.tables.len();
-            flow.arm((!private).then_some(hidden), &mut rows);
+            for lemma in &part.lemmas {
+                rows.unchecked(lemma.line, "lemma");
+            }
+            for &k in &flow.order {
+                let End::Call(i, _, to) = flow.blocks[k].end else {
+                    continue;
+                };
+                let known = flow.blocks[k].height.and_then(|x| flow.number(x));
+                if i != index && parts[i].code.depth.unit > 0 && known.is_none() {
+                    rows.unchecked(flow.blocks[to].line, "stack");
+                }
+            }
+            let hidden = entry(&function, index);
+            let done = match early.open.get(&index) {
+                Some(open) => flow.sieve(&law.signature, open, &early.loose),
+                None => BTreeSet::new(),
+            };
+            let armed = flow.arm(hidden, &done, &mut rows);
+            let gaps = armed.left.iter().enumerate();
+            let gaps = gaps.map(|(i, left)| flow.lacking(left, i < armed.entry));
+            left.push((part.name.clone(), gaps.collect()));
         } else if !part.effects && open(part) && flow.accelerate() {
             flow.infer();
         }
@@ -287,23 +354,36 @@ fn arrange(
             below.extend(chains.get(i).into_iter().flatten().copied());
         }
         let named = |e: String| match e.ends_with(emit::PRESSURE) {
-            true => format!(
-                "{}: {e}{}",
-                part.name,
-                crowd(&function, &parts, &chains, &below)
-            ),
-            false => format!("{}: {e}", part.name),
+            true => {
+                let own = format!("line {}", part.line);
+                let (place, text) = e.split_once(": ").unwrap_or((&own, &e));
+                let all = crowd(&function, &parts, &chains, &below);
+                format!("{place}: {}: {text}{all}", part.name)
+            }
+            false => proof::gap(src, part.line, format!("{}: {e}", part.name)),
         };
         let mut code = found.map_err(named)?;
         let mut held = code.segments.values().flat_map(|s| s.entry.keys());
         if !drafted && held.any(|x| flow.wide.contains(x)) {
-            return Err(format!("{}: {}", part.name, crate::VECTORS));
+            return Err(format!(
+                "line {}: {}: {}",
+                part.line,
+                part.name,
+                crate::VECTORS
+            ));
         }
         let depths = codes.iter().map(|c| c.depth).collect::<Vec<_>>();
         let above = wipe::room(&part.signature);
         code.depth = flow
             .depth(&depths, index, code.frame, (part.signature.stack, above))
             .map_err(named)?;
+        let bound = part.signature.stack;
+        if checked && part.signature.cleared {
+            rows.unchecked(part.body.first().map_or(0, |l| l.0), "cleared");
+        }
+        if checked && bound.is_some_and(|n| code.depth.base > n) {
+            rows.unchecked(part.body.first().map_or(0, |l| l.0), "stack");
+        }
         let inner = (!part.locals.is_empty()).then(|| {
             let mut inner = law.clone();
             for (name, unit, count) in &part.locals {
@@ -341,6 +421,7 @@ fn arrange(
             let list = data.list(&parts);
             rows.add(&mut unit.image, &list, &places);
             unit.checks = rows.text(&places);
+            unit.left = left::report(&left, early.tests, &places);
         }
         return Ok(unit);
     }
@@ -394,6 +475,49 @@ fn crowd(
             emit::PLACES
         ),
     }
+}
+
+fn entry(function: &crate::parse::Function, index: usize) -> Option<usize> {
+    let part = function.helpers.get(index).unwrap_or(function);
+    let mut teams = function.helpers.iter().filter_map(|f| f.team.as_ref());
+    let outside = index == function.helpers.len() || teams.any(|t| t.piece == part.name);
+    outside.then_some(part.tables.len())
+}
+
+#[derive(Default)]
+struct Early {
+    open: BTreeMap<usize, sieve::Places>,
+    loose: sieve::Loose,
+    tests: usize,
+}
+
+fn early(function: &crate::parse::Function) -> Result<Early, String> {
+    let (mut out, mut spent) = (Early::default(), Vec::new());
+    let mut stage = build::Stage::default();
+    let last = function.helpers.len();
+    for (index, part) in function.helpers.iter().chain([function]).enumerate() {
+        if part.system.is_some() {
+            spent.push(true);
+            continue;
+        }
+        let known = index + usize::from(part.decreases.is_some());
+        let private = index < last;
+        let helpers = &function.helpers[..known];
+        let mut flow = build(part, helpers, private, &spent, (private, true), &mut stage)?;
+        spent.push(flow.passes(flow.order[0], None));
+        if part.team.is_some() {
+            let own = (0..part.ensures.len()).map(|j| sieve::Clause::Ensures(index, j));
+            out.loose.extend(own);
+            continue;
+        }
+        let hidden = entry(function, index);
+        let mut rows = checks::Rows::default();
+        let armed = flow.arm(hidden, &BTreeSet::new(), &mut rows);
+        out.tests += rows.tests;
+        flow.loosen(&armed.open, &armed.given, &mut out.loose);
+        out.open.insert(index, armed.open);
+    }
+    Ok(out)
 }
 
 fn open(function: &crate::parse::Function) -> bool {
@@ -493,11 +617,19 @@ pub fn fits(src: &str, rooms: &[u64]) -> Result<(), String> {
         _ => None,
     };
     for (line, claim) in flow.duties.clone() {
+        let blank = super::span::Span::new(&flow, &given).claim(&claim);
         let demand = sample::Demand::new(flow.clone(), vec![claim]);
-        let why = match demand.holds(&look) {
-            Ok(()) => continue,
-            Err(sample::Gap::Invalid) => "does not hold for these rooms",
-            Err(_) => "depends on the arguments, which the start code does not check",
+        let why = match (blank, demand.holds(&look)) {
+            (Some(true), _) | (_, Ok(())) => continue,
+            (Some(false), _) => "does not hold for these rooms".into(),
+            (_, Err(sample::Gap::Invalid)) => {
+                "does not hold for these rooms, or takes too long to decide".into()
+            }
+            (_, Err(sample::Gap::Long(n))) => format!(
+                "is a 'forall' over {n} elements; above {} it must hold for a zero at every index",
+                sample::MOST
+            ),
+            _ => "depends on the arguments, which the start code does not check".into(),
         };
         return Err(format!("line {line}: the 'requires' {why}"));
     }

@@ -1,7 +1,0 @@
-pub fn select(data: &mut [u8], at: usize, v: usize) -> (end: usize)
-    requires at % Choice::align() == 0, at + Choice::size() <= data.len(), v < 65536
-    ensures end == at + Choice::size(), data == Choice::initialized(old(data), at, count, v)
-{
-    Choice::init(data, at, count, v);
-    return at + Choice::size();
-}

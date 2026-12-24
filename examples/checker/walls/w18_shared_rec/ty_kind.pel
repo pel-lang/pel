@@ -1,6 +1,0 @@
-pub fn ty_kind(h: &[u8], t: u32) -> (r: u32)
-    free r
-{
-    let x = get(h, TYB + 4 * (t as usize));
-    return x % 8;
-}

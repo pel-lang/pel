@@ -1,8 +1,0 @@
-{
-  "name": "probes",
-  "version": "1.0.0",
-  "exports": [
-    "first_zero_from",
-    "common_nonzero"
-  ]
-}

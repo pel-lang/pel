@@ -1,6 +1,0 @@
-pub fn height(r: &Rect) -> (h: u32)
-    requires r.lo.y <= r.hi.y
-    ensures h == r.hi.y - r.lo.y
-{
-    return r.hi.y - r.lo.y;
-}

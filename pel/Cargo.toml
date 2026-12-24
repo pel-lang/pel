@@ -1,9 +1,0 @@
-[package]
-name = "pel"
-version.workspace = true
-edition = "2021"
-license = "MIT"
-
-[dependencies]
-pel-digest = { path = "../digest" }
-pel-optimizer = { path = "../optimizer" }

@@ -1,3 +1,0 @@
-pub trust fn minus(a: usize, b: usize) -> (r: usize)
-    requires b <= a
-    ensures r + b == a;

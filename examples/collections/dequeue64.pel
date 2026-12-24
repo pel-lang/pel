@@ -1,9 +1,0 @@
-pub fn dequeue64(tags: &mut [u64], data: &[u64], out: &mut [u64]) -> (r: usize)
-    requires 0 < tags.len(), tags.len() <= data.len(), out.len() >= 1
-    ensures
-        head_slot(old(tags), r),
-        r == 0 ==> tags == old(tags) && out == old(out),
-        r != 0 ==> r < tags.len() && tags == old(tags).put(r, 0) && out == old(out).put(0, data[r])
-{
-    return cell_dequeue::<u64>(tags, data, out);
-}

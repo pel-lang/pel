@@ -1,9 +1,0 @@
-pub fn append8(s: &mut [u8], n: usize, k: usize, src: &[u8]) -> (r: usize)
-    requires n <= k, k <= s.len()
-    ensures
-        n <= r, r <= s.len(), r - n <= src.len(), r == s.len() || r - n == src.len(),
-        forall j in n..r: s[j] == src[j - n],
-        forall j in 0..s.len(): j < n || j >= r ==> s[j] == old(s)[j]
-{
-    return append_growing::<u8>(s, n, k, src);
-}

@@ -1,8 +1,0 @@
-pub fn bump16(x: i32) -> (r: i32)
-    requires -32768 <= x, x < 32767
-    ensures r == x + 1
-{
-    let mut a: i16 = x;
-    a = a + 1;
-    return a;
-}

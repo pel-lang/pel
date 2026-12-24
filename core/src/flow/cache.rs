@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-const SEARCH: [(&str, &str); 17] = [
+const SEARCH: [(&str, &str); 18] = [
     ("act.rs", include_str!("act.rs")),
     ("bytes.rs", include_str!("bytes.rs")),
     ("cache.rs", include_str!("cache.rs")),
@@ -15,6 +15,7 @@ const SEARCH: [(&str, &str); 17] = [
     ("carry/range.rs", include_str!("carry/range.rs")),
     ("closed.rs", include_str!("closed.rs")),
     ("infer.rs", include_str!("infer.rs")),
+    ("least.rs", include_str!("least.rs")),
     ("linear.rs", include_str!("linear.rs")),
     ("ring.rs", include_str!("ring.rs")),
     ("sample.rs", include_str!("sample.rs")),
@@ -26,7 +27,7 @@ const SEARCH: [(&str, &str); 17] = [
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 30] = [
+const REST: [(&str, &str); 33] = [
     ("build.rs", include_str!("build.rs")),
     ("checks.rs", include_str!("checks.rs")),
     ("data.rs", include_str!("data.rs")),
@@ -35,6 +36,7 @@ const REST: [(&str, &str); 30] = [
     ("emit/rooms.rs", include_str!("emit/rooms.rs")),
     ("inline.rs", include_str!("inline.rs")),
     ("lane.rs", include_str!("lane.rs")),
+    ("left.rs", include_str!("left.rs")),
     ("merge.rs", include_str!("merge.rs")),
     ("prefix.rs", include_str!("prefix.rs")),
     ("proof.rs", include_str!("proof.rs")),
@@ -52,6 +54,8 @@ const REST: [(&str, &str); 30] = [
     ("proof/system.rs", include_str!("proof/system.rs")),
     ("proof/turn.rs", include_str!("proof/turn.rs")),
     ("proof/wipe.rs", include_str!("proof/wipe.rs")),
+    ("sieve.rs", include_str!("sieve.rs")),
+    ("span.rs", include_str!("span.rs")),
     ("system.rs", include_str!("system.rs")),
     ("together.rs", include_str!("together.rs")),
     ("wipe.rs", include_str!("wipe.rs")),

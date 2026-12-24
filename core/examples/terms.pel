@@ -80,7 +80,7 @@ lemma houses(a: &[u32], b: &[u32], n: usize, i: usize, mask: usize)
 }
 
 lemma stays(h: &[u32], g: &[u32], a: &[u32], b: &[u32], e: usize, n: usize, i: usize)
-    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), i < n, n * 8 <= a.len(),
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, n * 8 <= b.len(), i < n, n * 8 <= a.len(),
         e < h.len(), h[e] == 0, forall j in 0..h.len(): j != e ==> g[j] == h[j], g[e] != 0,
         forall x in 0..n * 8: b[x] == a[x],
         placed(h, a, i) == true
@@ -92,7 +92,7 @@ lemma stays(h: &[u32], g: &[u32], a: &[u32], b: &[u32], e: usize, n: usize, i: u
 }
 
 lemma solo(a: &[u32], b: &[u32], i: usize, m: usize, n: usize)
-    requires b.len() == a.len(), i < n, m <= n, n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x]
+    requires n * 8 <= b.len(), i < n, m <= n, n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x]
     ensures new(b, i, m) == new(a, i, m)
 {
     induction m;
@@ -185,7 +185,7 @@ lemma seated(g: &[u32], h: &[u32], a: &[u32], n: usize, d: usize, k: usize, x: u
 }
 
 lemma differs(a: &[u32], b: &[u32], n: usize, j: usize, k: usize, x: usize, y: usize, z: usize)
-    requires b.len() == a.len(), j < n, n * 8 <= a.len(), forall i in 0..n * 8: b[i] == a[i],
+    requires n * 8 <= b.len(), j < n, n * 8 <= a.len(), forall i in 0..n * 8: b[i] == a[i],
         node(a, j, k, x, y, z) == false, node(b, n, k, x, y, z) == true
     ensures twin(b, j, n) == false
 {
@@ -779,7 +779,7 @@ lemma stable(a: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usi
 }
 
 lemma alike(a: &[u32], b: &[u32], c: usize, i: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
     ensures i < c ==> field(b, i, 0) == field(a, i, 0),
         i < c ==> field(b, i, 1) == field(a, i, 1),
         i < c ==> field(b, i, 2) == field(a, i, 2),
@@ -787,28 +787,28 @@ lemma alike(a: &[u32], b: &[u32], c: usize, i: usize)
 {}
 
 lemma deeper(a: &[u32], b: &[u32], c: usize, i: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x]
     ensures i < c ==> field(b, i, 5) == field(a, i, 5),
         i < c ==> field(b, i, 6) == field(a, i, 6),
         i < c ==> field(b, i, 7) == field(a, i, 7)
 {}
 
 lemma nodes(a: &[u32], b: &[u32], c: usize, i: usize, k: usize, x: usize, y: usize, z: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
     ensures i < c ==> node(b, i, k, x, y, z) == node(a, i, k, x, y, z)
 {
     alike(a, b, c, i);
 }
 
 lemma kinds(a: &[u32], b: &[u32], c: usize, i: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
     ensures i < c ==> term(b, i) == term(a, i), i < c ==> sort(b, i) == sort(a, i)
 {
     alike(a, b, c, i);
 }
 
 lemma arrows(a: &[u32], b: &[u32], c: usize, f: usize, x: usize, y: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j]
     ensures f < c ==> arrow(b, f, x, y) == arrow(a, f, x, y)
 {
     alike(a, b, c, f);
@@ -822,7 +822,7 @@ lemma hooked(a: &[u32], i: usize)
 {}
 
 lemma image_on(a: &[u32], b: &[u32], c: usize, e: usize, t: usize, n: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
         forall i in 0..c: fine(a, i) == true
     ensures e < c ==> image(b, e, t, n) == image(a, e, t, n)
 {
@@ -833,7 +833,7 @@ lemma image_on(a: &[u32], b: &[u32], c: usize, e: usize, t: usize, n: usize)
 }
 
 lemma leafy(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, c: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
         forall i in 0..c: fine(a, i) == true
     ensures p < c && t < c && r < c ==> leaf(b, m, p, t, d, r) == leaf(a, m, p, t, d, r)
 {
@@ -844,7 +844,7 @@ lemma leafy(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usi
 }
 
 lemma grown(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usize, n: usize, c: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
         forall i in 0..c: fine(a, i) == true
     ensures p < c && t < c && r < c ==> built(b, m, p, t, d, r, n) == built(a, m, p, t, d, r, n)
 {
@@ -860,7 +860,7 @@ lemma grown(a: &[u32], b: &[u32], m: usize, p: usize, t: usize, d: usize, r: usi
 }
 
 lemma follows(a: &[u32], b: &[u32], c: usize, m: usize, p: usize, t: usize, d: usize, r: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x],
         forall i in 0..c: fine(a, i) == true
     ensures p < c && t < c && r < c ==> done(b, m, p, t, d, r) == done(a, m, p, t, d, r)
 {
@@ -872,7 +872,7 @@ lemma typed(a: &[u32], i: usize)
 {}
 
 lemma applied(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures applies(a, n, x, y, z, u, v) == true ==> applies(b, n, x, y, z, u, v) == true
 {
@@ -888,7 +888,7 @@ lemma applied(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: u
 }
 
 lemma bound_by(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: usize, v: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures binds(a, n, x, y, z, u, v) == true ==> binds(b, n, x, y, z, u, v) == true
 {
@@ -924,14 +924,14 @@ lemma chain(a: &[u32], n: usize, l: usize)
 }
 
 lemma link_on(a: &[u32], b: &[u32], n: usize, i: usize, l: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j], i <= n
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j], i <= n
     ensures link(a, i, l) == true ==> link(b, i, l) == true
 {
     alike(a, b, n, l);
 }
 
 lemma holds_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, l) == true && holds(a, x, l, k) == true ==> holds(b, x, l, k) == true
 {
@@ -942,7 +942,7 @@ lemma holds_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize, k: usize)
 }
 
 lemma span_on(a: &[u32], b: &[u32], n: usize, l: usize, e: usize, but: usize, m: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, m) == true && link(a, n, l) == true && span(a, l, e, but, m, k) == true ==> span(b, l, e, but, m, k) == true
 {
@@ -954,7 +954,7 @@ lemma span_on(a: &[u32], b: &[u32], n: usize, l: usize, e: usize, but: usize, m:
 }
 
 lemma avoid_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures x < n && link(a, n, l) == true && avoid(a, x, l, k) == true ==> avoid(b, x, l, k) == true
 {
@@ -973,7 +973,7 @@ lemma parted(a: &[u32], n: usize, c: usize)
 }
 
 lemma chain_on(a: &[u32], b: &[u32], n: usize, i: usize, l: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
     ensures i <= n && chained(a, i, l, k) == true ==> chained(b, i, l, k) == true
 {
     alike(a, b, n, l);
@@ -999,7 +999,7 @@ lemma eq_in(a: &[u32], n: usize, c: usize)
 }
 
 lemma eq_on(a: &[u32], b: &[u32], n: usize, c: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && eq(a, c) == true ==> eq(b, c) == true,
         c < n && eq(a, c) == true ==> lhs(b, c) == lhs(a, c),
@@ -1012,7 +1012,7 @@ lemma eq_on(a: &[u32], b: &[u32], n: usize, c: usize)
 }
 
 lemma spans_on(a: &[u32], b: &[u32], n: usize, l: usize, but: usize, m: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, m) == true && link(a, n, l) == true && span(a, l, NONE, but, m, l + 1) == true
         ==> span(b, l, NONE, but, m, l + 1) == true
@@ -1026,7 +1026,7 @@ lemma shown_type(a: &[u32], v: usize)
 {}
 
 lemma within_on(a: &[u32], b: &[u32], n: usize, l: usize, but: usize, m: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, l) == true && link(a, n, m) == true && within(a, l, but, m) == true ==> within(b, l, but, m) == true
 {
@@ -1043,7 +1043,7 @@ lemma thm_in(a: &[u32], n: usize, i: usize, v: usize)
 }
 
 lemma both_on(a: &[u32], b: &[u32], n: usize, h: usize, v: usize, w: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && both(a, n, h, v, w, x, y) == true ==> both(b, n, h, v, w, x, y) == true
 {
@@ -1056,7 +1056,7 @@ lemma both_on(a: &[u32], b: &[u32], n: usize, h: usize, v: usize, w: usize, x: u
 }
 
 lemma trans_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && x < n && y < n && trans(a, c, x, y) == true ==> trans(b, c, x, y) == true
 {
@@ -1066,7 +1066,7 @@ lemma trans_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
 }
 
 lemma refl_on(a: &[u32], b: &[u32], n: usize, c: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && by_refl(a, c) == true ==> by_refl(b, c) == true
 {
@@ -1074,7 +1074,7 @@ lemma refl_on(a: &[u32], b: &[u32], n: usize, c: usize)
 }
 
 lemma pairs_on(a: &[u32], b: &[u32], n: usize, t: usize, f: usize, x: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures t < n && pairs(a, t, f, x) == true ==> pairs(b, t, f, x) == true
 {
@@ -1082,7 +1082,7 @@ lemma pairs_on(a: &[u32], b: &[u32], n: usize, t: usize, f: usize, x: usize)
 }
 
 lemma comb_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && x < n && y < n && comb(a, c, x, y) == true ==> comb(b, c, x, y) == true
 {
@@ -1095,7 +1095,7 @@ lemma comb_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
 }
 
 lemma closes_on(a: &[u32], b: &[u32], n: usize, t: usize, x: usize, l: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures t < n && x < n && l < n && closes(a, t, x, l) == true ==> closes(b, t, x, l) == true
 {
@@ -1106,7 +1106,7 @@ lemma closes_on(a: &[u32], b: &[u32], n: usize, t: usize, x: usize, l: usize)
 }
 
 lemma abs_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && x < n && y < n && abs(a, c, x, y) == true ==> abs(b, c, x, y) == true
 {
@@ -1120,7 +1120,7 @@ lemma abs_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
 }
 
 lemma beta_on(a: &[u32], b: &[u32], n: usize, c: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && beta(a, c) == true ==> beta(b, c) == true
 {
@@ -1138,7 +1138,7 @@ lemma inner_of(a: &[u32], i: usize)
 {}
 
 lemma basic_on(a: &[u32], b: &[u32], n: usize, z: usize, x: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures z < n && basic(a, z, x) == true ==> basic(b, z, x) == true
 {
@@ -1148,7 +1148,7 @@ lemma basic_on(a: &[u32], b: &[u32], n: usize, z: usize, x: usize)
 }
 
 lemma isbool_on(a: &[u32], b: &[u32], n: usize, z: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures z < n && isbool(a, z) == true ==> isbool(b, z) == true
 {
@@ -1161,7 +1161,7 @@ lemma arms(a: &[u32], z: usize)
 {}
 
 lemma equality_on(a: &[u32], b: &[u32], n: usize, z: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures z < n && equality(a, z) == true ==> equality(b, z) == true
 {
@@ -1173,7 +1173,7 @@ lemma equality_on(a: &[u32], b: &[u32], n: usize, z: usize)
 }
 
 lemma has_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, l) == true && has(a, x, l) == true ==> has(b, x, l) == true
 {
@@ -1181,7 +1181,7 @@ lemma has_on(a: &[u32], b: &[u32], n: usize, x: usize, l: usize)
 }
 
 lemma thm_on(a: &[u32], b: &[u32], n: usize, v: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
     ensures thm(a, n, v) == true ==> thm(b, n, v) == true
 {
     alike(a, b, n, v);
@@ -1192,7 +1192,7 @@ lemma both_in(a: &[u32], i: usize, h: usize, v: usize, w: usize, x: usize, y: us
 {}
 
 lemma by_trans_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_trans(a, n, h, c, v, w) == true ==> by_trans(b, n, h, c, v, w) == true
 {
@@ -1206,7 +1206,7 @@ lemma by_trans_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, 
 }
 
 lemma by_comb_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_comb(a, n, h, c, v, w) == true ==> by_comb(b, n, h, c, v, w) == true
 {
@@ -1220,7 +1220,7 @@ lemma by_comb_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w
 }
 
 lemma by_eqmp_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_eqmp(a, n, h, c, v, w) == true ==> by_eqmp(b, n, h, c, v, w) == true
 {
@@ -1234,7 +1234,7 @@ lemma by_eqmp_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w
 }
 
 lemma by_deduct_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_deduct(a, n, h, c, v, w) == true ==> by_deduct(b, n, h, c, v, w) == true
 {
@@ -1248,7 +1248,7 @@ lemma by_deduct_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize,
 }
 
 lemma by_abs_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_abs(a, n, h, c, v, w) == true ==> by_abs(b, n, h, c, v, w) == true
 {
@@ -1269,7 +1269,7 @@ lemma kids(a: &[u32], t: usize)
 {}
 
 lemma forked(a: &[u32], b: &[u32], n: usize, t: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
     ensures t < n ==> forks(b, t) == forks(a, t)
 {
     alike(a, b, n, t);
@@ -1283,7 +1283,7 @@ lemma cast_open(a: &[u32], e: usize, t: usize, r: usize, k: usize)
 {}
 
 lemma recast_on(a: &[u32], b: &[u32], n: usize, e: usize, t: usize, r: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures e < n && t < n && r < n && recast(a, e, t, r, k) == true ==> recast(b, e, t, r, k) == true
 {
@@ -1303,7 +1303,7 @@ lemma recast_on(a: &[u32], b: &[u32], n: usize, e: usize, t: usize, r: usize, k:
 }
 
 lemma moves_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, t: usize, r: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures e < n && t < n && r < n && moves(a, m, e, t, r) == true ==> moves(b, m, e, t, r) == true
 {
@@ -1312,7 +1312,7 @@ lemma moves_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, t: usize, r: 
 }
 
 lemma finds_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, t: usize, h: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures e < n && t < n && link(a, n, h) == true && finds(a, m, e, t, h, k) == true ==> finds(b, m, e, t, h, k) == true
 {
@@ -1324,7 +1324,7 @@ lemma finds_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, t: usize, h: 
 }
 
 lemma images_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, l: usize, h: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures e < n && link(a, n, l) == true && link(a, n, h) == true && images(a, m, e, l, h, k) == true ==> images(b, m, e, l, h, k) == true
 {
@@ -1336,7 +1336,7 @@ lemma images_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, l: usize, h:
 }
 
 lemma occurs_on(a: &[u32], b: &[u32], n: usize, t: usize, g: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures g < n && occurs(a, t, g, k) == true ==> occurs(b, t, g, k) == true
 {
@@ -1348,7 +1348,7 @@ lemma occurs_on(a: &[u32], b: &[u32], n: usize, t: usize, g: usize, k: usize)
 }
 
 lemma covered_on(a: &[u32], b: &[u32], n: usize, t: usize, g: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures t < n && g < n && covered(a, t, g, k) == true ==> covered(b, t, g, k) == true
 {
@@ -1385,7 +1385,7 @@ lemma ringed(a: &[u32], n: usize, l: usize)
 }
 
 lemma params_on(a: &[u32], b: &[u32], n: usize, l: usize, k: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures chained(a, n, l, TARG) == true && params(a, l, k) == true ==> params(b, l, k) == true
 {
@@ -1397,7 +1397,7 @@ lemma params_on(a: &[u32], b: &[u32], n: usize, l: usize, k: usize)
 }
 
 lemma founds_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures founds(a, n, x, y) == true ==> founds(b, n, x, y) == true
 {
@@ -1450,7 +1450,7 @@ lemma based(a: &[u32], n: usize, x: usize)
 }
 
 lemma basis_on(a: &[u32], b: &[u32], n: usize, x: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures x < n && field(a, x, 0) == TYDEF ==> basis(b, x) == basis(a, x),
         x < n && field(a, x, 0) == TYDEF ==> field(b, basis(a, x), 1) == field(a, basis(a, x), 1),
@@ -1465,7 +1465,7 @@ lemma basis_on(a: &[u32], b: &[u32], n: usize, x: usize)
 }
 
 lemma constant_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && constant(a, c, x, y) == true ==> constant(b, c, x, y) == true
 {
@@ -1473,7 +1473,7 @@ lemma constant_on(a: &[u32], b: &[u32], n: usize, c: usize, x: usize, y: usize)
 }
 
 lemma newtype_on(a: &[u32], b: &[u32], n: usize, z: usize, x: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures z < n && x < n && newtype(a, z, x) == true ==> newtype(b, z, x) == true
 {
@@ -1497,7 +1497,7 @@ lemma sided(a: &[u32], n: usize, c: usize)
 }
 
 lemma there_on(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures u < n && x < n && field(a, x, 0) == TYDEF && field(a, t, 3) < n && there(a, u, x, t) == true ==> there(b, u, x, t) == true
 {
@@ -1510,7 +1510,7 @@ lemma there_on(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
 }
 
 lemma back_on(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures u < n && x < n && field(a, x, 0) == TYDEF && field(a, u, 3) < n && back(a, u, x, t) == true ==> back(b, u, x, t) == true
 {
@@ -1553,7 +1553,7 @@ lemma typed_eq(a: &[u32], n: usize, c: usize)
 }
 
 lemma by_defn_on(a: &[u32], b: &[u32], n: usize, c: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && by_defn(a, c) == true ==> by_defn(b, c) == true
 {
@@ -1587,7 +1587,7 @@ lemma there_in(a: &[u32], n: usize, u: usize, x: usize, t: usize)
 }
 
 lemma there_keep(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures u < n && field(a, u, 3) < n && there(a, u, x, t) == true ==> there(b, u, x, t) == true
 {
@@ -1613,7 +1613,7 @@ lemma back_in(a: &[u32], n: usize, u: usize, x: usize, t: usize)
 }
 
 lemma back_keep(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures u < n && field(a, u, 3) < n && back(a, u, x, t) == true ==> back(b, u, x, t) == true
 {
@@ -1622,7 +1622,7 @@ lemma back_keep(a: &[u32], b: &[u32], n: usize, u: usize, x: usize, t: usize)
 }
 
 lemma by_absrep_on(a: &[u32], b: &[u32], n: usize, c: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && by_absrep(a, c) == true ==> by_absrep(b, c) == true
 {
@@ -1639,7 +1639,7 @@ lemma by_absrep_on(a: &[u32], b: &[u32], n: usize, c: usize)
 }
 
 lemma returns_on(a: &[u32], b: &[u32], n: usize, q: usize, x: usize, r: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures q < n && returns(a, q, x, r) == true ==> returns(b, q, x, r) == true
 {
@@ -1660,7 +1660,7 @@ lemma returns_open(a: &[u32], q: usize, x: usize, r: usize)
 {}
 
 lemma owned(a: &[u32], b: &[u32], n: usize, q: usize, r: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures q < n && returns(a, q, owner(a, q), r) == true ==> owner(a, q) < n,
         q < n && returns(a, q, owner(a, q), r) == true ==> field(a, owner(a, q), 0) == TYDEF,
@@ -1681,7 +1681,7 @@ lemma owned(a: &[u32], b: &[u32], n: usize, q: usize, r: usize)
 }
 
 lemma restores_on(a: &[u32], b: &[u32], n: usize, l: usize, q: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures l < n && q < n && restores(a, l, q, owner(a, q)) == true ==> restores(b, l, q, owner(a, q)) == true
 {
@@ -1696,7 +1696,7 @@ lemma restores_open(a: &[u32], l: usize, q: usize, x: usize)
 {}
 
 lemma by_repabs_on(a: &[u32], b: &[u32], n: usize, c: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && by_repabs(a, c) == true ==> by_repabs(b, c) == true
 {
@@ -1709,7 +1709,7 @@ lemma by_repabs_on(a: &[u32], b: &[u32], n: usize, c: usize)
 }
 
 lemma by_eta_on(a: &[u32], b: &[u32], n: usize, c: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures c < n && by_eta(a, c) == true ==> by_eta(b, c) == true
 {
@@ -1724,7 +1724,7 @@ lemma by_eta_on(a: &[u32], b: &[u32], n: usize, c: usize)
 }
 
 lemma chosen_on(a: &[u32], b: &[u32], n: usize, s: usize, p: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures s < n && chosen(a, s, p) == true ==> chosen(b, s, p) == true
 {
@@ -1734,7 +1734,7 @@ lemma chosen_on(a: &[u32], b: &[u32], n: usize, s: usize, p: usize)
 }
 
 lemma by_select_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_select(a, n, h, c, v) == true ==> by_select(b, n, h, c, v) == true
 {
@@ -1749,7 +1749,7 @@ lemma by_select_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize)
 }
 
 lemma endless_on(a: &[u32], b: &[u32], n: usize, z: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures z < n && endless(a, z) == true ==> endless(b, z) == true
 {
@@ -1760,7 +1760,7 @@ lemma endless_on(a: &[u32], b: &[u32], n: usize, z: usize)
 }
 
 lemma next_on(a: &[u32], b: &[u32], n: usize, t: usize, x: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures t < n && next(a, t, x) == true ==> next(b, t, x) == true
 {
@@ -1773,7 +1773,7 @@ lemma next_on(a: &[u32], b: &[u32], n: usize, t: usize, x: usize)
 }
 
 lemma by_inject_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_inject(a, n, h, c, v) == true ==> by_inject(b, n, h, c, v) == true
 {
@@ -1789,7 +1789,7 @@ lemma by_inject_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, v: usize)
 }
 
 lemma by_absurd_on(a: &[u32], b: &[u32], n: usize, h: usize, v: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && by_absurd(a, n, h, v) == true ==> by_absurd(b, n, h, v) == true
 {
@@ -1805,7 +1805,7 @@ lemma by_absurd_on(a: &[u32], b: &[u32], n: usize, h: usize, v: usize)
 }
 
 lemma by_move_on(a: &[u32], b: &[u32], n: usize, m: usize, h: usize, c: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && by_move(a, n, m, h, c, v, w) == true ==> by_move(b, n, m, h, c, v, w) == true
 {
@@ -1819,7 +1819,7 @@ lemma by_move_on(a: &[u32], b: &[u32], n: usize, m: usize, h: usize, c: usize, v
 }
 
 lemma rule_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures link(a, n, h) == true && c < n && rule(a, n, h, c, u, v, w) == true ==> rule(b, n, h, c, u, v, w) == true
 {
@@ -1843,7 +1843,7 @@ lemma rule_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, u: usize, v: u
 }
 
 lemma proves_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, u: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures proves(a, n, h, c, u, v, w) == true ==> proves(b, n, h, c, u, v, w) == true
 {
@@ -1857,7 +1857,7 @@ lemma proves_on(a: &[u32], b: &[u32], n: usize, h: usize, c: usize, u: usize, v:
 }
 
 lemma shown_on(a: &[u32], b: &[u32], n: usize, m: usize, p: usize, t: usize, r: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures shown(a, n, m, p, t, r) == true ==> shown(b, n, m, p, t, r) == true
 {
@@ -1865,7 +1865,7 @@ lemma shown_on(a: &[u32], b: &[u32], n: usize, m: usize, p: usize, t: usize, r: 
 }
 
 lemma clear_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures clear(a, n, x, y) == true ==> clear(b, n, x, y) == true
 {
@@ -1874,7 +1874,7 @@ lemma clear_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
 }
 
 lemma maps_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
     ensures x < n && y < n && maps(a, x, y) == true ==> maps(b, x, y) == true
 {
     alike(a, b, n, x);
@@ -1884,7 +1884,7 @@ lemma maps_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize)
 }
 
 lemma below_on(a: &[u32], b: &[u32], n: usize, u: usize, z: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
     ensures z < n && below(a, u, z) == true ==> below(b, u, z) == true
 {
     alike(a, b, n, z);
@@ -1892,7 +1892,7 @@ lemma below_on(a: &[u32], b: &[u32], n: usize, u: usize, z: usize)
 }
 
 lemma hook_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j]
     ensures hook(a, n, x, y, z, u) == true ==> hook(b, n, x, y, z, u) == true
 {
     maps_on(a, b, n, x, y);
@@ -1901,7 +1901,7 @@ lemma hook_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize, u: u
 }
 
 lemma fixed_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures fixed(a, n, x, y, z) == true ==> fixed(b, n, x, y, z) == true
 {
@@ -1912,7 +1912,7 @@ lemma fixed_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize)
 }
 
 lemma family_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures family(a, n, x, y, z) == true ==> family(b, n, x, y, z) == true
 {
@@ -1921,7 +1921,7 @@ lemma family_on(a: &[u32], b: &[u32], n: usize, x: usize, y: usize, z: usize)
 }
 
 lemma mapping_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, l: usize, h: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures mapping(a, n, m, e, l, h) == true ==> mapping(b, n, m, e, l, h) == true
 {
@@ -1933,7 +1933,7 @@ lemma mapping_on(a: &[u32], b: &[u32], n: usize, m: usize, e: usize, l: usize, h
 }
 
 lemma shaped(a: &[u32], b: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, u: usize, v: usize, w: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j],
         forall i in 0..n: fine(a, i) == true
     ensures shape(a, n, k, x, y, z, u, v, w) == true ==> shape(b, n, k, x, y, z, u, v, w) == true
 {
@@ -1958,7 +1958,7 @@ lemma shaped(a: &[u32], b: &[u32], n: usize, k: usize, x: usize, y: usize, z: us
 }
 
 lemma kept_shape(a: &[u32], b: &[u32], n: usize, c: usize, i: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j],
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall j in 0..c * 8: b[j] == a[j],
         forall j in 0..c: fine(a, j) == true, i < c
     ensures fine(b, i) == true
 {
@@ -2190,7 +2190,7 @@ lemma unrecalled(a: &[u32], n: usize, k: usize, x: usize, y: usize, z: usize, u:
 {}
 
 lemma still_plain(o: &[u32], a: &[u32], c: usize, i: usize)
-    requires a.len() == o.len(), c * 8 <= a.len(), forall x in 0..c * 8: a[x] == o[x], i < c
+    requires c * 8 <= o.len(), c * 8 <= a.len(), forall x in 0..c * 8: a[x] == o[x], i < c
     ensures recalled(a, i) == recalled(o, i)
 {
     even(o, a, c, i, 0);
@@ -2198,7 +2198,7 @@ lemma still_plain(o: &[u32], a: &[u32], c: usize, i: usize)
 }
 
 lemma plain_more(o: &[u32], a: &[u32], n: usize, c: usize, e: usize, i: usize)
-    requires a.len() == o.len(), c * 8 <= a.len(), forall x in 0..c * 8: a[x] == o[x], forall x in n..c: recalled(o, x) == false,
+    requires c * 8 <= o.len(), c * 8 <= a.len(), forall x in 0..c * 8: a[x] == o[x], forall x in n..c: recalled(o, x) == false,
         forall x in c..e: recalled(a, x) == false, n <= i, i < e
     ensures recalled(a, i) == false
 {
@@ -2378,7 +2378,7 @@ lemma kept(b: &[u32], a: &[u32], n: usize, x: usize)
 {}
 
 lemma rests(h: &[u32], g: &[u32], a: &[u32], b: &[u32], n: usize, i: usize)
-    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), i < n, n * 8 <= a.len(),
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, n * 8 <= b.len(), i < n, n * 8 <= a.len(),
         forall j in 0..h.len(): g[j] == h[j], forall x in 0..n * 8: b[x] == a[x], placed(h, a, i) == true
     ensures placed(g, b, i) == true
 {
@@ -2427,7 +2427,7 @@ spec fn sound(a: &[u32], n: usize, q: &[u32], g: usize, m: usize, p: usize, e: u
 }
 
 lemma lasts(a: &[u32], b: &[u32], c: usize, n: usize, q: &[u32], g: usize, m: usize, p: usize, e: usize)
-    requires b.len() == a.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c, c <= n,
+    requires c * 8 <= b.len(), c * 8 <= a.len(), forall x in 0..c * 8: b[x] == a[x], p < c, c <= n,
         forall i in 0..c: fine(a, i) == true
     ensures sound(a, c, q, g, m, p, e) == true ==> sound(b, n, q, g, m, p, e) == true
 {
@@ -2467,7 +2467,7 @@ lemma plays(a: &[u32], m: usize, p: usize)
 {}
 
 lemma cast(a: &[u32], b: &[u32], n: usize, m: usize, p: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j], p < n
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall j in 0..n * 8: b[j] == a[j], p < n
     ensures role(b, m, p) == role(a, m, p)
 {
     alike(a, b, n, p);
@@ -2795,7 +2795,7 @@ lemma pushed(s: &[u32], o: &[u32], n: usize, k: usize, w: usize, d: usize, i: us
 {}
 
 lemma firm(a: &[u32], b: &[u32], n: usize, q: &[u32], w: &[u32], g: usize, m: usize, p: usize, e: usize)
-    requires b.len() == a.len(), n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x], p < n,
+    requires n * 8 <= b.len(), n * 8 <= a.len(), forall x in 0..n * 8: b[x] == a[x], p < n,
         w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j],
         forall i in 0..n: fine(a, i) == true, sound(a, n, q, g, m, p, e) == true
     ensures sound(b, n, w, g, m, p, e) == true

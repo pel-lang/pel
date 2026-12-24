@@ -1,6 +1,0 @@
-pub fn weigh_flags(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: u8, h: u16, k: u32) -> (r: usize)
-    requires a <= 255, b <= 255, c <= 255, d <= 255, e <= 255, f <= 255
-    ensures r == a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*k
-{
-    return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*(g as usize) + 8*(h as usize) + 9*(k as usize);
-}

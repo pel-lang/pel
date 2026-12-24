@@ -1,6 +1,0 @@
-pub fn bucket(x: usize) -> (r: usize)
-    ensures r == 0
-{
-    let result = reduce(x);
-    return result / 256;
-}

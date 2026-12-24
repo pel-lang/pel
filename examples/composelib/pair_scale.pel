@@ -1,7 +1,0 @@
-pub fn pair_scale(a: usize, b: usize, scale: usize) -> (r: usize)
-    requires a + b < 18446744073709551616, (a + b) * scale < 18446744073709551616
-    ensures r == (a + b) * scale
-{
-    let sum = plus(a, b);
-    return times(sum, scale);
-}

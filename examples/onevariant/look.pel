@@ -1,5 +1,0 @@
-pub fn look(h: &Holder) -> (r: u64)
-    ensures r == h.at.y, match h.kind { Only(k) => k < 256 }
-{
-    return h.at.y;
-}

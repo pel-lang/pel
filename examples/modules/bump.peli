@@ -1,5 +1,0 @@
-struct Span { at: usize, n: u64 }
-
-pub trust fn bump(c: &mut Span, k: u64) -> (r: u64)
-    requires c.at < 1000
-    ensures c.at == old(c.at) + 1, c.n == k, r == c.at;

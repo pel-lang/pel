@@ -541,7 +541,7 @@ proof
   have env "ev_env R W p e off B sp A0 E0 h0" { assumption }
   unfold_at env [ev_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))"
     { apply start_wrote_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   have way "(pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22)" { assumption }
@@ -578,7 +578,7 @@ proof
   have a24 "k2 24 = kk 24" { apply keep; left; split >> arith }
   have a31 "k2 31 = kk 31" { apply keep; left; split >> arith }
   have same2 "!q. ~W q ==> (g2:num -> num) q = h0 q" { assumption }
-  obtain "?k3 z3 c3 p3 nf3 vf3. reaches (within p e (fetch h0)) R W (Mach k2 z2 w2 (p + 100) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3) /\ (!y. k3 y < WORD) /\ k3 31 = k2 31 /\ ((p3 = p + 68 /\ k3 8 = 93 /\ k3 0 = 2) \/ (p3 = p + 168 /\ k3 8 = 93 /\ k3 0 = 0 /\ k2 0 = 0) \/ (p3 = p + 140 /\ k3 8 = 64 /\ k3 0 = 1 /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k3 22 = k2 0 /\ k3 23 = 0 /\ 0 < k3 22 /\ k3 22 <= 1048576 /\ k3 1 = B + 1048576 /\ k3 2 = k3 22))"
+  obtain "?k3 z3 c3 p3 nf3 vf3. reaches (within p e (fetch h0)) R W (Mach k2 z2 w2 (p + 100) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3) /\ (!y. k3 y < WORD) /\ k3 31 = k2 31 /\ k3 32 = k2 32 /\ ((p3 = p + 68 /\ k3 8 = 93 /\ k3 0 = 2) \/ (p3 = p + 168 /\ k3 8 = 93 /\ k3 0 = 0 /\ k2 0 = 0) \/ (p3 = p + 140 /\ k3 8 = 64 /\ k3 0 = 1 /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k3 22 = k2 0 /\ k3 23 = 0 /\ 0 < k3 22 /\ k3 22 <= 1048576 /\ k3 1 = B + 1048576 /\ k3 2 = k3 22))"
     { apply start_back_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "k2" "z2" "w2" "g2" "nf2" "vf2" >> { assumption | arith } }
   have ru3 "runs R W (Mach k2 z2 w2 (p + 100) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same2; assumption } }
   have way "(p3 = p + 68 /\ k3 8 = 93 /\ k3 0 = 2) \/ (p3 = p + 168 /\ k3 8 = 93 /\ k3 0 = 0 /\ k2 0 = 0) \/ (p3 = p + 140 /\ k3 8 = 64 /\ k3 0 = 1 /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k3 22 = k2 0 /\ k3 23 = 0 /\ 0 < k3 22 /\ k3 22 <= 1048576 /\ k3 1 = B + 1048576 /\ k3 2 = k3 22)" { assumption }
@@ -606,7 +606,7 @@ proof
   have env "ev_env R W p e off B sp A0 E0 h0" { assumption }
   unfold_at env [ev_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
     { apply start_bad_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   apply ev_wait "R" "W" "p" "B" "sp" "A0" "E0" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply ev_xfail >> assumption } }
@@ -621,7 +621,7 @@ proof
   have env "ev_env R W p e off B sp A0 E0 h0" { assumption }
   unfold_at env [ev_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
     { apply start_bad2_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   apply ev_wait "R" "W" "p" "B" "sp" "A0" "E0" "h0" "Mach r z c (p + 144) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply ev_xfail >> assumption } }
@@ -637,7 +637,7 @@ proof
   have env "ev_env R W p e off B sp A0 E0 h0" { assumption }
   unfold_at env [ev_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2))"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2))"
     { apply start_more_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   have way "(pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2)" { assumption }
@@ -659,7 +659,7 @@ proof
   unfold_at env [ev_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
   have main "!h r z w t nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ r 31 = sp /\ r 30 = p + 100 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 /\ heard t (r 1) (\i. h (B + i)) ==> ?G. (!x. G x ==> ?t1. x = elog_of t1 /\ (A0:num -> (num -> num) -> elog -> elog -> bool) (r 1) (\i. h (B + i)) (elog_of t) (elog_of t1)) /\ evs (tlog R W) G (\u x. ?k2 z2 w2 g2 t1 nf2 vf2. u = Mach k2 z2 w2 (p + 100) g2 nf2 vf2 /\ x = elog_of t1 /\ (E0:num -> (num -> num) -> elog -> elog -> num -> (num -> num) -> bool) (r 1) (\i. h (B + i)) (elog_of t) (elog_of t1) (k2 0) (\i. g2 (B + 1048576 + i)) /\ abi k2 r /\ fine k2 g2 /\ (!q. ~W q ==> g2 q = h q)) (Mach r z w (p + 172) h nf vf) (elog_of t)" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 172 /\ kk 30 = p + 100 /\ kk 0 = B /\ kk 1 = r 20 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 172 /\ kk 30 = p + 100 /\ kk 0 = B /\ kk 1 = r 20 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
     { apply start_call_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have pe "pp = p + 172" { assumption }
   have ru0 "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
@@ -862,7 +862,7 @@ proof
   have init "waits R W (ev_at p B sp A0 E0 W h0) (Mach r z c p h0 nf vf) Quiet"
     { have env "ev_env R W p e off B sp A0 E0 h0" { assumption }
       unfold_at env [ev_env_def]
-      obtain "?kk zz cc nff vff. reaches (within p e (fetch h0)) R W (Mach r z c p h0 nf vf) (Mach kk zz cc (p + 32) h0 nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576"
+      obtain "?kk zz cc nff vff. reaches (within p e (fetch h0)) R W (Mach r z c p h0 nf vf) (Mach kk zz cc (p + 32) h0 nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576"
         { apply start_first_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h0" "nf" "vf" >> { assumption | arith } }
       have ru "runs R W (Mach r z c p h0 nf vf) (Mach kk zz cc (p + 32) h0 nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def] } }
       have e20 "kk 20 = 0" { assumption }

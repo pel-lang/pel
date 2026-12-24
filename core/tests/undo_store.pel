@@ -1,0 +1,22 @@
+use terms;
+use trace;
+use replay;
+use moved;
+use forget;
+use undo;
+
+pub fn undo_whole(h: &mut [u32], a: &mut [u32], s: &mut [u32], held: &[u32], names: usize, line: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, s.len() > TABLE, held.len() == HELD, names <= NAMED_ROOM,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), held[NODES] <= s[NODES], held[SP] <= ROOM, s[FILE] != 0,
+        forall i in 0..s[NODES]: new(a, i, i) == true, forall i in 0..s[NODES]: fine(a, i) == true
+    ensures forall c in 0..a.len(): a[c] == old(a[c]), forall c in BOOK..s.len(): s[c] == old(s[c]),
+        result == true ==> s[NODES] == held[NODES], result == true ==> s[SP] <= ROOM, result == true ==> s[AGE] == old(s[AGE]) + 1, result == true ==> s[AGE] < NONE,
+        forall i in 0..held[NODES]: result == true ==> placed(h, a, i) == true, forall i in 0..held[NODES]: new(a, i, i) == true, forall i in 0..held[NODES]: fine(a, i) == true,
+        forall c in 0..SCRATCH: result == true && renewed(c) == false ==> s[c] == held[c],
+        forall x in 0..names: result == true ==> held_row(held, s, x) == true,
+        forall i in 0..SEAL_ROOM: result == true ==> seal_low(s, i, old(s[FILE]), held[NODES]) == true,
+        forall i in 0..SEAL_ROOM: result == true ==> seal_from(old(s), s, i) == true
+{
+    let held_all = undo_part(h, a, s, held, names, line);
+    return held_all;
+}

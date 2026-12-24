@@ -1,5 +1,0 @@
-pub fn bad(b: own [u8], space: &mut [u8]) -> (c: own b)
-{
-    let mut d = space.adopt(0);
-    return d;
-}

@@ -1,8 +1,0 @@
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize) free r, out {
-    let v = sum_pair(input);
-    if v >= 4294967296 {
-        return 0;
-    }
-    let r = put_dec(out, 0, v as u32);
-    return r;
-}

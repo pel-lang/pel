@@ -1,1 +1,0 @@
-main a fixture for three buffers alive at once: the contract is `r == input.len() || r == 0`; the bytes copied are not stated.

@@ -1,5 +1,0 @@
-pub fn ty_fun(h: &mut [u8], a: u32, b: u32) -> (r: u32)
-    free r, h
-{
-    return 0;
-}

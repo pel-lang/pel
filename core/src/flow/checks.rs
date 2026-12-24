@@ -1,9 +1,13 @@
 use super::emit::SKIP;
-use super::{Claim, End, Fact, Flow, Item, Node, Term};
+use super::sieve::Places as Spots;
+use super::{Claim, End, Fact, Flow, Item, Logic, Node, Term, TOP};
 use crate::arm::{Insn, Reg};
 use crate::model::{Cmp, Reason, INPUTS};
 use crate::parse::place::Places;
 use std::collections::BTreeSet;
+
+pub(super) const TRAP: u32 = 1 << 30;
+const TEXTS: u32 = (1 << 24) - 1;
 
 #[derive(Clone, Debug)]
 pub(super) struct Check {
@@ -13,9 +17,47 @@ pub(super) struct Check {
 
 #[derive(Default)]
 pub(super) struct Rows {
-    tests: usize,
+    pub tests: usize,
     texts: Vec<String>,
     open: BTreeSet<(usize, &'static str)>,
+}
+
+#[derive(Default)]
+pub(super) struct Armed {
+    pub open: Spots,
+    pub given: Vec<usize>,
+    pub left: Vec<(usize, Reason, usize, Claim)>,
+    pub entry: usize,
+}
+
+fn carried(goal: Fact, left: (Term, Term), right: (Term, Term)) -> Vec<Vec<Fact>> {
+    let whole = |(sum, part): (Term, Term)| Fact(sum, Cmp::Ge, part);
+    let over = |side: (Term, Term)| whole(side).invert();
+    match goal.1 {
+        Cmp::Eq => vec![
+            vec![whole(left), over(right)],
+            vec![over(left), whole(right)],
+            vec![goal],
+        ],
+        Cmp::Ne => vec![
+            vec![over(left), over(right), goal],
+            vec![whole(left), whole(right), goal],
+        ],
+        _ => vec![
+            vec![whole(left), over(right)],
+            vec![over(right), goal],
+            vec![whole(left), goal],
+        ],
+    }
+}
+
+pub(super) fn trapped(op: &Insn) -> Option<u32> {
+    match *op {
+        Insn::Blo(to) | Insn::Bhs(to) | Insn::Beq(to) | Insn::Bne(to) => {
+            (to & !TEXTS == TRAP).then_some(to & TEXTS)
+        }
+        _ => None,
+    }
 }
 
 impl Rows {
@@ -29,6 +71,10 @@ impl Rows {
             self.texts.push(text);
         }
         self.texts.len() as u32 - 1
+    }
+
+    pub fn unchecked(&mut self, line: usize, what: &'static str) {
+        self.open.insert((line, what));
     }
 
     pub fn add(&self, image: &mut Vec<u8>, code: &[Insn], places: &Places) {
@@ -60,7 +106,7 @@ impl Rows {
     }
 }
 
-fn title(why: Reason) -> &'static str {
+pub(super) fn title(why: Reason) -> &'static str {
     match why {
         Reason::Access => "an index is outside its slice",
         Reason::Range => "a range is outside its slice",
@@ -73,10 +119,18 @@ fn title(why: Reason) -> &'static str {
         Reason::Assertion => "an assertion is false",
         Reason::Precondition => "a precondition is false",
         Reason::Postcondition => "a postcondition is false",
-        Reason::Progress => "a loop makes no progress",
+        Reason::Progress => "a recursive call makes no progress",
         Reason::Invariant => "an invariant is false",
         Reason::Division => "a division by zero",
         Reason::Shift => "a shift by 64 or more",
+    }
+}
+
+fn needed(item: &Item, turn: bool) -> Option<(&usize, &Reason, &Claim)> {
+    match item {
+        Item::Need(_, Reason::Progress, _) if turn => None,
+        Item::Need(line, why, claim) => Some((line, why, claim)),
+        _ => None,
     }
 }
 
@@ -85,6 +139,7 @@ fn kind(why: Reason) -> &'static str {
         Reason::Precondition => "precondition",
         Reason::Postcondition => "postcondition",
         Reason::Invariant => "invariant",
+        Reason::Progress => "decreases",
         _ => "assertion",
     }
 }
@@ -187,59 +242,150 @@ impl Flow {
 
     fn posed(&mut self, why: Reason, claim: &Claim, seen: &Seen) -> Option<Vec<Vec<Fact>>> {
         let goal = claim.goal;
+        if claim.bound.is_some() || claim.guards.len() > 2 {
+            return None;
+        }
+        let other = self.swaps.iter().find(|s| s.0 == goal).map(|s| s.1);
+        let other = other.filter(|_| why == Reason::Disjoint);
+        let given = claim.guards.iter().map(|g| g.invert());
+        let given = given.filter(|&f| Some(f) != other).collect::<Vec<_>>();
+        if !given
+            .iter()
+            .all(|f| self.runs(f.0, seen) && self.runs(f.2, seen))
+        {
+            return None;
+        }
+        let with = |more: Vec<Fact>| given.iter().copied().chain(more).collect::<Vec<_>>();
         match why {
-            Reason::Progress => return Some(Vec::new()),
             Reason::Addition | Reason::Multiplication => {
-                let any = self.carries(goal.0);
-                return Some(if any.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![any]
-                });
+                let all = self.fits(goal)?.into_iter();
+                return Some(all.map(with).collect());
             }
             Reason::Access => {
-                let mut out = vec![vec![goal]];
+                let mut out = vec![with(vec![goal])];
                 if matches!(self.node(goal.0), Node::Add(..)) {
-                    out.insert(0, self.carries(goal.0));
+                    out.insert(0, with(self.carries(goal.0)));
                 }
                 return Some(out);
             }
             Reason::Disjoint => {
-                let other = self.swaps.iter().find(|s| s.0 == goal).map(|s| s.1);
-                return Some(vec![std::iter::once(goal).chain(other).collect()]);
+                return Some(vec![with(std::iter::once(goal).chain(other).collect())]);
             }
+            Reason::Subtraction if self.sums(goal) => {}
             Reason::Range
             | Reason::Byte
             | Reason::Narrowing
             | Reason::Subtraction
             | Reason::Division
-            | Reason::Shift => return Some(vec![vec![goal]]),
+            | Reason::Shift => return Some(vec![with(vec![goal])]),
             Reason::Assertion
             | Reason::Precondition
             | Reason::Postcondition
+            | Reason::Progress
             | Reason::Invariant => {}
         }
-        if claim.bound.is_some() || claim.guards.len() > 2 {
+        let (small, large) = match goal.1 {
+            Cmp::Lt | Cmp::Le | Cmp::Eq => (goal.0, goal.2),
+            Cmp::Gt | Cmp::Ge | Cmp::Ne => (goal.2, goal.0),
+        };
+        let (mut low, mut high) = (Vec::new(), Vec::new());
+        if !self.climbs(small, seen, &mut low) || !self.climbs(large, seen, &mut high) {
             return None;
         }
-        let mut any = claim.guards.iter().map(|g| g.invert()).collect::<Vec<_>>();
-        any.push(goal);
-        let ready = |x: Term| self.runs(x, seen);
-        if any.iter().all(|f| ready(f.0) && ready(f.2)) {
-            return Some(vec![any]);
-        }
-        let (less, more) = match goal.1 {
-            Cmp::Lt | Cmp::Le => (goal.0, goal.2),
-            Cmp::Gt | Cmp::Ge => (goal.2, goal.0),
-            _ => return None,
-        };
-        match self.node(less) {
-            Node::Add(a, b) if claim.guards.is_empty() => {
-                let all = [a, b, more].into_iter().all(ready);
-                all.then(|| vec![vec![Fact(less, Cmp::Ge, a)], vec![goal]])
+        if !low.is_empty() && !high.is_empty() {
+            if let (Node::Add(a, _), Node::Add(b, _), 1, 1) =
+                (self.node(small), self.node(large), low.len(), high.len())
+            {
+                let all = carried(goal, (small, a), (large, b)).into_iter();
+                return Some(all.map(with).collect());
             }
+            if self.offset(small) || self.offset(large) {
+                return None;
+            }
+        }
+        if goal.1 == Cmp::Ne && !(low.is_empty() && high.is_empty()) {
+            return None;
+        }
+        if goal.1 == Cmp::Eq {
+            low.append(&mut high);
+        }
+        let mut out = low.into_iter().map(with).collect::<Vec<_>>();
+        let over = high.into_iter().flatten().map(|f| f.invert());
+        out.push(with(over.chain([goal]).collect()));
+        Some(out)
+    }
+
+    fn offset(&self, x: Term) -> bool {
+        match self.node(x) {
+            Node::Add(a, b) | Node::Mul(a, b) => self.offset(a) || self.offset(b),
+            Node::Num(n) => n >= TOP,
+            Node::Bits(Logic::Flip, ..) => true,
+            _ => false,
+        }
+    }
+
+    fn sums(&self, goal: Fact) -> bool {
+        let sum = |x: Term| matches!(self.node(x), Node::Add(..));
+        sum(goal.0) || sum(goal.2)
+    }
+
+    fn fits(&mut self, goal: Fact) -> Option<Vec<Vec<Fact>>> {
+        let Fact(small, Cmp::Le, large) = goal else {
+            return None;
+        };
+        if self.number(large) == Some(u64::MAX) {
+            let any = self.carries(small);
+            return Some(match any.is_empty() {
+                true => Vec::new(),
+                false => vec![any],
+            });
+        }
+        let top = self.constant(TOP);
+        if let Some((p, n)) = self.times(large) {
+            let least = self.constant(TOP - TOP / n);
+            return Some(vec![vec![Fact(least, Cmp::Le, p)]]);
+        }
+        if let Some((p, n)) = self.times(small) {
+            let most = self.constant(TOP + (TOP - 1) / n);
+            return Some(vec![vec![Fact(p, Cmp::Le, most)]]);
+        }
+        match (self.node(small), self.node(large)) {
+            (Node::Mul(..), Node::Num(_)) => Some(vec![self.carries(small), vec![goal]]),
+            (Node::Num(TOP), Node::Add(p, _)) => Some(vec![vec![Fact(large, Cmp::Lt, p), goal]]),
+            (Node::Add(p, _), Node::Add(a, _)) if self.number(a) == Some(u64::MAX) => Some(vec![
+                vec![Fact(small, Cmp::Ge, p), Fact(small, Cmp::Lt, top)],
+            ]),
             _ => None,
         }
+    }
+
+    fn times(&self, x: Term) -> Option<(Term, u64)> {
+        let Node::Add(a, b) = self.node(x) else {
+            return None;
+        };
+        let (Node::Mul(p, n), Some(TOP)) = (self.node(a), self.number(b)) else {
+            return None;
+        };
+        let n = self.number(n).filter(|&n| n > 0 && n < TOP)?;
+        self.number(p).is_none().then_some((p, n))
+    }
+
+    fn climbs(&mut self, x: Term, seen: &Seen, out: &mut Vec<Vec<Fact>>) -> bool {
+        if self.runs(x, seen) {
+            return true;
+        }
+        let fine = match self.node(x) {
+            Node::Add(a, b) => self.climbs(a, seen, out) && self.climbs(b, seen, out),
+            Node::Mul(a, b) => match self.number(b) {
+                Some(n) => n > 0 && self.climbs(a, seen, out),
+                None => self.runs(a, seen) && self.runs(b, seen),
+            },
+            _ => false,
+        };
+        if fine {
+            out.push(self.carries(x));
+        }
+        fine
     }
 
     pub(super) fn called(&self, k: usize) -> Option<usize> {
@@ -249,16 +395,21 @@ impl Flow {
         }
     }
 
-    pub(super) fn arm(&mut self, hidden: Option<usize>, rows: &mut Rows) {
+    pub(super) fn arm(&mut self, hidden: Option<usize>, done: &Spots, rows: &mut Rows) -> Armed {
+        let mut armed = Armed::default();
         let mut after = std::collections::BTreeMap::<usize, Seen>::new();
         for k in self.order.clone() {
             let above = self.blocks[k].above;
             let mut seen = above.map_or_else(Seen::default, |j| after[&j].clone());
             seen.params.extend(&self.blocks[k].params);
             let mut items = std::mem::take(&mut self.blocks[k].items);
+            let own = items.len();
             if let Some(hidden) = hidden.filter(|_| above.is_none()) {
                 let given = self.duties.iter().skip(hidden).cloned();
                 let given = given.map(|(line, c)| Item::Need(line, Reason::Precondition, c));
+                let typed = self.typed.iter();
+                let typed = typed.map(|&(line, f)| Item::Need(line, Reason::Narrowing, f.into()));
+                let given = given.chain(typed);
                 items.splice(0..0, given.collect::<Vec<_>>());
             }
             let called = self.called(k);
@@ -270,13 +421,26 @@ impl Flow {
                 _ => None,
             };
             let mut out = Vec::new();
-            for item in items {
-                if let Item::Need(line, why, claim) = &item {
+            let lead = items.len() - own;
+            for (at, item) in items.into_iter().enumerate() {
+                let place = at.checked_sub(lead).map(|i| (k, i));
+                let before = rows.tests;
+                let turn = self.blocks[k].height.is_none();
+                if let Some((line, why, claim)) = needed(&item, turn) {
                     match self.posed(*why, claim, &seen) {
                         None => {
-                            rows.open.insert((*line, kind(*why)));
+                            match place {
+                                Some(place) => drop(armed.open.insert(place)),
+                                None => armed.given.push(at + hidden.unwrap_or(0)),
+                            }
+                            if place.is_none_or(|p| !done.contains(&p)) {
+                                rows.open.insert((*line, kind(*why)));
+                            }
                         }
-                        Some(all) => {
+                        Some(mut all) => {
+                            if place.is_some_and(|p| done.contains(&p)) {
+                                all.clear();
+                            }
                             for any in all {
                                 let Some(any) = self.settled(any) else {
                                     continue;
@@ -311,11 +475,16 @@ impl Flow {
                                     out.push(Item::Test(x));
                                 }
                             }
-                            if claim.is_plain() {
+                            if claim.is_plain() && *why != Reason::Progress {
                                 seen.facts.push(claim.goal);
                             }
                         }
                     }
+                }
+                if let (Item::Need(line, why, claim), true) = (&item, rows.tests > before) {
+                    let left = (*line, *why, rows.tests - before, claim.clone());
+                    armed.entry += usize::from(place.is_none());
+                    armed.left.push(left);
                 }
                 if let Item::Typed(x, _) = &item {
                     seen.loads.insert(*x);
@@ -334,6 +503,7 @@ impl Flow {
                 self.blocks[k].level = false;
             }
         }
+        armed
     }
 
     pub(super) fn compares(&self, check: &Check) -> Vec<Term> {
@@ -349,7 +519,7 @@ impl Flow {
         let mut regs = regs.iter().copied();
         let mut next = || regs.next().ok_or("missing operand of a test");
         for (i, &fact) in check.any.iter().enumerate() {
-            let to = SKIP - 1 - 2 * (check.any.len() - 1 - i) as u32;
+            let rest = (check.any.len() - 1 - i) as u32;
             let (compare, op) = match self.immediate(fact) {
                 Some((_, op, n)) => (Insn::Cmpi(next()?, n), op),
                 None => {
@@ -361,6 +531,10 @@ impl Flow {
                     }
                 }
             };
+            let (op, to) = match rest {
+                0 => (op.invert(), TRAP | check.text),
+                _ => (op, SKIP - (2 * rest - 1)),
+            };
             let jump = match op {
                 Cmp::Lt => Insn::Blo(to),
                 Cmp::Ge => Insn::Bhs(to),
@@ -369,7 +543,6 @@ impl Flow {
             };
             out.extend([compare, jump]);
         }
-        out.extend([Insn::Stop, Insn::Word(check.text)]);
         Ok(out)
     }
 }

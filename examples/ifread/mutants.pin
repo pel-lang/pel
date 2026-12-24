@@ -1,1 +1,0 @@
-main a fixture for a read inside a branch: the contract bounds the reads and keeps `out[8..]`; where in `out[0..8]` the bytes land and the exact r are open.

@@ -23,6 +23,7 @@ pub struct Spec {
     pub params: Vec<(String, Kind)>,
     pub result: Width,
     pub body: Body,
+    pub rules: Vec<Arc<Lemma>>,
     pub line: usize,
 }
 
@@ -53,6 +54,7 @@ pub struct Lemma {
     pub ensures: Vec<(usize, Claim)>,
     pub induction: Option<String>,
     pub steps: Vec<Step>,
+    pub rule: Option<(usize, usize)>,
     pub line: usize,
 }
 
@@ -116,6 +118,7 @@ impl Parser<'_> {
             ensures,
             induction,
             steps,
+            rule: None,
             line,
         })
     }
@@ -143,6 +146,9 @@ impl Parser<'_> {
         } else {
             None
         };
+        if self.token() == "assert" {
+            return Err("a lemma has no 'assert' yet: state the step in a lemma of its own and call it here".into());
+        }
         let found = self.ident()?;
         let own = (found == name).then_some(self.lemmas.len());
         let index = own
@@ -168,7 +174,7 @@ impl Parser<'_> {
             loop {
                 let line = self.line();
                 out.extend(self.claim()?.into_iter().map(|c| (line, c)));
-                if !self.eat(",") {
+                if !self.another() {
                     break;
                 }
             }
@@ -180,7 +186,7 @@ impl Parser<'_> {
         self.lemmas.iter().position(|l| l.name == name)
     }
 
-    fn parameters(&mut self) -> Result<(Names, Vec<Shape>), String> {
+    pub(super) fn parameters(&mut self) -> Result<(Names, Vec<Shape>), String> {
         self.types.clear();
         self.answers.clear();
         let mut shapes = Vec::new();
@@ -210,8 +216,9 @@ impl Parser<'_> {
             self.declare(&param, shape)?;
             shapes.push(shape);
         }
-        if params.len() > 12 {
-            return Err("too many specification parameters".into());
+        if params.len() > 16 {
+            let count = params.len();
+            return Err(format!("too many specification parameters: {count} instead of at most 16; each field of a struct counts as one"));
         }
         Ok((params, shapes))
     }
@@ -260,8 +267,18 @@ impl Parser<'_> {
             params,
             result,
             body: Body::Leaf(Expr::Num(0)),
+            rules: Vec::new(),
             line,
         }));
+        if self.ruled() {
+            let rules = self.rules(self.specs.len() - 1)?;
+            self.lemmas.extend(rules.iter().cloned());
+            let spec = self.specs.pop().ok_or("missing specification")?;
+            return Ok(Spec {
+                rules,
+                ..Arc::unwrap_or_clone(spec)
+            });
+        }
         let body = self.definition(result, 0)?;
         let spec = self.specs.pop().ok_or("missing specification")?;
         let mut spec = Arc::unwrap_or_clone(spec);
@@ -309,6 +326,12 @@ impl Parser<'_> {
                 self.definition(result, depth + 1)?
             };
             return Ok(Body::If(guard, Box::new(yes), Box::new(no)));
+        }
+        if result != Width::Bool {
+            self.chosen_inside()?;
+            if self.token() == "if" {
+                return self.contents(result, depth + 1);
+            }
         }
         let start = self.pos;
         let mut ahead = self.tokens[self.pos..].iter().map(|t| t.1);

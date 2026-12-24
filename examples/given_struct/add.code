@@ -1,1 +1,0 @@
-Cons (Movz 4 0) (Cons (Movz 10 1) (Cons (Movz 11 1) (Cons (Ldrq 11 0 11) (Cons (Add 11 11 3) (Cons (Strq 11 0 10) (Cons (Movz 10 0) (Cons (Movz 11 0) (Cons (Ldrq 11 0 11) (Cons (Addi 11 11 1) (Cons (Strq 11 0 10) (Cons (Mov 4 3) (Cons (Mov 0 4) (Cons Ret (Nil))))))))))))))

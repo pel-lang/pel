@@ -1,8 +1,0 @@
-proof fn frame_empty(s: &[u8], data: &[u8], sent: &[u8])
-    requires data.len() == 0, sent.len() == 0
-    ensures frame_after(s, data, data.len()) == s, frame_replies(s, data, data.len()) == sent
-{
-    assert sent == [];
-    assert frame_after(s, data, 0) == s;
-    assert frame_replies(s, data, 0) == [];
-}

@@ -1,5 +1,0 @@
-pub fn low16(x: i32) -> (r: usize)
-    ensures r == (x as u16)
-{
-    return (x as u16) as usize;
-}

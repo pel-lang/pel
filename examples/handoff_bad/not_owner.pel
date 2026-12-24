@@ -1,7 +1,0 @@
-pub fn bad(s: &mut [u8], a: &[u8]) -> (r: usize)
-    requires a.len() <= s.len()
-    ensures r <= s.len()
-{
-    push_all::<u8>(&mut own s, a);
-    return 0;
-}

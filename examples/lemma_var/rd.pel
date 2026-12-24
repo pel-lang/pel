@@ -1,8 +1,0 @@
-pub fn rd(h: &[u64], i: usize) -> (r: u64)
-    ensures i < h.len() ==> r == h[i], i >= h.len() ==> r == 0
-{
-    if i >= h.len() {
-        return 0;
-    }
-    return h[i];
-}

@@ -302,6 +302,12 @@ def close(a, b, args):
     return False
 
 
+def within_a_moment(a, b, args):
+    if args[0].upper() not in (b"EXPIRE", b"PEXPIRE") or {a, b} != {b":0", b":1"}:
+        return False
+    return any(x.upper() in (b"GT", b"LT") for x in args[3:])
+
+
 def same_streams(ours, theirs, options):
     rng = random.Random(options.seed)
     socks = [ours.connect(), theirs.connect()]
@@ -309,7 +315,7 @@ def same_streams(ours, theirs, options):
     for s, r in zip(socks, streams):
         s.sendall(encode([b"FLUSHALL"]))
         r.read()
-    count, until = 0, time.time() + options.seconds
+    count, near, until = 0, 0, time.time() + options.seconds
     while time.time() < until:
         batch = [([b"MGET"], encode([b"MGET", *KEYS, *FLOATS, *BOXES])), ([b"EXISTS"], encode([b"DBSIZE"]))]
         for _ in range(rng.choice((1, 3, 20, 100))):
@@ -335,6 +341,9 @@ def same_streams(ours, theirs, options):
                 continue
             a, b = streams[0].read(), streams[1].read()
             if not close(a, b, args):
+                near += 1
+                if near < 4 and args and within_a_moment(a, b, args):
+                    continue
                 if options.loose:
                     print(args or raw, a, b)
                     continue

@@ -1,5 +1,0 @@
-pub fn extend8(x: usize) -> (r: i32)
-    ensures r == (x as i8)
-{
-    return (x as i8) as i32;
-}

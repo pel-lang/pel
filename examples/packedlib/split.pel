@@ -1,6 +1,0 @@
-pub fn split(a: &[u8], b: &[u8], i: usize) -> (r: usize)
-    requires i < a.len(), i + 2 <= b.len()
-    ensures r == a[i] + 256 * b[i + 1]
-{
-    return (a[i] as usize) + 256 * (b[i + 1] as usize);
-}

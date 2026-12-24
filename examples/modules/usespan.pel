@@ -1,9 +1,0 @@
-struct Span { at: usize, n: u64 }
-
-pub fn usespan(v: u64) -> (r: u64) {
-    let mut c = Span { at: 1, n: v };
-    let a = bump(c, 7);
-    let b = peek(c);
-    c.n = c.n + a;
-    return c.n + b;
-}

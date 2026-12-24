@@ -1,0 +1,282 @@
+use terms: new, placed, recalled, still_plain, CONST, NIL, TAPP, TARG, TYDEF, fine;
+use trace;
+use replay: member, store_same, storing, PROOFS, REPORT, arg, arity, at_cell, constant_of, instance_of, item, kind_at, label, listed, new_sort, precedes, ranked, ranking, rest, size, sized, sort_of, tail, tally, told, told_define, told_report, told_sort, told_term, told_type, typed;
+use vouch;
+
+lemma wide_node(e: &[u32], a: &[u32], n: usize, i: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x]
+    ensures i < n ==> at_cell(a, i * 8) == at_cell(e, i * 8) && at_cell(a, i * 8 + 1) == at_cell(e, i * 8 + 1) && at_cell(a, i * 8 + 2) == at_cell(e, i * 8 + 2) && at_cell(a, i * 8 + 3) == at_cell(e, i * 8 + 3) && at_cell(a, i * 8 + 5) == at_cell(e, i * 8 + 5) && at_cell(a, i * 8 + 6) == at_cell(e, i * 8 + 6)
+{
+    head_grow(e, a, n, i);
+    cell_grow(e, a, n, i, 5);
+    cell_grow(e, a, n, i, 6);
+}
+
+spec fn on_chain(a: &[u32], n: usize, l: usize) -> bool { l < n && (at_cell(a, l * 8) == TARG || at_cell(a, l * 8) == NIL) }
+
+lemma chain_next(a: &[u32], n: usize, l: usize)
+    requires n * 8 <= a.len(), n > 0, at_cell(a, 0) == NIL, on_chain(a, n, l) == true, fine(a, l) == true
+    ensures on_chain(a, n, at_cell(a, l * 8 + 2)) == true
+{
+    if at_cell(a, l * 8) == TARG {} else {}
+}
+
+lemma chain_wide(e: &[u32], a: &[u32], n: usize, l: usize, i: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, n > 0, at_cell(e, 0) == NIL, on_chain(e, n, l) == true
+    ensures on_chain(e, n, tail(e, l, i)) == true, tail(a, l, i) == tail(e, l, i)
+{
+    induction i;
+    chain_next(e, n, tail(e, l, i - 1));
+    wide_node(e, a, n, tail(e, l, i - 1));
+}
+
+lemma list_wide(e: &[u32], a: &[u32], n: usize, g: &[u32], d: &[u32], k: usize, l: usize, i: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x]
+    ensures listed(e, n, g, d, k, l, i) == true ==> listed(a, n, g, d, k, l, i) == true && tail(a, l, i) == tail(e, l, i)
+{
+    induction i;
+    wide_node(e, a, n, tail(e, l, i - 1));
+}
+
+lemma arity_wide(e: &[u32], a: &[u32], n: usize, l: usize, m: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, n > 0, at_cell(e, 0) == NIL, on_chain(e, n, l) == true
+    ensures arity(e, l, m) == true ==> arity(a, l, m) == true
+{
+    chain_wide(e, a, n, l, m);
+    chain_wide(e, a, n, l, m - 1);
+}
+
+lemma arg_below(a: &[u32], n: usize, l: usize)
+    requires n * 8 <= a.len(), l < n, fine(a, l) == true, at_cell(a, l * 8) == TARG
+    ensures at_cell(a, l * 8 + 1) < n
+{}
+
+lemma label_wide(e: &[u32], a: &[u32], n: usize, l: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, l < n
+    ensures at_cell(e, l * 8) == TARG ==> label(a, l) == label(e, l)
+{
+    wide_node(e, a, n, l);
+    if at_cell(e, l * 8) == TARG {
+        arg_below(e, n, l);
+        wide_node(e, a, n, at_cell(e, l * 8 + 1));
+    } else {}
+}
+
+lemma label_chain(e: &[u32], a: &[u32], n: usize, l: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, on_chain(e, n, l) == true
+    ensures at_cell(e, l * 8) != NIL ==> label(a, l) == label(e, l)
+{
+    if at_cell(e, l * 8) == TARG { label_wide(e, a, n, l); } else {}
+}
+
+lemma rank_first(a: &[u32], w: &[u32], l: usize, f: usize)
+    requires f > 0, at_cell(a, l * 8) != NIL, at_cell(a, rest(a, l) * 8) != NIL, ranked(a, w, l, f) == true
+    ensures precedes(w, label(a, l), label(a, rest(a, l))) == true, ranked(a, w, rest(a, l), f - 1) == true
+{}
+
+lemma rank_join(a: &[u32], w: &[u32], l: usize, r: usize, p: usize, q: usize, f: usize)
+    requires f > 0, at_cell(a, l * 8) != NIL, at_cell(a, r * 8) != NIL, rest(a, l) == r, label(a, l) == p, label(a, r) == q, precedes(w, p, q) == true, ranked(a, w, r, f - 1) == true
+    ensures ranked(a, w, l, f) == true
+{
+    ranking(a, w, l, f);
+}
+
+lemma rank_step(e: &[u32], a: &[u32], n: usize, w: &[u32], l: usize, f: usize)
+    requires f > 0, l < n, rest(a, l) == rest(e, l), at_cell(a, l * 8) == at_cell(e, l * 8), at_cell(a, rest(e, l) * 8) == at_cell(e, rest(e, l) * 8),
+        at_cell(e, l * 8) != NIL && at_cell(e, rest(e, l) * 8) != NIL ==> label(a, l) == label(e, l) && label(a, rest(e, l)) == label(e, rest(e, l)),
+        ranked(e, w, l, f) == true, ranked(e, w, rest(e, l), f - 1) == true ==> ranked(a, w, rest(e, l), f - 1) == true
+    ensures ranked(a, w, l, f) == true
+{
+    if at_cell(e, l * 8) == NIL {} else {
+        if at_cell(e, rest(e, l) * 8) == NIL {} else {
+            rank_first(e, w, l, f);
+            rank_join(a, w, l, rest(e, l), label(e, l), label(e, rest(e, l)), f);
+        }
+    }
+}
+
+lemma rank_wide(e: &[u32], a: &[u32], n: usize, w: &[u32], l: usize, f: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, n > 0, at_cell(e, 0) == NIL
+    ensures on_chain(e, n, l) == true && ranked(e, w, l, f) == true ==> ranked(a, w, l, f) == true
+{
+    induction f;
+    if on_chain(e, n, l) == true && ranked(e, w, l, f) == true {
+        chain_next(e, n, l);
+        wide_node(e, a, n, l);
+        wide_node(e, a, n, rest(e, l));
+        label_chain(e, a, n, l);
+        label_chain(e, a, n, rest(e, l));
+        rank_wide(e, a, n, w, rest(e, l), f - 1);
+        rank_step(e, a, n, w, l, f);
+    } else {}
+}
+
+lemma const_below(a: &[u32], b: &[u32], n: usize, i: usize, y: usize, l: usize, k: usize)
+    requires n * 8 <= a.len(), i < n, fine(a, i) == true, at_cell(a, i * 8) == CONST, constant_of(a, b, i, y, l, k) == true, y != 28, y != 31, y != 32, y != 33, at_cell(b, y * 4 + 2) == 1
+    ensures at_cell(b, y * 4 + 1) < n
+{}
+
+lemma instance_wide(e: &[u32], a: &[u32], n: usize, z: usize, p: usize, t: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x]
+    ensures instance_of(e, n, z, p, t) == true ==> instance_of(a, n, z, p, t) == true
+{
+    wide_node(e, a, n, z);
+}
+
+lemma typed_wide(e: &[u32], a: &[u32], n: usize, z: usize, b: &[u32], i: usize, y: usize, l: usize, k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], i < n, fine(e, i) == true, at_cell(e, i * 8) == CONST, constant_of(e, b, i, y, l, k) == true
+    ensures typed(e, n, z, b, i, y) == true ==> typed(a, n, z, b, i, y) == true
+{
+    if y == 28 || y == 31 || y == 32 || y == 33 || at_cell(b, y * 4 + 2) != 1 {} else {
+        const_below(e, b, n, i, y, l, k);
+        wide_node(e, a, n, i);
+        wide_node(e, a, n, at_cell(b, y * 4 + 1));
+        instance_wide(e, a, n, z, at_cell(e, at_cell(b, y * 4 + 1) * 8 + 3), at_cell(e, i * 8 + 3));
+    }
+}
+
+lemma const_wide(e: &[u32], a: &[u32], n: usize, b: &[u32], i: usize, y: usize, l: usize, k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], i < n
+    ensures constant_of(e, b, i, y, l, k) == true ==> constant_of(a, b, i, y, l, k) == true
+{
+    wide_node(e, a, n, i);
+}
+
+lemma term_wide(e: &[u32], a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true
+    ensures told_term(e, n, l, g, b, d, k) == true ==> told_term(a, n, l, g, b, d, k) == true
+{
+    wide_node(e, a, n, at_cell(g, k));
+    if kind_at(d, k) == 4 {
+        if told_term(e, n, l, g, b, d, k) == true {
+            const_wide(e, a, n, b, at_cell(g, k), arg(d, k, 1), l, k);
+            typed_wide(e, a, n, at_cell(g, PROOFS + k), b, at_cell(g, k), arg(d, k, 1), l, k);
+        } else {}
+    } else {}
+}
+
+lemma type_first(a: &[u32], n: usize, i: usize)
+    requires n * 8 <= a.len(), i < n, fine(a, i) == true, at_cell(a, i * 8) == TAPP, at_cell(a, i * 8 + 3) == 1
+    ensures at_cell(a, i * 8 + 1) < n, at_cell(a, at_cell(a, i * 8 + 1) * 8) == TYDEF
+{}
+
+lemma type_below(a: &[u32], n: usize, i: usize)
+    requires n * 8 <= a.len(), i < n, forall x in 0..n: fine(a, x) == true, at_cell(a, i * 8) == TAPP, at_cell(a, i * 8 + 3) == 1
+    ensures at_cell(a, i * 8 + 1) < n, on_chain(a, n, at_cell(a, at_cell(a, i * 8 + 1) * 8 + 2)) == true
+{
+    type_first(a, n, i);
+    type_node(a, n, at_cell(a, i * 8 + 1));
+}
+
+lemma type_node(a: &[u32], n: usize, i: usize)
+    requires n * 8 <= a.len()
+    ensures i < n && fine(a, i) == true && at_cell(a, i * 8) == TYDEF ==> on_chain(a, n, at_cell(a, i * 8 + 2)) == true
+{}
+
+lemma sized_wide(e: &[u32], a: &[u32], n: usize, i: usize, y: usize, m: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, n > 0, at_cell(e, 0) == NIL, i < n, at_cell(e, i * 8) == TAPP
+    ensures sized(e, i, y, m) == true ==> sized(a, i, y, m) == true
+{
+    wide_node(e, a, n, i);
+    if y == 0 || y == 12 {} else {
+        if at_cell(e, i * 8 + 3) == 1 {
+            type_below(e, n, i);
+            wide_node(e, a, n, at_cell(e, i * 8 + 1));
+            arity_wide(e, a, n, at_cell(e, at_cell(e, i * 8 + 1) * 8 + 2), m);
+        } else {}
+    }
+}
+
+lemma sort_wide(e: &[u32], a: &[u32], n: usize, b: &[u32], i: usize, y: usize, k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], i < n
+    ensures sort_of(e, b, i, y, k) == true ==> sort_of(a, b, i, y, k) == true
+{
+    wide_node(e, a, n, i);
+}
+
+lemma type_wide(e: &[u32], a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, n > 0, at_cell(e, 0) == NIL
+    ensures told_type(e, n, g, b, d, k) == true ==> told_type(a, n, g, b, d, k) == true
+{
+    wide_node(e, a, n, at_cell(g, k));
+    if kind_at(d, k) == 6 || arg(d, k, 1) == 30 {} else {
+        if told_type(e, n, g, b, d, k) == true {
+            sort_wide(e, a, n, b, at_cell(g, k), arg(d, k, 1), k);
+            sized_wide(e, a, n, at_cell(g, k), arg(d, k, 1), size(d, k) - 1);
+            list_wide(e, a, n, g, d, k, at_cell(e, at_cell(g, k) * 8 + 2), size(d, k) - 1);
+        } else {}
+    }
+}
+
+lemma type_chain(a: &[u32], n: usize, i: usize)
+    requires n * 8 <= a.len(), i < n, fine(a, i) == true, at_cell(a, i * 8) == TYDEF
+    ensures on_chain(a, n, at_cell(a, i * 8 + 2)) == true
+{
+    type_node(a, n, i);
+}
+
+lemma sort_parts(a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize, i: usize)
+    requires told_sort(a, n, g, b, d, w, k) == true, i == new_sort(b, d, k)
+    ensures i < n, at_cell(a, i * 8) == TYDEF, ranked(a, w, at_cell(a, i * 8 + 2), 1001) == true
+{}
+
+lemma sort_join(e: &[u32], a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize, i: usize)
+    requires told_sort(e, n, g, b, d, w, k) == true, i == new_sort(b, d, k), at_cell(a, i * 8) == at_cell(e, i * 8), at_cell(a, i * 8 + 1) == at_cell(e, i * 8 + 1),
+        at_cell(a, i * 8 + 2) == at_cell(e, i * 8 + 2), at_cell(a, i * 8 + 3) == at_cell(e, i * 8 + 3), ranked(a, w, at_cell(e, i * 8 + 2), 1001) == true
+    ensures told_sort(a, n, g, b, d, w, k) == true
+{}
+
+lemma new_wide(e: &[u32], a: &[u32], n: usize, g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, n > 0, at_cell(e, 0) == NIL
+    ensures told_sort(e, n, g, b, d, w, k) == true ==> told_sort(a, n, g, b, d, w, k) == true
+{
+    if told_sort(e, n, g, b, d, w, k) == true {
+        sort_parts(e, n, g, b, d, w, k, new_sort(b, d, k));
+        wide_node(e, a, n, new_sort(b, d, k));
+        type_chain(e, n, new_sort(b, d, k));
+        rank_wide(e, a, n, w, at_cell(e, new_sort(b, d, k) * 8 + 2), 1001);
+        sort_join(e, a, n, g, b, d, w, k, new_sort(b, d, k));
+    } else {}
+}
+
+lemma define_wide(e: &[u32], a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x]
+    ensures told_define(e, n, l, g, b, d, k) == true ==> told_define(a, n, l, g, b, d, k) == true
+{
+    wide_node(e, a, n, item(d, g, k, 1, arg(d, k, 2)));
+}
+
+lemma report_wide(e: &[u32], a: &[u32], n: usize, s: &[u32], g: &[u32], d: &[u32], k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x]
+    ensures told_report(e, n, s, g, d, k) == true ==> told_report(a, n, s, g, d, k) == true
+{
+    wide_node(e, a, n, at_cell(s, REPORT + tally(d, k, 4) * 2 + 1));
+}
+
+lemma told_wide(e: &[u32], a: &[u32], n: usize, l: usize, s: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize)
+    requires n * 8 <= e.len(), n * 8 <= a.len(), forall x in 0..n * 8: a[x] == e[x], forall x in 0..n: fine(e, x) == true, n > 0, at_cell(e, 0) == NIL
+    ensures told(e, n, l, s, g, b, d, w, k) == true ==> told(a, n, l, s, g, b, d, w, k) == true
+{
+    term_wide(e, a, n, l, g, b, d, k);
+    type_wide(e, a, n, g, b, d, k);
+    new_wide(e, a, n, g, b, d, w, k);
+    define_wide(e, a, n, l, g, b, d, k);
+    report_wide(e, a, n, s, g, d, k);
+}
+
+lemma store_over(h: &[u32], a: &[u32], b: &[u32], n: usize)
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n * 8 <= b.len(), forall x in 0..n * 8: b[x] == a[x],
+        forall i in 0..n: placed(h, a, i) == true, forall i in 0..n: new(a, i, i) == true, forall i in 0..n: fine(a, i) == true
+    ensures forall i in 0..n: placed(h, b, i) == true, forall i in 0..n: new(b, i, i) == true, forall i in 0..n: fine(b, i) == true
+{
+    storing(h, a, n, n);
+    store_same(h, h, a, b, n);
+    forall i in 0..n: member(h, b, n, i);
+}
+
+lemma plain_over(a: &[u32], b: &[u32], n: usize, i: usize)
+    requires n * 8 <= a.len(), n * 8 <= b.len(), forall x in 0..n * 8: b[x] == a[x]
+    ensures i < n && recalled(a, i) == false ==> recalled(b, i) == false
+{
+    if i < n { still_plain(a, b, n, i); } else {}
+}

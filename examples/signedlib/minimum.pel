@@ -1,8 +1,0 @@
-pub fn minimum(x: i32, y: i32) -> (r: i32)
-    ensures x < y ==> r == x, y <= x ==> r == y
-{
-    if x < y {
-        return x;
-    }
-    return y;
-}

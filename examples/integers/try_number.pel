@@ -1,8 +1,0 @@
-pub fn try_number<T>(x: usize, reason: usize) -> (r: Result<T, usize>)
-    ensures
-        x <= T::max() ==> r.is_ok() && r.value() == x,
-        x > T::max() ==> !r.is_ok() && r.error() == reason
-{
-    if x > T::max() { return Err(reason); }
-    return Ok(x as T);
-}

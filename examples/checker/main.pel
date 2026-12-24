@@ -1,8 +1,0 @@
-pub fn main(input: &[u8], out: &mut [u8], heap: &mut [u64]) -> (r: usize)
-    requires heap.len() >= 589824
-    ensures r <= out.len()
-    free r, out, heap
-{
-    let ok = top(input, heap);
-    return tell(out, heap, ok);
-}

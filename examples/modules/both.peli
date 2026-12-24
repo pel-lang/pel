@@ -1,6 +1,0 @@
-pub trust fn both(out: &mut [u8], v: u32) -> (r: usize)
-    requires 4 <= out.len()
-    ensures
-        r == 4,
-        be32(out, 0) == v,
-        forall j in 0..out.len(): j >= 4 ==> out[j] == old(out)[j];

@@ -127,6 +127,16 @@ def refused(server, folder):
     assert len(case.files()) == 3
 
 
+def elsewhere(server, folder):
+    for kind in (0x11, 0x15, 0x21):
+        other = entry(b"SET", b"other", b"2") if kind % 16 == 1 else entry(b"SADD", b"other", b"2")
+        data, _ = written([[entry(b"SET", b"keep", b"1")], [bytes([kind]) + other[1:], entry(b"SET", b"after", b"3")]])
+        case = Case(server, folder, data)
+        for more in ((), ("--log-check", "yes"), ("--log-repair", "skip"), ("--log-repair", "cut")):
+            code, said = case.run(*more)
+            assert code != 0 and case.files() == {"log": data}, (kind, more, code, said)
+
+
 def crowded(server, folder):
     data, _ = written([[entry(b"SET", b"keep", b"1")], [entry(b"SET", b"wide", b"x" * 3000)]])
     case = Case(server, folder, data)
@@ -211,7 +221,7 @@ def main():
     options.add_argument("--seed", type=int, default=1)
     options = options.parse_args()
     constants()
-    for test in (refused, crowded, alone, made_up, lambda *a: broken(*a, random.Random(options.seed))):
+    for test in (refused, elsewhere, crowded, alone, made_up, lambda *a: broken(*a, random.Random(options.seed))):
         with tempfile.TemporaryDirectory() as folder:
             test(options.server, Path(folder))
     print("refused entries, too little memory and broken places are told and mended")

@@ -1,8 +1,0 @@
-pub trust fn swapq(s: &mut [u64], i: usize, j: usize) -> (r: usize)
-    requires
-        i < s.len(),
-        j < s.len(),
-    ensures
-        s[i] == old(s)[j],
-        s[j] == old(s)[i],
-        forall k in 0..s.len(): k != i && k != j ==> s[k] == old(s)[k];

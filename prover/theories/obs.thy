@@ -766,18 +766,18 @@ proof
     rewrite [Fmx_def, go_def, vgo_def]; simp [h2, e] } }
 qed
 
-theorem cs_fad1_o: !v p1 f p d n m r z c A Q ox oy. f p = Fad d n m ==> WADD p 4 = p1 ==> ((!y. r y < WORD) ==> fadd (dget r n) (dget r m) = v) ==>
+theorem cs_fad1_o: !v p1 f p d n m r z c A Q ox oy. f p = Fad d n m ==> WADD p 4 = p1 ==> ((!y. r y < WORD) ==> fadd (dget r n) (dget r m) = v) ==> r 32 = 0 ==>
   tro f (lk (Fad d n m) r p ox) oy (cst p1 (setv r d (dput v)) z c A) Q ==> tro f ox oy (cst p r z c A) Q
 proof
   intro
   apply cst_go_o "f" "p" "Fad d n m" "r" "z" "c" "A" "p1" "setv r d (dput v)" "z" "c" "A" >> { assumption | { simp [Fad_def, tame_def] } | {
     intro; exists "h" "nf" "vf"
     have e "fadd (dget r n) (dget r m) = v" { apply h3; assumption }
-    rewrite [Fad_def, go_def, vgo_def]; simp [h2, e] } }
+    rewrite [Fad_def, go_def, vgo_def]; simp [h2, h4, e] } }
 qed
 
 theorem cs_fad0_o: !v p4 m d f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fad 0 0 1 ==>
-  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> fadd (r n) (r m) = v ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> fadd (r n) (r m) = v ==> r 32 = 0 ==>
   tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fad 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
 proof
   intro
@@ -792,6 +792,10 @@ proof
   have k2 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = r m" {
     have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = setv r 0 (dput (r n)) m" { apply setv_other; left; arith }
     rewrite [a, e1] }
+  have k32 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) 32 = 0" {
+    have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) 32 = setv r 0 (dput (r n)) 32" { apply setv_other; left; arith }
+    have b "setv r 0 (dput (r n)) 32 = r 32" { apply setv_other; left; arith }
+    rewrite [a, b]; assumption }
   have kn "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) n = r n" { have q "fclob r (r n) (r m) v n = r n" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
   have km "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) m = r m" { have q "fclob r (r n) (r m) v m = r m" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
   have o1 "(!y. setv (setv r 0 (dput (r n))) 1 (dput (r m)) y < WORD) ==> fadd (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0) (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 1) = v" {
@@ -822,18 +826,18 @@ proof
   apply cs_fmx1_o "v" "p4" "f" "WADD p 12" "d" "0" >> { assumption | { rewrite [w16]; assumption } } } } } } } }
 qed
 
-theorem cs_fml1_o: !v p1 f p d n m r z c A Q ox oy. f p = Fml d n m ==> WADD p 4 = p1 ==> ((!y. r y < WORD) ==> fmul (dget r n) (dget r m) = v) ==>
+theorem cs_fml1_o: !v p1 f p d n m r z c A Q ox oy. f p = Fml d n m ==> WADD p 4 = p1 ==> ((!y. r y < WORD) ==> fmul (dget r n) (dget r m) = v) ==> r 32 = 0 ==>
   tro f (lk (Fml d n m) r p ox) oy (cst p1 (setv r d (dput v)) z c A) Q ==> tro f ox oy (cst p r z c A) Q
 proof
   intro
   apply cst_go_o "f" "p" "Fml d n m" "r" "z" "c" "A" "p1" "setv r d (dput v)" "z" "c" "A" >> { assumption | { simp [Fml_def, tame_def] } | {
     intro; exists "h" "nf" "vf"
     have e "fmul (dget r n) (dget r m) = v" { apply h3; assumption }
-    rewrite [Fml_def, go_def, vgo_def]; simp [h2, e] } }
+    rewrite [Fml_def, go_def, vgo_def]; simp [h2, h4, e] } }
 qed
 
 theorem cs_fml0_o: !v p4 m d f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fml 0 0 1 ==>
-  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> fmul (r n) (r m) = v ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> fmul (r n) (r m) = v ==> r 32 = 0 ==>
   tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v)) (WADD p 12) (lk (Fml 0 0 1) (setv (setv r 0 (dput (r n))) 1 (dput (r m))) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput (r n))) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r (r n) (r m) v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
 proof
   intro
@@ -848,6 +852,10 @@ proof
   have k2 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = r m" {
     have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) m = setv r 0 (dput (r n)) m" { apply setv_other; left; arith }
     rewrite [a, e1] }
+  have k32 "setv (setv r 0 (dput (r n))) 1 (dput (r m)) 32 = 0" {
+    have a "setv (setv r 0 (dput (r n))) 1 (dput (r m)) 32 = setv r 0 (dput (r n)) 32" { apply setv_other; left; arith }
+    have b "setv r 0 (dput (r n)) 32 = r 32" { apply setv_other; left; arith }
+    rewrite [a, b]; assumption }
   have kn "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) n = r n" { have q "fclob r (r n) (r m) v n = r n" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
   have km "setv (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0 (dput v) m = r m" { have q "fclob r (r n) (r m) v m = r m" { apply fclob_keep; left; arith }; unfold_at q [fclob_def]; assumption }
   have o1 "(!y. setv (setv r 0 (dput (r n))) 1 (dput (r m)) y < WORD) ==> fmul (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 0) (dget (setv (setv r 0 (dput (r n))) 1 (dput (r m))) 1) = v" {
@@ -879,7 +887,7 @@ proof
 qed
 
 theorem cs_fad_o: !v p4 m d a b f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fad 0 0 1 ==>
-  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> r n = a ==> r m = b ==> fadd a b = v ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> r n = a ==> r m = b ==> fadd a b = v ==> r 32 = 0 ==>
   tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput a)) 1 (dput b)) 0 (dput v)) (WADD p 12) (lk (Fad 0 0 1) (setv (setv r 0 (dput a)) 1 (dput b)) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput a)) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r a b v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
 proof
   intro
@@ -892,7 +900,7 @@ proof
 qed
 
 theorem cs_fml_o: !v p4 m d a b f p n r z c A Q ox oy. f p = Fmd 0 n ==> f (WADD p 4) = Fmd 1 m ==> f (WADD p 8) = Fml 0 0 1 ==>
-  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> r n = a ==> r m = b ==> fmul a b = v ==>
+  f (WADD p 12) = Fmx d 0 ==> WADD p 16 = p4 ==> n < 64 /\ m < 64 ==> r n = a ==> r m = b ==> fmul a b = v ==> r 32 = 0 ==>
   tro f (lk (Fmx d 0) (setv (setv (setv r 0 (dput a)) 1 (dput b)) 0 (dput v)) (WADD p 12) (lk (Fml 0 0 1) (setv (setv r 0 (dput a)) 1 (dput b)) (WADD p 8) (lk (Fmd 1 m) (setv r 0 (dput a)) (WADD p 4) (lk (Fmd 0 n) r p ox)))) oy (cst p4 (UPDATE (fclob r a b v) d v) z c A) Q ==> tro f ox oy (cst p r z c A) Q
 proof
   intro

@@ -1,7 +1,0 @@
-pub fn get_value(data: &[u8], at: usize, row: usize, col: usize) -> (r: i32)
-    requires at % Batch::align() == 0, at + Batch::size() <= data.len(),
-        row < Batch::count(readings), col < Batch::count(readings.values)
-    ensures r == Batch::read(data, at, readings.values, row, col)
-{
-    return Batch::read(data, at, readings.values, row, col);
-}

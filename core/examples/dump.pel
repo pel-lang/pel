@@ -444,13 +444,24 @@ fn restore_key(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if done == false { return full(d, t[CAP], stop - start + (t[UPTO] - t[FROM])); }
         return okay(d);
     }
-    let mut bad = 0;
+    let place = span(t[UPTO] - t[FROM], SMALL + 8);
+    let room = cache_room(t, m[0..base], 2 * span(16, SMALL + 8) + 2 * place);
+    if room == false { return exhausted(t, d); }
+    let policy = t[EVICT];
+    t[EVICT] = 0;
+    let mut size = 0;
     if p == base {
-        bad = restore_build(t, m, d[part..wide], d[wide..d.len()], s[t[FROM]..t[UPTO]], s[u], late);
+        size = restore_build(t, m, d[part..wide], d[wide..d.len()], s[t[FROM]..t[UPTO]], s[u], late);
     } else {
-        bad = restore_build(t, m, d[part..wide], d[wide..d.len()], name[0..16], s[u], late);
+        size = restore_build(t, m, d[part..wide], d[wide..d.len()], name[0..16], s[u], late);
     }
-    if bad != 0 { return field_down(d, wide, wide + bad); }
-    if p != base { return restore_over(t, m, s, d, name[0..16]); }
-    return okay(d);
+    if size != 0 {
+        size = field_down(d, wide, wide + size);
+    } else if p != base {
+        size = restore_over(t, m, s, d, name[0..16]);
+    } else {
+        size = okay(d);
+    }
+    t[EVICT] = policy;
+    return size;
 }

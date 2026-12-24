@@ -111,6 +111,16 @@ def wrapper(item):
     )
 
 
+def emptied(terms, replay):
+    found = set()
+    for item in items(terms) + items(replay):
+        top = item.split("\n{", 1)[0]
+        if HEAD.match(item)[2] == "fn" and "ensures" in top:
+            if "h: &mut" in top or name_of(item) in KERNEL:
+                found.add(name_of(item))
+    return found - REAL
+
+
 def isolated(terms, replay, name):
     kernel, own = items(terms), items(replay)
     known = {name_of(x): x for x in kernel + own if HEAD.match(x)[2] == "fn"}

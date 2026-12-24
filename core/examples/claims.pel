@@ -1,0 +1,338 @@
+use log;
+use cache;
+use match;
+use pool;
+use table;
+use row;
+use rows;
+use entries;
+use peers;
+
+const TAKE_COUNT: usize = 0;
+const TAKE_ROOM: usize = 8;
+const TAKE_GROUP: usize = 16;
+const TAKE_PEER: usize = 24;
+const TAKE_ROW: usize = 32;
+const TAKE_RANK: usize = 40;
+const TAKE_FRESH: usize = 48;
+const TAKE_NEW: usize = 56;
+const TAKE_MINE: usize = 64;
+const TAKE_HOLD: usize = 72;
+const TAKE_HOLD_MINE: usize = 80;
+const TAKE_ITEM: usize = 88;
+const TAKE_ITEM_MINE: usize = 96;
+const TAKE_TIME: usize = 104;
+const TAKE_ROOT: usize = 112;
+const TAKE_FROM: usize = 120;
+const TAKE_TO: usize = 128;
+const TAKE_PLACED: usize = 136;
+const TAKE_MS: usize = 144;
+const TAKE_SEQ: usize = 152;
+const TAKE_READ: usize = 160;
+const TAKE_AGAIN: usize = 168;
+const TAKE_GONE: usize = 176;
+const TAKE_GONES: usize = 184;
+const TAKE_LIST: usize = 192;
+const TAKE_SHOWN: usize = 200;
+const TAKE_END: usize = 208;
+const TAKE_TIMED: usize = 216;
+const TAKE_OLD: usize = 224;
+const TAKE_SPOT: usize = 232;
+const TAKE_SPOT_MINE: usize = 240;
+const TAKE_BODY: usize = 40;
+const TAKE_HEAD: usize = 256;
+
+fn mark_of(d: &[u8], at: usize) -> (usize, usize, usize)
+{
+    return (d.read_u64_le(at), d.read_u64_le(at + 8), d.read_u64_le(at + 16));
+}
+
+fn sooner(d: &[u8], a: usize, b: usize) -> bool
+{
+    let (t, x, y) = mark_of(d, a);
+    let (u, z, w) = mark_of(d, b);
+    if t != u { return t < u; }
+    return mark_less(x, y, z, w);
+}
+
+fn swap_marks(d: &mut [u8], a: usize, b: usize) -> usize
+{
+    let mut i = 0;
+    while i < 24 {
+        let v = d.read_u64_le(a + i);
+        d.write_u64_le(a + i, d.read_u64_le(b + i));
+        d.write_u64_le(b + i, v);
+        i = i + 8;
+    }
+    return 0;
+}
+
+fn sift(d: &mut [u8], from: usize, at: usize, n: usize) -> usize
+{
+    let mut k = at;
+    while 2 * k + 1 < n {
+        let mut j = 2 * k + 1;
+        if j + 1 < n {
+            let less = sooner(d, from + 24 * j, from + 24 * j + 24);
+            if less == true { j = j + 1; }
+        }
+        let up = sooner(d, from + 24 * k, from + 24 * j);
+        if up == false { return 0; }
+        swap_marks(d, from + 24 * k, from + 24 * j);
+        k = j;
+    }
+    return 0;
+}
+
+fn sort_marks(d: &mut [u8], from: usize, n: usize) -> usize
+{
+    let mut k = n / 2;
+    while k > 0 {
+        k = k - 1;
+        sift(d, from, k, n);
+    }
+    let mut left = n;
+    while left > 1 {
+        left = left - 1;
+        swap_marks(d, from, from + 24 * left);
+        sift(d, from, 0, left);
+    }
+    return 0;
+}
+
+fn take_rows(n: usize) -> usize
+{
+    if n < 2 { return 0; }
+    return rows_need(n, n);
+}
+
+fn take_need(n: usize) -> usize
+{
+    return TAKE_HEAD + 72 * n + 2 * take_rows(n);
+}
+
+fn take_begin(w: &mut [u8], room: usize, r: usize, g: usize, time: usize) -> usize
+{
+    let mut i = 0;
+    while i < TAKE_HEAD {
+        w.write_u64_le(i, 0);
+        i = i + 8;
+    }
+    w.write_u64_le(TAKE_ROOM, room);
+    w.write_u64_le(TAKE_ROOT, r);
+    w.write_u64_le(TAKE_GROUP, g);
+    w.write_u64_le(TAKE_TIME, time);
+    return 0;
+}
+
+fn take_add(w: &mut [u8], ms: usize, seq: usize, count: usize, body: usize) -> usize
+{
+    let n = w.read_u64_le(TAKE_COUNT);
+    let at = TAKE_HEAD + 24 * n;
+    w.write_u64_le(at, ms);
+    w.write_u64_le(at + 8, seq);
+    w.write_u64_le(at + 16, count);
+    w.write_u64_le(TAKE_HEAD + 24 * w.read_u64_le(TAKE_ROOM) + 48 * n + TAKE_BODY, body);
+    w.write_u64_le(TAKE_COUNT, n + 1);
+    return 0;
+}
+
+fn take_of(w: &[u8], i: usize) -> (usize, usize, usize)
+{
+    let at = TAKE_HEAD + 24 * i;
+    return (w.read_u64_le(at), w.read_u64_le(at + 8), w.read_u64_le(at + 16));
+}
+
+fn take_plan(p: &[u8], w: &mut [u8]) -> usize
+{
+    let g = w.read_u64_le(TAKE_GROUP);
+    let c = w.read_u64_le(TAKE_PEER);
+    let n = w.read_u64_le(TAKE_COUNT);
+    let room = w.read_u64_le(TAKE_ROOM);
+    let text = TAKE_HEAD + 24 * room;
+    let one = text + 48 * room;
+    let two = one + take_rows(room);
+    let mut fresh = 0;
+    let mut mine = 0;
+    let mut i = 0;
+    while i < n {
+        let (ms, seq, count) = take_of(w, i);
+        let at = text + 48 * i;
+        let (size, score) = mark_put(w[at..at + 48], ms, seq);
+        w.write_u64_le(at + size + P_TIME, w.read_u64_le(TAKE_TIME));
+        w.write_u64_le(at + size + P_COUNT, count);
+        w.write_u32_le(at + size + P_PEER, c / UNIT);
+        let mut body = w.read_u64_le(at + TAKE_BODY);
+        let mut rank = 0;
+        if body == 0 {
+            let (k, found) = mark_find(p, g, ms, seq);
+            rank = k;
+            body = found;
+            w.write_u64_le(at + TAKE_BODY, body);
+        }
+        let mut owner = 0;
+        if body != 0 { owner = p.read_u32_le(body + P_PEER) * UNIT + 4; }
+        if body == 0 {
+            if room > 1 { rows_set(w[one..two], fresh, score, rank, at, at + size + PENDING, SCORES); }
+            w.write_u64_le(TAKE_ITEM, i);
+            w.write_u64_le(TAKE_SPOT, rank);
+            fresh = fresh + 1;
+        }
+        if owner != c {
+            let spot = mark_rank(p, c, ms, seq);
+            if room > 1 { rows_set(w[two..two + take_rows(room)], mine, score, spot, at, at + size, SCORES); }
+            w.write_u64_le(TAKE_ITEM_MINE, i);
+            w.write_u64_le(TAKE_SPOT_MINE, spot);
+            mine = mine + 1;
+        }
+        i = i + 1;
+    }
+    w.write_u64_le(TAKE_NEW, fresh);
+    w.write_u64_le(TAKE_MINE, mine);
+    return 0;
+}
+
+fn take_ready(p: &mut [u8], w: &mut [u8], r: usize, n: usize, place: usize, item: usize, hold: usize, more: usize) -> bool
+{
+    if n == 0 { return true; }
+    if n == 1 {
+        let (ms, seq, _) = take_of(w, w.read_u64_le(item));
+        let b = mark_ready(p, r, w.read_u64_le(item + TAKE_SPOT - TAKE_ITEM), more, ms, seq);
+        w.write_u64_le(hold, b);
+        return b != 0;
+    }
+    return rows_ready(p, r, w[0..place], w[place..place + take_rows(w.read_u64_le(TAKE_ROOM))], n, SCORES);
+}
+
+fn take_loose(p: &mut [u8], w: &[u8], r: usize, n: usize, place: usize, item: usize, hold: usize) -> usize
+{
+    if n == 0 { return 0; }
+    if n == 1 {
+        return row_loose(p, r, w.read_u64_le(item + TAKE_SPOT - TAKE_ITEM), w.read_u64_le(hold));
+    }
+    return rows_free(p, r, w[place..place + take_rows(w.read_u64_le(TAKE_ROOM))], n, true);
+}
+
+fn take_lay(p: &mut [u8], w: &[u8], r: usize, item: usize, hold: usize, more: usize) -> usize
+{
+    let mut v: [u8; 48];
+    let (ms, seq, count) = take_of(w, w.read_u64_le(item));
+    v.write_u64_le(24 + P_TIME, w.read_u64_le(TAKE_TIME));
+    v.write_u64_le(24 + P_COUNT, count);
+    v.write_u32_le(24 + P_PEER, w.read_u64_le(TAKE_PEER) / UNIT);
+    return mark_enter(p, r, w.read_u64_le(item + TAKE_SPOT - TAKE_ITEM), w.read_u64_le(hold), v[0..48], more, ms, seq);
+}
+
+fn take_hold(p: &mut [u8], w: &mut [u8]) -> bool
+{
+    let room = w.read_u64_le(TAKE_ROOM);
+    let g = w.read_u64_le(TAKE_GROUP);
+    let one = TAKE_HEAD + 72 * room;
+    let fresh = w.read_u64_le(TAKE_NEW);
+    let first = take_ready(p, w, g, fresh, one, TAKE_ITEM, TAKE_HOLD, PENDING);
+    if first == false { return false; }
+    let two = one + take_rows(room);
+    let second = take_ready(p, w, w.read_u64_le(TAKE_PEER), w.read_u64_le(TAKE_MINE), two, TAKE_ITEM_MINE, TAKE_HOLD_MINE, 0);
+    if second == true { return true; }
+    take_loose(p, w, g, fresh, one, TAKE_ITEM, TAKE_HOLD);
+    return false;
+}
+
+fn take_undo(p: &mut [u8], w: &[u8]) -> usize
+{
+    let room = w.read_u64_le(TAKE_ROOM);
+    let g = w.read_u64_le(TAKE_GROUP);
+    let c = w.read_u64_le(TAKE_PEER);
+    let one = TAKE_HEAD + 72 * room;
+    take_loose(p, w, g, w.read_u64_le(TAKE_NEW), one, TAKE_ITEM, TAKE_HOLD);
+    take_loose(p, w, c, w.read_u64_le(TAKE_MINE), one + take_rows(room), TAKE_ITEM_MINE, TAKE_HOLD_MINE);
+    if w.read_u64_le(TAKE_FRESH) == 0 { return 0; }
+    return peer_loose(p, g + MEMBERS, c, w.read_u64_le(TAKE_ROW), w.read_u64_le(TAKE_RANK));
+}
+
+fn take_fill(p: &mut [u8], w: &mut [u8], r: usize, n: usize, place: usize, item: usize, hold: usize, more: usize) -> bool
+{
+    if n == 0 { return true; }
+    if n == 1 {
+        take_lay(p, w, r, item, hold, more);
+        return true;
+    }
+    return rows_fill(p, r, w[0..place], w[place..place + take_rows(w.read_u64_le(TAKE_ROOM))], n, SCORES);
+}
+
+fn take_moves(p: &mut [u8], w: &[u8]) -> usize
+{
+    let g = w.read_u64_le(TAKE_GROUP);
+    let c = w.read_u64_le(TAKE_PEER);
+    let n = w.read_u64_le(TAKE_COUNT);
+    if n == w.read_u64_le(TAKE_NEW) { return 0; }
+    let still = w.read_u64_le(TAKE_NEW) == 0;
+    let text = TAKE_HEAD + 24 * w.read_u64_le(TAKE_ROOM);
+    let mut i = 0;
+    while i < n {
+        let (ms, seq, count) = take_of(w, i);
+        let mut body = w.read_u64_le(text + 48 * i + TAKE_BODY);
+        i = i + 1;
+        if still == false {
+            let (_, found) = mark_find(p, g, ms, seq);
+            body = found;
+        }
+        if body != 0 {
+            let owner = p.read_u32_le(body + P_PEER) * UNIT + 4;
+            p.write_u64_le(body + P_TIME, w.read_u64_le(TAKE_TIME));
+            p.write_u64_le(body + P_COUNT, count);
+            p.write_u32_le(body + P_PEER, c / UNIT);
+            if owner != c { mark_drop(p, owner, ms, seq); }
+        }
+    }
+    return 0;
+}
+
+fn take_apply(p: &mut [u8], w: &mut [u8]) -> bool
+{
+    let room = w.read_u64_le(TAKE_ROOM);
+    let g = w.read_u64_le(TAKE_GROUP);
+    let c = w.read_u64_le(TAKE_PEER);
+    let one = TAKE_HEAD + 72 * room;
+    let two = one + take_rows(room);
+    if w.read_u64_le(TAKE_FRESH) == 1 { peer_enter(p, g + MEMBERS, c, w.read_u64_le(TAKE_ROW), w.read_u64_le(TAKE_RANK)); }
+    let first = take_fill(p, w, g, w.read_u64_le(TAKE_NEW), one, TAKE_ITEM, TAKE_HOLD, PENDING);
+    let second = take_fill(p, w, c, w.read_u64_le(TAKE_MINE), two, TAKE_ITEM_MINE, TAKE_HOLD_MINE, 0);
+    take_moves(p, w);
+    let mut at = w.read_u64_le(TAKE_GONES);
+    let mut left = w.read_u64_le(TAKE_GONE);
+    while left > 0 {
+        left = left - 1;
+        pending_drop(p, g, w.read_u64_le(at), w.read_u64_le(at + 8));
+        at = at + 16;
+    }
+    if w.read_u64_le(TAKE_PLACED) == 1 {
+        p.write_u64_le(g + G_MS, w.read_u64_le(TAKE_MS));
+        p.write_u64_le(g + G_SEQ, w.read_u64_le(TAKE_SEQ));
+        p.write_u64_le(g + G_READ, w.read_u64_le(TAKE_READ));
+    }
+    return first == true && second == true;
+}
+
+fn take_sort(d: &mut [u8], w: usize) -> usize
+{
+    let n = d.read_u64_le(w + TAKE_COUNT);
+    if n < 2 { return 0; }
+    sort_marks(d, w + TAKE_HEAD, n);
+    let mut kept = 1;
+    let mut i = 1;
+    while i < n {
+        let (ms, seq, count) = mark_of(d, w + TAKE_HEAD + 24 * i);
+        let (x, y, _) = mark_of(d, w + TAKE_HEAD + 24 * (kept - 1));
+        i = i + 1;
+        if x != ms || y != seq {
+            let to = w + TAKE_HEAD + 24 * kept;
+            d.write_u64_le(to, ms);
+            d.write_u64_le(to + 8, seq);
+            d.write_u64_le(to + 16, count);
+            kept = kept + 1;
+        }
+    }
+    d.write_u64_le(w + TAKE_COUNT, kept);
+    return 0;
+}

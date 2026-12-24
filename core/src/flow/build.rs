@@ -1,3 +1,4 @@
+use super::sieve::Clause;
 use super::spec::{tag, Actual, Env, Tag};
 use super::{Block, Claim, End, Fact, Flow, Item, Node, Path, Term};
 use crate::model::{Access, Cmp, Part, Reason, Region, Signature, Size, Unit, Width, GHOST, WORDS};
@@ -179,7 +180,7 @@ fn builder<'a>(function: &'a Function, helpers: &'a [Function], private: bool) -
         },
         loops: Vec::new(),
         frames: Vec::new(),
-        line: 1,
+        line: function.line,
         spent: Vec::new(),
         brief: false,
         tested: false,
@@ -199,6 +200,7 @@ pub(super) fn build(
     b.brief = brief;
     b.tested = tested;
     b.flow.tested = tested;
+    b.flow.sources.part = helpers.len() - usize::from(function.decreases.is_some());
     b.spent = spent.to_vec();
     b.run(stage).map_err(|e| format!("line {}: {e}", b.line))?;
     Ok(b.flow)
@@ -251,15 +253,13 @@ impl<'a> Builder<'a> {
             proved.prove(lemma, self.brief)?;
             stage.lemmas.push(lemma.clone());
         }
-        let last = f.lemmas.last().map(|l| l.line);
-        if let Some(line) = last.or(f.specs.last().map(|s| s.line)) {
-            self.line = line;
-        }
+        self.line = f.line;
         let own = std::mem::take(&mut self.flow);
         self.flow = Flow {
             units: own.units,
             fixed: own.fixed,
             answers: own.answers,
+            sources: own.sources,
             ..proved.clone()
         };
         self.flow.units.extend(&proved.units);
@@ -277,6 +277,13 @@ impl<'a> Builder<'a> {
             let args = &mut self.flow.titles.args;
             args.insert(buffer.region.0, buffer.name.clone());
             args.insert(buffer.region.length(), format!("{}.len()", buffer.name));
+            let given = f.table(buffer.region).is_none() && buffer.fixed.is_none() && !buffer.ghost;
+            if self.tested && given {
+                let line = f.body.first().map_or(0, |l| l.0);
+                let most = self.flow.constant(u64::MAX / buffer.unit.stride);
+                self.flow.typed.push((line, Fact(n, Cmp::Le, most)));
+                self.flow.globals.push(Fact(n, Cmp::Le, most));
+            }
             self.flow.globals.push(Fact(n, Cmp::Le, max));
             if buffer.unit.stride != 1 {
                 let size = self.flow.extent(buffer.region);
@@ -291,6 +298,10 @@ impl<'a> Builder<'a> {
                 .insert(scalar.slot, scalar.name.clone());
             let limit = self.flow.constant(scalar.width.most(&f.enums));
             self.flow.globals.push(Fact(term, Cmp::Le, limit));
+            if matches!(scalar.width, Width::Bool | Width::Enum(_)) {
+                let line = f.body.first().map_or(0, |l| l.0);
+                self.flow.typed.push((line, Fact(term, Cmp::Le, limit)));
+            }
             names.insert(
                 scalar.name.clone(),
                 Slot {
@@ -326,9 +337,13 @@ impl<'a> Builder<'a> {
             let measure = self.flow.height(&env, measure)?;
             self.flow.measure = Some(measure);
         }
-        for (line, c) in &f.requires {
+        let own = self.flow.sources.part;
+        for (j, (line, c)) in f.requires.iter().enumerate() {
             self.line = *line;
+            let source = Clause::Requires(own, j);
             if let Some(c) = c.plain() {
+                let at = self.flow.globals.len();
+                self.flow.sources.globals.insert(at, source);
                 let fact = self.flow.compare(&env, c)?;
                 self.flow.globals.push(fact);
                 self.flow.duties.push((*line, fact.into()));
@@ -336,6 +351,8 @@ impl<'a> Builder<'a> {
                 self.flow.rich = true;
                 let claim = self.flow.claim(&env, c)?;
                 self.flow.duties.push((*line, claim.clone()));
+                let place = (entry, self.flow.blocks[entry].stated.len());
+                self.flow.sources.stated.insert(place, source);
                 self.flow.blocks[entry].stated.push((*line, claim));
             }
         }
@@ -383,6 +400,13 @@ impl<'a> Builder<'a> {
         self.flow.rich |=
             !f.specs.is_empty() || !f.lemmas.is_empty() || self.signature.has_writes();
         Ok(cursor)
+    }
+
+    fn titled(&mut self, x: Term, name: &str) {
+        match name.starts_with('#') {
+            true => self.flow.entitle(x, &format!("value@{}", self.line)),
+            false => self.flow.entitle(x, name),
+        }
     }
 
     fn fresh(&self, s: &Cursor, name: &str) -> Result<(), String> {
@@ -491,7 +515,7 @@ impl<'a> Builder<'a> {
                 self.require(s.block, *line, Reason::Progress, less);
             }
         }
-        for (line, c) in &callee.requires {
+        for (j, (line, c)) in callee.requires.iter().enumerate() {
             let claim = self.flow.claim(&env, c)?;
             let given = self.flow.claim(&raw, c)?;
             let given = self.rebound(given, &claim);
@@ -500,7 +524,11 @@ impl<'a> Builder<'a> {
                 block.posed.push(block.needs.len());
             }
             block.needs.push((given, claim.clone()));
-            self.require(s.block, *line, Reason::Precondition, claim);
+            if self.tested && j < callee.tables.len() {
+                continue;
+            }
+            let source = Clause::Requires(index, j);
+            self.clause(s.block, *line, Reason::Precondition, claim, source);
         }
         self.flow.rich = true;
         let next = self.block(Some(s.block), None);
@@ -553,6 +581,12 @@ impl<'a> Builder<'a> {
         }
         let line = self.line;
         self.flow.blocks[next].stated = stated.into_iter().map(|c| (line, c)).collect();
+        for i in 0..self.flow.blocks[next].stated.len() {
+            let own = i.checked_sub(answers.len());
+            let own = own.filter(|&j| j < callee.ensures.len());
+            let source = own.map_or(Clause::Given, |j| Clause::Ensures(index, j));
+            self.flow.sources.stated.insert((next, i), source);
+        }
         let (before, after) = (s.block, next);
         let [before, after] = [before, after].map(|k| self.flow.blocks[k].fuel());
         if let (true, Some((before, after))) = (callee.effects, before.zip(after)) {
@@ -619,9 +653,10 @@ impl<'a> Builder<'a> {
             env.past.insert(name.clone(), view.0);
             view.0 = self.current(block, view.1);
         }
-        for (line, c) in &f.ensures {
+        for (j, (line, c)) in f.ensures.iter().enumerate() {
             let claim = self.flow.claim(&env, c)?;
-            self.require(block, *line, Reason::Postcondition, claim);
+            let source = Clause::Ensures(self.flow.sources.part, j);
+            self.clause(block, *line, Reason::Postcondition, claim, source);
         }
         Ok(())
     }
@@ -1032,6 +1067,14 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn clause(&mut self, block: usize, line: usize, why: Reason, claim: Claim, from: Clause) {
+        let at = self.flow.blocks[block].items.len();
+        self.require(block, line, why, claim);
+        if self.flow.blocks[block].items.len() > at {
+            self.flow.sources.needs.insert((block, at), from);
+        }
+    }
+
     pub(super) fn need(&mut self, block: usize, why: Reason, fact: Fact) {
         let trivial = match (self.flow.number(fact.0), self.flow.number(fact.2)) {
             (Some(a), Some(b)) => fact.1.test(a, b),
@@ -1263,6 +1306,9 @@ impl<'a> Builder<'a> {
         }
         let node = self.flow.operate(op, a, b)?;
         let value = self.flow.term(node);
+        if self.flow.number(value).is_some() {
+            return Ok((value, None));
+        }
         let direct = self
             .flow
             .number(b)
@@ -1474,7 +1520,10 @@ impl<'a> Builder<'a> {
             let last = taken(&self.flow, from);
             let shown = last.filter(|&f| self.flow.shown(f, block));
             facts.facts.extend(shown);
-            let notes = self.flow.resolved(from, split, block, last);
+            let notes = match self.tested {
+                true => Vec::new(),
+                false => self.flow.resolved(from, split, block, last),
+            };
             for (claim, fact) in notes {
                 if !facts.facts.contains(&fact) {
                     facts.facts.push(fact);
@@ -1506,7 +1555,9 @@ impl<'a> Builder<'a> {
                 path.inner.push(self.flow.blocks[k].cases.clone());
             }
             let stated = self.flow.blocks[k].stated.iter().rev();
-            path.claims.extend(stated.map(|(_, claim)| claim.clone()));
+            if !self.tested {
+                path.claims.extend(stated.map(|(_, claim)| claim.clone()));
+            }
             at = self.flow.blocks[k].above;
         }
         path.facts.reverse();
@@ -1639,7 +1690,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             slot.term = self.param(block);
-            self.flow.entitle(slot.term, name);
+            self.titled(slot.term, name);
             self.widen(slot);
             self.narrowed(block, slot);
             for (at, value) in values.into_iter().enumerate() {
@@ -1750,7 +1801,7 @@ impl<'a> Builder<'a> {
                     };
                     self.fresh(&s, name)?;
                     s = next;
-                    self.flow.entitle(*term, name);
+                    self.titled(*term, name);
                     s.names.insert(
                         name.clone(),
                         Slot {
@@ -1773,7 +1824,7 @@ impl<'a> Builder<'a> {
                             continue;
                         }
                         self.fresh(&s, name)?;
-                        self.flow.entitle(term, name);
+                        self.titled(term, name);
                         s.names.insert(
                             name.clone(),
                             Slot {
@@ -1802,7 +1853,7 @@ impl<'a> Builder<'a> {
                         return Err(format!("incompatible type assigned to '{name}'"));
                     }
                     slot.term = term;
-                    self.flow.entitle(term, name);
+                    self.titled(term, name);
                     let width = slot.width;
                     self.fits(s.block, term, width);
                 }
@@ -2043,7 +2094,7 @@ impl<'a> Builder<'a> {
         let mut args = Vec::new();
         if let Some((name, start)) = counter {
             let term = self.param(header);
-            self.flow.entitle(term, name);
+            self.titled(term, name);
             names.insert(
                 name.into(),
                 Slot {
@@ -2059,7 +2110,7 @@ impl<'a> Builder<'a> {
         for name in &carried {
             args.push(s.names[name].term);
             let term = self.param(header);
-            self.flow.entitle(term, name);
+            self.titled(term, name);
             let slot = names.get_mut(name).ok_or("missing loop variable")?;
             slot.term = term;
             self.widen(slot);
@@ -2106,9 +2157,12 @@ impl<'a> Builder<'a> {
             )
             .chain(self.flow.blocks[header].refilled(&self.flow.blocks[from]))
             .collect();
-        for (line, claim) in self.flow.blocks[header].stated.clone() {
+        let stated = self.flow.blocks[header].stated.clone();
+        for (j, (line, claim)) in stated.into_iter().enumerate() {
             let claim = self.flow.replace_claim(&claim, &map);
-            self.require(from, line, reason, claim);
+            let source = Clause::Stated(self.flow.sources.part, header, j);
+            self.flow.sources.kept.insert((header, j));
+            self.clause(from, line, reason, claim, source);
         }
     }
 

@@ -1,4 +1,0 @@
-pub trust fn select_one(a: usize, b: usize, first: usize, second: usize) -> (r: usize)
-    ensures
-        a == b ==> r == first,
-        a != b ==> r == second;

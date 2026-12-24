@@ -1,3 +1,0 @@
-pub trust fn usepix(a: u8) -> (r: u64)
-    requires a < 100
-    ensures r == 12 + a;

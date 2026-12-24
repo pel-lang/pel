@@ -1,8 +1,0 @@
-pub fn step(out: &mut [u8], n: usize) -> (r: usize)
-    requires out.len() >= 1
-    ensures r == n
-    free out
-{
-    out[0] = 1;
-    return n;
-}

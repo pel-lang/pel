@@ -1,7 +1,0 @@
-pub fn get_kind(data: &[u8], at: usize, i: usize, j: usize) -> (r: usize)
-    requires at % Catalog::align() == 0, at + Catalog::size() <= data.len(),
-        i < Catalog::count(series), j < Catalog::count(series.points)
-    ensures r == Catalog::read(data, at, series.points.kind, i, j)
-{
-    return Catalog::read(data, at, series.points.kind, i, j);
-}

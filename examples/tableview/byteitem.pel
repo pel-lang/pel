@@ -1,8 +1,0 @@
-pub fn byteitem(s: &mut [u8], i: usize, offset: usize, x: usize) -> (r: usize)
-    requires s.len() % Item_Row::size() == 0, (i + 1) * Item_Row::size() <= s.len(), offset < Item_Row::size(), x < 256
-    ensures
-        r == old(s)[i * Item_Row::size() + offset],
-        s == old(s).put(i * Item_Row::size() + offset, x)
-{
-    return record_byte::<Item_Row>(s, i, offset, x);
-}

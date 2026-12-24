@@ -1,9 +1,0 @@
-pub fn setwire(s: &mut [u8], i: usize, value: &[u8]) -> (r: usize)
-    requires i * Wire::size() + Wire::size() <= s.len(), value.len() == Wire::size()
-    ensures
-        r == Wire::size(),
-        forall j in 0..Wire::size(): s[i * Wire::size() + j] == value[j],
-        forall j in 0..s.len(): j < i * Wire::size() || j >= i * Wire::size() + Wire::size() ==> s[j] == old(s)[j]
-{
-    return slot_set::<Wire>(s, i, value);
-}

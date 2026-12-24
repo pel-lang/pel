@@ -1,4 +1,0 @@
-struct Pix { x: u32, y: u32, v: u8 }
-pub fn shade(p: &mut Pix, d: u8) {
-    p.v = p.v + d;
-}

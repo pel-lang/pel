@@ -290,13 +290,14 @@ fn sort_unreal(d: &mut [u8]) -> usize
 
 fn sort_store(t: &mut [u64], m: &mut [u8], d: &mut [u8], q: usize) -> usize
 {
-    let room = kinds_ready(t, m, q);
+    let (room, record) = kinds_room(t, m, q);
     if room == false { return exhausted(t, d); }
     let base = t[POOL];
-    let (_, _, n, _, _, a, b, p) = parse(d[0..q]);
+    let (_, _, _, _, _, a, b, second) = parse(d[0..q]);
+    let (_, _, n, _, _, _, _, first) = parse(d[second..q]);
     let r = root_new(m[base..m.len()], LIST_KIND, hashed(d[a..b], t[SEED]));
     if r == 0 { return exhausted(t, d); }
-    let mut at = p;
+    let mut at = second + first;
     let mut i = 0;
     while i < n - 2 {
         let (next, u, v) = item(d[0..q], at);
@@ -308,11 +309,11 @@ fn sort_store(t: &mut [u64], m: &mut [u8], d: &mut [u8], q: usize) -> usize
         }
         i = i + 1;
     }
-    let good = kind_adopt(t, m, d[a..b], r, LIST_KIND, 0);
+    let taken = t[TAKEN];
+    t[TAKEN] = q;
+    let good = kind_finish(t, m, d[0..q], d[a..b], r, LIST_KIND, 0, record);
+    t[TAKEN] = taken;
     if good == false { return exhausted(t, d); }
-    jot(t, m[0..base], 2, d[a..b], d[0..0], 0);
-    jot(t, m[0..base], ENTRY, d[0..0], d[0..q], t[NOW]);
-    t[CHANGES] = t[CHANGES] + 1;
     return integral(d, n - 2);
 }
 
@@ -386,7 +387,8 @@ fn sort(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], only: bool) -> usiz
     }
     let mut out = start;
     if set & INTO != 0 {
-        out = heading(d, out, many + 2);
+        if d.len() - out < e - c + 128 { return sort_wider(t, d, 2 * (e - c) + 128); }
+        out = heading(d, put_drop(d, out, s[c..e]), many + 2);
         d.write(out, b"$5\r\nRPUSH\r\n");
         out = bulk(d, out + 11, s[c..e]);
         if out == 0 { return sort_wider(t, d, e - c); }

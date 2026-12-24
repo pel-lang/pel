@@ -1,7 +1,0 @@
-struct Span { at: usize, n: u64 }
-pub trust fn setn(a: &mut [Span], i: usize, v: u64)
-    requires i < a.len()
-    ensures
-        a[i].n == v,
-        forall j in 0..a.len(): a[j].at == old(a)[j].at,
-        forall j in 0..a.len(): j != i ==> a[j].n == old(a)[j].n;

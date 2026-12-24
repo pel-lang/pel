@@ -1,2 +1,0 @@
--- The goal at label 13.assert of main: line 13: this assert
--- hash: a81c75a5bd6910bc

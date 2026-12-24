@@ -1,4 +1,6 @@
 import argparse
+import ast
+import operator
 import re
 import struct
 import subprocess
@@ -192,10 +194,11 @@ def parameters(text, function):
     parts = [p.strip() for p in found[1].split(",") if p.strip()]
     kinds = [re.sub(r"\s+", " ", p.split(":", 1)[1].strip()) for p in parts]
     names = [p.split(":", 1)[0].strip() for p in parts]
-    if kinds[:1] != ["&[u8]"] or any(
-        k not in ROOMS and k != THREADS for k in kinds[1:]
-    ):
-        raise ValueError("a program takes its arguments as &[u8], then &mut rooms")
+    if kinds[:1] != ["&[u8]"]:
+        raise ValueError("the first parameter of a program is its command line, '&[u8]'")
+    for name, kind in zip(names[1:], kinds[1:]):
+        if kind not in ROOMS and kind != THREADS:
+            raise ValueError(f"'{name}: {kind}' cannot be a buffer of a program, use {', '.join(ROOMS)}")
     return [
         (name, ROOMS.get(kind, 8), kind == THREADS)
         for name, kind in zip(names[1:], kinds[1:])
@@ -305,7 +308,84 @@ def told(text):
         print(f"  line {line}: {kind}")
 
 
-def build(source, function, system, out, rooms, checks=False):
+SUMS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.FloorDiv: operator.floordiv,
+    ast.LShift: operator.lshift,
+}
+
+
+def worked_out(text, known):
+    def value(node):
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.Name) and node.id in known:
+            return known[node.id]
+        if isinstance(node, ast.BinOp) and type(node.op) in SUMS:
+            left, right = value(node.left), value(node.right)
+            if left is not None and right is not None and 0 <= right:
+                if not (isinstance(node.op, ast.LShift) and right > 63):
+                    return SUMS[type(node.op)](left, right)
+        return None
+
+    try:
+        found = value(ast.parse(text.strip().replace("/", "//"), mode="eval").body)
+    except (SyntaxError, ZeroDivisionError):
+        return None
+    return found if found is not None and 0 <= found < 1 << 64 else None
+
+
+def stated(texts, function, names):
+    known = {}
+    for text in texts:
+        for name, value in re.findall(r"^const (\w+): \w+ = ([^;]*);", text, re.M):
+            value = worked_out(value, known)
+            if value is not None:
+                known[name] = value
+    head = re.search(rf"\bpub fn {function}\(.*?^{{", texts[-1], re.M | re.S)
+    found = {}
+    for name in names:
+        for given in re.findall(rf"\b{name}\.len\(\) == ([^,\n]*)", head[0] if head else ""):
+            value = worked_out(given, known)
+            if value is not None:
+                found.setdefault(name, value)
+    return found
+
+
+class Unfit(ValueError):
+    pass
+
+
+def guesses(count, grow):
+    yield [0] * count
+    if grow:
+        yield from ([k] * count for k in range(1, 11))
+        for at in range(count):
+            yield from ([k * (at == n) for n in range(count)] for k in range(1, 11))
+
+
+def fitting(folder, names, given, rooms, grow):
+    refused = ""
+    for more in guesses(sum(n == "-" for n in given), grow):
+        more = iter(more)
+        sizes = []
+        for (name, width, crew), n in zip(names, given, strict=True):
+            size = (1 << 24) << next(more) if n == "-" else int(n) * width
+            sizes.append((rooms.get(name, size), width, crew))
+        if any(not 0 < n <= 1 << 40 for n, *_ in sizes):
+            raise ValueError("a room has 1 to 2^40 bytes")
+        counts = [str(size // width) for size, width, _ in sizes]
+        met = [TOOL, "rooms", folder / "chosen.pel", *counts]
+        met = subprocess.run(met, capture_output=True, text=True)
+        if not met.returncode:
+            return sizes
+        refused = refused or met.stderr.strip()
+    raise Unfit(refused)
+
+
+def build(source, function, system, out, rooms, checks=None, grow=False):
     if checks and system != SYSTEM:
         raise ValueError("tests at run time need the system of this machine")
     text = Path(source).read_text()
@@ -323,18 +403,26 @@ def build(source, function, system, out, rooms, checks=False):
         given = [TOOL, "sizes", folder / "chosen.pel"]
         given = subprocess.run(given, check=True, stdout=subprocess.PIPE, text=True)
         given = given.stdout.split()
-        sizes = [
-            (rooms.get(name, 1 << 24 if n == "-" else int(n) * width), width, crew)
-            for (name, width, crew), n in zip(names, given, strict=True)
-        ]
-        if any(not 0 < n <= 1 << 40 for n, *_ in sizes):
-            raise ValueError("a room has 1 to 2^40 bytes")
-        counts = [str(size // width) for size, width, _ in sizes]
-        met = [TOOL, "rooms", folder / "chosen.pel", *counts]
-        met = subprocess.run(met, capture_output=True, text=True)
-        if met.returncode:
-            raise ValueError(met.stderr.strip())
-        mode = "compile-checked" if checks else "compile"
+        if grow:
+            texts = [p.read_text() for p in used] + [text]
+            sizes = stated(texts, function, [name for name, *_ in names])
+            given = [
+                str(sizes[name]) if n == "-" and name in sizes else n
+                for (name, *_), n in zip(names, given, strict=True)
+            ]
+            open_rooms = [
+                name
+                for (name, *_), n in zip(names, given, strict=True)
+                if n == "-" and name not in rooms
+            ]
+        try:
+            sizes = fitting(folder, names, given, rooms, grow)
+        except Unfit as e:
+            if grow:
+                raise Unfit(str(e), open_rooms) from None
+            raise
+        checks = "checked" if checks is True else checks
+        mode = f"compile-{checks}" if checks else "compile"
         subprocess.run([TOOL, mode, folder / "chosen.pel", folder], check=True)
         body = (folder / "body.bin").read_bytes()
         sizes = [(name, *size) for (name, *_), size in zip(names, sizes, strict=True)]
@@ -359,8 +447,11 @@ def main():
     p.add_argument("--room", action="append", default=[], metavar="NAME=BYTES")
     p.add_argument(
         "--checks",
-        action="store_true",
-        help="test bounds, overflows and conditions at run time and name the line",
+        nargs="?",
+        const="checked",
+        choices=("checked", "needed"),
+        help="test bounds, overflows and conditions at run time and name the line; "
+        "'needed' leaves out the tests that the search shows to hold",
     )
     a = p.parse_args()
     pairs = (r.partition("=") for r in a.room)

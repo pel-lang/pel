@@ -136,6 +136,7 @@ impl Function {
         let mut signature = self.signature.clone();
         signature.buffers.retain(|b| !hidden(&b.name));
         Self {
+            line: self.line,
             enums: self.enums.clone(),
             specs: self.specs.clone(),
             lemmas: self.lemmas.clone(),
@@ -314,6 +315,7 @@ impl Parser<'_> {
             params: vec![(index, Kind::Scalar(Width::Word))],
             result: Width::Word,
             body,
+            rules: Vec::new(),
             line,
         }));
     }

@@ -1,7 +1,0 @@
-pub fn main(s: &[u8], base: usize, depth: usize) -> (r: usize)
-    requires base <= s.len(), depth < s.len() - base
-    ensures r == s.to_seq().sub(base, s.len())[s.len() - base - 1 - depth]
-{
-    let v = top8(s, base, depth);
-    return v;
-}

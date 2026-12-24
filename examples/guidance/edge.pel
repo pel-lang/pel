@@ -1,6 +1,0 @@
-pub fn edge(x: usize) -> (r: usize)
-    requires x <= 256
-    ensures r == x % 256
-{
-    return x % 256;
-}

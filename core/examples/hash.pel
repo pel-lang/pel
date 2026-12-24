@@ -241,8 +241,7 @@ fn pairs_free(p: &mut [u8], r: usize, d: &[u8], n: usize, held: usize) -> usize
                     pool_give(p, b);
                     table_point(p, r, slot - 1, 0);
                 } else {
-                    let kept = table_trim(p, b);
-                    if kept != 0 && kept != b { table_point(p, r, slot - 1, kept); }
+                    table_trim(p, b);
                 }
             }
         }

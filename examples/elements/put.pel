@@ -1,8 +1,0 @@
-pub fn put<T>(s: &mut [T], i: usize, v: T) -> (r: usize)
-    requires i < s.len()
-    ensures r == old(s)[i], s[i] == v, forall j in 0..s.len(): j != i ==> s[j] == old(s)[j]
-{
-    let old_value = get::<T>(s, i);
-    s[i] = v;
-    return old_value;
-}

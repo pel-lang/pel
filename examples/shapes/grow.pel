@@ -1,6 +1,0 @@
-pub fn grow(q: &Rect) -> (r: Rect)
-    requires q.hi.x < 1000
-    ensures r.lo == q.lo, r.hi.x == q.hi.x + 1, r.hi.y == q.hi.y
-{
-    return Rect { lo: q.lo, hi: Pt { x: q.hi.x + 1, y: q.hi.y } };
-}

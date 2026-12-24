@@ -1,4 +1,0 @@
-struct Flag { on: bool, n: u32 }
-pub fn toggle(f: &mut Flag) {
-    f.on = !f.on;
-}

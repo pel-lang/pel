@@ -1,1 +1,0 @@
-main a fixture for an enum result in a loop: the contract is `r <= out.len()` only.

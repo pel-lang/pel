@@ -1,9 +1,0 @@
-pub fn relocate8(s: &mut [u8], p: usize, n: usize, k: usize) -> (r: usize)
-    requires p + n <= s.len(), s.len() - p < k, k <= p
-    ensures
-        r == k,
-        forall j in 0..n: s[j] == old(s)[p + j],
-        forall j in n..s.len(): s[j] == old(s)[j]
-{
-    return buffer_relocate::<u8>(s, p, n, k);
-}

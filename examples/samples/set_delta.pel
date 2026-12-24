@@ -1,8 +1,0 @@
-pub fn set_delta(data: &mut [u8], at: usize, x: i32) -> (end: usize)
-    requires at + Sample::size() <= data.len()
-    ensures end == at + Sample::size(),
-        data == Sample::updated(old(data), at, delta, x)
-{
-    Sample::write(data, at, delta, x);
-    return at + Sample::size();
-}

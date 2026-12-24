@@ -1,7 +1,0 @@
-struct Pix { x: u32, y: u32, v: u8 }
-pub fn usepix(a: u8) -> (r: u64) {
-    let mut p = Pix { x: 3, y: 4, v: a };
-    shade(p, 5);
-    let s = area(p);
-    return s + (p.v as u64);
-}

@@ -1,8 +1,0 @@
-{
-  "name": "packet",
-  "version": "1.0.0",
-  "dependencies": [
-    {"name": "netword", "version": "1.0.0", "path": "../netword"}
-  ],
-  "exports": ["get16", "get32", "unpack16", "unpack32", "octet", "swap"]
-}

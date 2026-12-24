@@ -1,8 +1,0 @@
-pub fn largest(left: usize, right: usize) -> (r: usize)
-    ensures left <= r, right <= r, r == left || r == right
-{
-    if left < right {
-        return right;
-    }
-    return left;
-}

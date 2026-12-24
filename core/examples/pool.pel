@@ -12,6 +12,8 @@ const BITS: usize = 40;
 const LISTS: usize = 72;
 const CLASSES: usize = 240;
 const FILLED: usize = 1032;
+const HEARD: usize = 1036;
+const SIFTED: usize = 1038;
 const PACE: usize = 1040;
 const WARY: usize = 1048;
 const REPLAY: usize = 1052;
@@ -24,7 +26,9 @@ const SPARE: usize = 1120;
 const SPARE_UNITS: usize = 17;
 const AGENDA: usize = 1392;
 const FILLED_KEYS: usize = 1424;
-const FILLS: usize = 64;
+const FILLS: usize = 48;
+const WAITED: usize = 1616;
+const WAITED_BITS: usize = 512;
 const START: usize = 1680;
 const UNIT: usize = 16;
 const MOST_UNITS: usize = 268435456;
@@ -563,6 +567,19 @@ fn pool_grow(p: &mut [u8], b: usize, have: usize, units: usize) -> bool
     return true;
 }
 
+fn pool_shrink(p: &mut [u8], b: usize, n: usize) -> usize
+{
+    let have = p.read_u32_le(b) >> 2;
+    let units = pool_units(n);
+    if units >= have || b == SPARE { return 0; }
+    p.write_u64_le(HELD, p.read_u64_le(HELD) - (have - units) * UNIT);
+    let rest = b + units * UNIT;
+    p.write_u32_le(b, units << 2 | p.read_u32_le(b) & 3);
+    p.write_u32_le(rest, have - units << 2 | 3);
+    pool_loose(p, rest, have - units);
+    return 0;
+}
+
 fn pool_resize(p: &mut [u8], b: usize, n: usize, used: usize) -> usize
 {
     if n > 4294967200 { return 0; }
@@ -577,11 +594,7 @@ fn pool_resize(p: &mut [u8], b: usize, n: usize, used: usize) -> usize
         return moved;
     }
     if units < have {
-        p.write_u64_le(HELD, p.read_u64_le(HELD) - (have - units) * UNIT);
-        let rest = b + units * UNIT;
-        p.write_u32_le(b, units << 2 | p.read_u32_le(b) & 3);
-        p.write_u32_le(rest, have - units << 2 | 3);
-        pool_loose(p, rest, have - units);
+        pool_shrink(p, b, n);
         return b;
     }
     let grown = pool_grow(p, b, have, units);
@@ -644,6 +657,13 @@ fn text_set(p: &mut [u8], at: usize, v: &[u8], n: usize, far: usize) -> usize
 fn text_put(p: &mut [u8], at: usize, v: &[u8], far: usize) -> usize
 {
     return text_set(p, at, v, v.len(), far);
+}
+
+fn text_hold(p: &mut [u8], v: &[u8]) -> (usize, bool)
+{
+    if v.len() <= FAR_TEXT { return (0, true); }
+    let far = text_far(p, v);
+    return (far, far != 0);
 }
 
 fn text_twin(p: &mut [u8], from: usize, n: usize) -> usize

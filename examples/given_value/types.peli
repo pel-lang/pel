@@ -1,2 +1,0 @@
-struct Pt { x: u64, y: u64 }
-struct Bag { tag: u64, p: Pt }

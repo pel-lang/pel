@@ -1,1 +1,0 @@
-Cons (Movz 10 8) (Cons (Udiv 6 1 10) (Cons (Movz 4 0) (Cons (Cmp 4 6) (Cons (Bhs 20) (Cons (Ldrq 11 0 4) (Cons (Strq 11 2 4) (Cons (Addi 4 4 1) (Cons (Branch 18446744073709551596) (Cons (Mul 5 6 10) (Cons (Cmp 5 1) (Cons (Bhs 20) (Cons (Ldrb 11 0 5) (Cons (Strb 11 2 5) (Cons (Addi 5 5 1) (Cons (Branch 18446744073709551596) (Cons (Mov 0 1) (Cons Ret Nil)))))))))))))))))

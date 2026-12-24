@@ -1,7 +1,0 @@
-pub fn bits16(x: usize) -> (r: usize)
-    ensures x % 65536 < 32768 ==> r == x % 65536,
-            32768 <= x % 65536 ==> r + 65536 == x % 65536 + 4294967296
-{
-    let a: i16 = x as i16;
-    return (a as u32) as usize;
-}

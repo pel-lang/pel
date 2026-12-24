@@ -162,6 +162,10 @@ def third(args, a, b):
     return a == b or cache.close(a, b, args)
 
 
+class Taken(Exception):
+    pass
+
+
 class Side:
     def __init__(self, command, port):
         self.command, self.port, self.process = [str(c) for c in command], port, None
@@ -185,6 +189,12 @@ class Side:
             s.sendall(encode([b"PING"]))
             with contextlib.suppress(OSError, EOFError):
                 if Reader(s).read() == b"+PONG":
+                    if self.name == "redis":
+                        s.sendall(encode([b"INFO", b"server"]))
+                        mine = b"process_id:%d\r" % self.process.pid
+                        if mine not in plain(Reader(s).read()):
+                            self.stop()
+                            raise Taken(f"another server has port {self.port}")
                     s.close()
                     return
             s.close()
@@ -435,7 +445,11 @@ class Storm:
                 words += ["--appendonly", "yes", "--appendfsync", "no"]
                 words += ["--auto-aof-rewrite-percentage", 0]
                 words += ["--aof-timestamp-enabled", "yes"]
-            self.theirs = Side(words, other)
+            try:
+                self.theirs = Side(words, other)
+            except Taken:
+                self.ours.stop()
+                raise
         self.hot, self.replies, self.kills, self.stops = {}, 0, 0, 0
         self.withering = set()
         self.slack, self.begun = 0, time.time()
@@ -1296,11 +1310,18 @@ def keep(options, work, storm, name, error):
             (folder / one.name).write_bytes(one.read_bytes())
 
 
+def opened(options, work, limits=()):
+    for _ in range(9):
+        with contextlib.suppress(Taken):
+            return Storm(options, work, limits)
+    raise Taken("no free port")
+
+
 def attempt(options, steps, limits, until=float("inf"), name=None):
     with tempfile.TemporaryDirectory(dir=options.work) as work:
         TRACE.clear()
         RECORDS[:] = [options.keep] if options.keep else []
-        storm = Storm(options, work, limits)
+        storm = opened(options, work, limits)
         done = []
         try:
             for one in steps:
@@ -1486,7 +1507,7 @@ def fixed(options):
             faults += 1
             print(f"== {name}\n{error}")
     with tempfile.TemporaryDirectory(dir=options.work) as work:
-        storm = Storm(options, work)
+        storm = opened(options, work)
         try:
             for reply in storm.other.ask([b"COMMAND", b"LIST"]):
                 name = plain(reply)

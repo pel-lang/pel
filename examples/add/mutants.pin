@@ -1,1 +1,0 @@
-main the contract says what is printed for input `A B` with a sum below 2^32; for any other input it allows any r and any bytes below r. The variant differs only on such input.

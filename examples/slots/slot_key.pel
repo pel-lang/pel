@@ -1,6 +1,0 @@
-pub fn slot_key<T>(s: &[u8], at: usize) -> (r: usize)
-    requires at % T::align() == 0, at + T::size() <= s.len()
-    ensures r == T::read(s, at, key)
-{
-    return T::read(s, at, key);
-}

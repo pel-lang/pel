@@ -4,6 +4,7 @@ use server;
 use match;
 use pool;
 use table;
+use fresh;
 use kinds;
 use hash;
 
@@ -42,34 +43,28 @@ fn set_limits(verb: usize) -> (usize, usize)
     return (0, 0);
 }
 
-fn set_broken(t: &mut [u64], d: &mut [u8]) -> usize
-{
-    t[LOST] = 1;
-    return exhausted(t, d);
-}
-
-fn set_one(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], state: usize, root: usize, member: &[u8], h: usize) -> usize
+fn set_one(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], root: usize, record: bool, member: &[u8], h: usize) -> usize
 {
     let base = t[POOL];
     let key = t[FROM];
     let end = t[UPTO];
     let mut r = root;
-    if state == 0 {
-        r = root_new(m[base..m.len()], SET_KIND, hashed(s[key..end], t[SEED]));
+    if root == 0 {
+        r = kind_begin(t, m, s[key..end], SET_KIND, record);
         if r == 0 { return exhausted(t, d); }
     }
-    let (b, held) = table_ready(m[base..m.len()], r, member.len(), h);
+    let (b, held) = table_ready(m[base..m.len()], r, member.len(), 0, h);
     if b == 0 {
-        if state == 0 { root_drop(m[base..m.len()], r); }
+        if root == 0 { root_drop(m[base..m.len()], r); }
         return exhausted(t, d);
     }
     kind_log(t, m, s);
-    if state == 0 {
+    if root == 0 {
         let known = kind_adopt(t, m, s[key..end], r, SET_KIND, 0);
-        if known == false { return set_broken(t, d); }
+        if known == false { return kind_broken(t, d); }
     }
     let done = table_fill(m[base..m.len()], r, b, member, held);
-    if done == false { return set_broken(t, d); }
+    if done == false { return kind_broken(t, d); }
     table_grow(m[base..m.len()], r, PLAIN);
     return integral(d, 1);
 }
@@ -101,177 +96,6 @@ fn set_read(p: &[u8], r: usize, s: &[u8], d: &mut [u8], from: usize, n: usize) -
     return fresh;
 }
 
-fn set_places(n: usize) -> usize
-{
-    return 2 << 63 - n.leading_zeros();
-}
-
-fn set_twice(s: &[u8], d: &[u8], i: usize, last: usize) -> bool
-{
-    let h = d.read_u64_le(24 * i);
-    let a = d.read_u32_le(24 * i + 8);
-    let b = d.read_u32_le(24 * i + 12);
-    let mut j = last;
-    while j != 0 {
-        let at = 24 * (j - 1);
-        if d.read_u64_le(at) == h {
-            let c = d.read_u32_le(at + 8);
-            if d.read_u32_le(at + 12) - c == b - a {
-                let same = alike(s[c..c + b - a], s[a..b]);
-                if same == true { return true; }
-            }
-        }
-        j = d.read_u32_le(at + 16);
-    }
-    return false;
-}
-
-fn set_sums(p: &[u8], r: usize, s: &[u8], d: &mut [u8], n: usize) -> usize
-{
-    let size = p.read_u32_le(r + SIZE);
-    let top = 24 * n;
-    let mask = set_places(n) - 1;
-    let mut i = 0;
-    while i <= mask {
-        d.write_u64_le(top + 16 * i, 0);
-        d.write_u64_le(top + 16 * i + 8, 0);
-        i = i + 1;
-    }
-    i = 0;
-    let mut fresh = 0;
-    while i < n {
-        let b = d.read_u32_le(24 * i + 12);
-        if b != 4294967295 {
-            let slot = table_slot(size, d.read_u64_le(24 * i));
-            let mut k = slot & mask;
-            let mut left = mask;
-            while left > 0 {
-                let seen = d.read_u32_le(top + 16 * k);
-                if seen == 0 || seen == slot + 1 { break; }
-                k = k + 1 & mask;
-                left = left - 1;
-            }
-            let cell = top + 16 * k;
-            let last = d.read_u32_le(cell + 12);
-            let twice = set_twice(s, d, i, last);
-            if twice == true {
-                d.write_u32_le(24 * i + 12, 4294967295);
-            } else {
-                d.write_u32_le(24 * i + 16, last);
-                d.write_u32_le(cell, slot + 1);
-                d.write_u32_le(cell + 4, d.read_u32_le(cell + 4) + 1);
-                d.write_u32_le(cell + 8, d.read_u32_le(cell + 8) + text_size(b - d.read_u32_le(24 * i + 8)));
-                d.write_u32_le(cell + 12, i + 1);
-                fresh = fresh + 1;
-            }
-        }
-        i = i + 1;
-    }
-    return fresh;
-}
-
-fn set_hold(p: &mut [u8], d: &[u8], n: usize) -> (usize, bool)
-{
-    let mut held = 0;
-    let mut i = n;
-    while i > 0 {
-        i = i - 1;
-        let b = d.read_u32_le(24 * i + 12);
-        if b != 4294967295 && b - d.read_u32_le(24 * i + 8) > FAR_TEXT {
-            let piece = pool_take(p, b - d.read_u32_le(24 * i + 8));
-            if piece == 0 { return (held, false); }
-            p.write_u32_le(piece + 4, held);
-            p.write_u32_le(piece + 8, i);
-            held = piece / UNIT;
-        }
-    }
-    return (held, true);
-}
-
-fn set_widen(p: &mut [u8], r: usize, d: &[u8], n: usize) -> bool
-{
-    let top = 24 * n;
-    let places = set_places(n);
-    let mut k = 0;
-    while k < places {
-        let cell = top + 16 * k;
-        k = k + 1;
-        let slot = d.read_u32_le(cell);
-        if slot != 0 {
-            let b = table_bucket(p, r, slot - 1);
-            let mut used = 0;
-            if b != 0 {
-                used = p.read_u32_le(b + USED);
-                if p.read_u16_le(b + HERE) + d.read_u32_le(cell + 4) > 65535 { return false; }
-            }
-            let to = table_widen(p, b, used, d.read_u32_le(cell + 8));
-            if to == 0 { return false; }
-            if to != b { table_point(p, r, slot - 1, to); }
-        }
-    }
-    return true;
-}
-
-fn set_free(p: &mut [u8], r: usize, d: &[u8], n: usize, held: usize) -> usize
-{
-    let mut piece = held;
-    while piece != 0 {
-        let next = p.read_u32_le(piece * UNIT + 4);
-        pool_give(p, piece * UNIT);
-        piece = next;
-    }
-    let top = 24 * n;
-    let places = set_places(n);
-    let mut k = 0;
-    while k < places {
-        let slot = d.read_u32_le(top + 16 * k);
-        k = k + 1;
-        if slot != 0 {
-            let b = table_bucket(p, r, slot - 1);
-            if b != 0 {
-                if p.read_u16_le(b + HERE) == 0 {
-                    pool_give(p, b);
-                    table_point(p, r, slot - 1, 0);
-                } else {
-                    let kept = table_trim(p, b);
-                    if kept != 0 && kept != b { table_point(p, r, slot - 1, kept); }
-                }
-            }
-        }
-    }
-    let mut left = p.read_u32_le(r + SIZE);
-    while left > 0 {
-        left = left - 1;
-        let folded = table_fold(p, r);
-        if folded == false { return 0; }
-    }
-    return 0;
-}
-
-fn set_ready(p: &mut [u8], r: usize, s: &[u8], d: &mut [u8], n: usize, fresh: usize) -> (usize, usize)
-{
-    if p.read_u32_le(r + SIZE) == 0 {
-        p.write_u32_le(r + SIZE, 1);
-        p.write_u32_le(r + TABLE, 0);
-    }
-    let total = p.read_u32_le(r + TOTAL) + fresh;
-    if total > 4294967295 { return (0, 0); }
-    let mut left = fresh;
-    while left > 0 {
-        left = left - 1;
-        let grown = table_enlarge(p, r, PLAIN, total);
-        if grown == false { break; }
-    }
-    let count = set_sums(p, r, s, d, n);
-    let (held, good) = set_hold(p, d, n);
-    if good == true {
-        let wide = set_widen(p, r, d, n);
-        if wide == true { return (count, held); }
-    }
-    set_free(p, r, d, n, held);
-    return (0, 0);
-}
-
 fn set_apply(p: &mut [u8], r: usize, s: &[u8], d: &[u8], n: usize, first: usize) -> bool
 {
     let size = p.read_u32_le(r + SIZE);
@@ -301,16 +125,11 @@ fn set_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let key = t[FROM];
     let end = t[UPTO];
     let n = t[ARGC] - 2;
-    if n > 1 && 24 * n + 16 * set_places(n) > d.len() { return more(t, d, 24 * n + 16 * set_places(n)); }
-    let room = kinds_ready(t, m, t[TAKEN]);
+    if n > 1 && 24 * n + 16 * fresh_places(n) > d.len() { return more(t, d, 24 * n + 16 * fresh_places(n)); }
+    let (room, record) = kinds_room(t, m, t[TAKEN]);
     if room == false { return exhausted(t, d); }
-    let record = record_room(t, m);
     let (state, found) = kind_open(t, m, s[key..end], SET_KIND);
     if state == 2 { return mistyped(d); }
-    if state == 0 {
-        if record == false || span(end - key, 8) > t[CAP] / 64 { return exhausted(t, d); }
-        roots_sweep(t, m, 3);
-    }
     if n == 1 {
         let (_, a, b) = item(s, t[REST]);
         let h = hashed(s[a..b], table_seed(m[base..m.len()]));
@@ -318,16 +137,16 @@ fn set_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
             let (_, hit, _) = table_find(m[base..m.len()], found, s[a..b], PLAIN, h);
             if hit != 0 { return integral(d, 0); }
         }
-        return set_one(t, m, s, d, state, found, s[a..b], h);
+        return set_one(t, m, s, d, found, record, s[a..b], h);
     }
     let fresh = set_read(m[base..m.len()], found, s, d, t[REST], n);
     if fresh == 0 { return integral(d, 0); }
     let mut r = found;
     if state == 0 {
-        r = root_new(m[base..m.len()], SET_KIND, hashed(s[key..end], t[SEED]));
+        r = kind_begin(t, m, s[key..end], SET_KIND, record);
         if r == 0 { return exhausted(t, d); }
     }
-    let (count, held) = set_ready(m[base..m.len()], r, s, d, n, fresh);
+    let (count, held) = fresh_ready(m[base..m.len()], r, s, d, n, fresh, PLAIN);
     if count == 0 {
         if state == 0 { root_drop(m[base..m.len()], r); }
         return exhausted(t, d);
@@ -335,10 +154,10 @@ fn set_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     kind_log(t, m, s);
     if state == 0 {
         let known = kind_adopt(t, m, s[key..end], r, SET_KIND, 0);
-        if known == false { return set_broken(t, d); }
+        if known == false { return kind_broken(t, d); }
     }
     let whole = set_apply(m[base..m.len()], r, s, d, n, held);
-    if whole == false { return set_broken(t, d); }
+    if whole == false { return kind_broken(t, d); }
     return integral(d, count);
 }
 
@@ -573,7 +392,7 @@ fn set_move(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let base = t[POOL];
     let (x, a, b) = item(s, t[REST]);
     let (_, c, e) = item(s, x);
-    let room = kinds_ready(t, m, t[TAKEN]);
+    let (room, record) = kinds_room(t, m, t[TAKEN]);
     if room == false { return exhausted(t, d); }
     let (state, r) = kind_open(t, m, s[t[FROM]..t[UPTO]], SET_KIND);
     if state == 0 { return integral(d, 0); }
@@ -584,17 +403,36 @@ fn set_move(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if hit == false { return integral(d, 0); }
     if other == 1 && q == r { return integral(d, 1); }
     let mut to = q;
+    let mut known = false;
     if other == 0 {
-        to = kind_make(t, m, s[a..b], SET_KIND);
+        to = kind_begin(t, m, s[a..b], SET_KIND, record);
         if to == 0 { return exhausted(t, d); }
+    } else {
+        let there = set_has(m[base..m.len()], to, s[c..e]);
+        known = there;
     }
-    let done = table_put(m[base..m.len()], to, s[c..e], s[0..0], PLAIN, h);
-    if done == 0 {
-        kind_end(t, m, s[a..b], to);
-        return exhausted(t, d);
+    let mut block = 0;
+    let mut held = 0;
+    if known == false {
+        let (x, y) = table_ready(m[base..m.len()], to, e - c, 0, h);
+        block = x;
+        held = y;
+        if block == 0 {
+            if other == 0 { root_drop(m[base..m.len()], to); }
+            return exhausted(t, d);
+        }
+    }
+    kind_log(t, m, s);
+    if other == 0 {
+        let adopted = kind_adopt(t, m, s[a..b], to, SET_KIND, 0);
+        if adopted == false { return kind_broken(t, d); }
+    }
+    if known == false {
+        let done = table_fill(m[base..m.len()], to, block, s[c..e], held);
+        if done == false { return kind_broken(t, d); }
+        table_grow(m[base..m.len()], to, PLAIN);
     }
     table_remove(m[base..m.len()], r, s[c..e], PLAIN, h);
-    kind_log(t, m, s);
     kind_end(t, m, s[t[FROM]..t[UPTO]], r);
     return integral(d, 1);
 }
@@ -746,7 +584,7 @@ fn set_mix(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], how: usize, stor
         a = x;
         b = y;
     }
-    let first = kinds_ready(t, m, n * 4 + 256);
+    let (first, record) = kinds_room(t, m, n * 4 + 256);
     if first == false { return exhausted(t, d); }
     let list = pool_take(m[base..m.len()], n * 4);
     if list == 0 { return exhausted(t, d); }
@@ -777,9 +615,8 @@ fn set_mix(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], how: usize, stor
         cache_drop(t, m[0..base], s[t[FROM]..t[UPTO]]);
         return integral(d, 0);
     }
-    let good = kind_adopt(t, m, s[t[FROM]..t[UPTO]], r, SET_KIND, 0);
+    let good = kind_finish(t, m, s, s[t[FROM]..t[UPTO]], r, SET_KIND, 0, record);
     if good == false { return exhausted(t, d); }
-    kind_log(t, m, s);
     return integral(d, count);
 }
 

@@ -78,7 +78,7 @@ pub fn route(src: &str, goal: Goal) -> Result<Route, String> {
 }
 
 fn choose(src: &str, goal: Goal) -> Result<Route, String> {
-    if goal == Goal::Checked {
+    if matches!(goal, Goal::Checked | Goal::Needed) {
         return flow::compile(src, goal).map(|unit| Route::Graph(Box::new(unit)));
     }
     let tree = reference(src).and_then(|m| {

@@ -10,6 +10,7 @@ const BELOW: usize = 4;
 const LOWEST: usize = 8;
 const WIDE: usize = 32;
 const LEAF: usize = 1024;
+const LARGEST: usize = 4032;
 const INNER: usize = 516;
 const LEVELS: usize = 16;
 const TOPBIT: usize = 9223372036854775808;
@@ -213,7 +214,7 @@ fn row_sum(p: &[u8], b: usize) -> usize
     return sum;
 }
 
-fn row_adopt(p: &mut [u8], r: usize, path: &[u32], spare: &[u32], ref: usize, count: usize, low: usize, first: usize) -> usize
+fn row_adopt(p: &mut [u8], r: usize, path: &[u32], spare: &[u32], ref: usize, count: usize, low: usize, first: usize, even: bool) -> usize
 {
     let mut level = p[r + DEEP];
     let mut child = ref;
@@ -229,13 +230,15 @@ fn row_adopt(p: &mut [u8], r: usize, path: &[u32], spare: &[u32], ref: usize, co
         let n = p.read_u32_le(b + SPAN);
         if n < WIDE {
             row_open(p, b, i + 1, child, below, least);
-            return 0;
+            return used;
         }
         let to = spare[used] * UNIT;
         used = used + 1;
         let mut half = WIDE / 2;
-        if i == 0 { half = 1; }
-        if i == WIDE - 1 { half = WIDE - 1; }
+        if even == false {
+            if i == 0 { half = 1; }
+            if i == WIDE - 1 { half = WIDE - 1; }
+        }
         pool_copy(p, row_cell(to, 0), row_cell(b, half), (WIDE - half) * CELL);
         p.write_u32_le(b + SPAN, half);
         p.write_u32_le(to + SPAN, WIDE - half);
@@ -257,7 +260,7 @@ fn row_adopt(p: &mut [u8], r: usize, path: &[u32], spare: &[u32], ref: usize, co
     row_open(p, top, 1, child, below, least);
     p.write_u32_le(r + TREE, top / UNIT);
     p[r + DEEP] = p[r + DEEP] + 1;
-    return 0;
+    return used + 1;
 }
 
 fn row_spare(p: &mut [u8], r: usize, path: &[u32], spare: &mut [u32]) -> bool
@@ -329,45 +332,116 @@ fn row_split(p: &mut [u8], r: usize, path: &[u32], b: usize, k: usize, mode: usi
         low = row_lowest(p, to);
         first = row_lowest(p, b);
     }
-    let mut kept = 0;
-    if k + 1 == here { kept = pool_resize(p, b, BODY - 4 + used - size, BODY - 4 + used - size); } else { kept = table_trim(p, b); }
-    if kept != 0 && kept != b { row_link(p, r, path, p[r + DEEP], kept); }
-    row_adopt(p, r, path, spare[0..16], to / UNIT, here - i, low, first);
+    if k + 1 == here { pool_shrink(p, b, BODY - 4 + used - size); } else { table_trim(p, b); }
+    row_adopt(p, r, path, spare[0..16], to / UNIT, here - i, low, first, false);
     return true;
+}
+
+fn row_room(p: &mut [u8], r: usize, index: usize, size: usize, path: &mut [u32], mode: usize) -> (usize, usize)
+{
+    if p.read_u32_le(r + TOTAL) == 4294967295 { return (0, 0); }
+    if p.read_u32_le(r + TREE) == 0 {
+        let made = table_widen(p, 0, 0, size);
+        return (made, 0);
+    }
+    let (x, y) = row_down(p, r, index, path, true);
+    let mut b = x;
+    let mut k = y;
+    let here = p.read_u16_le(b + HERE);
+    if p.read_u32_le(b + USED) + size > LEAF && here > 1 {
+        let mut spot = k;
+        if k == here { spot = here - 1; }
+        let cut = row_split(p, r, path, b, spot, mode);
+        if cut == true {
+            let (z, w) = row_down(p, r, index, path, true);
+            b = z;
+            k = w;
+        }
+    }
+    let used = p.read_u32_le(b + USED);
+    if used + size > LARGEST { return (0, 0); }
+    let to = table_widen(p, b, used, size);
+    if to != b && to != 0 { row_link(p, r, path, p[r + DEEP], to); }
+    return (to, k);
+}
+
+fn row_fill(p: &mut [u8], r: usize, path: &[u32], b: usize, k: usize, v: &[u8], far: usize, score: usize, mode: usize) -> usize
+{
+    let long = v.len();
+    let mut size = text_size(long);
+    if mode == SCORES { size = size + 8; }
+    let at = row_spot(p, b, k, mode);
+    row_shift(p, b, at, size);
+    let tail = text_set(p, at, v, long, far);
+    if mode == SCORES { p.write_u64_le(tail, score); }
+    return row_told(p, r, path, b, k, long, score, mode);
+}
+
+fn row_shift(p: &mut [u8], b: usize, at: usize, size: usize) -> usize
+{
+    let used = p.read_u32_le(b + USED);
+    let end = b + BODY + used;
+    if at != end { pool_lift(p, at, end, size); }
+    p.write_u32_le(b + USED, used + size);
+    p.write_u16_le(b + HERE, p.read_u16_le(b + HERE) + 1);
+    return 0;
+}
+
+fn row_told(p: &mut [u8], r: usize, path: &[u32], b: usize, k: usize, long: usize, score: usize, mode: usize) -> usize
+{
+    if p.read_u32_le(r + TREE) == 0 { p.write_u32_le(r + TREE, b / UNIT); }
+    p.write_u32_le(r + TOTAL, p.read_u32_le(r + TOTAL) + 1);
+    p.write_u64_le(r + BYTES, p.read_u64_le(r + BYTES) + long);
+    row_add(p, path, p[r + DEEP], 1, 0);
+    if mode == SCORES && k == 0 { row_lower(p, path, p[r + DEEP], row_order(score)); }
+    return 0;
+}
+
+fn row_hold(p: &mut [u8], r: usize, index: usize, size: usize, mode: usize) -> usize
+{
+    let mut path: [u32; 32];
+    let (b, _) = row_room(p, r, index, size, path[0..32], mode);
+    return b;
+}
+
+fn row_loose(p: &mut [u8], r: usize, index: usize, b: usize) -> usize
+{
+    let mut path: [u32; 32];
+    if b == 0 { return 0; }
+    if p.read_u32_le(r + TREE) == 0 {
+        pool_give(p, b);
+        return 0;
+    }
+    let (leaf, _) = row_down(p, r, index, path[0..32], true);
+    table_trim(p, leaf);
+    return 0;
+}
+
+fn row_lay(p: &mut [u8], r: usize, index: usize, block: usize, v: &[u8], far: usize, score: usize, mode: usize) -> usize
+{
+    let mut path: [u32; 32];
+    let mut b = block;
+    let mut k = 0;
+    if p.read_u32_le(r + TREE) != 0 {
+        let (x, y) = row_down(p, r, index, path[0..32], true);
+        b = x;
+        k = y;
+    }
+    return row_fill(p, r, path[0..32], b, k, v, far, score, mode);
 }
 
 fn row_put(p: &mut [u8], r: usize, index: usize, v: &[u8], long: usize, far: usize, score: usize, mode: usize) -> bool
 {
     let mut path: [u32; 32];
-    if p.read_u32_le(r + TOTAL) == 4294967295 { return false; }
     let mut size = text_size(long);
     if mode == SCORES { size = size + 8; }
-    let deep = p[r + DEEP];
-    let mut b = 0;
-    let mut k = 0;
-    let mut used = 0;
-    if p.read_u32_le(r + TREE) != 0 {
-        let (x, y) = row_down(p, r, index, path[0..32], true);
-        b = x;
-        k = y;
-        used = p.read_u32_le(b + USED);
-    }
-    let to = table_widen(p, b, used, size);
-    if to == 0 { return false; }
-    if to != b { row_link(p, r, path[0..32], deep, to); }
-    let at = row_spot(p, to, k, mode);
-    let end = to + BODY + used;
-    if at != end { pool_lift(p, at, end, size); }
+    let (b, k) = row_room(p, r, index, size, path[0..32], mode);
+    if b == 0 { return false; }
+    let at = row_spot(p, b, k, mode);
+    row_shift(p, b, at, size);
     let tail = text_set(p, at, v, long, far);
     if mode == SCORES { p.write_u64_le(tail, score); }
-    let here = p.read_u16_le(to + HERE) + 1;
-    p.write_u32_le(to + USED, used + size);
-    p.write_u16_le(to + HERE, here);
-    p.write_u32_le(r + TOTAL, p.read_u32_le(r + TOTAL) + 1);
-    p.write_u64_le(r + BYTES, p.read_u64_le(r + BYTES) + long);
-    row_add(p, path[0..32], deep, 1, 0);
-    if mode == SCORES && k == 0 { row_lower(p, path[0..32], deep, row_order(score)); }
-    if used + size > LEAF && here > 1 { row_split(p, r, path[0..32], to, k, mode); }
+    row_told(p, r, path[0..32], b, k, long, score, mode);
     return true;
 }
 
@@ -515,12 +589,10 @@ fn row_delete(p: &mut [u8], r: usize, index: usize, most: usize, mode: usize) ->
     pool_copy(p, from, at, b + BODY + used - at);
     p.write_u32_le(b + USED, used - (at - from));
     p.write_u16_le(b + HERE, here - n);
-    let mut kept = table_trim(p, b);
-    if kept == 0 { kept = b; }
-    if kept != b { row_link(p, r, path[0..32], deep, kept); }
-    if mode == SCORES && k == 0 { row_lower(p, path[0..32], deep, row_lowest(p, kept)); }
+    table_trim(p, b);
+    if mode == SCORES && k == 0 { row_lower(p, path[0..32], deep, row_lowest(p, b)); }
     if deep != 0 && used - (at - from) <= LEAF / 4 {
-        let joined = row_unite(p, path[0..32], deep, kept);
+        let joined = row_unite(p, path[0..32], deep, b);
         if joined == 1 {
             row_meld(p, path[0..32], deep - 1);
             row_sink(p, r);

@@ -1,7 +1,0 @@
-pub fn get_tick(data: &[u8], at: usize, row: usize) -> (r: i32)
-    requires at % Batch::align() == 0, at + Batch::size() <= data.len(),
-        row < Batch::count(readings)
-    ensures r == Batch::read(data, at, readings.tick, row)
-{
-    return Batch::read(data, at, readings.tick, row);
-}

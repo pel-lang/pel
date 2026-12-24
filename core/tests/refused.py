@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import crossed
-from aside import Follower, encode, log_of, parsed, shown
+from aside import LARGE, LASTING, Follower, encode, log_of, parsed, shown
 
 STORE, POOL, NOW = 1 << 18, 1 << 20, 10**12
 KINDS = "none text number hash dated list set numbers sorted stream".split()
@@ -15,11 +15,12 @@ MORE = """
 mset N1 a N2 b|msetnx N1 a N2 b|msetex 2 N1 a N2 b ex 1000|setex N1 100 v|sadd N1 a1 a2|sadd K a1 a2 a3 a4 a5 a6 a7 a8 a9
 rpush K a1 a2 a3 a4 a5 a6 a7 a8 a9|lpush N1 a1 a2|hset N1 a1 b|hset K a1 b a2 b a3 b a4 b a5 b|hsetex N1 ex 1000 fields 1 a1 b
 hsetex K ex 1000 fields 3 a1 b a2 b a3 b|zadd N1 1 a1 2 a2|zadd K 1 a1 2 a2 3 a3 4 a4 5 a5 6 a6|geoadd N1 1 2 a1 3 4 a2|xadd N1 1-1 a b|rpoplpush K N1|hmset K a1 b a2 b a3 b a4 b a5 b
+geosearchstore D K fromlonlat -179 -85 byradius 20000 km|geosearchstore N1 K fromlonlat -179 -85 byradius 20000 km
 """
-KEEPS_A_PART = {"geoadd", "lpush", "rpush", "zadd"}
-GIVES_LESS = {"xautoclaim", "xclaim", "xreadgroup"}
+KEEPS_A_PART = set()
+GIVES_LESS = set()
 MUST = """
-copy geoadd hexpire hgetex hincrby hset hsetex hsetnx linsert lmove lpush lset restore rpoplpush rpush sadd sdiffstore sinterstore
+copy geoadd geosearchstore hexpire hgetex hincrby hset hsetex hsetnx linsert lmove lpush lset restore rpoplpush rpush sadd sdiffstore sinterstore
 smove sort sunionstore xadd xclaim xgroup xreadgroup zadd zdiffstore zincrby zinterstore zrangestore zunionstore
 """.split()
 SIZES = (crossed.SMALL, False), (crossed.LARGE, False), (crossed.SMALL, True)
@@ -71,13 +72,23 @@ def tried(pair, state, before, call, met):
     pair.back(state)
     whole = pair.live.ask(encode(call))
     done, name = look(pair.live), call[0].decode()
-    for fault in range(1, 500):
+    faults = [form + n for n in range(1, 500) for form in LASTING]
+    faults += [(2 << 32) + size for size in LARGE]
+    asked, first = True, faults[0]
+    for fault in faults:
+        form = fault >> 32 << 32
+        if form in LASTING and not asked:
+            continue
         pair.back(state)
         pair.fault.value = fault
         reply = pair.live.ask(encode(call))
         left, pair.fault.value = pair.fault.value, 0
-        if left:
-            return
+        if form in LASTING and left > form:
+            if fault == first:
+                return
+            asked = False
+            continue
+        pair.live.right()
         met[name] += 1
         told = " ".join(x[:12].decode("latin-1") for x in call[:12]), fault, reply[:40]
         pair.copy.follow(log_of(pair.live))
@@ -92,7 +103,7 @@ def tried(pair, state, before, call, met):
         elif now != done or flat(reply) != flat(whole):
             met["less", name] += 1
             assert name in GIVES_LESS, ("another answer without an error", *told)
-    raise AssertionError((call[:4], "asks for memory without end"))
+    assert not asked, (call[:4], "asks for memory without end")
 
 
 def main():

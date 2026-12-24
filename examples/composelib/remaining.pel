@@ -1,7 +1,0 @@
-pub fn remaining(first: usize, last: usize, used: usize) -> (r: usize)
-    requires first + used <= last
-    ensures first + used + r == last
-{
-    let count = minus(last, first);
-    return minus(count, used);
-}

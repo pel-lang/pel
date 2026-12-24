@@ -1,9 +1,0 @@
-pub fn reserved64(s: &mut [u64], src: &[u64]) -> (r: usize)
-    ensures
-        src.len() <= s.len() ==> r == src.len(),
-        src.len() > s.len() ==> r == 0,
-        forall j in 0..r: s[j] == src[j],
-        forall j in r..s.len(): s[j] == old(s)[j]
-{
-    return reserve_lend::<u64>(s, src);
-}

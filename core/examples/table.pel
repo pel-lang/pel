@@ -249,8 +249,8 @@ fn table_trim(p: &mut [u8], b: usize) -> usize
 {
     let need = BODY - 4 + p.read_u32_le(b + USED);
     let space = pool_space(p, b);
-    if space <= need * 2 + 16 { return b; }
-    return pool_resize(p, b, need + need / 8, need);
+    if space > need * 2 + 16 { pool_shrink(p, b, need + need / 8); }
+    return 0;
 }
 
 fn table_move(p: &mut [u8], b: usize, to: usize, bit: usize, mask: usize, mode: usize) -> usize
@@ -350,8 +350,7 @@ fn table_enlarge(p: &mut [u8], r: usize, mode: usize, total: usize) -> bool
         table_point(p, r, from, 0);
         return true;
     }
-    let kept = table_trim(p, b);
-    if kept != 0 { table_point(p, r, from, kept); }
+    table_trim(p, b);
     return true;
 }
 
@@ -472,7 +471,7 @@ fn table_put(p: &mut [u8], r: usize, key: &[u8], value: &[u8], mode: usize, h: u
     return 1;
 }
 
-fn table_ready(p: &mut [u8], r: usize, len: usize, h: usize) -> (usize, usize)
+fn table_ready(p: &mut [u8], r: usize, len: usize, extra: usize, h: usize) -> (usize, usize)
 {
     if p.read_u32_le(r + SIZE) == 0 {
         p.write_u32_le(r + SIZE, 1);
@@ -491,7 +490,7 @@ fn table_ready(p: &mut [u8], r: usize, len: usize, h: usize) -> (usize, usize)
         held = pool_take(p, len);
         if held == 0 { return (0, 0); }
     }
-    let to = table_widen(p, b, used, text_size(len));
+    let to = table_widen(p, b, used, text_size(len) + extra);
     if to == 0 {
         if held != 0 { pool_give(p, held); }
         return (0, 0);
@@ -545,6 +544,16 @@ fn table_lodge(p: &mut [u8], r: usize, i: usize, more: usize, count: usize) -> u
     let to = table_widen(p, b, used, more);
     if to != 0 && to != b { table_point(p, r, i, to); }
     return to;
+}
+
+fn table_unlodge(p: &mut [u8], r: usize, i: usize) -> usize
+{
+    let b = table_bucket(p, r, i);
+    if b == 0 { return 0; }
+    if p.read_u16_le(b + HERE) != 0 { return table_trim(p, b); }
+    pool_give(p, b);
+    table_point(p, r, i, 0);
+    return 0;
 }
 
 fn table_hold(p: &mut [u8], key: usize, value: usize) -> (bool, usize, usize)
@@ -602,6 +611,17 @@ fn table_set(p: &mut [u8], r: usize, b: usize, at: usize, tail: usize, key: &[u8
     p.write_u64_le(r + BYTES, p.read_u64_le(r + BYTES) + value.len() - n);
     if mode == TIMES && due != DUE_KEPT { p.write_u64_le(tail + want, due); }
     return 2;
+}
+
+fn table_scored(p: &mut [u8], r: usize, b: usize, key: &[u8], held: usize, score: usize) -> bool
+{
+    let good = table_fill(p, r, b, key, held);
+    if good == false { return false; }
+    let used = p.read_u32_le(b + USED);
+    p.write_u64_le(b + BODY + used, score);
+    p.write_u32_le(b + USED, used + 8);
+    p.write_u64_le(r + BYTES, p.read_u64_le(r + BYTES) + 8);
+    return true;
 }
 
 fn table_place(p: &mut [u8], r: usize, n: usize, far: usize, score: usize, mode: usize, h: usize) -> bool
@@ -691,10 +711,7 @@ fn table_fold(p: &mut [u8], r: usize) -> bool
     }
     p.write_u32_le(r + SIZE, last);
     let space = pool_space(p, dir);
-    if space > last * 16 + 64 {
-        let made = pool_resize(p, dir, last * 6 + 16, last * 4);
-        if made != 0 { p.write_u32_le(r + TABLE, made / UNIT); }
-    }
+    if space > last * 16 + 64 { pool_shrink(p, dir, last * 6 + 16); }
     return true;
 }
 
@@ -721,8 +738,7 @@ fn table_cut(p: &mut [u8], r: usize, i: usize, b: usize, at: usize, tail: usize,
     pool_copy(p, at, next, b + BODY + used - next);
     p.write_u32_le(b + USED, used - (next - at));
     p.write_u16_le(b + HERE, here - 1);
-    let kept = table_trim(p, b);
-    if kept != 0 && kept != b { table_point(p, r, i, kept); }
+    table_trim(p, b);
     return 0;
 }
 

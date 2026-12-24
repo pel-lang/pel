@@ -1,9 +1,0 @@
-pub fn write_count(bytes: &mut [u8], at: usize, value: usize) -> (end: usize)
-    requires at + Frame::size() <= bytes.len(), value < 4294967296
-    ensures
-        end == at + Frame::size(),
-        bytes == Frame::updated(old(bytes), at, count, value)
-{
-    Frame::write(bytes, at, count, value);
-    return at + Frame::size();
-}

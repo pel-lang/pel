@@ -11,6 +11,8 @@ mod emit;
 mod infer;
 mod inline;
 mod lane;
+mod least;
+mod left;
 mod linear;
 mod merge;
 mod prefix;
@@ -18,8 +20,10 @@ mod proof;
 mod ring;
 pub(crate) mod sample;
 mod scan;
+mod sieve;
 mod signed;
 mod solve;
+mod span;
 mod spec;
 mod system;
 mod tell;
@@ -299,6 +303,7 @@ pub struct Flow {
     loose: BTreeSet<usize>,
     globals: Vec<Fact>,
     duties: Vec<(usize, Claim)>,
+    typed: Vec<(usize, Fact)>,
     units: BTreeMap<usize, crate::model::Unit>,
     fixed: BTreeMap<usize, u64>,
     specs: Vec<Arc<Definition>>,
@@ -307,6 +312,7 @@ pub struct Flow {
     idle: BTreeSet<usize>,
     memory: std::cell::RefCell<linear::Memory>,
     work: std::cell::Cell<usize>,
+    most: std::cell::Cell<Option<usize>>,
     lists: Vec<Vec<Actual>>,
     labels: BTreeMap<usize, String>,
     ensures: Vec<Claim>,
@@ -320,6 +326,7 @@ pub struct Flow {
     measure: Option<Term>,
     swaps: Vec<(Fact, Fact)>,
     checks: BTreeMap<Term, checks::Check>,
+    sources: sieve::Sources,
     titles: tell::Titles,
     wide: BTreeSet<Term>,
     places: BTreeMap<Term, (Term, u16)>,
@@ -375,6 +382,7 @@ pub struct Unit {
     pub(crate) unsolved: usize,
     pub(crate) partial: bool,
     pub checks: String,
+    pub left: String,
 }
 
 impl Flow {
@@ -1253,6 +1261,18 @@ impl Flow {
     }
 
     fn operate(&mut self, op: Op, a: Term, b: Term) -> Result<Node, String> {
+        if let Some((x, y)) = self.number(a).zip(self.number(b)) {
+            let found = match op {
+                Op::Add => Some(x.wrapping_add(y)),
+                Op::Mul => Some(x.wrapping_mul(y)),
+                Op::High => Some(((u128::from(x) * u128::from(y)) >> 64) as u64),
+                Op::Shl if y < 64 => Some(x << y),
+                _ => None,
+            };
+            if let Some(n) = found {
+                return Ok(Node::Num(n));
+            }
+        }
         Ok(match op {
             Op::Div => Node::Div(a, b),
             Op::Rem => Node::Mod(a, b),

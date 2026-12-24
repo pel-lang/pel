@@ -1,9 +1,0 @@
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    requires out.len() >= 1
-    ensures r == 1
-    free out
-{
-    let c = nm_eq(input, out, 0);
-    out[0] = (c % 256) as u8;
-    return 1;
-}

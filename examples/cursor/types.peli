@@ -1,1 +1,0 @@
-struct Cur { data: &[u8], pos: usize }

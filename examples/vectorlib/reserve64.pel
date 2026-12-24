@@ -1,9 +1,0 @@
-pub fn reserve64(s: &mut [u64], n: usize, k: usize, m: usize) -> (r: usize)
-    requires n <= k, k <= s.len()
-    ensures
-        s == old(s),
-        n <= m && m <= s.len() ==> r == m,
-        m < n || s.len() < m ==> r == k
-{
-    return owned_reserve::<u64>(s, n, k, m);
-}

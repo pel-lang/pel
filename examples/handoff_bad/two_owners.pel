@@ -1,4 +1,0 @@
-pub fn bad(b: &mut own [u8], c: &mut own [u8])
-    ensures b.len() == old(b).len()
-{
-}

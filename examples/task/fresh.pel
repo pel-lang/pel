@@ -1,7 +1,0 @@
-pub fn fresh(n: usize) -> (t: Task)
-    ensures
-        t.n == n,
-        t.done == 0,
-{
-    return Task { n: n, done: 0 };
-}

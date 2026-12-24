@@ -1,6 +1,0 @@
-pub fn first(s: &[u8]) -> (r: u8)
-    requires s.len() >= 1
-    ensures r == s[0]
-{
-    return s[0];
-}

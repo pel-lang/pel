@@ -1,7 +1,0 @@
-pub fn ty_b(h: &[u64], t: u32) -> (r: u32)
-    ensures 8192 <= h.len() && ty_inv(h) && t < h[1] ==> r == h[19 + 4 * t]
-    free r
-{
-    ty_cell(h, t);
-    return get(h, TYB + 4 * (t as usize) + 3);
-}

@@ -1,9 +1,0 @@
-pub fn append64(s: &mut [u64], n: usize, k: usize, src: &[u64]) -> (r: usize)
-    requires n <= k, k <= s.len()
-    ensures
-        n <= r, r <= k, r - n <= src.len(), r == k || r - n == src.len(),
-        forall j in n..r: s[j] == src[j - n],
-        forall j in 0..s.len(): j < n || j >= r ==> s[j] == old(s)[j]
-{
-    return buffer_append::<u64>(s, n, k, src);
-}

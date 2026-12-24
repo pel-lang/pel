@@ -1,3 +1,0 @@
-pub trust fn setq(s: &mut [u64], i: usize, v: u64) -> (r: usize)
-    requires i < s.len()
-    ensures s[i] == v, forall j in 0..s.len(): j != i ==> s[j] == old(s)[j];

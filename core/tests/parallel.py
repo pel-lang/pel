@@ -13,6 +13,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import command
 from paused import checked
 import shared
 import submission
@@ -22,6 +23,7 @@ import verify
 SUITES = {
     "verification": (verification, verification.Verification),
     "submission": (submission, submission.Submission),
+    "command": (command, command.Command),
 }
 HOSTED = Path(__file__).with_name("hosted.json")
 NEW = 60

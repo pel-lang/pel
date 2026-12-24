@@ -1,6 +1,0 @@
-pub fn lg_true(h: &mut [u64]) -> (r: u32)
-    free r, h
-{
-    let bo = ty_bool(h);
-    return mk_const(h, 7, bo);
-}

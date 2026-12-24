@@ -1,2 +1,0 @@
-pub trust fn grid(s: &[u8], n: usize, m: usize) -> (r: usize)
-    ensures r <= n;

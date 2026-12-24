@@ -1,5 +1,0 @@
-[package]
-name = "pel-optimizer"
-version.workspace = true
-edition = "2021"
-license = "MIT"

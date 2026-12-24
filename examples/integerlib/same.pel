@@ -1,8 +1,0 @@
-pub fn same(x: usize, y: usize, yes: usize, no: usize) -> (r: usize)
-    ensures x == y ==> r == yes, x != y ==> r == no
-{
-    if x == y {
-        return yes;
-    }
-    return no;
-}

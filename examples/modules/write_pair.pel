@@ -1,6 +1,0 @@
-pub fn write_pair(out: &mut [u8], v: u32, w: u32) -> (r: usize) {
-    let z: usize = 0;
-    let a = put_u32(out, z, v);
-    let b = put_u32(out, a, w);
-    return b;
-}

@@ -1,8 +1,0 @@
-pub fn extract(s: &[u8], at: usize, count: usize) -> (r: usize)
-    requires 0 < count, at + count <= s.len()
-    ensures r == s[at + count - 1]
-{
-    let rest = tail(s, at);
-    let part = prefix(rest, count);
-    return part[part.len() - 1] as usize;
-}

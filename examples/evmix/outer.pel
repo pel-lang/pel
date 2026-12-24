@@ -1,7 +1,0 @@
-pub fn outer(n: usize) -> (r: usize)
-    requires n <= 4
-    ensures r == n + 2
-{
-    let m = inner(n);
-    return m + 1;
-}

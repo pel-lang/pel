@@ -1,0 +1,178 @@
+# Start here
+
+Pel is a language for small, fast functions and programs on ARM64. Its compiler
+makes machine code and a proof about exactly these bytes. The proof says what
+the code reads and writes, and that it keeps the contract that you wrote.
+A separate small checker checks the proof, so you do not have to trust the
+compiler.
+
+You need a Mac with Apple silicon or an ARM64 Linux, and Pel itself:
+[installation](install.md), one command.
+
+## A program that reads its input
+
+This one adds the numbers that it reads, one on each line. Write this to `sum.pel`:
+
+```pel
+use files;
+use numbers;
+use system;
+
+pub fn sum(args: &[u8], room: &mut [u8]) -> usize with io
+    requires room.len() == 1048576
+{
+    let (n, error) = read_all(INPUT, room);
+    if error != 0 || n == room.len() { return 1; }
+    let mut total = 0;
+    let mut at = 0;
+    while at < n
+        invariant at <= n + 1
+    {
+        let (size, value, fits) = read_number(room[at..n]);
+        if size == 0 || fits == false || value > MOST - total { return 2; }
+        total = total + value;
+        at = at + size;
+        if at < n && room[at] != b'\n' { return 2; }
+        at = at + 1;
+    }
+    let end = put_number(room, 0, total);
+    room[end] = b'\n';
+    if write_all(OUTPUT, room[0..end + 1]) != 0 { return 1; }
+    return 0;
+}
+```
+
+```sh
+pel build sum.pel
+printf '12\n30\n' | ./sum
+```
+
+It prints `42`. `sum` is one executable file that needs nothing else.
+
+- A program is a function with `-> usize with io`. The number that it returns is
+  its exit status.
+- `args` holds the arguments. Pel has no allocation: every further `&mut` slice
+  is a buffer that the program gets at the start, with the size that `requires`
+  asks for.
+- `use files;` and `use numbers;` take functions from the library that comes with
+  Pel, [core/lib](../core/lib). A file of that name beside your own comes first.
+- Every index and every sum has to be right. Leave out the test
+  `value > MOST - total`, and `pel check` refuses the addition, because the sum
+  may not fit into 64 bits.
+
+Now prove it:
+
+```sh
+pel check sum.pel
+```
+
+```text
+sum: proved, 900 bytes of machine code (2.8 s)
+  For every call with valid slices, where room overlaps no other slice and with:
+      room.len() == 1048576
+  this holds:
+    - it reads only args and room and writes only room
+    - it makes only the system calls that its files declare, each with allowed arguments
+    - it never hangs between two calls
+  Not said:
+    - what the result means (write 'ensures' to say it)
+    - what room holds afterwards
+    - what it prints or writes to files
+    - that it ends whatever the system answers
+```
+
+This holds for every input, not for some tests: the program stays inside its
+buffers whatever it reads. `Not said` names what is not proved, and here that
+includes the sum itself. Read it each time.
+
+## A function that says what it does
+
+Write this to `largest.pel`:
+
+```pel
+pub fn largest(xs: &[u32]) -> usize
+    requires 0 < xs.len()
+    ensures result < xs.len(), forall j in 0..xs.len(): xs[j] <= xs[result]
+{
+    let mut best = 0;
+    for i in 1..xs.len()
+        invariant best < xs.len(), forall j in 0..i: xs[j] <= xs[best]
+    {
+        if xs[i] > xs[best] { best = i; }
+    }
+    return best;
+}
+```
+
+- `requires` is what the caller promises.
+- `ensures` is what the function promises. Here: the result is a place in `xs`,
+  and nothing in `xs` is larger than the number there. A range such as
+  `0..xs.len()` leaves out its end.
+- `invariant` holds before the loop and after every step. It is how the proof
+  gets through the loop: what is true for the first `i` numbers.
+
+Prove it with the same command:
+
+```sh
+pel check largest.pel
+```
+
+```text
+largest: proved, 68 bytes of machine code (1.6 s)
+  For every call with valid slices and with:
+      0 < xs.len()
+  this holds:
+    - it reads only xs and writes nothing
+    - it always returns, and then:
+        result < xs.len()
+        forall j in 0..xs.len(): xs[j] <= xs[result]
+  Not said: anything beyond these lines
+```
+
+Now the proof also says what the result means. It is only as good as the contract,
+so read that first.
+
+Turn `>` into `<` in the loop, and Pel says which line does not hold, and what
+it knows there:
+
+```text
+largest: not proved
+  line 7: cannot prove invariant (forall j in 0..(i + 1): xs[j] <= xs[i])
+    known:
+      ...
+      xs[i] < xs[best]
+```
+
+A program beside this file can say `use largest;` and call the function. It then
+knows what `ensures` promises, and has to keep what `requires` asks for.
+
+## Handing it to somebody else
+
+```sh
+pel check sum.pel --out proof
+pel verify proof sum.pel --program ./sum
+```
+
+The first command keeps the proof in a folder. The second is for the person who gets
+your program. It checks the proof again, against the source or a contract that this
+person chose, and looks for the proved code in the program. The few instructions
+that start the program are not proved.
+
+## When a proof does not work
+
+1. Read the line and the list `known`. The missing fact is usually a condition
+   that `requires` or `invariant` does not say yet.
+2. Write `assert CONDITION;` before the line. Then you see which step fails.
+3. If the line is in a private function, work on that one alone: `pel check FILE FUNCTION`.
+   A caller knows about it only what its `ensures` says, so a proof can also fail because
+   a helper promises too little.
+4. `pel run FILE --checks` tests the same conditions while the program runs, and
+   names the line that breaks. A wrong contract shows up fast this way.
+
+## Further
+
+- [Tutorial](tutorial.md), half an hour, and its second half: [proving a table](table.md)
+- [Pel for people who know Rust](rust.md), one page
+- [Reference](reference.md): the language, the contracts, the system calls and the library
+- [Calling Pel from C, Rust and other languages](library.md)
+- [Larger programs](programs/README.md), from a JSON reader to a server for the Redis protocol

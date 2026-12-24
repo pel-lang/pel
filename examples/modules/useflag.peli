@@ -1,2 +1,0 @@
-pub trust fn useflag(v: u32) -> (r: u32)
-    ensures r == v;

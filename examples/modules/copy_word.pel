@@ -1,6 +1,0 @@
-pub fn copy_word(input: &[u8], out: &mut [u8]) -> (r: usize) {
-    let z: usize = 0;
-    let v = get_u32(input, z);
-    let r = put_u32(out, z, v);
-    return r;
-}

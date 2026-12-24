@@ -64,14 +64,14 @@ SHOW = """    let x1 = write_all(2, b"undo ");
 """
 
 
-def small(folder, nodes, part, spare):
+def small(folder, nodes, part, spare, few):
     s = (folder / "parts.pel").read_text()
     head = "held: &mut [u32], hashed: usize) -> (usize, usize, usize)\n"
-    undo = "    let undone = undo_part("
+    undo = "    let undone = take_back("
     v = (folder / "verdict.pel").read_text()
     memo = int(re.search(r"const STORE: usize = (\d+)", v)[1]) + nodes * 8
     for text, changes in (
-        (s, [(head, head[:-1] + " with io\n"), (undo, SHOW + undo), ("PART", part), ("SPARE", spare)]),
+        (s, [(head, head[:-1] + " with io\n"), (undo, SHOW + undo), ("PART", part), ("SPARE", spare), ("FEW", few)]),
         (v, [("MEMO", memo), ("STATE", memo + 4194304)]),
     ):
         for old, new in changes:
@@ -81,7 +81,7 @@ def small(folder, nodes, part, spare):
             if text.count(old) != 1:
                 raise ValueError(old)
             text = text.replace(old, new)
-        (folder / ("parts.pel" if "fn undo_part(" in text else "verdict.pel")).write_text(text)
+        (folder / ("parts.pel" if "fn check_part(" in text else "verdict.pel")).write_text(text)
 
 
 class Block:

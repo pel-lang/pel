@@ -1,6 +1,0 @@
-pub fn affine(a: usize, x: usize, b: usize) -> (r: usize)
-    requires a * x + b <= 18446744073709551615
-    ensures r == b + a * x
-{
-    return b + (a * x);
-}

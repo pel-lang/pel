@@ -5,6 +5,8 @@ use match;
 use pool;
 use table;
 use row;
+use rows;
+use fresh;
 use kinds;
 use score;
 use hash;
@@ -145,7 +147,7 @@ fn sorted_side(p: &mut [u8], r: usize) -> usize
     return 1;
 }
 
-fn sorted_beside(p: &mut [u8], side: usize, v: &[u8], score: usize) -> bool
+fn sorted_note_one(p: &mut [u8], side: usize, v: &[u8], score: usize) -> bool
 {
     let mut w: [u8; 8];
     w.write_u64_le(0, score);
@@ -163,7 +165,7 @@ fn sorted_note(p: &mut [u8], r: usize, v: &[u8], long: usize, far: usize, score:
         if side == 0 { return true; }
     }
     if far == 0 {
-        return sorted_beside(p, side, v, score);
+        return sorted_note_one(p, side, v, score);
     }
     let from = far * UNIT + 4;
     let h = hashed(p[from..from + long], table_seed(p));
@@ -317,27 +319,426 @@ fn sorted_step(set: usize, had: bool, was: usize, score: usize) -> bool
     return set & 2 == 0;
 }
 
+fn marks_need(n: usize, groups: usize) -> usize
+{
+    return 80 * n + 24 * fresh_places(n) + rows_need(n, groups);
+}
+
+fn marks_seek(s: &[u8], d: &[u8], head: usize, h: usize, a: usize, b: usize) -> usize
+{
+    let mut j = head;
+    while j != 0 {
+        let at = 48 * (j - 1);
+        if d.read_u64_le(at) == h {
+            let c = d.read_u32_le(at + 8);
+            if d.read_u32_le(at + 12) - c == b - a {
+                let same = alike(s[c..c + b - a], s[a..b]);
+                if same == true { return j; }
+            }
+        }
+        j = d.read_u32_le(at + 36);
+    }
+    return 0;
+}
+
+fn marks_find(p: &[u8], r: usize, v: &[u8], h: usize) -> (bool, usize)
+{
+    if r == 0 { return (false, 0); }
+    let side = root_side(p, r);
+    if side == 0 {
+        let (had, was) = sorted_find(p, r, v);
+        return (had, was);
+    }
+    let (_, at, tail) = table_find(p, side, v, SCORES, h);
+    if at == 0 { return (false, 0); }
+    return (true, p.read_u64_le(tail));
+}
+
+fn marks_read(p: &[u8], r: usize, s: &[u8], d: &mut [u8], first: usize, n: usize, set: usize) -> (usize, usize, usize)
+{
+    let seed = table_seed(p);
+    let mask = fresh_places(n) - 1;
+    let heads = 80 * n;
+    let mut i = 0;
+    while i <= mask {
+        d.write_u32_le(heads + 4 * i, 0);
+        i = i + 1;
+    }
+    i = 0;
+    let mut at = first;
+    let mut known = 0;
+    let mut fresh = 0;
+    let mut moved = 0;
+    while i < n {
+        i = i + 1;
+        let (x, a, b) = item(s, at);
+        let (y, c, e) = item(s, x);
+        at = y;
+        let (_, score) = score_read(s[a..b]);
+        let h = hashed(s[c..e], seed);
+        let head = heads + 4 * (h & mask);
+        let mut j = marks_seek(s, d, d.read_u32_le(head), h, c, e);
+        if j == 0 {
+            let (had, was) = marks_find(p, r, s[c..e], h);
+            let cell = 48 * known;
+            known = known + 1;
+            j = known;
+            let mut state = 0;
+            if had == true { state = 3; }
+            d.write_u64_le(cell, h);
+            d.write_u32_le(cell + 8, c);
+            d.write_u32_le(cell + 12, e);
+            d.write_u64_le(cell + 16, was);
+            d.write_u64_le(cell + 24, was);
+            d.write_u32_le(cell + 32, state);
+            d.write_u32_le(cell + 36, d.read_u32_le(head));
+            d.write_u32_le(head, j);
+        }
+        let mark = 48 * (j - 1);
+        let state = d.read_u32_le(mark + 32);
+        let now = d.read_u64_le(mark + 24);
+        let had = state & 2 != 0;
+        let go = sorted_step(set, had, now, score);
+        if go == true && (had == false || now != score) {
+            d.write_u64_le(mark + 24, score);
+            d.write_u32_le(mark + 32, state | 2);
+            if had == true { moved = moved + 1; } else { fresh = fresh + 1; }
+        }
+    }
+    return (known, fresh, moved);
+}
+
+fn marks_before(s: &[u8], d: &[u8], i: usize, j: usize) -> bool
+{
+    let x = row_order(d.read_u64_le(48 * i + 24));
+    let y = row_order(d.read_u64_le(48 * j + 24));
+    if x != y { return x < y; }
+    let side = text_order(s[d.read_u32_le(48 * i + 8)..d.read_u32_le(48 * i + 12)], s[d.read_u32_le(48 * j + 8)..d.read_u32_le(48 * j + 12)]);
+    return side != 2;
+}
+
+fn marks_sort(s: &[u8], d: &mut [u8], n: usize, count: usize) -> usize
+{
+    let mut from = 48 * n;
+    let mut to = 52 * n;
+    let mut width = 1;
+    let mut rounds = 64 - count.leading_zeros();
+    while rounds > 0 && width < count {
+        rounds = rounds - 1;
+        let mut i = 0;
+        let mut left = 0;
+        let mut right = 0;
+        let mut a = 0;
+        let mut b = 0;
+        while i < count {
+            if left == 0 && right == 0 {
+                a = i;
+                b = i + width;
+                if b > count { b = count; }
+                left = b - a;
+                right = count - b;
+                if right > width { right = width; }
+            }
+            let mut first = right == 0;
+            if left != 0 && right != 0 { first = marks_before(s, d, d.read_u32_le(from + 4 * a), d.read_u32_le(from + 4 * b)); }
+            if first == true {
+                d.write_u32_le(to + 4 * i, d.read_u32_le(from + 4 * a));
+                a = a + 1;
+                left = left - 1;
+            } else {
+                d.write_u32_le(to + 4 * i, d.read_u32_le(from + 4 * b));
+                b = b + 1;
+                right = right - 1;
+            }
+            i = i + 1;
+        }
+        let was = from;
+        from = to;
+        to = was;
+        width = width * 2;
+    }
+    return from;
+}
+
+fn marks_changed(d: &mut [u8], n: usize, known: usize) -> usize
+{
+    let mut i = 0;
+    let mut count = 0;
+    while i < known {
+        let state = d.read_u32_le(48 * i + 32);
+        if state == 2 || state == 3 && d.read_u64_le(48 * i + 16) != d.read_u64_le(48 * i + 24) {
+            d.write_u32_le(48 * n + 4 * count, i);
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    return count;
+}
+
+fn marks_rows(p: &[u8], r: usize, s: &[u8], d: &mut [u8], n: usize, count: usize) -> usize
+{
+    let order = marks_sort(s, d, n, count);
+    let rows = 80 * n + 24 * fresh_places(n);
+    let mut i = 0;
+    while i < count {
+        let mark = 48 * d.read_u32_le(order + 4 * i);
+        let a = d.read_u32_le(mark + 8);
+        let b = d.read_u32_le(mark + 12);
+        let score = d.read_u64_le(mark + 24);
+        let (rank, _) = row_rank(p, r, row_order(score), s[a..b], 0);
+        rows_set(d[rows..d.len()], i, score, rank, a, b, SCORES);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn marks_fresh(d: &mut [u8], n: usize, known: usize) -> usize
+{
+    let top = 56 * n;
+    let mut i = 0;
+    let mut count = 0;
+    while i < known {
+        if d.read_u32_le(48 * i + 32) == 2 {
+            let c = top + 24 * count;
+            d.write_u64_le(c, d.read_u64_le(48 * i));
+            d.write_u32_le(c + 8, d.read_u32_le(48 * i + 8));
+            d.write_u32_le(c + 12, d.read_u32_le(48 * i + 12));
+            d.write_u32_le(c + 20, i);
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    return count;
+}
+
+fn marks_beside(p: &mut [u8], side: usize, s: &[u8], d: &[u8], n: usize, known: usize, fresh: usize, first: usize) -> bool
+{
+    let top = 56 * n;
+    let size = p.read_u32_le(side + SIZE);
+    let mut held = first;
+    let mut i = 0;
+    while i < fresh {
+        let c = top + 24 * i;
+        let a = d.read_u32_le(c + 8);
+        let b = d.read_u32_le(c + 12);
+        let mut piece = 0;
+        if held != 0 && b - a > FAR_TEXT {
+            piece = held * UNIT;
+            held = p.read_u32_le(piece + 4);
+        }
+        let to = table_bucket(p, side, table_slot(size, d.read_u64_le(c)));
+        let good = table_scored(p, side, to, s[a..b], piece, d.read_u64_le(48 * d.read_u32_le(c + 20) + 24));
+        if good == false { return false; }
+        i = i + 1;
+    }
+    i = 0;
+    while i < known {
+        let mark = 48 * i;
+        if d.read_u32_le(mark + 32) == 3 && d.read_u64_le(mark + 16) != d.read_u64_le(mark + 24) {
+            let (_, hit, tail) = table_find(p, side, s[d.read_u32_le(mark + 8)..d.read_u32_le(mark + 12)], SCORES, d.read_u64_le(mark));
+            if hit == 0 { return false; }
+            p.write_u64_le(tail, d.read_u64_le(mark + 24));
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn marks_leave(p: &mut [u8], r: usize, s: &[u8], d: &[u8], known: usize) -> bool
+{
+    let mut i = 0;
+    while i < known {
+        let mark = 48 * i;
+        if d.read_u32_le(mark + 32) == 3 && d.read_u64_le(mark + 16) != d.read_u64_le(mark + 24) {
+            let a = d.read_u32_le(mark + 8);
+            let b = d.read_u32_le(mark + 12);
+            let gone = sorted_undo(p, r, s[a..b], b - a, 0, d.read_u64_le(mark + 16));
+            if gone == false { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn marks_ready(p: &mut [u8], r: usize, s: &[u8], d: &mut [u8], n: usize, count: usize, fresh: usize) -> (usize, bool)
+{
+    let rows = 80 * n + 24 * fresh_places(n);
+    let good = rows_ready(p, r, s, d[rows..d.len()], count, SCORES);
+    if good == false { return (0, false); }
+    let side = root_side(p, r);
+    if side == 0 || fresh == 0 { return (0, true); }
+    let (known, held) = fresh_ready(p, side, s, d[56 * n..d.len()], fresh, fresh, SCORES);
+    if known == fresh { return (held, true); }
+    rows_free(p, r, d[rows..d.len()], count, true);
+    return (0, false);
+}
+
+fn sorted_tidy(p: &mut [u8], r: usize) -> usize
+{
+    let side = root_side(p, r);
+    if side != 0 {
+        table_grow(p, side, SCORES);
+        return 0;
+    }
+    if p[r + DEEP] != 0 { sorted_side(p, r); }
+    return 0;
+}
+
+fn marks_apply(p: &mut [u8], r: usize, s: &[u8], d: &mut [u8], n: usize, known: usize, count: usize, fresh: usize, held: usize) -> bool
+{
+    let rows = 80 * n + 24 * fresh_places(n);
+    let filled = rows_fill(p, r, s, d[rows..d.len()], count, SCORES);
+    if filled == false { return false; }
+    let side = root_side(p, r);
+    if side != 0 {
+        let beside = marks_beside(p, side, s, d, n, known, fresh, held);
+        if beside == false { return false; }
+    }
+    return marks_leave(p, r, s, d, known);
+}
+
+fn marks_set(d: &mut [u8], h: usize, a: usize, b: usize, had: bool, was: usize, score: usize) -> usize
+{
+    let mut state = 2;
+    if had == true { state = 3; }
+    d.write_u64_le(0, h);
+    d.write_u32_le(8, a);
+    d.write_u32_le(12, b);
+    d.write_u64_le(16, was);
+    d.write_u64_le(24, score);
+    d.write_u32_le(32, state);
+    return 0;
+}
+
+fn sorted_enter(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], from: usize) -> usize
+{
+    if from == 0 { return kind_log(t, m, s); }
+    let score = d.read_u64_le(24);
+    let a = d.read_u32_le(8);
+    let b = d.read_u32_le(12);
+    return sorted_log(t, m, d, from, s[t[FROM]..t[UPTO]], s[a..b], score);
+}
+
+fn sorted_beside(p: &mut [u8], r: usize, v: &[u8], h: usize, score: usize, to: usize, held: usize) -> bool
+{
+    let side = root_side(p, r);
+    if side == 0 { return true; }
+    if to != 0 { return table_scored(p, side, to, v, held, score); }
+    let (_, hit, tail) = table_find(p, side, v, SCORES, h);
+    if hit == 0 { return false; }
+    p.write_u64_le(tail, score);
+    return true;
+}
+
+fn sorted_single(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], r: usize, from: usize) -> usize
+{
+    let mut path: [u32; 32];
+    let base = t[POOL];
+    let h = d.read_u64_le(0);
+    let a = d.read_u32_le(8);
+    let b = d.read_u32_le(12);
+    let score = d.read_u64_le(24);
+    let had = d.read_u32_le(32) == 3;
+    let (rank, _) = row_rank(m[base..m.len()], r, row_order(score), s[a..b], 0);
+    let (far, whole) = text_hold(m[base..m.len()], s[a..b]);
+    let mut to = 0;
+    let mut k = 0;
+    if whole == true {
+        let (x, y) = row_room(m[base..m.len()], r, rank, text_size(b - a) + 8, path[0..32], SCORES);
+        to = x;
+        k = y;
+    }
+    let side = root_side(m[base..m.len()], r);
+    let mut beside = 0;
+    let mut held = 0;
+    if to != 0 && side != 0 && had == false {
+        let (x, y) = table_ready(m[base..m.len()], side, b - a, 8, h);
+        beside = x;
+        held = y;
+    }
+    if to == 0 || side != 0 && had == false && beside == 0 {
+        if far != 0 { pool_give(m[base..m.len()], far * UNIT); }
+        if to != 0 && m.read_u32_le(base + r + TREE) == 0 { pool_give(m[base..m.len()], to); }
+        return 2;
+    }
+    sorted_enter(t, m, s, d, from);
+    row_fill(m[base..m.len()], r, path[0..32], to, k, s[a..b], far, score, SCORES);
+    let good = sorted_beside(m[base..m.len()], r, s[a..b], h, score, beside, held);
+    if good == false { return 3; }
+    if had == true {
+        let gone = sorted_undo(m[base..m.len()], r, s[a..b], b - a, 0, d.read_u64_le(16));
+        if gone == false { return 3; }
+    }
+    sorted_tidy(m[base..m.len()], r);
+    return 1;
+}
+
+fn sorted_come(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], found: usize, from: usize, record: bool) -> usize
+{
+    if found != 0 { return sorted_single(t, m, s, d, found, from); }
+    let r = kind_begin(t, m, s[t[FROM]..t[UPTO]], SORTED_KIND, record);
+    if r == 0 { return 2; }
+    let done = sorted_single(t, m, s, d, r, from);
+    if done == 2 { root_drop(m[t[POOL]..m.len()], r); }
+    if done != 1 { return done; }
+    let known = kind_adopt(t, m, s[t[FROM]..t[UPTO]], r, SORTED_KIND, 0);
+    if known == false { return 3; }
+    return 1;
+}
+
+fn sorted_need(p: &[u8], r: usize, n: usize) -> usize
+{
+    let mut groups = 1;
+    if r != 0 { groups = p.read_u32_le(r + TOTAL) + 1; }
+    if groups > n { groups = n; }
+    return marks_need(n, groups);
+}
+
+fn sorted_change(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], found: usize, n: usize, known: usize, record: bool) -> usize
+{
+    let base = t[POOL];
+    let key = t[FROM];
+    let end = t[UPTO];
+    let count = marks_changed(d, n, known);
+    if count == 0 { return 1; }
+    let mut r = found;
+    if r == 0 {
+        r = kind_begin(t, m, s[key..end], SORTED_KIND, record);
+        if r == 0 { return 2; }
+    }
+    marks_rows(m[base..m.len()], r, s, d, n, count);
+    let come = marks_fresh(d, n, known);
+    let (held, good) = marks_ready(m[base..m.len()], r, s, d, n, count, come);
+    if good == false {
+        if found == 0 { root_drop(m[base..m.len()], r); }
+        return 2;
+    }
+    kind_log(t, m, s);
+    if found == 0 {
+        let adopted = kind_adopt(t, m, s[key..end], r, SORTED_KIND, 0);
+        if adopted == false { return 3; }
+    }
+    let whole = marks_apply(m[base..m.len()], r, s, d, n, known, count, come, held);
+    if whole == false { return 3; }
+    sorted_tidy(m[base..m.len()], r);
+    return 1;
+}
+
 fn sorted_more(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], set: usize, a: usize, b: usize, c: usize, e: usize) -> usize
 {
     let base = t[POOL];
     let (good, by) = score_read(s[a..b]);
     if good != 1 { return sorted_unreal(d); }
-    let need = t[TAKEN] + 256;
+    let need = t[TAKEN] + 512;
     if need > d.len() { return more(t, d, need); }
-    let room = kinds_ready(t, m, t[TAKEN]);
+    let (room, record) = kinds_room(t, m, t[TAKEN]);
     if room == false { return exhausted(t, d); }
     let key = t[FROM];
     let end = t[UPTO];
-    let (state, found) = kind_open(t, m, s[key..end], SORTED_KIND);
+    let (state, r) = kind_open(t, m, s[key..end], SORTED_KIND);
     if state == 2 { return mistyped(d); }
-    let mut r = found;
-    let mut had = false;
-    let mut was = 0;
-    if state == 1 {
-        let (x, y) = sorted_find(m[base..m.len()], r, s[c..e]);
-        had = x;
-        was = y;
-    }
+    let h = hashed(s[c..e], table_seed(m[base..m.len()]));
+    let (had, was) = marks_find(m[base..m.len()], r, s[c..e], h);
     let mut score = by;
     if had == true { score = real_add(was, by); }
     let bad = real_nan(score);
@@ -349,16 +750,10 @@ fn sorted_more(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], set: usize, 
     let go = sorted_step(set, had, was, score);
     if go == false { return none(d); }
     if had == false || score != was {
-        if state == 0 {
-            r = kind_make(t, m, s[key..end], SORTED_KIND);
-            if r == 0 { return exhausted(t, d); }
-        }
-        let done = sorted_put(m[base..m.len()], r, s[c..e], e - c, 0, score, had, was);
-        if done == false {
-            kind_end(t, m, s[key..end], r);
-            return exhausted(t, d);
-        }
-        sorted_log(t, m, d, 0, s[key..end], s[c..e], score);
+        marks_set(d, h, c, e, had, was, score);
+        let done = sorted_come(t, m, s, d, r, 128, record);
+        if done == 2 { return exhausted(t, d); }
+        if done == 3 { return kind_broken(t, d); }
     }
     return score_put(d, 0, score);
 }
@@ -397,43 +792,37 @@ fn sorted_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         let (good, _) = score_read(s[a..b]);
         if good != 1 { return sorted_unreal(d); }
     }
-    if count > 2 && t[TAKEN] + 64 > d.len() { return more(t, d, t[TAKEN] + 64); }
-    let room = kinds_ready(t, m, t[TAKEN] * 2);
+    let n = count / 2;
+    if n > 1 && marks_need(n, 1) > d.len() { return more(t, d, marks_need(n, 1)); }
+    let (room, record) = kinds_room(t, m, t[TAKEN] * 2);
     if room == false { return exhausted(t, d); }
-    let (state, found) = kind_open(t, m, s[key..end], SORTED_KIND);
+    let (state, r) = kind_open(t, m, s[key..end], SORTED_KIND);
     if state == 2 { return mistyped(d); }
-    let mut r = found;
-    if state == 0 {
-        if set & 2 != 0 { return integral(d, 0); }
-        r = kind_make(t, m, s[key..end], SORTED_KIND);
-        if r == 0 { return exhausted(t, d); }
+    if state == 0 && set & 2 != 0 { return integral(d, 0); }
+    let need = sorted_need(m[base..m.len()], r, n);
+    if n > 1 && need > d.len() { return more(t, d, need); }
+    let (known, fresh, moved) = marks_read(m[base..m.len()], r, s, d, first, n, set);
+    if fresh + moved != 0 {
+        let mut done = 0;
+        if n == 1 { done = sorted_come(t, m, s, d, r, 0, record); } else { done = sorted_change(t, m, s, d, r, n, known, record); }
+        if done == 2 { return exhausted(t, d); }
+        if done == 3 { return kind_broken(t, d); }
     }
-    at = first;
-    left = count;
-    let mut fresh = 0;
-    let mut moved = 0;
-    while left > 0 {
-        let before = at;
-        let (x, a, b) = item(s, at);
-        let (y, c, e) = item(s, x);
-        at = y;
-        let (_, score) = score_read(s[a..b]);
-        let (had, was) = sorted_find(m[base..m.len()], r, s[c..e]);
-        let go = sorted_step(set, had, was, score);
-        if go == true && (had == false || was != score) {
-            let done = sorted_put(m[base..m.len()], r, s[c..e], e - c, 0, score, had, was);
-            if done == false {
-                let ended = kind_end(t, m, s[key..end], r);
-                if ended == true || fresh + moved == 0 { return exhausted(t, d); }
-                return kind_partly(t, m, s, d, t[ARGC] - left, before);
-            }
-            if had == true { moved = moved + 1; } else { fresh = fresh + 1; }
-        }
-        left = left - 2;
-    }
-    if fresh + moved != 0 { kind_log(t, m, s); }
     if set & 16 != 0 { return integral(d, fresh + moved); }
     return integral(d, fresh);
+}
+
+fn sorted_whole(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], first: usize, n: usize) -> usize
+{
+    let base = t[POOL];
+    if marks_need(n, 1) > d.len() { return more(t, d, marks_need(n, 1)); }
+    let (room, record) = kinds_room(t, m, t[TAKEN] * 2);
+    if room == false { return exhausted(t, d); }
+    let (known, _, _) = marks_read(m[base..m.len()], 0, s, d, first, n, 0);
+    let done = sorted_change(t, m, s, d, 0, n, known, record);
+    if done == 2 { return exhausted(t, d); }
+    if done == 3 { return kind_broken(t, d); }
+    return integral(d, n);
 }
 
 fn sorted_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
@@ -452,14 +841,12 @@ fn sorted_drop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         let (had, was) = sorted_find(m[base..m.len()], r, s[a..b]);
         if had == true {
             let (rank, _) = row_rank(m[base..m.len()], r, row_order(was), s[a..b], 0);
+            if gone == 0 { kind_log(t, m, s); }
             sorted_cut(m[base..m.len()], r, rank, 1);
             gone = gone + 1;
         }
     }
-    if gone != 0 {
-        kind_log(t, m, s);
-        kind_end(t, m, s[t[FROM]..t[UPTO]], r);
-    }
+    if gone != 0 { kind_end(t, m, s[t[FROM]..t[UPTO]], r); }
     return integral(d, gone);
 }
 
@@ -709,13 +1096,16 @@ fn sorted_emit_back(m: &[u8], base: usize, d: &mut [u8], out: usize, r: usize, f
     return end;
 }
 
-fn sorted_store(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u8], r: usize, from: usize, to: usize) -> usize
+fn sorted_none(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8]) -> usize
+{
+    cache_drop(t, m[0..t[POOL]], key);
+    return integral(d, 0);
+}
+
+fn sorted_store(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u8], r: usize, from: usize, to: usize, record: bool) -> usize
 {
     let base = t[POOL];
-    if from >= to {
-        cache_drop(t, m[0..base], key);
-        return integral(d, 0);
-    }
+    if from >= to { return sorted_none(t, m, d, key); }
     let q = root_new(m[base..m.len()], SORTED_KIND, hashed(key, t[SEED]));
     if q == 0 { return exhausted(t, d); }
     let mut i = from;
@@ -729,9 +1119,8 @@ fn sorted_store(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u8],
         }
         i = i + 1;
     }
-    let good = kind_adopt(t, m, key, q, SORTED_KIND, 0);
+    let good = kind_finish(t, m, s, key, q, SORTED_KIND, 0, record);
     if good == false { return exhausted(t, d); }
-    kind_log(t, m, s);
     return integral(d, to - from);
 }
 
@@ -833,14 +1222,16 @@ fn sorted_range(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize
         let fine = sorted_checked(s, a, b, c, e, by);
         if fine == false { return sorted_unranged(d, by); }
     }
+    let mut record = false;
     if verb == ZRANGESTORE {
-        let room = kinds_ready(t, m, t[TAKEN]);
+        let (room, held) = kinds_room(t, m, t[TAKEN]);
+        record = held;
         if room == false { return exhausted(t, d); }
     }
     let (state, r) = kind_open(t, m, s[key..end], SORTED_KIND);
     if state == 2 { return mistyped(d); }
     if state == 0 {
-        if verb == ZRANGESTORE { return sorted_store(t, m, d, s[t[FROM]..t[UPTO]], s, 0, 0, 0); }
+        if verb == ZRANGESTORE { return sorted_store(t, m, d, s[t[FROM]..t[UPTO]], s, 0, 0, 0, record); }
         return heading(d, 0, 0);
     }
     let total = m.read_u32_le(base + r + TOTAL);
@@ -869,7 +1260,7 @@ fn sorted_range(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize
             }
         }
     }
-    if verb == ZRANGESTORE { return sorted_store(t, m, d, s[t[FROM]..t[UPTO]], s, r, from, to); }
+    if verb == ZRANGESTORE { return sorted_store(t, m, d, s[t[FROM]..t[UPTO]], s, r, from, to, record); }
     if from >= to { return heading(d, 0, 0); }
     let need = sorted_weigh(m[base..m.len()], r, from, to) + 64;
     if need > d.len() { return more(t, d, need); }
@@ -955,8 +1346,8 @@ fn sorted_pop(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize) 
     if need > d.len() { return more(t, d, need); }
     let mut out = heading(d, 0, want * 2);
     if verb == ZPOPMAX { out = sorted_emit_back(m, base, d, out, r, from, from + want, 1); } else { out = sorted_emit(m, base, d, out, r, from, from + want, 1); }
-    sorted_cut(m[base..m.len()], r, from, want);
     kind_log_cut(t, m, d[out..d.len()], false, s[t[FROM]..t[UPTO]], want, is(verb, ZPOPMAX));
+    sorted_cut(m[base..m.len()], r, from, want);
     kind_end(t, m, s[t[FROM]..t[UPTO]], r);
     return out;
 }
@@ -1016,8 +1407,8 @@ fn sorted_pop_first(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usiz
             out = bulk(d, out, s[c..e]);
             out = heading(d, out, want);
             if side == MAX { out = sorted_emit_back(m, base, d, out, r, from, from + want, 2); } else { out = sorted_emit(m, base, d, out, r, from, from + want, 2); }
-            sorted_cut(m[base..m.len()], r, from, want);
             kind_log_cut(t, m, d[out..d.len()], false, s[c..e], want, is(side, MAX));
+            sorted_cut(m[base..m.len()], r, from, want);
             kind_end(t, m, s[c..e], r);
             return out;
         }
@@ -1046,8 +1437,8 @@ fn sorted_wait(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], verb: usize)
             let head = heading(d, 0, 3);
             let named = bulk(d, head, s[a..b]);
             let out = sorted_one(m, base, d, named, spot, 1);
-            sorted_cut(m[base..m.len()], r, index, 1);
             kind_log(t, m, s);
+            sorted_cut(m[base..m.len()], r, index, 1);
             kind_end(t, m, s[a..b], r);
             return out;
         }

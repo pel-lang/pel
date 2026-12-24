@@ -1,8 +1,0 @@
-pub fn choose(x: usize, y: i32, z: usize) -> (r: usize)
-    ensures y < 0 ==> r == x, y >= 0 ==> r == z
-{
-    if y < 0 {
-        return x;
-    }
-    return z;
-}
