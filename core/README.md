@@ -414,6 +414,20 @@ other files under `Pieces`, and a bundle holds them as `piece00.holproof` and
 so on. There are at most 48. Programs with system calls are divided in the same
 way, and each system call has its own proof.
 
+Each run that proves something ends with a line such as
+
+```text
+run: no switches; compiler 72197da1; stored answers used for 12 searches and 3 proofs
+```
+
+It names the switches of the compiler and the prover that are not at their usual value, the
+commit that the tools were built from, with a `+` if the sources had changes, and whether
+remembered scripts and proofs were allowed or used. The tools print the switches that they
+read themselves, see `pel-core switches` and `pel-prover --switches`. A new switch of the
+compiler needs a row in `core/src/switch.rs`. A setting that begins with `PEL_` and that
+nothing reads stops the run with an error. A remembered script is only found again by a
+compiler with the same switches. `python3 -IB core/switches.py` prints the line alone.
+
 The proofs take up to about 2 GB. `PEL_CACHE_SIZE` sets another number of
 gigabytes, from 1 to 1024. The scripts take up to a sixteenth of that. The
 entries that nobody used for the longest time leave first.

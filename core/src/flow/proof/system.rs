@@ -803,7 +803,7 @@ qed
             _ => format!("unfold_at gave [give{tag}_def]; unfold [agreed_def]; conjs >> assumption"),
         };
         let calm = "{ assumption | simp }";
-        let tables = self.data.addresses();
+        let tables = self.data.filled(&self.addresses());
         let ran = match self.tall {
             true => "apply run0 >> assumption".to_string(),
             false => format!("have face \"meets{tag} (places {ring} h p (p + {n})){tables} (within p (p + {n}) (fetch h)) p\" {{ apply placed{tag} >> assumption }}; unfold_last [meets{tag}_def]; apply face >> assumption"),

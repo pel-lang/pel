@@ -191,6 +191,17 @@ impl Flow {
         })
     }
 
+    pub(super) fn exact(&mut self, fact: Fact) -> Vec<Fact> {
+        let mut all = Vec::new();
+        self.subterms(fact.0, &mut all);
+        self.subterms(fact.2, &mut all);
+        let pairs = all.into_iter().filter_map(|x| match self.node(x) {
+            Node::Sub(a, b) => Some(Fact(b, Cmp::Le, a)),
+            _ => None,
+        });
+        pairs.collect()
+    }
+
     pub(super) fn subterms(&mut self, x: Term, out: &mut Vec<Term>) {
         if let Node::Spec(_, list) = self.node(x) {
             for actual in self.lists[list].clone() {

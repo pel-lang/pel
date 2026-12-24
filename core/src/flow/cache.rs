@@ -27,13 +27,14 @@ const SEARCH: [(&str, &str); 18] = [
     ("flow.rs", include_str!("../flow.rs")),
     ("contract.rs", include_str!("../contract.rs")),
 ];
-const REST: [(&str, &str); 33] = [
+const REST: [(&str, &str); 34] = [
     ("build.rs", include_str!("build.rs")),
     ("checks.rs", include_str!("checks.rs")),
     ("data.rs", include_str!("data.rs")),
     ("drive.rs", include_str!("drive.rs")),
     ("emit.rs", include_str!("emit.rs")),
     ("emit/rooms.rs", include_str!("emit/rooms.rs")),
+    ("grow.rs", include_str!("grow.rs")),
     ("inline.rs", include_str!("inline.rs")),
     ("lane.rs", include_str!("lane.rs")),
     ("left.rs", include_str!("left.rs")),
@@ -104,7 +105,9 @@ pub fn open(folder: &Path, again: &[String]) {
     if folder == Path::new("-") {
         return;
     }
-    let (salt, whole) = salts(frames, &SEARCH, &REST);
+    let mut other = frames.clone();
+    other.extend(crate::switch::changed());
+    let (salt, whole) = salts(&other, &SEARCH, &REST);
     let _ = SESSION.set(Session {
         store: Store::open(folder, "goals", room() / 16),
         salt,
@@ -390,6 +393,7 @@ mod tests {
     fn the_search_uses_only_files_of_its_key() {
         let foreign = [
             "all", "bytes", "entry", "field", "first", "insert", "lines", "push", "put", "repeat",
+            "values",
         ];
         let ours = SEARCH.iter().flat_map(|s| functions(s.1));
         let ours = ours.collect::<BTreeSet<_>>();

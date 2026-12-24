@@ -4,9 +4,11 @@ import functools
 import hashlib
 import json
 import os
+import queue
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -15,8 +17,11 @@ import tempfile
 import time
 import threading
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import switches
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -123,12 +128,8 @@ def huge_pages(path="/sys/kernel/mm/transparent_hugepage/enabled"):
         return False
 
 
-def environment():
-    kept = {
-        key: value
-        for key, value in os.environ.items()
-        if key in ("PEL_WORKERS", "PEL_CACHE_SIZE") or not key.startswith("PEL_")
-    }
+def environment(folder):
+    kept = switches.environment(folder)
     if huge_pages():
         kept.setdefault("GLIBC_TUNABLES", HUGE_PAGES)
     return kept
@@ -159,8 +160,9 @@ def artifact(path, limit):
         raise Rejected(f"cannot read {path.name}: {e.strerror}") from e
 
 
-def invoke(*args):
-    p = subprocess.run(args, env=environment(), capture_output=True)
+def invoke(*args, home=None):
+    home = home or Path(args[0]).parent
+    p = subprocess.run(args, env=environment(home), capture_output=True)
     if p.returncode:
         raise Rejected(
             (p.stderr or p.stdout).decode(errors="replace").rstrip()
@@ -190,10 +192,25 @@ class Worker:
     def __init__(self, *args):
         self.program = Path(args[0])
         self.process = subprocess.Popen(
-            args, env=environment(), stdin=subprocess.PIPE, stdout=subprocess.PIPE
+            args,
+            env=environment(self.program.parent),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
         )
+        self.stopped = False
+        self.last = None
+
+    def stop(self):
+        self.stopped = True
+        self.process.kill()
 
     def close(self):
+        if self.stopped:
+            self.process.wait()
+            with contextlib.suppress(BrokenPipeError):
+                self.process.stdin.close()
+            self.process.stdout.close()
+            return
         self.process.stdin.close()
         try:
             code = self.process.wait(timeout=15)
@@ -203,7 +220,7 @@ class Worker:
             raise
         finally:
             self.process.stdout.close()
-        if code:
+        if code not in (0, -signal.SIGINT):
             raise RuntimeError(f"worker exited with {code}")
 
     def read(self, length):
@@ -653,6 +670,7 @@ def check_again(checker, proofs, image, sha):
         sha,
         *(("--pieces", str(pieces)) if pieces else ()),
         *(arg for p in proofs for arg in (p.path, p.sha)),
+        home=ROOT / "target/release",
     ).decode()
 
 
@@ -691,6 +709,7 @@ def build_native(binary, records=False):
                 "--out",
                 fresh,
                 *rooms,
+                home=binary,
             )
             fresh.replace(out)
     return out
@@ -714,7 +733,7 @@ def check_native(checker, proofs, image, sha, claim=None):
     command += [HERE / "examples/checker/logic.trace", image, sha]
     command += ["--pieces", str(pieces)] if pieces else []
     command += [arg for p in proofs for arg in (p.path, p.sha)]
-    run = subprocess.run(command, env=environment(), capture_output=True)
+    run = subprocess.run(command, env=environment(ROOT / "target/release"), capture_output=True)
     why = run.stderr.decode(errors="replace").strip()
     if run.returncode == 1 and why.startswith("rejected: "):
         raise Rejected(why)
@@ -733,6 +752,7 @@ LEAF, CALLER = "16", "18"
 class Compiler:
     def __init__(self, binary, store, budget=32 << 20):
         self.store = store
+        self.home = Path(binary).resolve().parent
         self.binary = store / "pel-core"
         shutil.copyfile(binary, self.binary)
         self.binary.chmod(0o500)
@@ -777,7 +797,7 @@ class Compiler:
                     command.append(path)
                 else:
                     command.append(folder if arg is OUTPUT else arg)
-            invoke(self.binary, *command)
+            invoke(self.binary, *command, home=self.home)
             result = tuple((folder / path).read_bytes() for path in outputs)
         size = sum(len(b) for b in (*args, *result) if isinstance(b, bytes))
         with self.lock:
@@ -802,14 +822,35 @@ class Replay:
 
     def start(self, proofs):
         prefix = tuple(expand(proofs))
-        self.pending.append((prefix, self.pool.submit(self.worker.prepare, prefix)))
+        self.worker.last = self.pool.submit(self.worker.prepare, prefix)
+        self.pending.append((prefix, self.worker.last))
+
+    def follow(self, known, parts):
+        length = len(expand(known))
+        for jobs in iter(parts.get, None):
+            self.pending = [p for p in self.pending if len(p[0]) <= length]
+            made, sent = [], 0
+            for job in jobs:
+                while not job.done():
+                    busy = [j for j in (self.worker.last,) if j and not j.done()]
+                    if not busy and len(made) > sent:
+                        self.start([*known, *made])
+                        sent = len(made)
+                    else:
+                        wait([job, *busy], return_when=FIRST_COMPLETED)
+                if job.exception():
+                    break
+                made.append(job.result()[0])
+            if len(made) > sent:
+                self.start([*known, *made])
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *exc):
-        for _, job in self.pending:
-            job.exception()
+    def __exit__(self, kind, *rest):
+        if kind is None or not issubclass(kind, Rejected) or issubclass(kind, Refused):
+            for _, job in self.pending:
+                job.exception()
 
     def finish(self, proofs, request):
         proofs = expand(proofs)
@@ -824,6 +865,8 @@ class Replay:
             early += elapsed
             steps += reply["Replayed"]
         start = time.perf_counter()
+        if self.worker.last is not None:
+            self.worker.last.exception()
         receipt = self.worker.receive(request)
         tail = measure(start)
         if fresh:
@@ -860,6 +903,9 @@ class Session(contextlib.ExitStack):
         self.asked = ("frames",) if frames else ()
         self.weakened = []
         self.chosen = False
+        self.heard = None
+        self.receiver = None
+        self.stored = [0, 0]
         self.cache = shared_cache() if cache is OUTPUT else cache
         try:
             self.bin = binaries.resolve()
@@ -896,6 +942,16 @@ class Session(contextlib.ExitStack):
             self.close()
             raise
 
+    def __exit__(self, *exc):
+        if self.receiver and self.receiver.last and not self.receiver.last.done():
+            self.receiver.stop()
+        return super().__exit__(*exc)
+
+    def line(self):
+        goals, units = self.stored
+        used = f"used for {goals} searches and {units} proofs" if goals or units else "allowed, none counted"
+        return switches.line(self.bin, used if self.cache else "off")
+
     def worker(self, *cmd):
         child = Worker(self.bin / cmd[0], *cmd[1:])
         self.callback(child.close)
@@ -913,7 +969,7 @@ class Session(contextlib.ExitStack):
     def propose(self, source, image, destination, *again):
         again = (*self.asked, *again)
         stored = (self.cache or "-", *again) if self.cache or again else ()
-        files = (*SCRIPTS, "reasons.txt", "origins.tsv", "search.txt")
+        files = (*SCRIPTS, "reasons.txt", "found.tsv", "origins.tsv", "search.txt")
         if image is None:
             files = (*CONTRACT, "body.bin", "body.txt", *files)
             args = (WHOLE[self.division], source, OUTPUT)
@@ -923,6 +979,7 @@ class Session(contextlib.ExitStack):
         made = self.compiler.render(files, *args, *stored)
         made = dict(zip(files, made, strict=True))
         head, *reused = made.pop("search.txt").decode().splitlines() or ["0 0"]
+        self.stored[0] += int(head.split()[0])
         changed = False
         for name, text in made.items():
             path = destination / name
@@ -985,7 +1042,7 @@ class Session(contextlib.ExitStack):
             raise explain(e, *rows) from e
         return demands, checks, hit + cached, measure(start)
 
-    def divide(self, common, folder):
+    def divide(self, common, folder, parts):
         text = (folder / "pieces.thy").read_bytes()
         jobs = {}
 
@@ -998,12 +1055,13 @@ class Session(contextlib.ExitStack):
             script, text = text[: int(size)], text[int(size) :]
             chosen = [part.split(",") if part else [] for part in (proves, uses)]
             jobs[name] = self.builders.submit(build, name, script, *chosen)
+        parts.put(list(jobs.values()))
         failures = [e for job in jobs.values() if (e := job.exception())]
         if failures:
             raise failures[0]
         return [job.result()[0] for job in jobs.values()]
 
-    def certify(self, common, folder, renew):
+    def certify(self, common, folder, renew, parts):
         start = time.perf_counter()
         while True:
             try:
@@ -1012,7 +1070,7 @@ class Session(contextlib.ExitStack):
                     common,
                     [(folder / "candidate.thy").read_bytes()],
                     "exact_image",
-                    pieces=self.divide(common, folder),
+                    pieces=self.divide(common, folder, parts),
                 )
                 return node, hit, measure(start)
             except Rejected as e:
@@ -1133,6 +1191,7 @@ class Session(contextlib.ExitStack):
                         f"holcheck accepts, Go refuses: {e.whole}"
                     ) from e
             raise
+        self.stored[1] += metrics.get("ReusedUnits", 0)
         receipt.update(
             Input=None if source is None else digest(source),
             Mode=mode,
@@ -1367,18 +1426,25 @@ class Session(contextlib.ExitStack):
             if relation is not None:
                 (folder / "relation.pel").write_bytes(relation[1])
                 client = self.compiler.relation(relation, source)
+            if self.receiver.last is None:
+                replay.start(self.base)
             renew, goals, renewed = self.generate(source, image, folder)
             self.places = (folder / "reasons.txt").read_text()
+            rows = (folder / "found.tsv").read_text().splitlines()
+            self.found = [tuple(row.split("\t", 2)) for row in rows]
             prepared = measure(start)
             reference, ref_hit = self.refer(folder)
             common = [*self.base, reference]
             if not ref_hit:
                 replay.start(common)
-            certificate = self.pool.submit(self.certify, common, folder, renew)
+            parts = queue.SimpleQueue()
+            certificate = self.pool.submit(self.certify, common, folder, renew, parts)
+            certificate.add_done_callback(lambda _: parts.put(None))
             try:
                 demands, checks, hits, safety = self.authorize(common, folder)
                 if hits < 2 and not certificate.done():
                     replay.start([*common, demands, checks])
+                replay.follow([*common, demands, checks], parts)
             finally:
                 certificate.exception()
             candidate, hit, machine = certificate.result()
@@ -1420,6 +1486,8 @@ class Session(contextlib.ExitStack):
                 hits += int(hit1) + int(hit2)
             if callers:
                 hits += self.link(folder, proofs, callers)
+            if self.heard:
+                self.heard(measure(start) / 1000)
             return self.accept(
                 folder,
                 proofs,
@@ -1657,6 +1725,7 @@ def main():
         if session.chosen:
             text = "the claim holds only for starts with ghosts that meet 'requires'"
             print(f"note: {text}, see ghosts_chosen in reference.thy", file=sys.stderr)
+        print(session.line(), file=sys.stderr)
         print(json.dumps(receipt, indent=2))
 
 
@@ -1665,5 +1734,5 @@ if __name__ == "__main__":
         main()
     except Rejected as e:
         sys.exit(e.whole if "--verbose" in sys.argv else str(e))
-    except OSError as e:
+    except (OSError, switches.Unknown) as e:
         sys.exit(str(e))

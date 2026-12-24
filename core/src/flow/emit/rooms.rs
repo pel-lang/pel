@@ -28,7 +28,7 @@ impl Table {
 }
 
 pub(super) fn wanted() -> bool {
-    std::env::var("PEL_JUMP").map_or(true, |v| v != "0")
+    crate::switch::on("PEL_JUMP")
 }
 
 #[derive(Default)]

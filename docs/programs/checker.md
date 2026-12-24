@@ -242,6 +242,10 @@ large for `holcheck`. `core/verify.py --records` and `core/tests/whole.py
 - **What a line of the file says holds too.** A second theorem goes from the bytes to the logic:
   if the claim holds for the bytes that were read, every theorem line after `logic.trace` writes down a statement
   that the rules prove (`every_line_holds`).
+  The proof found eight conditions that the claim did not have at first, though the program always
+  met them. The worst: no node was fixed as the empty list, so a theorem with a hypothesis could
+  count as one without. `test_each_condition_on_the_text_is_needed` leaves out one
+  condition at a time and checks that the proof stops there.
 - **What `holrecords` claims.** The contract of `check_parts` says, for each file after
   `logic.trace`: if the file is accepted, it begins with the header, it was read to its
   end, and for every `theorem` and `lemma` line in it the store has a theorem without
@@ -413,16 +417,60 @@ the JSON reader 36 minutes, with up to 2.7 GB of memory.
 
 ## What you still have to believe
 
-The goal is one theorem about the machine code of `holrecords`: **if it ends with 0, then for
-every `theorem` and `lemma` line that it read after `logic.trace`, the statement that this line writes down is
-provable by the rules in [rules.thy](../../prover/theories/provable/rules.thy).** This theorem is not
-finished. Proved is everything from the contract on: if `shown_files` holds for the bytes that were
-read, every such line writes down a provable statement (`every_line_holds` in
-[said.thy](../../prover/theories/provable/said.thy), read by Go and Python). Open is the last step,
-from the machine code of the whole linked image to this contract.
+The goal is one theorem about the file that Linux runs: **if the process ends with status 0, then for
+every `theorem` and `lemma` line that it read after the first 17,008 bytes, the statement that this line writes down is
+provable by the rules in [rules.thy](../../prover/theories/provable/rules.thy).**
 
-[text.thy](../../prover/theories/provable/text.thy) says in 19 rules which statement a line writes
-down. The checker's store, its tables and the contracts of its functions are not part of the goal,
+A stranger reads three files for it, about 420 lines:
+
+- [rules.thy](../../prover/theories/provable/rules.thy): the logic.
+- [text.thy](../../prover/theories/provable/text.thy): which statement a line writes down, in 19 rules.
+- [process.thy](../../core/examples/checker/process.thy): the promise about the process.
+
+`process.thy` has five parts:
+
+- **Calls.** The program makes only the calls `read`, `write`, `openat`, `close` and `mmap` (`calls_allowed`)
+  before it ends itself with `exit_group`.
+- **Answers.** What Linux does for each call (`system_answers`). `mmap` gives a room that is apart from everything else
+  and full of zeros, or it fails.
+- **Start.** What Linux puts on the stack: the number of arguments, their places, and the arguments, with a zero at
+  the end (`well_started`). The 4,096 bytes below may be used.
+- **Promise.** When the process ends by itself, it does so by `exit_group`, and with status 0 the lines hold
+  (`ends_well`). If a signal ends it, the status is not 0.
+  Between two calls it always comes to an end. That it does not make calls forever is not promised.
+- **Not empty.** Such a start exists, and so does an answer to each call.
+
+For the theorem, the tool writes the 880 bytes in front of the image behind these definitions, and the last line
+`policy image = process (start image)`. It takes the bytes from the file.
+
+The numbers in it are places in the machine:
+
+| Number | Meaning |
+| --- | --- |
+| 0, 8, 31 | registers: the result, the number of the system call, the end of the stack |
+| 41 to 53 | no real registers. The model counts there what was read and written and how many rooms there are, and where the input and output are |
+| 56, 57, 63, 64, 94, 222 | the numbers of the system calls in Linux |
+| 16,418 and 3 | what `mmap` is asked for: memory of its own that can be read and written |
+| 524,288 | how a file is opened: only for reading, and closed for other programs. No file is opened for writing |
+| 18,446,744,073,709,551,516 | -100: names of files start in the current folder |
+| 18,446,744,073,709,551,615 | -1: `mmap` gets no file |
+
+The first 17,008 bytes are `logic.trace`. The contract of `holrecords` says this, the page does
+not: the definitions in these bytes are read as text like all others.
+
+**macOS has a smaller promise**, [policy.thy](../../core/examples/checker/policy.thy). There the
+library of the system ends the process, so the page speaks about the result of the function `holrecords`
+and says how it must be called. The file for macOS is linked by the system's own tools.
+
+**The theorem is not finished.** Proved are both pages from the contract of `holrecords`, for every image with this
+contract (`test_the_process_follows_from_the_contract` and `test_the_page_follows_from_the_contract`). For
+Linux this includes the 880 bytes in front of the image, from the first instruction of the process
+([start.thy](../../core/examples/checker/process/start.thy)). For
+the step before, from the whole image for Linux to this contract, Go and Python accept the proof. Open is the one run
+that has both and is read by all three checkers. It takes the bytes from the file that `program.py` writes:
+`python3 core/tests/whole.py holrecords --system linux --page --python --records`.
+
+The checker's store, its tables and the contracts of its functions are not part of the page,
 so nobody has to read them for it. With the finished theorem, these nine things remain:
 
 1. **One other checker works:** the one in Go, the one in Python or an earlier `holrecords`.
@@ -431,8 +479,8 @@ so nobody has to read them for it. With the finished theorem, these nine things 
    higher-order logic with three axioms: functions with equal values are equal, there is an
    infinite type, and there is a choice function. Compare them with `fusion.ml`, the kernel of
    HOL Light, and with its three axioms. That the rules are free of contradiction is known
-   from set theory. Nothing here proves it. A test loosens four of the rules, one at a time,
-   and proves every statement with each of them ([false.thy](../../core/tests/false.thy)).
+   from set theory. Nothing here proves it. A test drops six conditions of the rules, one at a time,
+   and then proves every statement ([false.thy](../../core/tests/false.thy)).
 3. **`text.thy` reads a line as you do.** A test compares its rules, written once more by hand in
    Python, with what the Go and the Python checker read. They agree on each statement
    of the five base files ([trees.py](../../core/tests/trees.py)). A line with two blanks or an
@@ -442,10 +490,15 @@ so nobody has to read them for it. With the finished theorem, these nine things 
 4. **The definitions in the files mean what you think:** the numbers, the machine, the
    specification of a program. The theorem says "provable", not "true for real programs".
 5. **The model of the processor and of the system calls is right.** `read` returns the bytes of a
-   file, and the hardware does what the model says. The theorem ends with the result of the
-   function `holrecords`. The short start code that turns it into the exit status stays outside.
-6. **The file that runs is the one in the theorem.**
-7. **The bytes that were read are the files that you named,** each of them once.
+   file, and the hardware does what the model says. The whole input and the whole output are each
+   shorter than 2^63 bytes.
+   One point goes beyond the manual of Linux: `read` changes only the bytes that it reports, after an error none.
+6. **The file that runs is the one in the theorem,** and Linux loads it as its header says: all of it
+   in one piece, to be read and run but not written, starting at byte 4,096.
+7. **The bytes that were read are the files that you named,** each of them once. The page does not say
+   which files were opened, nor how much was read. A program that reads nothing and ends with 0 also
+   meets it. That `holrecords` reads at least `logic.trace` is in its contract, not on this page. If a
+   file changes while it is read, the theorem is about the bytes that `read` returned.
 8. **You look at the right line.** For a file without a `theorem` line the theorem says nothing. It
    says nothing about the printed text either.
 9. **Each constant in a statement has a type that it can have,** and each type has the right number of

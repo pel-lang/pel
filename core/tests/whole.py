@@ -1,9 +1,13 @@
 import argparse
 from pathlib import Path
 import sys
+import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify import Session, choose_native, imports
+import page
+import program
+from verify import NATIVE_ROOMS, RECORD_ROOMS, SYSTEM, Session, choose_native, imports
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -29,6 +33,10 @@ def main():
     parser.add_argument(
         "--records", action="store_true", help="check with holrecords, for large proofs"
     )
+    parser.add_argument(
+        "--page", action="store_true", help="end with the theorem that a stranger reads"
+    )
+    parser.add_argument("--system", choices=("macos", "linux"), default=SYSTEM)
     parser.add_argument("--no-cache", action="store_true", help="search every proof")
     args = parser.parse_args()
     checker = ROOT / "hol/check.py" if args.python else None
@@ -38,8 +46,20 @@ def main():
     with Session(args.bin, ROOT / "prover/theories", checker, **store) as session:
         for name in args.names:
             path = examples / f"{PROGRAMS[name]}.pel"
-            source = session.choose(path.read_bytes(), name, imports(path))
-            made = session.check(source)
+            source = session.choose(path.read_bytes(), name, imports(path, args.system))
+            ends = args.page and name == "holrecords"
+            code, more = b"", {}
+            if ends and args.system == "linux":
+                with tempfile.TemporaryDirectory() as folder:
+                    file = Path(folder) / name
+                    program.build(path, name, "linux", file, NATIVE_ROOMS | RECORD_ROOMS)
+                    code = file.read_bytes()[program.HEAD :]
+                more["image"] = code[page.STARTED :]
+            if ends:
+                front = args.system, code[: page.STARTED]
+                more["policy"] = page.page(*front)
+                more["proof"] = page.proof(*front) + page.APPLIES[args.system]
+            made = session.check(source, **more)
             asked = [
                 "OK",
                 *["Python"] * args.python,
@@ -50,6 +70,7 @@ def main():
             keys = ("Bytes", "Files", "Steps", "Image", "PreparationMs", "SourceMs")
             keys += ("MachineMs", "ReplayMs", "PythonMs", "PelMs", "TotalMs")
             print(name, *(f"{k}={made[k]}" for k in keys if k in made), flush=True)
+        print(session.line())
 
 
 if __name__ == "__main__":

@@ -49,8 +49,27 @@ const EXCEEDED: &str = "bytes of stack, but the bound is";
 
 pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
     let memo = &cache::Memo::default();
+    let mut found = attempted(src, goal, None, memo)?;
+    let effort = crate::switch::number("PEL_FIND");
+    let whole = matches!(goal, Goal::Proof | Goal::Apart);
+    if effort == 0 || found.lacking.is_empty() || !whole {
+        return Ok(found);
+    }
+    let asked = grow::Asked::new(&found.lacking, effort);
+    if let Ok(next) = attempted(src, goal, Some(&asked), memo) {
+        if next.lacking.len() < found.lacking.len() && next.image == found.image {
+            return Ok(next);
+        }
+    }
+    found.reasons = asked.noted(&found.reasons);
+    Ok(found)
+}
+
+type Asked<'a> = Option<&'a grow::Asked>;
+
+fn attempted(src: &str, goal: Goal, grown: Asked, memo: &cache::Memo) -> Result<Unit, String> {
     let (mut typed, mut limit) = (BTreeSet::new(), usize::MAX);
-    let mut found = compact(src, goal, &typed, Some(limit), memo)?;
+    let mut found = compact(src, goal, &typed, Some(limit), grown, memo)?;
     for _ in 0..ROUNDS {
         if !found.partial {
             return Ok(found);
@@ -58,13 +77,13 @@ pub fn compile(src: &str, goal: Goal) -> Result<Unit, String> {
         limit = found.unsolved;
         let mut wider = typed.clone();
         wider.extend(found.failed);
-        found = match compact(src, goal, &wider, Some(limit), memo) {
+        found = match compact(src, goal, &wider, Some(limit), grown, memo) {
             Ok(next) if !next.partial || next.unsolved < limit => next,
             _ => break,
         };
         typed = wider;
     }
-    compact(src, goal, &typed, None, memo)
+    compact(src, goal, &typed, None, grown, memo)
 }
 
 fn compact(
@@ -72,11 +91,13 @@ fn compact(
     goal: Goal,
     typed: &BTreeSet<String>,
     limit: Option<usize>,
+    grown: Asked,
     memo: &cache::Memo,
 ) -> Result<Unit, String> {
     let probe = proof::Probe {
         typed,
         limit,
+        grown,
         memo,
         src,
     };
@@ -182,6 +203,10 @@ fn arrange(
         function.effects = false;
         function.helpers.iter_mut().for_each(|f| f.effects = false);
     }
+    let grown = match probe.grown {
+        Some(asked) => asked.put(&mut function)?,
+        None => String::new(),
+    };
     if !probe.typed.is_empty() {
         let helpers = function.helpers.iter_mut().map(|f| &mut f.lemmas);
         for lemmas in helpers.chain([&mut function.lemmas]) {
@@ -434,14 +459,10 @@ fn arrange(
             segment.entry.extend(state);
         }
     }
-    proof::unit(
-        &mut parts,
-        &data,
-        &function,
-        words,
-        (goal != Goal::Outline, goal == Goal::Apart),
-        probe,
-    )
+    let solve = (goal != Goal::Outline, goal == Goal::Apart);
+    let mut unit = proof::unit(&mut parts, &data, &function, words, solve, probe)?;
+    unit.found = grown;
+    Ok(unit)
 }
 
 fn crowd(

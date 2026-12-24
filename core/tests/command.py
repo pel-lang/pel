@@ -1,14 +1,22 @@
+import contextlib
+import functools
 import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import switches
 import unneeded
+import verify
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
@@ -57,6 +65,116 @@ class Command(unittest.TestCase):
             self.assertIn(name, whole)
             self.assertIn("pel " + name, self.pel(name, "--help"))
 
+    def test_answer_of_the_prover_comes_first(self):
+        (self.work / "pair.pel").write_text(PAIR)
+        command = [sys.executable, "-IB", CORE / "pel.py", "check", "pair.pel", "halves"]
+        ours, theirs = os.openpty()
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=theirs, cwd=self.work)
+        shown = b""
+        os.set_blocking(ours, False)
+        with contextlib.suppress(OSError):
+            while more := os.read(ours, 4096):
+                shown += more
+        os.close(theirs)
+        os.close(ours)
+        self.assertEqual(done.returncode, 0)
+        self.assertRegex(shown.decode(), r"halves \.\.\..*the prover has a proof \(.* s\), the checker reads it \.\.\.")
+        self.assertRegex(done.stdout.decode(), r"\Ahalves: proved, ")
+
+    def test_pel_check_watch(self):
+        source = self.work / "pair.pel"
+        source.write_text("use half;\n" + PAIR)
+        (self.work / "half.pel").write_text("fn unused(x: usize) -> usize { return x; }\n")
+        command = [sys.executable, "-IB", CORE / "pel.py", "check", "pair.pel", "halves", "--watch"]
+        pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+        listen = functools.partial(signal.signal, signal.SIGINT, signal.SIG_DFL)
+        done = subprocess.Popen(command, cwd=self.work, start_new_session=True, preexec_fn=listen, **pipes)
+        self.addCleanup(done.kill)
+        answers = []
+        for text in (None, PAIR.replace("i in 0..text.len()", "i in 0..text.len() + 1"), PAIR.replace("pub fn halves", "pub fn other"), "fn (", PAIR.replace("{ out[i]", "{ out]i["), PAIR):
+            if text is not None:
+                source.write_text(text)
+            shown = ""
+            while "waiting for a change" not in shown:
+                line = done.stderr.readline()
+                self.assertTrue(line, shown)
+                shown += line
+            answers.append(shown)
+        source.unlink()
+        time.sleep(0.3)
+        source.write_text(PAIR.replace("7", "8"))
+        while "waiting for a change" not in done.stderr.readline():
+            pass
+        os.killpg(done.pid, signal.SIGINT)
+        out, left = done.communicate(timeout=60)
+        self.assertEqual(done.returncode, 0, left)
+        self.assertNotIn("Traceback", left)
+        parts = out.split(" changed\n")
+        self.assertEqual(len(parts), 7, out)
+        for i, words in enumerate(("halves: proved,", "halves: not proved", "has no function 'halves'", "", "line 5: ", "halves: proved,", "halves: proved,")):
+            self.assertIn(words, parts[i])
+        self.assertNotIn("proved,", parts[3] + parts[4])
+        self.pel("check", "pair.pel", "--watch", "--json", status=1)
+
+    def test_unknown_setting_stops_a_run(self):
+        (self.work / "pair.pel").write_text(PAIR)
+        with mock.patch.dict(os.environ, PEL_BLOCKS="1"):
+            for run in (("check", "pair.pel", "halves"), ("build", "--library", "pair.pel", "halves")):
+                self.assertIn("unknown setting PEL_BLOCKS", self.pel(*run, status=1))
+            runners = ("verify.py", "program.py", "tests/verification.py", "tests/command.py", "tests/submission.py", "tests/parallel.py")
+            for name in runners:
+                more = ["pair.pel", "halves", "--out", "x"] if name == "program.py" else ["pair.pel"] if name == "verify.py" else []
+                command = [sys.executable, "-IB", CORE / name, *more]
+                done = subprocess.run(command, cwd=self.work, capture_output=True, text=True, timeout=60)
+                with self.subTest(name=name):
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIn("unknown setting PEL_BLOCKS", done.stderr)
+
+    def test_every_proof_names_its_switches(self):
+        (self.work / "pair.pel").write_text(PAIR)
+        cache = str(self.work / "cache")
+        with mock.patch.dict(os.environ, PEL_CACHE=cache):
+            command = [sys.executable, "-IB", CORE / "pel.py", "check", "pair.pel", "halves", "--json"]
+            for extra, told, stored in (
+                ({}, "no switches", "allowed, none counted"),
+                ({"PEL_JUMP": "0", "PEL_FAST": "1"}, "PEL_JUMP=0, PEL_FAST=1", r"used for \d+ searches and \d+ proofs"),
+                ({"PEL_CACHE": "0"}, "no switches", "off"),
+            ):
+                command += ["--python"] * ("PEL_JUMP" in extra)
+                done = subprocess.run(command, env=os.environ | extra, cwd=self.work, capture_output=True, text=True)
+                self.assertTrue(json.loads(done.stdout)[0]["proved"])
+                last = done.stderr.splitlines()[-1]
+                self.assertRegex(last, rf"\Arun: {told}; compiler [0-9a-z +./]+; stored answers {stored}\Z")
+        tools = self.work / "tools"
+        tools.mkdir()
+        for name in ("pel-core", "pel-prover"):
+            shutil.copy(BIN / name, tools / name)
+        with mock.patch.dict(os.environ, PEL_COMMIT="0123abcd+"):
+            switches.record(tools)
+        self.assertEqual(switches.commit(tools), "0123abcd+")
+        shared = tools / "shared.txt"
+        os.link(tools / "built.txt", shared)
+        with mock.patch.dict(os.environ, PEL_COMMIT="89abcdef"):
+            switches.record(tools)
+        self.assertEqual(switches.commit(tools), "89abcdef")
+        self.assertTrue(shared.read_text().startswith("0123abcd+ "))
+        with open(tools / "pel-core", "ab") as file:
+            file.write(b"x")
+        self.assertEqual(switches.commit(tools), "not built with core/build.sh")
+
+    def test_tools_tell_the_switches_they_saw(self):
+        for name, value in (("PEL_JUMP", "0"), ("PEL_JUMP", "1"), ("PEL_TRACE", "2")):
+            with mock.patch.dict(os.environ, {name: value}):
+                self.assertEqual(switches.ask(BIN)[name][1], value)
+                self.assertEqual(switches.environment(BIN)[name], value)
+        self.assertEqual(switches.ask(BIN)["PEL_JUMP"], ("1", "1"))
+        read = set()
+        for path in [*CORE.rglob("*.py"), *(ROOT / "hol").glob("*.py"), *(ROOT / "hol").glob("*.go")]:
+            words = r"""(?:environ[^\n]{0,8}|Getenv\(|[({]\s*)["'](PEL_[A-Z_0-9]+)|"(PEL_[A-Z_0-9]+)" (?:not )?in os"""
+            read |= {a or b for a, b in re.findall(words, path.read_text())}
+        self.assertGreater(len(read), 8)
+        self.assertEqual(read - switches.SETTINGS - switches.names(BIN) - {"PEL_BLOCKS"}, set())
+
     def test_pel_check_and_verify(self):
         (self.work / "pair.pel").write_text(PAIR)
         text = self.pel("check", "pair.pel", "halves", "--out", "bundle")
@@ -65,7 +183,9 @@ class Command(unittest.TestCase):
         self.assertIn("result.0 == text.len() / 2", text)
         self.assertIn("what out holds afterwards", text)
         self.assertIn("pel verify bundle pair.pel", text)
-        self.assertIn("accepted", self.pel("verify", "bundle", "pair.pel", "halves"))
+        text = self.pel("verify", "bundle", "pair.pel", "halves")
+        self.assertIn("accepted", text)
+        self.assertIn("less than 2^63 bytes", text)
         said = json.loads(self.pel("verify", "bundle", "pair.pel", "halves", "--json"))
         self.assertTrue(said["accepted"])
         self.assertIn("refused", self.pel("verify", "bundle", "pair.pel", "plain", status=1))
@@ -306,12 +426,13 @@ class Command(unittest.TestCase):
         told = json.loads(done.stdout)
         self.assertTrue(told["finished"])
         self.assertEqual(told["pieces"], told["tried"])
+        self.assertEqual(told["claims"], [{"line": text[: text.index("pub fn sum")].count("\n") + 1, "function": "sum", "requires": 1, "ensures": 1}])
         self.assertEqual((told["alone"], told["unused_lemmas"]), ([], ["idle"]))
         found = [row["text"] for row in told["unneeded"]]
         self.assertIn("assert i < s.len();", found)
         self.assertIn("more(1, 2);", found)
         self.assertIn("b < 100", found)
-        self.assertEqual(len({"n <= i * 255", "n <= 255 * i"} & set(found)), 1)
+        self.assertLessEqual({"n <= i * 255", "n <= 255 * i"}, set(found))
         self.assertNotIn("s.len() < 1000", found)
         self.assertNotIn("result <= s.len() * 255", found)
         self.assertEqual(path.read_text(), text)
@@ -325,13 +446,18 @@ class Command(unittest.TestCase):
         (self.work / "less.pel").write_text(source.without(gone))
         self.assertIn("sum: proved", self.pel("check", "less.pel"))
         said = self.pel("check", "f.pel", "--unneeded")
+        self.assertTrue(said.startswith("kept as the claim: sum, 1 requires, 1 ensures\n"), said)
         self.assertIn("no function uses these lemmas: idle", said)
         self.assertIn("the file is not changed", said)
-        path.write_text(text.replace("n <= i * 255, n <= 255 * i, ", ""))
+        path.write_text(text.replace("result <= s.len() * 255", "result <= s.len() * 254"))
         self.assertIn("'sum' is not proved", self.pel("check", "f.pel", "--unneeded", status=1))
         path.write_text(text)
         self.assertIn("give it more with --seconds", self.pel("check", "f.pel", "--unneeded", "--seconds", "0", status=1))
         self.assertIn("looks at the whole file", self.pel("check", "f.pel", "sum", "--unneeded", status=1))
+        path.write_text("fn f(a: usize) -> usize { assert a <= a; return a; }\n")
+        bare = self.pel("check", "f.pel", "--unneeded")
+        self.assertTrue(bare.startswith("nothing to keep as the claim: "), bare)
+        self.assertIn("line 1, f: assert a <= a;", bare)
 
     def test_pieces_of_help(self):
         text = (
@@ -340,9 +466,13 @@ class Command(unittest.TestCase):
             "inline fn g(a: usize) -> usize requires a < 9, a < 10 { assert a < 11; return a; }\n"
             "fn h(s: &[u8], c: u8) -> usize\n    requires c == b',', s.len() < 9 // no, not here\n"
             "    ensures result <= 9, forall j in 0..2: if c == 1 { j < 3 } else { j < 4 }, result < 10\n{\n"
-            "    snapshot t = s;\n    return g(1);\n}\n"
+            "    snapshot t = s;\n    return g(1);\n}\npub fn k(s: &[u8]) -> usize { return h(s, 1); }\n"
         )
+        alone = unneeded.Source(text[: text.index("pub fn k")])
+        self.assertEqual((alone.goals, [p.kind for p in alone.pieces]), (["h"], ["requires", "requires", "assert", "snapshot"]))
+        self.assertEqual([(i.name, held) for i, held in alone.claims()], [("h", {"requires": 2, "ensures": 3})])
         source = unneeded.Source(text)
+        self.assertEqual((source.goals, list(source.claims())), (["k"], []))
         found = [(p.kind, source.told(p)) for p in source.pieces]
         self.assertEqual(
             found,
@@ -359,6 +489,14 @@ class Command(unittest.TestCase):
             ],
         )
         self.assertEqual(source.without([]), text)
+        room = (
+            "fn f(s: &[u8]) -> usize\n    requires s.len() < 9\n    stack 64\n{\n    let mut stack = 1;\n"
+            "    while stack < 9\n        invariant s.len() * 1 == stack * 64 + 1, s.len() < stack,\n            stack < 9\n"
+            "    { stack = stack + 1; }\n    return stack;\n}\n"
+        )
+        loop = [p for p in unneeded.Source(room).pieces if p.kind == "invariant"]
+        self.assertEqual([unneeded.Source(room).told(p) for p in loop], ["s.len() * 1 == stack * 64 + 1", "s.len() < stack", "stack < 9"])
+        self.assertNotRegex(unneeded.Source(room).without(unneeded.Source(room).pieces[-3:]), "invariant|, *$")
         for n, left in ((3, "requires s.len() < 9"), (4, "requires c == b','"), (6, "ensures result <= 9, result < 10")):
             self.assertIn(left, source.without([source.pieces[n]]))
         self.assertNotIn("ensures", source.without(source.pieces[5:8]))
@@ -449,4 +587,5 @@ class Command(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    switches.begin(BIN, verify.shared_cache())
     unittest.main()

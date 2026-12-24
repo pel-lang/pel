@@ -8,6 +8,7 @@ mod closed;
 pub(crate) mod data;
 mod drive;
 mod emit;
+mod grow;
 mod infer;
 mod inline;
 mod lane;
@@ -303,6 +304,8 @@ pub struct Flow {
     loose: BTreeSet<usize>,
     globals: Vec<Fact>,
     rooms: Vec<crate::model::Region>,
+    halved: bool,
+    refused: std::collections::BTreeSet<usize>,
     duties: Vec<(usize, Claim)>,
     typed: Vec<(usize, Fact)>,
     units: BTreeMap<usize, crate::model::Unit>,
@@ -382,6 +385,8 @@ pub struct Unit {
     pub(crate) failed: Vec<String>,
     pub(crate) unsolved: usize,
     pub(crate) partial: bool,
+    pub(crate) lacking: Vec<(usize, String)>,
+    pub found: String,
     pub checks: String,
     pub left: String,
 }

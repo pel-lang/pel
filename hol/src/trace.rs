@@ -193,6 +193,39 @@ impl Pointers {
 }
 
 #[derive(Default)]
+struct Variables {
+    numbers: FxMap<Name, usize>,
+    names: Vec<Name>,
+}
+
+impl Variables {
+    fn number(&mut self, name: &str) -> usize {
+        if let Some(n) = self.numbers.get(name) {
+            return *n;
+        }
+        let (n, name) = (self.names.len(), Name::from(name));
+        self.numbers.insert(name.clone(), n);
+        self.names.push(name);
+        n
+    }
+
+    fn short(&mut self, name: &str) -> Name {
+        if name.contains('%') {
+            format!("%{}", self.number(name)).into()
+        } else {
+            name.into()
+        }
+    }
+
+    fn long<'a>(&'a self, short: &'a str) -> Option<&'a str> {
+        match short.strip_prefix('%') {
+            Some(n) => self.names.get(n.parse::<usize>().ok()?).map(|name| &**name),
+            None => Some(short),
+        }
+    }
+}
+
+#[derive(Default)]
 struct Writer {
     out: String,
     text: String,
@@ -203,6 +236,7 @@ struct Writer {
     steps: Rows,
     uses: BTreeSet<usize>,
     reads: Vec<(char, Name)>,
+    variables: Variables,
 }
 
 impl Writer {
@@ -266,7 +300,7 @@ impl Writer {
             return *n;
         }
         let row = match t.kind() {
-            Kind::Var(n) => Row::Name(Op::Var, n.clone(), self.ty(t.ty())),
+            Kind::Var(n) => Row::Name(Op::Var, self.variables.short(n), self.ty(t.ty())),
             Kind::Const(n) => {
                 if !matches!(&**n, "=" | "@") {
                     self.reads.push(('c', n.clone()));
@@ -426,6 +460,7 @@ struct Recorder {
     scratch: Writer,
     places: Vec<usize>,
     placed: FxMap<(u64, Vec<usize>), usize>,
+    variables: Variables,
 }
 
 pub struct Packed {
@@ -457,9 +492,26 @@ fn failed(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     move |e| format!("{}: {e}", path.display())
 }
 
+fn sealed(text: &str) -> (&str, &str) {
+    let (body, last) = text.trim_end().rsplit_once('\n').unwrap_or_default();
+    (body, last.rsplit(' ').next().unwrap_or_default())
+}
+
+fn mark(text: &str) -> u64 {
+    let mut hash = Fx::default();
+    sealed(text).hash(&mut hash);
+    hash.finish()
+}
+
 impl Recorder {
-    fn begin(&mut self) -> Writer {
+    fn writer(&mut self) -> Writer {
         let mut w = std::mem::take(&mut self.scratch);
+        w.variables = std::mem::take(&mut self.variables);
+        w
+    }
+
+    fn begin(&mut self) -> Writer {
+        let mut w = self.writer();
         w.line("begin");
         w
     }
@@ -472,6 +524,7 @@ impl Recorder {
     }
 
     fn block(&mut self, mut w: Writer, id: Option<usize>) -> Res<()> {
+        self.variables = std::mem::take(&mut w.variables);
         if self.pending.len() + w.out.len() > PENDING {
             self.spill()?;
         }
@@ -592,7 +645,7 @@ impl Recorder {
         for &id in &inside {
             let text = self.content(self.places[id])?;
             let mut own = vec![];
-            let Some(body) = pack::pack(&text, &mut names, |id| {
+            let Some(body) = pack::pack(&text, &mut names, |name| self.variables.long(name), |id| {
                 own.push(order[&id]);
                 own.len() - 1
             }) else {
@@ -619,6 +672,7 @@ impl Recorder {
             (names.len() == count).then_some(names)
         };
         let Some(names) = parse() else { return Ok(None) };
+        let variables = names.iter().map(|name| self.variables.short(name)).collect::<Vec<_>>();
         let mut known = uses.to_vec();
         while !read.0.is_empty() {
             let mut parse = || {
@@ -629,16 +683,18 @@ impl Recorder {
             };
             let Some((own, body)) = parse() else { return Ok(None) };
             let id = self.sealed + 1;
-            let mut w = std::mem::take(&mut self.scratch);
-            let done = pack::unpack(body, &names, &own, id, &mut w.out);
-            let start = w.out.trim_end().rfind('\n').unwrap_or(0);
-            let mut hash = Fx::default();
-            w.out[..start].hash(&mut hash);
-            let key = (hash.finish(), own);
-            let same = self.placed.get(&key).filter(|_| !read.0.is_empty());
+            let mut w = self.writer();
+            let done = pack::unpack(body, &names, &variables, &own, id, &mut w.out);
+            let key = (mark(&w.out), own);
+            let found = self.placed.get(&key).filter(|_| !read.0.is_empty());
+            let same = match found.copied() {
+                Some(id) if sealed(&self.content(self.places[id])?) == sealed(&w.out) => Some(id),
+                _ => None,
+            };
             if done.is_none() || same.is_some() {
                 known.extend(same);
                 w.out.clear();
+                self.variables = std::mem::take(&mut w.variables);
                 self.scratch = w;
                 if done.is_none() {
                     return Ok(None);
@@ -717,7 +773,7 @@ pub fn record(path: &Path, known: Known) -> Res<()> {
     let file = open.read(true).write(true).create(true).truncate(true).open(path);
     let file = file.map_err(failed(path))?;
     let (path, blocks) = (path.to_path_buf(), vec![]);
-    let mut recorder = Recorder { path, file, end: 0, pending: vec![], flushed: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default(), places: vec![], placed: FxMap::default() };
+    let mut recorder = Recorder { path, file, end: 0, pending: vec![], flushed: 0, blocks, sealed: 0, events: 0, known, scratch: Writer::default(), places: vec![], placed: FxMap::default(), variables: Variables::default() };
     RECORDER.with_borrow_mut(|slot| {
         if let Some(Recording::Imports(saved)) = slot.take() {
             for (th, end) in saved {
@@ -828,6 +884,49 @@ pub fn new_bytes(result: &Thm) -> usize {
 mod tests {
     use super::*;
     use crate::thm::define;
+
+    #[test]
+    fn stored_blocks_are_compared_and_not_only_hashed() {
+        let block = |name: &str, id: usize, theorem: usize| {
+            format!("begin\nta num\nta bool\nta fun 0 1\nta fun 0 2\nc = 3\nta fun 0 0\nv u 4\nc BIT1 4\nc BIT0 4\nc 0 0\na 2 4\na 3 5\na 2 6\na 2 7\na 3 8\na 2 9\na 1 10\na 0 11\nv {name} 0\na 12 13\nASSUME 14\nseal {id} {theorem}\n")
+        };
+        let (one, two) = (block("v13", 7, 0), block("v98", 7, 0));
+        let old = |text: &str| {
+            let mut hash = Fx::default();
+            sealed(text).0.hash(&mut hash);
+            hash.finish()
+        };
+        assert_eq!(old(&one), old(&two));
+        assert_ne!(sealed(&one), sealed(&two));
+        assert_eq!(sealed(&one), sealed(&block("v13", 8, 0)));
+        assert_ne!(sealed(&one), sealed(&block("v13", 7, 1)));
+    }
+
+    #[test]
+    fn a_stored_proof_keeps_blocks_that_share_a_hash() -> Res<()> {
+        let folder = std::env::temp_dir().join(format!("pel-blocks-{}", std::process::id()));
+        let name = |n: &str| Term::var(n, Type::bool());
+        record(&folder, Known::default())?;
+        let (a, b) = (seal(&Thm::assume(&name("v13")?)?)?, seal(&Thm::assume(&name("v98")?)?)?);
+        let both = seal(&Thm::deduct(&a, &b)?)?;
+        let packed = pack(&both, |_| false)?.ok_or("nothing packed")?;
+        record(&folder, Known::default())?;
+        RECORDER.with_borrow_mut(|slot| {
+            let Some(Recording::Proof(r)) = slot.as_mut() else { return Err("no recorder".to_string()) };
+            r.unpack(&packed.body, &[], &[])?;
+            let first = r.blocks.len();
+            r.unpack(&packed.body, &[], &[])?;
+            assert_eq!(r.blocks.len(), first + 1);
+            let mut ids = r.placed.values().copied().collect::<Vec<_>>();
+            ids.rotate_left(1);
+            r.placed.values_mut().zip(ids).for_each(|(place, id)| *place = id);
+            r.unpack(&packed.body, &[], &[])?;
+            assert_eq!(r.blocks.len(), first + 1 + first);
+            Ok(())
+        })?;
+        RECORDER.with(|slot| slot.take());
+        std::fs::remove_file(&folder).map_err(|e| e.to_string())
+    }
 
     #[test]
     fn packed_references_separate_opcodes_arity_and_wide_operands() {
@@ -1011,6 +1110,72 @@ mod tests {
         let bytes = std::fs::read(&proof).unwrap();
         assert!(bytes.starts_with(b"pel-hol-4\nbegin\n") && bytes.ends_with(b"\nend\n"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn written(name: &str, make: impl FnOnce() -> Res<Thm>) -> Res<String> {
+        let root = std::env::temp_dir().join(format!("pel-trace-{name}-{}", std::process::id()));
+        std::fs::create_dir(&root).map_err(failed(&root))?;
+        record(&root.join("partial"), Default::default())?;
+        let last = make()?;
+        finish(&root.join("complete"), &[("result".into(), last, true)])?;
+        let text = std::fs::read_to_string(root.join("complete")).map_err(failed(&root))?;
+        std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+        Ok(text)
+    }
+
+    fn truth(name: &str) -> Term {
+        Term::var(name, Type::bool()).unwrap()
+    }
+
+    fn variables(text: &str) -> Vec<&str> {
+        let mut names = text.lines().filter_map(|l| l.strip_prefix("v ")?.split(' ').next()).collect::<Vec<_>>();
+        names.dedup();
+        names
+    }
+
+    #[test]
+    fn inner_variables_get_numbers_that_start_again_in_each_file() {
+        let made = |shift: usize| {
+            written("numbers", || {
+                let [x, y, z] = [7, 8, 7].map(|n| truth(&format!("x%{}", n + shift)));
+                let first = seal(&Thm::assume(&x)?)?;
+                let second = seal(&Thm::deduct(&Thm::assume(&y)?, &first)?)?;
+                let third = seal(&Thm::deduct(&Thm::assume(&z)?, &second)?)?;
+                Thm::deduct(&third, &Thm::refl(&truth("x"))?)
+            })
+            .unwrap()
+        };
+        let text = made(0);
+        assert_eq!(text, made(1000));
+        assert_eq!(variables(&text), ["%0", "%1", "%0", "x", "%0", "%1"]);
+    }
+
+    #[test]
+    fn a_stored_piece_takes_the_numbers_of_the_new_file() {
+        let inner = |name: &str| {
+            let x = truth(name);
+            let same = Term::abs(&x, &x).unwrap();
+            Thm::abs(&x, &Thm::beta(&Term::app(&same, &x).unwrap()).unwrap()).unwrap()
+        };
+        let goal = inner("a%5");
+        let mut packed = None;
+        written("piece-from", || {
+            seal(&inner("b%1"))?;
+            let th = seal(&goal)?;
+            packed = pack(&th, |_| false)?;
+            Ok(th)
+        })
+        .unwrap();
+        let packed = packed.unwrap();
+        assert!(packed.body.windows(3).any(|w| w == b"a%5"));
+        let text = written("piece-to", || {
+            let first = seal(&inner("c%1"))?;
+            let second = seal(&Thm::deduct(&first, &inner("d%2"))?)?;
+            let th = unpack(goal.concl(), &packed.body, &[], &[])?.unwrap();
+            seal(&Thm::deduct(&second, &th)?)
+        })
+        .unwrap();
+        assert_eq!(variables(&text), ["%0", "%1", "%2"]);
     }
 
     #[test]

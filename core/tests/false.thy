@@ -6,7 +6,8 @@ define plain (P:(hol -> bool) -> hol -> bool) =
   (!G f g a b. P G (eq f g) /\ P G (eq a b) /\ prop (eq (Comb f a) (Comb g b)) ==> P G (eq (Comb f a) (Comb g b))) /\
   (!G p q. P G (eq p q) /\ P G p ==> P G q) /\
   (!G p q. P (\h. G h \/ h = q) p /\ P (\h. G h \/ h = p) q ==> P G (eq p q)) /\
-  (!G H p m. P G p /\ (!h. G h ==> H (inst h m)) /\ (!n t. sorted t 0 ==> term (m (Free n t)) /\ typeof (m (Free n t)) = t) ==> P H (inst p m)));
+  (!G H p m. P G p /\ (!h. G h ==> H (inst h m)) /\ (!n t. sorted t 0 ==> term (m (Free n t)) /\ typeof (m (Free n t)) = t) ==> P H (inst p m)) /\
+  (!G H p m. P G p /\ (!h. G h ==> H (retype h m)) /\ (!n. sorted (m (Tyvar n)) 0) ==> P H (retype p m)));
 
 define all_proved (P:(hol -> bool) -> hol -> bool) = (!p. prop p ==> P (\h. F) p);
 
@@ -22,9 +23,24 @@ define cast_loose (P:(hol -> bool) -> hol -> bool) =
 define define_loose (P:(hol -> bool) -> hol -> bool) =
   (!G t. prop (eq (Con 1 t (typeof t)) t) ==> P G (eq (Con 1 t (typeof t)) t));
 
+define type_loose (P:(hol -> bool) -> hol -> bool) =
+  ((!G n p w v a. (!x. ~free p x) /\ (!x. tyfree p x ==> tyfree v x) /\ prop (eq (Comb (absof n p w v) (Comb (repof n p w v) a)) a) ==>
+    P G (eq (Comb (absof n p w v) (Comb (repof n p w v) a)) a)) /\
+  (!G n p w v a. (!x. ~free p x) /\ (!x. tyfree p x ==> tyfree v x) /\ prop (eq (Comb p a) (eq (Comb (repof n p w v) (Comb (absof n p w v) a)) a)) ==>
+    P G (eq (Comb p a) (eq (Comb (repof n p w v) (Comb (absof n p w v) a)) a))));
+
+define cast_define_loose (P:(hol -> bool) -> hol -> bool) =
+  (!G t. prop (eq (Con 1 t (typeof t)) t) /\ (!x. ~free t x) ==> P G (eq (Con 1 t (typeof t)) t));
+
 define Id = Lam Bool (Bound 0 Bool);
 
 define True = eq Id Id;
+
+theorem ours_plain: plain provable
+proof
+  unfold [plain_def]; conjs { intro; assumption } { intro; apply provable_rule4 "G" "a" "b" "c" >> assumption } { intro; apply provable_rule5 >> assumption }
+    { intro; apply provable_rule8 "G" "p" >> assumption } { intro; apply provable_rule9 >> assumption } { intro; apply provable_rule10 "G" >> assumption } { intro; apply provable_rule11 "G" >> assumption }
+qed
 
 theorem eq_prop: !a b. term a /\ term b /\ typeof b = typeof a /\ sorted (typeof a) 0 ==> prop (eq a b)
 proof
@@ -246,13 +262,248 @@ proof
   apply cut_in "P" "p" "eq (Free 0 (Tyvar 0)) (Free 0 (Tyvar 0))" >> { assumption | { apply provable_rule3; apply eq_prop; conjs >> { assumption | rewrite [reflexive] | { rewrite [h8]; assumption } } } }
 qed
 
-theorem ours_plain: plain provable
+define Never = eq Id (Lam Bool True);
+
+define Nothing = Lam Bool Never;
+
+define Fresh = Tyapp (Made 0 (Comb Nothing True) Tnil) Tnil;
+
+theorem never_false: !P p. plain P /\ term p /\ typeof p = Bool /\ P (\h. F) Never ==> P (\h. F) p
 proof
-  unfold [plain_def]; conjs { intro; assumption } { intro; apply provable_rule4 "G" "a" "b" "c" >> assumption } { intro; apply provable_rule5 >> assumption }
-    { intro; apply provable_rule8 "G" "p" >> assumption } { intro; apply provable_rule9 >> assumption } { intro; apply provable_rule10 "G" >> assumption }
+  intro; note tt true_term; cases tt
+  have so "sorted Bool 0" { unfold [Bool_def, sorted_def]; simp }
+  have k "P (\h. F) (eq (Comb (Lam Bool True) p) True) /\ P (\h. F) (eq True (Comb (Lam Bool True) p))"
+    { apply const_in >> { assumption | { unfold [True_def, Id_def, eq_def]; simp [bounds_def, below_def, fill_def, typeof_def] } } }
+  have su "term (Lam Bool True) /\ typeof (Lam Bool True) = Arrow Bool Bool" { unfold [True_def, Id_def, eq_def, range_def, term_def, sorted_def, below_def, typeof_def, bounds_def, Bool_def]; simp }
+  cases su
+  have kt "term (Comb (Lam Bool True) p) /\ typeof (Comb (Lam Bool True) p) = Bool" { apply comb_term >> { assumption | { rewrite [h3]; assumption } } }
+  have ip "P (\h. F) (eq (Comb Id p) p) /\ P (\h. F) (eq p (Comb Id p)) /\ term (Comb Id p) /\ typeof (Comb Id p) = Bool" { apply id_in >> assumption }
+  cases k; cases kt; cases ip
+  have nv "P (\h. F) (eq Id (Lam Bool True))" { have g "P (\h. F) Never" { assumption }; unfold_at g [Never_def]; assumption }
+  have pp "P (\h. F) (eq p p)" { apply refl_in >> { assumption | { rewrite [h3]; assumption } } }
+  have app "P (\h. F) (eq (Comb Id p) (Comb (Lam Bool True) p))"
+    { apply comb_in >> { assumption | { apply eq_prop; conjs >> { assumption | { rewrite [h12, h16, reflexive] } | { rewrite [h16]; assumption } } } } }
+  have a "P (\h. F) (eq p (Comb (Lam Bool True) p))" { apply trans_in "P" "\h. F" "p" "Comb Id p" >> assumption }
+  have b "P (\h. F) (eq p True)" { apply trans_in "P" "\h. F" "p" "Comb (Lam Bool True) p" >> assumption }
+  have c "P (\h. F) (eq True p)" { apply sym_in >> { assumption | { rewrite [h3, h6, reflexive] } | { rewrite [h3]; assumption } } }
+  apply eqmp_in "P" "\h. F" "True" >> { assumption | { apply true_in; assumption } }
 qed
 
-theorem wrong_rules: !P. plain P /\ (inst_loose P \/ abs_loose P \/ cast_loose P \/ define_loose P) ==> all_proved P
+define To = absof 0 Nothing True Tnil;
+
+define From = repof 0 Nothing True Tnil;
+
+theorem to_from: term To /\ typeof To = Arrow Bool Fresh /\ term From /\ typeof From = Arrow Fresh Bool /\ sorted Fresh 0
 proof
-  intro; cases h2 { apply inst_false >> assumption } { apply abs_false >> assumption } { apply cast_false >> assumption } { apply define_false >> assumption }
+  note tt true_term; cases tt
+  unfold [To_def, From_def, absof_def, repof_def, Fresh_def, term_def, sorted_def, below_def, typeof_def]; rewrite [h2]; unfold [Bool_def, sorted_def]; simp
+qed
+
+theorem type_false: !P. plain P /\ type_loose P ==> all_proved P
+proof
+  unfold [all_proved_def]; intro; unfold_at h3 [prop_def]; note tt true_term; cases tt; note ft to_from; cases ft
+  have so "sorted Bool 0" { unfold [Bool_def, sorted_def]; simp }
+  have nt "term Nothing /\ typeof Nothing = Arrow Bool Bool /\ term Never /\ typeof Never = Bool /\ bounds Never 0 Bool /\ below Never 1" { unfold [Nothing_def, Never_def, Id_def, True_def, eq_def, typeof_def, range_def, bounds_def, below_def, term_def, sorted_def, Bool_def]; simp }
+  cases nt
+  have y "term (Comb To True) /\ typeof (Comb To True) = Fresh" { apply comb_term >> { assumption | { rewrite [h6]; assumption } } }
+  cases y
+  have a "term (Comb From (Comb To True)) /\ typeof (Comb From (Comb To True)) = Bool" { apply comb_term >> { assumption | { rewrite [h19]; assumption } } }
+  cases a
+  obtain "?y. y = Comb To True" { exists "Comb To True"; rewrite [reflexive] }
+  have yn "Comb To True = y" { rewrite [h22, reflexive] }
+  unfold_at h18 [yn]; unfold_at h19 [yn]; unfold_at h20 [yn]; unfold_at h21 [yn]
+  obtain "?a. a = Comb From y" { exists "Comb From y"; rewrite [reflexive] }
+  have an "Comb From y = a" { rewrite [h23, reflexive] }
+  unfold_at h20 [an]; unfold_at h21 [an]
+  have b "term (Comb To a) /\ typeof (Comb To a) = Fresh" { apply comb_term >> { assumption | { rewrite [h21]; assumption } } }
+  cases b
+  have c "term (Comb From (Comb To a)) /\ typeof (Comb From (Comb To a)) = Bool" { apply comb_term >> { assumption | { rewrite [h25]; assumption } } }
+  cases c
+  have none "(!x. ~free Nothing x) /\ (!x. tyfree Nothing x ==> tyfree Tnil x)" { split { intro; intro; unfold_at h28 [Nothing_def, Never_def, Id_def, True_def, eq_def, Bool_def]; simp_at h28 [free_def, typeof_def]; absurd } { intro; unfold_at h28 [Nothing_def, Never_def, Id_def, True_def, eq_def, Bool_def]; simp_at h28 [tyfree_def, typeof_def, range_def]; absurd } }
+  cases none
+  unfold_at h2 [type_loose_def]
+  have pr "prop (eq (Comb To a) y)" { apply eq_prop; conjs >> { assumption | { rewrite [h19, h25, reflexive] } | { rewrite [h25]; assumption } } }
+  have one "P (\h. F) (eq (Comb To a) y)"
+  { rewrite [h23]; unfold [To_def, From_def]; apply h2 >> { assumption | { unfold_at pr [h23, To_def, From_def]; assumption } } }
+  have ff "P (\h. F) (eq From From)" { apply refl_in >> { assumption | { rewrite [h10]; unfold [sorted_def]; conjs >> { assumption | rewrite [reflexive] } } } }
+  have p2 "prop (eq (Comb From (Comb To a)) a)" { apply eq_prop; conjs >> { assumption | { rewrite [h21, h27, reflexive] } | { rewrite [h27]; assumption } } }
+  have two "P (\h. F) (eq (Comb From (Comb To a)) (Comb From y))" { apply comb_in >> { assumption | { rewrite [an]; assumption } } }
+  unfold_at two [an]
+  have na "term (Comb Nothing a) /\ typeof (Comb Nothing a) = Bool" { apply comb_term >> { assumption | { rewrite [h21]; assumption } } }
+  cases na
+  have p3 "term (eq (Comb From (Comb To a)) a) /\ typeof (eq (Comb From (Comb To a)) a) = Bool" { unfold_at p2 [prop_def]; split >> assumption }
+  cases p3
+  have p4 "prop (eq (Comb Nothing a) (eq (Comb From (Comb To a)) a))" { apply eq_prop; conjs >> { assumption | { rewrite [h33, h35, reflexive] } | { rewrite [h33]; assumption } } }
+  have three "P (\h. F) (eq (Comb Nothing a) (eq (Comb From (Comb To a)) a))"
+  { unfold [To_def, From_def]; apply h30 >> { assumption | { unfold_at p4 [To_def, From_def]; assumption } } }
+  have four "P (\h. F) (eq (eq (Comb From (Comb To a)) a) (Comb Nothing a))" { apply sym_in >> { assumption | { rewrite [h33, h35, reflexive] } | { rewrite [h33]; assumption } } }
+  have five "P (\h. F) (Comb Nothing a)" { apply eqmp_in "P" "\h. F" "eq (Comb From (Comb To a)) a" >> assumption }
+  have six "P (\h. F) (eq (Comb (Lam Bool Never) a) Never) /\ P (\h. F) (eq Never (Comb (Lam Bool Never) a))"
+  { apply const_in >> { assumption | { unfold [Never_def, True_def, Id_def, eq_def, Bool_def]; simp [fill_def, typeof_def] } } }
+  cases six
+  have back "Lam Bool Never = Nothing" { rewrite [Nothing_def, reflexive] }
+  have seven "P (\h. F) (eq (Comb (Lam Bool Never) a) Never)" { assumption }
+  unfold_at seven [back]
+  have last "P (\h. F) Never" { apply eqmp_in "P" "\h. F" "Comb Nothing a" >> assumption }
+  apply never_false >> assumption
+qed
+
+define One = Tyapp (Made 0 (Comb Id True) Tnil) Tnil;
+
+define Up = absof 0 Id True Tnil;
+
+define Down = repof 0 Id True Tnil;
+
+define pick t = Comb (Con 0 (Prim 1) (Arrow (Arrow t Bool) t)) (Lam t True);
+
+define alike t = eq (Lam t (Bound 0 t)) (Lam t (pick t));
+
+theorem up_down: term Up /\ typeof Up = Arrow Bool One /\ term Down /\ typeof Down = Arrow One Bool /\ sorted One 0
+proof
+  note tt true_term; cases tt
+  unfold [Up_def, Down_def, absof_def, repof_def, One_def, term_def, sorted_def, below_def, typeof_def]; rewrite [h2]; unfold [Bool_def, sorted_def]; simp
+qed
+
+theorem pick_term: !t. sorted t 0 ==> term (pick t) /\ typeof (pick t) = t
+proof
+  intro; unfold [pick_def, True_def, Id_def, eq_def, term_def, sorted_def, below_def, typeof_def, range_def, bounds_def, Bool_def]; simp; conjs >> assumption
+qed
+
+theorem both_ways: !p q. provable (\h. F) p /\ provable (\h. F) q /\ prop p /\ prop q ==> provable (\h. F) (eq p q)
+proof
+  intro; apply provable_rule9 >> { apply provable_rule2 "\h. F" >> { assumption | { intro; absurd } } }
+qed
+
+theorem alone: !x. term x /\ typeof x = One ==> provable (\h. F) (eq x (Comb Up True))
+proof
+  intro; note pl ours_plain; note tt true_term; cases tt; note ft up_down; cases ft
+  have so "sorted Bool 0" { unfold [Bool_def, sorted_def]; simp }
+  have a "term (Comb Down x) /\ typeof (Comb Down x) = Bool" { apply comb_term >> { assumption | { rewrite [h2]; assumption } } }
+  cases a
+  have b "term (Comb Up (Comb Down x)) /\ typeof (Comb Up (Comb Down x)) = One" { apply comb_term >> { assumption | { rewrite [h11]; assumption } } }
+  cases b
+  have c "term (Comb Down (Comb Up (Comb Down x))) /\ typeof (Comb Down (Comb Up (Comb Down x))) = Bool" { apply comb_term >> { assumption | { rewrite [h13]; assumption } } }
+  cases c
+  have u "term (Comb Up True) /\ typeof (Comb Up True) = One" { apply comb_term >> { assumption | { rewrite [h4]; assumption } } }
+  cases u
+  have tr "provable (\h. F) True" { apply true_in; assumption }
+  have it "provable (\h. F) (eq (Comb Id True) True) /\ provable (\h. F) (eq True (Comb Id True)) /\ term (Comb Id True) /\ typeof (Comb Id True) = Bool" { apply id_in >> assumption }
+  cases it
+  have wit "provable (\h. F) (Comb Id True)" { apply eqmp_in "provable" "\h. F" "True" >> assumption }
+  have none "(!x. ~free Id x) /\ (!x. tyfree Id x ==> tyfree Tnil x)" { split { intro; intro; unfold_at h22 [Id_def, Bool_def]; simp_at h22 [free_def]; absurd } { intro; unfold_at h22 [Id_def, Bool_def]; simp_at h22 [tyfree_def]; absurd } }
+  cases none
+  have p1 "prop (eq (Comb Up (Comb Down x)) x)" { apply eq_prop; conjs >> { assumption | { rewrite [h2, h13, reflexive] } | { rewrite [h13]; assumption } } }
+  have one "provable (\h. F) (eq (Comb Up (Comb Down x)) x)"
+  { unfold [Up_def, Down_def]; apply provable_rule13 >> { assumption | { unfold_at p1 [Up_def, Down_def]; assumption } } }
+  have ff "provable (\h. F) (eq Down Down)" { apply refl_in >> { assumption | { rewrite [h8]; unfold [sorted_def]; conjs >> { assumption | rewrite [reflexive] } } } }
+  have p2 "prop (eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x))" { apply eq_prop; conjs >> { assumption | { rewrite [h11, h15, reflexive] } | { rewrite [h15]; assumption } } }
+  have two "provable (\h. F) (eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x))" { apply comb_in >> assumption }
+  have ia "provable (\h. F) (eq (Comb Id (Comb Down x)) (Comb Down x)) /\ provable (\h. F) (eq (Comb Down x) (Comb Id (Comb Down x))) /\ term (Comb Id (Comb Down x)) /\ typeof (Comb Id (Comb Down x)) = Bool" { apply id_in >> assumption }
+  cases ia
+  have p3 "term (eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x)) /\ typeof (eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x)) = Bool" { unfold_at p2 [prop_def]; split >> assumption }
+  cases p3
+  have p4 "prop (eq (Comb Id (Comb Down x)) (eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x)))" { apply eq_prop; conjs >> { assumption | { rewrite [h27, h29, reflexive] } | { rewrite [h27]; assumption } } }
+  have three "provable (\h. F) (eq (Comb Id (Comb Down x)) (eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x)))"
+  { unfold [Up_def, Down_def]; apply provable_rule14 >> { assumption | { unfold_at p4 [Up_def, Down_def]; assumption } } }
+  have four "provable (\h. F) (eq (eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x)) (Comb Id (Comb Down x)))" { apply sym_in >> { assumption | { rewrite [h27, h29, reflexive] } | { rewrite [h27]; assumption } } }
+  have five "provable (\h. F) (Comb Id (Comb Down x))" { apply eqmp_in "provable" "\h. F" "eq (Comb Down (Comb Up (Comb Down x))) (Comb Down x)" >> assumption }
+  have six "provable (\h. F) (Comb Down x)" { apply eqmp_in "provable" "\h. F" "Comb Id (Comb Down x)" >> assumption }
+  have same "provable (\h. F) (eq (Comb Down x) True)" { apply both_ways >> { assumption | { unfold [prop_def]; split >> assumption } } }
+  have uu "provable (\h. F) (eq Up Up)" { apply refl_in >> { assumption | { rewrite [h6]; unfold [sorted_def]; conjs >> { assumption | rewrite [reflexive] } } } }
+  have p5 "prop (eq (Comb Up (Comb Down x)) (Comb Up True))" { apply eq_prop; conjs >> { assumption | { rewrite [h13, h17, reflexive] } | { rewrite [h13]; assumption } } }
+  have seven "provable (\h. F) (eq (Comb Up (Comb Down x)) (Comb Up True))" { apply comb_in >> assumption }
+  have eight "provable (\h. F) (eq x (Comb Up (Comb Down x)))" { apply sym_in >> { assumption | { rewrite [h2, h13, reflexive] } | { rewrite [h13]; assumption } } }
+  apply trans_in "provable" "\h. F" "x" "Comb Up (Comb Down x)" >> assumption
+qed
+
+theorem alike_one: provable (\h. F) (alike One)
+proof
+  note pl ours_plain; note ft up_down; cases ft
+  have fx "term (Free 0 One) /\ typeof (Free 0 One) = One" { unfold [term_def, sorted_def, below_def, typeof_def]; conjs >> { assumption | rewrite [reflexive] } }
+  have pk "term (pick One) /\ typeof (pick One) = One" { apply pick_term; assumption }
+  have uu "term (Comb Up True) /\ typeof (Comb Up True) = One" { note tt true_term; cases tt; apply comb_term >> { assumption | { rewrite [h7]; assumption } } }
+  cases fx; cases pk; cases uu
+  have a "provable (\h. F) (eq (Free 0 One) (Comb Up True))" { apply alone >> assumption }
+  have b "provable (\h. F) (eq (pick One) (Comb Up True))" { apply alone >> assumption }
+  have c "provable (\h. F) (eq (Comb Up True) (pick One))" { apply sym_in >> { assumption | { rewrite [h9, h11, reflexive] } | { rewrite [h9]; assumption } } }
+  have d "provable (\h. F) (eq (Free 0 One) (pick One))" { apply trans_in "provable" "\h. F" "Free 0 One" "Comb Up True" >> assumption }
+  have e "provable (\h. F) (eq (Lam One (bind (Free 0 One) (Free 0 One) 0)) (Lam One (bind (pick One) (Free 0 One) 0)))" { apply provable_rule6 >> { assumption | { intro; intro; absurd } } }
+  have w "eq (Lam One (bind (Free 0 One) (Free 0 One) 0)) (Lam One (bind (pick One) (Free 0 One) 0)) = alike One" { unfold [alike_def, pick_def, True_def, Id_def, eq_def]; simp [bind_def, typeof_def] }
+  unfold_at e [w]; assumption
+qed
+
+theorem alike_bool: !P p. plain P /\ term p /\ typeof p = Bool /\ P (\h. F) (alike Bool) ==> P (\h. F) p
+proof
+  intro; note tt true_term; cases tt
+  have so "sorted Bool 0" { unfold [Bool_def, sorted_def]; simp }
+  have pk "term (pick Bool) /\ typeof (pick Bool) = Bool" { apply pick_term; assumption }
+  cases pk
+  have kb "bounds (pick Bool) 0 Bool /\ below (pick Bool) 1" { unfold [pick_def, True_def, Id_def, eq_def, Bool_def]; simp [bounds_def, below_def, typeof_def, range_def] }
+  have kf "!x. fill (pick Bool) x 0 = pick Bool" { intro; unfold [pick_def, True_def, Id_def, eq_def, Bool_def]; simp [fill_def, typeof_def, range_def] }
+  cases kb
+  have al "P (\h. F) (eq Id (Lam Bool (pick Bool)))" { have g "P (\h. F) (alike Bool)" { assumption }; have e "alike Bool = eq Id (Lam Bool (pick Bool))" { rewrite [alike_def, Id_def, reflexive] }; unfold_at g [e]; assumption }
+  have all "!q. term q /\ typeof q = Bool ==> P (\h. F) (eq q (pick Bool))"
+  { intro
+    have k "P (\h. F) (eq (Comb (Lam Bool (pick Bool)) q) (pick Bool)) /\ P (\h. F) (eq (pick Bool) (Comb (Lam Bool (pick Bool)) q))" { apply const_in >> { assumption | apply kf } }
+    have ip "P (\h. F) (eq (Comb Id q) q) /\ P (\h. F) (eq q (Comb Id q)) /\ term (Comb Id q) /\ typeof (Comb Id q) = Bool" { apply id_in >> assumption }
+    have kt "term (Comb (Lam Bool (pick Bool)) q) /\ typeof (Comb (Lam Bool (pick Bool)) q) = Bool" { apply lam_term >> assumption }
+    cases k; cases ip; cases kt
+    have qb "typeof q = Bool" { assumption }
+    have qq "P (\h. F) (eq q q)" { apply refl_in >> { assumption | { rewrite [qb]; assumption } } }
+    have t1 "typeof (Comb Id q) = Bool" { assumption }
+    have t2 "typeof (Comb (Lam Bool (pick Bool)) q) = Bool" { assumption }
+    have app "P (\h. F) (eq (Comb Id q) (Comb (Lam Bool (pick Bool)) q))" { apply comb_in >> { assumption | { apply eq_prop >> { assumption | { rewrite [t1, t2, reflexive] } | { rewrite [t1]; assumption } } } } }
+    have a "P (\h. F) (eq q (Comb (Lam Bool (pick Bool)) q))" { apply trans_in "P" "\h. F" "q" "Comb Id q" >> assumption }
+    apply trans_in "P" "\h. F" "q" "Comb (Lam Bool (pick Bool)) q" >> assumption }
+  have a "P (\h. F) (eq True (pick Bool))" { apply all >> assumption }
+  have b "P (\h. F) (eq p (pick Bool))" { apply all >> assumption }
+  have pb "typeof p = Bool" { assumption }
+  have kk "typeof (pick Bool) = Bool" { assumption }
+  have c "P (\h. F) (eq (pick Bool) p)" { apply sym_in >> { assumption | { rewrite [pb, kk, reflexive] } | { rewrite [pb]; assumption } } }
+  have d "P (\h. F) (eq True p)" { apply trans_in "P" "\h. F" "True" "pick Bool" >> assumption }
+  apply eqmp_in "P" "\h. F" "True" >> { assumption | { apply true_in; assumption } }
+qed
+
+theorem cast_define_false: !P. plain P /\ cast_define_loose P ==> all_proved P
+proof
+  unfold [all_proved_def]; intro; unfold_at h3 [prop_def]
+  have so "sorted Bool 0" { unfold [Bool_def, sorted_def]; simp }
+  have al "!s. sorted s 0 ==> term (alike s) /\ typeof (alike s) = Bool"
+  { intro; unfold [alike_def, pick_def, True_def, Id_def, eq_def, term_def, sorted_def, below_def, typeof_def, range_def, bounds_def, Bool_def]; simp; conjs >> assumption }
+  have a0 "term (alike (Tyvar 0)) /\ typeof (alike (Tyvar 0)) = Bool" { apply al; unfold [sorted_def] }
+  cases a0
+  have c "term (Con 1 (alike (Tyvar 0)) Bool) /\ typeof (Con 1 (alike (Tyvar 0)) Bool) = Bool" { unfold [term_def, sorted_def, below_def, typeof_def]; conjs >> { assumption | rewrite [reflexive] } }
+  cases c
+  have pr "prop (eq (Con 1 (alike (Tyvar 0)) Bool) (alike (Tyvar 0)))" { apply eq_prop >> { assumption | { rewrite [h6, h8, reflexive] } | { rewrite [h8]; assumption } } }
+  have nf "!x. ~free (alike (Tyvar 0)) x" { intro; intro; unfold_at h9 [alike_def, pick_def, True_def, Id_def, eq_def, Bool_def]; simp_at h9 [free_def, typeof_def]; absurd }
+  have one "P (\h. F) (eq (Con 1 (alike (Tyvar 0)) (typeof (alike (Tyvar 0)))) (alike (Tyvar 0)))" { unfold_at h2 [cast_define_loose_def]; apply h2 >> { assumption | { rewrite [h6]; assumption } } }
+  unfold_at one [h6]
+  have at "!s. sorted s 0 ==> P (\h. F) (eq (Con 1 (alike (Tyvar 0)) Bool) (alike s))"
+  { intro
+    have z "P (\h. F) (retype (eq (Con 1 (alike (Tyvar 0)) Bool) (alike (Tyvar 0))) (\t. s))"
+    { have pl "plain P" { assumption }; unfold_at pl [plain_def]
+      have cast "!G H p m. P G p /\ (!h. G h ==> H (retype h m)) /\ (!n. sorted (m (Tyvar n)) 0) ==> P H (retype p m)" { assumption }
+      apply cast "\h. F" >> { assumption | { intro; absurd } | { intro; assumption } } }
+    have w "retype (eq (Con 1 (alike (Tyvar 0)) Bool) (alike (Tyvar 0))) (\t. s) = eq (Con 1 (alike (Tyvar 0)) Bool) (alike s)"
+    { have w1 "retype (alike (Tyvar 0)) (\t. s) = alike s" { unfold [alike_def, pick_def, True_def, Id_def, eq_def, Bool_def]; simp [retype_def, typeof_def, range_def] }
+      have w2 "retype Bool (\t. s) = Bool" { unfold [Bool_def]; simp [retype_def] }
+      simp [eq_def, retype_def, typeof_def, w1, w2] }
+    unfold_at z [w]; assumption }
+  have ob "sorted One 0" { note ud up_down; cases ud; assumption }
+  have x "P (\h. F) (eq (Con 1 (alike (Tyvar 0)) Bool) (alike One))" { apply at; assumption }
+  have y "P (\h. F) (eq (Con 1 (alike (Tyvar 0)) Bool) (alike Bool))" { apply at; assumption }
+  have t1 "term (alike One) /\ typeof (alike One) = Bool" { apply al; assumption }
+  cases t1
+  have tc "typeof (Con 1 (alike (Tyvar 0)) Bool) = Bool" { assumption }
+  have to "typeof (alike One) = Bool" { assumption }
+  have back "P (\h. F) (eq (alike One) (Con 1 (alike (Tyvar 0)) Bool))" { apply sym_in >> { assumption | { rewrite [tc, to, reflexive] } | { rewrite [tc]; assumption } } }
+  have fine "P (\h. F) (alike One)" { note ao alike_one; have pl "plain P" { assumption }; unfold_at pl [plain_def]; have up "!G p. provable G p ==> P G p" { assumption }; apply up; assumption }
+  have both "P (\h. F) (Con 1 (alike (Tyvar 0)) Bool)" { apply eqmp_in "P" "\h. F" "alike One" >> assumption }
+  have wrong "P (\h. F) (alike Bool)" { apply eqmp_in "P" "\h. F" "Con 1 (alike (Tyvar 0)) Bool" >> assumption }
+  apply alike_bool >> assumption
+qed
+
+theorem wrong_rules: !P. plain P /\ (inst_loose P \/ abs_loose P \/ cast_loose P \/ define_loose P \/ type_loose P \/ cast_define_loose P) ==> all_proved P
+proof
+  intro; cases h2 { apply inst_false >> assumption } { apply abs_false >> assumption } { apply cast_false >> assumption } { apply define_false >> assumption } { apply type_false >> assumption } { apply cast_define_false >> assumption }
 qed

@@ -70,12 +70,13 @@ proof
   apply h1 { assumption } { arith }
 qed
 
+theorem name_letters: !w v g k i. spec_fixed_name_at w v g k = 1 ==> i < spec_fixed_size k ==>
+  32 < spec_prior w v g (spec_begins_at w v g (spec_fixed_place k) + (i + 1)) /\ spec_prior w v g (spec_begins_at w v g (spec_fixed_place k) + (i + 1)) < 256
+proof intro; simp_at h1 [spec_fixed_name_at_def, spec_reads_as_def, yes]; apply letters_at "spec_fixed_size k" >> assumption qed
+
 theorem letters_given: !w v g k i. spec_fixed_words 7 w v g = 1 ==> k < 7 ==> i < spec_fixed_size k ==>
   32 < spec_prior w v g (spec_begins_at w v g (spec_fixed_place k) + (i + 1)) /\ spec_prior w v g (spec_begins_at w v g (spec_fixed_place k) + (i + 1)) < 256
-proof
-  intro; have q "spec_fixed_name_at w v g k = 1" { apply fixed_at "7" >> assumption }
-  simp_at q [spec_fixed_name_at_def, spec_reads_as_def, yes]; apply letters_at "spec_fixed_size k" >> assumption
-qed
+proof intro; apply name_letters { apply fixed_at "7" >> assumption } { assumption } qed
 
 theorem read_rightly: !h a u x. clean h a u ==> x <= u ==> starts (text h a u) x ==> spec_read_line h a u x = 1 ==> ~(line_kind h a u x = 8) ==>
   rightly h a u x (spec_count u h a u x 0) /\ spec_arity_ok (line_kind h a u x) (spec_count u h a u x 0) = 1 /\ spec_referred (spec_count u h a u x 0) h a u x = 1

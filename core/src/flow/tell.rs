@@ -17,6 +17,18 @@ pub(super) struct Titles {
     pub steps: BTreeMap<usize, Vec<String>>,
 }
 
+impl Titles {
+    fn bound(&self) -> String {
+        let names = self.args.values().chain(self.values.values());
+        let names = names.chain(&self.formal);
+        let names = names.map(|t| t.split(['@', '.', '\'']).next().unwrap_or_default());
+        let names = names.collect::<BTreeSet<_>>();
+        let letters = ('j'..='z').chain('a'..='i').map(String::from);
+        let mut free = letters.filter(|l| !names.contains(l.as_str()));
+        free.next().unwrap_or_else(|| "j".into())
+    }
+}
+
 impl Flow {
     pub(super) fn entitle(&mut self, x: Term, name: &str) {
         if let Node::Param(p) = self.node(x) {
@@ -466,7 +478,7 @@ impl Voice<'_> {
                 .unwrap_or_else(|| format!("argument {k}")),
             Node::Param(p) => match (titles.values.get(&p), self.flow.labels.get(&p)) {
                 (Some(name), _) | (None, Some(name)) => name.clone(),
-                _ => "j".into(),
+                _ => self.flow.titles.bound(),
             },
             Node::Answer(0) => "result".into(),
             Node::Answer(k) => format!("result.{k}"),
@@ -547,7 +559,7 @@ impl Voice<'_> {
         let mut out = String::new();
         if let Some((p, lo, hi)) = claim.bound {
             let j = self.flow.ids.get(&Node::Param(p));
-            let j = j.map_or_else(|| "j".into(), |&j| self.term(j, false));
+            let j = j.map_or_else(|| self.flow.titles.bound(), |&j| self.term(j, false));
             let (lo, hi) = (self.term(lo, true), self.term(hi, true));
             out = format!("forall {j} in {lo}..{hi}: ");
         }

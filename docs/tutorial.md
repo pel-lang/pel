@@ -32,6 +32,7 @@ pub fn encode(out: &mut [u8], s: &[u8]) -> usize
 `DIGITS` is a table in the code. The contract names every byte of the output: byte `j` of the
 input becomes two digits. The invariant is the same sentence for the bytes done so far. This is
 the usual way: **the invariant is what you want to say at the end, up to `i`.**
+Pel finds such an invariant itself if you leave it out: `pel check hex.pel --found` shows it.
 
 ```sh
 pel check hex.pel
@@ -187,14 +188,21 @@ pel check hex.pel --unneeded
 ```
 
 ```text
-2 are not needed. Without all of them together, the public contracts are proved as before, for the same machine code:
+kept as the claim: encode, 1 requires, 2 ensures
+kept as the claim: hex, 2 requires
+kept as the claim: decode, 1 requires, 3 ensures
+kept as the claim: there_and_back, 2 requires, 1 ensures
+4 are not needed. Without all of them together, the claims of the file are proved as before, for the same machine code:
+  line 12, encode: invariant forall j in 0..i: out[2 * j] == DIGITS[s[j] / 16] && out[2 * j + 1] == DIGITS[s[j] % 16]
   line 39, read_digit: ensures result <= 16
+  line 55, decode: invariant forall j in 0..i: out[j] == value(s[2 * j]) * 16 + value(s[2 * j + 1])
   line 75, there_and_back: forall v in 0..16: digits_mean(v);
 the file is not changed
 ```
 
-Pel took out one piece after the other and tried the proof again. `digits_mean` was a good idea, but
-the proof gets there without it. You can delete it or leave it for the reader.
+The first lines name the contracts that Pel never takes out. Pel took out one piece after the other and tried the proof again. `digits_mean` was a good idea, but
+the proof gets there without it. The two invariants say what the contract says, so Pel finds them
+itself. You can delete all four or leave them for the reader.
 
 ## 6. What the contract does not say
 
