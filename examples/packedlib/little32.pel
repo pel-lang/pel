@@ -1,7 +1,0 @@
-pub fn little32(data: &[u8]) -> (r: usize)
-    requires 5 <= data.len()
-    ensures r == data[1] + data[2] * 256 + data[3] * 65536 + data[4] * 16777216
-{
-    return (data[4] as usize) * 16777216 + (data[3] as usize) * 65536
-        + (data[2] as usize) * 256 + (data[1] as usize);
-}

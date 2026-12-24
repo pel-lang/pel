@@ -1,4 +1,0 @@
-pub fn passq(s: &[u64], i: usize) -> (r: u64) {
-    let x = atq(s, i);
-    return x;
-}

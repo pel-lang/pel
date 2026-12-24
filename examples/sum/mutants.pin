@@ -1,1 +1,0 @@
-main the same contract as `add`: for input that is not `A B` any r and any bytes below r are allowed. The variant differs only on such input.

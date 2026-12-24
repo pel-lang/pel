@@ -1,6 +1,0 @@
-pub fn bump(x: u64) -> (r: u64)
-    requires x < 1000
-    ensures r == x + 1
-{
-    return x + 1;
-}

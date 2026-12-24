@@ -1,8 +1,0 @@
-spec fn equal(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && forall j in 0..b.len(): a[j] == b[j]
-}
-
-pub trust fn common_len(a: &[u8], b: &[u8], c: &[u8]) -> (n: usize)
-    ensures
-        equal(a, b) && equal(b, c) ==> n == a.len(),
-        !(equal(a, b) && equal(b, c)) ==> n == 0;

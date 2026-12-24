@@ -1,6 +1,0 @@
-pub fn split(x: usize) -> (r: usize)
-    requires x + 3 <= 258
-    ensures r == x % 256
-{
-    return x % 256;
-}

@@ -169,6 +169,39 @@ fn peer_find(p: &[u8], list: usize, name: &[u8], place: usize) -> (usize, usize)
     return (0, lo);
 }
 
+fn peer_ready(p: &mut [u8], list: usize, name: &[u8], place: usize, rank: usize) -> (usize, usize)
+{
+    let b = pool_take(p, place + 4 + name.len());
+    if b == 0 { return (0, 0); }
+    let x = b + 4;
+    let mut i = 0;
+    while i < place {
+        p.write_u64_le(x + i, 0);
+        i = i + 8;
+    }
+    p.write_u32_le(x + place, name.len());
+    copy(p[x + place + 4..x + place + 4 + name.len()], name);
+    let row = row_hold(p, list, rank, text_size(4), PLAIN);
+    if row != 0 { return (x, row); }
+    pool_give(p, b);
+    return (0, 0);
+}
+
+fn peer_loose(p: &mut [u8], list: usize, x: usize, row: usize, rank: usize) -> usize
+{
+    row_loose(p, list, rank, row);
+    pool_give(p, x - 4);
+    return 0;
+}
+
+fn peer_enter(p: &mut [u8], list: usize, x: usize, row: usize, rank: usize) -> usize
+{
+    let mut v: [u8; 8];
+    v.write_u32_le(0, (x - 4) / UNIT);
+    row_lay(p, list, rank, row, v[0..4], 0, 0, PLAIN);
+    return 0;
+}
+
 fn peer_blank(p: &mut [u8], list: usize, size: usize, place: usize, rank: usize) -> usize
 {
     let mut v: [u8; 8];
@@ -186,13 +219,6 @@ fn peer_blank(p: &mut [u8], list: usize, size: usize, place: usize, rank: usize)
     if done == true { return x; }
     pool_give(p, b);
     return 0;
-}
-
-fn peer_make(p: &mut [u8], list: usize, name: &[u8], place: usize, rank: usize) -> usize
-{
-    let x = peer_blank(p, list, name.len(), place, rank);
-    if x != 0 { copy(p[x + place + 4..x + place + 4 + name.len()], name); }
-    return x;
 }
 
 fn peer_twin(p: &mut [u8], list: usize, from: usize, place: usize, rank: usize) -> usize
@@ -218,6 +244,24 @@ fn mark_find(p: &[u8], r: usize, ms: usize, seq: usize) -> (usize, usize)
     let (x, y, body, _) = mark_at(p, at);
     if x == ms && y == seq { return (rank, body); }
     return (rank, 0);
+}
+
+fn mark_ready(p: &mut [u8], r: usize, rank: usize, more: usize, ms: usize, seq: usize) -> usize
+{
+    let mut v: [u8; 24];
+    let (n, _) = mark_put(v[0..24], ms, seq);
+    return row_hold(p, r, rank, text_size(n + more) + 8, SCORES);
+}
+
+fn mark_enter(p: &mut [u8], r: usize, rank: usize, block: usize, v: &mut [u8], more: usize, ms: usize, seq: usize) -> usize
+{
+    let (n, score) = mark_put(v, ms, seq);
+    let mut i = 0;
+    while i < more {
+        v[n + i] = v[24 + i];
+        i = i + 1;
+    }
+    return row_lay(p, r, rank, block, v[0..n + more], 0, score, SCORES);
 }
 
 fn mark_add(p: &mut [u8], r: usize, rank: usize, v: &mut [u8], more: usize, ms: usize, seq: usize) -> bool
@@ -252,24 +296,18 @@ fn pending_add(p: &mut [u8], g: usize, c: usize, ms: usize, seq: usize, time: us
     return done;
 }
 
+fn pending_cut(p: &mut [u8], g: usize, rank: usize, body: usize, ms: usize, seq: usize) -> usize
+{
+    mark_drop(p, p.read_u32_le(body + P_PEER) * UNIT + 4, ms, seq);
+    row_delete(p, g, rank, 1, SCORES);
+    return 0;
+}
+
 fn pending_drop(p: &mut [u8], g: usize, ms: usize, seq: usize) -> bool
 {
     let (rank, body) = mark_find(p, g, ms, seq);
     if body == 0 { return false; }
-    mark_drop(p, p.read_u32_le(body + P_PEER) * UNIT + 4, ms, seq);
-    row_delete(p, g, rank, 1, SCORES);
-    return true;
-}
-
-fn pending_move(p: &mut [u8], body: usize, c: usize, ms: usize, seq: usize) -> bool
-{
-    let mut v: [u8; 48];
-    let from = p.read_u32_le(body + P_PEER) * UNIT + 4;
-    if from == c { return true; }
-    let done = mark_add(p, c, mark_rank(p, c, ms, seq), v[0..48], 0, ms, seq);
-    if done == false { return false; }
-    mark_drop(p, from, ms, seq);
-    p.write_u32_le(body + P_PEER, c / UNIT);
+    pending_cut(p, g, rank, body, ms, seq);
     return true;
 }
 

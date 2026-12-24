@@ -1,6 +1,0 @@
-pub fn offset(x: usize, base: usize) -> (r: usize)
-    requires 4 <= x, x <= 67, base < 4096
-    ensures r == base + (x - 4) % 64
-{
-    return base + (x - 4) % 64;
-}

@@ -1,6 +1,0 @@
-pub fn rest(c: Cur) -> (r: usize)
-    requires c.pos <= c.data.len()
-    ensures r == c.data.len() - c.pos
-{
-    return c.data.len() - c.pos;
-}

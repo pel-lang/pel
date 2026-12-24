@@ -1,7 +1,0 @@
-pub fn mark(out: &mut [u8], s: &[u8], v: u32) -> (r: usize) {
-    let z: usize = 0;
-    out[4] = 1;
-    out[5] = 2;
-    let a = put_u32(out, z, v);
-    return a;
-}

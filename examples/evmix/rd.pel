@@ -1,9 +1,0 @@
-pub fn rd(input: &[u8], out: &mut [u8]) -> (r: usize)
-    requires out.len() <= 1048576
-    ensures
-        r <= out.len(),
-        r == read.len(),
-        forall j in 0..r: out[j] == read[j],
-    free out[r..]
-    reads at most 1 time, at most out.len() bytes
-= "rd.thy" calls fill stack 112;

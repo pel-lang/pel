@@ -1,5 +1,0 @@
-{
-  "name": "stream",
-  "version": "1.0.0",
-  "exports": ["acquire", "prefix", "feed", "accept", "sent", "signal", "release"]
-}

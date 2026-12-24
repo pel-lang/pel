@@ -1,9 +1,0 @@
-pub fn lookup(s: &[u8], i: usize, reason: usize) -> (r: Result<usize, usize>)
-    ensures
-        i < s.len() ==> r.is_ok() && r.value() == s[i],
-        i >= s.len() ==> !r.is_ok() && r.error() == reason
-{
-    let part = crop::<u8>(s, i);
-    if part.len() == 0 { return Err(reason); }
-    return Ok(part[0] as usize);
-}

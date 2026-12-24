@@ -1,4 +1,0 @@
-spec fn fits_run(tags: &[u64], lo: nat, hi: nat, p: nat, count: nat) -> bool {
-    p > 0 && count > 0 && p + count <= tags.len() &&
-        (forall j in p..p + count: (tags[j] == 0 || (lo <= j && j < hi)))
-}

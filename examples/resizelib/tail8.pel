@@ -1,9 +1,0 @@
-pub fn tail8(s: &mut [u8], p: usize, n: usize, k: usize) -> (r: usize)
-    requires p + n <= s.len()
-    ensures
-        k <= s.len() - p ==> r == k,
-        k > s.len() - p ==> r == n,
-        forall j in 0..s.len(): s[j] == old(s)[j]
-{
-    return buffer_tail::<u8>(s, p, n, k);
-}

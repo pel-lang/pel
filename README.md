@@ -2,13 +2,13 @@
 
 [Pel](https://pel-lang.org) is a systems programming language for building fast, verified software.
 
-[Guide](docs/tutorial.md) · [Reference](docs/reference.md) · [Examples](examples/README.md)
+[Start here](docs/start.md) · [Tutorial](docs/tutorial.md) · [Reference](docs/reference.md) · [Programs](docs/programs/README.md)
 
 ## Design philosophy
 
-1. [Contracts](docs/reference.md#functions-and-contracts) define what a program must do.
+1. [Contracts](docs/start.md#a-function-that-says-what-it-does) define what a program must do.
 2. [Implementations](https://pel-lang.org/notes#optimization) are free to change in pursuit of performance.
-3. [Proofs](docs/executables.md) establish that the machine code satisfies the contract.
+3. [Proofs](core/README.md) establish that the machine code satisfies the contract.
 
 ## Research questions
 
@@ -18,33 +18,37 @@
 
 ## Installation
 
-The [macOS installer](docs/install.md) requires Apple silicon and macOS 13 or later.
-For Linux ARM64, see the [preview instructions](docs/install.md#linux-arm64).
+On a Mac with Apple silicon or on ARM64 Linux, with Rust, Go, Python and a C compiler:
 
 ```sh
-curl -fsSL https://pel.sh/install | sh
-export PATH="$HOME/.pel/current/bin:$PATH"
+git clone https://github.com/pel-lang/pel
+cd pel
+sh core/build.sh
+export PATH="$PWD/bin:$PATH"
 ```
+
+The releases v0.1.x and the installer at pel.sh are an earlier design with another
+language, with its source at commit [ae1c5f58](https://github.com/pel-lang/pel/tree/ae1c5f58).
 
 ## Getting started
 
-Build and run [`upcase`](examples/upcase/main.pel) in a fresh directory.
+[json_check](core/examples/json_check.pel) reads its input and says whether it is JSON.
 
 ```sh
-tools="$HOME/.pel/current"
-cd "$(mktemp -d)"
-cp -R "$tools/share/pel/examples/upcase" hello
-pel build hello
-case "$(uname -s)" in
-  Darwin) printf 'Hello, Pel!\n' | hello/build/hello ;;
-  Linux)  printf 'Hello, Pel!\n' | hello/build/hello.linux ;;
-esac
-pel report hello
+pel build core/examples/json_check.pel
+echo '{"a": [1, 2]}' | ./json_check
+pel check core/examples/json_check.pel
 ```
 
-The program prints `HELLO, PEL!`. The report shows what Pel proved for each target.
+The program prints `valid`. The proof is about the machine code of the whole
+program: it stays inside its memory, makes only the system calls that it declares,
+and prints `valid` only for texts that its definition of JSON accepts. `pel check`
+prints what is proved, and what is not.
 
-[Project structure](docs/language.md) · [Independent verification](docs/delivery.md)
+The [start page](docs/start.md) goes from here to a first program of your own.
+
+Pel is an experiment. The language still changes, and the
+[limits](core/README.md#trust-boundary) of what is proved are part of its documents.
 
 ## Related work
 

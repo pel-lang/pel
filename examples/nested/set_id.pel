@@ -1,8 +1,0 @@
-pub fn set_id(data: &mut [u8], at: usize, i: usize, id: usize) -> (end: usize)
-    requires at + Wire::size() <= data.len(), i < Wire::count(labels), id < 4294967296
-    ensures end == at + Wire::size(),
-        data == Wire::updated(old(data), at, labels.id, i, id)
-{
-    Wire::write(data, at, labels.id, i, id);
-    return at + Wire::size();
-}

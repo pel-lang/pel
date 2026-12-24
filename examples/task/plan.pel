@@ -1,8 +1,0 @@
-pub fn plan(t: &mut Task, n: usize)
-    ensures
-        t.n == n,
-        t.done == 0,
-{
-    t.n = n;
-    t.done = 0;
-}

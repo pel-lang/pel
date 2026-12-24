@@ -1,4 +1,0 @@
-pub fn grow(b: &mut Bag, n: u64) -> (r: usize)
-    requires b.p.y < 1000000, n < 1000000
-    ensures r == n, b.p.y == old(b.p.y) + n, b.p.x == old(b.p.x), b.tag == old(b.tag)
-= "grow.code" by "grow.proof";

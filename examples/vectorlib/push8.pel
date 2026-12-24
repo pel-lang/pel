@@ -1,9 +1,0 @@
-pub fn push8(s: &mut [u8], n: usize, k: usize, v: usize) -> (r: usize)
-    requires n <= k, k <= s.len(), v < 256
-    ensures
-        n < k ==> r == n + 1 && s[n] == v,
-        n == k ==> r == n && s == old(s),
-        forall j in 0..s.len(): j != n ==> s[j] == old(s)[j]
-{
-    return owned_push::<u8>(s, n, k, v as u8);
-}

@@ -1,6 +1,0 @@
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    ensures r == 0
-{
-    let s = Set::empty().insert(3);
-    return 0;
-}

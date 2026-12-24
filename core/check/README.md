@@ -393,5 +393,5 @@ operating system, device behavior and timing remain outside these claims.
 The tools assume a stable local snapshot. Run them with resource limits
 for untrusted input. Keep the approved profile separate from the submission.
 See the [wire format](format.md) for the exact checks and the
-[replay benchmark](../../benchmarks/submissions/README.md) to measure
+[replay benchmark](../benchmarks/submissions/README.md) to measure
 verification time on your own submissions.

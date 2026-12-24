@@ -158,26 +158,48 @@ fn sent_forget(p: &mut [u8], l: usize, y: usize, name: &[u8]) -> usize
     return 0;
 }
 
-fn sent_add(p: &mut [u8], l: usize, y: usize, name: &[u8], ms: usize, seq: usize) -> bool
+fn sent_ready(p: &mut [u8], y: usize, name: &[u8], ms: usize, seq: usize) -> (usize, usize, usize)
+{
+    let r = y + SENT;
+    let mark = mark_ready(p, y, mark_rank(p, y, ms, seq), SENT_CODE, ms, seq);
+    if mark == 0 { return (0, 0, 0); }
+    table_first(p, r);
+    let i = table_slot(p.read_u32_le(r + SIZE), hashed(name, table_seed(p)));
+    let slot = table_lodge(p, r, i, text_size(name.len()) + text_size(16), 1);
+    let (good, held, _) = table_hold(p, name.len(), 0);
+    if slot != 0 && good == true { return (mark, slot, held); }
+    if held != 0 { pool_give(p, held); }
+    table_unlodge(p, r, i);
+    row_loose(p, y, mark_rank(p, y, ms, seq), mark);
+    return (0, 0, 0);
+}
+
+fn sent_mark(p: &mut [u8], y: usize, name: &[u8], ms: usize, seq: usize, mark: usize) -> usize
 {
     let mut v: [u8; 32];
-    let mut w: [u8; 16];
-    sent_forget(p, l, y, name);
-    while p.read_u32_le(y + TOTAL) != 0 && p.read_u32_le(y + TOTAL) >= p.read_u64_le(l + L_MOST) { sent_shift(p, l, y, 0); }
-    let h = hashed(name, table_seed(p));
-    v.write_u32_le(24, h & 4294967295);
-    let rank = mark_rank(p, y, ms, seq);
-    let good = mark_add(p, y, rank, v[0..32], SENT_CODE, ms, seq);
-    if good == false { return false; }
-    w.write_u64_le(0, ms);
-    w.write_u64_le(8, seq);
-    let done = table_put(p, y + SENT, name, w[0..16], PAIRS, h);
-    if done == 0 {
-        row_delete(p, y, rank, 1, SCORES);
-        return false;
-    }
+    v.write_u32_le(24, hashed(name, table_seed(p)) & 4294967295);
+    return mark_enter(p, y, mark_rank(p, y, ms, seq), mark, v[0..32], SENT_CODE, ms, seq);
+}
+
+fn sent_named(p: &mut [u8], y: usize, name: &[u8], ms: usize, seq: usize, slot: usize, held: usize) -> usize
+{
+    let mut v: [u8; 16];
+    v.write_u64_le(0, ms);
+    v.write_u64_le(8, seq);
+    return table_set(p, y + SENT, slot, 0, 0, name, v[0..16], PAIRS, DUE_KEPT, held, 0);
+}
+
+fn sent_enter(p: &mut [u8], l: usize, y: usize, name: &[u8], ms: usize, seq: usize, mark: usize, slot: usize, held: usize) -> usize
+{
+    sent_mark(p, y, name, ms, seq, mark);
+    sent_named(p, y, name, ms, seq, slot, held);
     p.write_u64_le(l + L_HELD, p.read_u64_le(l + L_HELD) + 1);
-    return true;
+    let mut left = p.read_u32_le(y + TOTAL);
+    while left > p.read_u64_le(l + L_MOST) {
+        left = left - 1;
+        sent_shift(p, l, y, 0);
+    }
+    return 0;
 }
 
 fn producer_empty(p: &mut [u8], y: usize, budget: usize) -> usize

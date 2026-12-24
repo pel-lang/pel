@@ -1,6 +1,0 @@
-pub fn le32(b: &[u8], i: usize) -> (r: u32)
-    requires i + 4 <= b.len()
-    ensures r == le(b, i)
-{
-    return (b[i] as usize + 256 * (b[i + 1] as usize) + 65536 * (b[i + 2] as usize) + 16777216 * (b[i + 3] as usize)) as u32;
-}

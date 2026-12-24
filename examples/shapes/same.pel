@@ -1,5 +1,0 @@
-pub fn same(a: Pt, b: Pt) -> (r: bool)
-    ensures r <==> a == b
-{
-    return a.x == b.x && a.y == b.y;
-}

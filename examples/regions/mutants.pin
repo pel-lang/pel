@@ -1,1 +1,0 @@
-bump/R2 the contract tells success by `ok != 0`, so 1 and 2 are the same answer; the result is marked `free ok`.

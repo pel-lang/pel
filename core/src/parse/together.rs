@@ -352,6 +352,7 @@ impl Parser<'_> {
             )
         };
         let mut made = function(piece.clone(), own, results, before);
+        made.line = line;
         made.ensures = named(&claims, &Expr::Name("result".into()));
         for b in &bounds {
             made.requires
@@ -440,6 +441,7 @@ impl Parser<'_> {
             Line(line, Stmt::Return(Expr::Num(0))),
         ];
         let mut made = function(team.clone(), own, Width::Word, body);
+        made.line = line;
         made.ensures = ensures;
         let mut strips = Vec::new();
         for b in &bounds {
@@ -815,6 +817,7 @@ fn fill(signature: &mut Signature, kinds: &[(String, Kind)]) {
 
 fn function(name: String, signature: Signature, result: Width, body: Vec<Line>) -> Function {
     Function {
+        line: 1,
         enums: Vec::new(),
         specs: Vec::new(),
         lemmas: Vec::new(),

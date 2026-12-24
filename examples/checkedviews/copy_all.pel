@@ -1,8 +1,0 @@
-pub fn copy_all<T>(src: &[T], dst: &mut [T]) -> (r: usize)
-    requires src.len() == dst.len()
-    ensures
-        r == src.len(),
-        forall j in 0..src.len(): dst[j] == src[j]
-{
-    return copy_from::<T>(src, 0, dst, 0, src.len());
-}

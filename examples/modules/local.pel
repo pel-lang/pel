@@ -1,7 +1,0 @@
-pub fn local(s: &[u8], v: u32) -> (r: u32) {
-    let mut buf: [u8; 16];
-    let z: usize = 0;
-    put_u32(buf, z, v);
-    let r2 = get_u32(buf, z);
-    return r2;
-}

@@ -1,7 +1,0 @@
-pub fn restore<T>(data: &mut [T], at: usize, value: T) -> (r: usize)
-    requires at < data.len()
-    ensures r == 1, data == old(data).put(at, value)
-{
-    data[at] = value;
-    return 1;
-}

@@ -1,8 +1,0 @@
-pub fn checked_add(x: usize, y: usize, reason: usize) -> (r: Result<usize, usize>)
-    ensures
-        x + y <= usize::max() ==> r.is_ok() && r.value() == x + y,
-        x + y > usize::max() ==> !r.is_ok() && r.error() == reason
-{
-    if (y as usize) > usize::max() - (x as usize) { return Err(reason); }
-    return Ok(x + y);
-}

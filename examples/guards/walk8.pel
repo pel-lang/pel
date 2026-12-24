@@ -1,9 +1,0 @@
-pub fn walk8(data: &mut [u8], stop: usize, x: usize) -> (r: usize)
-    requires x < 256
-    ensures
-        data == old(data),
-        stop < data.len() ==> r == stop,
-        stop >= data.len() ==> r == data.len()
-{
-    return walk::<u8>(data, stop, x as u8);
-}

@@ -1,9 +1,0 @@
-pub fn set_value(data: &mut [u8], at: usize, row: usize, col: usize, x: i32) -> (end: usize)
-    requires at % Batch::align() == 0, at + Batch::size() <= data.len(),
-        row < Batch::count(readings), col < Batch::count(readings.values), -32768 <= x, x < 32768
-    ensures end == at + Batch::size(),
-        data == Batch::updated(old(data), at, readings.values, row, col, x)
-{
-    Batch::write(data, at, readings.values, row, col, x);
-    return at + Batch::size();
-}

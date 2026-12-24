@@ -1,6 +1,0 @@
-proof fn rejoin<A>(s: Seq<A>, cut: nat)
-    requires cut <= s.len()
-    ensures s[0..cut].concat(tail_part(s, cut)) == s
-{
-    tail_part(s, cut);
-}

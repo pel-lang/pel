@@ -1,5 +1,0 @@
-pub fn bad(b: &mut own [u8])
-    ensures b.len() <= b.capacity()
-{
-    let c = move b;
-}

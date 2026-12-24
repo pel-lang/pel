@@ -2,6 +2,29 @@ pub const MARK: &str = "//= ";
 
 pub struct Places<'a>(Vec<(usize, usize, &'a str)>);
 
+pub fn excerpt(text: &str, line: usize) -> String {
+    let found = line.checked_sub(1).and_then(|at| text.lines().nth(at));
+    let found = found.unwrap_or_default().trim();
+    let short = found.chars().take(100).collect::<String>();
+    match short.len() < found.len() {
+        true => format!("`{short} ..`"),
+        false => format!("`{short}`"),
+    }
+}
+
+pub fn placed(texts: &[String], e: String) -> String {
+    if e.starts_with("line ") {
+        return e;
+    }
+    let read = |text: &String| super::parse(text).or_else(|_| super::declaration(text));
+    let found = texts.iter().find_map(|text| read(text).ok());
+    let first = |text: &String| super::scan(text).ok()?.first().map(|t| t.0);
+    let line = found
+        .map(|f| f.line)
+        .or_else(|| texts.iter().find_map(first));
+    line.map_or(e.clone(), |line| format!("line {line}: {e}"))
+}
+
 impl<'a> Places<'a> {
     pub fn of(text: &'a str) -> Self {
         let lines = text.lines().enumerate();

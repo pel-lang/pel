@@ -1,7 +1,0 @@
-spec fn scan(h: &[u8], s: &[u8], n: nat) -> [u8] decreases n {
-    if n == 0 { h } else { advance(scan(h, s, n - 1), s[n - 1]) }
-}
-
-spec fn responses(h: &[u8], s: &[u8], n: nat) -> [u8] decreases n {
-    if n == 0 { [] } else { responses(h, s, n - 1).push(reply(scan(h, s, n - 1), s[n - 1])) }
-}

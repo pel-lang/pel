@@ -308,7 +308,8 @@ impl Data {
     }
 
     pub fn fixed(&self, flow: &Flow) -> String {
-        let defs = flow.specs.iter().filter(|d| d.descent.is_none());
+        let defs = flow.specs.iter();
+        let defs = defs.filter(|d| d.descent.is_none() && !d.least());
         let defs = defs.map(|d| format!("{}_def", d.name)).collect::<Vec<_>>();
         let mut out = String::new();
         for (k, block) in self.blocks.iter().enumerate() {

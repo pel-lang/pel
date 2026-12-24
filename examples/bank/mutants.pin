@@ -1,2 +1,0 @@
-main a fixture for struct arguments behind `&mut`: the contract states only the invariant (two bytes that add up to 130), not which transfers are made, so which digits move money is open.
-move the contract states that money is kept and what `ok` means for `a`; when a transfer is refused is left open (`free ok`), so refusing at `n == a.bal` is allowed.

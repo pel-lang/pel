@@ -28,6 +28,7 @@ use crate::arm::{cell, input, mask, word, Gate, Insn, Reg, FRAME, FUEL, HIGH, SL
 use crate::contract::address;
 use crate::model::{Declaration, Reason, Region, Size, TABLES};
 use crate::module::rename;
+use crate::parse::place::excerpt;
 use crate::parse::Function;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
@@ -554,7 +555,7 @@ impl Flow {
             .collect()
     }
 
-    fn known(&self, k: usize, scope: &[usize]) -> Known {
+    pub(super) fn known(&self, k: usize, scope: &[usize]) -> Known {
         let mut out = Known::default();
         let mut push = |claim: Claim| {
             let used = self.claim_scope(&claim);
@@ -612,6 +613,7 @@ pub(super) fn unproven(parts: &[Part], data: &super::data::Data) -> Unit {
         unsolved: 0,
         partial: false,
         checks: String::new(),
+        left: String::new(),
     }
 }
 
@@ -619,6 +621,26 @@ pub(super) struct Probe<'a> {
     pub typed: &'a BTreeSet<String>,
     pub limit: Option<usize>,
     pub memo: &'a cache::Memo,
+    pub src: &'a str,
+}
+
+pub(super) fn gap(src: &str, line: usize, e: String) -> String {
+    let inner = ["missing ", "unexpected ", "unsupported "];
+    let told = e.split_once(": ").map_or(e.as_str(), |t| t.1);
+    match e.starts_with("line ") {
+        true => e,
+        false
+            if inner
+                .iter()
+                .any(|i| told.starts_with(i) || e.starts_with(i)) =>
+        {
+            format!(
+                "line {line}: internal error, please report: {e} at {}",
+                excerpt(src, line)
+            )
+        }
+        false => format!("line {line}: {e}"),
+    }
 }
 
 fn failing(
@@ -712,6 +734,27 @@ pub(super) fn unit(
     let mut spans = Vec::new();
     let stubs = parts.iter().filter(|p| p.system.is_some()).count();
     let turns = if solve { parts.len() + 1 } else { 0 };
+    let spot = |key: &str, line: usize, name: &str| {
+        let text = excerpt(probe.src, line);
+        format!("{key}\u{1f}{line}\u{1f}{name}\u{1f}{text}\n")
+    };
+    if solve {
+        for (i, part) in function.helpers.iter().chain([function]).enumerate() {
+            places.push(spot(&format!("fn{}", i + 1), part.line, &part.name));
+        }
+        places.push(spot("fn", function.line, &function.name));
+        for spec in &parts[last].flow.specs {
+            let name = spec.name.trim_start_matches("spec_");
+            places.push(spot(&spec.name, spec.line, name));
+        }
+        for lemma in &parts[last].flow.lemmas {
+            places.push(spot(
+                &format!("lemma_{}", lemma.name),
+                lemma.line,
+                &lemma.name,
+            ));
+        }
+    }
     for turn in 0..turns {
         let index = turn.checked_sub(1).unwrap_or(last);
         let (before, rest) = parts.split_at_mut(index);
@@ -790,8 +833,8 @@ pub(super) fn unit(
             for k in w.sequence().into_iter().filter(|k| !fused.contains(k)) {
                 let tag = w.private.map_or(String::new(), |t| format!("{t}_"));
                 let line = w.flow.blocks[k].line;
-                places.push(format!("go{tag}{k}\u{1f}{line}\u{1f}{}\n", w.law.name));
-                w.block(k)?;
+                places.push(spot(&format!("go{tag}{k}"), line, &w.law.name));
+                w.block(k).map_err(|e| gap(probe.src, line, e))?;
                 if w.flow.repeats(k) {
                     w.repeat(k);
                 }
@@ -995,6 +1038,7 @@ proof simp [definition_ok_def, safe_steps_def, inhabited, public_valid{sound}] q
         unsolved: 0,
         partial: false,
         checks: String::new(),
+        left: String::new(),
     };
     if parts.iter().any(|p| p.flow.signs()) {
         super::signed::named(&mut unit);
@@ -1006,7 +1050,7 @@ type Job = (Known, Vec<Fact>, Claim);
 type Draft = (String, Vec<Job>, Flow, Vec<(usize, usize)>);
 type Told = BTreeMap<usize, String>;
 
-fn workers() -> usize {
+pub(super) fn workers() -> usize {
     let asked = std::env::var("PEL_WORKERS").ok();
     let asked = asked.and_then(|n| n.parse::<NonZeroUsize>().ok());
     let cores = || std::thread::available_parallelism().ok();
@@ -1054,12 +1098,15 @@ impl Open {
         }
         let flow = self.flow.lock().expect("solver");
         let doubtful = flow.doubtful();
-        let rows = self.goals.iter().filter_map(|&(at, n)| {
+        let rows = self.goals.iter().map(|&(at, n)| {
             let (known, base, goal) = &self.jobs[at];
             let solved = answers[at].is_some();
             let doubt = flow.doubt(&doubtful, (known, base, goal), solved);
-            let plain = || (!solved).then(|| flow.explain(known, base, goal));
-            Some((n, doubt.or_else(plain)?))
+            let plain = || match solved {
+                true => flow.restated(known, goal),
+                false => flow.explain(known, base, goal),
+            };
+            (n, doubt.unwrap_or_else(plain))
         });
         (rows.collect(), spent)
     }
@@ -1361,7 +1408,7 @@ qed"#,
     }
 
     fn typed(&self, k: usize) -> String {
-        let short = !self.tall && self.scope[&k].len() < 20;
+        let short = !self.tall && self.scope[&k].len() < 20 && self.flow.blocks[k].state.is_empty();
         let heaps = self.heaps();
         let vars = self.scope[&k].iter().map(|&p| plain(Slot::Param(p)));
         vars.map(|v| match heaps.contains(&v) {
@@ -1551,7 +1598,9 @@ qed"#,
     fn lemmas(&mut self) {
         for index in 0..self.flow.lemmas.len() {
             let lemma = self.flow.lemmas[index].clone();
-            if lemma.steps.iter().any(|s| s.calls(index)) {
+            if let Some(rule) = lemma.rule {
+                self.closed(&lemma, rule);
+            } else if lemma.steps.iter().any(|s| s.calls(index)) {
                 self.joint(index, &lemma);
             } else if lemma.induction.is_some() && lemma.ensures.len() > 1 {
                 self.shared(index, &lemma);
@@ -1562,6 +1611,22 @@ qed"#,
             }
             self.spans.push(self.jobs.len());
         }
+    }
+
+    fn closed(&mut self, lemma: &Proved, rule: (usize, usize)) {
+        let all = (0..lemma.words).map(|w| format!(" a{w}"));
+        writeln!(
+            self.out,
+            "theorem {}_0: !(h:num -> num){}. {}\nproof\n  {}\n{}qed",
+            lemma.name,
+            all.collect::<String>(),
+            self.statement(lemma, 0),
+            "intro1; "
+                .repeat(1 + lemma.words + lemma.requires.len())
+                .trim_end(),
+            self.flow.derived(rule),
+        )
+        .unwrap();
     }
 
     fn statement(&self, lemma: &Proved, j: usize) -> String {
@@ -2191,7 +2256,8 @@ qed"#,
                         None if self.flow.quads.values().any(|q| q.contains(&x)) => "arith".into(),
                         None => {
                             let Node::Mod(a, b) = self.flow.node(x) else {
-                                return Err("missing arithmetic fact".into());
+                                let value = self.flow.spelled(x);
+                                return Err(format!("missing arithmetic fact for `{value}`"));
                             };
                             let (a, b) = (self.flow.show(a, &plain), self.flow.show(b, &plain));
                             format!("have positive \"0 < {b}\" {{ assumption | arith }}; note parts div_mod \"{a}\" \"{b}\"; apply arith_diff; arith")

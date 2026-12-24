@@ -1,8 +1,0 @@
-pub fn swapwire(s: &mut [u8], i: usize, key: usize) -> (r: usize)
-    requires s.len() % Wire::size() == 0, i * Wire::size() + Wire::size() <= s.len(), key < 4294967296
-    ensures
-        r == Wire::read(old(s), i * Wire::size(), key),
-        s == Wire::updated(old(s), i * Wire::size(), key, key)
-{
-    return record_swap::<Wire>(s, i, key);
-}

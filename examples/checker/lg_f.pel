@@ -1,8 +1,0 @@
-pub fn lg_f(o: &[u64], h: &mut [u64]) -> (r: u32)
-    free r, h
-{
-    let bo = ty_bool(h);
-    let p = mk_var(h, 17, bo);
-    let e = lg_all(h, p, p);
-    return lg_same(o, 13, e);
-}

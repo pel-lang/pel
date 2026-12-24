@@ -1,8 +1,0 @@
-pub trust fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    requires 16 <= out.len()
-    ensures
-        input.len() <= 16 ==> r == 16,
-        16 < input.len() ==> r == 0,
-        forall j in 0..r: j < input.len() ==> out[j] == input[j],
-        forall j in 0..r: input.len() <= j ==> out[j] == 0,
-        forall j in r..out.len(): out[j] == old(out)[j];

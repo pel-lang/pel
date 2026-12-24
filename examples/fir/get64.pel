@@ -1,8 +1,0 @@
-pub fn get64(b: &[u8], i: usize) -> (r: u64)
-    requires i + 8 <= b.len()
-    ensures r == bits64(b, i)
-{
-    return b[i] as usize + 256 * (b[i + 1] as usize) + 65536 * (b[i + 2] as usize) + 16777216 * (b[i + 3] as usize)
-        + 4294967296 * (b[i + 4] as usize) + 1099511627776 * (b[i + 5] as usize)
-        + 281474976710656 * (b[i + 6] as usize) + 72057594037927936 * (b[i + 7] as usize);
-}

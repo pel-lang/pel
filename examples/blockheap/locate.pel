@@ -1,5 +1,0 @@
-pub fn locate(tags: &[u64], count: usize) -> (r: usize)
-    ensures search_result(tags, 0, 0, count, r)
-{
-    return find_run(tags, 0, 0, count);
-}

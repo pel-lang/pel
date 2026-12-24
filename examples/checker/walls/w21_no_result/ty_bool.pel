@@ -1,5 +1,0 @@
-pub fn ty_bool(h: &mut [u8]) -> (r: u32)
-    free r, h
-{
-    return 0;
-}

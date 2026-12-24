@@ -51,7 +51,7 @@ impl Point {
             Gap::Argument(r) => Slot::Register(r),
             Gap::Byte(region, i) => Slot::Memory(region, i),
             Gap::Cell(region, i, size) => return self.zero(region, i, size),
-            Gap::Invalid => return None,
+            Gap::Invalid | Gap::Long(_) => return None,
         };
         self.0.get(&slot).copied()
     }
@@ -130,7 +130,7 @@ impl Point {
                 Gap::Argument(r) => Probe::Missing(Slot::Register(r)),
                 Gap::Byte(region, i) => Probe::Missing(Slot::Memory(region, i)),
                 Gap::Cell(region, i, size) => Probe::Unread(region, i, size),
-                Gap::Invalid => Probe::Invalid,
+                Gap::Invalid | Gap::Long(_) => Probe::Invalid,
             });
         }
         match missing {

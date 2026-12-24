@@ -1,6 +1,0 @@
-pub fn read_stamp(bytes: &[u8], at: usize) -> (r: usize)
-    requires at % Reading::align() == 0, at + Reading::size() <= bytes.len()
-    ensures r == Reading::read(bytes, at, stamp)
-{
-    return Reading::read(bytes, at, stamp);
-}

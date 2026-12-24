@@ -1,9 +1,0 @@
-pub fn push_all64(b: &mut own [u64], src: &[u64])
-    ensures
-        old(b).len() + src.len() <= b.capacity() ==> b.len() == old(b).len() + src.len(),
-        old(b).len() + src.len() > b.capacity() ==> b.len() == old(b).len(),
-        forall j in 0..old(b).len(): b[j] == old(b)[j],
-        forall j in old(b).len()..b.len(): b[j] == src[j - old(b).len()]
-{
-    push_all::<u64>(&mut own b, src);
-}

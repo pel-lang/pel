@@ -23,6 +23,7 @@ import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import btree_build
+import claimed
 from contained import contained
 import document
 import expressions
@@ -36,6 +37,7 @@ import tls
 import undone
 from fields import exercise
 from paused import paused, skip_paused
+import model
 import shared
 from shared import choose, once, parts
 
@@ -70,6 +72,7 @@ CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
 EXAMPLES = CORE / "examples"
 BIN = ROOT / "target/release"
+OWN = [*EXAMPLES.glob("*.pel"), *(CORE / "lib").glob("*.pel")]
 
 
 SPEC = re.compile(r"^(?:pub )?spec fn (\w+)\((.*?)\) ->", re.M | re.S)
@@ -104,8 +107,13 @@ def installed(name):
     return found
 
 
+def place(name):
+    own = CORE / f"lib/{name}.pel"
+    return own if own.exists() else EXAMPLES / f"{name}.pel"
+
+
 def example(name):
-    return (EXAMPLES / (name + ".pel")).read_bytes()
+    return place(name).read_bytes()
 
 
 def caller(name):
@@ -222,6 +230,23 @@ def body(source, name):
 UNPROVED = "cannot prove|the proof of the machine code of"
 
 
+INNER = r"checked_\d|candidate\d*\.thy|source\d*\.thy|\bh\d+: |^/"
+PLACE = r"(caller \d+, )?line \d+( of \w+\.pel)?: |choose |supply |there is no |up to eight |compact "
+
+
+class Told(Session):
+    """A session whose refusals name a line and no inner step of the proof."""
+
+    def check(self, *args, **more):
+        try:
+            return super().check(*args, **more)
+        except Rejected as e:
+            own = more.get("policy") is None
+            if own and (not re.match(PLACE, str(e)) or re.search(INNER, str(e), re.M)):
+                raise AssertionError(f"no place or an inner step: {e}") from e
+            raise
+
+
 LESS = b"let mut n = value.len();\n    if n != 0 { n = n - 1; }\n"
 LESS += b"    let done = cache_put(t, m, key, value[0..n], 0);"
 
@@ -229,16 +254,16 @@ LESS += b"    let done = cache_put(t, m, key, value[0..n], 0);"
 def unproved(test):
     @functools.wraps(test)
     def run(self):
-        build = functools.partial(program.build, checks=True)
         work = self.work
-        self.work = work / "checked"
-        self.work.mkdir()
-        self.mode = "compile-checked"
-        try:
-            with mock.patch.object(program, "build", build):
-                test(self)
-        finally:
-            self.work, self.mode = work, "compile"
+        for checks in ("checked", "needed"):
+            build = functools.partial(program.build, checks=checks)
+            self.work, self.mode = work / checks, f"compile-{checks}"
+            self.work.mkdir()
+            try:
+                with mock.patch.object(program, "build", build):
+                    test(self)
+            finally:
+                self.work, self.mode = work, "compile"
         test(self)
 
     return run
@@ -257,7 +282,7 @@ class Verification(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.session = Session(BIN, ROOT / "prover/theories")
+        cls.session = Told(BIN, ROOT / "prover/theories")
         cls.addClassCleanup(cls.session.close)
 
     resume = False
@@ -278,7 +303,7 @@ class Verification(unittest.TestCase):
     def test_every_frame(self):
         missing = {}
         with Session(BIN, ROOT / "prover/theories", frames=True) as session:
-            for path in sorted(EXAMPLES.glob("*.pel")):
+            for path in sorted(OWN):
                 specs = SPEC.findall(path.read_text())
                 parts = [specs] if specs else []
                 while parts:
@@ -305,7 +330,7 @@ class Verification(unittest.TestCase):
 
     def test_every_lemma(self):
         names = () if self.resume else paused()
-        for path in sorted(EXAMPLES.glob("*.pel")):
+        for path in sorted(OWN):
             if f"verification.test_every_lemma/{path.stem}" in names:
                 continue
             text, _ = self.session.lemmas(path.read_bytes(), imports(path))
@@ -982,7 +1007,7 @@ pub fn mixed(p: &mut [u8], t: usize, x: usize, y: usize) -> usize
             objects[-1].write_bytes(made)
         exe = objects[0].parent / "client"
         flags = ["-Wall", "-Wextra", "-Werror", "-O2", *flags]
-        if mode == "compile-checked":
+        if mode in ("compile-checked", "compile-needed"):
             flags.append(CORE / "checks.c")
         subprocess.run(["cc", *flags, host, *objects, "-o", exe], check=True)
         return exe
@@ -1017,9 +1042,24 @@ pub fn mixed(p: &mut [u8], t: usize, x: usize, y: usize) -> usize
         subprocess.run([exe], check=True, timeout=20)
 
     def test_checks_at_run_time(self):
+        self.checks_stop_at_run_time("compile-checked")
+
+    def test_checks_that_remain(self):
+        self.checks_stop_at_run_time("compile-needed")
+        file, out = self.work / "checks.pel", self.work / "native-checks"
+        counts, images = [], set()
+        for mode, workers in (("checked", 1), ("needed", 1), ("needed", 7)):
+            command = [BIN / "pel-core", f"compile-{mode}", file, out]
+            subprocess.run(command, env={**os.environ, "PEL_WORKERS": str(workers)}, check=True)
+            counts.append(int((out / "checks.txt").read_text().split()[0]))
+            images.add((out / "body.bin").read_bytes())
+        self.assertLess(counts[1], counts[0])
+        self.assertEqual(len(images), 2)
+
+    def checks_stop_at_run_time(self, mode):
         source = (CORE / "tests/checks.pel").read_bytes()
         host = CORE / "tests/checks.c"
-        exe = self.natives(host, {"checks": source}, "compile-checked")
+        exe = self.natives(host, {"checks": source}, mode)
         lines = self.session.choose(source, "checks").decode().splitlines()
         most = 2**64 - 1
 
@@ -1059,6 +1099,11 @@ pub fn mixed(p: &mut [u8], t: usize, x: usize, y: usize) -> usize
             ((22, 5), 5),
             ((23, 9), 9),
             ((23, 11), 11),
+            ((24, 7), 7),
+            ((25, 2, 1), 6),
+            ((26, 5, 5 << 4 | 1), 6),
+            ((26, 1, 4 << 4 | 2), 5),
+            ((26, 1, most), 2**60),
         ):
             with self.subTest(given=given):
                 self.assertEqual(run(*given), (0, str(result)))
@@ -1097,21 +1142,31 @@ pub fn mixed(p: &mut [u8], t: usize, x: usize, y: usize) -> usize
             ((21, 2, 9), "return before + 1;", "the postcondition in line {} is false"),
             ((22, 8), "small(a, s.len())", index),
             ((23, 10), "{ return a; }", "the postcondition in line {} is false"),
+            ((24, 8), "let k = s[at];", index),
+            ((26, 6, 5 << 4 | 1), "return moved(", "the precondition in line {} is false"),
+            ((26, most, 1), "return moved(", "the precondition in line {} is false"),
+            ((26, 1, 3 << 4 | 2), "return moved(", "the precondition in line {} is false"),
+            ((26, most // 3 + 1, most ^ 13), "return moved(", "the precondition in line {} is false"),
+            ((25, 2, 2), "third(s, a, b)", "the precondition in line {} is false"),
+            ((25, most // 3 + 1, 0), "third(s, a, b)", "the precondition in line {} is false"),
+            ((25, 1, most), "third(s, a, b)", "the precondition in line {} is false"),
             ((100,), "which < 100", "a precondition is false"),
             ((1, 77, 77), "which < 100", "a precondition is false"),
         ):
             with self.subTest(given=given):
                 (at,) = (i for i, text in enumerate(lines, 1) if line in text)
-                contract = {4: "!= 1234", 11: "n >= 2", 21: "result <= 6", 23: "!= 1234"}
+                contract = {4: "!= 1234", 11: "n >= 2", 21: "result <= 6", 23: "!= 1234", 25: "3 * n + by", 26: "a + n <= b"}
                 contract = contract.get(given[0], "d.len() ==")
                 if given == (21, 2, 9):
                     contract = "result == old"
                 stated = [i for i, text in enumerate(lines, 1) if contract in text]
                 want = f"line {at}: {cause.format(stated[0])}"
                 self.assertEqual(run(*given), (134, want))
-        (every,) = (i for i, text in enumerate(lines, 1) if "forall k" in text)
+        hidden = ("lemma small", "requires within", "forall k")
+        hidden = hidden[: 2 if mode == "compile-needed" else 3]
+        hidden = [i for i, text in enumerate(lines, 1) if any(h in text for h in hidden)]
         told = (self.work / "native-checks/checks.txt").read_text().splitlines()
-        self.assertEqual(told[1:], [f"{every}\tpostcondition"])
+        self.assertEqual([int(line.split()[0]) for line in told[1:]], hidden)
         plain = self.compiled(self.session.choose(source, "checks"))
         self.assertNotIn(0xD4200000 >> 21, [w >> 21 for (w,) in struct.iter_unpack("<I", plain)])
 
@@ -1515,6 +1570,149 @@ pub fn mixed(p: &mut [u8], t: usize, x: usize, y: usize) -> usize
                 found = subprocess.check_output([exe, *args.split()], timeout=60)
                 self.assertEqual(found, b"same\n", args)
 
+    def test_every_condition_is_tested_or_listed(self):
+        source = (CORE / "tests/places.pel").read_bytes()
+        names = re.findall(r"^pub fn (\w+)", source.decode(), re.M)
+        call, first = "the precondition in line", "a precondition is false"
+        invariant, value = "an invariant is false", "a value does not fit into"
+        stops = {
+            "given": (4, 5, 0, first),
+            "answer": (4, 5, 0, "the postcondition in line"),
+            "call": (4, 5, 0, call),
+            "inlined": (4, 5, 0, call),
+            "result": (4, 5, 0, "the postcondition in line"),
+            "asserted": (4, 5, 0, "an assertion is false"),
+            "entered": (4, 5, 0, invariant),
+            "turned": (1, 9, 0, invariant),
+            "counted": (4, 5, 0, invariant),
+            "shown": (4, 5, 0, first),
+            "shorter": (0, 0, 0, "a recursive call makes no progress"),
+            "viewed": (4, 6, 0, "an index is outside its slice"),
+            "narrow": (255, 256, 0, value),
+            "flag": (1, 2, 0, value),
+            "kind": (1, 2, 0, value),
+            "signs": (4, (1 << 64) - 6, 0, first),
+            "sums": (4, 6, 0, first),
+            "equal": (4, 5, 0, first),
+            "apart": (4, 5, 0, first),
+            "either": (4, 1, 0, "two slices of a call overlap"),
+        }
+        listed = {"proved": "lemma", "deep": "stack", "roomy": "stack"}
+        listed |= {"all": "precondition", "named": "precondition"}
+        listed |= {"hidden": "postcondition", "ruled": "postcondition", "left": "invariant", "emptied": "cleared"}
+        self.assertEqual(sorted(names), sorted([*stops, *listed]))
+        last = (1 << 64) - 1
+        for mode in ("compile-checked", "compile-needed"):
+            exe = self.natives(CORE / "tests/places.c", {n: source for n in names}, mode)
+            for name, (good, bad, more, text) in stops.items():
+                with self.subTest(mode=mode, name=name):
+                    fine = [exe, name, str(good), str(more or 1)]
+                    subprocess.run(fine, check=True, timeout=20, stdout=subprocess.DEVNULL)
+                    run = [exe, name, str(bad), str(more)]
+                    run = subprocess.run(run, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(run.returncode, 134, run.stderr)
+                    self.assertIn(text, run.stderr)
+            for name, a, b, fine in (
+                ("sums", 5, last, True),
+                ("sums", 6, last, False),
+                ("sums", last, 1, False),
+                ("sums", 1, last - 3, True),
+                ("equal", 4, last, True),
+                ("equal", 5, last, False),
+                ("equal", last, 5, False),
+                ("apart", 5, last, False),
+                ("apart", last, 1, True),
+                ("apart", 4, last, True),
+                ("either", 0, 6, True),
+                ("either", 6, 0, True),
+                ("either", 2, 4, True),
+                ("either", 3, 4, False),
+                ("either", 4, 3, False),
+                ("either", 4, 4, False),
+            ):
+                with self.subTest(mode=mode, name=name, a=a, b=b):
+                    run = [exe, name, str(a), str(b)]
+                    run = subprocess.run(run, capture_output=True, timeout=20)
+                    self.assertEqual(run.returncode == 0, fine)
+            for name, kind in listed.items():
+                with self.subTest(mode=mode, name=name):
+                    told = (self.work / f"native-{name}/checks.txt").read_text().splitlines()
+                    self.assertIn(kind, [row.split("\t")[1] for row in told[1:]])
+        cases = {*stops, *listed, "threads", ""}
+        words = {
+            "requires": "given call inlined shown all named",
+            "ensures": "answer result proved left",
+            "invariant": "entered turned counted",
+            "decreases": "shorter",
+            "stack": "deep roomy",
+            "assert": "asserted",
+            "forall": "all",
+            "rule": "ruled",
+            "spec": "named",
+            "lemma": "shown proved",
+            "layout": "viewed",
+            "inline": "inlined",
+            "for": "counted",
+            "while": "entered turned",
+            "enum": "kind",
+            "ghost": "hidden",
+            "cleared": "emptied",
+            "together": "threads",
+            "apart": "threads either",
+        }
+        silent = """as at break choose const continue else empty error example false find fn fold if in
+            induction initial invalid io len let loop matches_at mut old per pub read relation
+            result return snapshot splat struct system true use usize with write"""
+        found = set()
+        for file in (ROOT / "core/src/parse.rs", *(ROOT / "core/src/parse").glob("*.rs")):
+            text = file.read_text()
+            for part in re.findall(
+                r'(?:eat|expect|follows|claims)\("[a-z_]+"\)|== "[a-z_]+"|"[a-z]+"(?: \| "[a-z]+")+', text
+            ):
+                found |= set(re.findall(r'"([a-z_]+)"', part))
+        self.assertEqual(sorted(found), sorted({*words, *silent.split()}))
+        self.assertLessEqual({c for row in words.values() for c in row.split()}, cases)
+        kinds = {
+            "Access": "viewed",
+            "Range": "test_checks_at_run_time",
+            "Disjoint": "test_checks_at_run_time",
+            "Byte": "narrow",
+            "Narrowing": "flag kind",
+            "Addition": "test_checks_at_run_time",
+            "Multiplication": "test_checks_at_run_time",
+            "Subtraction": "test_checks_at_run_time",
+            "Assertion": "asserted",
+            "Precondition": "given call",
+            "Postcondition": "answer result",
+            "Progress": "shorter",
+            "Invariant": "entered turned",
+            "Division": "test_checks_at_run_time",
+            "Shift": "test_checks_at_run_time",
+        }
+        text = (ROOT / "core/src/model.rs").read_text()
+        reasons = re.search(r"pub enum Reason \{(.*?)\}", text, re.S)[1]
+        self.assertEqual(re.findall(r"\w+", reasons), list(kinds))
+
+    def test_checks_in_threads(self):
+        folder, exe = self.work / "threads", self.work / "team"
+        shutil.copytree(EXAMPLES, folder)
+        file = folder / "team.pel"
+        text = file.read_text()
+        old = "for j in 0..n {\n            out[at + j] = 0;"
+        self.assertEqual(text.count(old), 1)
+        file.write_text(text.replace(old, old.replace("0..n", "0..n + 1")))
+        line = text[: text.index("out[at + j] = 0;")].count("\n") + 1
+        rooms = {"room": 1 << 24, "threads": 1 << 20}
+        for checks in ("checked", "needed"):
+            with self.subTest(checks=checks):
+                program.build(file, "team", SYSTEM, exe, rooms, checks=checks)
+                run = subprocess.run(
+                    [exe, "product", "7", "3"], capture_output=True, text=True, timeout=60
+                )
+                said = f"line {line}: an index is outside its slice\n"
+                self.assertEqual(run.returncode, 134)
+                self.assertEqual(set(run.stderr.splitlines(keepends=True)), {said})
+
     @unproved
     def test_matrix_threads(self):
         exe = self.work / "matrix_threads"
@@ -1695,6 +1893,29 @@ pub fn wrong(a: &mut [u64], b: &mut [u64], n: usize, x: usize, threads: &mut Thr
             self.assertNotEqual(run.returncode, 0)
             self.assertIn(reason, run.stderr)
 
+    def test_specification_parameters(self):
+        def text(count):
+            names = [f"a{k}" for k in range(count)]
+            params, total = ", ".join(f"{x}: usize" for x in names), " + ".join(names)
+            given = ", ".join(["x"] + ["0"] * (count - 1))
+            return f"""spec fn sum({params}) -> usize {{ {total} }}
+
+lemma grows({params})
+    ensures {names[-1]} <= sum({", ".join(names)})
+{{}}
+
+pub fn main(x: usize) -> usize
+    ensures result <= sum({given})
+{{
+    grows({given});
+    return x;
+}}
+""".encode()
+
+        self.accept(self.session.choose(text(16), "main"))
+        with self.assertRaisesRegex(Rejected, "too many specification parameters"):
+            self.session.check(self.session.choose(text(17), "main"))
+
     def test_proved_argument_words(self):
         text = (CORE / "tests/proved_arguments.pel").read_bytes()
         names = ("nine", "fill", "far", "table", "wide", "twenty", "array")
@@ -1775,6 +1996,159 @@ pub fn wrong(a: &mut [u64], b: &mut [u64], n: usize, x: usize, threads: &mut Thr
             with self.assertRaisesRegex(Rejected, reason):
                 chosen = self.session.choose(source.encode(), "f")
                 self.session.compiler.render(("body.bin",), "compile", chosen, OUTPUT)
+
+    def test_predicates_given_by_rules(self):
+        """The smallest predicate that meets the rules, over links, a tree and a changing store."""
+        cases = {
+            "walk": (example("reached"), (
+                (b"        follow(next, from, x);\n", b""),
+                (b"if x >= next.len() { return x; }", b"if x >= next.len() { return i; }"),
+                (b"follow(next, from, x);", b"follow(next, x, x);"),
+                (b"if x >= next.len() { return x; }", b"if x > next.len() { return x; }"),
+            )),
+            "is_tree": (example("tree"), (
+                (b" || t[i * 3 + 2] >= i", b""),
+                (b"t[i * 3 + 1] >= i", b"t[i * 3 + 1] > i"),
+                (b"            leaf(t, i);\n", b"            fork(t, i);\n"),
+            )),
+            "twice": (None, ((b"x = x + 2", b"x = x + 1"),)),
+            "onward": (None, (
+                (b"if open[i] != 0 && ", b"if "),
+                (b"e[i].from == y", b"e[i].to == y"),
+            )),
+            "fill": (None, (
+                (b"    all_unchanged(before, a, n);\n", b""),
+                (b"if a[n - 1] == 0 { return false; }", b""),
+                (b"    a[n] = kind;\n", b"    a[n] = kind;\n    if n > 0 { a[n - 1] = kind; }\n"),
+                (b"forall k in 0..i + 1: b[k] == a[k]", b"forall k in 0..i + 1: b[k] == a[k], a[i] == FACT"),
+            )),
+        }
+        text = (CORE / "tests/least.pel").read_bytes()
+        for name, (source, changes) in cases.items():
+            source = self.session.choose(source or text, name)
+            with self.subTest(name=name):
+                self.assertTrue(self.session.check(source)["OK"])
+            for right, wrong in changes:
+                self.assertIn(right, source)
+                with self.subTest(name=name, wrong=wrong), self.assertRaises(Rejected):
+                    self.session.check(source.replace(right, wrong))
+
+    def test_the_claim_shows_the_rules(self):
+        source = self.session.choose(example("reached"), "walk")
+        out = self.work / "walk"
+        self.session.check(source, output=out)
+        claim = (out / "reference.thy").read_text()
+        for name in ("rule_start", "rule_follow", "contents_reached", "rules_reached", "spec_reached"):
+            self.assertEqual(claim.count(f"define {name} "), 1)
+        self.assertNotIn("rule_anything", claim)
+        wrong = source.replace(b"    return x;\n}", b"    return steps;\n}")
+        with self.assertRaises(Rejected):
+            self.session.check(wrong)
+        rule = b"-> bool {\n    rule anything(next: &[u32], from: usize, x: usize) ensures reached(next, from, x) == true;"
+        loose = wrong.replace(b"-> bool {", rule, 1).replace(b"    return steps;", b"    anything(next, from, steps);\n    return steps;")
+        self.session.check(loose, output=self.work / "loose")
+        claim = (self.work / "loose" / "reference.thy").read_text()
+        line = next(x for x in claim.splitlines() if x.startswith("define rule_anything "))
+        self.assertTrue(line.endswith(" = !(a0:num -> num) (a1:num) (a2:num) (a3:num) (a4:num). ((any_reached a0 a1 a2 a3 a4) = 1);"))
+        self.assertIn("= rule_anything any_reached /\\ rule_start any_reached /\\", claim)
+        with self.assertRaises(Rejected):
+            self.session.check(loose, interface=None, image=(out / "body.bin").read_bytes())
+
+    def test_rules_are_refused(self):
+        text = """spec fn low(s: &[u8], i: usize) -> bool { s[i] < 9 }
+spec fn good(s: &[u8], i: usize) -> bool {
+    rule first(s: &[u8]) ensures good(s, 0) == true;
+    rule more(s: &[u8], i: usize)
+        requires NEED
+        ensures END;
+}
+spec fn far(s: &[u8]) -> bool { good(s, 3) }
+pub fn f(s: &[u8]) -> usize START ensures good(s, result) == true { first(s); return 0; }"""
+        right = {"NEED": "good(s, i) == true, i < s.len()", "END": "good(s, i + 1) == true", "START": ""}
+
+        def made(**changes):
+            out = text
+            for key, value in {**right, **changes}.items():
+                out = out.replace(key, value)
+            return out
+
+        for need in (
+            "good(s, i) == true || i == 3",
+            "i == 3 || good(s, i)",
+            "low(s, i) == true, good(s, i)",
+            "forall k in 0..i: s[k] == 1 ==> good(s, k) == true",
+            "(if i == 0 { good(s, i) } else { i < 4 })",
+        ):
+            with self.subTest(need=need):
+                self.assertTrue(self.session.check(self.session.choose(made(NEED=need).encode(), "f"))["OK"])
+        asks = "rule 'more' asks that 'good' does not hold"
+        left = "rule 'more' names 'good' on the left of '==>'"
+        ends = "line 6: rule 'more' must end with 'ensures good"
+        for changes, reason in (
+            ({"NEED": "good(s, i) == false"}, f"line 5: {asks}"),
+            ({"NEED": "i < 4,\n !good(s, i)"}, f"line 6: {asks}"),
+            ({"NEED": "good(s, i) == true ==> s[i] < 9"}, f"line 5: {left}"),
+            ({"NEED": "good(s, i) || good(s, i + 1)"}, left),
+            ({"NEED": "forall k in 0..i: good(s, k) == true ==> s[k] == 1"}, left),
+            ({"NEED": "low(s, i) == good(s, i)"}, "names 'good' inside another expression"),
+            ({"END": "s[i] < 9"}, ends),
+            ({"END": "good(s, i + 1) == false"}, ends),
+            ({"END": "good(s, i + 1) == true, s[i] < 9"}, ends),
+            ({"END": "forall k in 0..i: good(s, k) == true"}, ends),
+            ({"END": "i < 4 ==> good(s, i) == true"}, ends),
+            ({"START": "requires good(s, 3) == true"}, "line 9: 'good' is given by rules"),
+            ({"START": "requires far(s) == true"}, "line 9: 'far' is given by rules"),
+        ):
+            self.stopped(made(**changes), reason)
+        self.stopped(made().replace("rule more", "rule low"), "duplicate name 'low'")
+        self.stopped(made().replace("-> bool {\n    rule", "-> usize {\n    rule"), "must return bool")
+
+    def test_rules_of_two_files(self):
+        def part(name, step):
+            return f"""spec fn {name}(n: usize) -> bool {{
+    rule none() ensures {name}(0) == true;
+    rule more(n: usize) requires {name}(n) == true ensures {name}(n + {step}) == true;
+}}
+fn next_{name}(n: usize) -> usize requires n < 100, {name}(n) == true ensures result == n + {step}, {name}(result) == true
+{{ more(n); return n + {step}; }}
+""".encode()
+
+        main = b"""use twos;
+use threes;
+pub fn both(x: usize) -> (usize, usize) ensures even(result.0) == true, third(result.1) == true
+{ zero_two(); zero_three(); return (next_even(0), next_third(0)); }"""
+        twos, threes = part("even", 2), part("third", 3)
+        twos += b"lemma zero_two() ensures even(0) == true { none(); }"
+        threes += b"lemma zero_three() ensures third(0) == true { none(); }"
+        source = self.session.choose(main, "both", [twos, threes])
+        self.assertTrue(self.session.check(source)["OK"])
+        wrong = main.replace(b"next_third(0)", b"next_even(0)")
+        with self.assertRaises(Rejected):
+            self.session.check(self.session.choose(wrong, "both", [twos, threes]))
+
+    def test_rules_in_every_receiver(self):
+        serve = (CORE / "tests/least.pel").read_bytes()
+        serve = b"use system;\n" + serve[serve.index(b"const FACT") :].replace(b"pub fn fill", b"fn fill") + b"""
+pub fn serve(a: &mut [u8], input: &mut [u8]) -> usize with io
+    requires a.len() < 1000000, input.len() < 1000000
+    ensures forall j in 0..a.len(): result <= a.len() && j < result ==> derived(a, j) == true
+{
+    let (got, wrong) = read(0, input);
+    if wrong != 0 { return a.len() + 1; }
+    let n = fill(a, input[0..got]);
+    let (sent, failed) = write(1, input[0..got]);
+    if failed != 0 { return a.len() + 1; }
+    return n;
+}
+"""
+        system = (CORE / "system" / (SYSTEM + ".pel")).read_bytes()
+        checker = ROOT / "hol/check.py"
+        with Session(BIN, ROOT / "prover/theories", checker, native=build_native(BIN)) as session:
+            for source, name, used in ((example("tree"), "is_tree", ()), (serve, "serve", (system,))):
+                with self.subTest(name=name):
+                    made = session.check(session.choose(source, name, used))
+                    self.assertTrue(made["OK"])
+                    self.assertTrue(made["Pel"])
 
     def test_example_of_a_start(self):
         """An author names a start that meets the preconditions, and the prover checks it."""
@@ -1936,16 +2310,20 @@ pub fn last(t: &[u64], x: usize, ghost k: usize) -> usize
         names = ("ntt_prepare", "ntt_forward", "ntt_inverse", "ntt_convolve")
         sources = self.chosen(*(f"fft_prime.{name}" for name in names))
         exe = self.natives(CORE / "tests/fft_prime.c", sources)
-        subprocess.run([exe], check=True, timeout=300)
+        subprocess.run([exe], env=self.told(), check=True, timeout=300)
         sources = self.chosen("fft_prime.ntt_prepare", "fft_integer.integer_multiply")
         exe = self.natives(CORE / "tests/fft_integer.c", sources)
-        subprocess.run([exe], check=True, timeout=300)
+        subprocess.run([exe], env=self.told(), check=True, timeout=300)
+
+    def told(self):
+        tested = {} if self.mode == "compile" else {"TESTED": "1"}
+        return {**os.environ, **tested}
 
     @unproved
     def test_fixed_transform(self):
         sources = self.chosen("fft.fft_prepare", "fft.fft_transform")
         exe = self.natives(CORE / "tests/fft.c", sources)
-        subprocess.run([exe], check=True, timeout=300)
+        subprocess.run([exe], env=self.told(), check=True, timeout=300)
 
     def test_wasm(self):
         sources = {}
@@ -3040,7 +3418,7 @@ pub fn claim(tape: &[u64], out: &[u8], s: &[u8], place: usize) -> usize
         exe = self.natives(CORE / "tests/document.c", {"json_read": source})
         rules = meaning.load((example("halfway") + b"\n" + example("value")).decode())
         pattern = r"^\| `([^`]+)` \| `text\.len\(\) \+ (\d+)` \| `(\w+)` \| (\d+) \|"
-        rows = re.findall(pattern, (CORE / "README.md").read_text(), re.M)
+        rows = re.findall(pattern, (ROOT / "docs/programs/json.md").read_text(), re.M)
         names = ["Ok", "Invalid", "Range", "Full"]
         self.assertEqual([row[2] for row in rows], names)
         for text, spare, name, place in rows:
@@ -3330,7 +3708,7 @@ fn mixed(d: Door, x: u64, a: bool) -> u64
         folder.mkdir()
         used = ("files", "terms", "trace", "replay", "refusal", "sha256")
         for file in ("holcheck", "verdict", *used):
-            shutil.copy(EXAMPLES / f"{file}.pel", folder)
+            shutil.copy(place(file), folder)
         if replay is not None:
             (folder / "replay.pel").write_bytes(replay)
         if nodes is not None:
@@ -3391,6 +3769,208 @@ fn mixed(d: Door, x: u64, a: bool) -> u64
                 self.assertEqual(plain.count(old.encode()), 1)
                 with self.assertRaises(verify.Rejected):
                     self.session.check(plain.replace(old.encode(), new.encode()))
+
+    def test_undoing_keeps_the_store_sound(self):
+        """After an undo the tables are the old ones and every kept node is reachable."""
+        path = CORE / "tests/undo_store.pel"
+        used = verify.imports(path)
+        self.accept(self.session.choose(path.read_bytes(), "undo_whole", used))
+
+    @parts(
+        ("reachable", "let r = all_placed(h, a, low);", "let r = true;"),
+        ("sweep", "if s[SEALS + i * 2] == file &&", "if s[SEALS + i * 2] == 0 &&"),
+        ("names", "let w4 = put_rows(s, held, names);", "let w4 = 0;"),
+        ("words", "let w5 = put_words(s, held);", "let w5 = 0;"),
+        ("room", "if n > NODE_ROOM || s[AGE] >= NONE - 1 {", "if n > NODE_ROOM {"),
+        key=0,
+    )
+    def test_undoing_faults(self, rows):
+        path = CORE / "tests/undo_store.pel"
+        used = verify.imports(path)
+        plain = self.session.choose(path.read_bytes(), "undo_whole", used)
+        for name, old, new in rows:
+            with self.subTest(change=name):
+                self.assertEqual(plain.count(old.encode()), 1)
+                with self.assertRaisesRegex(verify.Rejected, "cannot prove"):
+                    self.session.check(plain.replace(old.encode(), new.encode()))
+
+    def test_the_window_shows_the_input(self):
+        """After each part the text in memory is the matching piece of the input."""
+        path = CORE / "tests/window_text.pel"
+        used = verify.imports(path)
+        self.accept(self.session.choose(path.read_bytes(), "two_parts", used))
+
+    @parts(
+        ("place", "read_piece(file, text[at..to])", "read_piece(file, text[from..to])"),
+        ("count", "        at = at + got;", "        at = at + 1;"),
+        ("ended", "if error != 0 { return (at, UNREAD); }", "if error != 0 { return (at, 1); }"),
+        ("moved", "text[HEADER + i] = text[cut + i];", "text[HEADER + i] = text[i];"),
+        ("rest", "if state == 1 { return (end, end, at, 1); }", "if state == 1 { return (at, end, at, 1); }"),
+        key=0,
+    )
+    def test_window_faults(self, rows):
+        path = CORE / "tests/window_text.pel"
+        used = verify.imports(path)
+        plain = self.session.choose(path.read_bytes(), "two_parts", used)
+        for name, old, new in rows:
+            with self.subTest(change=name):
+                self.assertEqual(plain.count(old.encode()), 1)
+                with self.assertRaisesRegex(verify.Rejected, "cannot prove"):
+                    self.session.check(plain.replace(old.encode(), new.encode()))
+
+    def test_the_shell_of_the_checker_stays_in_its_rooms(self):
+        """Messages, digest and arguments leave the input and the store alone."""
+        path = CORE / "tests/checker_shell.pel"
+        used = verify.imports(path)
+        for name in ("write_everything", "hash_everything", "read_arguments"):
+            with self.subTest(name=name):
+                self.accept(self.session.choose(path.read_bytes(), name, used))
+
+    @parts(
+        ("shut", "read_arguments", "if last > FILES { last = FILES; }", ""),
+        ("next", "read_arguments", "return (end + 1, string_end(args, end + 1));", "return (end, string_end(args, end));"),
+        ("name", "write_everything", "n + 4 > out.len() - at", "n > out.len() - at"),
+        ("tail", "hash_everything", "if left >= 56 { end = 128; }", "if left >= 56 { end = 136; }"),
+        key=0,
+    )
+    def test_shell_faults(self, rows):
+        path = CORE / "tests/checker_shell.pel"
+        used = verify.imports(path)
+        for name, entry, old, new in rows:
+            with self.subTest(change=name):
+                plain = self.session.choose(path.read_bytes(), entry, used)
+                self.assertGreater(plain.count(old.encode()), 0)
+                with self.assertRaisesRegex(verify.Rejected, "cannot prove"):
+                    self.session.check(plain.replace(old.encode(), new.encode()))
+
+    def record_texts(self):
+        path = EXAMPLES / "holrecords.pel"
+        files = [path, *verify.used_files(path)]
+        return {f.stem: f.read_text() for f in files if f.parent == EXAMPLES}
+
+    def test_no_function_of_the_records_is_only_assumed(self):
+        """Each function below `holrecords` is proved by some test, not only emptied."""
+        texts, stops = self.record_texts(), set(claimed.REFUSALS)
+        proved = set()
+        for name in claimed.CALLS:
+            proved |= claimed.called(texts, [name], stops) - (stops - {name})
+        for file, entries in claimed.ENTRIES.items():
+            own = {**texts, "entry": (CORE / f"tests/{file}.pel").read_text()}
+            proved |= claimed.called(own, entries)
+        proved |= claimed.called(texts, claimed.WHOLE)
+        emptied = modular.emptied(texts["terms"], texts["replay"])
+        for name in [*modular.functions(texts["replay"]), "trace_check"]:
+            proved |= claimed.called(texts, [name], emptied) - (emptied - {name})
+        reached = claimed.called(texts, ["holrecords"])
+        self.assertGreater(len(reached), 400)
+        self.assertEqual(sorted(reached - proved), [])
+        self.assertEqual(sorted(stops - set(claimed.CALLS) - proved), [])
+
+    def one_claim(self, name, file=None, old=None, new=None):
+        texts = self.record_texts()
+        if old is not None:
+            self.assertEqual(texts[file].count(old), 1, old)
+            texts[file] = texts[file].replace(old, new)
+        file, made, entry = claimed.alone(texts, name)
+        used = [
+            made[f.stem].encode() if f.stem in made else f.read_bytes()
+            for f in verify.used_files(EXAMPLES / f"{file}.pel")
+        ]
+        return self.session.choose(made[file].encode(), entry, used)
+
+    def test_a_run_without_a_theorem_is_refused(self):
+        """Like the Go checker: only a whole run without a theorem is refused."""
+        logic = "--logic", EXAMPLES / "checker/logic.trace"
+        full = CORE / "tests/traces/fair.trace"
+        table = "ta bool\nta fun 0 0\nta fun 0 1\nc = 2\n"
+        bare = self.work / "bare.trace"
+        bare.write_text(f"pel-hol-3\nbegin\n{table}b 0 0\nl 1 1\nREFL 2\nseal 1 0\n")
+        for records in (False, True):
+            host = build_native(BIN, records=records)
+            for files, status in (
+                ((), 0),
+                ((bare,), 1),
+                ((bare, bare), 1),
+                ((bare, full), 0),
+                ((full, bare), 0),
+            ):
+                with self.subTest(records=records, files=[f.name for f in files]):
+                    run = subprocess.run([host, *logic, *files], capture_output=True)
+                    self.assertEqual(run.returncode, status, run.stderr)
+                    self.assertEqual(b"the file proves nothing" in run.stderr, status == 1)
+
+    def claims(self, part):
+        for name in [*claimed.CALLS][part::3]:
+            with self.subTest(name=name):
+                self.accept(self.one_claim(name))
+
+    def test_the_claim_of_records_first(self):
+        """Each theorem line of an accepted file has its theorem, one function at a time."""
+        self.claims(0)
+
+    def test_the_claim_of_records_second(self):
+        self.claims(1)
+
+    def test_the_claim_of_records_third(self):
+        self.claims(2)
+
+    @parts(
+        ("statement", "note_part", "if a[u * 8 + 2] != a[t * 8 + 2] { return i; }", ""),
+        ("theorem", "note_part", "if a[t * 8] != THM || a[t * 8 + 1] != EMPTY { return i; }", ""),
+        ("words", "take_part", "if good == false { return (HALT, line, text.len()); }", ""),
+        ("skipped", "turn_part", "if text[cut - 1] != 10 || ", "if "),
+        ("started", "turn_part", "if line == 2 || m[STATE + TABLE + 1] % 64 != 8 { return (HALT, line, cut); }", ""),
+        ("header", "read_on", "if good == false { return (full, end, at, HEADLESS, upto); }", ""),
+        ("unread", "wrap_up", "state == 1 && cut < end || ", ""),
+        ("place", "check_parts", "        upto = till;\n", ""),
+        key=0,
+    )
+    def test_claim_faults(self, rows):
+        self.claim_faults(rows, "parts")
+
+    @parts(
+        ("mode", "first_text", "m[STATE + LOOSE] != 1 || ", ""),
+        ("size", "check_first", "if size != LOGIC_END {", "if size == 0 {"),
+        ("row", "between", "    let shown = set_hidden(", "    m[STATE + BOOK + 5] = 7;\n    let shown = set_hidden("),
+        ("store", "one_file", "    let z = between(m, told, 0", "    m[STORE + 9] = 7;\n    let z = between(m, told, 0"),
+        key=0,
+    )
+    def test_defined_names_faults(self, rows):
+        self.claim_faults(rows, "holrecords")
+
+    @parts(
+        ("bottom", "within", "s[NODES] == 0 || a[0] != NIL", "s[NODES] == 0"),
+        ("above", "limit_of", "    if s[NODES] > limit { return ALL; }\n", ""),
+        ("later", "within", "    store_over(h, a[0..limit * 8], a, s[NODES]);\n", "    a[1] = 7;\n    store_over(h, a[0..limit * 8], a, s[NODES]);\n"),
+        ("wrong", "within", "    if good != 1 { return (good, line); }\n", "    if good != 1 { return (1, line); }\n"),
+        key=0,
+    )
+    def test_store_limit_faults(self, rows):
+        self.claim_faults(rows, "parts")
+
+    def claim_faults(self, rows, file):
+        for name, entry, old, new in rows:
+            with self.subTest(change=name):
+                plain, changed = self.one_claim(entry), self.one_claim(entry, file, old, new)
+                self.accept(plain, wait=False)
+                self.assertNotEqual(plain, changed)
+                with self.assertRaisesRegex(verify.Rejected, "cannot prove"):
+                    self.session.check(changed)
+
+    @parts(
+        ("round", "sha256", "    return ((x >> 17 |", "    return ((x >> 16 |"),
+        ("mark", "sha256", "    tail[i] = 128;", "    tail[i] = 127;"),
+        ("length", "sha256", "text.len() * 8 >> x", "text.len() * 4 >> x"),
+        ("word", "verdict", " && m[SUM + 7] == 193180670;", ";"),
+        key=0,
+    )
+    def test_start_faults(self, rows):
+        """Mistakes in the hash of the first file."""
+        for name, file, old, new in rows:
+            with self.subTest(change=name):
+                self.accept(self.one_claim("known_logic"), wait=False)
+                with self.assertRaisesRegex(verify.Rejected, "cannot prove"):
+                    self.session.check(self.one_claim("known_logic", file, old, new))
 
     def test_records_keep_their_contract(self):
         kernel = "terms", "trace", "replay", "moved", "forget"
@@ -3534,7 +4114,7 @@ fn mixed(d: Door, x: u64, a: bool) -> u64
         path = EXAMPLES / "holrecords.pel"
         for file in (path, *verify.used_files(path)):
             shutil.copy(file, folder)
-        undone.small(folder, 400000, 1048576, 1048576)
+        undone.small(folder, 400000, 1048576, 1048576, 60000)
         small = folder / "run"
         rooms = {**NATIVE_ROOMS, **verify.RECORD_ROOMS}
         source = folder / "holrecords.pel"
@@ -3645,7 +4225,7 @@ fn mixed(d: Door, x: u64, a: bool) -> u64
         path = EXAMPLES / "holrecords.pel"
         for file in (path, *verify.used_files(path)):
             shutil.copy(file, folder)
-        undone.small(folder, 4000, 30000, 1000)
+        undone.small(folder, 4000, 30000, 1000, 800)
         small = folder / "run"
         rooms = {**NATIVE_ROOMS, **verify.RECORD_ROOMS}
         program.build(folder / "holrecords.pel", "holrecords", SYSTEM, small, rooms)
@@ -3704,14 +4284,16 @@ fn mixed(d: Door, x: u64, a: bool) -> u64
         defined = [i for i, line in enumerate(lines) if line.startswith("define ")]
         file = self.work / "defined.trace"
 
-        def judge(text):
+        fair = CORE / "tests/traces/fair.trace"
+
+        def judge(text, *more):
             file.write_text("\n".join(text) + "\n")
-            return subprocess.run([*host, file], capture_output=True).returncode
+            return subprocess.run([*host, file, *more], capture_output=True).returncode
 
         own = subprocess.run([*host, CORE / "tests/traces/own.trace"], capture_output=True)
         self.assertEqual(own.returncode, 1)
         self.assertIn(b"own.trace:15: ", own.stderr)
-        once = (CORE / "tests/traces/fair.trace").read_text().splitlines()
+        once = fair.read_text().splitlines()
         self.assertTrue(once[-1].startswith("theorem "))
         self.assertEqual(judge(once), 0)
         self.assertEqual(judge([*once, once[-1]]), 0)
@@ -3731,16 +4313,17 @@ fn mixed(d: Door, x: u64, a: bool) -> u64
             self.assertIn(f"{file}:{line}: {why}", run.stderr)
             self.assertTrue(run.stderr.endswith(f"\n  {text[line - 1]}\n"), run.stderr)
         first, last = defined[0], defined[9]
-        self.assertEqual(judge(lines), 0)
-        self.assertEqual(judge(lines[: last + 1]), 0)
-        self.assertEqual(judge(lines[:last]), 1)
-        self.assertEqual(judge(lines[: defined[8] + 1]), 1)
+        self.assertEqual(judge(lines, fair), 0)
+        self.assertEqual(judge(lines[: last + 1]), 1)
+        self.assertEqual(judge(lines[: last + 1], fair), 0)
+        self.assertEqual(judge(lines[:last], fair), 1)
+        self.assertEqual(judge(lines[: defined[8] + 1], fair), 1)
         for place in defined[:10]:
-            self.assertEqual(judge(lines[:place] + lines[place + 1 :]), 1)
-            self.assertEqual(judge(lines[: place + 1] + lines[place:]), 1)
+            self.assertEqual(judge(lines[:place] + lines[place + 1 :], fair), 1)
+            self.assertEqual(judge(lines[: place + 1] + lines[place:], fair), 1)
         for line in ("AXIOM infinity", "NAMED %truth", "DEF T"):
             text = lines[:first] + [line] + lines[first : last + 1]
-            self.assertEqual(judge(text), 1)
+            self.assertEqual(judge(text, fair), 1)
 
         for name, old, new in (
             (
@@ -4035,6 +4618,7 @@ pub fn probe(m: &mut [u32]) -> usize
             ("same_term", "p == f && a[i * 8 + 2] == x", "p == f", "trace_check"),
             ("same_constant", "e == 0 || ", "", "trace_check"),
             ("same_new", " || a[i * 8 + 1] != y", "", "trace_check"),
+            ("same_define", " || y >= n", "", "trace_check"),
             ("same_new", " || a[i * 8 + 3] != x", "", "trace_check"),
             ("ranks", "if g == false { return false; }", "", "trace_check"),
             ("same_size", "m == 0 && z == 0", "z == 0", "trace_check"),
@@ -4135,7 +4719,7 @@ pub fn probe(m: &mut [u32]) -> usize
                 self.session.check(source.replace("CLAIM", claim).encode())
 
     def test_layouts(self):
-        text = (CORE / "README.md").read_text().split("## Layouts\n")[1]
+        text = (ROOT / "docs/reference.md").read_text().split("## Layouts\n")[1]
         *_, wire = parts = text.split("```")[1:6:2]
         for part in parts:
             self.session.check(part.encode())
@@ -4216,7 +4800,7 @@ fn wire(p: &mut [u8], port: usize, place: usize, stamp: usize) -> (usize, usize)
                 self.session.check(chosen.replace(old, new, 1))
 
     def test_passes_an_error_on(self):
-        text = (CORE / "README.md").read_text().split("### Passing an error on\n")[1]
+        text = (ROOT / "docs/reference.md").read_text().split("### Passing an error on\n")[1]
         source = text.split("```")[1]
         self.session.check(source.encode())
         for old, new in (
@@ -5045,7 +5629,7 @@ int main(void) {
         tick = "fn tick(a: usize) -> usize\n{\n    return a.wrapping_mul(12345) ^ a >> 7;\n}\n"
         source = tick + "".join(keep(k) for k in range(5))
         with self.assertRaisesRegex(
-            Rejected, r"keep4: line \d+: register pressure .* of 48 places: 'keep3' \d+, 'keep2' \d+"
+            Rejected, r"line \d+: keep4: register pressure .* of 48 places: 'keep3' \d+, 'keep2' \d+"
         ):
             self.compiled(source.encode())
         bound = source.replace("fn keep4(a: usize) -> usize\n", "fn keep4(a: usize) -> usize\n    stack 64\n")
@@ -5834,6 +6418,10 @@ fn f(k: &[u64], a: usize, b: usize) -> usize
         )
         with self.assertRaisesRegex(Rejected, "'framed' may read outside its slice"):
             self.session.check(source.replace(header, loose))
+        cases = b"".join(b"(p == %d ==> s.len() == 9) && " % k for k in range(6))
+        many = loose.replace(b"s[s[p]] == 36", cases + b"s[s[p]] == 36")
+        with self.assertRaisesRegex(Rejected, r"'framed' has \d+ cases, .* for up to 64"):
+            self.session.check(source.replace(header, many))
 
     def test_shared_key_after_a_write(self):
         source = b"""spec fn agree(a: &[u8], b: &[u8], n: usize) -> bool {
@@ -6101,6 +6689,282 @@ fn f(k: &[u64], a: usize, b: usize) -> usize
             b"ensures d[at] == v, forall j in 0..at: d[j] == old(d[j])",
         )
         self.session.check(kept)
+
+    def test_operators_on_constants(self):
+        """Each operator on two constants is the constant of its result."""
+        top = (1 << 64) - 1
+        work = {
+            "+": lambda a, b: a + b,
+            "-": lambda a, b: a - b,
+            "*": lambda a, b: a * b,
+            "/": lambda a, b: a // b if b else None,
+            "%": lambda a, b: a % b if b else None,
+            "&": lambda a, b: a & b,
+            "|": lambda a, b: a | b,
+            "^": lambda a, b: a ^ b,
+            "<<": lambda a, b: (a << b) & top if b < 64 else None,
+            ">>": lambda a, b: a >> b if b < 64 else None,
+        }
+        method = {
+            "wrapping_add": lambda a, b: (a + b) & top,
+            "wrapping_sub": lambda a, b: (a - b) & top,
+            "wrapping_mul": lambda a, b: a * b & top,
+            "mul_high": lambda a, b: a * b >> 64,
+            "add_high": lambda a, b: a + b >> 64,
+        }
+        values = 0, 1, 3, 10, 64, 1 << 63, top
+        lines, wrong = [], []
+        for name, run in method.items():
+            for a in values:
+                lines += ((f"({a}).{name}({b})", run(a, b)) for b in values)
+        for name, run in work.items():
+            for a in values:
+                for b in values:
+                    found = run(a, b)
+                    if found is not None and 0 <= found <= top:
+                        lines.append((f"{a} {name} {b}", found))
+                    else:
+                        wrong.append(f"{a} {name} {b}")
+        self.assertGreater(len(lines), 300)
+        for start in range(0, len(lines), 40):
+            part = lines[start : start + 40]
+            text = "".join(f"    if d > {e} {{ return {e}; }}\n" for e, _ in part)
+            claims = [f"result <= {max(n for _, n in part)}"]
+            claims += [f"{e} == {n}" for e, n in part]
+            source = (
+                f"fn f(d: usize) -> usize\n    ensures {', '.join(claims)}\n"
+                f"{{\n{text}    return 0;\n}}"
+            )
+            self.session.check(source.encode())
+        for text in wrong[::7]:
+            source = f"fn f(d: usize) -> bool\n{{\n    return d > {text};\n}}"
+            with self.subTest(text=text), self.assertRaises(Rejected) as caught:
+                self.session.check(source.encode())
+            self.assertRegex(str(caught.exception), "line 3: ")
+
+    def test_messages_keep_the_inner_step_apart(self):
+        source = b"fn f(s: &[u8], i: usize) -> u8\n{\n    return s[i];\n}"
+        with self.assertRaises(Rejected) as caught:
+            self.session.check(source)
+        text = "line 3: cannot prove access (i < s.len())"
+        self.assertEqual(str(caught.exception), text)
+        self.assertRegex(caught.exception.inner, r"checked_\d+")
+        path = self.work / "f.pel"
+        path.write_bytes(b"pub " + source)
+        command = [sys.executable, "-IB", CORE / "verify.py", path, "--bin", BIN]
+        for more, inner in ([], False), (["--verbose"], True):
+            run = subprocess.run([*command, *more], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1)
+            self.assertTrue(run.stderr.startswith(text), run.stderr)
+            self.assertEqual("checked_" in run.stderr, inner)
+
+    def test_place_of_a_refused_step(self):
+        """Every theorem of a proof leads to a line of the program."""
+        source = b"""spec fn half(x: usize) -> usize { x / 2 }
+        lemma small(x: usize) ensures half(x) <= x {}
+        fn low(s: &[u8], x: usize) -> usize
+            requires x < s.len()
+            ensures result == half(x)
+        {
+            small(x);
+            let mut i = 0;
+            while i < half_of(x) invariant i <= x / 2 { i = i + 1; }
+            return i;
+        }""".replace(b"half_of(x)", b"x / 2")
+        source += b"\nfn top(s: &[u8]) -> usize\n{\n    if s.len() == 0 { return 0; }\n"
+        source += b"    let r = low(s, 0);\n    return r;\n}"
+        folder = self.work / "made"
+        folder.mkdir()
+        self.session.propose(source, None, folder)
+        reasons = (folder / "reasons.txt").read_text()
+        text = (folder / "candidate.thy").read_text()
+        text += (folder / "pieces.thy").read_text()
+        names = re.findall(r"^theorem (\w+)", text, re.M)
+        self.assertGreater(len(names), 20)
+        lines = {}
+        for name in names:
+            told = verify.placed(f"/x/candidate0.thy: line 5: {name}: no", reasons)
+            line = re.match(r"line (\d+): (?:internal error, please report: )?the proof ", told)
+            self.assertTrue(line, told)
+            lines[name] = int(line[1])
+        self.assertEqual({lines[n] for n in names if n.startswith("spec_half")}, {1})
+        inside = {lines[n] for n in names if re.match(r"(go|step|pick)1_", n)}
+        self.assertTrue(inside and inside <= set(range(3, 12)), inside)
+
+    def test_faults_of_the_tool_are_not_faults_of_the_program(self):
+        reasons = "go2_4\x1f7\x1ff\x1f`x = 1;`\nfn2\x1f5\x1ff\x1f`fn f`\nfn\x1f9\x1fg\x1f`fn g`"
+        step = "/x/candidate0.thy: line 5: {}: line 6: {}\n  h1: no"
+        for name, why, line, internal in (
+            ("cross2_4", "apply: cannot match types 'a and num", 7, True),
+            ("go2_4", "close: false when v1 = 0", 7, False),
+            ("unit2", "no assumption matches", 5, False),
+            ("exact_image", "unknown theorem unit2", 9, True),
+        ):
+            text = verify.placed(step.format(name, why), reasons)
+            with self.subTest(name=name):
+                self.assertTrue(text.startswith(f"line {line}: "), text)
+                self.assertEqual(Rejected(text).internal, internal)
+
+    def test_results_and_updates_as_in_rust(self):
+        """`k += 1`, a last expression as the result, and `if` inside a specification."""
+        for source in (
+            "pub fn f(s: &mut [u32], n: usize) -> usize requires s.len() > 3, n < 100 { let mut k = n; k += 2 * 3 + n; k -= 1; k *= 3 - 1; k /= 3; k %= 100; k <<= 2; k >>= 1; k |= 8; k &= 255; k ^= 1; s[n % 3] += 0; k }",
+            "pub fn f(n: usize) -> usize requires n < 100 ensures result == (n + 5) * 2 { let mut k = n; k += 5; k *= 1 + 1; k }",
+            "pub fn f(n: usize) -> usize requires n >= 9 ensures result == n - 3 { let mut k = n; k -= 5 - 2; k }",
+            "pub fn f(n: usize) -> usize ensures n < 5 ==> result == 1, n >= 9 ==> result == n { if n < 5 { 1 } else if n < 9 { 2 } else { n } }",
+            "pub fn f(n: usize) -> usize ensures n < 5 ==> result == 1 { if n < 5 { return 1; } n }",
+            "fn g(n: usize) -> bool ensures result == (n < 5) { n < 5 }\npub fn f(n: usize) -> usize ensures n < 5 ==> result == 1 { if g(n) { 1 } else { 0 } }",
+            "fn g(n: usize) -> (usize, usize) ensures result.0 == n, result.1 == 3 { (n, 3) }\npub fn f(n: usize) -> usize ensures result == n { let (a, b) = g(n); a }",
+            "struct P { x: usize, y: usize }\nfn g(n: usize) -> P ensures result.x == n { P { x: n, y: 1 } }\npub fn f(n: usize) -> usize ensures result == n { let mut p = g(n); p.y += 0; p.x }",
+            "fn g(n: usize) -> usize ensures result == n { n }\npub fn f(n: usize) -> usize ensures result == n { g(n) }",
+            "spec fn h(n: usize, a: usize) -> usize { a + if n < 3 { 1 } else if n < 5 { 2 } else { 3 } * 2 }\npub fn f(n: usize) -> usize ensures n < 3 ==> result == h(n, 5), h(4, 1) == 5, h(9, 1) == 7 { 7 }",
+        ):
+            with self.subTest(source=source):
+                self.session.check(self.session.choose(source.encode(), "f"))
+        for source, reason in (
+            ("fn g(s: &mut [u8]) -> usize requires s.len() > 0 ensures result == 0 { s[0] = 1; 0 }\npub fn f(s: &mut [u8]) -> usize requires s.len() > 3 { s[g(s)] += 0; 1 }", "'\\+=' needs a place without a call"),
+            ("pub fn f(n: usize) -> usize { for i in 0..n { i } }", "expected '='"),
+            ("pub fn f(n: usize) -> usize { for i in 0..n { if i == 3 { i } } 1 }", "expected '='"),
+            ("pub fn f(n: usize) -> usize { if n < 5 { 1 } n }", "expected a name"),
+            ("pub fn f(n: usize) -> usize { let mut k = n; k = 3 }", "expected ';'"),
+            ("spec fn h(n: usize) -> usize { 1 + if n < 3 { 1 } }\npub fn f(n: usize) -> usize ensures result >= h(n) { 7 }", "expected `if"),
+            ("pub fn f(n: usize) -> usize { let mut k = n; k += 1; k }", "cannot prove addition"),
+            ("lemma a(n: usize) ensures n >= 0 { assert n >= 0; }\npub fn f(n: usize) -> usize { a(n); n }", "a lemma has no 'assert'"),
+            ("pub fn f(n: usize) -> usize { let mut k = 1; k + = 1; k }", "expected '='"),
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(Rejected, reason):
+                self.session.check(self.session.choose(source.encode(), "f"))
+
+    def test_words_of_messages(self):
+        """What newcomers wrote or did not understand."""
+        start = "pub fn f(s: &mut [u8], a: usize) -> usize requires s.len() > 3 {\n"
+        two = "fn two(s: &mut [u8]) -> usize requires s.len() > 3 { s[0] = 1; return s.len(); }\n"
+        for source, reason in (
+            ("struct P { x: usize }\nimpl P { fn g(a: usize) -> usize { return a; } }\n" + start + "return 1; }", "line 2: expected a declaration, found 'impl'"),
+            (start + "return 1;\n/* no */ }", "line 3: a comment begins with '//'"),
+            (start + "assert!(a == a); return 1; }", "line 2: 'assert' is written without '!'"),
+            (two + start + "let k = two(s) + a % 7; return k; }", r"two@3 .*\n(?s:.*)hint: two@3 means what 'two' returned on line 3"),
+            (two + start + "s[1] = 4; let k = two(s); assert s[1] == 4; return k; }", r"hint: 's|s\[1\]"),
+            ("spec fn g(" + ", ".join(f"a{k}: usize" for k in range(40)) + ") -> usize { a0 }\n" + start.replace("> 3", "> g(" + ", ".join("a" * 40) + ")") + "return 1; }", r"line 1: too many specification parameters: 40 instead of at most \d+"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(Rejected, reason):
+                self.session.check(self.session.choose(source.encode(), "f"))
+
+    def test_streams_that_nothing_speaks_of(self):
+        """Two writes in and behind a loop, without a word about io.got and io.ended."""
+        source = b"""use files;
+use system;
+pub fn r(args: &[u8], room: &mut [u8]) -> usize with io
+    requires room.len() == 4096
+{
+    loop {
+        if write_all(OUTPUT, room[0..10]) != 0 { return 1; }
+        let (n, error) = read_some(INPUT, room);
+        if error != 0 || n == 0 {
+            if write_all(ERRORS, b"end") != 0 { return 1; }
+            return 0;
+        }
+    }
+}"""
+        path = self.work / "r.pel"
+        path.write_bytes(source)
+        self.session.check(self.session.choose(source, "r", imports(path)))
+
+    def test_large_rooms_of_zeros(self):
+        source = """spec fn free(t: &[u64], j: usize) -> bool { t[j] % 4294967296 == 0 }
+        pub fn z(args: &[u8], t: &mut [u64]) -> usize with io
+            requires t.len() == 1048576, CLAIM
+        { return t[3]; }"""
+        for claim, reason in (
+            ("forall j in 0..t.len(): t[j] == 0", None),
+            ("forall j in 0..t.len(): free(t, j) == true", None),
+            ("forall j in 0..t.len() - 1: j > 5 ==> t[j + 1] <= j", None),
+            ("forall j in 0..t.len(): t[j] == 1", "does not hold"),
+            ("t[1048576] == 0", "does not hold"),
+            ("forall j in 0..t.len(): t[j] + j == j", "over 1048576 elements; above 16384"),
+        ):
+            path = self.work / "z.pel"
+            path.write_text(source.replace("CLAIM", claim))
+            command = [sys.executable, "-IB", CORE / "program.py", path, "z"]
+            command += ["--out", self.work / "z"]
+            run = subprocess.run(command, capture_output=True, text=True)
+            with self.subTest(claim=claim):
+                if reason is None:
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                else:
+                    self.assertRegex(run.stderr, "line 3: the 'requires' .*" + reason)
+
+    def test_private_function_alone(self):
+        source = b"""fn parts(s: &[u8], x: usize) -> (usize, usize, usize)
+            ensures result.0 <= s.len()
+        {
+            if x < s.len() { return (x, 1, 2); }
+            return (0, 1, 2);
+        }
+        fn down(n: usize) -> usize decreases n
+            ensures result == n
+        {
+            if n == 0 { return 0; }
+            let r = down(n - 1);
+            return r + 1;
+        }
+        inline fn one(x: usize) -> usize { return x; }
+        pub fn first(x: usize) -> usize { let y = one(x); return y; }"""
+        for name, old, new in (
+            ("parts", b"return (x, 1", b"return (x + 2, 1"),
+            ("down", b"return r + 1;", b"return r;"),
+        ):
+            self.session.check(self.session.choose(source, name))
+            wrong = self.session.choose(source.replace(old, new), name)
+            with self.subTest(name=name), self.assertRaisesRegex(Rejected, UNPROVED):
+                self.session.check(wrong)
+        with self.assertRaisesRegex(Rejected, "line 14: the inline function 'one'"):
+            self.session.choose(source, "one")
+        with self.assertRaisesRegex(Rejected, "there is no function 'two'"):
+            self.session.choose(source, "two")
+        self.assertEqual(verify.only(source), "first")
+        with self.assertRaisesRegex(Rejected, "--function: first, again"):
+            verify.only(source + b"\n  pub fn again(x: usize) -> usize { return x; }")
+
+    def test_comma_after_the_last_clause(self):
+        source = b"""lemma same(n: usize) requires n < 9, ensures n < 10, {}
+        spec fn one(n: usize) -> usize { 1 }
+        fn f(n: usize) -> usize
+            requires n > 0, n < 9,
+            ensures result == n,
+        {
+            same(n);
+            let mut i = 0;
+            while i < n invariant i <= n, one(i) == 1, { i = i + 1; }
+            return i;
+        }"""
+        self.session.check(source)
+        for old, new in ((b"n < 9,\n", b"n < 9,,\n"), (b"== n,\n", b"== n + 1,\n")):
+            with self.subTest(new=new), self.assertRaises(Rejected):
+                self.session.check(source.replace(old, new))
+
+    def test_condition_before_forall(self):
+        source = b"""fn fill(s: &mut [u8], a: bool, j: usize) -> usize
+            ensures a == true ==> j == 1 ==> forall k in 0..s.len(): s[k] == 7
+        {
+            if a == false { return 0; }
+            let mut i = 0;
+            while i < s.len()
+                invariant i <= s.len(), forall k in 0..i: s[k] == 7
+            { s[i] = 7; i = i + 1; }
+            return 0;
+        }"""
+        self.session.check(source)
+        with self.assertRaisesRegex(Rejected, "line 9: cannot prove postcondition"):
+            self.session.check(source.replace(b"0..i: s[k] == 7", b"0..i: s[k] > 6"))
+        same = source.replace(b"forall k in 0..s.len(): s[k]", b"forall j in 0..s.len(): s[j]")
+        self.session.check(same)
+        for old, new, reason in (
+            (b"==> forall k", b"&& forall k", "first or after `==>`"),
+            (b"ensures a", b"ensures forall i in 0..1: a", "one 'forall'"),
+        ):
+            with self.subTest(new=new), self.assertRaisesRegex(Rejected, reason):
+                self.session.check(source.replace(old, new))
 
     def test_bits_of_small_words_stay_small(self):
         source = b"""fn join(a: usize, b: usize) -> usize
@@ -6908,7 +7772,7 @@ fn f(k: &[u64], a: usize, b: usize) -> usize
                 self.session.check(source.replace(old, new))
             told, _, _ = str(caught.exception).partition("/")
             self.assertIn(f"cannot prove {goal}", told)
-            self.assertIn(f"\n    {fact}\n", told)
+            self.assertIn(f"\n    {fact}\n", told + "\n")
 
     def test_reads_through_an_index_survive_calls(self):
         source = b"""spec fn cell(g: &[u32], k: usize) -> usize { g[k] }
@@ -7524,6 +8388,103 @@ fn f(k: &[u64], a: usize, b: usize) -> usize
         subprocess.run(command, check=True)
         return subprocess.run([out / "fake", *args], capture_output=True, timeout=600)
 
+    def test_accepted_model(self):
+        accepted = model.ACCEPTED.read_text().split("\n")[:-1]
+        advice = "The machine is described differently. Review it, then run python3 core/tests/model.py --accept"
+        self.assertEqual(model.meaning(), accepted, advice)
+        theories = self.work / "theories"
+        shutil.copytree(model.THEORIES, theories)
+        for old, new, name in (
+            ("define wsize v = if v < 16", "define wsize v = if v < 17", "arm define wsize"),
+            ("theorem store_exists: ?g. ", "theorem store_exists: ?g. T /\\ ", "arm specify store_def"),
+        ):
+            path = theories / "arm.thy"
+            text = path.read_text()
+            self.assertEqual(text.count(old), 1, old)
+            path.write_text(text.replace(old, new))
+            changed = set(model.meaning(theories)) ^ set(accepted)
+            path.write_text(text)
+            self.assertEqual({row.rsplit(" ", 1)[0] for row in changed}, {name})
+
+    @unittest.skipUnless(sys.platform == "darwin", "the samples are taken on macOS")
+    def test_model_against_the_processor(self):
+        used = []
+
+        def prove(name, *paths):
+            save = [] if name.startswith("cpu") else ["--save", self.work / f"{name}.lib"]
+            command = [BIN / "pel-prover", *used, *save, *paths, "--export", self.work / f"{name}.holproof"]
+            return subprocess.run(command, capture_output=True, text=True)
+
+        folder = ROOT / "prover/theories"
+        for name in ("base", "arm", "machine", "decoding"):
+            paths = [folder / f"{part}.thy" for part in (verify.BASE if name == "base" else [name])]
+            done = prove(name, *paths)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            used += ["--use", self.work / f"{name}.lib"]
+        samples = self.work / "samples.thy"
+        subprocess.run([BIN / "pel-cpu", "sample", "20", samples], check=True)
+        parts = re.split(r"(?=^theorem )", samples.read_text(), flags=re.M)
+        rows = [part for part in parts if part.startswith("theorem cpu_")]
+        head = "".join(part for part in parts if not part.startswith("theorem cpu_"))
+        self.assertGreater(len(rows), 1000)
+        path = self.work / "cpu.thy"
+        for at in range(0, len(rows), 200):
+            path.write_text(head + "".join(rows[at : at + 200]))
+            done = prove("cpu", path)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for row in rows[:3]:
+            right = re.search(r"\bp = (\d+)", row)
+            wrong = row[: right.start(1)] + str(int(right[1]) + 4) + row[right.end(1) :]
+            path.write_text(head + wrong)
+            done = prove("cpu", path)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("unsolved goal", done.stdout + done.stderr)
+
+    def test_decoding_is_generated(self):
+        made = subprocess.run([sys.executable, "-IB", "hol/mkdecode.py"], cwd=ROOT, check=True, capture_output=True)
+        self.assertEqual(made.stdout, (ROOT / "prover/theories/decoding.thy").read_bytes())
+
+    def test_checkers(self):
+        hol = ROOT / "hol"
+        own = self.work / "checker"
+        go = ["go", "test", hol / "check.go", hol / "check_test.go"]
+        subprocess.run(go, check=True, capture_output=True, text=True)
+        subprocess.run(["go", "build", "-o", own, hol / "check.go"], check=True)
+        for chosen in ({}, {"PEL_CHECKER": str(own)}):
+            command = [sys.executable, "-IB", hol / "test_check.py"]
+            done = subprocess.run(command, env=os.environ | chosen, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("153 attacks rejected", done.stdout)
+
+    def test_library(self):
+        path = CORE / "tests/library.pel"
+        source, used = path.read_bytes(), imports(path)
+        for name in re.findall(r"^pub fn (\w+)", source.decode(), re.M):
+            with self.subTest(name=name):
+                chosen = self.session.choose(source, name, used)
+                self.assertTrue(self.session.check(chosen)["OK"])
+        wrong = (
+            ("numbers", b"d > MOST_LAST", b"d > MOST_LAST + 1", "decoded"),
+            ("numbers", b"48 + q % 10;", b"48 + q % 9;", "encoded"),
+            ("bytes", b"if a[i] != b[i]", b"if a[i] > b[i]", "equal"),
+            ("bytes", b"if s[i] == value", b"if s[i] >= value", "first"),
+            ("bytes", b"from.read_u64_le(i + 8)", b"from.read_u64_le(i)", "copied"),
+            ("bytes", b"to.write_u64_le(i + 8, word);", b"to.write_u64_le(i + 7, word);", "filled"),
+            ("files", b"from = end + 1;", b"from = end;", "chosen"),
+            ("files", b"return (got, error);", b"return (0, error);", "passes"),
+        )
+        for file, old, new, name in wrong:
+            folder = self.work / f"{file}-{name}"
+            folder.mkdir()
+            text = (CORE / f"lib/{file}.pel").read_bytes()
+            self.assertEqual(text.count(old), 1, old)
+            (folder / f"{file}.pel").write_bytes(text.replace(old, new))
+            (folder / path.name).write_bytes(source)
+            changed = imports(folder / path.name)
+            with self.subTest(wrong=name), self.assertRaises(Rejected):
+                chosen = self.session.choose(source, name, changed)
+                self.session.check(chosen)
+
     def test_program_rooms(self):
         source = self.work / "five.pel"
         source.write_bytes(
@@ -8103,6 +9064,8 @@ fn both(room: &mut [u8]) -> usize with io
             contained(test, 600)
             test[2] = CORE / "tests/turns.py"
             contained(test, 600)
+            test[2] = CORE / "tests/claims.py"
+            contained(test, 900)
             test[2] = CORE / "tests/shapes.py"
             contained([*test, "--batches", "1", "--steps", "8"], 600)
             test[2] = CORE / "tests/storm.py"
@@ -8584,8 +9547,10 @@ fn rest(x: u64, y: u64) -> u64
         source = (CORE / "tests/signed.pel").read_bytes()
         names = re.findall(rb"^pub fn (\w+)", source, re.M)
         names = [n.decode() for n in names]
-        exe = self.natives(CORE / "tests/signed.c", dict.fromkeys(names, source))
-        subprocess.run([exe], check=True, timeout=60)
+        sources = dict.fromkeys(names, source)
+        for mode in ("compile", "compile-checked", "compile-needed"):
+            exe = self.natives(CORE / "tests/signed.c", sources, mode)
+            subprocess.run([exe], check=True, timeout=60)
         for name in names:
             with self.subTest(name=name):
                 chosen = self.session.choose(source, name)
@@ -9246,12 +10211,15 @@ pub fn lower(s: &mut [u64], a: i64, b: i64) -> (i64, u64)
         whole = b"    if n > 4294967200 { return 0; }\n    let units = pool_units(n);\n"
         short = (
             whole + b"    let left = p.read_u64_le(p.len() - 8);\n"
-            b"    if left != 0 { p.write_u64_le(p.len() - 8, left - 1); }\n"
-            b"    if left == 1 { return 0; }\n"
+            b"    if left >= 8589934592 && n > left - 8589934592 { return 0; }\n"
+            b"    if left > 0 && left < 4294967296 || left > 4294967296 && left < 8589934592 {\n"
+            b"        p.write_u64_le(p.len() - 8, left - 1);\n    }\n"
+            b"    if left == 1 || left == 4294967296 || left == 4294967297 { return 0; }\n"
         )
         library = self.containers("short.so", (whole, short))
-        contained([sys.executable, "-B", CORE / "tests/aside.py", library, "60"], 600)
-        contained([sys.executable, "-B", CORE / "tests/refused.py", library], 600)
+        contained([sys.executable, "-B", CORE / "tests/aside.py", library, "300"], 1800)
+        contained([sys.executable, "-B", CORE / "tests/refused.py", library], 1800)
+        contained([sys.executable, "-B", CORE / "tests/steps.py", CORE / "examples"], 60)
 
     def containers(self, out, change=None):
         choose = self.session.choose
@@ -9498,6 +10466,8 @@ fn start(t: &mut [u64], m: &mut [u8], seed: usize) -> usize
             b"let done = cache_put(t, m, key, value, 0);\n    t[EVICT] = 1;",
         ),
         ("cache", "passed", b"deadline != 0 && deadline <= now", b"false"),
+        ("cache", "visit", b" || deadline > t[NOW]", b""),
+        ("cache", "reach", b"if at != goal { return (0, 0); }", b""),
         key=1,
     )
     def test_next_call_faults(self, rows):
@@ -9783,7 +10753,7 @@ pub fn stamp(d: &mut [u8]) -> usize
         kept += b"\n    known_room(c, z, at);"
         for name, old, new in (
             ("evicted", gone + b"    assert", b"    assert"),
-            ("swept", gone + b"            t[EXPIRED]", b"t[EXPIRED]"),
+            ("swept", b"    trace(t, m, 2, from, n);\n", b""),
             ("deleted", drop, b"tally(t, late);"),
             ("renewed", b"settle(t, m, 3, key, key[0..0], deadline, false);", b"tally(t, false);"),
             ("cleared", b"trace(t, m, 4, 0, 0);", b""),
@@ -9914,6 +10884,7 @@ contained(sys.argv[2:], 300)
 
     def compare(self, lines, *host):
         rng = random.Random(3)
+        fair = CORE / "tests/traces/fair.trace"
         places = [
             i
             for i, line in enumerate(lines[1:], 1)
@@ -9934,7 +10905,7 @@ contained(sys.argv[2:], 300)
             text[place] = " ".join(words)
             file = self.work / f"changed{place}.trace"
             file.write_text("\n".join(text) + "\n")
-            ours = subprocess.run([*host, file], capture_output=True)
+            ours = subprocess.run([*host, file, fair], capture_output=True)
             other = subprocess.run(
                 [sys.executable, "-c", script, file], cwd=ROOT / "hol"
             )
@@ -10471,8 +11442,10 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
         self.assertEqual(first.count(b"\n"), source.count(b"\n"))
         self.session.check(first)
         self.session.check(second)
+        half = self.session.choose(source, "half")
+        self.assertIn(b"half_alone", half)
+        self.session.check(half)
         for bad, name in (
-            (source, "half"),
             (source, "third"),
             (source.replace(b"spec fn", b"pub spec fn"), "first"),
             (source.replace(b"fn half", b"fn twice"), "first"),
@@ -10716,7 +11689,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             (filtered, b"dst[n] = c;", b"dst[n + 1] = c;", "access|invariant"),
             (tape, b"i * 8, s[i]", b"i * 7, s[i]", "invariant"),
             (tape, b"s.len() * 8 <=", b"s.len() * 7 <=", "access"),
-            (lowered, b"a[i] = x - 1", b"a[i] = x + 1", "byte"),
+            (lowered, b"a[i] = x - 1", b"a[i] = x + 1", "invariant"),
             (lowered, b"a[i] = x - 1", b"a[0] = x - 1", "invariant"),
             (fields, b"write_u16_le(at + 8", b"write_u16_le(at + 7", "postcondition"),
             (fields, b"v < 65536", b"v < 65537", "narrowing"),
@@ -11382,7 +12355,7 @@ pub fn probe(a: &[u32], s: &[u32]) -> bool
             ([low + b"{ return true; }"], "must come from a call"),
             (
                 [operand, back.replace(b"operand(line, at)", b"operand(line, 0)")],
-                "caller 2, cannot prove the declared result",
+                "caller 2, line 1: cannot prove the declared result",
             ),
             (
                 [operand, back.replace(b"return n < step", b"return n <= step")],
@@ -12542,12 +13515,12 @@ fn go(d: &[u8]) -> usize
                     + image[12:]
                 )
                 self.assertNotEqual(alias, image)
-                with self.assertRaisesRegex(Rejected, "candidate|separate|apart_from"):
+                with self.assertRaisesRegex(Rejected, "the given machine code"):
                     self.session.check(src, image=alias)
         wrong = variant.replace(b"return token;", b"return output.len();").replace(
             b"result == token", b"result == output.len()"
         )
-        with self.assertRaisesRegex(Rejected, "candidate|final_state"):
+        with self.assertRaisesRegex(Rejected, "the given machine code"):
             self.session.check(wrong, image=image)
 
     def test_loop_alignment_preserves_text_on_both_targets(self):

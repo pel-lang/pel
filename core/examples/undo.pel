@@ -1,0 +1,430 @@
+use terms;
+use replay;
+use moved;
+use forget;
+
+const CELLS: usize = 10;
+const HELD: usize = 5243904;
+
+spec fn held_row(held: &[u32], s: &[u32], x: usize) -> bool {
+    held[SCRATCH + x * CELLS] == s[CONSTS + x * 4] && held[SCRATCH + x * CELLS + 1] == s[CONSTS + x * 4 + 1]
+        && held[SCRATCH + x * CELLS + 2] == s[CONSTS + x * 4 + 2] && held[SCRATCH + x * CELLS + 3] == s[CONSTS + x * 4 + 3]
+        && held[SCRATCH + x * CELLS + 4] == s[SORTS + x * 4] && held[SCRATCH + x * CELLS + 5] == s[SORTS + x * 4 + 1]
+        && held[SCRATCH + x * CELLS + 6] == s[SORTS + x * 4 + 2] && held[SCRATCH + x * CELLS + 7] == s[SORTS + x * 4 + 3]
+        && held[SCRATCH + x * CELLS + 8] == s[NAMED + x] && held[SCRATCH + x * CELLS + 9] == s[LOG + OWNERS + x]
+}
+
+fn known_names(s: &[u32]) -> usize
+    requires s.len() > TABLE
+    ensures result <= NAMED_ROOM, s[WORDS] <= NAMED_ROOM ==> result == s[WORDS], s[WORDS] > NAMED_ROOM ==> result == NAMED_ROOM
+{
+    if s[WORDS] > NAMED_ROOM { return NAMED_ROOM; }
+    return s[WORDS];
+}
+
+fn hold_part(s: &[u32], held: &mut [u32]) -> usize
+    requires s.len() > TABLE, held.len() == HELD
+    ensures result <= NAMED_ROOM, s[WORDS] <= NAMED_ROOM ==> result == s[WORDS], s[WORDS] > NAMED_ROOM ==> result == NAMED_ROOM,
+        forall i in 0..SCRATCH: held[i] == s[i], forall x in 0..result: held_row(held, s, x) == true
+{
+    let n = known_names(s);
+    let mut i = 0;
+    while i < SCRATCH
+        invariant i <= SCRATCH, s.len() > TABLE, held.len() == HELD, forall j in 0..i: held[j] == s[j]
+    {
+        held[i] = s[i];
+        i = i + 1;
+    }
+    let mut x = 0;
+    while x < n
+        invariant x <= n, n <= NAMED_ROOM, s.len() > TABLE, held.len() == HELD, forall j in 0..SCRATCH: held[j] == s[j],
+            forall y in 0..x: held_row(held, s, y) == true
+    {
+        let o = SCRATCH + x * CELLS;
+        held[o] = s[CONSTS + x * 4];
+        held[o + 1] = s[CONSTS + x * 4 + 1];
+        held[o + 2] = s[CONSTS + x * 4 + 2];
+        held[o + 3] = s[CONSTS + x * 4 + 3];
+        held[o + 4] = s[SORTS + x * 4];
+        held[o + 5] = s[SORTS + x * 4 + 1];
+        held[o + 6] = s[SORTS + x * 4 + 2];
+        held[o + 7] = s[SORTS + x * 4 + 3];
+        held[o + 8] = s[NAMED + x];
+        held[o + 9] = s[LOG + OWNERS + x];
+        x = x + 1;
+    }
+    return n;
+}
+
+fn wipe_memos(s: &mut [u32], n: usize) -> usize
+    requires s.len() > TABLE, n <= NODE_ROOM
+    ensures forall c in 0..CASTS: s[c] == old(s[c]), forall c in LOG..s.len(): s[c] == old(s[c]),
+        forall c in 0..n * 2: s[CASTS + c] == 0, forall c in 0..n * 2: s[COVERS + c] == 0, forall c in 0..n * 2: s[RESULTS + c] == 0,
+        forall c in 0..n * 2: s[PARTS + c] == 0, forall c in 0..n * 2: s[CODES + c] == 0
+{
+    let w1 = wipe(s, CASTS, n * 2);
+    let w2 = wipe(s, COVERS, n * 2);
+    assert forall c in 0..n * 2: s[CASTS + c] == 0;
+    let w3 = wipe(s, RESULTS, n * 2);
+    assert forall c in 0..n * 2: s[CASTS + c] == 0;
+    assert forall c in 0..n * 2: s[COVERS + c] == 0;
+    let w4 = wipe(s, PARTS, n * 2);
+    assert forall c in 0..n * 2: s[CASTS + c] == 0;
+    assert forall c in 0..n * 2: s[COVERS + c] == 0;
+    assert forall c in 0..n * 2: s[RESULTS + c] == 0;
+    let w5 = wipe(s, CODES, n * 2);
+    assert forall c in 0..n * 2: s[CASTS + c] == 0;
+    assert forall c in 0..n * 2: s[COVERS + c] == 0;
+    assert forall c in 0..n * 2: s[RESULTS + c] == 0;
+    assert forall c in 0..n * 2: s[PARTS + c] == 0;
+    return 0;
+}
+
+spec fn renewed(c: usize) -> bool { c == AGE || c == EPOCH || c == LASTN || c == EPOCHS || c == WITNESS }
+
+fn put_words(s: &mut [u32], held: &[u32]) -> usize
+    requires s.len() > TABLE, held.len() == HELD, s[AGE] < NONE - 1
+    ensures s[AGE] == old(s[AGE]) + 1, s[EPOCH] == old(s[EPOCH]), s[EPOCHS] == old(s[EPOCHS]), s[LASTN] == NONE, s[WITNESS] == 0,
+        forall c in 0..SCRATCH: renewed(c) == false ==> s[c] == held[c], forall c in SCRATCH..s.len(): s[c] == old(s[c]),
+        forall c in BOOK..s.len(): s[c] == old(s[c]), forall i in 0..SEAL_ROOM: s[SEALS + i * 2] == old(s[SEALS + i * 2]),
+        forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1])
+{
+    let age = s[AGE];
+    let epoch = s[EPOCH];
+    let epochs = s[EPOCHS];
+    let mut i = 0;
+    while i < SCRATCH
+        invariant i <= SCRATCH, s.len() > TABLE, held.len() == HELD, forall c in 0..i: s[c] == held[c],
+            forall c in SCRATCH..s.len(): s[c] == old(s[c])
+    {
+        s[i] = held[i];
+        i = i + 1;
+    }
+    s[AGE] = age + 1;
+    s[EPOCH] = epoch;
+    s[EPOCHS] = epochs;
+    s[LASTN] = NONE;
+    s[WITNESS] = 0;
+    return 0;
+}
+
+spec fn own(c: usize, x: usize) -> bool {
+    CONSTS + x * 4 <= c && c < CONSTS + x * 4 + 4 || SORTS + x * 4 <= c && c < SORTS + x * 4 + 4 || c == NAMED + x || c == LOG + OWNERS + x
+}
+
+lemma row_stays(held: &[u32], t: &[u32], s: &[u32], x: usize, y: usize)
+    requires s.len() == t.len(), s.len() > TABLE, held.len() == HELD, forall c in 0..s.len(): own(c, x) == false ==> s[c] == t[c]
+    ensures y < NAMED_ROOM && x < NAMED_ROOM && y != x && held_row(held, t, y) == true ==> held_row(held, s, y) == true
+{}
+
+lemma own_outside(c: usize, x: usize)
+    ensures x < NAMED_ROOM && (c < CONSTS || REPORT <= c && c < LOG + OWNERS || LOG + OWNERS + NAMED_ROOM <= c) ==> own(c, x) == false
+{}
+
+fn put_row(s: &mut [u32], held: &[u32], x: usize) -> usize
+    requires s.len() > TABLE, held.len() == HELD, x < NAMED_ROOM
+    ensures held_row(held, s, x) == true, forall c in 0..s.len(): own(c, x) == false ==> s[c] == old(s[c])
+{
+    let o = SCRATCH + x * CELLS;
+    s[CONSTS + x * 4] = held[o];
+    s[CONSTS + x * 4 + 1] = held[o + 1];
+    s[CONSTS + x * 4 + 2] = held[o + 2];
+    s[CONSTS + x * 4 + 3] = held[o + 3];
+    s[SORTS + x * 4] = held[o + 4];
+    s[SORTS + x * 4 + 1] = held[o + 5];
+    s[SORTS + x * 4 + 2] = held[o + 6];
+    s[SORTS + x * 4 + 3] = held[o + 7];
+    s[NAMED + x] = held[o + 8];
+    s[LOG + OWNERS + x] = held[o + 9];
+    return 0;
+}
+
+fn put_rows(s: &mut [u32], held: &[u32], n: usize) -> usize
+    requires s.len() > TABLE, held.len() == HELD, n <= NAMED_ROOM
+    ensures forall x in 0..n: held_row(held, s, x) == true, forall c in 0..CONSTS: s[c] == old(s[c]), forall c in REPORT..LOG + OWNERS: s[c] == old(s[c]), forall c in LOG + OWNERS + NAMED_ROOM..s.len(): s[c] == old(s[c])
+{
+    let mut x = 0;
+    while x < n
+        invariant x <= n, n <= NAMED_ROOM, s.len() > TABLE, held.len() == HELD, forall y in 0..x: held_row(held, s, y) == true,
+            forall c in 0..CONSTS: s[c] == old(s[c]), forall c in REPORT..LOG + OWNERS: s[c] == old(s[c]), forall c in LOG + OWNERS + NAMED_ROOM..s.len(): s[c] == old(s[c])
+    {
+        snapshot t = s;
+        let r = put_row(s, held, x);
+        forall y in 0..x: row_stays(held, t, s, x, y);
+        forall c in 0..s.len(): own_outside(c, x);
+        x = x + 1;
+    }
+    return 0;
+}
+
+fn undo_seals(s: &mut [u32], line: usize, low: usize, file: usize) -> usize
+    requires s.len() > TABLE, file != 0
+    ensures forall c in 0..SEALS: s[c] == old(s[c]), forall c in CASTS..s.len(): s[c] == old(s[c]),
+        forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1]),
+        forall i in 0..SEAL_ROOM: s[SEALS + i * 2] == 0 || s[SEALS + i * 2] == old(s[SEALS + i * 2]),
+        forall i in 0..SEAL_ROOM: s[SEALS + i * 2] == file ==> s[SEALS + i * 2 + 1] < low
+{
+    let end = s[TABLE];
+    let mut o = 1;
+    let mut k = 2;
+    while o < end && o + 1 < s.len() - TABLE
+        invariant s.len() > TABLE, end < 4294967296, k <= o + 1, forall c in 0..SEALS: s[c] == old(s[c]), forall c in CASTS..s.len(): s[c] == old(s[c]),
+            forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1]),
+            forall i in 0..SEAL_ROOM: s[SEALS + i * 2] == 0 || s[SEALS + i * 2] == old(s[SEALS + i * 2])
+    {
+        let c = s[TABLE + o];
+        if c % 64 == 9 {
+            let x = s[TABLE + o + 1];
+            if x < SEAL_ROOM && k < line { s[SEALS + x * 2] = 0; }
+        }
+        o = o + 1 + c / 64;
+        k = k + 1;
+    }
+    let mut i = 0;
+    while i < SEAL_ROOM
+        invariant i <= SEAL_ROOM, s.len() > TABLE, file != 0, forall c in 0..SEALS: s[c] == old(s[c]), forall c in CASTS..s.len(): s[c] == old(s[c]),
+            forall j in 0..SEAL_ROOM: s[SEALS + j * 2 + 1] == old(s[SEALS + j * 2 + 1]),
+            forall j in 0..SEAL_ROOM: s[SEALS + j * 2] == 0 || s[SEALS + j * 2] == old(s[SEALS + j * 2]),
+            forall j in 0..i: s[SEALS + j * 2] == file ==> s[SEALS + j * 2 + 1] < low
+    {
+        if s[SEALS + i * 2] == file && s[SEALS + i * 2 + 1] >= low { s[SEALS + i * 2] = 0; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn unlink(h: &mut [u32], a: &[u32], from: usize, n: usize) -> usize
+    requires n * 8 <= a.len(), n < NONE
+{
+    let mut i = from;
+    while i < n
+        invariant n * 8 <= a.len(), n < NONE
+    {
+        let c = a[i * 8 + 4];
+        if c < h.len() { h[c] = 0; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn placed_again(h: &[u32], a: &[u32], i: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, i * 8 + 8 <= a.len(), i < NONE
+    ensures result == true ==> placed(h, a, i) == true
+{
+    let k = a[i * 8];
+    if k >= 32 { return false; }
+    let mask = h.len() - 1;
+    let to = a[i * 8 + 4];
+    if to > mask { return false; }
+    if h[to] != i + 1 { return false; }
+    let from = digest(k, a[i * 8 + 1], a[i * 8 + 2], a[i * 8 + 3], mask);
+    let mut at = from;
+    let mut d = 0;
+    while d <= mask && at != to
+        invariant d <= mask + 1, at <= mask, at == spot(mask + 1, from, d) || d == mask + 1, full(h, from, d) == true
+    {
+        if h[at] == 0 { return false; }
+        at = at + 1;
+        if at > mask { at = 0; }
+        d = d + 1;
+    }
+    if d > mask { return false; }
+    stands_by(h, a, i, from, at, d);
+    return true;
+}
+
+fn all_placed(h: &mut [u32], a: &mut [u32], n: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE
+    ensures forall i in 0..n: result == true ==> placed(h, a, i) == true, forall r in 0..h.len(): h[r] == old(h[r]), forall r in 0..a.len(): a[r] == old(a[r])
+{
+    let mut i = 0;
+    while i < n
+        invariant i <= n, h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), n < NONE, forall e in 0..i: placed(h, a, e) == true
+    {
+        let firm = placed_again(h, a, i);
+        if firm == false { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn take_out(h: &mut [u32], a: &mut [u32], low: usize, n: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, n * 8 <= a.len(), low <= n, n < NONE
+    ensures forall i in 0..low: result == true ==> placed(h, a, i) == true, forall r in 0..a.len(): a[r] == old(a[r])
+{
+    let u = unlink(h, a, low, n);
+    let r = all_placed(h, a, low);
+    return r;
+}
+
+fn blank_rows(s: &mut [u32], from: usize, n: usize) -> usize
+    requires s.len() > TABLE, from <= n, n <= NAMED_ROOM
+    ensures forall c in from * 4..n * 4: s[CONSTS + c] == 0, forall c in from * 4..n * 4: s[SORTS + c] == 0,
+        forall c in from..n: s[NAMED + c] == 0, forall c in from..n: s[LOG + OWNERS + c] == 0,
+        forall c in 0..CONSTS: s[c] == old(s[c]), forall c in REPORT..LOG + OWNERS: s[c] == old(s[c]), forall c in LOG + OWNERS + NAMED_ROOM..s.len(): s[c] == old(s[c]),
+        forall c in 0..from * 4: s[CONSTS + c] == old(s[CONSTS + c]), forall c in 0..from * 4: s[SORTS + c] == old(s[SORTS + c]),
+        forall c in 0..from: s[NAMED + c] == old(s[NAMED + c]), forall c in 0..from: s[LOG + OWNERS + c] == old(s[LOG + OWNERS + c])
+{
+    let mut x = from;
+    while x < n
+        invariant from <= x, x <= n, n <= NAMED_ROOM, s.len() > TABLE,
+            forall c in from * 4..x * 4: s[CONSTS + c] == 0, forall c in from * 4..x * 4: s[SORTS + c] == 0,
+            forall c in from..x: s[NAMED + c] == 0, forall c in from..x: s[LOG + OWNERS + c] == 0,
+            forall c in 0..CONSTS: s[c] == old(s[c]), forall c in REPORT..LOG + OWNERS: s[c] == old(s[c]), forall c in LOG + OWNERS + NAMED_ROOM..s.len(): s[c] == old(s[c]),
+            forall c in 0..from * 4: s[CONSTS + c] == old(s[CONSTS + c]), forall c in 0..from * 4: s[SORTS + c] == old(s[SORTS + c]),
+            forall c in 0..from: s[NAMED + c] == old(s[NAMED + c]), forall c in 0..from: s[LOG + OWNERS + c] == old(s[LOG + OWNERS + c])
+    {
+        s[CONSTS + x * 4] = 0;
+        s[CONSTS + x * 4 + 1] = 0;
+        s[CONSTS + x * 4 + 2] = 0;
+        s[CONSTS + x * 4 + 3] = 0;
+        s[SORTS + x * 4] = 0;
+        s[SORTS + x * 4 + 1] = 0;
+        s[SORTS + x * 4 + 2] = 0;
+        s[SORTS + x * 4 + 3] = 0;
+        s[NAMED + x] = 0;
+        s[LOG + OWNERS + x] = 0;
+        x = x + 1;
+    }
+    return 0;
+}
+
+spec fn seal_low(s: &[u32], i: usize, file: usize, low: usize) -> bool { s[SEALS + i * 2] != file || s[SEALS + i * 2 + 1] < low }
+
+lemma seal_low_by(s: &[u32], i: usize, file: usize, low: usize)
+    ensures s[SEALS + i * 2] == file && s[SEALS + i * 2 + 1] >= low || seal_low(s, i, file, low) == true
+{}
+
+lemma low_seal(t: &[u32], s: &[u32], i: usize, file: usize, low: usize)
+    ensures s[SEALS + i * 2] == t[SEALS + i * 2] && s[SEALS + i * 2 + 1] == t[SEALS + i * 2 + 1] && seal_low(t, i, file, low) == true ==> seal_low(s, i, file, low) == true
+{}
+
+spec fn seal_from(o: &[u32], s: &[u32], i: usize) -> bool { s[SEALS + i * 2] == 0 || s[SEALS + i * 2] == o[SEALS + i * 2] }
+
+lemma first_seal(o: &[u32], t: &[u32], s: &[u32], i: usize)
+    ensures t[SEALS + i * 2] == o[SEALS + i * 2] && (s[SEALS + i * 2] == 0 || s[SEALS + i * 2] == t[SEALS + i * 2]) ==> seal_from(o, s, i) == true
+{}
+
+lemma same_seal(o: &[u32], t: &[u32], s: &[u32], i: usize)
+    ensures s[SEALS + i * 2] == t[SEALS + i * 2] && seal_from(o, t, i) == true ==> seal_from(o, s, i) == true
+{}
+
+lemma row_kept(held: &[u32], t: &[u32], s: &[u32], x: usize)
+    requires s.len() == t.len(), s.len() > TABLE, held.len() == HELD, forall c in SCRATCH..s.len(): s[c] == t[c]
+    ensures x < NAMED_ROOM && held_row(held, t, x) == true ==> held_row(held, s, x) == true
+{}
+
+fn undo_tables(s: &mut [u32], held: &[u32], names: usize, line: usize) -> usize
+    requires s.len() > TABLE, held.len() == HELD, names <= NAMED_ROOM, s[NODES] <= NODE_ROOM, s[AGE] < NONE - 1, s[FILE] != 0
+    ensures s[AGE] == old(s[AGE]) + 1, s[EPOCH] == old(s[EPOCH]), s[EPOCHS] == old(s[EPOCHS]), s[LASTN] == NONE, s[WITNESS] == 0,
+        forall c in 0..SCRATCH: renewed(c) == false ==> s[c] == held[c],
+        forall x in 0..names: held_row(held, s, x) == true,
+        forall c in BOOK..s.len(): s[c] == old(s[c]),
+        forall i in 0..SEAL_ROOM: seal_low(s, i, old(s[FILE]), held[NODES]) == true,
+        forall i in 0..SEAL_ROOM: seal_from(old(s), s, i) == true,
+        forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1])
+{
+    snapshot o = s;
+    let file = s[FILE];
+    let low = held[NODES];
+    let now = known_names(s);
+    let w1 = wipe_memos(s, s[NODES]);
+    assert s[AGE] == old(s[AGE]) && s[EPOCH] == old(s[EPOCH]) && s[EPOCHS] == old(s[EPOCHS]);
+    assert forall c in BOOK..s.len(): s[c] == old(s[c]);
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2] == old(s[SEALS + i * 2]);
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1]);
+    snapshot t1 = s;
+    let w2 = undo_seals(s, line, low, file);
+    assert s[AGE] == old(s[AGE]) && s[EPOCH] == old(s[EPOCH]) && s[EPOCHS] == old(s[EPOCHS]);
+    assert forall c in BOOK..s.len(): s[c] == old(s[c]);
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1]);
+    forall i in 0..SEAL_ROOM: first_seal(o, t1, s, i);
+    forall i in 0..SEAL_ROOM: seal_low_by(s, i, file, low);
+    assert forall i in 0..SEAL_ROOM: seal_from(o, s, i) == true;
+    assert forall i in 0..SEAL_ROOM: seal_low(s, i, file, low) == true;
+    snapshot t2 = s;
+    if names < now { let w3 = blank_rows(s, names, now); }
+    assert s[AGE] == old(s[AGE]) && s[EPOCH] == old(s[EPOCH]) && s[EPOCHS] == old(s[EPOCHS]);
+    assert forall c in BOOK..s.len(): s[c] == old(s[c]);
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2] == t2[SEALS + i * 2];
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == t2[SEALS + i * 2 + 1];
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1]);
+    forall i in 0..SEAL_ROOM: same_seal(o, t2, s, i);
+    forall i in 0..SEAL_ROOM: low_seal(t2, s, i, file, low);
+    assert forall i in 0..SEAL_ROOM: seal_from(o, s, i) == true;
+    assert forall i in 0..SEAL_ROOM: seal_low(s, i, file, low) == true;
+    snapshot t3 = s;
+    let w4 = put_rows(s, held, names);
+    assert s[AGE] == old(s[AGE]) && s[EPOCH] == old(s[EPOCH]) && s[EPOCHS] == old(s[EPOCHS]);
+    assert forall c in BOOK..s.len(): s[c] == old(s[c]);
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2] == t3[SEALS + i * 2];
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == t3[SEALS + i * 2 + 1];
+    assert forall i in 0..SEAL_ROOM: s[SEALS + i * 2 + 1] == old(s[SEALS + i * 2 + 1]);
+    forall i in 0..SEAL_ROOM: same_seal(o, t3, s, i);
+    forall i in 0..SEAL_ROOM: low_seal(t3, s, i, file, low);
+    assert forall i in 0..SEAL_ROOM: seal_from(o, s, i) == true;
+    assert forall i in 0..SEAL_ROOM: seal_low(s, i, file, low) == true;
+    snapshot t = s;
+    let w5 = put_words(s, held);
+    forall x in 0..names: row_kept(held, t, s, x);
+    forall i in 0..SEAL_ROOM: same_seal(o, t, s, i);
+    forall i in 0..SEAL_ROOM: low_seal(t, s, i, file, low);
+    return 0;
+}
+
+fn undo_part(h: &mut [u32], a: &mut [u32], s: &mut [u32], held: &[u32], names: usize, line: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, s.len() > TABLE, held.len() == HELD, names <= NAMED_ROOM,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), held[NODES] <= s[NODES], held[SP] <= ROOM, s[FILE] != 0,
+        forall i in 0..s[NODES]: new(a, i, i) == true, forall i in 0..s[NODES]: fine(a, i) == true
+    ensures forall c in 0..a.len(): a[c] == old(a[c]), forall c in BOOK..s.len(): s[c] == old(s[c]),
+        result == true ==> s[NODES] == held[NODES], result == true ==> s[SP] <= ROOM, result == true ==> s[AGE] == old(s[AGE]) + 1, result == true ==> s[AGE] < NONE,
+        forall i in 0..held[NODES]: result == true ==> placed(h, a, i) == true, forall i in 0..held[NODES]: new(a, i, i) == true, forall i in 0..held[NODES]: fine(a, i) == true,
+        forall c in 0..SCRATCH: result == true && renewed(c) == false ==> s[c] == held[c],
+        forall x in 0..names: result == true ==> held_row(held, s, x) == true,
+        forall i in 0..SEAL_ROOM: result == true ==> seal_low(s, i, old(s[FILE]), held[NODES]) == true,
+        forall i in 0..SEAL_ROOM: result == true ==> seal_from(old(s), s, i) == true
+{
+    let n = s[NODES];
+    if n > NODE_ROOM || s[AGE] >= NONE - 1 { return false; }
+    snapshot b = a;
+    let done = undo_tables(s, held, names, line);
+    assert forall c in 0..a.len(): a[c] == b[c];
+    let firm = take_out(h, a, held[NODES], n);
+    assert forall c in 0..a.len(): a[c] == b[c];
+    forall i in 0..n: solo(b, a, i, i, n);
+    forall i in 0..n: kept_shape(b, a, n, n, i);
+    if firm == false { return false; }
+    return true;
+}
+
+lemma aged_stays(q: &[u32], w: &[u32], g: usize)
+    requires w.len() == q.len(), forall j in 0..q.len(): w[j] == q[j], forall i in 0..q.len(): aged(q, g, i) == true
+    ensures forall i in 0..q.len(): aged(w, g, i) == true
+{}
+
+lemma aged_later(q: &[u32], g: usize, k: usize)
+    requires forall i in 0..q.len(): aged(q, g, i) == true, g <= k
+    ensures forall i in 0..q.len(): aged(q, k, i) == true
+{}
+
+fn undo_store(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], held: &[u32], names: usize, line: usize) -> bool
+    requires h.len() > 0, h.len() < 4294967296, s.len() > TABLE, held.len() == HELD, names <= NAMED_ROOM,
+        s[NODES] < NONE, s[NODES] * 8 <= a.len(), held[NODES] <= s[NODES], held[SP] <= ROOM, s[AGE] < NONE,
+        forall i in 0..s[NODES]: new(a, i, i) == true, forall i in 0..s[NODES]: fine(a, i) == true,
+        forall i in 0..q.len(): aged(q, s[AGE] + 1, i) == true
+    ensures forall c in 0..a.len(): a[c] == old(a[c]), forall c in BOOK..s.len(): s[c] == old(s[c]),
+        result == true ==> s[NODES] == held[NODES] && s[SP] <= ROOM && s[AGE] < NONE && s[FILE] == held[FILE],
+        forall i in 0..held[NODES]: result == true ==> placed(h, a, i) == true, forall i in 0..held[NODES]: result == true ==> new(a, i, i) == true,
+        forall i in 0..held[NODES]: result == true ==> fine(a, i) == true, forall i in 0..q.len(): result == true ==> aged(q, s[AGE] + 1, i) == true,
+        forall x in 0..names: result == true ==> held_row(held, s, x) == true
+{
+    if s[FILE] == 0 { return false; }
+    let g = s[AGE];
+    snapshot p = q;
+    let done = undo_part(h, a, s, held, names, line);
+    if done == false { return false; }
+    assert forall j in 0..q.len(): q[j] == p[j];
+    aged_stays(p, q, g + 1);
+    aged_later(q, g + 1, s[AGE] + 1);
+    return true;
+}

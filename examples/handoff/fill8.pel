@@ -1,9 +1,0 @@
-pub fn fill8(s: &mut [u8], unit: &[u8], times: usize) -> (r: usize)
-    requires times <= s.len(), unit.len() == 1
-    ensures
-        r == times,
-        forall j in 0..r: s[j] == unit[0],
-        forall j in r..s.len(): s[j] == old(s)[j]
-{
-    return fill_by_lend::<u8>(s, unit, times);
-}

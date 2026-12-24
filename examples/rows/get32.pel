@@ -1,9 +1,0 @@
-pub fn get32(s: &[u8], i: usize, out: &mut [u8]) -> (r: usize)
-    requires i * u32::size() + u32::size() <= s.len(), u32::size() <= out.len()
-    ensures
-        r == u32::size(),
-        forall j in 0..u32::size(): out[j] == s[i * u32::size() + j],
-        forall j in u32::size()..out.len(): out[j] == old(out)[j]
-{
-    return slot_get::<u32>(s, i, out);
-}

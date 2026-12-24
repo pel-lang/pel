@@ -10,6 +10,7 @@ pub(crate) enum Gap {
     Byte(Region, u64),
     Cell(Region, u64, u64),
     Invalid,
+    Long(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +28,7 @@ struct Frame {
 }
 
 const DEPTH: usize = 1 << 13;
+pub(super) const MOST: u64 = 1 << 14;
 
 type Look<'a> = &'a dyn Fn(&Gap) -> Option<u64>;
 
@@ -181,15 +183,25 @@ impl Demand {
 
     fn widely<'a>(&'a self, look: Look<'a>) -> Sample<'a> {
         Sample {
-            most: 1 << 14,
+            most: MOST,
             fuel: Cell::new(1 << 19),
             ..self.sample(look)
         }
     }
 
     pub fn holds(&self, look: Look<'_>) -> Result<(), Gap> {
-        let sample = self.sample(look);
-        self.claims.iter().try_for_each(|c| sample.claim(c))
+        let sample = self.widely(look);
+        self.claims.iter().try_for_each(|c| {
+            if let Some((_, lo, hi)) = c.bound {
+                let ends = [lo, hi].map(|x| sample.value(x, &Frame::default()));
+                if let [Ok(lo), Ok(hi)] = ends {
+                    if hi.saturating_sub(lo) > sample.most {
+                        return Err(Gap::Long(hi - lo));
+                    }
+                }
+            }
+            sample.claim(c)
+        })
     }
 
     pub fn missed(&self, look: Look<'_>) -> Option<usize> {
@@ -356,6 +368,9 @@ impl Sample<'_> {
             }
         }
         let def = &self.flow.specs[k];
+        if def.least() {
+            return Err(Gap::Invalid);
+        }
         let mut at = &def.step;
         if let (Some(w), Some(base)) = (def.descent, &def.base) {
             let n = match next.words[w] {

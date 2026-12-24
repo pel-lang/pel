@@ -1,0 +1,365 @@
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+CORE = Path(__file__).resolve().parents[1]
+ROOT = CORE.parent
+BIN = ROOT / "target/release"
+EXAMPLES = CORE / "examples"
+
+PAIR = """pub fn halves(text: &[u8], out: &mut [u8]) -> (usize, u8)
+    requires text.len() <= out.len()
+    ensures result.0 == text.len() / 2
+{
+    for i in 0..text.len() { out[i] = text[i]; }
+    return (text.len() / 2, 7);
+}
+
+pub fn plain(x: usize) -> usize { return x; }
+"""
+CALL = """#include <stdio.h>
+#include "halves.h"
+int main(void) {
+    uint8_t out[4] = {0};
+    struct halves_result r = halves((const uint8_t *)"abcd", 4, out, 4);
+    printf("%llu %llu %.4s\\n", (unsigned long long)r.first, (unsigned long long)r.second, out);
+}
+"""
+
+
+class Command(unittest.TestCase):
+    resume = False
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+
+    def pel(self, *args, status=0, given=b""):
+        command = [sys.executable, "-IB", CORE / "pel.py", *args]
+        done = subprocess.run(command, input=given, capture_output=True, cwd=self.work)
+        text = (done.stdout + done.stderr).decode()
+        self.assertEqual(done.returncode, status, text)
+        self.assertNotIn("Traceback", text)
+        return text
+
+    def test_pel_help(self):
+        whole = self.pel("--help")
+        for name in ("check", "build", "run", "verify"):
+            self.assertIn(name, whole)
+            self.assertIn("pel " + name, self.pel(name, "--help"))
+
+    def test_pel_check_and_verify(self):
+        (self.work / "pair.pel").write_text(PAIR)
+        text = self.pel("check", "pair.pel", "halves", "--out", "bundle")
+        self.assertIn("halves: proved", text)
+        self.assertIn("it reads only text and out and writes only out", text)
+        self.assertIn("result.0 == text.len() / 2", text)
+        self.assertIn("what out holds afterwards", text)
+        self.assertIn("pel verify bundle pair.pel", text)
+        self.assertIn("accepted", self.pel("verify", "bundle", "pair.pel", "halves"))
+        said = json.loads(self.pel("verify", "bundle", "pair.pel", "halves", "--json"))
+        self.assertTrue(said["accepted"])
+        self.assertIn("refused", self.pel("verify", "bundle", "pair.pel", "plain", status=1))
+        body = self.work / "bundle/body.bin"
+        code = bytearray(body.read_bytes())
+        code[0] ^= 1
+        body.write_bytes(code)
+        self.assertIn("refused", self.pel("verify", "bundle", "pair.pel", "halves", status=1))
+
+    def test_pel_check_refuses(self):
+        wrong = PAIR.replace("result.0 == text.len() / 2", "result.0 == text.len()")
+        (self.work / "pair.pel").write_text(wrong)
+        text = self.pel("check", "pair.pel", status=1)
+        self.assertIn("halves: not proved", text)
+        self.assertIn("plain: proved", text)
+        self.assertNotIn("/tmp", text)
+        self.assertNotIn("checked_", text)
+        self.assertIn("no function 'other'", self.pel("check", "pair.pel", "other", status=1))
+        self.assertIn("pel build --library pair.pel halves | plain", self.pel("build", "--library", "pair.pel", status=1))
+        self.pel("check", "missing.pel", status=1)
+        self.assertIn("find.pel has no 'pub fn'", self.pel("check", EXAMPLES / "find.pel", status=1))
+        self.assertIn("only its last function", self.pel("check", CORE / "lib/bytes.pel"))
+
+    def test_pel_library(self):
+        (self.work / "pair.pel").write_text(PAIR)
+        self.pel("build", "--library", "pair.pel", "halves")
+        head = (self.work / "halves.h").read_text()
+        for line in ("requires text.len() <= out.len()", "less than 2^63 bytes", "out may also be written and overlaps no other slice"):
+            self.assertIn(line, head)
+        (self.work / "main.c").write_text(CALL)
+        command = ["cc", "main.c", "halves.o", "-o", "main"]
+        subprocess.run(command, cwd=self.work, check=True)
+        done = subprocess.run([self.work / "main"], capture_output=True, text=True)
+        self.assertEqual(done.stdout, "2 7 abcd\n")
+
+    def test_pel_program(self):
+        source = CORE / "tests/library.pel"
+        for given, args, answer, status in (
+            (b"007", (), "7", 0),
+            (b"18446744073709551615", (), "18446744073709551615", 0),
+            (b"18446744073709551616", (), "", 2),
+            (b"12", ("--", "123"), "", 3),
+        ):
+            with self.subTest(given=given):
+                text = self.pel("run", source, "echo", *args, given=given, status=status)
+                self.assertEqual(text, answer)
+        self.pel("check", source, "echo", "--out", "bundle")
+        self.pel("build", source, "echo", "--out", "echo")
+        text = self.pel("verify", "bundle", source, "echo", "--program", "echo")
+        self.assertRegex(text, r"echo contains exactly this code, once, at byte \d+")
+        self.pel("build", source, "echo", "--checks", "--out", "echo")
+        text = self.pel("verify", "bundle", source, "echo", "--program", "echo", status=1)
+        self.assertIn("does not contain the proved code", text)
+
+    def test_pel_build_writes_one_file(self):
+        (self.work / "pair.pel").write_text(PAIR)
+        text = self.pel("build", "pair.pel", status=1)
+        self.assertIn("pair.pel has no program", text)
+        self.assertIn("pel build --library pair.pel", text)
+        self.assertEqual(text.count("\n"), 1)
+        self.assertEqual([p.name for p in self.work.iterdir()], ["pair.pel"])
+        self.pel("build", EXAMPLES / "json_check.pel")
+        names = sorted(p.name for p in self.work.iterdir())
+        self.assertEqual(names, ["json_check", "pair.pel"])
+        done = subprocess.run([self.work / "json_check"], input=b"[1]", capture_output=True)
+        self.assertEqual(done.stdout, b"valid\n")
+        self.pel("run", EXAMPLES / "json_check.pel", given=b"[1", status=1)
+        self.assertEqual(names, sorted(p.name for p in self.work.iterdir()))
+
+    def test_pel_sizes_of_rooms(self):
+        tools = [p for p in EXAMPLES.glob("*.pel") if re.search(r"^pub fn \w+\(args: .*-> usize with io$", p.read_text(), re.M)]
+        self.assertGreater(len(tools), 12)
+        for path in tools:
+            with self.subTest(name=path.stem):
+                self.pel("build", path, "--out", "made")
+
+    def test_pel_stated_rooms(self):
+        (self.work / "odd.pel").write_text(
+            "const HALF: usize = 6;\n"
+            "const ALL: usize = HALF * 2 + 9 / 2;\n"
+            "pub fn odd(args: &[u8], a: &mut [u64], b: &mut [u8]) -> usize with io\n"
+            "    requires a.len() == ALL - 1, b.len() == a.len() + 1\n"
+            "{\n"
+            "    return a.len();\n"
+            "}\n"
+        )
+        text = self.pel("run", "odd.pel", status=1)
+        self.assertIn("line 4", text)
+        self.assertIn("not given: b,", text)
+        self.assertIn("--room b=", text)
+        self.pel("run", "odd.pel", "--room", "b=16", status=15)
+
+    def follow(self, page):
+        text = (ROOT / "docs" / page).read_text()
+        steps = re.findall(r"(?:`([\w.]+)`:\n\n)?```(\w+)\n(.*?)```", text, re.S)
+        paths = {"PATH": f"{ROOT / 'bin'}:{os.environ['PATH']}"}
+        said, own = "", None
+        for name, kind, text in steps:
+            if kind == "sh":
+                command = ["sh", "-euc", text]
+                done = subprocess.run(command, cwd=self.work, env=os.environ | paths, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, text + done.stdout + done.stderr)
+                said += done.stdout
+            elif kind != "text":
+                own = own if not name else self.work / name
+                before = own.read_text() + "\n" if own.exists() else ""
+                own.write_text(before + text)
+        return said, [text for _, kind, text in steps if kind == "text"]
+
+    def told(self, line):
+        return re.sub(r" \(.* s\)$|\d+ bytes", "", line).strip()
+
+    def test_pages(self):
+        said, shown = self.follow("start.md")
+        for line in ("42\n", "sum: proved", "largest: proved", "sum contains exactly"):
+            self.assertIn(line, said)
+        self.assertEqual({p.suffix for p in self.work.iterdir()}, {".pel", ""})
+        whole = (self.work / "largest.pel").read_text()
+        (self.work / "wrong.pel").write_text(whole.replace("xs[i] > xs", "xs[i] < xs"))
+        said += self.pel("check", "wrong.pel", status=1)
+        told = {self.told(line) for line in said.split("\n")}
+        self.assertEqual(len(shown), 3)
+        for line in "".join(shown).split("\n"):
+            if line.strip() != "...":
+                self.assertIn(self.told(line), told)
+        whole = (self.work / "sum.pel").read_text()
+        (self.work / "sum.pel").write_text(whole.replace(" || value > MOST - total", ""))
+        self.assertIn("line 17: cannot prove addition", self.pel("check", "sum.pel", status=1))
+        said, _ = self.follow("library.md")
+        self.assertEqual(re.findall(r"^1$", said, re.M), ["1", "1"])
+
+    def test_tutorial(self):
+        said, shown = self.follow("tutorial.md")
+        self.assertIn("50656c", said)
+        whole = (self.work / "hex.pel").read_text()
+        for old, new, name, line in (
+            ("requires 2 * s.len() <= out", "requires s.len() <= out", "encode", "line 14: cannot prove multiplication"),
+            ("DIGITS[s[i] / 16];", "DIGITS[s[i] / 17];", "encode", "cannot prove invariant"),
+            ("text.len() == 131072", "text.len() == 65536", "hex", "cannot prove precondition"),
+            ("ensures result == value(c), ", "ensures ", "decode", "cannot prove invariant"),
+            ('abcdef"', 'abcdfe"', "there_and_back", "not proved"),
+            ("ensures forall j in 0..s.len(): result == true ==>", "ensures result == true, forall j in 0..s.len():", "there_and_back", "line 76: cannot prove postcondition (good == 1)"),
+        ):
+            with self.subTest(change=new):
+                self.assertEqual(whole.count(old), 1)
+                (self.work / "wrong.pel").write_text(whole.replace(old, new))
+                text = self.pel("check", "wrong.pel", name, status=1)
+                self.assertIn(line, text)
+                said += text
+        told = {self.told(line) for line in said.split("\n")}
+        for line in "".join(shown).split("\n"):
+            self.assertIn(self.told(line), told)
+        small = whole.replace("text.len() == 131072", "text.len() == 65536")
+        (self.work / "small.pel").write_text(small)
+        self.pel("build", "small.pel", "--checks")
+        (self.work / "zeros").write_bytes(bytes(40000))
+        with (self.work / "zeros").open("rb") as zeros:
+            done = subprocess.run([self.work / "small"], stdin=zeros, capture_output=True)
+        self.assertEqual(done.returncode, 134)
+        self.assertIn(b"line 27: the precondition in line 7 is false", done.stderr)
+
+    def test_table(self):
+        said, _ = self.follow("table.md")
+        self.assertEqual(re.findall(r"^(\w+): proved", said, re.M), ["find", "put", "put_then_find"])
+        whole = (self.work / "table.pel").read_text()
+        head, _, put = whole.partition("pub fn put(")
+        for old, new, line in (
+            ("if t[i] == 0 {", "if t[i] == 1 {", "cannot prove precondition"),
+            ("if i == t.len() { i = 0; }", "if i == t.len() { i = 1; }", "cannot prove invariant"),
+            ("  t[i] = k;", "  t[i] = k + 1;", "cannot prove addition"),
+            ("            forall j in 0..t.len(): stays(before, t, i, j);\n", "", "seated(t, j) == true"),
+        ):
+            with self.subTest(change=new):
+                self.assertEqual(put.count(old), 1)
+                (self.work / "wrong.pel").write_text(f"{head}pub fn put({put.replace(old, new)}")
+                self.assertIn(line, self.pel("check", "wrong.pel", "put", status=1))
+
+    def test_rust(self):
+        (block,) = re.findall(r"```pel\n(.*?)```", (ROOT / "docs/rust.md").read_text(), re.S)
+        (self.work / "count.pel").write_text(block)
+        self.pel("check", "count.pel")
+        for line in ("for b in s { }", "for i in 0..=9 { }", "let a = if n == 0 { 1 } else { 2 };", "let a = 0xff;", "let a = 1_000;", "let f = |x| x;"):
+            with self.subTest(line=line):
+                (self.work / "count.pel").write_text(block.replace("    return n;", f"    {line}\n    return n;"))
+                self.assertIn("expected", self.pel("check", "count.pel", status=1))
+
+    def test_reader_that_leaves(self):
+        (self.work / "f.pel").write_text("pub fn f(a: usize) -> usize { return a; }\n")
+        for command in (["check", "f.pel"], ["--help"]):
+            read, write = os.pipe()
+            os.close(read)
+            done = subprocess.run([ROOT / "bin/pel", *command], cwd=self.work, stdout=write, stderr=subprocess.PIPE)
+            os.close(write)
+            self.assertEqual((done.returncode, done.stderr), (141, b""))
+
+    def test_private_function(self):
+        text = (
+            "fn half(a: usize) -> usize\n    ensures result == a / 2\n{\n    return a / 2;\n}\n\n"
+            "pub fn twice(a: usize) -> usize\n    ensures result <= a\n{\n    return half(a) * 2;\n}\n"
+        )
+        (self.work / "f.pel").write_text(text)
+        told = self.pel("check", "f.pel", "half")
+        self.assertIn("half: proved", told)
+        self.assertIn("no claim names it", told)
+        self.assertIn("'half' is private", self.pel("check", "f.pel", "half", "--out", "o", status=1))
+        self.assertIn("no function 'third'", self.pel("check", "f.pel", "third", status=1))
+        (self.work / "f.pel").write_text(text.replace("return a / 2;", "return a / 3;"))
+        told = self.pel("check", "f.pel", status=1)
+        self.assertIn("line 4: cannot prove postcondition", told)
+        self.assertIn("work on it alone: pel check f.pel half", told)
+        self.assertNotIn("work on it alone", self.pel("check", "f.pel", "half", status=1))
+        (self.work / "f.pel").write_text(text.replace("result <= a", "result < a"))
+        self.assertNotIn("work on it alone", self.pel("check", "f.pel", "twice", status=1))
+
+    def test_limits(self):
+        def words(n, value="usize"):
+            return ", ".join(f"a{k}: {value}" for k in range(n))
+
+        wide = "pub fn f({}) -> usize {{ return a0; }}\n"
+        spec = "spec fn g({}) -> usize {{ a0 }}\npub fn f(a: usize) -> usize ensures result == g({}) {{ return a; }}\n"
+        for fine, text in (
+            (True, wide.format(words(20))),
+            (False, wide.format(words(21))),
+            (True, spec.format(words(16), ", ".join("a" * 16))),
+            (False, spec.format(words(17), ", ".join("a" * 17))),
+        ):
+            with self.subTest(text=text[:20], fine=fine):
+                (self.work / "f.pel").write_text(text)
+                told = self.pel("check", "f.pel", status=not fine)
+                self.assertIn("f: proved" if fine else "too many", told)
+
+    def test_header_of_structs(self):
+        text = (
+            "enum Side { Left, Right }\nstruct Range { start: usize, size: i32 }\nstruct Node { a: u32, b: u16, c: u8 }\n"
+            "spec fn twice(n: usize) -> usize { 2 * n }\n"
+            "pub fn part(s: &[u8], n: &[Node], r: Range, side: Side, k: i8) -> Range\n"
+            "    requires r.start < 1000 ensures result.start == twice(r.start)\n"
+            "{ return Range { start: r.start + r.start, size: r.size }; }\n"
+            "pub fn sided(side: Side) -> (Side, u16) { return (side, 7); }\n"
+        )
+        (self.work / "r.pel").write_text(text)
+        for name in ("part", "sided"):
+            self.pel("build", "--library", "r.pel", name)
+        self.assertIn("spec fn twice(n: usize) -> usize { 2 * n }", (self.work / "part.h").read_text())
+        self.assertIn("spec fn twice(n: usize) -> usize { 2 * n }", self.pel("check", "r.pel", "part"))
+        (self.work / "main.c").write_text(
+            '#include "part.h"\n#include "sided.h"\nint main(void) {\n    struct Node n[1] = {{0}};\n'
+            "    struct part_result p = part((const uint8_t *)\"abc\", 3, n, 1, 2, -5, Side_Left, 3);\n"
+            "    struct sided_result q = sided(Side_Right);\n"
+            "    return !(p.start == 4 && p.size == -5 && q.first == Side_Right && q.second == 7 && sizeof n == 8);\n}\n"
+        )
+        command = ["cc", "-Wall", "-Werror", "main.c", "part.o", "sided.o", "-o", "main"]
+        subprocess.run(command, cwd=self.work, check=True)
+        self.assertEqual(subprocess.run([self.work / "main"]).returncode, 0)
+
+    def test_reference(self):
+        text = (ROOT / "docs/reference.md").read_text()
+        blocks = [b for b in re.findall(r"```pel\n(.*?)```", text, re.S) if "\npub fn " in "\n" + b and "\n}\n" in b]
+        self.assertGreater(len(blocks), 1)
+        for block in blocks:
+            with self.subTest(block=block[:60]):
+                (self.work / "block.pel").write_text(block)
+                self.pel("check", "block.pel")
+
+    def test_links(self):
+        def headings(path):
+            text = re.sub(r"```.*?```", "", path.read_text(), flags=re.S)
+            for name in re.findall(r"^#+ (.*)$", text, re.M):
+                yield re.sub(r"[^\w\- ]", "", name.lower()).replace(" ", "-")
+
+        pages = [p for p in ROOT.glob("*.md")] + [p for d in ("docs", "core", "prover") for p in (ROOT / d).rglob("*.md")]
+        self.assertGreater(len(pages), 20)
+        for page in pages:
+            text = re.sub(r"```.*?```", "", page.read_text(), flags=re.S)
+            for link in re.findall(r"\]\(([^)\s]+)\)", text):
+                if re.match(r"[a-z]+:", link):
+                    continue
+                path, _, place = link.partition("#")
+                target = page.parent / path if path else page
+                with self.subTest(page=page.name, link=link):
+                    self.assertTrue(target.exists())
+                    if place:
+                        self.assertIn(place, headings(target))
+
+    def test_every_contract_has_words(self):
+        sys.path.insert(0, str(CORE))
+        import contract
+
+        for path in [*EXAMPLES.glob("*.pel"), *(CORE / "lib").glob("*.pel")]:
+            with self.subTest(name=path.name):
+                text = path.read_text()
+                found = contract.functions(text)
+                public = re.findall(r"^pub fn (\w+)", text, re.M)
+                self.assertEqual(list(found), public or list(found)[:1])
+                for each in found.values():
+                    self.assertIn("Not said", each.told())
+
+
+if __name__ == "__main__":
+    unittest.main()

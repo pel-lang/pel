@@ -1,6 +1,0 @@
-pub fn get_word(words: &[u64], i: usize) -> (r: usize)
-    requires i < words.len()
-    ensures r == words[i]
-{
-    return words[i] as usize;
-}

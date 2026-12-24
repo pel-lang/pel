@@ -1,8 +1,0 @@
-proof fn tops_len(s: Seq<nat>, k: nat)
-    ensures tops(s, parse(s, k)).len() == k
-{
-    if k == 0 {
-    } else {
-        tops_len(s, k - 1);
-    }
-}

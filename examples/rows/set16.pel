@@ -1,9 +1,0 @@
-pub fn set16(s: &mut [u8], i: usize, value: &[u8]) -> (r: usize)
-    requires i * u16::size() + u16::size() <= s.len(), value.len() == u16::size()
-    ensures
-        r == u16::size(),
-        forall j in 0..u16::size(): s[i * u16::size() + j] == value[j],
-        forall j in 0..s.len(): j < i * u16::size() || j >= i * u16::size() + u16::size() ==> s[j] == old(s)[j]
-{
-    return slot_set::<u16>(s, i, value);
-}

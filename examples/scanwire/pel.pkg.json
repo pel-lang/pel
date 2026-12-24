@@ -1,8 +1,0 @@
-{
-  "name": "scanwire",
-  "version": "1.0.0",
-  "files": [
-    "scan.peli",
-    "scan.thy"
-  ]
-}

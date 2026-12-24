@@ -1,8 +1,0 @@
-pub fn mm_slot(t: u32, d: u32) -> (r: usize)
-    ensures r == MMB + 4 * ((t * 7 + d * 1031) % MMN), r + 3 < MMB + 4 * MMN
-{
-    let tt = t as usize;
-    let dd = d as usize;
-    let s = (tt * 7 + dd * 1031) % MMN;
-    return MMB + 4 * s;
-}

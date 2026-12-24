@@ -1,4 +1,0 @@
-struct Span { at: usize, n: u64 }
-pub fn setn(a: &mut [Span], i: usize, v: u64) {
-    a[i].n = v;
-}

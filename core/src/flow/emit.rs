@@ -1,4 +1,5 @@
 use super::act::Act;
+use super::checks;
 use super::lane::{Form, Make};
 use super::merge::Turned;
 use super::signed::Side;
@@ -1517,6 +1518,10 @@ impl Flow {
                 .filter(|x| !spilled.contains(x) && costs.contains_key(x))
                 .min_by(|x, y| costs[x].total_cmp(&costs[y]).then(x.cmp(y)));
             let loss = victim.and_then(|x| weights.get(&x)).copied();
+            let known = |x: Term| x.0 < self.nodes.len() && self.constant_like(x);
+            let fixed = |x: &&Term| !spilled.contains(x) && known(**x);
+            let fixed = found.iter().find(fixed).filter(|_| self.tested);
+            let victim = victim.or(fixed.copied());
             if let Some((_, h, x)) = late {
                 drop(&mut early, h, x);
                 plans = self.plans(&early);
@@ -1931,6 +1936,9 @@ impl Flow {
                 let Some(r) = homed.get(&x).copied().filter(|&r| leaves && r >= SLOT) else {
                     continue;
                 };
+                if self.tested && limits.spilled.contains(&x) {
+                    continue;
+                }
                 let busy = m.busy();
                 let old = origin.get(&x).copied();
                 let old = old.filter(|o| !busy.contains(o) && !m.avoids(x, *o));
@@ -2130,6 +2138,13 @@ impl Flow {
         let (frame, cells) = self.lower(&mut segments, &mut spots)?;
         rooms::furnish(&order, &mut segments).map_err(Stop::Wide)?;
         left.retain(|j, r| *r < FRAME && !self.fixed.contains_key(j));
+        let traps = placed.iter().flat_map(|k| &segments[k].code);
+        let traps = traps.filter_map(checks::trapped).collect::<BTreeSet<_>>();
+        if let Some(last) = placed.last().and_then(|k| segments.get_mut(k)) {
+            for &text in &traps {
+                last.code.extend([Insn::Stop, Insn::Word(text)]);
+            }
+        }
         let mut size = 0;
         for k in placed {
             let segment = segments.get_mut(k).unwrap();
@@ -2139,6 +2154,10 @@ impl Flow {
         if size > CODE {
             return Err("too many machine instructions".into());
         }
+        let first = size - 8 * traps.len();
+        let traps = traps.iter().enumerate();
+        let traps = traps.map(|(i, &text)| (checks::TRAP | text, first + 8 * i));
+        let traps = traps.collect::<BTreeMap<_, _>>();
         let starts = segments
             .iter()
             .map(|(&k, s)| (k, s.offset))
@@ -2149,7 +2168,10 @@ impl Flow {
                 let resolve = |to: u32| {
                     let to = match to {
                         to if to > SKIP - NEAR => at + 8 + 4 * (SKIP - to) as usize,
-                        to => starts[&(to as usize)],
+                        to => match traps.get(&to) {
+                            Some(&place) => place,
+                            None => starts[&(to as usize)],
+                        },
                     };
                     if to > at {
                         Ok((to - at) as u32)
@@ -2418,6 +2440,9 @@ impl Flow {
                         }
                     }
                     Logic::Swap => Insn::Reverse(d, regs[0]),
+                    Logic::Flip if !self.checks.is_empty() => {
+                        Insn::Masked(Gate::Xor, d, regs[0], 1 << 63)
+                    }
                     Logic::Flip => return Err("a signed order has no value".into()),
                     Logic::Extend => {
                         let bits = self.number(b).ok_or("missing size of a number")?;

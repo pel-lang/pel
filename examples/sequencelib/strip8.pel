@@ -1,9 +1,0 @@
-pub fn strip8(s: &mut [u8], n: usize, v: usize) -> (r: usize)
-    requires n <= s.len(), v < 256
-    ensures
-        r <= n, s == old(s),
-        r != 0 ==> s[r - 1] != v,
-        forall j in r..n: s[j] == v
-{
-    return buffer_strip::<u8>(s, n, v as u8);
-}

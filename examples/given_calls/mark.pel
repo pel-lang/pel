@@ -1,7 +1,0 @@
-pub fn mark(s: &mut [u8]) -> (r: usize)
-    requires s.len() >= 1
-    ensures r == 1, s[0] == 7, forall j in 1..s.len(): s[j] == old(s)[j]
-{
-    s[0] = 7;
-    return 1;
-}

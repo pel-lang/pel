@@ -5,6 +5,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "beyond.h"
+
 enum { OK, SIZE, TABLE, RANGE };
 enum { ROOM = 1 << 20, LIMIT = 1 << 30 };
 
@@ -98,6 +100,11 @@ static void refuse(size_t n, size_t turns, Complex odd, uint64_t want) {
     for (size_t i = 0; i < 16; i++) a[i] = (Complex){(int32_t)i, -(int32_t)i};
     a[n && n < 16 ? n - 1 : 0] = odd;
     memcpy(old, a, sizeof old);
+    if (beyond(n, sizeof *a)) {
+        if (STOPS(fft_transform(a, n, t, turns, 0))) return;
+        printf("no stop: size %zu\n", n);
+        exit(1);
+    }
     uint64_t code = fft_transform(a, n, t, turns, 0);
     if (code != want || memcmp(a, old, sizeof old)) {
         printf("refusal: size %zu, table %zu, code %d\n", n, turns, (int)code);

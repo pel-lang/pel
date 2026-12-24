@@ -1,6 +1,0 @@
-pub trust fn flip(buf: &mut [u8], n: usize) -> (r: usize)
-    requires n <= buf.len()
-    ensures
-        r == n,
-        forall j in 0..n: buf[j] == old(buf)[n - 1 - j],
-        forall j in n..buf.len(): buf[j] == old(buf)[j];

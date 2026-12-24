@@ -129,13 +129,17 @@ def main():
             rng = random.Random(f"{options.seed}.{turn}")
             waiting = [waits(rng) for _ in range(rng.choice([1, 2, 3, 3, 4, 5]))]
             commands = [fills(rng, k) for k in range(rng.choice([1, 2, 3, 5]))]
+            if rng.random() < 0.3:
+                at = rng.randrange(len(commands) + 1)
+                more = rng.choice([70, 200])
+                commands[at:at] = [[b"SADD", b"n%d" % k, b"1"] for k in range(more)]
             way = rng.choice(["script", "exec", "batch"])
             ours, redis = (room.play(waiting, commands, way) for room in rooms)
             served += sum(x is not None for x in redis[0])
             if ours != redis:
                 bad += 1
                 if bad <= options.show:
-                    print(f"{options.seed}.{turn} {way} {commands}")
+                    print(f"{options.seed}.{turn} {way} {str(commands)[:900]}")
                     for args, a, b in zip(waiting, ours[0], redis[0]):
                         print("  ", "" if a == b else "DIFFERS", args, a, b)
                     print("   lists", ours[1], redis[1])

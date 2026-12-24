@@ -1,0 +1,128 @@
+# Calling Pel from other languages
+
+`pel build` makes programs. With `--library` it makes an object file and a header
+from one public function instead. Every language that can call a C function can use
+them.
+
+Take `largest.pel` from the [start page](start.md#a-function-that-says-what-it-does):
+
+```sh
+pel build --library largest.pel
+```
+
+This writes `largest.o` and `largest.h`. They have the name of the function, not of the
+file. The contract stands in the header as a comment, with the constants and `spec fn`
+that it uses.
+
+## C
+
+Write this to `main.c`:
+
+```c
+#include <stdio.h>
+#include "largest.h"
+
+int main(void) {
+    uint32_t xs[] = {3, 9, 4};
+    printf("%zu\n", largest(xs, 3));
+}
+```
+
+```sh
+cc main.c largest.o -o main
+./main
+```
+
+It prints `1`.
+
+## Rust
+
+Write this to `main.rs`:
+
+```rust
+extern "C" {
+    fn largest(xs: *const u32, len: usize) -> usize;
+}
+
+fn main() {
+    let xs = [3u32, 9, 4];
+    println!("{}", unsafe { largest(xs.as_ptr(), xs.len()) });
+}
+```
+
+```sh
+rustc main.rs -C link-arg=largest.o -o main
+./main
+```
+
+## Several results
+
+A public function returns at most two words. `-> (usize, bool)` becomes a struct with the
+fields `first` and `second`. With a struct of your own the fields have names:
+
+```pel
+struct Range { start: usize, size: usize }
+
+pub fn digits(s: &[u8]) -> Range
+    ensures result.start + result.size <= s.len()
+```
+
+```c
+struct digits_result { uint64_t start; uint64_t size; };
+struct digits_result digits(const uint8_t *s, size_t s_len);
+```
+
+For *found, where and how long* two words are enough: say in `ensures` which value of one of
+them means *not found*. For more, take a `&mut` slice and write the results into it:
+
+```pel
+pub fn split(s: &[u8], out: &mut [u64]) -> bool
+    requires out.len() == 3
+```
+
+A struct as a parameter becomes one argument for each field, and a slice of structs a pointer
+to a C struct with the same fields.
+
+## What the caller promises
+
+Nobody checks `requires` at this border. `largest(xs, 0)` breaks the contract, and
+then nothing is proved. The caller also promises that
+
+- every pointer and length describes memory that may be read, for `&mut` also
+  written, and that does not pass the end of the address space,
+- every slice is shorter than 2^63 bytes,
+- a `&mut` slice overlaps no other slice,
+- the stack has room for `N` bytes if the function says `stack N`. Without it the
+  function uses no stack.
+
+To see that a proof belongs to the object file, look for the proved code in the
+finished program: `pel verify BUNDLE FILE --program PROGRAM`.
+
+## The calling convention
+
+The first result is in `x0`, the second in `x1`. A slice is two arguments, address and length, never one
+struct. A function takes up to twenty words. The names of an `enum` count from 0 in their order, and
+`false` and `true` are 0 and 1. A function keeps the registers that the platform protects.
+
+The C calling convention leaves the upper bits of a narrow argument
+undefined. The entry code of a public function clears them: 32, 48 or 56
+bits, one instruction for each narrow argument. The contract describes the
+low bits, so every caller that follows the convention is covered. A `bool` or
+an enum uses the low 8 bits. They must hold a valid value: this is a
+precondition, as in C and Rust. A narrow result is extended with zeros to all
+of x0, which is more than C asks for. An image from elsewhere must start with
+the same entry code. A separately proved caller and a public function with
+`io` take their numbers as `usize`.
+
+C passes the first eight words in registers and the others on its stack. The entry
+code loads them from there, one or two instructions for each word.
+
+- From the ninth word on a number must be `usize` or `u64`. macOS and Linux place
+  narrow numbers differently.
+- A slice is two arguments, address and length, never one struct. The caller needs the
+  prototype: without it C passes other values.
+- **The claim has three more conditions:** the stack pointer is a multiple of 16, the
+  words are bytes in the address space, and the function may read exactly these
+  `8 * (words - 8)` bytes. The values are those in memory at the call.
+- No proof yet if one of the first eight words is a narrow number. A separately proved
+  caller cannot call such a function.

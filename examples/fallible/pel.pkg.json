@@ -1,9 +1,0 @@
-{
-  "name": "fallible",
-  "version": "1.0.0",
-  "files": [
-    "update.pel",
-    "append.pel",
-    "put_or_append.pel"
-  ]
-}

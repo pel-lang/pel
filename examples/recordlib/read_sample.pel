@@ -1,6 +1,0 @@
-pub fn read_sample(bytes: &[u8], at: usize, index: usize) -> (r: usize)
-    requires at % Reading::align() == 0, at + Reading::size() <= bytes.len(), index < Reading::count(samples)
-    ensures r == Reading::read(bytes, at, samples, index)
-{
-    return Reading::read(bytes, at, samples, index);
-}

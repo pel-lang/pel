@@ -419,22 +419,6 @@ fn find(t: &[u64], m: &[u8], key: &[u8], h: usize) -> (usize, usize)
     return (0, prev);
 }
 
-fn prior(t: &[u64], m: &[u8], b: usize, goal: usize) -> usize
-    requires b < t.len(), t.len() >= 1056
-{
-    let base = t[BASE];
-    let cap = t[CAP];
-    let mut prev = 0;
-    let mut at = t[b];
-    while at > goal {
-        prev = at;
-        let mut p = at + cap - base;
-        if at >= base { p = at - base; }
-        at = m.read_u64_le(p);
-    }
-    return prev;
-}
-
 lemma hit_low(m: &[u8], base: usize, cap: usize, edge: usize, head: usize, x: usize, y: usize, n: usize)
     requires edge <= base
     ensures hit(m, base, cap, edge, head, x, y, n) == true ==> x <= y
@@ -8591,38 +8575,278 @@ fn cache_store(t: &mut [u64], m: &mut [u8], key: &[u8], value: &[u8], deadline: 
     return true;
 }
 
-pub fn cache_sweep(t: &mut [u64], m: &mut [u8], budget: usize) -> usize
-    requires t.len() >= 1056
+fn reach(t: &[u64], m: &[u8], b: usize, goal: usize) -> (usize, usize)
+    requires frame(t, m.len()) == true, walked(t, m) == true, b < t.len(), t[TAIL] <= goal,
+        forall x in t[TAIL]..t[HEAD]: sane(t, m, x) == true, led(t, m, b) == true
+    ensures result.0 != 0 ==> result.0 == goal && goal < t[HEAD],
+        result.0 != 0 ==> known(t, m, goal) == true, result.0 != 0 ==> slot(t, m, goal) == b,
+        result.0 != 0 && result.1 == 0 ==> t[b] == goal,
+        result.0 != 0 && result.1 != 0 ==> joins(t, m, result.1, b) == true && result.1 >= t[TAIL],
+        result.0 != 0 && result.1 != 0 ==> after(t, m, result.1) == goal
 {
+    let base = t[BASE];
+    let cap = t[CAP];
+    let mut prev = 0;
+    let mut at = t[b];
+    led_opens(t, m, b);
+    while at > goal
+        invariant joins(t, m, at, b) == true, prev == 0 ==> at == t[b], prev != 0 ==> joins(t, m, prev, b) == true,
+            prev != 0 ==> after(t, m, prev) == at && prev >= t[TAIL]
+    {
+        chain_down(t, m, at, b);
+        let mut top = at;
+        if at < base { top = at + cap; }
+        let p = top - base;
+        assert p == at_seat(t, at);
+        prev = at;
+        at = m.read_u64_le(p);
+    }
+    if at != goal { return (0, 0); }
+    joins_opens(t, m, at, b);
+    return (at, prev);
+}
+
+lemma linked_before(t: &[u64], m: &[u8], b: usize, at: usize, prev: usize)
+    requires frame(t, m.len()) == true, prev != 0 ==> joins(t, m, prev, b) == true && prev >= t[TAIL],
+        prev != 0 ==> after(t, m, prev) == at, forall i in t[TAIL]..t[HEAD]: sane(t, m, i) == true
+    ensures prev != 0 ==> known(t, m, prev) == true, prev != 0 ==> slot(t, m, prev) == b,
+        prev != 0 ==> at < prev, prev != 0 ==> prev < t[HEAD]
+{
+    if prev != 0 {
+        joins_opens(t, m, prev, b);
+        sane_opens(t, m, prev);
+    }
+}
+
+fn mark(t: &mut [u64], m: &mut [u8], from: usize, n: usize) -> usize
+    requires store(t, m) == true, staged(t, m) == true, n < 4294967296, from + n <= t[CAP],
+        forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true, forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true,
+        forall y in t[TAIL]..t[HEAD]: lasts(old(t), t, old(m), m, 0, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..t.len(): i != LOST && i != EXPIRED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    trace(t, m, 2, from, n);
+    snapshot v = t;
+    t[EXPIRED] = t[EXPIRED].wrapping_add(1);
+    staged_kept(v, t, m, m);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in u[TAIL]..u[HEAD]: flat_survives(u, t, w, m, y);
+    return 0;
+}
+
+lemma survives_dead(t: &[u64], u: &[u64], m: &[u8], w: &[u8], x: usize, y: usize)
+    requires dead(t, m, x) == true, y != x ==> survives(t, u, m, w, y) == true
+    ensures survives(t, u, m, w, y) == true
+{
+    if y == x {}
+}
+
+lemma stems_marked(t: &[u64], u: &[u64], v: &[u64], m: &[u8], w: &[u8], n: &[u8], y: usize)
+    requires store(u, w) == true, u[BASE] == v[BASE], u[CAP] == v[CAP], u[TAIL] >= 1,
+        forall i in u[TAIL]..u[HEAD]: stems(t, m, u, w, i) == true,
+        forall i in u[TAIL]..u[HEAD]: lasts(u, v, w, n, 0, i) == true
+    ensures u[TAIL] <= y && y < u[HEAD] ==> stems(t, m, v, n, y) == true
+{
+    if u[TAIL] <= y && y < u[HEAD] {
+        store_opens(u, w);
+        still_level(u, v, w, y);
+        stems_lasts(u, v, w, n, y);
+        stems_joins(t, u, v, m, w, n, y);
+    }
+}
+
+fn expel(t: &mut [u64], m: &mut [u8], at: usize, prev: usize) -> usize
+    requires store(t, m) == true, staged(t, m) == true, known(t, m, at) == true, dead(t, m, at) == true,
+        t[TAIL] <= at, at < t[HEAD], forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        prev == 0 ==> t[slot(t, m, at)] == at, prev != 0 ==> known(t, m, prev) == true,
+        prev != 0 ==> after(t, m, prev) == at, prev != 0 ==> slot(t, m, prev) == slot(t, m, at),
+        prev != 0 ==> at < prev, prev != 0 ==> prev < t[HEAD]
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != EXPIRED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    known_parts(t, m, at);
+    known_room(t, m, at);
+    reaches(t, m.len(), at);
+    assert fine(t, m, at) == true;
+    let p = place(at, t[BASE], t[CAP]);
+    let size = m.read_u32_le(p + KEY);
+    snapshot u = t;
+    snapshot w = m;
+    unlink(t, m, at, prev);
+    snapshot v = t;
+    snapshot n = m;
+    steady_builds(u, v);
+    staged_kept(u, v, w, n);
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(u, v, w, n, at, y);
+    forall y in t[TAIL]..t[HEAD]: stems_drop(u, v, w, n, at, y);
+    forall y in u[TAIL]..u[HEAD]: cut_survives(u, v, w, n, at, prev, y);
+    forall y in u[TAIL]..u[HEAD]: survives_dead(u, v, w, n, at, y);
+    mark(t, m, p + NODE, size);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(v, t, n, m, 0, y);
+    forall y in t[TAIL]..t[HEAD]: stems_marked(u, v, t, w, n, m, y);
+    store_opens(v, n);
+    forall y in u[TAIL]..u[HEAD]: survives_joins(u, v, t, w, n, m, y);
+    return 0;
+}
+
+fn retire(t: &mut [u64], m: &mut [u8], at: usize) -> bool
+    requires store(t, m) == true, staged(t, m) == true, dead(t, m, at) == true, t[TAIL] <= at, at < t[HEAD],
+        at_seat(t, at) + NODE <= m.len(), forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != EXPIRED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    reaches(t, m.len(), at);
+    let p = place(at, t[BASE], t[CAP]);
+    let b = bucket(t, m.read_u32_le(p + HASH));
+    forall y in t[TAIL]..t[HEAD]: fine_opens(t, m, y);
+    let (found, prev) = reach(t, m, b, at);
+    if found == 0 {
+        forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+        forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
+        return false;
+    }
+    linked_before(t, m, b, at, prev);
+    expel(t, m, at, prev);
+    return true;
+}
+
+fn rest(t: &mut [u64], m: &mut [u8], turn: usize) -> usize
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: lasts(old(t), t, old(m), m, 0, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..t.len(): i != SCAN ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    snapshot u = t;
+    snapshot w = m;
+    t[SCAN] = turn;
+    staged_kept(u, t, w, m);
+    steady_builds(u, t);
+    assert forall c in BUCKETS..t.len(): t[c] == u[c];
+    forall y in t[TAIL]..t[HEAD]: flat_echo(u, w, m, y);
+    assert t[TAIL] == u[TAIL];
+    assert t[HEAD] == u[HEAD];
+    assert forall y in u[TAIL]..u[HEAD]: echo(u, w, m, y) == true;
+    idle_store(u, t, w, m);
+    store_builds(t, m);
+    forall c in BUCKETS..t[COUNT] + BUCKETS: idle_led(u, t, w, m, c);
+    assert forall c in BUCKETS..t[COUNT] + BUCKETS: led(t, m, c) == true;
+    forall y in t[TAIL]..t[HEAD]: idle_lasts(u, t, w, m, y);
+    forall y in u[TAIL]..u[HEAD]: flat_survives(u, t, w, m, y);
+    return 0;
+}
+
+fn visit(t: &mut [u64], m: &mut [u8], from: usize) -> (usize, usize)
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true, result.1 <= 2,
+        forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != EXPIRED ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+    forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
+    let tail = t[TAIL];
+    let base = t[BASE];
+    let mut at = from;
+    if at < tail { at = tail; }
+    if at >= t[HEAD] || t[TIMED] == 0 { return (tail, 0); }
+    if at == t[EDGE] && at < base { return (base, 1); }
+    reaches(t, m.len(), at);
+    let p = place(at, base, t[CAP]);
+    if p + NODE > m.len() { return (tail, 0); }
+    let size = span(m.read_u32_le(p + KEY), m.read_u32_le(p + VALUE));
+    let deadline = m.read_u64_le(p + DEADLINE);
+    if m.read_u32_le(p + STATE) == 0 || deadline == 0 || deadline > t[NOW] { return (at + size, 1); }
+    let done = retire(t, m, at);
+    if done == false { return (tail, 0); }
+    return (at + size, 2);
+}
+
+pub fn cache_sweep(t: &mut [u64], m: &mut [u8], budget: usize) -> usize
+    requires store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true
+    ensures store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+        forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
+        forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+        forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != EXPIRED && i != SCAN ==> t[i] == old(t[i]),
+        forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
+{
+    store_opens(t, m);
+    frame_opens(t, m.len());
+    forall y in t[TAIL]..t[HEAD]: stems_self(t, m, y);
+    forall y in t[TAIL]..t[HEAD]: survives_self(t, m, y);
+    snapshot o = t;
+    snapshot q = m;
     let mut left = budget;
     let mut gone = 0;
     let mut at = t[SCAN];
-    while left > 0 {
+    let mut more = 1;
+    while left > 0 && more != 0
+        invariant store(t, m) == true, staged(t, m) == true, forall y in t[TAIL]..t[HEAD]: fine(t, m, y) == true,
+            gone <= budget - left, left <= budget,
+            forall y in t[TAIL]..t[HEAD]: stems(old(t), old(m), t, m, y) == true,
+            forall b in BUCKETS..t[COUNT] + BUCKETS: led(t, m, b) == true,
+            forall i in 0..BUCKETS: i != LIVE && i != KEYS && i != TIMED && i != LOST && i != EXPIRED ==> t[i] == old(t[i]),
+            forall y in old(t[TAIL])..old(t[HEAD]): survives(old(t), t, old(m), m, y) == true
+    {
         left = left - 1;
-        if t[TIMED] == 0 { break; }
-        if at < t[TAIL] { at = t[TAIL]; }
-        if at >= t[HEAD] {
-            at = t[TAIL];
-            break;
-        }
-        if at == t[EDGE] && at < t[BASE] {
-            at = t[BASE];
-            continue;
-        }
-        let p = place(at, t[BASE], t[CAP]);
-        let size = span(m.read_u32_le(p + KEY), m.read_u32_le(p + VALUE));
-        let deadline = m.read_u64_le(p + DEADLINE);
-        if m.read_u32_le(p + STATE) != 0 && deadline != 0 && deadline <= t[NOW] {
-            let b = bucket(t, m.read_u32_le(p + HASH));
-            let prev = prior(t, m, b, at);
-            unlink(t, m, at, prev);
-            trace(t, m, 2, p + NODE, m.read_u32_le(p + KEY));
-            t[EXPIRED] = t[EXPIRED] + 1;
-            gone = gone + 1;
-        }
-        at = at + size;
+        store_opens(t, m);
+        frame_opens(t, m.len());
+        snapshot u = t;
+        snapshot w = m;
+        let (next, kind) = visit(t, m, at);
+        forall y in t[TAIL]..t[HEAD]: stems_joins(o, u, t, q, w, m, y);
+        forall y in o[TAIL]..o[HEAD]: survives_joins(o, u, t, q, w, m, y);
+        at = next;
+        more = kind;
+        if kind == 2 { gone = gone + 1; }
     }
-    t[SCAN] = at;
+    snapshot v = t;
+    snapshot n = m;
+    rest(t, m, at);
+    assert t[TAIL] == o[TAIL];
+    assert t[HEAD] == o[HEAD];
+    forall y in t[TAIL]..t[HEAD]: lasts_fine(v, t, n, m, 0, y);
+    forall y in t[TAIL]..t[HEAD]: stems_marked(o, v, t, q, n, m, y);
+    store_opens(v, n);
+    forall y in o[TAIL]..o[HEAD]: survives_joins(o, v, t, q, n, m, y);
     return gone;
 }
 

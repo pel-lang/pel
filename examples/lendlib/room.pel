@@ -1,9 +1,0 @@
-pub fn room(s: &'a mut [u64], used: usize) -> (part: &'a mut [u64])
-    ensures
-        used <= s.len() ==> part.offset() == used && part.len() == s.len() - used,
-        used > s.len() ==> part.offset() == s.len() && part.len() == 0,
-        s == old(s)
-{
-    if used <= s.len() { return &mut s[used..s.len()]; }
-    return &mut s[s.len()..s.len()];
-}

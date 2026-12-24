@@ -1,9 +1,0 @@
-pub fn get16(s: &[u8], i: usize, out: &mut [u8]) -> (r: usize)
-    requires i * u16::size() + u16::size() <= s.len(), u16::size() <= out.len()
-    ensures
-        r == u16::size(),
-        forall j in 0..u16::size(): out[j] == s[i * u16::size() + j],
-        forall j in u16::size()..out.len(): out[j] == old(out)[j]
-{
-    return slot_get::<u16>(s, i, out);
-}

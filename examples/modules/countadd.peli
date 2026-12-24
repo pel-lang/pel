@@ -1,4 +1,0 @@
-enum Op { Add(u32), Neg, Stop }
-pub trust fn countadd(ops: &[Op]) -> (r: u64)
-    requires ops.len() < 1000
-    ensures r <= ops.len();

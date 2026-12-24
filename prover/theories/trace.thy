@@ -648,7 +648,7 @@ define start_split off =
 
 theorem start_first: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ WADD p off = B /\ B + 2097152 < WORD ==>
-  ?u. reaches f R W (Mach r z c p h nf vf) u /\ (at u (\k z1 c1 p1 h1. p1 = p + 32 /\ h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 8 = 63 /\ k 0 = 0 /\ k 19 = B /\ k 21 = 1048576 /\ k 20 = 0 /\ k 1 = B /\ k 2 = 1048576))
+  ?u. reaches f R W (Mach r z c p h nf vf) u /\ (at u (\k z1 c1 p1 h1. p1 = p + 32 /\ h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 19 = B /\ k 21 = 1048576 /\ k 20 = 0 /\ k 1 = B /\ k 2 = 1048576))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -662,7 +662,7 @@ qed
 theorem start_more: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 20 < 1048576 /\ r 2 + r 20 = 1048576 /\ r 0 <= r 2 /\ 0 < r 0 ==>
-  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\
+  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\
     ((p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 19 = B /\ k 21 = 1048576 /\ k 20 = r 20 + r 0 /\ k 20 < 1048576 /\ k 1 = B + k 20 /\ k 2 + k 20 = 1048576) \/
      (p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))))
 proof
@@ -680,7 +680,7 @@ qed
 theorem start_bad: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\
+  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\
     p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
@@ -695,7 +695,7 @@ qed
 theorem start_bad2: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\
+  ?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\
     p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
@@ -710,7 +710,7 @@ qed
 theorem start_call: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 20 < 1048576 /\ r 0 = 0 /\ 0 <= r 2 ==>
-  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\
+  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\
     p1 = p + 172 /\ k 30 = p + 100 /\ k 0 = B /\ k 1 = r 20 /\ k 2 = B + 1048576 /\ k 3 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
@@ -725,7 +725,7 @@ qed
 theorem start_back: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 21 = 1048576 /\ r 24 = B + 1048576 ==>
-  ?u. reaches f R W (Mach r z c (p + 100) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\
+  ?u. reaches f R W (Mach r z c (p + 100) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\
     ((p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2) \/ (p1 = p + 168 /\ k 8 = 93 /\ k 0 = 0 /\ r 0 = 0) \/ (p1 = p + 140 /\ k 8 = 64 /\ k 0 = 1 /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 0 /\ k 23 = 0 /\ 0 < k 22 /\ k 22 <= 1048576 /\ k 1 = B + 1048576 /\ k 2 = k 22))))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
@@ -739,7 +739,7 @@ qed
 theorem start_wrote: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 23 < r 22 /\ r 22 <= 1048576 /\ r 2 + r 23 = r 22 /\ r 0 <= r 2 ==>
-  ?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\
+  ?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\
     ((p1 = p + 168 /\ k 8 = 93 /\ k 0 = 0 /\ r 23 + r 0 = r 22) \/ (p1 = p + 140 /\ k 8 = 64 /\ k 0 = 1 /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 22 /\ k 23 = r 23 + r 0 /\ k 23 < k 22 /\ k 1 = B + 1048576 + k 23 /\ k 2 + k 23 = k 22))))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
@@ -753,13 +753,13 @@ qed
 theorem start_more_x: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 20 < 1048576 /\ r 2 + r 20 = 1048576 /\ r 0 <= r 2 /\ 0 < r 0 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\
     ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/
      (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2))
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ ((p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 19 = B /\ k 21 = 1048576 /\ k 20 = r 20 + r 0 /\ k 20 < 1048576 /\ k 1 = B + k 20 /\ k 2 + k 20 = 1048576) \/ (p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))))" { apply start_more "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2))" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ ((p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 19 = B /\ k 21 = 1048576 /\ k 20 = r 20 + r 0 /\ k 20 < 1048576 /\ k 1 = B + k 20 /\ k 2 + k 20 = 1048576) \/ (p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))))" { apply start_more "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2))" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -769,12 +769,12 @@ qed
 theorem start_bad_x: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\
     pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))" { apply start_bad "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))" { apply start_bad "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -784,12 +784,12 @@ qed
 theorem start_bad2_x: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\
     pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))" { apply start_bad2 "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 144) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2))" { apply start_bad2 "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 144) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -799,12 +799,12 @@ qed
 theorem start_call_x: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 20 < 1048576 /\ r 0 = 0 /\ 0 <= r 2 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\
     pp = p + 172 /\ kk 30 = p + 100 /\ kk 0 = B /\ kk 1 = r 20 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 172 /\ k 30 = p + 100 /\ k 0 = B /\ k 1 = r 20 /\ k 2 = B + 1048576 /\ k 3 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))" { apply start_call "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 172 /\ kk 30 = p + 100 /\ kk 0 = B /\ kk 1 = r 20 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 172 /\ k 30 = p + 100 /\ k 0 = B /\ k 1 = r 20 /\ k 2 = B + 1048576 /\ k 3 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))" { apply start_call "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 172 /\ kk 30 = p + 100 /\ kk 0 = B /\ kk 1 = r 20 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -814,12 +814,12 @@ qed
 theorem start_back_x: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 21 = 1048576 /\ r 24 = B + 1048576 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 100) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 100) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\
     ((pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2) \/ (pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 0 = 0) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 0 /\ kk 23 = 0 /\ 0 < kk 22 /\ kk 22 <= 1048576 /\ kk 1 = B + 1048576 /\ kk 2 = kk 22))
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 100) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ ((p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2) \/ (p1 = p + 168 /\ k 8 = 93 /\ k 0 = 0 /\ r 0 = 0) \/ (p1 = p + 140 /\ k 8 = 64 /\ k 0 = 1 /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 0 /\ k 23 = 0 /\ 0 < k 22 /\ k 22 <= 1048576 /\ k 1 = B + 1048576 /\ k 2 = k 22))))" { apply start_back "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 100) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2) \/ (pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 0 = 0) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 0 /\ kk 23 = 0 /\ 0 < kk 22 /\ kk 22 <= 1048576 /\ kk 1 = B + 1048576 /\ kk 2 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 100) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 100) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ ((p1 = p + 68 /\ k 8 = 93 /\ k 0 = 2) \/ (p1 = p + 168 /\ k 8 = 93 /\ k 0 = 0 /\ r 0 = 0) \/ (p1 = p + 140 /\ k 8 = 64 /\ k 0 = 1 /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 0 /\ k 23 = 0 /\ 0 < k 22 /\ k 22 <= 1048576 /\ k 1 = B + 1048576 /\ k 2 = k 22))))" { apply start_back "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 100) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2) \/ (pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 0 = 0) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 0 /\ kk 23 = 0 /\ 0 < kk 22 /\ kk 22 <= 1048576 /\ kk 1 = B + 1048576 /\ kk 2 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 100) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 100) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -829,12 +829,12 @@ qed
 theorem start_wrote_x: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 23 < r 22 /\ r 22 <= 1048576 /\ r 2 + r 23 = r 22 /\ r 0 <= r 2 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\
     ((pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ ((p1 = p + 168 /\ k 8 = 93 /\ k 0 = 0 /\ r 23 + r 0 = r 22) \/ (p1 = p + 140 /\ k 8 = 64 /\ k 0 = 1 /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 22 /\ k 23 = r 23 + r 0 /\ k 23 < k 22 /\ k 1 = B + 1048576 + k 23 /\ k 2 + k 23 = k 22))))" { apply start_wrote "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 144) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 144) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ ((p1 = p + 168 /\ k 8 = 93 /\ k 0 = 0 /\ r 23 + r 0 = r 22) \/ (p1 = p + 140 /\ k 8 = 64 /\ k 0 = 1 /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 22 /\ k 23 = r 23 + r 0 /\ k 23 < k 22 /\ k 1 = B + 1048576 + k 23 /\ k 2 + k 23 = k 22))))" { apply start_wrote "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 144) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -843,11 +843,11 @@ qed
 
 theorem start_first_x: !f R W p off B (r:num -> num) z c h nf vf.
   installed (start_split off) f p /\ p + 176 < WORD /\ (!y. r y < WORD) /\ WADD p off = B /\ B + 2097152 < WORD ==>
-  ?kk zz cc nff vff. reaches f R W (Mach r z c p h nf vf) (Mach kk zz cc (p + 32) h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576
+  ?kk zz cc nff vff. reaches f R W (Mach r z c p h nf vf) (Mach kk zz cc (p + 32) h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c p h nf vf) u /\ (at u (\k z1 c1 p1 h1. p1 = p + 32 /\ h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 8 = 63 /\ k 0 = 0 /\ k 19 = B /\ k 21 = 1048576 /\ k 20 = 0 /\ k 1 = B /\ k 2 = 1048576))" { apply start_first "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c p h nf vf) (Mach kk zz cc pp hh nff vff) /\ pp = p + 32 /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576" { apply at_reach "f" "R" "W" "Mach r z c p h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c p h nf vf) u /\ (at u (\k z1 c1 p1 h1. p1 = p + 32 /\ h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 19 = B /\ k 21 = 1048576 /\ k 20 = 0 /\ k 1 = B /\ k 2 = 1048576))" { apply start_first "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c p h nf vf) (Mach kk zz cc pp hh nff vff) /\ pp = p + 32 /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576" { apply at_reach "f" "R" "W" "Mach r z c p h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have pe "pp = p + 32" { assumption }
   have rr "reaches f R W (Mach r z c p h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
@@ -900,12 +900,12 @@ proof
   apply svc_same "h0" "h" "a" { intro; apply same; apply un >> arith } { assumption }
 qed
 
-define start_env R W p e off B sp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (h0:num -> num) =
+define start_env R W p e off B sp fp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (h0:num -> num) =
   (installed (start_split off) (within p e (fetch h0)) p /\
    svc h0 (p + 32) /\ svc h0 (p + 68) /\ svc h0 (p + 140) /\ svc h0 (p + 168) /\
    untouched W p e /\ p + 176 <= e /\ e < WORD /\ WADD p off = B /\ B + 2097152 < WORD /\
    (!i. i < 2097152 ==> R (B + i) /\ W (B + i)) /\
-   (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ r 31 = sp /\ r 30 = p + 100 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==>
+   (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ r 31 = sp /\ r 32 = fp /\ r 30 = p + 100 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==>
      ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w (p + 172) h nf vf) (Mach k z1 w1 (p + 100) h1 nf1 vf1) /\ E (r 1) (\i. h (B + i)) (k 0) (\i. h1 (B + 1048576 + i)) /\ abi k r /\ (!q. ~W q ==> h1 q = h q)));
 
 define at_read p B (t:trace) (k:num -> num) pc (h:num -> num) =
@@ -918,17 +918,17 @@ define at_write p B (E:num -> (num -> num) -> num -> (num -> num) -> bool) (t:tr
 define at_exit p (E:num -> (num -> num) -> num -> (num -> num) -> bool) (t:trace) (k:num -> num) pc =
   ((pc = p + 68 \/ pc = p + 168) /\ k 8 = 93 /\ (closed t /\ told E t \/ ~closed t /\ told E (Exit (k 0) t)));
 
-define start_at p B sp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (W:num -> bool) (h0:num -> num) s t =
-  at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\
+define start_at p B sp fp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (W:num -> bool) (h0:num -> num) s t =
+  at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\
     (at_read p B t k pc h \/ at_write p B E t k pc h \/ at_exit p E t k pc));
 
-theorem start_stop: !R W p e off B sp E h0 r z c pc h t nf vf.
-  start_env R W p e off B sp E h0 ==> start_at p B sp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
+theorem start_stop: !R W p e off B sp fp E h0 r z c pc h t nf vf.
+  start_env R W p e off B sp fp E h0 ==> start_at p B sp fp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
 proof
   intro
-  have env "start_env R W p e off B sp E h0" { assumption }
+  have env "start_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [start_env_def]
-  have sa "start_at p B sp E W h0 (Mach r z c pc h nf vf) t" { assumption }
+  have sa "start_at p B sp fp E W h0 (Mach r z c pc h nf vf) t" { assumption }
   unfold_at sa [start_at_def, at_def]
   have st "at_read p B t r pc h \/ at_write p B E t r pc h \/ at_exit p E t r pc" { assumption }
   cases st
@@ -945,12 +945,12 @@ proof
     { have pe "pc = p + 168" { assumption }; rewrite [pe]; apply svc_kept "W" "p" "e" "h0" >> { assumption | arith } } }
 qed
 
-theorem start_told: !p B sp E W h0 s t. start_at p B sp E W h0 s t ==> told E t
+theorem start_told: !p B sp fp E W h0 s t. start_at p B sp fp E W h0 s t ==> told E t
 proof
-  intro1; intro1; intro1; intro1; intro1; intro1
-  have all "!s t. at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ (at_read p B t k pc h \/ at_write p B E t k pc h \/ at_exit p E t k pc)) ==> told E t"
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  have all "!s t. at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ (at_read p B t k pc h \/ at_write p B E t k pc h \/ at_exit p E t k pc)) ==> told E t"
     { apply mach_induct; intro
-      have sa "at (Mach x0 x1 x2 x3 x4 x5 x6) (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ (at_read p B t k pc h \/ at_write p B E t k pc h \/ at_exit p E t k pc))" { assumption }
+      have sa "at (Mach x0 x1 x2 x3 x4 x5 x6) (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ (at_read p B t k pc h \/ at_write p B E t k pc h \/ at_exit p E t k pc))" { assumption }
       unfold_at sa [at_def]
       have st "at_read p B t x0 x3 x4 \/ at_write p B E t x0 x3 x4 \/ at_exit p E t x0 x3" { assumption }
       cases st
@@ -961,12 +961,12 @@ proof
       { have x "at_exit p E t x0 x3" { assumption }; unfold_at x [at_exit_def]
         have cd "closed t /\ told E t \/ ~closed t /\ told E (Exit (x0 0) t)" { assumption }
         cases cd { assumption } { apply told_open "E" "x0 0" "t"; assumption } } }
-  intro; apply all "s" "t"; have sa "start_at p B sp E W h0 s t" { assumption }; unfold_at sa [start_at_def]; assumption
+  intro; apply all "s" "t"; have sa "start_at p B sp fp E W h0 s t" { assumption }; unfold_at sa [start_at_def]; assumption
 qed
 
-theorem start_wait: !R W p B sp E h0 s k z c pc h t nf vf.
-  runs R W s (Mach k z c pc h nf vf) /\ (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\
-  (at_read p B t k pc h \/ at_write p B E t k pc h \/ at_exit p E t k pc) ==> waits R W (start_at p B sp E W h0) s t
+theorem start_wait: !R W p B sp fp E h0 s k z c pc h t nf vf.
+  runs R W s (Mach k z c pc h nf vf) /\ (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\
+  (at_read p B t k pc h \/ at_write p B E t k pc h \/ at_exit p E t k pc) ==> waits R W (start_at p B sp fp E W h0) s t
 proof
   intro; unfold [waits_def]; exists "Mach k z c pc h nf vf"; split { assumption } { unfold [start_at_def, at_def]; conjs >> assumption }
 qed
@@ -981,74 +981,74 @@ proof
   { right; split { assumption } { rewrite [e2]; apply told_fail >> { assumption | arith } } }
 qed
 
-theorem start_fail36: !R W p e off B sp E h0 r z c h t nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 2 < r 0 /\ told E t /\ ~closed t ==>
-  waits R W (start_at p B sp E W h0) (Mach r z c (p + 36) h nf vf) t
+theorem start_fail36: !R W p e off B sp fp E h0 r z c h t nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\ r 2 < r 0 /\ told E t /\ ~closed t ==>
+  waits R W (start_at p B sp fp E W h0) (Mach r z c (p + 36) h nf vf) t
 proof
   intro
-  have env "start_env R W p e off B sp E h0" { assumption }
+  have env "start_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [start_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
     { apply start_bad_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
-  apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply exit_fail >> assumption } }
+  apply start_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply exit_fail >> assumption } }
 qed
 
-theorem start_fail144: !R W p e off B sp E h0 r z c h t nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 2 < r 0 /\ told E t /\ ~closed t ==>
-  waits R W (start_at p B sp E W h0) (Mach r z c (p + 144) h nf vf) t
+theorem start_fail144: !R W p e off B sp fp E h0 r z c h t nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\ r 2 < r 0 /\ told E t /\ ~closed t ==>
+  waits R W (start_at p B sp fp E W h0) (Mach r z c (p + 144) h nf vf) t
 proof
   intro
-  have env "start_env R W p e off B sp E h0" { assumption }
+  have env "start_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [start_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2"
     { apply start_bad2_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
-  apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 144) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply exit_fail >> assumption } }
+  apply start_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 144) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply exit_fail >> assumption } }
 qed
 
-theorem start_again: !R W p e off B sp E h0 r z c h t nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\
+theorem start_again: !R W p e off B sp fp E h0 r z c h t nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\
   r 19 = B /\ r 21 = 1048576 /\ r 20 < 1048576 /\ r 2 + r 20 = 1048576 /\ r 0 <= r 2 /\ 0 < r 0 /\ heard t (r 20 + r 0) (\i. h (B + i)) ==>
-  waits R W (start_at p B sp E W h0) (Mach r z c (p + 36) h nf vf) t
+  waits R W (start_at p B sp fp E W h0) (Mach r z c (p + 36) h nf vf) t
 proof
   intro
-  have env "start_env R W p e off B sp E h0" { assumption }
+  have env "start_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [start_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2))"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2))"
     { apply start_more_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   have way "(pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = r 20 + r 0 /\ kk 20 < 1048576 /\ kk 1 = B + kk 20 /\ kk 2 + kk 20 = 1048576) \/ (pp = p + 68 /\ kk 8 = 93 /\ kk 0 = 2)" { assumption }
-  apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
+  apply start_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
     { cases way
       { left; have e "kk 20 = r 20 + r 0" { assumption }; unfold [at_read_def]; conjs >> { assumption | { rewrite [e]; assumption } } }
       { right; right; obtain "?x. x = 0 /\ ~closed t /\ ~ended t" { exists "0"; split { simp } { apply heard_open "t" "r 20 + r 0" "\i. (h:num -> num) (B + i)"; assumption } }
         apply exit_fail >> { assumption | { apply told_heard "E" "t" "r 20 + r 0" "\i. (h:num -> num) (B + i)"; assumption } } } } }
 qed
 
-theorem start_wrote_on: !R W p e off B sp E h0 r z c h t nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\
+theorem start_wrote_on: !R W p e off B sp fp E h0 r z c h t nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\
   r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 23 < r 22 /\ r 22 <= 1048576 /\ r 2 + r 23 = r 22 /\ r 0 <= r 2 /\ ~closed t /\
   (?n b. said t n b (r 23 + r 0) (\i. h (B + 1048576 + i)) /\ E n b (r 22) (\i. h (B + 1048576 + i))) ==>
-  waits R W (start_at p B sp E W h0) (Mach r z c (p + 144) h nf vf) t
+  waits R W (start_at p B sp fp E W h0) (Mach r z c (p + 144) h nf vf) t
 proof
   intro
-  have env "start_env R W p e off B sp E h0" { assumption }
+  have env "start_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [start_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))"
     { apply start_wrote_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 144) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   have way "(pp = p + 168 /\ kk 8 = 93 /\ kk 0 = 0 /\ r 23 + r 0 = r 22) \/ (pp = p + 140 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22)" { assumption }
   have sd "said t n b (r 23 + r 0) (\i. (h:num -> num) (B + 1048576 + i))" { assumption }
-  apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 144) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
+  apply start_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 144) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
     { cases way
       { right; right; have e0 "kk 0 = 0" { assumption }; have ee "r 23 + r 0 = r 22" { assumption }
         unfold_at sd [ee]
@@ -1059,18 +1059,18 @@ proof
         unfold [at_write_def]; conjs >> { assumption | arith | { exists "n" "b"; rewrite [e23, e22]; split >> assumption } } } } }
 qed
 
-theorem start_main: !R W p e off B sp E h0 r z c h t nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\
+theorem start_main: !R W p e off B sp fp E h0 r z c h t nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\
   r 19 = B /\ r 21 = 1048576 /\ r 20 < 1048576 /\ r 0 = 0 /\ heard t (r 20) (\i. h (B + i)) ==>
-  waits R W (start_at p B sp E W h0) (Mach r z c (p + 36) h nf vf) t
+  waits R W (start_at p B sp fp E W h0) (Mach r z c (p + 36) h nf vf) t
 proof
   intro
-  have env "start_env R W p e off B sp E h0" { assumption }
+  have env "start_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [start_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  have main "!g r z w nf vf. (!q. ~W q ==> g q = (h0:num -> num) q) /\ fine r g /\ r 31 = sp /\ r 30 = p + 100 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 172) g nf vf) (Mach k z1 w1 (p + 100) g1 nf1 vf1) /\ (E:num -> (num -> num) -> num -> (num -> num) -> bool) (r 1) (\i. g (B + i)) (k 0) (\i. g1 (B + 1048576 + i)) /\ abi k r /\ (!q. ~W q ==> g1 q = g q))" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 172 /\ kk 30 = p + 100 /\ kk 0 = B /\ kk 1 = r 20 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
+  have main "!g r z w nf vf. (!q. ~W q ==> g q = (h0:num -> num) q) /\ fine r g /\ r 31 = sp /\ r 32 = fp /\ r 30 = p + 100 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 172) g nf vf) (Mach k z1 w1 (p + 100) g1 nf1 vf1) /\ (E:num -> (num -> num) -> num -> (num -> num) -> bool) (r 1) (\i. g (B + i)) (k 0) (\i. g1 (B + 1048576 + i)) /\ abi k r /\ (!q. ~W q ==> g1 q = g q))" { assumption }
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 172 /\ kk 30 = p + 100 /\ kk 0 = B /\ kk 1 = r 20 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
     { apply start_call_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have pe "pp = p + 172" { assumption }
   have ru0 "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
@@ -1087,9 +1087,10 @@ proof
   have a21 "k2 21 = kk 21" { apply keep; left; split >> arith }
   have a24 "k2 24 = kk 24" { apply keep; left; split >> arith }
   have a31 "k2 31 = kk 31" { apply keep; left; split >> arith }
+  have a32 "k2 32 = kk 32" { apply keep; left; split >> arith }
   have m2 "!q. ~W q ==> (g2:num -> num) q = h q" { assumption }
   have same2 "!q. ~W q ==> (g2:num -> num) q = h0 q" { intro; have a "(g2:num -> num) q = h q" { apply m2; assumption }; rewrite [a]; apply same; assumption }
-  obtain "?k3 z3 c3 p3 nf3 vf3. reaches (within p e (fetch h0)) R W (Mach k2 z2 w2 (p + 100) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3) /\ (!y. k3 y < WORD) /\ k3 31 = k2 31 /\ ((p3 = p + 68 /\ k3 8 = 93 /\ k3 0 = 2) \/ (p3 = p + 168 /\ k3 8 = 93 /\ k3 0 = 0 /\ k2 0 = 0) \/ (p3 = p + 140 /\ k3 8 = 64 /\ k3 0 = 1 /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k3 22 = k2 0 /\ k3 23 = 0 /\ 0 < k3 22 /\ k3 22 <= 1048576 /\ k3 1 = B + 1048576 /\ k3 2 = k3 22))"
+  obtain "?k3 z3 c3 p3 nf3 vf3. reaches (within p e (fetch h0)) R W (Mach k2 z2 w2 (p + 100) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3) /\ (!y. k3 y < WORD) /\ k3 31 = k2 31 /\ k3 32 = k2 32 /\ ((p3 = p + 68 /\ k3 8 = 93 /\ k3 0 = 2) \/ (p3 = p + 168 /\ k3 8 = 93 /\ k3 0 = 0 /\ k2 0 = 0) \/ (p3 = p + 140 /\ k3 8 = 64 /\ k3 0 = 1 /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k3 22 = k2 0 /\ k3 23 = 0 /\ 0 < k3 22 /\ k3 22 <= 1048576 /\ k3 1 = B + 1048576 /\ k3 2 = k3 22))"
     { apply start_back_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "k2" "z2" "w2" "g2" "nf2" "vf2" >> { assumption | arith } }
   have ru3 "runs R W (Mach k2 z2 w2 (p + 100) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same2; assumption } }
   have ru23 "runs R W (Mach kk zz cc (p + 172) h nff vff) (Mach k3 z3 c3 p3 g2 nf3 vf3)" { apply runs_trans "R" "W" "Mach kk zz cc (p + 172) h nff vff" "Mach k2 z2 w2 (p + 100) g2 nf2 vf2" { assumption } { assumption } }
@@ -1100,7 +1101,7 @@ proof
   have ev0 "(E:num -> (num -> num) -> num -> (num -> num) -> bool) (kk 1) (\i. h (B + i)) (k2 0) (\i. g2 (B + 1048576 + i))" { assumption }
   unfold_at ev0 [e1]
   have ev "(E:num -> (num -> num) -> num -> (num -> num) -> bool) (r 20) (\i. h (B + i)) (k2 0) (\i. g2 (B + 1048576 + i))" { assumption }
-  apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 36) h nf vf" "k3" "z3" "c3" "p3" "g2" "t" "nf3" "vf3" >> { assumption | arith |
+  apply start_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 36) h nf vf" "k3" "z3" "c3" "p3" "g2" "t" "nf3" "vf3" >> { assumption | arith |
     { cases way
       { right; right; apply exit_fail >> { assumption | { apply told_heard "E" "t" "r 20" "\i. (h:num -> num) (B + i)"; assumption } } }
       { right; right; have e0 "k3 0 = 0" { assumption }; have r0 "k2 0 = 0" { assumption }
@@ -1112,13 +1113,13 @@ proof
         unfold [at_write_def]; conjs >> { assumption | arith | { exists "r 20" "\i. (h:num -> num) (B + i)"; rewrite [e23, e22]; split { apply heard_said; assumption } { assumption } } } } } }
 qed
 
-theorem move_got: !R W p e off B sp E h0 k z c h t n (b:num -> num) (g:num -> num) nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\
+theorem move_got: !R W p e off B sp fp E h0 k z c h t n (b:num -> num) (g:num -> num) nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\
   k 19 = B /\ k 21 = 1048576 /\ k 20 < 1048576 /\ B + k 20 = k 1 /\ k 2 + k 20 = 1048576 /\ heard t (k 20) (\i. h (B + i)) /\
   n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (k 1 + i)) /\
   (!q. g q = (if k 1 <= q /\ q < k 1 + n then b (DIFF q (k 1)) else h q)) ==>
-  waits R W (start_at p B sp E W h0) (Mach (UPDATE k 0 n) z c (p + 36) g nf vf) (Got n b t)
+  waits R W (start_at p B sp fp E W h0) (Mach (UPDATE k 0 n) z c (p + 36) g nf vf) (Got n b t)
 proof
   intro
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
@@ -1145,16 +1146,16 @@ proof
         have d "DIFF (k 1 + i) (k 1) = i" { apply diff_cancel }
         rewrite [gv]; simp [in, d] } }
   cases "0 < n"
-  { apply start_again "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> { { have a "UPDATE k 0 n 20 + UPDATE k 0 n 0 = k 20 + n" { simp [update_at, update_same] }; rewrite [a]; assumption } | assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } }
+  { apply start_again "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> { { have a "UPDATE k 0 n 20 + UPDATE k 0 n 0 = k 20 + n" { simp [update_at, update_same] }; rewrite [a]; assumption } | assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } }
   { have e "k 20 + n = k 20" { arith }
     unfold_at gh [e]
-    apply start_main "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> { { have a "UPDATE k 0 n 20 = k 20" { simp [update_same] }; rewrite [a]; assumption } | assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } }
+    apply start_main "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> { { have a "UPDATE k 0 n 20 = k 20" { simp [update_same] }; rewrite [a]; assumption } | assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } }
 qed
 
-theorem move_read: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ at_read p B t k pc h /\ svc h pc /\
-  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (start_at p B sp E W h0) s1 t1
+theorem move_read: !R W p e off B sp fp E h0 k z c pc h t s1 t1 nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ at_read p B t k pc h /\ svc h pc /\
+  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (start_at p B sp fp E W h0) s1 t1
 proof
   intro
   have rd "at_read p B t k pc h" { assumption }
@@ -1171,20 +1172,20 @@ proof
   { have s1e "s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if k 1 <= q /\ q < k 1 + n then (b:num -> num) (DIFF q (k 1)) else h q) nf vf" { assumption }
     have t1e "t1 = Got n b t" { assumption }
     rewrite [s1e, t1e, p4]
-    apply move_got "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "k" "z" "c" "h" "t" "n" "b" "(\q. if k 1 <= q /\ q < k 1 + n then (b:num -> num) (DIFF q (k 1)) else h q)" "nf" "vf" >> { assumption | { intro; simp [] } } }
+    apply move_got "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "k" "z" "c" "h" "t" "n" "b" "(\q. if k 1 <= q /\ q < k 1 + n then (b:num -> num) (DIFF q (k 1)) else h q)" "nf" "vf" >> { assumption | { intro; simp [] } } }
   { have x "k 8 = 64" { assumption }; have ne "~(k 8 = 64)" { intro; arith }; absurd }
   { have s1e "s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf" { assumption }
     have t1e "t1 = t" { assumption }
     rewrite [s1e, t1e, p4]
-    apply start_fail36 "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply told_heard "E" "t" "k 20" "\i. (h:num -> num) (B + i)"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
+    apply start_fail36 "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply told_heard "E" "t" "k 20" "\i. (h:num -> num) (B + i)"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
   { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
-theorem move_write: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ at_write p B E t k pc h /\ svc h pc /\
-  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (start_at p B sp E W h0) s1 t1
+theorem move_write: !R W p e off B sp fp E h0 k z c pc h t s1 t1 nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ at_write p B E t k pc h /\ svc h pc /\
+  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (start_at p B sp fp E W h0) s1 t1
 proof
   intro
   have wr "at_write p B E t k pc h" { assumption }
@@ -1203,22 +1204,22 @@ proof
     rewrite [s1e, t1e, p4]
     have sp2 "said (Put n (\i. (h:num -> num) (k 1 + i)) t) n0 b0 (k 23 + n) (\i. (h:num -> num) (B + 1048576 + i))"
       { apply said_put { assumption } { intro; simp []; have e "B + 1048576 + (k 23 + i) = B + 1048576 + k 23 + i" { arith }; rewrite [e] } }
-    apply start_wrote_on "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 n" "z" "c" "h" "Put n (\i. (h:num -> num) (k 1 + i)) t" "nf" "vf" >> { { simp [closed_def] } |
+    apply start_wrote_on "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 n" "z" "c" "h" "Put n (\i. (h:num -> num) (k 1 + i)) t" "nf" "vf" >> { { simp [closed_def] } |
       { exists "n0" "b0"; split
         { have a "UPDATE k 0 n 23 + UPDATE k 0 n 0 = k 23 + n" { simp [update_at, update_same] }; rewrite [a]; assumption }
         { have a "UPDATE k 0 n 22 = k 22" { simp [update_same] }; rewrite [a]; assumption } } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have s1e "s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf" { assumption }
     have t1e "t1 = t" { assumption }
     rewrite [s1e, t1e, p4]
-    apply start_fail144 "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply told_said "E" "t" "n0" "b0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)" "k 22" >> { assumption | arith } } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
+    apply start_fail144 "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply told_said "E" "t" "n0" "b0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)" "k 22" >> { assumption | arith } } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
   { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
-theorem move_exit: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
-  start_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ at_exit p E t k pc /\ svc h pc /\
-  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (start_at p B sp E W h0) s1 t1
+theorem move_exit: !R W p e off B sp fp E h0 k z c pc h t s1 t1 nf vf.
+  start_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ at_exit p E t k pc /\ svc h pc /\
+  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (start_at p B sp fp E W h0) s1 t1
 proof
   intro
   have ex "at_exit p E t k pc" { assumption }
@@ -1237,77 +1238,77 @@ proof
     have t1e "t1 = Exit (k 0) t" { assumption }
     have nc "~closed t" { assumption }
     rewrite [s1e, t1e]
-    apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
+    apply start_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
       { right; right; unfold [at_exit_def]; conjs { assumption } { assumption } { left; split { simp [closed_def] } { cases td { absurd } { assumption } } } } } }
   { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
-theorem start_stop2: !R W p e off B sp E h0. start_env R W p e off B sp E h0 ==>
-  !r z c pc h t nf vf. start_at p B sp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
+theorem start_stop2: !R W p e off B sp fp E h0. start_env R W p e off B sp fp E h0 ==>
+  !r z c pc h t nf vf. start_at p B sp fp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
 proof
-  intro; apply start_stop "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "r" "z" "c" "pc" "h" "t" "nf" "vf" >> assumption
+  intro; apply start_stop "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "r" "z" "c" "pc" "h" "t" "nf" "vf" >> assumption
 qed
 
-theorem start_move: !R W p e off B sp E h0. start_env R W p e off B sp E h0 ==>
-  !s t s1 t1. start_at p B sp E W h0 s t /\ tnext s R W t s1 t1 ==> waits R W (start_at p B sp E W h0) s1 t1
+theorem start_move: !R W p e off B sp fp E h0. start_env R W p e off B sp fp E h0 ==>
+  !s t s1 t1. start_at p B sp fp E W h0 s t /\ tnext s R W t s1 t1 ==> waits R W (start_at p B sp fp E W h0) s1 t1
 proof
-  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
-  have all "!s t s1 t1. start_at p B sp E W h0 s t ==> tnext s R W t s1 t1 ==> waits R W (start_at p B sp E W h0) s1 t1"
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  have all "!s t s1 t1. start_at p B sp fp E W h0 s t ==> tnext s R W t s1 t1 ==> waits R W (start_at p B sp fp E W h0) s1 t1"
     { apply mach_induct; intro
-      have sa "start_at p B sp E W h0 (Mach x0 x1 x2 x3 x4 x5 x6) t" { assumption }
-      have sv "svc x4 x3" { apply start_stop "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "x5" "x6" >> assumption }
+      have sa "start_at p B sp fp E W h0 (Mach x0 x1 x2 x3 x4 x5 x6) t" { assumption }
+      have sv "svc x4 x3" { apply start_stop "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "x5" "x6" >> assumption }
       unfold_at sa [start_at_def, at_def]
       have st "at_read p B t x0 x3 x4 \/ at_write p B E t x0 x3 x4 \/ at_exit p E t x0 x3" { assumption }
       cases st
-      { apply move_read "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
-      { apply move_write "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
-      { apply move_exit "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption } }
+      { apply move_read "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
+      { apply move_write "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
+      { apply move_exit "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption } }
   intro; apply all "s" "t" "s1" "t1" >> assumption
 qed
 
-theorem start_split_traces: !R W p e off B sp E h0 r z c nf vf.
-  start_env R W p e off B sp E h0 /\ fine r h0 /\ r 31 = sp ==>
+theorem start_split_traces: !R W p e off B sp fp E h0 r z c nf vf.
+  start_env R W p e off B sp fp E h0 /\ fine r h0 /\ r 31 = sp /\ r 32 = fp ==>
   !s2 t2. treaches R W (Mach r z c p h0 nf vf) Quiet s2 t2 ==> told E t2
 proof
   intro
   have fn "fine r h0" { assumption }
   unfold_at fn [fine_def]
-  have init "waits R W (start_at p B sp E W h0) (Mach r z c p h0 nf vf) Quiet"
-    { have env "start_env R W p e off B sp E h0" { assumption }
+  have init "waits R W (start_at p B sp fp E W h0) (Mach r z c p h0 nf vf) Quiet"
+    { have env "start_env R W p e off B sp fp E h0" { assumption }
       unfold_at env [start_env_def]
-      obtain "?kk zz cc nff vff. reaches (within p e (fetch h0)) R W (Mach r z c p h0 nf vf) (Mach kk zz cc (p + 32) h0 nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576"
+      obtain "?kk zz cc nff vff. reaches (within p e (fetch h0)) R W (Mach r z c p h0 nf vf) (Mach kk zz cc (p + 32) h0 nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 20 = 0 /\ kk 1 = B /\ kk 2 = 1048576"
         { apply start_first_x "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h0" "nf" "vf" >> { assumption | arith } }
       have ru "runs R W (Mach r z c p h0 nf vf) (Mach kk zz cc (p + 32) h0 nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def] } }
       have e20 "kk 20 = 0" { assumption }
-      apply start_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c p h0 nf vf" "kk" "zz" "cc" "p + 32" "h0" "Quiet" "nff" "vff" >> { assumption | arith | { intro; simp } |
+      apply start_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c p h0 nf vf" "kk" "zz" "cc" "p + 32" "h0" "Quiet" "nff" "vff" >> { assumption | arith | { intro; simp } |
         { left; unfold [at_read_def]; conjs >> { assumption | arith | { rewrite [e20]; simp [heard_def] } } } } }
-  have last "waits R W (start_at p B sp E W h0) s2 t2"
-    { have k "!s t s2 t2. treaches R W s t s2 t2 ==> waits R W (start_at p B sp E W h0) s t ==> waits R W (start_at p B sp E W h0) s2 t2"
-        { apply stations "R" "W" "start_at p B sp E W h0"
-          { apply start_stop2 "R" "W" "p" "e" "off" "B" "sp" "E" "h0"; assumption }
-          { apply start_move "R" "W" "p" "e" "off" "B" "sp" "E" "h0"; assumption } }
+  have last "waits R W (start_at p B sp fp E W h0) s2 t2"
+    { have k "!s t s2 t2. treaches R W s t s2 t2 ==> waits R W (start_at p B sp fp E W h0) s t ==> waits R W (start_at p B sp fp E W h0) s2 t2"
+        { apply stations "R" "W" "start_at p B sp fp E W h0"
+          { apply start_stop2 "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0"; assumption }
+          { apply start_move "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0"; assumption } }
       apply k "Mach r z c p h0 nf vf" "Quiet" "s2" "t2" >> assumption }
   unfold_at last [waits_def]
-  apply start_told "p" "B" "sp" "E" "W" "h0" "u" "t2"; assumption
+  apply start_told "p" "B" "sp" "fp" "E" "W" "h0" "u" "t2"; assumption
 qed
 
-theorem split_env: !R W p e off B sp n (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) h0.
+theorem split_env: !R W p e off B sp fp n (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) h0.
   installed (start_split off) (within p e (fetch h0)) p /\
   svc h0 (p + 32) /\ svc h0 (p + 68) /\ svc h0 (p + 140) /\ svc h0 (p + 168) /\
   untouched W p e /\ p + 176 <= e /\ e < WORD /\ WADD p off = B /\ B + 2097152 < WORD /\
   (!i. i < 2097152 ==> R (B + i) /\ W (B + i) /\ ~(sp <= B + i + n /\ B + i < sp)) /\
   MOD sp 16 = 0 /\ n <= sp /\ (!q. sp <= q + n /\ q < sp ==> R q /\ W q) /\
-  (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ stack R W r n /\
+  (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ stack R W r n /\ r 32 = fp /\
      r 0 + r 1 < WORD /\ (!i. i < r 1 ==> R (r 0 + i) /\ ~(r 31 <= r 0 + i + n /\ r 0 + i < r 31)) /\
      r 2 + r 3 < WORD /\ (!i. i < r 3 ==> R (r 2 + i) /\ W (r 2 + i) /\ ~(r 31 <= r 2 + i + n /\ r 2 + i < r 31)) /\
      (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ r 1 < 1048576 /\ r 3 = 1048576 ==>
      ?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 172) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\
        (?u. (!i. i < r 3 ==> g1 (r 2 + i) = u i) /\ Ens (r 1) (view r h 0) (r 3) (view r h 2) u (k 0)) /\ abi k r /\
        (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) ==> g1 x = h x)) ==>
-  start_env R W p e off B sp (\a b k y. ?o u. (!i. i < 1048576 ==> y i = u i) /\ Ens a b 1048576 o u k) h0
+  start_env R W p e off B sp fp (\a b k y. ?o u. (!i. i < 1048576 ==> y i = u i) /\ Ens a b 1048576 o u k) h0
 proof
   intro
-  have main "!h r z w nf vf. (!q. ~W q ==> h q = (h0:num -> num) q) /\ fine r h /\ stack R W r n /\ r 0 + r 1 < WORD /\ (!i. i < r 1 ==> R (r 0 + i) /\ ~(r 31 <= r 0 + i + n /\ r 0 + i < r 31)) /\ r 2 + r 3 < WORD /\ (!i. i < r 3 ==> R (r 2 + i) /\ W (r 2 + i) /\ ~(r 31 <= r 2 + i + n /\ r 2 + i < r 31)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ r 1 < 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 172) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\ (?u. (!i. i < r 3 ==> g1 (r 2 + i) = u i) /\ (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) (r 1) (view r h 0) (r 3) (view r h 2) u (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) ==> g1 x = h x))" { assumption }
+  have main "!h r z w nf vf. (!q. ~W q ==> h q = (h0:num -> num) q) /\ fine r h /\ stack R W r n /\ r 32 = fp /\ r 0 + r 1 < WORD /\ (!i. i < r 1 ==> R (r 0 + i) /\ ~(r 31 <= r 0 + i + n /\ r 0 + i < r 31)) /\ r 2 + r 3 < WORD /\ (!i. i < r 3 ==> R (r 2 + i) /\ W (r 2 + i) /\ ~(r 31 <= r 2 + i + n /\ r 2 + i < r 31)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ r 1 < 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 172) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\ (?u. (!i. i < r 3 ==> g1 (r 2 + i) = u i) /\ (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) (r 1) (view r h 0) (r 3) (view r h 2) u (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) ==> g1 x = h x))" { assumption }
   have buf "!i. i < 2097152 ==> R (B + i) /\ W (B + i) /\ ~(sp <= B + i + n /\ B + i < sp)" { assumption }
   have stk "!q. sp <= q + n /\ q < sp ==> R q /\ W q" { assumption }
   unfold [start_env_def]; conjs >> { assumption |
@@ -1432,7 +1433,7 @@ define serve_split off =
 theorem serve_first_at: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   WADD p off = B ==>
-  ?u. reaches f R W (Mach r z c (p) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))
+  ?u. reaches f R W (Mach r z c (p) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -1445,11 +1446,11 @@ qed
 theorem serve_first: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   WADD p off = B ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))" { apply serve_first_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576" { apply at_reach "f" "R" "W" "Mach r z c (p) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))" { apply serve_first_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576" { apply at_reach "f" "R" "W" "Mach r z c (p) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -1459,7 +1460,7 @@ qed
 theorem serve_bad_at: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))
+  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -1473,11 +1474,11 @@ qed
 theorem serve_bad: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))" { apply serve_bad_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))" { apply serve_bad_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -1487,7 +1488,7 @@ qed
 theorem serve_bad2_at: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))
+  ?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -1501,11 +1502,11 @@ qed
 theorem serve_bad2: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 2 < r 0 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))" { apply serve_bad2_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 120) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2))" { apply serve_bad2_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2" { apply at_reach "f" "R" "W" "Mach r z c (p + 120) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -1515,7 +1516,7 @@ qed
 theorem serve_eof_at: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 0 = 0 /\ 0 <= r 2 ==>
-  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 152 /\ k 8 = 93 /\ k 0 = 0))
+  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 152 /\ k 8 = 93 /\ k 0 = 0))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -1529,11 +1530,11 @@ qed
 theorem serve_eof: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 0 = 0 /\ 0 <= r 2 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 152 /\ kk 8 = 93 /\ kk 0 = 0
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 152 /\ kk 8 = 93 /\ kk 0 = 0
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 152 /\ k 8 = 93 /\ k 0 = 0))" { apply serve_eof_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 152 /\ kk 8 = 93 /\ kk 0 = 0" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 152 /\ k 8 = 93 /\ k 0 = 0))" { apply serve_eof_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 152 /\ kk 8 = 93 /\ kk 0 = 0" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -1543,7 +1544,7 @@ qed
 theorem serve_call_at: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 0 <= r 2 /\ 0 < r 0 ==>
-  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 156 /\ k 30 = p + 76 /\ k 0 = B /\ k 1 = r 0 /\ k 2 = B + 1048576 /\ k 3 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))
+  ?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 156 /\ k 30 = p + 76 /\ k 0 = B /\ k 1 = r 0 /\ k 2 = B + 1048576 /\ k 3 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -1557,11 +1558,11 @@ qed
 theorem serve_call: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 0 <= r 2 /\ 0 < r 0 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 156 /\ kk 30 = p + 76 /\ kk 0 = B /\ kk 1 = r 0 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 156 /\ kk 30 = p + 76 /\ kk 0 = B /\ kk 1 = r 0 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ p1 = p + 156 /\ k 30 = p + 76 /\ k 0 = B /\ k 1 = r 0 /\ k 2 = B + 1048576 /\ k 3 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))" { apply serve_call_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 156 /\ kk 30 = p + 76 /\ kk 0 = B /\ kk 1 = r 0 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 36) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ p1 = p + 156 /\ k 30 = p + 76 /\ k 0 = B /\ k 1 = r 0 /\ k 2 = B + 1048576 /\ k 3 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576))" { apply serve_call_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 156 /\ kk 30 = p + 76 /\ kk 0 = B /\ kk 1 = r 0 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576" { apply at_reach "f" "R" "W" "Mach r z c (p + 36) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -1571,7 +1572,7 @@ qed
 theorem serve_back_at: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 ==>
-  ?u. reaches f R W (Mach r z c (p + 76) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ ((p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2) \/ (p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 0 = 0) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 0 /\ k 23 = 0 /\ 0 < k 22 /\ k 22 <= 1048576 /\ k 1 = B + 1048576 /\ k 2 = k 22))))
+  ?u. reaches f R W (Mach r z c (p + 76) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ ((p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2) \/ (p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 0 = 0) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 0 /\ k 23 = 0 /\ 0 < k 22 /\ k 22 <= 1048576 /\ k 1 = B + 1048576 /\ k 2 = k 22))))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -1584,11 +1585,11 @@ qed
 theorem serve_back: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 76) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2) \/ (pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 0 = 0) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 0 /\ kk 23 = 0 /\ 0 < kk 22 /\ kk 22 <= 1048576 /\ kk 1 = B + 1048576 /\ kk 2 = kk 22))
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 76) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2) \/ (pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 0 = 0) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 0 /\ kk 23 = 0 /\ 0 < kk 22 /\ kk 22 <= 1048576 /\ kk 1 = B + 1048576 /\ kk 2 = kk 22))
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 76) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ ((p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2) \/ (p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 0 = 0) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 0 /\ k 23 = 0 /\ 0 < k 22 /\ k 22 <= 1048576 /\ k 1 = B + 1048576 /\ k 2 = k 22))))" { apply serve_back_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 76) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2) \/ (pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 0 = 0) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 0 /\ kk 23 = 0 /\ 0 < kk 22 /\ kk 22 <= 1048576 /\ kk 1 = B + 1048576 /\ kk 2 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 76) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 76) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ ((p1 = p + 144 /\ k 8 = 93 /\ k 0 = 2) \/ (p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 0 = 0) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 0 /\ k 23 = 0 /\ 0 < k 22 /\ k 22 <= 1048576 /\ k 1 = B + 1048576 /\ k 2 = k 22))))" { apply serve_back_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 76) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2) \/ (pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 0 = 0) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 0 /\ kk 23 = 0 /\ 0 < kk 22 /\ kk 22 <= 1048576 /\ kk 1 = B + 1048576 /\ kk 2 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 76) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 76) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
@@ -1598,7 +1599,7 @@ qed
 theorem serve_wrote_at: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 23 < r 22 /\ r 22 <= 1048576 /\ r 2 + r 23 = r 22 /\ r 0 <= r 2 ==>
-  ?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ ((p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 22 /\ k 23 = r 23 + r 0 /\ k 23 < k 22 /\ k 1 = B + 1048576 + k 23 /\ k 2 + k 23 = k 22))))
+  ?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ ((p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 22 /\ k 23 = r 23 + r 0 /\ k 23 < k 22 /\ k 1 = B + 1048576 + k 23 /\ k 2 + k 23 = k 22))))
 proof
   intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
   intro_role pre
@@ -1611,23 +1612,23 @@ qed
 theorem serve_wrote: !f R W p off B (r:num -> num) z c h nf vf.
   installed (serve_split off) f p /\ p + 160 < WORD /\ (!y. r y < WORD) /\ B + 2097152 < WORD /\
   r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 23 < r 22 /\ r 22 <= 1048576 /\ r 2 + r 23 = r 22 /\ r 0 <= r 2 ==>
-  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))
+  ?kk zz cc pp nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))
 proof
   intro
-  obtain "?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ ((p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 22 /\ k 23 = r 23 + r 0 /\ k 23 < k 22 /\ k 1 = B + 1048576 + k 23 /\ k 2 + k 23 = k 22))))" { apply serve_wrote_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
-  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 120) h nf vf" "u" >> assumption }
+  obtain "?u. reaches f R W (Mach r z c (p + 120) h nf vf) u /\ (at u (\k z1 c1 p1 h1. h1 = h /\ (!y. k y < WORD) /\ k 31 = r 31 /\ k 32 = r 32 /\ ((p1 = p + 32 /\ k 8 = 63 /\ k 0 = 0 /\ k 1 = B /\ k 2 + 1 = 1048576 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (p1 = p + 116 /\ k 8 = 64 /\ k 0 = 1 /\ k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 22 = r 22 /\ k 23 = r 23 + r 0 /\ k 23 < k 22 /\ k 1 = B + 1048576 + k 23 /\ k 2 + k 23 = k 22))))" { apply serve_wrote_at "f" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> assumption }
+  obtain "?kk zz cc pp hh nff vff. reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp hh nff vff) /\ hh = h /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))" { apply at_reach "f" "R" "W" "Mach r z c (p + 120) h nf vf" "u" >> assumption }
   have he "hh = (h:num -> num)" { assumption }
   have rr "reaches f R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp hh nff vff)" { assumption }
   unfold_at rr [he]
   exists "kk" "zz" "cc" "pp" "nff" "vff"; conjs >> assumption
 qed
 
-define serve_env R W p e off B sp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (h0:num -> num) =
+define serve_env R W p e off B sp fp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (h0:num -> num) =
   (installed (serve_split off) (within p e (fetch h0)) p /\
    svc h0 (p + 32) /\ svc h0 (p + 116) /\ svc h0 (p + 144) /\ svc h0 (p + 152) /\
    untouched W p e /\ p + 160 <= e /\ e < WORD /\ WADD p off = B /\ B + 2097152 < WORD /\
    (!i. i < 2097152 ==> R (B + i) /\ W (B + i)) /\
-   (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ r 31 = sp /\ r 30 = p + 76 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==>
+   (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ r 31 = sp /\ r 32 = fp /\ r 30 = p + 76 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==>
      ?k z1 w1 h1 nf1 vf1. runs R W (Mach r z w (p + 156) h nf vf) (Mach k z1 w1 (p + 76) h1 nf1 vf1) /\ E (r 1) (\i. h (B + i)) (k 0) (\i. h1 (B + 1048576 + i)) /\ abi k r /\ (!q. ~W q ==> h1 q = h q)));
 
 define sv_read p B (E:num -> (num -> num) -> num -> (num -> num) -> bool) (t:trace) (k:num -> num) pc =
@@ -1640,17 +1641,17 @@ define sv_write p B (E:num -> (num -> num) -> num -> (num -> num) -> bool) (t:tr
 define sv_exit p (E:num -> (num -> num) -> num -> (num -> num) -> bool) (t:trace) (k:num -> num) pc =
   ((pc = p + 144 \/ pc = p + 152) /\ k 8 = 93 /\ (closed t /\ kept_word E t \/ ~closed t /\ good E t /\ kept_word E (Exit (k 0) t)));
 
-define serve_at p B sp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (W:num -> bool) (h0:num -> num) s t =
-  at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\
+define serve_at p B sp fp (E:num -> (num -> num) -> num -> (num -> num) -> bool) (W:num -> bool) (h0:num -> num) s t =
+  at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\
     (sv_read p B E t k pc \/ sv_write p B E t k pc h \/ sv_exit p E t k pc));
 
-theorem serve_stop: !R W p e off B sp E h0 r z c pc h t nf vf. serve_env R W p e off B sp E h0 ==>
-  serve_at p B sp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
+theorem serve_stop: !R W p e off B sp fp E h0 r z c pc h t nf vf. serve_env R W p e off B sp fp E h0 ==>
+  serve_at p B sp fp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
 proof
   intro
-  have env "serve_env R W p e off B sp E h0" { assumption }
+  have env "serve_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [serve_env_def]
-  have sa "serve_at p B sp E W h0 (Mach r z c pc h nf vf) t" { assumption }
+  have sa "serve_at p B sp fp E W h0 (Mach r z c pc h nf vf) t" { assumption }
   unfold_at sa [serve_at_def, at_def]
   have st "sv_read p B E t r pc \/ sv_write p B E t r pc h \/ sv_exit p E t r pc" { assumption }
   cases st
@@ -1667,12 +1668,12 @@ proof
     { have pe "pc = p + 152" { assumption }; rewrite [pe]; apply svc_kept "W" "p" "e" "h0" >> { assumption | arith } } }
 qed
 
-theorem serve_kept: !p B sp E W h0 s t. serve_at p B sp E W h0 s t ==> kept_word E t
+theorem serve_kept: !p B sp fp E W h0 s t. serve_at p B sp fp E W h0 s t ==> kept_word E t
 proof
-  intro1; intro1; intro1; intro1; intro1; intro1
-  have all "!s t. at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ (sv_read p B E t k pc \/ sv_write p B E t k pc h \/ sv_exit p E t k pc)) ==> kept_word E t"
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  have all "!s t. at s (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ (sv_read p B E t k pc \/ sv_write p B E t k pc h \/ sv_exit p E t k pc)) ==> kept_word E t"
     { apply mach_induct; intro
-      have sa "at (Mach x0 x1 x2 x3 x4 x5 x6) (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ (sv_read p B E t k pc \/ sv_write p B E t k pc h \/ sv_exit p E t k pc))" { assumption }
+      have sa "at (Mach x0 x1 x2 x3 x4 x5 x6) (\k z c pc h. (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ (sv_read p B E t k pc \/ sv_write p B E t k pc h \/ sv_exit p E t k pc))" { assumption }
       unfold_at sa [at_def]
       have st "sv_read p B E t x0 x3 \/ sv_write p B E t x0 x3 x4 \/ sv_exit p E t x0 x3" { assumption }
       cases st
@@ -1683,12 +1684,12 @@ proof
       { have x "sv_exit p E t x0 x3" { assumption }; unfold_at x [sv_exit_def]
         have cd "closed t /\ kept_word E t \/ ~closed t /\ good E t /\ kept_word E (Exit (x0 0) t)" { assumption }
         cases cd { assumption } { unfold [kept_word_def]; left; assumption } } }
-  intro; apply all "s" "t"; have sa "serve_at p B sp E W h0 s t" { assumption }; unfold_at sa [serve_at_def]; assumption
+  intro; apply all "s" "t"; have sa "serve_at p B sp fp E W h0 s t" { assumption }; unfold_at sa [serve_at_def]; assumption
 qed
 
-theorem serve_wait: !R W p B sp E h0 s k z c pc h t nf vf.
-  runs R W s (Mach k z c pc h nf vf) /\ (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\
-  (sv_read p B E t k pc \/ sv_write p B E t k pc h \/ sv_exit p E t k pc) ==> waits R W (serve_at p B sp E W h0) s t
+theorem serve_wait: !R W p B sp fp E h0 s k z c pc h t nf vf.
+  runs R W s (Mach k z c pc h nf vf) /\ (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\
+  (sv_read p B E t k pc \/ sv_write p B E t k pc h \/ sv_exit p E t k pc) ==> waits R W (serve_at p B sp fp E W h0) s t
 proof
   intro; unfold [waits_def]; exists "Mach k z c pc h nf vf"; split { assumption } { unfold [serve_at_def, at_def]; conjs >> assumption }
 qed
@@ -1703,66 +1704,66 @@ proof
   { right; conjs { assumption } { assumption } { rewrite [e2]; apply kept_fail >> { assumption | arith } } }
 qed
 
-theorem serve_fail36: !R W p e off B sp E h0 r z c h t nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 2 < r 0 /\ good E t /\ ~closed t ==>
-  waits R W (serve_at p B sp E W h0) (Mach r z c (p + 36) h nf vf) t
+theorem serve_fail36: !R W p e off B sp fp E h0 r z c h t nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\ r 2 < r 0 /\ good E t /\ ~closed t ==>
+  waits R W (serve_at p B sp fp E W h0) (Mach r z c (p + 36) h nf vf) t
 proof
   intro
-  have env "serve_env R W p e off B sp E h0" { assumption }
+  have env "serve_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [serve_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2"
     { apply serve_bad "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
-  apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply sv_fail >> assumption } }
+  apply serve_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply sv_fail >> assumption } }
 qed
 
-theorem serve_fail120: !R W p e off B sp E h0 r z c h t nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 2 < r 0 /\ good E t /\ ~closed t ==>
-  waits R W (serve_at p B sp E W h0) (Mach r z c (p + 120) h nf vf) t
+theorem serve_fail120: !R W p e off B sp fp E h0 r z c h t nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\ r 2 < r 0 /\ good E t /\ ~closed t ==>
+  waits R W (serve_at p B sp fp E W h0) (Mach r z c (p + 120) h nf vf) t
 proof
   intro
-  have env "serve_env R W p e off B sp E h0" { assumption }
+  have env "serve_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [serve_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 144 /\ kk 8 = 93 /\ kk 0 = 2"
     { apply serve_bad2 "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
-  apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 120) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply sv_fail >> assumption } }
+  apply serve_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 120) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith | { right; right; apply sv_fail >> assumption } }
 qed
 
-theorem serve_end: !R W p e off B sp E h0 r z c h t nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 0 = 0 /\ good E t /\ ~closed t /\ kept_word E (Exit 0 t) ==>
-  waits R W (serve_at p B sp E W h0) (Mach r z c (p + 36) h nf vf) t
+theorem serve_end: !R W p e off B sp fp E h0 r z c h t nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\ r 0 = 0 /\ good E t /\ ~closed t /\ kept_word E (Exit 0 t) ==>
+  waits R W (serve_at p B sp fp E W h0) (Mach r z c (p + 36) h nf vf) t
 proof
   intro
-  have env "serve_env R W p e off B sp E h0" { assumption }
+  have env "serve_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [serve_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 152 /\ kk 8 = 93 /\ kk 0 = 0"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 152 /\ kk 8 = 93 /\ kk 0 = 0"
     { apply serve_eof "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   have e0 "kk 0 = 0" { assumption }
-  apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
+  apply serve_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 36) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
     { right; right; unfold [sv_exit_def]; conjs { right; assumption } { assumption } { right; conjs { assumption } { assumption } { rewrite [e0]; assumption } } } }
 qed
 
-theorem serve_main: !R W p e off B sp E h0 r z c h t nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 0 <= r 2 /\ 0 < r 0 /\ r 2 + 1 = 1048576 /\
+theorem serve_main: !R W p e off B sp fp E h0 r z c h t nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\ r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 0 <= r 2 /\ 0 < r 0 /\ r 2 + 1 = 1048576 /\
   (!y. talk t E (r 0) (\i. h (B + i)) 0 y) ==>
-  waits R W (serve_at p B sp E W h0) (Mach r z c (p + 36) h nf vf) t
+  waits R W (serve_at p B sp fp E W h0) (Mach r z c (p + 36) h nf vf) t
 proof
   intro
-  have env "serve_env R W p e off B sp E h0" { assumption }
+  have env "serve_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [serve_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  have main "!g r z w nf vf. (!q. ~W q ==> g q = (h0:num -> num) q) /\ fine r g /\ r 31 = sp /\ r 30 = p + 76 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 156) g nf vf) (Mach k z1 w1 (p + 76) g1 nf1 vf1) /\ (E:num -> (num -> num) -> num -> (num -> num) -> bool) (r 1) (\i. g (B + i)) (k 0) (\i. g1 (B + 1048576 + i)) /\ abi k r /\ (!q. ~W q ==> g1 q = g q))" { assumption }
+  have main "!g r z w nf vf. (!q. ~W q ==> g q = (h0:num -> num) q) /\ fine r g /\ r 31 = sp /\ r 32 = fp /\ r 30 = p + 76 /\ r 0 = B /\ r 1 < 1048576 /\ r 2 = B + 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 156) g nf vf) (Mach k z1 w1 (p + 76) g1 nf1 vf1) /\ (E:num -> (num -> num) -> num -> (num -> num) -> bool) (r 1) (\i. g (B + i)) (k 0) (\i. g1 (B + 1048576 + i)) /\ abi k r /\ (!q. ~W q ==> g1 q = g q))" { assumption }
   have tk "!y. talk t E (r 0) (\i. (h:num -> num) (B + i)) 0 y" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 156 /\ kk 30 = p + 76 /\ kk 0 = B /\ kk 1 = r 0 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 156 /\ kk 30 = p + 76 /\ kk 0 = B /\ kk 1 = r 0 /\ kk 2 = B + 1048576 /\ kk 3 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
     { apply serve_call "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have pe "pp = p + 156" { assumption }
   have ru0 "runs R W (Mach r z c (p + 36) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
@@ -1780,9 +1781,10 @@ proof
   have a21 "k2 21 = kk 21" { apply keep; left; split >> arith }
   have a24 "k2 24 = kk 24" { apply keep; left; split >> arith }
   have a31 "k2 31 = kk 31" { apply keep; left; split >> arith }
+  have a32 "k2 32 = kk 32" { apply keep; left; split >> arith }
   have m2 "!q. ~W q ==> (g2:num -> num) q = h q" { assumption }
   have same2 "!q. ~W q ==> (g2:num -> num) q = h0 q" { intro; have a "(g2:num -> num) q = h q" { apply m2; assumption }; rewrite [a]; apply same; assumption }
-  obtain "?k3 z3 c3 p3 nf3 vf3. reaches (within p e (fetch h0)) R W (Mach k2 z2 w2 (p + 76) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3) /\ (!y. k3 y < WORD) /\ k3 31 = k2 31 /\ ((p3 = p + 144 /\ k3 8 = 93 /\ k3 0 = 2) \/ (p3 = p + 32 /\ k3 8 = 63 /\ k3 0 = 0 /\ k3 1 = B /\ k3 2 + 1 = 1048576 /\ k3 19 = B /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k2 0 = 0) \/ (p3 = p + 116 /\ k3 8 = 64 /\ k3 0 = 1 /\ k3 19 = B /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k3 22 = k2 0 /\ k3 23 = 0 /\ 0 < k3 22 /\ k3 22 <= 1048576 /\ k3 1 = B + 1048576 /\ k3 2 = k3 22))"
+  obtain "?k3 z3 c3 p3 nf3 vf3. reaches (within p e (fetch h0)) R W (Mach k2 z2 w2 (p + 76) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3) /\ (!y. k3 y < WORD) /\ k3 31 = k2 31 /\ k3 32 = k2 32 /\ ((p3 = p + 144 /\ k3 8 = 93 /\ k3 0 = 2) \/ (p3 = p + 32 /\ k3 8 = 63 /\ k3 0 = 0 /\ k3 1 = B /\ k3 2 + 1 = 1048576 /\ k3 19 = B /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k2 0 = 0) \/ (p3 = p + 116 /\ k3 8 = 64 /\ k3 0 = 1 /\ k3 19 = B /\ k3 21 = 1048576 /\ k3 24 = B + 1048576 /\ k3 22 = k2 0 /\ k3 23 = 0 /\ 0 < k3 22 /\ k3 22 <= 1048576 /\ k3 1 = B + 1048576 /\ k3 2 = k3 22))"
     { apply serve_back "within p e (fetch h0)" "R" "W" "p" "off" "B" "k2" "z2" "w2" "g2" "nf2" "vf2" >> { assumption | arith } }
   have ru3 "runs R W (Mach k2 z2 w2 (p + 76) g2 nf2 vf2) (Mach k3 z3 c3 p3 g2 nf3 vf3)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same2; assumption } }
   have ru23 "runs R W (Mach kk zz cc (p + 156) h nff vff) (Mach k3 z3 c3 p3 g2 nf3 vf3)" { apply runs_trans "R" "W" "Mach kk zz cc (p + 156) h nff vff" "Mach k2 z2 w2 (p + 76) g2 nf2 vf2" { assumption } { assumption } }
@@ -1793,7 +1795,7 @@ proof
   have ev0 "(E:num -> (num -> num) -> num -> (num -> num) -> bool) (kk 1) (\i. h (B + i)) (k2 0) (\i. g2 (B + 1048576 + i))" { assumption }
   unfold_at ev0 [e1]
   have ev "(E:num -> (num -> num) -> num -> (num -> num) -> bool) (r 0) (\i. h (B + i)) (k2 0) (\i. g2 (B + 1048576 + i))" { assumption }
-  apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 36) h nf vf" "k3" "z3" "c3" "p3" "g2" "t" "nf3" "vf3" >> { assumption | arith |
+  apply serve_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 36) h nf vf" "k3" "z3" "c3" "p3" "g2" "t" "nf3" "vf3" >> { assumption | arith |
     { cases way
       { right; right; apply sv_fail >> { assumption | { unfold [good_def]; right; exists "r 0" "\i. (h:num -> num) (B + i)" "0" "\i:num. 0"; split { apply tk } { intro; have f "0 < 0" { assumption }; arith } } } }
       { left; have r0 "k2 0 = 0" { assumption }
@@ -1803,22 +1805,22 @@ proof
         unfold [sv_write_def]; conjs >> { assumption | arith | { exists "r 0" "\i. (h:num -> num) (B + i)"; rewrite [e23, e22]; split { apply tk } { assumption } } } } } }
 qed
 
-theorem serve_wrote_on: !R W p e off B sp E h0 r z c h t nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 23 < r 22 /\ r 22 <= 1048576 /\ r 2 + r 23 = r 22 /\ r 0 <= r 2 /\
+theorem serve_wrote_on: !R W p e off B sp fp E h0 r z c h t nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. r y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ r 31 = sp /\ r 32 = fp /\ r 19 = B /\ r 21 = 1048576 /\ r 24 = B + 1048576 /\ r 23 < r 22 /\ r 22 <= 1048576 /\ r 2 + r 23 = r 22 /\ r 0 <= r 2 /\
   (?n b. talk t E n b (r 23 + r 0) (\i. h (B + 1048576 + i)) /\ E n b (r 22) (\i. h (B + 1048576 + i))) ==>
-  waits R W (serve_at p B sp E W h0) (Mach r z c (p + 120) h nf vf) t
+  waits R W (serve_at p B sp fp E W h0) (Mach r z c (p + 120) h nf vf) t
 proof
   intro
-  have env "serve_env R W p e off B sp E h0" { assumption }
+  have env "serve_env R W p e off B sp fp E h0" { assumption }
   unfold_at env [serve_env_def]
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
-  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))"
+  obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ ((pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22))"
     { apply serve_wrote "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h" "nf" "vf" >> { assumption | arith } }
   have ru "runs R W (Mach r z c (p + 120) h nf vf) (Mach kk zz cc pp h nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def]; apply same; assumption } }
   have way "(pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ r 23 + r 0 = r 22) \/ (pp = p + 116 /\ kk 8 = 64 /\ kk 0 = 1 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576 /\ kk 22 = r 22 /\ kk 23 = r 23 + r 0 /\ kk 23 < kk 22 /\ kk 1 = B + 1048576 + kk 23 /\ kk 2 + kk 23 = kk 22)" { assumption }
   have sd "talk t E n b (r 23 + r 0) (\i. (h:num -> num) (B + 1048576 + i))" { assumption }
-  apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c (p + 120) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
+  apply serve_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c (p + 120) h nf vf" "kk" "zz" "cc" "pp" "h" "t" "nff" "vff" >> { assumption | arith |
     { cases way
       { left; have ee "r 23 + r 0 = r 22" { assumption }
         unfold_at sd [ee]
@@ -1832,13 +1834,13 @@ proof
   intro; have e "n = 0" { arith }; rewrite [e]; apply kept_end; assumption
 qed
 
-theorem serve_got: !R W p e off B sp E h0 k z c h t n (b:num -> num) (g:num -> num) nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\
+theorem serve_got: !R W p e off B sp fp E h0 k z c h t n (b:num -> num) (g:num -> num) nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\
   k 19 = B /\ k 21 = 1048576 /\ k 24 = B + 1048576 /\ k 2 + 1 = 1048576 /\ idle E t /\
   n <= k 2 /\ (!i. b i < 256) /\ (!i. i < n ==> W (B + i)) /\
   (!q. g q = (if B <= q /\ q < B + n then b (DIFF q B) else h q)) ==>
-  waits R W (serve_at p B sp E W h0) (Mach (UPDATE k 0 n) z c (p + 36) g nf vf) (Got n b t)
+  waits R W (serve_at p B sp fp E W h0) (Mach (UPDATE k 0 n) z c (p + 36) g nf vf) (Got n b t)
 proof
   intro
   have same "!q. ~W q ==> (h:num -> num) q = h0 q" { assumption }
@@ -1863,17 +1865,17 @@ proof
         have d "DIFF (B + i) B = i" { apply diff_cancel }
         simp []; rewrite [gv]; simp [in, d] } }
   cases "0 < n"
-  { apply serve_main "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> { { have a "UPDATE k 0 n 0 = n" { simp [update_at] }; rewrite [a]; apply tk } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
-  { apply serve_end "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> {
+  { apply serve_main "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> { { have a "UPDATE k 0 n 0 = n" { simp [update_at] }; rewrite [a]; apply tk } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
+  { apply serve_end "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 n" "z" "c" "g" "Got n b t" "nf" "vf" >> {
       { unfold [good_def]; right; exists "n" "\i. (g:num -> num) (B + i)" "0" "\i:num. 0"; split { apply tk } { intro; have f "0 < 0" { assumption }; arith } } |
       { apply talk_open "Got n b t" "E" "n" "\i. (g:num -> num) (B + i)" "0" "\i:num. 0"; apply tk } |
       { apply kept_end2 >> assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
 qed
 
-theorem serve_move_read: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ sv_read p B E t k pc /\ svc h pc /\
-  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (serve_at p B sp E W h0) s1 t1
+theorem serve_move_read: !R W p e off B sp fp E h0 k z c pc h t s1 t1 nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ sv_read p B E t k pc /\ svc h pc /\
+  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (serve_at p B sp fp E W h0) s1 t1
 proof
   intro
   have rd "sv_read p B E t k pc" { assumption }
@@ -1890,20 +1892,20 @@ proof
   { have s1e "s1 = Mach (UPDATE k 0 n) z c (pc + 4) (\q. if B <= q /\ q < B + n then (b:num -> num) (DIFF q B) else h q) nf vf" { assumption }
     have t1e "t1 = Got n b t" { assumption }
     rewrite [s1e, t1e, p4]
-    apply serve_got "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "k" "z" "c" "h" "t" "n" "b" "(\q. if B <= q /\ q < B + n then (b:num -> num) (DIFF q B) else h q)" "nf" "vf" >> { assumption | { intro; simp [] } } }
+    apply serve_got "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "k" "z" "c" "h" "t" "n" "b" "(\q. if B <= q /\ q < B + n then (b:num -> num) (DIFF q B) else h q)" "nf" "vf" >> { assumption | { intro; simp [] } } }
   { have x "k 8 = 64" { assumption }; have ne "~(k 8 = 64)" { intro; arith }; absurd }
   { have s1e "s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf" { assumption }
     have t1e "t1 = t" { assumption }
     rewrite [s1e, t1e, p4]
-    apply serve_fail36 "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply idle_good; assumption } | { apply idle_open "E"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
+    apply serve_fail36 "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> { { apply idle_good; assumption } | { apply idle_open "E"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
   { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
-theorem serve_move_write: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ sv_write p B E t k pc h /\ svc h pc /\
-  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (serve_at p B sp E W h0) s1 t1
+theorem serve_move_write: !R W p e off B sp fp E h0 k z c pc h t s1 t1 nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ sv_write p B E t k pc h /\ svc h pc /\
+  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (serve_at p B sp fp E W h0) s1 t1
 proof
   intro
   have wr "sv_write p B E t k pc h" { assumption }
@@ -1923,24 +1925,24 @@ proof
     rewrite [s1e, t1e, p4]
     have sp2 "talk (Put n (\i. (h:num -> num) (k 1 + i)) t) E n0 b0 (k 23 + n) (\i. (h:num -> num) (B + 1048576 + i))"
       { apply talk_put { assumption } { intro; simp []; have e "B + 1048576 + (k 23 + i) = B + 1048576 + k 23 + i" { arith }; rewrite [e] } }
-    apply serve_wrote_on "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 n" "z" "c" "h" "Put n (\i. (h:num -> num) (k 1 + i)) t" "nf" "vf" >> {
+    apply serve_wrote_on "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 n" "z" "c" "h" "Put n (\i. (h:num -> num) (k 1 + i)) t" "nf" "vf" >> {
       { exists "n0" "b0"; split
         { have a "UPDATE k 0 n 23 + UPDATE k 0 n 0 = k 23 + n" { simp [update_at, update_same] }; rewrite [a]; assumption }
         { have a "UPDATE k 0 n 22 = k 22" { simp [update_same] }; rewrite [a]; assumption } } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have s1e "s1 = Mach (UPDATE k 0 v) z c (pc + 4) h nf vf" { assumption }
     have t1e "t1 = t" { assumption }
     rewrite [s1e, t1e, p4]
-    apply serve_fail120 "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> {
+    apply serve_fail120 "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "UPDATE k 0 v" "z" "c" "h" "t" "nf" "vf" >> {
       { unfold [good_def]; right; exists "n0" "b0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)"; split { assumption } { intro; exists "k 22"; split { arith } { assumption } } } |
       { apply talk_open "t" "E" "n0" "b0" "k 23" "\i. (h:num -> num) (B + 1048576 + i)"; assumption } | { assumption | arith | { apply upd_small { arith } { assumption } } | { simp [update_at, update_same] } | { simp [update_at, update_same]; assumption } | { simp [update_at, update_same]; arith } } } }
   { have x "k 8 = 93" { assumption }; have ne "~(k 8 = 93)" { intro; arith }; absurd }
   { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
-theorem serve_move_exit: !R W p e off B sp E h0 k z c pc h t s1 t1 nf vf.
-  serve_env R W p e off B sp E h0 ==>
-  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ sv_exit p E t k pc /\ svc h pc /\
-  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (serve_at p B sp E W h0) s1 t1
+theorem serve_move_exit: !R W p e off B sp fp E h0 k z c pc h t s1 t1 nf vf.
+  serve_env R W p e off B sp fp E h0 ==>
+  (!y. k y < WORD) /\ (!q. h q < 256) /\ (!q. ~W q ==> h q = h0 q) /\ k 31 = sp /\ k 32 = fp /\ sv_exit p E t k pc /\ svc h pc /\
+  tnext (Mach k z c pc h nf vf) R W t s1 t1 ==> waits R W (serve_at p B sp fp E W h0) s1 t1
 proof
   intro
   have ex "sv_exit p E t k pc" { assumption }
@@ -1959,76 +1961,76 @@ proof
     have t1e "t1 = Exit (k 0) t" { assumption }
     have nc "~closed t" { assumption }
     rewrite [s1e, t1e]
-    apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
+    apply serve_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach k z c pc h nf vf" "k" "z" "c" "pc" "h" "Exit (k 0) t" "nf" "vf" >> { assumption | { apply runs_rule1 } |
       { right; right; unfold [sv_exit_def]; conjs { assumption } { assumption } { left; split { simp [closed_def] } { cases td { absurd } { assumption } } } } } }
   { have so "sysrun (k 8) k h R W z c pc nf vf t s1 t1" { assumption }; have no "~(k 8 = 93) /\ ~(k 8 = 63 /\ k 0 = 0) /\ ~(k 8 = 64 /\ k 0 = 1)" { apply sysrun_other "k 8" "k" "h" "R" "W" "z" "c" "pc" "nf" "vf" "t" "s1" "t1"; assumption }; cases no; { absurd | { have a "k 8 = 63 /\ k 0 = 0" { split >> { assumption | arith } }; absurd } | { have a "k 8 = 64 /\ k 0 = 1" { split >> { assumption | arith } }; absurd } } }
 qed
 
-theorem serve_stop2: !R W p e off B sp E h0. serve_env R W p e off B sp E h0 ==>
-  !r z c pc h t nf vf. serve_at p B sp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
+theorem serve_stop2: !R W p e off B sp fp E h0. serve_env R W p e off B sp fp E h0 ==>
+  !r z c pc h t nf vf. serve_at p B sp fp E W h0 (Mach r z c pc h nf vf) t ==> svc h pc
 proof
-  intro; apply serve_stop "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "r" "z" "c" "pc" "h" "t" "nf" "vf" >> assumption
+  intro; apply serve_stop "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "r" "z" "c" "pc" "h" "t" "nf" "vf" >> assumption
 qed
 
-theorem serve_move: !R W p e off B sp E h0. serve_env R W p e off B sp E h0 ==>
-  !s t s1 t1. serve_at p B sp E W h0 s t /\ tnext s R W t s1 t1 ==> waits R W (serve_at p B sp E W h0) s1 t1
+theorem serve_move: !R W p e off B sp fp E h0. serve_env R W p e off B sp fp E h0 ==>
+  !s t s1 t1. serve_at p B sp fp E W h0 s t /\ tnext s R W t s1 t1 ==> waits R W (serve_at p B sp fp E W h0) s1 t1
 proof
-  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
-  have all "!s t s1 t1. serve_at p B sp E W h0 s t ==> tnext s R W t s1 t1 ==> waits R W (serve_at p B sp E W h0) s1 t1"
+  intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1; intro1
+  have all "!s t s1 t1. serve_at p B sp fp E W h0 s t ==> tnext s R W t s1 t1 ==> waits R W (serve_at p B sp fp E W h0) s1 t1"
     { apply mach_induct; intro
-      have sa "serve_at p B sp E W h0 (Mach x0 x1 x2 x3 x4 x5 x6) t" { assumption }
-      have sv "svc x4 x3" { apply serve_stop "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "x5" "x6" >> assumption }
+      have sa "serve_at p B sp fp E W h0 (Mach x0 x1 x2 x3 x4 x5 x6) t" { assumption }
+      have sv "svc x4 x3" { apply serve_stop "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "x5" "x6" >> assumption }
       unfold_at sa [serve_at_def, at_def]
       have st "sv_read p B E t x0 x3 \/ sv_write p B E t x0 x3 x4 \/ sv_exit p E t x0 x3" { assumption }
       cases st
-      { apply serve_move_read "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
-      { apply serve_move_write "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
-      { apply serve_move_exit "R" "W" "p" "e" "off" "B" "sp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption } }
+      { apply serve_move_read "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
+      { apply serve_move_write "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption }
+      { apply serve_move_exit "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0" "x0" "x1" "x2" "x3" "x4" "t" "s1" "t1" "x5" "x6" >> assumption } }
   intro; apply all "s" "t" "s1" "t1" >> assumption
 qed
 
-theorem serve_split_traces: !R W p e off B sp E h0 r z c nf vf.
-  serve_env R W p e off B sp E h0 /\ fine r h0 /\ r 31 = sp ==>
+theorem serve_split_traces: !R W p e off B sp fp E h0 r z c nf vf.
+  serve_env R W p e off B sp fp E h0 /\ fine r h0 /\ r 31 = sp /\ r 32 = fp ==>
   !s2 t2. treaches R W (Mach r z c p h0 nf vf) Quiet s2 t2 ==> kept_word E t2
 proof
   intro
   have fn "fine r h0" { assumption }
   unfold_at fn [fine_def]
-  have init "waits R W (serve_at p B sp E W h0) (Mach r z c p h0 nf vf) Quiet"
-    { have env "serve_env R W p e off B sp E h0" { assumption }
+  have init "waits R W (serve_at p B sp fp E W h0) (Mach r z c p h0 nf vf) Quiet"
+    { have env "serve_env R W p e off B sp fp E h0" { assumption }
       unfold_at env [serve_env_def]
-      obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c p h0 nf vf) (Mach kk zz cc pp h0 nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
+      obtain "?kk zz cc pp nff vff. reaches (within p e (fetch h0)) R W (Mach r z c p h0 nf vf) (Mach kk zz cc pp h0 nff vff) /\ (!y. kk y < WORD) /\ kk 31 = r 31 /\ kk 32 = r 32 /\ pp = p + 32 /\ kk 8 = 63 /\ kk 0 = 0 /\ kk 1 = B /\ kk 2 + 1 = 1048576 /\ kk 19 = B /\ kk 21 = 1048576 /\ kk 24 = B + 1048576"
         { apply serve_first "within p e (fetch h0)" "R" "W" "p" "off" "B" "r" "z" "c" "h0" "nf" "vf" >> { assumption | arith } }
       have ru "runs R W (Mach r z c p h0 nf vf) (Mach kk zz cc pp h0 nff vff)" { apply start_conv "R" "W" "p" "e" "h0" { assumption } { assumption } { intro; simp [memory_def] } }
-      apply serve_wait "R" "W" "p" "B" "sp" "E" "h0" "Mach r z c p h0 nf vf" "kk" "zz" "cc" "pp" "h0" "Quiet" "nff" "vff" >> { assumption | arith | { intro; simp } |
+      apply serve_wait "R" "W" "p" "B" "sp" "fp" "E" "h0" "Mach r z c p h0 nf vf" "kk" "zz" "cc" "pp" "h0" "Quiet" "nff" "vff" >> { assumption | arith | { intro; simp } |
         { left; unfold [sv_read_def]; conjs >> { assumption | arith | { simp [idle_def] } } } } }
-  have last "waits R W (serve_at p B sp E W h0) s2 t2"
-    { have k "!s t s2 t2. treaches R W s t s2 t2 ==> waits R W (serve_at p B sp E W h0) s t ==> waits R W (serve_at p B sp E W h0) s2 t2"
-        { apply stations "R" "W" "serve_at p B sp E W h0"
-          { apply serve_stop2 "R" "W" "p" "e" "off" "B" "sp" "E" "h0"; assumption }
-          { apply serve_move "R" "W" "p" "e" "off" "B" "sp" "E" "h0"; assumption } }
+  have last "waits R W (serve_at p B sp fp E W h0) s2 t2"
+    { have k "!s t s2 t2. treaches R W s t s2 t2 ==> waits R W (serve_at p B sp fp E W h0) s t ==> waits R W (serve_at p B sp fp E W h0) s2 t2"
+        { apply stations "R" "W" "serve_at p B sp fp E W h0"
+          { apply serve_stop2 "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0"; assumption }
+          { apply serve_move "R" "W" "p" "e" "off" "B" "sp" "fp" "E" "h0"; assumption } }
       apply k "Mach r z c p h0 nf vf" "Quiet" "s2" "t2" >> assumption }
   unfold_at last [waits_def]
-  apply serve_kept "p" "B" "sp" "E" "W" "h0" "u" "t2"; assumption
+  apply serve_kept "p" "B" "sp" "fp" "E" "W" "h0" "u" "t2"; assumption
 qed
 
-theorem serve_split_env: !R W p e off B sp n (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) h0.
+theorem serve_split_env: !R W p e off B sp fp n (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) h0.
   installed (serve_split off) (within p e (fetch h0)) p /\
   svc h0 (p + 32) /\ svc h0 (p + 116) /\ svc h0 (p + 144) /\ svc h0 (p + 152) /\
   untouched W p e /\ p + 160 <= e /\ e < WORD /\ WADD p off = B /\ B + 2097152 < WORD /\
   (!i. i < 2097152 ==> R (B + i) /\ W (B + i) /\ ~(sp <= B + i + n /\ B + i < sp)) /\
   MOD sp 16 = 0 /\ n <= sp /\ (!q. sp <= q + n /\ q < sp ==> R q /\ W q) /\
-  (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ stack R W r n /\
+  (!h r z w nf vf. (!q. ~W q ==> h q = h0 q) /\ fine r h /\ stack R W r n /\ r 32 = fp /\
      r 0 + r 1 < WORD /\ (!i. i < r 1 ==> R (r 0 + i) /\ ~(r 31 <= r 0 + i + n /\ r 0 + i < r 31)) /\
      r 2 + r 3 < WORD /\ (!i. i < r 3 ==> R (r 2 + i) /\ W (r 2 + i) /\ ~(r 31 <= r 2 + i + n /\ r 2 + i < r 31)) /\
      (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ r 1 < 1048576 /\ r 3 = 1048576 ==>
      ?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 156) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\
        (?u. (!i. i < r 3 ==> g1 (r 2 + i) = u i) /\ Ens (r 1) (view r h 0) (r 3) (view r h 2) u (k 0)) /\ abi k r /\
        (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) ==> g1 x = h x)) ==>
-  serve_env R W p e off B sp (\a b k y. ?o u. (!i. i < 1048576 ==> y i = u i) /\ Ens a b 1048576 o u k) h0
+  serve_env R W p e off B sp fp (\a b k y. ?o u. (!i. i < 1048576 ==> y i = u i) /\ Ens a b 1048576 o u k) h0
 proof
   intro
-  have main "!h r z w nf vf. (!q. ~W q ==> h q = (h0:num -> num) q) /\ fine r h /\ stack R W r n /\ r 0 + r 1 < WORD /\ (!i. i < r 1 ==> R (r 0 + i) /\ ~(r 31 <= r 0 + i + n /\ r 0 + i < r 31)) /\ r 2 + r 3 < WORD /\ (!i. i < r 3 ==> R (r 2 + i) /\ W (r 2 + i) /\ ~(r 31 <= r 2 + i + n /\ r 2 + i < r 31)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ r 1 < 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 156) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\ (?u. (!i. i < r 3 ==> g1 (r 2 + i) = u i) /\ (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) (r 1) (view r h 0) (r 3) (view r h 2) u (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) ==> g1 x = h x))" { assumption }
+  have main "!h r z w nf vf. (!q. ~W q ==> h q = (h0:num -> num) q) /\ fine r h /\ stack R W r n /\ r 32 = fp /\ r 0 + r 1 < WORD /\ (!i. i < r 1 ==> R (r 0 + i) /\ ~(r 31 <= r 0 + i + n /\ r 0 + i < r 31)) /\ r 2 + r 3 < WORD /\ (!i. i < r 3 ==> R (r 2 + i) /\ W (r 2 + i) /\ ~(r 31 <= r 2 + i + n /\ r 2 + i < r 31)) /\ (!i j. i < r 3 ==> j < r 1 ==> ~(r 2 + i = r 0 + j)) /\ r 1 < 1048576 /\ r 3 = 1048576 ==> (?k z1 w1 g1 nf1 vf1. runs R W (Mach r z w (p + 156) h nf vf) (Mach k z1 w1 (r 30) g1 nf1 vf1) /\ (?u. (!i. i < r 3 ==> g1 (r 2 + i) = u i) /\ (Ens:num -> (num -> num) -> num -> (num -> num) -> (num -> num) -> num -> bool) (r 1) (view r h 0) (r 3) (view r h 2) u (k 0)) /\ abi k r /\ (!x. ~(r 31 <= x + n /\ x < r 31) /\ ~(r 2 <= x /\ x < r 2 + r 3) ==> g1 x = h x))" { assumption }
   have buf "!i. i < 2097152 ==> R (B + i) /\ W (B + i) /\ ~(sp <= B + i + n /\ B + i < sp)" { assumption }
   have stk "!q. sp <= q + n /\ q < sp ==> R q /\ W q" { assumption }
   unfold [serve_env_def]; conjs >> { assumption |

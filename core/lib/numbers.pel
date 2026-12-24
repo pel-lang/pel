@@ -1,0 +1,144 @@
+spec fn digit(c: usize) -> bool { b'0' <= c && c <= b'9' }
+
+spec fn face(c: usize) -> usize { if c < b'0' { 0 } else { c - b'0' } }
+
+spec fn value_of(s: &[u8], n: usize) -> usize {
+    if n == 0 { 0 } else { value_of(s, n - 1) * 10 + face(s[n - 1]) }
+}
+
+const MOST: usize = 18446744073709551615;
+const MOST_TENTH: usize = MOST / 10;
+const MOST_LAST: usize = MOST % 10;
+
+fn read_number(s: &[u8]) -> (usize, usize, bool)
+    ensures result.0 <= s.len(),
+        forall j in 0..result.0: digit(s[j]) == true,
+        result.0 < s.len() ==> digit(s[result.0]) == false,
+        result.2 == true ==> result.1 == value_of(s, result.0),
+        result.2 == false ==> value_of(s, result.0) > MOST
+{
+    let mut value = 0;
+    let mut fits = true;
+    let mut at = 0;
+    while at < s.len()
+        invariant at <= s.len(),
+            forall j in 0..at: digit(s[j]) == true,
+            fits == true ==> value == value_of(s, at),
+            fits == false ==> value_of(s, at) > MOST
+    {
+        let c = s[at];
+        if c < b'0' || c > b'9' { return (at, value, fits); }
+        let d = c - b'0';
+        if fits {
+            if value > MOST_TENTH || value == MOST_TENTH && d > MOST_LAST {
+                fits = false;
+            } else {
+                value = value * 10 + d;
+            }
+        }
+        at = at + 1;
+    }
+    return (at, value, fits);
+}
+
+spec fn quot(n: usize, k: usize) -> usize { if k == 0 { n } else { quot(n, k - 1) / 10 } }
+
+spec fn low(s: &[u8], w: usize, n: usize, k: usize) -> bool {
+    if k == 0 { true } else {
+        low(s, w, n, k - 1) && s[w - k] == 48 + quot(n, k - 1) % 10
+    }
+}
+
+lemma tenth(n: usize, k: usize)
+    ensures k >= 1 ==> quot(n, k) == quot(n, k - 1) / 10
+{}
+
+lemma digits_of(s: &[u8], w: usize, n: usize, j: usize, k: usize)
+    ensures j >= 1 && j <= k && low(s, w, n, k) == true ==> s[w - j] == 48 + quot(n, j - 1) % 10
+{
+    induction k;
+}
+
+lemma reads(s: &[u8], w: usize, n: usize, j: usize)
+    requires low(s, w, n, w) == true, quot(n, w) == 0, w <= s.len()
+    ensures j <= w ==> value_of(s, j) == quot(n, w - j)
+{
+    induction j;
+    digits_of(s, w, n, w - j + 1, w);
+    tenth(n, w - j + 1);
+}
+
+lemma rests(a: &[u8], b: &[u8], w: usize, n: usize, i: usize, k: usize)
+    requires a.len() == b.len(), w <= a.len(), forall x in i..w: a[x] == b[x]
+    ensures k + i <= w && low(a, w, n, k) == true ==> low(b, w, n, k) == true
+{
+    induction k;
+}
+
+fn measured(n: usize) -> usize
+    ensures 1 <= result, result <= 20, quot(n, result) == 0
+{
+    let mut w = 1;
+    let mut q = n;
+    while q >= 10
+        invariant 1 <= w, w <= 20, q == quot(n, w - 1),
+            w == 1 ==> q <= 18446744073709551615,
+            w == 2 ==> q <= 1844674407370955161,
+            w == 3 ==> q <= 184467440737095516,
+            w == 4 ==> q <= 18446744073709551,
+            w == 5 ==> q <= 1844674407370955,
+            w == 6 ==> q <= 184467440737095,
+            w == 7 ==> q <= 18446744073709,
+            w == 8 ==> q <= 1844674407370,
+            w == 9 ==> q <= 184467440737,
+            w == 10 ==> q <= 18446744073,
+            w == 11 ==> q <= 1844674407,
+            w == 12 ==> q <= 184467440,
+            w == 13 ==> q <= 18446744,
+            w == 14 ==> q <= 1844674,
+            w == 15 ==> q <= 184467,
+            w == 16 ==> q <= 18446,
+            w == 17 ==> q <= 1844,
+            w == 18 ==> q <= 184,
+            w == 19 ==> q <= 18,
+            w == 20 ==> q <= 1
+    {
+        q = q / 10;
+        w = w + 1;
+    }
+    return w;
+}
+
+fn fill_digits(d: &mut [u8], n: usize) -> usize
+    requires quot(n, d.len()) == 0, d.len() <= 20
+    ensures result == 0, low(d, d.len(), n, d.len()) == true,
+        forall j in 0..d.len(): digit(d[j]) == true
+{
+    let mut q = n;
+    let mut k = 0;
+    while k < d.len()
+        invariant k <= d.len(), q == quot(n, k), low(d, d.len(), n, k) == true,
+            forall j in d.len() - k..d.len(): digit(d[j]) == true
+    {
+        snapshot b = d;
+        d[d.len() - k - 1] = 48 + q % 10;
+        rests(b, d, d.len(), n, d.len() - k, k);
+        q = q / 10;
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn put_number(out: &mut [u8], at: usize, n: usize) -> usize
+    requires at + 20 <= out.len()
+    ensures at < result, result <= at + 20,
+        value_of(out[at..result], result - at) == n,
+        forall j in at..result: digit(out[j]) == true,
+        forall j in 0..at: out[j] == old(out[j]),
+        forall j in result..out.len(): out[j] == old(out[j])
+{
+    let w = measured(n);
+    fill_digits(out[at..at + w], n);
+    reads(out[at..at + w], w, n, w);
+    return at + w;
+}

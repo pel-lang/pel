@@ -1,4 +1,0 @@
-pub fn mixb(s: &[u8], d: &mut [u64]) -> (r: u8) {
-    d[0] = 7;
-    return s[0];
-}

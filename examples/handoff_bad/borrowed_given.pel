@@ -1,4 +1,0 @@
-pub fn bad(b: &mut own [u8], src: &[u8]) -> (c: own b)
-{
-    return b;
-}

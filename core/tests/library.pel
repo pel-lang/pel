@@ -1,0 +1,99 @@
+use bytes;
+use files;
+use numbers;
+use system;
+
+pub fn decoded(s: &[u8]) -> (usize, usize)
+    ensures result.1 == 1 ==> s.len() > 0 && result.0 == value_of(s, s.len()),
+        forall j in 0..s.len(): result.1 == 1 ==> digit(s[j]) == true,
+        result.1 == 2 ==> value_of(s, s.len()) > MOST
+{
+    let (end, value, fits) = read_number(s);
+    if end != s.len() || s.len() == 0 { return (0, 0); }
+    if fits == false { return (0, 2); }
+    return (value, 1);
+}
+
+pub fn encoded(out: &mut [u8], n: usize) -> usize
+    requires out.len() >= 20
+    ensures 0 < result, result <= 20, value_of(out[0..result], result) == n,
+        forall j in 0..result: digit(out[j]) == true,
+        forall j in result..out.len(): out[j] == old(out[j])
+{
+    return put_number(out, 0, n);
+}
+
+pub fn copied(to: &mut [u8], from: &[u8]) -> usize
+    requires from.len() <= to.len()
+    ensures result == from.len(), forall j in 0..from.len(): to[j] == from[j],
+        forall j in from.len()..to.len(): to[j] == old(to[j])
+{
+    return copy(to, from);
+}
+
+pub fn filled(to: &mut [u8], value: u8) -> usize
+    ensures forall j in 0..to.len(): to[j] == value
+{
+    return fill(to, value);
+}
+
+pub fn equal(a: &[u8], b: &[u8]) -> bool
+    ensures result == true ==> a.len() == b.len() && alike(a, b, a.len()) == true,
+        result == false ==> a.len() != b.len() || alike(a, b, a.len()) == false
+{
+    return same(a, b);
+}
+
+pub fn headed(s: &[u8], head: &[u8]) -> bool
+    ensures result == true ==> head.len() <= s.len(),
+        forall j in 0..head.len(): result == true ==> s[j] == head[j]
+{
+    return starts_with(s, head);
+}
+
+pub fn first(s: &[u8], value: u8) -> usize
+    ensures result <= s.len(), result < s.len() ==> s[result] == value,
+        forall j in 0..result: s[j] != value
+{
+    return find(s, value);
+}
+
+pub fn chosen(args: &[u8], n: usize) -> (usize, usize)
+    ensures result.0 <= result.1, result.1 <= args.len(),
+        result.1 < args.len() ==> args[result.1] == 0 && zeros(args, result.0) == n,
+        result.1 < args.len() && result.0 > 0 ==> args[result.0 - 1] == 0,
+        forall j in result.0..result.1: args[j] != 0,
+        result.1 == args.len() ==> zeros(args, args.len()) <= n
+{
+    return argument(args, n);
+}
+
+pub fn passes(args: &[u8], room: &mut [u8]) -> usize with io
+    requires room.len() == 4096, io.got == 0, io.sent == 0
+    ensures result == 0 ==> io.ended == 1 && io.sent == io.got,
+        forall j in 0..io.got: result == 0 ==> io.output[j] == io.input[j]
+{
+    loop
+        invariant io.sent == io.got, io.got > 0 ==> io.got <= io.input.len() && io.got <= io.output.len(),
+            forall j in 0..io.got: io.output[j] == io.input[j]
+    {
+        let (n, error) = read_some(INPUT, room);
+        if error != 0 { return 1; }
+        if n == 0 { return 0; }
+        if write_all(OUTPUT, room[0..n]) != 0 { return 2; }
+    }
+}
+
+pub fn echo(args: &[u8], room: &mut [u8]) -> usize with io
+    requires room.len() == 65536
+{
+    let (from, to) = argument(args, 1);
+    let (n, error) = read_all(INPUT, room);
+    if error != 0 { return 1; }
+    let (end, value, fits) = read_number(room[0..n]);
+    if end == 0 || fits == false { return 2; }
+    if from < to && starts_with(args[from..to], room[0..end]) { return 3; }
+    let size = put_number(room, 0, value);
+    if write_all(OUTPUT, room[0..size]) != 0 { return 4; }
+    return 0;
+}

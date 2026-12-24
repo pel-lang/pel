@@ -5,6 +5,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "beyond.h"
+
 enum { OK, SIZE, FIELD, TABLE };
 enum { ROOM = 1 << 23 };
 
@@ -138,6 +140,12 @@ static void refuse(size_t n, size_t m, uint64_t field, uint64_t want) {
     fill(b, 16);
     memcpy(old, a, 64);
     memcpy(other, b, 64);
+    if (beyond(n, sizeof *a)) {
+        if (!STOPS(ntt_forward(a, n, t, m, field)) || !STOPS(ntt_inverse(a, n, t, m, field)) ||
+            !STOPS(ntt_convolve(a, n, b, n, t, m, field)))
+            fail("no stop", n, (int)field);
+        return;
+    }
     if (ntt_forward(a, n, t, m, field) != want || ntt_inverse(a, n, t, m, field) != want ||
         ntt_convolve(a, n, b, n, t, m, field) != want || memcmp(old, a, 64) || memcmp(other, b, 64))
         fail("wrong refusal", n, (int)field);

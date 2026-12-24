@@ -1,2 +1,0 @@
-at 7 open dec(s, at, k) use requires 2 (at + k - 1) open digit(s[at + k - 1])
-at 17 use requires 2 (at + k) open digit(s[at + k])

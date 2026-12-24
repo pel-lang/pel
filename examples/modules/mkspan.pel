@@ -1,5 +1,0 @@
-struct Span { at: usize, n: u64 }
-
-pub fn mkspan(a: usize, k: u64) -> (s: Span) {
-    return Span { at: a + 1, n: k };
-}

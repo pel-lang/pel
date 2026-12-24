@@ -1,2 +1,0 @@
-at 4 use ensures 2 1 (a, b)
-at 7 use ensures 2 1 (a, b)

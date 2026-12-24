@@ -3,17 +3,18 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verify import Session, choose_native
+from verify import Session, choose_native, imports
 
 CORE = Path(__file__).resolve().parents[1]
 ROOT = CORE.parent
 PROGRAMS = {
-    "term_admit": ("terms", ()),
-    "term_derive": ("terms", ()),
-    "trace_read": ("trace", ()),
-    "trace_names": ("trace", ()),
-    "trace_begin": ("replay", ("terms", "trace")),
-    "trace_check": ("replay", ("terms", "trace")),
+    "term_admit": "terms",
+    "term_derive": "terms",
+    "trace_read": "trace",
+    "trace_names": "trace",
+    "trace_begin": "replay",
+    "trace_check": "replay",
+    "holrecords": "holrecords",
 }
 
 
@@ -36,10 +37,9 @@ def main():
     store["native"] = choose_native(args)
     with Session(args.bin, ROOT / "prover/theories", checker, **store) as session:
         for name in args.names:
-            file, used = PROGRAMS[name]
-            used = tuple((examples / f"{x}.pel").read_bytes() for x in used)
-            source = (examples / f"{file}.pel").read_bytes()
-            made = session.check(session.choose(source, name, used))
+            path = examples / f"{PROGRAMS[name]}.pel"
+            source = session.choose(path.read_bytes(), name, imports(path))
+            made = session.check(source)
             asked = [
                 "OK",
                 *["Python"] * args.python,

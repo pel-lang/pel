@@ -1,7 +1,0 @@
-pub fn triple(a: usize, b: usize, c: usize) -> (r: usize)
-    requires a + b + c < 18446744073709551616
-    ensures r == a + b + c
-{
-    let pair = together(a, b);
-    return together(pair, c);
-}

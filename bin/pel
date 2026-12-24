@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 -IB "$(dirname "$(realpath "$0")")/../core/pel.py" "$@"

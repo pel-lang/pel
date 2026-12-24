@@ -1,7 +1,0 @@
-{
-  "source": "sequence",
-  "before": "bulk",
-  "after": "copies",
-  "stable": [],
-  "expanded": []
-}

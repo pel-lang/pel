@@ -1,109 +1,268 @@
-const DIGEST: usize = 8;
-const KEYS: usize = 72;
-const SHA_ROOM: usize = 136;
-const LOW: usize = 4294967295;
+const SHA_DIGEST: usize = 8;
+const SHA_ROOM: usize = 72;
+const SHA_LOW: usize = 4294967295;
+const SHA_START: [u32; 8] = [
+    1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924,
+    528734635, 1541459225,
+];
+const SHA_ROUND: [u32; 64] = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993,
+    2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987,
+    1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774,
+    264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711,
+    113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291,
+    1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411,
+    3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218,
+    1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424,
+    2428436474, 2756734187, 3204031479, 3329325298,
+];
 
-fn turn(x: usize, n: usize) -> usize
-    requires x <= LOW, 1 <= n, n <= 31
-    ensures result <= LOW
+spec fn sha_large_a(x: usize) -> usize { ((x >> 2 | x << 30) & SHA_LOW) ^ ((x >> 13 | x << 19) & SHA_LOW) ^ ((x >> 22 | x << 10) & SHA_LOW) }
+
+spec fn sha_large_e(x: usize) -> usize { ((x >> 6 | x << 26) & SHA_LOW) ^ ((x >> 11 | x << 21) & SHA_LOW) ^ ((x >> 25 | x << 7) & SHA_LOW) }
+
+spec fn sha_small_far(x: usize) -> usize { ((x >> 7 | x << 25) & SHA_LOW) ^ ((x >> 18 | x << 14) & SHA_LOW) ^ x >> 3 }
+
+spec fn sha_small_near(x: usize) -> usize { ((x >> 17 | x << 15) & SHA_LOW) ^ ((x >> 19 | x << 13) & SHA_LOW) ^ x >> 10 }
+
+spec fn sha_choice(e: usize, f: usize, g: usize) -> usize { g ^ e & (f ^ g) }
+
+spec fn sha_majority(a: usize, b: usize, c: usize) -> usize { a & b | c & (a | b) }
+
+spec fn sha_first_sum(e: usize, f: usize, g: usize, h: usize, k: usize, x: usize) -> usize { h + sha_large_e(e) + sha_choice(e, f, g) + k + x }
+
+spec fn sha_second_sum(a: usize, b: usize, c: usize) -> usize { sha_large_a(a) + sha_majority(a, b, c) }
+
+spec fn sha_mixed(a: usize, b: usize, c: usize, d: usize) -> usize { a + sha_small_far(b) + c + sha_small_near(d) & SHA_LOW }
+
+spec fn sha_byte_before(s: &[u8], x: usize) -> usize { if 1 <= x && x <= s.len() { s[x - 1] } else { 0 } }
+
+spec fn sha_count(n: usize) -> usize { (n + 8) / 64 + 1 }
+
+spec fn sha_padded(m: &[u8], i: usize) -> usize {
+    if i < m.len() { sha_byte_before(m, i + 1) } else if i == m.len() { 128 } else if i + 8 < sha_count(m.len()) * 64 { 0 }
+    else { m.len() * 8 >> (sha_count(m.len()) * 64 - 1 - i) * 8 & 255 }
+}
+
+spec fn sha_pick(h0: usize, h1: usize, h2: usize, h3: usize, h4: usize, h5: usize, h6: usize, h7: usize, j: usize) -> usize {
+    if j == 0 { h0 } else if j == 1 { h1 } else if j == 2 { h2 } else if j == 3 { h3 } else if j == 4 { h4 } else if j == 5 { h5 } else if j == 6 { h6 } else { h7 }
+}
+
+spec fn sha_message(m: &[u8], b: usize, i: usize) -> usize {
+    sha_padded(m, b * 64 + i * 4) * 16777216 + sha_padded(m, b * 64 + i * 4 + 1) * 65536 + sha_padded(m, b * 64 + i * 4 + 2) * 256 + sha_padded(m, b * 64 + i * 4 + 3)
+}
+
+spec fn sha_schedule(m: &[u8], b: usize, n: usize, i: usize) -> usize {
+    if n == 0 { 0 } else if i < n - 1 { sha_schedule(m, b, n - 1, i) } else if i < 16 { sha_message(m, b, i) } else {
+        sha_mixed(sha_schedule(m, b, n - 1, i - 16), sha_schedule(m, b, n - 1, i - 15), sha_schedule(m, b, n - 1, i - 7), sha_schedule(m, b, n - 1, i - 2))
+    }
+}
+
+spec fn sha_entry(m: &[u8], b: usize, i: usize) -> usize { sha_schedule(m, b, i + 1, i) }
+
+spec fn sha_rounds(h0: usize, h1: usize, h2: usize, h3: usize, h4: usize, h5: usize, h6: usize, h7: usize, m: &[u8], b: usize, n: usize, j: usize) -> usize {
+    if n == 0 { sha_pick(h0, h1, h2, h3, h4, h5, h6, h7, j) } else if j == 0 {
+        sha_first_sum(sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 4), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 5), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 6), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 7), SHA_ROUND[n - 1], sha_entry(m, b, n - 1))
+            + sha_second_sum(sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 0), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 1), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 2)) & SHA_LOW
+    } else if j == 4 {
+        sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 3)
+            + sha_first_sum(sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 4), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 5), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 6), sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, 7), SHA_ROUND[n - 1], sha_entry(m, b, n - 1)) & SHA_LOW
+    } else { sha_rounds(h0, h1, h2, h3, h4, h5, h6, h7, m, b, n - 1, j - 1) }
+}
+
+spec fn sha_chain(m: &[u8], b: usize, j: usize) -> usize {
+    if b == 0 { SHA_START[j] } else {
+        sha_chain(m, b - 1, j) + sha_rounds(sha_chain(m, b - 1, 0), sha_chain(m, b - 1, 1), sha_chain(m, b - 1, 2), sha_chain(m, b - 1, 3), sha_chain(m, b - 1, 4), sha_chain(m, b - 1, 5), sha_chain(m, b - 1, 6), sha_chain(m, b - 1, 7), m, b - 1, 64, j) & SHA_LOW
+    }
+}
+
+spec fn sha_word(m: &[u8], j: usize) -> usize { sha_chain(m, sha_count(m.len()), j) }
+
+spec fn sha_word_before(o: &[u32], x: usize) -> usize { if 1 <= x && x <= o.len() { o[x - 1] } else { 0 } }
+
+spec fn raw_message(s: &[u8], at: usize, i: usize) -> usize {
+    sha_byte_before(s, at + i * 4 + 1) * 16777216 + sha_byte_before(s, at + i * 4 + 2) * 65536 + sha_byte_before(s, at + i * 4 + 3) * 256 + sha_byte_before(s, at + i * 4 + 4)
+}
+
+spec fn raw_schedule(s: &[u8], at: usize, n: usize, i: usize) -> usize {
+    if n == 0 { 0 } else if i < n - 1 { raw_schedule(s, at, n - 1, i) } else if i < 16 { raw_message(s, at, i) } else {
+        sha_mixed(raw_schedule(s, at, n - 1, i - 16), raw_schedule(s, at, n - 1, i - 15), raw_schedule(s, at, n - 1, i - 7), raw_schedule(s, at, n - 1, i - 2))
+    }
+}
+
+spec fn raw_entry(s: &[u8], at: usize, i: usize) -> usize { raw_schedule(s, at, i + 1, i) }
+
+spec fn raw_rounds(o: &[u32], s: &[u8], at: usize, n: usize, j: usize) -> usize {
+    if n == 0 { sha_word_before(o, j + 1) } else if j == 0 {
+        sha_first_sum(raw_rounds(o, s, at, n - 1, 4), raw_rounds(o, s, at, n - 1, 5), raw_rounds(o, s, at, n - 1, 6), raw_rounds(o, s, at, n - 1, 7), SHA_ROUND[n - 1], raw_entry(s, at, n - 1))
+            + sha_second_sum(raw_rounds(o, s, at, n - 1, 0), raw_rounds(o, s, at, n - 1, 1), raw_rounds(o, s, at, n - 1, 2)) & SHA_LOW
+    } else if j == 4 {
+        raw_rounds(o, s, at, n - 1, 3)
+            + sha_first_sum(raw_rounds(o, s, at, n - 1, 4), raw_rounds(o, s, at, n - 1, 5), raw_rounds(o, s, at, n - 1, 6), raw_rounds(o, s, at, n - 1, 7), SHA_ROUND[n - 1], raw_entry(s, at, n - 1)) & SHA_LOW
+    } else { raw_rounds(o, s, at, n - 1, j - 1) }
+}
+
+lemma raw_full(o: &[u32], s: &[u8], at: usize, n: usize)
+    requires n <= 64, 64 <= n
+    ensures raw_rounds(o, s, at, n, 0) == raw_rounds(o, s, at, 64, 0), raw_rounds(o, s, at, n, 1) == raw_rounds(o, s, at, 64, 1), raw_rounds(o, s, at, n, 2) == raw_rounds(o, s, at, 64, 2), raw_rounds(o, s, at, n, 3) == raw_rounds(o, s, at, 64, 3), raw_rounds(o, s, at, n, 4) == raw_rounds(o, s, at, 64, 4), raw_rounds(o, s, at, n, 5) == raw_rounds(o, s, at, 64, 5), raw_rounds(o, s, at, n, 6) == raw_rounds(o, s, at, 64, 6), raw_rounds(o, s, at, n, 7) == raw_rounds(o, s, at, 64, 7)
+{}
+
+lemma raw_settled(s: &[u8], at: usize, n: usize, i: usize)
+    ensures i < n ==> raw_schedule(s, at, n, i) == raw_entry(s, at, i)
 {
-    return (x >> n | x << 32 - n) & LOW;
+    induction n;
+}
+
+lemma raw_first(s: &[u8], at: usize, i: usize)
+    requires i < 16
+    ensures raw_entry(s, at, i) == raw_message(s, at, i)
+{}
+
+lemma raw_mix(s: &[u8], at: usize, i: usize, a: usize, b: usize, c: usize, d: usize)
+    requires 16 <= i, raw_schedule(s, at, i, i - 16) == a, raw_schedule(s, at, i, i - 15) == b, raw_schedule(s, at, i, i - 7) == c, raw_schedule(s, at, i, i - 2) == d
+    ensures raw_schedule(s, at, i + 1, i) == sha_mixed(a, b, c, d)
+{}
+
+lemma raw_next(s: &[u8], at: usize, i: usize, a: usize, b: usize, c: usize, d: usize)
+    requires 16 <= i, raw_entry(s, at, i - 16) == a, raw_entry(s, at, i - 15) == b, raw_entry(s, at, i - 7) == c, raw_entry(s, at, i - 2) == d
+    ensures raw_entry(s, at, i) == sha_mixed(a, b, c, d)
+{
+    raw_settled(s, at, i, i - 16);
+    raw_settled(s, at, i, i - 15);
+    raw_settled(s, at, i, i - 7);
+    raw_settled(s, at, i, i - 2);
+    raw_mix(s, at, i, a, b, c, d);
+}
+
+lemma raw_round(o: &[u32], s: &[u8], at: usize, n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize)
+    requires raw_rounds(o, s, at, n, 0) == a, raw_rounds(o, s, at, n, 1) == b, raw_rounds(o, s, at, n, 2) == c, raw_rounds(o, s, at, n, 3) == d, raw_rounds(o, s, at, n, 4) == e, raw_rounds(o, s, at, n, 5) == f, raw_rounds(o, s, at, n, 6) == g, raw_rounds(o, s, at, n, 7) == h
+    ensures raw_rounds(o, s, at, n + 1, 0) == (sha_first_sum(e, f, g, h, SHA_ROUND[n], raw_entry(s, at, n)) + sha_second_sum(a, b, c) & SHA_LOW),
+        raw_rounds(o, s, at, n + 1, 4) == (d + sha_first_sum(e, f, g, h, SHA_ROUND[n], raw_entry(s, at, n)) & SHA_LOW),
+        raw_rounds(o, s, at, n + 1, 1) == a, raw_rounds(o, s, at, n + 1, 2) == b, raw_rounds(o, s, at, n + 1, 3) == c, raw_rounds(o, s, at, n + 1, 5) == e, raw_rounds(o, s, at, n + 1, 6) == f, raw_rounds(o, s, at, n + 1, 7) == g
+{}
+
+fn sha_far(x: usize) -> usize
+    requires x <= SHA_LOW
+    ensures result < 1 << 40, result == sha_small_far(x)
+{
+    return ((x >> 7 | x << 25) & SHA_LOW) ^ ((x >> 18 | x << 14) & SHA_LOW) ^ x >> 3;
+}
+
+fn sha_near(x: usize) -> usize
+    requires x <= SHA_LOW
+    ensures result < 1 << 40, result == sha_small_near(x)
+{
+    return ((x >> 17 | x << 15) & SHA_LOW) ^ ((x >> 19 | x << 13) & SHA_LOW) ^ x >> 10;
+}
+
+fn sha_front(x: usize) -> usize
+    requires x <= SHA_LOW
+    ensures result < 1 << 40, result == sha_large_a(x)
+{
+    return ((x >> 2 | x << 30) & SHA_LOW) ^ ((x >> 13 | x << 19) & SHA_LOW) ^ ((x >> 22 | x << 10) & SHA_LOW);
+}
+
+fn sha_back(x: usize) -> usize
+    requires x <= SHA_LOW
+    ensures result < 1 << 40, result == sha_large_e(x)
+{
+    return ((x >> 6 | x << 26) & SHA_LOW) ^ ((x >> 11 | x << 21) & SHA_LOW) ^ ((x >> 25 | x << 7) & SHA_LOW);
+}
+
+lemma sha_mixed_is(a: usize, b: usize, c: usize, d: usize, p: usize, q: usize)
+    requires p == sha_small_far(b), q == sha_small_near(d)
+    ensures (a + p + c + q & SHA_LOW) == sha_mixed(a, b, c, d)
+{}
+
+fn sha_mix(a: usize, b: usize, c: usize, d: usize) -> usize
+    requires a <= SHA_LOW, b <= SHA_LOW, c <= SHA_LOW, d <= SHA_LOW
+    ensures result <= SHA_LOW, result == sha_mixed(a, b, c, d)
+{
+    let p = sha_far(b);
+    let q = sha_near(d);
+    sha_mixed_is(a, b, c, d, p, q);
+    let all = a + p + c + q & SHA_LOW;
+    return all;
+}
+
+lemma sha_first_is(e: usize, f: usize, g: usize, h: usize, k: usize, x: usize, p: usize, q: usize)
+    requires p == sha_large_e(e), q == sha_choice(e, f, g)
+    ensures h + p + q + k + x == sha_first_sum(e, f, g, h, k, x)
+{}
+
+fn sha_first_of(e: usize, f: usize, g: usize, h: usize, k: usize, x: usize) -> usize
+    requires e <= SHA_LOW, f <= SHA_LOW, g <= SHA_LOW, h <= SHA_LOW, k <= SHA_LOW, x <= SHA_LOW
+    ensures result < 1 << 42, result == sha_first_sum(e, f, g, h, k, x)
+{
+    let p = sha_back(e);
+    let q = g ^ e & (f ^ g);
+    sha_first_is(e, f, g, h, k, x, p, q);
+    let all = h + p + q + k + x;
+    return all;
+}
+
+lemma sha_second_is(a: usize, b: usize, c: usize, p: usize, q: usize)
+    requires p == sha_large_a(a), q == sha_majority(a, b, c)
+    ensures p + q == sha_second_sum(a, b, c)
+{}
+
+fn sha_second_of(a: usize, b: usize, c: usize) -> usize
+    requires a <= SHA_LOW, b <= SHA_LOW, c <= SHA_LOW
+    ensures result < 1 << 42, result == sha_second_sum(a, b, c)
+{
+    let p = sha_front(a);
+    let q = a & b | c & (a | b);
+    sha_second_is(a, b, c, p, q);
+    let all = p + q;
+    return all;
 }
 
 fn sha_keys(w: &mut [u32]) -> usize
     requires w.len() >= SHA_ROOM
+    ensures forall i in 0..SHA_DIGEST: w[i] == SHA_START[i], forall i in SHA_ROOM..w.len(): w[i] == old(w[i])
 {
-    w[0] = 1779033703;
-    w[1] = 3144134277;
-    w[2] = 1013904242;
-    w[3] = 2773480762;
-    w[4] = 1359893119;
-    w[5] = 2600822924;
-    w[6] = 528734635;
-    w[7] = 1541459225;
-    w[72] = 1116352408;
-    w[73] = 1899447441;
-    w[74] = 3049323471;
-    w[75] = 3921009573;
-    w[76] = 961987163;
-    w[77] = 1508970993;
-    w[78] = 2453635748;
-    w[79] = 2870763221;
-    w[80] = 3624381080;
-    w[81] = 310598401;
-    w[82] = 607225278;
-    w[83] = 1426881987;
-    w[84] = 1925078388;
-    w[85] = 2162078206;
-    w[86] = 2614888103;
-    w[87] = 3248222580;
-    w[88] = 3835390401;
-    w[89] = 4022224774;
-    w[90] = 264347078;
-    w[91] = 604807628;
-    w[92] = 770255983;
-    w[93] = 1249150122;
-    w[94] = 1555081692;
-    w[95] = 1996064986;
-    w[96] = 2554220882;
-    w[97] = 2821834349;
-    w[98] = 2952996808;
-    w[99] = 3210313671;
-    w[100] = 3336571891;
-    w[101] = 3584528711;
-    w[102] = 113926993;
-    w[103] = 338241895;
-    w[104] = 666307205;
-    w[105] = 773529912;
-    w[106] = 1294757372;
-    w[107] = 1396182291;
-    w[108] = 1695183700;
-    w[109] = 1986661051;
-    w[110] = 2177026350;
-    w[111] = 2456956037;
-    w[112] = 2730485921;
-    w[113] = 2820302411;
-    w[114] = 3259730800;
-    w[115] = 3345764771;
-    w[116] = 3516065817;
-    w[117] = 3600352804;
-    w[118] = 4094571909;
-    w[119] = 275423344;
-    w[120] = 430227734;
-    w[121] = 506948616;
-    w[122] = 659060556;
-    w[123] = 883997877;
-    w[124] = 958139571;
-    w[125] = 1322822218;
-    w[126] = 1537002063;
-    w[127] = 1747873779;
-    w[128] = 1955562222;
-    w[129] = 2024104815;
-    w[130] = 2227730452;
-    w[131] = 2361852424;
-    w[132] = 2428436474;
-    w[133] = 2756734187;
-    w[134] = 3204031479;
-    w[135] = 3329325298;
+    for i in 0..SHA_DIGEST
+        invariant forall k in 0..i: w[k] == SHA_START[k], forall k in SHA_ROOM..w.len(): w[k] == old(w[k])
+    {
+        w[i] = SHA_START[i];
+    }
+    return 0;
+}
+
+fn sha_fill(text: &[u8], at: usize, w: &mut [u32]) -> usize
+    requires w.len() >= SHA_ROOM, at + 64 <= text.len()
+    ensures forall i in 0..64: w[SHA_DIGEST + i] == raw_entry(text, at, i), forall k in 0..SHA_DIGEST: w[k] == old(w[k]), forall k in SHA_ROOM..w.len(): w[k] == old(w[k])
+{
+    for i in 0..16
+        invariant forall k in 0..i: w[SHA_DIGEST + k] == raw_entry(text, at, k), forall k in 0..SHA_DIGEST: w[k] == old(w[k]), forall k in SHA_ROOM..w.len(): w[k] == old(w[k])
+    {
+        let j = at + i * 4;
+        raw_first(text, at, i);
+        w[SHA_DIGEST + i] = text[j] * 16777216 + text[j + 1] * 65536 + text[j + 2] * 256 + text[j + 3];
+    }
+    for i in 16..64
+        invariant forall k in 0..i: w[SHA_DIGEST + k] == raw_entry(text, at, k), forall k in 0..SHA_DIGEST: w[k] == old(w[k]), forall k in SHA_ROOM..w.len(): w[k] == old(w[k])
+    {
+        let a = w[SHA_DIGEST + i - 16];
+        let b = w[SHA_DIGEST + i - 15];
+        let c = w[SHA_DIGEST + i - 7];
+        let d = w[SHA_DIGEST + i - 2];
+        raw_next(text, at, i, a, b, c, d);
+        let next = sha_mix(a, b, c, d);
+        w[SHA_DIGEST + i] = next;
+    }
     return 0;
 }
 
 fn sha_block(text: &[u8], at: usize, w: &mut [u32]) -> usize
     requires w.len() >= SHA_ROOM, at + 64 <= text.len()
+    ensures w[0] == (old(w[0]) + raw_rounds(old(w), text, at, 64, 0) & SHA_LOW), w[1] == (old(w[1]) + raw_rounds(old(w), text, at, 64, 1) & SHA_LOW), w[2] == (old(w[2]) + raw_rounds(old(w), text, at, 64, 2) & SHA_LOW), w[3] == (old(w[3]) + raw_rounds(old(w), text, at, 64, 3) & SHA_LOW), w[4] == (old(w[4]) + raw_rounds(old(w), text, at, 64, 4) & SHA_LOW), w[5] == (old(w[5]) + raw_rounds(old(w), text, at, 64, 5) & SHA_LOW), w[6] == (old(w[6]) + raw_rounds(old(w), text, at, 64, 6) & SHA_LOW), w[7] == (old(w[7]) + raw_rounds(old(w), text, at, 64, 7) & SHA_LOW),
+        forall i in SHA_ROOM..w.len(): w[i] == old(w[i])
 {
-    for i in 0..16 {
-        let j = at + i * 4;
-        w[DIGEST + i] = text[j] << 24 | text[j + 1] << 16 | text[j + 2] << 8 | text[j + 3];
-    }
-    for i in 16..64 {
-        let x = w[DIGEST + i - 15];
-        let y = w[DIGEST + i - 2];
-        let p1 = turn(x, 7);
-        let p2 = turn(x, 18);
-        let q1 = turn(y, 17);
-        let q2 = turn(y, 19);
-        w[DIGEST + i] = w[DIGEST + i - 16] + (p1 ^ p2 ^ x >> 3) + w[DIGEST + i - 7] + (q1 ^ q2 ^ y >> 10) & LOW;
-    }
+    snapshot o = w;
+    let full = sha_fill(text, at, w);
     let mut a = w[0];
     let mut b = w[1];
     let mut c = w[2];
@@ -112,35 +271,275 @@ fn sha_block(text: &[u8], at: usize, w: &mut [u32]) -> usize
     let mut f = w[5];
     let mut g = w[6];
     let mut h = w[7];
-    for i in 0..64
-        invariant a <= LOW, b <= LOW, c <= LOW, d <= LOW, e <= LOW, f <= LOW, g <= LOW, h <= LOW
+    let mut i = 0;
+    while i < 64
+        invariant i <= 64, w.len() >= SHA_ROOM, a <= SHA_LOW, b <= SHA_LOW, c <= SHA_LOW, d <= SHA_LOW, e <= SHA_LOW, f <= SHA_LOW, g <= SHA_LOW, h <= SHA_LOW,
+            a == raw_rounds(o, text, at, i, 0), b == raw_rounds(o, text, at, i, 1), c == raw_rounds(o, text, at, i, 2), d == raw_rounds(o, text, at, i, 3), e == raw_rounds(o, text, at, i, 4), f == raw_rounds(o, text, at, i, 5), g == raw_rounds(o, text, at, i, 6), h == raw_rounds(o, text, at, i, 7)
     {
-        let r1 = turn(e, 6);
-        let r2 = turn(e, 11);
-        let r3 = turn(e, 25);
-        let t = h + (r1 ^ r2 ^ r3) + (g ^ e & (f ^ g)) + w[KEYS + i] + w[DIGEST + i];
-        let s1 = turn(a, 2);
-        let s2 = turn(a, 13);
-        let s3 = turn(a, 22);
-        let u = (s1 ^ s2 ^ s3) + (a & b | c & (a | b));
+        raw_round(o, text, at, i, a, b, c, d, e, f, g, h);
+        let t = sha_first_of(e, f, g, h, SHA_ROUND[i], w[SHA_DIGEST + i]);
+        let u = sha_second_of(a, b, c);
         h = g;
         g = f;
         f = e;
-        e = d + t & LOW;
+        e = d + t & SHA_LOW;
         d = c;
         c = b;
         b = a;
-        a = t + u & LOW;
+        a = t + u & SHA_LOW;
+        i = i + 1;
     }
-    w[0] = w[0] + a & LOW;
-    w[1] = w[1] + b & LOW;
-    w[2] = w[2] + c & LOW;
-    w[3] = w[3] + d & LOW;
-    w[4] = w[4] + e & LOW;
-    w[5] = w[5] + f & LOW;
-    w[6] = w[6] + g & LOW;
-    w[7] = w[7] + h & LOW;
+    raw_full(o, text, at, i);
+    assert a == raw_rounds(o, text, at, 64, 0);
+    assert b == raw_rounds(o, text, at, 64, 1);
+    assert c == raw_rounds(o, text, at, 64, 2);
+    assert d == raw_rounds(o, text, at, 64, 3);
+    assert e == raw_rounds(o, text, at, 64, 4);
+    assert f == raw_rounds(o, text, at, 64, 5);
+    assert g == raw_rounds(o, text, at, 64, 6);
+    assert h == raw_rounds(o, text, at, 64, 7);
+    assert w[0] == o[0];
+    assert w[1] == o[1];
+    assert w[2] == o[2];
+    assert w[3] == o[3];
+    assert w[4] == o[4];
+    assert w[5] == o[5];
+    assert w[6] == o[6];
+    assert w[7] == o[7];
+    w[0] = w[0] + a & SHA_LOW;
+    w[1] = w[1] + b & SHA_LOW;
+    w[2] = w[2] + c & SHA_LOW;
+    w[3] = w[3] + d & SHA_LOW;
+    w[4] = w[4] + e & SHA_LOW;
+    w[5] = w[5] + f & SHA_LOW;
+    w[6] = w[6] + g & SHA_LOW;
+    w[7] = w[7] + h & SHA_LOW;
     return 0;
+}
+
+lemma sha_word_link(s: &[u8], at: usize, m: &[u8], b: usize, i: usize)
+    requires forall q in 0..64: sha_byte_before(s, at + q + 1) == sha_padded(m, b * 64 + q)
+    ensures i < 16 ==> raw_message(s, at, i) == sha_message(m, b, i)
+{}
+
+lemma sha_schedule_step(s: &[u8], at: usize, m: &[u8], b: usize, n: usize, i: usize)
+    requires forall q in 0..64: sha_byte_before(s, at + q + 1) == sha_padded(m, b * 64 + q), forall q in 0..n: raw_schedule(s, at, n, q) == sha_schedule(m, b, n, q)
+    ensures i < n + 1 ==> raw_schedule(s, at, n + 1, i) == sha_schedule(m, b, n + 1, i)
+{
+    sha_word_link(s, at, m, b, i);
+}
+
+lemma sha_schedule_link(s: &[u8], at: usize, m: &[u8], b: usize, n: usize)
+    requires forall q in 0..64: sha_byte_before(s, at + q + 1) == sha_padded(m, b * 64 + q)
+    ensures forall q in 0..n: raw_schedule(s, at, n, q) == sha_schedule(m, b, n, q)
+{
+    induction n;
+    forall q in 0..n: sha_schedule_step(s, at, m, b, n - 1, q);
+}
+
+lemma sha_value_link(s: &[u8], at: usize, m: &[u8], b: usize, i: usize)
+    requires forall q in 0..64: sha_byte_before(s, at + q + 1) == sha_padded(m, b * 64 + q)
+    ensures raw_entry(s, at, i) == sha_entry(m, b, i)
+{
+    sha_schedule_link(s, at, m, b, i + 1);
+}
+
+lemma sha_start_link(o: &[u32], m: &[u8], b: usize, j: usize)
+    requires forall q in 0..8: sha_word_before(o, q + 1) == sha_chain(m, b, q)
+    ensures j < 8 ==> sha_word_before(o, j + 1) == sha_pick(sha_chain(m, b, 0), sha_chain(m, b, 1), sha_chain(m, b, 2), sha_chain(m, b, 3), sha_chain(m, b, 4), sha_chain(m, b, 5), sha_chain(m, b, 6), sha_chain(m, b, 7), j)
+{}
+
+lemma sha_round_step(o: &[u32], s: &[u8], at: usize, m: &[u8], b: usize, n: usize, j: usize)
+    requires forall q in 0..64: sha_byte_before(s, at + q + 1) == sha_padded(m, b * 64 + q), forall q in 0..8: raw_rounds(o, s, at, n, q) == sha_rounds(sha_chain(m, b, 0), sha_chain(m, b, 1), sha_chain(m, b, 2), sha_chain(m, b, 3), sha_chain(m, b, 4), sha_chain(m, b, 5), sha_chain(m, b, 6), sha_chain(m, b, 7), m, b, n, q)
+    ensures j < 8 ==> raw_rounds(o, s, at, n + 1, j) == sha_rounds(sha_chain(m, b, 0), sha_chain(m, b, 1), sha_chain(m, b, 2), sha_chain(m, b, 3), sha_chain(m, b, 4), sha_chain(m, b, 5), sha_chain(m, b, 6), sha_chain(m, b, 7), m, b, n + 1, j)
+{
+    sha_value_link(s, at, m, b, n);
+}
+
+lemma sha_round_link(o: &[u32], s: &[u8], at: usize, m: &[u8], b: usize, n: usize)
+    requires forall q in 0..64: sha_byte_before(s, at + q + 1) == sha_padded(m, b * 64 + q), forall q in 0..8: sha_word_before(o, q + 1) == sha_chain(m, b, q)
+    ensures forall q in 0..8: raw_rounds(o, s, at, n, q) == sha_rounds(sha_chain(m, b, 0), sha_chain(m, b, 1), sha_chain(m, b, 2), sha_chain(m, b, 3), sha_chain(m, b, 4), sha_chain(m, b, 5), sha_chain(m, b, 6), sha_chain(m, b, 7), m, b, n, q)
+{
+    induction n;
+    forall q in 0..8: sha_start_link(o, m, b, q);
+    forall q in 0..8: sha_round_step(o, s, at, m, b, n - 1, q);
+}
+
+spec fn sha_held(w: &[u32], m: &[u8], b: usize) -> bool {
+    sha_word_before(w, 1) == sha_chain(m, b, 0) && sha_word_before(w, 2) == sha_chain(m, b, 1) && sha_word_before(w, 3) == sha_chain(m, b, 2) && sha_word_before(w, 4) == sha_chain(m, b, 3) && sha_word_before(w, 5) == sha_chain(m, b, 4) && sha_word_before(w, 6) == sha_chain(m, b, 5) && sha_word_before(w, 7) == sha_chain(m, b, 6) && sha_word_before(w, 8) == sha_chain(m, b, 7)
+}
+
+lemma sha_held_each(w: &[u32], m: &[u8], b: usize, j: usize)
+    requires sha_held(w, m, b) == true
+    ensures j < 8 ==> sha_word_before(w, j + 1) == sha_chain(m, b, j)
+{
+    if j == 0 {} else {
+    if j == 1 {} else {
+    if j == 2 {} else {
+    if j == 3 {} else {
+    if j == 4 {} else {
+    if j == 5 {} else {
+    if j == 6 {} else {
+    } } } } } } } 
+}
+
+lemma sha_held_step(o: &[u32], w: &[u32], s: &[u8], at: usize, m: &[u8], b: usize, j: usize)
+    requires j < 8, j < o.len(), j < w.len(), sha_word_before(o, j + 1) == sha_chain(m, b, j), raw_rounds(o, s, at, 64, j) == sha_rounds(sha_chain(m, b, 0), sha_chain(m, b, 1), sha_chain(m, b, 2), sha_chain(m, b, 3), sha_chain(m, b, 4), sha_chain(m, b, 5), sha_chain(m, b, 6), sha_chain(m, b, 7), m, b, 64, j),
+        w[j] == (o[j] + raw_rounds(o, s, at, 64, j) & SHA_LOW)
+    ensures sha_word_before(w, j + 1) == sha_chain(m, b + 1, j)
+{}
+
+lemma sha_held_next(o: &[u32], w: &[u32], s: &[u8], at: usize, m: &[u8], b: usize)
+    requires forall q in 0..64: sha_byte_before(s, at + q + 1) == sha_padded(m, b * 64 + q), sha_held(o, m, b) == true, o.len() >= 8, w.len() >= 8,
+        w[0] == (o[0] + raw_rounds(o, s, at, 64, 0) & SHA_LOW), w[1] == (o[1] + raw_rounds(o, s, at, 64, 1) & SHA_LOW), w[2] == (o[2] + raw_rounds(o, s, at, 64, 2) & SHA_LOW), w[3] == (o[3] + raw_rounds(o, s, at, 64, 3) & SHA_LOW), w[4] == (o[4] + raw_rounds(o, s, at, 64, 4) & SHA_LOW), w[5] == (o[5] + raw_rounds(o, s, at, 64, 5) & SHA_LOW), w[6] == (o[6] + raw_rounds(o, s, at, 64, 6) & SHA_LOW), w[7] == (o[7] + raw_rounds(o, s, at, 64, 7) & SHA_LOW)
+    ensures sha_held(w, m, b + 1) == true
+{
+    forall q in 0..8: sha_held_each(o, m, b, q);
+    sha_round_link(o, s, at, m, b, 64);
+    sha_held_step(o, w, s, at, m, b, 0);
+    sha_held_step(o, w, s, at, m, b, 1);
+    sha_held_step(o, w, s, at, m, b, 2);
+    sha_held_step(o, w, s, at, m, b, 3);
+    sha_held_step(o, w, s, at, m, b, 4);
+    sha_held_step(o, w, s, at, m, b, 5);
+    sha_held_step(o, w, s, at, m, b, 6);
+    sha_held_step(o, w, s, at, m, b, 7);
+}
+
+lemma sha_held_first(w: &[u32], m: &[u8])
+    requires w.len() >= 8, forall q in 0..8: w[q] == SHA_START[q]
+    ensures sha_held(w, m, 0) == true
+{}
+
+lemma sha_inside(m: &[u8], at: usize, b: usize, i: usize)
+    requires at == b * 64, at + 64 <= m.len()
+    ensures i < 64 ==> sha_byte_before(m, at + i + 1) == sha_padded(m, b * 64 + i)
+{}
+
+lemma sha_held_same(o: &[u32], w: &[u32], m: &[u8], b: usize)
+    requires sha_held(o, m, b) == true, o.len() == w.len(), w.len() >= 8, forall q in 0..8: w[q] == o[q]
+    ensures sha_held(w, m, b) == true
+{}
+
+fn sha_blocks(text: &[u8], w: &mut [u32]) -> usize
+    requires w.len() >= SHA_ROOM, text.len() < 1 << 60, sha_held(w, text, 0) == true
+    ensures result * 64 <= text.len(), text.len() - result * 64 < 64, sha_held(w, text, result) == true,
+        forall i in SHA_ROOM..w.len(): w[i] == old(w[i])
+{
+    let n = text.len();
+    let mut at = 0;
+    let mut b = 0;
+    while n - at >= 64
+        invariant at <= n, n == text.len(), at == b * 64, sha_held(w, text, b) == true, forall i in SHA_ROOM..w.len(): w[i] == old(w[i])
+    {
+        snapshot o = w;
+        let done = sha_block(text, at, w);
+        forall q in 0..64: sha_inside(text, at, b, q);
+        sha_held_next(o, w, text, at, text, b);
+        at = at + 64;
+        b = b + 1;
+    }
+    return b;
+}
+
+lemma sha_pad_text(m: &[u8], b: usize, i: usize)
+    requires b * 64 + i < m.len()
+    ensures sha_padded(m, b * 64 + i) == m[b * 64 + i]
+{}
+
+lemma sha_pad_mark(m: &[u8], b: usize, i: usize)
+    requires b * 64 + i == m.len()
+    ensures sha_padded(m, b * 64 + i) == 128
+{}
+
+lemma sha_pad_zero(m: &[u8], b: usize, end: usize, i: usize)
+    requires b * 64 + end == sha_count(m.len()) * 64, m.len() < b * 64 + i, i + 8 < end
+    ensures sha_padded(m, b * 64 + i) == 0
+{}
+
+lemma sha_pad_size(m: &[u8], b: usize, end: usize, i: usize, x: usize)
+    requires b * 64 + end == sha_count(m.len()) * 64, m.len() < b * 64 + i, end <= i + 8, i < end, x <= 56, x == (end - 1 - i) * 8,
+        x == (sha_count(m.len()) * 64 - 1 - (b * 64 + i)) * 8
+    ensures sha_padded(m, b * 64 + i) == (m.len() * 8 >> x & 255)
+{}
+
+lemma sha_pad_shift(n: usize, b: usize, end: usize, i: usize, x: usize)
+    requires b * 64 + end == n * 64, end <= i + 8, i < end, x == (end - 1 - i) * 8
+    ensures x <= 56, x == (n * 64 - 1 - (b * 64 + i)) * 8
+{}
+
+lemma sha_pad_end(n: usize, b: usize, more: usize)
+    requires b * 64 <= n, n - b * 64 < 64, more == 1 && n - b * 64 < 56 || more == 2 && 56 <= n - b * 64
+    ensures b + more == sha_count(n)
+{}
+
+fn sha_size_byte(text: &[u8], b: usize, end: usize, i: usize) -> usize
+    requires text.len() < 1 << 60, b < 1 << 54, end <= 128, b * 64 + end == sha_count(text.len()) * 64, text.len() < b * 64 + i, end <= i + 8, i < end
+    ensures result <= 255, result == sha_padded(text, b * 64 + i)
+{
+    let x = (end - 1 - i) * 8;
+    sha_pad_shift(sha_count(text.len()), b, end, i, x);
+    sha_pad_size(text, b, end, i, x);
+    let y = text.len() * 8 >> x & 255;
+    return y;
+}
+
+lemma sha_pad_grown(o: &[u8], t: &[u8], m: &[u8], b: usize, i: usize, k: usize)
+    requires i < t.len(), i < o.len(), forall q in 0..i: o[q] == sha_padded(m, b * 64 + q), forall q in 0..i: t[q] == o[q], t[i] == sha_padded(m, b * 64 + i), k < i + 1
+    ensures t[k] == sha_padded(m, b * 64 + k)
+{
+    if k == i {} else {}
+}
+
+fn sha_size(text: &[u8], b: usize, end: usize, from: usize, tail: &mut [u8]) -> usize
+    requires tail.len() >= 128, text.len() < 1 << 60, b < 1 << 54, end <= 128, b * 64 + end == sha_count(text.len()) * 64, text.len() < b * 64 + from,
+        end <= from + 8, from <= end, forall k in 0..from: tail[k] == sha_padded(text, b * 64 + k)
+    ensures forall k in 0..end: tail[k] == sha_padded(text, b * 64 + k)
+{
+    let mut i = from;
+    while i < end
+        invariant from <= i, i <= end, forall k in 0..i: tail[k] == sha_padded(text, b * 64 + k)
+    {
+        let y = sha_size_byte(text, b, end, i);
+        snapshot o = tail;
+        tail[i] = y;
+        forall k in 0..i + 1: sha_pad_grown(o, tail, text, b, i, k);
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn sha_pad(text: &[u8], b: usize, tail: &mut [u8]) -> usize
+    requires tail.len() >= 128, b * 64 <= text.len(), text.len() - b * 64 < 64, text.len() < 1 << 60
+    ensures result <= 2, b + result == sha_count(text.len()), forall q in 0..result * 64: tail[q] == sha_padded(text, b * 64 + q)
+{
+    let n = text.len();
+    let at = b * 64;
+    let left = n - at;
+    let mut more = 1;
+    if left >= 56 { more = 2; }
+    let end = more * 64;
+    sha_pad_end(n, b, more);
+    let mut i = 0;
+    while i < left
+        invariant i <= left, forall k in 0..i: tail[k] == sha_padded(text, b * 64 + k)
+    {
+        sha_pad_text(text, b, i);
+        tail[i] = text[at + i];
+        i = i + 1;
+    }
+    sha_pad_mark(text, b, i);
+    tail[i] = 128;
+    i = i + 1;
+    while i + 8 < end
+        invariant left < i, i + 8 <= end, forall k in 0..i: tail[k] == sha_padded(text, b * 64 + k)
+    {
+        sha_pad_zero(text, b, end, i);
+        tail[i] = 0;
+        i = i + 1;
+    }
+    let done = sha_size(text, b, end, i, tail);
+    return more;
 }
 
 fn sha_on(text: &[u8], from: usize, to: usize, w: &mut [u32]) -> usize
@@ -172,26 +571,52 @@ fn sha_end(text: &[u8], from: usize, to: usize, n: usize, w: &mut [u32], tail: &
     return 0;
 }
 
+lemma sha_tail_byte(s: &[u8], m: &[u8], b: usize, k: usize, n: usize, i: usize)
+    requires forall q in 0..n * 64: s[q] == sha_padded(m, b * 64 + q), k < n, n * 64 <= s.len(), i < 64
+    ensures sha_byte_before(s, k * 64 + i + 1) == sha_padded(m, (b + k) * 64 + i)
+{
+    sha_tail_same(m, b * 64 + (k * 64 + i), (b + k) * 64 + i);
+}
+
+lemma sha_tail_same(m: &[u8], x: usize, y: usize)
+    requires x == y
+    ensures sha_padded(m, x) == sha_padded(m, y)
+{}
+
+lemma sha_word_is(w: &[u32], m: &[u8], b: usize, j: usize)
+    requires sha_held(w, m, b) == true, b == sha_count(m.len()), j < 8, w.len() >= 8
+    ensures w[j] == sha_word(m, j)
+{
+    sha_held_each(w, m, b, j);
+}
+
+fn sha_rest(text: &[u8], tail: &[u8], b: usize, n: usize, w: &mut [u32]) -> usize
+    requires w.len() >= SHA_ROOM, n <= 2, n * 64 <= tail.len(), b < 1 << 54, sha_held(w, text, b) == true,
+        forall q in 0..n * 64: tail[q] == sha_padded(text, b * 64 + q)
+    ensures result == b + n, sha_held(w, text, result) == true, forall i in SHA_ROOM..w.len(): w[i] == old(w[i])
+{
+    let mut k = 0;
+    while k < n
+        invariant k <= n, sha_held(w, text, b + k) == true, forall i in SHA_ROOM..w.len(): w[i] == old(w[i])
+    {
+        snapshot o = w;
+        let done = sha_block(tail, k * 64, w);
+        forall q in 0..64: sha_tail_byte(tail, text, b, k, n, q);
+        sha_held_next(o, w, tail, k * 64, text, b + k);
+        k = k + 1;
+    }
+    return b + k;
+}
+
 pub fn sha256(text: &[u8], w: &mut [u32], tail: &mut [u8]) -> usize
     requires w.len() >= SHA_ROOM, tail.len() >= 128, text.len() < 1 << 60
+    ensures forall j in 0..SHA_DIGEST: w[j] == sha_word(text, j), forall i in SHA_ROOM..w.len(): w[i] == old(w[i])
 {
     let start = sha_keys(w);
-    let n = text.len();
-    let mut at = 0;
-    while n - at >= 64
-        invariant at <= n, n == text.len()
-    {
-        let done = sha_block(text, at, w);
-        at = at + 64;
-    }
-    let left = n - at;
-    for i in 0..128 { tail[i] = 0; }
-    for i in 0..left { tail[i] = text[at + i]; }
-    tail[left] = 128;
-    let mut end = 64;
-    if left >= 56 { end = 128; }
-    for i in 0..8 { tail[end - 1 - i] = n * 8 >> i * 8 & 255; }
-    let one = sha_block(tail, 0, w);
-    if end == 128 { let two = sha_block(tail, 64, w); }
+    sha_held_first(w, text);
+    let mut b = sha_blocks(text, w);
+    let end = sha_pad(text, b, tail);
+    b = sha_rest(text, tail, b, end, w);
+    forall j in 0..8: sha_word_is(w, text, b, j);
     return 0;
 }

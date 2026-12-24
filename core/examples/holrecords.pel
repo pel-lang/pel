@@ -8,37 +8,392 @@ use sha256;
 use verdict;
 use moved;
 use forget;
+use undo;
+use window;
+use vouch;
+use kept;
 use parts;
+
+
+fn show_first(path: &[u8], m: &[u32], out: &mut [u8]) -> usize with io
+    requires m.len() > STATE + TABLE + 1, LINE <= out.len()
+    ensures io.got == old(io.got), io.ended == old(io.ended)
+{
+    let e1 = write_all(OUTPUT, path);
+    if e1 != 0 { return FAILED; }
+    let e2 = show_counts(m[0..HEAD], out, m[STATE + REPORTED], m[STATE + NODES]);
+    if e2 != 0 { return FAILED; }
+    let e3 = show_names(m[STATE..m.len()], out);
+    if e3 != 0 { return FAILED; }
+    return ACCEPTED;
+}
+
+fn first_tables(m: &mut [u32], told: &mut [u32], path: &[u8], out: &mut [u8], count: usize) -> bool with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, LINE <= out.len(), count < NONE,
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
+        forall x in 0..LOGIC_END: sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true
+    ensures forall x in 0..LOGIC_END: result == true ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, LOGIC_END) == true,
+        io.got == old(io.got), io.ended == old(io.ended), m[STATE + FILE] == old(m[STATE + FILE]), result == true ==> m[0] == count + 1,
+        result == true ==> m[STATE + NODES] < NONE,
+        result == true ==> m[STATE + NODES] * 8 <= MEMO - STORE,
+        result == true ==> m[STATE + SP] <= ROOM,
+        result == true ==> m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: result == true ==> placed(m[HEAD..STORE], m[STORE..MEMO], i) == true,
+        forall i in 0..m[STATE + NODES]: result == true ==> new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: result == true ==> fine(m[STORE..MEMO], i) == true,
+        forall i in 0..STATE - MEMO: result == true ==> aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: result == true ==> row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
+        result == true ==> m[STATE + WORDS] != 0,
+        result == true ==> m[STATE + WORDS] <= 524288,
+        result == true ==> m[STATE + WORDS + 1] <= TABLE - WORDS,
+        forall x in 0..m[STATE + WORDS]: result == true ==> others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true,
+        forall x in 0..m[STATE + WORDS]: result == true ==> stored_name(m[STATE + WORDS..STATE + TABLE], x) == true,
+        result == true ==> fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true,
+        forall y in 0..NAMED_ROOM: result == true ==> proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true
+{
+    let good = words_good(path[0..0], m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()]);
+    if good == false { return false; }
+    snapshot p = m;
+    let clear = wipe(told, 0, NAMED_ROOM);
+    let shown = show_first(path, m, out);
+    if shown != 0 { return false; }
+    m[0] = count + 1;
+    same_store(p, m);
+    forall y in 0..NAMED_ROOM: typed_even(p[STATE + BOOK..STATE + WORDS], m[STATE + BOOK..STATE + WORDS], y);
+    forall y in 0..m[STATE + WORDS]: names_even(p[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], y);
+    fixed_even(p[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], 7);
+    forall x in 0..LOGIC_END: same_sworn(p, m, told, io.input, x, LOGIC_END);
+    return true;
+}
+
+fn first_names(m: &[u32], text: &[u8], n: usize) -> bool with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, text.len() <= LOGIC_END, text.len() <= io.input.len(), forall i in 0..text.len(): io.input[i] == text[i], n <= BOOK - LOG, m[STATE + LOOSE] == 1,
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
+        n + 1 == breaks(text, text.len()),
+        line_start(text, m[STATE + TABLE..m.len()], n) == text.len(),
+        forall k in 0..n: line_matches(text, m[STATE + TABLE..m.len()], k) == true,
+        forall k in 0..n: start_at(m[STATE + TABLE..m.len()], k) == slot(m[STATE + TABLE..m.len()], k),
+        forall k in 0..n: told(m[STORE..MEMO], m[STATE + NODES], 1, m[STATE..STATE + LOG], m[STATE + LOG..STATE + BOOK], m[STATE + BOOK..STATE + WORDS], m[STATE + TABLE..m.len()], m[STATE + WORDS..STATE + TABLE], k) == true,
+        forall k in 0..n: line_named(text, m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()], k, drawn(m[STATE + TABLE..m.len()], slot(m[STATE + TABLE..m.len()], k)) / 64) == true
+    ensures io.got == old(io.got), io.ended == old(io.ended), forall x in 0..text.len(): result == true ==> sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true
+{
+    if text.len() < 10 { return false; }
+    let top = first_line(text);
+    if top == false { return false; }
+    let good = words_good(text, m[STATE + WORDS..STATE + TABLE], m[STATE + TABLE..m.len()]);
+    if good == false { return false; }
+    top_line(text, io.input, 0);
+    forall x in 0..NAMED_ROOM: row_whole(m[STATE + BOOK..STATE + WORDS], x);
+    forall x in 0..10: top_quiet(text, io.input, m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], m[STATE + WORDS..STATE + TABLE], x);
+    forall k in 0..breaks(text, text.len()) - 1: define_shown(m[STORE..MEMO], m[STATE + BOOK..STATE + WORDS], m[STATE + NODES], m[STATE..STATE + LOG], m[STATE + LOG..STATE + BOOK], text, m[STATE + TABLE..m.len()], m[STATE + WORDS..STATE + TABLE], io.input, 0, k, 1);
+    forall x in 10..text.len(): part_defined(m[STORE..MEMO], m[STATE + BOOK..STATE + WORDS], m[STATE + NODES], text, m[STATE + TABLE..m.len()], m[STATE + WORDS..STATE + TABLE], io.input, 0, x, 1);
+    forall x in 10..text.len(): sworn_wide(m[STORE..MEMO], m[STATE + BOOK..STATE + WORDS], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x);
+    return true;
+}
+
+lemma row_whole(b: &[u32], x: usize)
+    requires row_typed(b, x) == true
+    ensures at_cell(b, x * 4) != 0 ==> at_cell(b, x * 4 + 2) != 0
+{}
+
+lemma top_quiet(t: &[u8], u: &[u8], a: &[u32], b: &[u32], n: usize, w: &[u32], x: usize)
+    requires top_bytes(t) == true, 10 <= u.len(), forall i in 0..10: u[i] == t[i]
+    ensures x < 10 ==> sworn(a, b, n, u, w, x) == true
+{
+    top_line(t, u, 0);
+    if x == 0 { sworn_quiet(a, b, n, u, w, x); } else {
+        if x < 10 {
+            quiet_at(u, 0, 9, x);
+            sworn_quiet(a, b, n, u, w, x);
+        } else {}
+    }
+}
+
+lemma sworn_wide(a: &[u32], b: &[u32], c: &[u32], n: usize, u: &[u8], w: &[u32], x: usize)
+    requires n * 8 <= a.len(), b.len() == 4194304, c.len() >= 4194304, forall y in 0..4194304: c[y] == b[y]
+    ensures sworn(a, b, n, u, w, x) == true ==> sworn(a, c, n, u, w, x) == true
+{
+    defined_grow(a, a, b, c, n, n, u, w, x);
+    if def_line(u, x) == true {} else {}
+}
+
+lemma same_sworn(o: &[u32], m: &[u32], told: &[u32], u: &[u8], h: usize, z: usize)
+    requires m.len() == o.len(), m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, forall j in HEAD..STATE: m[j] == o[j], forall j in STATE + BOOK..STATE + TABLE: m[j] == o[j], m[STATE + NODES] == o[STATE + NODES], m[STATE + SP] == o[STATE + SP], m[STATE + AGE] == o[STATE + AGE], o[STATE + NODES] * 8 <= MEMO - STORE
+    ensures h < z && sworn(o[STORE..MEMO], o[STATE + BOOK..STATE + TABLE], o[STATE + NODES], u, o[STATE + WORDS..STATE + TABLE], h) == true ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], u, m[STATE + WORDS..STATE + TABLE], told, h, z) == true
+{
+    sworn_answered(o[STORE..MEMO], o[STATE + BOOK..STATE + TABLE], o[STATE + NODES], u, o[STATE + WORDS..STATE + TABLE], told, h, z);
+    same_answer(o, m, told, u, h, z);
+}
+
+fn first_text(m: &mut [u32], text: &[u8], out: &mut [u8]) -> (usize, usize) with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), text.len() < NONE,
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + FILE] == 0,
+        text.len() <= LOGIC_END, text.len() <= io.input.len(), forall i in 0..text.len(): io.input[i] == text[i]
+    ensures io.got == old(io.got), io.ended == old(io.ended), forall x in 0..text.len(): result.0 == 0 ==> sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true,
+        result.0 == 0 ==> m[STATE + NODES] < NONE,
+        result.0 == 0 ==> m[STATE + NODES] * 8 <= MEMO - STORE,
+        result.0 == 0 ==> m[STATE + SP] <= ROOM,
+        result.0 == 0 ==> m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: result.0 == 0 ==> placed(m[HEAD..STORE], m[STORE..MEMO], i) == true,
+        forall i in 0..m[STATE + NODES]: result.0 == 0 ==> new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: result.0 == 0 ==> fine(m[STORE..MEMO], i) == true,
+        forall i in 0..STATE - MEMO: result.0 == 0 ==> aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: result.0 == 0 ==> row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, result.0 == 0 ==> m[STATE + FILE] == 1
+{
+    snapshot o = m;
+    let known = known_logic(text, m[0..HEAD], out);
+    if known == false { return (NOT_LOGIC, 0); }
+    if m[SHOWN] != 0 { let done = sha256(text, m[SUM..HEAD], out); }
+    m[0] = 0;
+    same_store(o, m);
+    forall y in 0..NAMED_ROOM: typed_even(o[STATE + BOOK..STATE + WORDS], m[STATE + BOOK..STATE + WORDS], y);
+    let (why, line) = read_text(m, text, ALL);
+    if why != 0 { return (why, line); }
+    if m[STATE + LOOSE] != 1 || line - 2 > BOOK - LOG { return (HALT, line); }
+    let named = first_names(m, text, line - 2);
+    if named == false { return (HALT, line); }
+    return (0, line);
+}
+
+fn check_first(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32]) -> (usize, usize) with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0, m[0] < NONE,
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + FILE] == 0,
+        io.got == 0
+    ensures forall x in 0..LOGIC_END: result.0 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, LOGIC_END) == true,
+        result.0 <= FAILED, result.0 == ACCEPTED ==> result.1 == LOGIC_END && io.got == old(io.got) + result.1 && m[0] == old(m[0]) + 1 && m[STATE + FILE] == 1 && io.got <= io.input.len() && last_byte(io.input, io.got) == 10,
+        result.0 == ACCEPTED ==> m[STATE + NODES] < NONE,
+        result.0 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
+        result.0 == ACCEPTED ==> m[STATE + SP] <= ROOM,
+        result.0 == ACCEPTED ==> m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: result.0 == ACCEPTED ==> placed(m[HEAD..STORE], m[STORE..MEMO], i) == true,
+        forall i in 0..m[STATE + NODES]: result.0 == ACCEPTED ==> new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: result.0 == ACCEPTED ==> fine(m[STORE..MEMO], i) == true,
+        forall i in 0..STATE - MEMO: result.0 == ACCEPTED ==> aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: result.0 == ACCEPTED ==> row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
+        result.0 == ACCEPTED ==> m[STATE + WORDS] != 0,
+        result.0 == ACCEPTED ==> m[STATE + WORDS] <= 524288,
+        result.0 == ACCEPTED ==> m[STATE + WORDS + 1] <= TABLE - WORDS,
+        forall x in 0..m[STATE + WORDS]: result.0 == ACCEPTED ==> others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true,
+        forall x in 0..m[STATE + WORDS]: result.0 == ACCEPTED ==> stored_name(m[STATE + WORDS..STATE + TABLE], x) == true,
+        result.0 == ACCEPTED ==> fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true,
+        forall y in 0..NAMED_ROOM: result.0 == ACCEPTED ==> proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true
+{
+    let name = path.len() - 1;
+    let count = m[0];
+    snapshot o = m;
+    let (size, error) = load(path, text);
+    if error != 0 { let e = refuse(path[0..name], out, text[0..0], 0, error); return (FAILED, 0); }
+    same_store(o, m);
+    forall y in 0..NAMED_ROOM: typed_even(o[STATE + BOOK..STATE + WORDS], m[STATE + BOOK..STATE + WORDS], y);
+    if size != LOGIC_END { let e = refuse(path[0..name], out, text[0..0], 0, NOT_LOGIC); return (FAILED, 0); }
+    let (why, line) = first_text(m, text[0..size], out);
+    if why != 0 {
+        let e = refuse(path[0..name], out, text[0..size], line, why);
+        if e != 0 || why == FULL || why == LARGE || why == NOT_LOGIC { return (FAILED, 0); }
+        return (REJECTED, 0);
+    }
+    if text[size - 1] != 10 { return (FAILED, 0); }
+    let ready = first_tables(m, told, path[0..name], out, count);
+    if ready == false { return (FAILED, 0); }
+    return (ACCEPTED, size);
+}
+
+fn check_next(path: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32], held: &mut [u32], begun: usize) -> (usize, usize) with io
+    requires told.len() == NAMED_ROOM, held.len() == HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), 0 < path.len(), path[path.len() - 1] == 0, HEADER + 6 <= text.len(), text.len() < NONE, m[0] < NONE,
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, m[STATE + FILE] >= 1, io.got == begun, io.got <= io.input.len(), fresh_line(io.input, begun) == true,
+        LOGIC_END <= begun, forall x in 0..begun: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true
+    ensures result.0 <= FAILED, result.0 == ACCEPTED ==> topped(io.input, begun) == true, result.0 == ACCEPTED ==> io.ended == 1 && io.got == result.1 && io.got <= io.input.len() && begun <= result.1 && m[0] == old(m[0]) + 1,
+        result.0 == ACCEPTED ==> m[STATE + NODES] < NONE,
+        result.0 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
+        result.0 == ACCEPTED ==> m[STATE + SP] <= ROOM,
+        result.0 == ACCEPTED ==> m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: result.0 == ACCEPTED ==> placed(m[HEAD..STORE], m[STORE..MEMO], i) == true,
+        forall i in 0..m[STATE + NODES]: result.0 == ACCEPTED ==> new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: result.0 == ACCEPTED ==> fine(m[STORE..MEMO], i) == true,
+        forall i in 0..STATE - MEMO: result.0 == ACCEPTED ==> aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: result.0 == ACCEPTED ==> row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
+        result.0 == ACCEPTED ==> m[STATE + WORDS] != 0,
+        result.0 == ACCEPTED ==> m[STATE + WORDS] <= 524288,
+        result.0 == ACCEPTED ==> m[STATE + WORDS + 1] <= TABLE - WORDS,
+        forall x in 0..m[STATE + WORDS]: result.0 == ACCEPTED ==> others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true,
+        forall x in 0..m[STATE + WORDS]: result.0 == ACCEPTED ==> stored_name(m[STATE + WORDS..STATE + TABLE], x) == true,
+        result.0 == ACCEPTED ==> fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true,
+        forall y in 0..NAMED_ROOM: result.0 == ACCEPTED ==> proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true, result.0 == ACCEPTED ==> m[STATE + FILE] >= 1 && last_byte(io.input, result.1) == 10 && io.got <= io.input.len(),
+        forall x in 0..result.1: result.0 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true
+{
+    let name = path.len() - 1;
+    snapshot o = m;
+    snapshot v = told;
+    let (file, missing) = open_input(path);
+    if missing != 0 { let e = refuse(path[0..name], out, text[0..0], 0, UNREAD); return (FAILED, 0); }
+    let keys = sha_keys(m[SUM..HEAD]);
+    let fresh = wipe(told, 0, NAMED_ROOM);
+    same_store(o, m);
+    forall y in 0..NAMED_ROOM: typed_even(o[STATE + BOOK..STATE + WORDS], m[STATE + BOOK..STATE + WORDS], y);
+    forall y in 0..m[STATE + WORDS]: names_even(o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], y);
+    fixed_even(o[STATE + WORDS..STATE + TABLE], m[STATE + WORDS..STATE + TABLE], 7);
+    forall x in 0..begun: same_answer(o, m, v, io.input, x, begun);
+    assert forall x in 0..begun: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], v, x, begun) == true;
+    all_past(m, v, told, io.input, begun, begun);
+    let (r, got) = check_parts(path, m, text, out, told, held, file, begun);
+    return (r, got);
+}
+
+fn between(m: &mut [u32], told: &[u32], first: usize, upto: usize) -> usize with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM,
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true,
+        forall x in 0..upto: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, upto) == true
+    ensures io.got == old(io.got), io.ended == old(io.ended), forall x in 0..upto: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, upto) == true,
+        m[0] == old(m[0]), m[STATE + FILE] == old(m[STATE + FILE]),
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true
+{
+    snapshot o = m;
+    let count = m[0];
+    if first == 1 {
+        m[STATED] = 0;
+        m[STATE + OPEN] = 0;
+        m[STATE + FLOOR] = FIXED;
+    }
+    let shown = set_hidden(m, 1, count, 0);
+    same_store(o, m);
+    same_rest(o, m, told);
+    forall x in 0..upto: same_answer(o, m, told, io.input, x, upto);
+    return 0;
+}
+
+lemma typed_none(b: &[u32], x: usize)
+    requires b.len() == 4194304, forall i in 0..4194304: b[i] == 0
+    ensures x < NAMED_ROOM ==> row_typed(b, x) == true
+{}
+
+fn start_with(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32], one: usize, two: usize) -> (usize, usize, usize, usize) with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, LINE <= out.len(), one <= two, two <= args.len(), two < args.len() ==> args[two] == 0, args.len() < NONE, io.got == 0,
+        m[0] == 0, m[STATE + NODES] == 0, m[STATE + SP] == 0, m[STATE + AGE] == 0, m[STATE + WORDS] == 0, m[STATE + FILE] == 0,
+        forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true, forall i in STATE + BOOK..STATE + WORDS: m[i] == 0
+    ensures forall x in 0..result.3: result.2 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, result.3) == true,
+        result.0 <= result.1, result.1 <= args.len(), result.1 < args.len() ==> args[result.1] == 0, result.2 <= FAILED, result.2 == ACCEPTED ==> result.3 == LOGIC_END && io.got == result.3 && last_byte(io.input, io.got) == 10 && io.got <= io.input.len() && m[0] < NONE && m[STATE + FILE] >= 1,
+        result.2 == ACCEPTED ==> m[STATE + NODES] < NONE,
+        result.2 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
+        result.2 == ACCEPTED ==> m[STATE + SP] <= ROOM,
+        result.2 == ACCEPTED ==> m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: result.2 == ACCEPTED ==> placed(m[HEAD..STORE], m[STORE..MEMO], i) == true,
+        forall i in 0..m[STATE + NODES]: result.2 == ACCEPTED ==> new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: result.2 == ACCEPTED ==> fine(m[STORE..MEMO], i) == true,
+        forall i in 0..STATE - MEMO: result.2 == ACCEPTED ==> aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: result.2 == ACCEPTED ==> row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
+        result.2 == ACCEPTED ==> m[STATE + WORDS] != 0,
+        result.2 == ACCEPTED ==> m[STATE + WORDS] <= 524288,
+        result.2 == ACCEPTED ==> m[STATE + WORDS + 1] <= TABLE - WORDS,
+        forall x in 0..m[STATE + WORDS]: result.2 == ACCEPTED ==> others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true,
+        forall x in 0..m[STATE + WORDS]: result.2 == ACCEPTED ==> stored_name(m[STATE + WORDS..STATE + TABLE], x) == true,
+        result.2 == ACCEPTED ==> fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true,
+        forall y in 0..NAMED_ROOM: result.2 == ACCEPTED ==> proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true
+{
+    snapshot o = m;
+    let (x, y) = next_file(args, m, one, two);
+    if x >= args.len() || y >= args.len() { let e = usage(out); return (args.len(), args.len(), FAILED, 0); }
+    aged_on(o[MEMO..STATE], m[MEMO..STATE], 1, 1);
+    forall i in 0..NAMED_ROOM: typed_none(m[STATE + BOOK..STATE + WORDS], i);
+    let (r, size) = check_first(args[x..y + 1], m, text, out, told);
+    if r != ACCEPTED { return (args.len(), args.len(), r, 0); }
+    let z = between(m, told, 1, size);
+    let (g, k) = word_after(args, y);
+    return (g, k, ACCEPTED, size);
+}
+
+fn one_file(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32], held: &mut [u32], from: usize, end: usize, begun: usize) -> (usize, usize, usize, usize) with io
+    requires m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, told.len() == NAMED_ROOM, held.len() == HELD, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, from <= end, end <= args.len(), end < args.len() ==> args[end] == 0, args.len() < NONE, m[0] < NONE,
+        m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true, m[STATE + FILE] >= 1, io.got == begun, io.got <= io.input.len(), last_byte(io.input, begun) == 10,
+        LOGIC_END <= begun, forall x in 0..begun: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, begun) == true
+    ensures result.2 == ACCEPTED ==> begun <= result.3, forall x in 0..result.3: result.2 == ACCEPTED ==> answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told, x, result.3) == true,
+        result.0 <= result.1, result.1 <= args.len(), result.1 < args.len() ==> args[result.1] == 0, result.2 <= FAILED, result.2 == ACCEPTED ==> io.got == result.3 && last_byte(io.input, io.got) == 10 && io.got <= io.input.len() && m[0] < NONE && m[STATE + FILE] >= 1 && result.0 > from,
+        result.2 == ACCEPTED ==> m[STATE + NODES] < NONE,
+        result.2 == ACCEPTED ==> m[STATE + NODES] * 8 <= MEMO - STORE,
+        result.2 == ACCEPTED ==> m[STATE + SP] <= ROOM,
+        result.2 == ACCEPTED ==> m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: result.2 == ACCEPTED ==> placed(m[HEAD..STORE], m[STORE..MEMO], i) == true,
+        forall i in 0..m[STATE + NODES]: result.2 == ACCEPTED ==> new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: result.2 == ACCEPTED ==> fine(m[STORE..MEMO], i) == true,
+        forall i in 0..STATE - MEMO: result.2 == ACCEPTED ==> aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: result.2 == ACCEPTED ==> row_typed(m[STATE + BOOK..STATE + WORDS], x) == true,
+        result.2 == ACCEPTED ==> m[STATE + WORDS] != 0,
+        result.2 == ACCEPTED ==> m[STATE + WORDS] <= 524288,
+        result.2 == ACCEPTED ==> m[STATE + WORDS + 1] <= TABLE - WORDS,
+        forall x in 0..m[STATE + WORDS]: result.2 == ACCEPTED ==> others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true,
+        forall x in 0..m[STATE + WORDS]: result.2 == ACCEPTED ==> stored_name(m[STATE + WORDS..STATE + TABLE], x) == true,
+        result.2 == ACCEPTED ==> fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true,
+        forall y in 0..NAMED_ROOM: result.2 == ACCEPTED ==> proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true
+{
+    snapshot o = m;
+    let (x, y) = next_file(args, m, from, end);
+    if x >= args.len() || y >= args.len() { let e = usage(out); return (args.len(), args.len(), FAILED, 0); }
+    same_store(o, m);
+    same_rest(o, m, told);
+    forall x in 0..begun: same_answer(o, m, told, io.input, x, begun);
+    let (r, got) = check_next(args[x..y + 1], m, text, out, told, held, begun);
+    if r != ACCEPTED { return (args.len(), args.len(), r, 0); }
+    all_past(m, told, told, io.input, begun, got);
+    let z = between(m, told, 0, got);
+    let (g, k) = word_after(args, y);
+    if g >= args.len() && m[STATED] == 0 {
+        let e = refuse(args[x..y], out, text[0..0], 0, EMPTY_RUN);
+        if e != 0 { return (args.len(), args.len(), FAILED, 0); }
+        return (args.len(), args.len(), REJECTED, 0);
+    }
+    if m[0] >= NONE || g <= from { return (args.len(), args.len(), FAILED, 0); }
+    return (g, k, ACCEPTED, got);
+}
 
 pub fn holrecords(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8], told: &mut [u32]) -> usize with io
     stack 4096
-    requires told.len() == NAMED_ROOM + HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE
+    requires told.len() == NAMED_ROOM + HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, io.got == 0
+    ensures result <= FAILED, forall i in 0..m[STATE + NODES]: result == ACCEPTED ==> fine(m[STORE..MEMO], i) == true, forall x in 0..io.got: result == ACCEPTED ==> sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], x) == true
 {
-    if args.len() >= NONE { return usage(out); }
+    if args.len() >= NONE { let e = usage(out); return FAILED; }
     let (one, two) = first_file(args, m);
-    let mut from = one;
-    let mut end = two;
-    if from >= args.len() { return usage(out); }
+    if one >= args.len() { let e = usage(out); return FAILED; }
+    let (a, b, r, size) = start_with(args, m, text, out, told[0..NAMED_ROOM], one, two);
+    if r != ACCEPTED { return r; }
+    let mut from = a;
+    let mut end = b;
+    let mut got = size;
     while from < args.len()
-        invariant from <= end, end <= args.len(), m[0] < NONE
+        invariant told.len() == NAMED_ROOM + HELD, m.len() > STATE + TABLE + 1, m.len() - STATE < NONE, LINE <= out.len(), HEADER + 6 <= text.len(), text.len() < NONE, args.len() < NONE,
+            from <= end, end <= args.len(), end < args.len() ==> args[end] == 0, m[0] < NONE, m[STATE + FILE] >= 1,
+            m[STATE + NODES] < NONE, m[STATE + NODES] * 8 <= MEMO - STORE, m[STATE + SP] <= ROOM, m[STATE + AGE] < NONE,
+        forall i in 0..m[STATE + NODES]: placed(m[HEAD..STORE], m[STORE..MEMO], i) == true, forall i in 0..m[STATE + NODES]: new(m[STORE..MEMO], i, i) == true,
+        forall i in 0..m[STATE + NODES]: fine(m[STORE..MEMO], i) == true, forall i in 0..STATE - MEMO: aged(m[MEMO..STATE], m[STATE + AGE] + 1, i) == true,
+        forall x in 0..NAMED_ROOM: row_typed(m[STATE + BOOK..STATE + WORDS], x) == true, m[STATE + WORDS] != 0, m[STATE + WORDS] <= 524288, m[STATE + WORDS + 1] <= TABLE - WORDS, forall x in 0..m[STATE + WORDS]: others(m[STATE + WORDS..STATE + TABLE], x, m[STATE + WORDS]) == true, forall x in 0..m[STATE + WORDS]: stored_name(m[STATE + WORDS..STATE + TABLE], x) == true, fixed_words(m[STATE + WORDS..STATE + TABLE], 7) == true, forall y in 0..NAMED_ROOM: proved(m[STORE..MEMO], m[STATE + NODES], told[y]) == true,
+            io.got == got, io.got <= io.input.len(), last_byte(io.input, got) == 10, LOGIC_END <= got, forall x in 0..got: answered(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told[0..NAMED_ROOM], x, got) == true
     {
-        let (x, y) = next_file(args, m, from, end);
-        if x >= args.len() || y >= args.len() { return usage(out); }
-        let mut status = ACCEPTED;
-        if m[0] == 0 {
-            status = check_file(args[x..y + 1], m, text, out);
-            if status == ACCEPTED {
-                let kept = drop_part(m, told[0..NAMED_ROOM], 0);
-                if kept == false { return FAILED; }
-            }
-        } else {
-            status = check_parts(args[x..y + 1], m, text, out, told[0..NAMED_ROOM], told[NAMED_ROOM..]);
-        }
+        let (g, k, status, now) = one_file(args, m, text, out, told[0..NAMED_ROOM], told[NAMED_ROOM..], from, end, got);
         if status != ACCEPTED { return status; }
-        let shown = set_hidden(m, 1, m[0], 0);
-        let (g, k) = word_after(args, y);
         from = g;
         end = k;
+        got = now;
     }
+    forall x in 0..got: answered_sworn(m[STORE..MEMO], m[STATE + BOOK..STATE + TABLE], m[STATE + NODES], io.input, m[STATE + WORDS..STATE + TABLE], told[0..NAMED_ROOM], x, got);
     return ACCEPTED;
 }

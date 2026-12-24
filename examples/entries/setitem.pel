@@ -1,9 +1,0 @@
-pub fn setitem(s: &mut [u8], i: usize, value: &[u8]) -> (r: usize)
-    requires i * Item_Row::size() + Item_Row::size() <= s.len(), value.len() == Item_Row::size()
-    ensures
-        r == Item_Row::size(),
-        forall j in 0..Item_Row::size(): s[i * Item_Row::size() + j] == value[j],
-        forall j in 0..s.len(): j < i * Item_Row::size() || j >= i * Item_Row::size() + Item_Row::size() ==> s[j] == old(s)[j]
-{
-    return slot_set::<Item_Row>(s, i, value);
-}

@@ -151,7 +151,7 @@ lemma storing(h: &[u32], a: &[u32], n: usize, m: usize)
 }
 
 lemma store_same(h: &[u32], g: &[u32], a: &[u32], b: &[u32], n: usize)
-    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, b.len() == a.len(), n * 8 <= a.len(),
+    requires g.len() == h.len(), h.len() > 0, h.len() < 4294967296, n * 8 <= b.len(), n * 8 <= a.len(),
         forall j in 0..h.len(): g[j] == h[j], forall x in 0..n * 8: b[x] == a[x], store(h, a, n) == true
     ensures store(g, b, n) == true
 {
@@ -934,7 +934,7 @@ fn cover_all(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], t: usiz
     return r;
 }
 
-spec fn at_cell(d: &[u32], i: usize) -> usize { if i < d.len() { d[i] } else { 0 } }
+spec fn at_cell(d: &[u32], i: usize) -> usize { prior(d, i + 1) }
 
 spec fn under(w: &[u32], b: usize, m: usize, c: usize, n: usize, i: usize, f: usize) -> bool {
     if f == 0 { false } else {
@@ -2331,7 +2331,7 @@ fn numeral_of(h: &mut [u32], a: &mut [u32], q: &mut [u32], s: &mut [u32], hi: us
     let mut i = 128;
     let mut t = zero;
     while i > 0
-        invariant s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
+        invariant i <= 128, s[NODES] < NONE, s[NODES] * 8 <= a.len(), s[SP] <= ROOM, s[AGE] < NONE,
             store(h, a, s[NODES]) == true, calm(q, s[AGE] + 1, q.len()) == true,
             old(s[NODES]) <= s[NODES], forall cell in 0..old(s[NODES]) * 8: a[cell] == old(a[cell]), forall late in old(s[NODES])..s[NODES]: recalled(a, late) == false
     {
@@ -2368,7 +2368,9 @@ fn divide(ah: usize, al: usize, bh: usize, bl: usize) -> (usize, usize, usize, u
     let mut rh = 0;
     let mut rl = 0;
     let mut i = 128;
-    while i > 0 {
+    while i > 0
+        invariant i <= 128
+    {
         i = i - 1;
         let b = bit_of(ah, al, i);
         let top = rh >> 63;
@@ -4649,8 +4651,8 @@ spec fn entered(b: &[u32], x: usize, y: usize, z: usize) -> bool {
     x < NAMED_ROOM && at_cell(b, x * 4) != 0 && at_cell(b, x * 4 + 1) == y && at_cell(b, x * 4 + 2) == z
 }
 
-spec fn told_define(a: &[u32], l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
-    free_name(arg(d, k, 1), l) == true && entered(b, arg(d, k, 1), item(d, g, k, 1, arg(d, k, 2)), 1) == true
+spec fn told_define(a: &[u32], n: usize, l: usize, g: &[u32], b: &[u32], d: &[u32], k: usize) -> bool {
+    item(d, g, k, 1, arg(d, k, 2)) < n && free_name(arg(d, k, 1), l) == true && entered(b, arg(d, k, 1), item(d, g, k, 1, arg(d, k, 2)), 1) == true
         && at_cell(a, item(d, g, k, 1, arg(d, k, 2)) * 8 + 5) == 0 && at_cell(a, item(d, g, k, 1, arg(d, k, 2)) * 8 + 6) == 0
 }
 
@@ -4683,7 +4685,7 @@ spec fn told_report(a: &[u32], n: usize, s: &[u32], g: &[u32], d: &[u32], k: usi
 spec fn told(a: &[u32], n: usize, l: usize, s: &[u32], g: &[u32], b: &[u32], d: &[u32], w: &[u32], k: usize) -> bool {
     if kind_at(d, k) <= 5 { told_term(a, n, l, g, b, d, k) } else {
         if kind_at(d, k) <= 7 { told_type(a, n, g, b, d, k) } else {
-            if kind_at(d, k) == 10 { told_define(a, l, g, b, d, k) } else { if kind_at(d, k) == 11 { told_sort(a, n, g, b, d, w, k) == true && told_maps(l, b, d, k) == true } else {
+            if kind_at(d, k) == 10 { told_define(a, n, l, g, b, d, k) } else { if kind_at(d, k) == 11 { told_sort(a, n, g, b, d, w, k) == true && told_maps(l, b, d, k) == true } else {
                 if kind_at(d, k) == 12 || kind_at(d, k) == 13 { told_report(a, n, s, g, d, k) } else { true }
             } }
         }
@@ -4884,7 +4886,7 @@ fn same_define(a: &[u32], n: usize, l: usize, b: &[u32], d: &[u32], g: &[u32], k
         k < LOGGED, e <= begins(d, k), begins(d, k) <= e,
         forall j in 0..k: g[LOGGED + j] == tally(d, j, class(kind_at(d, j))),
         forall j in 0..k: g[TAGS + j] == begins(d, j) * 8 + class(kind_at(d, j))
-    ensures result == true ==> told_define(a, l, g, b, d, k) == true
+    ensures result == true ==> told_define(a, n, l, g, b, d, k) == true
 {
     if o >= d.len() || d.len() - o < 3 { return false; }
     let y = found(g, d, k, 1, e, terms, d[o + 2]);

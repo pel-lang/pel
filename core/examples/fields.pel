@@ -192,6 +192,12 @@ fn field_say(d: &mut [u8], at: usize, x: usize) -> usize
     return end + 2;
 }
 
+fn put_drop(d: &mut [u8], out: usize, key: &[u8]) -> usize
+{
+    d.write(out, b"*2\r\n$3\r\nDEL\r\n");
+    return bulk(d, out + 13, key);
+}
+
 fn field_down(d: &mut [u8], from: usize, end: usize) -> usize
 {
     let mut i = from;

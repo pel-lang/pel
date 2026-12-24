@@ -2,7 +2,7 @@ use pel_core::arm::Insn;
 use pel_core::flow::Unit;
 use pel_core::model::Model;
 use pel_core::narrow::Narrow;
-use pel_core::parse::place::{Places, MARK};
+use pel_core::parse::place::{excerpt, placed, Places, MARK};
 use pel_core::Goal;
 use std::{env, fs, io::Write, path::Path, process::ExitCode};
 
@@ -67,8 +67,12 @@ fn evidence(image: &[u8], source: &str, out: &Path) -> Result<(), String> {
     if let Some(narrow) = narrow {
         proof = narrow.candidate(&proof);
     }
-    let empty = ["search.txt", "reasons.txt", "pieces.txt", "pieces.thy"];
+    let empty = ["search.txt", "pieces.txt", "pieces.thy"];
     save(out, &empty.map(|name| (name, &[][..])))?;
+    let (line, text) = (function.line, excerpt(source, function.line));
+    let line = Places::of(source).line(line);
+    let reasons = format!("fn\u{1f}{line}\u{1f}{}\u{1f}{text}\n", function.name);
+    save(out, &[("reasons.txt", reasons.as_bytes())])?;
     if !out.join("origins.tsv").exists() {
         save(out, &[("origins.tsv", &[])])?;
     }
@@ -253,6 +257,14 @@ fn run() -> Result<(), String> {
         }
     }
     if let [_, action, source] = argv.as_slice() {
+        if action == "left" {
+            let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
+            let pel_core::Route::Graph(unit) = pel_core::route(&source, Goal::Needed)? else {
+                return Err("expected a control graph".into());
+            };
+            print!("{}", unit.left);
+            return Ok(());
+        }
         if action == "sizes" {
             let source = fs::read_to_string(source).map_err(|e| e.to_string())?;
             for size in pel_core::flow::sizes(&source)? {
@@ -275,7 +287,7 @@ fn run() -> Result<(), String> {
     };
     let compile = matches!(
         action.as_str(),
-        "compile" | "compile-scalar" | "compile-checked"
+        "compile" | "compile-scalar" | "compile-checked" | "compile-needed"
     );
     if !callers.is_empty() && !compile {
         return Err("unexpected arguments".into());
@@ -300,12 +312,15 @@ fn run() -> Result<(), String> {
         "reference" => Goal::Outline,
         "compile-scalar" => Goal::Scalar,
         "compile-checked" => Goal::Checked,
+        "compile-needed" => Goal::Needed,
         _ => Goal::Image,
     };
+    let tested = matches!(goal, Goal::Checked | Goal::Needed);
     if callers.is_empty() && (compile || action == "reference") {
         if let pel_core::Route::Graph(unit) = pel_core::route(&src, goal)? {
-            if goal == Goal::Checked {
-                save(out, &[("checks.txt", unit.checks.as_bytes())])?;
+            if tested {
+                let files = [("checks.txt", &unit.checks), ("left.txt", &unit.left)];
+                save(out, &files.map(|(name, text)| (name, text.as_bytes())))?;
             }
             if compile {
                 return picture(&unit, out);
@@ -313,7 +328,7 @@ fn run() -> Result<(), String> {
             return outline(&unit, out);
         }
     }
-    if goal == Goal::Checked {
+    if tested {
         return Err("tests at run time need one function without callers".into());
     }
     if compile {
@@ -354,8 +369,14 @@ fn main() -> ExitCode {
             let texts = env::args()
                 .skip(2)
                 .filter_map(|p| fs::read_to_string(p).ok());
-            let marked = texts.into_iter().find(|text| text.starts_with(MARK));
-            eprintln!("{}", Places::of(&marked.unwrap_or_default()).told(&e));
+            let texts = texts.collect::<Vec<_>>();
+            let marked = texts.iter().find(|text| text.starts_with(MARK));
+            let places = Places::of(marked.map_or("", String::as_str));
+            let whole = env::args()
+                .nth(1)
+                .is_some_and(|a| a == "select" || a == "lemmas");
+            let e = if whole { e } else { placed(&texts, e) };
+            eprintln!("{}", places.told(&e));
             ExitCode::FAILURE
         }
     }

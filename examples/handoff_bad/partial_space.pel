@@ -1,6 +1,0 @@
-pub fn bad(space: &mut [u8], src: &[u8]) -> (b: own space)
-    requires 1 <= space.len()
-{
-    let b = start_copy::<u8>(own space[1..space.len()], src);
-    return b;
-}

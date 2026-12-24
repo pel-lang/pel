@@ -1,2 +1,0 @@
-repeat { simp [update_at, update_same] }
-apply lemma_cnt_id

@@ -1,3 +1,0 @@
-main a fixture for the bound checks of four kinds of indexing: the contract is `r == 4` and the frame; the four digits shown are not stated.
-last the contract is the bound `r <= w.len()` only; which index is returned is open.
-pairs the contract is the bound only; the count of equal neighbours is not stated.

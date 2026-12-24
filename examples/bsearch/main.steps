@@ -1,5 +1,0 @@
-at 17 use invariant 17 4 (i, j) use assert 28 (i)
-at 28 use invariant 17 4 (i, k - 1)
-at 36 use invariant 17 4 (i, j)
-at 37 use assert 36 (i, j)
-at 38 use ensures 37 4 (i)

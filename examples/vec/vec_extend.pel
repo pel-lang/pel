@@ -1,8 +1,0 @@
-pub fn vec_extend<T>(b: &mut own [T], src: &[T])
-    ensures
-        old(b).len() + src.len() <= b.capacity() ==> b.len() == old(b).len() + src.len() && b.seq() == old(b).seq().concat(src),
-        old(b).len() + src.len() > b.capacity() ==> b.len() == old(b).len() && b.seq() == old(b).seq(),
-        b.keeps_spare()
-{
-    if b.try_extend(src) { return; }
-}

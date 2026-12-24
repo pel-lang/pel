@@ -1,7 +1,0 @@
-enum Frame { Complete(usize), Incomplete, TooLarge }
-pub trust fn frame(n: usize, limit: usize) -> (r: Frame)
-    ensures match r {
-        Complete(end) => n >= 4 && n - 4 <= limit && end == n,
-        Incomplete => n < 4,
-        TooLarge => n >= 4 && n - 4 > limit,
-    };

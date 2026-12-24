@@ -1,6 +1,0 @@
-pub fn fixed(x: usize) -> (r: usize)
-    requires x == 18446744073634512888
-    ensures r == x + 7
-{
-    return x + 7;
-}

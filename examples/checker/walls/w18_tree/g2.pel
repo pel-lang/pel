@@ -1,9 +1,0 @@
-pub fn g2(o: &mut [u8], h: &mut [u8], a: u32, b: u32) -> (r: u32)
-    free r, h, o
-{
-    if h.len() > 4 && o.len() > 4 {
-        h[0] = (a % 256) as u8;
-        o[1] = (b % 256) as u8;
-    }
-    return a;
-}

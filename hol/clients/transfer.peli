@@ -1,7 +1,0 @@
-spec fn within_pair(src: &[u8], dst: &[u8]) -> bool {
-    dst.len() <= 2
-}
-
-spec fn whole_pair(src: &[u8], dst: &[u8]) -> bool {
-    dst.len() == 0 || dst.len() == 2
-}

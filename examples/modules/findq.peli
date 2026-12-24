@@ -1,5 +1,0 @@
-pub trust fn findq(s: &[u64], x: u64) -> (r: usize)
-    ensures
-        r <= s.len(),
-        r < s.len() ==> s[r] == x,
-        forall j in 0..r: s[j] != x;

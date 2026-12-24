@@ -1,6 +1,0 @@
-pub fn keywire(s: &[u8], i: usize) -> (r: usize)
-    requires s.len() % Wire::size() == 0, i * Wire::size() + Wire::size() <= s.len()
-    ensures r == Wire::read(s, i * Wire::size(), key)
-{
-    return record_key::<Wire>(s, i);
-}

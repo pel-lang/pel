@@ -1,0 +1,24 @@
+spec fn reached(next: &[u32], from: usize, x: usize) -> bool {
+    rule start(next: &[u32], from: usize)
+        ensures reached(next, from, from) == true;
+    rule follow(next: &[u32], from: usize, x: usize)
+        requires reached(next, from, x) == true, x < next.len()
+        ensures reached(next, from, next[x]) == true;
+}
+
+pub fn walk(next: &[u32], from: usize, steps: usize) -> usize
+    ensures reached(next, from, result) == true
+{
+    let mut x = from;
+    let mut i = 0;
+    start(next, from);
+    while i < steps
+        invariant reached(next, from, x) == true
+    {
+        if x >= next.len() { return x; }
+        follow(next, from, x);
+        x = next[x];
+        i = i + 1;
+    }
+    return x;
+}

@@ -1,8 +1,0 @@
-{
-  "name": "edit",
-  "version": "1.0.0",
-  "dependencies": [
-    {"name": "elements", "version": "1.0.0", "path": "../elements"}
-  ],
-  "exports": ["replace_byte", "replace_word"]
-}

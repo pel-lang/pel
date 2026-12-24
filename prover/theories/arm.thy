@@ -209,9 +209,9 @@ primrec vgo:
   (!d n R r z c p h nf vf. vgo (Vmov d n) R r z c p h nf vf =
     Mach (UPDATE r d (lanes r n 0)) z c (WADD p 4) h nf vf) /\
   (!d n m R r z c p h nf vf. vgo (Vfadd d n m) R r z c p h nf vf =
-    Mach (setv r d (dput (fadd (dget r n) (dget r m)))) z c (WADD p 4) h nf vf) /\
+    if r 32 = 0 then Mach (setv r d (dput (fadd (dget r n) (dget r m)))) z c (WADD p 4) h nf vf else Mach r z c p h nf vf) /\
   (!d n m R r z c p h nf vf. vgo (Vfmul d n m) R r z c p h nf vf =
-    Mach (setv r d (dput (fmul (dget r n) (dget r m)))) z c (WADD p 4) h nf vf) /\
+    if r 32 = 0 then Mach (setv r d (dput (fmul (dget r n) (dget r m)))) z c (WADD p 4) h nf vf else Mach r z c p h nf vf) /\
   (!d n R r z c p h nf vf. vgo (Vfmovd d n) R r z c p h nf vf =
     Mach (setv r d (dput (r n))) z c (WADD p 4) h nf vf) /\
   (!d n R r z c p h nf vf. vgo (Vfmovx d n) R r z c p h nf vf =
@@ -953,17 +953,17 @@ primrec wgo:
   (!q v d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wget q v d n) R W r z c p h nf vf =
     Mach (aput 1 r d (wlane (wunit v) (lanes r n) (DIV v (2 * wunit v)))) z c (WADD p 4) h nf vf) /\
   (!o d n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtwo o d n m) R W r z c p h nf vf =
-    wset r d (dput (ftwo o (dget r n) (dget r m))) z c p h nf vf) /\
+    if r 32 = 0 then wset r d (dput (ftwo o (dget r n) (dget r m))) z c p h nf vf else Mach r z c p h nf vf) /\
   (!o d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wone o d n) R W r z c p h nf vf =
-    wset r d (dput (fone o (dget r n))) z c p h nf vf) /\
+    if r 32 = 0 then wset r d (dput (fone o (dget r n))) z c p h nf vf else Mach r z c p h nf vf) /\
   (!l o d n m a R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wfuse l o d n m a) R W r z c p h nf vf =
-    wset r d (dput (wfused l o (dget r a) (dget r n) (dget r m))) z c p h nf vf) /\
+    if r 32 = 0 then wset r d (dput (wfused l o (dget r a) (dget r n) (dget r m))) z c p h nf vf else Mach r z c p h nf vf) /\
   (!n m R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wtest n m) R W r z c p h nf vf =
-    Mach r (~fnan (dget r n) /\ ~fnan (dget r m) /\ fsame (dget r n) (dget r m)) (fnan (dget r n) \/ fnan (dget r m) \/ ~fless (dget r n) (dget r m)) (WADD p 4) h (~fnan (dget r n) /\ ~fnan (dget r m) /\ fless (dget r n) (dget r m)) (fnan (dget r n) \/ fnan (dget r m))) /\
+    if r 32 = 0 then Mach r (~fnan (dget r n) /\ ~fnan (dget r m) /\ fsame (dget r n) (dget r m)) (fnan (dget r n) \/ fnan (dget r m) \/ ~fless (dget r n) (dget r m)) (WADD p 4) h (~fnan (dget r n) /\ ~fnan (dget r m) /\ fless (dget r n) (dget r m)) (fnan (dget r n) \/ fnan (dget r m)) else Mach r z c p h nf vf) /\
   (!u d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wreal u d n) R W r z c p h nf vf =
-    wset r d (dput (if u = 1 then fofn (aget 1 r n) else fofi (aget 1 r n))) z c p h nf vf) /\
+    if r 32 = 0 then wset r d (dput (if u = 1 then fofn (aget 1 r n) else fofi (aget 1 r n))) z c p h nf vf else Mach r z c p h nf vf) /\
   (!u d n R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wwhole u d n) R W r z c p h nf vf =
-    Mach (aput 1 r d (if u = 1 then fnat (dget r n) else fint (dget r n))) z c (WADD p 4) h nf vf) /\
+    if r 32 = 0 then Mach (aput 1 r d (if u = 1 then fnat (dget r n) else fint (dget r n))) z c (WADD p 4) h nf vf else Mach r z c p h nf vf) /\
   (!l t n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Wq l t n i) R W r z c p h nf vf =
     wmem l 16 t n (WADD (r n) (16 * i)) R W r z c p h nf vf) /\
   (!s l t n i R W (r:num -> num) z c p (h:num -> num) nf vf. wgo (Ws s l t n i) R W r z c p h nf vf =

@@ -19,16 +19,24 @@ fn log_repeat(t: &mut [u64], m: &mut [u8], request: &[u8], d: &mut [u8]) -> usiz
     if d.len() < 4096 || request.len() == 0 { return NOT_READ; }
     let pool = t[POOL];
     if pool != 0 && pool < m.len() { m.write_u32_le(pool + REPLAY, 1); }
-    let (size, used) = serve_more(t, m, request, d);
+    let mut state = 0;
+    let mut at = 0;
+    while at < request.len() && state == 0 {
+        let (size, used) = serve_more(t, m, request[at..request.len()], d);
+        if used == 0 || size == 0 || used > request.len() - at { state = NOT_READ; } else {
+            at = at + used;
+            if d[0] == b'-' {
+                state = NOT_TAKEN;
+                if d.read_u32_le(0) == NO_MEMORY { state = TOO_FULL; }
+            }
+        }
+    }
     if pool != 0 && pool < m.len() { m.write_u32_le(pool + REPLAY, 0); }
     if t[CAP] < t[POOL] {
         m.write_u64_le(t[CAP], 0);
         t[LOST] = 0;
     }
-    if used != request.len() || size == 0 { return NOT_READ; }
-    if d[0] != b'-' { return 0; }
-    if d.read_u32_le(0) == NO_MEMORY { return TOO_FULL; }
-    return NOT_TAKEN;
+    return state;
 }
 
 fn log_one(t: &mut [u64], m: &mut [u8], kind: usize, key: &[u8], value: &[u8], time: usize) -> bool

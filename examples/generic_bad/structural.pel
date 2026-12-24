@@ -1,9 +1,0 @@
-spec fn spin<A>(l: List<A>) -> nat decreases l {
-    match l { List::Nil => 0, List::Cons(x, xs) => spin(List::Cons(x, xs)) }
-}
-
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    ensures r == spin(bytes(input, input.len()))
-{
-    return 0;
-}

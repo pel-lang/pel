@@ -1,3 +1,0 @@
-path = "driver"
-arm_model = "neon-map-1"
-exact = true

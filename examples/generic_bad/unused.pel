@@ -1,7 +1,0 @@
-spec type Tag<A> { Plain }
-
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    ensures r == 0
-{
-    return 0;
-}

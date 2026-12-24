@@ -2518,6 +2518,9 @@ impl Context {
         if let Some(sv) = &d.saved {
             prems.push(format!("abi_on ({sv}) {rg} r"));
         }
+        if g.asms.iter().any(|(_, a)| a.dest_eq().is_some_and(|(l, z)| show(&l) == "r 32" && show(&z) == "0")) {
+            prems.push(format!("{rg} 32 = 0"));
+        }
         let mut out = vec![];
         let mut bytes = vec![];
         for (i, p) in list.iter().enumerate() {

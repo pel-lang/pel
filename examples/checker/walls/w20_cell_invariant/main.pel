@@ -1,7 +1,0 @@
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    requires out.len() >= 64
-    free r, out
-{
-    clear(out, 2, 6);
-    return 0;
-}

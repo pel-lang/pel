@@ -1,4 +1,0 @@
-pub fn add(a: &mut Acc, data: &[u8]) -> (r: usize)
-    requires a.sum < 1000000, a.at < 1000000, data.len() <= 1048576
-    ensures r == data.len(), a.sum == old(a.sum) + data.len(), a.at == old(a.at) + 1
-= "add.code" by "add.proof";

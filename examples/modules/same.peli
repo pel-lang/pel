@@ -1,6 +1,0 @@
-spec fn equal(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && forall j in 0..b.len(): a[j] == b[j]
-}
-
-pub trust fn same(a: &[u8], b: &[u8]) -> (r: bool)
-    ensures r <==> equal(a, b);

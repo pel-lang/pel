@@ -1,6 +1,0 @@
-pub fn advance(c: &mut Cur, n: usize)
-    requires c.pos + n <= c.data.len()
-    ensures c.pos == old(c).pos + n, c.data == old(c).data
-{
-    c.pos = c.pos + n;
-}

@@ -1,6 +1,0 @@
-pub fn square(n: u32) -> (r: u64)
-    ensures r == n * n, r >= n
-{
-    assert n * n >= n;
-    return n as u64 * n as u64;
-}

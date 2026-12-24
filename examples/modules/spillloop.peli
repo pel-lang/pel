@@ -1,3 +1,0 @@
-pub trust fn spillloop(s: &[u64], v: u64) -> (r: u64)
-    requires 4 <= s.len(), v < 1000
-    ensures r == v + 4;

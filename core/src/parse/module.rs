@@ -8,7 +8,14 @@ struct Item<'a> {
     public: bool,
     outside: bool,
     inline: bool,
+    rules: Vec<&'a str>,
     tokens: std::ops::Range<usize>,
+}
+
+impl Item<'_> {
+    fn answers(&self, name: &str) -> bool {
+        self.name == name || self.rules.contains(&name)
+    }
 }
 
 fn opens(token: &str) -> bool {
@@ -80,6 +87,7 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
         }
         let name = tokens.get(at).map_or("", |t| t.1);
         let mut depth = 0;
+        let mut rules = Vec::new();
         loop {
             let Some(&(_, t, _)) = tokens.get(at).filter(|t| !t.1.is_empty()) else {
                 return Err(format!("line {line}: unfinished declaration '{name}'"));
@@ -87,13 +95,24 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             at += 1;
             depth += i32::from(t == "{") - i32::from(t == "}");
             let next = tokens.get(at).map_or("", |t| t.1);
+            if kind == "spec" && depth == 1 && matches!(t, "{" | ";") && next == "rule" {
+                let rule = tokens.get(at + 1).map_or("", |t| t.1);
+                rules.extend((rule != "(").then_some(rule));
+            }
             let last =
                 next.is_empty() || matches!(next, "pub" | "system" | "inline") || opens(next);
+            if depth <= 0 && t == "}" && !last && strange(&tokens[at..]) {
+                let line = tokens[at].0;
+                return Err(format!(
+                    "line {line}: expected a declaration, found '{next}'"
+                ));
+            }
             if depth <= 0 && last && (t == "}" || t == ";" && (kind == "const" || outside)) {
                 break;
             }
         }
-        if out.iter().any(|i| i.name == name) {
+        let mut own = rules.iter().copied().chain([name]);
+        if let Some(name) = own.find(|n| out.iter().any(|i| i.answers(n))) {
             return Err(format!("line {line}: duplicate name '{name}'"));
         }
         out.push(Item {
@@ -102,10 +121,28 @@ fn items<'a>(tokens: &[Token<'a>]) -> Result<Vec<Item<'a>>, String> {
             public,
             outside,
             inline,
+            rules,
             tokens: from..at,
         });
     }
     Ok(out)
+}
+
+fn strange(rest: &[Token<'_>]) -> bool {
+    let word = |k: usize| {
+        let first = rest.get(k).and_then(|t| t.1.chars().next());
+        first.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    };
+    let clause = [
+        "requires",
+        "ensures",
+        "decreases",
+        "stack",
+        "cleared",
+        "else",
+        "as",
+    ];
+    word(0) && word(1) && !clause.contains(&rest[0].1)
 }
 
 pub fn exports(src: &str) -> Result<Vec<String>, String> {
@@ -251,7 +288,11 @@ impl<'a> Loader<'a, '_> {
         for Use { name: next, pins } in uses(&tokens).map_err(named)?.0 {
             let k = match self.known.get(next) {
                 Some(Some(k)) => *k,
-                Some(None) => return Err(format!("'{name}' and '{next}' use each other")),
+                Some(None) => {
+                    let line = tokens.iter().find(|t| t.1 == next).map_or(1, |t| t.0);
+                    let text = format!("line {line}: '{name}' and '{next}' use each other");
+                    return Err(named(text));
+                }
                 None => {
                     let Some(text) = self.given.next() else {
                         self.missing.push(next);
@@ -263,7 +304,7 @@ impl<'a> Loader<'a, '_> {
                     k
                 }
             };
-            let missing = |pin: &&Token| !self.texts[k].items.iter().any(|i| i.name == pin.1);
+            let missing = |pin: &&Token| !self.texts[k].items.iter().any(|i| i.answers(pin.1));
             if let Some((line, pin, _)) = pins.iter().find(missing) {
                 let text = format!("line {line}: there is no '{pin}' in '{next}'");
                 return Err(named(text));
@@ -284,10 +325,11 @@ impl<'a> Loader<'a, '_> {
 fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option<Place>, String> {
     let text = &texts[from];
     let (word, called) = (text.word(at), text.called(at));
+    let told = |e: String| titled(text.name, format!("line {}: {e}", text.tokens[at].0));
     if text.field(at) || word == "io" && text.word(at + 1) != "." {
         return Ok(None);
     }
-    let fits = |item: &Item| item.name == word && (called || shared(item.kind));
+    let fits = |item: &Item| item.answers(word) && (called || shared(item.kind));
     let find = |t: usize| texts[t].items.iter().position(fits).map(|k| (t, k));
     if let Some(own) = find(from) {
         return Ok(Some(own));
@@ -314,7 +356,7 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
         [] if called => match (0..texts.len()).find_map(find) {
             Some((t, _)) if t + 1 < texts.len() => {
                 let file = texts[t].name;
-                Err(format!("'{word}' is in '{file}': add 'use {file};'"))
+                Err(told(format!("'{word}' is in '{file}': add 'use {file};'")))
             }
             _ => Ok(None),
         },
@@ -322,9 +364,9 @@ fn resolve(texts: &[Text], from: usize, at: usize, local: bool) -> Result<Option
         [one] => Ok(Some(one)),
         [a, b, ..] => {
             let (a, b) = (texts[a.0].name, texts[b.0].name);
-            Err(format!(
+            Err(told(format!(
                 "'{word}' is in both '{a}' and '{b}': say which one, as in 'use {a}: {word};'"
-            ))
+            )))
         }
     }
 }
@@ -415,12 +457,40 @@ fn after_lemmas(x: usize) -> usize ensures result == same_as_lemmas(x) { return 
 ";
 
 pub fn select(src: &str, name: &str, used: &[&str]) -> Result<String, String> {
+    let mut alone = false;
+    let tokens = scan(src)?;
+    for item in items(&tokens)?
+        .iter()
+        .filter(|i| i.kind == "fn" && i.name == name)
+    {
+        if item.inline || item.outside {
+            let line = tokens[item.tokens.start].0;
+            let kind = if item.inline { "inline" } else { "system" };
+            let why = format!("the {kind} function '{name}' has no proof of its own");
+            return Err(format!(
+                "line {line}: {why}, choose a function that calls it"
+            ));
+        }
+        alone = !item.public;
+    }
     let root = |items: &[Item]| {
-        let root = items.iter().position(|i| i.public && i.name == name);
-        let root = root.ok_or_else(|| format!("no public function '{name}'"))?;
-        Ok((vec![root], Some(root)))
+        let root = items.iter().position(|i| i.kind == "fn" && i.name == name);
+        let root = root.ok_or_else(|| format!("there is no function '{name}'"))?;
+        Ok((vec![root], (!alone).then_some(root)))
     };
-    Ok(gather(src, used, &root)?.0)
+    let text = gather(src, used, &root)?.0;
+    if !alone {
+        return Ok(text);
+    }
+    let tokens = scan(&text)?;
+    let io = tokens
+        .windows(2)
+        .any(|w| (w[0].1, w[1].1) == ("with", "io"));
+    let io = if io { " with io" } else { "" };
+    Ok(format!(
+        "{text}\nfn {name}_alone(x: usize) -> usize{io} stack {}\n{{ return x; }}\n",
+        1 << 20
+    ))
 }
 
 pub fn lemmas(src: &str, used: &[&str]) -> Result<(String, Vec<String>), String> {
@@ -497,16 +567,16 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
         if item.kind == "io" {
             continue;
         }
-        let twin = |&&(u, j): &&Place| u != t && texts[u].items[j].name == item.name;
-        let taken = loose
-            .get(item.name)
-            .is_some_and(|&c| c || shared(item.kind));
-        if taken || kept.iter().any(|p| twin(&p)) {
-            let mut name = format!("{}_in_{}", item.name, texts[t].name);
-            while every.contains(name.as_str()) {
-                name.push('_');
+        for &own in item.rules.iter().chain([&item.name]) {
+            let twin = |&&(u, j): &&Place| u != t && texts[u].items[j].answers(own);
+            let taken = loose.get(own).is_some_and(|&c| c || shared(item.kind));
+            if taken || kept.iter().any(|p| twin(&p)) {
+                let mut name = format!("{own}_in_{}", texts[t].name);
+                while every.contains(name.as_str()) {
+                    name.push('_');
+                }
+                fresh.insert(((t, k), own), name);
             }
-            fresh.insert((t, k), name);
         }
     }
     let mut out = String::new();
@@ -525,7 +595,7 @@ fn gather(src: &str, used: &[&str], roots: Roots) -> Result<(String, Vec<String>
                 return Some("");
             }
             let place = links.get(&(t, at)).copied().or_else(own)?;
-            fresh.get(&place).map(String::as_str)
+            fresh.get(&(place, text.word(at))).map(String::as_str)
         };
         let own = kept.iter().filter(|p| p.0 == t).map(|p| p.1);
         let own = own.collect::<Vec<_>>();

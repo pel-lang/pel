@@ -1,9 +1,0 @@
-pub fn fill8(s: &mut [u8], n: usize, k: usize, v: usize) -> (r: usize)
-    requires n <= k, k <= s.len(), v < 256
-    ensures
-        r == k,
-        forall j in n..k: s[j] == v,
-        forall j in 0..s.len(): j < n || j >= k ==> s[j] == old(s)[j]
-{
-    return buffer_fill::<u8>(s, n, k, v as u8);
-}

@@ -19,9 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Test the workflows
-        run: python3 -IB .github/test_verification.py
-      - name: Build and test the core, prover and shared libraries
+      - name: Build and test the compiler, the prover and the checker
         run: |
           . ./hol/rustpaths.sh
-          cargo test --workspace --exclude pel --release --locked
+          cargo test --workspace --release --locked

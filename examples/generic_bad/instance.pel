@@ -1,9 +1,0 @@
-spec fn total(l: List<List<nat>>) -> nat decreases l {
-    match l { List::Nil => 0, List::Cons(x, xs) => len(x) + total(xs) }
-}
-
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    ensures r == total(bytes(input, input.len()))
-{
-    return 0;
-}

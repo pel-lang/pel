@@ -1,4 +1,0 @@
-struct Pix { x: u32, y: u32, v: u8 }
-pub fn area(p: &Pix) -> (r: u64) {
-    return (p.x as u64) + (p.y as u64);
-}

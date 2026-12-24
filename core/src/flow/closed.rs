@@ -53,6 +53,9 @@ impl Run<'_> {
 
     fn call(&self, k: usize, mut words: Vec<u128>, mut depth: usize) -> Option<u128> {
         let def = &self.flow.specs[k];
+        if def.least() {
+            return None;
+        }
         let mut at = &def.step;
         if let (Some(w), Some(base)) = (def.descent, &def.base) {
             depth += 1;
@@ -111,7 +114,7 @@ impl Flow {
     fn uses(&self, k: usize, out: &mut BTreeSet<usize>) -> bool {
         let def = &self.specs[k];
         let terms = def.base.iter().chain([&def.step]).flat_map(Tree::terms);
-        def.words > 0 && terms.into_iter().all(|x| self.used(x, out))
+        def.words > 0 && !def.least() && terms.into_iter().all(|x| self.used(x, out))
     }
 
     pub(super) fn codes(&self, k: usize) -> Option<Vec<String>> {

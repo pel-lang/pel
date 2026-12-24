@@ -5,6 +5,7 @@ use trace;
 const LARGE: usize = 5;
 const FULL: usize = 31;
 const UNKEPT: usize = 32;
+const EMPTY_RUN: usize = 33;
 
 fn say(out: &mut [u8], why: usize) -> usize
     requires out.len() >= 128
@@ -42,6 +43,7 @@ fn say(out: &mut [u8], why: usize) -> usize
     if why == 30 { out.write(0, b"this file states something else under the same name"); return 51; }
     if why == FULL { out.write(0, b"the store has no room for more terms and theorems; split the proof into smaller steps"); return 85; }
     if why == UNKEPT { out.write(0, b"cannot drop the evidence of this file"); return 37; }
+    if why == EMPTY_RUN { out.write(0, b"the file proves nothing"); return 23; }
     return 0;
 }
 
@@ -73,11 +75,14 @@ fn line_ends(t: &[u8], at: usize) -> usize
     return i;
 }
 
-fn cells_to(t: &[u8], end: usize) -> usize {
+fn cells_to(t: &[u8], end: usize) -> usize
+    requires t.len() < NONE
+    ensures result <= t.len() + 2
+{
     let mut n = 2;
     let mut i = 0;
     while i < end && i < t.len()
-        invariant n <= i + 2
+        invariant n <= i + 2, i <= t.len()
     {
         if t[i] == 10 || t[i] == 32 { n = n + 1; }
         i = i + 1;
@@ -86,7 +91,8 @@ fn cells_to(t: &[u8], end: usize) -> usize {
 }
 
 fn why_text(t: &[u8], n: usize, w: &[u32], room: usize) -> usize
-    requires w.len() >= LETTERS
+    requires w.len() >= LETTERS, t.len() < NONE
+    ensures result != FULL
 {
     let good = header(t);
     if good == false { return 1; }
@@ -109,7 +115,7 @@ fn missing(s: &[u32], d: &[u32], count: usize, base: usize, o: usize) -> bool
 }
 
 fn why_type(s: &[u32], d: &[u32], o: usize, m: usize) -> usize
-    requires s.len() >= LOG
+    requires o < NONE, s.len() >= LOG
 {
     let x = number_at(d, o + 1);
     if x >= NAMED_ROOM || m == 0 { return 8; }
@@ -123,7 +129,7 @@ fn why_type(s: &[u32], d: &[u32], o: usize, m: usize) -> usize
 }
 
 fn why_term(s: &[u32], a: &[u32], d: &[u32], k: usize, o: usize) -> usize
-    requires s.len() >= LOG
+    requires o < NONE, s.len() >= LOG
 {
     if k == 1 {
         let f = missing(s, d, NTERMS, TERMS, o + 1);
@@ -142,7 +148,7 @@ fn why_term(s: &[u32], a: &[u32], d: &[u32], k: usize, o: usize) -> usize
 }
 
 fn why_define(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
-    requires s.len() >= LOG
+    requires o < NONE, s.len() >= LOG
 {
     let x = number_at(d, o + 1);
     let t = pick(s, d, NTERMS, TERMS, o + 2);
@@ -153,7 +159,7 @@ fn why_define(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
 }
 
 fn why_deftype(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
-    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
+    requires o < NONE, s.len() >= LOG, s[NODES] * 8 <= a.len()
 {
     let x = number_at(d, o + 1);
     let y = number_at(d, o + 2);
@@ -168,7 +174,7 @@ fn why_deftype(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
 }
 
 fn why_theorem(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
-    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
+    requires o < NONE, s.len() >= LOG, s[NODES] * 8 <= a.len()
 {
     let x = number_at(d, o + 1);
     let t = pick(s, d, NTHMS, THMS, o + 2);
@@ -183,7 +189,7 @@ fn why_theorem(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
 }
 
 fn why_rule(s: &[u32], d: &[u32], k: usize, o: usize, m: usize) -> usize
-    requires s.len() >= LOG
+    requires o < NONE, s.len() >= LOG
 {
     let x = number_at(d, o + 1);
     if k == 24 { return 20; }
@@ -204,7 +210,8 @@ fn why_rule(s: &[u32], d: &[u32], k: usize, o: usize, m: usize) -> usize
 }
 
 fn why_line(s: &[u32], a: &[u32], d: &[u32], o: usize) -> usize
-    requires s.len() >= LOG, s[NODES] * 8 <= a.len()
+    requires s.len() >= LOG, s[NODES] * 8 <= a.len(), d.len() < NONE
+    ensures result == FULL ==> o < d.len()
 {
     if o >= d.len() { return 27; }
     let k = d[o] % 64;
@@ -235,14 +242,16 @@ fn stated_as(s: &[u32], a: &[u32], w: usize) -> usize
 }
 
 fn renamed(s: &[u32], a: &[u32], d: &[u32], n: usize) -> usize
-    requires s.len() >= BOOK, s[NODES] * 8 <= a.len()
+    requires n < NONE, d.len() < NONE, s.len() >= BOOK, s[NODES] * 8 <= a.len()
 {
     let mut o = 1;
     let mut k = 0;
     let mut w = 0;
     let mut name = NONE;
     let mut first = 0;
-    while k < n {
+    while k < n
+        invariant k <= n, w <= k
+    {
         if o >= d.len() { return 0; }
         let c = d[o] % 64;
         if c == 12 || c == 13 {
@@ -263,13 +272,16 @@ fn renamed(s: &[u32], a: &[u32], d: &[u32], n: usize) -> usize
 }
 
 fn why_table(s: &[u32], a: &[u32], d: &[u32], line: usize) -> (usize, usize)
-    requires s.len() >= BOOK, s[NODES] * 8 <= a.len(), d.len() >= 1
+    requires s.len() >= BOOK, s[NODES] * 8 <= a.len(), d.len() >= 1, d.len() < NONE
+    ensures result.1 == FULL ==> line >= 2 && slot(d, line - 2) != d[0]
 {
     if line < 2 || line - 2 >= LOGGED { return (line, LARGE); }
     let mut o = 1;
     let mut k = 0;
     let mut last = 9;
-    while k + 2 < line && o < d[0] && o < d.len() {
+    while k + 2 < line && o < d[0] && o < d.len()
+        invariant k + 2 <= line, o == slot(d, k), o <= 8589934592
+    {
         last = d[o] % 64;
         o = o + 1 + d[o] / 64;
         k = k + 1;

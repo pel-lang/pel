@@ -1,6 +1,0 @@
-pub fn countwire(s: &[u8], begin: usize, end: usize) -> (r: usize)
-    requires begin <= end, end <= s.len(), begin % Wire::align() == 0, (end - begin) % Wire::size() == 0
-    ensures r == (end - begin) / Wire::size()
-{
-    return record_count::<Wire>(s, begin, end);
-}

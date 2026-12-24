@@ -1,8 +1,0 @@
-pub fn bytewire(s: &mut [u8], i: usize, offset: usize, x: usize) -> (r: usize)
-    requires s.len() % Wire::size() == 0, (i + 1) * Wire::size() <= s.len(), offset < Wire::size(), x < 256
-    ensures
-        r == old(s)[i * Wire::size() + offset],
-        s == old(s).put(i * Wire::size() + offset, x)
-{
-    return record_byte::<Wire>(s, i, offset, x);
-}

@@ -1,0 +1,31 @@
+const LEAF: u32 = 0;
+const FORK: u32 = 1;
+
+spec fn tree(t: &[u32], i: usize) -> bool {
+    rule leaf(t: &[u32], i: usize)
+        requires i < t.len() / 3, t[i * 3] == LEAF
+        ensures tree(t, i) == true;
+    rule fork(t: &[u32], i: usize)
+        requires i < t.len() / 3, t[i * 3] == FORK, tree(t, t[i * 3 + 1]) == true, tree(t, t[i * 3 + 2]) == true
+        ensures tree(t, i) == true;
+}
+
+pub fn is_tree(t: &[u32]) -> bool
+    ensures forall i in 0..t.len() / 3: result == true ==> tree(t, i) == true
+{
+    let n = t.len() / 3;
+    let mut i = 0;
+    while i < n
+        invariant i <= n, forall j in 0..i: tree(t, j) == true
+    {
+        if t[i * 3] == LEAF {
+            leaf(t, i);
+        } else {
+            if t[i * 3] != FORK || t[i * 3 + 1] >= i || t[i * 3 + 2] >= i { return false; }
+            fork(t, i);
+        }
+        assert tree(t, i) == true;
+        i = i + 1;
+    }
+    return true;
+}

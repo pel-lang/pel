@@ -1,2 +1,0 @@
--- The goal at label 31.assert of xorblk: line 31: this assert
--- hash: cefc3f2088cf4690

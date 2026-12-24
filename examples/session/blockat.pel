@@ -1,9 +1,0 @@
-pub fn blockat(state: &[u8], k: usize, ks: &mut [u64])
-    requires 48 <= state.len(), ks.len() == 16
-    ensures
-        ks == blockw(state[0..32], state[32..44], (le(state, 44) + k) % 4294967296),
-        forall j in 0..16: ks[j] < 4294967296
-{
-    let ctr = le32(state, 44) as usize;
-    block(&state[0..32], &state[32..44], ((ctr + k) % 4294967296) as u32, ks);
-}

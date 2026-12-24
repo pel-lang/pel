@@ -5,6 +5,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "beyond.h"
+
 enum { OK, SIZE, FIELD, TABLE, LITTLE };
 enum { ROOM = 1 << 23 };
 
@@ -98,6 +100,11 @@ static void refuse(size_t total, size_t cut, size_t room, size_t table, uint64_t
     uint32_t *a = (uint32_t *)areas[0], old[128];
     fill(a, 128);
     memcpy(old, a, sizeof old);
+    if (beyond(total, sizeof *a)) {
+        if (STOPS(integer_multiply(a, total, cut, (uint32_t *)areas[1], room, t, table))) return;
+        printf("no stop: size %zu\n", total);
+        exit(1);
+    }
     uint64_t code = integer_multiply(a, total, cut, (uint32_t *)areas[1], room, t, table);
     if (code != want || memcmp(a, old, sizeof old)) {
         printf("refusal: %zu words, cut %zu, room %zu, table %zu: %zu\n", total, cut, room, table, (size_t)code);

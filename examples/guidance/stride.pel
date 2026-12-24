@@ -1,6 +1,0 @@
-pub fn stride(x: usize, y: usize) -> (r: usize)
-    requires 5 * x + 7 <= 1023, y < 32
-    ensures r == (x * 5 + 7) % 1024 + y
-{
-    return (x * 5 + 7) % 1024 + y;
-}

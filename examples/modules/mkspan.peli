@@ -1,5 +1,0 @@
-struct Span { at: usize, n: u64 }
-
-pub trust fn mkspan(a: usize, k: u64) -> (s: Span)
-    requires a < 1000
-    ensures s.at == a + 1, s.n == k;

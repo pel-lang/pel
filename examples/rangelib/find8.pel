@@ -1,9 +1,0 @@
-pub fn find8(s: &[u8], delimiter: usize) -> (r: usize)
-    ensures
-        r <= s.len(),
-        r < s.len() ==> s[r] == delimiter,
-        forall j in 0..r: s[j] != delimiter
-{
-    let prefix = before::<u8>(s, delimiter);
-    return prefix.len();
-}

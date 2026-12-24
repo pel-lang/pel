@@ -1,5 +1,0 @@
-pub fn longest(x: usize, y: usize) -> (r: usize)
-    ensures x <= r, y <= r, r == x || r == y
-{
-    return largest(y, x);
-}

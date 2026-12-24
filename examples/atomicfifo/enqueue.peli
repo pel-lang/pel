@@ -1,3 +1,0 @@
-pub trust fn enqueue(state: usize, value: usize) -> (r: usize)
-    requires state < 256, 0 < value, value < 256
-    ensures r == state * 256 + value;

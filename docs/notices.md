@@ -1,13 +1,14 @@
 # Third-party notices
 
-## Examples
+## Test vectors
 
-The UTF-8 example follows [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629.html).
-The test inputs and expected outputs in `examples/chacha20/vectors.py` and
-`examples/chacha20_neon/vectors.py` use the IETF test vectors from
-[RFC 8439, sections 2.3.2 and 2.4.2](https://www.rfc-editor.org/rfc/rfc8439.html#section-2.3.2)
-by Y. Nir and A. Langley. The following notice applies to those vectors
-under [section 4 of the IETF Trust Legal Provisions](https://trustee.ietf.org/documents/trust-legal-provisions/tlp-5/).
+Tests in `core/tests` compare the cryptographic examples with test vectors from
+[RFC 7748](https://www.rfc-editor.org/rfc/rfc7748.html),
+[RFC 8032](https://www.rfc-editor.org/rfc/rfc8032.html),
+[RFC 8439](https://www.rfc-editor.org/rfc/rfc8439.html) and
+[RFC 8448](https://www.rfc-editor.org/rfc/rfc8448.html). The following notice
+applies to those vectors under
+[section 4 of the IETF Trust Legal Provisions](https://trustee.ietf.org/documents/trust-legal-provisions/tlp-5/).
 
 Copyright (c) 2018 IETF Trust and the persons identified as authors of the
 code. All rights reserved.
@@ -39,15 +40,9 @@ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
 NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-## Proof examples and optional tools
+## Proof examples
 
 `prover/theories/hl/corpus.py` generates the small proof examples checked
-into this repository. Their theorem statements come from HOL Light. The
-proofs are constructed in Python.
-
-The optional exporter in `hol/hl/export.sh` fetches
-[HOL Light](https://github.com/jrh13/hol-light/blob/37af947830f04a0dbd68b141b8148b63ae7c313c/LICENSE)
-and [hol2dk](https://github.com/Deducteam/hol2dk/blob/d8654691b7064db548c8f56c75edf67c09ef59d8/LICENSE.txt).
-Each link points to the license at the revision used by the exporter.
-The source distribution excludes those checkouts and their exported proof
-library. Building the preview and checking the tutorial require neither tool.
+into this repository. Their theorem statements come from
+[HOL Light](https://github.com/jrh13/hol-light/blob/37af947830f04a0dbd68b141b8148b63ae7c313c/LICENSE).
+The proofs are constructed in Python.

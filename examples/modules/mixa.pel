@@ -1,4 +1,0 @@
-pub fn mixa(s: &[u64], d: &mut [u8]) -> (r: u64) {
-    d[0] = 7;
-    return s[0];
-}

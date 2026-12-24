@@ -1,7 +1,0 @@
-pub fn tm_a(h: &[u64], t: u32) -> (r: u32)
-    ensures tm_inv(h) && t < h[0] ==> r == h[8193 + 4 * t]
-    free r
-{
-    tm_cell(h, t);
-    return get(h, TMB + 4 * (t as usize) + 1);
-}

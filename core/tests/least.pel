@@ -1,0 +1,109 @@
+struct Edge { from: u32, to: u32 }
+
+spec fn even(n: usize) -> bool {
+    rule zero() ensures even(0) == true;
+    rule two_more(n: usize) requires even(n) == true ensures even(n + 2) == true;
+}
+
+pub fn twice(n: usize) -> usize
+    requires n < 1000000
+    ensures even(result) == true, result == n * 2
+{
+    let mut x = 0;
+    zero();
+    let mut i = 0;
+    while i < n
+        invariant i <= n, x == i * 2, even(x) == true
+    {
+        two_more(x);
+        x = x + 2;
+        i = i + 1;
+    }
+    return x;
+}
+
+spec fn linked(e: &[Edge], open: &[u8], x: u32, y: u32) -> bool {
+    rule itself(e: &[Edge], open: &[u8], x: u32) ensures linked(e, open, x, x) == true;
+    rule along(e: &[Edge], open: &[u8], x: u32, i: usize)
+        requires i < e.len(), i < open.len(), open[i] != 0, linked(e, open, x, e[i].from) == true
+        ensures linked(e, open, x, e[i].to) == true;
+}
+
+spec fn linked_from(e: &[Edge], open: &[u8], x: u32, y: usize) -> bool { y < 4294967296 && linked(e, open, x, y) }
+
+pub fn onward(e: &[Edge], open: &[u8], seen: &mut [u8], x: u32) -> usize
+    requires seen.len() > 0
+    ensures linked_from(e, open, x, result) == true
+{
+    let mut y = x;
+    let mut i = 0;
+    itself(e, open, x);
+    while i < e.len() && i < open.len()
+        invariant linked(e, open, x, y) == true
+    {
+        seen[0] = 1;
+        if open[i] != 0 && e[i].from == y {
+            along(e, open, x, i);
+            y = e[i].to;
+            i = i + 1;
+        } else {
+            i = i + 1;
+        }
+    }
+    return y;
+}
+
+const FACT: u8 = 1;
+const STEP: u8 = 2;
+
+spec fn sound(a: &[u8], i: usize) -> bool { a[i] == FACT || a[i] == STEP && i > 0 && a[i - 1] != 0 }
+
+spec fn derived(a: &[u8], i: usize) -> bool {
+    rule by_step(a: &[u8], i: usize)
+        requires i < a.len(), sound(a, i) == true, forall j in 0..i: a[j] != 0 ==> derived(a, j) == true
+        ensures derived(a, i) == true;
+    rule unchanged(a: &[u8], b: &[u8], i: usize)
+        requires derived(a, i) == true, a.len() == b.len(), i < a.len(), forall k in 0..i + 1: b[k] == a[k]
+        ensures derived(b, i) == true;
+}
+
+lemma all_unchanged(a: &[u8], b: &[u8], n: usize)
+    requires a.len() == b.len(), n <= a.len(), forall k in 0..n: b[k] == a[k],
+        forall j in 0..n: a[j] != 0 ==> derived(a, j) == true
+    ensures forall j in 0..n: b[j] != 0 ==> derived(b, j) == true
+{
+    induction n;
+    if a[n - 1] != 0 { unchanged(a, b, n - 1); }
+}
+
+fn add(a: &mut [u8], n: usize, kind: usize) -> bool
+    requires n < a.len(), kind < 256, forall j in 0..n: a[j] != 0 ==> derived(a, j) == true
+    ensures forall j in 0..n: a[j] != 0 ==> derived(a, j) == true, forall j in 0..n: a[j] == old(a[j]),
+        result == true ==> a[n] != 0, result == true ==> derived(a, n) == true
+{
+    snapshot before = a;
+    if kind == 0 { return false; }
+    if kind != FACT {
+        if kind != STEP || n == 0 { return false; }
+        if a[n - 1] == 0 { return false; }
+    }
+    a[n] = kind;
+    all_unchanged(before, a, n);
+    by_step(a, n);
+    return true;
+}
+
+pub fn fill(a: &mut [u8], input: &[u8]) -> usize
+    requires a.len() < 1000000
+    ensures result <= a.len(), forall j in 0..result: derived(a, j) == true
+{
+    let mut n = 0;
+    while n < input.len() && n < a.len()
+        invariant n <= a.len(), forall j in 0..n: a[j] != 0, forall j in 0..n: a[j] != 0 ==> derived(a, j) == true
+    {
+        let fine = add(a, n, input[n]);
+        if fine == false { return n; }
+        n = n + 1;
+    }
+    return n;
+}

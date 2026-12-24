@@ -1,6 +1,0 @@
-pub fn nested64(data: &mut [u64], at: usize, x: usize, y: usize) -> (r: usize)
-    requires at < data.len()
-    ensures data == old(data), r == y
-{
-    return scoped_store::<u64>(data, at, x as u64, y as u64);
-}

@@ -1,7 +1,0 @@
-pub fn get_value(data: &[u8], at: usize, row: usize, col: usize) -> (r: usize)
-    requires at % Series::align() == 0, at + Series::size() <= data.len(),
-        row < Series::count(points), col < Series::count(points.values)
-    ensures r == Series::read(data, at, points.values, row, col)
-{
-    return Series::read(data, at, points.values, row, col);
-}

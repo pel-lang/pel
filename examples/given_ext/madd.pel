@@ -1,4 +1,0 @@
-pub fn madd(a: u64, b: u64, c: u64) -> (r: u64)
-    requires a < 65536, b < 65536, c < 65536
-    ensures r == a * b + c
-= "madd.code" by "madd.proof";

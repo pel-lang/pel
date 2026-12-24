@@ -1,7 +1,0 @@
-pub fn read8(tags: &[u64], data: &[u8], id: usize, index: usize, absent: usize) -> (r: usize)
-    ensures
-        id != 0 && index < data.len() && 1 + index / 64 < tags.len() && tags[1 + index / 64] == id ==> r == data[index],
-        id == 0 || index >= data.len() || 1 + index / 64 >= tags.len() || tags[1 + index / 64] != id ==> r == absent
-{
-    return read_span::<u8>(tags, data, id, index, absent);
-}

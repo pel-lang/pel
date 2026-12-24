@@ -1,8 +1,0 @@
-pub fn select(s: &mut [u8], i: usize, x: usize) -> (r: usize)
-    requires s.len() % OptionWord::size() == 0, i * OptionWord::size() + OptionWord::size() <= s.len(), x < 65536
-    ensures r == x, s == OptionWord::initialized(old(s), i * OptionWord::size(), number, x)
-{
-    let entries = OptionWord::view(&mut s[0..s.len()]);
-    OptionWord::select(entries, i, number, x);
-    return OptionWord::get(entries, i, number);
-}

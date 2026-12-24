@@ -1,6 +1,0 @@
-pub fn little16(data: &[u8], i: usize) -> (r: usize)
-    requires i + 2 <= data.len()
-    ensures r == data[i] + 256 * data[i + 1]
-{
-    return (data[i] as usize) + (data[i + 1] as usize) * 256;
-}

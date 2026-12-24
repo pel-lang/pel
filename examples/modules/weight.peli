@@ -1,2 +1,0 @@
-pub trust fn weight(c: u8) -> (r: u64)
-    ensures r <= 1;

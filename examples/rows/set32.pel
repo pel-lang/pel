@@ -1,9 +1,0 @@
-pub fn set32(s: &mut [u8], i: usize, value: &[u8]) -> (r: usize)
-    requires i * u32::size() + u32::size() <= s.len(), value.len() == u32::size()
-    ensures
-        r == u32::size(),
-        forall j in 0..u32::size(): s[i * u32::size() + j] == value[j],
-        forall j in 0..s.len(): j < i * u32::size() || j >= i * u32::size() + u32::size() ==> s[j] == old(s)[j]
-{
-    return slot_set::<u32>(s, i, value);
-}

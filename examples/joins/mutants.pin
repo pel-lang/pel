@@ -1,3 +1,0 @@
-main a fixture for paths that meet after a branch with a call: the contract is `r <= 5` only; r and the bytes written are open.
-work the contract is `r == n`; which of the calls that write to `out` are made is open (`free out`).
-step the contract is `r == n`; the byte it writes is a side effect that no caller reads (`free out`).

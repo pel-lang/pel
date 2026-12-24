@@ -1,9 +1,0 @@
-pub fn flip(f: &mut F) -> (r: bool)
-    requires f.n < 100
-    ensures f.on == !old(f.on), f.n == old(f.n) + 1, r == f.on
-    free f
-{
-    f.on = !f.on;
-    f.n = f.n + 1;
-    return f.on;
-}

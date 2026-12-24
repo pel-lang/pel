@@ -1,8 +1,0 @@
-pub fn sum_six(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> (r: usize)
-    requires a + b + c + d + e + f < 18446744073709551616
-    ensures r == a + b + c + d + e + f
-{
-    let left = triple(a, b, c);
-    let right = triple(d, e, f);
-    return left + right;
-}

@@ -1,3 +1,0 @@
-pub trust fn span_digits(s: &[u8], at: usize) -> (n: usize)
-    requires at <= s.len()
-    ensures run(s, at, n);

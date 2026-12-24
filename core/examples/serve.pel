@@ -1601,25 +1601,75 @@ fn note_fresh(a: &mut [u8], key: usize) -> usize {
     return 0;
 }
 
-fn note_filled(m: &[u8], a: &mut [u8], pool: usize) -> usize {
-    let now = filled(m, pool);
-    let mut seen = a.read_u64_le(HELD_SEEN);
-    if now == seen {
+fn note_filled(m: &mut [u8], a: &mut [u8], pool: usize) -> usize {
+    a.write_u64_le(HELD_SEEN, filled(m, pool));
+    if pool >= m.len() {
         return 0;
     }
-    a.write_u64_le(HELD_SEEN, now);
+    let noted = m.read_u16_le(pool + HEARD);
+    if noted == 0 {
+        return 0;
+    }
+    m.write_u16_le(pool + HEARD, 0);
     if a.read_u64_le(HELD_COUNT) == 0 {
         return 0;
     }
-    if now + 4294967296 - seen & 4294967295 > FILLS {
+    if noted > FILLS {
         a.write_u64_le(FRESH_LOST, 1);
-        seen = now + 4294967296 - FILLS & 4294967295;
     }
-    for _ in 0..FILLS {
-        if seen != now {
-            seen = seen + 1 & 4294967295;
-            note_fresh(a, m.read_u32_le(pool + FILLED_KEYS + 4 * (seen % FILLS)));
+    for k in 0..FILLS {
+        if k < noted {
+            note_fresh(a, m.read_u32_le(pool + FILLED_KEYS + 4 * k));
         }
+    }
+    return 0;
+}
+
+fn waits_none(m: &mut [u8], pool: usize) -> usize {
+    if pool >= m.len() {
+        return 0;
+    }
+    for k in 0..WAITED_BITS / 64 {
+        m.write_u64_le(pool + WAITED + 8 * k, 0);
+    }
+    m.write_u16_le(pool + SIFTED, 1);
+    return 0;
+}
+
+fn waits_mark(x: &[u64], m: &mut [u8], s: &[u8]) -> usize {
+    let pool = x[PLACE + POOL];
+    if pool >= m.len() {
+        return 0;
+    }
+    let (_, _, n, _, _, a, e, p) = parse(s);
+    let mut c = a;
+    let mut d = e;
+    let mut at = p;
+    let mut left = n - 1;
+    while left > 0 {
+        let bit = hashed(s[c..d], x[PLACE + SEED]) % WAITED_BITS;
+        let place = pool + WAITED + bit / 8;
+        m[place] = m[place] | 1 << bit % 8;
+        left = left - 1;
+        if left > 0 {
+            let (next, u, v) = item(s, at);
+            at = next;
+            c = u;
+            d = v;
+        }
+    }
+    return 0;
+}
+
+fn waits_again(x: &[u64], m: &mut [u8], a: &[u8], b: Board) -> usize {
+    waits_none(m, x[PLACE + POOL]);
+    let mut k = 0;
+    while k < a.read_u64_le(HELD_COUNT) {
+        let i = a.read_u32_le(held_list(b) + 4 * k);
+        let c = client_at(a, i);
+        let o = space(b, c, i);
+        waits_mark(x, m, a[o.base + c.from..o.base + c.to]);
+        k = k + 1;
     }
     return 0;
 }
@@ -1861,6 +1911,7 @@ fn wake(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board) -> usize with io {
             if a.read_u64_le(FRESH_LOST) != 0 {
                 a.write_u64_le(FRESH_LOST, 0);
                 let _ = wake_all(x, m, a, b, 0, true);
+                waits_again(x, m, a, b);
             }
         }
     }
@@ -2000,6 +2051,10 @@ fn answer(x: &mut [u64], m: &mut [u8], a: &mut [u8], b: Board, i: usize) -> usiz
             if a.read_u64_le(SEEING) != 0 { show_all(a, b, i, o.base + c.from, o.base + c.to, a.read_u64_le(CLOCK_NOW) * 1000); }
             put_field(a, i, F_SHOWN, 1);
             remember(a, i, o.base + c.from, o.base + c.to, 0);
+            if a.read_u64_le(HELD_COUNT) == 0 {
+                waits_none(m, x[PLACE + POOL]);
+            }
+            waits_mark(x, m, a[o.base + c.from..o.base + c.to]);
             hold(a, b, i, until);
             break;
         }

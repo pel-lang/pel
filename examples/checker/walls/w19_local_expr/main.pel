@@ -1,6 +1,0 @@
-pub fn main(input: &[u8], out: &mut [u8]) -> (r: usize)
-    free r, out
-{
-    let c = tm_new(out, 5);
-    return 0;
-}

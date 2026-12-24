@@ -1,6 +1,0 @@
-pub fn arg(o: &[u64], i: u32) -> (r: u32)
-    ensures 32 + i < o.len() ==> r == o[32 + i] % 4294967296
-    free r
-{
-    return get(o, ARGB + i as usize);
-}

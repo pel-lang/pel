@@ -1,3 +1,0 @@
-pub trust fn keepx(s: &[u8], v: u64) -> (r: u64)
-    requires v < 100
-    ensures r == v + 1;

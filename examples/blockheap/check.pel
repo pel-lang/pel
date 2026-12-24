@@ -1,8 +1,0 @@
-pub fn check(tags: &[u64], p: usize, count: usize, id: usize) -> (r: usize)
-    ensures
-        current(tags, p, count, id) ==> r == 1,
-        !current(tags, p, count, id) ==> r == 0,
-        r == 1 ==> p > 0 && count > 0 && p + count <= tags.len()
-{
-    return inspect(tags, p, count, id);
-}

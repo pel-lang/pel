@@ -16,6 +16,7 @@ pub fn holcheck(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> 
     let mut from = one;
     let mut end = two;
     if from >= args.len() { return usage(out); }
+    let mut some = 0;
     while from < args.len()
         invariant from <= end, end <= args.len(), m[0] < NONE
     {
@@ -23,8 +24,14 @@ pub fn holcheck(args: &[u8], m: &mut [u32], text: &mut [u8], out: &mut [u8]) -> 
         if x >= args.len() || y >= args.len() { return usage(out); }
         let status = check_file(args[x..y + 1], m, text, out);
         if status != ACCEPTED { return status; }
+        if m[0] > 1 && m[STATE + REPORTED] != 0 { some = 1; }
         let shown = set_hidden(m, 1, m[0], 0);
         let (g, k) = word_after(args, y);
+        if g >= args.len() && m[0] > 1 && some == 0 {
+            let e = refuse(args[x..y], out, text[0..0], 0, EMPTY_RUN);
+            if e != 0 { return FAILED; }
+            return REJECTED;
+        }
         from = g;
         end = k;
     }

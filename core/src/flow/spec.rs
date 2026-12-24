@@ -240,10 +240,15 @@ pub struct Definition {
     pub(super) base: Option<Tree>,
     pub(super) step: Tree,
     pub(super) carry: Carry,
+    pub(super) rules: Vec<Proved>,
     pub(super) line: usize,
 }
 
 impl Definition {
+    pub(super) fn cases(&self) -> usize {
+        self.base.iter().chain([&self.step]).map(Tree::count).sum()
+    }
+
     pub(super) fn bases(&self) -> Vec<usize> {
         let mut out = Vec::new();
         let mut at = 0;
@@ -280,7 +285,7 @@ impl Definition {
         self.order().iter().map(|w| all[*w].clone() + " ").collect()
     }
 
-    fn arrows(&self, skip: usize) -> String {
+    pub(super) fn arrows(&self, skip: usize) -> String {
         let all = typed(&self.kinds);
         let mut out = String::new();
         for w in self.order().into_iter().skip(skip) {
@@ -319,6 +324,7 @@ pub struct Proved {
     pub(super) ensures: Vec<Claim>,
     pub(super) induction: Option<usize>,
     pub(super) steps: Vec<Reasoning>,
+    pub(super) rule: Option<(usize, usize)>,
     pub(super) line: usize,
     pub(super) titles: Vec<String>,
 }
@@ -336,7 +342,7 @@ fn itself(guard: &Guard, name: usize) -> bool {
     }
 }
 
-fn calls(e: &Expr, name: usize) -> bool {
+pub(super) fn calls(e: &Expr, name: usize) -> bool {
     match e {
         Expr::Spec(k, args) => *k == name || args.iter().any(|a| calls(a, name)),
         Expr::Num(_) | Expr::Variant(..) | Expr::Name(_) | Expr::Length(_) => false,
@@ -352,7 +358,7 @@ fn calls(e: &Expr, name: usize) -> bool {
     }
 }
 
-fn recursive(body: &Body, name: usize) -> bool {
+pub(super) fn recursive(body: &Body, name: usize) -> bool {
     match body {
         Body::Leaf(e) => calls(e, name),
         Body::Let(_, e, rest) => calls(e, name) || recursive(rest, name),
@@ -415,7 +421,7 @@ impl Flow {
         self.list(list)
     }
 
-    pub(super) fn prove(&mut self, lemma: &parse::Lemma, brief: bool) -> Result<(), String> {
+    fn proposed(&mut self, lemma: &parse::Lemma) -> Result<(Proved, Env), String> {
         let (env, words, places) = self.formals(&lemma.params);
         let mut requires = Vec::new();
         for (word, (_, kind)) in places.iter().zip(&lemma.params) {
@@ -445,8 +451,7 @@ impl Flow {
             Kind::Scalar(_) => vec![name.clone()],
         });
         let titles = titles.collect();
-        let own = self.lemmas.len();
-        self.lemmas.push(Arc::new(Proved {
+        let found = Proved {
             name: format!("lemma_{}", lemma.name),
             kinds: lemma.params.iter().map(|p| p.1).collect(),
             words,
@@ -454,9 +459,17 @@ impl Flow {
             ensures,
             induction,
             steps: Vec::new(),
+            rule: lemma.rule,
             line: lemma.line,
             titles,
-        }));
+        };
+        Ok((found, env))
+    }
+
+    pub(super) fn prove(&mut self, lemma: &parse::Lemma, brief: bool) -> Result<(), String> {
+        let (found, env) = self.proposed(lemma)?;
+        let own = self.lemmas.len();
+        self.lemmas.push(Arc::new(found));
         if !brief {
             let steps = self.reasoning(&env, &lemma.steps)?;
             Arc::make_mut(&mut self.lemmas[own]).steps = steps;
@@ -599,8 +612,19 @@ impl Flow {
             base: None,
             step: Tree::Leaf(zero),
             carry: Carry::default(),
+            rules: Vec::new(),
             line: spec.line,
         };
+        if !spec.rules.is_empty() {
+            self.given_by(&mut found);
+            self.specs.push(Arc::new(found.clone()));
+            let rules = spec.rules.iter();
+            let rules = rules.map(|r| self.proposed(r).map(|r| r.0));
+            let rules = rules.collect::<Result<_, String>>();
+            self.specs.pop();
+            found.rules = rules?;
+            return Ok(found);
+        }
         if !recursive(&spec.body, index) {
             found.step = self.body(&env, &spec.body, spec.result, None)?;
             found.reach = self.reach(index, &found);
@@ -967,6 +991,9 @@ impl Flow {
 
     pub(super) fn narrows(&self, k: usize) -> bool {
         let def = &self.specs[k];
+        if def.least() {
+            return true;
+        }
         let trees = def.base.iter().chain([&def.step]);
         def.result == Width::Bool
             && trees.clone().map(Tree::count).sum::<usize>() <= 64
@@ -1342,7 +1369,7 @@ impl Flow {
                 return Err("a specification speaks about elements, not about vectors".into())
             }
             Expr::Slice(..) | Expr::Find(..) | Expr::Matches(..) => {
-                return Err("the control graph does not support slice searches yet".into())
+                return Err("a specification function cannot use `s.find(..)` or `matches_at` here yet; describe the place with a recursive specification function or `forall`".into())
             }
         };
         Ok((self.term(node), None))
@@ -1544,7 +1571,10 @@ impl Flow {
     pub(super) fn described(&self) -> Vec<(String, String)> {
         let text = |def: &Definition| {
             let base = def.base.as_ref().map(|b| self.formula(b, &super::plain));
-            let step = self.formula(&def.step, &super::plain);
+            let step = match def.least() {
+                true => self.meant(def),
+                false => self.formula(&def.step, &super::plain),
+            };
             let shape = (&def.kinds, def.result, def.descent, &def.lens);
             let mut out = format!("{} {shape:?} {base:?} {step}", def.name);
             for (word, x) in def.reach.iter().flatten() {
@@ -1573,6 +1603,10 @@ impl Flow {
         let mut out = String::new();
         for def in &self.specs {
             let name = &def.name;
+            if def.least() {
+                out.push_str(&self.meant(def));
+                continue;
+            }
             let step = self.formula(&def.step, &super::plain);
             let Some(w) = def.descent else {
                 writeln!(out, "define {name} {}= {step};", def.binders()).unwrap();
@@ -1667,6 +1701,10 @@ proof unfold [{name}_def]; apply {label}{name}_open "@g. {name}_fit g"; apply {l
     pub(super) fn rules(&self) -> String {
         let mut out = String::new();
         for (k, def) in self.specs.iter().enumerate() {
+            if def.least() {
+                out.push_str(&self.closure(def));
+                continue;
+            }
             let name = &def.name;
             let formals = def.formals().join(" ");
             out.push_str(&self.recursion(k, ""));

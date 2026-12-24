@@ -1,5 +1,0 @@
-{
-  "name": "words",
-  "version": "1.0.0",
-  "exports": ["width", "room", "get", "exchange", "put", "lookup"]
-}

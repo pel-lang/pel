@@ -18,7 +18,8 @@ pub(super) struct Titles {
 impl Flow {
     pub(super) fn entitle(&mut self, x: Term, name: &str) {
         if let Node::Param(p) = self.node(x) {
-            let free = self.titles.values.get(&p).is_none_or(|t| t.contains('@'));
+            let old = self.titles.values.get(&p);
+            let free = old.is_none_or(|t| t.contains('@') && !name.starts_with("value@"));
             if free {
                 self.titles.values.insert(p, name.into());
             }
@@ -59,7 +60,55 @@ impl Flow {
             out.push_str("\u{1f}hint: ");
             out.push_str(&hint);
         }
+        for hint in self.legend(&out) {
+            out.push_str("\u{1f}hint: ");
+            out.push_str(&hint);
+        }
         out.replace(['\t', '\n'], " ")
+    }
+
+    pub(super) fn restated(&self, known: &Known, goal: &Claim) -> String {
+        let now = known.live.last().copied();
+        let mut out = Voice { flow: self, now }.claim(goal);
+        for hint in self.legend(&out) {
+            out.push_str("\u{1f}hint: ");
+            out.push_str(&hint);
+        }
+        out.replace(['\t', '\n'], " ")
+    }
+
+    fn legend(&self, text: &str) -> Vec<String> {
+        let letter = |c: char| c.is_alphanumeric() || c == '_';
+        let mut out = Vec::new();
+        for (at, mark) in text.match_indices(['@', '\'']) {
+            let name = text[..at].rsplit(|c| !letter(c)).next().unwrap_or("");
+            let rest = &text[at + 1..];
+            let line = &rest[..rest.find(|c| !letter(c)).unwrap_or(rest.len())];
+            let own = format!("{name}@{line}");
+            let result = self.titles.values.iter().any(|(_, t)| *t == own);
+            let told = match mark {
+                _ if name.is_empty() => continue,
+                "'" => format!("{name}' means '{name}' at another moment, between two writes"),
+                _ if line.is_empty() => continue,
+                _ if name == "value" => {
+                    format!("{own} means a value without a name on line {line}")
+                }
+                _ if result => format!("{own} means what '{name}' returned on line {line}"),
+                _ => format!("{own} means the contents of '{name}' at line {line}"),
+            };
+            if !out.contains(&told) {
+                out.push(told);
+            }
+        }
+        out
+    }
+
+    pub(super) fn spelled(&self, x: Term) -> String {
+        let voice = Voice {
+            flow: self,
+            now: None,
+        };
+        voice.term(x, false)
     }
 
     pub(super) fn doubtful(&self) -> BTreeMap<usize, usize> {
@@ -150,7 +199,7 @@ impl Flow {
         Some(format!("{text}\u{1f}hint: {why}"))
     }
 
-    fn age(&self, memory: Term) -> usize {
+    pub(super) fn age(&self, memory: Term) -> usize {
         match self.node(memory) {
             Node::Memory => 0,
             Node::Param(p) => 2 * p + 2,
@@ -214,7 +263,7 @@ impl Flow {
                 || self.entails(&[], claim.goal))
     }
 
-    fn look_claim(&self, claim: &Claim, out: &mut Seen) {
+    pub(super) fn look_claim(&self, claim: &Claim, out: &mut Seen) {
         for fact in claim.guards.iter().chain([&claim.goal]) {
             self.look(fact.0, out);
             self.look(fact.2, out);
@@ -293,18 +342,18 @@ impl Flow {
 }
 
 #[derive(Default)]
-struct Seen {
+pub(super) struct Seen {
     gaps: BTreeSet<(Term, Term)>,
     names: BTreeSet<Term>,
     cells: BTreeSet<usize>,
     specs: BTreeSet<usize>,
-    states: BTreeSet<Term>,
+    pub states: BTreeSet<Term>,
     reads: BTreeSet<(usize, Term)>,
 }
 
-struct Voice<'a> {
-    flow: &'a Flow,
-    now: Option<Term>,
+pub(super) struct Voice<'a> {
+    pub flow: &'a Flow,
+    pub now: Option<Term>,
 }
 
 impl Voice<'_> {
@@ -392,7 +441,7 @@ impl Voice<'_> {
         }
     }
 
-    fn term(&self, x: Term, tight: bool) -> String {
+    pub fn term(&self, x: Term, tight: bool) -> String {
         let titles = &self.flow.titles;
         let join = |a: Term, op: &str, b: Term, close: bool| {
             let text = format!("{} {op} {}", self.term(a, close), self.term(b, true));
@@ -492,7 +541,7 @@ impl Voice<'_> {
         format!("{} {op} {}", side(a, b), side(b, a))
     }
 
-    fn claim(&self, claim: &Claim) -> String {
+    pub fn claim(&self, claim: &Claim) -> String {
         let mut out = String::new();
         if let Some((p, lo, hi)) = claim.bound {
             let j = self.flow.ids.get(&Node::Param(p));

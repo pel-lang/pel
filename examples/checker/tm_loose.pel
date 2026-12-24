@@ -1,8 +1,0 @@
-pub fn tm_loose(h: &[u64], t: u32) -> (r: u32)
-    ensures tm_inv(h) && t < h[0] ==> r == h[8192 + 4 * t] / 16
-    free r
-{
-    tm_cell(h, t);
-    let x = get(h, TMB + 4 * (t as usize));
-    return x / 16;
-}

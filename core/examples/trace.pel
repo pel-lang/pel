@@ -724,16 +724,16 @@ spec fn spells(t: &[u8], p: usize, w: &[u32], b: usize, n: usize) -> bool {
     if n == 0 { true } else { spells(t, p, w, b, n - 1) && prior(w, b + n) == last_byte(t, p + n) }
 }
 
-spec fn begins_at(w: &[u32], e: usize) -> usize { drawn(w, PLACES + e * 2) }
+spec fn begins_at(w: &[u32], e: usize) -> usize { prior(w, PLACES + e * 2 + 1) }
 
-spec fn long_as(w: &[u32], e: usize) -> usize { drawn(w, PLACES + e * 2 + 1) }
+spec fn long_as(w: &[u32], e: usize) -> usize { prior(w, PLACES + e * 2 + 2) }
 
 spec fn written(t: &[u8], p: usize, w: &[u32], e: usize, top: usize, b: usize, n: usize) -> bool {
     e < top && n == word(t, p) && spells(t, p, w, b, n) == true
 }
 
 spec fn named(t: &[u8], p: usize, w: &[u32], e: usize) -> bool {
-    written(t, p, w, e, drawn(w, 0), begins_at(w, e), long_as(w, e)) == true
+    written(t, p, w, e, prior(w, 1), begins_at(w, e), long_as(w, e)) == true
 }
 
 spec fn line_code(t: &[u8], d: &[u32], k: usize) -> usize { code(key(t, line_start(t, d, k))) }

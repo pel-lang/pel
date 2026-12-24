@@ -82,6 +82,14 @@ const W_CARE: usize = 88;
 const W_ONCE: usize = 96;
 const W_PID: usize = 104;
 const W_IID: usize = 120;
+const W_LEDGER: usize = 136;
+const W_PEER: usize = 144;
+const W_ROW: usize = 152;
+const W_RANK: usize = 160;
+const W_MARK: usize = 168;
+const W_SLOT: usize = 176;
+const W_HELD: usize = 184;
+const W_SPACE: usize = 192;
 
 const X_KEEPREF: usize = b"keepref";
 const X_DELREF: usize = b"delref";
@@ -222,7 +230,7 @@ fn stream_meta(m: &[u8], base: usize, r: usize) -> usize
     return base + m.read_u32_le(base + r + TABLE) * UNIT + 4;
 }
 
-fn stream_make(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
+fn stream_begin(t: &mut [u64], m: &mut [u8], key: &[u8], record: bool) -> usize
 {
     let base = t[POOL];
     let b = pool_take(m[base..m.len()], META);
@@ -234,7 +242,7 @@ fn stream_make(t: &mut [u64], m: &mut [u8], key: &[u8]) -> usize
     }
     m[base + b + 4 + KIND] = LIST_KIND;
     m.write_u64_le(base + b + 4 + ADDED_AT, m.read_u64_le(base + PACE));
-    let r = kind_make(t, m, key, STREAM_KIND);
+    let r = kind_begin(t, m, key, STREAM_KIND, record);
     if r == 0 {
         pool_give(m[base..m.len()], b);
         return 0;
@@ -433,7 +441,7 @@ fn stream_gone(m: &mut [u8], meta: usize, ms: usize, seq: usize) -> usize
     return 0;
 }
 
-fn stream_note(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u8], at: usize, ms: usize, seq: usize, x: &[u8], c: &[u8]) -> usize
+fn stream_note(t: &mut [u64], m: &mut [u8], d: &mut [u8], out: usize, key: &[u8], s: &[u8], at: usize, ms: usize, seq: usize, x: &[u8], c: &[u8]) -> usize
 {
     let mut n = 0;
     let mut p = at;
@@ -446,7 +454,7 @@ fn stream_note(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u8], 
     let once = x.read_u64_le(W_ONCE);
     let mut words = n + 3;
     if once != 0 { words = n + 6; }
-    let one = heading(d, 0, words);
+    let one = heading(d, out, words);
     d.write(one, b"$4\r\nXADD\r\n");
     let mut two = bulk(d, one + 10, key);
     if once != 0 {
@@ -466,7 +474,7 @@ fn stream_note(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u8], 
         p = next;
         end = bulk(d, end, s[a..b]);
     }
-    jot(t, m[0..t[POOL]], ENTRY, s[0..0], d[0..end], t[NOW]);
+    jot(t, m[0..t[POOL]], ENTRY, s[0..0], d[out..end], t[NOW]);
     return 0;
 }
 
@@ -538,11 +546,30 @@ fn stream_note_way(t: &mut [u64], m: &mut [u8], d: &mut [u8], key: &[u8], s: &[u
     return 0;
 }
 
-fn stream_drop(p: &mut [u8], r: usize, meta: usize, most: usize, x: &[u8]) -> usize
+fn stream_first(p: &[u8], r: usize, meta: usize, x: &[u8]) -> usize
+{
+    let total = p.read_u32_le(r + TOTAL);
+    if x.read_u64_le(W_CARE) != CARE_ACKED { return 0; }
+    let mut k = 0;
+    while k < total {
+        let (at, _) = row_get(p, r, k, SCORES);
+        let (ms, seq, _, _) = mark_at(p, at);
+        if x.read_u64_le(W_HOW) == X_MINID {
+            let below = mark_less(ms, seq, x.read_u64_le(W_MS), x.read_u64_le(W_SEQ));
+            if below == false { return total; }
+        }
+        let kept = peers_named(p, meta, ms, seq);
+        if kept == false { return k; }
+        k = k + 1;
+    }
+    return total;
+}
+
+fn stream_drop(p: &mut [u8], r: usize, meta: usize, from: usize, most: usize, x: &[u8]) -> usize
 {
     let mut acked = false;
     if x.read_u64_le(W_CARE) == CARE_ACKED { acked = true; }
-    let mut k = 0;
+    let mut k = from;
     let mut gone = 0;
     while gone < most && k < p.read_u32_le(r + TOTAL) {
         let (at, _) = row_get(p, r, k, SCORES);
@@ -853,27 +880,71 @@ fn once_find(p: &[u8], meta: usize, s: &[u8], x: &[u8], c: &[u8], y: usize) -> (
     return sent_find(p, y, s[x.read_u64_le(W_IID)..x.read_u64_le(W_IID + 8)]);
 }
 
-fn once_add(p: &mut [u8], meta: usize, s: &[u8], x: &[u8], c: &[u8], ms: usize, seq: usize, known: usize, rank: usize) -> bool
+fn once_ready(p: &mut [u8], meta: usize, s: &[u8], x: &mut [u8], c: &[u8], ms: usize, seq: usize, known: usize, rank: usize) -> bool
 {
     let l = ledger_make(p, meta);
     if l == 0 { return false; }
     let mut y = known;
-    if y == 0 { y = peer_make(p, l, s[x.read_u64_le(W_PID)..x.read_u64_le(W_PID + 8)], I_NAME, rank); }
-    if y == 0 { return false; }
-    let mut good = false;
-    if x.read_u64_le(W_ONCE) == 2 {
-        good = sent_add(p, l, y, c, ms, seq);
-    } else {
-        good = sent_add(p, l, y, s[x.read_u64_le(W_IID)..x.read_u64_le(W_IID + 8)], ms, seq);
+    let mut row = 0;
+    if known == 0 {
+        let (made, block) = peer_ready(p, l, s[x.read_u64_le(W_PID)..x.read_u64_le(W_PID + 8)], I_NAME, rank);
+        if made == 0 { return false; }
+        y = made;
+        row = block;
     }
-    if good == false && p.read_u32_le(y + TOTAL) == 0 {
-        producer_empty(p, y, UNKNOWN);
-        peer_drop(p, l, rank, y);
-    }
-    return good;
+    x.write_u64_le(W_LEDGER, l);
+    x.write_u64_le(W_PEER, y);
+    x.write_u64_le(W_ROW, row);
+    x.write_u64_le(W_RANK, rank);
+    let good = once_hold(p, l, y, s, x, c, ms, seq);
+    if good == true { return true; }
+    if known == 0 { once_loose(p, x); }
+    return false;
 }
 
-fn stream_once(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], x: &[u8]) -> usize
+fn once_hold(p: &mut [u8], l: usize, y: usize, s: &[u8], x: &mut [u8], c: &[u8], ms: usize, seq: usize) -> bool
+{
+    let mut mark = 0;
+    let mut slot = 0;
+    let mut held = 0;
+    if x.read_u64_le(W_ONCE) == 2 {
+        sent_forget(p, l, y, c);
+        let (a, b, e) = sent_ready(p, y, c, ms, seq);
+        mark = a;
+        slot = b;
+        held = e;
+    } else {
+        let from = x.read_u64_le(W_IID);
+        let to = x.read_u64_le(W_IID + 8);
+        sent_forget(p, l, y, s[from..to]);
+        let (a, b, e) = sent_ready(p, y, s[from..to], ms, seq);
+        mark = a;
+        slot = b;
+        held = e;
+    }
+    x.write_u64_le(W_MARK, mark);
+    x.write_u64_le(W_SLOT, slot);
+    x.write_u64_le(W_HELD, held);
+    return mark != 0;
+}
+
+fn once_loose(p: &mut [u8], x: &[u8]) -> usize
+{
+    let y = x.read_u64_le(W_PEER);
+    producer_empty(p, y, UNKNOWN);
+    return peer_loose(p, x.read_u64_le(W_LEDGER), y, x.read_u64_le(W_ROW), x.read_u64_le(W_RANK));
+}
+
+fn once_enter(p: &mut [u8], s: &[u8], x: &[u8], c: &[u8], ms: usize, seq: usize) -> usize
+{
+    let l = x.read_u64_le(W_LEDGER);
+    let y = x.read_u64_le(W_PEER);
+    if x.read_u64_le(W_ROW) != 0 { peer_enter(p, l, y, x.read_u64_le(W_ROW), x.read_u64_le(W_RANK)); }
+    if x.read_u64_le(W_ONCE) == 2 { return sent_enter(p, l, y, c, ms, seq, x.read_u64_le(W_MARK), x.read_u64_le(W_SLOT), x.read_u64_le(W_HELD)); }
+    return sent_enter(p, l, y, s[x.read_u64_le(W_IID)..x.read_u64_le(W_IID + 8)], ms, seq, x.read_u64_le(W_MARK), x.read_u64_le(W_SLOT), x.read_u64_le(W_HELD));
+}
+
+fn stream_once(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], x: &mut [u8]) -> usize
 {
     let base = t[POOL];
     let ready = kinds_ready(t, m, t[TAKEN]);
@@ -883,9 +954,10 @@ fn stream_once(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8], x: &[u8]) ->
     let meta = stream_meta(m, base, r) - base;
     let (_, ms, seq, _) = stream_id(s[x.read_u64_le(W_A)..x.read_u64_le(W_B)], 0);
     let (known, rank) = once_peer(m[base..m.len()], meta, s, x);
-    let good = once_add(m[base..m.len()], meta, s, x, s[0..0], ms, seq, known, rank);
+    let good = once_ready(m[base..m.len()], meta, s, x, s[0..0], ms, seq, known, rank);
     if good == false { return exhausted(t, d); }
     kind_log(t, m, s);
+    once_enter(m[base..m.len()], s, x, s[0..0], ms, seq);
     return okay(d);
 }
 
@@ -961,18 +1033,18 @@ fn stream_settings(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if l == 0 { return exhausted(t, d); }
     if age == 0 { age = m.read_u64_le(base + l + L_AGE); }
     if most == 0 { most = m.read_u64_le(base + l + L_MOST); }
+    kind_log(t, m, s);
     if age != m.read_u64_le(base + l + L_AGE) || most != m.read_u64_le(base + l + L_MOST) { ledger_clear(m[base..m.len()], l); }
     m.write_u64_le(base + l + L_AGE, age);
     m.write_u64_le(base + l + L_MOST, most);
     if added != UNKNOWN { m.write_u64_le(base + l + L_ADDED, added); }
     if again != UNKNOWN { m.write_u64_le(base + l + L_AGAIN, again); }
-    kind_log(t, m, s);
     return okay(d);
 }
 
 fn stream_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
 {
-    let mut x: [u8; 136];
+    let mut x: [u8; 192];
     let mut c: [u8; 16];
     let base = t[POOL];
     let key = t[FROM];
@@ -984,7 +1056,7 @@ fn stream_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let left = x.read_u64_le(W_LEFT);
     if bad != 0 { return stream_trouble(d, bad); }
     let once = x.read_u64_le(W_ONCE);
-    if once != 0 && m.read_u32_le(base + REPLAY) == 1 && left == 0 && x.read_u64_le(W_B) != x.read_u64_le(W_A) { return stream_once(t, m, s, d, x[0..136]); }
+    if once != 0 && m.read_u32_le(base + REPLAY) == 1 && left == 0 && x.read_u64_le(W_B) != x.read_u64_le(W_A) { return stream_once(t, m, s, d, x[0..W_SPACE]); }
     if x.read_u64_le(W_B) == x.read_u64_le(W_A) || left == 0 || left % 2 == 1 {
         d.write(0, b"-ERR wrong number of arguments for 'xadd' command\r\n");
         return 51;
@@ -993,9 +1065,9 @@ fn stream_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         let (_, zero, none_too, auto) = stream_id(s[x.read_u64_le(W_A)..x.read_u64_le(W_B)], 0);
         if zero == 0 && none_too == 0 && auto == false { return stream_said(d, E_ZERO); }
     }
-    let need = 2 * t[TAKEN] + 32 * left + 512;
+    let need = 3 * t[TAKEN] + 64 * left + 1024;
     if need > d.len() { return more(t, d, need); }
-    let ready = kinds_ready(t, m, t[TAKEN]);
+    let (ready, record) = kinds_room(t, m, t[TAKEN]);
     if ready == false { return exhausted(t, d); }
     let (state, found) = kind_open(t, m, s[key..end], STREAM_KIND);
     if state == 2 { return mistyped(d); }
@@ -1033,26 +1105,37 @@ fn stream_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     if state == 0 && x.read_u64_le(W_MAKE) == 0 { return none(d); }
     if wrong != 0 { return stream_said(d, wrong); }
     if state == 0 {
-        r = stream_make(t, m, s[key..end]);
+        r = stream_begin(t, m, s[key..end], record);
         if r == 0 { return exhausted(t, d); }
         meta = stream_meta(m, base, r);
     }
     let shape = stream_shape(m[base..m.len()], r, meta - base, s, at, left / 2);
     let (size, score) = stream_pack(s, d, at, left / 2, shape, ms, seq);
     let total = m.read_u32_le(base + r + TOTAL);
-    let done = row_insert(m[base..m.len()], r, total, d[0..size], score, SCORES);
-    if done == false {
-        if state == 0 { kind_end(t, m, s[key..end], r); }
+    let (far, held) = text_hold(m[base..m.len()], d[0..size]);
+    let mut block = 0;
+    if held == true { block = row_hold(m[base..m.len()], r, total, text_size(size) + 8, SCORES); }
+    let mut good = block != 0;
+    if good == true && once != 0 { good = once_ready(m[base..m.len()], meta - base, s, x[0..W_SPACE], c[0..16], ms, seq, known, rank); }
+    if good == false {
+        if far != 0 { pool_give(m[base..m.len()], far * UNIT); }
+        row_loose(m[base..m.len()], r, total, block);
+        if state == 0 { root_drop(m[base..m.len()], r); }
         return exhausted(t, d);
     }
+    let brief = open == false && x.read_u64_le(W_PLAIN) == 1;
+    if brief == true { kind_log(t, m, s); } else {
+        t[CHANGES] = t[CHANGES] + 1;
+        if t[CAP] != base { stream_note(t, m, d, size, s[key..end], s[0..t[TAKEN]], at, ms, seq, x[0..136], c[0..16]); }
+    }
+    if state == 0 {
+        let adopted = kind_adopt(t, m, s[key..end], r, STREAM_KIND, 0);
+        if adopted == false { return kind_broken(t, d); }
+    }
+    row_lay(m[base..m.len()], r, total, block, d[0..size], far, score, SCORES);
     if once != 0 {
-        let noted = once_add(m[base..m.len()], meta - base, s, x[0..136], c[0..16], ms, seq, known, rank);
-        if noted == false {
-            row_delete(m[base..m.len()], r, total, 1, SCORES);
-            if state == 0 { kind_end(t, m, s[key..end], r); }
-            return exhausted(t, d);
-        }
-        let l = base + ledger_of(m[base..m.len()], meta - base);
+        once_enter(m[base..m.len()], s, x[0..W_SPACE], c[0..16], ms, seq);
+        let l = base + x.read_u64_le(W_LEDGER);
         m.write_u64_le(l + L_ADDED, m.read_u64_le(l + L_ADDED) + 1);
     }
     if m.read_u64_le(meta + ADDED_AT) != m.read_u64_le(base + PACE) {
@@ -1065,18 +1148,17 @@ fn stream_add(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     m.write_u64_le(meta + LAST_MS, ms);
     m.write_u64_le(meta + LAST_SEQ, seq);
     m.write_u64_le(meta + ADDED, m.read_u64_le(meta + ADDED) + 1);
-    if open == false && x.read_u64_le(W_PLAIN) == 1 {
-        kind_log(t, m, s);
-    } else {
-        t[CHANGES] = t[CHANGES] + 1;
-        if t[CAP] != base { stream_note(t, m, d, s[key..end], s[0..t[TAKEN]], at, ms, seq, x[0..136], c[0..16]); }
+    if brief == false {
         let excess = stream_excess(m, base, r, x[0..136]);
         if excess != 0 && x.read_u64_le(W_CARE) > CARE_KEEP {
-            let gone = stream_drop(m[base..m.len()], r, meta - base, excess, x[0..136]);
-            if gone != 0 && t[CAP] != base { stream_note_way(t, m, d, s[key..end], s[0..t[TAKEN]], x.read_u64_le(W_A)); }
+            let first = stream_first(m[base..m.len()], r, meta - base, x[0..136]);
+            if first < total + 1 {
+                if t[CAP] != base { stream_note_way(t, m, d, s[key..end], s[0..t[TAKEN]], x.read_u64_le(W_A)); }
+                stream_drop(m[base..m.len()], r, meta - base, first, excess, x[0..136]);
+            }
         } else if excess != 0 {
-            stream_cut(t, m, r, excess);
             if t[CAP] != base { stream_note_trim(t, m, d, s[key..end], total + 1 - excess); }
+            stream_cut(t, m, r, excess);
         }
     }
     return stream_put_id(d, 0, ms, seq);
@@ -1202,13 +1284,13 @@ fn stream_delete(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if k < m.read_u32_le(base + r + TOTAL) {
             let (x, y) = stream_entry(m, base, r, k);
             if x == ms && y == seq {
+                if gone == 0 { kind_log(t, m, s); }
                 stream_clip(m[base..m.len()], r, k, 1);
                 stream_gone(m, meta, ms, seq);
                 gone = gone + 1;
             }
         }
     }
-    if gone != 0 { kind_log(t, m, s); }
     return integral(d, gone);
 }
 
@@ -1226,13 +1308,16 @@ fn stream_trim(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
     let excess = stream_excess(m, base, r, x[0..136]);
     if excess == 0 { return integral(d, 0); }
     if x.read_u64_le(W_CARE) > CARE_KEEP {
-        let gone = stream_drop(m[base..m.len()], r, stream_meta(m, base, r) - base, excess, x[0..136]);
-        if gone != 0 { kind_log(t, m, s); }
+        let meta = stream_meta(m, base, r) - base;
+        let first = stream_first(m[base..m.len()], r, meta, x[0..136]);
+        if first == m.read_u32_le(base + r + TOTAL) { return integral(d, 0); }
+        kind_log(t, m, s);
+        let gone = stream_drop(m[base..m.len()], r, meta, first, excess, x[0..136]);
         return integral(d, gone);
     }
-    stream_cut(t, m, r, excess);
     t[CHANGES] = t[CHANGES] + 1;
-    if t[CAP] != base { stream_note_trim(t, m, d, s[t[FROM]..t[UPTO]], m.read_u32_le(base + r + TOTAL)); }
+    if t[CAP] != base { stream_note_trim(t, m, d, s[t[FROM]..t[UPTO]], m.read_u32_le(base + r + TOTAL) - excess); }
+    stream_cut(t, m, r, excess);
     return integral(d, excess);
 }
 
@@ -1289,6 +1374,7 @@ fn stream_set_id(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         if below == true { return stream_said(d, E_BELOWTOP); }
         if added != TOP_ID && added < total { return stream_said(d, E_ADDED); }
     }
+    kind_log(t, m, s);
     m.write_u64_le(meta + LAST_MS, ms);
     m.write_u64_le(meta + LAST_SEQ, seq);
     if added != TOP_ID { m.write_u64_le(meta + ADDED, added); }
@@ -1296,7 +1382,6 @@ fn stream_set_id(t: &mut [u64], m: &mut [u8], s: &[u8], d: &mut [u8]) -> usize
         m.write_u64_le(meta + GONE_MS, gone);
         m.write_u64_le(meta + GONE_SEQ, gone_seq);
     }
-    kind_log(t, m, s);
     return okay(d);
 }
 

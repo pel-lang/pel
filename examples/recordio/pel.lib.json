@@ -1,7 +1,0 @@
-{
-  "name": "recordio",
-  "version": "0.1.0",
-  "exports": [
-    "frame_step"
-  ]
-}

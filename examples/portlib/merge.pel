@@ -1,5 +1,0 @@
-pub fn merge(word: usize, mask: usize, value: usize) -> (r: usize)
-    ensures r == ((word & (mask ^ 18446744073709551615)) | (value & mask))
-{
-    return (word & (mask ^ 18446744073709551615)) | (value & mask);
-}

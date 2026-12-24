@@ -1,6 +1,0 @@
-pub trust fn pokeq(s: &mut [u64], i: usize, v: u64) -> (r: u64)
-    requires i < s.len()
-    ensures
-        r == v,
-        s[i] == v,
-        forall j in 0..s.len(): j != i ==> s[j] == old(s)[j];

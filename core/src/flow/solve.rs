@@ -9,6 +9,8 @@ const STEPS: usize = 2000;
 const CUT: usize = 60;
 const WORK: usize = 100_000_000;
 pub(super) const STOPPED: &str = "\u{6}";
+const LIGHT: usize = 30_000;
+const BRIEF: usize = 400;
 const DOMAIN: u64 = 64;
 const SPLITS: usize = 24;
 const DEPTH: usize = 3;
@@ -106,6 +108,7 @@ pub(super) struct Solver<'a> {
     steps: usize,
     lead: bool,
     limit: usize,
+    most: usize,
     open: bool,
     focus: Option<Focus>,
     live: Vec<Term>,
@@ -143,6 +146,7 @@ impl<'a> Solver<'a> {
             steps: 0,
             lead: false,
             limit: STEPS,
+            most: WORK,
             open: false,
             focus: None,
             live: Vec::new(),
@@ -204,7 +208,7 @@ impl<'a> Solver<'a> {
     }
 
     fn stopped(&self) -> bool {
-        self.steps > self.limit || self.flow.work.get() > WORK
+        self.steps > self.limit || self.flow.work.get() > self.most
     }
 
     fn ended(flow: &Flow, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -254,6 +258,22 @@ impl<'a> Solver<'a> {
         )
         .ok()?;
         Some(out)
+    }
+
+    pub fn quickly(flow: &Flow, known: &Known, base: &[Fact], goal: &Claim) -> bool {
+        let mut facts = base.to_vec();
+        facts.extend(known.facts());
+        if goal.is_plain() && flow.entails(&facts, goal.goal) {
+            return true;
+        }
+        let mut flow = flow.clone();
+        flow.most.set(Some(LIGHT));
+        let solver = Solver {
+            limit: BRIEF,
+            most: LIGHT,
+            ..Solver::new(&mut flow)
+        };
+        solver.prove(known, base, goal).is_some()
     }
 
     pub fn directly(mut self, known: &Known, base: &[Fact], goal: &Claim) -> Option<String> {
@@ -815,7 +835,7 @@ impl<'a> Solver<'a> {
     fn reached(&mut self, s: &State, k: usize, list: usize) -> (Option<String>, Vec<(Fact, Fact)>) {
         let def = self.flow.specs[k].clone();
         let mut out = Vec::new();
-        if def.result != Width::Bool || def.descent.is_some() {
+        if def.result != Width::Bool || def.descent.is_some() || def.least() {
             return (None, out);
         }
         let words = self.flow.words(list, &plain);
@@ -2251,6 +2271,9 @@ impl<'a> Solver<'a> {
             return false;
         }
         let def = self.flow.specs[k].clone();
+        if def.least() {
+            return false;
+        }
         if def.descent.is_some_and(|w| self.vast(list, w)) && self.flow.codes(k).is_some() {
             return false;
         }
@@ -2650,7 +2673,7 @@ impl<'a> Solver<'a> {
                 continue;
             };
             let def = &self.flow.specs[k];
-            if def.descent.is_some() {
+            if def.descent.is_some() || def.least() {
                 continue;
             }
             let mut inner = Vec::new();

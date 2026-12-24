@@ -1,8 +1,0 @@
-pub fn list_head(h: &[u64], p: u64, n: u64) -> (r: u64)
-    requires heap_ok(h), wfb(h, p, n, h[0]) == 1, n != 0
-    ensures r == hd(lst(h, p, n)), r == h[p]
-{
-    open_n(h, p, n, h[0]);
-    hd_lst(h, p, n);
-    return h[p];
-}

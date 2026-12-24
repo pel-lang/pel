@@ -1,5 +1,6 @@
 mod apart;
 pub(crate) mod constant;
+mod ease;
 mod example;
 mod failure;
 mod ghost;
@@ -10,6 +11,7 @@ pub mod module;
 mod nest;
 pub mod place;
 mod record;
+mod rules;
 mod scope;
 mod search;
 mod signed;
@@ -142,6 +144,7 @@ pub struct Enumeration {
 
 #[derive(Clone)]
 pub struct Function {
+    pub line: usize,
     pub enums: Vec<Arc<Enumeration>>,
     pub specs: Vec<Arc<Spec>>,
     pub lemmas: Vec<Arc<Lemma>>,
@@ -242,6 +245,7 @@ struct Parser<'a> {
     pending: Vec<Line>,
     writes: usize,
     fresh: usize,
+    finish: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -265,6 +269,9 @@ fn scan(src: &str) -> Result<Vec<Token<'_>>, String> {
     for (i, line) in src.split_inclusive('\n').enumerate() {
         let mut s = line.trim_start();
         while !s.is_empty() && !s.starts_with("//") {
+            if s.starts_with("/*") {
+                return Err(format!("line {}: a comment begins with '//'", i + 1));
+            }
             let first = s.as_bytes()[0];
             let n = if s.starts_with("b'") || s.starts_with("b\"") {
                 literal::length(s.trim_end()).map_err(|e| format!("line {}: {e}", i + 1))?
@@ -337,6 +344,7 @@ fn tokenize(src: &str) -> Result<Parser<'_>, String> {
         pending: Vec::new(),
         writes: 0,
         fresh: 0,
+        finish: 0,
     })
 }
 
@@ -531,7 +539,11 @@ impl<'a> Parser<'a> {
                     | "break"
             )
         {
-            return Err(format!("expected a name, found '{t}'"));
+            let hint = match t {
+                "forall" => ", write `forall j in 0..n: ..` first or after `==>`",
+                _ => "",
+            };
+            return Err(format!("expected a name, found '{t}'{hint}"));
         }
         self.pos += 1;
         Ok(t.to_string())
@@ -1099,31 +1111,33 @@ impl<'a> Parser<'a> {
                     if reduction.replace(clause).is_some() {
                         return Err("expected at most one fold result".into());
                     }
-                    if self.eat(",") {
+                    if self.another() {
                         continue;
                     }
                     break;
                 }
                 out.extend(self.claim()?.into_iter().map(|c| (line, c)));
-                if !self.eat(",") {
+                if !self.another() {
                     break;
                 }
             }
         }
         Ok((out, reduction))
     }
+    fn another(&mut self) -> bool {
+        self.eat(",")
+            && !matches!(
+                self.token(),
+                "{" | ";" | "requires" | "example" | "ensures" | "decreases" | "invariant"
+            )
+    }
     fn claim(&mut self) -> Result<Vec<Claim>, String> {
         self.ghostly(Self::stated)
     }
     fn stated(&mut self) -> Result<Vec<Claim>, String> {
-        let range = if self.eat("forall") {
-            let range = self.range()?;
-            self.expect(":")?;
-            Some(range)
-        } else {
-            None
-        };
-        let clauses = self.formula(0)?;
+        let from = self.pos;
+        let mut range = self.quantified(from)?;
+        let clauses = self.formula(0, from, &mut range)?;
         let mut out = Vec::new();
         for mut literals in clauses {
             let goal = literals.pop().ok_or("expected a condition")?;
@@ -1135,10 +1149,35 @@ impl<'a> Parser<'a> {
         }
         Ok(out)
     }
-    fn formula(&mut self, depth: usize) -> Result<Vec<Vec<Condition>>, String> {
+    fn quantified(&mut self, from: usize) -> Result<Option<(String, Expr, Expr)>, String> {
+        let before = self.tokens[from..self.pos].to_vec();
+        if !self.eat("forall") {
+            return Ok(None);
+        }
+        let name = self.token();
+        if before.iter().any(|t| t.1 == name) {
+            return Err(format!(
+                "the condition before 'forall' uses '{name}' too, choose another name"
+            ));
+        }
+        let range = self.range()?;
+        self.expect(":")?;
+        Ok(Some(range))
+    }
+    fn formula(
+        &mut self,
+        depth: usize,
+        from: usize,
+        range: &mut Option<(String, Expr, Expr)>,
+    ) -> Result<Vec<Vec<Condition>>, String> {
         let left = self.guard(0, depth)?;
         if self.eat("==>") {
-            let right = self.formula(depth + 1)?;
+            if let Some(found) = self.quantified(from)? {
+                if range.replace(found).is_some() {
+                    return Err("a condition has one 'forall'".into());
+                }
+            }
+            let right = self.formula(depth + 1, from, range)?;
             join(&left.clauses(false)?, &right)
         } else {
             left.clauses(true)
@@ -1157,7 +1196,9 @@ impl<'a> Parser<'a> {
             return Err("only 'for' and 'together' take 'ensures', use 'invariant'".into());
         }
         let claims = self.claims("invariant")?;
+        let finish = std::mem::take(&mut self.finish);
         let mut body = self.block(depth)?;
+        self.finish = finish;
         if let Some(mut guard) = rest {
             let mut tail = Vec::new();
             search::guard(line, &mut guard, &mut tail)?;
@@ -1243,6 +1284,7 @@ impl<'a> Parser<'a> {
             if exits(&out) {
                 return Err("statement after unconditional exit".into());
             }
+            self.answered();
             let line = self.line();
             let range = if self.eat("forall") {
                 let range = self.ghostly(Self::range)?;
@@ -1399,6 +1441,13 @@ impl<'a> Parser<'a> {
                 }
                 Stmt::Snapshot(n, from)
             } else if self.eat("assert") {
+                let next = [self.pos - 1, self.pos, self.pos + 1].map(|k| self.tokens.get(k));
+                if let [Some(own), Some((_, mark @ "!")), Some((_, "("))] = next {
+                    let end = own.1.as_ptr() as usize + own.1.len();
+                    if mark.as_ptr() as usize == end {
+                        return Err("'assert' is written without '!' and brackets, such as `assert a == b;`; `assert !(a == b);` with a space says that they differ".into());
+                    }
+                }
                 let claims = self.claim()?;
                 match claims.as_slice() {
                     [claim] if claim.plain().is_some() => Stmt::Assert(claim.goal.clone()),
@@ -1480,6 +1529,7 @@ impl<'a> Parser<'a> {
                 self.expect(";")?;
                 continue;
             } else {
+                self.increased()?;
                 let start = self.pos;
                 let n = self.ident()?;
                 let tail = self.tokens.get(self.pos + 1).map(|t| t.1);
@@ -1823,6 +1873,7 @@ impl<'a> Parser<'a> {
 
     fn single(&mut self, declaration: bool, outside: bool) -> Result<(Function, usize), String> {
         let inline = !declaration && !outside && self.eat("inline");
+        let opened = self.line();
         self.expect("fn")?;
         let name = self.ident()?;
         self.expect("(")?;
@@ -2001,11 +2052,14 @@ impl<'a> Parser<'a> {
             while let Some(local) = self.local()? {
                 locals.push(local);
             }
+            self.finish = self.finished();
             let body = self.rest(0)?;
+            self.finish = 0;
             self.guarded(from..self.pos)?;
             body
         };
         let found = Function {
+            line: opened,
             helpers: Vec::new(),
             tables: Vec::new(),
             fields: Arc::default(),

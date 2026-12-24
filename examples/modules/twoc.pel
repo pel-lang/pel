@@ -1,7 +1,0 @@
-pub fn twoc(s: &[u64], d: &mut [u64]) -> (r: u64) {
-    let a = atq(s, 0);
-    d[0] = a;
-    setq(d, 1, 5);
-    let y = atq(s, 0);
-    return y;
-}

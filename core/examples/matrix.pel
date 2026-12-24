@@ -130,14 +130,18 @@ fn clear(out: &mut [u32], rows: usize, columns: usize, stride: usize) -> usize {
     return 0;
 }
 
-fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize, keep: u32) -> usize {
+fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize, keep: u32) -> usize
+    requires n <= DEPTH, p.len() >= WIDTH * n, 3 * sa + n <= a.len(), 3 * so + 16 <= out.len()
+{
     let zero = u32x4::splat(0);
     let mut r0 = Row { w0: zero, w1: zero, w2: zero, w3: zero };
     let mut r1 = r0;
     let mut r2 = r0;
     let mut r3 = r0;
     let mut k = 0;
-    while n - k >= 4 {
+    while n - k >= 4
+        invariant k <= n
+    {
         let x0 = a.read_u32x4(k);
         let x1 = a.read_u32x4(sa + k);
         let x2 = a.read_u32x4(2 * sa + k);
@@ -164,7 +168,9 @@ fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize,
         r3 = more(r3, e, x3[3]);
         k = k + 4;
     }
-    while k < n {
+    while k < n
+        invariant k <= n
+    {
         let b = row_at(p, WIDTH * k);
         r0 = more(r0, b, a[k]);
         r1 = more(r1, b, a[sa + k]);
@@ -180,7 +186,9 @@ fn kernel(out: &mut [u32], so: usize, a: &[u32], sa: usize, p: &[u32], n: usize,
     return 0;
 }
 
-fn pack(panel: &mut [u32], b: &[u32], stride: usize, n: usize, w: usize) -> usize {
+fn pack(panel: &mut [u32], b: &[u32], stride: usize, n: usize, w: usize) -> usize
+    requires n <= DEPTH, panel.len() >= WIDTH * n
+{
     let mut k = 0;
     let mut at = 0;
     if w == WIDTH {

@@ -358,8 +358,8 @@ proof
   { intro; simp }
   { intro; simp }
   { intro; simp }
-  { intro; simp }
-  { intro; simp }
+  { intro; cases "(r:num -> num) 32 = 0" >> simp }
+  { intro; cases "(r:num -> num) 32 = 0" >> simp }
   { intro; simp }
   { intro; simp }
   { intro; simp }
@@ -517,12 +517,12 @@ proof
   { intro; rewrite [wgo_def, wset_def, memory_def] }
   { intro; rewrite [wgo_def, wset_def, memory_def] }
   { intro; rewrite [wgo_def, wset_def, memory_def] }
-  { intro; rewrite [wgo_def, wset_def, memory_def] }
-  { intro; rewrite [wgo_def, wset_def, memory_def] }
-  { intro; rewrite [wgo_def, wset_def, memory_def] }
-  { intro; rewrite [wgo_def, wset_def, memory_def] }
-  { intro; rewrite [wgo_def, wset_def, memory_def] }
-  { intro; rewrite [wgo_def, wset_def, memory_def] }
+  { intro; rewrite [wgo_def]; cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def] }
+  { intro; rewrite [wgo_def]; cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def] }
+  { intro; rewrite [wgo_def]; cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def] }
+  { intro; rewrite [wgo_def]; cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def] }
+  { intro; rewrite [wgo_def]; cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def] }
+  { intro; rewrite [wgo_def]; cases "(r:num -> num) 32 = 0" >> simp [wset_def, memory_def] }
   { intro; rewrite [wgo_def]; apply wmem_memory; assumption }
   { intro; rewrite [wgo_def]; apply wmem_memory; assumption }
   { intro; rewrite [wgo_def]; apply wmem_memory; assumption }

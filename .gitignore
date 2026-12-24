@@ -1,6 +1,5 @@
 target
 build
-/examples/*/build
 *.holproof
 .DS_Store
 __pycache__/

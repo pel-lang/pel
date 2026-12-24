@@ -1,8 +1,0 @@
-pub fn front(tags: &[u64]) -> (r: usize)
-    requires 0 < tags.len()
-    ensures
-        head_slot(tags, r),
-        r != 0 ==> r < tags.len() && tags[r] != 0
-{
-    return cell_front(tags);
-}

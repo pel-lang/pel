@@ -1,8 +1,0 @@
-pub fn read_slot8(v: &[u64], tags: &[u64], data: &[u8], index: usize, absent: usize) -> (r: usize)
-    requires v.len() == 3, tags.len() >= 1, (tags.len() - 1) * (64) <= data.len()
-    ensures
-        index >= v[1] || !current(tags, v[0], spans(v[1], 64), v[2]) ==> r == absent,
-        index < v[1] && current(tags, v[0], spans(v[1], 64), v[2]) ==> r == data[(v[0] - 1) * (64) + index]
-{
-    return read_slot::<u8>(v, tags, data, index, absent);
-}

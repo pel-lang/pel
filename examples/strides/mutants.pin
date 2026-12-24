@@ -1,5 +1,0 @@
-main a fixture for loops with other steps than one: the contract is `r == 4` and the frame; the four digits shown are not stated.
-back the contract is the bound `r <= s.len()` only (the loop steps down); which index is returned is open.
-lower the contract is the bound `r <= s.len()` only (the loop halves a range); which index is returned is open.
-pairs the contract is the bound `r <= s.len()` only (the loop steps by two); the count is open.
-same the contract is `r <= 1` only (two indexes that meet); the answer is open.

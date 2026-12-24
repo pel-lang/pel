@@ -1,2 +1,0 @@
-at 10 use invariant 10 3 (j) open digit(s[j]) open digit(s[at + k]) open digit(s[at + k - 1])
-at 28 open run(s, at, k)

@@ -1,1 +1,0 @@
-main a fixture for two reads through one call: the contract bounds the reads and keeps `out[12..]`; r and the place of the bytes in `out[0..12]` are open.

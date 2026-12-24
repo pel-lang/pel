@@ -1,7 +1,0 @@
-pub fn pair(x: usize, y: usize) -> (r: usize)
-    ensures r == x % 256 + y % 256, r < 511
-{
-    let a = narrow(x);
-    let b = reduce(y);
-    return a + b % 256;
-}

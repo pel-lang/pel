@@ -433,7 +433,8 @@ impl Writer<'_> {
             .map(|&p| plain(Slot::Param(p)))
             .map(|v| match heaps.contains(&v) {
                 true => format!(" ({v}:num -> num)"),
-                false => format!(" {v}"),
+                false if self.flow.blocks[k].state.is_empty() => format!(" {v}"),
+                false => format!(" ({v}:num)"),
             })
             .collect::<String>();
         let (ghosts, more, opened) = (self.ghosts(), self.more(), self.opened());

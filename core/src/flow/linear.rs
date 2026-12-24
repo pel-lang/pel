@@ -811,7 +811,7 @@ impl Flow {
             rows.sort_unstable();
             rows.dedup_by(|b, a| a.atoms == b.atoms);
             self.work.set(self.work.get() + rows.len());
-            if rows.len() > 400 {
+            if rows.len() > 400 || self.most.get().is_some_and(|most| self.work.get() > most) {
                 return None;
             }
             let equal = rows.iter().filter(|r| r.atoms[0].1 < 0).find_map(|row| {

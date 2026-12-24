@@ -28,6 +28,17 @@ SETS = [b"s1", b"s2", b"s3", b"s4", b"large", b"none"]
 LONG = re.compile(rb"-?\d+\.\d{8,}(e[+-]\d+)?|-?\d\.\d+e[+-]\d+|-?\d{15,}")
 
 
+def requests(data):
+    at = 0
+    while at < len(data):
+        end = data.index(b"\r\n", at)
+        left, start, at = int(data[at + 1 : end]), at, end + 2
+        for _ in range(left):
+            end = data.index(b"\r\n", at)
+            at = end + 4 + int(data[at + 1 : end])
+        yield data[start:at]
+
+
 class Pair(ctypes.Structure):
     _fields_ = [("size", ctypes.c_uint64), ("used", ctypes.c_uint64)]
 
@@ -42,6 +53,7 @@ class Local:
         self.table = (ctypes.c_uint64 * self.cells)()
         self.memory = (ctypes.c_uint8 * self.whole)()
         self.reply = (ctypes.c_uint8 * (1 << 24))()
+        self.first = 1024
         self.call(self.lib.cache_open, self.table, self.cells, 7, store)
         ctypes.c_uint64.from_buffer(self.memory, store).value = 0
         self.call(self.lib.kinds_open, self.table, self.cells, self.memory, self.whole, store + self.room, 99)
@@ -55,7 +67,7 @@ class Local:
 
     def ask(self, request):
         ctypes.c_uint64.from_buffer(self.memory, self.store).value = 0
-        size = 1024
+        size = self.first
         for _ in range(4):
             a = self.call(self.lib.serve_more, self.table, self.cells, self.memory, self.whole, request,
                           len(request), self.reply, size)
@@ -78,8 +90,9 @@ class Local:
         if kind == 5:
             replay = ctypes.c_uint32.from_buffer(self.memory, self.store + self.room + 1052)
             replay.value = 1
-            reply = self.ask(value)
+            replies = [self.ask(x) for x in requests(value)]
             replay.value = 0
+            reply = next((x for x in replies if x.startswith(b"-")), replies[-1])
         elif kind == 1:
             reply = self.ask(encode([b"SET", key, value]))
         elif kind == 2:
@@ -842,6 +855,35 @@ def evicted(library):
             assert local.ask(encode([b"EXISTS", b"x"])) == b":1\r\n" or reply.startswith(b"-NOGROUP"), reply[:80]
 
 
+def whole(library):
+    source, target = Local(library, 1 << 16, 1 << 22), Local(library, 1 << 16, 1 << 18, 1)
+    source.first = target.first = 1 << 24
+    met = [0, 0]
+    for count in (3, 200, 1000, 3000):
+        names = [b"%d" % i + b"v" * (i % 40) for i in range(count)]
+        calls = [[b"SADD", b"s", *names], [b"RPUSH", b"l", *names]]
+        calls += [[b"HSET", b"h", *(x for n in names for x in (n, b"1"))]]
+        calls += [[b"ZADD", b"z", *(x for i, n in enumerate(names) for x in (b"%d" % i, n))]]
+        calls += [[b"XADD", b"x", b"%d-1" % (i + 1), b"f", n] for i, n in enumerate(names)]
+        source.ask(encode([b"FLUSHALL"]))
+        for args in calls:
+            assert not source.ask(encode(args)).startswith(b"-"), args[:2]
+        for name in (b"s", b"l", b"h", b"z", b"x"):
+            payload = parsed(source.ask(encode([b"DUMP", name])))[1]
+            for turn in range(6):
+                fill = [b"RPUSH", b"f%d" % turn, *[b"w" * 90] * (turn * 100 + 1)]
+                assert not target.ask(encode(fill)).startswith(b"-")
+                if turn % 2:
+                    target.ask(encode([b"DEL", b"k"]))
+                reply = target.ask(encode([b"RESTORE", b"k", b"0", payload, b"REPLACE"]))
+                assert reply == b"+OK\r\n" or reply.startswith(b"-OOM"), reply[:60]
+                met[reply[:1] == b"-"] += 1
+                if reply[:1] == b"+":
+                    assert target.value(b"k") == source.value(name), (name, count, turn)
+                target.right()
+    assert met[0] > 60, met
+
+
 def gathered(library):
     many = [b"s%d" % i for i in range(60)]
     for add, last in (([b"SADD"], [b"SUNIONSTORE", b"dst", *many]), ([b"ZADD", b"1"], [b"ZUNIONSTORE", b"dst", b"60", *many])):
@@ -944,12 +986,14 @@ def main():
         rng = random.Random(options.seed)
         for spread in (1, 3, 1, 3, 20):
             stress(options.library, rng, options.turns // 5, 1, 1 << 18, 1 << 18, spread)
+        whole(options.library)
         gathered(options.library)
         return
     moved(options.library)
     reused(options.library)
     ordered(Path(__file__).resolve().parents[1] / "examples")
     evicted(options.library)
+    whole(options.library)
     gathered(options.library)
     aged(options.library)
     taken(options.library)

@@ -1,3 +1,0 @@
-pub trust fn mixb(s: &[u8], d: &mut [u64]) -> (r: u8)
-    requires 1 <= s.len(), 1 <= d.len()
-    ensures r == s[0], d[0] == 7;

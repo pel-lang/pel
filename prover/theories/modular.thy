@@ -186,6 +186,9 @@ proof
   { simp; arith }
 qed
 
+theorem fines_if: !b s t. fines s ==> fines t ==> fines (if b then s else t)
+proof intro; cases "b:bool" >> simp qed
+
 theorem vgo_fine: !v R r z c p h nf vf. fine r h ==> fines (vgo v R r z c p h nf vf)
 proof
   have w255 "255 < WORD" { arith [WORD_def] }
@@ -216,10 +219,14 @@ proof
     have b "!y. r y < WORD" { unfold_at h1 [fine_def]; assumption }
     unfold [vgo_def, fines_def]; apply fine_update { assumption }
     { unfold [lanes_def, slice_def]; apply b } }
-  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
-    { intro; note t dput_small "fadd (dget r x1) (dget r x2)" "i"; arith [WORD_def] } }
-  { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
-    { intro; note t dput_small "fmul (dget r x1) (dget r x2)" "i"; arith [WORD_def] } }
+  { intro; unfold [vgo_def]; apply fines_if
+    { unfold [fines_def]; apply fine_setv { assumption }
+      { intro; note t dput_small "fadd (dget r x1) (dget r x2)" "i"; arith [WORD_def] } }
+    { unfold [fines_def]; assumption } }
+  { intro; unfold [vgo_def]; apply fines_if
+    { unfold [fines_def]; apply fine_setv { assumption }
+      { intro; note t dput_small "fmul (dget r x1) (dget r x2)" "i"; arith [WORD_def] } }
+    { unfold [fines_def]; assumption } }
   { intro; unfold [vgo_def, fines_def]; apply fine_setv { assumption }
     { intro; note t dput_small "r x1" "i"; arith [WORD_def] } }
   { intro; unfold [vgo_def, fines_def]; apply fine_update { assumption }
@@ -445,12 +452,12 @@ proof
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def]; apply wset_fine; assumption }
   { intro; rewrite [wgo_def, fines_def]; apply fine_aput; assumption }
-  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
-  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
-  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
-  { intro; rewrite [wgo_def, fines_def]; assumption }
-  { intro; rewrite [wgo_def]; apply wset_fine; assumption }
-  { intro; rewrite [wgo_def, fines_def]; apply fine_aput; assumption }
+  { intro; rewrite [wgo_def]; apply fines_if { apply wset_fine; assumption } { rewrite [fines_def]; assumption } }
+  { intro; rewrite [wgo_def]; apply fines_if { apply wset_fine; assumption } { rewrite [fines_def]; assumption } }
+  { intro; rewrite [wgo_def]; apply fines_if { apply wset_fine; assumption } { rewrite [fines_def]; assumption } }
+  { intro; rewrite [wgo_def]; apply fines_if { rewrite [fines_def]; assumption } { rewrite [fines_def]; assumption } }
+  { intro; rewrite [wgo_def]; apply fines_if { apply wset_fine; assumption } { rewrite [fines_def]; assumption } }
+  { intro; rewrite [wgo_def]; apply fines_if { rewrite [fines_def]; apply fine_aput; assumption } { rewrite [fines_def]; assumption } }
   { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
   { intro; rewrite [wgo_def]; apply wmem_fine; assumption }
   { intro; rewrite [wgo_def]; apply wmem_fine; assumption }

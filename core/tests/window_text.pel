@@ -1,0 +1,22 @@
+use system;
+use files;
+use terms;
+use replay;
+use refusal;
+use sha256;
+use verdict;
+use window;
+
+pub fn two_parts(file: usize, m: &mut [u32], text: &mut [u8], part: usize) -> usize with io
+    requires m.len() >= HEAD, text.len() < NONE, io.got == 0
+    ensures result <= text.len() || result == NONE, result != NONE ==> io.ended == 1, forall c in HEAD..m.len(): m[c] == old(m[c]),
+        forall i in HEADER..result: result != NONE ==> text[i] == io.input[io.got - result + i]
+{
+    let (full, end, at, read) = next_part(file, m, text, 0, 0, part);
+    if read == 1 { return full; }
+    if read != 0 { return NONE; }
+    let size = slide(text, full, end);
+    let (more, last, seen, state) = next_part(file, m, text, size, HEADER, part);
+    if state == 1 { return more; }
+    return NONE;
+}
